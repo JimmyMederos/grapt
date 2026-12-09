@@ -175,6 +175,8 @@ pub enum CoordinatorError {
         spent: u32,
         granted: u32,
     },
+    #[error(transparent)]
+    UsdBudget(#[from] crate::UsdBudgetError),
     /// Provider admission waited to its bound or reached its bounded queue limit.
     #[error(
         "provider slot admission for {session} is temporarily saturated: {detail}; retry or resume the child"

@@ -9,6 +9,7 @@ description = "A profile's provider connections: sign-in, replacement and their 
 loopback-testkit = ["grapt-login/loopback-testkit"]
 
 [dependencies]
+thiserror = { workspace = true }
 flate2 = { workspace = true }
 grapt-config = { path = "../grapt-config" }
 grapt-login = { path = "../grapt-login" }

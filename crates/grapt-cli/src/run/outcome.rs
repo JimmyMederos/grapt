@@ -80,6 +80,14 @@ pub enum RunError {
     Convergence(#[from] ConvergenceError),
     #[error("the Session's execution failed: {0}")]
     Execution(String),
+    #[error("{0}")]
+    BudgetExceeded(String),
+    #[error("{0}")]
+    BudgetUnverifiable(String),
+    #[error("the final assistant response did not match --output-schema: {0}")]
+    OutputSchema(#[source] grapt_schema::SchemaError),
+    #[error("the run produced no completed final assistant response for --output-schema")]
+    MissingStructuredOutput,
     /// The prompt was admitted and stays queued; its turn was blocked.
     #[error("{0}")]
     NotRunYet(String),
@@ -94,6 +102,33 @@ pub enum RunError {
 }
 
 impl RunError {
+    pub(super) fn from_execution(failure: crate::render::ExecutionFailure<'_>) -> Self {
+        use crate::render::ExecutionFailure;
+        use grapt_types::money::UsdBudgetFailureKind;
+
+        match failure {
+            ExecutionFailure::Other(message) => Self::Execution(message.to_owned()),
+            ExecutionFailure::Budget(budget) => match budget.kind {
+                UsdBudgetFailureKind::Exceeded => Self::BudgetExceeded(budget.message),
+                UsdBudgetFailureKind::Unverifiable => Self::BudgetUnverifiable(budget.message),
+            },
+        }
+    }
+
+    pub(crate) fn budget_outcome(&self) -> Option<serde_json::Value> {
+        use grapt_types::money::UsdBudgetFailureKind;
+        let (kind, message) = match self {
+            Self::BudgetExceeded(message) => (UsdBudgetFailureKind::Exceeded, message),
+            Self::BudgetUnverifiable(message) => (UsdBudgetFailureKind::Unverifiable, message),
+            _ => return None,
+        };
+        Some(serde_json::json!({
+            "schema": "grapt.cli.budget-outcome.v1",
+            "type": kind.wire_name(),
+            "message": message,
+        }))
+    }
+
     pub const fn exit_class(&self) -> ExitClass {
         match self {
             Self::Output(_) => ExitClass::Output,

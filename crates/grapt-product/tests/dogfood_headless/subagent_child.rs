@@ -109,6 +109,71 @@ fn a_subagent_tool_call_runs_a_real_child_and_returns_its_answer() {
     scenario.finish();
 }
 
+#[test]
+fn a_child_call_cost_counts_against_the_parent_cap() -> Result<(), Box<dyn std::error::Error>> {
+    use serde_json::{json, Value};
+
+    let _journey = process_journey_custody();
+    let root = root("subagent-budget");
+    let _cleanup = terminal_coordination::RootCleanup(root.clone());
+    prepare(&root, 8_000);
+    unattended(&root);
+    configure_provider_route(&root, "openai-responses")?;
+    for name in ["grapt.jsonc", "model-catalog.json", "account-models.json"] {
+        let path = root.join(name);
+        let config = fs::read_to_string(&path)?.replace("gpt-live", "gpt-5.6");
+        fs::write(path, config)?;
+    }
+    let usage = json!({"type":"response.completed","response":{"usage":{
+        "input_tokens":1000,"output_tokens":20,"total_tokens":1020,
+        "input_tokens_details":{"cached_tokens":0,"cache_write_tokens":0}
+    }}});
+    let stream = |mut events: Vec<Value>| {
+        events.push(usage.clone());
+        Script::RawChunks(
+            events
+                .into_iter()
+                .map(|event| format!("data: {event}\n\n").into_bytes())
+                .collect(),
+        )
+    };
+    let provider = ProviderFixture::start(vec![
+        stream(vec![
+            json!({"type":"response.output_item.added","item":{"type":"function_call","id":"item_budget","call_id":"call_budget","name":"subagent"}}),
+            json!({"type":"response.function_call_arguments.delta","item_id":"item_budget","delta":r#"{"task":"Budget child"}"#}),
+            json!({"type":"response.function_call_arguments.done","item_id":"item_budget"}),
+        ]),
+        stream(vec![
+            json!({"type":"response.output_text.delta","delta":"Child answer."}),
+        ]),
+    ]);
+    let (_address, scenario) = Scenario::spawn(&root, provider.address);
+    let service = root.to_str().ok_or("fixture service path is not UTF-8")?;
+    let run = cli_continuity::cli(
+        &root,
+        &[
+            "run",
+            "--service",
+            service,
+            "--jsonl",
+            "--max-budget-usd",
+            "0.006",
+            "Budget parent",
+        ],
+    );
+    assert_ne!(run.code, Some(0));
+    let outcome: Value = serde_json::from_str(run.stdout.lines().next_back().ok_or(&*run.stderr)?)?;
+    assert_eq!(outcome["type"], "budget_exceeded", "{}", run.stderr);
+    assert!(outcome["message"].to_string().contains("$0.0088"));
+    let requests = locked(&provider.bodies);
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    let child = requests.get(1).ok_or("missing child request")?;
+    assert!(child.contains("Budget child"), "{child}");
+    drop(requests);
+    scenario.finish();
+    Ok(())
+}
+
 fn assert_child_and_parent_transcripts(address: SocketAddr, session_id: String) {
     // A CHILD SESSION EXISTS, AND IT RECORDS ITS PARENT. The tool did not
     // answer out of its own head: a real Session was minted, ran, and is

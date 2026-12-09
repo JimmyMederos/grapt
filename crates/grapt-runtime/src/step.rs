@@ -522,6 +522,7 @@ pub struct StepTerminalHandoff {
     event: grapt_types::EventId,
     created_ms: i64,
     writer: grapt_store::FencedWriter,
+    spend_budget: Option<crate::spend_budget::SpendBudget>,
 }
 
 impl StepTerminalHandoff {
@@ -536,7 +537,20 @@ impl StepTerminalHandoff {
             event,
             created_ms,
             writer,
+            spend_budget: None,
         }
+    }
+
+    pub(crate) fn with_spend_budget(
+        mut self,
+        budget: Option<crate::spend_budget::SpendBudget>,
+    ) -> Self {
+        self.spend_budget = budget;
+        self
+    }
+
+    pub(crate) fn spend_budget(&self) -> Option<&crate::spend_budget::SpendBudget> {
+        self.spend_budget.as_ref()
     }
 
     /// The chain's elected writer. Receipts reserve under it, so a chain

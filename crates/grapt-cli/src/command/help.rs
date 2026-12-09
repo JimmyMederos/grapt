@@ -173,7 +173,7 @@ Example (replace placeholder):
 const RUN: &str = "\
 usage: grapt run [<connection>] [session] [<message>... | --prompt <text> | --stdin] [options]
 
-Run one prompt noninteractively. Supply text or at least one --image.
+Run one prompt noninteractively. Supply text or at least one --file or --image.
 --max-steps <positive-integer> caps logical provider calls for this input.
 Retries share a Step; stricter runtime limits still apply. The cap persists with
 the prompt, includes tool continuations and joined steers, and preserves completed
@@ -217,7 +217,15 @@ Output (choose at most one; default is text):
   updates wait for completion or the run's terminal read.
 
 Other run options:
-  -i, --image <path>       Attach an image (repeatable, at most four).
+  -i, --image <path>       Attach an image.
+  -f, --file <path>        Attach UTF-8 text (up to 16 KiB per file) or an image.
+                           Repeat for up to four files and images combined.
+      --output-schema <path-or-json>
+                           Print the validated JSON alone. Omit --json and --jsonl.
+      --max-budget-usd <USD>
+                           Stop new provider calls once estimated cumulative spend
+                           reaches the limit. An in-flight call can cross it.
+                           Estimates use reported usage and bundled model prices.
   --ephemeral             Memory-only session/harness state; foreground headless only.
                           Requires --embedded --service <existing-provider-profile>
                           --product <binary> and a new session. No --project, fork,

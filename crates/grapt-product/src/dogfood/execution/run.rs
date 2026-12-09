@@ -5,7 +5,6 @@ impl LiveExecutor {
     pub async fn run(
         &self,
         session: SessionId,
-        _admission_seq: u64,
         principal: SealedPrincipal,
         agent: AgentId,
         startup: (
@@ -15,16 +14,16 @@ impl LiveExecutor {
             tokio::sync::watch::Receiver<bool>,
             MessageId,
             Option<super::super::native_notice_fence::ExternalNoticeFence>,
+            Option<grapt_runtime::SpendBudget>,
         ),
     ) -> Result<Option<WakeOutcome>, ExecutionRefusal> {
-        let (execution, started, wake, shutdown, input, external_notice) = startup;
+        let (execution, started, wake, shutdown, input, external_notice, inherited_spend) = startup;
         // A block before the acknowledgement happens before the input is
         // promoted: the prompt stays admitted and queued for the Session's
         // next turn, and the block is a not-run-yet notice, not a refused
         // prompt (the oracle keeps it pending too).
         let observed_start = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let mut wake_cancelled = wake.cancellation();
-        let restarting = wake.restarting();
+        let (mut wake_cancelled, restarting) = (wake.cancellation(), wake.restarting());
         let entered = async {
             let Some(mut wake) = wake
                 .enter(&session, &started, shutdown)
@@ -82,6 +81,7 @@ impl LiveExecutor {
                 workspace,
                 input.clone(),
                 external_notice,
+                inherited_spend,
             );
             let custody =
                 self.principals

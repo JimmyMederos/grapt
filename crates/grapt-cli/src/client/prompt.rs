@@ -6,6 +6,13 @@ use grapt_api::{PromptRequestDto, PromptResponseDto, PromptText};
 use grapt_client::contract::Operation;
 use grapt_schema::{Optional, OptionalNullable, Required};
 use grapt_types::SessionId;
+
+pub(crate) struct PromptOptions<'a> {
+    pub(crate) max_steps: Option<std::num::NonZeroU32>,
+    pub(crate) max_budget_usd: Option<grapt_types::UsdLimit>,
+    pub(crate) input_id: Option<&'a grapt_types::MessageId>,
+}
+
 impl ApiClient {
     pub async fn prompt(
         &self,
@@ -59,7 +66,33 @@ impl ApiClient {
         maximum: Option<std::num::NonZeroU32>,
         input_id: Option<&grapt_types::MessageId>,
     ) -> Result<PromptResponseDto, ApiClientError> {
-        if files.is_empty() && maximum.is_none() && input_id.is_none() {
+        self.prompt_with_options(
+            session,
+            text,
+            files,
+            PromptOptions {
+                max_steps: maximum,
+                max_budget_usd: None,
+                input_id,
+            },
+        )
+        .await
+    }
+
+    pub(crate) async fn prompt_with_options(
+        &self,
+        session: &SessionId,
+        text: String,
+        files: &[PromptInputFileAttachmentDto],
+        options: PromptOptions<'_>,
+    ) -> Result<PromptResponseDto, ApiClientError> {
+        let PromptOptions {
+            max_steps,
+            max_budget_usd,
+            input_id,
+        } = options;
+        if files.is_empty() && max_steps.is_none() && max_budget_usd.is_none() && input_id.is_none()
+        {
             return self.prompt(session, text).await;
         }
         if files.len() > 4 {
@@ -74,12 +107,11 @@ impl ApiClient {
         if !files.is_empty() {
             body["files"] = serde_json::json!(files);
         }
-        if let Some(maximum) = maximum {
-            if input_id.is_some() {
-                body["metadata"]["maxSteps"] = serde_json::json!(maximum.get());
-            } else {
-                body["metadata"] = serde_json::json!({"maxSteps":maximum.get()});
-            }
+        if let Some(maximum) = max_steps {
+            body["metadata"]["maxSteps"] = serde_json::json!(maximum.get());
+        }
+        if let Some(limit) = max_budget_usd {
+            body["maxBudgetUsd"] = serde_json::json!(limit.amount().amount());
         }
         let bytes = serde_json::to_vec(&body).map_err(|_| ApiClientError::Encode)?;
         grapt_api::u3a::decode_image_prompt(&bytes).map_err(|_| ApiClientError::PromptBound)?;

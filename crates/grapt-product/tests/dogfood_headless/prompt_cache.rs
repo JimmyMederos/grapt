@@ -351,31 +351,11 @@ fn turn_state_is_carried_between_user_turns_in_one_session(
     turn_state("openai-responses")
 }
 
-/// Pin the protocol and give the public API its own account-model inventory.
-fn configure_turn_state_route(root: &Path, family: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let path = root.join("grapt.jsonc");
-    let mut config: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
-    config["provider"]["protocol_family"] = family.into();
-    if family == "openai-responses" {
-        config["catalog"]["source"] = "models.dev-openai".into();
-        let path = root.join("model-catalog.json");
-        let mut catalog: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
-        catalog["openai"]["models"]["gpt-live"]["limit"]["context"] = 128_000.into();
-        fs::write(path, serde_json::to_vec(&catalog)?)?;
-        fs::write(
-            root.join("account-models.json"),
-            br#"{"data":[{"id":"gpt-live"}]}"#,
-        )?;
-    }
-    fs::write(path, serde_json::to_vec(&config)?)?;
-    Ok(())
-}
-
 fn turn_state(family: &str) -> Result<(), Box<dyn std::error::Error>> {
     let _journey = process_journey_custody();
     let root = root(&format!("prompt-cache-turn-state-{family}"));
     prepare(&root, 120_000);
-    configure_turn_state_route(&root, family)?;
+    configure_provider_route(&root, family)?;
     fs::write(root.join("a.txt"), "contents of a.txt\n")?;
     let arguments = serde_json::json!({"path": "a.txt"}).to_string();
     let read = format!(

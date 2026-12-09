@@ -1,13 +1,16 @@
 //! The one executable, run as a user runs it: helpers and `serve` before the
 //! command line, and every service a command starts hosted in its own
 //! process, which a second client still attaches to over loopback.
+#[path = "app/autonomous.rs"]
+mod autonomous;
+
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 const APP: &str = env!("CARGO_BIN_EXE_grapt");
 /// How long one command may take before the test calls it hung.

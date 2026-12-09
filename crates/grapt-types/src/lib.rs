@@ -140,7 +140,9 @@ pub use model::{
     ModelFamilyId, ModelId, ModelRef, ModelRegistry, ModelRouteId, ModelVariantId, ProviderId,
     ResolvedModelTarget, RoutingRequest,
 };
-pub use money::{MoneyError, MoneyUsd, NonFinite};
+pub use money::{
+    MoneyError, MoneyUsd, NonFinite, UsdLimit, USD_BUDGET_EXCEEDED, USD_BUDGET_UNVERIFIABLE,
+};
 pub use objective::{ObjectiveClaim, ObjectiveId, ObjectiveStatus, WorkBlockerId, WorkItemId};
 pub use operation::{
     AmbiguityEvidence, DeliveryClaimId, DeliveryState, OperationId, OperationKind,

@@ -122,6 +122,8 @@ pub enum CliCommand {
         /// Caller-owned identity for the initial prompt only.
         input_id: Option<MessageId>,
         images: Vec<PathBuf>,
+        files: Vec<PathBuf>,
+        output_schema: Option<String>,
         /// The run's Session title, when `--title` chose one.
         title: Option<String>,
         output: OutputMode,
@@ -130,6 +132,7 @@ pub enum CliCommand {
         reasoning_effort: Option<String>,
         selection: crate::StartupSelection,
         max_steps: Option<std::num::NonZeroU32>,
+        max_budget_usd: Option<grapt_types::UsdLimit>,
         /// Fork the selected Session and run in the child (`--fork`).
         fork: bool,
         /// Keep session and harness state in memory for this foreground run.
@@ -250,6 +253,8 @@ struct Parsed {
     prompt: Option<String>,
     input_id: Option<MessageId>,
     images: Vec<PathBuf>,
+    files: Vec<PathBuf>,
+    output_schema: Option<String>,
     /// The Session title (`--title`, run only).
     title: Option<String>,
     /// oracle-style message words (`run` only).
@@ -258,6 +263,7 @@ struct Parsed {
     reasoning_effort: Option<String>,
     selection: crate::StartupSelection,
     max_steps: Option<std::num::NonZeroU32>,
+    max_budget_usd: Option<grapt_types::UsdLimit>,
     worktree: Option<PathBuf>,
     preset: Option<&'static str>,
     session_mode: Option<grapt_types::SessionMode>,
@@ -346,7 +352,13 @@ impl Parsed {
                     "--input-id",
                 )?;
             }
-            "--image" | "-i" => self.read_image(arguments, index)?,
+            "--image" | "-i" => self.read_attachment(arguments, index, "--image")?,
+            "--file" | "-f" => self.read_attachment(arguments, index, "--file")?,
+            "--output-schema" => assign(
+                &mut self.output_schema,
+                string_value(arguments, index, "--output-schema")?,
+                "--output-schema",
+            )?,
             "--title" => assign(
                 &mut self.title,
                 string_value(arguments, index, "--title")?,
@@ -368,13 +380,8 @@ impl Parsed {
             "--agent" => self
                 .selection
                 .set_agent(&string_value(arguments, index, "--agent")?)?,
-            "--max-steps" => {
-                let value = string_value(arguments, index, "--max-steps")?;
-                let maximum = value
-                    .parse::<std::num::NonZeroU32>()
-                    .map_err(|_| CommandError::MaxSteps)?;
-                assign(&mut self.max_steps, maximum, "--max-steps")?;
-            }
+            "--max-steps" => self.read_max_steps(arguments, index)?,
+            "--max-budget-usd" => self.read_max_budget(arguments, index)?,
             "--worktree" => assign(
                 &mut self.worktree,
                 path_value(arguments, index, "--worktree")?,
@@ -419,13 +426,45 @@ impl Parsed {
         Ok(())
     }
 
-    fn read_image(&mut self, arguments: &[String], index: &mut usize) -> Result<(), CommandError> {
-        if self.images.len() == 4 {
-            return Err(CommandError::UnknownOption(
-                "at most four --image files".into(),
-            ));
+    fn read_max_steps(
+        &mut self,
+        arguments: &[String],
+        index: &mut usize,
+    ) -> Result<(), CommandError> {
+        let maximum = string_value(arguments, index, "--max-steps")?
+            .parse::<std::num::NonZeroU32>()
+            .map_err(|_| CommandError::MaxSteps)?;
+        assign(&mut self.max_steps, maximum, "--max-steps")
+    }
+
+    fn read_max_budget(
+        &mut self,
+        arguments: &[String],
+        index: &mut usize,
+    ) -> Result<(), CommandError> {
+        let limit = string_value(arguments, index, "--max-budget-usd")?
+            .parse()
+            .ok()
+            .and_then(grapt_types::UsdLimit::new)
+            .ok_or(CommandError::MaxBudgetUsd)?;
+        assign(&mut self.max_budget_usd, limit, "--max-budget-usd")
+    }
+
+    fn read_attachment(
+        &mut self,
+        arguments: &[String],
+        index: &mut usize,
+        option: &'static str,
+    ) -> Result<(), CommandError> {
+        if self.images.len() + self.files.len() >= 4 {
+            return Err(CommandError::AttachmentCount);
         }
-        self.images.push(path_value(arguments, index, "--image")?);
+        let path = path_value(arguments, index, option)?;
+        if option == "--image" {
+            self.images.push(path);
+        } else {
+            self.files.push(path);
+        }
         Ok(())
     }
 
@@ -434,12 +473,15 @@ impl Parsed {
         !self.message.is_empty()
             || self.input_id.is_some()
             || !self.images.is_empty()
+            || !self.files.is_empty()
+            || self.output_schema.is_some()
             || self.format.is_some()
             || self.title.is_some()
             || self.has(Flag::Thinking)
             || self.reasoning_effort.is_some()
             || !self.selection.is_empty()
             || self.max_steps.is_some()
+            || self.max_budget_usd.is_some()
             || self.has(Flag::Fork)
             || self.has(Flag::Ephemeral)
             || self.has(Flag::Background)
@@ -539,6 +581,16 @@ fn parse_run(arguments: &[String]) -> Result<CliCommand, CommandError> {
     if parsed.max_steps.is_some() && parsed.has(Flag::Resident) {
         return Err(CommandError::MaxSteps);
     }
+    if parsed.output_schema.is_some()
+        && (parsed.has(Flag::Background) || parsed.has(Flag::Resident))
+    {
+        return Err(CommandError::OutputSchemaTarget);
+    }
+    if parsed.max_budget_usd.is_some()
+        && (parsed.has(Flag::Background) || parsed.has(Flag::Resident))
+    {
+        return Err(CommandError::BudgetTarget);
+    }
     let words = message(&parsed.message);
     let prompt = match (
         parsed.prompt.as_ref(),
@@ -550,7 +602,9 @@ fn parse_run(arguments: &[String]) -> Result<CliCommand, CommandError> {
             PromptSource::Argument(value.clone())
         }
         (None, true, None) => PromptSource::Stdin,
-        (None, false, None) if !parsed.images.is_empty() => PromptSource::Argument(String::new()),
+        (None, false, None) if !parsed.images.is_empty() || !parsed.files.is_empty() => {
+            PromptSource::Argument(String::new())
+        }
         _ => return Err(CommandError::PromptSource),
     };
     // As the TypeScript `run` did (run.ts): a fork needs a Session to fork.
@@ -570,6 +624,9 @@ fn parse_run(arguments: &[String]) -> Result<CliCommand, CommandError> {
         return Err(CommandError::BackgroundTarget);
     }
     let output = run_output_mode(&parsed)?;
+    if parsed.output_schema.is_some() && output != OutputMode::Text {
+        return Err(CommandError::OutputSchemaFormat);
+    }
     if parsed.has(Flag::Resident) && (output != OutputMode::Jsonl || parsed.has(Flag::Background)) {
         return Err(CommandError::ResidentOutput);
     }
@@ -580,12 +637,15 @@ fn parse_run(arguments: &[String]) -> Result<CliCommand, CommandError> {
         prompt,
         input_id: parsed.input_id.clone(),
         images: parsed.images.clone(),
+        files: parsed.files.clone(),
+        output_schema: parsed.output_schema.clone(),
         title,
         output,
         reasoning: parsed.has(Flag::Thinking),
         reasoning_effort: parsed.reasoning_effort.clone(),
         selection: parsed.selection.clone(),
         max_steps: parsed.max_steps,
+        max_budget_usd: parsed.max_budget_usd,
         fork: parsed.has(Flag::Fork),
         ephemeral: parsed.has(Flag::Ephemeral),
         background: parsed.has(Flag::Background),

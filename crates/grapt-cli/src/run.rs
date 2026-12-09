@@ -54,6 +54,7 @@ use grapt_api::SessionMessagesResponseDto;
 
 const MAX_SSE_RECONNECTS: u8 = 8;
 const MAX_OBSERVED_SSE_EVENTS: u32 = 65_536;
+const MAX_STRUCTURED_OUTPUT_BYTES: usize = 256 * 1024;
 /// What a history walk found for a run's admitted prompt.
 enum RunRows {
     /// The prompt's own rows, newest-first.
@@ -157,6 +158,7 @@ pub struct Runner {
     reasoning_effort: Option<String>,
     selection: crate::StartupSelection,
     max_steps: Option<std::num::NonZeroU32>,
+    max_budget_usd: Option<grapt_types::UsdLimit>,
     fork: bool,
     worktree: Option<std::path::PathBuf>,
     preset: Option<&'static str>,
@@ -165,6 +167,7 @@ pub struct Runner {
     resident: bool,
     title: Option<String>,
     images: Vec<grapt_api::u3a::PromptInputFileAttachmentDto>,
+    output_schema: Option<std::sync::Arc<grapt_schema::JsonSchema>>,
 }
 impl std::fmt::Debug for Runner {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -183,6 +186,7 @@ impl Runner {
             reasoning_effort: None,
             selection: crate::StartupSelection::default(),
             max_steps: None,
+            max_budget_usd: None,
             fork: false,
             worktree: None,
             preset: None,
@@ -191,6 +195,7 @@ impl Runner {
             resident: false,
             title: None,
             images: Vec::new(),
+            output_schema: None,
         }
     }
 
@@ -199,6 +204,11 @@ impl Runner {
         images: Vec<grapt_api::u3a::PromptInputFileAttachmentDto>,
     ) -> Self {
         self.images = images;
+        self
+    }
+
+    pub(crate) fn with_output_schema(mut self, schema: Option<grapt_schema::JsonSchema>) -> Self {
+        self.output_schema = schema.map(std::sync::Arc::new);
         self
     }
 
@@ -267,6 +277,7 @@ impl Runner {
             reasoning_effort: self.reasoning_effort.clone(),
             selection: self.selection.clone(),
             max_steps: self.max_steps,
+            max_budget_usd: self.max_budget_usd,
             fork: self.fork,
             worktree: self.worktree.clone(),
             preset: self.preset,
@@ -275,6 +286,7 @@ impl Runner {
             resident: self.resident,
             title: self.title.clone(),
             images: self.images.clone(),
+            output_schema: self.output_schema.clone(),
         }
     }
 
@@ -345,8 +357,25 @@ impl Runner {
                 true,
             )
             .await?;
-        if let Some(failure) = execution_failure(&run) {
-            return Err(RunError::Execution(failure));
+        let run = if self.output_schema.is_some() || self.max_budget_usd.is_some() {
+            // A later admitted user input owns its own answer, even if it
+            // settles before the watcher can read this turn's durable rows.
+            run.rsplit(|row| matches!(row, SessionMessageInfoDto::User(_)))
+                .next()
+                .unwrap_or_default()
+        } else {
+            &run
+        };
+        if let Some(failure) = execution_failure(run) {
+            return Err(RunError::from_execution(failure));
+        }
+        if let Some(schema) = &self.output_schema {
+            let answer =
+                crate::render::final_answer(run).ok_or(RunError::MissingStructuredOutput)?;
+            let value = schema
+                .validate(answer.as_bytes(), MAX_STRUCTURED_OUTPUT_BYTES)
+                .map_err(RunError::OutputSchema)?;
+            output.text(&value.to_string())?;
         }
         let receipt = RunReceipt {
             schema: "grapt.cli.run-receipt.v1",
@@ -481,7 +510,7 @@ impl Runner {
         let messages = self.client.messages(session).await?;
         let canonical = serde_json::to_vec(&messages).map_err(|_| ApiClientError::Encode)?;
         let changed = last.as_ref() != Some(&canonical);
-        let text = matches!(output.mode(), OutputMode::Text);
+        let text = self.output_schema.is_none() && matches!(output.mode(), OutputMode::Text);
         if changed {
             if matches!(output.mode(), OutputMode::Json) {
                 output.machine(&messages)?;

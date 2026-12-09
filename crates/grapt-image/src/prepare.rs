@@ -2,7 +2,7 @@
 //! Modified by Grapt: decode, pixel and encoded-output bounds; no shared cache.
 //! PNG/JPEG quality selection also.
 //! Copyright 2023-2026 SpaceXAI. Apache-2.0.
-use crate::{validation, Detail, ImageError, ImageMedia, PREPARED_BYTES};
+use crate::{validation, Detail, ImageError, ImageMedia, PREPARED_BYTES, SOURCE_BYTES};
 use ::image::{DynamicImage, GenericImageView, ImageDecoder, ImageFormat, ImageReader};
 use std::io::Cursor;
 
@@ -23,7 +23,7 @@ pub(crate) fn prepare_with_transparency(
     detail: Detail,
     source_transparency: bool,
 ) -> Result<PreparedImage, ImageError> {
-    if bytes.len() > 16 * 1024 * 1024 {
+    if bytes.len() > SOURCE_BYTES {
         return Err(ImageError::SourceBound);
     }
     let format = ::image::guess_format(&bytes).map_err(ImageError::UnknownFormat)?;

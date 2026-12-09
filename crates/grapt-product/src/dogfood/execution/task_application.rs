@@ -81,12 +81,9 @@ impl LiveApplication {
     /// own task: the mail wake only announces mail, so it never goes on to
     /// take ordinary queued work, which keeps its own wake owner.
     async fn begin_task_drain(&self, session: &SessionId) -> Result<TaskDrain, CoordinatorError> {
-        let (child, trigger) = (
-            session.clone(),
-            self.principals
-                .get(session)
-                .map(|principal| principal.input),
-        );
+        let child = session.clone();
+        let principal = self.principals.get(session);
+        let trigger = principal.as_ref().map(|principal| principal.input.clone());
         let started_by = trigger.clone();
         let single_task = self
             .runtime
@@ -115,14 +112,15 @@ impl LiveApplication {
             })
             .transpose()?;
         Ok(TaskDrain {
-            runtime: self.runtime.begin_drain(session).await?,
+            runtime: self.runtime.begin_drain(session).await?.with_spend_scope(
+                principal
+                    .as_ref()
+                    .map(|principal| principal.spend_scope.clone()),
+            ),
             task,
             trigger,
             promoted: false,
-            external_notice: self
-                .principals
-                .get(session)
-                .and_then(|principal| principal.external_notice),
+            external_notice: principal.and_then(|principal| principal.external_notice),
         })
     }
 

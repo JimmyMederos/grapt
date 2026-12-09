@@ -98,6 +98,10 @@ impl ServerApplication {
         })?;
         let execution = self.mint_execution().map_err(unavailable)?;
         let (ended, closed) = tokio::sync::oneshot::channel();
+        let execution = RequestedExecution {
+            id: execution,
+            inherited_spend: None,
+        };
         let owned = (reservation, wake, Some(execution), None);
         let started = self
             .schedule_admitted_with(

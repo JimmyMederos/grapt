@@ -59,22 +59,30 @@ fn inspect(manifest: &Value, root: &Value) -> Result<usize, String> {
 }
 
 #[test]
-fn schema_dependency_is_product_only_exact_and_offline() -> Result<(), Box<dyn std::error::Error>> {
-    let member = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let (root_path, root) = workspace_manifest(member);
-    let product = parse(&std::fs::read_to_string(member.join("Cargo.toml"))?);
-    assert!(inspect(&product, &root)? > 0);
+fn schema_dependency_is_schema_only_exact_and_offline() -> Result<(), Box<dyn std::error::Error>> {
+    let (root_path, root) = workspace_manifest(Path::new(env!("CARGO_MANIFEST_DIR")));
     let directory = root_path.parent().ok_or("workspace parent")?;
-    for leaf in ["grapt-tools", "grapt-mcp"] {
+    let members = root["workspace"]["members"]
+        .as_array()
+        .ok_or("workspace members absent")?;
+    let mut holders = 0;
+    for member in members {
+        let member = member.as_str().ok_or("workspace member path invalid")?;
         let manifest = parse(&std::fs::read_to_string(
-            directory.join("crates").join(leaf).join("Cargo.toml"),
+            directory.join(member).join("Cargo.toml"),
         )?);
+        let name = manifest["package"]["name"]
+            .as_str()
+            .ok_or("member name absent")?;
+        let count = inspect(&manifest, &root)?;
         assert_eq!(
-            inspect(&manifest, &root)?,
-            0,
-            "{leaf} must not acquire this dependency"
+            count,
+            usize::from(name == "grapt-schema"),
+            "{name} jsonschema posture"
         );
+        holders += count;
     }
+    assert_eq!(holders, 1, "workspace must have one jsonschema holder");
     Ok(())
 }
 

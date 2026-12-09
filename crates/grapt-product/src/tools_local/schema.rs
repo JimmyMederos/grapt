@@ -5,7 +5,6 @@ use serde_json::Value;
 const NODES: usize = 4096;
 const DEPTH: usize = 32;
 const WORK: usize = 1_048_576;
-const REGEX_BYTES: usize = 64 * 1024;
 const PATTERNS: usize = 16;
 
 pub(crate) fn validate(schema: &str, input: &[u8]) -> Result<(), &'static str> {
@@ -31,14 +30,7 @@ pub(crate) fn validate(schema: &str, input: &[u8]) -> Result<(), &'static str> {
     {
         return Err("schema validation work bound exceeded");
     }
-    let validator = jsonschema::options()
-        .offline()
-        .with_pattern_options(
-            jsonschema::PatternOptions::regex()
-                .size_limit(REGEX_BYTES)
-                .dfa_size_limit(REGEX_BYTES),
-        )
-        .build(&schema)
+    let validator = grapt_schema::compile_offline(&schema)
         .map_err(|_| "tool schema is unsupported or invalid")?;
     if validator.is_valid(&input) {
         Ok(())

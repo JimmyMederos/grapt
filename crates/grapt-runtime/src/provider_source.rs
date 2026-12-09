@@ -305,6 +305,11 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
             Err(refusal) => return AttemptPreparation::refused(refusal),
         };
 
+        let spend = match self.admit_spend(&planned) {
+            Ok(spend) => spend,
+            Err(refusal) => return AttemptPreparation::refused(refusal),
+        };
+
         // 3. Mint the attempt identity from the injected authority.
         let token = self.ids.mint();
         let Some(attempt) = PhysicalAttemptId::new(token.as_str()) else {
@@ -382,10 +387,25 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
         let observed_attempt = attempt.clone();
         let unopened = UnopenedAttempt::new(attempt.clone(), move || {
             let mut reader = ProviderStreamReader::new(reader);
+            reader.spend = spend;
             reader.error_observer = observer.map(|observer| (observer, observed_attempt));
             reader
         });
         AttemptPreparation::reserved(unopened, ReservedAttemptAdmission::new(attempt))
+    }
+
+    fn admit_spend(
+        &self,
+        planned: &PlannedAttempt,
+    ) -> Result<Option<crate::spend_budget::ProviderCallSpend>, AttemptAdmissionRefusal> {
+        self.terminal
+            .as_ref()
+            .and_then(StepTerminalHandoff::spend_budget)
+            .map(|budget| budget.attempt(planned.authority.model(), planned.request.family()))
+            .transpose()
+            .map_err(|error| AttemptAdmissionRefusal::PlanRefused {
+                detail: error.to_string(),
+            })
     }
 
     /// The terminal coordinates of `step`'s handoff, refused when the handoff
@@ -717,6 +737,7 @@ pub struct ProviderStreamReader {
     activity: Option<grapt_provider::ProviderActivityObserver>,
     error_observer: Option<(Arc<dyn ProviderErrorObserver>, PhysicalAttemptId)>,
     opening_decided: bool,
+    spend: Option<crate::spend_budget::ProviderCallSpend>,
 }
 
 impl ProviderStreamReader {
@@ -726,6 +747,7 @@ impl ProviderStreamReader {
             activity: None,
             error_observer: None,
             opening_decided: false,
+            spend: None,
         }
     }
 }
@@ -737,10 +759,18 @@ impl ProviderReader for ProviderStreamReader {
 
     async fn next(&mut self) -> Option<AttemptFragment> {
         loop {
+            if let Some(spend) = &mut self.spend {
+                spend.started();
+            }
             let fragment = self
                 .inner
                 .next_fragment_observing(self.activity.as_ref())
                 .await;
+            if let Some(AttemptFragment::ProviderTerminal { usage, .. }) = &fragment {
+                if let Some(spend) = self.spend.take() {
+                    spend.finish(usage.as_ref());
+                }
+            }
             if let Some(detail) = self.inner.take_error_detail() {
                 if let Some((observer, attempt)) = &self.error_observer {
                     observer.observe(attempt.clone(), detail).await;

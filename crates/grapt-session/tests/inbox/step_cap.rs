@@ -29,6 +29,7 @@ fn step_cap_commits_with_the_prompt_survives_restart_and_cannot_be_erased_by_ret
         images: &images,
         origin: grapt_session::inbox::UserInputOrigin::SeatStartup,
         max_steps: NonZeroU32::new(2),
+        max_budget_usd: None,
     };
     let mut inbox = Inbox::new(EventStore::open(&path, "step-cap")?)?;
     assert!(

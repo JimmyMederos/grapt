@@ -21,8 +21,9 @@ pub fn parse_early(arguments: &[String]) -> Option<Result<CliCommand, CommandErr
             }
             "--service" | "--product" | "--remote" | "--credential" | "--session" | "-s"
             | "--project" | "--prompt" | "--title" | "--format" | "--reasoning-effort"
-            | "--mode" | "--model" | "-m" | "--agent" | "--max-steps" | "--worktree"
-            | "--profile" | "--setup" | "--image" | "-i" => {
+            | "--mode" | "--model" | "-m" | "--agent" | "--max-steps" | "--max-budget-usd"
+            | "--worktree" | "--profile" | "--setup" | "--image" | "-i" | "--file" | "-f"
+            | "--output-schema" => {
                 let _value = values.next();
             }
             _ => {}
