@@ -12,7 +12,7 @@ use grapt_store::{OsRandomIds, SystemClock};
 use grapt_types::{DeterministicAuthorities, SessionId, ToolCallId};
 
 mod command;
-pub(in crate::dogfood) use command::ConfiguredCommand;
+pub(in crate::dogfood) use command::{CommandError, ConfiguredCommand};
 mod config;
 mod decision;
 pub(in crate::dogfood) mod helper;

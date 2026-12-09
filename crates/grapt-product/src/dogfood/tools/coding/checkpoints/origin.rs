@@ -1,4 +1,5 @@
 //! Retain the foundation's independent capture coordinates with patch receipts.
+use super::FileUndoError;
 #[cfg(test)]
 use crate::checkpoint::WorkspaceObservation;
 use grapt_types::{
@@ -28,7 +29,7 @@ impl Origin {
             baseline: observation.baseline().clone(),
         }
     }
-    pub fn encode(&self) -> Result<Value, String> {
+    pub fn encode(&self) -> Result<Value, FileUndoError> {
         let worktree = match &self.worktree {
             WorktreeIdentity::Plain { root } => json!({"kind":"plain","root":canonical(root)?}),
             WorktreeIdentity::Git {
@@ -45,35 +46,31 @@ impl Origin {
                 let branch = match branch {
                     BranchState::Detached => json!({"kind":"detached"}),
                     BranchState::Symbolic(name) => json!({"kind":"symbolic","name":name.as_str()}),
-                    _ => {
-                        return Err(
-                            "checkpoint origin does not pin an exact Git branch state".into()
-                        )
-                    }
+                    _ => return Err(FileUndoError::InexactGitBranch),
                 };
                 json!({"kind":"git","head":head.as_str(),"branch":branch})
             }
-            _ => return Err("checkpoint origin does not pin a readable baseline".into()),
+            _ => return Err(FileUndoError::UnreadableBaseline),
         };
         Ok(json!({"worktree":worktree,"baseline":baseline}))
     }
-    pub fn decode(value: &Value) -> Result<Self, String> {
+    pub fn decode(value: &Value) -> Result<Self, FileUndoError> {
         let object = value
             .as_object()
             .filter(|value| value.len() == 2)
-            .ok_or("invalid checkpoint origin")?;
+            .ok_or(FileUndoError::InvalidOriginShape)?;
         let worktree = object
             .get("worktree")
             .and_then(Value::as_object)
-            .ok_or("missing worktree origin")?;
-        let path = |key: &str| -> Result<PathIdentity, String> {
+            .ok_or(FileUndoError::MissingWorktreeOrigin)?;
+        let path = |key: &str| -> Result<PathIdentity, FileUndoError> {
             let path = worktree
                 .get(key)
                 .and_then(Value::as_str)
                 .filter(|value| value.len() <= 4096)
-                .ok_or("invalid checkpoint origin path")?;
+                .ok_or(FileUndoError::InvalidOriginPath)?;
             if !Path::new(path).is_absolute() {
-                return Err("checkpoint origin path is not absolute".into());
+                return Err(FileUndoError::RelativeOriginPath);
             }
             Ok(PathIdentity::canonical(path))
         };
@@ -86,12 +83,12 @@ impl Origin {
                 common_dir: path("commonDir")?,
                 git_dir: path("gitDir")?,
             },
-            _ => return Err("invalid checkpoint worktree origin".into()),
+            _ => return Err(FileUndoError::InvalidWorktreeOrigin),
         };
         let baseline = object
             .get("baseline")
             .and_then(Value::as_object)
-            .ok_or("missing baseline origin")?;
+            .ok_or(FileUndoError::MissingBaselineOrigin)?;
         let baseline = match baseline.get("kind").and_then(Value::as_str) {
             Some("plain")
                 if baseline.len() == 1 && matches!(worktree, WorktreeIdentity::Plain { .. }) =>
@@ -105,11 +102,11 @@ impl Origin {
                     .get("head")
                     .and_then(Value::as_str)
                     .and_then(GitCommitId::new)
-                    .ok_or("invalid checkpoint Git commit")?;
+                    .ok_or(FileUndoError::InvalidOriginCommit)?;
                 let branch = baseline
                     .get("branch")
                     .and_then(Value::as_object)
-                    .ok_or("invalid checkpoint branch")?;
+                    .ok_or(FileUndoError::InvalidOriginBranchShape)?;
                 let branch = match branch.get("kind").and_then(Value::as_str) {
                     Some("detached") if branch.len() == 1 => BranchState::Detached,
                     Some("symbolic") if branch.len() == 2 => BranchState::Symbolic(
@@ -118,21 +115,20 @@ impl Origin {
                             .and_then(Value::as_str)
                             .filter(|value| value.len() <= 4096)
                             .and_then(BranchName::new)
-                            .ok_or("invalid checkpoint branch name")?,
+                            .ok_or(FileUndoError::InvalidOriginBranchName)?,
                     ),
-                    _ => return Err("invalid checkpoint branch origin".into()),
+                    _ => return Err(FileUndoError::InvalidBranchOrigin),
                 };
                 VcsBaseline::Git { head, branch }
             }
-            _ => return Err("invalid checkpoint baseline origin".into()),
+            _ => return Err(FileUndoError::InvalidBaselineOrigin),
         };
         Ok(Self { worktree, baseline })
     }
 }
 
-fn canonical(path: &PathIdentity) -> Result<&str, &'static str> {
-    path.as_canonical()
-        .ok_or("checkpoint origin is not canonical")
+fn canonical(path: &PathIdentity) -> Result<&str, FileUndoError> {
+    path.as_canonical().ok_or(FileUndoError::OriginNotCanonical)
 }
 
 #[cfg(test)]

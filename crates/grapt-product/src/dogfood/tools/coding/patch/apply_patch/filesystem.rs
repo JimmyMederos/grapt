@@ -26,9 +26,9 @@ impl<'a> Planner<'a> {
         self.steps
     }
 
-    fn location(&self, requested: &str) -> Result<(PathBuf, Vec<PathBuf>), String> {
+    fn location(&self, requested: &str) -> Result<(PathBuf, Vec<PathBuf>), PatchError> {
         let relative = self.requested_relative(requested)?;
-        let parent = relative.parent().ok_or("patch path has no parent")?;
+        let parent = relative.parent().ok_or(PatchError::PathWithoutParent)?;
         let (mut current, mut missing) = self.walk_parent(parent)?;
         let planned_parent = self
             .directories
@@ -39,22 +39,22 @@ impl<'a> Planner<'a> {
             // directories below it, so a short-name or case alias of protected
             // metadata is checked under its real name.
             let existing = match missing.first() {
-                Some(first) => first.parent().ok_or("patch parent has no parent")?,
+                Some(first) => first.parent().ok_or(PatchError::ParentWithoutParent)?,
                 None => current.as_path(),
             }
             .to_path_buf();
             let relative = existing
                 .strip_prefix(self.root)
-                .map_err(|_| "patch parent escaped workspace")?;
-            let resolved = resolve_existing(
+                .map_err(|_| PatchError::ParentEscaped)?;
+            let resolved = crate::dogfood::tools::paths::resolve_existing_typed(
                 self.root,
-                relative.to_str().ok_or("patch parent is not UTF-8")?,
+                relative.to_str().ok_or(PatchError::ParentNotUtf8)?,
                 true,
             )?;
             let respell = |path: &Path| {
                 path.strip_prefix(&existing)
                     .map(|tail| resolved.join(tail))
-                    .map_err(|_| "patch parent escaped workspace".to_owned())
+                    .map_err(|_| PatchError::ParentEscaped)
             };
             current = respell(&current)?;
             missing = missing
@@ -62,7 +62,11 @@ impl<'a> Planner<'a> {
                 .map(|path| respell(path))
                 .collect::<Result<_, _>>()?;
         }
-        let target = current.join(relative.file_name().ok_or("patch path has no filename")?);
+        let target = current.join(
+            relative
+                .file_name()
+                .ok_or(PatchError::PathWithoutFilename)?,
+        );
         if let Some((known, _)) = self
             .files
             .iter()
@@ -76,9 +80,9 @@ impl<'a> Planner<'a> {
 
     /// The requested path as normal workspace-relative components, refusing
     /// oversized, filename-less and protected control-metadata paths.
-    fn requested_relative(&self, requested: &str) -> Result<PathBuf, String> {
+    fn requested_relative(&self, requested: &str) -> Result<PathBuf, PatchError> {
         if requested.len() > 256 {
-            return Err("patch path exceeds 256 bytes".into());
+            return Err(PatchError::PathBound);
         }
         let relative = relative_path(self.root, requested)?;
         let relative: PathBuf = relative
@@ -86,9 +90,12 @@ impl<'a> Planner<'a> {
             .filter(|part| matches!(part, Component::Normal(_)))
             .collect();
         if relative.file_name().is_none() {
-            return Err("patch path has no filename".into());
+            return Err(PatchError::PathWithoutFilename);
         }
-        let first = relative.components().next().ok_or("patch path is empty")?;
+        let first = relative
+            .components()
+            .next()
+            .ok_or(PatchError::PathWithoutComponents)?;
         let top = path_text(&self.root.join(first));
         if crate::dogfood::tools::paths::profile_path(&relative)
             || crate::dogfood::tools::paths::instruction_path(&relative)
@@ -98,7 +105,7 @@ impl<'a> Planner<'a> {
                     .is_some_and(|path| grapt_types::path::same_spelling(path, &top))
             })
         {
-            return Err("tool path names protected control metadata".into());
+            return Err(PatchError::ProtectedMetadata);
         }
         Ok(relative)
     }
@@ -106,7 +113,7 @@ impl<'a> Planner<'a> {
     /// Walk the parent's components through planned directories, planned
     /// files and the filesystem, returning the reached path and every
     /// directory the patch must still create.
-    fn walk_parent(&self, parent: &Path) -> Result<(PathBuf, Vec<PathBuf>), String> {
+    fn walk_parent(&self, parent: &Path) -> Result<(PathBuf, Vec<PathBuf>), PatchError> {
         let mut current = self.root.to_path_buf();
         let mut missing = Vec::new();
         for part in parent.components() {
@@ -127,7 +134,7 @@ impl<'a> Planner<'a> {
                 current = known.clone();
             }
             match cached.map(|(_, bytes)| bytes) {
-                Some(Some(_)) => return Err("patch parent is a file".into()),
+                Some(Some(_)) => return Err(PatchError::PlannedParentIsFile),
                 Some(None) => {
                     missing.push(current.clone());
                     continue;
@@ -136,11 +143,11 @@ impl<'a> Planner<'a> {
             }
             match std::fs::symlink_metadata(&current) {
                 Ok(metadata) if metadata.is_dir() && !is_link(&metadata) => {}
-                Ok(_) => return Err("patch parent is not an unlinked directory".into()),
+                Ok(_) => return Err(PatchError::ParentNotUnlinkedDirectory),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                     missing.push(current.clone())
                 }
-                Err(error) => return Err(format!("patch parent metadata unreadable: {error}")),
+                Err(error) => return Err(PatchError::ParentMetadata(error)),
             }
         }
         Ok((current, missing))
@@ -148,33 +155,35 @@ impl<'a> Planner<'a> {
 
     /// Resolve an unplanned target against the filesystem. A parent the patch
     /// creates or plans makes a not-a-directory answer an absent target.
-    fn existing_target(&self, target: PathBuf, parent_pending: bool) -> Result<PathBuf, String> {
+    fn existing_target(
+        &self,
+        target: PathBuf,
+        parent_pending: bool,
+    ) -> Result<PathBuf, PatchError> {
         match std::fs::symlink_metadata(&target) {
             Ok(metadata) if metadata.is_file() && !is_link(&metadata) => {
                 let requested = target
                     .strip_prefix(self.root)
-                    .map_err(|_| "patch target escaped workspace")?;
-                resolve_existing(
+                    .map_err(|_| PatchError::TargetEscaped)?;
+                Ok(crate::dogfood::tools::paths::resolve_existing_typed(
                     self.root,
-                    requested.to_str().ok_or("patch path is not UTF-8")?,
+                    requested.to_str().ok_or(PatchError::PathNotUtf8)?,
                     true,
-                )
+                )?)
             }
-            Ok(metadata) if is_link(&metadata) => {
-                Err("patch target is a symlink or reparse point".into())
-            }
+            Ok(metadata) if is_link(&metadata) => Err(PatchError::TargetLink),
             Ok(_) => Ok(target),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(target),
             Err(error) if error.kind() == std::io::ErrorKind::NotADirectory && parent_pending => {
                 Ok(target)
             }
-            Err(error) => Err(format!("patch target metadata unreadable: {error}")),
+            Err(error) => Err(PatchError::TargetMetadata(error)),
         }
     }
 
-    fn file(&mut self, path: &Path, parent_absent: bool) -> Result<Option<Vec<u8>>, String> {
+    fn file(&mut self, path: &Path, parent_absent: bool) -> Result<Option<Vec<u8>>, PatchError> {
         if self.directories.contains(path) {
-            return Err("patch target is a directory".into());
+            return Err(PatchError::TargetPlannedDirectory);
         }
         if let Some(bytes) = self.files.get(path) {
             return Ok(bytes.clone());
@@ -194,46 +203,46 @@ impl<'a> Planner<'a> {
                     }
                     let relative = path
                         .strip_prefix(self.root)
-                        .map_err(|_| "patch source escaped workspace")?;
+                        .map_err(|_| PatchError::SourceEscaped)?;
                     Some(
                         source_content(
                             self.root,
-                            relative.to_str().ok_or("patch path is not UTF-8")?,
+                            relative.to_str().ok_or(PatchError::PathNotUtf8)?,
                         )?
                         .1,
                     )
                 }
-                Ok(_) => return Err("patch target must be a regular unlinked file".into()),
+                Ok(_) => return Err(PatchError::TargetNotRegularUnlinked),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                Err(error) => return Err(format!("patch target metadata unreadable: {error}")),
+                Err(error) => return Err(PatchError::TargetMetadata(error)),
             }
         };
         self.files.insert(path.to_path_buf(), bytes.clone());
         Ok(bytes)
     }
 
-    fn parents(&mut self, missing: Vec<PathBuf>) -> Result<(), String> {
+    fn parents(&mut self, missing: Vec<PathBuf>) -> Result<(), PatchError> {
         for path in missing {
             if self.directories.insert(path.clone()) {
                 if self.directories.len() > 64 {
-                    return Err("patch exceeds 64 new parent directories".into());
+                    return Err(PatchError::NewDirectoryBound);
                 }
                 self.steps.push(PatchStep::MakeDirectory { path });
             }
         }
         Ok(())
     }
-    pub(super) fn source(&mut self, requested: &str) -> Result<(PathBuf, Vec<u8>), String> {
+    pub(super) fn source(&mut self, requested: &str) -> Result<(PathBuf, Vec<u8>), PatchError> {
         let (path, missing) = self.location(requested)?;
         let bytes = self
             .file(&path, !missing.is_empty())?
-            .ok_or_else(|| format!("patch source {requested} does not exist"))?;
+            .ok_or_else(|| PatchError::TextSourceMissing(requested.into()))?;
         Ok((path, bytes))
     }
-    pub(super) fn add(&mut self, requested: &str, content: String) -> Result<(), String> {
+    pub(super) fn add(&mut self, requested: &str, content: String) -> Result<(), PatchError> {
         self.write(requested, content, true)
     }
-    pub(super) fn update(&mut self, requested: &str, content: String) -> Result<(), String> {
+    pub(super) fn update(&mut self, requested: &str, content: String) -> Result<(), PatchError> {
         self.write(requested, content, false)
     }
     fn write(
@@ -241,14 +250,14 @@ impl<'a> Planner<'a> {
         requested: &str,
         content: String,
         replace_existing: bool,
-    ) -> Result<(), String> {
+    ) -> Result<(), PatchError> {
         if content.len() as u64 > FILE_EFFECT_MAX_BYTES {
-            return Err("patched file exceeds 1 MiB".into());
+            return Err(PatchError::PatchedFileBound);
         }
         let (path, missing) = self.location(requested)?;
         let before = self.file(&path, !missing.is_empty())?;
         if before.is_some() && self.read_only.contains(&path) {
-            return Err("patch overwrite refuses a read-only file".into());
+            return Err(PatchError::ReadOnlyOverwrite);
         }
         self.parents(missing)?;
         self.steps.push(PatchStep::TextPatchWrite {
@@ -260,7 +269,7 @@ impl<'a> Planner<'a> {
         self.files.insert(path, Some(content.into_bytes()));
         Ok(())
     }
-    pub(super) fn delete(&mut self, requested: &str) -> Result<(), String> {
+    pub(super) fn delete(&mut self, requested: &str) -> Result<(), PatchError> {
         let (path, bytes) = self.source(requested)?;
         self.steps.push(PatchStep::Delete {
             path: path.clone(),
@@ -276,14 +285,14 @@ impl<'a> Planner<'a> {
         before: &[u8],
         requested: &str,
         content: String,
-    ) -> Result<(), String> {
+    ) -> Result<(), PatchError> {
         let (to, missing) = self.location(requested)?;
         if from == to {
             return self.update(requested, content);
         }
         let destination = self.file(&to, !missing.is_empty())?;
         if destination.is_some() && self.read_only.contains(&to) {
-            return Err("patch overwrite refuses a read-only file".into());
+            return Err(PatchError::ReadOnlyOverwrite);
         }
         self.parents(missing)?;
         self.steps.push(PatchStep::TextPatchMove {
@@ -305,12 +314,11 @@ pub(in crate::dogfood::tools::coding::patch) fn apply(
     step: &PatchStep,
     index: usize,
     progress: &mut Progress,
-) -> Result<(), String> {
+) -> Result<(), PatchError> {
     match step {
         PatchStep::MakeDirectory { path } => {
             recheck_parent(root, path)?;
-            std::fs::create_dir(path)
-                .map_err(|error| format!("patch parent creation refused: {error}"))
+            std::fs::create_dir(path).map_err(PatchError::ParentCreate)
         }
         PatchStep::TextPatchWrite {
             path,
@@ -328,7 +336,10 @@ pub(in crate::dogfood::tools::coding::patch) fn apply(
         PatchStep::TextPatchMove { .. } => move_effect(root, step, index, progress, |path| {
             std::fs::remove_file(path)
         }),
-        _ => Err("patch executor received a non-text-patch step".into()),
+        PatchStep::Create { .. }
+        | PatchStep::Update { .. }
+        | PatchStep::Delete { .. }
+        | PatchStep::Rename { .. } => Err(PatchError::NonTextPatchStep),
     }
 }
 /// The remove seam lets the failure witness exercise a real destination write.
@@ -338,7 +349,7 @@ pub(super) fn move_effect(
     index: usize,
     progress: &mut Progress,
     remove: impl FnOnce(&Path) -> std::io::Result<()>,
-) -> Result<(), String> {
+) -> Result<(), PatchError> {
     let PatchStep::TextPatchMove {
         from,
         to,
@@ -347,7 +358,7 @@ pub(super) fn move_effect(
         content,
     } = step
     else {
-        return Err("patch move executor received a non-move step".into());
+        return Err(PatchError::NonMoveStep);
     };
     recheck_source(root, from, before_sha256)?;
     write(
@@ -360,13 +371,11 @@ pub(super) fn move_effect(
     )?;
     progress.written.push(to.clone());
     recheck_source(root, from, before_sha256)
-        .and_then(|()| remove(from).map_err(|error| error.to_string()))
-        .map_err(|error| {
-            format!(
-                "move destination {} was written; source {} could not be removed: {error}",
-                to.display(),
-                from.display()
-            )
+        .and_then(|()| remove(from).map_err(PatchError::Io))
+        .map_err(|source| PatchError::MoveSourceRemoval {
+            from: from.clone(),
+            to: to.clone(),
+            source: Box::new(source),
         })
 }
 fn same_path(left: &Path, right: &Path) -> bool {
@@ -380,7 +389,7 @@ fn write(
     content: &str,
     index: usize,
     progress: &mut Progress,
-) -> Result<(), String> {
+) -> Result<(), PatchError> {
     if let Some(hash) = before {
         recheck_source(root, path, hash)?;
         writable(path)?;
@@ -398,24 +407,22 @@ fn write(
             .write(true)
             .create_new(true)
             .open(path)
-            .map_err(|error| format!("patch creation refused: {error}"))?;
+            .map_err(PatchError::TextCreate)?;
         progress.uncertain = true;
         #[cfg(test)]
         super::super::injected_create_fault()?;
         file.write_all(content.as_bytes())
             .and_then(|()| file.sync_all())
-            .map_err(|error| format!("patch creation may be incomplete: {error}"))?;
+            .map_err(PatchError::IncompleteTextCreate)?;
         progress.uncertain = false;
         Ok(())
     }
 }
 
-fn writable(path: &Path) -> Result<(), String> {
+fn writable(path: &Path) -> Result<(), PatchError> {
     match std::fs::metadata(path) {
-        Ok(metadata) if metadata.permissions().readonly() => {
-            Err("patch overwrite refuses a read-only file".into())
-        }
+        Ok(metadata) if metadata.permissions().readonly() => Err(PatchError::ReadOnlyOverwrite),
         Ok(_) => Ok(()),
-        Err(error) => Err(format!("patch overwrite metadata unreadable: {error}")),
+        Err(error) => Err(PatchError::OverwriteMetadata(error)),
     }
 }

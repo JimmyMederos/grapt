@@ -8,7 +8,7 @@ pub(in crate::dogfood::tools) struct PlannedFile {
 }
 
 pub(in crate::dogfood::tools) struct FileExecution {
-    pub output: Result<Vec<u8>, String>,
+    pub output: Result<Vec<u8>, PatchError>,
     pub applied: Vec<PathBuf>,
     pub applied_modes: BTreeMap<PathBuf, u32>,
     pub applied_steps: usize,
@@ -67,19 +67,19 @@ pub(in crate::dogfood::tools) fn planned_files(
     root: &Path,
     expected: &PatchPlan,
     input: &BoundedToolInput,
-) -> Result<PlannedSteps, String> {
+) -> Result<PlannedSteps, PatchError> {
     let fresh = replan(root, expected, input)?;
     planned_images(root, &fresh)
 }
 
-pub(super) fn planned_images(root: &Path, fresh: &PatchPlan) -> Result<PlannedSteps, String> {
+pub(super) fn planned_images(root: &Path, fresh: &PatchPlan) -> Result<PlannedSteps, PatchError> {
     let file = |path: &Path, content: Option<Vec<u8>>| {
         path.strip_prefix(root)
             .map(|path| PlannedFile {
                 path: path.to_path_buf(),
                 content,
             })
-            .map_err(|_| "patch escaped workspace".to_owned())
+            .map_err(|_| PatchError::PathEscaped)
     };
     let mut steps = Vec::with_capacity(fresh.0.len());
     for step in &fresh.0 {
@@ -110,9 +110,12 @@ pub(super) fn planned_images(root: &Path, fresh: &PatchPlan) -> Result<PlannedSt
                 to,
                 before_sha256,
             } => {
-                let bytes = read_bounded(from, FILE_EFFECT_MAX_BYTES)?;
+                let bytes = crate::tools_local::filesystem::read_bounded_typed(
+                    from,
+                    FILE_EFFECT_MAX_BYTES,
+                )?;
                 if !sha256(&bytes).eq_ignore_ascii_case(before_sha256) {
-                    return Err("rename source changed before capture".into());
+                    return Err(PatchError::RenameSourceChanged);
                 }
                 vec![file(from, None)?, file(to, Some(bytes))?]
             }
@@ -126,7 +129,7 @@ pub(in crate::dogfood::tools) fn run_observed(
     expected: &PatchPlan,
     input: &BoundedToolInput,
     expected_modes: Option<&BTreeMap<PathBuf, u32>>,
-) -> Result<FileExecution, String> {
+) -> Result<FileExecution, PatchError> {
     let fresh = replan(root, expected, input)?;
     let mut observation = Observation::new(root);
     let output = run_steps(root, &fresh, |root, step, index| {
@@ -169,10 +172,10 @@ impl<'a> Observation<'a> {
         }
     }
 
-    fn relative(&self, path: &Path) -> Result<PathBuf, String> {
+    fn relative(&self, path: &Path) -> Result<PathBuf, PatchError> {
         path.strip_prefix(self.root)
             .map(Path::to_path_buf)
-            .map_err(|_| "patch escaped workspace".to_owned())
+            .map_err(|_| PatchError::PathEscaped)
     }
 
     /// A file's first touch meets its captured mode; a later text hunk
@@ -181,7 +184,7 @@ impl<'a> Observation<'a> {
         &self,
         step: &PatchStep,
         modes: &BTreeMap<PathBuf, u32>,
-    ) -> Result<(), String> {
+    ) -> Result<(), PatchError> {
         for source in mode_sources(step) {
             let path = self.relative(source)?;
             let expected = if self.applied.contains(&path) {
@@ -189,17 +192,17 @@ impl<'a> Observation<'a> {
             } else {
                 modes.get(&path)
             }
-            .ok_or("patch source has no captured mode")?;
-            let metadata = std::fs::symlink_metadata(source).map_err(|error| error.to_string())?;
+            .ok_or(PatchError::CaptureModeMissing)?;
+            let metadata = std::fs::symlink_metadata(source).map_err(PatchError::Io)?;
             if !metadata.is_file() || is_link(&metadata) || mode(&metadata) != *expected {
-                return Err("patch source mode changed after automatic capture".into());
+                return Err(PatchError::SourceTypeOrModeChanged);
             }
         }
         Ok(())
     }
 
     /// Record the files a failing step had already given their planned bytes.
-    fn record_failure(&mut self, progress: &Progress) -> Result<(), String> {
+    fn record_failure(&mut self, progress: &Progress) -> Result<(), PatchError> {
         self.uncertain = progress.uncertain;
         for path in &progress.written {
             let path_mode = written_mode(path)?;
@@ -212,18 +215,20 @@ impl<'a> Observation<'a> {
     }
 
     /// Record a completed step's destination modes and touched paths.
-    fn record_success(&mut self, step: &PatchStep, given: Option<u32>) -> Result<(), String> {
+    fn record_success(&mut self, step: &PatchStep, given: Option<u32>) -> Result<(), PatchError> {
         match step {
             PatchStep::Create { path, .. } => {
                 self.applied_modes.insert(
                     self.relative(path)?,
-                    given.ok_or("create reported no mode")?,
+                    given.ok_or(PatchError::CreateModeMissing)?,
                 );
             }
             PatchStep::Rename { from, to, .. } => {
                 self.applied_modes.remove(&self.relative(from)?);
-                self.applied_modes
-                    .insert(self.relative(to)?, given.ok_or("rename reported no mode")?);
+                self.applied_modes.insert(
+                    self.relative(to)?,
+                    given.ok_or(PatchError::RenameModeMissing)?,
+                );
             }
             PatchStep::TextPatchWrite { path, .. } => {
                 self.applied_modes
@@ -248,7 +253,7 @@ impl<'a> Observation<'a> {
         Ok(())
     }
 
-    fn finish(self, output: Result<Vec<u8>, String>) -> FileExecution {
+    fn finish(self, output: Result<Vec<u8>, PatchError>) -> FileExecution {
         FileExecution {
             output,
             applied: self.applied.into_iter().collect(),
@@ -285,10 +290,10 @@ fn mode_sources(step: &PatchStep) -> Vec<&PathBuf> {
     }
 }
 
-fn written_mode(path: &Path) -> Result<u32, String> {
+fn written_mode(path: &Path) -> Result<u32, PatchError> {
     std::fs::symlink_metadata(path)
         .map(|metadata| mode(&metadata))
-        .map_err(|error| format!("patched file metadata unavailable: {error}"))
+        .map_err(PatchError::PatchedFileMetadata)
 }
 
 /// Apply one step. Create and rename report the mode they gave their
@@ -298,13 +303,13 @@ fn observed_effect(
     step: &PatchStep,
     index: usize,
     progress: &mut Progress,
-) -> Result<Option<u32>, String> {
+) -> Result<Option<u32>, PatchError> {
     match step {
         PatchStep::Create { path, content } => {
             create_observed(root, path, content.as_bytes(), None, progress).map(Some)
         }
         PatchStep::Rename { from, .. } => std::fs::metadata(from)
-            .map_err(|error| error.to_string())
+            .map_err(PatchError::Io)
             .and_then(|source| apply(root, step, index, progress).map(|()| Some(mode(&source)))),
         _ => apply(root, step, index, progress).map(|()| None),
     }

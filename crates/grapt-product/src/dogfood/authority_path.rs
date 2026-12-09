@@ -54,23 +54,6 @@ pub(super) fn resolve(path: &Path) -> Result<String, String> {
     Err("authority path exceeds 64 ancestors".to_owned())
 }
 
-/// Name a target below the workspace in the workspace's spelling. Windows aliases
-/// may have different drive/share prefixes; compare existing directory identities.
-/// The caller supplies outside-root guidance; unreadable identities retain their cause.
-pub(super) fn relative<'a>(
-    root: &Path,
-    target: &'a Path,
-    outside: impl FnOnce() -> String,
-) -> Result<&'a Path, String> {
-    relative_checked(root, target).map_err(|error| match error {
-        RelativePathError::Outside => outside(),
-        #[cfg(windows)]
-        error @ (RelativePathError::WorkspaceIdentity(_)
-        | RelativePathError::TargetIdentity(_)
-        | RelativePathError::AliasWithoutSuffix(_)) => error.to_string(),
-    })
-}
-
 #[derive(Debug, thiserror::Error)]
 pub(super) enum RelativePathError {
     #[error("configured command path is outside the workspace")]
@@ -86,6 +69,8 @@ pub(super) enum RelativePathError {
     AliasWithoutSuffix(#[source] std::path::StripPrefixError),
 }
 
+/// Name a target below the workspace in its own spelling. Windows aliases
+/// may use different drive or share prefixes, so compare directory identities.
 pub(super) fn relative_checked<'a>(
     root: &Path,
     target: &'a Path,
