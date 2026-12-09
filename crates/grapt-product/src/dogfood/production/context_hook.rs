@@ -300,6 +300,7 @@ mod tests {
     use super::*;
     use grapt_provider::{CodexInputItem, InputMessage, MessageRole, ReasoningEffort};
     use serde_json::json;
+    use std::error::Error;
 
     #[test]
     fn an_unchanged_hook_preserves_instruction_epochs_and_generation_controls(
@@ -335,12 +336,6 @@ mod tests {
         assert!(transformed_input(&input, &value, structural, &original_messages).is_err());
         Ok(())
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::error::Error;
 
     #[test]
     fn invalid_tool_schema_keeps_the_hook_and_json_causes_in_the_plan_refusal(
