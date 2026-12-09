@@ -40,9 +40,6 @@ use crate::step::{AttemptSource, HistoryGeneration, StepTerminalHandoff};
 use crate::supervisor::ProviderReader;
 
 mod compaction;
-mod fallback;
-
-pub use fallback::MissingFallbackOpener;
 mod pending_plan;
 mod request_cache;
 mod reservation;
@@ -166,6 +163,9 @@ pub trait ProviderErrorObserver: Send + Sync {
         detail: grapt_provider::ProviderErrorDetail,
     ) -> crate::BoxFuture<'static, ()>;
 }
+
+mod fallback;
+pub use fallback::MissingFallbackOpener;
 
 /// The production attempt source. See the module note for the prepare order.
 #[allow(
