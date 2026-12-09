@@ -142,10 +142,14 @@ fn assert_absent(root: &Path, row: usize) -> Result<(), Box<dyn Error>> {
 
 #[tokio::test]
 async fn rust_analyzer_document_symbols_when_installed() -> Result<(), Box<dyn Error>> {
+    let temp = tempfile::tempdir()?;
+    let root = &temp.path().canonicalize()?;
+    // The rustup proxy selects its toolchain from the server's working directory.
     let probe = tokio::time::timeout(
         Duration::from_secs(30),
         tokio::process::Command::new("rust-analyzer")
             .arg("--version")
+            .current_dir(root)
             .kill_on_drop(true)
             .output(),
     )
@@ -155,23 +159,18 @@ async fn rust_analyzer_document_symbols_when_installed() -> Result<(), Box<dyn E
             eprintln!("rust-analyzer executable unavailable");
             return Ok(());
         }
-        Ok(status)
-            if !status.status.success()
-                && String::from_utf8_lossy(&status.stderr).contains("not installed") =>
-        {
-            eprintln!("rust-analyzer component unavailable");
+        Err(error) => return Err(error.into()),
+        Ok(output) if !output.status.success() => {
+            eprintln!(
+                "rust-analyzer --version returned {}. {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
             return Ok(());
         }
-        Ok(status) => assert!(
-            status.status.success(),
-            "{}",
-            String::from_utf8_lossy(&status.stderr)
-        ),
-        Err(error) => return Err(error.into()),
+        Ok(_) => {}
     }
 
-    let temp = tempfile::tempdir()?;
-    let root = &temp.path().canonicalize()?;
     std::fs::write(
         root.join("Cargo.toml"),
         "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
