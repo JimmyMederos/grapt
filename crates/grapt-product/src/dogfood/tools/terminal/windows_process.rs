@@ -151,9 +151,7 @@ impl Control {
             return Ok(None);
         };
         let evidence = match (&settling.failure, &self.child) {
-            (Some(failure), _) => {
-                Evidence::Unconfirmed(ProcessCleanup::Job(Arc::clone(failure)))
-            }
+            (Some(failure), _) => Evidence::Unconfirmed(ProcessCleanup::Job(Arc::clone(failure))),
             (None, Child::Pipes { job, .. }) => match job.exited() {
                 Ok(true) => Evidence::Confirmed,
                 Ok(false) => Evidence::Pending,
