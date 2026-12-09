@@ -121,8 +121,7 @@
     "crates/grapt-client/src/client/catalogs.rs": {
       "impl Client < C >::fn offer_directory": 1,
       "impl Client < C >::fn offer_saved_directory": 1,
-      "impl Client < C >::fn refresh_projects": 1,
-      "impl Client < C >::fn select_agent": 1
+      "impl Client < C >::fn refresh_projects": 1
     },
     "crates/grapt-client/src/client/creation.rs": {
       "impl Client < C >::fn create_draft_session": 1
