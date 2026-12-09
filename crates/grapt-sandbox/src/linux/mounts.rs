@@ -176,7 +176,7 @@ impl Mounts {
                 mounts.bind("--ro-bind", helper, helper);
             }
         }
-        mounts.bind_carveouts(policy, &writable, shell_helper)?;
+        mounts.bind_carveouts(policy, &writable, shell_helper, host_root)?;
         // Commands may have temp write authority, but cannot forge target
         // ownership or unlink leases belonging to another active namespace.
         let registry = mounts.registry.clone();
@@ -189,6 +189,7 @@ impl Mounts {
         policy: &Policy,
         writable: &[PathBuf],
         helper: Option<&Path>,
+        read_only_host: bool,
     ) -> Result<(), SandboxError> {
         let mut denied = policy
             .denied_paths
@@ -207,7 +208,11 @@ impl Mounts {
             .filter(|path| !denied.iter().any(|root| path.starts_with(root)))
             .cloned()
             .collect::<Vec<_>>();
-        crate::aliases::check(&slots, writable, helper)?;
+        let install = helper.map(|helper| crate::aliases::Install {
+            helper,
+            read_only_host,
+        });
+        crate::aliases::check(&slots, writable, install)?;
         let mut protected = slots
             .iter()
             .map(|path| resolved_carveout(path, writable))

@@ -8,9 +8,22 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use crate::SandboxError;
+
+/// Mounts a sandbox makes writable without any grant. A missing path below
+/// one of them could be created by the sandboxed command itself.
+const SANDBOX_MOUNTS: [&str; 3] = ["/dev", "/proc", "/tmp"];
+
+/// The helper image whose installation directory is protected as a whole.
+#[derive(Clone, Copy)]
+pub(super) struct Install<'a> {
+    pub(super) helper: &'a Path,
+    /// The host root is mounted read-only, so a sandboxed command can create
+    /// a path only below a writable root or a mount the sandbox makes itself.
+    pub(super) read_only_host: bool,
+}
 
 /// One directory entry by physical identity: its parent directory's device
 /// and inode and the entry's stored name. Bind mounts, linked parents and
@@ -29,9 +42,9 @@ type Linked = BTreeMap<(u64, u64), Links>;
 pub(super) fn check(
     paths: &[PathBuf],
     writable: &[PathBuf],
-    helper: Option<&Path>,
+    install: Option<Install<'_>>,
 ) -> Result<(), SandboxError> {
-    check_links(paths, writable, helper, false)
+    check_links(paths, writable, install, false)
 }
 
 /// A symlink beneath a denied tree is hidden with its containing directory.
@@ -43,7 +56,7 @@ pub(super) fn check_denied(paths: &[PathBuf]) -> Result<(), SandboxError> {
 fn check_links(
     paths: &[PathBuf],
     writable: &[PathBuf],
-    helper: Option<&Path>,
+    install: Option<Install<'_>>,
     denied: bool,
 ) -> Result<(), SandboxError> {
     let mut pending = paths
@@ -75,8 +88,8 @@ fn check_links(
                 Err(error)
                     if depth == 1
                         && error.kind() == std::io::ErrorKind::NotFound
-                        && helper.is_some_and(|helper| {
-                            missing_install_sibling(&path, helper, paths, writable)
+                        && install.is_some_and(|install| {
+                            missing_install_sibling(&path, install, paths, writable)
                         }) =>
                 {
                     continue
@@ -141,17 +154,18 @@ fn check_links(
 }
 
 /// Waive only a missing direct sibling in an installation directory outside
-/// all writable roots. A path through another link may lead outside that directory.
+/// all writable roots. Its target must be missing in that same directory, or,
+/// when the host root is read-only, at a path no sandboxed command can create.
 fn missing_install_sibling(
     link: &Path,
-    helper: &Path,
+    install: Install<'_>,
     protected: &[PathBuf],
     writable: &[PathBuf],
 ) -> bool {
-    let Some(directory) = helper.parent() else {
+    let Some(directory) = install.helper.parent() else {
         return false;
     };
-    if link == helper
+    if link == install.helper
         || link.parent() != Some(directory)
         || writable
             .iter()
@@ -163,19 +177,58 @@ fn missing_install_sibling(
         return false;
     };
     let target = directory.join(target);
-    if target.parent() != Some(directory) {
-        return false;
-    }
-    !protected
+    let separately_protected = protected
         .iter()
         .filter(|root| root.as_path() != directory)
         .any(|root| {
             [link, target.as_path()]
                 .iter()
                 .any(|path| path.starts_with(root) || root.starts_with(path))
-        })
-        && fs::symlink_metadata(&target)
-            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        });
+    if separately_protected {
+        return false;
+    }
+    if target.parent() == Some(directory) {
+        return fs::symlink_metadata(&target)
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+    }
+    install.read_only_host && uncreatable(&target, writable)
+}
+
+/// A missing absolute target whose deepest existing ancestor is a real
+/// directory outside every writable root and sandbox mount. Nothing inside
+/// the sandbox can create the first missing name below it.
+fn uncreatable(target: &Path, writable: &[PathBuf]) -> bool {
+    if !target.is_absolute()
+        || target
+            .components()
+            .any(|part| matches!(part, Component::ParentDir | Component::CurDir))
+    {
+        return false;
+    }
+    let mut missing = None;
+    for ancestor in target.ancestors().take(128) {
+        match fs::symlink_metadata(ancestor) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => missing = Some(ancestor),
+            Err(_) => return false,
+            Ok(_) => {
+                let (Some(missing), Ok(existing)) = (missing, fs::canonicalize(ancestor)) else {
+                    return false;
+                };
+                let Some(name) = missing.file_name() else {
+                    return false;
+                };
+                let created = existing.join(name);
+                return existing.is_dir()
+                    && !writable
+                        .iter()
+                        .map(PathBuf::as_path)
+                        .chain(SANDBOX_MOUNTS.iter().map(Path::new))
+                        .any(|root| existing.starts_with(root) || root.starts_with(&created));
+            }
+        }
+    }
+    false
 }
 
 /// The record for one multi-link inode. A link count that changes during
@@ -257,58 +310,95 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn dangling_install_links_require_missing_siblings_outside_other_authority(
-    ) -> std::io::Result<()> {
-        use crate::tests::TempTree;
-        use std::os::unix::fs::symlink;
+    /// Whether `bin/alias -> target` beside `bin/helper` passes the check.
+    fn accepts(
+        helper: &Path,
+        target: &Path,
+        writable: &[PathBuf],
+        protected: &[PathBuf],
+        read_only_host: bool,
+    ) -> std::io::Result<bool> {
+        let install = helper.parent().ok_or(std::io::ErrorKind::NotFound)?;
+        let link = install.join("alias");
+        std::os::unix::fs::symlink(target, &link)?;
+        let mut paths = vec![install.to_path_buf()];
+        paths.extend_from_slice(protected);
+        let scope = Install {
+            helper,
+            read_only_host,
+        };
+        let outcome = check(&paths, writable, Some(scope));
+        fs::remove_file(&link)?;
+        Ok(outcome.is_ok())
+    }
 
-        let TempTree(root) = &TempTree::new(&std::env::temp_dir())?;
+    fn install_tree(root: &Path) -> std::io::Result<PathBuf> {
         let install = root.join("bin");
         fs::create_dir(&install)?;
         let helper = install.join("helper");
         fs::write(&helper, "image")?;
-        let link = install.join("alias");
+        Ok(helper)
+    }
+
+    #[test]
+    fn dangling_install_links_require_missing_siblings_outside_other_authority(
+    ) -> std::io::Result<()> {
+        use crate::tests::TempTree;
+
+        let TempTree(root) = &TempTree::new(&std::env::temp_dir())?;
+        let helper = install_tree(root)?;
+        let install = root.join("bin");
         let missing = install.join("missing");
-        symlink(&missing, install.join("chain"))?;
-        for (case, target, writable, protected, accepted) in [
-            ("direct sibling", missing.clone(), vec![], vec![], true),
-            (
-                "writable install",
-                missing.clone(),
-                vec![install.clone()],
-                vec![],
-                false,
-            ),
-            (
-                "outside target",
-                root.join("missing"),
-                vec![],
-                vec![],
-                false,
-            ),
-            (
-                "indirect target",
-                install.join("chain"),
-                vec![],
-                vec![],
-                false,
-            ),
-            (
-                "protected target",
-                missing,
-                vec![],
-                vec![install.join("missing/child")],
-                false,
-            ),
-        ] {
-            symlink(target, &link)?;
-            let mut paths = vec![install.clone()];
-            paths.extend(protected);
-            let outcome = check(&paths, &writable, Some(&helper));
-            assert_eq!(outcome.is_ok(), accepted, "{case}: {outcome:?}");
-            fs::remove_file(&link)?;
-        }
+        std::os::unix::fs::symlink(&missing, install.join("chain"))?;
+        let child = [install.join("missing/child")];
+        assert!(
+            accepts(&helper, &missing, &[], &[], false)?,
+            "direct sibling"
+        );
+        assert!(!accepts(
+            &helper,
+            &missing,
+            std::slice::from_ref(&install),
+            &[],
+            false
+        )?);
+        assert!(!accepts(&helper, &root.join("missing"), &[], &[], false)?);
+        assert!(!accepts(&helper, &install.join("chain"), &[], &[], false)?);
+        assert!(!accepts(&helper, &missing, &[], &child, false)?);
+        Ok(())
+    }
+
+    #[test]
+    fn absent_targets_beyond_the_install_pass_only_where_no_command_can_create_them(
+    ) -> std::io::Result<()> {
+        use crate::tests::TempTree;
+
+        let TempTree(root) = &TempTree::new(&std::env::temp_dir())?;
+        let helper = install_tree(root)?;
+        let grant = root.join("grant");
+        fs::create_dir(&grant)?;
+        std::os::unix::fs::symlink(root.join("gone"), root.join("dangling"))?;
+        let absent = PathBuf::from(format!("/grapt-absent-{}/tool", std::process::id()));
+        let scratch = Path::new("/tmp").join(format!("grapt-absent-{}/tool", std::process::id()));
+        assert!(accepts(&helper, &absent, &[], &[], true)?, "read-only host");
+        assert!(
+            !accepts(&helper, &absent, &[], &[], false)?,
+            "writable host"
+        );
+        let below_grant = grant.join("missing/tool");
+        assert!(
+            !accepts(&helper, &below_grant, &[grant], &[], true)?,
+            "grant"
+        );
+        assert!(
+            !accepts(&helper, &scratch, &[], &[], true)?,
+            "sandbox mount"
+        );
+        let through_link = root.join("dangling/tool");
+        assert!(
+            !accepts(&helper, &through_link, &[], &[], true)?,
+            "dangling link"
+        );
         Ok(())
     }
 
