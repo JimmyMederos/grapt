@@ -8,7 +8,7 @@ pub(crate) fn validate(schema: &str, input: &[u8]) -> Result<(), &'static str> {
                 reason => reason,
             })?;
     schema
-        .validate(input)
+        .validate(input, grapt_tools::codemode::ARGUMENT_BYTES)
         .map(|_| ())
         .map_err(|error| match error.reason() {
             "JSON does not match the schema" => "arguments do not match the tool schema",

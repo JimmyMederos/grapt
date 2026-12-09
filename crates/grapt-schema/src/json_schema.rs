@@ -15,7 +15,6 @@ pub struct JsonSchema {
     schema: Value,
     validator: jsonschema::Validator,
     schema_bytes: usize,
-    maximum_bytes: usize,
     expanded_nodes: usize,
 }
 
@@ -60,7 +59,6 @@ impl JsonSchema {
             schema,
             validator,
             schema_bytes: bytes.len(),
-            maximum_bytes,
             expanded_nodes,
         })
     }
@@ -69,11 +67,11 @@ impl JsonSchema {
         &self.schema
     }
 
-    pub fn validate(&self, bytes: &[u8]) -> Result<Value, SchemaError> {
+    pub fn validate(&self, bytes: &[u8], maximum_bytes: usize) -> Result<Value, SchemaError> {
         if self.schema_bytes.saturating_mul(bytes.len()) > 16 * 1024 * 1024 {
             return Err(SchemaError("schema/input byte-work bound exceeded"));
         }
-        let input = decode(bytes, self.maximum_bytes).map_err(SchemaError)?;
+        let input = decode(bytes, maximum_bytes).map_err(SchemaError)?;
         let input_nodes = count(&input, 0, &mut 0).map_err(SchemaError)?;
         // Covers pairwise comparisons (uniqueItems) as well as schema branches.
         if self

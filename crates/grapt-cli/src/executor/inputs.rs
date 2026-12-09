@@ -38,8 +38,6 @@ pub(super) enum InputError {
     },
     #[error("invalid --output-schema: {0}")]
     Schema(#[from] grapt_schema::SchemaError),
-    #[error("--output-schema requires a JSON Schema object")]
-    SchemaObject,
     #[error("prompt with attachments or schema instructions exceeds the request byte bound")]
     PromptBound,
 }
@@ -129,9 +127,6 @@ fn load_schema(source: &str) -> Result<JsonSchema, InputError> {
         })?;
         JsonSchema::compile(&bytes, SCHEMA_BYTES)?
     };
-    if !schema.document().is_object() {
-        return Err(InputError::SchemaObject);
-    }
     Ok(schema)
 }
 

@@ -54,6 +54,7 @@ use grapt_api::SessionMessagesResponseDto;
 
 const MAX_SSE_RECONNECTS: u8 = 8;
 const MAX_OBSERVED_SSE_EVENTS: u32 = 65_536;
+const MAX_STRUCTURED_OUTPUT_BYTES: usize = 256 * 1024;
 /// What a history walk found for a run's admitted prompt.
 enum RunRows {
     /// The prompt's own rows, newest-first.
@@ -370,7 +371,7 @@ impl Runner {
             let answer =
                 crate::render::final_answer(run).ok_or(RunError::MissingStructuredOutput)?;
             let value = schema
-                .validate(answer.as_bytes())
+                .validate(answer.as_bytes(), MAX_STRUCTURED_OUTPUT_BYTES)
                 .map_err(RunError::OutputSchema)?;
             output.text(&value.to_string())?;
         }
