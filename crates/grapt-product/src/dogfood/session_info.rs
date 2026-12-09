@@ -52,7 +52,7 @@ pub(crate) fn lookup(
     let info = application
         .session_info(&record)
         .map_err(|_| Error::Unavailable)?;
-    super::decode(json!({"data": info})).map_err(|_| Error::Unavailable)
+    serde_json::from_value(json!({"data": info})).map_err(|_| Error::Unavailable)
 }
 
 impl ApplicationRead<'_, '_> {
@@ -92,7 +92,7 @@ impl CommittedSession {
     pub(crate) fn response(
         &self,
     ) -> Result<grapt_api::u3a::SessionResponseDto, grapt_api::u3a::InvalidRequestErrorDto> {
-        super::decode(json!({"data": &self.info})).map_err(super::invalid)
+        serde_json::from_value(json!({"data": &self.info})).map_err(super::invalid)
     }
 }
 

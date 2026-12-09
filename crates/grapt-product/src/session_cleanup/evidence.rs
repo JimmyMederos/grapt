@@ -130,7 +130,7 @@ impl<'a> Source<'a> {
 }
 
 pub(super) fn required(value: Option<String>) -> Result<String, EvidenceError> {
-    value.ok_or_else(EvidenceError::MissingOrOversizedCell)
+    value.ok_or(EvidenceError::MissingOrOversizedCell)
 }
 
 pub(super) fn scan(

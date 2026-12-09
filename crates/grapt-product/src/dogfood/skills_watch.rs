@@ -12,6 +12,8 @@ use tokio::sync::Notify;
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum WatchError {
+    #[error("{0}")]
+    CatalogWalk(#[from] super::catalog_markdown::CatalogWalkError),
     #[error("skill watch task did not finish: {0}")]
     Task(#[source] tokio::task::JoinError),
     #[error("{0}")]

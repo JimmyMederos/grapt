@@ -10,21 +10,25 @@ impl Drop for Scratch {
 
 #[cfg(unix)]
 #[test]
-fn unreadable_watch_ancestor_carries_the_filesystem_error() -> Result<(), Box<dyn std::error::Error>>
-{
-    use std::error::Error as _;
-    let file = tempfile::NamedTempFile::new()?;
-    let error = existing_directory(&file.path().join("child"))
+fn unreadable_catalog_entry_keeps_its_filesystem_error_through_watch(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::error::Error;
+    let root = tempfile::tempdir()?;
+    std::os::unix::fs::symlink(root.path().join("absent"), root.path().join("entry"))?;
+    let directory = root.path().to_str().ok_or("fixture directory encoding")?;
+    let error = Watch::new()
+        .track(directory, vec![root.path().to_owned()])
         .err()
-        .ok_or("watched through a file")?;
+        .ok_or("a dangling catalog entry was accepted")?;
     let cause = error
         .source()
+        .and_then(Error::source)
         .and_then(|source| source.downcast_ref::<std::io::Error>())
         .ok_or("watch refusal lost its I/O cause")?;
-    assert_eq!(cause.kind(), std::io::ErrorKind::NotADirectory);
+    assert_eq!(cause.kind(), std::io::ErrorKind::NotFound);
     assert_eq!(
         error.to_string(),
-        format!("skill watch ancestor is unreadable: {cause}")
+        format!("catalog entry probe failed: {cause}")
     );
     Ok(())
 }

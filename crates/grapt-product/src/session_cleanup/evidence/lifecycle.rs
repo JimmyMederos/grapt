@@ -203,7 +203,7 @@ fn parent(info: &Value) -> Result<Option<SessionId>, EvidenceError> {
     info.get("parentID")
         .map(|raw| {
             raw.as_str()
-                .ok_or_else(EvidenceError::InvalidSessionParent)?
+                .ok_or(EvidenceError::InvalidSessionParent)?
                 .parse()
                 .map_err(EvidenceError::ParentSessionId)
         })

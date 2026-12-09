@@ -124,10 +124,11 @@ impl WorkEvidence {
                     .map_err(EvidenceError::decoded)?;
             }
             EventKind::SessionRequestCacheV1 => {
-                grapt_store::event::request_cache::decode(data)?;
+                grapt_store::event::request_cache::decode(data).map_err(EvidenceError::decoded)?;
             }
             EventKind::SessionRequestContextV1 => {
-                grapt_store::event::request_context::decode(data)?;
+                grapt_store::event::request_context::decode(data)
+                    .map_err(EvidenceError::decoded)?;
             }
             // Every execution journals its owner's status. It is operational
             // evidence, not work: it settles only by its newest state.

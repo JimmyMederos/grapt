@@ -2420,7 +2420,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/skills_watch.rs",
-   "line": 90,
+   "line": 92,
    "function": "lock",
    "guard": "value",
    "kind": "std-lock",
