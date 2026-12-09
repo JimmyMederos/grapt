@@ -19,6 +19,8 @@ pub enum CommandError {
     #[error("{0}")]
     Mcp(&'static str),
     #[error("{0}")]
+    Documents(&'static str),
+    #[error("{0}")]
     Plugin(&'static str),
     #[error("{0}")]
     Import(&'static str),

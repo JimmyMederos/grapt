@@ -35,7 +35,7 @@ use failure_detail::EARLY_FAILURE_DETAIL_BYTES;
 use failure_detail::{captured_failure, failed_with_detail};
 pub(super) use history::HistoryArguments;
 use mcp_call::run_mcp;
-use paths::{filesystem_capability, protected_paths, resolve_existing};
+use paths::{filesystem_capability, protected_paths, resolve_existing_typed as resolve_existing};
 pub(super) use selection::{ephemeral_definitions, offered_definitions};
 pub(super) use skill::public_missing_detail as public_missing_skill_detail;
 pub(super) use terminal::exec_description;
@@ -91,7 +91,7 @@ pub(super) const EXECUTE_TOOL: &str = "execute";
 pub(super) fn composition_definition(
     published: &super::mcp::PublishedTools,
 ) -> Result<Option<ToolDefinition>, String> {
-    codemode::definition(published)
+    codemode::definition(published).map_err(|error| error.to_string())
 }
 
 /// A child that exceeds this finite budget fails and is cancelled.
@@ -585,7 +585,8 @@ impl PermissionToolRunner {
                 decision_wait::DecisionWait::begin(
                     &self.decision_waits,
                     super::human_input::Kind::Permission,
-                )?
+                )
+                .map_err(|error| error.to_string())?
                 .with_feedback(self.state_feedback.clone()),
             );
         }
@@ -694,7 +695,7 @@ fn prepare_effect(
         ..super::mcp::PublishedTools::default()
     };
     prepare_effect_inner(root, tool, input, &published, None, None, &[])
-        .map_err(|error| error.detail)
+        .map_err(|error| error.to_string())
 }
 
 fn prepare_effect_with_plugins(
@@ -705,7 +706,7 @@ fn prepare_effect_with_plugins(
     plugins: &super::plugins::PluginRuntime,
     plugin_generation: Option<&grapt_plugin::PluginGeneration>,
     credential_environment: &[String],
-) -> Result<PreparedEffect, mcp_call::EffectFailure> {
+) -> Result<PreparedEffect, PreparationError> {
     prepare_effect_inner(
         root,
         tool,
@@ -725,11 +726,11 @@ fn prepare_effect_inner(
     plugins: Option<&super::plugins::PluginRuntime>,
     plugin_generation: Option<&grapt_plugin::PluginGeneration>,
     credential_environment: &[String],
-) -> Result<PreparedEffect, mcp_call::EffectFailure> {
+) -> Result<PreparedEffect, PreparationError> {
     // The internal integration-command effect is resolved before any route so
     // no published plugin or MCP tool can answer for it.
     if tool == INTEGRATION_COMMAND_TOOL {
-        return prepare_integration_command(root, input).map_err(Into::into);
+        return prepare_integration_command(root, input).map_err(PreparationError::Existing);
     }
     // BUILT-INS FIRST. Publication already refuses a qualified name that
     // shadows a built-in, but that guard lives in a different module and a
@@ -746,36 +747,38 @@ fn prepare_effect_inner(
         if let (Some(plugins), Some(generation)) = (plugins, plugin_generation) {
             if let Some(route) = super::plugins::PluginRuntime::route(generation, published, tool) {
                 return prepare_plugin_effect(root, tool, route, input, plugins)
-                    .map_err(Into::into);
+                    .map_err(PreparationError::Existing);
             }
         }
         if let Some(route) = published.routes.get(tool) {
-            return prepare_mcp_effect(root, tool, route, input).map_err(Into::into);
+            return prepare_mcp_effect(root, tool, route, input)
+                .map_err(PreparationError::Existing);
         }
     }
     let service = plugins.map_or(root, super::plugins::PluginRuntime::service_root);
-    let preparation = match tool {
-        web::FETCH_TOOL => web::prepare(root, input),
-        agents::LIST_AGENTS_TOOL => agents::prepare_list(root, input),
-        agent_wait::WAIT_AGENT_TOOL => agent_wait::prepare(root, input),
-        agent_message::SEND_MESSAGE_TOOL => agent_message::prepare(root, input),
-        agent_followup::FOLLOWUP_TASK_TOOL => agent_followup::prepare(root, input),
-        WRITE_TOOL | GLOB_TOOL | GREP_TOOL | READ_LINES_TOOL | LIST_TOOL | PATCH_TOOL
-        | APPLY_PATCH_TOOL => {
-            return coding::prepare(root, tool, input).map_err(|error| {
-                mcp_call::EffectFailure::from_source(ToolFailureReason::EffectFailed, error)
-            });
+    match tool {
+        web::FETCH_TOOL => web::prepare(root, input).map_err(PreparationError::native),
+        agents::LIST_AGENTS_TOOL => {
+            agents::prepare_list(root, input).map_err(PreparationError::native)
         }
+        agent_wait::WAIT_AGENT_TOOL => {
+            agent_wait::prepare(root, input).map_err(PreparationError::native)
+        }
+        agent_message::SEND_MESSAGE_TOOL => {
+            agent_message::prepare(root, input).map_err(PreparationError::native)
+        }
+        agent_followup::FOLLOWUP_TASK_TOOL => {
+            agent_followup::prepare(root, input).map_err(PreparationError::native)
+        }
+        WRITE_TOOL | GLOB_TOOL | GREP_TOOL | READ_LINES_TOOL | LIST_TOOL | PATCH_TOOL
+        | APPLY_PATCH_TOOL => coding::prepare(root, tool, input).map_err(PreparationError::native),
         READ_TOOL => {
-            let args: ReadArguments = decode_input_typed(input).map_err(|error| {
-                mcp_call::EffectFailure::from_source(ToolFailureReason::EffectFailed, error)
-            })?;
-            let target = match paths::resolve_existing_typed(root, &args.path, false) {
+            let args: ReadArguments = decode_tool_input(input).map_err(PreparationError::native)?;
+            let target = match resolve_existing(root, &args.path, false) {
                 Ok(target) => target,
                 Err(error) => {
-                    return coding::prepare_missing(root, &args.path, error).map_err(|error| {
-                        mcp_call::EffectFailure::from_source(ToolFailureReason::EffectFailed, error)
-                    });
+                    return coding::prepare_missing(root, &args.path, error)
+                        .map_err(PreparationError::native)
                 }
             };
             let resource = path_text(&target);
@@ -786,10 +789,11 @@ fn prepare_effect_inner(
                 resource,
             })
         }
-        image::TOOL => image::prepare(root, input),
+        image::TOOL => image::prepare(root, input).map_err(PreparationError::native),
         EDIT_TOOL => {
-            let args: EditArguments = decode_input(input)?;
-            let target = resolve_existing(root, &args.path, true)?;
+            let args: EditArguments = decode_tool_input(input).map_err(PreparationError::native)?;
+            let target =
+                resolve_existing(root, &args.path, true).map_err(PreparationError::native)?;
             let resource = path_text(&target);
             Ok(PreparedEffect {
                 capability: filesystem_capability(EffectClass::FilesystemWrite, &resource, true),
@@ -798,33 +802,40 @@ fn prepare_effect_inner(
                 resource,
             })
         }
-        SUBAGENT_TOOL => delegation::prepare_subagent(root, input),
-        agent_interrupt::INTERRUPT_AGENT_TOOL => agent_interrupt::prepare(root, input),
-        agent_spawn::SPAWN_AGENT_TOOL => agent_spawn::prepare(root, input),
-        skill::SKILL_TOOL => skill::prepare(root, input),
-        PLAN_TOOL => plan::prepare(root, input),
-        ask::TOOL => ask::prepare(root, input),
-        HISTORY_TOOL => history::prepare(root, input),
-        read_history::TOOL => read_history::prepare(root, input),
+        SUBAGENT_TOOL => {
+            delegation::prepare_subagent(root, input).map_err(PreparationError::native)
+        }
+        agent_interrupt::INTERRUPT_AGENT_TOOL => {
+            agent_interrupt::prepare(root, input).map_err(PreparationError::native)
+        }
+        agent_spawn::SPAWN_AGENT_TOOL => {
+            agent_spawn::prepare(root, input).map_err(PreparationError::native)
+        }
+        skill::SKILL_TOOL => skill::prepare(root, input).map_err(PreparationError::Existing),
+        PLAN_TOOL => plan::prepare(root, input).map_err(PreparationError::native),
+        ask::TOOL => ask::prepare(root, input).map_err(PreparationError::native),
+        HISTORY_TOOL => history::prepare(root, input).map_err(PreparationError::native),
+        read_history::TOOL => read_history::prepare(root, input).map_err(PreparationError::native),
         sandbox_access::TOOL => sandbox_access::prepare(
             root,
             input,
-            shell_environment::Environment::read(service, root, credential_environment)?,
+            shell_environment::Environment::read(service, root, credential_environment)
+                .map_err(PreparationError::Existing)?,
         ),
         terminal::EXEC_COMMAND => terminal::prepare_exec(
             root,
             input,
-            shell_environment::Environment::read(service, root, credential_environment)?,
-        ),
-        terminal::WRITE_STDIN => {
-            Err("write_stdin requires a Session-owned terminal registry".into())
-        }
+            shell_environment::Environment::read(service, root, credential_environment)
+                .map_err(PreparationError::Existing)?,
+        )
+        .map_err(PreparationError::native),
+        terminal::WRITE_STDIN => Err(PreparationError::StdinRequiresRegistry),
         SHELL_TOOL => {
             shell_environment::prepare_shell(root, service, input, credential_environment)
+                .map_err(PreparationError::Existing)
         }
-        _ => Err("provider requested an unknown tool".to_owned()),
-    };
-    preparation.map_err(Into::into)
+        _ => Err(PreparationError::UnknownTool),
+    }
 }
 
 fn prepare_plugin_effect(
@@ -943,17 +954,7 @@ fn prepare_mcp_effect(
 }
 
 fn decode_input<T: for<'de> Deserialize<'de>>(input: &BoundedToolInput) -> Result<T, String> {
-    decode_input_typed(input).map_err(|error| error.to_string())
-}
-
-#[derive(Debug, thiserror::Error)]
-#[error("tool input is invalid: {0}")]
-struct ToolInputError(#[from] serde_json::Error);
-
-fn decode_input_typed<T: for<'de> Deserialize<'de>>(
-    input: &BoundedToolInput,
-) -> Result<T, ToolInputError> {
-    Ok(serde_json::from_slice(input.as_bytes())?)
+    decode_tool_input(input).map_err(|error| error.to_string())
 }
 
 mod agent_followup;
@@ -976,3 +977,36 @@ mod tests;
 
 #[cfg(test)]
 mod sustained_tests;
+
+#[derive(Debug, thiserror::Error)]
+#[error("tool input is invalid: {0}")]
+pub(in crate::dogfood) struct ToolInputError(#[from] serde_json::Error);
+
+fn decode_tool_input<T: for<'de> Deserialize<'de>>(
+    input: &BoundedToolInput,
+) -> Result<T, ToolInputError> {
+    Ok(serde_json::from_slice(input.as_bytes())?)
+}
+
+#[derive(Debug, thiserror::Error)]
+enum PreparationError {
+    #[error("{0}")]
+    Existing(String),
+    #[error("{0}")]
+    Native(#[source] Box<dyn std::error::Error + Send + Sync>),
+    #[error("write_stdin requires a Session-owned terminal registry")]
+    StdinRequiresRegistry,
+    #[error("provider requested an unknown tool")]
+    UnknownTool,
+    #[error("tool unavailable in ephemeral sessions: terminal/background processes, delegation, MCP, plugins/auth, skills, CodeMode, and undo are disabled; no effect ran")]
+    UnsupportedEphemeralTool,
+    #[error("Session shell preparation requires a shell tool")]
+    NotSessionShellTool,
+    #[error("Session shell preparation returned another effect")]
+    NotSessionShellEffect,
+}
+impl PreparationError {
+    fn native(error: impl std::error::Error + Send + Sync + 'static) -> Self {
+        Self::Native(Box::new(error))
+    }
+}

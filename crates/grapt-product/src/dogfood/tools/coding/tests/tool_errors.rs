@@ -12,7 +12,7 @@ fn coding_dispatch_keeps_the_invalid_regex_cause() -> Result<(), String> {
     let source = error.source().and_then(Error::source);
     let cause = source.and_then(<dyn Error>::downcast_ref::<regex::Error>);
     let prefix = "grep regex is invalid or exceeds its compile bound: ";
-    assert!(error.detail.starts_with(prefix));
+    assert!(error.to_string().starts_with(prefix));
     assert!(matches!(cause, Some(regex::Error::Syntax(_))));
     Ok(())
 }

@@ -29,7 +29,7 @@ fn checklist_is_a_builtin_with_codex_arguments_and_no_external_effect() -> Resul
 fn empty_checklist_explicitly_clears_the_plan() -> Result<(), String> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for raw in [r#"{"plan":[]}"#, r#"{"explanation":null,"plan":[]}"#] {
-        let prepared = prepare(root, &input(raw)?)?;
+        let prepared = prepare(root, &input(raw)?).map_err(|error| error.to_string())?;
         assert!(matches!(prepared.target, EffectTarget::Plan));
     }
     Ok(())

@@ -26,14 +26,14 @@ impl Process {
     /// End whatever the worker left running and wait, until `deadline`, to see
     /// its tree empty: the worker itself exiting says nothing about what it
     /// started, and a kill is not proof that its targets are gone.
-    async fn settle_tree(&self, deadline: tokio::time::Instant) -> Result<(), String> {
+    async fn settle_tree(&self, deadline: tokio::time::Instant) -> Result<(), TreeError> {
         let report = self
             .group
             .stop(Duration::ZERO, true)
             .await
-            .map_err(|error| format!("process tree did not drain: {error}"))?;
+            .map_err(TreeError::Stop)?;
         confirm_empty(report.members_after(), deadline, || {
-            self.group.members().ok().map(|members| members.len())
+            self.group.members().map(|members| Some(members.len()))
         })
         .await
     }
@@ -50,12 +50,12 @@ const MEMBERSHIP_POLL: Duration = Duration::from_millis(10);
 async fn confirm_empty(
     first: Option<usize>,
     deadline: tokio::time::Instant,
-    mut probe: impl FnMut() -> Option<usize>,
-) -> Result<(), String> {
-    let mut observed = first;
+    mut probe: impl FnMut() -> Result<Option<usize>, processkit::Error>,
+) -> Result<(), TreeError> {
+    let mut observed = Ok(first);
     loop {
         let now = tokio::time::Instant::now();
-        if now <= deadline && observed == Some(0) {
+        if now <= deadline && matches!(&observed, Ok(Some(0))) {
             return Ok(());
         }
         if now >= deadline {
@@ -74,11 +74,12 @@ async fn confirm_empty(
 }
 
 /// Why a tree was not confirmed empty by its deadline.
-fn undrained(observed: Option<usize>) -> String {
+fn undrained(observed: Result<Option<usize>, processkit::Error>) -> TreeError {
     match observed {
-        Some(0) => "process tree was seen empty only after its deadline".into(),
-        Some(count) => format!("{count} process tree members survived the stop"),
-        None => "process tree membership is unreadable; it may not have drained".into(),
+        Ok(Some(0)) => TreeError::ObservedEmptyTooLate,
+        Ok(Some(count)) => TreeError::Survivors(count),
+        Ok(None) => TreeError::NoInventory,
+        Err(error) => TreeError::UnreadableInventory(error),
     }
 }
 
@@ -89,7 +90,10 @@ pub(in crate::dogfood) struct WorkerRegistry {
 
 impl WorkerRegistry {
     /// Stop retained workers after the session's execution has drained.
-    pub(in crate::dogfood) async fn stop_session(&self, session: &SessionId) -> Result<(), String> {
+    pub(in crate::dogfood) async fn stop_session(
+        &self,
+        session: &SessionId,
+    ) -> Result<(), WorkerStopErrors> {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
         let mut affected = self
             .with_children_until(deadline, |children| {
@@ -99,7 +103,8 @@ impl WorkerRegistry {
                     .map(|(key, process)| (key.clone(), process.clone(), false))
                     .collect::<Vec<_>>()
             })
-            .await?;
+            .await
+            .map_err(|error| WorkerStopErrors(vec![error]))?;
         let mut failures = Vec::new();
         // Signal every snapshotted child before draining any nested jobs.
         for ((_, call), process, terminating) in &mut affected {
@@ -128,15 +133,13 @@ impl WorkerRegistry {
             .await
         {
             Ok(false) => {}
-            Ok(true) => failures.push(
-                "CodeMode workers remain registered for this session; retry session stop".into(),
-            ),
+            Ok(true) => failures.push(WorkerStopError::StillRegistered),
             Err(error) => failures.push(error),
         }
         if failures.is_empty() {
             Ok(())
         } else {
-            Err(failures.join("; "))
+            Err(WorkerStopErrors(failures))
         }
     }
 
@@ -144,7 +147,7 @@ impl WorkerRegistry {
         &self,
         deadline: tokio::time::Instant,
         access: impl FnOnce(&mut std::collections::BTreeMap<(SessionId, ToolCallId), Process>) -> T,
-    ) -> Result<T, String> {
+    ) -> Result<T, WorkerStopError> {
         // A blocking registry lock would escape the overall stop deadline.
         tokio::time::timeout_at(deadline, async {
             loop {
@@ -159,10 +162,7 @@ impl WorkerRegistry {
             }
         })
         .await
-        .map_err(|_| {
-            "CodeMode registry lock timed out; workers remain retained for a session stop retry"
-                .into()
-        })
+        .map_err(WorkerStopError::RegistryTimeout)
     }
 }
 
@@ -172,7 +172,7 @@ async fn signal_stop(
     call: &ToolCallId,
     process: &Process,
     deadline: tokio::time::Instant,
-    failures: &mut Vec<String>,
+    failures: &mut Vec<WorkerStopError>,
 ) -> bool {
     match tokio::time::timeout_at(deadline, process.child.lock()).await {
         Ok(mut child) => match child.start_kill() {
@@ -182,25 +182,25 @@ async fn signal_stop(
                 // after the registry snapshot, before we took its lock.
                 Ok(Some(_)) => true,
                 status => {
-                    failures.push(format!(
-                        "CodeMode worker {}: start_kill failed: {error}",
-                        call.as_str()
-                    ));
+                    failures.push(WorkerStopError::Child {
+                        call: call.as_str().to_owned(),
+                        source: StopChildError::Signal(error),
+                    });
                     if let Err(error) = status {
-                        failures.push(format!(
-                            "CodeMode worker {}: try_wait failed: {error}",
-                            call.as_str()
-                        ));
+                        failures.push(WorkerStopError::Child {
+                            call: call.as_str().to_owned(),
+                            source: StopChildError::Observe(error),
+                        });
                     }
                     false
                 }
             },
         },
-        Err(_) => {
-            failures.push(format!(
-                "CodeMode worker {}: timed out acquiring child for termination",
-                call.as_str()
-            ));
+        Err(error) => {
+            failures.push(WorkerStopError::Child {
+                call: call.as_str().to_owned(),
+                source: StopChildError::SignalTimeout(error),
+            });
             false
         }
     }
@@ -212,7 +212,7 @@ async fn drain_stopped(
     call: &str,
     process: &Process,
     deadline: tokio::time::Instant,
-    failures: &mut Vec<String>,
+    failures: &mut Vec<WorkerStopError>,
 ) {
     let (waited, drained) = tokio::join!(
         tokio::time::timeout_at(deadline, async {
@@ -225,9 +225,10 @@ async fn drain_stopped(
             while let Some(result) = jobs.join_next().await {
                 match result {
                     Err(error) if !error.is_cancelled() => {
-                        failures.push(format!(
-                            "CodeMode worker {call}: nested job failed: {error}"
-                        ));
+                        failures.push(WorkerStopError::Child {
+                            call: call.to_owned(),
+                            source: StopChildError::Nested(error),
+                        });
                     }
                     _ => {}
                 }
@@ -237,22 +238,31 @@ async fn drain_stopped(
     match waited {
         Ok(Ok(_)) => match tokio::time::timeout_at(deadline, process.settle_tree(deadline)).await {
             Ok(Ok(())) => {}
-            Ok(Err(error)) => failures.push(format!("CodeMode worker {call}: {error}")),
-            Err(_) => failures.push(format!(
-                "CodeMode worker {call}: timed out draining its process tree"
-            )),
+            Ok(Err(error)) => failures.push(WorkerStopError::Child {
+                call: call.to_owned(),
+                source: StopChildError::Tree(error),
+            }),
+            Err(error) => failures.push(WorkerStopError::Child {
+                call: call.to_owned(),
+                source: StopChildError::TreeTimeout(error),
+            }),
         },
         Ok(Err(error)) => {
-            failures.push(format!("CodeMode worker {call}: wait failed: {error}"));
+            failures.push(WorkerStopError::Child {
+                call: call.to_owned(),
+                source: StopChildError::Wait(error),
+            });
         }
-        Err(_) => failures.push(format!(
-            "CodeMode worker {call}: timed out acquiring child or waiting for exit"
-        )),
+        Err(error) => failures.push(WorkerStopError::Child {
+            call: call.to_owned(),
+            source: StopChildError::WaitTimeout(error),
+        }),
     }
-    if drained.is_err() {
-        failures.push(format!(
-            "CodeMode worker {call}: timed out acquiring or draining nested jobs"
-        ));
+    if let Err(error) = drained {
+        failures.push(WorkerStopError::Child {
+            call: call.to_owned(),
+            source: StopChildError::NestedTimeout(error),
+        });
     }
 }
 
@@ -352,10 +362,13 @@ impl Workers {
             if kill {
                 let _kill = child.start_kill();
             }
-            let status = child.wait().await.map_err(|error| error.to_string())?;
+            let status = child.wait().await.map_err(StopChildError::Wait)?;
             drop(child);
-            process.settle_tree(deadline).await?;
-            Ok::<_, String>(status)
+            process
+                .settle_tree(deadline)
+                .await
+                .map_err(StopChildError::Tree)?;
+            Ok::<_, StopChildError>(status)
         })
         .await;
         if let Ok(Ok(status)) = result {
@@ -1029,17 +1042,19 @@ mod settle_tests {
 
     #[tokio::test]
     async fn a_tree_not_observed_empty_is_never_reported_settled() {
-        let survivors = confirm_empty(Some(1), soon(), || Some(1)).await;
-        assert!(survivors.is_err_and(|reason| reason.contains("1 process tree members")));
-        let unreadable = confirm_empty(None, soon(), || None).await;
-        assert!(unreadable.is_err_and(|reason| reason.contains("unreadable")));
+        let survivors = confirm_empty(Some(1), soon(), || Ok(Some(1))).await;
+        assert!(
+            survivors.is_err_and(|reason| reason.to_string().contains("1 process tree members"))
+        );
+        let unreadable = confirm_empty(None, soon(), || Ok(None)).await;
+        assert!(unreadable.is_err_and(|reason| reason.to_string().contains("unreadable")));
     }
 
     #[tokio::test]
     async fn a_tree_that_empties_before_the_deadline_settles() {
         let mut reads = [Some(2), None, Some(0)].into_iter();
-        let drained = confirm_empty(Some(3), soon(), || reads.next().flatten()).await;
-        assert_eq!(drained, Ok(()));
+        let drained = confirm_empty(Some(3), soon(), || Ok(reads.next().flatten())).await;
+        assert!(drained.is_ok());
     }
 
     /// The waits shrink toward the deadline, so a tree that empties inside
@@ -1050,10 +1065,10 @@ mod settle_tests {
         let deadline = start + Duration::from_millis(17);
         let empty_at = start + Duration::from_millis(13);
         let drained = confirm_empty(Some(1), deadline, || {
-            Some(usize::from(tokio::time::Instant::now() < empty_at))
+            Ok(Some(usize::from(tokio::time::Instant::now() < empty_at)))
         })
         .await;
-        assert_eq!(drained, Ok(()));
+        assert!(drained.is_ok());
     }
 
     /// A wake that lands past the deadline never confirms, even if the tree
@@ -1062,12 +1077,83 @@ mod settle_tests {
     async fn a_wake_past_the_deadline_never_confirms() {
         let deadline = tokio::time::Instant::now() + Duration::from_millis(17);
         // The poll's wake is delayed past the deadline by a stalled runtime.
-        let late = confirm_empty(Some(1), deadline, || Some(0));
+        let late = confirm_empty(Some(1), deadline, || Ok(Some(0)));
         let stall = tokio::time::advance(Duration::from_millis(30));
         let (late, ()) = tokio::join!(late, stall);
         assert!(
             late.is_err(),
             "a late wake confirmed an empty tree: {late:?}"
         );
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+enum TreeError {
+    #[error("process tree did not drain: {0}")]
+    Stop(#[source] processkit::Error),
+    #[error("process tree was seen empty only after its deadline")]
+    ObservedEmptyTooLate,
+    #[error("{0} process tree members survived the stop")]
+    Survivors(usize),
+    #[error("process tree membership is unreadable; it may not have drained")]
+    NoInventory,
+    #[error("process tree membership is unreadable; it may not have drained")]
+    UnreadableInventory(#[source] processkit::Error),
+}
+
+#[derive(Debug, thiserror::Error)]
+enum StopChildError {
+    #[error("start_kill failed: {0}")]
+    Signal(#[source] std::io::Error),
+    #[error("try_wait failed: {0}")]
+    Observe(#[source] std::io::Error),
+    #[error("wait failed: {0}")]
+    Wait(#[source] std::io::Error),
+    #[error("nested job failed: {0}")]
+    Nested(#[source] tokio::task::JoinError),
+    #[error("{0}")]
+    Tree(#[source] TreeError),
+    #[error("timed out acquiring child for termination")]
+    SignalTimeout(#[source] tokio::time::error::Elapsed),
+    #[error("timed out draining its process tree")]
+    TreeTimeout(#[source] tokio::time::error::Elapsed),
+    #[error("timed out acquiring child or waiting for exit")]
+    WaitTimeout(#[source] tokio::time::error::Elapsed),
+    #[error("timed out acquiring or draining nested jobs")]
+    NestedTimeout(#[source] tokio::time::error::Elapsed),
+}
+
+#[derive(Debug, thiserror::Error)]
+enum WorkerStopError {
+    #[error("CodeMode registry lock timed out; workers remain retained for a session stop retry")]
+    RegistryTimeout(#[source] tokio::time::error::Elapsed),
+    #[error("CodeMode workers remain registered for this session; retry session stop")]
+    StillRegistered,
+    #[error("CodeMode worker {call}: {source}")]
+    Child {
+        call: String,
+        #[source]
+        source: StopChildError,
+    },
+}
+
+#[derive(Debug)]
+pub(in crate::dogfood) struct WorkerStopErrors(Vec<WorkerStopError>);
+
+impl std::fmt::Display for WorkerStopErrors {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for (index, failure) in self.0.iter().enumerate() {
+            if index > 0 {
+                f.write_str("; ")?;
+            }
+            write!(f, "{failure}")?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for WorkerStopErrors {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.0.first().map(|failure| failure as _)
     }
 }

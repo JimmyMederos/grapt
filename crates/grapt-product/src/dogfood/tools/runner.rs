@@ -42,7 +42,7 @@ pub(in crate::dogfood) struct ToolRunnerServices {
 pub(super) struct EditQueue(Mutex<BTreeMap<PathBuf, Weak<Semaphore>>>);
 
 impl EditQueue {
-    async fn enter(&self, path: &Path) -> Result<OwnedSemaphorePermit, String> {
+    async fn enter(&self, path: &Path) -> Result<OwnedSemaphorePermit, tokio::sync::AcquireError> {
         let permit = {
             let mut active = lock(&self.0);
             active.retain(|_, queue| queue.strong_count() > 0);
@@ -54,10 +54,7 @@ impl EditQueue {
                 queue
             }
         };
-        permit
-            .acquire_owned()
-            .await
-            .map_err(|error| error.to_string())
+        permit.acquire_owned().await
     }
 }
 
@@ -341,7 +338,11 @@ impl PermissionToolRunner {
         }
         if self.ephemeral {
             if let Err(detail) = ephemeral::ensure_supported(&tool) {
-                return self.early_failure(&tool, ToolFailureReason::EffectFailed, detail.into());
+                return self.early_failure(
+                    &tool,
+                    ToolFailureReason::EffectFailed,
+                    detail.to_string(),
+                );
             }
         }
         let runner = self.clone();
@@ -499,7 +500,7 @@ impl PermissionToolRunner {
         if self.ephemeral {
             if let Err(detail) = ephemeral::ensure_supported(&tool) {
                 return self
-                    .early_failure(&tool, ToolFailureReason::EffectFailed, detail.into())
+                    .early_failure(&tool, ToolFailureReason::EffectFailed, detail.to_string())
                     .await;
             }
         }
@@ -517,31 +518,63 @@ impl PermissionToolRunner {
                 )
                 .await;
         }
-        let preparation = self.prepare_for_call(&tool, &input, nested).await;
+        let preparation = if self.ephemeral {
+            ephemeral::prepare(
+                &self.root,
+                self.plugins.service_root(),
+                &tool,
+                &input,
+                &self.credential_environment,
+                &self.session,
+                lock(&self.permissions).msys_session_granted(&self.session),
+            )
+        } else if tool == terminal::WRITE_STDIN {
+            self.terminals
+                .prepare_stdin(&self.root, &self.session, &input)
+                .await
+                .map_err(PreparationError::native)
+        } else if tool == EXECUTE_TOOL {
+            codemode::prepare(&self.published, &input, nested).map_err(PreparationError::native)
+        } else if matches!(
+            tool.as_str(),
+            SHELL_TOOL | terminal::EXEC_COMMAND | sandbox_access::TOOL
+        ) {
+            shell_environment::prepare_session(
+                &self.root,
+                self.plugins.service_root(),
+                &tool,
+                &input,
+                &self.credential_environment,
+                &self.session,
+                lock(&self.permissions).msys_session_granted(&self.session),
+            )
+        } else {
+            prepare_effect_with_plugins(
+                &self.root,
+                &tool,
+                &input,
+                &self.published,
+                &self.plugins,
+                self.plugin_generation.as_deref(),
+                &self.credential_environment,
+            )
+        };
         let mut prepared = match preparation {
             Ok(prepared) => prepared,
-            Err(failure) => {
-                let error = failure.detail;
-                if options.hook.input.is_some() {
-                    return self.rejected_hook_input(&tool, &error).await;
-                }
+            Err(error) => {
                 return self
-                    .early_failure(
-                        &tool,
-                        ToolFailureReason::EffectFailed,
-                        if sandbox::receipt(&error).is_some() {
-                            error
-                        } else {
-                            format!("tool preparation failed: {error}")
-                        },
-                    )
+                    .preparation_failure(&tool, options.hook.input.is_some(), error)
                     .await;
             }
         };
         if let EffectTarget::TerminalExec(spec) = &mut prepared.target {
             if let Err(error) = self.terminals.prepare_grants(&self.project, spec) {
                 return self
-                    .early_failure(&tool, ToolFailureReason::AuthorityUnavailable, error)
+                    .early_failure(
+                        &tool,
+                        ToolFailureReason::AuthorityUnavailable,
+                        error.to_string(),
+                    )
                     .await;
             }
         }
@@ -549,54 +582,23 @@ impl PermissionToolRunner {
             .await
     }
 
-    async fn prepare_for_call(
+    async fn preparation_failure(
         &self,
         tool: &str,
-        input: &BoundedToolInput,
-        nested: Option<grapt_runtime::NestedTools>,
-    ) -> Result<PreparedEffect, mcp_call::EffectFailure> {
-        if self.ephemeral {
-            ephemeral::prepare(
-                &self.root,
-                self.plugins.service_root(),
-                tool,
-                input,
-                &self.credential_environment,
-                &self.session,
-                lock(&self.permissions).msys_session_granted(&self.session),
-            )
-        } else if tool == terminal::WRITE_STDIN {
-            self.terminals
-                .prepare_stdin(&self.root, &self.session, input)
-                .await
-                .map_err(mcp_call::EffectFailure::from)
-        } else if tool == EXECUTE_TOOL {
-            codemode::prepare(&self.published, input, nested).map_err(mcp_call::EffectFailure::from)
-        } else if matches!(
-            tool,
-            SHELL_TOOL | terminal::EXEC_COMMAND | sandbox_access::TOOL
-        ) {
-            shell_environment::prepare_session(
-                &self.root,
-                self.plugins.service_root(),
-                tool,
-                input,
-                &self.credential_environment,
-                &self.session,
-                lock(&self.permissions).msys_session_granted(&self.session),
-            )
-            .map_err(mcp_call::EffectFailure::from)
-        } else {
-            prepare_effect_with_plugins(
-                &self.root,
-                tool,
-                input,
-                &self.published,
-                &self.plugins,
-                self.plugin_generation.as_deref(),
-                &self.credential_environment,
-            )
+        hook_replaced_input: bool,
+        error: PreparationError,
+    ) -> ToolTerminalOutcome {
+        let error = error.to_string();
+        if hook_replaced_input {
+            return self.rejected_hook_input(tool, &error).await;
         }
+        let detail = if sandbox::receipt(&error).is_some() {
+            error
+        } else {
+            format!("tool preparation failed: {error}")
+        };
+        self.early_failure(tool, ToolFailureReason::EffectFailed, detail)
+            .await
     }
 
     async fn authorize_with_hooks(
@@ -613,7 +615,11 @@ impl PermissionToolRunner {
                 Ok(permit) => Some(permit),
                 Err(error) => {
                     return self
-                        .early_failure(&tool, ToolFailureReason::AuthorityUnavailable, error)
+                        .early_failure(
+                            &tool,
+                            ToolFailureReason::AuthorityUnavailable,
+                            error.to_string(),
+                        )
                         .await;
                 }
             }
@@ -891,13 +897,18 @@ fn msys_refusal_receipt(target: &EffectTarget) -> Option<sandbox::Receipt> {
 async fn announce_wait(
     hooks: Option<Arc<crate::dogfood::hooks::HookRuntime>>,
     session: &SessionId,
-) -> Result<(), String> {
+) -> Result<(), crate::dogfood::hooks::HookDispatchError> {
     match hooks {
         Some(hooks) => hooks
-            .fire(crate::dogfood::hooks::Event::WaitingForInput, session, None)
+            .dispatch(
+                crate::dogfood::hooks::Event::WaitingForInput,
+                session,
+                None,
+                None,
+                None,
+            )
             .await
-            .map(drop)
-            .map_err(|error| error.to_string()),
+            .map(drop),
         None => Ok(()),
     }
 }

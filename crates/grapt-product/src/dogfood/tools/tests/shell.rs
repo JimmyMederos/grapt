@@ -5,7 +5,8 @@ use std::process::Command;
 
 #[cfg(unix)]
 #[test]
-fn shell_status_reservation_preserves_exact_near_cap_stream_markers() -> Result<(), String> {
+fn shell_status_reservation_preserves_exact_near_cap_stream_markers(
+) -> Result<(), Box<dyn std::error::Error>> {
     use std::os::unix::process::ExitStatusExt;
     // The edge introduces stdout and stderr markers on different passes in
     // the old renderer. The exact-fit neighbour needs neither marker.
@@ -99,8 +100,8 @@ fn shell_status_reservation_preserves_exact_near_cap_stream_markers() -> Result<
 
 #[cfg(unix)]
 #[test]
-fn shell_observed_exit_preserves_status_and_both_streams_at_the_artifact_cap() -> Result<(), String>
-{
+fn shell_observed_exit_preserves_status_and_both_streams_at_the_artifact_cap(
+) -> Result<(), Box<dyn std::error::Error>> {
     for code in [0, 1, 7] {
         let status = Command::new("/bin/sh")
             .args(["-c", &format!("exit {code}")])
@@ -137,7 +138,8 @@ fn shell_observed_exit_preserves_status_and_both_streams_at_the_artifact_cap() -
 
 #[cfg(unix)]
 #[test]
-fn shell_signal_is_an_observed_result_and_wait_failure_stays_a_failure() -> Result<(), String> {
+fn shell_signal_is_an_observed_result_and_wait_failure_stays_a_failure(
+) -> Result<(), Box<dyn std::error::Error>> {
     let status = Command::new("/bin/sh")
         .args(["-c", "kill -TERM $$"])
         .status()
@@ -153,13 +155,22 @@ fn shell_signal_is_an_observed_result_and_wait_failure_stays_a_failure() -> Resu
     let output = conclude_shell(run(Ok(status)), Vec::new(), 5_000)?.model_output()?;
     assert!(String::from_utf8_lossy(&output).contains("\n\nCommand terminated by signal ("));
     let failure = conclude_shell(
-        run(Err(std::io::Error::other("SHELL_WAIT_WITNESS"))),
+        run(Err(effects::ShellWaitError::Observe(
+            std::io::Error::other("SHELL_WAIT_WITNESS"),
+        ))),
         Vec::new(),
         5_000,
     )
     .err()
     .ok_or("failed shell wait was reported as completed")?;
-    assert!(failure.contains("shell wait failed: SHELL_WAIT_WITNESS"));
+    assert!(failure
+        .to_string()
+        .contains("shell wait failed: SHELL_WAIT_WITNESS"));
+    let wait = std::error::Error::source(&failure).ok_or("missing shell wait cause")?;
+    let io = wait
+        .source()
+        .and_then(|source| source.downcast_ref::<std::io::Error>());
+    assert!(io.is_some_and(|error| error.to_string() == "SHELL_WAIT_WITNESS"));
     Ok(())
 }
 
@@ -206,7 +217,8 @@ fn background_pid(scratch: &Scratch) -> Result<String, String> {
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn shell_kills_its_whole_tree_and_keeps_output_on_timeout() -> Result<(), String> {
+async fn shell_kills_its_whole_tree_and_keeps_output_on_timeout(
+) -> Result<(), Box<dyn std::error::Error>> {
     let scratch = Scratch::new()?;
     let shell = |text: &str, timeout_ms: u64| {
         let root = scratch.0.clone();
@@ -274,14 +286,20 @@ async fn shell_kills_its_whole_tree_and_keeps_output_on_timeout() -> Result<(), 
 
 #[cfg(unix)]
 #[tokio::test]
-async fn shell_without_containment_stops_draining_a_held_pipe_and_says_so() -> Result<(), String> {
+async fn shell_without_containment_stops_draining_a_held_pipe_and_says_so(
+) -> Result<(), Box<dyn std::error::Error>> {
     let scratch = Scratch::new()?;
     // Nothing kills the survivor, which holds stdout past the grace period.
     let started = tokio::time::Instant::now();
+    let disabled = processkit::Error::spawn(
+        "test containment",
+        std::io::Error::other("disabled in this test"),
+    );
+    let notice = format!("process containment is unavailable ({disabled})");
     let output = supervise_shell(
         sh(&scratch.0, "sleep 6 & echo $! > bg.pid; echo started"),
         20_000,
-        Err("disabled in this test".to_owned()),
+        Err(disabled),
         &[],
     )
     .await?
@@ -299,10 +317,7 @@ async fn shell_without_containment_stops_draining_a_held_pipe_and_says_so() -> R
     assert!(stopped(&survivor).await, "the survivor outlived the test");
     let text = String::from_utf8_lossy(&output);
     assert!(text.contains("started"), "{text}");
-    assert!(
-        text.contains("process containment is unavailable (disabled in this test)"),
-        "{text}"
-    );
+    assert!(text.contains(&notice), "{text}");
     assert!(text.contains("output collection stopped"), "{text}");
     assert!(
         started.elapsed() < SHELL_DRAIN_GRACE + Duration::from_secs(2),
@@ -314,7 +329,7 @@ async fn shell_without_containment_stops_draining_a_held_pipe_and_says_so() -> R
 
 #[cfg(unix)]
 #[test]
-fn shell_reports_a_failed_kill_and_keeps_its_output() -> Result<(), String> {
+fn shell_reports_a_failed_kill_and_keeps_its_output() -> Result<(), Box<dyn std::error::Error>> {
     use std::os::unix::process::ExitStatusExt;
     let partial = || BoundedStream {
         bytes: b"partial\n".to_vec(),
@@ -324,7 +339,11 @@ fn shell_reports_a_failed_kill_and_keeps_its_output() -> Result<(), String> {
         ShellRun {
             stderr_tail: None,
             exit: None,
-            cleanup: Err("permission denied".to_owned()),
+            cleanup: Err(std::sync::Arc::new(
+                crate::dogfood::process_control::ShellCleanupError::RootKill(
+                    std::io::Error::other("permission denied"),
+                ),
+            )),
             drained: Some(Ok(())),
             out: partial(),
             err: BoundedStream::default(),
@@ -333,7 +352,8 @@ fn shell_reports_a_failed_kill_and_keeps_its_output() -> Result<(), String> {
         500,
     )
     .err()
-    .ok_or("a timed-out run succeeded")?;
+    .ok_or("a timed-out run succeeded")?
+    .to_string();
     assert!(failure.contains("timed out after 500 ms"), "{failure}");
     assert!(failure.contains("partial"), "{failure}");
     assert!(
@@ -345,7 +365,11 @@ fn shell_reports_a_failed_kill_and_keeps_its_output() -> Result<(), String> {
         ShellRun {
             stderr_tail: None,
             exit: Some(Ok(std::process::ExitStatus::from_raw(0))),
-            cleanup: Err("permission denied".to_owned()),
+            cleanup: Err(std::sync::Arc::new(
+                crate::dogfood::process_control::ShellCleanupError::RootKill(
+                    std::io::Error::other("permission denied"),
+                ),
+            )),
             drained: Some(Ok(())),
             out: partial(),
             err: BoundedStream::default(),
@@ -365,7 +389,7 @@ fn shell_reports_a_failed_kill_and_keeps_its_output() -> Result<(), String> {
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn shell_setsid_child_is_killed_or_reported() -> Result<(), String> {
+async fn shell_setsid_child_is_killed_or_reported() -> Result<(), Box<dyn std::error::Error>> {
     // The POSIX process-group fallback cannot reach a new session; it says so.
     assert!(containment_notice(processkit::Mechanism::ProcessGroup)
         .is_some_and(|notice| notice.contains("setsid")));
@@ -400,7 +424,7 @@ async fn shell_setsid_child_is_killed_or_reported() -> Result<(), String> {
 /// The Job Object path, exercised through the windows-native door.
 #[cfg(windows)]
 #[tokio::test]
-async fn shell_job_object_owns_the_tree_on_windows() -> Result<(), String> {
+async fn shell_job_object_owns_the_tree_on_windows() -> Result<(), Box<dyn std::error::Error>> {
     let scratch = Scratch::new()?;
     let command = |program: &str, args: &[&str]| {
         let mut command = windows_spawn::Command::new(program);
@@ -505,7 +529,7 @@ async fn shell_job_object_owns_the_tree_on_windows() -> Result<(), String> {
 async fn shell_machine_output_is_byte_exact_and_nonzero_or_signal_stays_refused(
 ) -> Result<(), String> {
     let scratch = Scratch::new()?;
-    let group = || processkit::ProcessGroup::new().map_err(|error| error.to_string());
+    let group = processkit::ProcessGroup::new;
     let output = supervise_shell(
         sh(&scratch.0, "printf 'hello\nCommand exited with code 0.'"),
         5_000,
@@ -537,7 +561,10 @@ async fn shell_unavailable_containment_refuses_success_without_losing_command_ou
     let outcome = supervise_shell(
         sh(&scratch.0, "printf hello"),
         5_000,
-        Err("disabled in this test".to_owned()),
+        Err(processkit::Error::spawn(
+            "test containment",
+            std::io::Error::other("disabled in this test"),
+        )),
         &[],
     )
     .await?;
@@ -551,7 +578,8 @@ async fn shell_unavailable_containment_refuses_success_without_losing_command_ou
 
 #[cfg(unix)]
 #[test]
-fn shell_supervision_notices_are_separate_and_never_enter_machine_bytes() -> Result<(), String> {
+fn shell_supervision_notices_are_separate_and_never_enter_machine_bytes(
+) -> Result<(), Box<dyn std::error::Error>> {
     use std::os::unix::process::ExitStatusExt;
     let raw = b"hello\nCommand exited with code 0.";
     for mechanism in [

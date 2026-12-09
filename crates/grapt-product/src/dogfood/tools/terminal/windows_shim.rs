@@ -88,7 +88,7 @@ fn supervise(
     // Held until this process exits, before the shell can receive anything.
     let _interrupts = match hold_interrupts() {
         Ok(held) => held,
-        Err(reason) => return failed(reason),
+        Err(reason) => return failed(reason.to_string()),
     };
     let cwd = match std::env::current_dir() {
         Ok(cwd) => cwd,
@@ -110,7 +110,7 @@ fn supervise(
     };
     let mut command = match shell_command(launch, &mut job) {
         Ok(command) => command,
-        Err(reason) => return failed(reason),
+        Err(reason) => return failed(reason.to_string()),
     };
     let job = Arc::new(job);
     // The shell attaches to this process's console, the pseudoconsole, but
@@ -124,7 +124,7 @@ fn supervise(
         Err(reason) => {
             return (
                 1,
-                Cleanup::Unconfirmed(reason),
+                Cleanup::Unconfirmed(reason.to_string()),
                 Some(context.failure(
                     capture.failure(),
                     None,
@@ -147,7 +147,11 @@ fn supervise(
                 Ok(()) => failure.detail,
                 Err(cleanup) => format!("{}; {cleanup}", failure.detail),
             };
-            return (1, Cleanup::Unconfirmed(reason), failure.diagnostic);
+            return (
+                1,
+                Cleanup::Unconfirmed(reason.to_string()),
+                failure.diagnostic,
+            );
         }
     };
     drop(context);
@@ -172,7 +176,7 @@ fn supervise(
 fn shell_command(
     launch: &ShellLaunch,
     job: &mut ConfirmedJob,
-) -> Result<windows_spawn::Command, String> {
+) -> Result<windows_spawn::Command, ShimError> {
     Ok(match launch {
         ShellLaunch::Cmd { program, command } => {
             let mut built = windows_spawn::Command::new(program);
@@ -184,8 +188,8 @@ fn shell_command(
         }
         ShellLaunch::Exec { program, arguments } => {
             let mut built = windows_spawn::Command::new(program);
-            match super::super::sandbox::windows::forwarded_command(program, arguments)
-                .map_err(|error| error.to_string())?
+            match crate::dogfood::tools::sandbox::windows::forwarded_command(program, arguments)
+                .map_err(|error| ShimError::ForwardedCommand(Box::new(error)))?
             {
                 Some(command) => {
                     job.observe_msys();
@@ -221,7 +225,7 @@ fn watch_control(
                     _ => break 1,
                 }
             };
-            let _stopped = watched.terminate(status);
+            let _stopped = watched.terminate_observed(status);
         })
 }
 
@@ -239,7 +243,7 @@ fn finish(job: &ConfirmedJob, exit: u32) -> (u32, Cleanup, Option<serde_json::Va
     }
     let cleanup = match job.terminate_and_confirm(1) {
         Ok(()) => Cleanup::Confirmed,
-        Err(reason) => Cleanup::Unconfirmed(reason),
+        Err(reason) => Cleanup::Unconfirmed(reason.to_string()),
     };
     (exit, cleanup, None)
 }
@@ -255,16 +259,14 @@ pub(in crate::dogfood::tools) struct Interrupts {
     _runtime: tokio::runtime::Runtime,
 }
 
-pub(in crate::dogfood::tools) fn hold_interrupts() -> Result<Interrupts, String> {
+pub(in crate::dogfood::tools) fn hold_interrupts() -> Result<Interrupts, ShimError> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .map_err(|error| format!("terminal shim runtime unavailable: {error}"))?;
+        .map_err(ShimError::Runtime)?;
     let entered = runtime.enter();
-    let unavailable =
-        |error: std::io::Error| format!("terminal shim interrupt handler unavailable: {error}");
-    let ctrl_c = tokio::signal::windows::ctrl_c().map_err(unavailable)?;
-    let ctrl_break = tokio::signal::windows::ctrl_break().map_err(unavailable)?;
+    let ctrl_c = tokio::signal::windows::ctrl_c().map_err(ShimError::InterruptHandler)?;
+    let ctrl_break = tokio::signal::windows::ctrl_break().map_err(ShimError::InterruptHandler)?;
     drop(entered);
     Ok(Interrupts {
         _ctrl_c: ctrl_c,
@@ -280,9 +282,9 @@ fn console_streams() -> Result<
         windows_spawn::Stdio,
         windows_spawn::Stdio,
     ),
-    String,
+    ShimError,
 > {
-    let open = |name: &str| {
+    let open = |name: &'static str| {
         std::fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -294,14 +296,16 @@ fn console_streams() -> Result<
                     "CreateFileW(CONOUT$)"
                 };
                 windows_spawn::diagnostics::record(call, &error);
-                format!("terminal shim has no console {name}: {error}")
+                ShimError::Console {
+                    name,
+                    source: error,
+                }
             })
     };
     let input = open("CONIN$")?;
     let output = open("CONOUT$")?;
     let stream = |file: &std::fs::File| {
-        windows_spawn::Stdio::from_borrowed(file)
-            .map_err(|error| format!("terminal shim console handle unavailable: {error}"))
+        windows_spawn::Stdio::from_borrowed(file).map_err(ShimError::ConsoleHandle)
     };
     Ok((stream(&input)?, stream(&output)?, stream(&output)?))
 }
@@ -319,7 +323,7 @@ fn confirm_after(job: &ConfirmedJob, reason: String) -> (u32, Cleanup, Option<se
 pub(super) enum Heard {
     Nothing,
     Report(ShimReport),
-    Closed(String),
+    Closed(Arc<ShimError>),
 }
 
 /// The product's end of one shim's pipes.
@@ -376,7 +380,7 @@ impl Link {
                     }
                     Heard::Report(report)
                 }
-                Err(reason) => Heard::Closed(reason),
+                Err(reason) => Heard::Closed(Arc::new(reason)),
             };
         });
         let controlling = runtime.spawn(async move {
@@ -428,24 +432,54 @@ impl Drop for Link {
     }
 }
 
-async fn read_report(report: NamedPipeServer) -> Result<ShimReport, String> {
-    report
-        .connect()
-        .await
-        .map_err(|error| format!("terminal shim never connected: {error}"))?;
+async fn read_report(report: NamedPipeServer) -> Result<ShimReport, ShimError> {
+    report.connect().await.map_err(ShimError::Connect)?;
     let mut line = Vec::new();
     tokio::io::BufReader::new(report)
         .take(shim_protocol::MAX_REPORT_BYTES as u64)
         .read_until(b'\n', &mut line)
         .await
-        .map_err(|error| format!("terminal shim report was not received: {error}"))?;
+        .map_err(ShimError::ReadReport)?;
     if line.is_empty() {
-        return Err("terminal shim exited without reporting job-wide exit".into());
+        return Err(ShimError::MissingReport);
     }
-    shim_protocol::parse_report(&line)
+    shim_protocol::parse_report(&line).map_err(ShimError::InvalidReport)
 }
 
 /// The shim's arguments for one terminal.
 pub(super) fn arguments(pipe: &OsStr, launch: &ShellLaunch) -> Vec<OsString> {
     shim_protocol::encode(pipe, launch)
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood::tools) enum ShimError {
+    #[error("{0}")]
+    ForwardedCommand(#[source] Box<dyn std::error::Error + Send + Sync>),
+    #[error("terminal shim runtime unavailable: {0}")]
+    Runtime(#[source] std::io::Error),
+    #[error("terminal shim interrupt handler unavailable: {0}")]
+    InterruptHandler(#[source] std::io::Error),
+    #[error("terminal shim never connected: {0}")]
+    Connect(#[source] std::io::Error),
+    #[error("terminal shim report was not received: {0}")]
+    ReadReport(#[source] std::io::Error),
+    #[error("terminal shim exited without reporting job-wide exit")]
+    MissingReport,
+    #[error("{0}")]
+    InvalidReport(#[source] shim_protocol::ReportParseError),
+    #[error("terminal shim has no console {name}: {source}")]
+    Console {
+        name: &'static str,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("terminal shim console handle unavailable: {0}")]
+    ConsoleHandle(#[source] std::io::Error),
+}
+
+// The shared Windows sandbox helper reports terminal setup refusals as text.
+impl From<ShimError> for String {
+    fn from(error: ShimError) -> Self {
+        error.to_string()
+    }
 }

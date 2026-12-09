@@ -99,7 +99,8 @@ fn swr_t2_a_bounded_read_marks_continuation_and_preserves_utf8() -> Result<(), S
 }
 
 #[test]
-fn swr_t2_bounded_shell_output_names_kept_and_observed_bytes() -> Result<(), String> {
+fn swr_t2_bounded_shell_output_names_kept_and_observed_bytes(
+) -> Result<(), Box<dyn std::error::Error>> {
     let observed = 600 * 1_024;
     let output = render_shell_output(
         BoundedStream {

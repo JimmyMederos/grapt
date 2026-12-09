@@ -14,22 +14,22 @@ tool_arguments! {
     }
 }
 
-pub(super) fn prepare(root: &Path, input: &BoundedToolInput) -> Result<PreparedEffect, String> {
-    let args: SendMessageArguments = decode_input(input)?;
+pub(super) fn prepare(
+    root: &Path,
+    input: &BoundedToolInput,
+) -> Result<PreparedEffect, AgentMessageInputError> {
+    let args: SendMessageArguments = decode_tool_input(input)?;
     if args.target.as_str().len() > 512
         || args.message.as_str().trim().is_empty()
         || args.message.as_str().len() > grapt_store::event::agent_message::MAX_TEXT_BYTES
     {
-        return Err(
-            "agent target must fit within 512 bytes and message must contain text within 64 KiB"
-                .into(),
-        );
+        return Err(AgentMessageInputError::Bounds);
     }
     let target: SessionId = args
         .target
         .into_inner()
         .parse()
-        .map_err(|error| format!("invalid agent address: {error}"))?;
+        .map_err(AgentMessageInputError::InvalidAddress)?;
     let resolved = ResolvedCapability::new(
         EffectClass::ToolInvoke,
         None,
@@ -294,4 +294,14 @@ mod tests {
             .map_err(|error| error.to_string())?;
         Ok(entered)
     }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum AgentMessageInputError {
+    #[error("{0}")]
+    Input(#[from] ToolInputError),
+    #[error("agent target must fit within 512 bytes and message must contain text within 64 KiB")]
+    Bounds,
+    #[error("invalid agent address: {0}")]
+    InvalidAddress(#[source] <SessionId as std::str::FromStr>::Err),
 }

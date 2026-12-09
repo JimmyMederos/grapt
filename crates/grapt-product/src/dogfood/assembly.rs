@@ -68,7 +68,7 @@ impl InitializedProductionInbox {
             Arc::clone(hub),
         )
         .map(Arc::new)
-        .map_err(ServerRefusal::Compose)
+        .map_err(|error| ServerRefusal::Mcp(Box::new(error)))
     }
 }
 

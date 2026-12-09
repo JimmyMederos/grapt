@@ -331,8 +331,11 @@ impl LiveExecutor {
         match (terminals, workers) {
             (Ok(()), Ok(())) => Ok(()),
             (Err(terminals), Ok(())) => Err(ProcessStopError::Terminal(terminals)),
-            (Ok(()), Err(workers)) => Err(ProcessStopError::Workers(workers)),
-            (Err(terminals), Err(workers)) => Err(ProcessStopError::Both { terminals, workers }),
+            (Ok(()), Err(workers)) => Err(ProcessStopError::Workers(Box::new(workers))),
+            (Err(terminals), Err(workers)) => Err(ProcessStopError::Both {
+                terminals,
+                workers: Box::new(workers),
+            }),
         }
     }
 

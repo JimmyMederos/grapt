@@ -1601,6 +1601,7 @@ dependencies = [
  "grapt-login",
  "grapt-schema",
  "grapt-service",
+ "grapt-tools",
  "grapt-types",
  "grapt-worktree",
  "http",
@@ -2021,6 +2022,7 @@ dependencies = [
 name = "grapt-tools"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "grapt-types",
  "htmd",
  "markup5ever_rcdom",
