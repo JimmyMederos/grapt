@@ -702,7 +702,8 @@ impl PublishedConfig {
         let resolution = grapt_config::resolve(session.configuration());
         derive::legacy_store_authority(&resolution)?;
         derive::service_tier(&resolution)?;
-        grapt_config::fallback::FallbackChain::from_profile(&resolution)?;
+        grapt_config::fallback::FallbackChain::from_profile(&resolution)
+            .map_err(ConfigPublicationError::from)?;
         let build = derive::required_string(&resolution, &["product", "build"], "$.product.build")?;
         if expected.is_some_and(|expected| expected != build) {
             return Err(crate::PlatformRefusal::HandoverBuildChanged);
