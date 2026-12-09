@@ -42,7 +42,7 @@ impl Stamp {
     pub(super) fn capture(file: File) -> Result<Self, InstallationError> {
         let metadata = file
             .metadata()
-            .map_err(InstallFileError::VerifiedInputIdentified)?;
+            .map_err(InstallFileError::IdentifyVerifiedInput)?;
         Ok(Self { file, metadata })
     }
 
@@ -52,7 +52,7 @@ impl Stamp {
             .read(true)
             .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
             .open(path)
-            .map_err(InstallFileError::VerifiedDirectoryOpened)?;
+            .map_err(InstallFileError::OpenVerifiedDirectory)?;
         let stamp = Self::capture(file)?;
         stamp.recheck(path)?;
         Ok(stamp)
@@ -92,7 +92,7 @@ pub(super) fn read(path: &Path, cap: u64) -> Result<(Vec<u8>, Stamp), Installati
     (&stamp.file)
         .take(cap + 1)
         .read_to_end(&mut bytes)
-        .map_err(InstallFileError::PackageRecordRead)?;
+        .map_err(InstallFileError::ReadPackageRecord)?;
     if bytes.len() as u64 > cap {
         return Err(InstallFileError::PackageRecordExceedsByteBound.into());
     }

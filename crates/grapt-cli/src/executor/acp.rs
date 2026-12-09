@@ -19,7 +19,7 @@ pub(super) async fn execute(connection: ConnectionChoice, limits: CliLimits, hos
     }
     let owner = match connect_with(connection, limits, host).await {
         Ok(client) => client,
-        Err((class, message)) => return diagnostic_exit(&mut sink, class, &message),
+        Err(error) => return diagnostic_exit(&mut sink, error.exit_class(), &error),
     };
     let result = serve_acp(
         owner.without_child_ownership(),

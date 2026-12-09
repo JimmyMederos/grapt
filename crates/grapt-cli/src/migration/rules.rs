@@ -21,7 +21,7 @@ pub(super) fn validate(
         if *rule {
             directories.insert((
                 path.parent()
-                    .ok_or(MigrationError::RuleDirectory)?
+                    .ok_or(MigrationError::MissingRuleDirectory)?
                     .to_path_buf(),
                 scope.clone(),
             ));
@@ -43,7 +43,7 @@ pub(super) fn validate(
                         .path(),
                 );
                 if entries.len() > 256 {
-                    return Err(MigrationError::PostImportNativeRulesExceed);
+                    return Err(MigrationError::PostImportNativeRuleDirectoryLimitExceeded);
                 }
             }
         }
@@ -54,12 +54,12 @@ pub(super) fn validate(
         }
         total_entries = total_entries.saturating_add(entries.len());
         if total_entries > 256 {
-            return Err(MigrationError::PostImportNativeRulesExceed);
+            return Err(MigrationError::PostImportNativeRuleDirectoryLimitExceeded);
         }
         for path in entries.into_iter().filter(|path| markdown(path)) {
             total_files += 1;
             if total_files > 64 {
-                return Err(MigrationError::PostImportNativeRulesExceedEntry);
+                return Err(MigrationError::PostImportNativeRuleFileLimitExceeded);
             }
             let bytes = if let Some((_, bytes)) = writes.iter().find(|(target, _)| *target == path)
             {
@@ -74,17 +74,17 @@ pub(super) fn validate(
             };
             total_input = total_input.saturating_add(bytes.len());
             if total_input > 1024 * 1024 {
-                return Err(MigrationError::PostImportNativeRuleSource);
+                return Err(MigrationError::PostImportNativeRuleSourceTooLarge);
             }
             if !metadata::scoped(
-                std::str::from_utf8(&bytes).map_err(MigrationError::NativeRuleUtf)?,
+                std::str::from_utf8(&bytes).map_err(MigrationError::NativeRuleNotUtf8)?,
             )? {
                 return Err(MigrationError::NativeScopedRuleRequiresPaths);
             }
             total_expanded =
                 total_expanded.saturating_add(graph::validate(&path, &scope, true, writes)?);
             if total_expanded > 65_536 {
-                return Err(MigrationError::PostImportScopedRulesExceed);
+                return Err(MigrationError::PostImportScopedRulesTooLarge);
             }
         }
     }

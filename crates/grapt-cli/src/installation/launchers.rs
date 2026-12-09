@@ -62,7 +62,7 @@ fn read_aliases(prefix: &Path, home: &Path, owner: Owner) -> Result<Aliases, Ins
         || record.owned.len() > 2
         || record.owned.iter().any(|name| !license(owner, name))
     {
-        return Err(LauncherError::InstalledCommandOwnershipMatchUser.into());
+        return Err(LauncherError::InstalledCommandOwnerMismatch.into());
     }
     Ok(record)
 }
@@ -111,7 +111,7 @@ fn link_matches(path: &Path, target: &Path) -> Result<bool, InstallationError> {
             .map_err(|error| InstallationError::Launcher(LauncherError::CommandAliasRead(error))),
         Ok(_) => Ok(false),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(LauncherError::CommandAliasInspected(error).into()),
+        Err(error) => Err(LauncherError::InspectCommandAlias(error).into()),
     }
 }
 
@@ -124,7 +124,8 @@ fn safe_bin(home: &Path) -> Result<(), InstallationError> {
         home.join(".local/bin"),
     ] {
         io::directory(&directory)?;
-        let metadata = std::fs::symlink_metadata(&directory).map_err(LauncherError::Failure)?;
+        let metadata =
+            std::fs::symlink_metadata(&directory).map_err(LauncherError::InspectLauncherPath)?;
         if metadata.permissions().mode() & 0o022 != 0 {
             return Err(LauncherError::CommandDirectoryUserAncestorsWritable.into());
         }
@@ -213,7 +214,7 @@ pub(super) fn install(prefix: &Path, bundled: bool) -> Result<String, Installati
             // over its command, and another prefix cannot fix a global name.
             Ok(_) if old => {}
             Ok(_) => {
-                return Err(LauncherError::AlreadyExistsSCommand {
+                return Err(LauncherError::ConflictingCommand {
                     path: path.to_path_buf(),
                 }
                 .into())
@@ -230,11 +231,11 @@ pub(super) fn install(prefix: &Path, bundled: bool) -> Result<String, Installati
     // Journal intent before publication; interrupted creation can be retried.
     io::replace(
         &prefix.join("launchers.json"),
-        &serde_json::to_vec(&record).map_err(LauncherError::CommandOwnershipEncoded)?,
+        &serde_json::to_vec(&record).map_err(LauncherError::EncodeCommandOwnership)?,
     )?;
     for name in missing {
         std::os::unix::fs::symlink(target(prefix, name), bin.join(name))
-            .map_err(LauncherError::CommandAliasPublished)?;
+            .map_err(LauncherError::PublishCommandAlias)?;
     }
     io::sync_directory(&bin)?;
     let on_path = std::env::var_os("PATH")
@@ -267,10 +268,10 @@ pub(super) fn refresh(prefix: &Path, cli: &str) -> Result<(), InstallationError>
         match std::fs::symlink_metadata(&temporary) {
             Ok(metadata) if metadata.file_type().is_symlink() => {
                 std::fs::remove_file(&temporary)
-                    .map_err(LauncherError::CommandLinkPartialRemoved)?;
+                    .map_err(LauncherError::RemoveCommandLinkPartial)?;
             }
             Ok(_) => {
-                return Err(LauncherError::CommandLinkPartial {
+                return Err(LauncherError::InvalidCommandLinkPartial {
                     path: temporary.to_path_buf(),
                 }
                 .into())
@@ -279,8 +280,8 @@ pub(super) fn refresh(prefix: &Path, cli: &str) -> Result<(), InstallationError>
             Err(error) => return Err(LauncherError::CommandLinkPartialUnreadable(error).into()),
         }
         std::os::unix::fs::symlink(&wanted, &temporary)
-            .map_err(LauncherError::CommandLinkPrepared)?;
-        std::fs::rename(&temporary, &path).map_err(LauncherError::CommandLinkReplaced)?;
+            .map_err(LauncherError::PrepareCommandLink)?;
+        std::fs::rename(&temporary, &path).map_err(LauncherError::ReplaceCommandLink)?;
         changed = true;
     }
     if changed {
@@ -299,7 +300,7 @@ pub(super) fn uninstall(prefix: &Path) -> Result<String, InstallationError> {
     for name in &record.owned {
         let path = bin.join(name);
         if installation_link(prefix, &path, name)? {
-            std::fs::remove_file(&path).map_err(LauncherError::OwnedCommandRemoved)?;
+            std::fs::remove_file(&path).map_err(LauncherError::RemoveOwnedCommand)?;
         }
     }
     io::sync_directory(&bin)?;
@@ -309,7 +310,7 @@ pub(super) fn uninstall(prefix: &Path) -> Result<String, InstallationError> {
             owned: Vec::new(),
             ..record
         })
-        .map_err(LauncherError::CommandOwnershipEncoded)?,
+        .map_err(LauncherError::EncodeCommandOwnership)?,
     )?;
     Ok("Removed owned command launchers. Versions and profiles were retained; ~/.local/bin remains on PATH.".into())
 }

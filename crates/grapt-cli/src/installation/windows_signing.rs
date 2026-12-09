@@ -27,7 +27,7 @@ pub(super) fn read(path: &Path) -> Result<Signature, InstallationError> {
     let signature: Signature = serde_json::from_slice(&raw)
         .map_err(PackageError::SignatureVerifierReturnedMalformedOutput)?;
     if signature.status != "Valid" || signature.signer.as_deref().is_none_or(str::is_empty) {
-        return Err(PackageError::SignatureValid(signature.status).into());
+        return Err(PackageError::SignatureInvalid(signature.status).into());
     }
     Ok(signature)
 }

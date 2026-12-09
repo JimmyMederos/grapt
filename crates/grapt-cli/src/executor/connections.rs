@@ -5,7 +5,7 @@
 //! input and status observation, environment references, JSON progress.
 //! License and NOTICE.
 use crate::command::login::{ConnectionAction, ConnectionCommand, KeyInput};
-use crate::{ApiClient, CliLimits, ExitClass};
+use crate::{ApiClient, CliLimits, CommandFailure, ExitClass};
 use grapt_api::u3a::*;
 use grapt_connections::store::{Connection, Store};
 use grapt_schema::Optional;
@@ -24,7 +24,8 @@ pub(super) async fn execute(command: ConnectionCommand, limits: CliLimits, host:
     match run(command, limits, host).await {
         Ok(true) => ExitClass::Success.code(),
         Ok(false) => 1,
-        Err((class, reason)) => {
+        Err(error) => {
+            let (class, reason) = error.into_exit_message();
             let output = if structured {
                 json!({"status":"failed","exit":class,"reason":reason}).to_string()
             } else {
@@ -38,7 +39,11 @@ pub(super) async fn execute(command: ConnectionCommand, limits: CliLimits, host:
     }
 }
 
-async fn run(command: ConnectionCommand, limits: CliLimits, host: &Host) -> Result<bool, Failure> {
+async fn run(
+    command: ConnectionCommand,
+    limits: CliLimits,
+    host: &Host,
+) -> Result<bool, CommandFailure> {
     if matches!(command.action, ConnectionAction::List) {
         list_providers(command.json, limits).await?;
         return Ok(true);
@@ -83,7 +88,7 @@ async fn run(command: ConnectionCommand, limits: CliLimits, host: &Host) -> Resu
             if super::login::chatgpt(Some(root)).await == ExitClass::Success.code() {
                 return Ok(true);
             }
-            return Err((
+            return Err(CommandFailure::new(
                 ExitClass::Remote,
                 "legacy ChatGPT sign-in did not finish".into(),
             ));
@@ -92,7 +97,7 @@ async fn run(command: ConnectionCommand, limits: CliLimits, host: &Host) -> Resu
     let create = matches!(&command.action, ConnectionAction::Login { .. });
     let Some(client) = super::connection_client::open(&root, create, limits, host).await? else {
         if let ConnectionAction::Logout { provider } = &command.action {
-            return Err(not_signed_in(provider, &[]));
+            return Err(not_signed_in(provider, &[]).into());
         }
         event(
             command.json,

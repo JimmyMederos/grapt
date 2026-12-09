@@ -42,11 +42,11 @@ fn verify(path: &Path, receipt: &Receipt) -> Result<Stamp, InstallationError> {
         let mode = stamp
             .file
             .metadata()
-            .map_err(LauncherError::Failure)?
+            .map_err(LauncherError::InspectLauncherPath)?
             .permissions()
             .mode();
         if !_executable || mode & 0o022 != 0 {
-            return Err(LauncherError::FixedBundledLauncherExecutableWritable.into());
+            return Err(LauncherError::UnsafeFixedBundledLauncherMode.into());
         }
     }
     if receipt.schema != SCHEMA
@@ -81,7 +81,7 @@ fn prepare_named(
     };
     match std::fs::symlink_metadata(&path) {
         Ok(_) => {
-            let receipt = receipt.ok_or(LauncherError::FixedLauncherReceipt)?;
+            let receipt = receipt.ok_or(LauncherError::MissingFixedLauncherReceipt)?;
             return verify_existing_launcher(
                 package,
                 name,
@@ -106,7 +106,7 @@ fn prepare_named(
                 Ok(_) => {
                     drop(io::regular(&temporary)?);
                     std::fs::remove_file(&temporary)
-                        .map_err(LauncherError::LauncherPartialRemoved)?;
+                        .map_err(LauncherError::RemoveLauncherPartial)?;
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => return Err(LauncherError::LauncherPartialUnreadable(error).into()),
@@ -136,7 +136,7 @@ fn prepare_named(
     let differs = launcher_input(package, name)?
         .is_some_and(|input| receipt.sha256 != input.sha256 || receipt.bytes != input.bytes)
         .then(|| receipt.source_commit.clone());
-    std::fs::rename(&temporary, &path).map_err(LauncherError::FixedLauncherPublished)?;
+    std::fs::rename(&temporary, &path).map_err(LauncherError::PublishFixedLauncher)?;
     io::sync_directory(&bin)?;
     #[cfg(target_os = "linux")]
     let stamp = stamp.after_rename(&path)?;
@@ -243,7 +243,7 @@ impl Refresh {
         io::sync_directory(
             self.path
                 .parent()
-                .ok_or(LauncherError::FixedLauncherDirectory)?,
+                .ok_or(LauncherError::MissingFixedLauncherDirectory)?,
         )?;
         #[cfg(target_os = "linux")]
         let stamp = self.stamp.after_rename(&self.path)?;
@@ -288,7 +288,7 @@ pub(in super::super) fn prepare_update_named(
             }
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(LauncherError::FixedLauncherUnreadableSource(error).into()),
+        Err(error) => return Err(LauncherError::FixedLauncherPathUnreadable(error).into()),
     };
     match std::fs::symlink_metadata(prefix.join(record)) {
         Ok(_) => {
@@ -300,7 +300,7 @@ pub(in super::super) fn prepare_update_named(
     match std::fs::symlink_metadata(&temporary) {
         Ok(_) => {
             drop(io::regular(&temporary)?);
-            std::fs::remove_file(&temporary).map_err(LauncherError::LauncherPartialRemoved)?;
+            std::fs::remove_file(&temporary).map_err(LauncherError::RemoveLauncherPartial)?;
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(LauncherError::LauncherPartialUnreadable(error).into()),
@@ -384,7 +384,7 @@ fn verify_existing_launcher(
             io::replace(
                 receipt_path,
                 &serde_json::to_vec(&replacement)
-                    .map_err(LauncherError::LauncherRecoveryReceiptEncoded)?,
+                    .map_err(LauncherError::EncodeLauncherRecoveryReceipt)?,
             )?;
             stamp.recheck(&path)?;
             return Ok(Prepared {

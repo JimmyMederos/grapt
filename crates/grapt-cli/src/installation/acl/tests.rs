@@ -123,7 +123,7 @@ fn u8_a_null_or_missing_access_list_is_refused() {
     assert!(message.contains("/reset"), "{message}");
     assert!(matches!(
         judge(&installation(), SHOWN, &read("S:", PREFIX_OWNER)),
-        Err(Refusal::Unverifiable(_))
+        Err(Refusal::Unverifiable { .. })
     ));
 }
 
@@ -199,7 +199,7 @@ fn u13_windows_ships_system32_and_powershell_inside_the_system_rule() {
 fn u14_a_loosened_system_program_cannot_be_verified_not_repaired() {
     let loosened = read(&POWERSHELL_ACL.replace("S:", "(A;;FW;;;BU)S:"), SYSTEM32);
     match judge(&Rule::System, "powershell.exe", &loosened) {
-        Err(Refusal::Unverifiable(reason)) => {
+        Err(Refusal::Unverifiable { reason, .. }) => {
             assert!(
                 reason.contains("is not protected the way Windows ships it"),
                 "{reason}"
@@ -213,14 +213,14 @@ fn u14_a_loosened_system_program_cannot_be_verified_not_repaired() {
     );
     assert!(matches!(
         judge(&Rule::System, "powershell.exe", &foreign),
-        Err(Refusal::Unverifiable(_))
+        Err(Refusal::Unverifiable { .. })
     ));
 }
 
 #[test]
 fn the_two_refusals_read_differently() {
     assert_eq!(
-        Refusal::Unverifiable("PowerShell language mode ConstrainedLanguage".to_owned()).message(),
+        Refusal::unverifiable("PowerShell language mode ConstrainedLanguage".to_owned()).message(),
         "could not verify install permissions (PowerShell language mode ConstrainedLanguage); installation remains unchanged"
     );
     assert_eq!(

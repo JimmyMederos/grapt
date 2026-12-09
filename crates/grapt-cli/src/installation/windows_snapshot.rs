@@ -20,7 +20,7 @@ impl Stamp {
     pub(super) fn capture(path: &Path, file: &File) -> Result<Self, InstallationError> {
         let metadata = file
             .metadata()
-            .map_err(InstallFileError::VerifiedInputIdentified)?;
+            .map_err(InstallFileError::IdentifyVerifiedInput)?;
         let retained = io::snapshot_identity(path, metadata.is_dir())?;
         let identity = same_file::Handle::from_file(retained)
             .map_err(InstallFileError::VerifiedInputIdentityUnavailable)?;
@@ -46,9 +46,9 @@ impl Stamp {
         let file = io::snapshot_identity(path, self.metadata.is_dir())?;
         let named = file
             .metadata()
-            .map_err(InstallFileError::VerifiedInputRechecked)?;
+            .map_err(InstallFileError::RecheckVerifiedInput)?;
         let actual = same_file::Handle::from_file(file)
-            .map_err(InstallFileError::VerifiedInputIdentityRechecked)?;
+            .map_err(InstallFileError::RecheckVerifiedInputIdentity)?;
         let expected = &self.metadata;
         if self.identity != actual
             || expected.is_dir() != named.is_dir()
@@ -74,7 +74,7 @@ pub(super) fn read(path: &Path, cap: u64) -> Result<(Vec<u8>, Stamp), Installati
                 .ok_or(InstallFileError::PackageRecordBoundOverflows)?,
         )
         .read_to_end(&mut bytes)
-        .map_err(InstallFileError::PackageRecordRead)?;
+        .map_err(InstallFileError::ReadPackageRecord)?;
     if bytes.len() as u64 > cap {
         return Err(InstallFileError::PackageRecordExceedsByteBound.into());
     }

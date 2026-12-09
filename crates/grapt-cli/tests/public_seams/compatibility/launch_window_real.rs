@@ -250,10 +250,11 @@ async fn a_windowed_embedded_child_is_reaped_before_the_refusal_returns() -> Tes
         CliLimits::production(),
     )
     .await;
-    let (class, message) = match result {
-        Err((class, message)) => (class, message),
-        Ok(_) => return Err("a child that never publishes cannot be readiness".into()),
-    };
+    let failure = result
+        .err()
+        .ok_or("a child that never publishes cannot be readiness")?;
+    let class = failure.exit_class();
+    let message = failure.to_string();
     let elapsed = tokio::time::Instant::now() - started;
     assert_eq!(class, ExitClass::Child);
     assert!(
@@ -364,8 +365,8 @@ async fn an_aborted_embedded_launch_delivers_the_drop_kill_and_leaves_no_running
         biased;
         joined = &mut task => match joined {
             Ok(Ok(_)) => "task-ended: success".to_owned(),
-            Ok(Err((class, message))) => {
-                format!("task-ended-err: class={} {message}", class.code())
+            Ok(Err(error)) => {
+                format!("task-ended-err: class={} {error}", error.exit_class().code())
             }
             Err(error) => format!("task-join-error: {error}"),
         },

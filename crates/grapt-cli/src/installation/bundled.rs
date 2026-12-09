@@ -10,9 +10,9 @@ pub async fn run(arguments: &[OsString]) -> Result<i32, InstallationError> {
     if arguments.len() > 256
         || arguments.iter().map(|value| value.len()).sum::<usize>() > 256 * 1024
     {
-        return Err(PackageError::BundledCommandExceedsArgumentsKiB.into());
+        return Err(PackageError::BundledCommandTooLarge.into());
     }
-    let binary = std::env::current_exe().map_err(PackageError::LauncherLocated)?;
+    let binary = std::env::current_exe().map_err(PackageError::LocateLauncher)?;
     let (root, _guard) = selected(&binary)?;
     let entry = package::bundled_entry(&root)?;
     // Keep the selected physical entry leased until its process exits. The
@@ -20,10 +20,10 @@ pub async fn run(arguments: &[OsString]) -> Result<i32, InstallationError> {
     let _entry = io::regular(&entry)?;
     #[cfg(target_os = "linux")]
     let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
-        .map_err(PackageError::InterruptListenerStart)?;
+        .map_err(InstallationError::InterruptListenerStart)?;
     #[cfg(windows)]
     let mut interrupt =
-        tokio::signal::windows::ctrl_c().map_err(PackageError::InterruptListenerStart)?;
+        tokio::signal::windows::ctrl_c().map_err(InstallationError::InterruptListenerStart)?;
     let mut child =
         tokio::process::Command::from(grapt_service::launcher_environment::command(entry))
             .args(arguments)
@@ -61,7 +61,7 @@ fn fixed_prefix(binary: &Path) -> Result<Option<PathBuf>, InstallationError> {
     };
     let prefix = bin
         .parent()
-        .ok_or(PackageError::BundledLauncherInstallationPrefix)?;
+        .ok_or(PackageError::MissingBundledLauncherPrefix)?;
     match std::fs::symlink_metadata(prefix.join("se-bootstrap.json")) {
         Ok(_) => {
             io::read(&prefix.join("se-bootstrap.json"), 16 * 1024)?;
@@ -81,7 +81,7 @@ fn selected(binary: &Path) -> Result<(PathBuf, Option<PrefixGuard>), Installatio
         return Ok((
             binary
                 .parent()
-                .ok_or(PackageError::LauncherDirectory)?
+                .ok_or(PackageError::MissingLauncherDirectory)?
                 .to_path_buf(),
             None,
         ));
@@ -90,11 +90,11 @@ fn selected(binary: &Path) -> Result<(PathBuf, Option<PrefixGuard>), Installatio
     let prefix = {
         let local = std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
-            .ok_or(PackageError::LocalAppDataUnknown)?;
+            .ok_or(InstallationError::MissingLocalAppData)?;
         super::windows_bootstrap::creation_prefix(&prefix, &local)?
     };
     let guard = PrefixGuard::shared(&prefix)?;
-    let identity = transition::pointer(&prefix)?.ok_or(PackageError::InstallationActiveBuild)?;
+    let identity = transition::pointer(&prefix)?.ok_or(PackageError::MissingActiveBuild)?;
     Ok((
         prefix.join("versions").join(identity).join("bin"),
         Some(guard),

@@ -12,7 +12,8 @@ use grapt_service::installation::PrefixGuard;
 use super::{io, package::Package, progress, stage, transition, HELP};
 
 fn default_prefix() -> Result<PathBuf, InstallationError> {
-    let executable = std::env::current_exe().map_err(InstallCommandError::BinaryLocated)?;
+    let executable =
+        std::env::current_exe().map_err(InstallationError::LocateInstallationBinary)?;
     if let Some(prefix) = grapt_service::installation::prefix_of_binary(&executable)? {
         return Ok(prefix);
     }
@@ -30,7 +31,7 @@ fn user_prefix() -> Result<PathBuf, InstallationError> {
         .filter(|path| path.is_absolute())
         .map(|local| local.join("grapt"))
         .ok_or(InstallationError::InstallCommand(
-            InstallCommandError::UserDirectoryKnown,
+            InstallCommandError::MissingUserDirectoryForLocalAppData,
         ))
 }
 
@@ -45,7 +46,7 @@ fn user_prefix() -> Result<PathBuf, InstallationError> {
         .or_else(|| absolute("HOME").map(|home| home.join(".local/share")))
         .map(|directory| directory.join("grapt"))
         .ok_or(InstallationError::InstallCommand(
-            InstallCommandError::UserDirectoryKnownEntry,
+            InstallCommandError::MissingUserDirectoryForPrefix,
         ))
 }
 
@@ -83,7 +84,7 @@ pub(super) fn prefix_directory(path: &Path) -> Result<(), InstallationError> {
                 builder.mode(0o700);
                 builder
                     .create(&current)
-                    .map_err(InstallCommandError::DirectoryCreated)?;
+                    .map_err(InstallCommandError::CreateDirectory)?;
                 if let Some(parent) = current.parent() {
                     io::sync_directory(parent)?;
                 }
@@ -223,7 +224,8 @@ pub(super) async fn run(arguments: &[String]) -> Result<String, InstallationErro
     }
     prefix_directory(&prefix)?;
     #[cfg(target_os = "linux")]
-    let prefix = std::fs::canonicalize(&prefix).map_err(InstallCommandError::PrefixResolved)?;
+    let prefix =
+        std::fs::canonicalize(&prefix).map_err(InstallationError::ResolveInstallationPrefix)?;
     // Writer -> activation is the only mutation lock order. Preparation can
     // copy/hash inactive versions while normal starts use the active version.
     let _writer = stage::writer(&prefix)?;
@@ -308,13 +310,14 @@ async fn apply_change(
     transition::recover_verified(prefix, verified_current.as_ref())?;
     let target = target.ok_or_else(|| {
         if verified_current.is_some() {
-            InstallCommandError::MissingPredecessor
+            InstallCommandError::MissingPredecessor.into()
         } else {
-            InstallCommandError::MissingCurrentBuild
+            InstallationError::MissingCurrentBuild { operation: "" }
         }
     })?;
     if let Some(profile) = selected_profile {
-        let state = transition::state(prefix)?.ok_or(InstallCommandError::MissingCurrentBuild)?;
+        let state = transition::state(prefix)?
+            .ok_or(InstallationError::MissingCurrentBuild { operation: "" })?;
         if state.previous.as_deref() != Some(target.commit.as_str()) {
             return Err(InstallCommandError::RevertPredecessorChangedDuringVerification.into());
         }
@@ -323,7 +326,7 @@ async fn apply_change(
     #[cfg(windows)]
     let launcher_differs = bootstrap
         .as_ref()
-        .ok_or(InstallCommandError::VerifiedLauncher)?
+        .ok_or(InstallCommandError::MissingVerifiedLauncher)?
         .finish()?;
     #[cfg(windows)]
     if let Some(bootstrap) = se_bootstrap {
@@ -492,7 +495,7 @@ async fn compatible(
             .stderr(Stdio::inherit())
             .kill_on_drop(true)
             .spawn()
-            .map_err(InstallCommandError::OlderBuildSReadOnly)?;
+            .map_err(InstallCommandError::StartOlderBuildReadOnlyCheck)?;
     let result = tokio::time::timeout(Duration::from_secs(10), child.wait()).await;
     match result {
         Ok(Ok(status)) if status.success() => Ok(()),
@@ -501,12 +504,12 @@ async fn compatible(
         Err(timeout) => {
             child
                 .start_kill()
-                .map_err(InstallCommandError::OlderBuildCheckStopped)?;
+                .map_err(InstallCommandError::StopOlderBuildCheck)?;
             tokio::time::timeout(Duration::from_secs(5), child.wait())
                 .await
-                .map_err(InstallCommandError::OlderBuildCheckReapedWithin)?
+                .map_err(InstallCommandError::OlderBuildCheckReapTimedOut)?
                 .map_err(InstallCommandError::OlderBuildCheckReap)?;
-            Err(InstallCommandError::OlderBuildCheckSeconds(timeout).into())
+            Err(InstallCommandError::OlderBuildCheckTimedOut(timeout).into())
         }
     }
 }

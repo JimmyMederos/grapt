@@ -73,7 +73,7 @@ pub async fn windows_redirect(
     arguments: &[std::ffi::OsString],
     environment: RedirectEnvironment,
 ) -> Result<Option<i32>, InstallationError> {
-    let binary = std::env::current_exe().map_err(InstallCommandError::BinaryLocated)?;
+    let binary = std::env::current_exe().map_err(InstallationError::LocateInstallationBinary)?;
     if windows_bootstrap::installed_prefix(&binary)?.is_none() {
         return Ok(None);
     }
@@ -139,7 +139,7 @@ pub async fn run(arguments: &[String]) -> Result<String, InstallationError> {
     }
     #[cfg(not(any(target_os = "linux", windows)))]
     {
-        Err(InstallCommandError::LocalUpdateRevertAvailableLinux.into())
+        Err(InstallCommandError::LocalUpdateRevertUnsupported.into())
     }
 }
 
@@ -171,7 +171,7 @@ pub(crate) fn sync_directory(path: &std::path::Path) -> Result<(), InstallationE
     #[cfg(not(any(unix, windows)))]
     {
         let _ = path;
-        Err(InstallCommandError::DurableDirectoryPublicationSupportedPlatform.into())
+        Err(InstallCommandError::DurableDirectoryPublicationUnsupported.into())
     }
 }
 

@@ -19,9 +19,9 @@ pub(super) fn read(prefix: &Path) -> Result<Option<String>, InstallationError> {
     let path = prefix.join("current");
     match std::fs::symlink_metadata(&path) {
         Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {}
-        Ok(_) => return Err(LauncherError::CurrentRegularPointerFile.into()),
+        Ok(_) => return Err(LauncherError::InvalidCurrentPointerFile.into()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(LauncherError::CurrentUnreadable(error).into()),
+        Err(error) => return Err(InstallationError::CurrentUnreadable(error)),
     }
     let bytes = io::read(&path, POINTER_BYTES as u64)?;
     decode(&bytes)

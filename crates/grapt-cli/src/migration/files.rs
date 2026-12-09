@@ -36,7 +36,7 @@ pub(super) fn read(path: &Path) -> Result<Option<Vec<u8>>, MigrationError> {
         return Ok(None);
     }
     let parent = super::destination::Parent::open(path, false).map_err(|source| {
-        MigrationError::SourceParentStableRegularDirectory {
+        MigrationError::UnstableSourceParent {
             path: super::display(path),
             source,
         }
@@ -51,7 +51,7 @@ pub(super) fn read(path: &Path) -> Result<Option<Vec<u8>>, MigrationError> {
         .metadata()
         .map_err(MigrationError::InspectOpenedImportSource)?;
     if !metadata.is_file() || linked(&metadata) {
-        return Err(MigrationError::SourceRegularFile(super::display(path)));
+        return Err(MigrationError::NonregularSource(super::display(path)));
     }
     let mut bytes = Vec::new();
     file.take(FILE_BYTES as u64 + 1)
@@ -61,7 +61,7 @@ pub(super) fn read(path: &Path) -> Result<Option<Vec<u8>>, MigrationError> {
             source,
         })?;
     if bytes.len() > FILE_BYTES {
-        return Err(MigrationError::SourceExceedsMiB(super::display(path)));
+        return Err(MigrationError::SourceTooLarge(super::display(path)));
     }
     Ok(Some(bytes))
 }
@@ -70,7 +70,7 @@ impl Plan {
     pub(super) fn row(&mut self, row: String) -> Result<(), MigrationError> {
         self.entries += 1;
         if self.entries > ENTRIES {
-            return Err(MigrationError::ImportExceedsEntries);
+            return Err(MigrationError::ImportEntryLimitExceeded);
         }
         self.rows.push(row);
         Ok(())
@@ -82,7 +82,7 @@ impl Plan {
         }
         self.bytes = self.bytes.saturating_add(bytes.len());
         if self.bytes > TOTAL_BYTES {
-            return Err(MigrationError::ImportExceedsMiB);
+            return Err(MigrationError::ImportTooLarge);
         }
         if self.writes.iter().any(|(path, _)| *path == target) {
             return Ok(());
@@ -135,7 +135,7 @@ impl Plan {
     ) -> Result<(), MigrationError> {
         if self.writes.iter().any(|(target, _)| *target == path) {
             if self.instruction_roots.len() >= 66 {
-                return Err(MigrationError::InstructionImportExceedsRulesTwo);
+                return Err(MigrationError::InstructionRuleOrAmbientRootLimitExceeded);
             }
             self.instruction_roots.push((path, scope, body_only));
         }
@@ -159,7 +159,7 @@ impl Plan {
                 let parent = super::destination::Parent::open(directory, true)
                     .map_err(MigrationError::AcquireSkillDestinationParent)?;
                 parent.create_directory().map_err(|source| {
-                    MigrationError::SkillDestinationAppearedCreated {
+                    MigrationError::SkillDestinationUnavailable {
                         path: super::display(directory),
                         source,
                     }
@@ -167,7 +167,7 @@ impl Plan {
             }
             for (path, bytes) in &self.writes {
                 let parent = super::destination::Parent::open(path, true).map_err(|source| {
-                    MigrationError::DestinationParentChangedStableDirectory {
+                    MigrationError::UnstableDestinationParent {
                         path: super::display(path),
                         source,
                     }
@@ -240,7 +240,7 @@ pub(super) fn scan(root: &Path) -> Result<Vec<PathBuf>, MigrationError> {
             continue;
         }
         if !metadata.is_dir() || depth > 16 {
-            return Err(MigrationError::ImportSourceBoundedRegularTree);
+            return Err(MigrationError::InvalidImportSourceTree);
         }
         for entry in fs::read_dir(path).map_err(MigrationError::ImportSourceDirectoryUnreadable)? {
             entries += 1;

@@ -88,7 +88,7 @@ fn read_input(path: &Path, private: bool) -> Result<Option<Vec<u8>>, ProfileTrus
         return Err(ProfileTrustError::ProfileTrustRequiresBoundedRegular);
     }
     #[cfg(windows)]
-    let before_identity = same_file::Handle::from_path(path).map_err(ProfileTrustError::Failure)?;
+    let before_identity = same_file::Handle::from_path(path).map_err(ProfileTrustError::Io)?;
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -104,14 +104,14 @@ fn read_input(path: &Path, private: bool) -> Result<Option<Vec<u8>>, ProfileTrus
     let file = options
         .open(path)
         .map_err(ProfileTrustError::OpenTrustInput)?;
-    let opened = file.metadata().map_err(ProfileTrustError::Failure)?;
+    let opened = file.metadata().map_err(ProfileTrustError::Io)?;
     if !opened.is_file() || linked(&opened) {
         return Err(ProfileTrustError::TrustInputTypeChanged);
     }
     #[cfg(windows)]
     if before_identity
-        != same_file::Handle::from_file(file.try_clone().map_err(ProfileTrustError::Failure)?)
-            .map_err(ProfileTrustError::Failure)?
+        != same_file::Handle::from_file(file.try_clone().map_err(ProfileTrustError::Io)?)
+            .map_err(ProfileTrustError::Io)?
     {
         return Err(ProfileTrustError::TrustInputIdentityChanged);
     }
@@ -142,7 +142,7 @@ fn read_input(path: &Path, private: bool) -> Result<Option<Vec<u8>>, ProfileTrus
 
 impl ProfileSnapshot {
     fn location(profile: &Path) -> Result<PathBuf, ProfileTrustError> {
-        std::fs::canonicalize(profile).map_err(ProfileTrustError::ProfileTrustPathResolved)
+        std::fs::canonicalize(profile).map_err(ProfileTrustError::ResolveProfileTrustPath)
     }
 
     fn capture(profile: &Path) -> Result<Self, ProfileTrustError> {
@@ -178,7 +178,7 @@ impl ProfileSnapshot {
     fn record_path(canonical: &Path, root: &Path) -> Result<PathBuf, ProfileTrustError> {
         let path = canonical
             .to_str()
-            .ok_or(ProfileTrustError::ProfileTrustRequiresUtfPath)?;
+            .ok_or(ProfileTrustError::NonUtf8TrustPath)?;
         Ok(root.join(format!("{:x}.json", Sha256::digest(path.as_bytes()))))
     }
 
@@ -192,8 +192,8 @@ impl ProfileSnapshot {
     }
 
     fn remember(&self, root: &Path) -> Result<(), ProfileTrustError> {
-        std::fs::create_dir_all(root).map_err(ProfileTrustError::Failure)?;
-        let metadata = std::fs::symlink_metadata(root).map_err(ProfileTrustError::Failure)?;
+        std::fs::create_dir_all(root).map_err(ProfileTrustError::Io)?;
+        let metadata = std::fs::symlink_metadata(root).map_err(ProfileTrustError::Io)?;
         if !metadata.is_dir() || linked(&metadata) {
             return Err(ProfileTrustError::InvalidTrustDirectory);
         }
@@ -205,21 +205,19 @@ impl ProfileSnapshot {
         options.write(true).create_new(true);
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let mut file = options
-            .open(&temporary)
-            .map_err(ProfileTrustError::Failure)?;
+        let mut file = options.open(&temporary).map_err(ProfileTrustError::Io)?;
         let result = (|| {
             grapt_login::profile_security::protect_new_private_file(&temporary, &file)
                 .map_err(ProfileTrustError::NewTrustRecordProtection)?;
-            let bytes = serde_json::to_vec(self).map_err(ProfileTrustError::FailureSource)?;
+            let bytes = serde_json::to_vec(self).map_err(ProfileTrustError::EncodeTrustRecord)?;
             file.write_all(&bytes)
                 .and_then(|()| file.sync_all())
-                .map_err(ProfileTrustError::Failure)?;
+                .map_err(ProfileTrustError::Io)?;
             drop(file);
             if Self::capture(&self.canonical)? != *self {
                 return Err(ProfileTrustError::ConfigurationChangedDuringApproval);
             }
-            std::fs::rename(&temporary, &target).map_err(ProfileTrustError::Failure)?;
+            std::fs::rename(&temporary, &target).map_err(ProfileTrustError::Io)?;
             crate::installation::sync_directory(root).map_err(ProfileTrustError::Publish)
         })();
         if result.is_err() {
@@ -258,7 +256,7 @@ fn storage(command: &TerminalCommand, repository: &Path) -> Result<PathBuf, Prof
             Err(error) => return Err(ProfileTrustError::TrustStorageUnreadable(error)),
         }
     }
-    let mut resolved = std::fs::canonicalize(ancestor).map_err(ProfileTrustError::Failure)?;
+    let mut resolved = std::fs::canonicalize(ancestor).map_err(ProfileTrustError::Io)?;
     for part in tail.into_iter().rev() {
         resolved.push(part);
     }
@@ -349,14 +347,14 @@ fn authorize_inner(
         return Err(ProfileTrustError::TrustRequired);
     }
     let mut out = std::io::stderr().lock();
-    writeln!(out, "Repository profile {} can select providers and executable configuration. Trust this exact configuration? [y/N]", snapshot.canonical.display()).map_err(ProfileTrustError::Failure)?;
-    out.flush().map_err(ProfileTrustError::Failure)?;
+    writeln!(out, "Repository profile {} can select providers and executable configuration. Trust this exact configuration? [y/N]", snapshot.canonical.display()).map_err(ProfileTrustError::Io)?;
+    out.flush().map_err(ProfileTrustError::Io)?;
     let mut answer = String::new();
     std::io::stdin()
         .lock()
         .take(16)
         .read_line(&mut answer)
-        .map_err(ProfileTrustError::Failure)?;
+        .map_err(ProfileTrustError::Io)?;
     if !matches!(answer.trim(), "y" | "Y" | "yes") {
         return Err(ProfileTrustError::ApprovalDeclined);
     }

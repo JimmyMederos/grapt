@@ -10,9 +10,9 @@ use crate::command::{ConnectionChoice, PromptSource, ServiceAction};
 use crate::host::{Host, StartPurpose};
 use crate::{
     ApiClient, BoundedOutput, CancellationCause, ChildLiveness, CliCommand, CliLimits,
-    ClientCredential, ClientEndpoint, DiscoveryError, ExitClass, LaunchWindowObservation,
-    OutputError, OutputMode, ReadinessWait, RunError, RunReceipt, Runner, ServiceDiscovery,
-    SessionSelector, CANCELLATION_HANDOFF,
+    ClientCredential, ClientEndpoint, CommandFailure, DiscoveryError, ExitClass,
+    LaunchWindowObservation, OutputError, OutputMode, ReadinessWait, RunError, RunReceipt, Runner,
+    ServiceDiscovery, SessionSelector, CANCELLATION_HANDOFF,
 };
 
 mod acp;
@@ -86,7 +86,7 @@ pub async fn execute_with(command: CliCommand, host: &Host) -> u8 {
                     Ok(receipt) => receipt_exit(&mut sink, &receipt),
                     Err(error) => diagnostic_exit(&mut sink, error.exit_class(), &error),
                 },
-                Err((class, message)) => diagnostic_exit(&mut sink, class, &message),
+                Err(error) => diagnostic_exit(&mut sink, error.exit_class(), &error),
             }
         }
         CliCommand::Run {
@@ -271,7 +271,7 @@ impl PromptRun {
                 }
                 run_foreground(runner, selector, prompt, sink, ephemeral_owner).await
             }
-            Err((class, message)) => diagnostic_exit(&mut sink, class, &message),
+            Err(error) => diagnostic_exit(&mut sink, error.exit_class(), &error),
         }
     }
 }
@@ -283,10 +283,10 @@ async fn connect_running(
     connection: ConnectionChoice,
     limits: CliLimits,
     host: &Host,
-) -> Result<ApiClient, (ExitClass, String)> {
+) -> Result<ApiClient, CommandFailure> {
     let refused = || {
         let error = RunError::background_needs_persistent_service();
-        (error.exit_class(), error.to_string())
+        CommandFailure::caused_by(error.exit_class(), error)
     };
     match connection {
         ConnectionChoice::Embedded { .. } => Err(refused()),
@@ -391,7 +391,9 @@ pub async fn connect(
     connection: ConnectionChoice,
     limits: CliLimits,
 ) -> Result<ApiClient, (ExitClass, String)> {
-    connect_with(connection, limits, &Host::standalone()).await
+    connect_with(connection, limits, &Host::standalone())
+        .await
+        .map_err(CommandFailure::into_exit_message)
 }
 
 /// As [`connect`]; a service this command would start is offered to `host`
@@ -400,28 +402,28 @@ pub(crate) async fn connect_with(
     connection: ConnectionChoice,
     limits: CliLimits,
     host: &Host,
-) -> Result<ApiClient, (ExitClass, String)> {
+) -> Result<ApiClient, CommandFailure> {
     match connection {
         ConnectionChoice::Discover { service_root } => {
             let discovery = ServiceDiscovery::try_new(service_root, env!("CARGO_PKG_VERSION"))
-                .map_err(|error| (ExitClass::Discovery, error.to_string()))?;
+                .map_err(|error| CommandFailure::caused_by(ExitClass::Discovery, error))?;
             let service = discovery
                 .discover()
                 .await
-                .map_err(|error| (ExitClass::Discovery, error.to_string()))?;
+                .map_err(|error| CommandFailure::caused_by(ExitClass::Discovery, error))?;
             ApiClient::from_discovered(&service, limits)
-                .map_err(|error| (ExitClass::Protocol, error.to_string()))
+                .map_err(|error| CommandFailure::caused_by(ExitClass::Protocol, error))
         }
         ConnectionChoice::Remote {
             endpoint,
             credential_file,
         } => {
             let endpoint = ClientEndpoint::remote(&endpoint)
-                .map_err(|error| (ExitClass::Protocol, error.to_string()))?;
+                .map_err(|error| CommandFailure::caused_by(ExitClass::Protocol, error))?;
             let credential = ClientCredential::read(&credential_file)
-                .map_err(|error| (ExitClass::Discovery, error.to_string()))?;
+                .map_err(|error| CommandFailure::caused_by(ExitClass::Discovery, error))?;
             ApiClient::remote(endpoint, &credential, limits)
-                .map_err(|error| (ExitClass::Protocol, error.to_string()))
+                .map_err(|error| CommandFailure::caused_by(ExitClass::Protocol, error))
         }
         ConnectionChoice::Embedded {
             product_binary,
@@ -435,7 +437,7 @@ pub async fn embedded_client(
     product_binary: std::path::PathBuf,
     service_root: std::path::PathBuf,
     limits: CliLimits,
-) -> Result<ApiClient, (ExitClass, String)> {
+) -> Result<ApiClient, CommandFailure> {
     command_service(
         Some(product_binary),
         service_root,
@@ -453,32 +455,33 @@ pub(crate) async fn command_service(
     service_root: std::path::PathBuf,
     limits: CliLimits,
     host: &Host,
-) -> Result<ApiClient, (ExitClass, String)> {
+) -> Result<ApiClient, CommandFailure> {
     crate::client::chatgpt::renew_before_start(&service_root)
         .await
-        .map_err(|error| (ExitClass::Discovery, error.to_string()))?;
+        .map_err(|error| CommandFailure::caused_by(ExitClass::Discovery, error))?;
     let purpose = StartPurpose::Command;
     let hosted = host
         .start_service(service_root.clone(), product.clone(), purpose)
         .await;
     if let Some(hosted) = hosted {
-        return hosted;
+        return hosted.map_err(CommandFailure::from);
     }
     let product = match product {
         Some(product) => product,
         None => connection_client::product_binary(host)?,
     };
-    embedded_client_inner(product, service_root.clone(), limits)
-        .await
-        .map_err(|(class, message)| (class, crate::server_log::failure(&service_root, message)))
-}
-
-async fn embedded_client_inner(
-    product_binary: std::path::PathBuf,
-    service_root: std::path::PathBuf,
-    limits: CliLimits,
-) -> Result<ApiClient, (ExitClass, String)> {
-    embedded_client_mode(product_binary, service_root, limits, "serve-terminal", true).await
+    embedded_client_mode(
+        product,
+        service_root.clone(),
+        limits,
+        "serve-terminal",
+        true,
+    )
+    .await
+    .map_err(|error| {
+        let message = crate::server_log::failure(&service_root, error.to_string());
+        error.with_message(message)
+    })
 }
 
 async fn embedded_client_mode(
@@ -487,20 +490,18 @@ async fn embedded_client_mode(
     limits: CliLimits,
     verb: &'static str,
     log: bool,
-) -> Result<ApiClient, (ExitClass, String)> {
+) -> Result<ApiClient, CommandFailure> {
     let stderr = if log {
         std::process::Stdio::from(crate::server_log::open(&service_root).map_err(|error| {
-            (
-                ExitClass::Child,
-                format!("server log cannot be opened: {error}"),
-            )
+            CommandFailure::caused_by(ExitClass::Child, error)
+                .context("server log cannot be opened")
         })?)
     } else {
         // The service creates this profile, so no log exists yet.
         std::process::Stdio::piped()
     };
     let server = crate::installation::server_launch(&product_binary)
-        .map_err(|error| (ExitClass::Child, error.to_string()))?;
+        .map_err(|error| CommandFailure::caused_by(ExitClass::Child, error))?;
     let mut launch = tokio::process::Command::new(server.binary());
     grapt_service::launcher_environment::scrub(launch.as_std_mut());
     let mut child = launch
@@ -517,20 +518,22 @@ async fn embedded_client_mode(
         .stderr(stderr)
         .kill_on_drop(true)
         .spawn()
-        .map_err(|error| (ExitClass::Child, format!("child launch failed: {error}")))?;
+        .map_err(|error| {
+            CommandFailure::caused_by(ExitClass::Child, error).context("child launch failed")
+        })?;
     let startup = child
         .stderr
         .take()
         .map(crate::startup_stderr::StartupStderr::capture);
     let child_pid = child.id().ok_or_else(|| {
-        (
+        CommandFailure::new(
             ExitClass::Child,
             "embedded child has no process identity".to_owned(),
         )
     })?;
     let profile = service_root.clone();
     let discovery = ServiceDiscovery::try_new(service_root, env!("CARGO_PKG_VERSION"))
-        .map_err(|error| (ExitClass::Discovery, error.to_string()))?;
+        .map_err(|error| CommandFailure::caused_by(ExitClass::Discovery, error))?;
     let child_alive = || match child.try_wait() {
         Ok(Some(status)) => {
             ChildLiveness::Exited(format!("embedded child exited before readiness: {status}"))
@@ -550,7 +553,10 @@ async fn embedded_client_mode(
             client.keep_stderr(startup.into_log(&profile));
             Ok(client)
         }
-        (Err((class, message)), Some(startup)) => Err((class, startup.refusal(message).await)),
+        (Err(error), Some(startup)) => {
+            let message = startup.refusal(error.to_string()).await;
+            Err(error.with_message(message))
+        }
         (launched, None) => launched,
     }
 }
@@ -562,36 +568,31 @@ async fn launched(
     child: tokio::process::Child,
     child_pid: u32,
     limits: CliLimits,
-) -> Result<ApiClient, (ExitClass, String)> {
-    match ready {
+) -> Result<ApiClient, CommandFailure> {
+    let failure = match ready {
         Ok(service) => match ApiClient::from_embedded(&service, child, limits) {
-            Ok(client) => Ok(client),
+            Ok(client) => return Ok(client),
             // A refused client hands the child back for the same cleanup.
-            Err((error, child)) => Err((
-                ExitClass::Protocol,
-                reap_embedded_failure(error.to_string(), child).await,
-            )),
+            Err((error, child)) => {
+                let failure = CommandFailure::caused_by(ExitClass::Protocol, error);
+                return Err(reap_embedded_failure(failure, child).await);
+            }
         },
         // The status read that saw the exit already reaped the child.
-        Err(ReadinessWait::Child(message)) => Err((ExitClass::Child, message)),
+        Err(ReadinessWait::Child(message)) => {
+            return Err(CommandFailure::new(ExitClass::Child, message));
+        }
         // Unknown child state: kill and reap before refusing.
-        Err(ReadinessWait::StatusFailed(message)) => Err((
+        Err(ReadinessWait::StatusFailed(message)) => CommandFailure::new(ExitClass::Child, message),
+        Err(ReadinessWait::Discovery(error)) => {
+            CommandFailure::caused_by(ExitClass::Discovery, error)
+        }
+        Err(ReadinessWait::Window(observation)) => CommandFailure::new(
             ExitClass::Child,
-            reap_embedded_failure(message, child).await,
-        )),
-        Err(ReadinessWait::Discovery(error)) => Err((
-            ExitClass::Discovery,
-            reap_embedded_failure(error.to_string(), child).await,
-        )),
-        Err(ReadinessWait::Window(observation)) => Err((
-            ExitClass::Child,
-            reap_embedded_failure(
-                window_refusal(EMBEDDED_WINDOW, child_pid, &observation),
-                child,
-            )
-            .await,
-        )),
-    }
+            window_refusal(EMBEDDED_WINDOW, child_pid, &observation),
+        ),
+    };
+    Err(reap_embedded_failure(failure, child).await)
 }
 
 /// The refusal when an embedded child exhausts the launch window.
@@ -720,12 +721,19 @@ async fn reap_failed_launch(core: String, child: ServiceOwner) -> String {
 
 /// The same kill-and-bounded-reap for the embedded tokio child, which
 /// `kill_on_drop` only backstops.
-async fn reap_embedded_failure(core: String, mut child: tokio::process::Child) -> String {
+async fn reap_embedded_failure(
+    failure: CommandFailure,
+    mut child: tokio::process::Child,
+) -> CommandFailure {
     let pid = child.id();
     let kill_error = child.start_kill().err();
     match bound_reap(pid, kill_error, child.wait()).await {
-        Ok(_) => core,
-        Err(residue) => format!("{core}; the spawned child's bounded cleanup failed: {residue}"),
+        Ok(_) => failure,
+        Err(residue) => {
+            let message =
+                format!("{failure}; the spawned child's bounded cleanup failed: {residue}");
+            failure.with_message(message)
+        }
     }
 }
 
@@ -1022,19 +1030,13 @@ fn output_sink(mode: OutputMode, limits: CliLimits) -> BoundedOutput<io::Stdout,
     BoundedOutput::new(io::stdout(), io::stderr(), mode, limits)
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("command output could not be written")]
+pub(super) struct CommandOutputError(#[source] Box<dyn std::error::Error + Send + Sync>);
+
 /// One bounded text line to the operator. An unconsumed output pipe cannot
 /// block signal handling or hold the command forever; the binary exits
 /// without joining a refused blocking writer.
-#[derive(Debug, thiserror::Error)]
-pub(super) enum CommandOutputError {
-    #[error("command output could not be written")]
-    TimedOut(#[source] tokio::time::error::Elapsed),
-    #[error("command output could not be written")]
-    WriterStopped(#[source] tokio::task::JoinError),
-    #[error("command output could not be written")]
-    Write(#[source] OutputError),
-}
-
 pub(super) async fn emit(
     message: String,
     diagnostic: bool,
@@ -1050,9 +1052,9 @@ pub(super) async fn emit(
     });
     match tokio::time::timeout(Duration::from_secs(5), writer).await {
         Ok(Ok(Ok(()))) => Ok(()),
-        Ok(Ok(Err(error))) => Err(CommandOutputError::Write(error)),
-        Ok(Err(error)) => Err(CommandOutputError::WriterStopped(error)),
-        Err(error) => Err(CommandOutputError::TimedOut(error)),
+        Ok(Ok(Err(error))) => Err(CommandOutputError(Box::new(error))),
+        Ok(Err(error)) => Err(CommandOutputError(Box::new(error))),
+        Err(error) => Err(CommandOutputError(Box::new(error))),
     }
 }
 

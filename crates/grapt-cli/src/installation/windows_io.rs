@@ -29,7 +29,7 @@ pub(super) fn direct_path(path: &Path) -> Result<(), InstallationError> {
             Component::Prefix(value)
                 if matches!(value.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)) => {}
             Component::RootDir | Component::Normal(_) => {}
-            _ => return Err(InstallFileError::DirectoryDirectDiskRoute.into()),
+            _ => return Err(InstallFileError::IndirectDirectoryRoute.into()),
         }
     }
     Ok(())
@@ -47,7 +47,7 @@ pub(super) fn directory(path: &Path) -> Result<(), InstallationError> {
                 continue;
             }
             Component::RootDir | Component::Normal(_) => current.push(component),
-            _ => return Err(InstallFileError::DirectoryDirectDiskRoute.into()),
+            _ => return Err(InstallFileError::IndirectDirectoryRoute.into()),
         }
         let metadata = std::fs::symlink_metadata(&current)
             .map_err(|error| failure("directory inspection", error))?;
@@ -74,7 +74,7 @@ pub(super) fn immutable_regular(path: &Path) -> Result<File, InstallationError> 
 }
 
 fn regular_with_sharing(path: &Path, sharing: u32) -> Result<File, InstallationError> {
-    directory(path.parent().ok_or(InstallFileError::InputParent)?)?;
+    directory(path.parent().ok_or(InstallFileError::MissingInputParent)?)?;
     let before =
         std::fs::symlink_metadata(path).map_err(|error| failure("input inspection", error))?;
     if !before.is_file() || linked(&before) {
@@ -112,7 +112,7 @@ pub(super) fn snapshot_identity(
     if is_directory {
         directory(path)?;
     } else {
-        directory(path.parent().ok_or(InstallFileError::InputParent)?)?;
+        directory(path.parent().ok_or(InstallFileError::MissingInputParent)?)?;
     }
     let flags = OPEN_REPARSE | if is_directory { BACKUP_SEMANTICS } else { 0 };
     let file = OpenOptions::new()
@@ -150,7 +150,7 @@ pub(super) fn read(path: &Path, cap: u64) -> Result<Vec<u8>, InstallationError> 
 }
 
 pub(super) fn write_new(path: &Path, bytes: &[u8]) -> Result<(), InstallationError> {
-    directory(path.parent().ok_or(InstallFileError::RecordParent)?)?;
+    directory(path.parent().ok_or(InstallFileError::MissingRecordParent)?)?;
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -186,11 +186,11 @@ pub(super) fn sync_directory(path: &Path) -> Result<(), InstallationError> {
 }
 
 pub(super) fn replace(path: &Path, bytes: &[u8]) -> Result<(), InstallationError> {
-    let parent = path.parent().ok_or(InstallFileError::RecordParent)?;
+    let parent = path.parent().ok_or(InstallFileError::MissingRecordParent)?;
     directory(parent)?;
     let mut name = path
         .file_name()
-        .ok_or(InstallFileError::RecordName)?
+        .ok_or(InstallFileError::MissingRecordName)?
         .to_os_string();
     name.push(".new");
     let temporary = parent.join(name);

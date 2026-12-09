@@ -67,47 +67,47 @@ pub enum MigrationError {
     #[error("import working directory is unavailable")]
     ImportWorkingDirectoryUnavailable(#[source] std::io::Error),
     #[error("import directory cannot be resolved")]
-    ImportDirectoryResolved(#[source] std::io::Error),
+    ResolveImportDirectory(#[source] std::io::Error),
     #[error("this import kind requires the running service")]
     ImportKindRequiresRunningService,
     #[error("import home directory is unavailable")]
     ImportHomeDirectoryUnavailable,
     #[error("import home directory must be absolute")]
-    ImportHomeDirectoryAbsolute,
+    RelativeImportHomeDirectory,
     #[error("skill has no directory")]
-    SkillDirectory,
+    MissingSkillDirectory,
     #[error("skill escaped its source root")]
     SkillEscapedSourceRoot(#[source] std::path::StripPrefixError),
     #[error("Codex SKILL.md must live in a named skill directory")]
-    CodexSKILLMdLiveNamed,
+    UnnamedCodexSkillDirectory,
     #[error("import working directory unavailable")]
-    ImportWorkingDirectoryUnavailableSource(#[source] std::io::Error),
+    CurrentDirectoryUnavailable(#[source] std::io::Error),
     #[error("hook working directory cannot be resolved")]
-    HookWorkingDirectoryResolved(#[source] std::io::Error),
+    ResolveHookWorkingDirectory(#[source] std::io::Error),
     #[error("Claude settings contain invalid JSON")]
     ClaudeSettingsContainInvalidJson(#[source] serde_json::Error),
     #[error("Claude settings must be a JSON object")]
-    ClaudeSettingsJsonObject,
+    ClaudeSettingsNotJsonObject,
     #[error("disableAllHooks must be boolean")]
-    DisableAllHooksBoolean,
+    DisableAllHooksNotBoolean,
     #[error("hooks must be an event object")]
-    HooksEventObject,
+    HooksNotEventObject,
     #[error("hook event must contain groups")]
-    HookEventContainGroups,
+    HookEventMissingGroups,
     #[error("hook event group is malformed")]
     HookEventGroupMalformed,
     #[error("source exceeds 32 hook events")]
     SourceExceedsHookEvents,
     #[error("hook groups must be an array")]
-    HookGroupsArray,
+    HookGroupsNotArray,
     #[error("malformed instruction @import; use @relative/path on its own line")]
     MalformedInstructionImport,
     #[error("instruction import escapes its root")]
     InstructionImportEscapesRoot,
     #[error("instruction path must be absolute")]
-    InstructionPathAbsolute,
+    RelativeInstructionPath,
     #[error("instruction path must be absolute and at most 4096 bytes")]
-    InstructionPathAbsoluteMostBytes,
+    InvalidInstructionPath,
     #[error("instruction path exceeds 256 components")]
     InstructionPathExceedsComponents,
     #[error("instruction filesystem root is unresolved")]
@@ -117,13 +117,13 @@ pub enum MigrationError {
     #[error("instruction parent is unreadable")]
     InstructionParentUnreadable(#[source] std::io::Error),
     #[error("instruction parent is not a directory")]
-    InstructionParentDirectory,
+    InstructionParentNotDirectory,
     #[error("instruction component exists but cannot be resolved")]
-    InstructionComponentExistsButResolved,
+    UnresolvedExistingInstructionComponent,
     #[error("instruction path is unreadable or unresolved")]
     InstructionPathUnreadableUnresolved(#[source] std::io::Error),
     #[error("instruction reference traverses a missing, unplanned directory")]
-    InstructionReferenceTraversesMissingUnplanned,
+    UnplannedInstructionDirectory,
     #[error("instruction plan exceeds 4096 parent directories")]
     InstructionPlanExceedsParentDirectories,
     #[error("instruction import missing or unresolved: {path}")]
@@ -137,43 +137,41 @@ pub enum MigrationError {
     #[error("instruction import disappeared")]
     InstructionImportDisappeared,
     #[error("instruction source exceeds 64 KiB")]
-    InstructionSourceExceedsKiB,
-    #[error("instruction source is not UTF-8")]
-    InstructionSourceUtf(#[source] std::string::FromUtf8Error),
+    InstructionSourceTooLarge,
     #[error("instruction graph exceeds 16 active files or 64 source occurrences")]
-    InstructionGraphExceedsActiveFiles,
+    InstructionGraphFileLimitExceeded,
     #[error("instruction source has no parent")]
-    InstructionSourceParent,
+    MissingInstructionSourceParent,
     #[error("instruction imports contain a cycle")]
     InstructionImportsContainCycle,
     #[error("instruction graph input exceeds 1 MiB")]
-    InstructionGraphInputExceedsMiB,
+    InstructionGraphInputTooLarge,
     #[error("expanded instruction source including headings exceeds 64 KiB")]
-    ExpandedInstructionSourceIncludingHeadings,
+    ExpandedInstructionSourceTooLarge,
     #[error("rule is empty")]
     RuleEmpty,
     #[error("scoped rule has no frontmatter")]
-    ScopedRuleFrontmatter,
+    MissingScopedRuleFrontmatter,
     #[error("scoped rule frontmatter has no closing delimiter")]
-    ScopedRuleFrontmatterClosingDelimiter,
+    MissingScopedRuleFrontmatterDelimiter,
     #[error("instruction source exceeds the native 64 KiB bound")]
     InstructionSourceExceedsNativeKiB,
     #[error("instruction source is not UTF-8")]
-    InstructionSourceUtfSource(#[source] std::str::Utf8Error),
+    InstructionSourceNotUtf8(#[source] std::str::Utf8Error),
     #[error("instruction escaped its scope")]
     InstructionEscapedScope(#[source] std::path::StripPrefixError),
     #[error("rule disappeared")]
     RuleDisappeared,
     #[error("rule is not UTF-8")]
-    RuleUtf(#[source] std::str::Utf8Error),
+    RuleNotUtf8(#[source] std::str::Utf8Error),
     #[error("rule escaped its source")]
     RuleEscapedSource(#[source] std::path::StripPrefixError),
     #[error("rule filename missing")]
     RuleFilenameMissing,
     #[error("rule has no parent")]
-    RuleParent,
+    MissingRuleParent,
     #[error("rebased rule exceeds the native 64 KiB bound")]
-    RebasedRuleExceedsNativeKiB,
+    RebasedRuleTooLarge,
     #[error("rule escaped scope")]
     RuleEscapedScope(#[source] std::path::StripPrefixError),
     #[error("instruction imports exceed 16 active files")]
@@ -191,29 +189,29 @@ pub enum MigrationError {
     #[error("instruction imports exceed 64 source occurrences or 1 MiB")]
     InstructionImportsExceedSourceOccurrences,
     #[error("global instruction import is not UTF-8")]
-    GlobalInstructionImportUtf(#[source] std::str::Utf8Error),
+    GlobalInstructionImportNotUtf8(#[source] std::str::Utf8Error),
     #[error("mirrored instruction has no parent")]
-    MirroredInstructionParent,
+    MissingMirroredInstructionParent,
     #[error("instruction import has no parent")]
-    InstructionImportParent,
+    MissingInstructionImportParent,
     #[error("instruction reference has no shared root")]
-    InstructionReferenceSharedRoot,
+    MissingInstructionReferenceSharedRoot,
     #[error("instruction reference path is not UTF-8")]
-    InstructionReferencePathUtf,
+    InstructionReferencePathNotUtf8,
     #[error("instruction reference cannot be represented by native @path grammar")]
-    InstructionReferenceRepresentedByNative,
+    UnrepresentableInstructionReference,
     #[error("import config directory must be absolute")]
-    ImportConfigDirectoryAbsolute,
+    RelativeImportConfigDirectory,
     #[error("rule has no directory")]
-    RuleDirectory,
+    MissingRuleDirectory,
     #[error("native rule directory is unreadable")]
     NativeRuleDirectoryUnreadable(#[source] std::io::Error),
     #[error("native rule directory entry is unreadable")]
     NativeRuleDirectoryEntryUnreadable(#[source] std::io::Error),
     #[error("post-import native rules exceed 256 directory entries")]
-    PostImportNativeRulesExceed,
+    PostImportNativeRuleDirectoryLimitExceeded,
     #[error("post-import native rules exceed 64 Markdown files")]
-    PostImportNativeRulesExceedEntry,
+    PostImportNativeRuleFileLimitExceeded,
     #[error("existing native rule is unresolved")]
     ExistingNativeRuleUnresolved(#[source] std::io::Error),
     #[error("existing native rule escapes its scope")]
@@ -221,13 +219,13 @@ pub enum MigrationError {
     #[error("existing native rule disappeared")]
     ExistingNativeRuleDisappeared,
     #[error("post-import native rule source input exceeds 1 MiB")]
-    PostImportNativeRuleSource,
+    PostImportNativeRuleSourceTooLarge,
     #[error("native rule is not UTF-8")]
-    NativeRuleUtf(#[source] std::str::Utf8Error),
+    NativeRuleNotUtf8(#[source] std::str::Utf8Error),
     #[error("native scoped rule requires paths or globs frontmatter")]
     NativeScopedRuleRequiresPaths,
     #[error("post-import scoped rules can exceed the native 64 KiB combined-read bound; split the import")]
-    PostImportScopedRulesExceed,
+    PostImportScopedRulesTooLarge,
     #[error("cannot inspect {path}")]
     Inspect {
         path: String,
@@ -235,7 +233,7 @@ pub enum MigrationError {
         source: std::io::Error,
     },
     #[error("source parent is not a stable regular directory: {path}")]
-    SourceParentStableRegularDirectory {
+    UnstableSourceParent {
         path: String,
         #[source]
         source: std::io::Error,
@@ -249,7 +247,7 @@ pub enum MigrationError {
     #[error("cannot inspect opened import source")]
     InspectOpenedImportSource(#[source] std::io::Error),
     #[error("source is not a regular file: {0}")]
-    SourceRegularFile(String),
+    NonregularSource(String),
     #[error("cannot read {path}")]
     Read {
         path: String,
@@ -257,13 +255,13 @@ pub enum MigrationError {
         source: std::io::Error,
     },
     #[error("source exceeds 1 MiB: {0}")]
-    SourceExceedsMiB(String),
+    SourceTooLarge(String),
     #[error("import exceeds 2048 entries")]
-    ImportExceedsEntries,
+    ImportEntryLimitExceeded,
     #[error("import destination exceeds 4096 bytes")]
     ImportDestinationExceedsBytes,
     #[error("import exceeds 16 MiB")]
-    ImportExceedsMiB,
+    ImportTooLarge,
     #[error("skill source escaped its root")]
     SkillSourceEscapedRoot(#[source] std::path::StripPrefixError),
     #[error("skill source disappeared")]
@@ -271,17 +269,17 @@ pub enum MigrationError {
     #[error("skill source metadata is unreadable")]
     SkillSourceMetadataUnreadable(#[source] std::io::Error),
     #[error("instruction import exceeds 64 rules and two ambient roots")]
-    InstructionImportExceedsRulesTwo,
+    InstructionRuleOrAmbientRootLimitExceeded,
     #[error("cannot acquire skill destination parent")]
     AcquireSkillDestinationParent(#[source] std::io::Error),
     #[error("skill destination appeared or could not be created: {path}; nothing overwritten")]
-    SkillDestinationAppearedCreated {
+    SkillDestinationUnavailable {
         path: String,
         #[source]
         source: std::io::Error,
     },
     #[error("destination parent changed or is not a stable directory: {path}")]
-    DestinationParentChangedStableDirectory {
+    UnstableDestinationParent {
         path: String,
         #[source]
         source: std::io::Error,
@@ -305,7 +303,7 @@ pub enum MigrationError {
     #[error("linked source refused: {0}")]
     LinkedSourceRefused(String),
     #[error("import source is not a bounded regular tree")]
-    ImportSourceBoundedRegularTree,
+    InvalidImportSourceTree,
     #[error("import source directory is unreadable")]
     ImportSourceDirectoryUnreadable(#[source] std::io::Error),
     #[error("import scan exceeds 2048 entries")]
@@ -313,13 +311,13 @@ pub enum MigrationError {
     #[error("import directory entry is unreadable")]
     ImportDirectoryEntryUnreadable(#[source] std::io::Error),
     #[error("rule frontmatter exceeds 32 KiB")]
-    RuleFrontmatterExceedsKiB,
+    RuleFrontmatterTooLarge,
     #[error("rule frontmatter has no closing delimiter")]
-    RuleFrontmatterClosingDelimiter,
+    MissingRuleFrontmatterDelimiter,
     #[error("rule frontmatter is malformed")]
     RuleFrontmatterMalformed(#[source] yaml_rust2::scanner::ScanError),
     #[error("rule frontmatter aliases are not supported")]
-    RuleFrontmatterAliasesSupported,
+    UnsupportedRuleFrontmatterAlias,
     #[error("rule frontmatter exceeds depth 16")]
     RuleFrontmatterExceedsDepth,
     #[error("invalid rule frontmatter depth")]
@@ -329,41 +327,41 @@ pub enum MigrationError {
     #[error("rule frontmatter is malformed or repeats a key")]
     RuleFrontmatterMalformedRepeatsKey(#[source] yaml_rust2::scanner::ScanError),
     #[error("rule frontmatter must contain one mapping")]
-    RuleFrontmatterContainOneMapping,
+    ExpectedSingleRuleFrontmatterMapping,
     #[error("rule frontmatter mapping is absent")]
     RuleFrontmatterMappingAbsent,
     #[error("rule frontmatter must be a mapping")]
-    RuleFrontmatterMapping,
+    ExpectedRuleFrontmatterMapping,
     #[error("Claude agent frontmatter is missing")]
     ClaudeAgentFrontmatterMissing,
     #[error("Claude agent name is missing")]
     ClaudeAgentNameMissing,
     #[error("Claude agent name must be nonempty, bounded and contain no controls")]
-    ClaudeAgentNameNonemptyBounded,
+    InvalidClaudeAgentName,
     #[error("rule cannot declare both paths and globs")]
-    RuleDeclareBothPathsGlobs,
+    ConflictingRulePathsAndGlobs,
     #[error("rule patterns must be strings")]
-    RulePatternsStrings,
+    RulePatternsNotStrings,
     #[error("rule paths must be a string or nonempty string list")]
-    RulePathsStringNonemptyString,
+    InvalidRulePaths,
     #[error(
         "rule patterns must be 1..64 relative forward-slash patterns, each at most 1024 bytes"
     )]
-    RulePatternsRelativeForwardSlash,
+    InvalidRulePatterns,
     #[error("rule glob is malformed")]
     RuleGlobMalformed(#[source] globset::Error),
     #[error("{0}")]
-    Failure(#[source] crate::DiscoveryError),
+    Discovery(#[source] crate::DiscoveryError),
     #[error("{0}")]
-    FailureSource(#[source] crate::ApiClientError),
+    Client(#[source] crate::ApiClientError),
     #[error("agent roster has no rows")]
-    AgentRosterRows,
+    EmptyAgentRoster,
     #[error("Claude agent disappeared")]
     ClaudeAgentDisappeared,
     #[error("Claude agent is not UTF-8")]
-    ClaudeAgentUtf(#[source] std::str::Utf8Error),
+    ClaudeAgentNotUtf8(#[source] std::str::Utf8Error),
     #[error("{0} is not offered with a verified source by this server's native agent loader; no agent files copied")]
-    OfferedVerifiedSourceByServer(String),
+    UnverifiedAgentSource(String),
 }
 
 #[cfg(test)]

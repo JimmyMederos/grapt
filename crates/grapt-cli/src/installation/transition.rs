@@ -46,9 +46,9 @@ pub(super) fn pointer(prefix: &Path) -> Result<Option<String>, InstallationError
     let path = prefix.join("current");
     match std::fs::symlink_metadata(&path) {
         Ok(metadata) if metadata.file_type().is_symlink() => {}
-        Ok(_) => return Err(ActivationError::CurrentVersionSymlink.into()),
+        Ok(_) => return Err(ActivationError::InvalidCurrentVersionSymlink.into()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(ActivationError::CurrentUnreadable(error).into()),
+        Err(error) => return Err(InstallationError::CurrentUnreadable(error)),
     }
     let target = std::fs::read_link(path).map_err(ActivationError::CurrentRead)?;
     let name = target
@@ -126,7 +126,7 @@ fn verify_predecessor(prefix: &Path, intent: &Intent) -> Result<(), Installation
 
 fn encoded<T: Serialize>(value: &T) -> Result<Vec<u8>, InstallationError> {
     serde_json::to_vec(value)
-        .map_err(|source| InstallationError::Activation(ActivationError::RecordEncoded(source)))
+        .map_err(|source| InstallationError::Activation(ActivationError::EncodeRecord(source)))
 }
 
 #[cfg(target_os = "linux")]
@@ -142,7 +142,7 @@ fn history(prefix: &Path, intent: &Intent) -> Result<(), InstallationError> {
         {
             metadata.len()
         }
-        Ok(_) => return Err(ActivationError::HistoryRegularFile.into()),
+        Ok(_) => return Err(ActivationError::NonregularHistory.into()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
         Err(error) => return Err(ActivationError::HistoryUnreadable(error).into()),
     };
@@ -156,23 +156,21 @@ fn history(prefix: &Path, intent: &Intent) -> Result<(), InstallationError> {
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .mode(0o600)
         .open(path)
-        .map_err(ActivationError::HistoryOpened)?;
-    let opened = file
-        .metadata()
-        .map_err(ActivationError::HistoryIdentified)?;
+        .map_err(ActivationError::OpenHistory)?;
+    let opened = file.metadata().map_err(ActivationError::IdentifyHistory)?;
     let named = std::fs::symlink_metadata(prefix.join("history.jsonl"))
-        .map_err(ActivationError::HistoryIdentified)?;
+        .map_err(ActivationError::IdentifyHistory)?;
     if !opened.is_file()
         || opened.nlink() != 1
         || named.file_type().is_symlink()
         || named.dev() != opened.dev()
         || named.ino() != opened.ino()
     {
-        return Err(ActivationError::HistoryRegularFile.into());
+        return Err(ActivationError::NonregularHistory.into());
     }
     file.write_all(&bytes)
         .and_then(|()| file.sync_all())
-        .map_err(ActivationError::HistorySynced)?;
+        .map_err(ActivationError::SyncHistory)?;
     io::sync_directory(prefix)
 }
 
@@ -216,7 +214,7 @@ fn finish(prefix: &Path, intent: &Intent) -> Result<(), InstallationError> {
         })?,
     )?;
     history(prefix, intent)?;
-    std::fs::remove_file(prefix.join("transition.json")).map_err(ActivationError::IntentRemoved)?;
+    std::fs::remove_file(prefix.join("transition.json")).map_err(ActivationError::RemoveIntent)?;
     io::sync_directory(prefix)
 }
 
@@ -248,7 +246,7 @@ pub(super) fn activations(prefix: &Path) -> Result<Vec<String>, InstallationErro
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(ActivationError::HistoryUnreadable(error).into()),
     };
-    let text = std::str::from_utf8(&bytes).map_err(ActivationError::HistoryUtf)?;
+    let text = std::str::from_utf8(&bytes).map_err(ActivationError::HistoryNotUtf8)?;
     let mut activations = Vec::new();
     for line in text.lines() {
         if line.is_empty() || line.len() as u64 > RECORD_BYTES {
@@ -284,7 +282,7 @@ pub(super) fn revert_predecessor(prefix: &Path) -> Result<Option<String>, Instal
         } else if active == intent.from {
             state(prefix)?
         } else {
-            return Err(ActivationError::CurrentDisagreesBothSidesIntent.into());
+            return Err(ActivationError::CurrentIntentMismatch.into());
         }
     } else {
         state(prefix)?
@@ -340,10 +338,10 @@ pub(super) fn recover_verified(
     } else if active == intent.from {
         state(prefix)?;
         std::fs::remove_file(prefix.join("transition.json"))
-            .map_err(ActivationError::IntentRemoved)?;
+            .map_err(ActivationError::RemoveIntent)?;
         io::sync_directory(prefix)?;
     } else {
-        return Err(ActivationError::CurrentDisagreesBothSidesIntent.into());
+        return Err(ActivationError::CurrentIntentMismatch.into());
     }
     Ok(())
 }
@@ -410,7 +408,7 @@ fn activate_verified_with(
                     && metadata.nlink() == 1
                     && metadata.len()
                         <= HISTORY_BYTES.saturating_sub(encoded(&intent)?.len() as u64 + 1) => {}
-            Ok(_) => return Err(ActivationError::HistoryNonregularFull.into()),
+            Ok(_) => return Err(ActivationError::HistoryNonregularOrFull.into()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(ActivationError::HistoryUnreadable(error).into()),
         }
@@ -433,7 +431,7 @@ fn activate_verified_with(
     )?;
     boundary(Boundary::State)?;
     history(prefix, &intent)?;
-    std::fs::remove_file(prefix.join("transition.json")).map_err(ActivationError::IntentRemoved)?;
+    std::fs::remove_file(prefix.join("transition.json")).map_err(ActivationError::RemoveIntent)?;
     io::sync_directory(prefix)
 }
 
@@ -442,15 +440,15 @@ fn switch_pointer(prefix: &Path, to: &str) -> Result<(), InstallationError> {
     let temporary = prefix.join("current.new");
     match std::fs::symlink_metadata(&temporary) {
         Ok(metadata) if metadata.file_type().is_symlink() => {
-            std::fs::remove_file(&temporary).map_err(ActivationError::PointerTemporaryRemoved)?;
+            std::fs::remove_file(&temporary).map_err(ActivationError::RemovePointerTemporary)?;
         }
-        Ok(_) => return Err(ActivationError::PointerTemporarySymlink.into()),
+        Ok(_) => return Err(ActivationError::InvalidPointerTemporarySymlink.into()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(ActivationError::PointerTemporaryUnreadable(error).into()),
     }
     std::os::unix::fs::symlink(Path::new("versions").join(to), &temporary)
-        .map_err(ActivationError::PointerCreated)?;
-    std::fs::rename(temporary, prefix.join("current")).map_err(ActivationError::PointerSwitched)?;
+        .map_err(ActivationError::CreatePointer)?;
+    std::fs::rename(temporary, prefix.join("current")).map_err(ActivationError::SwitchPointer)?;
     io::sync_directory(prefix)?;
     Ok(())
 }

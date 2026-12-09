@@ -1,13 +1,13 @@
 use crate::command::plugin::{PluginAction, PluginCommand};
 use crate::host::Host;
-use crate::{CliLimits, ExitClass};
+use crate::{CliLimits, CommandFailure, ExitClass};
 use grapt_api::u3a::{BoundedString, ClaudePluginRequestDto};
 
 pub(super) async fn execute(command: PluginCommand, limits: CliLimits, host: &Host) -> u8 {
     let result = run(command, limits, host).await;
     let (class, message) = match result {
         Ok(message) => (ExitClass::Success, message),
-        Err((class, message)) => (class, format!("grapt: {message}")),
+        Err(error) => (error.exit_class(), format!("grapt: {error}")),
     };
     if super::emit(message, class != ExitClass::Success, limits)
         .await
@@ -21,8 +21,8 @@ async fn run(
     command: PluginCommand,
     limits: CliLimits,
     host: &Host,
-) -> Result<String, (ExitClass, String)> {
-    let usage = |reason: &str| (ExitClass::Usage, reason.to_owned());
+) -> Result<String, CommandFailure> {
+    let usage = |reason: &str| CommandFailure::new(ExitClass::Usage, reason.to_owned());
     let directory = command
         .directory
         .map(std::path::PathBuf::from)
@@ -57,9 +57,9 @@ async fn run(
         .ok_or_else(|| usage("plugin profile is unavailable"))?;
     let directory = directory.to_string_lossy().into_owned();
     let result = tokio::select! {
-        result=client.claude_plugin(&directory,&request)=>result.map(|response|response.message.as_str().escape_debug().to_string()).map_err(super::remote),
-        _signal=super::termination_signal()=>Err((ExitClass::Cancelled,"plugin operation canceled; an identical command can be retried safely".into())),
+        result=client.claude_plugin(&directory,&request)=>result.map(|response|response.message.as_str().escape_debug().to_string()).map_err(CommandFailure::from),
+        _signal=super::termination_signal()=>Err(CommandFailure::new(ExitClass::Cancelled,"plugin operation canceled; an identical command can be retried safely".into())),
     };
     let closed = super::connection_client::close(&client).await;
-    result.and_then(|message| closed.map(|()| message))
+    result.and_then(|message| closed.map(|()| message).map_err(CommandFailure::from))
 }

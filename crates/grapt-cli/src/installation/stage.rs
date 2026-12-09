@@ -20,7 +20,7 @@ use super::{
 pub(super) fn directory(path: &Path) -> Result<(), InstallationError> {
     io::directory(
         path.parent()
-            .ok_or(ActivationError::StagingDirectoryParent)?,
+            .ok_or(ActivationError::MissingStagingDirectoryParent)?,
     )?;
     #[cfg(unix)]
     let mut builder = std::fs::DirBuilder::new();
@@ -31,7 +31,7 @@ pub(super) fn directory(path: &Path) -> Result<(), InstallationError> {
     match builder.create(path) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => io::directory(path)?,
-        Err(error) => return Err(ActivationError::StagingDirectoryCreated(error).into()),
+        Err(error) => return Err(ActivationError::CreateStagingDirectory(error).into()),
     }
     Ok(())
 }
@@ -58,13 +58,13 @@ fn remove_partial(
         if kind.is_dir() {
             remove_partial(&entry.path(), depth + 1, remaining)?;
         } else if kind.is_file() || kind.is_symlink() {
-            std::fs::remove_file(entry.path()).map_err(ActivationError::PartialRemoved)?;
+            std::fs::remove_file(entry.path()).map_err(ActivationError::RemovePartial)?;
         } else {
             return Err(ActivationError::PartialContainsNonregularInput.into());
         }
     }
     std::fs::remove_dir(path).map_err(|error| {
-        InstallationError::Activation(ActivationError::PartialDirectoryRemoved(error))
+        InstallationError::Activation(ActivationError::RemovePartialDirectory(error))
     })
 }
 
@@ -86,7 +86,7 @@ fn copy_reporting(
     io::directory(
         destination
             .parent()
-            .ok_or(ActivationError::StagingFileParent)?,
+            .ok_or(ActivationError::MissingStagingFileParent)?,
     )?;
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -94,7 +94,7 @@ fn copy_reporting(
     options.mode(0o600);
     let mut destination = options
         .open(destination)
-        .map_err(ActivationError::StagingFileCreated)?;
+        .map_err(ActivationError::CreateStagingFile)?;
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 64 * 1024];
     let mut length = 0;
@@ -118,7 +118,7 @@ fn copy_reporting(
         }
     }
     if length != input.bytes || format!("{:x}", hasher.finalize()) != input.sha256 {
-        return Err(ActivationError::VerifiedPackageInputChangedDuring.into());
+        return Err(ActivationError::VerifiedPackageInputChangedDuringCopy.into());
     }
     #[cfg(unix)]
     destination
@@ -127,10 +127,10 @@ fn copy_reporting(
         } else {
             0o600
         }))
-        .map_err(ActivationError::StagingModeSet)?;
+        .map_err(ActivationError::SetStagingMode)?;
     destination
         .sync_all()
-        .map_err(|error| InstallationError::Activation(ActivationError::StagingFileSynced(error)))
+        .map_err(|error| InstallationError::Activation(ActivationError::SyncStagingFile(error)))
 }
 
 // Mutation commands hold this before preparation and keep it through activation.
@@ -139,7 +139,7 @@ pub(super) fn writer(prefix: &Path) -> Result<PrefixGuard, InstallationError> {
     io::directory(prefix)?;
     #[cfg(unix)]
     if std::fs::symlink_metadata(prefix)
-        .map_err(ActivationError::PrefixUnreadable)?
+        .map_err(InstallationError::PrefixUnreadable)?
         .permissions()
         .mode()
         & 0o022
@@ -235,7 +235,7 @@ pub(super) fn install_reporting(
     })?;
     io::directory(&versions)?;
     io::directory(&partial)?;
-    std::fs::rename(&partial, &destination).map_err(ActivationError::VerifiedVersionPublished)?;
+    std::fs::rename(&partial, &destination).map_err(ActivationError::PublishVerifiedVersion)?;
     io::sync_directory(&versions)?;
     // Windows refuses ancestor moves with any retained descendant handle,
     // including metadata-only handles. Keep the package inactive and verify
@@ -282,7 +282,7 @@ pub(super) fn materialize(verified: &Package) -> Result<(), InstallationError> {
             .inputs
             .iter()
             .find(|input| input.relative == Path::new(target))
-            .ok_or(ActivationError::VerifiedPackageCompatibilityAliasTarget)?;
+            .ok_or(ActivationError::MissingVerifiedAliasTarget)?;
         let path = verified.root.join(alias);
         match std::fs::symlink_metadata(&path) {
             Ok(_) => {}
@@ -292,7 +292,7 @@ pub(super) fn materialize(verified: &Package) -> Result<(), InstallationError> {
                     Ok(_) => {
                         drop(io::regular(&temporary)?);
                         std::fs::remove_file(&temporary)
-                            .map_err(ActivationError::CompatibilityAliasPartialRemoved)?;
+                            .map_err(ActivationError::RemoveCompatibilityAliasPartial)?;
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                     Err(error) => {
@@ -303,7 +303,7 @@ pub(super) fn materialize(verified: &Package) -> Result<(), InstallationError> {
                 }
                 copy(&verified.root.join(target), &temporary, input)?;
                 std::fs::rename(&temporary, &path)
-                    .map_err(ActivationError::CompatibilityAliasPublished)?;
+                    .map_err(ActivationError::PublishCompatibilityAlias)?;
                 io::sync_directory(&verified.root)?;
             }
             Err(error) => return Err(ActivationError::CompatibilityAliasUnreadable(error).into()),

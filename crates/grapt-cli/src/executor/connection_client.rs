@@ -11,15 +11,15 @@ pub(super) async fn open(
     create: bool,
     limits: CliLimits,
     host: &Host,
-) -> Result<Option<ApiClient>, Failure> {
-    let present = match std::fs::symlink_metadata(root) {
+) -> Result<Option<ApiClient>, CommandFailure> {
+    let present = match tokio::fs::symlink_metadata(root).await {
         Ok(_) => true,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
         Err(error) => {
-            return Err((
-                ExitClass::Discovery,
-                format!("profile is unreadable: {:?}", error.kind()),
-            ))
+            let message = format!("profile is unreadable: {:?}", error.kind());
+            return Err(
+                CommandFailure::caused_by(ExitClass::Discovery, error).with_message(message)
+            );
         }
     };
     if !present && !create {
@@ -33,12 +33,12 @@ pub(super) async fn open(
     }
     let purpose = StartPurpose::Connections { exists: present };
     let result = match host.start_service(root.to_path_buf(), None, purpose).await {
-        Some(hosted) => hosted,
+        Some(hosted) => hosted.map_err(CommandFailure::from),
         None => {
             let binary = product_binary(host)?;
             if !present {
                 crate::client::terminal::create_profile_parent(root)
-                    .map_err(|reason| (ExitClass::Usage, reason.to_string()))?;
+                    .map_err(|error| CommandFailure::caused_by(ExitClass::Usage, error))?;
             }
             // A missing profile must be created by the product before log preparation.
             super::embedded_client_mode(
@@ -63,16 +63,19 @@ pub(super) async fn open(
 
 /// A command that names no connection: the user's default profile, through
 /// its running service or one this command owns until it exits.
-pub(super) async fn default_profile(limits: CliLimits, host: &Host) -> Result<ApiClient, Failure> {
-    profile_service(default_root()?, limits, host).await
+pub(super) async fn default_profile(
+    limits: CliLimits,
+    host: &Host,
+) -> Result<ApiClient, CommandFailure> {
+    profile_service(default_root().await?, limits, host).await
 }
 
 /// The default profile's running service, if one is running; nothing is
 /// started.
 pub(super) async fn running_default_profile(
     limits: CliLimits,
-) -> Result<Option<ApiClient>, Failure> {
-    running(&discovery_of(&default_root()?)?, limits).await
+) -> Result<Option<ApiClient>, CommandFailure> {
+    running(&discovery_of(&default_root().await?)?, limits).await
 }
 
 /// `root`'s running service, or one this command owns until it exits.
@@ -80,7 +83,7 @@ async fn profile_service(
     root: PathBuf,
     limits: CliLimits,
     host: &Host,
-) -> Result<ApiClient, Failure> {
+) -> Result<ApiClient, CommandFailure> {
     let discovery = discovery_of(&root)?;
     if let Some(client) = running(&discovery, limits).await? {
         return Ok(client);
@@ -96,37 +99,40 @@ async fn profile_service(
     }
 }
 
-fn discovery_of(root: &Path) -> Result<ServiceDiscovery, Failure> {
+fn discovery_of(root: &Path) -> Result<ServiceDiscovery, CommandFailure> {
     ServiceDiscovery::try_new(root.to_path_buf(), env!("CARGO_PKG_VERSION"))
-        .map_err(|error| (ExitClass::Discovery, error.to_string()))
+        .map_err(|error| CommandFailure::caused_by(ExitClass::Discovery, error))
 }
 
 /// The service `discovery` finds running, or none when none is.
 async fn running(
     discovery: &ServiceDiscovery,
     limits: CliLimits,
-) -> Result<Option<ApiClient>, Failure> {
+) -> Result<Option<ApiClient>, CommandFailure> {
     match discovery.discover().await {
         Ok(service) => ApiClient::from_discovered(&service, limits)
             .map(Some)
-            .map_err(|error| (ExitClass::Protocol, error.to_string())),
+            .map_err(|error| CommandFailure::caused_by(ExitClass::Protocol, error)),
         Err(
             crate::DiscoveryError::Absent
             | crate::DiscoveryError::ReadyAbsent
             | crate::DiscoveryError::Stale(_),
         ) => Ok(None),
-        Err(error) => Err((ExitClass::Discovery, error.to_string())),
+        Err(error) => Err(CommandFailure::caused_by(ExitClass::Discovery, error)),
     }
 }
 
 /// The user's default profile, which must exist: a missing one is the
 /// first sign-in still to come.
-fn default_root() -> Result<PathBuf, Failure> {
-    let root = crate::command::terminal::user_profile(|name| std::env::var_os(name)).ok_or((
-        ExitClass::Usage,
-        "default profile is unavailable; provide --service <root>".to_owned(),
-    ))?;
-    match std::fs::symlink_metadata(&root) {
+async fn default_root() -> Result<PathBuf, CommandFailure> {
+    let root =
+        crate::command::terminal::user_profile(|name| std::env::var_os(name)).ok_or_else(|| {
+            CommandFailure::new(
+                ExitClass::Usage,
+                "default profile is unavailable; provide --service <root>".to_owned(),
+            )
+        })?;
+    match tokio::fs::symlink_metadata(&root).await {
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             let detected = super::connections::ambient_logins();
@@ -135,7 +141,7 @@ fn default_root() -> Result<PathBuf, Failure> {
             } else {
                 format!("connect one with {}", detected.join(" or "))
             };
-            return Err((
+            return Err(CommandFailure::new(
                 ExitClass::Usage,
                 format!(
                     "no provider is connected yet (no profile at {}); {step}",
@@ -144,10 +150,10 @@ fn default_root() -> Result<PathBuf, Failure> {
             ));
         }
         Err(error) => {
-            return Err((
-                ExitClass::Discovery,
-                format!("profile is unreadable: {:?}", error.kind()),
-            ))
+            let message = format!("profile is unreadable: {:?}", error.kind());
+            return Err(
+                CommandFailure::caused_by(ExitClass::Discovery, error).with_message(message)
+            );
         }
     }
     Ok(root)
@@ -171,7 +177,7 @@ const BORROW_FIRST_WAIT: Duration = Duration::from_millis(100);
 async fn borrow_winner(
     discovery: &ServiceDiscovery,
     limits: CliLimits,
-) -> Option<Result<ApiClient, Failure>> {
+) -> Option<Result<ApiClient, CommandFailure>> {
     let service = poll_ready(BORROW_WINDOW, || async {
         match discovery.discover().await {
             Ok(service) => Attempt::Ready(service),
@@ -182,7 +188,7 @@ async fn borrow_winner(
     .await?;
     Some(
         ApiClient::from_discovered(&service, limits)
-            .map_err(|error| (ExitClass::Protocol, error.to_string())),
+            .map_err(|error| CommandFailure::caused_by(ExitClass::Protocol, error)),
     )
 }
 
@@ -226,15 +232,13 @@ where
 /// The host's own server, else `grapt-server` beside the installed CLI, else
 /// beside the absolute path it was started by, which differs when that is a
 /// link. A relative start path is never resolved against the working directory.
-pub(super) fn product_binary(host: &Host) -> Result<PathBuf, Failure> {
+pub(super) fn product_binary(host: &Host) -> Result<PathBuf, CommandFailure> {
     if let Some(product) = host.product_binary() {
         return Ok(product);
     }
-    let binary = std::env::current_exe().map_err(|_| {
-        (
-            ExitClass::Child,
-            "CLI installation path is unavailable".into(),
-        )
+    let binary = std::env::current_exe().map_err(|error| {
+        CommandFailure::caused_by(ExitClass::Child, error)
+            .with_message("CLI installation path is unavailable".into())
     })?;
     let invoked = std::env::args_os()
         .next()
@@ -251,7 +255,7 @@ pub(super) fn product_binary(host: &Host) -> Result<PathBuf, Failure> {
         .filter_map(|path| Some(path.parent()?.join(name)))
         .find(|product| product.is_file())
         .ok_or_else(|| {
-            (
+            CommandFailure::new(
                 ExitClass::Child,
                 "grapt-server must be installed beside this command line; the installed grapt serves itself".into(),
             )

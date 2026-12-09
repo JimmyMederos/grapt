@@ -24,7 +24,7 @@ struct Snapshot {
 impl Snapshot {
     fn text(&self) -> Result<String, InstallationError> {
         if self.bytes.len() > CAP || !self.bytes.len().is_multiple_of(2) {
-            return Err(UserPathError::OutsideUtfByteBound.into());
+            return Err(UserPathError::OutsideUtf16ByteBound.into());
         }
         if self.kind.is_none() {
             return if self.bytes.is_empty() {
@@ -40,13 +40,12 @@ impl Snapshot {
             .collect();
         let units = units
             .strip_suffix(&[0])
-            .ok_or(UserPathError::TerminatedUtf)?;
+            .ok_or(UserPathError::UnterminatedUtf16)?;
         if units.contains(&0) {
-            return Err(UserPathError::ContainsEmbeddedNUL.into());
+            return Err(UserPathError::EmbeddedNul.into());
         }
-        String::from_utf16(units).map_err(|source| {
-            InstallationError::UserPath(UserPathError::ContainsInvalidUtf(source))
-        })
+        String::from_utf16(units)
+            .map_err(|source| InstallationError::UserPath(UserPathError::InvalidUtf16(source)))
     }
     fn with_text(&self, text: &str) -> Result<Self, InstallationError> {
         let value = Self {
@@ -149,7 +148,7 @@ fn read() -> Result<Snapshot, InstallationError> {
     };
     let key = RegKey::predef(HKEY_CURRENT_USER)
         .open_subkey_with_flags("Environment", KEY_READ)
-        .map_err(UserPathError::EnvironmentOpened)?;
+        .map_err(UserPathError::OpenUserEnvironment)?;
     read_value(key, "USER", "Path")
 }
 
@@ -164,7 +163,7 @@ fn machine() -> Result<Snapshot, InstallationError> {
             r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
             KEY_READ,
         )
-        .map_err(UserPathError::SystemEnvironmentOpened)?;
+        .map_err(UserPathError::OpenSystemEnvironment)?;
     read_value(key, "System", "Path")
 }
 
@@ -173,11 +172,11 @@ fn read_value(key: winreg::RegKey, scope: &str, name: &str) -> Result<Snapshot, 
     use winreg::enums::{REG_EXPAND_SZ, REG_SZ};
     if key
         .query_info()
-        .map_err(UserPathError::Failure)?
+        .map_err(UserPathError::WorkerIo)?
         .max_value_len as usize
         > CAP
     {
-        return Err(UserPathError::EnvironmentValueAboveRegistryRead(scope.to_string()).into());
+        return Err(UserPathError::RegistryValueTooLarge(scope.to_string()).into());
     }
     let value = match key.get_raw_value(name) {
         Ok(value) => value,
@@ -246,7 +245,7 @@ fn system_value(name: &str) -> Result<Option<String>, InstallationError> {
     }
     let text = value.text()?;
     if value.kind == Some(true) && text.contains('%') {
-        return Err(UserPathError::SystemDependsNestedExpandableSystem.into());
+        return Err(UserPathError::NestedExpandableSystemVariable.into());
     }
     Ok(Some(text))
 }
@@ -264,7 +263,7 @@ fn user_value(name: &str) -> Result<Option<String>, InstallationError> {
     }
     let key = RegKey::predef(HKEY_CURRENT_USER)
         .open_subkey_with_flags("Environment", KEY_READ)
-        .map_err(UserPathError::EnvironmentOpened)?;
+        .map_err(UserPathError::OpenUserEnvironment)?;
     let value = read_value(key, "USER", name)?;
     if value.kind.is_some() {
         return value.text().map(Some);
@@ -289,11 +288,11 @@ fn user_value_fallback(
         return Ok(None);
     };
     if !Path::new(&path).is_absolute() {
-        return Err(UserPathError::LocalAppDataAbsoluteProfileDirectory.into());
+        return Err(UserPathError::InvalidLocalAppDataPath.into());
     }
     path.into_string()
         .map(Some)
-        .map_err(|_| InstallationError::UserPath(UserPathError::LocalAppDataUnicode))
+        .map_err(|_| InstallationError::UserPath(UserPathError::NonUnicodeLocalAppData))
 }
 
 #[cfg(not(test))]
@@ -317,14 +316,14 @@ pub fn worker() -> i32 {
         std::io::stdin()
             .take((8 * CAP + 16 * 1024 + 1) as u64)
             .read_to_end(&mut raw)
-            .map_err(UserPathError::Failure)?;
+            .map_err(UserPathError::WorkerIo)?;
         if raw.len() > 8 * CAP + 16 * 1024 {
             return Err(UserPathError::WorkerInputTooLarge.into());
         }
         let local = std::env::var_os("LOCALAPPDATA")
             .map(std::path::PathBuf::from)
             .filter(|path| path.is_absolute())
-            .ok_or(UserPathError::MissingLocalAppData)?;
+            .ok_or(InstallationError::MissingLocalAppData)?;
         io::directory(&local)?;
         let lock = local.join("secode-path-writer");
         super::commands::prefix_directory(&lock)?;
@@ -383,7 +382,7 @@ async fn write(change: Change) -> Result<(), InstallationError> {
     use std::{process::Stdio, time::Duration};
     use tokio::io::AsyncWriteExt;
     let mut child = tokio::process::Command::from(grapt_service::launcher_environment::command(
-        std::env::current_exe().map_err(UserPathError::Failure)?,
+        std::env::current_exe().map_err(UserPathError::WorkerIo)?,
     ))
     .arg("--installation-user-path")
     .stdin(Stdio::piped())
@@ -392,18 +391,21 @@ async fn write(change: Change) -> Result<(), InstallationError> {
     .kill_on_drop(true)
     .spawn()
     .map_err(UserPathError::WorkerStart)?;
-    let mut input = child.stdin.take().ok_or(UserPathError::WorkerInputPipe)?;
-    let raw = serde_json::to_vec(&change).map_err(UserPathError::WorkerInputEncoded)?;
+    let mut input = child
+        .stdin
+        .take()
+        .ok_or(UserPathError::MissingWorkerInputPipe)?;
+    let raw = serde_json::to_vec(&change).map_err(UserPathError::EncodeWorkerInput)?;
     let result = tokio::time::timeout(Duration::from_secs(15), async {
         input
             .write_all(&raw)
             .await
-            .map_err(UserPathError::Failure)?;
+            .map_err(UserPathError::WorkerIo)?;
         drop(input);
         child
             .wait()
             .await
-            .map_err(|error| InstallationError::UserPath(UserPathError::Failure(error)))
+            .map_err(|error| InstallationError::UserPath(UserPathError::WorkerIo(error)))
     })
     .await;
     match result {
@@ -411,12 +413,12 @@ async fn write(change: Change) -> Result<(), InstallationError> {
         Ok(Ok(_)) => Err(UserPathError::WorkerRefusedChange.into()),
         Ok(Err(error)) => Err(error),
         Err(timeout) => {
-            child.start_kill().map_err(UserPathError::Failure)?;
+            child.start_kill().map_err(UserPathError::WorkerIo)?;
             tokio::time::timeout(Duration::from_secs(5), child.wait())
                 .await
-                .map_err(UserPathError::WorkerReapedWithinFiveSeconds)?
-                .map_err(UserPathError::Failure)?;
-            Err(UserPathError::WorkerSeconds(timeout).into())
+                .map_err(UserPathError::WorkerReapTimedOut)?
+                .map_err(UserPathError::WorkerIo)?;
+            Err(UserPathError::WorkerTimedOut(timeout).into())
         }
     }
 }
@@ -430,13 +432,13 @@ fn ownership(prefix: &Path, entry: &str) -> Result<Option<Ownership>, Installati
         Err(error) => return Err(UserPathError::OwnershipUnreadable(error).into()),
     };
     if record.schema != "secode.install.user-path.v1" || record.entry != entry {
-        return Err(UserPathError::OwnershipMatchInstallation.into());
+        return Err(UserPathError::OwnershipMismatch.into());
     }
     record.before.text()?;
     record.after.text()?;
     let expected = plan_install(&record.before, entry, None)?;
     if expected.is_none_or(|expected| expected.after != record.after) {
-        return Err(UserPathError::OwnershipAttestAddedCommandDirectory.into());
+        return Err(UserPathError::UnattestedCommandDirectory.into());
     }
     Ok(Some(record))
 }
@@ -462,7 +464,7 @@ fn plan_install_resolved(
         || entry.contains([';', '\0', '"'])
         || entry.chars().any(char::is_control)
     {
-        return Err(UserPathError::LauncherDirectoryRepresentedAsEntry.into());
+        return Err(UserPathError::UnrepresentableLauncherDirectory.into());
     }
     let text = current.text()?;
     if current.kind == Some(true) && entry.contains('%') {
@@ -508,7 +510,7 @@ fn plan_remove(current: &Snapshot, record: &Ownership) -> Result<Snapshot, Insta
         return Ok(record.before.clone());
     }
     if !record.committed && *current != record.before {
-        return Err(UserPathError::ChangedSinceInterruptedInstallationEntry.into());
+        return Err(UserPathError::ChangedBeforeRemoval.into());
     }
     let text = current.text()?;
     let parts: Vec<_> = text.split(';').collect();
@@ -539,7 +541,7 @@ pub(super) async fn install(prefix: &Path) -> Result<String, InstallationError> 
         let save = |record: &Ownership| {
             io::replace(
                 &prefix.join(RECORD),
-                &serde_json::to_vec(record).map_err(UserPathError::OwnershipEncoded)?,
+                &serde_json::to_vec(record).map_err(UserPathError::EncodeOwnership)?,
             )
         };
         save(&record)?;

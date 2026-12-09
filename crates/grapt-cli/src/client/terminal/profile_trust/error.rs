@@ -10,8 +10,9 @@ pub enum ProfileTrustError {
     InspectTrustInput(#[source] std::io::Error),
     #[error("profile trust requires bounded, regular, unlinked configuration files")]
     ProfileTrustRequiresBoundedRegular,
+    // Profile trust has historically forwarded these platform diagnostics verbatim.
     #[error("{0}")]
-    Failure(#[source] std::io::Error),
+    Io(#[source] std::io::Error),
     #[error("profile trust input cannot open: {source_kind:?}", source_kind = .0.kind())]
     OpenTrustInput(#[source] std::io::Error),
     #[error("profile trust input changed type")]
@@ -25,13 +26,13 @@ pub enum ProfileTrustError {
     #[error("profile trust input exceeds its byte bound")]
     TrustInputTooLarge,
     #[error("profile trust path cannot be resolved: {source_kind:?}", source_kind = .0.kind())]
-    ProfileTrustPathResolved(#[source] std::io::Error),
+    ResolveProfileTrustPath(#[source] std::io::Error),
     #[error("profile trust directory is unreadable: {source_kind:?}", source_kind = .0.kind())]
     InspectProfileDirectory(#[source] std::io::Error),
     #[error("profile trust requires a real profile directory")]
     InvalidProfileDirectory,
     #[error("profile trust requires a UTF-8 path")]
-    ProfileTrustRequiresUtfPath,
+    NonUtf8TrustPath,
     #[error("profile trust record is malformed; revoke it explicitly")]
     MalformedTrustRecord(#[source] serde_json::Error),
     #[error("profile trust storage must be a real user-owned directory")]
@@ -40,8 +41,9 @@ pub enum ProfileTrustError {
     ProfileTrustStorageProtection(#[source] std::io::Error),
     #[error("new trust record protection failed: {source_kind:?}", source_kind = .0.kind())]
     NewTrustRecordProtection(#[source] std::io::Error),
+    // Preserve the profile trust command diagnostic and retain the encoder cause.
     #[error("{0}")]
-    FailureSource(#[source] serde_json::Error),
+    EncodeTrustRecord(#[source] serde_json::Error),
     #[error("profile configuration changed while trust was being recorded")]
     ConfigurationChangedDuringApproval,
     #[error("repository profile trust needs a user configuration directory; use --profile for this launch only")]

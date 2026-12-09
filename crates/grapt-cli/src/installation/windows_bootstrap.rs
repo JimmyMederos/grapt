@@ -67,7 +67,11 @@ fn select<'a>(binary: &'a Path, local: &Path) -> Result<Option<Selection<'a>>, I
         return Ok(None);
     };
     contained(prefix, local)?;
-    io::directory(binary.parent().ok_or(LauncherError::FixedShimDirectory)?)?;
+    io::directory(
+        binary
+            .parent()
+            .ok_or(LauncherError::MissingFixedShimDirectory)?,
+    )?;
     let guard = PrefixGuard::shared(prefix)?;
     let identity = windows_pointer::read(prefix)?;
     Ok(Some(Selection {
@@ -101,7 +105,9 @@ pub(super) fn active_server(
     let Some(selection) = select(binary, local)? else {
         return Ok(None);
     };
-    let identity = selection.identity.ok_or(LauncherError::ActiveBuild)?;
+    let identity = selection
+        .identity
+        .ok_or(LauncherError::MissingActiveBuild)?;
     let binary = selection
         .prefix
         .join("versions")
@@ -134,22 +140,23 @@ pub(super) fn creation_prefix(prefix: &Path, local: &Path) -> Result<PathBuf, In
                 suffix.push(
                     ancestor
                         .file_name()
-                        .ok_or(LauncherError::PrefixDirectDiskAncestor)?
+                        .ok_or(LauncherError::MissingDirectDiskAncestor)?
                         .to_os_string(),
                 );
                 if !ancestor.pop() {
-                    return Err(LauncherError::PrefixDirectDiskAncestor.into());
+                    return Err(LauncherError::MissingDirectDiskAncestor.into());
                 }
             }
-            Err(error) => return Err(LauncherError::PrefixUnreadable(error).into()),
+            Err(error) => return Err(InstallationError::PrefixUnreadable(error)),
         }
     }
-    let mut resolved = std::fs::canonicalize(&ancestor).map_err(LauncherError::PrefixResolved)?;
+    let mut resolved =
+        std::fs::canonicalize(&ancestor).map_err(InstallationError::ResolveInstallationPrefix)?;
     for part in suffix.into_iter().rev() {
         resolved.push(part);
     }
     if resolved == local || !resolved.starts_with(&local) {
-        return Err(LauncherError::PrefixInsideLocalAppData.into());
+        return Err(LauncherError::PrefixOutsideLocalAppData.into());
     }
     Ok(resolved)
 }
@@ -158,9 +165,9 @@ fn contained(prefix: &Path, local: &Path) -> Result<(), InstallationError> {
     io::directory(local)?;
     io::directory(prefix)?;
     let local = std::fs::canonicalize(local).map_err(LauncherError::InspectUserRoute)?;
-    let prefix = std::fs::canonicalize(prefix).map_err(LauncherError::PrefixUnreadable)?;
+    let prefix = std::fs::canonicalize(prefix).map_err(InstallationError::PrefixUnreadable)?;
     if prefix == local || !prefix.starts_with(local) {
-        return Err(LauncherError::PrefixInsideLocalAppData.into());
+        return Err(LauncherError::PrefixOutsideLocalAppData.into());
     }
     Ok(())
 }
@@ -188,7 +195,7 @@ pub(super) async fn redirect(
     let identity = match identity {
         Some(identity) => identity,
         None if mutation(arguments) => return Ok(None),
-        None => return Err(LauncherError::ActiveBuild.into()),
+        None => return Err(LauncherError::MissingActiveBuild.into()),
     };
     // A build from before the product rename ships its CLI under the legacy
     // name; use it only when the current one is genuinely absent.
@@ -209,7 +216,7 @@ pub(super) async fn redirect(
         super::RedirectEnvironment::Inherited => std::process::Command::new(&selected),
     });
     let mut interrupt =
-        tokio::signal::windows::ctrl_c().map_err(LauncherError::InterruptListenerStart)?;
+        tokio::signal::windows::ctrl_c().map_err(InstallationError::InterruptListenerStart)?;
     let mut child = command
         .args(arguments)
         .kill_on_drop(true)

@@ -27,7 +27,7 @@ pub(super) fn discover(
             .map(|path| {
                 path.parent()
                     .map(Path::to_path_buf)
-                    .ok_or(MigrationError::SkillDirectory)
+                    .ok_or(MigrationError::MissingSkillDirectory)
             })
             .collect::<Result<std::collections::BTreeSet<_>, _>>()?;
         let destination_root = scope.join(".agents/skills");
@@ -43,7 +43,7 @@ pub(super) fn discover(
                 .strip_prefix(&root)
                 .map_err(MigrationError::SkillEscapedSourceRoot)?;
             if relative.as_os_str().is_empty() {
-                return Err(MigrationError::CodexSKILLMdLiveNamed);
+                return Err(MigrationError::UnnamedCodexSkillDirectory);
             }
             let target = destination_root.join(relative);
             let mut enclosing = None;

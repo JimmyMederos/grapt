@@ -234,10 +234,11 @@ async fn a_windowed_embedded_child_is_refused_named_and_cleaned_up() -> TestResu
         CliLimits::production(),
     )
     .await;
-    let (class, message) = match result {
-        Err((class, message)) => (class, message),
-        Ok(_) => return Err("a child that never publishes cannot be readiness".into()),
-    };
+    let failure = result
+        .err()
+        .ok_or("a child that never publishes cannot be readiness")?;
+    let class = failure.exit_class();
+    let message = failure.to_string();
     assert_eq!(class, ExitClass::Child);
     // Only the window part is asserted: on a paused clock the virtual 10 s
     // cleanup bound can fire before the real SIGKILL death is observable.
@@ -465,10 +466,9 @@ async fn an_embedded_child_that_exits_before_readiness_is_reaped_by_the_proven_e
         CliLimits::production(),
     )
     .await;
-    let (class, message) = match result {
-        Err((class, message)) => (class, message),
-        Ok(_) => return Err("an exited child cannot be readiness".into()),
-    };
+    let failure = result.err().ok_or("an exited child cannot be readiness")?;
+    let class = failure.exit_class();
+    let message = failure.to_string();
     assert_eq!(class, ExitClass::Child);
     assert_eq!(
         message,

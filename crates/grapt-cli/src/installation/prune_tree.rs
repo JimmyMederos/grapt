@@ -24,9 +24,9 @@ struct Stamp {
 
 impl Stamp {
     fn capture(path: &Path) -> Result<Self, InstallationError> {
-        io::directory(path.parent().ok_or(PruneError::EntryParent)?)?;
+        io::directory(path.parent().ok_or(PruneError::MissingEntryParent)?)?;
         let metadata =
-            std::fs::symlink_metadata(path).map_err(|error| PruneError::EntryInspected {
+            std::fs::symlink_metadata(path).map_err(|error| PruneError::InspectEntry {
                 path: super::display_path(path),
                 source: error,
             })?;
@@ -169,10 +169,7 @@ impl Tree {
     }
 
     pub(super) fn recheck_entry(&self, path: &Path) -> Result<(), InstallationError> {
-        let expected = self
-            .stamps
-            .get(path)
-            .ok_or(PruneError::EntryInspectedEntry)?;
+        let expected = self.stamps.get(path).ok_or(PruneError::UninspectedEntry)?;
         if !expected.agrees(&Stamp::capture(path)?) {
             return Err(PruneError::EntryIdentityMetadataChanged(super::display_path(path)).into());
         }

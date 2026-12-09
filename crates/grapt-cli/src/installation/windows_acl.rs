@@ -51,7 +51,7 @@ fn tools() -> Result<Tools, Refusal> {
     let root = std::env::var_os("SystemRoot")
         .map(PathBuf::from)
         .filter(|root| root.is_absolute())
-        .ok_or_else(|| Refusal::Unverifiable("SystemRoot is not an absolute path".to_owned()))?;
+        .ok_or_else(|| Refusal::unverifiable("SystemRoot is not an absolute path".to_owned()))?;
     let system32 = root.join("System32");
     let shell = system32.join(r"WindowsPowerShell\v1.0");
     let tools = Tools {
@@ -78,7 +78,7 @@ fn tools() -> Result<Tools, Refusal> {
 fn user(tools: &Tools, scratch: &Path) -> Result<String, Refusal> {
     let arguments = ["/user", "/fo", "csv", "/nh"].map(OsString::from);
     let output = run(&tools.whoami, &arguments, scratch, "whoami.out", &[])?;
-    let malformed = || Refusal::Unverifiable("whoami reported an unexpected user line".to_owned());
+    let malformed = || Refusal::unverifiable("whoami reported an unexpected user line".to_owned());
     let line = output
         .split(|byte| *byte == b'\n')
         .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
@@ -122,7 +122,7 @@ fn saved(
     )?;
     let bytes = io::read(&file, OUTPUT_BYTES).map_err(Refusal::read)?;
     let malformed =
-        || Refusal::Unverifiable(format!("icacls saved an unexpected record for {shown}"));
+        || Refusal::unverifiable(format!("icacls saved an unexpected record for {shown}"));
     if !bytes.len().is_multiple_of(2) {
         return Err(malformed());
     }
@@ -175,7 +175,7 @@ fn owners(tools: &Tools, scratch: &Path, objects: &[PathBuf]) -> Result<Vec<Desc
         .map(|object| command_path(object).map(|name| name + "\n"))
         .collect::<Result<_, _>>()?;
     std::fs::write(&list, names).map_err(|error| {
-        Refusal::Unverifiable(format!("object list cannot be written: {:?}", error.kind()))
+        Refusal::unverifiable(format!("object list cannot be written: {:?}", error.kind()))
     })?;
     let script = "$ErrorActionPreference = 'Stop'\n\
          [pscustomobject]@{ kind = 'mode'; mode = $ExecutionContext.SessionState.LanguageMode.ToString() } | ConvertTo-Json -Compress\n\
@@ -203,13 +203,13 @@ fn owners(tools: &Tools, scratch: &Path, objects: &[PathBuf]) -> Result<Vec<Desc
         Some(&list),
     )?;
     let malformed =
-        || Refusal::Unverifiable("PowerShell reported unexpected owner lines".to_owned());
+        || Refusal::unverifiable("PowerShell reported unexpected owner lines".to_owned());
     let text = std::str::from_utf8(&output).map_err(|_| malformed())?;
     let mut lines = text.lines().filter(|line| !line.trim().is_empty());
     match lines.next().map(serde_json::from_str::<Line>) {
         Some(Ok(Line::Mode { mode })) if mode == "FullLanguage" => {}
         Some(Ok(Line::Mode { mode })) => {
-            return Err(Refusal::Unverifiable(format!(
+            return Err(Refusal::unverifiable(format!(
                 "PowerShell language mode {mode}"
             )));
         }
@@ -244,10 +244,10 @@ fn saved_tree(
 ) -> Result<Vec<Descriptor>, Refusal> {
     let parent = root
         .parent()
-        .ok_or_else(|| Refusal::Unverifiable("build has no parent".into()))?;
+        .ok_or_else(|| Refusal::unverifiable("build has no parent".into()))?;
     let name = root
         .file_name()
-        .ok_or_else(|| Refusal::Unverifiable("build has no name".into()))?;
+        .ok_or_else(|| Refusal::unverifiable("build has no name".into()))?;
     let file = scratch.join("build-acls.txt");
     run_at(
         &tools.icacls,
@@ -270,7 +270,7 @@ fn saved_tree(
         .map(|object| {
             object
                 .strip_prefix(parent)
-                .map_err(|_| Refusal::Unverifiable("inspected ACL object escaped its build".into()))
+                .map_err(|_| Refusal::unverifiable("inspected ACL object escaped its build".into()))
                 .and_then(command_path)
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -281,7 +281,7 @@ fn saved_tree(
 fn read_and_judge(prefix: &Path, target: &str) -> Result<(), Refusal> {
     #[cfg(test)]
     if let Some(reason) = READER_FAULT.with(std::cell::Cell::get) {
-        return Err(Refusal::Unverifiable(reason.to_owned()));
+        return Err(Refusal::unverifiable(reason.to_owned()));
     }
     let tools = tools()?;
     let scratch = Scratch::new()?;
@@ -289,9 +289,9 @@ fn read_and_judge(prefix: &Path, target: &str) -> Result<(), Refusal> {
     let objects = super::acl_objects::installation(prefix, target, super::acl_objects::MAX_TREE)?;
     let local = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
-        .ok_or_else(|| Refusal::Unverifiable("LOCALAPPDATA is unknown".into()))?;
+        .ok_or_else(|| Refusal::unverifiable("LOCALAPPDATA is unknown".into()))?;
     let local = std::fs::canonicalize(local).map_err(|error| {
-        Refusal::Unverifiable(format!(
+        Refusal::unverifiable(format!(
             "LOCALAPPDATA cannot be resolved: {:?}",
             error.kind()
         ))
@@ -317,7 +317,7 @@ fn read_and_judge(prefix: &Path, target: &str) -> Result<(), Refusal> {
         let saved = if object.starts_with(&root) {
             batch
                 .next()
-                .ok_or_else(|| Refusal::Unverifiable("build ACL batch ended early".into()))?
+                .ok_or_else(|| Refusal::unverifiable("build ACL batch ended early".into()))?
         } else {
             saved(&tools, &scratch.0, object, index)?
         };

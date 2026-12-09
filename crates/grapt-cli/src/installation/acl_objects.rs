@@ -19,7 +19,7 @@ fn inspected(object: &Path) -> Result<Option<std::fs::Metadata>, Refusal> {
     match std::fs::symlink_metadata(object) {
         Ok(metadata) => Ok(Some(metadata)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(Refusal::Unverifiable(format!(
+        Err(error) => Err(Refusal::unverifiable(format!(
             "{} cannot be inspected: {:?}",
             super::display_path(object),
             error.kind()
@@ -29,7 +29,7 @@ fn inspected(object: &Path) -> Result<Option<std::fs::Metadata>, Refusal> {
 
 fn mandatory(object: &Path) -> Result<std::fs::Metadata, Refusal> {
     inspected(object)?
-        .ok_or_else(|| Refusal::Unverifiable(format!("{} is missing", super::display_path(object))))
+        .ok_or_else(|| Refusal::unverifiable(format!("{} is missing", super::display_path(object))))
 }
 
 /// Every directory and file under `root`, `root` first, children sorted, at
@@ -43,7 +43,7 @@ fn tree(root: &Path, bound: usize) -> Result<Vec<PathBuf>, Refusal> {
         next += 1;
         let metadata = mandatory(&object)?;
         if metadata.file_type().is_symlink() {
-            return Err(Refusal::Unverifiable(format!(
+            return Err(Refusal::unverifiable(format!(
                 "{} is a link inside the build",
                 super::display_path(&object)
             )));
@@ -52,7 +52,7 @@ fn tree(root: &Path, bound: usize) -> Result<Vec<PathBuf>, Refusal> {
             continue;
         }
         let unreadable = |error: std::io::Error| {
-            Refusal::Unverifiable(format!(
+            Refusal::unverifiable(format!(
                 "{} cannot be listed: {:?}",
                 super::display_path(&object),
                 error.kind()
@@ -62,7 +62,7 @@ fn tree(root: &Path, bound: usize) -> Result<Vec<PathBuf>, Refusal> {
         for entry in std::fs::read_dir(&object).map_err(unreadable)? {
             children.push(entry.map_err(unreadable)?.path());
             if objects.len() + children.len() > bound {
-                return Err(Refusal::Unverifiable(format!(
+                return Err(Refusal::unverifiable(format!(
                     "{} holds more than {bound} entries, which this check reads at most",
                     super::display_path(root)
                 )));
@@ -195,12 +195,12 @@ mod tests {
         let scratch = installation_with_a("missing")?;
         assert!(matches!(
             installation(&scratch.0, "B", MAX_TREE),
-            Err(Refusal::Unverifiable(reason)) if reason.contains("is missing")
+            Err(Refusal::Unverifiable { reason, .. }) if reason.contains("is missing")
         ));
         std::fs::remove_dir_all(scratch.0.join("versions"))?;
         assert!(matches!(
             installation(&scratch.0, "A", MAX_TREE),
-            Err(Refusal::Unverifiable(_))
+            Err(Refusal::Unverifiable { .. })
         ));
         Ok(())
     }
@@ -209,7 +209,7 @@ mod tests {
     fn a_tree_above_the_bound_refuses_and_names_it() -> std::io::Result<()> {
         let scratch = installation_with_a("bound")?;
         match installation(&scratch.0, "A", 4) {
-            Err(Refusal::Unverifiable(reason)) => {
+            Err(Refusal::Unverifiable { reason, .. }) => {
                 assert!(reason.contains("more than 4 entries"), "{reason}")
             }
             other => panic!("expected the bound to refuse, got {other:?}"),
@@ -238,7 +238,7 @@ mod tests {
         let listing = installation(&scratch.0, "A", MAX_TREE);
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700))?;
         assert!(
-            matches!(listing, Err(Refusal::Unverifiable(reason)) if reason.contains("cannot be listed"))
+            matches!(listing, Err(Refusal::Unverifiable { reason, .. }) if reason.contains("cannot be listed"))
         );
         // A record whose metadata cannot be read (its directory is untraversable).
         std::fs::write(scratch.0.join("state.json"), b"{}")?;
@@ -246,7 +246,7 @@ mod tests {
         let record = inspected(&scratch.0.join("state.json"));
         std::fs::set_permissions(&scratch.0, std::fs::Permissions::from_mode(0o700))?;
         assert!(
-            matches!(record, Err(Refusal::Unverifiable(reason)) if reason.contains("cannot be inspected"))
+            matches!(record, Err(Refusal::Unverifiable { reason, .. }) if reason.contains("cannot be inspected"))
         );
         Ok(())
     }
@@ -290,11 +290,11 @@ mod tests {
         let unnamable = scratch.0.join("x".repeat(300));
         assert!(matches!(
             inspected(&unnamable.join("state.json")),
-            Err(Refusal::Unverifiable(reason)) if reason.contains("cannot be inspected")
+            Err(Refusal::Unverifiable { reason, .. }) if reason.contains("cannot be inspected")
         ));
         assert!(matches!(
             installation(&unnamable, "A", MAX_TREE),
-            Err(Refusal::Unverifiable(reason)) if reason.contains("cannot be inspected")
+            Err(Refusal::Unverifiable { reason, .. }) if reason.contains("cannot be inspected")
         ));
         Ok(())
     }
@@ -313,7 +313,7 @@ mod tests {
         )?;
         assert!(matches!(
             installation(&scratch.0, "A", MAX_TREE),
-            Err(Refusal::Unverifiable(reason)) if reason.contains("is a link inside the build")
+            Err(Refusal::Unverifiable { reason, .. }) if reason.contains("is a link inside the build")
         ));
         Ok(())
     }
@@ -324,7 +324,7 @@ mod tests {
 pub(super) fn user_ancestors(prefix: &Path, local: &Path) -> Result<Vec<PathBuf>, Refusal> {
     let relative = prefix
         .strip_prefix(local)
-        .map_err(|_| Refusal::Unverifiable("command prefix is outside LOCALAPPDATA".into()))?;
+        .map_err(|_| Refusal::unverifiable("command prefix is outside LOCALAPPDATA".into()))?;
     let parts: Vec<_> = relative.components().collect();
     if parts.is_empty()
         || parts.len() > 64
@@ -332,7 +332,7 @@ pub(super) fn user_ancestors(prefix: &Path, local: &Path) -> Result<Vec<PathBuf>
             .iter()
             .any(|part| !matches!(part, std::path::Component::Normal(_)))
     {
-        return Err(Refusal::Unverifiable(
+        return Err(Refusal::unverifiable(
             "command ancestor path is not bounded and direct".into(),
         ));
     }
@@ -348,7 +348,7 @@ pub(super) fn user_ancestors(prefix: &Path, local: &Path) -> Result<Vec<PathBuf>
         #[cfg(not(windows))]
         let reparse = metadata.file_type().is_symlink();
         if !metadata.is_dir() || reparse {
-            return Err(Refusal::Unverifiable(
+            return Err(Refusal::unverifiable(
                 "USER Path route contains a non-directory or linked ancestor".into(),
             ));
         }

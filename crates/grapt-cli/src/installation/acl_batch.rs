@@ -26,17 +26,17 @@ pub(super) fn parse(
         || expected.is_empty()
         || expected.len() > super::bounds::TREE_ENTRIES
     {
-        return Err(AclError::IcaclsSavedInventoryExceedsByte.into());
+        return Err(AclError::IcaclsInventoryTooLarge.into());
     }
     let units: Vec<u16> = bytes
         .chunks_exact(2)
         .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
         .collect();
     let units = units.strip_prefix(&[0xfeff]).unwrap_or(&units);
-    let text = String::from_utf16(units).map_err(AclError::IcaclsSavedInvalidUtf)?;
+    let text = String::from_utf16(units).map_err(AclError::IcaclsInvalidUtf16)?;
     let lines: Vec<_> = text.lines().filter(|line| !line.is_empty()).collect();
     if lines.len() != expected.len() * 2 {
-        return Err(AclError::IcaclsSavedIncompleteAdditionalInventory.into());
+        return Err(AclError::IcaclsInventoryMismatch.into());
     }
     let mut found = BTreeMap::new();
     for pair in lines.chunks_exact(2) {
@@ -52,12 +52,12 @@ pub(super) fn parse(
         .iter()
         .map(|name| {
             found.remove(&key(name)?).ok_or(InstallationError::Acl(
-                AclError::IcaclsDidSaveEveryInspected,
+                AclError::IcaclsMissingInspectedObject,
             ))
         })
         .collect::<Result<Vec<_>, InstallationError>>()?;
     if !found.is_empty() {
-        return Err(AclError::IcaclsSavedObjectsOutsideInspected.into());
+        return Err(AclError::IcaclsObjectsOutsideInspectedTree.into());
     }
     Ok(descriptors)
 }

@@ -174,6 +174,7 @@ pub struct CommandFailure {
 
 impl std::fmt::Display for CommandFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The message already renders the cause, including any CLI context.
         f.write_str(&self.message)
     }
 }
@@ -229,9 +230,19 @@ impl CommandFailure {
         self.class
     }
 
+    pub(crate) fn into_exit_message(self) -> (ExitClass, String) {
+        (self.class, self.message)
+    }
+
     pub(crate) fn context(self, context: &str) -> Self {
         let message = format!("{context}: {}", self.message);
         self.with_message(message)
+    }
+}
+
+impl From<(ExitClass, String)> for CommandFailure {
+    fn from((class, message): (ExitClass, String)) -> Self {
+        Self::new(class, message)
     }
 }
 

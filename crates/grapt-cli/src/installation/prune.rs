@@ -42,7 +42,7 @@ fn inventory(prefix: &Path) -> Result<Vec<Version>, InstallationError> {
         let name = child
             .file_name()
             .into_string()
-            .map_err(|_| PruneError::VersionNameUtf)?;
+            .map_err(|_| PruneError::VersionNameNotUtf8)?;
         let (commit, quarantine) = name
             .strip_prefix(".prune-")
             .map_or((name.as_str(), false), |commit| (commit, true));
@@ -189,7 +189,9 @@ fn prepare(versions: &[Version]) -> Result<(), InstallationError> {
 }
 
 fn protected(prefix: &Path, commit: &str) -> Result<(), InstallationError> {
-    let state = transition::state(prefix)?.ok_or(PruneError::InstallationCurrentBuild)?;
+    let state = transition::state(prefix)?.ok_or(InstallationError::MissingCurrentBuild {
+        operation: "prune ",
+    })?;
     if state.current == commit || state.previous.as_deref() == Some(commit) {
         return Err(PruneError::RefusesProtectedBuild(commit.to_string()).into());
     }
@@ -223,7 +225,7 @@ fn move_to_quarantine(prefix: &Path, version: &mut Version) -> Result<(), Instal
                     PruneError::QuarantineAlreadyExists(super::display_path(&quarantine)).into(),
                 )
             }
-            Err(error) => return Err(PruneError::QuarantineInspected(error).into()),
+            Err(error) => return Err(PruneError::InspectQuarantine(error).into()),
         }
         protected(prefix, &version.commit)?;
         std::fs::rename(&version.path, &quarantine).map_err(|error| PruneError::Quarantine {
@@ -298,7 +300,7 @@ fn remove_empty_directory(
         path: super::display_path(path),
         source: error,
     })?;
-    io::sync_directory(path.parent().ok_or(PruneError::DirectoryParent)?)
+    io::sync_directory(path.parent().ok_or(PruneError::MissingDirectoryParent)?)
 }
 
 pub(super) fn run(prefix: &Path) -> Result<String, InstallationError> {
@@ -316,7 +318,9 @@ pub(super) fn run(prefix: &Path) -> Result<String, InstallationError> {
     // Drop the final active-package snapshot as well. Only the kernel guards
     // and non-handle metadata descriptions survive into deletion.
     drop(verified_current);
-    let state = transition::state(prefix)?.ok_or(PruneError::InstallationCurrentBuild)?;
+    let state = transition::state(prefix)?.ok_or(InstallationError::MissingCurrentBuild {
+        operation: "prune ",
+    })?;
     let complete: Vec<String> = versions
         .iter()
         .filter(|version| !version.quarantine)
@@ -384,7 +388,8 @@ pub(super) fn hint(
     if versions.len() <= 4 {
         return Ok(None);
     }
-    let state = transition::state(prefix)?.ok_or(PruneError::InstallationCurrentBuildEntry)?;
+    let state = transition::state(prefix)?
+        .ok_or(InstallationError::MissingCurrentBuild { operation: "" })?;
     let complete = versions
         .iter()
         .map(|(commit, _)| commit.clone())

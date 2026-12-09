@@ -20,7 +20,7 @@ static NEXT: AtomicU64 = AtomicU64::new(0);
 /// Preserve verbatim-path handling without ever selecting a lossy path alias.
 pub(super) fn command_path(path: &Path) -> Result<String, Refusal> {
     path.to_str().ok_or_else(|| {
-        Refusal::Unverifiable(
+        Refusal::unverifiable(
             "Windows security readers require Unicode paths; retry with Unicode package, installation and temporary-directory paths".into(),
         )
     })?;
@@ -37,7 +37,7 @@ impl Scratch {
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir(&path).map_err(|error| {
-            Refusal::Unverifiable(format!(
+            Refusal::unverifiable(format!(
                 "scratch directory cannot be created: {:?}",
                 error.kind()
             ))
@@ -99,7 +99,7 @@ pub(super) fn run_at(
     let errors = scratch.join(format!("{name}.err"));
     let created = |path: &Path| {
         std::fs::File::create_new(path).map_err(|error| {
-            Refusal::Unverifiable(format!(
+            Refusal::unverifiable(format!(
                 "{name} output cannot be created: {:?}",
                 error.kind()
             ))
@@ -124,7 +124,7 @@ pub(super) fn run_at(
         .stderr(Stdio::from(error_file))
         .spawn()
         .map_err(|error| {
-            Refusal::Unverifiable(format!("{shown} cannot start: {:?}", error.kind()))
+            Refusal::unverifiable(format!("{shown} cannot start: {:?}", error.kind()))
         })?;
     for _ in 0..POLLS {
         match child.try_wait() {
@@ -132,7 +132,7 @@ pub(super) fn run_at(
                 return io::read(&output, OUTPUT_BYTES).map_err(Refusal::read);
             }
             Ok(Some(status)) => {
-                return Err(Refusal::Unverifiable(format!(
+                return Err(Refusal::unverifiable(format!(
                     "{shown} failed ({status}){}",
                     said(&errors)
                 )))
@@ -141,7 +141,7 @@ pub(super) fn run_at(
             Err(error) => {
                 let _kill = child.kill();
                 let _join = child.wait();
-                return Err(Refusal::Unverifiable(format!(
+                return Err(Refusal::unverifiable(format!(
                     "{shown} cannot be waited for: {:?}",
                     error.kind()
                 )));
@@ -150,7 +150,7 @@ pub(super) fn run_at(
     }
     let _kill = child.kill();
     let _join = child.wait();
-    Err(Refusal::Unverifiable(format!(
+    Err(Refusal::unverifiable(format!(
         "{shown} did not finish within 60 seconds"
     )))
 }
@@ -159,7 +159,7 @@ pub(super) fn powershell(script: &str, input_path: &Path) -> Result<Vec<u8>, Ins
     let system = std::env::var_os("SystemRoot")
         .map(PathBuf::from)
         .filter(|root| root.is_absolute())
-        .ok_or(AclError::SystemRootAbsolutePath)?;
+        .ok_or(AclError::InvalidSystemRootPath)?;
     let shell = system.join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
     let scratch = Scratch::new().map_err(InstallationError::Permissions)?;
     let encoded = acl::encoded_command(script);

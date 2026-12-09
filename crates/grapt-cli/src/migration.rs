@@ -28,7 +28,7 @@ pub fn files(command: ImportCommand) -> Result<Vec<String>, MigrationError> {
         }
     };
     let directory =
-        std::fs::canonicalize(directory).map_err(MigrationError::ImportDirectoryResolved)?;
+        std::fs::canonicalize(directory).map_err(MigrationError::ResolveImportDirectory)?;
     let home = home()?;
     let mut plan = files::Plan::default();
     match command.kind {
@@ -48,7 +48,7 @@ fn home() -> Result<PathBuf, MigrationError> {
         .ok_or(MigrationError::ImportHomeDirectoryUnavailable)?;
     let path = PathBuf::from(value);
     if !path.is_absolute() {
-        return Err(MigrationError::ImportHomeDirectoryAbsolute);
+        return Err(MigrationError::RelativeImportHomeDirectory);
     }
     Ok(path)
 }

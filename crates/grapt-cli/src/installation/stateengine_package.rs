@@ -34,7 +34,7 @@ pub(super) fn declared(value: &Value) -> Result<u64, InstallationError> {
         sum.checked_add(bytes)
             .filter(|sum| *sum <= PAYLOAD_BYTES)
             .ok_or(InstallationError::Package(
-                PackageError::StateEnginePayloadExceedsTotalByte,
+                PackageError::StateEnginePayloadTooLarge,
             ))
     })
 }
@@ -63,13 +63,13 @@ pub(super) fn inventory(root: &Path) -> Result<BTreeSet<PathBuf>, InstallationEr
     let mut entries = 0;
     while let Some((directory, depth)) = pending.pop() {
         if depth > 17 {
-            return Err(PackageError::StateEngineResourceTreeExceedsNesting.into());
+            return Err(PackageError::StateEngineResourceTreeTooDeep.into());
         }
         io::directory(&directory)?;
         for entry in std::fs::read_dir(directory).map_err(PackageError::StateEngineDirectoryRead)? {
             entries += 1;
             if entries > FILES * 2 {
-                return Err(PackageError::StateEngineResourceTreeExceedsEntry.into());
+                return Err(PackageError::StateEngineResourceTreeTooManyEntries.into());
             }
             let entry = entry.map_err(PackageError::StateEngineEntryRead)?;
             let path = entry.path();
@@ -122,7 +122,7 @@ pub(super) fn verify(
             "stateengine.se-payload.v1",
             false,
         ),
-        _ => return Err(PackageError::StateEnginePayloadManifestMissingAmbiguous.into()),
+        _ => return Err(PackageError::StateEnginePayloadManifestMissingOrAmbiguous.into()),
     };
     let manifest_path = Path::new(manifest_name);
     let (raw, _stamp) = snapshot::read(&root.join(manifest_path), PAYLOAD_MANIFEST_BYTES)?;
@@ -156,7 +156,7 @@ pub(super) fn verify(
     let files = payload
         .get("files")
         .and_then(Value::as_object)
-        .ok_or(PackageError::StateEnginePayloadFileInventory)?;
+        .ok_or(PackageError::MissingStateEnginePayloadFileInventory)?;
     if files.len() + 1 != assets.len() || !assets.contains_key(&manifest_path.to_string_lossy()[..])
     {
         return Err(PackageError::StateEnginePayloadInventoriesDisagree.into());
@@ -167,7 +167,7 @@ pub(super) fn verify(
         .map(|name| resource(name))
         .collect::<Result<BTreeSet<_>, _>>()?;
     if inventory(root)? != expected {
-        return Err(PackageError::StateEngineResourceTreeContainsUnlisted.into());
+        return Err(PackageError::StateEngineResourceTreeInventoryMismatch.into());
     }
     PayloadInventory {
         assets,
@@ -263,7 +263,7 @@ impl PayloadInventory<'_> {
                     && (path == self.entry || self.node.is_some_and(|node| path == node))
                     && !executable)
             {
-                return Err(PackageError::StateEngineResourceDiffersDigestSize.into());
+                return Err(PackageError::StateEngineResourceAttestationMismatch.into());
             }
             inputs.push(Input {
                 relative: path,
@@ -305,7 +305,7 @@ pub(super) fn prune(
 }
 
 pub(super) fn entry(root: &Path, value: &Value) -> Result<PathBuf, InstallationError> {
-    let assets = assets(value)?.ok_or(PackageError::BuildIncludeStateEngine)?;
+    let assets = assets(value)?.ok_or(PackageError::StateEngineNotIncluded)?;
     if value.get("target").and_then(Value::as_str) != Some(TARGET) {
         return Err(PackageError::BundledStateEngineTargetUnsupported.into());
     }
@@ -316,7 +316,7 @@ pub(super) fn entry(root: &Path, value: &Value) -> Result<PathBuf, InstallationE
             .ok_or(PackageError::BundledStateEngineEntryAbsent)?,
     )?;
     if !assets.contains_key(&path.to_string_lossy()[..]) {
-        return Err(PackageError::BundledStateEngineEntryAttestedResource.into());
+        return Err(PackageError::UnattestedBundledStateEngineEntry.into());
     }
     #[cfg(windows)]
     if path

@@ -507,7 +507,7 @@ impl Package {
             reporter.bytes(bytes.len() as u64);
         }
         let manifest: Manifest =
-            serde_json::from_slice(&bytes).map_err(PackageError::ReleaseManifestJsonMalformed)?;
+            serde_json::from_slice(&bytes).map_err(PackageError::MalformedReleaseManifest)?;
         if !matches!(manifest.profile.as_str(), "debug" | "release")
             || manifest.schema != "secode.release.package.v1"
             || manifest.target != TARGET
@@ -602,7 +602,7 @@ impl Package {
                         return Err(PackageError::VerifiedBundledResourceModeChanged.into());
                     }
                     if sha != input.sha256 || bytes != input.bytes {
-                        return Err(PackageError::VerifiedBundledResourceChangedBefore.into());
+                        return Err(PackageError::VerifiedBundledResourceChanged.into());
                     }
                 }
             }
@@ -657,20 +657,20 @@ pub(super) fn prune_paths(
         || !commit(expected)
         || !matches!(manifest.profile.as_str(), "debug" | "release")
     {
-        return Err(PackageError::PruneManifestIdentity.into());
+        return Err(PackageError::PruneManifestIdentityMismatch.into());
     }
     let declared = inventory::declared(&[manifest
         .binaries
         .keys()
         .map(String::as_str)
         .collect::<BTreeSet<_>>()])
-    .ok_or(PackageError::PruneManifestIdentity)?;
+    .ok_or(PackageError::PruneManifestIdentityMismatch)?;
     let aliases = inventory::compat_aliases(
         declared,
         &manifest.compat_aliases,
         &manifest.compat_aliases_removal,
     )
-    .map_err(PackageError::PruneManifestAliases)?;
+    .map_err(PackageError::UnknownPruneManifestAliases)?;
     let mut paths = BTreeSet::from([
         PathBuf::from("release-manifest.json"),
         PathBuf::from("QUICKSTART.md"),
@@ -722,7 +722,7 @@ pub(super) fn prune_paths(
         let entry = manifest
             .binaries
             .get(*target)
-            .ok_or(PackageError::PruneManifestCompatibilityAliasTarget)?;
+            .ok_or(PackageError::MissingPruneManifestAliasTarget)?;
         let alias = relative(alias)?;
         remaining_input(
             root,
@@ -754,9 +754,9 @@ fn prune_plugin_paths(
                 .plugin_runtime
                 .get("assets")
                 .and_then(Value::as_object)
-                .ok_or(PackageError::PruneManifestPluginInventory)?;
+                .ok_or(PackageError::MissingPruneManifestPluginInventory)?;
             if assets.len() > ASSETS {
-                return Err(PackageError::PruneManifestAssetCountExceeds.into());
+                return Err(PackageError::PruneManifestAssetLimitExceeded.into());
             }
             for (name, asset) in assets {
                 let path = relative(name)?;

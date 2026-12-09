@@ -9,7 +9,7 @@ use tokio::io::AsyncReadExt;
 
 use super::{reap_embedded_failure, termination_signal};
 use crate::host::{Host, StartPurpose};
-use crate::{ApiClient, CliLimits, ConnectionChoice, ExitClass};
+use crate::{ApiClient, CliLimits, CommandFailure, ConnectionChoice, ExitClass};
 
 const READINESS_BYTES: usize = 16 * 1_024;
 const READINESS_TIMEOUT: Duration = Duration::from_secs(30);
@@ -53,20 +53,20 @@ pub(super) async fn connect_ephemeral(
     connection: ConnectionChoice,
     limits: CliLimits,
     host: &Host,
-) -> Result<ApiClient, (ExitClass, String)> {
+) -> Result<ApiClient, CommandFailure> {
     let ConnectionChoice::Embedded {
         product_binary,
         service_root,
     } = connection
     else {
-        return Err((
+        return Err(CommandFailure::caused_by(
             ExitClass::Usage,
-            crate::CommandError::EphemeralTarget.to_string(),
+            crate::CommandError::EphemeralTarget,
         ));
     };
     // No creation, credential renewal, registration, log opening or profile
     // migration is permitted here. Product opens only existing provider inputs.
-    existing_profile(&service_root)?;
+    existing_profile(&service_root).await?;
     if let Some(hosted) = host
         .start_service(
             service_root.clone(),
@@ -75,7 +75,7 @@ pub(super) async fn connect_ephemeral(
         )
         .await
     {
-        return hosted;
+        return hosted.map_err(CommandFailure::from);
     }
     let mut launch = tokio::process::Command::new(product_binary);
     grapt_service::launcher_environment::scrub(launch.as_std_mut());
@@ -89,10 +89,8 @@ pub(super) async fn connect_ephemeral(
         .kill_on_drop(true)
         .spawn()
         .map_err(|error| {
-            (
-                ExitClass::Child,
-                format!("ephemeral child launch failed: {error}"),
-            )
+            CommandFailure::caused_by(ExitClass::Child, error)
+                .context("ephemeral child launch failed")
         })?;
     let ready = tokio::select! {
         ready = tokio::time::timeout(READINESS_TIMEOUT, read_ready(&mut child)) => {
@@ -108,10 +106,8 @@ pub(super) async fn connect_ephemeral(
     let ready = match ready {
         Ok(ready) => ready,
         Err(error) => {
-            return Err((
-                ExitClass::Child,
-                reap_embedded_failure(error.to_string(), child).await,
-            ));
+            let failure = CommandFailure::caused_by(ExitClass::Child, error);
+            return Err(reap_embedded_failure(failure, child).await);
         }
     };
     // Refuse a process that exited after publishing readiness, rather than
@@ -119,17 +115,15 @@ pub(super) async fn connect_ephemeral(
     match child.try_wait() {
         Ok(None) => {}
         Ok(Some(status)) => {
-            return Err((
+            return Err(CommandFailure::new(
                 ExitClass::Child,
                 format!("ephemeral child exited: {status}"),
             ));
         }
         Err(error) => {
-            return Err((
-                ExitClass::Child,
-                reap_embedded_failure(format!("ephemeral child status failed: {error}"), child)
-                    .await,
-            ));
+            let failure = CommandFailure::caused_by(ExitClass::Child, error)
+                .context("ephemeral child status failed");
+            return Err(reap_embedded_failure(failure, child).await);
         }
     }
     match ApiClient::from_ephemeral(
@@ -141,20 +135,22 @@ pub(super) async fn connect_ephemeral(
         limits,
     ) {
         Ok(client) => Ok(client),
-        Err((error, child)) => Err((
-            ExitClass::Protocol,
-            reap_embedded_failure(error.to_string(), child).await,
-        )),
+        Err((error, child)) => {
+            let failure = CommandFailure::caused_by(ExitClass::Protocol, error);
+            Err(reap_embedded_failure(failure, child).await)
+        }
     }
 }
 
-fn existing_profile(root: &Path) -> Result<(), (ExitClass, String)> {
-    match std::fs::metadata(root) {
-        Ok(metadata) if metadata.is_dir() => Ok(()),
-        _ => Err((
-            ExitClass::Usage,
-            "--ephemeral --service must name an existing provider profile directory".to_owned(),
-        )),
+async fn existing_profile(root: &Path) -> Result<(), CommandFailure> {
+    const MESSAGE: &str = "--ephemeral --service must name an existing provider profile directory";
+    let metadata = tokio::fs::metadata(root).await.map_err(|error| {
+        CommandFailure::caused_by(ExitClass::Usage, error).with_message(MESSAGE.to_owned())
+    })?;
+    if metadata.is_dir() {
+        Ok(())
+    } else {
+        Err(CommandFailure::new(ExitClass::Usage, MESSAGE.to_owned()))
     }
 }
 

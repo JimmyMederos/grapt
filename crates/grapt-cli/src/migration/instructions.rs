@@ -33,7 +33,7 @@ pub(super) fn discover(
                 if bytes.len() > 65_536 {
                     return Err(MigrationError::InstructionSourceExceedsNativeKiB);
                 }
-                std::str::from_utf8(&bytes).map_err(MigrationError::InstructionSourceUtfSource)?;
+                std::str::from_utf8(&bytes).map_err(MigrationError::InstructionSourceNotUtf8)?;
                 if scope != home {
                     let relative = path
                         .strip_prefix(&scope)
@@ -91,7 +91,7 @@ fn discover_rules(
         if bytes.len() > 65_536 {
             return Err(MigrationError::InstructionSourceExceedsNativeKiB);
         }
-        let text = std::str::from_utf8(&bytes).map_err(MigrationError::RuleUtf)?;
+        let text = std::str::from_utf8(&bytes).map_err(MigrationError::RuleNotUtf8)?;
         let has_paths = super::metadata::scoped(text)?;
         if has_paths && scope != home {
             let rule_root = vendor.join("rules");
@@ -110,12 +110,12 @@ fn discover_rules(
             };
             let base = relative
                 .parent()
-                .ok_or(MigrationError::RuleParent)?
+                .ok_or(MigrationError::MissingRuleParent)?
                 .to_string_lossy()
                 .replace('\\', "/");
             let rebased = rebase_rule_imports(text, &base)?;
             if rebased.len() > 65_536 {
-                return Err(MigrationError::RebasedRuleExceedsNativeKiB);
+                return Err(MigrationError::RebasedRuleTooLarge);
             }
             let target = project_dir(target_scope).join("rules").join(name);
             let target = if files::exists(&target)? {
@@ -246,7 +246,8 @@ fn mirror_global(
     if budget.0 > 64 || budget.1 > 1024 * 1024 {
         return Err(MigrationError::InstructionImportsExceedSourceOccurrences);
     }
-    let text = std::str::from_utf8(&bytes).map_err(MigrationError::GlobalInstructionImportUtf)?;
+    let text =
+        std::str::from_utf8(&bytes).map_err(MigrationError::GlobalInstructionImportNotUtf8)?;
     active.push(canonical.clone());
     if bytes.len() > 65_536 {
         return Err(MigrationError::InstructionSourceExceedsNativeKiB);
@@ -254,14 +255,14 @@ fn mirror_global(
     let destination = target.join(relative);
     let parent = destination
         .parent()
-        .ok_or(MigrationError::MirroredInstructionParent)?;
+        .ok_or(MigrationError::MissingMirroredInstructionParent)?;
     let mut output = String::new();
     let mut fence = graph::Fence::default();
     for line in text.split_inclusive('\n') {
         if let Some(reference) = fence.reference(line)? {
             let next = canonical
                 .parent()
-                .ok_or(MigrationError::InstructionImportParent)?
+                .ok_or(MigrationError::MissingInstructionImportParent)?
                 .join(reference);
             let imported = mirror_global(&next, &root, target, plan, active, depth + 1, budget)?;
             output.push_str(&include(parent, &imported)?);
@@ -284,7 +285,7 @@ fn include(base: &Path, target: &Path) -> Result<String, MigrationError> {
     let target: Vec<_> = target.components().collect();
     let common = base.iter().zip(&target).take_while(|(a, b)| a == b).count();
     if common == 0 {
-        return Err(MigrationError::InstructionReferenceSharedRoot);
+        return Err(MigrationError::MissingInstructionReferenceSharedRoot);
     }
     let mut relative = std::path::PathBuf::new();
     for _ in &base[common..] {
@@ -295,10 +296,10 @@ fn include(base: &Path, target: &Path) -> Result<String, MigrationError> {
     }
     let name = relative
         .to_str()
-        .ok_or(MigrationError::InstructionReferencePathUtf)?
+        .ok_or(MigrationError::InstructionReferencePathNotUtf8)?
         .replace('\\', "/");
     if name.is_empty() || name.chars().any(char::is_whitespace) || name.contains([':', '\0']) {
-        return Err(MigrationError::InstructionReferenceRepresentedByNative);
+        return Err(MigrationError::UnrepresentableInstructionReference);
     }
     Ok(format!("@{name}"))
 }
@@ -356,7 +357,7 @@ fn config_root(home: &Path) -> Result<std::path::PathBuf, MigrationError> {
             }
         });
     if !path.is_absolute() {
-        return Err(MigrationError::ImportConfigDirectoryAbsolute);
+        return Err(MigrationError::RelativeImportConfigDirectory);
     }
     graph::normalized(&path)
 }

@@ -75,7 +75,7 @@ async fn windows(options: Options) -> Result<String, InstallationError> {
     );
     let encoded = super::acl::encoded_command(&script);
     if encoded.len() > 30000 {
-        return Err(InstallCommandError::CompiledRecoveryOperatorExceedsCommand.into());
+        return Err(InstallCommandError::RecoveryOperatorCommandTooLarge.into());
     }
     let mut child = tokio::process::Command::from(grapt_service::launcher_environment::command(
         system.join("System32/WindowsPowerShell/v1.0/powershell.exe"),
@@ -94,20 +94,20 @@ async fn windows(options: Options) -> Result<String, InstallationError> {
     .stderr(Stdio::inherit())
     .kill_on_drop(true)
     .spawn()
-    .map_err(InstallCommandError::SignRecoveryStart)?;
+    .map_err(InstallCommandError::SignInRecoveryStart)?;
     match tokio::time::timeout(Duration::from_secs(30), child.wait()).await {
         Ok(Ok(status)) if status.success() => Ok(String::new()),
-        Ok(Ok(_)) => Err(InstallCommandError::SignRecoveryRefused.into()),
-        Ok(Err(error)) => Err(InstallCommandError::SignRecoveryWait(error).into()),
+        Ok(Ok(_)) => Err(InstallCommandError::SignInRecoveryRefused.into()),
+        Ok(Err(error)) => Err(InstallCommandError::SignInRecoveryWait(error).into()),
         Err(timeout) => {
             child
                 .start_kill()
-                .map_err(InstallCommandError::SignRecoveryStop)?;
+                .map_err(InstallCommandError::SignInRecoveryStop)?;
             tokio::time::timeout(Duration::from_secs(5), child.wait())
                 .await
-                .map_err(InstallCommandError::SignRecoveryReapedWithinFive)?
-                .map_err(InstallCommandError::SignRecoveryReap)?;
-            Err(InstallCommandError::SignRecoveryThirtySeconds(timeout).into())
+                .map_err(InstallCommandError::SignInRecoveryReapTimedOut)?
+                .map_err(InstallCommandError::SignInRecoveryReap)?;
+            Err(InstallCommandError::SignInRecoveryTimedOut(timeout).into())
         }
     }
 }

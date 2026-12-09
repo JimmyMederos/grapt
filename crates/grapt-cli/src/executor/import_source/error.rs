@@ -8,13 +8,13 @@ pub enum McpImportError {
         limit: u64,
     },
     #[error("mcpServers must be an object")]
-    McpServersObject,
+    McpServersNotObject,
     #[error("the source declares more than 256 MCP servers")]
     SourceServerLimit,
     #[error("entry must be an object")]
     EntryNotObject,
     #[error("transport is not supported")]
-    TransportSupported,
+    UnsupportedTransport,
     #[error("type must be a string")]
     NonStringTransport,
     #[error("entry has both command and url")]
@@ -34,67 +34,67 @@ pub enum McpImportError {
     #[error("remote url is invalid")]
     InvalidRemoteUrl(#[source] url::ParseError),
     #[error("remote url must use HTTP(S)")]
-    RemoteUrlUseHttpS,
+    UnsupportedRemoteUrlScheme,
     #[error("~/.codex/config.toml is not UTF-8 text")]
     NonUtf8CodexToml(#[source] std::str::Utf8Error),
     #[error("~/.codex/config.toml is not valid TOML")]
     InvalidCodexToml(#[source] toml::de::Error),
     #[error("mcp_servers must be a table")]
-    McpServersTable,
+    McpServersNotTable,
     #[error("entry must be a table")]
     EntryNotTable,
     #[error("codex entry declares {0}, which the import does not support")]
-    CodexEntryDeclaresWhichImport(String),
+    UnsupportedCodexEntryField(String),
     #[error("entry has neither command nor url")]
     EntryNeitherCommandNorUrl,
     #[error("enabled must be a boolean")]
-    EnabledBoolean,
+    EnabledNotBoolean,
     #[error("cwd must be a string")]
-    CwdString,
+    CwdNotString,
     #[error("cwd must not be empty")]
     CwdEmpty,
     #[error("cwd is not supported on a remote entry")]
-    CwdSupportedRemoteEntry,
+    UnsupportedRemoteCwd,
     #[error("the source is not valid JSON")]
     InvalidJsonSource(#[source] serde_json::Error),
     #[error("the source is not a JSON object")]
-    SourceJsonObject,
+    SourceNotJsonObject,
     #[error("{path_display}: {source_kind}", source_kind = .source.kind(), path_display = .path.display())]
-    Failure {
+    ReadSource {
         path: std::path::PathBuf,
         #[source]
         source: std::io::Error,
     },
     #[error("{path_display} is not a regular file", path_display = .path.display())]
-    RegularFile { path: std::path::PathBuf },
+    NonregularSource { path: std::path::PathBuf },
     #[error("{0} must be a boolean")]
-    Boolean(String),
+    ExpectedBoolean(String),
     #[error("{0} must be an array of strings")]
-    ArrayStrings(String),
+    ExpectedStringArray(String),
     #[error("{0} exceeds its argument bound")]
     ExceedsArgumentBound(String),
     #[error("args must be an array of strings")]
-    ArgsArrayStrings,
+    ArgsNotStringArray,
     #[error("args exceeds its argument bound")]
     ArgsExceedsArgumentBound,
     #[error("{0} must be an object of strings")]
-    ObjectStrings(String),
+    ExpectedStringMap(String),
     #[error("{field} declares more than {limit} entries")]
     DeclaresMoreThanEntries { field: String, limit: usize },
     #[error("{0} has an invalid name")]
     InvalidName(String),
     #[error("{0} values must be strings")]
-    ValuesStrings(String),
+    ExpectedStringValues(String),
     #[error("{0} value is invalid")]
     ValueInvalid(String),
     #[error("environment values must be a table of strings")]
-    EnvironmentValuesTableStrings,
+    EnvironmentNotStringTable,
     #[error("environment declares more than {0} entries")]
     EnvironmentDeclaresMoreThanEntries(usize),
     #[error("environment has an invalid name")]
     EnvironmentInvalidName,
     #[error("environment values must be strings")]
-    EnvironmentValuesStrings,
+    EnvironmentValuesNotStrings,
     #[error("environment value is invalid")]
     EnvironmentValueInvalid,
 }

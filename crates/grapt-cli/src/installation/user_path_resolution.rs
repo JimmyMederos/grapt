@@ -38,7 +38,7 @@ fn process_extensions() -> Result<Option<String>, InstallationError> {
         .map(|value| {
             value
                 .into_string()
-                .map_err(|_| InstallationError::UserPath(UserPathError::PathExtValidUnicode))
+                .map_err(|_| InstallationError::UserPath(UserPathError::NonUnicodePathExt))
         })
         .transpose()
 }
@@ -89,7 +89,7 @@ fn verify_with(
         }
         for (index, value) in value.split(';').enumerate() {
             if index >= 32 {
-                return Err(UserPathError::PathExtExceedsExtensions.into());
+                return Err(UserPathError::TooManyPathExtExtensions.into());
             }
             if value.is_empty() {
                 continue;
@@ -122,7 +122,7 @@ fn verify_with(
         }
         let directory = directory.trim().trim_matches('"');
         if !Path::new(directory).is_absolute() {
-            return Err(UserPathError::SystemContainsRelativeDirectoryThat.into());
+            return Err(UserPathError::RelativeSystemPathEntry.into());
         }
         if super::normalize(directory) == super::normalize(entry) {
             return Ok(());
@@ -133,10 +133,7 @@ fn verify_with(
                     Path::new(directory).join(format!("{name}.{extension}")),
                 ) {
                     Ok(_) => {
-                        return Err(UserPathError::SystemShadowsBeforeInstallationS(
-                            name.to_string(),
-                        )
-                        .into())
+                        return Err(UserPathError::SystemPathShadowsCommand(name.to_string()).into())
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                     Err(error) => {

@@ -263,6 +263,6 @@ pub(super) fn installed(bin: &Path) -> Result<Inventory, InstallationError> {
         manifest.signing.keys(),
     )
     .ok_or(InstallationError::Package(
-        PackageError::InstalledDeclareOneKnownBinary,
+        PackageError::UnknownInstalledBinaryInventory,
     ))
 }

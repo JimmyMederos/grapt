@@ -271,7 +271,7 @@ fn acl(body: &str, in_sacl: bool) -> Result<Vec<Ace>, InstallationError> {
     let mut rest = unflagged(body)?;
     let mut entries = Vec::new();
     while let Some(after) = rest.strip_prefix('(') {
-        let close = after.find(')').ok_or(AclError::AccessEntryClosed)?;
+        let close = after.find(')').ok_or(AclError::UnclosedAccessEntry)?;
         if let Some(entry) = ace(&after[..close], in_sacl)? {
             entries.push(entry);
         }
@@ -302,7 +302,7 @@ pub(super) fn parse(sddl: &str) -> Result<Descriptor, InstallationError> {
             .position(|known| *known == tag)
             .ok_or_else(|| AclError::UnrecognisedDescriptorText(rest.to_string()))?;
         if position < order {
-            return Err(AclError::DescriptorPartRepeatedOutOrder(tag.to_string()).into());
+            return Err(AclError::DescriptorPartRepeatedOrOutOfOrder(tag.to_string()).into());
         }
         order = position + 1;
         // A part ends where the next part's tag begins outside an entry.
@@ -350,7 +350,7 @@ impl Descriptor {
     /// The owner from one reading and the DACL and label from another: the
     /// reader takes them from different tools.
     pub(super) fn with_owner_of(mut self, other: &Descriptor) -> Result<Self, InstallationError> {
-        self.owner = Some(other.owner.clone().ok_or(AclError::OwnerReported)?);
+        self.owner = Some(other.owner.clone().ok_or(AclError::MissingOwner)?);
         Ok(self)
     }
 }
@@ -375,7 +375,7 @@ fn spelled(sid: &str) -> String {
 /// "could not verify", never as advice to re-permission Windows.
 pub(super) fn judge(rule: &Rule, shown: &str, descriptor: &Descriptor) -> Result<(), Refusal> {
     match (rule, findings(rule, shown, descriptor)) {
-        (Rule::System, Err(Refusal::Unsafe(_))) => Err(Refusal::Unverifiable(format!(
+        (Rule::System, Err(Refusal::Unsafe(_))) => Err(Refusal::unverifiable(format!(
             "{shown}, which this check runs, is not protected the way Windows ships it"
         ))),
         (_, verdict) => verdict,
@@ -387,7 +387,7 @@ fn findings(rule: &Rule, shown: &str, descriptor: &Descriptor) -> Result<(), Ref
     let owner = descriptor
         .owner
         .as_deref()
-        .ok_or_else(|| Refusal::Unverifiable(format!("the owner of {shown} was not reported")))?;
+        .ok_or_else(|| Refusal::unverifiable(format!("the owner of {shown} was not reported")))?;
     if !rule.trusted(owner) {
         return Err(Refusal::Unsafe(format!(
             "{shown} is owned by {}, so that account can change its permissions; only you, SYSTEM or Administrators may own Grapt's installation. Take ownership, for example in PowerShell: takeown /f '{quoted}' , then retry",
@@ -395,7 +395,7 @@ fn findings(rule: &Rule, shown: &str, descriptor: &Descriptor) -> Result<(), Ref
         )));
     }
     if !descriptor.has_dacl {
-        return Err(Refusal::Unverifiable(format!(
+        return Err(Refusal::unverifiable(format!(
             "no access list was reported for {shown}"
         )));
     }
@@ -422,7 +422,7 @@ fn findings(rule: &Rule, shown: &str, descriptor: &Descriptor) -> Result<(), Ref
             .strip_prefix("S-1-16-")
             .and_then(|rid| rid.parse::<u32>().ok())
             .ok_or_else(|| {
-                Refusal::Unverifiable(format!("unrecognised integrity label on {shown}"))
+                Refusal::unverifiable(format!("unrecognised integrity label on {shown}"))
             })?;
         if level < MEDIUM || label.mask & 0x1 == 0 {
             return Err(Refusal::Unsafe(format!(

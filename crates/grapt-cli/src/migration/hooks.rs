@@ -71,9 +71,9 @@ fn read(command: &ImportCommand) -> Result<(Map<String, Value>, String), Migrati
         .map(std::path::PathBuf::from)
         .map(Ok)
         .unwrap_or_else(std::env::current_dir)
-        .map_err(MigrationError::ImportWorkingDirectoryUnavailableSource)?;
+        .map_err(MigrationError::CurrentDirectoryUnavailable)?;
     let directory =
-        std::fs::canonicalize(directory).map_err(MigrationError::HookWorkingDirectoryResolved)?;
+        std::fs::canonicalize(directory).map_err(MigrationError::ResolveHookWorkingDirectory)?;
     let mut merged = Map::new();
     let mut disabled = false;
     for path in [
@@ -88,19 +88,22 @@ fn read(command: &ImportCommand) -> Result<(Map<String, Value>, String), Migrati
             .map_err(MigrationError::ClaudeSettingsContainInvalidJson)?;
         let object = settings
             .as_object()
-            .ok_or(MigrationError::ClaudeSettingsJsonObject)?;
+            .ok_or(MigrationError::ClaudeSettingsNotJsonObject)?;
         if let Some(value) = object.get("disableAllHooks") {
             disabled = value
                 .as_bool()
-                .ok_or(MigrationError::DisableAllHooksBoolean)?;
+                .ok_or(MigrationError::DisableAllHooksNotBoolean)?;
         }
         let Some(hooks) = object.get("hooks") else {
             continue;
         };
-        for (event, groups) in hooks.as_object().ok_or(MigrationError::HooksEventObject)? {
+        for (event, groups) in hooks
+            .as_object()
+            .ok_or(MigrationError::HooksNotEventObject)?
+        {
             let groups = groups
                 .as_array()
-                .ok_or(MigrationError::HookEventContainGroups)?;
+                .ok_or(MigrationError::HookEventMissingGroups)?;
             let previous = merged
                 .entry(event.clone())
                 .or_insert_with(|| Value::Array(Vec::new()));
@@ -119,7 +122,7 @@ fn read(command: &ImportCommand) -> Result<(Map<String, Value>, String), Migrati
     for groups in merged.values_mut() {
         for group in groups
             .as_array_mut()
-            .ok_or(MigrationError::HookGroupsArray)?
+            .ok_or(MigrationError::HookGroupsNotArray)?
         {
             if let Some(hooks) = group.get_mut("hooks").and_then(Value::as_array_mut) {
                 for hook in hooks {

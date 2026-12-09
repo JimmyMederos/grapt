@@ -13,7 +13,7 @@ pub struct Start {
 }
 
 pub fn prepare() -> Result<Start, InstallationError> {
-    let binary = std::env::current_exe().map_err(ActivationError::BinaryLocated)?;
+    let binary = std::env::current_exe().map_err(InstallationError::LocateInstallationBinary)?;
     let Some(prefix) = prefix_of_binary(&binary)? else {
         return Ok(Start {
             guard: None,
@@ -21,7 +21,7 @@ pub fn prepare() -> Result<Start, InstallationError> {
         });
     };
     let guard = PrefixGuard::shared(&prefix)?;
-    let current = transition::pointer(&prefix)?.ok_or(ActivationError::ActiveVersion)?;
+    let current = transition::pointer(&prefix)?.ok_or(ActivationError::MissingActiveVersion)?;
     // The active version's own inventory names its CLI, so a retained
     // pre-rename version stays startable after a revert.
     let bin = prefix.join("versions").join(current).join("bin");

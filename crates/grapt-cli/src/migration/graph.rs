@@ -60,7 +60,7 @@ pub(super) fn normalized(path: &Path) -> Result<PathBuf, MigrationError> {
         }
     }
     if !result.is_absolute() {
-        return Err(MigrationError::InstructionPathAbsolute);
+        return Err(MigrationError::RelativeInstructionPath);
     }
     Ok(result)
 }
@@ -70,7 +70,7 @@ pub(super) fn normalized(path: &Path) -> Result<PathBuf, MigrationError> {
 /// leave a directory that this import will create. No directories are created.
 fn resolved(path: &Path, planned: Option<&BTreeSet<PathBuf>>) -> Result<PathBuf, MigrationError> {
     if !path.is_absolute() || path.as_os_str().len() > 4096 {
-        return Err(MigrationError::InstructionPathAbsoluteMostBytes);
+        return Err(MigrationError::InvalidInstructionPath);
     }
     let components: Vec<_> = path.components().collect();
     if components.len() > 256 {
@@ -104,7 +104,7 @@ fn resolved(path: &Path, planned: Option<&BTreeSet<PathBuf>>) -> Result<PathBuf,
                                     .map_err(MigrationError::InstructionParentUnreadable)?
                                     .is_dir()
                             {
-                                return Err(MigrationError::InstructionParentDirectory);
+                                return Err(MigrationError::InstructionParentNotDirectory);
                             }
                             current = canonical;
                             continue;
@@ -114,7 +114,7 @@ fn resolved(path: &Path, planned: Option<&BTreeSet<PathBuf>>) -> Result<PathBuf,
                                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                                 _ => {
                                     return Err(
-                                        MigrationError::InstructionComponentExistsButResolved,
+                                        MigrationError::UnresolvedExistingInstructionComponent,
                                     )
                                 }
                             }
@@ -125,7 +125,7 @@ fn resolved(path: &Path, planned: Option<&BTreeSet<PathBuf>>) -> Result<PathBuf,
                     }
                 }
                 if more && planned.is_some_and(|directories| !directories.contains(&current)) {
-                    return Err(MigrationError::InstructionReferenceTraversesMissingUnplanned);
+                    return Err(MigrationError::UnplannedInstructionDirectory);
                 }
                 virtual_depth += 1;
             }
@@ -203,9 +203,10 @@ impl Graph<'_> {
             return Err(MigrationError::InstructionImportEscapesNativeScope);
         }
         if bytes.len() > 65_536 {
-            return Err(MigrationError::InstructionSourceExceedsKiB);
+            return Err(MigrationError::InstructionSourceTooLarge);
         }
-        let text = String::from_utf8(bytes).map_err(MigrationError::InstructionSourceUtf)?;
+        let text = String::from_utf8(bytes)
+            .map_err(|error| MigrationError::InstructionSourceNotUtf8(error.utf8_error()))?;
         Ok((resolved, text))
     }
     fn render(&mut self, path: &Path, text: &str) -> Result<String, MigrationError> {
@@ -214,11 +215,11 @@ impl Graph<'_> {
         for line in text.split_inclusive('\n') {
             if let Some(name) = fence.reference(line)? {
                 if self.active.len() >= 16 || self.files >= 64 {
-                    return Err(MigrationError::InstructionGraphExceedsActiveFiles);
+                    return Err(MigrationError::InstructionGraphFileLimitExceeded);
                 }
                 let import = path
                     .parent()
-                    .ok_or(MigrationError::InstructionSourceParent)?
+                    .ok_or(MigrationError::MissingInstructionSourceParent)?
                     .join(name);
                 let (resolved, text) = self.read(&import)?;
                 if self.active.contains(&resolved) {
@@ -227,7 +228,7 @@ impl Graph<'_> {
                 self.files += 1;
                 self.bytes = self.bytes.saturating_add(text.len());
                 if self.bytes > 1024 * 1024 {
-                    return Err(MigrationError::InstructionGraphInputExceedsMiB);
+                    return Err(MigrationError::InstructionGraphInputTooLarge);
                 }
                 self.active.push(resolved.clone());
                 let expanded = self.render(&resolved, &text)?;
@@ -249,7 +250,7 @@ impl Graph<'_> {
 }
 fn append(output: &mut String, text: &str) -> Result<(), MigrationError> {
     if output.len().saturating_add(text.len()) > 65_536 {
-        return Err(MigrationError::ExpandedInstructionSourceIncludingHeadings);
+        return Err(MigrationError::ExpandedInstructionSourceTooLarge);
     }
     output.push_str(text);
     Ok(())
@@ -259,7 +260,7 @@ fn rule_body(text: &str) -> Result<&str, MigrationError> {
     let mut lines = text.split_inclusive('\n');
     let first = lines.next().ok_or(MigrationError::RuleEmpty)?;
     if first.trim_end_matches(['\r', '\n']) != "---" {
-        return Err(MigrationError::ScopedRuleFrontmatter);
+        return Err(MigrationError::MissingScopedRuleFrontmatter);
     }
     let mut offset = first.len();
     for line in lines {
@@ -268,5 +269,5 @@ fn rule_body(text: &str) -> Result<&str, MigrationError> {
             return Ok(&text[offset..]);
         }
     }
-    Err(MigrationError::ScopedRuleFrontmatterClosingDelimiter)
+    Err(MigrationError::MissingScopedRuleFrontmatterDelimiter)
 }
