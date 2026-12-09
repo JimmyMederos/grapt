@@ -16,7 +16,7 @@ struct Candidate {
 
 /// A snapshot per execution keeps the harness note stable throughout its
 /// provider requests. Old observations remain available after compaction.
-async fn read_notice_snapshot(
+pub(in crate::dogfood) async fn notice_snapshot(
     gateway: &grapt_session::inbox::InboxGateway,
     artifacts: Arc<FilesystemArtifactStore>,
     session: SessionId,
@@ -322,22 +322,11 @@ pub(in crate::dogfood) enum BackgroundRecoveryError {
     MalformedRecoveryRecord(String),
 }
 
+#[cfg(test)]
 impl From<BackgroundRecoveryError> for String {
     fn from(error: BackgroundRecoveryError) -> Self {
         error.to_string()
     }
-}
-
-/// Read the opening's notice and pass a refusal to its diagnostic owner.
-pub(in crate::dogfood) async fn notice_snapshot<E: From<BackgroundRecoveryError>>(
-    gateway: &grapt_session::inbox::InboxGateway,
-    artifacts: Arc<FilesystemArtifactStore>,
-    session: SessionId,
-    live: Arc<TerminalRegistry>,
-) -> Result<Option<String>, E> {
-    read_notice_snapshot(gateway, artifacts, session, live)
-        .await
-        .map_err(E::from)
 }
 
 #[cfg(test)]

@@ -975,6 +975,7 @@ pub(in crate::dogfood) enum ToolHistoryError {
     InvalidAction { call: ToolCallId, action: String },
 }
 
+#[cfg(test)]
 impl From<ToolHistoryError> for String {
     fn from(error: ToolHistoryError) -> Self {
         error.to_string()
@@ -1023,14 +1024,4 @@ mod terminal_alias_tests {
         }
         Ok(())
     }
-}
-
-/// Adapt the projection to the live publisher's diagnostic boundary.
-pub(in crate::dogfood) fn project_tool_for_diagnostic<E: From<ToolHistoryError>>(
-    store: &EventStore,
-    artifacts: &FilesystemArtifactStore,
-    session: &SessionId,
-    target: &ToolCallId,
-) -> Result<ToolProjection, E> {
-    project_tool(store, artifacts, session, target).map_err(E::from)
 }

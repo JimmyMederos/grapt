@@ -151,7 +151,7 @@ impl ApplicationRead<'_, '_> {
                 let projection = match projections.and_then(|projections| projections.get(call)) {
                     Some(projection) => projection.as_ref().map_err(ToString::to_string)?,
                     None => {
-                        individual = continuation::read_tool_projection(
+                        individual = continuation::project_tool(
                             self.inbox().store(),
                             self.app().executor.artifacts(),
                             session,

@@ -1,5 +1,4 @@
 //! Terminal provider usage for admission; estimated counts stay separate.
-use grapt_types::ContextFailure;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::dogfood) struct ConfirmedUsage {
@@ -41,12 +40,11 @@ impl crate::dogfood::continuation::DurableContinuation {
     pub(in crate::dogfood) fn confirmed_usage(
         &self,
         attempt: &grapt_types::PhysicalAttemptId,
-    ) -> Result<ConfirmedUsage, ContextFailure> {
+    ) -> Result<ConfirmedUsage, ConfirmedUsageError> {
         let attempt = attempt.clone();
         self.read_projection(move |reader| {
-            read_confirmed_usage(reader.inbox, &reader.continuation.session, &attempt)
+            confirmed_usage_in(reader.inbox, &reader.continuation.session, &attempt)
         })
-        .map_err(|_: ConfirmedUsageError| ContextFailure::CompactionFailed)
     }
 }
 
@@ -54,15 +52,14 @@ impl crate::dogfood::continuation::ContinuationRead<'_, '_> {
     pub(in crate::dogfood) fn confirmed_usage(
         &self,
         attempt: &grapt_types::PhysicalAttemptId,
-    ) -> Result<ConfirmedUsage, ContextFailure> {
-        read_confirmed_usage(self.inbox, &self.continuation.session, attempt)
-            .map_err(|_| ContextFailure::CompactionFailed)
+    ) -> Result<ConfirmedUsage, ConfirmedUsageError> {
+        confirmed_usage_in(self.inbox, &self.continuation.session, attempt)
     }
 }
 
 /// One attempt's provider-confirmed input and context, read from the Session's
 /// durable usage rows; harness estimates never count as confirmed.
-fn read_confirmed_usage<S: grapt_session::inbox::ExposedStore>(
+pub(in crate::dogfood) fn confirmed_usage_in<S: grapt_session::inbox::ExposedStore>(
     inbox: &grapt_session::inbox::Inbox<S>,
     session: &grapt_types::SessionId,
     attempt: &grapt_types::PhysicalAttemptId,
@@ -104,25 +101,6 @@ fn read_confirmed_usage<S: grapt_session::inbox::ExposedStore>(
         })
         .or(input);
     Ok(ConfirmedUsage { input, context })
-}
-
-/// Adapt the typed read to the caller's diagnostic channel.
-pub(in crate::dogfood) fn confirmed_usage_in<S, E>(
-    inbox: &grapt_session::inbox::Inbox<S>,
-    session: &grapt_types::SessionId,
-    attempt: &grapt_types::PhysicalAttemptId,
-) -> Result<ConfirmedUsage, E>
-where
-    S: grapt_session::inbox::ExposedStore,
-    E: From<ConfirmedUsageError>,
-{
-    read_confirmed_usage(inbox, session, attempt).map_err(E::from)
-}
-
-impl From<ConfirmedUsageError> for String {
-    fn from(error: ConfirmedUsageError) -> Self {
-        error.to_string()
-    }
 }
 
 #[cfg(test)]

@@ -48,7 +48,7 @@ impl DescriptorCommit {
             &tx,
             &event,
             held.token(&aggregate)
-                .map_err(DescriptorCommitError::WriterUnavailable)?,
+                .map_err(DescriptorCommitError::WriterTokenRefused)?,
             created,
             grapt_store::compaction::CompactionAttempt::Settled(&descriptor),
             &mut [&mut instructions, &mut inbox_projector],
@@ -89,7 +89,7 @@ pub(super) enum DescriptorCommitError {
     #[error("{0}")]
     UnreadableGeneration(#[source] grapt_store::compaction::CompactionError),
     #[error("{0}")]
-    WriterUnavailable(#[source] grapt_store::WriteError),
+    WriterTokenRefused(#[source] grapt_store::WriteError),
     #[error("{0}")]
     DescriptorWriteFailed(#[source] grapt_store::compaction::CompactionError),
     #[error("{0}")]

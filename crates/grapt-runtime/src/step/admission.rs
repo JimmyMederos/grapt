@@ -54,6 +54,11 @@ impl CapacityWait {
             AttemptAdmissionRefusal::ContextUnavailable { failure, .. } => {
                 StepTerminalReason::ContextFailure { failure: *failure }
             }
+            AttemptAdmissionRefusal::ConfirmedUsageUnavailable(_) => {
+                StepTerminalReason::ContextFailure {
+                    failure: ContextFailure::CompactionFailed,
+                }
+            }
             AttemptAdmissionRefusal::CapacityBusy
             | AttemptAdmissionRefusal::ContextPreparationTimedOut { .. } => {
                 StepTerminalReason::PolicyLimit {

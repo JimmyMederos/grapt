@@ -589,14 +589,16 @@ async fn swr_c4_prior_attempt_usage_ignores_unrelated_session_lifetime() -> Resu
     assert_eq!(
         continuation
             .confirmed_usage(&attempt)
-            .map(|usage| usage.input),
-        Ok(Some(41))
+            .map_err(|error| error.to_string())?
+            .input,
+        Some(41)
     );
     assert_eq!(
         continuation
             .confirmed_usage(&foreign)
-            .map(|usage| usage.input),
-        Ok(Some(99))
+            .map_err(|error| error.to_string())?
+            .input,
+        Some(99)
     );
     append_malformed_session_event(
         &fixture,

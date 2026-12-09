@@ -98,8 +98,9 @@ async fn provider_reported_context_compacts_at_ninety_percent_before_the_next_ca
                     fixture
                         .continuation(fixture.input.clone())?
                         .confirmed_usage(&attempt)
-                        .map(|usage| usage.context),
-                    Ok(Some(850_000 + output))
+                        .map_err(|error| error.to_string())?
+                        .context,
+                    Some(850_000 + output)
                 );
                 let mut next = plan_step(&mut plan, 3, 1)?;
                 // Refresh the actual schema sent to admission, preserving target

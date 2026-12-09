@@ -133,19 +133,20 @@ impl LiveExecutor {
         {
             ToolTerminalOutcome::Completed {
                 output: Some(output),
-            } => super::super::continuation::read_text(
+            } => crate::dogfood::continuation::read_artifact_text(
                 &self.location.tool_artifacts,
                 output.reference(),
                 output.disposition(),
                 "command interpolation output",
             )
+            .map_err(|error| error.to_string())
             .and_then(|text| super::super::tools::sandbox::command_text(text.as_str())),
             ToolTerminalOutcome::Completed { output: None } => Ok(String::new()),
             ToolTerminalOutcome::Failed { reason, detail } => {
                 let detail = detail
                     .as_ref()
                     .map(|output| {
-                        super::super::continuation::read_text(
+                        crate::dogfood::continuation::read_artifact_text(
                             &self.location.tool_artifacts,
                             output.reference(),
                             output.disposition(),
@@ -153,7 +154,8 @@ impl LiveExecutor {
                         )
                         .map(|text| text.as_str().to_owned())
                     })
-                    .transpose()?
+                    .transpose()
+                    .map_err(|error| error.to_string())?
                     .unwrap_or_default();
                 Err(format!("shell interpolation failed: {reason:?}: {detail}"))
             }
@@ -225,13 +227,14 @@ impl LiveExecutor {
         {
             ToolTerminalOutcome::Completed {
                 output: Some(output),
-            } => super::super::continuation::read_text(
+            } => crate::dogfood::continuation::read_artifact_text(
                 &self.location.tool_artifacts,
                 output.reference(),
                 output.disposition(),
                 "integration command credential",
             )
-            .map(|text| text.as_str().to_owned()),
+            .map(|text| text.as_str().to_owned())
+            .map_err(|error| error.to_string()),
             ToolTerminalOutcome::Completed { output: None } => {
                 Err("integration command produced no credential".to_owned())
             }

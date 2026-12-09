@@ -300,27 +300,32 @@ pub struct CompactionError {
 
 /// Failure of the separate summary operation, preserving no-progress as a
 /// distinct context outcome without requiring legacy sources to change.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CompactionFailure {
-    Failed(CompactionError),
-    NoProgress {
-        reason: String,
-    },
+    #[error("{0}")]
+    Failed(#[source] CompactionError),
+    #[error("history compaction failed: {0}")]
+    CommitFailed(#[source] crate::SharedError<dyn std::error::Error + Send + Sync>),
+    #[error("{reason}")]
+    NoProgress { reason: String },
     /// Every call since the last compaction repeated what it summarized.
-    Repeated {
-        reason: String,
-    },
+    #[error("{reason}")]
+    Repeated { reason: String },
     /// The compaction committed, but the context it left is still at or above
     /// the proactive ceiling.
-    DidNotFit {
-        reason: String,
-    },
+    #[error("{reason}")]
+    DidNotFit { reason: String },
 }
 
 impl CompactionFailure {
+    pub fn commit_failed(error: impl std::error::Error + Send + Sync + 'static) -> Self {
+        Self::CommitFailed(crate::SharedError::erased(error))
+    }
+
     fn into_terminal(self) -> (ContextFailure, String) {
         match self {
             Self::Failed(error) => (ContextFailure::CompactionFailed, error.reason),
+            Self::CommitFailed(error) => (ContextFailure::CompactionFailed, error.to_string()),
             Self::NoProgress { reason } => (ContextFailure::CompactionNoProgress, reason),
             Self::Repeated { reason } => (ContextFailure::CompactionRepeated, reason),
             Self::DidNotFit { reason } => (ContextFailure::CompactionDidNotFit, reason),

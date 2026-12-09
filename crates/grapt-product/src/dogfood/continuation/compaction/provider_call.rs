@@ -51,7 +51,7 @@ impl ProductCompactor {
                     None,
                     None,
                 )
-                .map_err(|error| failed(error.to_string()))?;
+                .map_err(CompactionFailure::commit_failed)?;
                 crate::diagnostics::report(format!(
                     "session {}: compaction: path: openai-server",
                     self.continuation.session

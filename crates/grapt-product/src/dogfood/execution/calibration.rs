@@ -32,10 +32,11 @@ impl LiveLocation {
         self.calibrations.fold_last(session, |attempt| {
             let (owner, attempt) = (session.clone(), attempt.clone());
             let usage = self.access.read_blocking(move |inbox| {
-                crate::dogfood::continuation::admission::confirmed_usage_in(
+                Ok(crate::dogfood::continuation::admission::confirmed_usage_in(
                     inbox, &owner, &attempt,
-                )
+                ))
             });
+            let usage = usage.and_then(|read| read.map_err(|error| error.to_string()));
             match usage {
                 Ok(usage) => usage.input,
                 Err(reason) => {

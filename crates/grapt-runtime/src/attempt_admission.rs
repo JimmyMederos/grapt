@@ -74,6 +74,8 @@ pub enum AttemptAdmissionRefusal {
         /// A closed diagnosis from context refresh, never arbitrary remote text.
         continuity: Option<grapt_session::execution::ContinuityFailure>,
     },
+    #[error("required context preparation failed: CompactionFailed")]
+    ConfirmedUsageUnavailable(#[source] crate::SharedError<dyn std::error::Error + Send + Sync>),
     /// Context preparation exhausted its inactivity budget before a provider opened.
     #[error("context preparation timed out at {stage:?}; send a follow-up prompt to retry")]
     ContextPreparationTimedOut { stage: ContextPreparationStage },
@@ -112,6 +114,7 @@ impl AttemptAdmissionRefusal {
             Self::StoreRefused { .. } | Self::StoreFailure(_) => AdmissionRefusalWord::StoreRefused,
             Self::CapacityBusy
             | Self::ContextUnavailable { .. }
+            | Self::ConfirmedUsageUnavailable(_)
             | Self::ContextPreparationTimedOut { .. }
             | Self::CompactionRequired { .. } => return None,
         };

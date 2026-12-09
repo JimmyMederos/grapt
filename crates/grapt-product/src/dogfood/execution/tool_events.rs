@@ -131,6 +131,7 @@ impl LiveSink {
             })
         })
         .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())
     }
 
     fn tool_position(

@@ -14,8 +14,8 @@ pub(crate) use preflight::run as preflight;
 pub(super) mod msys;
 mod notice;
 mod receipt;
+pub(in crate::dogfood) use receipt::project as project_receipt;
 pub(super) use receipt::Receipt;
-pub(in crate::dogfood) use receipt::{command_artifact_text, project as project_receipt};
 #[cfg(target_os = "linux")]
 pub(in crate::dogfood) mod posix;
 #[cfg(any(unix, windows, test))]

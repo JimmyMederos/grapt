@@ -50,18 +50,16 @@ mod summary_owner;
 mod test_support;
 mod unknown_effects;
 mod user_input;
-pub(in crate::dogfood) use super::tools::sandbox::command_artifact_text as read_text;
 pub(in crate::dogfood) use artifact_reads::read_text as read_artifact_text;
 use artifact_reads::{fetch_bytes, fetch_bytes_bounded, tool_artifact_read_bound, OutputReads};
 pub(super) use compaction::{CompactionAuthorities, ProductCompactor, REFUSED_SUMMARY};
 #[cfg(test)]
 use history_tool::history;
-pub(super) use history_tool::project_tool as read_tool_projection;
 #[cfg(test)]
 use history_tool::stored_outputs;
 #[cfg(test)]
 use history_tool::tool_projection;
-pub(super) use history_tool::{history_snapshot, project_tool_for_diagnostic as project_tool};
+pub(super) use history_tool::{history_snapshot, project_tool};
 use history_tool::{stored_calls, stored_calls_for, stored_outputs_for, stored_outputs_projected};
 #[cfg(test)]
 pub(super) use test_support::promote_test_input;
@@ -332,14 +330,14 @@ impl DurableContinuation {
         Ok(input)
     }
 
-    pub(in crate::dogfood) fn operation_mail<E>(
+    pub(in crate::dogfood) fn operation_mail(
         &self,
         step: grapt_types::StepNumber,
-    ) -> Result<Option<grapt_session::inbox::operation_mail::OperationMailBatch>, E>
-    where
-        E: From<super::agent_mail::AgentMailError>,
-    {
-        super::agent_mail::prepare(&self.gateway, &self.session, step).map_err(E::from)
+    ) -> Result<
+        Option<grapt_session::inbox::operation_mail::OperationMailBatch>,
+        super::agent_mail::AgentMailError,
+    > {
+        super::agent_mail::prepare(&self.gateway, &self.session, step)
     }
 
     #[cfg(test)]

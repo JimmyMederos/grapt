@@ -243,6 +243,7 @@ impl ProductCompactor {
         let reason = match &settled {
             Ok(Ok(())) => return settled,
             Ok(Err(CompactionFailure::Failed(error))) => error.reason.clone(),
+            Ok(Err(CompactionFailure::CommitFailed(error))) => error.to_string(),
             Ok(Err(
                 CompactionFailure::NoProgress { reason }
                 | CompactionFailure::Repeated { reason }
@@ -274,7 +275,7 @@ impl ProductCompactor {
                         .map_err(CompactionSettlementError::WriteFailed)
                 })
                 .await
-                .map_err(CompactionSettlementError::WriterUnavailable)
+                .map_err(CompactionSettlementError::GatewayFailed)
                 .and_then(std::convert::identity),
             Err(error) => Err(CompactionSettlementError::InvalidEvent(error)),
         };
@@ -368,7 +369,7 @@ impl ProductCompactor {
             rebuilt.map(|(estimate, _)| estimate),
             server,
         )
-        .map_err(|error| failed(error.to_string()))?;
+        .map_err(CompactionFailure::commit_failed)?;
         // The one guard: the descriptor is committed. If the context it left
         // is still at or above the proactive ceiling, or does not fit, the Step
         // stops with that error instead of compacting again at the next Step.
@@ -650,7 +651,7 @@ impl ProductCompactor {
                 commit.record(inbox).map_err(CompactionCommitError::from)
             })
         })
-        .map_err(CompactionCommitError::WriterUnavailable)?
+        .map_err(CompactionCommitError::GatewayFailed)?
     }
 }
 
@@ -724,7 +725,7 @@ enum CompactionSettlementError {
     #[error("{0}")]
     WriteFailed(#[source] grapt_session::inbox::InboxError),
     #[error("{0}")]
-    WriterUnavailable(#[source] grapt_store::gateway::GatewayError),
+    GatewayFailed(#[source] grapt_store::gateway::GatewayError),
     #[error("{0}")]
     InvalidEvent(#[source] grapt_types::IdError),
 }
@@ -734,7 +735,7 @@ enum CompactionCommitError {
     #[error("{0}")]
     CaptureFailed(#[source] grapt_store::artifact::CaptureError),
     #[error("{0}")]
-    WriterUnavailable(#[source] grapt_store::gateway::GatewayError),
+    GatewayFailed(#[source] grapt_store::gateway::GatewayError),
     #[error("{0}")]
     DescriptorCommitFailed(#[from] descriptor_commit::DescriptorCommitError),
     #[error("summary capture bound invalid")]
