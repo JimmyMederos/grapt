@@ -247,6 +247,7 @@ pub(super) fn legacy_catalog(
     let secondary = secondary_accounts(resolution, &primary)?;
     Ok(CatalogSpec {
         service_tier: service_tier(resolution)?,
+        fallback_chain: grapt_config::fallback::FallbackChain::from_profile(resolution)?,
         managed_connections: false,
         inventory: None,
         model,
@@ -690,6 +691,19 @@ pub(super) fn install(
 pub(super) fn records(
     spec: &CatalogSpec,
 ) -> Result<Vec<ModelCatalogRecord>, ConfigPublicationError> {
+    for target in spec.fallback_chain.targets() {
+        if spec.account_for(&target.provider).is_none()
+            || !spec.inventory.as_ref().is_some_and(|inventory| {
+                inventory.available().iter().any(|row| {
+                    row.provider() == &target.provider
+                        && row.id() == &target.model
+                        && row.context().is_some()
+                })
+            })
+        {
+            return Err(ConfigPublicationError::FallbackTarget);
+        }
+    }
     if let Some(inventory) = &spec.inventory {
         return inventory
             .records()

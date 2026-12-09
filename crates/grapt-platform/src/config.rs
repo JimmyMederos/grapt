@@ -185,6 +185,12 @@ pub enum ConfigPublicationError {
     CredentialReference,
     #[error("invalid service_tier or GRAPT_SERVICE_TIER: {0}")]
     ServiceTier(#[from] grapt_config::service_tier::InvalidServiceTier),
+    #[error(transparent)]
+    Fallback(#[from] grapt_config::fallback::FallbackConfigError),
+    #[error(
+        "fallback target is missing from the configured model inventory or has no context limit"
+    )]
+    FallbackTarget,
     #[error("platform configuration field {path} is missing")]
     Missing { path: &'static str },
     #[error("platform configuration field {path} must be {expected}")]
@@ -321,6 +327,7 @@ struct AccountSpec {
 
 struct CatalogSpec {
     service_tier: Option<grapt_config::service_tier::ServiceTier>,
+    fallback_chain: grapt_config::fallback::FallbackChain,
     managed_connections: bool,
     model: ModelId,
     base_model: BaseModelId,
@@ -389,6 +396,15 @@ pub struct ProviderTargetAuthority {
 }
 
 impl ProviderTargetAuthority {
+    /// The profile's validated fallback order for this provider publication.
+    pub fn fallback_chain(&self) -> &grapt_config::fallback::FallbackChain {
+        &self.catalog.fallback_chain
+    }
+
+    pub fn service_tier(&self) -> Option<grapt_config::service_tier::ServiceTier> {
+        self.catalog.service_tier
+    }
+
     /// The catalog effort inherited by the primary model when a session names
     /// none. This is a read-only fact; it issues no target or selection.
     pub fn default_effort(&self) -> Option<ModelVariantId> {
@@ -686,6 +702,7 @@ impl PublishedConfig {
         let resolution = grapt_config::resolve(session.configuration());
         derive::legacy_store_authority(&resolution)?;
         derive::service_tier(&resolution)?;
+        grapt_config::fallback::FallbackChain::from_profile(&resolution)?;
         let build = derive::required_string(&resolution, &["product", "build"], "$.product.build")?;
         if expected.is_some_and(|expected| expected != build) {
             return Err(crate::PlatformRefusal::HandoverBuildChanged);

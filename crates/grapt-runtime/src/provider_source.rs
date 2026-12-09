@@ -40,6 +40,9 @@ use crate::step::{AttemptSource, HistoryGeneration, StepTerminalHandoff};
 use crate::supervisor::ProviderReader;
 
 mod compaction;
+mod fallback;
+
+pub use fallback::MissingFallbackOpener;
 mod pending_plan;
 mod request_cache;
 mod reservation;
@@ -171,6 +174,7 @@ pub trait ProviderErrorObserver: Send + Sync {
 )]
 pub struct ProviderAttemptSource<P: AttemptPlan> {
     opener: Arc<AttemptOpener>,
+    fallbacks: Option<fallback::Routing>,
     error_observer: Option<Arc<dyn ProviderErrorObserver>>,
     capacity_observer: Option<Arc<dyn Fn(Option<usize>) + Send + Sync>>,
     capacity_error: Option<AttemptAdmissionRefusal>,
@@ -206,6 +210,7 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
     ) -> Self {
         Self {
             opener,
+            fallbacks: None,
             error_observer: None,
             capacity_observer: None,
             capacity_error: None,
@@ -224,6 +229,17 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
             capacity: grapt_provider::AttemptCapacity::default(),
             unanswered: None,
         }
+    }
+
+    /// Retain the ordered routes and their independently bound opener leases
+    /// from the same provider publication as the initial target.
+    pub fn with_fallback_chain(
+        mut self,
+        chain: &grapt_provider::fallback::FallbackChain,
+        openers: &std::collections::BTreeMap<grapt_types::ProviderId, Arc<AttemptOpener>>,
+    ) -> Result<Self, MissingFallbackOpener> {
+        self.fallbacks = fallback::Routing::bind(chain, openers)?;
+        Ok(self)
     }
 
     /// Install the product observer on this source's exact physical attempts.
@@ -319,6 +335,10 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
         if let Some(refusal) = open_refusal_faulted() {
             return AttemptPreparation::refused(refusal);
         }
+        let fallback_status = self
+            .fallbacks
+            .as_mut()
+            .map(|routes| routes.begin(planned.request.model()));
         let opened = match self.opener.open_reserved_for_session(
             attempt.clone(),
             planned.authority,
@@ -382,6 +402,7 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
         let observed_attempt = attempt.clone();
         let unopened = UnopenedAttempt::new(attempt.clone(), move || {
             let mut reader = ProviderStreamReader::new(reader);
+            reader.fallback_status = fallback_status;
             reader.error_observer = observer.map(|observer| (observer, observed_attempt));
             reader
         });
@@ -559,6 +580,25 @@ fn open_refusal_faulted() -> Option<AttemptAdmissionRefusal> {
 impl<P: AttemptPlan> AttemptSource for ProviderAttemptSource<P> {
     type Reader = ProviderStreamReader;
 
+    fn fallback_remaining(&self) -> u32 {
+        self.fallbacks
+            .as_ref()
+            .map_or(0, fallback::Routing::remaining)
+    }
+
+    fn provider_fallback(
+        &mut self,
+        policy: grapt_provider::fallback::FallbackPolicy,
+    ) -> Option<grapt_provider::fallback::FallbackTrace> {
+        let (trace, opener) = self
+            .fallbacks
+            .as_mut()?
+            .advance(&mut self.planner, policy)?;
+        self.opener = opener;
+        self.plan_state.clear();
+        Some(trace)
+    }
+
     fn retrying(&mut self, notice: Option<crate::step::RetryNotice>) {
         self.planner.retrying(notice);
     }
@@ -717,6 +757,7 @@ pub struct ProviderStreamReader {
     activity: Option<grapt_provider::ProviderActivityObserver>,
     error_observer: Option<(Arc<dyn ProviderErrorObserver>, PhysicalAttemptId)>,
     opening_decided: bool,
+    fallback_status: Option<Arc<std::sync::atomic::AtomicU16>>,
 }
 
 impl ProviderStreamReader {
@@ -726,6 +767,7 @@ impl ProviderStreamReader {
             activity: None,
             error_observer: None,
             opening_decided: false,
+            fallback_status: None,
         }
     }
 }
@@ -741,6 +783,13 @@ impl ProviderReader for ProviderStreamReader {
                 .inner
                 .next_fragment_observing(self.activity.as_ref())
                 .await;
+            if let Some((status, target)) = self
+                .inner
+                .take_http_refusal()
+                .zip(self.fallback_status.as_ref())
+            {
+                target.store(status, std::sync::atomic::Ordering::Relaxed);
+            }
             if let Some(detail) = self.inner.take_error_detail() {
                 if let Some((observer, attempt)) = &self.error_observer {
                     observer.observe(attempt.clone(), detail).await;

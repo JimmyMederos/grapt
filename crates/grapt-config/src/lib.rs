@@ -62,6 +62,7 @@
 
 pub mod bounds;
 pub mod document;
+pub mod fallback;
 pub mod jsonc;
 pub mod ledger;
 pub mod policy;

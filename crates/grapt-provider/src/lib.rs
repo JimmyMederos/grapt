@@ -145,6 +145,7 @@ pub use request::{
 };
 mod anthropic_web_search;
 mod citations;
+pub mod fallback;
 mod native_search;
 mod web_search;
 pub use anthropic_web_search::{AnthropicWebSearchSpec, AnthropicWebSearchUsesError};

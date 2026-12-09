@@ -119,6 +119,12 @@ impl From<grapt_types::ContextFailure> for ContextPreparationFailure {
 /// post-compaction value and must plan over the reloaded history, never the one
 /// that overflowed.
 pub trait AttemptPlan: Send {
+    /// Rebuild the next request for this already configured target. Return
+    /// false if the planner cannot adopt it without losing context.
+    fn fallback_to(&mut self, _target: &grapt_provider::fallback::FallbackTarget) -> bool {
+        false
+    }
+
     /// Read-only projection of the Step driver's backoff, never retry policy.
     fn retrying(&mut self, _notice: Option<crate::step::RetryNotice>) {}
 

@@ -104,7 +104,7 @@ impl LiveLocation {
         )?;
         let attempts = self
             .provider_attempts(
-                opener,
+                (opener, &opening.admitted.providers),
                 session,
                 &opening.admitted.record,
                 plan,

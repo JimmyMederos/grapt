@@ -46,6 +46,12 @@ pub(in crate::dogfood) trait ProductTargetAuthority:
 {
     fn protocol_family(&self) -> ProtocolFamily;
     fn issue(&self) -> Result<ResolvedModelTarget, TargetError>;
+    fn fallback_target(
+        &self,
+        _target: &grapt_provider::fallback::FallbackTarget,
+    ) -> Result<Arc<dyn ProductTargetAuthority>, TargetError> {
+        Err(TargetError::Connection)
+    }
     fn context_tokens(&self) -> Option<u64> {
         None
     }
@@ -677,6 +683,10 @@ fn compactable_at(
 }
 
 impl grapt_runtime::AttemptPlan for ProductPlan {
+    fn fallback_to(&mut self, target: &grapt_provider::fallback::FallbackTarget) -> bool {
+        self.switch_fallback(target)
+    }
+
     fn retrying(&mut self, notice: Option<grapt_runtime::step::RetryNotice>) {
         if let Some(feedback) = &self.retry_feedback {
             feedback.observe(notice);

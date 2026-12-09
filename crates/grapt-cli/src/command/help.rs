@@ -178,6 +178,9 @@ usage: grapt run [<connection>] [session] [<message>... | --prompt <text> | --st
 
 Run one prompt noninteractively. Supply text or at least one --image.
 --max-steps <positive-integer> caps logical provider calls for this input.
+A user profile may set fallback_chain to an ordered array of objects with
+provider and model fields. Each target must already be configured. Outage
+fallbacks share the Step's attempt budget and never switch after visible output.
 Retries share a Step; stricter runtime limits still apply. The cap persists with
 the prompt, includes tool continuations and joined steers, and preserves completed
 output when exhausted. It cannot be combined with --resident.

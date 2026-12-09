@@ -184,6 +184,7 @@ pub(super) fn catalog(
     )?;
     Ok(CatalogSpec {
         service_tier: super::derive::service_tier(resolution)?,
+        fallback_chain: grapt_config::fallback::FallbackChain::from_profile(resolution)?,
         managed_connections: true,
         model: selected.model,
         base_model,

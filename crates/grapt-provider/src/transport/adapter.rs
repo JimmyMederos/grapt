@@ -266,7 +266,7 @@ impl ProviderAdapter {
     /// `stage` then `send` — same work, same order, split so a caller that must
     /// make the attempt durable before bytes leave can hold the staged half.
     pub async fn open(&self, input: AttemptInput) -> Result<ProviderOpen, CodexError> {
-        Ok(self.stage(input)?.send(None).await)
+        Ok(self.stage(input)?.send(None, &mut None).await)
     }
 
     /// How many attempts are streaming right now. Test-only: production has no
@@ -760,6 +760,7 @@ impl StagedAttempt {
     pub(crate) async fn send(
         self,
         activity: Option<&crate::ProviderActivityObserver>,
+        http_refusal: &mut Option<u16>,
     ) -> ProviderOpen {
         let StagedAttempt {
             clients,
@@ -854,6 +855,7 @@ impl StagedAttempt {
             turn.handle.capture(&turn.account, token).await;
         }
         if !status.is_success() {
+            *http_refusal = Some(status.as_u16());
             return ResponseRefusal {
                 route: overflow_route(&decoder),
                 response_head,
