@@ -26,6 +26,11 @@ pub(in crate::dogfood) mod auto_resume;
 mod owned;
 mod synthetic;
 
+pub(in crate::dogfood) struct RequestedExecution {
+    id: ExecutionId,
+    inherited_spend: Option<grapt_runtime::SpendBudget>,
+}
+
 impl ServerApplication {
     pub(crate) fn submit_prompt(
         &self,
@@ -49,6 +54,13 @@ impl ServerApplication {
         Box::pin(async move {
             let session = session_id.as_inner();
             let record = application.prompt_record(session)?;
+            let child = RequestedExecution {
+                id: execution,
+                inherited_spend: record
+                    .parent
+                    .as_ref()
+                    .and_then(|parent| application.executor.active_spend_budget(parent)),
+            };
             sandbox_worktree_config::observe(
                 &application,
                 session,
@@ -56,7 +68,7 @@ impl ServerApplication {
             )
             .await;
             application
-                .submit_prompt_run(principal, session_id, request, Some(execution))
+                .submit_prompt_run(principal, session_id, request, Some(child))
                 .await
         })
     }
@@ -204,6 +216,11 @@ impl ServerApplication {
         let max_steps =
             grapt_session::inbox::admission::options::max_steps(request.get("metadata"))
                 .map_err(|error| SessionPromptApplicationError::InvalidRequest(invalid(error)))?;
+        let max_budget_usd =
+            grapt_session::inbox::admission::options::parse_usd_limit(request.get("maxBudgetUsd"))
+                .map_err(|error| {
+                    SessionPromptApplicationError::InvalidRequest(invalid(error.to_string()))
+                })?;
         let origin = if seat_startup {
             grapt_session::inbox::UserInputOrigin::SeatStartup
         } else {
@@ -229,6 +246,7 @@ impl ServerApplication {
                             images: &admitted_images,
                             origin,
                             max_steps,
+                            max_budget_usd,
                         },
                     )
                     .map_err(|error| error.to_string())?;
@@ -280,6 +298,10 @@ impl ServerApplication {
         })?;
         let _ = grapt_session::inbox::admission::options::max_steps(request.get("metadata"))
             .map_err(|error| SessionPromptApplicationError::InvalidRequest(invalid(error)))?;
+        grapt_session::inbox::admission::options::parse_usd_limit(request.get("maxBudgetUsd"))
+            .map_err(|error| {
+                SessionPromptApplicationError::InvalidRequest(invalid(error.to_string()))
+            })?;
         let record = self.prompt_record(session)?;
         if record.launch.is_none() {
             self.launches
@@ -299,7 +321,7 @@ impl ServerApplication {
         principal: SealedPrincipal,
         session_id: WireId<SessionId>,
         request: PromptRequestDto,
-        child_execution: Option<ExecutionId>,
+        child_execution: Option<RequestedExecution>,
     ) -> ApplicationFuture<PromptResponseDto, SessionPromptApplicationError> {
         let session = session_id.into_inner();
         let (request, directory, agent) = match self.prepare_prompt_session(&session, request) {
@@ -325,7 +347,7 @@ impl ServerApplication {
             &session,
             &request,
             &directory,
-            child_execution.as_ref(),
+            child_execution.as_ref().map(|child| &child.id),
         ) {
             Ok(reserved) => reserved,
             Err(error) => return ready(Err(error)),
@@ -398,7 +420,7 @@ impl ServerApplication {
         agent: grapt_types::AgentId,
         reservation: prompt_driver::Reservation,
         wake: Option<super::wake_custody::WakeReservation>,
-        child_execution: Option<ExecutionId>,
+        child_execution: Option<RequestedExecution>,
         native_wake: Option<super::native_notice_fence::ExternalNoticeFence>,
     ) -> Result<tokio::sync::oneshot::Receiver<Result<Option<String>, String>>, String> {
         let owned = (reservation, wake, child_execution, native_wake);
@@ -421,7 +443,7 @@ impl ServerApplication {
         (reservation, wake, child_execution, native_wake): (
             prompt_driver::Reservation,
             Option<super::wake_custody::WakeReservation>,
-            Option<ExecutionId>,
+            Option<RequestedExecution>,
             Option<super::native_notice_fence::ExternalNoticeFence>,
         ),
         ended: Option<tokio::sync::oneshot::Sender<()>>,
@@ -429,18 +451,18 @@ impl ServerApplication {
         let (cancel, receiver) = watch::channel(false);
         let stop_waiter = cancel.clone();
         let background = match &child_execution {
-            Some(execution) => background_child::BackgroundChild::for_execution(
+            Some(child) => background_child::BackgroundChild::for_execution(
                 self,
                 &session,
                 seq,
-                execution,
+                &child.id,
                 receiver.clone(),
             )?,
             None => None,
         };
-        let execution = match child_execution {
-            Some(execution) => execution,
-            None => self.mint_execution()?,
+        let (execution, inherited_spend) = match child_execution {
+            Some(child) => (child.id, child.inherited_spend),
+            None => (self.mint_execution()?, None),
         };
         let executor = Arc::clone(&self.executor);
         let cancel_executor = Arc::clone(&executor);
@@ -485,8 +507,8 @@ impl ServerApplication {
                                 started,
                                 wake,
                                 external_notice: native_wake,
+                                inherited_spend,
                                 session,
-                                admission_seq: seq,
                                 input,
                                 interrupted: receiver,
                                 principal,

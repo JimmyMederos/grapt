@@ -322,6 +322,11 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
             Err(refusal) => return AttemptPreparation::refused(refusal),
         };
 
+        let spend = match self.admit_spend(&planned) {
+            Ok(spend) => spend,
+            Err(refusal) => return AttemptPreparation::refused(refusal),
+        };
+
         // 3. Mint the attempt identity from the injected authority.
         let token = self.ids.mint();
         let Some(attempt) = PhysicalAttemptId::new(token.as_str()) else {
@@ -351,16 +356,7 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
             Some(&self.session),
         ) {
             Ok(opened) => opened.with_diagnostic_session(&self.session),
-            Err(refusal) if refusal.is_saturated() => {
-                return AttemptPreparation::refused(AttemptAdmissionRefusal::Saturated {
-                    detail: refusal.to_string(),
-                })
-            }
-            Err(refusal) => {
-                return AttemptPreparation::refused(AttemptAdmissionRefusal::OpenFailure(
-                    refusal.into(),
-                ))
-            }
+            Err(refusal) => return AttemptPreparation::refused(open_admission_refusal(refusal)),
         };
 
         // 5. Reserve the durable receipt and send permit BEFORE the stream can
@@ -404,10 +400,25 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
         let unopened = UnopenedAttempt::new(attempt.clone(), move || {
             let mut reader = ProviderStreamReader::new(reader);
             reader.fallback_status = fallback_status;
+            reader.spend = spend;
             reader.error_observer = observer.map(|observer| (observer, observed_attempt));
             reader
         });
         AttemptPreparation::reserved(unopened, ReservedAttemptAdmission::new(attempt, model))
+    }
+
+    fn admit_spend(
+        &self,
+        planned: &PlannedAttempt,
+    ) -> Result<Option<crate::spend_budget::ProviderCallSpend>, AttemptAdmissionRefusal> {
+        self.terminal
+            .as_ref()
+            .and_then(StepTerminalHandoff::spend_budget)
+            .map(|budget| budget.attempt(planned.authority.model(), planned.request.family()))
+            .transpose()
+            .map_err(|error| AttemptAdmissionRefusal::PlanRefused {
+                detail: error.to_string(),
+            })
     }
 
     /// The terminal coordinates of `step`'s handoff, refused when the handoff
@@ -562,6 +573,17 @@ enum ReservationBoundsError {
     Attempt(grapt_types::IdTooLong),
     #[error("session identity refuses the ceiling: {0:?}")]
     Session(grapt_types::IdTooLong),
+}
+
+/// A saturated provider is a wait; any other open refusal fails the attempt.
+fn open_admission_refusal(refusal: grapt_provider::AttemptOpenRefusal) -> AttemptAdmissionRefusal {
+    if refusal.is_saturated() {
+        AttemptAdmissionRefusal::Saturated {
+            detail: refusal.to_string(),
+        }
+    } else {
+        AttemptAdmissionRefusal::OpenFailure(refusal.into())
+    }
 }
 
 /// Fault injection for the admission-refusal witness: the open step refuses
@@ -762,6 +784,7 @@ pub struct ProviderStreamReader {
     error_observer: Option<(Arc<dyn ProviderErrorObserver>, PhysicalAttemptId)>,
     opening_decided: bool,
     fallback_status: Option<Arc<std::sync::atomic::AtomicU16>>,
+    spend: Option<crate::spend_budget::ProviderCallSpend>,
 }
 
 impl ProviderStreamReader {
@@ -772,6 +795,7 @@ impl ProviderStreamReader {
             error_observer: None,
             opening_decided: false,
             fallback_status: None,
+            spend: None,
         }
     }
 }
@@ -783,6 +807,9 @@ impl ProviderReader for ProviderStreamReader {
 
     async fn next(&mut self) -> Option<AttemptFragment> {
         loop {
+            if let Some(spend) = &mut self.spend {
+                spend.started();
+            }
             let fragment = self
                 .inner
                 .next_fragment_observing(self.activity.as_ref())
@@ -793,6 +820,11 @@ impl ProviderReader for ProviderStreamReader {
                 .zip(self.fallback_status.as_ref())
             {
                 target.store(status, std::sync::atomic::Ordering::Relaxed);
+            }
+            if let Some(AttemptFragment::ProviderTerminal { usage, .. }) = &fragment {
+                if let Some(spend) = self.spend.take() {
+                    spend.finish(usage.as_ref());
+                }
             }
             if let Some(detail) = self.inner.take_error_detail() {
                 if let Some((observer, attempt)) = &self.error_observer {

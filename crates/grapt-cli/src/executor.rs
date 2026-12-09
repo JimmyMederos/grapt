@@ -20,9 +20,9 @@ mod connection_client;
 mod connections;
 mod documents;
 mod ephemeral;
-mod images;
 pub(crate) mod import;
 pub(crate) mod import_source;
+mod inputs;
 mod login;
 mod lossy_stderr;
 mod mcp;
@@ -75,22 +75,15 @@ pub async fn execute_with(command: CliCommand, host: &Host) -> u8 {
             connection,
             selector,
             output,
-        } => {
-            let mut sink = output_sink(output, limits);
-            match connect_with(connection, limits, host).await {
-                Ok(client) => match Runner::new(client).attach(selector, &mut sink).await {
-                    Ok(receipt) => receipt_exit(&mut sink, &receipt),
-                    Err(error) => diagnostic_exit(&mut sink, error.exit_class(), &error),
-                },
-                Err(error) => diagnostic_exit(&mut sink, error.exit_class(), &error),
-            }
-        }
+        } => attach(connection, selector, output, limits, host).await,
         CliCommand::Run {
             connection,
             selector,
             prompt,
             input_id,
             images,
+            files,
+            output_schema,
             title,
             output,
             reasoning,
@@ -98,6 +91,7 @@ pub async fn execute_with(command: CliCommand, host: &Host) -> u8 {
             service_tier,
             selection,
             max_steps,
+            max_budget_usd,
             fork,
             ephemeral,
             background,
@@ -113,6 +107,8 @@ pub async fn execute_with(command: CliCommand, host: &Host) -> u8 {
                 prompt,
                 input_id,
                 images,
+                files,
+                output_schema,
                 title,
                 output,
                 reasoning,
@@ -120,6 +116,7 @@ pub async fn execute_with(command: CliCommand, host: &Host) -> u8 {
                 service_tier,
                 selection,
                 max_steps,
+                max_budget_usd,
                 fork,
                 worktree,
                 preset,
@@ -177,6 +174,23 @@ async fn doctor(json: bool, limits: CliLimits, host: &Host) -> u8 {
     }
 }
 
+async fn attach(
+    connection: ConnectionChoice,
+    selector: SessionSelector,
+    output: OutputMode,
+    limits: CliLimits,
+    host: &Host,
+) -> u8 {
+    let mut sink = output_sink(output, limits);
+    match connect_with(connection, limits, host).await {
+        Ok(client) => match Runner::new(client).attach(selector, &mut sink).await {
+            Ok(receipt) => receipt_exit(&mut sink, &receipt),
+            Err(error) => diagnostic_exit(&mut sink, error.exit_class(), &error),
+        },
+        Err(error) => diagnostic_exit(&mut sink, error.exit_class(), &error),
+    }
+}
+
 /// Report the attested build alongside the crate version.
 fn version_text() -> String {
     format!(
@@ -224,6 +238,8 @@ struct PromptRun {
     prompt: PromptSource,
     input_id: Option<grapt_types::MessageId>,
     images: Vec<std::path::PathBuf>,
+    files: Vec<std::path::PathBuf>,
+    output_schema: Option<String>,
     title: Option<String>,
     output: OutputMode,
     reasoning: bool,
@@ -231,6 +247,7 @@ struct PromptRun {
     service_tier: Option<grapt_types::service_tier::ServiceTier>,
     selection: crate::StartupSelection,
     max_steps: Option<std::num::NonZeroU32>,
+    max_budget_usd: Option<grapt_types::UsdLimit>,
     fork: bool,
     worktree: Option<std::path::PathBuf>,
     preset: Option<&'static str>,
@@ -240,20 +257,46 @@ struct PromptRun {
 }
 
 impl PromptRun {
+    fn validate_target(&self) -> Result<(), crate::CommandError> {
+        if self.output_schema.is_some() && self.output != OutputMode::Text {
+            return Err(crate::CommandError::OutputSchemaFormat);
+        }
+        if self.service_tier.is_some() && !self.mode.ephemeral {
+            return Err(crate::CommandError::ServiceTierTarget);
+        }
+        if self.mode.ephemeral
+            && (!matches!(&self.connection, ConnectionChoice::Embedded { .. })
+                || self.selector != SessionSelector::New
+                || self.fork
+                || self.mode.background
+                || self.mode.resident
+                || self.worktree.is_some())
+        {
+            return Err(crate::CommandError::EphemeralTarget);
+        }
+        Ok(())
+    }
+
     async fn execute(self, limits: CliLimits, host: &Host) -> u8 {
+        let mut sink = output_sink(self.output, limits);
+        if let Err(error) = self.validate_target() {
+            return diagnostic_exit(&mut sink, ExitClass::Usage, &error);
+        }
         let Self {
             connection,
             selector,
             prompt,
             input_id,
             images,
+            files,
+            output_schema,
             title,
-            output,
             reasoning,
             reasoning_effort,
             service_tier,
             selection,
             max_steps,
+            max_budget_usd,
             fork,
             worktree,
             preset,
@@ -265,29 +308,12 @@ impl PromptRun {
                     background,
                     resident,
                 },
+            ..
         } = self;
-        let mut sink = output_sink(output, limits);
-        if service_tier.is_some() && !ephemeral {
-            return diagnostic_exit(
-                &mut sink,
-                ExitClass::Usage,
-                &crate::CommandError::ServiceTierTarget,
-            );
-        }
-        if ephemeral
-            && (!matches!(&connection, ConnectionChoice::Embedded { .. })
-                || selector != SessionSelector::New
-                || fork
-                || background
-                || resident
-                || worktree.is_some())
-        {
-            return diagnostic_exit(
-                &mut sink,
-                ExitClass::Usage,
-                &crate::CommandError::EphemeralTarget,
-            );
-        }
+        let inputs = match inputs::PreparedInputs::prepare(images, files, output_schema).await {
+            Ok(inputs) => inputs,
+            Err(error) => return diagnostic_exit(&mut sink, error.exit_class(), &error),
+        };
         let prompt = match prompt {
             PromptSource::Argument(prompt) => prompt,
             PromptSource::Stdin => match read_stdin(limits).await {
@@ -295,8 +321,8 @@ impl PromptRun {
                 Err(message) => return diagnostic_exit(&mut sink, ExitClass::Usage, &message),
             },
         };
-        let images = match images::load(&images) {
-            Ok(images) => images,
+        let prompt = match inputs.prompt(prompt) {
+            Ok(prompt) => prompt,
             Err(error) => return diagnostic_exit(&mut sink, ExitClass::Usage, &error),
         };
         let connected = if ephemeral {
@@ -311,12 +337,14 @@ impl PromptRun {
                 let ephemeral_owner = ephemeral.then(|| client.clone());
                 let runner = Runner::new(client)
                     .with_input_id(input_id)
-                    .with_images(images)
+                    .with_images(inputs.images)
+                    .with_output_schema(inputs.schema)
                     .with_title(title)
                     .with_reasoning(reasoning)
                     .with_reasoning_effort(reasoning_effort)
                     .with_selection(selection)
                     .with_max_steps(max_steps)
+                    .with_max_budget_usd(max_budget_usd)
                     .with_fork(fork)
                     .with_worktree(worktree)
                     .with_preset(preset)
@@ -380,7 +408,7 @@ async fn run_foreground(
     }
     match (result, sink) {
         (Ok(receipt), Some(mut sink)) => receipt_exit(&mut sink, &receipt),
-        (Err(error), Some(mut sink)) => diagnostic_exit(&mut sink, error.exit_class(), &error),
+        (Err(error), Some(mut sink)) => run_error_exit(&mut sink, &error),
         // The output stayed with a write its reader is not
         // draining; the exit code alone reports the outcome.
         (Ok(receipt), None) => receipt.exit.code(),
@@ -1132,6 +1160,17 @@ fn receipt_exit<O: Write, E: Write>(output: &mut BoundedOutput<O, E>, receipt: &
         }
     }
     receipt.exit.code()
+}
+
+fn run_error_exit<O: Write, E: Write>(output: &mut BoundedOutput<O, E>, error: &RunError) -> u8 {
+    if output.mode() != OutputMode::Text {
+        if let Some(outcome) = error.budget_outcome() {
+            if let Err(error) = output.machine(&outcome) {
+                return output_failure(output, error);
+            }
+        }
+    }
+    diagnostic_exit(output, error.exit_class(), error)
 }
 
 fn diagnostic_exit<O: Write, E: Write>(

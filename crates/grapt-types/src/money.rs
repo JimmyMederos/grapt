@@ -180,6 +180,58 @@ impl MoneyUsd {
     }
 }
 
+/// Public execution failure names carried by budgeted runs.
+pub const USD_BUDGET_EXCEEDED: &str = "UsdBudgetExceeded";
+pub const USD_BUDGET_UNVERIFIABLE: &str = "UsdBudgetUnverifiable";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UsdBudgetFailureKind {
+    Exceeded,
+    Unverifiable,
+}
+
+impl UsdBudgetFailureKind {
+    pub const fn wire_name(self) -> &'static str {
+        match self {
+            Self::Exceeded => "budget_exceeded",
+            Self::Unverifiable => "budget_unverifiable",
+        }
+    }
+
+    pub fn from_wire_name(name: &str) -> Option<Self> {
+        [Self::Exceeded, Self::Unverifiable]
+            .into_iter()
+            .find(|kind| kind.wire_name() == name)
+    }
+
+    pub fn from_failure_name(name: &str) -> Option<Self> {
+        match name {
+            USD_BUDGET_EXCEEDED => Some(Self::Exceeded),
+            USD_BUDGET_UNVERIFIABLE => Some(Self::Unverifiable),
+            _ => None,
+        }
+    }
+}
+
+/// A finite, strictly positive USD limit explicitly chosen for one run.
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
+pub struct UsdLimit(MoneyUsd);
+
+impl Eq for UsdLimit {}
+
+impl UsdLimit {
+    pub fn new(value: f64) -> Option<Self> {
+        MoneyUsd::new(value)
+            .ok()
+            .filter(|amount| *amount > MoneyUsd::ZERO)
+            .map(Self)
+    }
+
+    pub fn amount(self) -> MoneyUsd {
+        self.0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{MoneyError, MoneyUsd, NonFinite};

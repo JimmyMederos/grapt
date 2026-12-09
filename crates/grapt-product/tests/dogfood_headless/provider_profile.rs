@@ -168,6 +168,29 @@ pub(super) fn set_compaction(root: &Path, keys: serde_json::Value) {
 ///
 /// Every headless journey that can reach an attempt must name a real discovered
 /// capacity rather than inheriting an absent value as zero. Individual tests may
+/// Pin the protocol and give the public API its own account-model inventory.
+pub(super) fn configure_provider_route(
+    root: &Path,
+    family: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let path = root.join("grapt.jsonc");
+    let mut config: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+    config["provider"]["protocol_family"] = family.into();
+    if family == "openai-responses" {
+        config["catalog"]["source"] = "models.dev-openai".into();
+        let path = root.join("model-catalog.json");
+        let mut catalog: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+        catalog["openai"]["models"]["gpt-live"]["limit"]["context"] = 128_000.into();
+        fs::write(path, serde_json::to_vec(&catalog)?)?;
+        fs::write(
+            root.join("account-models.json"),
+            br#"{"data":[{"id":"gpt-live"}]}"#,
+        )?;
+    }
+    fs::write(path, serde_json::to_vec(&config)?)?;
+    Ok(())
+}
+
 /// replace this inventory when capacity itself is the behavior under test.
 pub(super) fn prepare_model_inventory(root: &Path, context_window: u64) {
     let config_path = root.join("grapt.jsonc");

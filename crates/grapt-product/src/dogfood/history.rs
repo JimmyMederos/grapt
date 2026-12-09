@@ -416,10 +416,14 @@ fn failure_message(
             display_safe(&failure.name, MAX_FAILURE_NAME_DISPLAY_BYTES)
         )
     };
+    let mut metadata = json!({"executionFailure": true});
+    if let Some(kind) = grapt_types::money::UsdBudgetFailureKind::from_failure_name(&failure.name) {
+        metadata["budgetOutcome"] = json!({"kind": kind.wire_name(), "message": message});
+    }
     let message: grapt_api::u3a::SessionMessageSystemDto = super::decode(json!({
         "type": "system",
         "id": id,
-        "metadata": {"executionFailure": true},
+        "metadata": metadata,
         "time": {"created": created},
         "text": text,
     }))?;

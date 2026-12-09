@@ -48,6 +48,12 @@ pub enum CommandError {
     SessionSelector,
     #[error("run requires exactly one prompt argument or --stdin")]
     PromptSource,
+    #[error("a run accepts at most four --file and --image attachments combined")]
+    AttachmentCount,
+    #[error("--output-schema requires a foreground run without --resident")]
+    OutputSchemaTarget,
+    #[error("--output-schema prints the validated JSON alone and cannot be combined with --json or --jsonl")]
+    OutputSchemaFormat,
     #[error("title must be a nonempty printable line of at most 100 characters")]
     Title,
     #[error("usage: grapt session rename <id> <title> [--service <root> | --remote <https-url> --credential <file>]")]
@@ -72,6 +78,10 @@ pub enum CommandError {
     BackgroundTarget,
     #[error("--max-steps requires an integer from 1 to 4294967295 and cannot be combined with --resident")]
     MaxSteps,
+    #[error("--max-budget-usd must be a finite positive USD amount")]
+    MaxBudgetUsd,
+    #[error("--max-budget-usd requires a foreground run without --resident")]
+    BudgetTarget,
     #[error("--resident requires --jsonl and cannot be combined with --background")]
     ResidentOutput,
     #[error("session identity is invalid")]

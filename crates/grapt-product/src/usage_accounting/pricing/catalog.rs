@@ -13,36 +13,11 @@ pub fn catalog_cost(
     let Some(base) = metadata.get("cost").filter(|value| value.is_object()) else {
         return Ok((CostTruth::Unavailable, Some("catalog-price-unavailable")));
     };
-    let mut selected = base;
-    let mut threshold = 0;
-    if let Some(tiers) = base.get("tiers") {
-        let tiers = tiers
-            .as_array()
-            .ok_or("catalog price tiers are not an array")?;
-        if tiers.len() > 32 {
-            return Err("catalog price exceeds 32 tiers".into());
-        }
-        let input = usage
-            .input_total()
-            .ok_or("tiered price needs inclusive input")?
-            .count()
-            .value();
-        let mut seen = std::collections::BTreeSet::new();
-        for tier in tiers {
-            let band = &tier["tier"];
-            let size = band["size"]
-                .as_u64()
-                .filter(|size| *size > 0)
-                .ok_or("catalog price tier has no positive context threshold")?;
-            if band["type"] != "context" || !seen.insert(size) {
-                return Err("catalog price tier is unsupported or ambiguous".into());
-            }
-            if input > size && size > threshold {
-                selected = tier;
-                threshold = size;
-            }
-        }
-    }
+    let selected = grapt_connections::catalog::pricing::price_band(
+        base,
+        usage.input_total().map(|field| field.count().value()),
+    )
+    .map_err(|error| error.to_string())?;
     let policy = json!({"schema":"secode.price-policy.v1","version":"imported-catalog-usd-per-million",
         "models":[{"provider":provider,"model":model,"output_basis":"includes-reasoning",
             "usd_per_million_fresh_input":selected.get("input"),

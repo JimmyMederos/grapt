@@ -74,7 +74,7 @@ fn a_store_from_before_the_scan_indexes_gains_them_after_readiness() -> TestResu
     let provider = ProviderFixture::start(Vec::new());
     let mut first = process_fixture::spawn_controlled(&root, provider.address);
     let _address = await_ready(&root, &mut first);
-    stop_cleanly(first, &root)?;
+    first.stop_cleanly(&root)?;
     seed_history(&root, 10_000)?;
     // The shape a build from before the scan indexes left behind.
     rusqlite::Connection::open(root.join("database.sqlite3"))?.execute_batch(
@@ -92,5 +92,5 @@ fn a_store_from_before_the_scan_indexes_gains_them_after_readiness() -> TestResu
         );
         thread::sleep(Duration::from_millis(50));
     }
-    stop_cleanly(second, &root)
+    second.stop_cleanly(&root).map_err(Into::into)
 }

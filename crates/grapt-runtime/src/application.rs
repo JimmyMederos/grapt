@@ -318,6 +318,7 @@ struct ActiveChain<L: LocationRuntime + ?Sized> {
     /// calling tools, the user interrupts, or a Step fails.
     allowance: Option<AllowanceLedger>,
     run_budget: Option<run_budget::RunBudget>,
+    spend_budget: Option<crate::spend_budget::SpendBudget>,
     /// The Session writer the chain elected; see [`StepChain::writer`].
     writer: FencedWriter,
 }
@@ -339,6 +340,7 @@ impl<L: LocationRuntime> ActiveChain<L> {
             joined_since_load: false,
             allowance: allowance.map(AllowanceLedger::new),
             run_budget: maximum.map(run_budget::RunBudget::new),
+            spend_budget: None,
             writer: chain.writer,
         }
     }
@@ -374,6 +376,7 @@ pub struct RuntimeDrain<L: LocationRuntime> {
     ids: Arc<dyn EventIds>,
     clock: Arc<dyn Clock>,
     chain: Option<ActiveChain<L>>,
+    spend_scope: Option<crate::SpendBudgetScope>,
     /// Set while a Step or promotion awaits and cleared when it returns. Still
     /// set on entry means a caller dropped one mid-flight: see
     /// [`CoordinatorError::DrainAbandoned`].
@@ -394,6 +397,12 @@ impl<L: LocationRuntime> std::fmt::Debug for RuntimeDrain<L> {
 }
 
 impl<L: LocationRuntime> RuntimeDrain<L> {
+    /// Bind the scope held by this drain's authenticated execution owner.
+    pub fn with_spend_scope(mut self, scope: Option<crate::SpendBudgetScope>) -> Self {
+        self.spend_scope = scope;
+        self
+    }
+
     /// The placement this drain resolved. Read-only: there is no seam here for
     /// resolving a second one.
     pub fn placement(&self) -> &Placement {
@@ -505,6 +514,9 @@ impl<L: LocationRuntime> RuntimeDrain<L> {
             }
         }
 
+        if let Some(budget) = &chain.spend_budget {
+            budget.check()?;
+        }
         Self::reload_step_history(chain, index, failure)?;
 
         // Only opt-in caps stop a chain: an input's or agent's step maximum,
@@ -549,12 +561,10 @@ impl<L: LocationRuntime> RuntimeDrain<L> {
         );
         // Handed over BEFORE the driver runs, so the source can fail closed on
         // a prepare whose Step it was never told about.
-        chain.attempts.begin_step(StepTerminalHandoff::new(
-            step,
-            terminal_event,
-            terminal_created_ms,
-            writer,
-        ));
+        chain.attempts.begin_step(
+            StepTerminalHandoff::new(step, terminal_event, terminal_created_ms, writer)
+                .with_spend_budget(chain.spend_budget.clone()),
+        );
         let mut owner = chain
             .owner
             .take()
@@ -581,6 +591,19 @@ impl<L: LocationRuntime> RuntimeDrain<L> {
         chain.next_step = index.saturating_add(1);
         chain.attempts.output_continuation(false);
 
+        let preserve_failure = match &report.result {
+            StepResult::OwnerRejected { .. } => true,
+            StepResult::Failed { failure } => matches!(
+                failure.reason(),
+                StepTerminalReason::Interrupted { .. } | StepTerminalReason::DurabilityFailure
+            ),
+            StepResult::Ended { .. } | StepResult::AdmissionRefused { .. } => false,
+        };
+        if !preserve_failure {
+            if let Some(budget) = &chain.spend_budget {
+                budget.check()?;
+            }
+        }
         Self::route_step_result(&mut chain.attempts, &session, index, report.result)
     }
 
@@ -955,6 +978,7 @@ impl<M: LocationServiceMap> RuntimeApplication<M> {
             ids: Arc::clone(&self.ids),
             clock: Arc::clone(&self.clock),
             chain: None,
+            spend_scope: None,
             in_flight: false,
         })
     }
@@ -979,6 +1003,9 @@ impl<M: LocationServiceMap> RuntimeApplication<M> {
             .map_err(|error| run_error(&drain.session, error))?;
         let maximum = grapt_session::inbox::admission::options::max_steps(input.metadata.as_ref())
             .map_err(|error| drain.run_failure(error.into()))?;
+        let max_budget_usd =
+            grapt_session::inbox::admission::options::max_budget_usd(input.metadata.as_ref())
+                .map_err(|error| drain.run_failure(error.to_string()))?;
         let cursor = input.seq;
         let agent_maximum = drain
             .runtime
@@ -989,6 +1016,12 @@ impl<M: LocationServiceMap> RuntimeApplication<M> {
             (input, agent) => input.or(agent),
         };
         if let Some(chain) = drain.chain.as_mut() {
+            if max_budget_usd.is_some() {
+                crate::SpendBudget::apply_limit(&mut chain.spend_budget, max_budget_usd);
+                if let Some(scope) = &drain.spend_scope {
+                    scope.publish(chain.spend_budget.clone());
+                }
+            }
             if let Some(maximum) = maximum {
                 match chain.run_budget.as_mut() {
                     Some(budget) => budget.constrain(maximum),
@@ -1027,7 +1060,16 @@ impl<M: LocationServiceMap> RuntimeApplication<M> {
             )
             .await
             .map_err(|error| drain.run_failure(error.to_string()))?;
-        drain.chain = Some(ActiveChain::open(opened, self.allowance.clone(), maximum));
+        let mut chain = ActiveChain::open(opened, self.allowance.clone(), maximum);
+        chain.spend_budget = drain
+            .spend_scope
+            .as_ref()
+            .and_then(crate::SpendBudgetScope::inherited);
+        crate::SpendBudget::apply_limit(&mut chain.spend_budget, max_budget_usd);
+        if let Some(scope) = &drain.spend_scope {
+            scope.publish(chain.spend_budget.clone());
+        }
+        drain.chain = Some(chain);
         Ok(())
     }
 }

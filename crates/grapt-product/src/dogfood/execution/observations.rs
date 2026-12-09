@@ -466,6 +466,16 @@ impl LiveExecutor {
 pub(super) fn public_failure(error: &grapt_runtime::CoordinatorError) -> Failure {
     use grapt_runtime::CoordinatorError;
     match error {
+        CoordinatorError::UsdBudget(budget) => match budget {
+            grapt_runtime::UsdBudgetError::Exceeded { .. } => {
+                Failure::UsdBudgetExceeded(budget.to_string())
+            }
+            grapt_runtime::UsdBudgetError::PricingUnavailable
+            | grapt_runtime::UsdBudgetError::UsageUnavailable
+            | grapt_runtime::UsdBudgetError::Arithmetic => {
+                Failure::UsdBudgetUnverifiable(budget.to_string())
+            }
+        },
         CoordinatorError::ProviderCapacity { .. } => Failure::ProviderCapacity,
         CoordinatorError::ContextCapacity { .. } => Failure::ContextCapacity,
         CoordinatorError::ProviderLimit { reset, .. } => Failure::ProviderLimit { reset: *reset },

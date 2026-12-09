@@ -53,6 +53,8 @@ pub mod residency;
 pub mod session_ports;
 pub mod session_writer;
 mod settlement;
+mod spend_budget;
+pub use spend_budget::{SpendBudget, SpendBudgetScope, UsdBudgetError};
 mod shared_error;
 pub mod step;
 pub mod supervisor;

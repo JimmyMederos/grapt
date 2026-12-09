@@ -1297,7 +1297,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/execution/principals.rs",
-   "line": 54,
+   "line": 56,
    "function": "register",
    "guard": "self.entries",
    "kind": "std-lock",
@@ -1314,7 +1314,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/execution/principals.rs",
-   "line": 92,
+   "line": 96,
    "function": "get",
    "guard": "self.entries",
    "kind": "std-lock",
@@ -1331,7 +1331,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/execution/principals.rs",
-   "line": 104,
+   "line": 108,
    "function": "hold_mcp_notice",
    "guard": "self.entries",
    "kind": "std-lock",
@@ -1348,7 +1348,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/execution/principals.rs",
-   "line": 118,
+   "line": 122,
    "function": "take_mcp_notice",
    "guard": "self.entries",
    "kind": "std-lock",
@@ -1365,7 +1365,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/execution/principals.rs",
-   "line": 129,
+   "line": 133,
    "function": "remove",
    "guard": "self.entries",
    "kind": "std-lock",
@@ -2107,7 +2107,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/prompt_driver.rs",
-   "line": 245,
+   "line": 249,
    "function": "submit_job",
    "guard": "admission",
    "kind": "std-lock",
@@ -2124,7 +2124,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/prompt_driver.rs",
-   "line": 448,
+   "line": 456,
    "function": "close_admission",
    "guard": "self.admission",
    "kind": "std-lock",
@@ -2159,7 +2159,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/prompt_submission.rs",
-   "line": 304,
+   "line": 326,
    "function": "submit_prompt_run",
    "guard": null,
    "kind": "unresolved",
@@ -3924,7 +3924,7 @@
   },
   {
    "file": "crates/grapt-product/tests/dogfood_headless/subagent_child.rs",
-   "line": 305,
+   "line": 370,
    "function": "a_child_whose_own_turn_fails_does_not_answer_its_parent",
    "guard": "provider_bodies",
    "kind": "std-lock",
@@ -4231,7 +4231,7 @@
   },
   {
    "file": "crates/grapt-runtime/src/application.rs",
-   "line": 579,
+   "line": 589,
    "function": "run_step",
    "guard": null,
    "kind": "unresolved",
@@ -4334,7 +4334,7 @@
   },
   {
    "file": "crates/grapt-runtime/src/coordinator.rs",
-   "line": 908,
+   "line": 910,
    "function": "lock_slots",
    "guard": "self.slots",
    "kind": "std-lock",

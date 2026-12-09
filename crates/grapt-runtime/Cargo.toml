@@ -18,6 +18,7 @@ path = "tests/compile_fail.rs"
 loopback-testkit = []
 
 [dependencies]
+grapt-connections = { path = "../grapt-connections" }
 grapt-tools = { path = "../grapt-tools" }
 grapt-provider = { path = "../grapt-provider" }
 grapt-session = { path = "../grapt-session" }
