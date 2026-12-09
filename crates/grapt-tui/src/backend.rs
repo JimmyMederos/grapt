@@ -23,6 +23,7 @@ mod reads;
 pub use interrupt::StopError;
 pub use publish::{heartbeat, CommandId, Handoff, Link, QuitError, QuitReply, LAG_AFTER};
 mod view;
+pub use driver::DriverError;
 pub use view::{Failure, Outcome, Settled, Submitted, Update};
 mod activity;
 mod sessions;

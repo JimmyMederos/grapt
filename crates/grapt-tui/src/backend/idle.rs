@@ -5,7 +5,7 @@ use std::time::Duration;
 
 /// The loop's wake channel closed: nothing can wake the protocol loop again.
 #[derive(Debug, thiserror::Error)]
-pub(super) enum WakeError {
+pub enum WakeError {
     #[error("{0}")]
     Closed(#[source] mpsc::RecvError),
     #[error("{0}")]

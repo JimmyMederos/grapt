@@ -25,15 +25,12 @@ fn build_replacement(
     expected: u64,
     shared: &AtomicU64,
     offer: Option<grapt_client::client::ResumeToken>,
-) -> Result<Option<Built>, TransportError> {
-    let unavailable = |reason: String| TransportError::Unavailable { reason };
+) -> Result<Option<Built>, ReplacementError> {
     let crate::service::Attached {
         commands: rpc,
         events: mut next,
         ..
-    } = config
-        .attach(bounds)
-        .map_err(|error| unavailable(error.to_string()))?;
+    } = config.attach(bounds).map_err(ReplacementError::Attach)?;
     // Every replacement adopts the Sessions this window watches, so a
     // reconnect inside the grace keeps every claim instead of starting fresh.
     next.adopt_watched(current_watched(session));
@@ -44,9 +41,11 @@ fn build_replacement(
         // The subscribe's own refusal (a 401, say), never a vague failure; a
         // service too old for this client keeps its typed refusal.
         return Err(match next.refusal() {
-            Some(refusal @ TransportError::ServerTooOld { .. }) => refusal,
-            Some(refusal) => unavailable(refusal.to_string()),
-            None => unavailable("service event subscription unavailable".into()),
+            Some(refusal @ TransportError::ServerTooOld { .. }) => {
+                ReplacementError::TooOld(refusal)
+            }
+            Some(refusal) => ReplacementError::Subscribe(refusal),
+            None => ReplacementError::NoSubscription,
         });
     }
     if shared.load(Ordering::Acquire) != expected {
@@ -54,7 +53,7 @@ fn build_replacement(
     }
     let cancel = next
         .cancellation()
-        .map_err(|e| unavailable(e.to_string()))?;
+        .map_err(ReplacementError::Cancellation)?;
     Ok(Some(Built {
         rpc,
         stream: next,

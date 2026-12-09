@@ -12,6 +12,8 @@ struct State {
     allow_expired: bool,
     /// Operations whose next answer is dropped after the service applied it.
     dropped: Vec<Operation>,
+    /// Operations whose next request is refused with a 503, never applied.
+    refused: Vec<Operation>,
     calls: [usize; 17],
 }
 #[derive(Default)]
@@ -68,6 +70,23 @@ impl Gate {
             .iter()
             .position(|dropped| *dropped == operation);
         Ok(at.map(|at| state.dropped.remove(at)).is_some())
+    }
+    /// Refuse `operation`'s next request with a 503 before the service sees it.
+    pub fn refuse_next(&self, operation: Operation) -> Result {
+        self.state
+            .lock()
+            .map_err(|_| "gate lock")?
+            .refused
+            .push(operation);
+        Ok(())
+    }
+    pub fn refusing(&self, operation: Operation) -> Result<bool> {
+        let mut state = self.state.lock().map_err(|_| "gate lock")?;
+        let at = state
+            .refused
+            .iter()
+            .position(|refused| *refused == operation);
+        Ok(at.map(|at| state.refused.remove(at)).is_some())
     }
     pub fn permit_timed_out_answer(&self) -> Result {
         self.state.lock().map_err(|_| "gate lock")?.allow_expired = true;

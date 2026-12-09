@@ -227,10 +227,7 @@ impl Wire {
                 client,
             );
             if let Err(error) = result {
-                worker_updates.fail(crate::backend::Failure {
-                    message: error.to_string(),
-                    unattached: false,
-                });
+                worker_updates.fail(crate::backend::Failure::Ended(error));
             }
         });
         Ok(Self {
@@ -259,7 +256,7 @@ impl Wire {
         let began = tokio::time::Instant::now();
         while began.elapsed() < Duration::from_secs(10) {
             match self.backend.take_update() {
-                Some(update) => match update.map_err(|failure| failure.message)? {
+                Some(update) => match update? {
                     update if accept(&update) => return Ok(update),
                     _ => {}
                 },
@@ -436,7 +433,7 @@ fn shown(wire: &Wire, ui: &mut crate::ui::Ui, id: &SessionWireId) -> Result {
             return Err("the switch never showed".into());
         }
         match wire.backend.take_update() {
-            Some(update) => install(ui, update.map_err(|failure| failure.message)?),
+            Some(update) => install(ui, update?),
             None => std::thread::sleep(Duration::from_millis(2)),
         }
     }

@@ -25,7 +25,7 @@ use tokio::time::Instant;
 
 /// Why the protocol loop ended after its bridge opened.
 #[derive(Debug, thiserror::Error)]
-pub(super) enum DriverError {
+pub enum DriverError {
     #[error("{0}")]
     Handoff(#[from] super::publish::OccupiedHandoff),
     #[error("{0}")]
@@ -75,10 +75,7 @@ fn run(
     ui_wake: &SyncSender<()>,
 ) -> Result<(), Failure> {
     let bounds = BOUNDS;
-    let peer = Bridge::open(config.clone(), bounds, wake.clone()).map_err(|error| Failure {
-        message: error.to_string(),
-        unattached: true,
-    })?;
+    let peer = Bridge::open(config.clone(), bounds, wake.clone()).map_err(Failure::Unattached)?;
     serve(
         config,
         commands,
@@ -88,10 +85,7 @@ fn run(
         ui_wake,
         Client::new(peer, bounds),
     )
-    .map_err(|error| Failure {
-        message: error.to_string(),
-        unattached: false,
-    })
+    .map_err(Failure::Ended)
 }
 
 pub(super) fn serve(

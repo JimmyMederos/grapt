@@ -267,11 +267,11 @@ impl Picker {
     pub(crate) fn begin_delete(&mut self, id: SessionWireId) {
         self.edit = Some(Edit::Delete { id });
     }
-    pub(crate) fn poll_search_with(
+    pub(crate) fn poll_search_with<E>(
         &mut self,
         now: Duration,
-        send_search: impl FnOnce(String) -> Result<(), crate::backend::SendError>,
-    ) -> Result<(), crate::backend::SendError> {
+        send_search: impl FnOnce(String) -> Result<(), E>,
+    ) -> Result<(), E> {
         let Some(query) = self.search_due(now) else {
             return Ok(());
         };

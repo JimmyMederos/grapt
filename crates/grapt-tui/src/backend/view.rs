@@ -80,11 +80,22 @@ pub struct ConnectionUpdate {
     pub stream_gap: bool,
 }
 
-#[derive(Debug)]
-pub struct Failure {
-    pub message: String,
+/// Why the protocol loop ended. The status line renders it; the typed cause
+/// travels with it across the thread hand-off.
+#[derive(Debug, thiserror::Error)]
+pub enum Failure {
     /// Bridge initialization failed before any Session attachment could run.
-    pub unattached: bool,
+    #[error("{0}")]
+    Unattached(#[source] crate::bridge::OpenError),
+    #[error("{0}")]
+    Ended(#[source] super::DriverError),
+}
+
+impl Failure {
+    /// Whether no Session attachment ever ran, so a local exit is safe.
+    pub fn unattached(&self) -> bool {
+        matches!(self, Self::Unattached(_))
+    }
 }
 
 /// One command's result, with the command that started the work it settles.

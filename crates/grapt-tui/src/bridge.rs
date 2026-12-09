@@ -40,10 +40,27 @@ enum Delivery {
     Frame(FramePoll),
     // An ordered barrier in the event handoff, carrying the verified RPC peer
     // and the selection generation it was built for.
-    Replacement(Result<Box<Attachment>, TransportError>, u64),
+    Replacement(Result<Box<Attachment>, ReplacementError>, u64),
     /// A replacement abandoned because the selection moved during its
     /// handshake. It carries no attachment, so the backend only re-arms.
     Stale,
+}
+
+/// Why the reader built no replacement attachment. The backend renders it
+/// at the transport boundary; a service too old for this client keeps its
+/// own typed refusal.
+#[derive(Debug, thiserror::Error)]
+enum ReplacementError {
+    #[error("transport temporarily unavailable: {0}")]
+    Attach(#[source] crate::service::AttachError),
+    #[error("{0}")]
+    TooOld(#[source] TransportError),
+    #[error("transport temporarily unavailable: {0}")]
+    Subscribe(#[source] TransportError),
+    #[error("transport temporarily unavailable: service event subscription unavailable")]
+    NoSubscription,
+    #[error("transport temporarily unavailable: {0}")]
+    Cancellation(#[source] TransportError),
 }
 
 #[derive(Debug)]
@@ -579,9 +596,13 @@ impl Connection for Bridge {
                 // A service older than this client refuses every retry the
                 // same way, so it is refused like another product, never
                 // retried as an outage, and keeps its typed refusal.
-                let too_old = matches!(refusal, TransportError::ServerTooOld { .. });
-                if let TransportError::ServerTooOld { missing } = refusal {
-                    self.too_old = Some(missing);
+                let too_old = matches!(
+                    refusal,
+                    ReplacementError::TooOld(TransportError::ServerTooOld { .. })
+                );
+                if let ReplacementError::TooOld(TransportError::ServerTooOld { missing }) = &refusal
+                {
+                    self.too_old = Some(*missing);
                 }
                 self.observe(if too_old || unverified(&reason) {
                     Event::Unverified {
@@ -592,10 +613,9 @@ impl Connection for Bridge {
                         reason: reason.clone(),
                     }
                 });
-                return Err(if too_old {
-                    refusal
-                } else {
-                    TransportError::Unavailable { reason }
+                return Err(match refusal {
+                    ReplacementError::TooOld(refusal) if too_old => refusal,
+                    _ => TransportError::Unavailable { reason },
                 });
             }
         };
