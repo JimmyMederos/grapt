@@ -130,7 +130,9 @@ pub(super) async fn run_subagent(
     use crate::dogfood::subagent::ChildOutcome;
     let terminal = match &outcome {
         ChildOutcome::Answered(answer) => crate::dogfood::subagent::completed(&application, answer)
-            .unwrap_or_else(|error| grapt_session::subagent::SubagentTerminal::Failed { error }),
+            .unwrap_or_else(|error| grapt_session::subagent::SubagentTerminal::Failed {
+                error: error.to_string(),
+            }),
         unfinished => unfinished_terminal(unfinished),
     };
     let completed = matches!(
@@ -243,9 +245,9 @@ pub(super) enum DelegationError {
     #[error("{0}")]
     Input(#[from] ToolInputError),
     #[error("{0}")]
-    Admission(String),
+    Admission(#[source] crate::dogfood::subagent::ChildAdmissionError),
     #[error("{0}")]
-    Settlement(String),
+    Settlement(#[source] crate::dogfood::execution_types::SpawnSettlementWriteError),
     #[error("{0}")]
     ChildUnfinished(String),
 }

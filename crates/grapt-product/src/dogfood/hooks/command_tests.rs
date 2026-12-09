@@ -35,7 +35,7 @@ impl Fixture {
     }
 
     fn environment(&self) -> Result<Environment, String> {
-        Environment::for_hooks(&self.root, &self.root, &[])
+        Environment::for_hooks(&self.root, &self.root, &[]).map_err(String::from)
     }
 
     /// Resolve exactly the documented public JSONC declaration shape instead of

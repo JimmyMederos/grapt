@@ -306,7 +306,7 @@ impl LiveQuestion {
     async fn state(&self) -> Result<FormState, QuestionError> {
         let session = self.session.clone();
         let form = self.id.clone();
-        crate::dogfood::read_projection::try_on_inbox_writer(&self.producer.gateway, move |inbox| {
+        crate::dogfood::read_projection::on_inbox_writer(&self.producer.gateway, move |inbox| {
             form_by_id(inbox.store(), &session, &form)?
                 .map(|form| form.state)
                 .ok_or(QuestionError::Disappeared)
@@ -447,7 +447,7 @@ pub(in crate::dogfood) enum QuestionError {
     #[error("{0}")]
     Gateway(#[from] grapt_store::gateway::GatewayError),
     #[error("{0}")]
-    Writer(#[from] crate::dogfood::read_projection::InboxWriterError),
+    Writer(#[from] crate::dogfood::read_projection::InboxDispatchError),
     #[error("{0}")]
     Recovery(#[from] LostQuestionError),
 }

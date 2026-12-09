@@ -1,5 +1,5 @@
 //! Lifecycle cancellation stays on the exact execution entry.
-use super::{LiveActiveExecutions, StopReason};
+use super::{ActiveExecutionError, LiveActiveExecutions, StopReason};
 use grapt_types::{ExecutionId, SessionId};
 impl LiveActiveExecutions {
     pub(in crate::dogfood) fn shutdown_reason(
@@ -32,12 +32,12 @@ impl LiveActiveExecutions {
         session: &SessionId,
         execution: &ExecutionId,
         reason: StopReason,
-    ) -> Result<(), String> {
+    ) -> Result<(), ActiveExecutionError> {
         let mut active = self.lock();
         let entry = active
             .get_mut(session)
             .filter(|entry| &entry.execution == execution)
-            .ok_or("the active execution identity changed")?;
+            .ok_or(ActiveExecutionError::OwnerMissingOrChanged)?;
         if !*entry.cancel.borrow() {
             entry.shutdown = Some(reason);
         }

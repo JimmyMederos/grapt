@@ -73,15 +73,12 @@ pub(super) async fn run_list(
     let after = after.cloned();
     let (queued, _live) = tokio::sync::oneshot::channel::<()>();
     let cancellation = cancellation.clone();
-    crate::dogfood::read_projection::try_on_inbox_writer(
-        &application.inbox_gateway(),
-        move |inbox| {
-            if queued.is_closed() || cancellation.cancelled_by().is_some() {
-                return Err(AgentListError::Cancelled);
-            }
-            list_on(inbox.store(), &parent, after.as_ref())
-        },
-    )
+    crate::dogfood::read_projection::on_inbox_writer(&application.inbox_gateway(), move |inbox| {
+        if queued.is_closed() || cancellation.cancelled_by().is_some() {
+            return Err(AgentListError::Cancelled);
+        }
+        list_on(inbox.store(), &parent, after.as_ref())
+    })
     .await
 }
 
@@ -133,7 +130,7 @@ pub(super) enum AgentListError {
     #[error("{0}")]
     Input(#[from] ToolInputError),
     #[error("{0}")]
-    Writer(#[from] crate::dogfood::read_projection::InboxWriterError),
+    Writer(#[from] crate::dogfood::read_projection::InboxDispatchError),
     #[error("{0}")]
     Service(#[from] grapt_session::subagent::SubagentError),
     #[error("{0}")]

@@ -209,15 +209,15 @@ pub(super) enum AgentSpawnError {
     #[error("{0}")]
     Request(#[source] serde_json::Error),
     #[error("{0}")]
-    Custody(String),
+    Custody(#[source] crate::dogfood::subagent::SpawnCustodyError),
     #[error("{0}")]
-    Admission(String),
+    Admission(#[source] crate::dogfood::subagent::ChildAdmissionError),
     #[error("{0}")]
     ChildRecord(#[source] crate::dogfood::WriterRefusal),
     #[error("{0}")]
     ExecutionId(String),
     #[error("{0}")]
-    Settlement(String),
+    Settlement(#[source] crate::dogfood::subagent::SpawnCustodyError),
     #[error("{0}")]
     Json(#[source] serde_json::Error),
     #[error("the background child could not start: {0:?}")]

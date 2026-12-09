@@ -38,7 +38,7 @@ fn a_principal_other_than_this_account_is_refused() -> TestResult {
     let state = tempfile::tempdir()?;
     let refused = discover(state.path(), &other);
     assert!(
-        matches!(&refused, Err(IpcError::Endpoint(reason)) if reason.contains("not this process's account")),
+        matches!(&refused, Err(IpcError::Endpoint(reason)) if reason.to_string().contains("not this process's account")),
         "{refused:?}"
     );
     Ok(())

@@ -98,9 +98,9 @@ pub(super) enum AgentInterruptError {
     #[error("invalid child agent id: {0}")]
     InvalidChild(#[source] <SessionId as std::str::FromStr>::Err),
     #[error("{0}")]
-    Context(String),
+    Context(#[source] crate::dogfood::subagent::ChildControlError),
     #[error("{0}")]
-    Interrupt(String),
+    Interrupt(#[source] crate::dogfood::session_status::ActiveExecutionError),
     #[error("{0}")]
     Json(#[from] serde_json::Error),
 }

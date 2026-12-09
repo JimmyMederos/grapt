@@ -11,6 +11,10 @@ pub(crate) enum WriterRefusal {
     Gateway(GatewayError),
     /// The job ran and refused.
     Refused(String),
+    SessionCreate(Box<grapt_runtime::SessionPortError>),
+    SessionCreateBusy(Box<grapt_runtime::SessionPortError>),
+    CommittedSession(Box<super::session_info::CommittedSessionError>),
+    SessionRecord(Box<grapt_runtime::SessionPortError>),
 }
 
 impl WriterRefusal {
@@ -19,6 +23,7 @@ impl WriterRefusal {
         matches!(
             self,
             Self::Gateway(GatewayError::Busy | GatewayError::StorageStalled)
+                | Self::SessionCreateBusy(_)
         )
     }
 
@@ -41,7 +46,11 @@ impl WriterRefusal {
     pub(crate) fn context(self, context: impl FnOnce(String) -> String) -> Self {
         match self {
             Self::Refused(detail) => Self::Refused(context(detail)),
-            gateway => gateway,
+            unchanged @ (Self::Gateway(_)
+            | Self::SessionCreate(_)
+            | Self::SessionCreateBusy(_)
+            | Self::CommittedSession(_)
+            | Self::SessionRecord(_)) => unchanged,
         }
     }
 }
@@ -51,6 +60,9 @@ impl std::fmt::Display for WriterRefusal {
         match self {
             Self::Gateway(error) => error.fmt(formatter),
             Self::Refused(detail) => formatter.write_str(detail),
+            Self::SessionCreate(error) | Self::SessionRecord(error) => error.fmt(formatter),
+            Self::SessionCreateBusy(_) => GatewayError::Busy.fmt(formatter),
+            Self::CommittedSession(error) => error.fmt(formatter),
         }
     }
 }
@@ -60,6 +72,10 @@ impl std::error::Error for WriterRefusal {
         match self {
             Self::Gateway(error) => Some(error),
             Self::Refused(_) => None,
+            Self::SessionCreate(error)
+            | Self::SessionCreateBusy(error)
+            | Self::SessionRecord(error) => Some(error.as_ref()),
+            Self::CommittedSession(error) => Some(error.as_ref()),
         }
     }
 }
@@ -89,6 +105,14 @@ pub(crate) fn job_refusal(
     error: &(dyn std::error::Error + 'static),
     detail: String,
 ) -> WriterRefusal {
+    if job_is_busy(error) {
+        WriterRefusal::Gateway(GatewayError::Busy)
+    } else {
+        WriterRefusal::Refused(detail)
+    }
+}
+
+pub(super) fn job_is_busy(error: &(dyn std::error::Error + 'static)) -> bool {
     let mut cause = Some(error);
     while let Some(current) = cause {
         let locked = current
@@ -101,11 +125,11 @@ pub(crate) fn job_refusal(
                 )
             });
         if locked {
-            return WriterRefusal::Gateway(GatewayError::Busy);
+            return true;
         }
         cause = current.source();
     }
-    WriterRefusal::Refused(detail)
+    false
 }
 
 /// A gateway refusal at a session-lookup route.

@@ -649,7 +649,7 @@ pub(super) enum HostError {
     #[error("{0}")]
     Selection(String),
     #[error("{0}")]
-    Interrupt(String),
+    Interrupt(#[source] crate::dogfood::session_status::ActiveExecutionError),
     #[error("Agent not found: {0}")]
     AgentMissing(String),
     #[error("Provider not found: {0}")]

@@ -6,7 +6,10 @@ use grapt_types::{
 };
 
 use super::path_text;
-use crate::dogfood::legacy_names::{is_project_directory, PROJECT_DIRECTORIES};
+use crate::dogfood::{
+    authority_path::{relative_checked, RelativePathError},
+    legacy_names::{is_project_directory, PROJECT_DIRECTORIES},
+};
 
 pub(super) fn filesystem_capability(
     class: EffectClass,
@@ -86,7 +89,7 @@ pub(super) fn resolve_existing(
             requested: requested.to_owned(),
             source,
         })?;
-    let relative = crate::dogfood::authority_path::relative_identity(root, &target)?;
+    let relative = relative_checked(root, &target)?;
     // A profile contains credentials as well as executable configuration.
     // Unlike instruction files, it is not a model-readable surface. Check
     // every component so nested profiles and canonical aliases agree.
@@ -144,8 +147,8 @@ pub(in crate::dogfood) enum PathError {
         #[source]
         source: std::io::Error,
     },
-    #[error("{0}")]
-    Relative(#[from] crate::dogfood::authority_path::RelativeError),
+    #[error("{}", relative_detail(.0))]
+    Relative(#[from] RelativePathError),
     #[error("tool path names protected control metadata")]
     ProtectedMetadata,
     #[cfg(windows)]
@@ -154,4 +157,14 @@ pub(in crate::dogfood) enum PathError {
     #[cfg(windows)]
     #[error("tool path contains an ambiguous Windows filename or namespace")]
     AmbiguousWindowsPath,
+}
+
+fn relative_detail(error: &RelativePathError) -> &dyn std::fmt::Display {
+    match error {
+        RelativePathError::Outside => &"tool path resolves outside the project root",
+        #[cfg(windows)]
+        RelativePathError::WorkspaceIdentity(_)
+        | RelativePathError::TargetIdentity(_)
+        | RelativePathError::AliasWithoutSuffix(_) => error,
+    }
 }

@@ -17,6 +17,30 @@ use crate::dogfood::execution_types::{
     SpawnCloseError, SpawnSettlementError, SpawnSettlementWriteError,
 };
 
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum SpawnCustodyError {
+    #[error("the spawn owner has shut down")]
+    Shutdown,
+    #[error("spawn cleanup capacity is unavailable; retry after another spawn ends")]
+    Capacity,
+    #[error("spawn preparation owner closed")]
+    PreparationClosed(#[source] oneshot::error::RecvError),
+    #[error("{0}")]
+    Preparation(#[from] super::admission::ChildAdmissionError),
+    #[error("failed spawn has no admission")]
+    MissingAdmission,
+    #[error("spawn settlement owner closed")]
+    SettlementClosed(#[source] oneshot::error::RecvError),
+    #[error("{0}")]
+    Settlement(#[from] SpawnSettlementError),
+}
+
+impl From<SpawnCustodyError> for String {
+    fn from(error: SpawnCustodyError) -> Self {
+        error.to_string()
+    }
+}
+
 /// Bounds unsettled spawns and joins them after shutdown has drained the
 /// prompt tasks that hold their tool-side handles.
 pub(in crate::dogfood) struct SpawnCustody {
@@ -35,9 +59,9 @@ impl SpawnCustody {
     async fn start(
         &self,
         work: impl std::future::Future<Output = Result<(), SpawnSettlementError>> + Send + 'static,
-    ) -> Result<(), String> {
+    ) -> Result<(), SpawnCustodyError> {
         let mut held = self.tasks.lock().await;
-        let tasks = held.as_mut().ok_or("the spawn owner has shut down")?;
+        let tasks = held.as_mut().ok_or(SpawnCustodyError::Shutdown)?;
         while let Some(outcome) = tasks.try_join_next() {
             if let Err(error) = outcome
                 .map_err(SpawnCloseError::Join)
@@ -47,9 +71,7 @@ impl SpawnCustody {
             }
         }
         if tasks.len() >= crate::dogfood::wake_custody::MAX_ACTIVE_EXECUTIONS {
-            return Err(
-                "spawn cleanup capacity is unavailable; retry after another spawn ends".into(),
-            );
+            return Err(SpawnCustodyError::Capacity);
         }
         tasks.spawn(work);
         Ok(())
@@ -80,7 +102,7 @@ enum Disposition {
     SubmissionFailed {
         operation: SubagentOperationId,
         terminal: SubagentTerminal,
-        receipt: oneshot::Sender<Result<(), String>>,
+        receipt: oneshot::Sender<Result<(), SpawnSettlementError>>,
     },
 }
 
@@ -96,7 +118,7 @@ impl SettleOnDrop {
         parent: SessionId,
         options: ChildOptions,
         worktree: bool,
-    ) -> Result<(Self, ChildOptions), String> {
+    ) -> Result<(Self, ChildOptions), SpawnCustodyError> {
         let (prepared, placement) = oneshot::channel();
         let (decision, disposition) = oneshot::channel();
         let handle = Self {
@@ -132,7 +154,7 @@ impl SettleOnDrop {
             .await?;
         let options = placement
             .await
-            .map_err(|_| "spawn preparation owner closed")??;
+            .map_err(SpawnCustodyError::PreparationClosed)??;
         Ok((handle, options))
     }
 
@@ -143,18 +165,20 @@ impl SettleOnDrop {
     pub(in crate::dogfood) async fn fail(
         mut self,
         terminal: SubagentTerminal,
-    ) -> Result<(), String> {
+    ) -> Result<(), SpawnCustodyError> {
         let operation = self
             .operation
             .take()
-            .ok_or("failed spawn has no admission")?;
+            .ok_or(SpawnCustodyError::MissingAdmission)?;
         let (receipt, settled) = oneshot::channel();
         self.send(Disposition::SubmissionFailed {
             operation,
             terminal,
             receipt,
         });
-        settled.await.map_err(|_| "spawn settlement owner closed")?
+        Ok(settled
+            .await
+            .map_err(SpawnCustodyError::SettlementClosed)??)
     }
 
     pub(in crate::dogfood) fn release(mut self) {
@@ -214,7 +238,7 @@ async fn settle(
     application: &ServerApplication,
     operation: &SubagentOperationId,
     terminal: SubagentTerminal,
-    mut receipt: Option<oneshot::Sender<Result<(), String>>>,
+    mut receipt: Option<oneshot::Sender<Result<(), SpawnSettlementError>>>,
     mut closing: watch::Receiver<bool>,
 ) -> Result<bool, SpawnSettlementError> {
     let submission_failed = receipt.is_some();
@@ -242,7 +266,9 @@ async fn settle(
             Ok(CasOutcome::NotLive) => {
                 let error = SpawnSettlementError::ChildDisappeared(operation.clone());
                 if let Some(receipt) = receipt.take() {
-                    let _ = receipt.send(Err(error.to_string()));
+                    let _ = receipt.send(Err(SpawnSettlementError::ChildDisappeared(
+                        operation.clone(),
+                    )));
                 }
                 return Err(error);
             }
@@ -260,14 +286,16 @@ async fn settle(
                     operation: operation.clone(),
                     source,
                 };
-                if let Some(receipt) = receipt.take() {
-                    let _ = receipt.send(Err(error.to_string()));
-                }
+                // A receipt is consumed on the first outcome, before any final retry.
                 if final_attempt {
                     return Err(error);
                 }
-                if !reported {
-                    crate::diagnostics::report(error.to_string());
+                let diagnostic = (!reported).then(|| error.to_string());
+                if let Some(receipt) = receipt.take() {
+                    let _ = receipt.send(Err(error));
+                }
+                if let Some(detail) = diagnostic {
+                    crate::diagnostics::report(detail);
                     reported = true;
                 }
                 final_attempt = *closing.borrow();

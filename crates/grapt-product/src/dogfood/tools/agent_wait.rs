@@ -3,7 +3,9 @@
 // Modified by Grapt: durable result checks and bounded advisory activity.
 
 use super::*;
-use crate::dogfood::writer_observation::{Observation, ObservationLimit, Stop};
+use crate::dogfood::writer_observation::{
+    Observation, ObservationLimit, Stop, WriterObservationError,
+};
 
 pub(super) const WAIT_AGENT_TOOL: &str = "wait_agent";
 pub(super) const WAIT_AGENT_DESCRIPTION: &str = "Wait for mail, input or timeout_ms (default 30000, range 1000–60000). Results/messages arrive automatically.";
@@ -90,7 +92,7 @@ fn observe(
     inbox: &mut grapt_session::inbox::LentInbox<'_>,
     parent: &SessionId,
     cancelled: &dyn Fn() -> bool,
-) -> Result<Option<&'static str>, AgentWaitError> {
+) -> Result<Option<&'static str>, MailObservationError> {
     match crate::dogfood::agent_mail::reconcile_on(inbox.store_mut(), parent, cancelled)? {
         Some(true) => return Ok(Some("Wait completed.")),
         None => return Ok(None),
@@ -99,7 +101,7 @@ fn observe(
     inbox
         .pending_inputs(parent)
         .map(|inputs| (!inputs.is_empty()).then_some("Wait interrupted by new input."))
-        .map_err(AgentWaitError::PendingInput)
+        .map_err(MailObservationError::PendingInput)
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -113,13 +115,17 @@ pub(in crate::dogfood) enum AgentWaitError {
     #[error("agent activity is unavailable")]
     Activity(#[source] tokio::sync::watch::error::RecvError),
     #[error("{0}")]
-    Observation(#[from] crate::dogfood::writer_observation::WriterObservationError),
+    Observation(#[from] WriterObservationError<MailObservationError>),
+    #[error("{0}")]
+    Json(#[from] serde_json::Error),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum MailObservationError {
     #[error("{0}")]
     Reconcile(#[from] crate::dogfood::agent_mail::MailReconcileError),
     #[error("{0}")]
     PendingInput(#[from] grapt_session::inbox::InboxError),
-    #[error("{0}")]
-    Json(#[from] serde_json::Error),
 }
 
 #[cfg(test)]

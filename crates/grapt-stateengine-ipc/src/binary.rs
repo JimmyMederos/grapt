@@ -34,8 +34,10 @@ pub(crate) fn sha256_opened(
     path: &Path,
     max_bytes: u64,
 ) -> Result<(Sha256Hex, std::fs::File), IpcError> {
-    let unreadable =
-        |error: std::io::Error| IpcError::Binary(format!("{}: {error}", path.display()));
+    let unreadable = |source| IpcError::BinaryAccess {
+        operation: path.display().to_string(),
+        source,
+    };
     let file = std::fs::File::open(path).map_err(unreadable)?;
     let metadata = file.metadata().map_err(unreadable)?;
     if !metadata.is_file() {
@@ -55,7 +57,10 @@ pub(crate) fn sha256_read(
     label: &str,
     max_bytes: u64,
 ) -> Result<Sha256Hex, IpcError> {
-    let unreadable = |error: std::io::Error| IpcError::Binary(format!("{label}: {error}"));
+    let unreadable = |source| IpcError::BinaryAccess {
+        operation: label.to_owned(),
+        source,
+    };
     let mut context = ring::digest::Context::new(&ring::digest::SHA256);
     let mut buffer = vec![0; CHUNK_BYTES];
     let mut total: u64 = 0;
