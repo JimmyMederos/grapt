@@ -131,7 +131,7 @@ fn ready_store_serves_registers_probes_drains_and_releases() {
         };
     let (mut child, ready) = await_positive_ready(child, &root);
     assert_eq!(
-        ready["schema"], "secode.product.ready.v2",
+        ready["schema"], "grapt.product.ready.v2",
         "ready receipt schema drifted"
     );
     assert_eq!(ready["operation"], "serve", "ready receipt verb drifted");

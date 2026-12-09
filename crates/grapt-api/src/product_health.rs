@@ -13,10 +13,15 @@ use crate::{
 };
 
 pub const PRODUCT_HEALTH_PATH: &str = "/api/health";
-// StateEngine reads both receipts and requires these spellings. They change
-// only after StateEngine accepts both, in one coordinated step.
-pub const PRODUCT_HEALTH_SCHEMA: &str = "secode.api.health.v1"; // grapt-rename: keep
-pub const PRODUCT_READY_SCHEMA: &str = "secode.product.ready.v2"; // grapt-rename: keep
+use grapt_types::service::accepts_product_health_schema;
+pub use grapt_types::service::PRODUCT_HEALTH_SCHEMA;
+
+pub const PRODUCT_READY_SCHEMA: &str = "grapt.product.ready.v2";
+const LEGACY_PRODUCT_READY_SCHEMA: &str = "secode.product.ready.v2"; // grapt-rename: keep
+
+pub fn accepts_product_ready_schema(schema: &str) -> bool {
+    matches!(schema, PRODUCT_READY_SCHEMA | LEGACY_PRODUCT_READY_SCHEMA)
+}
 pub const MAX_PRODUCT_HEALTH_FIELD_BYTES: usize = 1_024;
 pub const MAX_PRODUCT_HEALTH_BODY_BYTES: usize = 4_096;
 
@@ -85,6 +90,16 @@ impl ProductHealth {
         }
         let _encoded = health.encoded()?;
         Ok(health)
+    }
+
+    /// Check the full identity while accepting either spelling of the health schema.
+    pub fn matches_identity(&self, other: &Self) -> bool {
+        accepts_product_health_schema(&self.schema)
+            && accepts_product_health_schema(&other.schema)
+            && self.pid == other.pid
+            && self.build == other.build
+            && self.environment == other.environment
+            && self.service_instance == other.service_instance
     }
 
     pub fn encoded(&self) -> Result<String, ProductHealthError> {
@@ -243,7 +258,7 @@ mod tests {
         );
         let encoded = admitted(health.encoded(), "health encoding");
         let json: serde_json::Value = admitted(serde_json::from_str(&encoded), "health JSON");
-        assert_eq!(json["schema"], "secode.api.health.v1");
+        assert_eq!(json["schema"], "grapt.api.health.v1");
         assert_eq!(json["pid"], 41);
         assert!(json["pid"].is_number(), "pid must remain numeric");
 

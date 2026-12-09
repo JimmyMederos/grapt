@@ -142,7 +142,7 @@
       "test_target": "integration",
       "test": "authenticated_health_probe::mismatched_schema_refuses_attribution",
       "file": "crates/grapt-service/src/authenticated_health_probe.rs",
-      "old": "health.schema != HEALTH_SCHEMA",
+      "old": "!accepts_product_health_schema(&health.schema)",
       "new": "false",
       "red": "mismatched_schema_refuses_attribution"
     },

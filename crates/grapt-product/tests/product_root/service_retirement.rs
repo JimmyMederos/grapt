@@ -57,7 +57,15 @@ fn retirement_authenticates_fences_ownership_and_observes_a_lost_response() -> T
         ServiceRegistrationVersion::new("0.1.0").ok_or("version")?,
         Timestamp::from_millis(0),
     )?;
-    let bytes = record.encode();
+    let legacy_bytes = record.encode();
+    let bytes = String::from_utf8(legacy_bytes.clone())?
+        .replacen(
+            "secode-service/registration/1", // grapt-rename: keep
+            "grapt-service/registration/1",
+            1,
+        )
+        .into_bytes();
+    assert_ne!(bytes, legacy_bytes);
     let ready = serde_json::to_vec(&serde_json::json!({
         "schema":"secode.product.ready.v2", "operation":"serve", "service_slot":"product",
         "service_instance":"predecessor", "environment":"fixture-environment", "service_generation":7,
@@ -70,6 +78,8 @@ fn retirement_authenticates_fences_ownership_and_observes_a_lost_response() -> T
 
     let refused = retire(&root, b"operator:incorrect-secret\n")?;
     assert!(!refused.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&refused.stdout)?;
+    assert_eq!(report["schema"], "grapt.product.service-retirement.v1");
     assert!(!String::from_utf8_lossy(&refused.stdout).contains("incorrect-secret"));
     assert_eq!(std::fs::read(root.join("registration"))?, bytes);
     assert_eq!(std::fs::read(root.join("serve-ready.json"))?, ready);
@@ -82,6 +92,17 @@ fn retirement_authenticates_fences_ownership_and_observes_a_lost_response() -> T
     assert_eq!(std::fs::read(root.join("registration"))?, bytes);
     assert_eq!(std::fs::read(root.join("serve-ready.json"))?, ready);
     drop(election);
+
+    // The same decoded owner under the other header still differs byte for byte.
+    std::fs::write(root.join("registration"), &legacy_bytes)?;
+    let refused = retire(&root, b"operator:synthetic-secret\n")?;
+    assert!(!refused.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&refused.stdout)?;
+    assert!(report["reason"]
+        .as_str()
+        .is_some_and(|reason| reason.contains("registration changed")));
+    assert_eq!(std::fs::read(root.join("registration"))?, legacy_bytes);
+    assert_eq!(std::fs::read(root.join("serve-ready.json"))?, ready);
 
     let successor = RegistrationRecord::new(
         OwnerReceipt::new(
@@ -121,6 +142,7 @@ fn retirement_authenticates_fences_ownership_and_observes_a_lost_response() -> T
         String::from_utf8_lossy(&released.stdout)
     );
     let report: serde_json::Value = serde_json::from_slice(&released.stdout)?;
+    assert_eq!(report["schema"], "grapt.product.service-retirement.v1");
     assert_eq!(report["outcome"], "released");
     assert_eq!(report["registration_released"], true);
     assert!(!root.join("registration").try_exists()?);

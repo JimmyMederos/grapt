@@ -57,7 +57,7 @@ BUILD_SCHEMAS = {
     "secode.daily-use.candidate-build.v1",
 }
 
-MANIFEST_SCHEMA = "secode.release.package.v1"
+MANIFEST_SCHEMA = "grapt.release.package.v1"
 
 #: The three compatibility aliases, alias -> target, before the target suffix.
 #:

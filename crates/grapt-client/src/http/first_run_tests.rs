@@ -224,6 +224,27 @@ fn frc_live_product_remains_recoverable_after_an_advisory_stream_close() -> Resu
 }
 
 #[test]
+fn legacy_health_names_the_same_product_over_http() -> Result<(), Box<dyn std::error::Error>> {
+    let expected = grapt_api::ProductHealth::new(12345, "fixture", "local", "terminal")?;
+    for (schema, accepted) in [
+        ("secode.api.health.v1", true), // grapt-rename: keep
+        ("grapt.api.health.v1", true),
+        ("grapt.api.health.v2", false),
+    ] {
+        let mut observed = expected.clone();
+        observed.schema = schema.to_owned();
+        let body = observed.encoded()?;
+        let peer = Peer::health(body.clone(), body.len())?;
+        let credential = BasicCredential::new("fixture", "DUMMY_AUTHENTICATION")?;
+        let connection = HttpConnection::attach(peer.address, credential, Bounds::PRODUCTION);
+        let attribution = connection.verify_product(&expected);
+        peer.settle()?;
+        assert_eq!(attribution.is_ok(), accepted, "{schema}: {attribution:?}");
+    }
+    Ok(())
+}
+
+#[test]
 fn frc_truncated_health_response_cannot_attest_a_product() -> Result<(), String> {
     let expected = grapt_api::ProductHealth::new(12345, "frc-build", "local", "terminal")
         .map_err(|error| error.to_string())?;
