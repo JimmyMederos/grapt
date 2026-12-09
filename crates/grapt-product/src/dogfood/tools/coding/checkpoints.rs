@@ -1,5 +1,7 @@
 //! Per-prompt file capture and undo through the existing checkpoint owner.
 mod attribution;
+mod error;
+use error::FileUndoError;
 mod manifest;
 mod observer;
 mod origin;
@@ -39,17 +41,16 @@ pub(in crate::dogfood::tools) struct FileContext<'a> {
 /// storing before-images, recording a patch receipt, or opening a disk journal.
 /// Ephemeral callers cannot offer file undo, even during the current process.
 pub(in crate::dogfood::tools) fn without_undo(output: Vec<u8>) -> Result<Vec<u8>, EffectFailure> {
-    let annotate = || -> Result<Vec<u8>, String> {
-        let mut value: serde_json::Value =
-            serde_json::from_slice(&output).map_err(|error| error.to_string())?;
+    let annotate = || -> Result<Vec<u8>, FileUndoError> {
+        let mut value: serde_json::Value = serde_json::from_slice(&output)?;
         value
             .as_object_mut()
-            .ok_or("file effect output is not an object")?
+            .ok_or(FileUndoError::OutputNotObject)?
             .insert(
                 "undoUnavailable".into(),
                 "ephemeral session: automatic checkpoints and file undo are disabled".into(),
             );
-        serde_json::to_vec(&value).map_err(|error| error.to_string())
+        serde_json::to_vec(&value).map_err(FileUndoError::from)
     };
     annotate().map_err(|error| {
         EffectFailure::new(
@@ -93,7 +94,7 @@ async fn run_planned(
     planned: &patch::PlannedSteps,
     effect: impl FnOnce(
         Option<&std::collections::BTreeMap<std::path::PathBuf, u32>>,
-    ) -> Result<patch::FileExecution, String>,
+    ) -> Result<patch::FileExecution, patch::PatchError>,
 ) -> Result<Vec<u8>, EffectFailure> {
     let publication = reserve_publication().await?;
     let captured = capture(&context, root, planned)?;
@@ -155,7 +156,7 @@ async fn run_planned_formatted(
     planned: &patch::PlannedSteps,
     effect: impl FnOnce(
         Option<&std::collections::BTreeMap<std::path::PathBuf, u32>>,
-    ) -> Result<patch::FileExecution, String>,
+    ) -> Result<patch::FileExecution, patch::PatchError>,
     formatter: super::super::formatting::Context<'_>,
     diagnostics: super::super::diagnostics::Context<'_>,
 ) -> Result<Vec<u8>, EffectFailure> {
@@ -216,7 +217,7 @@ type Capture = Result<
         origin::Origin,
         std::collections::BTreeMap<std::path::PathBuf, u32>,
     ),
-    String,
+    FileUndoError,
 >;
 
 fn capture(
@@ -236,7 +237,7 @@ fn capture(
     })?;
     // All postimages were derived before capture, never sampled after effects.
     let paths = planned.paths();
-    let captured = (|| -> Result<_, String> {
+    let captured = (|| -> Result<_, FileUndoError> {
         let workspace = Workspace::open(
             context.service,
             root,
@@ -247,7 +248,7 @@ fn capture(
         let (reference, origin) = workspace.capture(context.input, &paths)?;
         let before = manifest::load(context.artifacts, reference.checkpoint())?;
         if !before.files.iter().map(|file| &file.path).eq(&paths) {
-            return Err("file checkpoint selected different paths".into());
+            return Err(FileUndoError::CapturePathMismatch);
         }
         let after = postcondition(
             context.artifacts,
@@ -268,7 +269,7 @@ fn capture(
         if (manifest::encoded(&target)?.len() as u64).saturating_add(reserve)
             > manifest::MAX_MANIFEST_BYTES
         {
-            return Err("file undo target exceeds its manifest byte bound".into());
+            return Err(FileUndoError::RestoreManifestBound);
         }
         let maximum = attribution::AppliedPatch {
             input: context.input.clone(),
@@ -279,13 +280,10 @@ fn capture(
             complete: true,
             unavailable: None,
         };
-        if (serde_json::to_vec(&maximum.encode()?)
-            .map_err(|error| error.to_string())?
-            .len() as u64)
-            .saturating_add(1)
+        if (serde_json::to_vec(&maximum.encode()?)?.len() as u64).saturating_add(1)
             > grapt_store::event::session_patch::MAX_RECEIPT_BYTES
         {
-            return Err("original file receipt exceeds its byte bound".into());
+            return Err(FileUndoError::OriginalReceiptBound);
         }
         // Recheck the complete capture immediately before entering the effect.
         for file in &before.files {
@@ -293,7 +291,7 @@ fn capture(
             if current.as_ref().map(|(bytes, _)| manifest::hash(bytes)) != file.hash
                 || current.as_ref().map_or(0, |(_, mode)| *mode) != file.mode
             {
-                return Err("files changed during automatic file capture".into());
+                return Err(FileUndoError::AutomaticCaptureChanged);
             }
         }
         let modes = before
@@ -320,7 +318,7 @@ async fn finish(
         let after = if complete {
             after
         } else if execution.uncertain {
-            return Err("a failed step created a file whose bytes are uncertain".into());
+            return Err(FileUndoError::PartialCreateUncertain);
         } else {
             postcondition(
                 context.artifacts,
@@ -381,8 +379,8 @@ async fn finish(
     }
 }
 
-fn bounded_reason(reason: &str) -> String {
-    reason.chars().take(256).collect()
+fn bounded_reason(reason: &FileUndoError) -> String {
+    reason.to_string().chars().take(256).collect()
 }
 
 /// The capture's files with each planned postimage; untouched files keep
@@ -391,7 +389,7 @@ fn postcondition(
     artifacts: &FilesystemArtifactStore,
     before: &manifest::Manifest,
     images: &std::collections::BTreeMap<&Path, Option<&[u8]>>,
-) -> Result<manifest::Manifest, String> {
+) -> Result<manifest::Manifest, FileUndoError> {
     let mut after = before.clone();
     for file in &mut after.files {
         match images.get(file.path.as_path()) {

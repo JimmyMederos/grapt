@@ -135,9 +135,15 @@ fn a_failed_replacement_leaves_the_original_and_no_temporary_file() -> Result<()
         std::fs::read(staged.temp()).map_err(|error| error.to_string())?,
         b"new"
     );
-    let refused = staged.commit(&|| Ok(())).err().unwrap_or_default();
+    let refused = staged
+        .commit(&|| Ok(()))
+        .err()
+        .ok_or("rename unexpectedly succeeded")?;
+    assert!(std::error::Error::source(&refused).is_some_and(|source| source.is::<std::io::Error>()));
     assert!(
-        refused.contains("write replacement failed; original retained"),
+        refused
+            .to_string()
+            .contains("write replacement failed; original retained"),
         "{refused}"
     );
     assert!(
@@ -279,8 +285,10 @@ fn a_target_changed_while_the_replacement_is_staged_is_refused() -> Result<(), S
                     .map_err(|error| error.to_string())?;
             }
         }
-        let refused = staged.commit(&|| {
-            super::super::overwrite_still_approved(root, "staged.txt", &target, &before).map(drop)
+        let refused = staged.commit_checked(|| {
+            super::super::overwrite_still_approved(root, "staged.txt", &target, &before)
+                .map(drop)
+                .map_err(String::from)
         });
         assert!(
             refused.is_err(),

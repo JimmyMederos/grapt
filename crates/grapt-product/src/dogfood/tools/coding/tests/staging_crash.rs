@@ -77,7 +77,9 @@ fn file01_a_killed_stage_does_not_block_the_same_patch() -> Result<(), String> {
         .err()
         .ok_or("active stage was reclaimed")?;
     assert!(
-        refusal.contains("another writer owns this stage"),
+        refusal
+            .to_string()
+            .contains("another writer owns this stage"),
         "{refusal}"
     );
     assert!(

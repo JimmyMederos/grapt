@@ -374,7 +374,8 @@ fn nt_patch_partial_failure_reports_applied_and_retry_refuses() -> Result<(), St
     };
     let failure = patch::fail_after_first_for_test(root, &input)
         .err()
-        .ok_or("injected failure returned success")?;
+        .ok_or("injected failure returned success")?
+        .to_string();
     assert!(
         failure.contains("partial failure")
             && failure.contains("first")
@@ -419,7 +420,8 @@ fn nt_patch_rechecks_source_after_permission_window() -> Result<(), String> {
         .map_err(|error| error.to_string())?;
     let failure = patch::run(root, &plan, &input)
         .err()
-        .ok_or("stale approval unexpectedly applied")?;
+        .ok_or("stale approval unexpectedly applied")?
+        .to_string();
     assert!(failure.contains("stale source hash"), "{failure}");
     assert!(
         !root.join("new.rs").exists(),

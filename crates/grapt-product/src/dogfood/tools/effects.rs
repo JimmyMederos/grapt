@@ -72,7 +72,7 @@ pub(super) fn run_edit(
     expected: &Path,
     input: &BoundedToolInput,
 ) -> Result<Vec<u8>, String> {
-    prepare_edit(root, expected, input)?.run(root, None)?.output
+    Ok(prepare_edit(root, expected, input)?.run_bytes(root)?)
 }
 
 pub(super) fn prepare_edit(

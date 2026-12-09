@@ -299,7 +299,11 @@ fn diagnostics_distinguish_current_unversioned_clean_silent_and_invalid() -> Tes
         if matches!(mode, "silent" | "invalid") {
             assert_eq!(observation["status"], "unavailable", "{output}");
             let reason = observation["reason"].as_str().ok_or("reason absent")?;
-            assert!(!reason.is_empty());
+            if mode == "invalid" {
+                assert_eq!(reason, "LSP diagnostic range ends before it starts");
+            } else {
+                assert!(!reason.is_empty());
+            }
             continue;
         }
         let witness = if large {

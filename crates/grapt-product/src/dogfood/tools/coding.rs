@@ -12,7 +12,7 @@ use std::path::{Component, Path, PathBuf};
 
 use super::*;
 pub(super) use crate::tools_local::filesystem::read_bounded;
-use crate::tools_local::filesystem::{is_link, reject_links, walk_without_links};
+use crate::tools_local::filesystem::{is_link, reject_links};
 use crate::tools_local::read_lines as source_pages;
 use crate::tools_local::search as discovery;
 use crate::tools_local::search::{OUTPUT_BYTES, PATH_BYTES, RESULT_LIMIT};
@@ -141,18 +141,20 @@ pub(super) fn prepare(
     input: &BoundedToolInput,
 ) -> Result<PreparedEffect, String> {
     if tool == APPLY_PATCH_TOOL {
-        return patch::apply_patch::prepare(root, input);
+        return patch::apply_patch::prepare(root, input)
+            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string());
     }
     if tool == PATCH_TOOL {
-        return patch::prepare(root, input);
+        return patch::prepare(root, input).map_err(|error| error.to_string());
     }
     let (target, path, write) = match tool {
         WRITE_TOOL => {
             let args: WriteArguments = decode_input(input)?;
-            match write_target(root, args.path.as_str())? {
+            match write_target(root, args.path.as_str()).map_err(|error| error.to_string())? {
                 WriteTarget::New(path) => (CodingTarget::Write(path.clone()), path, true),
                 WriteTarget::Existing(path) => {
-                    let (before, _) = snapshot(&path)?;
+                    let (before, _) = snapshot(&path).map_err(|error| error.to_string())?;
                     (
                         CodingTarget::Overwrite {
                             path: path.clone(),
@@ -199,7 +201,7 @@ pub(super) fn prepare(
             let args: ReadLinesArguments = decode_input(input)?;
             let path = match exploration::read_target(root, args.path.as_str()) {
                 Ok(path) => path,
-                Err(error) => return prepare_missing(root, args.path.as_str(), error),
+                Err(error) => return prepare_missing(root, args.path.as_str(), error.to_string()),
             };
             (CodingTarget::ReadLines(path.clone()), path, false)
         }
@@ -252,11 +254,11 @@ pub(super) fn run(
     input: &BoundedToolInput,
 ) -> Result<Vec<u8>, String> {
     match target {
-        CodingTarget::MissingRead { requested, parent } => missing::run(root, requested, parent),
+        CodingTarget::MissingRead { requested, parent } => {
+            missing::run(root, requested, parent).map_err(|error| error.to_string())
+        }
         CodingTarget::Write(_) | CodingTarget::Overwrite { .. } => {
-            file_effects::prepare_write(root, target, input)?
-                .run(root, None)?
-                .output
+            Ok(file_effects::prepare_write(root, target, input)?.run_bytes(root)?)
         }
         CodingTarget::Glob(expected) => {
             let args: GlobArguments = decode_input(input)?;
@@ -296,7 +298,8 @@ pub(super) fn run(
         }
         CodingTarget::ReadLines(expected) => {
             let args: ReadLinesArguments = decode_input(input)?;
-            let path = exploration::read_target(root, args.path.as_str())?;
+            let path = exploration::read_target(root, args.path.as_str())
+                .map_err(|error| error.to_string())?;
             if path != *expected {
                 return Err("read_lines target changed after authorization".into());
             }
@@ -308,6 +311,7 @@ pub(super) fn run(
                 args.line_count.map_or(400, BoundedU64::get),
                 args.structured.unwrap_or(false),
             )
+            .map_err(|error| error.to_string())
         }
         CodingTarget::List(expected) => {
             let args: ListArguments = decode_input(input)?;
@@ -322,7 +326,9 @@ pub(super) fn run(
                 args.include_ignored.unwrap_or(false),
             )
         }
-        CodingTarget::Patch(plan) => patch::run(root, plan, input),
+        CodingTarget::Patch(plan) => {
+            patch::run(root, plan, input).map_err(|error| error.to_string())
+        }
     }
 }
 
@@ -425,20 +431,15 @@ pub(super) struct FileSnapshot {
 }
 
 /// The file's bytes, bounded like edit, and the snapshot they make.
-fn snapshot(path: &Path) -> Result<(FileSnapshot, Vec<u8>), String> {
+fn snapshot(path: &Path) -> Result<(FileSnapshot, Vec<u8>), WriteError> {
     // A read-only file is refused rather than replaced: edit cannot write it
     // either, and a rename would otherwise bypass its protection on Unix.
-    let metadata = std::fs::metadata(path)
-        .map_err(|error| format!("write target metadata unreadable: {error}"))?;
+    let metadata = std::fs::metadata(path).map_err(WriteError::Metadata)?;
     if metadata.permissions().readonly() {
-        return Err(format!(
-            "write refuses read-only {}; make it writable first if replacing it is intended",
-            path_text(path)
-        ));
+        return Err(WriteError::ReadOnly(path_text(path)));
     }
-    let bytes = read_bounded(path, FILE_EFFECT_MAX_BYTES).map_err(|error| {
-        format!("write overwrite target is unavailable or over the 1 MiB bound: {error}")
-    })?;
+    let bytes = crate::tools_local::filesystem::read_bounded_typed(path, FILE_EFFECT_MAX_BYTES)
+        .map_err(WriteError::SnapshotRead)?;
     let snapshot = FileSnapshot {
         len: bytes.len() as u64,
         sha256: ring::digest::digest(&ring::digest::SHA256, &bytes)
@@ -455,44 +456,42 @@ fn overwrite_still_approved(
     requested: &str,
     path: &Path,
     before: &FileSnapshot,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, WriteError> {
     match write_target(root, requested)? {
         WriteTarget::Existing(current) if current == *path => {}
-        _ => return Err("write target changed after authorization".into()),
+        _ => return Err(WriteError::TargetChanged),
     }
     let (now, old) = snapshot(path)?;
     if now != *before {
-        return Err(format!(
-            "{requested} changed after the overwrite was approved; reread it and write again"
-        ));
+        return Err(WriteError::SnapshotChanged(requested.into()));
     }
     Ok(old)
 }
 
-fn create_target(root: &Path, requested: &str) -> Result<PathBuf, String> {
+fn create_target(root: &Path, requested: &str) -> Result<PathBuf, WriteError> {
     match write_target(root, requested)? {
         WriteTarget::New(path) => Ok(path),
-        WriteTarget::Existing(_) => Err("write target already exists; use edit".into()),
+        WriteTarget::Existing(_) => Err(WriteError::TargetExists),
     }
 }
 
-fn write_target(root: &Path, requested: &str) -> Result<WriteTarget, String> {
-    let relative = relative_path(root, requested)?;
-    let name = relative.file_name().ok_or("write path has no filename")?;
-    let parent = relative.parent().ok_or("write path has no parent")?;
-    walk_without_links(root, parent, || {
+fn write_target(root: &Path, requested: &str) -> Result<WriteTarget, WriteError> {
+    let relative = relative_path(root, requested).map_err(WriteError::RelativePath)?;
+    let name = relative.file_name().ok_or(WriteError::MissingFilename)?;
+    let parent = relative.parent().ok_or(WriteError::MissingParent)?;
+    crate::tools_local::filesystem::walk_without_links_typed(root, parent, || {
         format!(
             "write parent directory {} does not exist; create it first with the shell",
             parent.display()
         )
     })?;
-    let parent = resolve_existing(
+    let parent = super::paths::resolve_existing_typed(
         root,
-        parent.to_str().ok_or("write parent is not UTF-8")?,
+        parent.to_str().ok_or(WriteError::ParentNotUtf8)?,
         true,
     )?;
     if !parent.is_dir() {
-        return Err("write parent is not a directory".into());
+        return Err(WriteError::ParentNotDirectory);
     }
     let target = parent.join(name);
     // Apply the existing control-metadata policy even when the target does not exist.
@@ -503,23 +502,57 @@ fn write_target(root: &Path, requested: &str) -> Result<WriteTarget, String> {
             })
         })
     {
-        return Err("tool path names protected control metadata".into());
+        return Err(WriteError::ProtectedMetadata);
     }
     match std::fs::symlink_metadata(&target) {
         Ok(metadata) if metadata.file_type().is_file() => {
-            let target = resolve_existing(
+            let target = super::paths::resolve_existing_typed(
                 root,
-                target.to_str().ok_or("write target is not UTF-8")?,
+                target.to_str().ok_or(WriteError::TargetNotUtf8)?,
                 true,
             )?;
             Ok(WriteTarget::Existing(target))
         }
-        Ok(_) => {
-            Err("write target exists and is not a regular file; write replaces files only".into())
-        }
+        Ok(_) => Err(WriteError::TargetNotRegular),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(WriteTarget::New(target)),
-        Err(error) => Err(format!("write target metadata unreadable: {error}")),
+        Err(error) => Err(WriteError::Metadata(error)),
     }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum WriteError {
+    #[error("write target changed after authorization")]
+    TargetChanged,
+    #[error("write target already exists; use edit")]
+    TargetExists,
+    #[error("write path has no filename")]
+    MissingFilename,
+    #[error("write path has no parent")]
+    MissingParent,
+    #[error("write parent is not UTF-8")]
+    ParentNotUtf8,
+    #[error("write target is not UTF-8")]
+    TargetNotUtf8,
+    #[error("write parent is not a directory")]
+    ParentNotDirectory,
+    #[error("tool path names protected control metadata")]
+    ProtectedMetadata,
+    #[error("write target exists and is not a regular file; write replaces files only")]
+    TargetNotRegular,
+    #[error("{0}")]
+    RelativePath(String),
+    #[error("{0}")]
+    Links(#[from] crate::tools_local::filesystem::PathWalkError),
+    #[error("{0}")]
+    Resolve(#[from] super::paths::ResolveError),
+    #[error("write target metadata unreadable: {0}")]
+    Metadata(#[source] std::io::Error),
+    #[error("write refuses read-only {0}; make it writable first if replacing it is intended")]
+    ReadOnly(String),
+    #[error("write overwrite target is unavailable or over the 1 MiB bound: {0}")]
+    SnapshotRead(#[source] crate::tools_local::filesystem::BoundedReadError),
+    #[error("{0} changed after the overwrite was approved; reread it and write again")]
+    SnapshotChanged(String),
 }
 
 fn search_root(root: &Path, requested: Option<&NonEmptyString>) -> Result<PathBuf, String> {
@@ -564,10 +597,9 @@ fn grep_scope(root: &Path, requested: Option<&NonEmptyString>) -> Result<PathBuf
     Ok(target)
 }
 
-fn encode(value: &serde_json::Value) -> Result<Vec<u8>, String> {
-    let bytes = serde_json::to_vec(value).map_err(|error| error.to_string())?;
-    if bytes.len() > OUTPUT_BYTES {
-        return Err("coding output byte bound exceeded".into());
+#[cfg(test)]
+impl From<WriteError> for String {
+    fn from(error: WriteError) -> Self {
+        error.to_string()
     }
-    Ok(bytes)
 }

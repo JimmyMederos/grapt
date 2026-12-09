@@ -73,28 +73,55 @@ pub(super) fn resolve_existing(
     requested: &str,
     writable: bool,
 ) -> Result<PathBuf, String> {
+    resolve_existing_typed(root, requested, writable).map_err(|error| error.to_string())
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum ResolveError {
+    #[error("{0}")]
+    InvalidSpelling(String),
+    #[error("tool path escapes the project root")]
+    Traversal,
+    #[error("tool path '{}' could not be resolved: {source}", .path.display())]
+    Canonicalize {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("{0}")]
+    RootContainment(String),
+    #[error("tool path names protected control metadata")]
+    ProtectedMetadata,
+}
+
+pub(super) fn resolve_existing_typed(
+    root: &Path,
+    requested: &str,
+    writable: bool,
+) -> Result<PathBuf, ResolveError> {
     let requested = Path::new(requested);
-    validate_spelling(requested)?;
+    validate_spelling(requested).map_err(ResolveError::InvalidSpelling)?;
     if requested
         .components()
         .any(|component| matches!(component, Component::ParentDir))
     {
-        return Err("tool path escapes the project root".to_owned());
+        return Err(ResolveError::Traversal);
     }
-    let target = std::fs::canonicalize(root.join(requested)).map_err(|error| {
-        format!(
-            "tool path '{}' could not be resolved: {error}",
-            requested.display()
-        )
+    let target = std::fs::canonicalize(root.join(requested)).map_err(|source| {
+        ResolveError::Canonicalize {
+            path: requested.into(),
+            source,
+        }
     })?;
     let relative = crate::dogfood::authority_path::relative(root, &target, || {
         "tool path resolves outside the project root".into()
-    })?;
+    })
+    .map_err(ResolveError::RootContainment)?;
     // A profile contains credentials as well as executable configuration.
     // Unlike instruction files, it is not a model-readable surface. Check
     // every component so nested profiles and canonical aliases agree.
     if profile_path(relative) {
-        return Err("tool path names protected control metadata".to_owned());
+        return Err(ResolveError::ProtectedMetadata);
     }
     if writable {
         let protected = relative.components().next().is_some_and(|component| {
@@ -103,7 +130,7 @@ pub(super) fn resolve_existing(
             ))
         });
         if protected || instruction_path(relative) {
-            return Err("tool path names protected control metadata".to_owned());
+            return Err(ResolveError::ProtectedMetadata);
         }
     }
     Ok(root.join(relative))

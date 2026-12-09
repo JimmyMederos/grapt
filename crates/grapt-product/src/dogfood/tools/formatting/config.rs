@@ -25,18 +25,25 @@ pub(super) struct Entry {
 #[derive(Default)]
 pub(in crate::dogfood::tools) struct Settings(pub(super) BTreeMap<Name, Entry>);
 impl Settings {
-    pub(in crate::dogfood::tools) fn load(root: &Path, service: &Path) -> Result<Self, String> {
-        let sources = CatalogSources::read(root, CatalogEnvironment::read(service)?)?;
+    pub(in crate::dogfood::tools) fn load(
+        root: &Path,
+        service: &Path,
+    ) -> Result<Self, SettingsError> {
+        let sources = CatalogSources::read(
+            root,
+            CatalogEnvironment::read(service).map_err(SettingsError::Catalog)?,
+        )
+        .map_err(SettingsError::Catalog)?;
         Self::from_sources(&sources.documents)
     }
 
-    pub(super) fn from_sources(documents: &[CatalogDocument]) -> Result<Self, String> {
+    pub(super) fn from_sources(documents: &[CatalogDocument]) -> Result<Self, SettingsError> {
         let mut settings = Self::default();
         for document in documents.iter().filter(|d| user_owned(d.origin)) {
             if let Some(value) = document.value.get("formatter") {
                 settings
                     .apply(value.value())
-                    .map_err(|e| document.refusal(&e))?;
+                    .map_err(|e| SettingsError::at(document, e))?;
             }
         }
         // Repository input never declares argv, environment or extension bindings,
@@ -50,14 +57,14 @@ impl Settings {
                 settings.0.clear();
                 continue;
             }
-            let entries = value.as_object().ok_or_else(|| {
-                document.refusal("project formatter configuration may only disable user formatters")
-            })?;
+            let entries = value
+                .as_object()
+                .ok_or_else(|| SettingsError::at(document, ValidationError::ProjectDeclaration))?;
             for (name, value) in entries {
                 let fields = value
                     .value()
                     .as_object()
-                    .ok_or_else(|| document.refusal("formatter entry must be an object"))?;
+                    .ok_or_else(|| SettingsError::at(document, ValidationError::EntryNotObject))?;
                 if fields.len() != 1
                     || value
                         .value()
@@ -65,8 +72,7 @@ impl Settings {
                         .and_then(|v| v.value().as_bool())
                         != Some(true)
                 {
-                    return Err(document
-                        .refusal("project formatter configuration may only set disabled: true"));
+                    return Err(SettingsError::at(document, ValidationError::ProjectField));
                 }
                 if let Some(entry) = settings.0.get_mut(&Name(name.value().as_str().into())) {
                     entry.disabled = true;
@@ -76,7 +82,7 @@ impl Settings {
         Ok(settings)
     }
 
-    fn apply(&mut self, value: &ConfigValue) -> Result<(), String> {
+    fn apply(&mut self, value: &ConfigValue) -> Result<(), ValidationError> {
         if let Some(enabled) = value.as_bool() {
             self.0.clear();
             if enabled {
@@ -84,9 +90,7 @@ impl Settings {
             }
             return Ok(());
         }
-        let entries = value
-            .as_object()
-            .ok_or("formatter must be a boolean or named object")?;
+        let entries = value.as_object().ok_or(ValidationError::RegistryKind)?;
         // An object enables the built-in registry on the first declaration.
         if self.0.is_empty() {
             self.builtins();
@@ -94,20 +98,19 @@ impl Settings {
         for (name, value) in entries {
             let name = name.value().as_str();
             if name.is_empty() || name.len() > 128 || name.chars().any(char::is_control) {
-                return Err("formatter name must have 1..128 bytes without controls".into());
+                return Err(ValidationError::InvalidName);
             }
             let fields = value
                 .value()
                 .as_object()
-                .ok_or("formatter entry must be an object")?;
+                .ok_or(ValidationError::EntryNotObject)?;
             let entry = self.0.entry(Name(name.into())).or_default();
             for (key, value) in fields {
                 let value = value.value();
                 match key.value().as_str() {
                     "disabled" => {
-                        entry.disabled = value
-                            .as_bool()
-                            .ok_or("formatter disabled must be boolean")?
+                        entry.disabled =
+                            value.as_bool().ok_or(ValidationError::DisabledNotBoolean)?
                     }
                     "command" => {
                         entry.command = strings(value, 128)?;
@@ -115,10 +118,7 @@ impl Settings {
                             || entry.command.iter().map(String::len).sum::<usize>() > 8192
                             || entry.command[0].contains("$FILE")
                         {
-                            return Err(
-                                "formatter command requires bounded argv and a fixed executable"
-                                    .into(),
-                            );
+                            return Err(ValidationError::InvalidCommand.into());
                         }
                     }
                     "extensions" => {
@@ -128,26 +128,26 @@ impl Settings {
                             .iter()
                             .any(|s| !s.starts_with('.') || s.len() > 64 || s.contains(['/', '\\']))
                         {
-                            return Err("formatter extensions must be dot-prefixed suffixes".into());
+                            return Err(ValidationError::InvalidExtension);
                         }
                     }
                     "environment" => {
                         let variables = value
                             .as_object()
-                            .ok_or("formatter environment must be a string object")?;
+                            .ok_or(ValidationError::EnvironmentNotObject)?;
                         for (key, value) in variables {
                             let name = key.value().as_str();
                             let value = value
                                 .value()
                                 .as_str()
-                                .ok_or("formatter environment values must be strings")?;
+                                .ok_or(ValidationError::EnvironmentValueNotString)?;
                             if name.is_empty()
                                 || name.len() > 256
                                 || name.contains(['=', '\0'])
                                 || value.len() > 32768
                                 || value.contains('\0')
                             {
-                                return Err("formatter environment name or value is invalid".into());
+                                return Err(ValidationError::InvalidEnvironmentVariable);
                             }
                             if cfg!(windows) {
                                 entry
@@ -164,15 +164,15 @@ impl Settings {
                                 .sum::<usize>()
                                 > 65536
                         {
-                            return Err("formatter environment exceeds its bound".into());
+                            return Err(ValidationError::EnvironmentBound);
                         }
                     }
-                    _ => return Err("unknown formatter entry field".into()),
+                    _ => return Err(ValidationError::UnknownField),
                 }
             }
         }
         if self.0.len() > 32 {
-            return Err("formatter registry exceeds 32 entries".into());
+            return Err(ValidationError::RegistryBound);
         }
         Ok(())
     }
@@ -197,12 +197,10 @@ impl Settings {
         }
     }
 }
-fn strings(value: &ConfigValue, maximum: usize) -> Result<Vec<String>, String> {
-    let values = value
-        .as_array()
-        .ok_or("formatter field must be a string array")?;
+fn strings(value: &ConfigValue, maximum: usize) -> Result<Vec<String>, ValidationError> {
+    let values = value.as_array().ok_or(ValidationError::ArrayKind)?;
     if values.len() > maximum {
-        return Err("formatter array exceeds its bound".into());
+        return Err(ValidationError::ArrayBound);
     }
     values
         .iter()
@@ -210,11 +208,72 @@ fn strings(value: &ConfigValue, maximum: usize) -> Result<Vec<String>, String> {
             let s = v
                 .value()
                 .as_str()
-                .ok_or("formatter array element must be a string")?;
+                .ok_or(ValidationError::ElementNotString)?;
             if s.is_empty() || s.len() > 8192 || s.contains('\0') {
-                return Err("formatter array element is empty or invalid".into());
+                return Err(ValidationError::InvalidElement);
             }
             Ok(s.into())
         })
         .collect()
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood::tools) enum ValidationError {
+    #[error("formatter entry must be an object")]
+    EntryNotObject,
+    #[error("formatter must be a boolean or named object")]
+    RegistryKind,
+    #[error("formatter name must have 1..128 bytes without controls")]
+    InvalidName,
+    #[error("formatter disabled must be boolean")]
+    DisabledNotBoolean,
+    #[error("formatter command requires bounded argv and a fixed executable")]
+    InvalidCommand,
+    #[error("formatter extensions must be dot-prefixed suffixes")]
+    InvalidExtension,
+    #[error("unknown formatter entry field")]
+    UnknownField,
+    #[error("formatter registry exceeds 32 entries")]
+    RegistryBound,
+    #[error("formatter field must be a string array")]
+    ArrayKind,
+    #[error("formatter array exceeds its bound")]
+    ArrayBound,
+    #[error("formatter array element must be a string")]
+    ElementNotString,
+    #[error("formatter array element is empty or invalid")]
+    InvalidElement,
+    #[error("project formatter configuration may only disable user formatters")]
+    ProjectDeclaration,
+    #[error("project formatter configuration may only set disabled: true")]
+    ProjectField,
+    #[error("formatter environment must be a string object")]
+    EnvironmentNotObject,
+    #[error("formatter environment values must be strings")]
+    EnvironmentValueNotString,
+    #[error("formatter environment name or value is invalid")]
+    InvalidEnvironmentVariable,
+    #[error("formatter environment exceeds its bound")]
+    EnvironmentBound,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood::tools) enum SettingsError {
+    #[error("{0}")]
+    Catalog(String),
+    #[error("{message}")]
+    Document {
+        message: String,
+        #[source]
+        source: ValidationError,
+    },
+}
+
+impl SettingsError {
+    fn at(document: &CatalogDocument, error: ValidationError) -> Self {
+        Self::Document {
+            message: document.refusal(&error.to_string()),
+            source: error,
+        }
+    }
 }

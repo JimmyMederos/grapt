@@ -91,7 +91,7 @@ fn file01_inspection_child() -> Result<(), String> {
     let temp = staged.temp().to_owned();
     let displaced = root.join("displaced-commit");
     let refusal = staged
-        .commit(&|| {
+        .commit_checked(|| {
             std::fs::rename(&temp, &displaced).map_err(|error| error.to_string())?;
             fifo(&temp)
         })
