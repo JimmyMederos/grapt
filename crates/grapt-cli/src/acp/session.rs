@@ -24,7 +24,7 @@ impl AcpService {
                     route::to(Operation::SessionCreate, None).map_err(remote)?,
                     &json!({
                         "location": {"directory": cwd},
-                        "agent": catalog.default_mode,
+                        "agent": catalog.default_agent,
                         "model": catalog.default_model.api_value(),
                     }),
                 )
@@ -36,8 +36,8 @@ impl AcpService {
         let state = attached(record, cwd, catalog)?;
         let result = json!({
             "sessionId": state.id.as_str(),
-            "configOptions": state.catalog.options(&state.model, state.mode()),
-            "modes": state.catalog.mode_state(state.mode()),
+            "configOptions": state.options(),
+            "modes": state.modes(),
         });
         self.register_mcp(&state, &mcp).await?;
         self.attach(state).await?;
@@ -63,8 +63,8 @@ impl AcpService {
         let catalog = Catalog::load(self.client(), &actual_cwd).await?;
         let state = attached(record, actual_cwd, catalog)?;
         let result = json!({
-            "configOptions": state.catalog.options(&state.model, state.mode()),
-            "modes": state.catalog.mode_state(state.mode()),
+            "configOptions": state.options(),
+            "modes": state.modes(),
         });
         self.register_mcp(&state, &mcp).await?;
         self.attach(state.clone()).await?;
@@ -91,8 +91,8 @@ impl AcpService {
         let catalog = Catalog::load(self.client(), &actual_cwd).await?;
         let state = attached(record, actual_cwd, catalog)?;
         let result = json!({
-            "configOptions": state.catalog.options(&state.model, state.mode()),
-            "modes": state.catalog.mode_state(state.mode()),
+            "configOptions": state.options(),
+            "modes": state.modes(),
         });
         self.register_mcp(&state, &mcp).await?;
         self.attach(state).await?;
@@ -178,8 +178,8 @@ impl AcpService {
         let state = attached(record, actual_cwd, catalog)?;
         let result = json!({
             "sessionId": state.id.as_str(),
-            "configOptions": state.catalog.options(&state.model, state.mode()),
-            "modes": state.catalog.mode_state(state.mode()),
+            "configOptions": state.options(),
+            "modes": state.modes(),
         });
         self.register_mcp(&state, &mcp).await?;
         self.attach(state.clone()).await?;
@@ -214,36 +214,49 @@ impl AcpService {
         session: &SessionId,
         mode: &str,
     ) -> Result<AttachedSession, RpcFault> {
+        let Some(selected) = SessionMode::parse(mode) else {
+            // Older ACP clients selected the agent through set_mode. An
+            // agent selection has no authority to change enforcement mode.
+            return self.select_agent(session, mode).await;
+        };
         let gate = self.prompt_gates.get(session).await;
         let _selection = gate.reserve_admission().await;
         let mut current = self.require_session(session).await?;
-        if let Some(selected) = SessionMode::parse(mode)
-            .filter(|_| mode != "default" || current.session_mode == SessionMode::Plan)
-        {
-            self.client()
-                .select_session_mode(session, selected)
-                .await
-                .map_err(remote)?;
-            current.session_mode = selected;
-        } else {
-            if !current.catalog.has_mode(mode) {
-                return Err(RpcFault::invalid_params("unknown session mode"));
-            }
-            self.client()
-                .send_wire_empty(
-                    &route::json(
-                        route::to(Operation::SessionAgentSelect, Some(session)).map_err(remote)?,
-                        &json!({"agent": mode}),
-                    )
-                    .map_err(remote)?,
-                )
-                .await
-                .map_err(remote)?;
-            current.agent_mode = mode.to_owned();
-        }
+        self.client()
+            .select_session_mode(session, selected)
+            .await
+            .map_err(mode_remote)?;
+        current.session_mode = selected;
         if let Some(state) = self.sessions.lock().await.get_mut(session) {
-            state.agent_mode.clone_from(&current.agent_mode);
-            state.session_mode = current.session_mode;
+            state.session_mode = selected;
+        }
+        Ok(current)
+    }
+
+    async fn select_agent(
+        &self,
+        session: &SessionId,
+        agent: &str,
+    ) -> Result<AttachedSession, RpcFault> {
+        let gate = self.prompt_gates.get(session).await;
+        let _selection = gate.reserve_admission().await;
+        let mut current = self.require_session(session).await?;
+        if !current.catalog.has_agent(agent) {
+            return Err(RpcFault::invalid_params("unknown session mode or agent"));
+        }
+        self.client()
+            .send_wire_empty(
+                &route::json(
+                    route::to(Operation::SessionAgentSelect, Some(session)).map_err(remote)?,
+                    &json!({"agent": agent}),
+                )
+                .map_err(remote)?,
+            )
+            .await
+            .map_err(remote)?;
+        current.agent = agent.to_owned();
+        if let Some(state) = self.sessions.lock().await.get_mut(session) {
+            state.agent.clone_from(&current.agent);
         }
         Ok(current)
     }
@@ -257,10 +270,15 @@ impl AcpService {
             "model" => current.model = current.catalog.select_model(value)?,
             "effort" => current.model = current.catalog.select_effort(&current.model, value)?,
             "mode" => {
+                if SessionMode::parse(value).is_none() {
+                    return Err(RpcFault::invalid_params("mode must be plan or implement"));
+                }
                 let selected = self.select_mode(&session, value).await?;
-                return Ok(
-                    json!({"configOptions": selected.catalog.options(&selected.model, selected.mode())}),
-                );
+                return Ok(json!({"configOptions": selected.options()}));
+            }
+            "agent" => {
+                let selected = self.select_agent(&session, value).await?;
+                return Ok(json!({"configOptions": selected.options()}));
             }
             _ => {
                 return Err(RpcFault::invalid_params(
@@ -282,7 +300,7 @@ impl AcpService {
             state.model = current.model.clone();
         }
         Ok(json!({
-            "configOptions": current.catalog.options(&current.model, current.mode()),
+            "configOptions": current.options(),
         }))
     }
 
@@ -487,17 +505,17 @@ fn attached(record: &Value, cwd: String, catalog: Catalog) -> Result<AttachedSes
         })
         .filter(|model| !model.provider.is_empty() && !model.id.is_empty())
         .unwrap_or_else(|| catalog.default_model.clone());
-    let agent_mode = record
+    let agent = record
         .get("agent")
         .and_then(Value::as_str)
-        .unwrap_or(&catalog.default_mode)
+        .unwrap_or(&catalog.default_agent)
         .to_owned();
     Ok(AttachedSession {
         id,
         cwd,
         catalog,
         model,
-        agent_mode,
+        agent,
         session_mode: record
             .get("mode")
             .and_then(Value::as_str)
@@ -683,6 +701,25 @@ fn nullable_string<'a>(value: &'a Value, key: &'static str) -> Result<Option<&'a
         Some(_) => Err(RpcFault::invalid_params(format!(
             "{key} must be a string or null"
         ))),
+    }
+}
+
+fn mode_remote(error: crate::ApiClientError) -> RpcFault {
+    let busy = matches!(
+        &error,
+        crate::ApiClientError::StatusDetail { status, detail }
+            if *status == http::StatusCode::BAD_REQUEST
+                && serde_json::from_str::<grapt_api::u3a::InvalidRequestErrorDto>(detail)
+                    .is_ok_and(|body| {
+                        body.kind().as_value().is_some_and(|kind| {
+                            kind.as_str() == grapt_api::u3a::SESSION_MODE_BUSY_KIND
+                        })
+                    })
+    );
+    if busy {
+        RpcFault::session_mode_busy()
+    } else {
+        remote(error)
     }
 }
 

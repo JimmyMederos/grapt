@@ -251,11 +251,7 @@ pub(crate) fn preset(
     let _idle = mode
         .map(|_| application.wake_slots.reserve_idle(&session))
         .transpose()
-        .map_err(|error| {
-            SessionLookupApplicationError::InvalidRequest(invalid(format!(
-                "Wait for the Session to finish its current work before changing mode: {error}"
-            )))
-        })?;
+        .map_err(mode_change_refusal)?;
     commit_selection(application, session, move |store, authorities, session| {
         let record = SessionStore::over(store).record(session)?;
         let mut selection = Selection::read(record.preset.as_deref());
@@ -275,6 +271,20 @@ pub(crate) fn preset(
         )
         .map(|_| None)
     })
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("Wait for the Session to finish its current work before changing mode: {0}")]
+struct ModeChangeRefusal(#[source] super::wake_custody::WakeError);
+
+fn mode_change_refusal(error: super::wake_custody::WakeError) -> SessionLookupApplicationError {
+    use super::wire_dto::{bounded_message, static_dto};
+    SessionLookupApplicationError::InvalidRequest(static_dto(json!({
+        "_tag": "InvalidRequestError",
+        "kind": grapt_api::u3a::SESSION_MODE_BUSY_KIND,
+        "field": "mode",
+        "message": bounded_message(ModeChangeRefusal(error)),
+    })))
 }
 
 pub(crate) fn model(

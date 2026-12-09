@@ -31,18 +31,37 @@ fn exercise(entry: EntryPoint) -> TestResult {
     let _custody = process_journey_custody();
     let base = tempfile::tempdir()?;
     let fixture = process_fixture::SiblingWorkspace::prepare(&base.path().join("plan"), 60_000);
+    prepare_repository(base.path(), &fixture.workspace, entry)?;
     fs::write(fixture.workspace.join("readable"), b"PLAN_READ_WITNESS")?;
-    let git = Command::new("git")
-        .args(["init", "--quiet"])
-        .current_dir(&fixture.workspace)
-        .status()?;
-    assert!(git.success(), "failed to initialize the Git fixture: {git}");
     let settings = fixture.service.join("service.conf");
     let mut config = fs::read_to_string(&settings)?;
     config.push_str("permission_preset=bypass\n");
     fs::write(settings, config)?;
 
-    let provider = ProviderFixture::start(vec![
+    let provider = ProviderFixture::start(scripts());
+    let mut service = fixture.spawn_controlled_with(provider.address, &[]);
+    let address = await_ready(&fixture.service, &mut service);
+    let binary = shipped_cli::product_binary().with_file_name("grapt");
+    let session = match entry {
+        EntryPoint::Cli => run_cli_journey(address, &binary, &fixture, &provider)?,
+        EntryPoint::Acp => run_acp_journey(address, &binary, &fixture, &provider)?,
+    };
+    permission_residuals::wait_session_idle(address, &session);
+    assert_eq!(
+        fs::read_to_string(fixture.workspace.join("file-effect"))?,
+        "file witness"
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.workspace.join("shell-effect"))?,
+        "shell-witness"
+    );
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 8);
+    service.stop_after_witness(&fixture.service);
+    Ok(())
+}
+
+fn scripts() -> Vec<Script> {
+    vec![
         Script::ToolRead {
             call: READ,
             path: "readable",
@@ -67,115 +86,181 @@ fn exercise(entry: EntryPoint) -> TestResult {
         tool(
             SHELL_IMPLEMENT,
             "shell",
-            json!({"command":"git status --short && printf shell-witness > shell-effect"}),
+            json!({"command":"printf shell-witness > shell-effect"}),
         ),
         Script::SuccessText("implementation done"),
-    ]);
-    let mut service = fixture.spawn_controlled_with(provider.address, &[]);
-    let address = await_ready(&fixture.service, &mut service);
-    let binary = shipped_cli::product_binary().with_file_name("grapt");
-    let session = match entry {
-        EntryPoint::Cli => {
-            let created = json(
-                address,
-                "POST",
-                "/api/session",
-                &json!({"location":{"directory": fixture.workspace}}).to_string(),
-            );
-            let session = session_id(&created["data"], "id")?;
-            run_cli(
-                &binary,
-                &fixture,
-                session,
-                &["--mode", "plan", "--dangerously-bypass-permissions"],
-            )?;
-            assert_planning(address, session, &fixture, &provider)?;
-            run_cli(&binary, &fixture, session, &["--mode", "implement"])?;
-            session.to_owned()
-        }
-        EntryPoint::Acp => {
-            let mut acp = connect_acp(&binary, &fixture);
-            let mut observed = AcpObserved::default();
-            let mut request = |id, method, params| {
-                acp.request(
-                    id,
-                    method,
-                    params,
-                    now() + Duration::from_secs(12),
-                    &mut observed,
-                )
-            };
-            request(
-                1,
-                "initialize",
-                json!({"protocolVersion":1,"clientCapabilities":{}}),
-            )?;
-            let created = request(
-                2,
-                "session/new",
-                json!({"cwd":fixture.workspace, "mcpServers":[]}),
-            )?;
-            let session = session_id(&created, "sessionId")?;
-            request(
-                3,
-                "session/set_mode",
-                json!({"sessionId":session,"modeId":"plan"}),
-            )?;
-            let prompt =
-                json!({"sessionId":session,"prompt":[{"type":"text","text":"check effects"}]});
-            assert_eq!(
-                request(4, "session/prompt", prompt.clone())?["stopReason"],
-                "end_turn"
-            );
-            assert_eq!(observed.permissions, 0);
-            acp.cleanup();
-            assert_planning(address, session, &fixture, &provider)?;
+    ]
+}
 
-            let mut acp = connect_acp(&binary, &fixture);
-            let mut request = |id, method, params| {
-                acp.request(
-                    id,
-                    method,
-                    params,
-                    now() + Duration::from_secs(12),
-                    &mut observed,
-                )
-            };
-            request(
-                1,
-                "initialize",
-                json!({"protocolVersion":1,"clientCapabilities":{}}),
+fn prepare_repository(base: &Path, checkout: &Path, entry: EntryPoint) -> TestResult {
+    match entry {
+        EntryPoint::Acp => git_fixture(checkout, &["init", "--quiet"]),
+        EntryPoint::Cli => {
+            let source = base.join("source");
+            fs::create_dir(&source)?;
+            git_fixture(&source, &["init", "--quiet"])?;
+            git_fixture(
+                &source,
+                &[
+                    "-c",
+                    "user.name=Grapt test",
+                    "-c",
+                    "user.email=test@grapt.invalid",
+                    "commit",
+                    "--allow-empty",
+                    "--quiet",
+                    "-m",
+                    "seed",
+                ],
             )?;
-            let resumed = request(
-                2,
-                "session/resume",
-                json!({"sessionId":session,"cwd":fixture.workspace}),
+            let destination = checkout.to_str().ok_or("non-UTF-8 checkout fixture")?;
+            git_fixture(
+                &source,
+                &["worktree", "add", "--quiet", "--detach", destination],
             )?;
-            assert_eq!(resumed["modes"]["currentModeId"], "plan");
-            request(
-                3,
-                "session/set_mode",
-                json!({"sessionId":session,"modeId":"default"}),
-            )?;
-            assert_eq!(
-                request(4, "session/prompt", prompt)?["stopReason"],
-                "end_turn"
-            );
-            session.to_owned()
+            assert!(checkout.join(".git").is_file());
+            Ok(())
         }
-    };
-    permission_residuals::wait_session_idle(address, &session);
-    assert_eq!(
-        fs::read_to_string(fixture.workspace.join("file-effect"))?,
-        "file witness"
+    }
+}
+
+fn git_fixture(directory: &Path, args: &[&str]) -> TestResult {
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(directory)
+        .output()?;
+    assert!(
+        output.status.success(),
+        "fixture git failed: {}",
+        String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(
-        fs::read_to_string(fixture.workspace.join("shell-effect"))?,
-        "shell-witness"
-    );
-    assert_eq!(provider.calls.load(Ordering::SeqCst), 8);
-    service.stop_after_witness(&fixture.service);
     Ok(())
+}
+
+fn run_cli_journey(
+    address: SocketAddr,
+    binary: &Path,
+    fixture: &process_fixture::SiblingWorkspace,
+    provider: &ProviderFixture,
+) -> TestResult<String> {
+    let created = json(
+        address,
+        "POST",
+        "/api/session",
+        &json!({"location":{"directory": fixture.workspace}}).to_string(),
+    );
+    let session = session_id(&created["data"], "id")?;
+    run_cli(
+        binary,
+        fixture,
+        session,
+        &["--mode", "plan", "--dangerously-bypass-permissions"],
+    )?;
+    assert_planning(address, session, fixture, provider)?;
+    run_cli(binary, fixture, session, &["--mode", "implement"])?;
+    Ok(session.to_owned())
+}
+
+fn run_acp_journey(
+    address: SocketAddr,
+    binary: &Path,
+    fixture: &process_fixture::SiblingWorkspace,
+    provider: &ProviderFixture,
+) -> TestResult<String> {
+    let created = json(
+        address,
+        "POST",
+        "/api/session",
+        &json!({"location":{"directory": fixture.workspace}, "agent":"plan"}).to_string(),
+    );
+    let session = session_id(&created["data"], "id")?;
+    let prompt = json!({"sessionId":session,"prompt":[{"type":"text","text":"check effects"}]});
+
+    let mut client = AcpClient::connect(binary, fixture)?;
+    let legacy = client.call(
+        "session/resume",
+        json!({"sessionId":session,"cwd":fixture.workspace}),
+    )?;
+    assert_eq!(legacy["modes"]["currentModeId"], "implement");
+    assert!(legacy["configOptions"]
+        .as_array()
+        .is_some_and(|options| options
+            .iter()
+            .any(|option| option["id"] == "agent" && option["currentValue"] == "plan")));
+    client.call(
+        "session/set_config_option",
+        json!({"sessionId":session,"configId":"agent","value":"default"}),
+    )?;
+    client.call(
+        "session/set_mode",
+        json!({"sessionId":session,"modeId":"plan"}),
+    )?;
+    assert_eq!(
+        client.call("session/prompt", prompt.clone())?["stopReason"],
+        "end_turn"
+    );
+    assert_eq!(client.observed.permissions, 0);
+    drop(client);
+    assert_planning(address, session, fixture, provider)?;
+
+    let mut client = AcpClient::connect(binary, fixture)?;
+    let resumed = client.call(
+        "session/resume",
+        json!({"sessionId":session,"cwd":fixture.workspace}),
+    )?;
+    assert_eq!(resumed["modes"]["currentModeId"], "plan");
+    client.call(
+        "session/set_mode",
+        json!({"sessionId":session,"modeId":"default"}),
+    )?;
+    let record = json(address, "GET", &format!("/api/session/{session}"), "");
+    assert_eq!(
+        record["data"]["mode"], "plan",
+        "selecting a legacy agent changed enforcement"
+    );
+    client.call(
+        "session/set_mode",
+        json!({"sessionId":session,"modeId":"implement"}),
+    )?;
+    assert_eq!(
+        client.call("session/prompt", prompt)?["stopReason"],
+        "end_turn"
+    );
+    Ok(session.to_owned())
+}
+
+struct AcpClient {
+    process: AcpProcess,
+    observed: AcpObserved,
+    next_id: u64,
+}
+
+impl AcpClient {
+    fn connect(binary: &Path, fixture: &process_fixture::SiblingWorkspace) -> TestResult<Self> {
+        let mut command = Command::new(binary);
+        command.args(["acp", "--service"]).arg(&fixture.service);
+        let mut client = Self {
+            process: AcpProcess::spawn(command, ACP_FRAMES),
+            observed: AcpObserved::default(),
+            next_id: 0,
+        };
+        client.call(
+            "initialize",
+            json!({"protocolVersion":1,"clientCapabilities":{}}),
+        )?;
+        Ok(client)
+    }
+
+    fn call(&mut self, method: &str, params: Value) -> TestResult<Value> {
+        self.next_id += 1;
+        Ok(self.process.request(
+            self.next_id,
+            method,
+            params,
+            now() + Duration::from_secs(12),
+            &mut self.observed,
+        )?)
+    }
 }
 
 fn tool(call: &'static str, tool: &'static str, arguments: Value) -> Script {
@@ -212,12 +297,6 @@ fn run_cli(
         String::from_utf8_lossy(&output.stderr)
     );
     Ok(())
-}
-
-fn connect_acp(binary: &Path, fixture: &process_fixture::SiblingWorkspace) -> AcpProcess {
-    let mut command = Command::new(binary);
-    command.args(["acp", "--service"]).arg(&fixture.service);
-    AcpProcess::spawn(command, ACP_FRAMES)
 }
 
 fn assert_planning(
@@ -270,5 +349,56 @@ fn assert_planning(
             .ok_or_else(|| format!("missing result for {call}"))?;
         assert!(actual.contains(detail), "{call}: {actual}");
     }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn acp_plan_mode_reports_an_admitted_turn_as_busy() -> TestResult {
+    let _custody = process_journey_custody();
+    let base = tempfile::tempdir()?;
+    let fixture = process_fixture::SiblingWorkspace::prepare(&base.path().join("busy"), 60_000);
+    fs::write(fixture.workspace.join("readable"), b"held prompt")?;
+    let entered = Arc::new(Barrier::new(2));
+    let release = Arc::new(Barrier::new(2));
+    let provider = ProviderFixture::start(vec![
+        Script::HeldReads {
+            calls: vec![(READ, "readable")],
+            entered: Arc::clone(&entered),
+            release: Arc::clone(&release),
+        },
+        Script::SuccessText("held prompt ended"),
+    ]);
+    let mut service = fixture.spawn_controlled_with(provider.address, &[]);
+    let address = await_ready(&fixture.service, &mut service);
+    let binary = shipped_cli::product_binary().with_file_name("grapt");
+    let mut client = AcpClient::connect(&binary, &fixture)?;
+    let created = client.call(
+        "session/new",
+        json!({"cwd":fixture.workspace,"mcpServers":[]}),
+    )?;
+    let session = session_id(&created, "sessionId")?;
+    json(
+        address,
+        "POST",
+        &format!("/api/session/{session}/prompt"),
+        r#"{"text":"hold this turn"}"#,
+    );
+    entered.wait();
+    let refused = client.call(
+        "session/set_mode",
+        json!({"sessionId":session,"modeId":"plan"}),
+    );
+    release.wait();
+    let failure = refused.err().ok_or("mode change unexpectedly succeeded")?;
+    let fault: Value = serde_json::from_str(&failure.to_string())?;
+    assert_eq!(fault["code"], -32000, "{fault}");
+    assert_eq!(fault["data"]["reason"], "session-mode-busy", "{fault}");
+    permission_residuals::wait_session_idle(address, session);
+    client.call(
+        "session/set_mode",
+        json!({"sessionId":session,"modeId":"plan"}),
+    )?;
+    service.stop_after_witness(&fixture.service);
     Ok(())
 }

@@ -9,16 +9,18 @@ pub(crate) struct AttachedSession {
     pub(crate) cwd: String,
     pub(crate) catalog: Catalog,
     pub(crate) model: ModelRef,
-    pub(crate) agent_mode: String,
+    pub(crate) agent: String,
     pub(crate) session_mode: grapt_types::SessionMode,
 }
 
 impl AttachedSession {
-    pub(crate) fn mode(&self) -> &str {
-        match self.session_mode {
-            grapt_types::SessionMode::Plan => self.session_mode.as_str(),
-            grapt_types::SessionMode::Implement => &self.agent_mode,
-        }
+    pub(crate) fn options(&self) -> Vec<Value> {
+        self.catalog
+            .options(&self.model, self.session_mode.as_str(), &self.agent)
+    }
+
+    pub(crate) fn modes(&self) -> Value {
+        Catalog::mode_state(self.session_mode.as_str())
     }
 }
 

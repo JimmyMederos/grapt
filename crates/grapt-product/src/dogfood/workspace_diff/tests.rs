@@ -236,7 +236,7 @@ async fn global_ignore_rules_survive_the_cleared_git_environment() -> TestResult
     let err = child.stderr.take().ok_or("fixture stderr")?;
     let (out, err, status) = tokio::time::timeout(Duration::from_secs(20), async {
         tokio::try_join!(read(out, 16 * 1024), read(err, 16 * 1024), async {
-            child.wait().await.map_err(|error| error.to_string())
+            child.wait().await.map_err(super::GitInspectionError::Wait)
         })
     })
     .await??;
@@ -259,6 +259,37 @@ async fn global_ignore_child() -> TestResult {
     assert!(
         !diff.contains("ignore-me.txt") && !diff.contains("GLOBAL_IGNORE_SENTINEL"),
         "{diff}"
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn plan_git_ignores_callbacks_added_after_inspection_is_prepared() -> TestResult {
+    let fixture = Fixture::new("plan-inert-config")?;
+    fs::write(
+        fixture.repo.join(".gitattributes"),
+        "*.txt filter=plan-fixture\n",
+    )?;
+    let prepared = plan::PreparedInspection::new(&fixture.repo).await?;
+
+    let marker = fixture.repo.join("callback-ran");
+    fixture.git(&[
+        "config",
+        "filter.plan-fixture.clean",
+        "touch callback-ran && cat",
+    ])?;
+    fs::write(fixture.repo.join("tracked.txt"), "updated in plan\n")?;
+
+    let diff = String::from_utf8(
+        prepared
+            .read(grapt_permission::session_mode::GitInspection::Diff)
+            .await?,
+    )?;
+    assert!(diff.contains("+updated in plan"), "{diff}");
+    assert!(
+        !marker.try_exists()?,
+        "Git reopened repository callback configuration"
     );
     Ok(())
 }

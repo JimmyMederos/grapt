@@ -16,6 +16,9 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 use super::support::{decode, invalid};
 use super::{locations, CatalogProjection};
 
+mod plan;
+pub(super) use plan::inspect_git;
+
 const MAX_DIFF_BYTES: usize = grapt_api::u3a::MAX_WORKSPACE_DIFF_BYTES;
 const MAX_UNTRACKED_FILES: usize = 128;
 const MAX_FILTER_DRIVERS: usize = 64;
@@ -63,7 +66,7 @@ async fn snapshot(directory: &Path) -> Result<(bool, String), String> {
         return Err("Git worktree differs from the selected repository root.".to_owned());
     }
 
-    let filters = filter_overrides(root, GitScope::Discover).await?;
+    let filters = filter_overrides(root).await?;
     let base = [
         "diff",
         "--no-textconv",
@@ -176,10 +179,7 @@ fn append(text: &mut String, title: &str, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-async fn filter_overrides(
-    root: &Path,
-    scope: GitScope<'_>,
-) -> Result<Vec<(String, String)>, GitInspectionError> {
+async fn filter_overrides(root: &Path) -> Result<Vec<(String, String)>, GitInspectionError> {
     let (code, keys) = git(
         root,
         &[
@@ -192,7 +192,7 @@ async fn filter_overrides(
         &[],
         MAX_DIFF_BYTES,
         true,
-        scope,
+        GitScope::Discover,
     )
     .await?;
     if code == 1 {
@@ -200,15 +200,11 @@ async fn filter_overrides(
     }
     let mut drivers = std::collections::BTreeSet::new();
     for key in keys.split(|byte| *byte == 0).filter(|key| !key.is_empty()) {
-        let key = std::str::from_utf8(key).map_err(|_| {
-            GitInspectionError::Git("Git filter configuration is not UTF-8.".into())
-        })?;
+        let key = std::str::from_utf8(key).map_err(GitInspectionError::FilterEncoding)?;
         let driver = key
             .strip_suffix(".clean")
             .or_else(|| key.strip_suffix(".process"))
-            .ok_or(GitInspectionError::Git(
-                "Git filter configuration has an unexpected key.".into(),
-            ))?;
+            .ok_or(GitInspectionError::FilterKey)?;
         if driver.len() > 4096 {
             return Err(GitInspectionError::FilterKeyBound);
         }
@@ -229,20 +225,21 @@ async fn filter_overrides(
         .collect())
 }
 
-async fn read(stream: impl AsyncRead + Unpin, cap: usize) -> Result<Vec<u8>, String> {
+async fn read(stream: impl AsyncRead + Unpin, cap: usize) -> Result<Vec<u8>, GitInspectionError> {
     let mut bytes = Vec::new();
     stream
         .take(cap as u64 + 1)
         .read_to_end(&mut bytes)
         .await
-        .map_err(|error| format!("Git output read failed: {error}"))?;
+        .map_err(GitInspectionError::Read)?;
     if bytes.len() > cap {
-        return Err(if cap == MAX_DIFF_BYTES {
-            too_large()
-        } else {
-            format!(
-                "Git output exceeds its {cap}-byte read bound; inspect the repository with Git."
-            )
+        return Err(GitInspectionError::OutputBound {
+            cap,
+            guidance: if cap == MAX_DIFF_BYTES {
+                "Git diff exceeds 128 KiB; inspect the repository with Git."
+            } else {
+                "Git output exceeds its read bound; inspect the repository with Git."
+            },
         });
     }
     Ok(bytes)
@@ -251,83 +248,67 @@ async fn read(stream: impl AsyncRead + Unpin, cap: usize) -> Result<Vec<u8>, Str
 #[derive(Clone, Copy)]
 enum GitScope<'a> {
     Discover,
-    SessionRoot(&'a Path),
+    Metadata {
+        binary: &'a Path,
+        layout: &'a grapt_worktree::InspectionLayout,
+    },
+    Isolated {
+        binary: &'a Path,
+        scratch: &'a Path,
+        objects: &'a Path,
+    },
 }
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum GitInspectionError {
     #[error("Git inspection exceeded its deadline")]
     Deadline(#[from] tokio::time::error::Elapsed),
-    #[error("Git executable lookup failed: {0}")]
-    Lookup(#[from] tokio::task::JoinError),
+    #[error("Git inspection worker failed: {0}")]
+    Worker(#[from] tokio::task::JoinError),
     #[error("Git executable is unavailable: {0}")]
     Environment(#[from] super::shell_environment::EnvironmentError),
+    #[error("Git repository metadata is unavailable: {0}")]
+    Layout(#[from] grapt_worktree::WorktreeError),
+    #[error("Could not prepare isolated Git metadata: {0}")]
+    Scratch(#[from] std::io::Error),
+    #[error("Git returned invalid HEAD metadata")]
+    Head,
+    #[error("Git object format is unsupported")]
+    ObjectFormat,
+    #[error("Git filter configuration is not UTF-8.")]
+    FilterEncoding(#[source] std::str::Utf8Error),
+    #[error("Git filter configuration has an unexpected key.")]
+    FilterKey,
     #[error("Git filter key exceeds its byte bound.")]
     FilterKeyBound,
     #[error("Git filter configuration exceeds 64 drivers.")]
     FilterCountBound,
-    #[error("{0}")]
-    Git(String),
-}
-
-impl From<&str> for GitInspectionError {
-    fn from(message: &str) -> Self {
-        Self::Git(message.to_owned())
-    }
+    #[error("Git output read failed: {0}")]
+    Read(#[source] std::io::Error),
+    #[error("{guidance} (read bound {cap} bytes)")]
+    OutputBound { cap: usize, guidance: &'static str },
+    #[error("Git process containment failed: {0}")]
+    Containment(#[source] processkit::Error),
+    #[error("Git could not start: {0}")]
+    Spawn(#[source] processkit::Error),
+    #[error("Git wait failed: {0}")]
+    Wait(#[source] std::io::Error),
+    #[error("Git {0} is absent.")]
+    Pipe(&'static str),
+    #[error("Git terminated without an exit code.")]
+    NoExitCode,
+    #[error("Git {operation} failed ({code}): {stderr}")]
+    Exit {
+        operation: &'static str,
+        code: i32,
+        stderr: String,
+    },
 }
 
 impl From<GitInspectionError> for String {
     fn from(error: GitInspectionError) -> Self {
         error.to_string()
     }
-}
-
-pub(super) async fn inspect_git(
-    root: &Path,
-    inspection: grapt_permission::session_mode::GitInspection,
-) -> Result<Vec<u8>, GitInspectionError> {
-    use grapt_permission::session_mode::GitInspection;
-    let args: &[&str] = match inspection {
-        GitInspection::Status => &["status", "--ignore-submodules=all"],
-        GitInspection::ShortStatus => &["status", "--short", "--ignore-submodules=all"],
-        GitInspection::Diff => &[
-            "diff",
-            "--no-textconv",
-            "--no-ext-diff",
-            "--no-color",
-            "--ignore-submodules=all",
-            "--",
-        ],
-        GitInspection::Log => &["log", "--max-count=20", "--no-patch", "--no-show-signature"],
-    };
-    tokio::time::timeout(DIFF_DEADLINE, async {
-        let directory = root.to_owned();
-        let binary = tokio::task::spawn_blocking(move || {
-            use super::shell_environment::{configured_program, EnvironmentError};
-            let name = if cfg!(windows) { "git.exe" } else { "git" };
-            let path = std::env::var_os("PATH")
-                .ok_or_else(|| EnvironmentError::MissingPath("Git".into()))?;
-            configured_program::resolve_installed(Path::new(name), &directory, &path, "Git")
-        })
-        .await??;
-        let scope = GitScope::SessionRoot(&binary);
-        let marker = tokio::fs::symlink_metadata(root.join(".git"))
-            .await
-            .map_err(|error| {
-                GitInspectionError::Git(format!(
-                    "Git inspection needs a repository at the Session directory: {error}"
-                ))
-            })?;
-        if !marker.is_dir() {
-            return Err(GitInspectionError::Git(
-                "Git inspection needs a .git directory inside the Session workspace.".into(),
-            ));
-        }
-        let filters = filter_overrides(root, scope).await?;
-        let (_, output) = git(root, args, &filters, MAX_DIFF_BYTES, false, scope).await?;
-        Ok(output)
-    })
-    .await?
 }
 
 async fn git(
@@ -338,47 +319,7 @@ async fn git(
     allow_one: bool,
     scope: GitScope<'_>,
 ) -> Result<(i32, Vec<u8>), GitInspectionError> {
-    let mut command = tokio::process::Command::new(match scope {
-        GitScope::Discover => Path::new("git"),
-        GitScope::SessionRoot(binary) => binary,
-    });
-    // Share the cleared native process environment. Git needs executable and
-    // configuration roots so global ignore rules still apply; provider secrets
-    // and directory/execution overrides stay out.
-    command.env_clear();
-    super::shell_environment::allow_shell_environment(&mut command)?;
-    for key in [
-        "PATH",
-        "HOME",
-        "USERPROFILE",
-        "XDG_CONFIG_HOME",
-        "GIT_CONFIG_GLOBAL",
-        "GIT_CONFIG_SYSTEM",
-    ] {
-        if let Some(value) = std::env::var_os(key) {
-            command.env(key, value);
-        }
-    }
-    command.current_dir(root).args([
-        "-c",
-        "safe.bareRepository=explicit",
-        "-c",
-        "core.fsmonitor=false",
-        "-c",
-        &format!("core.hooksPath={NULL_DEVICE}"),
-        "--no-pager",
-    ]);
-    if let GitScope::SessionRoot(_) = scope {
-        command
-            .args([
-                "--git-dir=.git",
-                "--work-tree=.",
-                "-c",
-                "protocol.allow=never",
-            ])
-            .env("GIT_NO_LAZY_FETCH", "1")
-            .env("GIT_ALLOW_PROTOCOL", "");
-    }
+    let mut command = git_command(root, scope)?;
     command
         .args(args)
         .env("GIT_OPTIONAL_LOCKS", "0")
@@ -399,35 +340,110 @@ async fn git(
             .env(format!("GIT_CONFIG_KEY_{index}"), key)
             .env(format!("GIT_CONFIG_VALUE_{index}"), value);
     }
-    let group = processkit::ProcessGroup::new().map_err(|error| {
-        GitInspectionError::Git(format!("Git process containment failed: {error}"))
-    })?;
-    let mut child = group
-        .spawn(command)
-        .map_err(|error| GitInspectionError::Git(format!("Git could not start: {error}")))?;
-    let stdout = child.stdout.take().ok_or("Git stdout is absent.")?;
-    let stderr = child.stderr.take().ok_or("Git stderr is absent.")?;
+    let group = processkit::ProcessGroup::new().map_err(GitInspectionError::Containment)?;
+    let mut child = group.spawn(command).map_err(GitInspectionError::Spawn)?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or(GitInspectionError::Pipe("stdout"))?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or(GitInspectionError::Pipe("stderr"))?;
     let (out, err, status) = tokio::try_join!(read(stdout, cap), read(stderr, 16 * 1024), async {
-        child
-            .wait()
-            .await
-            .map_err(|error| format!("Git wait failed: {error}"))
-    })
-    .map_err(GitInspectionError::Git)?;
-    let code = status
-        .code()
-        .ok_or("Git terminated without an exit code.")?;
-    if code != 0 && !(allow_one && code == 1) {
+        child.wait().await.map_err(GitInspectionError::Wait)
+    })?;
+    let code = status.code().ok_or(GitInspectionError::NoExitCode)?;
+    let expected_absence =
+        allow_one && code == 1 && (matches!(scope, GitScope::Discover) || err.is_empty());
+    if code != 0 && !expected_absence {
         let operation = match scope {
             GitScope::Discover => "diff",
-            GitScope::SessionRoot(_) => "inspection",
+            GitScope::Metadata { .. } => "metadata lookup",
+            GitScope::Isolated { .. } => "inspection",
         };
-        return Err(GitInspectionError::Git(format!(
-            "Git {operation} failed ({code}): {}",
-            String::from_utf8_lossy(&err)
-        )));
+        return Err(GitInspectionError::Exit {
+            operation,
+            code,
+            stderr: String::from_utf8_lossy(&err).into_owned(),
+        });
     }
     Ok((code, out))
+}
+
+fn git_command(
+    root: &Path,
+    scope: GitScope<'_>,
+) -> Result<tokio::process::Command, GitInspectionError> {
+    let program = match scope {
+        GitScope::Discover => Path::new("git"),
+        GitScope::Metadata { binary, .. } | GitScope::Isolated { binary, .. } => binary,
+    };
+    let mut command = tokio::process::Command::new(program);
+    command.env_clear();
+    super::shell_environment::allow_shell_environment(&mut command)?;
+    command.current_dir(root).args([
+        "-c",
+        "safe.bareRepository=explicit",
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        &format!("core.hooksPath={NULL_DEVICE}"),
+        "--no-pager",
+    ]);
+    match scope {
+        GitScope::Discover => {
+            for key in [
+                "PATH",
+                "HOME",
+                "USERPROFILE",
+                "XDG_CONFIG_HOME",
+                "GIT_CONFIG_GLOBAL",
+                "GIT_CONFIG_SYSTEM",
+            ] {
+                if let Some(value) = std::env::var_os(key) {
+                    command.env(key, value);
+                }
+            }
+        }
+        GitScope::Metadata { layout, .. } => {
+            command
+                .env(
+                    "GIT_DIR",
+                    grapt_worktree::git_process_path(&layout.git_dir)?.as_ref(),
+                )
+                .env(
+                    "GIT_COMMON_DIR",
+                    grapt_worktree::git_process_path(&layout.common_dir)?.as_ref(),
+                );
+        }
+        GitScope::Isolated {
+            scratch, objects, ..
+        } => {
+            command
+                .env(
+                    "GIT_DIR",
+                    grapt_worktree::git_process_path(scratch)?.as_ref(),
+                )
+                .env(
+                    "GIT_OBJECT_DIRECTORY",
+                    grapt_worktree::git_process_path(objects)?.as_ref(),
+                );
+        }
+    }
+    if !matches!(scope, GitScope::Discover) {
+        command
+            .env(
+                "GIT_WORK_TREE",
+                grapt_worktree::git_process_path(root)?.as_ref(),
+            )
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", NULL_DEVICE)
+            .env("GIT_ATTR_NOSYSTEM", "1")
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .env("GIT_ALLOW_PROTOCOL", "");
+    }
+    Ok(command)
 }
 
 #[cfg(test)]

@@ -24,7 +24,7 @@ impl SessionMode {
 
     pub fn parse(raw: &str) -> Option<Self> {
         match raw {
-            "implement" | "default" => Some(Self::Implement),
+            "implement" => Some(Self::Implement),
             "plan" => Some(Self::Plan),
             _ => None,
         }
