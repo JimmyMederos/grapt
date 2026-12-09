@@ -5,7 +5,7 @@ impl LiveExecutor {
     pub async fn run(
         &self,
         session: SessionId,
-        admission_seq: u64,
+        _admission_seq: u64,
         principal: SealedPrincipal,
         agent: AgentId,
         startup: (
@@ -115,7 +115,6 @@ impl LiveExecutor {
             started: &started,
             observed_start: &observed_start,
         });
-        let _admitted_input = admission_seq;
         tokio::pin!(running);
         tokio::select! {
             biased;
