@@ -3,6 +3,8 @@
 
 #[path = "../clipboard_lifetime.rs"]
 mod clipboard_lifetime;
+#[path = "../external_editor.rs"]
+mod external_editor;
 #[path = "../launch_arguments.rs"]
 mod launch_arguments;
 #[path = "../launch_help.rs"]

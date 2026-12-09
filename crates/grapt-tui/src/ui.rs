@@ -54,6 +54,8 @@ pub struct Ui {
     /// liveness and the connection; empty of any session activity.
     pub heartbeat: String,
     pub status: String,
+    /// A shortcut asked the frame loop to hand the draft to `$VISUAL`.
+    pub editor_requested: bool,
     pub directory: Option<String>,
     pub repository_status: Option<String>,
     pub command_notice: Option<String>,
@@ -201,6 +203,7 @@ impl Ui {
             link: crate::ids::Link::default(),
             heartbeat: String::new(),
             status: "Connecting…".into(),
+            editor_requested: false,
             directory: None,
             repository_status: None,
             command_notice: None,
