@@ -57,6 +57,7 @@ pub(super) fn resolve(path: &Path) -> Result<String, String> {
 /// Name a target below the workspace in the workspace's spelling. Windows aliases
 /// may have different drive/share prefixes; compare existing directory identities.
 /// The caller supplies outside-root guidance; unreadable identities retain their cause.
+#[cfg(windows)]
 pub(super) fn relative<'a>(
     root: &Path,
     target: &'a Path,
@@ -64,7 +65,6 @@ pub(super) fn relative<'a>(
 ) -> Result<&'a Path, String> {
     relative_checked(root, target).map_err(|error| match error {
         RelativePathError::Outside => outside(),
-        #[cfg(windows)]
         error @ (RelativePathError::WorkspaceIdentity(_)
         | RelativePathError::TargetIdentity(_)
         | RelativePathError::AliasWithoutSuffix(_)) => error.to_string(),
