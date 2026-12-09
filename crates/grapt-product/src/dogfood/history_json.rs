@@ -252,7 +252,8 @@ pub(super) fn tool_state_json(
         ))
     .then(|| tools::sandbox::project_receipt(&projection.output, PUBLIC_CONTENT_BYTES))
     .flatten()
-    .transpose()?;
+    .transpose()
+    .map_err(|error| error.to_string())?;
     let public_output = if native_image_receipt(projection) {
         image_description = tools::image::replay(&projection.output)
             .map_err(|error| error.to_string())?

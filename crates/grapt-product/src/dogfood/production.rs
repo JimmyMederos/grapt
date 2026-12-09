@@ -780,9 +780,7 @@ impl grapt_runtime::AttemptPlan for ProductPlan {
         _generation: HistoryGeneration,
     ) -> Result<PlannedAttempt, PlanRefusal> {
         if let Some(hooks) = &self.lifecycle {
-            hooks
-                .check()
-                .map_err(|detail| PlanRefusal::new(detail, None))?;
+            hooks.check().map_err(PlanRefusal::from_source)?;
         }
         self.preparation_progress
             .send_replace(grapt_runtime::step::ContextPreparationStage::Request);

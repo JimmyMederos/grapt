@@ -136,7 +136,9 @@ fn validate(bytes: &[u8], path: &Path, environment: &CatalogEnvironment) -> Resu
         origin: grapt_plugin::PluginOrigin::UserGlobal,
         value,
     };
-    HookSettings::from_sources(&[document]).map(|_| ())
+    HookSettings::from_sources(&[document])
+        .map(|_| ())
+        .map_err(|error| error.to_string())
 }
 
 fn response(imported: Vec<String>, skipped: Vec<String>) -> Result<HookImportResponseDto, String> {

@@ -21,6 +21,7 @@ fn explicit_git_protection_narrows_layers_without_changing_false_or_default_auth
             &workspace,
             &CatalogSources::read(&workspace, CatalogEnvironment::isolated(&root))?,
         )
+        .map_err(|e| e.to_string())
     };
     assert!(read()?.is_some(), "isolation should default on");
     std::fs::write(
@@ -81,6 +82,7 @@ fn unresolved_or_unreadable_git_pointers_refuse_required_protection(
             &workspace,
             &CatalogSources::read(&workspace, CatalogEnvironment::isolated(&root))?,
         )
+        .map_err(|e| e.to_string())
     };
     for pointer in ["gitdir: missing", "gitdir: ", "not a pointer"] {
         std::fs::write(workspace.join(".git"), pointer)?;

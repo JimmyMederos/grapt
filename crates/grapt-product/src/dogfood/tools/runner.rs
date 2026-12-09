@@ -633,6 +633,7 @@ impl PermissionToolRunner {
                         alias.as_deref(),
                     )
                     .await
+                    .map_err(|error| error.to_string())
             }
             .await;
             match decision {
@@ -883,7 +884,8 @@ async fn announce_wait(
         Some(hooks) => hooks
             .fire(crate::dogfood::hooks::Event::WaitingForInput, session, None)
             .await
-            .map(drop),
+            .map(drop)
+            .map_err(|error| error.to_string()),
         None => Ok(()),
     }
 }

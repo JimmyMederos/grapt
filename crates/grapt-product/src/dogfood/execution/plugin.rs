@@ -60,7 +60,7 @@ pub(in crate::dogfood) enum PluginEffectError {
     #[error("{0}")]
     Artifact(#[source] crate::dogfood::continuation::ArtifactReadError),
     #[error("{0}")]
-    Output(String),
+    Output(#[source] crate::dogfood::tools::sandbox::CommandTextError),
     #[error("shell interpolation failed: {reason:?}: {detail}")]
     InterpolationFailed {
         reason: grapt_types::ToolFailureReason,
@@ -112,7 +112,7 @@ impl LiveLocation {
                 workspace,
                 &self.service_root,
             )
-            .map_err(HookError::Load);
+            .map_err(|error| HookError::Load(error.to_string()));
         }
         let credentials: Vec<String> = self
             .provider_snapshot()?
@@ -123,7 +123,7 @@ impl LiveLocation {
             .collect();
         crate::dogfood::hooks::HookRuntime::load(workspace, &self.service_root, &credentials)
             .map(|hooks| hooks.with_process_owner(self.terminals.shell_owners()))
-            .map_err(HookError::Load)
+            .map_err(|error| HookError::Load(error.to_string()))
     }
 }
 
@@ -147,7 +147,7 @@ impl LiveExecutor {
         runtime
             .waiting_for_input(session, None)
             .await
-            .map_err(HookError::Waiting)
+            .map_err(|error| HookError::Waiting(error.to_string()))
     }
 
     fn plugin_hooks(

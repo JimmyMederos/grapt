@@ -28,8 +28,12 @@ fn source(origin: PluginOrigin, value: Value) -> Result<CatalogDocument, String>
     })
 }
 
+fn from_sources(documents: &[CatalogDocument]) -> Result<HookSettings, String> {
+    HookSettings::from_sources(documents).map_err(|error| error.to_string())
+}
+
 fn configured(value: Value) -> Result<HookSettings, String> {
-    HookSettings::from_sources(&[source(
+    from_sources(&[source(
         PluginOrigin::UserGlobal,
         json!({"hook_commands": {"gate": value}, "hooks": {"PreToolUse": ["gate"]}}),
     )?])
@@ -53,7 +57,7 @@ fn declarations_json(range: std::ops::Range<usize>) -> Value {
 
 #[test]
 fn absent_hooks_are_empty_for_every_typed_event() -> Result<(), String> {
-    let settings = HookSettings::from_sources(&[source(
+    let settings = from_sources(&[source(
         PluginOrigin::UserGlobal,
         json!({"model": "unrelated"}),
     )?])?;
@@ -61,7 +65,7 @@ fn absent_hooks_are_empty_for_every_typed_event() -> Result<(), String> {
     for event in Event::ALL {
         assert!(settings.commands(event).is_empty());
     }
-    assert_eq!(HookSettings::from_sources(&[])?, settings);
+    assert_eq!(from_sources(&[])?, settings);
     Ok(())
 }
 
@@ -91,7 +95,7 @@ fn all_json_event_names_resolve_with_user_selected_argv_and_cwd() -> Result<(), 
         json!({"hook_commands": {"gate": command()}, "hooks": bindings}),
     )?;
     let expected_directory = document.directory.clone();
-    let settings = HookSettings::from_sources(&[document])?;
+    let settings = from_sources(&[document])?;
     for (name, event) in events {
         assert_eq!(event.as_str(), name);
         assert_eq!(
@@ -126,7 +130,7 @@ fn project_adds_only_allowlisted_bindings_and_never_reorders_user_enforcement() 
         }),
     )?;
     let directory = user.directory.clone();
-    let settings = HookSettings::from_sources(&[project, user])?;
+    let settings = from_sources(&[project, user])?;
     assert_eq!(
         settings
             .commands(Event::PreToolUse)
@@ -153,7 +157,7 @@ fn empty_subset_and_repeated_project_bindings_cannot_remove_or_repeat_user_hooks
         json!({"hooks": {"PreToolUse": ["second"]}}),
         json!({"hooks": {"PreToolUse": ["gate", "gate", "second"]}}),
     ] {
-        let settings = HookSettings::from_sources(&[
+        let settings = from_sources(&[
             source(
                 PluginOrigin::UserGlobal,
                 json!({
@@ -186,7 +190,7 @@ fn project_cannot_declare_change_or_retime_commands_even_to_identical_values() -
         }),
     ] {
         refused(
-            HookSettings::from_sources(&[
+            from_sources(&[
                 source(
                     PluginOrigin::UserGlobal,
                     json!({"hook_commands": {"gate": command()}}),
@@ -207,7 +211,7 @@ fn unknown_names_are_refused_in_user_and_project_bindings_without_echoing_them(
         PluginOrigin::LaunchExplicit,
         PluginOrigin::Project,
     ] {
-        let result = HookSettings::from_sources(&[source(
+        let result = from_sources(&[source(
             origin,
             json!({
                 "hooks": {"PreToolUse": ["secret-undeclared-command"]}
@@ -246,7 +250,7 @@ fn malformed_hook_maps_events_and_binding_shapes_fail_closed() -> Result<(), Str
         ),
     ] {
         refused(
-            HookSettings::from_sources(&[source(PluginOrigin::UserGlobal, value)?]),
+            from_sources(&[source(PluginOrigin::UserGlobal, value)?]),
             expected,
         )?;
     }
@@ -359,7 +363,7 @@ fn names_are_bounded_and_diagnostics_do_not_disclose_command_values() -> Result<
         let mut declarations = Map::new();
         declarations.insert(name, command());
         refused(
-            HookSettings::from_sources(&[source(
+            from_sources(&[source(
                 PluginOrigin::UserGlobal,
                 json!({
                     "hook_commands": declarations
@@ -371,7 +375,7 @@ fn names_are_bounded_and_diagnostics_do_not_disclose_command_values() -> Result<
     let name = "a".repeat(128);
     let mut declarations = Map::new();
     declarations.insert(name.clone(), command());
-    let settings = HookSettings::from_sources(&[source(
+    let settings = from_sources(&[source(
         PluginOrigin::UserGlobal,
         json!({
             "hook_commands": declarations, "hooks": {"Stop": [name]}
@@ -388,14 +392,14 @@ fn names_are_bounded_and_diagnostics_do_not_disclose_command_values() -> Result<
 
 #[test]
 fn declarations_are_bounded_per_document_and_across_user_sources() -> Result<(), String> {
-    HookSettings::from_sources(&[source(
+    from_sources(&[source(
         PluginOrigin::UserGlobal,
         json!({
             "hook_commands": declarations_json(0..208)
         }),
     )?])?;
     refused(
-        HookSettings::from_sources(&[source(
+        from_sources(&[source(
             PluginOrigin::UserGlobal,
             json!({
                 "hook_commands": declarations_json(0..209)
@@ -404,7 +408,7 @@ fn declarations_are_bounded_per_document_and_across_user_sources() -> Result<(),
         "exceeds 208 declarations",
     )?;
     refused(
-        HookSettings::from_sources(&[
+        from_sources(&[
             source(
                 PluginOrigin::UserGlobal,
                 json!({"hook_commands": declarations_json(0..120)}),
@@ -433,13 +437,11 @@ fn event_bounds_apply_to_source_arrays_and_the_effective_additive_set() -> Resul
         )
     };
     assert_eq!(
-        HookSettings::from_sources(&[user()?])?
-            .commands(Event::PreToolUse)
-            .len(),
+        from_sources(&[user()?])?.commands(Event::PreToolUse).len(),
         16
     );
     refused(
-        HookSettings::from_sources(&[
+        from_sources(&[
             user()?,
             source(
                 PluginOrigin::Project,
@@ -449,7 +451,7 @@ fn event_bounds_apply_to_source_arrays_and_the_effective_additive_set() -> Resul
         "effective hooks event exceeds 16 commands",
     )?;
     refused(
-        HookSettings::from_sources(&[
+        from_sources(&[
             user()?,
             source(
                 PluginOrigin::Project,
@@ -469,13 +471,13 @@ fn declarations_cannot_be_redefined_or_rebased_to_a_different_directory() -> Res
             json!({"hook_commands": {"gate": command()}}),
         )
     };
-    HookSettings::from_sources(&[base()?, base()?])?;
+    from_sources(&[base()?, base()?])?;
     for changed in [
         json!({"command": [executable(), "other.js"]}),
         json!({"command": [executable(), "check.js"], "timeout_ms": 1}),
     ] {
         refused(
-            HookSettings::from_sources(&[
+            from_sources(&[
                 base()?,
                 source(
                     PluginOrigin::LaunchExplicit,
@@ -487,14 +489,11 @@ fn declarations_cannot_be_redefined_or_rebased_to_a_different_directory() -> Res
     }
     let mut moved = base()?;
     moved.directory = moved.directory.join("another-user-config");
-    refused(
-        HookSettings::from_sources(&[base()?, moved]),
-        "cannot redefine",
-    )?;
+    refused(from_sources(&[base()?, moved]), "cannot redefine")?;
     let mut relative = base()?;
     relative.directory = PathBuf::from("relative-config");
     refused(
-        HookSettings::from_sources(&[relative]),
+        from_sources(&[relative]),
         "declaration directory must be absolute",
     )?;
     Ok(())
@@ -512,7 +511,7 @@ fn matcher_groups_load_claude_commands_without_granting_project_authority() -> R
             }
         }),
     )?;
-    let settings = HookSettings::from_sources(std::slice::from_ref(&user))?;
+    let settings = from_sources(std::slice::from_ref(&user))?;
     let hook = &settings.commands(Event::PreToolUse)[0];
     assert!(hook.matches(Some("exec_command"), None));
     assert!(hook.matches(Some("server_search"), Some("mcp__server__search")));
@@ -527,7 +526,7 @@ fn matcher_groups_load_claude_commands_without_granting_project_authority() -> R
         }]}}),
     )?;
     let mut sources = vec![user, project];
-    let settings = HookSettings::from_sources(&sources)?;
+    let settings = from_sources(&sources)?;
     assert!(!settings.commands(Event::PreToolUse)[1].permits_allow);
     let project = source(
         PluginOrigin::Project,
@@ -537,7 +536,7 @@ fn matcher_groups_load_claude_commands_without_granting_project_authority() -> R
     )?;
     sources[1] = project;
     refused(
-        HookSettings::from_sources(&sources),
+        from_sources(&sources),
         "project config cannot declare inline",
     )
 }

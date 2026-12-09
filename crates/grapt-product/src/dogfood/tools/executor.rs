@@ -186,7 +186,12 @@ impl Dispatch {
                 .and_then(|output| {
                     receipt
                         .output(output, self.tool == SHELL_TOOL, self.machine_output)
-                        .map_err(mcp_call::EffectFailure::from)
+                        .map_err(|error| {
+                            mcp_call::EffectFailure::from_source(
+                                ToolFailureReason::EffectFailed,
+                                error,
+                            )
+                        })
                 })
                 .map_err(|mut failure| {
                     failure.detail = receipt.error(&failure.detail);
@@ -209,17 +214,16 @@ impl Dispatch {
             return;
         };
         let output = match serde_json::from_slice::<serde_json::Value>(call.input.as_bytes()) {
-            Ok(value) => {
-                runtime
-                    .fire_tool(
-                        Event::PostToolUse,
-                        &self.parent,
-                        (&self.tool, &call.call),
-                        &value,
-                        hook_alias,
-                    )
-                    .await
-            }
+            Ok(value) => runtime
+                .fire_tool(
+                    Event::PostToolUse,
+                    &self.parent,
+                    (&self.tool, &call.call),
+                    &value,
+                    hook_alias,
+                )
+                .await
+                .map_err(|error| error.to_string()),
             Err(_) => Err("prepared tool input could not be decoded".into()),
         };
         match output {

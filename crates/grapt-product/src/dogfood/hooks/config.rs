@@ -35,6 +35,121 @@ const MAX_TIMEOUT_MS: u64 = 60_000;
 
 pub(in crate::dogfood) use grapt_session::notice::LifecycleEvent as Event;
 
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum HookSettingsError {
+    /// The catalog source reader still reports text.
+    #[error("{0}")]
+    Sources(String),
+    #[error("{0}")]
+    Plugins(#[from] crate::dogfood::claude_plugins::CatalogError),
+    #[error("{refusal}")]
+    Document {
+        refusal: String,
+        #[source]
+        reason: HookRuleError,
+    },
+}
+
+impl HookSettingsError {
+    fn document(document: &CatalogDocument, reason: HookRuleError) -> Self {
+        Self::Document {
+            refusal: document.refusal(&reason.to_string()),
+            reason,
+        }
+    }
+}
+
+/// Why one configuration document's hook declarations or bindings are refused.
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum HookRuleError {
+    #[error("hook configuration document must be an object")]
+    DocumentNotObject,
+    #[error("project config cannot declare hook_commands")]
+    ProjectDeclaresCommands,
+    #[error("hooks must be an event object")]
+    HooksNotObject,
+    #[error("{0}")]
+    UnknownEvent(#[source] Box<grapt_session::notice::NoticeError>),
+    #[error("hooks event must be an array of command names")]
+    EventNotArray,
+    #[error("hooks event exceeds 16 bindings")]
+    EventBindingLimit,
+    #[error("effective hooks event exceeds 16 commands")]
+    EffectiveEventLimit,
+    #[error("hook_commands must be a named-command object")]
+    CommandsNotObject,
+    #[error("hook_commands exceeds {} declarations", MAX_COMMANDS)]
+    DeclarationLimit,
+    #[error("hook_commands cannot redefine an existing command")]
+    CommandRedefined,
+    #[error("effective hook_commands exceeds {} declarations", MAX_COMMANDS)]
+    EffectiveDeclarationLimit,
+    #[error("hook command name must be 1..128 ASCII letters, digits, '.', '_' or '-'")]
+    InvalidName,
+    #[error("hook command declaration directory must be absolute")]
+    RelativeDirectory,
+    #[error("hook command must be an object")]
+    CommandNotObject,
+    #[error("hook command contains an unknown or repeated field")]
+    CommandField,
+    #[error("hook command.command must be an argv array")]
+    ArgvNotArray,
+    #[error("hook command argv must contain 1..128 arguments")]
+    ArgvCountRange,
+    #[error("hook command argv arguments must be strings")]
+    ArgumentNotString,
+    #[error("hook command argv byte count overflowed")]
+    ArgvByteOverflow,
+    #[error("hook command argv must be NUL-free and at most 8192 bytes")]
+    ArgvNulOrOversize,
+    #[error("hook command executable must be an absolute path")]
+    RelativeExecutable,
+    #[error("hook command timeout_ms must be an integer in 1..60000")]
+    TimeoutMsRange,
+    #[error("invalid hook identity")]
+    InvalidIdentity,
+    #[error("hook required must be true or false")]
+    RequiredNotBool,
+    #[error("plugin hooks require command objects")]
+    PluginNamedBinding,
+    #[error("hook matcher must be a string")]
+    MatcherNotString,
+    #[error("{0}")]
+    Matcher(#[from] super::matcher::InvalidMatcher),
+    #[error("hook group requires hooks[]")]
+    GroupWithoutHooks,
+    #[error("hook group exceeds 16 commands")]
+    GroupLimit,
+    #[error("hooks binding is not declared in user hook_commands")]
+    Undeclared,
+    #[error(
+        "project config cannot declare inline hook commands; use a user hook_commands binding"
+    )]
+    ProjectInlineCommand,
+    #[error("hook type must be command")]
+    TypeNotCommand,
+    #[error("inline hook command must be NUL-free and contain 1..8192 bytes")]
+    InlineCommandText,
+    #[error("hook timeout must be integer seconds in 1..60")]
+    InlineTimeoutRange,
+    #[error("inline hook identity encoding failed")]
+    InlineIdentityEncode(#[source] serde_json::Error),
+    #[error("invalid inline hook identity")]
+    InvalidInlineIdentity,
+    #[error("{0}")]
+    PluginShell(#[from] super::plugin::PluginShellError),
+    #[error("hook binding must be a command name or matcher/hooks object")]
+    BindingNotObject,
+    #[error("hook binding contains an unknown or repeated field")]
+    BindingField,
+    #[cfg(windows)]
+    #[error("SystemRoot is unavailable for command hook")]
+    SystemRootMissing,
+    #[cfg(windows)]
+    #[error("hook shell must be absolute")]
+    RelativeShell,
+}
+
 /// An explicit argv, including a fixed shell for user-owned inline commands.
 /// The executable must be absolute so a project cannot substitute it through
 /// the working directory or PATH. The cwd
@@ -72,8 +187,14 @@ pub(in crate::dogfood) struct HookSettings {
 impl HookSettings {
     /// Uses the same content-bound origin classification as permissions/plugins;
     /// a profile in a checkout does not become user authority by being selected.
-    pub(in crate::dogfood) fn load(workspace: &Path, service_root: &Path) -> Result<Self, String> {
-        let sources = CatalogSources::read(workspace, CatalogEnvironment::read(service_root)?)?;
+    pub(in crate::dogfood) fn load(
+        workspace: &Path,
+        service_root: &Path,
+    ) -> Result<Self, HookSettingsError> {
+        let environment =
+            CatalogEnvironment::read(service_root).map_err(HookSettingsError::Sources)?;
+        let sources =
+            CatalogSources::read(workspace, environment).map_err(HookSettingsError::Sources)?;
         Self::from_catalog(&sources)
     }
 
@@ -85,40 +206,42 @@ impl HookSettings {
     /// project document precedes an explicit user document in catalog order.
     /// User source order, then project source order, then array order determines
     /// execution order per event. No project binding can reorder user hooks.
-    pub(in crate::dogfood) fn from_sources(documents: &[CatalogDocument]) -> Result<Self, String> {
+    pub(in crate::dogfood) fn from_sources(
+        documents: &[CatalogDocument],
+    ) -> Result<Self, HookSettingsError> {
         Self::compose(documents, &[])
     }
 
-    pub(in crate::dogfood) fn from_catalog(sources: &CatalogSources) -> Result<Self, String> {
-        Self::from_catalog_typed(sources).map_err(|error| error.to_string())
+    pub(in crate::dogfood) fn from_catalog(
+        sources: &CatalogSources,
+    ) -> Result<Self, HookSettingsError> {
+        let plugins = crate::dogfood::claude_plugins::hooks::load(sources)?;
+        Self::compose(&sources.documents, &plugins)
     }
 
     pub(in crate::dogfood) fn from_catalog_typed(
         sources: &CatalogSources,
     ) -> Result<Self, crate::dogfood::claude_plugins::CatalogError> {
         let plugins = crate::dogfood::claude_plugins::hooks::load(sources)?;
-        if plugins.is_empty() {
-            Ok(Self::from_sources(&sources.documents)?)
-        } else {
-            Ok(Self::compose(&sources.documents, &plugins)?)
-        }
+        Self::compose(&sources.documents, &plugins)
+            .map_err(|error| crate::dogfood::claude_plugins::CatalogError::from(error.to_string()))
     }
 
     fn compose(
         documents: &[CatalogDocument],
         plugins: &[(CatalogDocument, super::plugin::Context)],
-    ) -> Result<Self, String> {
+    ) -> Result<Self, HookSettingsError> {
         let mut declared = BTreeMap::new();
         for document in documents {
+            let refused = |reason| HookSettingsError::document(document, reason);
             if document.value.as_object().is_none() {
-                return Err(document.refusal("hook configuration document must be an object"));
+                return Err(refused(HookRuleError::DocumentNotObject));
             }
             if let Some(value) = document.value.get("hook_commands") {
                 if !user_owned(document.origin) {
-                    return Err(document.refusal("project config cannot declare hook_commands"));
+                    return Err(refused(HookRuleError::ProjectDeclaresCommands));
                 }
-                declarations(value.value(), &document.directory, &mut declared)
-                    .map_err(|reason| document.refusal(&reason))?;
+                declarations(value.value(), &document.directory, &mut declared).map_err(refused)?;
             }
         }
 
@@ -144,7 +267,7 @@ impl HookSettings {
             if let Some(value) = document.value.get("hooks") {
                 settings
                     .bind(value.value(), &declared, document, context)
-                    .map_err(|reason| document.refusal(&reason))?;
+                    .map_err(|reason| HookSettingsError::document(document, reason))?;
             }
         }
         Ok(settings)
@@ -156,16 +279,17 @@ impl HookSettings {
         declared: &BTreeMap<String, HookCommand>,
         document: &CatalogDocument,
         context: Option<&super::plugin::Context>,
-    ) -> Result<(), String> {
-        let events = value.as_object().ok_or("hooks must be an event object")?;
+    ) -> Result<(), HookRuleError> {
+        let events = value.as_object().ok_or(HookRuleError::HooksNotObject)?;
         for (name, bindings) in events {
-            let event = Event::parse(name.value().as_str()).map_err(|error| error.to_string())?;
+            let event = Event::parse(name.value().as_str())
+                .map_err(|error| HookRuleError::UnknownEvent(Box::new(error)))?;
             let bindings = bindings
                 .value()
                 .as_array()
-                .ok_or("hooks event must be an array of command names")?;
+                .ok_or(HookRuleError::EventNotArray)?;
             if bindings.len() > MAX_HOOKS_PER_EVENT {
-                return Err("hooks event exceeds 16 bindings".to_owned());
+                return Err(HookRuleError::EventBindingLimit);
             }
             let commands = self.events.entry(event).or_default();
             for binding in bindings {
@@ -178,7 +302,7 @@ impl HookSettings {
                         continue;
                     }
                     if commands.len() >= MAX_HOOKS_PER_EVENT {
-                        return Err("effective hooks event exceeds 16 commands".to_owned());
+                        return Err(HookRuleError::EffectiveEventLimit);
                     }
                     commands.push(command);
                 }
@@ -192,12 +316,10 @@ fn declarations(
     value: &ConfigValue,
     directory: &Path,
     declared: &mut BTreeMap<String, HookCommand>,
-) -> Result<(), String> {
-    let entries = value
-        .as_object()
-        .ok_or("hook_commands must be a named-command object")?;
+) -> Result<(), HookRuleError> {
+    let entries = value.as_object().ok_or(HookRuleError::CommandsNotObject)?;
     if entries.len() > MAX_COMMANDS {
-        return Err(format!("hook_commands exceeds {MAX_COMMANDS} declarations"));
+        return Err(HookRuleError::DeclarationLimit);
     }
     for (name, value) in entries {
         let name = name.value().as_str();
@@ -205,52 +327,52 @@ fn declarations(
         let command = parse_command(name, directory, value.value())?;
         if let Some(previous) = declared.get(name) {
             if previous != &command {
-                return Err("hook_commands cannot redefine an existing command".to_owned());
+                return Err(HookRuleError::CommandRedefined);
             }
             continue;
         }
         if declared.len() >= MAX_COMMANDS {
-            return Err(format!(
-                "effective hook_commands exceeds {MAX_COMMANDS} declarations"
-            ));
+            return Err(HookRuleError::EffectiveDeclarationLimit);
         }
         declared.insert(name.to_owned(), command);
     }
     Ok(())
 }
 
-fn valid_name(name: &str) -> Result<(), String> {
+fn valid_name(name: &str) -> Result<(), HookRuleError> {
     if name.is_empty()
         || name.len() > MAX_NAME_BYTES
         || !name
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
     {
-        return Err(
-            "hook command name must be 1..128 ASCII letters, digits, '.', '_' or '-'".into(),
-        );
+        return Err(HookRuleError::InvalidName);
     }
     Ok(())
 }
 
-fn parse_command(name: &str, directory: &Path, value: &ConfigValue) -> Result<HookCommand, String> {
+fn parse_command(
+    name: &str,
+    directory: &Path,
+    value: &ConfigValue,
+) -> Result<HookCommand, HookRuleError> {
     if !directory.is_absolute() {
-        return Err("hook command declaration directory must be absolute".to_owned());
+        return Err(HookRuleError::RelativeDirectory);
     }
-    let object = value.as_object().ok_or("hook command must be an object")?;
+    let object = value.as_object().ok_or(HookRuleError::CommandNotObject)?;
     let mut seen = BTreeSet::new();
     for (key, _) in object {
         let key = key.value().as_str();
         if !matches!(key, "command" | "timeout_ms" | "required") || !seen.insert(key) {
-            return Err("hook command contains an unknown or repeated field".to_owned());
+            return Err(HookRuleError::CommandField);
         }
     }
     let argv = value
         .get("command")
         .and_then(|value| value.value().as_array())
-        .ok_or("hook command.command must be an argv array")?;
+        .ok_or(HookRuleError::ArgvNotArray)?;
     if argv.is_empty() || argv.len() > MAX_ARGUMENTS {
-        return Err("hook command argv must contain 1..128 arguments".to_owned());
+        return Err(HookRuleError::ArgvCountRange);
     }
     let mut bytes = 0usize;
     let mut command = Vec::with_capacity(argv.len());
@@ -258,18 +380,18 @@ fn parse_command(name: &str, directory: &Path, value: &ConfigValue) -> Result<Ho
         let argument = argument
             .value()
             .as_str()
-            .ok_or("hook command argv arguments must be strings")?;
+            .ok_or(HookRuleError::ArgumentNotString)?;
         bytes = bytes
             .checked_add(argument.len())
             .and_then(|bytes| bytes.checked_add(1))
-            .ok_or("hook command argv byte count overflowed")?;
+            .ok_or(HookRuleError::ArgvByteOverflow)?;
         if argument.contains('\0') || bytes > MAX_COMMAND_BYTES {
-            return Err("hook command argv must be NUL-free and at most 8192 bytes".to_owned());
+            return Err(HookRuleError::ArgvNulOrOversize);
         }
         command.push(argument.to_owned());
     }
     if !Path::new(&command[0]).is_absolute() {
-        return Err("hook command executable must be an absolute path".to_owned());
+        return Err(HookRuleError::RelativeExecutable);
     }
     let timeout_ms = match value.get("timeout_ms") {
         Some(value) => value
@@ -277,11 +399,11 @@ fn parse_command(name: &str, directory: &Path, value: &ConfigValue) -> Result<Ho
             .as_number()
             .and_then(|number| number.as_u64())
             .filter(|timeout| (1..=MAX_TIMEOUT_MS).contains(timeout))
-            .ok_or("hook command timeout_ms must be an integer in 1..60000")?,
+            .ok_or(HookRuleError::TimeoutMsRange)?,
         None => DEFAULT_TIMEOUT_MS,
     };
     Ok(HookCommand {
-        name: grapt_types::HookId::new(name).ok_or("invalid hook identity")?,
+        name: grapt_types::HookId::new(name).ok_or(HookRuleError::InvalidIdentity)?,
         directory: directory.to_path_buf(),
         command,
         timeout_ms,
@@ -293,12 +415,12 @@ fn parse_command(name: &str, directory: &Path, value: &ConfigValue) -> Result<Ho
 }
 
 /// `required` is an optional boolean; anything else is refused, not ignored.
-pub(super) fn required(value: &ConfigValue) -> Result<bool, String> {
+pub(super) fn required(value: &ConfigValue) -> Result<bool, HookRuleError> {
     value.get("required").map_or(Ok(false), |value| {
         value
             .value()
             .as_bool()
-            .ok_or_else(|| "hook required must be true or false".to_owned())
+            .ok_or(HookRuleError::RequiredNotBool)
     })
 }
 

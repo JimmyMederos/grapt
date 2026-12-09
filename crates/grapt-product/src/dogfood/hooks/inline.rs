@@ -7,10 +7,10 @@ pub(super) fn binding(
     document: &CatalogDocument,
     event: Event,
     context: Option<&super::super::plugin::Context>,
-) -> Result<Vec<HookCommand>, String> {
+) -> Result<Vec<HookCommand>, HookRuleError> {
     if let Some(name) = value.as_str() {
         if context.is_some() {
-            return Err("plugin hooks require command objects".into());
+            return Err(HookRuleError::PluginNamedBinding);
         }
         return Ok(vec![named(name, declared, document, None)?]);
     }
@@ -19,23 +19,23 @@ pub(super) fn binding(
         Some(value) => value
             .value()
             .as_str()
-            .ok_or("hook matcher must be a string")?,
+            .ok_or(HookRuleError::MatcherNotString)?,
         None => "",
     };
     let matcher = Some(Matcher::new(pattern)?);
     let hooks = value
         .get("hooks")
         .and_then(|value| value.value().as_array())
-        .ok_or("hook group requires hooks[]")?;
+        .ok_or(HookRuleError::GroupWithoutHooks)?;
     if hooks.len() > MAX_HOOKS_PER_EVENT {
-        return Err("hook group exceeds 16 commands".into());
+        return Err(HookRuleError::GroupLimit);
     }
     hooks
         .iter()
         .map(|hook| {
             if let Some(name) = hook.value().as_str() {
                 if context.is_some() {
-                    return Err("plugin hooks require command objects".into());
+                    return Err(HookRuleError::PluginNamedBinding);
                 }
                 named(name, declared, document, matcher.clone())
             } else {
@@ -50,12 +50,12 @@ fn named(
     declared: &BTreeMap<String, HookCommand>,
     document: &CatalogDocument,
     matcher: Option<Matcher>,
-) -> Result<HookCommand, String> {
+) -> Result<HookCommand, HookRuleError> {
     valid_name(name)?;
     let mut command = declared
         .get(name)
         .cloned()
-        .ok_or("hooks binding is not declared in user hook_commands")?;
+        .ok_or(HookRuleError::Undeclared)?;
     command.permits_allow = user_owned(document.origin) && matcher.is_some();
     command.matcher = matcher;
     Ok(command)
@@ -67,15 +67,12 @@ fn command(
     event: Event,
     matcher: Option<Matcher>,
     context: Option<&super::super::plugin::Context>,
-) -> Result<HookCommand, String> {
+) -> Result<HookCommand, HookRuleError> {
     if !user_owned(document.origin) {
-        return Err(
-            "project config cannot declare inline hook commands; use a user hook_commands binding"
-                .into(),
-        );
+        return Err(HookRuleError::ProjectInlineCommand);
     }
     if !document.directory.is_absolute() {
-        return Err("hook command declaration directory must be absolute".into());
+        return Err(HookRuleError::RelativeDirectory);
     }
     // Only the user may make a hook's failure stop the turn; a plugin may not.
     match context {
@@ -83,7 +80,7 @@ fn command(
         None => fields(value, &["type", "command", "timeout", "required"])?,
     }
     if value.get("type").and_then(|value| value.value().as_str()) != Some("command") {
-        return Err("hook type must be command".into());
+        return Err(HookRuleError::TypeNotCommand);
     }
     let text = value
         .get("command")
@@ -91,7 +88,7 @@ fn command(
         .filter(|text| {
             !text.trim().is_empty() && !text.contains('\0') && text.len() <= MAX_COMMAND_BYTES
         })
-        .ok_or("inline hook command must be NUL-free and contain 1..8192 bytes")?;
+        .ok_or(HookRuleError::InlineCommandText)?;
     let timeout_ms = match value.get("timeout") {
         Some(value) => {
             value
@@ -99,7 +96,7 @@ fn command(
                 .as_number()
                 .and_then(|n| n.as_u64())
                 .filter(|n| (1..=60).contains(n))
-                .ok_or("hook timeout must be integer seconds in 1..60")?
+                .ok_or(HookRuleError::InlineTimeoutRange)?
                 * 1000
         }
         None => DEFAULT_TIMEOUT_MS,
@@ -110,7 +107,7 @@ fn command(
         text,
         timeout_ms,
     ]))
-    .map_err(|_| "inline hook identity encoding failed")?;
+    .map_err(HookRuleError::InlineIdentityEncode)?;
     let digest: String = ring::digest::digest(&ring::digest::SHA256, &identity)
         .as_ref()
         .iter()
@@ -118,7 +115,7 @@ fn command(
         .collect();
     Ok(HookCommand {
         name: grapt_types::HookId::new(format!("inline-{digest}"))
-            .ok_or("invalid inline hook identity")?,
+            .ok_or(HookRuleError::InvalidInlineIdentity)?,
         directory: document.directory.clone(),
         command: match context {
             Some(context) => super::super::plugin::shell(text, context)?,
@@ -132,27 +129,24 @@ fn command(
     })
 }
 
-fn fields(value: &ConfigValue, allowed: &[&str]) -> Result<(), String> {
-    let object = value
-        .as_object()
-        .ok_or("hook binding must be a command name or matcher/hooks object")?;
+fn fields(value: &ConfigValue, allowed: &[&str]) -> Result<(), HookRuleError> {
+    let object = value.as_object().ok_or(HookRuleError::BindingNotObject)?;
     let mut seen = BTreeSet::new();
     for (name, _) in object {
         if !allowed.contains(&name.value().as_str()) || !seen.insert(name.value().as_str()) {
-            return Err("hook binding contains an unknown or repeated field".into());
+            return Err(HookRuleError::BindingField);
         }
     }
     Ok(())
 }
 
-fn shell(text: &str) -> Result<Vec<String>, String> {
+fn shell(text: &str) -> Result<Vec<String>, HookRuleError> {
     #[cfg(windows)]
     {
-        let system =
-            std::env::var_os("SystemRoot").ok_or("SystemRoot is unavailable for command hook")?;
+        let system = std::env::var_os("SystemRoot").ok_or(HookRuleError::SystemRootMissing)?;
         let program = PathBuf::from(system).join("System32/WindowsPowerShell/v1.0/powershell.exe");
         if !program.is_absolute() {
-            return Err("hook shell must be absolute".into());
+            return Err(HookRuleError::RelativeShell);
         }
         Ok(vec![
             program.to_string_lossy().into_owned(),

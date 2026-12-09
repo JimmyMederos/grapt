@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 mod config;
-pub(in crate::dogfood) use config::private_paths;
+pub(in crate::dogfood) use config::{private_paths, SandboxConfigError};
 #[cfg(test)]
 mod git_metadata_tests;
 mod preflight;
@@ -48,14 +48,26 @@ pub(super) fn unsupported_platform_refusal() -> String {
     }
 }
 
-pub(in crate::dogfood) fn windows_enabled(root: &Path, service: &Path) -> Result<bool, String> {
+/// Why sandbox enablement could not be read from configuration.
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum EnablementError {
+    /// The catalog reader still reports text.
+    #[error("{0}")]
+    Catalog(String),
+    #[error("{0}")]
+    Config(#[from] SandboxConfigError),
+}
+
+pub(in crate::dogfood) fn windows_enabled(
+    root: &Path,
+    service: &Path,
+) -> Result<bool, EnablementError> {
     if !cfg!(windows) {
         return Ok(false);
     }
-    let sources = CatalogSources::read(
-        root,
-        super::super::catalog_config::CatalogEnvironment::read(service)?,
-    )?;
+    let environment = super::super::catalog_config::CatalogEnvironment::read(service)
+        .map_err(EnablementError::Catalog)?;
+    let sources = CatalogSources::read(root, environment).map_err(EnablementError::Catalog)?;
     Ok(Plan::read(root, &sources)?.is_some())
 }
 
@@ -175,7 +187,7 @@ impl Plan {
             + usize::from(self.private_temp_parent.is_some())
     }
 
-    pub(super) fn add_write_target(&mut self, path: &Path) -> Result<(), String> {
+    pub(super) fn add_write_target(&mut self, path: &Path) -> Result<(), SandboxConfigError> {
         let canonical_target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         if !self.writable.iter().any(|held| held == path) {
             self.writable.push(path.to_path_buf());
@@ -194,7 +206,10 @@ impl Plan {
         config::check_path_budget(self.path_count(), false)
     }
 
-    pub(super) fn read(root: &Path, sources: &CatalogSources) -> Result<Option<Self>, String> {
+    pub(super) fn read(
+        root: &Path,
+        sources: &CatalogSources,
+    ) -> Result<Option<Self>, SandboxConfigError> {
         config::read(root, sources)
     }
 
@@ -268,23 +283,85 @@ pub(super) fn failure(
     detail: &str,
     ran: Option<bool>,
 ) -> String {
-    serde_json::json!({"enforcement":value(enforcement),"ran":ran,"error":detail}).to_string()
+    failure_value(enforcement, detail, ran).to_string()
+}
+
+fn failure_value(
+    enforcement: &RealizedEnforcement,
+    detail: &str,
+    ran: Option<bool>,
+) -> serde_json::Value {
+    serde_json::json!({"enforcement":value(enforcement),"ran":ran,"error":detail})
+}
+
+/// A sandbox start that did not run the command, rendered as the structured
+/// receipt the shell tool records. A failure observed here keeps its cause.
+#[derive(Debug)]
+pub(in crate::dogfood::tools) struct StartFailure {
+    receipt: serde_json::Value,
+    cause: Option<Box<dyn std::error::Error + Send + Sync>>,
+}
+
+impl StartFailure {
+    /// The helper's own degraded receipt, relayed unchanged.
+    #[cfg(any(target_os = "linux", windows))]
+    fn reported(receipt: serde_json::Value) -> Self {
+        Self {
+            receipt,
+            cause: None,
+        }
+    }
+
+    /// A degraded start observed by this process.
+    #[cfg(any(target_os = "linux", windows))]
+    fn observed(cause: impl std::error::Error + Send + Sync + 'static) -> Self {
+        let detail = cause.to_string();
+        Self {
+            receipt: failure_value(&degraded(detail.as_str()), &detail, None),
+            cause: Some(Box::new(cause)),
+        }
+    }
+}
+
+impl std::fmt::Display for StartFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.receipt.fmt(formatter)
+    }
+}
+
+impl std::error::Error for StartFailure {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.cause
+            .as_deref()
+            .map(|cause| cause as &(dyn std::error::Error + 'static))
+    }
 }
 /// Internal interpolation consumes command bytes; the durable artifact keeps
 /// their execution receipt. Other tools never use this envelope unwrapping.
-pub(in crate::dogfood) fn command_text(text: &str) -> Result<String, String> {
+pub(in crate::dogfood) fn command_text(text: &str) -> Result<String, CommandTextError> {
     let value: serde_json::Value =
-        serde_json::from_str(text).map_err(|_| "shell receipt is malformed")?;
+        serde_json::from_str(text).map_err(CommandTextError::Malformed)?;
     if value.get("enforcement").is_none()
         || value.get("ran").and_then(serde_json::Value::as_bool) != Some(true)
     {
-        return Err("shell receipt does not record a running command".into());
+        return Err(CommandTextError::NotRunning);
     }
     value
         .get("output")
         .and_then(serde_json::Value::as_str)
         .map(str::to_owned)
-        .ok_or_else(|| "shell receipt has no command output".into())
+        .ok_or(CommandTextError::NoOutput)
+}
+
+/// Why a shell receipt yields no command output to interpolate.
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum CommandTextError {
+    #[error("shell receipt is malformed")]
+    Malformed(#[source] serde_json::Error),
+    #[error("shell receipt does not record a running command")]
+    NotRunning,
+    #[error("shell receipt has no command output")]
+    NoOutput,
 }
 
 pub(in crate::dogfood) fn receipt(raw: &str) -> Option<serde_json::Value> {

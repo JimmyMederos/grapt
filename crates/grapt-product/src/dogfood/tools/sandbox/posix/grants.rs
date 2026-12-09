@@ -7,14 +7,38 @@ use std::io::{self, IoSlice, IoSliceMut};
 use std::os::fd::{AsRawFd, RawFd};
 use std::path::PathBuf;
 
+/// Why approved write pins could not be handed to the helper.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum PinSendError {
+    #[error("sandbox pin duplication failed")]
+    Duplicate(#[source] io::Error),
+    #[error("sandbox pin transfer failed")]
+    Transfer(#[source] io::Error),
+}
+
+/// Why the helper could not rebuild an approved write target from its pin.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum PinReceiveError {
+    #[error("Sandbox write target count exceeds bound")]
+    CountBound,
+    #[error("Sandbox pin was not received: {0}")]
+    Receive(#[source] nix::Error),
+    #[error("Sandbox pin metadata is invalid: {0}")]
+    Metadata(#[source] nix::Error),
+    #[error("Sandbox pin handoff is malformed or truncated")]
+    Malformed,
+    #[error("Sandbox received pin is unavailable: {0}")]
+    Reopen(#[source] nix::Error),
+    #[error("{0}")]
+    Target(#[from] grapt_sandbox::SandboxError),
+}
+
 pub(super) async fn send(
     channel: &tokio::net::UnixStream,
     targets: &[WriteTarget],
-) -> Result<(), &'static str> {
+) -> Result<(), PinSendError> {
     for target in targets {
-        let file = target
-            .duplicate_file()
-            .map_err(|_| "sandbox pin duplication failed")?;
+        let file = target.duplicate_file().map_err(PinSendError::Duplicate)?;
         channel
             .async_io(tokio::io::Interest::WRITABLE, || {
                 sendmsg::<()>(
@@ -34,7 +58,7 @@ pub(super) async fn send(
                 })
             })
             .await
-            .map_err(|_| "sandbox pin transfer failed")?;
+            .map_err(PinSendError::Transfer)?;
     }
     Ok(())
 }
@@ -52,9 +76,9 @@ pub(super) fn receive(
     channel: &std::os::unix::net::UnixStream,
     policy: &Policy,
     paths: &[PathBuf],
-) -> Result<Vec<WriteTarget>, String> {
+) -> Result<Vec<WriteTarget>, PinReceiveError> {
     if paths.len() > 128 {
-        return Err("Sandbox write target count exceeds bound".into());
+        return Err(PinReceiveError::CountBound);
     }
     let mut targets = Vec::with_capacity(paths.len());
     for path in paths {
@@ -67,13 +91,10 @@ pub(super) fn receive(
             Some(&mut ancillary),
             MsgFlags::MSG_CMSG_CLOEXEC,
         )
-        .map_err(|error| format!("Sandbox pin was not received: {error}"))?;
+        .map_err(PinReceiveError::Receive)?;
         let mut descriptors = Descriptors(Vec::new());
         let mut unexpected = false;
-        for control in message
-            .cmsgs()
-            .map_err(|error| format!("Sandbox pin metadata is invalid: {error}"))?
-        {
+        for control in message.cmsgs().map_err(PinReceiveError::Metadata)? {
             match control {
                 // The fixed ancillary buffer bounds this collection; reject
                 // padding-sized extra descriptors too, closing every received pin.
@@ -91,7 +112,7 @@ pub(super) fn receive(
             || descriptors.0.len() != 1
             || descriptors.0[0] < 3
         {
-            return Err("Sandbox pin handoff is malformed or truncated".into());
+            return Err(PinReceiveError::Malformed);
         }
         // Safe OwnedFd adoption via an O_PATH duplicate. The received raw FD
         // remains exclusively owned here until duplication and is always closed
@@ -102,9 +123,8 @@ pub(super) fn receive(
             nix::sys::stat::Mode::empty(),
         )
         .map(File::from)
-        .map_err(|error| format!("Sandbox received pin is unavailable: {error}"))?;
-        targets
-            .push(WriteTarget::from_file(policy, path, file).map_err(|error| error.to_string())?);
+        .map_err(PinReceiveError::Reopen)?;
+        targets.push(WriteTarget::from_file(policy, path, file)?);
     }
     Ok(targets)
 }
