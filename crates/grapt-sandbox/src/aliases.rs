@@ -12,6 +12,21 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::SandboxError;
 
+#[cfg(target_os = "linux")]
+mod physical;
+#[cfg(not(target_os = "linux"))]
+mod physical {
+    /// Only Linux reads the mount table; elsewhere no target is proven
+    /// uncreatable.
+    pub(super) fn outside(
+        _: &std::path::Path,
+        _: &std::ffi::OsStr,
+        _: &[&std::path::Path],
+    ) -> bool {
+        false
+    }
+}
+
 /// Mounts a sandbox makes writable without any grant. A missing path below
 /// one of them could be created by the sandboxed command itself.
 const SANDBOX_MOUNTS: [&str; 3] = ["/dev", "/proc", "/tmp"];
@@ -198,6 +213,11 @@ fn missing_install_sibling(
 /// A missing absolute target whose deepest existing ancestor is a real
 /// directory outside every writable root and sandbox mount. Nothing inside
 /// the sandbox can create the first missing name below it.
+///
+/// A bind mount can show a root, or a directory inside one, at a path that
+/// shares no prefix with it, so the path test is joined by two physical ones:
+/// no directory above the creation point is a root by identity, and the
+/// mount table places the creation point outside every root's subtree.
 fn uncreatable(target: &Path, writable: &[PathBuf]) -> bool {
     if !target.is_absolute()
         || target
@@ -219,16 +239,36 @@ fn uncreatable(target: &Path, writable: &[PathBuf]) -> bool {
                     return false;
                 };
                 let created = existing.join(name);
+                let roots = writable
+                    .iter()
+                    .map(PathBuf::as_path)
+                    .chain(SANDBOX_MOUNTS.iter().map(Path::new))
+                    .collect::<Vec<_>>();
                 return existing.is_dir()
-                    && !writable
+                    && !roots
                         .iter()
-                        .map(PathBuf::as_path)
-                        .chain(SANDBOX_MOUNTS.iter().map(Path::new))
-                        .any(|root| existing.starts_with(root) || root.starts_with(&created));
+                        .any(|root| existing.starts_with(root) || root.starts_with(&created))
+                    && no_root_above(&existing, &roots)
+                    && physical::outside(&existing, name, &roots);
             }
         }
     }
     false
+}
+
+/// No directory from `existing` up to `/` is one of `roots` by device and
+/// inode. Any metadata that cannot be read refuses.
+fn no_root_above(existing: &Path, roots: &[&Path]) -> bool {
+    let Ok(identities) = roots
+        .iter()
+        .map(|root| fs::metadata(root).map(|found| (found.dev(), found.ino())))
+        .collect::<Result<Vec<_>, _>>()
+    else {
+        return false;
+    };
+    existing.ancestors().all(|ancestor| {
+        fs::metadata(ancestor).is_ok_and(|found| !identities.contains(&(found.dev(), found.ino())))
+    })
 }
 
 /// The record for one multi-link inode. A link count that changes during
@@ -399,6 +439,82 @@ mod tests {
             !accepts(&helper, &through_link, &[], &[], true)?,
             "dangling link"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_root_reached_through_another_name_is_still_found_above() -> std::io::Result<()> {
+        use crate::tests::TempTree;
+
+        let TempTree(root) = &TempTree::new(&std::env::temp_dir())?;
+        let grant = root.join("grant");
+        fs::create_dir_all(grant.join("sub"))?;
+        fs::create_dir(root.join("away"))?;
+        let named = root.join("named");
+        std::os::unix::fs::symlink(&grant, &named)?;
+        assert!(!no_root_above(&grant.join("sub"), &[&named]));
+        assert!(no_root_above(&root.join("away"), &[&named]));
+        assert!(!no_root_above(&root.join("away"), &[&root.join("gone")]));
+        Ok(())
+    }
+
+    const BIND_PROBE: &str = "GRAPT_ALIASES_BIND_PROBE";
+
+    /// Runs where `view` shows `grant`, `inner` shows `grant/sub`, and
+    /// `plain` shows `away`, each by a bind mount.
+    #[test]
+    fn bind_alias_probe() -> std::io::Result<()> {
+        let Some(root) = std::env::var_os(BIND_PROBE).map(PathBuf::from) else {
+            return Ok(());
+        };
+        let helper = root.join("bin/helper");
+        let grant = [root.join("grant")];
+        for (view, waived) in [("view", false), ("inner", false), ("plain", true)] {
+            let target = root.join(view).join("missing/tool");
+            assert_eq!(
+                accepts(&helper, &target, &grant, &[], true)?,
+                waived,
+                "{view}"
+            );
+        }
+        println!("{BIND_PROBE}_RAN");
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_grant_shown_elsewhere_by_a_bind_mount_is_never_uncreatable(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use crate::tests::TempTree;
+
+        // Outside /tmp, so only the bind mounts decide each case.
+        let image = std::env::current_exe()?;
+        let TempTree(root) = &TempTree::new(image.parent().ok_or("test image has no directory")?)?;
+        install_tree(root)?;
+        for directory in ["grant/sub", "away", "view", "inner", "plain"] {
+            fs::create_dir_all(root.join(directory))?;
+        }
+        let mut bwrap = std::process::Command::new("/usr/bin/bwrap");
+        bwrap.args(["--dev-bind", "/", "/"]);
+        for (source, view) in [("grant", "view"), ("grant/sub", "inner"), ("away", "plain")] {
+            bwrap
+                .arg("--bind")
+                .arg(root.join(source))
+                .arg(root.join(view));
+        }
+        let output = bwrap
+            .arg("--")
+            .arg(&image)
+            .args(["--exact", "aliases::tests::bind_alias_probe", "--nocapture"])
+            .env(BIND_PROBE, root)
+            .output()?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success(),
+            "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(stdout.contains(&format!("{BIND_PROBE}_RAN")), "{stdout}");
         Ok(())
     }
 
