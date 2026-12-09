@@ -67,22 +67,17 @@ async fn await_cleanup(entry: &Entry, deadline: tokio::time::Instant) -> Result<
         }
         if let Err(source) = tokio::time::timeout_at(deadline, changed).await {
             let data = lock(&entry.observation);
-            let reason = format!(
-                "session stop could not confirm terminal startup, process, I/O and durable cleanup within {} ms (startup settled: {}, supervised: {}, exit recorded: {}, cleanup complete: {}, output readers: {}, input writer open: {}, durable end recorded: {}); cleanup remains owned by the terminal registry",
-                SESSION_STOP_BOUND.as_millis(),
-                data.startup_settled,
-                data.supervision.is_settled(),
-                data.exit.is_some(),
-                data.cleanup() == CleanupState::Complete,
-                data.readers,
-                data.writer_open,
-                data.end_record.is_settled(),
-            );
-            let detail = match data.observed_cleanup_error() {
-                Some(error) => format!("{reason}; {error}"),
-                None => reason,
-            };
-            return Err(CleanupError::TimedOut { detail, source });
+            return Err(CleanupError::TimedOut(StopTimeout {
+                elapsed: source,
+                failure: data.observed_cleanup_error(),
+                startup_settled: data.startup_settled,
+                supervision: data.supervision,
+                exit_recorded: data.exit.is_some(),
+                cleanup: data.cleanup(),
+                readers: data.readers,
+                writer_open: data.writer_open,
+                end_record: data.end_record,
+            }));
         }
     }
 }
@@ -91,12 +86,51 @@ async fn await_cleanup(entry: &Entry, deadline: tokio::time::Instant) -> Result<
 enum CleanupError {
     #[error("{0}")]
     Observed(#[source] Arc<CleanupFailure>),
-    #[error("{detail}")]
-    TimedOut {
-        detail: String,
-        #[source]
-        source: tokio::time::error::Elapsed,
-    },
+    #[error("{0}")]
+    TimedOut(#[source] StopTimeout),
+}
+
+#[derive(Debug)]
+struct StopTimeout {
+    elapsed: tokio::time::error::Elapsed,
+    failure: Option<Arc<CleanupFailure>>,
+    startup_settled: bool,
+    supervision: Supervision,
+    exit_recorded: bool,
+    cleanup: CleanupState,
+    readers: usize,
+    writer_open: bool,
+    end_record: EndRecord,
+}
+
+impl std::fmt::Display for StopTimeout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "session stop could not confirm terminal startup, process, I/O and durable cleanup within {} ms (startup settled: {}, supervised: {}, exit recorded: {}, cleanup complete: {}, output readers: {}, input writer open: {}, durable end recorded: {}); cleanup remains owned by the terminal registry",
+            SESSION_STOP_BOUND.as_millis(),
+            self.startup_settled,
+            self.supervision.is_settled(),
+            self.exit_recorded,
+            self.cleanup == CleanupState::Complete,
+            self.readers,
+            self.writer_open,
+            self.end_record.is_settled(),
+        )?;
+        if let Some(error) = &self.failure {
+            write!(f, "; {error}")?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for StopTimeout {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match &self.failure {
+            Some(error) => Some(error.as_ref()),
+            None => Some(&self.elapsed),
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -125,5 +159,44 @@ impl std::fmt::Display for StopFailures {
 impl std::error::Error for StopFailures {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         self.0.first().map(|failure| failure as _)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::error::Error as _;
+
+    #[tokio::test]
+    async fn stop_timeout_retains_the_failure_observed_before_settlement(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let elapsed = tokio::time::timeout(Duration::ZERO, std::future::pending::<()>())
+            .await
+            .err()
+            .ok_or("pending stop did not time out")?;
+        let timeout = StopTimeout {
+            elapsed,
+            failure: Some(Arc::new(CleanupFailure::OutputRead(std::io::Error::other(
+                "output read witness",
+            )))),
+            startup_settled: false,
+            supervision: Supervision::Pending,
+            exit_recorded: false,
+            cleanup: CleanupState::Pending,
+            readers: 1,
+            writer_open: false,
+            end_record: EndRecord::Pending,
+        };
+        let error = CleanupError::TimedOut(timeout);
+        assert!(error
+            .to_string()
+            .ends_with("; terminal output read failed: output read witness"));
+        let source = error.source().and_then(|source| source.source());
+        assert!(source.is_some_and(|source| source.is::<CleanupFailure>()));
+        let io = source
+            .and_then(|source| source.source())
+            .and_then(|cause| cause.downcast_ref::<std::io::Error>());
+        assert!(io.is_some_and(|error| error.to_string() == "output read witness"));
+        Ok(())
     }
 }

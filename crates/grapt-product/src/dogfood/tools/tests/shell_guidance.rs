@@ -84,6 +84,7 @@ async fn guided_run(scratch: &Scratch, command: &str) -> Result<Vec<u8>, String>
     )
     .await?
     .model_output()
+    .map_err(|error| error.to_string())
 }
 
 #[tokio::test]

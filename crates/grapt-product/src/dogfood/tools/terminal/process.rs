@@ -728,7 +728,10 @@ pub(super) enum ProcessCleanup {
     Shim(#[source] Arc<crate::dogfood::tools::terminal::windows_shim::ShimError>),
     #[cfg(windows)]
     #[error("{0}")]
-    CleanupReport(String),
+    CleanupReport(#[source] crate::tools_local::terminal::shim_protocol::ReportCleanupError),
+    #[cfg(windows)]
+    #[error("terminal shim did not report job-wide exit; its capacity stays reserved")]
+    ReportMissing,
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     #[error("descendant cleanup after exit is unavailable on this platform")]
     Unsupported,

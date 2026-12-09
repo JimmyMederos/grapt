@@ -30,7 +30,7 @@ pub(super) async fn collect(
                 stage
                     .run(Some(&control))
                     .await
-                    .map_err(crate::dogfood::tools::terminal::IntegrationFailure)
+                    .map_err(std::io::Error::other)
             })
             .await
             .map_err(|error| error.to_string()),

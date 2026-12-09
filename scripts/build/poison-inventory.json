@@ -2684,7 +2684,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/tools/effects.rs",
-   "line": 849,
+   "line": 873,
    "function": "lock",
    "guard": "mutex",
    "kind": "std-lock",

@@ -37,7 +37,9 @@ pub(in crate::dogfood) mod recovery;
 mod report;
 mod session_stop;
 mod shell_owners;
-pub(super) use shell_owners::{IntegrationFailure, ShellWorkFailure};
+#[cfg(not(windows))]
+pub(super) use shell_owners::cleanup_cause;
+pub(super) use shell_owners::ShellWorkFailure;
 mod shell_path;
 #[cfg(windows)]
 use crate::tools_local::terminal::shim_protocol;

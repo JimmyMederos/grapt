@@ -80,9 +80,7 @@ impl Dispatch {
                 let root = self.root.clone();
                 self.terminals
                     .run_helper_owned(parent.clone(), move |control| async move {
-                        effects::integration::run(root, argv, control)
-                            .await
-                            .map_err(terminal::IntegrationFailure)
+                        effects::integration::run(root, argv, control).await
                     })
                     .await
                     .map_err(mcp_call::EffectFailure::caused_by)
@@ -346,11 +344,14 @@ impl Dispatch {
             Ok(outcome) => {
                 records.receipt = Some(sandbox::Receipt::started(outcome.enforcement.clone()));
                 if self.machine_output {
-                    outcome.tool_command_text()
+                    outcome
+                        .tool_command_text()
+                        .map_err(mcp_call::EffectFailure::from)
                 } else {
-                    outcome.model_output()
+                    outcome
+                        .model_output()
+                        .map_err(mcp_call::EffectFailure::caused_by)
                 }
-                .map_err(mcp_call::EffectFailure::from)
             }
             Err(error) => {
                 let detail = error.to_string();

@@ -466,7 +466,7 @@ pub(in crate::dogfood::tools) enum ShimError {
     #[error("terminal shim exited without reporting job-wide exit")]
     MissingReport,
     #[error("{0}")]
-    InvalidReport(String),
+    InvalidReport(#[source] shim_protocol::ReportParseError),
     #[error("terminal shim has no console {name}: {source}")]
     Console {
         name: &'static str,

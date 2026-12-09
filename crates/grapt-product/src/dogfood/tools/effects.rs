@@ -15,13 +15,13 @@ pub(super) mod windows_shell;
 pub(super) use unix_shell::supervise as supervise_shell;
 
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::tools_local::read_window;
 use grapt_runtime::BoundedToolInput;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
-use super::terminal;
+use super::terminal::{self, ShellWorkFailure};
 use super::{
     coding, decode_input, decode_tool_input, native_failure, protected_paths, resolve_existing,
     sandbox, shell_environment, BoundedU64, EditArguments, EffectTarget, PreparedEffect,
@@ -252,18 +252,18 @@ pub(super) async fn run_shell_cancellable(
     control: ShellControl,
 ) -> Result<ShellOutcome, terminal::ShellWorkFailure> {
     if control.cancellation.cancelled_by().is_some() {
-        return Err(terminal::ShellWorkFailure::Run(
-            "shell cancelled before launch; no command ran".into(),
-        ));
+        return Err(ShellWorkFailure::CancelledBeforeLaunch);
     }
     #[cfg(not(any(windows, target_os = "linux")))]
     if environment.sandbox().is_some() {
-        return Err(sandbox::unsupported_platform_refusal().into());
+        return Err(ShellWorkFailure::SandboxRefusal(
+            sandbox::unsupported_platform_refusal(),
+        ));
     }
     let args: ShellArguments = decode_tool_input(input)?;
     let _ = args.description;
     if args.command.as_str() != expected {
-        return Err("shell argv changed after authorization".to_owned().into());
+        return Err(ShellWorkFailure::ArgvChanged);
     }
     let timeout_ms = args
         .timeout_ms
@@ -336,8 +336,10 @@ impl ShellLaunch<'_> {
                 .into_iter()
                 .map(Into::into)
                 .collect::<Vec<_>>();
-            let line = command_line(program.as_os_str(), &arguments)?;
-            let pending = Pending::prepare(plan, line, root.into(), environment, timeout_ms)?;
+            let line = command_line(program.as_os_str(), &arguments)
+                .map_err(ShellWorkFailure::SandboxRefusal)?;
+            let pending = Pending::prepare(plan, line, root.into(), environment, timeout_ms)
+                .map_err(ShellWorkFailure::SandboxRefusal)?;
             // The installed helper starts before isolation: never load a
             // dynamic linker or shell hook from the command environment here.
             command = tokio::process::Command::new(
@@ -355,7 +357,7 @@ impl ShellLaunch<'_> {
         } else {
             None
         };
-        let group = processkit::ProcessGroup::new().map_err(|error| error.to_string());
+        let group = processkit::ProcessGroup::new();
         unix_shell::supervise_prepared(
             command,
             timeout_ms,
@@ -366,7 +368,6 @@ impl ShellLaunch<'_> {
             Some(control),
         )
         .await
-        .map_err(terminal::ShellWorkFailure::Run)
     }
 
     #[cfg(windows)]
@@ -402,7 +403,8 @@ impl ShellLaunch<'_> {
             use sandbox::windows::{broker_directory, broker_environment, quote, Pending};
             let line = format!(
                 "{} /D /S /C \"{text}\"",
-                quote(terminal::launch_path(program)?.as_os_str())?,
+                quote(terminal::launch_path(program)?.as_os_str())
+                    .map_err(ShellWorkFailure::SandboxRefusal)?,
             );
             let pending = Pending::prepare(
                 plan,
@@ -410,12 +412,13 @@ impl ShellLaunch<'_> {
                 terminal::shell_cwd(root, true)?,
                 environment,
                 timeout_ms,
-            )?;
+            )
+            .map_err(ShellWorkFailure::SandboxRefusal)?;
             let image = std::env::current_exe().map_err(terminal::ShellWorkFailure::Helper)?;
             command = windows_spawn::Command::new(&image);
             command
                 .args(pending.arguments())
-                .current_dir(broker_directory(&image)?)
+                .current_dir(broker_directory(&image).map_err(ShellWorkFailure::SandboxRefusal)?)
                 .env_clear()
                 .envs(broker_environment());
             Some(pending)
@@ -424,7 +427,6 @@ impl ShellLaunch<'_> {
         };
         windows_shell::supervise_prepared(command, pending, timeout_ms, credentials, Some(control))
             .await
-            .map_err(terminal::ShellWorkFailure::Run)
     }
 }
 
@@ -442,8 +444,23 @@ async fn shell_cancelled(control: &mut Option<ShellControl>) {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(super) enum ShellWaitError {
+    #[error("{0}")]
+    Observe(#[from] std::io::Error),
+    #[cfg(not(windows))]
+    #[error("{}", terminal::cleanup_cause(.0))]
+    Reap(#[source] Arc<ShellCleanupError>),
+    #[cfg(not(windows))]
+    #[error("shell root reap was not confirmed")]
+    ReapTimeout(#[source] Arc<ShellCleanupError>),
+    #[cfg(windows)]
+    #[error("{0}")]
+    Stop(#[source] Arc<ShellCleanupError>),
+}
+
 struct ShellWait {
-    exit: Option<std::io::Result<std::process::ExitStatus>>,
+    exit: Option<Result<std::process::ExitStatus, ShellWaitError>>,
     cleanup: CleanupResult,
     cancelled: bool,
     receipt: ShellCleanup,
@@ -457,7 +474,7 @@ async fn collect_shell(
     credentials: &[String],
     notices: Vec<String>,
     timeout_ms: u64,
-) -> Result<ShellOutcome, String> {
+) -> Result<ShellOutcome, ShellWorkFailure> {
     let mut out = BoundedStream::default();
     let mut err = BoundedStream::default();
     let mut stderr_tail = native_failure::Stderr::new(credentials);
@@ -487,25 +504,19 @@ async fn collect_shell(
         }
     };
     let (waited, drained) = tokio::join!(waited, drained);
-    let (drained, output_cleanup) = match drained {
-        Some(Ok(())) => (Some(Ok(())), Ok(())),
-        Some(Err(error)) => (
-            Some(Err(error.to_string())),
-            Err(ShellCleanupError::OutputDrain(error)),
-        ),
-        None => (None, Err(ShellCleanupError::OutputDrainTimeout)),
-    };
-    waited.receipt.settled(
-        waited
-            .cleanup
-            .clone()
-            .and(output_cleanup.map_err(std::sync::Arc::new)),
-    );
+    let drained = drained
+        .map(|result| result.map_err(|error| Arc::new(ShellCleanupError::OutputDrain(error))));
+    let output_cleanup = drained
+        .clone()
+        .unwrap_or_else(|| Err(Arc::new(ShellCleanupError::OutputDrainTimeout)));
+    waited
+        .receipt
+        .settled(waited.cleanup.clone().and(output_cleanup));
     let captured = conclude_shell(
         ShellRun {
             stderr_tail: Some(stderr_tail.text()),
             exit: waited.exit,
-            cleanup: waited.cleanup.map_err(|error| error.to_string()),
+            cleanup: waited.cleanup,
             drained,
             out,
             err,
@@ -515,11 +526,10 @@ async fn collect_shell(
     );
     if waited.cancelled {
         return Err(match captured {
-            Ok(outcome) => format!(
-                "shell cancelled; root exit observed after termination was requested; captured output: {}",
-                String::from_utf8_lossy(&outcome.model_output()?)
+            Ok(outcome) => ShellWorkFailure::CancelledAfterExit(
+                String::from_utf8_lossy(&outcome.model_output()?).into_owned(),
             ),
-            Err(reason) => format!("shell cancelled; {reason}"),
+            Err(reason) => ShellWorkFailure::Cancelled(Box::new(reason)),
         });
     }
     captured
@@ -529,10 +539,10 @@ async fn collect_shell(
 pub(super) struct ShellRun {
     pub(super) stderr_tail: Option<String>,
     /// `None` when the command timed out.
-    pub(super) exit: Option<std::io::Result<std::process::ExitStatus>>,
-    pub(super) cleanup: Result<(), String>,
+    pub(super) exit: Option<Result<std::process::ExitStatus, ShellWaitError>>,
+    pub(super) cleanup: CleanupResult,
     /// `None` when draining was cut off after the grace period.
-    pub(super) drained: Option<Result<(), String>>,
+    pub(super) drained: Option<CleanupResult>,
     pub(super) out: BoundedStream,
     pub(super) err: BoundedStream,
 }
@@ -542,7 +552,7 @@ pub(super) fn conclude_shell(
     run: ShellRun,
     mut notices: Vec<String>,
     timeout_ms: u64,
-) -> Result<ShellOutcome, String> {
+) -> Result<ShellOutcome, ShellWorkFailure> {
     let ShellRun {
         stderr_tail,
         exit,
@@ -551,18 +561,19 @@ pub(super) fn conclude_shell(
         out,
         err,
     } = run;
-    let output_cleanup = match &drained {
-        Some(Ok(())) => Ok(()),
-        Some(Err(error)) => Err(format!("shell output drain failed: {error}")),
-        None => Err("shell output pipes did not drain within the cleanup grace period".into()),
+    let output_cleanup = match drained {
+        Some(drained) => {
+            drained.map_err(ShellWorkFailure::OutputRead)?;
+            Ok(())
+        }
+        None => {
+            notices.push(format!(
+                "output collection stopped {} ms after the command ended because its output pipes were still open",
+                SHELL_DRAIN_GRACE.as_millis()
+            ));
+            Err(Arc::new(ShellCleanupError::OutputDrainTimeout))
+        }
     };
-    match drained {
-        Some(drained) => drained.map_err(|error| format!("shell output read failed: {error}"))?,
-        None => notices.push(format!(
-            "output collection stopped {} ms after the command ended because its output pipes were still open",
-            SHELL_DRAIN_GRACE.as_millis()
-        )),
-    }
     if let Err(error) = &cleanup {
         notices.push(format!(
             "killing the command's processes failed ({error}); some may still be running"
@@ -572,12 +583,14 @@ pub(super) fn conclude_shell(
         let stderr =
             stderr_tail.unwrap_or_else(|| String::from_utf8_lossy(&err.bytes).into_owned());
         let output = render_shell_output_with_suffix(out, err, &notice_suffix(&notices))?;
-        return Err(format!(
-            "shell timed out after {timeout_ms} ms; captured output: {}\n[stderr]\n{stderr}",
-            String::from_utf8_lossy(&output)
-        ));
+        return Err(ShellWorkFailure::TimedOut {
+            timeout_ms,
+            output: String::from_utf8_lossy(&output).into_owned(),
+            stderr,
+            cleanup: cleanup.and(output_cleanup).err(),
+        });
     };
-    let status = exit.map_err(|error| format!("shell wait failed: {error}"))?;
+    let status = exit.map_err(ShellWorkFailure::Wait)?;
     Ok(ShellOutcome {
         enforcement: RealizedEnforcement::HarnessOnly,
         stderr_tail,
@@ -594,7 +607,7 @@ pub(super) struct ShellOutcome {
     pub enforcement: RealizedEnforcement,
     stderr_tail: Option<String>,
     status: std::process::ExitStatus,
-    cleanup: Result<(), String>,
+    cleanup: CleanupResult,
     out: BoundedStream,
     err: BoundedStream,
     // Supervision is product metadata, never bytes produced by the command.
@@ -604,7 +617,7 @@ pub(super) struct ShellOutcome {
 impl ShellOutcome {
     /// Model formats currently carry one text value per tool result. Keep the
     /// command text first and the oracle's status in its own final paragraph.
-    pub(super) fn model_output(self) -> Result<Vec<u8>, String> {
+    pub(super) fn model_output(self) -> Result<Vec<u8>, ShellRenderError> {
         let status = match self.status.code() {
             Some(code) => format!("Command exited with code {code}."),
             None => format!("Command terminated by signal ({}).", self.status),
@@ -627,7 +640,7 @@ impl ShellOutcome {
     /// Machine consumers, including command interpolation, receive command
     /// bytes before model rendering and retain their nonzero-exit refusal.
     pub(super) fn command_text(self) -> Result<Vec<u8>, String> {
-        let output = render_shell_output(self.out, self.err)?;
+        let output = render_shell_output(self.out, self.err).map_err(|error| error.to_string())?;
         let result = if self.status.success() {
             Ok(())
         } else {
@@ -656,15 +669,26 @@ pub(super) struct BoundedStream {
     pub(super) observed: u64,
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(super) enum ShellRenderError {
+    #[error("shell retained byte count exceeds u64")]
+    RetainedCount(#[source] std::num::TryFromIntError),
+    #[error("shell output projection length overflowed")]
+    ProjectionOverflow,
+    #[error("shell output marker length overflowed")]
+    MarkerOverflow,
+    #[error("shell output markers exceeded the artifact bound")]
+    MarkersOverBound,
+    #[error("shell output could not fit its durable artifact bound")]
+    OutputOverBound,
+}
+
 fn stream_marker(
     name: &str,
     stream: &BoundedStream,
     kept: usize,
-) -> Result<Option<String>, String> {
-    let kept_u64 = match u64::try_from(kept) {
-        Ok(kept) => kept,
-        Err(_) => return Err("shell retained byte count exceeds u64".into()),
-    };
+) -> Result<Option<String>, ShellRenderError> {
+    let kept_u64 = u64::try_from(kept).map_err(ShellRenderError::RetainedCount)?;
     if stream.observed > kept_u64 {
         return Ok(Some(shell_marker_text(name, kept, stream.observed)));
     }
@@ -678,7 +702,7 @@ fn shell_marker_text(name: &str, kept: usize, observed: u64) -> String {
 pub(super) fn render_shell_output(
     stdout: BoundedStream,
     stderr: BoundedStream,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, ShellRenderError> {
     render_shell_output_with_suffix(stdout, stderr, "")
 }
 
@@ -688,7 +712,7 @@ fn render_shell_output_with_suffix(
     stdout: BoundedStream,
     stderr: BoundedStream,
     suffix: &str,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, ShellRenderError> {
     let streams = [("stdout", stdout), ("stderr", stderr)];
     let mut kept = [streams[0].1.bytes.len(), streams[1].1.bytes.len()];
     // Bound shell output itself at 1 MiB so PostToolUse hook annotations stay
@@ -708,7 +732,7 @@ fn render_shell_output_with_suffix(
         )
         .chain(std::iter::once(suffix.len()))
         .try_fold(0usize, |sum, value| sum.checked_add(value))
-        .ok_or("shell output projection length overflowed")?;
+        .ok_or(ShellRenderError::ProjectionOverflow)?;
     if total > bound {
         let eligible = [
             kept[0] > 0 && (markers[0].is_some() || !suffix.is_empty()),
@@ -728,10 +752,10 @@ fn render_shell_output_with_suffix(
             })
             .chain(std::iter::once(suffix.len()))
             .try_fold(0usize, |sum, value| sum.checked_add(value))
-            .ok_or("shell output marker length overflowed")?;
+            .ok_or(ShellRenderError::MarkerOverflow)?;
         let available = bound
             .checked_sub(overhead)
-            .ok_or("shell output markers exceeded the artifact bound")?;
+            .ok_or(ShellRenderError::MarkersOverBound)?;
         let mut overflow = kept.iter().sum::<usize>().saturating_sub(available);
         let mut remaining_streams = eligible.iter().filter(|eligible| **eligible).count();
         for index in 0..streams.len() {
@@ -744,7 +768,7 @@ fn render_shell_output_with_suffix(
             remaining_streams -= 1;
         }
         if overflow != 0 {
-            return Err("shell output could not fit its durable artifact bound".into());
+            return Err(ShellRenderError::OutputOverBound);
         }
     }
     let mut output = Vec::with_capacity(total.min(bound));

@@ -8,6 +8,7 @@
 //! Both handles below refer to the SAME job: the spawner assigns before resume,
 //! and the observer confirms that the contained tree has emptied.
 use crate::dogfood::process_control::ShellCleanupError;
+use crate::tools_local::terminal::shim_protocol::{census_evidence, Evidence};
 use std::os::windows::io::{AsRawHandle, RawHandle};
 use std::sync::Arc;
 use std::time::Duration;
@@ -174,9 +175,13 @@ impl ConfirmedJob {
             .map_err(ShellCleanupError::JobTermination)
     }
 
-    /// True once no process remains in the job.
-    pub fn exited(&self) -> Result<bool, ShellCleanupError> {
-        self.active_observed().map(|count| count == 0)
+    pub fn observe_cleanup(&self, expired: bool) -> Evidence<ShellCleanupError> {
+        census_evidence(self.active_observed(), expired, |active| {
+            ShellCleanupError::JobMembersRemain {
+                active,
+                bound: CONFIRM_BOUND,
+            }
+        })
     }
 
     /// How many processes remain in the job.
@@ -195,14 +200,11 @@ impl ConfirmedJob {
         self.terminate_observed(exit_code)?;
         let deadline = tokio::time::Instant::now() + CONFIRM_BOUND;
         loop {
-            let active = self.active_observed()?;
-            if active == 0 {
-                return Ok(());
+            match self.observe_cleanup(tokio::time::Instant::now() >= deadline) {
+                Evidence::Confirmed => return Ok(()),
+                Evidence::Unconfirmed(error) => return Err(error),
+                Evidence::Pending => std::thread::sleep(CONFIRM_POLL),
             }
-            if tokio::time::Instant::now() >= deadline {
-                return Err(unconfirmed(self.active_observed()?));
-            }
-            std::thread::sleep(CONFIRM_POLL);
         }
     }
 }
@@ -234,13 +236,6 @@ fn job_error(error: win32job::JobError) -> JobCreateError {
         windows_spawn::diagnostics::record(call, &std::io::Error::from_raw_os_error(code));
     }
     JobCreateError::Policy { call, source }
-}
-
-pub(in crate::dogfood::tools) fn unconfirmed(active: usize) -> ShellCleanupError {
-    ShellCleanupError::JobMembersRemain {
-        active,
-        bound: CONFIRM_BOUND,
-    }
 }
 
 /// Borrows the adapter's live job handle solely for kernel duplication.

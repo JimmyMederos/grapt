@@ -150,42 +150,26 @@ impl Control {
         let Some(settling) = self.settling.as_ref() else {
             return Ok(None);
         };
+        let expired = now >= settling.deadline;
         let evidence = match (&settling.failure, &self.child) {
             (Some(failure), _) => Evidence::Unconfirmed(ProcessCleanup::Job(Arc::clone(failure))),
-            (None, Child::Pipes { job, .. }) => match job.exited() {
-                Ok(true) => Evidence::Confirmed,
-                Ok(false) => Evidence::Pending,
-                Err(error) => Evidence::Unconfirmed(ProcessCleanup::Job(Arc::new(error))),
-            },
+            (None, Child::Pipes { job, .. }) => job
+                .observe_cleanup(expired)
+                .map_error(|error| ProcessCleanup::Job(Arc::new(error))),
             (None, Child::Terminal { link, .. }) => match link.heard() {
                 windows_shim::Heard::Nothing => Evidence::Pending,
                 windows_shim::Heard::Report(report) => {
-                    match shim_protocol::report_evidence(&report, settling.code) {
-                        Evidence::Pending => Evidence::Pending,
-                        Evidence::Confirmed => Evidence::Confirmed,
-                        Evidence::Unconfirmed(detail) => {
-                            Evidence::Unconfirmed(ProcessCleanup::CleanupReport(detail))
-                        }
-                    }
+                    shim_protocol::report_evidence(&report, settling.code)
+                        .map_error(ProcessCleanup::CleanupReport)
                 }
                 windows_shim::Heard::Closed(reason) => {
                     Evidence::Unconfirmed(ProcessCleanup::Shim(reason))
                 }
             },
         };
-        let expired = now >= settling.deadline;
-        let Some(cleanup) = shim_protocol::settle(evidence, expired, || match &self.child {
-            Child::Pipes { job, .. } => {
-                let error = match job.active_observed() {
-                    Ok(active) => windows_job::unconfirmed(active),
-                    Err(error) => error,
-                };
-                ProcessCleanup::Job(Arc::new(error))
-            }
-            Child::Terminal { .. } => ProcessCleanup::CleanupReport(
-                "terminal shim did not report job-wide exit; its capacity stays reserved".into(),
-            ),
-        }) else {
+        let Some(cleanup) =
+            shim_protocol::settle(evidence, expired, || ProcessCleanup::ReportMissing)
+        else {
             return Ok(None);
         };
         let code = settling.code;

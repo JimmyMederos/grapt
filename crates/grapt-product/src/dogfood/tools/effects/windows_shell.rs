@@ -2,6 +2,7 @@
 use super::*;
 use crate::dogfood::tools::terminal::windows_diagnostics::{log_failure, Context};
 use crate::dogfood::tools::terminal::windows_job::ConfirmedJob;
+use crate::tools_local::terminal::shim_protocol::Evidence;
 use std::os::windows::io::{AsHandle, OwnedHandle};
 use std::sync::Arc;
 use windows_spawn::{Command, CreationFlags, Stdio};
@@ -26,6 +27,7 @@ pub(in crate::dogfood::tools) async fn supervise(
         }),
     )
     .await
+    .map_err(|error| error.to_string())
 }
 
 pub(in crate::dogfood::tools) async fn supervise_prepared(
@@ -34,11 +36,10 @@ pub(in crate::dogfood::tools) async fn supervise_prepared(
     timeout_ms: u64,
     credentials: &[String],
     mut control: Option<ShellControl>,
-) -> Result<ShellOutcome, String> {
+) -> Result<ShellOutcome, ShellWorkFailure> {
     let cwd = match command.get_current_dir() {
         Some(cwd) => cwd.to_path_buf(),
-        None => std::env::current_dir()
-            .map_err(|error| format!("shell workdir unavailable: {error}"))?,
+        None => std::env::current_dir().map_err(ShellWorkFailure::Workdir)?,
     };
     let context = Context::new(
         std::path::Path::new(command.get_program()),
@@ -47,7 +48,8 @@ pub(in crate::dogfood::tools) async fn supervise_prepared(
         control.as_ref().and_then(|control| control.observed_ms),
         "one-shot",
     );
-    let job = ConfirmedJob::create_observed(&context).map_err(log_failure)?;
+    let job = ConfirmedJob::create_observed(&context)
+        .map_err(|failure| ShellWorkFailure::WindowsSpawn(log_failure(failure)))?;
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -63,7 +65,7 @@ pub(in crate::dogfood::tools) async fn supervise_prepared(
             let terminated = job.terminate_observed(1);
             let confirmed = confirm(&job).await;
             receipt.settled(terminated.and(confirmed).map_err(Arc::new));
-            return Err(log_failure(failure));
+            return Err(ShellWorkFailure::WindowsSpawn(log_failure(failure)));
         }
     };
     drop(context);
@@ -71,36 +73,36 @@ pub(in crate::dogfood::tools) async fn supervise_prepared(
     let captured = async {
         let enforcement = if let Some(pending) = pending {
             tokio::select! {
-                result = pending.finish(child.id()) => result?,
+                result = pending.finish(child.id()) => result.map_err(ShellWorkFailure::SandboxRefusal)?,
                 () = shell_cancelled(&mut control) => {
-                    return Err("shell cancelled during sandbox startup".into());
+                    return Err(ShellWorkFailure::CancelledDuringStartup);
                 }
             }
         } else {
             RealizedEnforcement::HarnessOnly
         };
         let captured = async {
-            let stdout = child.stdout.take().ok_or("shell stdout was absent")?;
-            let stderr = child.stderr.take().ok_or("shell stderr was absent")?;
+            let stdout = child.stdout.take().ok_or(ShellWorkFailure::PipeAbsent("stdout"))?;
+            let stderr = child.stderr.take().ok_or(ShellWorkFailure::PipeAbsent("stderr"))?;
             let stdout = tokio::process::ChildStdout::from_std(std::process::ChildStdout::from(
                 duplicate(&stdout)?,
             ))
-            .map_err(|error| format!("shell stdout registration failed: {error}"))?;
+            .map_err(|source| ShellWorkFailure::PipeRegistration { pipe: "stdout", source })?;
             let stderr = tokio::process::ChildStderr::from_std(std::process::ChildStderr::from(
                 duplicate(&stderr)?,
             ))
-            .map_err(|error| format!("shell stderr registration failed: {error}"))?;
+            .map_err(|source| ShellWorkFailure::PipeRegistration { pipe: "stderr", source })?;
             let waited = async {
                 let (mut exit, cancelled) = tokio::select! {
                     biased;
-                    exit = tokio::time::timeout(Duration::from_millis(timeout_ms), wait(&mut child)) => (exit.ok(), false),
+                    exit = tokio::time::timeout(Duration::from_millis(timeout_ms), wait(&mut child)) => (exit.ok().map(|exit| exit.map_err(ShellWaitError::Observe)), false),
                     () = shell_cancelled(&mut control) => (None, true),
                 };
                 let stopped = stop(&job, &mut child).await;
                 if cancelled {
                     exit = Some(match &stopped {
                         Ok(status) => Ok(*status),
-                        Err(reason) => Err(std::io::Error::other(reason.clone())),
+                        Err(reason) => Err(ShellWaitError::Stop(Arc::clone(reason))),
                     });
                 }
                 let cleanup = stopped.map(|_| ());
@@ -114,27 +116,30 @@ pub(in crate::dogfood::tools) async fn supervise_prepared(
                 outcome.enforcement = enforcement.clone();
                 outcome
             })
-            .map_err(|reason| sandbox::failure(&enforcement, &reason, Some(true)))
+            .map_err(|source| ShellWorkFailure::SandboxRun {
+                enforcement,
+                source: Box::new(source),
+            })
     }
     .await;
     if receipt.pending() {
         let cleanup = stop(&job, &mut child).await.map(|_| ());
         receipt.settled(cleanup.clone());
         if let Err(cleanup) = cleanup {
-            let reason = captured
-                .err()
-                .unwrap_or_else(|| "shell setup failed".into());
-            return Err(format!("{reason}; shell cleanup unconfirmed: {cleanup}"));
+            return Err(ShellWorkFailure::SetupCleanup {
+                work: captured.err().map(Box::new),
+                cleanup,
+            });
         }
     }
     captured
 }
 
-fn duplicate(source: &impl AsHandle) -> Result<OwnedHandle, String> {
+fn duplicate(source: &impl AsHandle) -> Result<OwnedHandle, ShellWorkFailure> {
     filedescriptor::FileDescriptor::dup(&source.as_handle())
         .and_then(|handle| handle.as_file())
         .map(OwnedHandle::from)
-        .map_err(|error| format!("shell pipe duplication failed: {error}"))
+        .map_err(ShellWorkFailure::PipeDuplication)
 }
 
 async fn wait(child: &mut windows_spawn::Child) -> std::io::Result<std::process::ExitStatus> {
@@ -164,18 +169,12 @@ async fn stop(
 }
 
 async fn confirm(job: &ConfirmedJob) -> Result<(), ShellCleanupError> {
-    let bound = terminal::stop::CONFIRM_BOUND;
-    let deadline = tokio::time::Instant::now() + bound;
+    let deadline = tokio::time::Instant::now() + terminal::stop::CONFIRM_BOUND;
     loop {
-        if job.active_observed()? == 0 {
-            return Ok(());
+        match job.observe_cleanup(tokio::time::Instant::now() >= deadline) {
+            Evidence::Confirmed => return Ok(()),
+            Evidence::Unconfirmed(error) => return Err(error),
+            Evidence::Pending => tokio::time::sleep(Duration::from_millis(10)).await,
         }
-        if tokio::time::Instant::now() >= deadline {
-            return Err(ShellCleanupError::JobMembersRemain {
-                active: job.active_observed()?,
-                bound,
-            });
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }

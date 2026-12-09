@@ -1,5 +1,8 @@
 //! Unix shell supervision shares the effect owner and bounded capture path.
-use super::{collect_shell, containment_notice, shell_cancelled, ShellOutcome, ShellWait};
+use super::{
+    collect_shell, containment_notice, shell_cancelled, ShellOutcome, ShellWait, ShellWaitError,
+    ShellWorkFailure,
+};
 use crate::dogfood::process_control::{
     CleanupResult, ShellCleanup, ShellCleanupError, ShellControl,
 };
@@ -14,7 +17,7 @@ use std::time::Duration;
 pub(in crate::dogfood::tools) async fn supervise(
     command: tokio::process::Command,
     timeout_ms: u64,
-    group: Result<processkit::ProcessGroup, String>,
+    group: Result<processkit::ProcessGroup, processkit::Error>,
     credentials: &[String],
 ) -> Result<ShellOutcome, String> {
     supervise_prepared(
@@ -27,17 +30,18 @@ pub(in crate::dogfood::tools) async fn supervise(
         None,
     )
     .await
+    .map_err(|error| error.to_string())
 }
 
 /// The registered owner keeps this future alive until explicit cleanup completes.
 pub(in crate::dogfood::tools) async fn supervise_prepared(
     command: tokio::process::Command,
     timeout_ms: u64,
-    group: Result<processkit::ProcessGroup, String>,
+    group: Result<processkit::ProcessGroup, processkit::Error>,
     credentials: &[String],
     #[cfg(target_os = "linux")] pending: Option<sandbox::posix::Pending>,
     mut control: Option<ShellControl>,
-) -> Result<ShellOutcome, String> {
+) -> Result<ShellOutcome, ShellWorkFailure> {
     let mut notices = Vec::new();
     let receipt = control
         .as_ref()
@@ -52,18 +56,18 @@ pub(in crate::dogfood::tools) async fn supervise_prepared(
     let captured = async {
         #[cfg(target_os = "linux")]
         let enforcement = if let Some(pending) = pending {
-            let pid = child.id().ok_or("sandbox helper has no PID")?;
+            let pid = child.id().ok_or(ShellWorkFailure::HelperPidAbsent)?;
             tokio::select! {
-                result = pending.finish(pid) => result?,
+                result = pending.finish(pid) => result.map_err(ShellWorkFailure::SandboxRefusal)?,
                 () = shell_cancelled(&mut control) => {
-                    return Err("shell cancelled during sandbox startup".into());
+                    return Err(ShellWorkFailure::CancelledDuringStartup);
                 }
             }
         } else {
             RealizedEnforcement::HarnessOnly
         };
-        let stdout = child.stdout.take().ok_or("shell stdout was absent")?;
-        let stderr = child.stderr.take().ok_or("shell stderr was absent")?;
+        let stdout = child.stdout.take().ok_or(ShellWorkFailure::PipeAbsent("stdout"))?;
+        let stderr = child.stderr.take().ok_or(ShellWorkFailure::PipeAbsent("stderr"))?;
         let waited = async {
             let (observed, cancelled) = tokio::select! {
                 biased;
@@ -78,9 +82,9 @@ pub(in crate::dogfood::tools) async fn supervise_prepared(
             )
             .await;
             let exit = match observed {
-                Some(Err(error)) => Some(Err(error)),
-                Some(Ok(())) => Some(reaped.map_err(std::io::Error::other)),
-                None if cancelled => Some(reaped.map_err(std::io::Error::other)),
+                Some(Err(error)) => Some(Err(ShellWaitError::Observe(error))),
+                Some(Ok(())) => Some(reaped),
+                None if cancelled => Some(reaped),
                 None => None,
             };
             ShellWait { exit, cleanup, cancelled, receipt: receipt.clone() }
@@ -92,7 +96,10 @@ pub(in crate::dogfood::tools) async fn supervise_prepared(
                 outcome.enforcement = enforcement.clone();
                 outcome
             })
-            .map_err(|reason| sandbox::failure(&enforcement, &reason, Some(true)));
+            .map_err(|source| ShellWorkFailure::SandboxRun {
+                enforcement,
+                source: Box::new(source),
+            });
         captured
     }
     .await;
@@ -111,10 +118,10 @@ pub(in crate::dogfood::tools) async fn supervise_prepared(
 /// the containment notice; a failed launch settles the cleanup receipt.
 async fn spawn_contained(
     mut command: tokio::process::Command,
-    group: Result<processkit::ProcessGroup, String>,
+    group: Result<processkit::ProcessGroup, processkit::Error>,
     receipt: &ShellCleanup,
     notices: &mut Vec<String>,
-) -> Result<(tokio::process::Child, Option<processkit::ProcessGroup>), String> {
+) -> Result<(tokio::process::Child, Option<processkit::ProcessGroup>), ShellWorkFailure> {
     match group {
         Ok(group) => {
             notices.extend(containment_notice(group.mechanism()).map(str::to_owned));
@@ -122,11 +129,9 @@ async fn spawn_contained(
                 Ok(child) => child,
                 Err(error) => {
                     let cleanup = receipt.failed_spawn(&group, &error).await;
-                    return Err(match cleanup {
-                        Ok(()) => format!("shell spawn failed: {error}"),
-                        Err(cleanup) => format!(
-                            "shell spawn failed: {error}; shell cleanup unconfirmed: {cleanup}"
-                        ),
+                    return Err(ShellWorkFailure::Spawn {
+                        source: error,
+                        cleanup: cleanup.err(),
                     });
                 }
             };
@@ -139,11 +144,9 @@ async fn spawn_contained(
             let child = match command.spawn() {
                 Ok(child) => child,
                 Err(error) => {
-                    let spawn = format!("shell spawn failed: {error}");
-                    let cleanup = ShellCleanupError::UncontainedLaunch(error);
-                    let reason = format!("{spawn}; {cleanup}");
-                    receipt.settled(Err(Arc::new(cleanup)));
-                    return Err(reason);
+                    let cleanup = Arc::new(ShellCleanupError::UncontainedLaunch(error));
+                    receipt.settled(Err(Arc::clone(&cleanup)));
+                    return Err(ShellWorkFailure::UncontainedSpawn(cleanup));
                 }
             };
             Ok((child, None))
@@ -157,8 +160,8 @@ async fn settle_setup_failure(
     group: Option<&processkit::ProcessGroup>,
     #[cfg(target_os = "linux")] plan: Option<&sandbox::Plan>,
     receipt: &ShellCleanup,
-    captured: Result<ShellOutcome, String>,
-) -> Result<ShellOutcome, String> {
+    captured: Result<ShellOutcome, ShellWorkFailure>,
+) -> Result<ShellOutcome, ShellWorkFailure> {
     if receipt.pending() {
         let cleanup = stop(
             child,
@@ -170,16 +173,10 @@ async fn settle_setup_failure(
         .1;
         receipt.settled(cleanup.clone());
         if let Err(cleanup) = cleanup {
-            let reason = captured
-                .err()
-                .unwrap_or_else(|| "shell setup failed".into());
-            #[cfg(target_os = "linux")]
-            return Err(sandbox::posix::failed_cleanup(
-                &reason,
-                &cleanup.to_string(),
-            ));
-            #[cfg(not(target_os = "linux"))]
-            return Err(format!("{reason}; shell cleanup unconfirmed: {cleanup}"));
+            return Err(ShellWorkFailure::SetupCleanup {
+                work: captured.err().map(Box::new),
+                cleanup,
+            });
         }
     }
     captured
@@ -189,7 +186,10 @@ async fn stop(
     child: &mut tokio::process::Child,
     group: Option<&processkit::ProcessGroup>,
     #[cfg(target_os = "linux")] plan: Option<&sandbox::Plan>,
-) -> (Result<std::process::ExitStatus, String>, CleanupResult) {
+) -> (
+    Result<std::process::ExitStatus, ShellWaitError>,
+    CleanupResult,
+) {
     #[cfg(target_os = "linux")]
     if plan.is_some() {
         request_sandbox_stop(child).await;
@@ -213,14 +213,17 @@ async fn stop(
     let confirmed = Err(ShellCleanupError::ShellConfirmationUnavailable);
     let (reaped, reaped_cleanup) = match tokio::time::timeout_at(deadline, child.wait()).await {
         Ok(Ok(status)) => (Ok(status), Ok(())),
-        Ok(Err(error)) => (
-            Err(error.to_string()),
-            Err(ShellCleanupError::RootWait(error)),
-        ),
-        Err(error) => (
-            Err("shell root reap was not confirmed".into()),
-            Err(ShellCleanupError::ShellReapTimeout(error)),
-        ),
+        Ok(Err(error)) => {
+            let error = Arc::new(ShellCleanupError::RootWait(error));
+            (Err(ShellWaitError::Reap(Arc::clone(&error))), Err(error))
+        }
+        Err(error) => {
+            let error = Arc::new(ShellCleanupError::ShellReapTimeout(error));
+            (
+                Err(ShellWaitError::ReapTimeout(Arc::clone(&error))),
+                Err(error),
+            )
+        }
     };
     #[cfg(target_os = "linux")]
     let settled = match plan {
@@ -234,9 +237,9 @@ async fn stop(
     let cleanup = killed
         .and(requested)
         .and(confirmed)
+        .map_err(Arc::new)
         .and(reaped_cleanup)
-        .and(settled)
-        .map_err(Arc::new);
+        .and(settled.map_err(Arc::new));
     (reaped, cleanup)
 }
 

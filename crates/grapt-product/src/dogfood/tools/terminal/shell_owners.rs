@@ -1,15 +1,86 @@
 //! Retain terminal tool outcomes through one-shot process cleanup.
 use super::TerminalRegistry;
-use crate::dogfood::process_control::{ShellControl, ShellRunError};
-use crate::dogfood::tools::effects::ShellOutcome;
+use crate::dogfood::process_control::{ShellCleanupError, ShellControl, ShellRunError};
+use crate::dogfood::tools::effects::{ShellOutcome, ShellRenderError, ShellWaitError};
 use grapt_runtime::ToolCancellation;
 use grapt_types::{SessionId, ToolCallId};
 use std::sync::Arc;
 
 #[derive(Debug, thiserror::Error)]
 pub(in crate::dogfood::tools) enum ShellWorkFailure {
+    #[error("shell cancelled before launch; no command ran")]
+    CancelledBeforeLaunch,
+    #[error("shell argv changed after authorization")]
+    ArgvChanged,
     #[error("{0}")]
-    Run(String),
+    SandboxRefusal(String),
+    #[cfg(any(windows, target_os = "linux"))]
+    #[error("shell cancelled during sandbox startup")]
+    CancelledDuringStartup,
+    #[cfg(target_os = "linux")]
+    #[error("sandbox helper has no PID")]
+    HelperPidAbsent,
+    #[error("shell {0} was absent")]
+    PipeAbsent(&'static str),
+    #[cfg(not(windows))]
+    #[error("shell spawn failed: {source}{}", cleanup_suffix(.cleanup.as_deref()))]
+    Spawn {
+        #[source]
+        source: processkit::Error,
+        cleanup: Option<Arc<ShellCleanupError>>,
+    },
+    #[cfg(not(windows))]
+    #[error("shell spawn failed: {cause}; {0}", cause = cleanup_cause(.0))]
+    UncontainedSpawn(#[source] Arc<ShellCleanupError>),
+    #[cfg(windows)]
+    #[error("{0}")]
+    WindowsSpawn(#[source] super::process::SpawnFailure),
+    #[cfg(windows)]
+    #[error("shell workdir unavailable: {0}")]
+    Workdir(#[source] std::io::Error),
+    #[cfg(windows)]
+    #[error("shell pipe duplication failed: {0}")]
+    PipeDuplication(#[source] filedescriptor::Error),
+    #[cfg(windows)]
+    #[error("shell {pipe} registration failed: {source}")]
+    PipeRegistration {
+        pipe: &'static str,
+        #[source]
+        source: std::io::Error,
+    },
+    #[cfg(any(windows, target_os = "linux"))]
+    #[error("{}", crate::dogfood::tools::sandbox::failure(.enforcement, &.source.to_string(), Some(true)))]
+    SandboxRun {
+        enforcement: grapt_types::RealizedEnforcement,
+        #[source]
+        source: Box<Self>,
+    },
+    #[error("{}", setup_failure(.work.as_deref(), .cleanup))]
+    SetupCleanup {
+        work: Option<Box<Self>>,
+        #[source]
+        cleanup: Arc<ShellCleanupError>,
+    },
+    #[error("shell wait failed: {0}")]
+    Wait(#[source] ShellWaitError),
+    #[error("shell output read failed: {}", cleanup_cause(.0))]
+    OutputRead(#[source] Arc<ShellCleanupError>),
+    #[error(
+        "shell timed out after {timeout_ms} ms; captured output: {output}\n[stderr]\n{stderr}"
+    )]
+    TimedOut {
+        timeout_ms: u64,
+        output: String,
+        stderr: String,
+        #[source]
+        cleanup: Option<Arc<ShellCleanupError>>,
+    },
+    #[error("shell cancelled; {0}")]
+    Cancelled(#[source] Box<Self>),
+    #[error(
+        "shell cancelled; root exit observed after termination was requested; captured output: {0}"
+    )]
+    CancelledAfterExit(String),
     #[error("{0}")]
     Input(#[from] crate::dogfood::tools::ToolInputError),
     #[cfg(windows)]
@@ -19,14 +90,10 @@ pub(in crate::dogfood::tools) enum ShellWorkFailure {
     #[error("sandbox helper unavailable: {0}")]
     Helper(#[source] std::io::Error),
     #[error("{0}")]
-    Render(String),
+    Render(#[from] ShellRenderError),
     #[error("shell captured output: {0}")]
     Captured(String),
 }
-
-#[derive(Debug, thiserror::Error)]
-#[error("{0}")]
-pub(in crate::dogfood::tools) struct IntegrationFailure(pub String);
 
 impl TerminalRegistry {
     pub(in crate::dogfood) fn shell_owners(
@@ -57,7 +124,7 @@ impl TerminalRegistry {
                     let cleanup = control.cleanup.clone();
                     let outcome = work(control).await?;
                     if cleanup.result().is_err() {
-                        let output = outcome.model_output().map_err(ShellWorkFailure::Render)?;
+                        let output = outcome.model_output()?;
                         return Err(ShellWorkFailure::Captured(
                             String::from_utf8_lossy(&output).into_owned(),
                         ));
@@ -83,8 +150,65 @@ impl TerminalRegistry {
     }
 }
 
-impl From<String> for ShellWorkFailure {
-    fn from(detail: String) -> Self {
-        Self::Run(detail)
+pub(in crate::dogfood::tools) fn cleanup_suffix(cleanup: Option<&ShellCleanupError>) -> String {
+    cleanup.map_or_else(String::new, |error| {
+        format!("; shell cleanup unconfirmed: {error}")
+    })
+}
+
+fn setup_failure(work: Option<&ShellWorkFailure>, cleanup: &ShellCleanupError) -> String {
+    let reason = work.map_or_else(|| "shell setup failed".into(), ToString::to_string);
+    #[cfg(target_os = "linux")]
+    return crate::dogfood::tools::sandbox::posix::failed_cleanup(&reason, &cleanup.to_string());
+    #[cfg(not(target_os = "linux"))]
+    return format!("{reason}{}", cleanup_suffix(Some(cleanup)));
+}
+
+/// Show the native error when the caller already provides the operation label.
+pub(in crate::dogfood::tools) fn cleanup_cause(
+    error: &ShellCleanupError,
+) -> &dyn std::fmt::Display {
+    match std::error::Error::source(error) {
+        Some(source) => source,
+        None => error,
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::TerminalRegistry;
+    use crate::dogfood::tools::{effects::integration, mcp_call::EffectFailure};
+    #[tokio::test]
+    async fn integration_spawn_retains_processkit_failure_through_owner(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use std::error::Error;
+        let scratch = tempfile::tempdir()?;
+        let session = "ses_integration_spawn_failure".parse()?;
+        let missing = scratch.path().join("missing-command");
+        let program = missing.to_str().ok_or("test path is not UTF-8")?.to_owned();
+        let registry = TerminalRegistry::default();
+        let failure = registry
+            .run_helper_owned(session, move |control| {
+                integration::run(scratch.path().to_owned(), vec![program], control)
+            })
+            .await
+            .map_err(EffectFailure::caused_by)
+            .err()
+            .ok_or("missing command launched")?;
+        assert!(failure.to_string().contains("shell spawn failed:"));
+        let cause = std::iter::successors(Some(&failure as &(dyn Error + 'static)), |&error| {
+            error.source()
+        })
+        .find_map(|error| error.downcast_ref::<processkit::Error>())
+        .ok_or("terminal owner lost the processkit failure")?;
+        assert!(
+            matches!(
+                cause.reason(),
+                processkit::ErrorReason::Spawn { source, .. }
+                    if source.kind() == std::io::ErrorKind::NotFound
+            ),
+            "{cause:?}"
+        );
+        Ok(())
     }
 }

@@ -46,7 +46,7 @@ fn quoted(path: &std::path::Path) -> Result<String, String> {
 
 #[cfg(not(windows))]
 #[tokio::test]
-async fn missing_rustc_has_an_installed_recovery_path() -> Result<(), String> {
+async fn missing_rustc_has_an_installed_recovery_path() -> Result<(), Box<dyn std::error::Error>> {
     let scratch = Scratch::new()?;
     // Force the lookup failure even on hosts with a system compiler. This is
     // caller-supplied command text, not a change to the adapter's environment.
@@ -94,19 +94,20 @@ async fn missing_rustc_has_an_installed_recovery_path() -> Result<(), String> {
 
 #[cfg(not(windows))]
 #[tokio::test]
-async fn developer_notices_never_change_machine_bytes_or_exit_refusal() -> Result<(), String> {
+async fn developer_notices_never_change_machine_bytes_or_exit_refusal(
+) -> Result<(), Box<dyn std::error::Error>> {
     let scratch = Scratch::new()?;
     let command = "printf 'rustc: command not found\\n' >&2; exit 7";
     let machine = run(&scratch, command, 10000).await?.command_text();
     let Err(error) = machine else {
-        return Err("failed command was reported as machine success".to_owned());
+        return Err("failed command was reported as machine success".into());
     };
     assert_eq!(
         error,
         "shell exited with exit status: 7; captured output: rustc: command not found\n"
     );
     let Err(tool_error) = run(&scratch, command, 10000).await?.tool_command_text() else {
-        return Err("failed tool command was reported as success".to_owned());
+        return Err("failed tool command was reported as success".into());
     };
     assert!(tool_error.starts_with(&error), "{tool_error}");
     assert!(
@@ -127,7 +128,7 @@ async fn developer_notices_never_change_machine_bytes_or_exit_refusal() -> Resul
 
 #[cfg(not(windows))]
 #[tokio::test]
-async fn missing_home_explains_command_local_recovery() -> Result<(), String> {
+async fn missing_home_explains_command_local_recovery() -> Result<(), Box<dyn std::error::Error>> {
     let scratch = Scratch::new()?;
     let output = run(&scratch, "unset HOME; set -u; printf '%s' \"$HOME\"", 10000)
         .await?
@@ -144,7 +145,8 @@ async fn missing_home_explains_command_local_recovery() -> Result<(), String> {
 
 #[cfg(not(windows))]
 #[tokio::test]
-async fn original_cache_checks_run_with_explicit_tools_and_workspace_home() -> Result<(), String> {
+async fn original_cache_checks_run_with_explicit_tools_and_workspace_home(
+) -> Result<(), Box<dyn std::error::Error>> {
     // The mock compiler still exercises real disk admission. A RAM gate's
     // tmpfs is bounded by memory, not the disk cache's 60 GB free-space floor.
     let scratch = match std::env::var_os("SECODE_RAM_DISK_CACHE") {
