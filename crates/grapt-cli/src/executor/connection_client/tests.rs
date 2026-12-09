@@ -38,10 +38,9 @@ async fn a_cold_default_profile_is_offered_to_the_host() -> Result<(), Box<dyn s
         &Host::embedded(host.clone()),
     )
     .await;
-    assert!(matches!(
-        refused,
-        Err((ExitClass::Authentication, ref message)) if message == "the host refused"
-    ));
+    let refusal = refused.err().ok_or("the host refusal was lost")?;
+    assert_eq!(refusal.exit_class(), ExitClass::Authentication);
+    assert_eq!(refusal.to_string(), "the host refused");
     let starts = host.0.lock().map_err(|_| "starts")?;
     assert_eq!(starts.len(), 1);
     assert_eq!(starts[0].root, root.to_path_buf());

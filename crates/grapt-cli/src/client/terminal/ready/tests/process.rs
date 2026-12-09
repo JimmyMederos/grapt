@@ -97,7 +97,7 @@ async fn notification_still_requires_a_publication_owned_by_the_exact_child() ->
                 .err()
                 .ok_or("notification bypassed discovery")?;
             assert!(
-                error.contains(if wrong_owner {
+                error.to_string().contains(if wrong_owner {
                     "does not own"
                 } else {
                     "absent"

@@ -199,7 +199,9 @@ fn a_rehashed_receipt_still_must_match_the_declared_profile() -> Result {
         .err()
         .ok_or("inconsistent receipt profile was accepted")?;
     assert!(
-        refusal.contains("build receipt does not attest"),
+        refusal
+            .to_string()
+            .contains("build receipt does not attest"),
         "{refusal}"
     );
     Ok(())
@@ -222,7 +224,7 @@ fn package_symlink_and_fifo_are_refused_without_opening_them() -> Result {
         let refused = Package::verify(&package)
             .err()
             .ok_or("nonregular package was accepted")?;
-        assert!(refused.contains("regular file"), "{refused}");
+        assert!(refused.to_string().contains("regular file"), "{refused}");
     }
     Ok(())
 }
@@ -276,7 +278,9 @@ fn each_crash_boundary_recovers_once_and_preserves_the_actual_predecessor() -> R
         transition::activate(&prefix, B)?;
         let failure = transition::activate_with(&prefix, C, |boundary| {
             if std::mem::discriminant(&boundary) == std::mem::discriminant(&stop) {
-                Err("injected crash".into())
+                Err(crate::installation::InstallationError::Interrupted(
+                    std::io::Error::other("injected crash"),
+                ))
             } else {
                 Ok(())
             }
@@ -333,7 +337,9 @@ fn corrupted_intent_cannot_replace_the_recorded_predecessor() -> Result {
         transition::activate(&prefix, B)?;
         let interrupted = transition::activate_with(&prefix, C, |boundary| {
             if std::mem::discriminant(&boundary) == std::mem::discriminant(&stop) {
-                Err("injected crash".into())
+                Err(crate::installation::InstallationError::Interrupted(
+                    std::io::Error::other("injected crash"),
+                ))
             } else {
                 Ok(())
             }
@@ -351,7 +357,7 @@ fn corrupted_intent_cannot_replace_the_recorded_predecessor() -> Result {
         let error = transition::recover(&prefix)
             .err()
             .ok_or("corrupted predecessor was accepted")?;
-        assert!(error.contains("predecessor"), "{error}");
+        assert!(error.to_string().contains("predecessor"), "{error}");
         assert_eq!(std::fs::read(prefix.join("state.json"))?, state);
         assert_eq!(std::fs::read(prefix.join("history.jsonl"))?, history);
         assert_eq!(std::fs::read_link(prefix.join("current"))?, pointer);
@@ -377,7 +383,9 @@ fn first_install_interruption_has_no_invented_predecessor() -> Result {
         stage::install(&prefix, &Package::verify(&fixture(&root.0, A)?)?)?;
         assert!(transition::activate_with(&prefix, A, |boundary| {
             if std::mem::discriminant(&boundary) == std::mem::discriminant(&stop) {
-                Err("injected first-install crash".into())
+                Err(crate::installation::InstallationError::Interrupted(
+                    std::io::Error::other("injected first-install crash"),
+                ))
             } else {
                 Ok(())
             }
@@ -412,7 +420,9 @@ fn a_lost_state_is_not_reconstructed_from_the_intent() -> Result {
     transition::activate(&prefix, A)?;
     assert!(transition::activate_with(&prefix, B, |boundary| {
         if matches!(boundary, transition::Boundary::Pointer) {
-            Err("injected crash".into())
+            Err(crate::installation::InstallationError::Interrupted(
+                std::io::Error::other("injected crash"),
+            ))
         } else {
             Ok(())
         }
@@ -426,7 +436,7 @@ fn a_lost_state_is_not_reconstructed_from_the_intent() -> Result {
     let refusal = transition::recover(&prefix)
         .err()
         .ok_or("missing predecessor evidence was accepted")?;
-    assert!(refusal.contains("predecessor"), "{refusal}");
+    assert!(refusal.to_string().contains("predecessor"), "{refusal}");
     assert!(!path.exists(), "recovery fabricated missing state");
     assert_eq!(std::fs::read(prefix.join("transition.json"))?, intent);
     assert_eq!(std::fs::read(prefix.join("history.jsonl"))?, history);
@@ -462,7 +472,9 @@ async fn an_unavailable_older_checker_refuses_without_switching() -> Result {
         .err()
         .ok_or("unavailable older checker was accepted")?;
     assert!(
-        refusal.contains("read-only profile check cannot start"),
+        refusal
+            .to_string()
+            .contains("read-only profile check cannot start"),
         "{refusal}"
     );
     assert_eq!(transition::pointer(&prefix)?.as_deref(), Some(B));

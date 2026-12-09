@@ -1,4 +1,5 @@
 use super::{display, files, graph, roots, ImportSource, Path};
+use crate::migration::MigrationError;
 use grapt_types::profile_names::{choose, Spelling};
 
 pub(super) fn discover(
@@ -6,7 +7,7 @@ pub(super) fn discover(
     home: &Path,
     source: ImportSource,
     plan: &mut files::Plan,
-) -> Result<(), String> {
+) -> Result<(), MigrationError> {
     if source == ImportSource::Codex {
         return discover_codex(directory, home, plan);
     }
@@ -30,13 +31,13 @@ pub(super) fn discover(
         for path in candidates {
             if let Some(bytes) = files::read(&path)? {
                 if bytes.len() > 65_536 {
-                    return Err("instruction source exceeds the native 64 KiB bound".into());
+                    return Err(MigrationError::InstructionSourceExceedsNativeKiB);
                 }
-                std::str::from_utf8(&bytes).map_err(|_| "instruction source is not UTF-8")?;
+                std::str::from_utf8(&bytes).map_err(MigrationError::InstructionSourceNotUtf8)?;
                 if scope != home {
                     let relative = path
                         .strip_prefix(&scope)
-                        .map_err(|_| "instruction escaped its scope")?;
+                        .map_err(MigrationError::InstructionEscapedScope)?;
                     ambient.push_str(&format!(
                         "\n@{}\n",
                         relative.to_string_lossy().replace('\\', "/")
@@ -81,23 +82,25 @@ fn discover_rules(
     home: &Path,
     plan: &mut files::Plan,
     ambient: &mut String,
-) -> Result<(), String> {
+) -> Result<(), MigrationError> {
     for path in files::scan(&vendor.join("rules"))? {
         if !super::rules::markdown(&path) {
             continue;
         }
-        let bytes = files::read(&path)?.ok_or("rule disappeared")?;
+        let bytes = files::read(&path)?.ok_or(MigrationError::RuleDisappeared)?;
         if bytes.len() > 65_536 {
-            return Err("instruction source exceeds the native 64 KiB bound".into());
+            return Err(MigrationError::InstructionSourceExceedsNativeKiB);
         }
-        let text = std::str::from_utf8(&bytes).map_err(|_| "rule is not UTF-8")?;
+        let text = std::str::from_utf8(&bytes).map_err(MigrationError::RuleNotUtf8)?;
         let has_paths = super::metadata::scoped(text)?;
         if has_paths && scope != home {
             let rule_root = vendor.join("rules");
             let relative = path
                 .strip_prefix(&rule_root)
-                .map_err(|_| "rule escaped its source")?;
-            let name = path.file_name().ok_or("rule filename missing")?;
+                .map_err(MigrationError::RuleEscapedSource)?;
+            let name = path
+                .file_name()
+                .ok_or(MigrationError::RuleFilenameMissing)?;
             let name = if relative.components().count() == 1 {
                 name.to_string_lossy().into_owned()
             } else {
@@ -107,12 +110,12 @@ fn discover_rules(
             };
             let base = relative
                 .parent()
-                .ok_or("rule has no parent")?
+                .ok_or(MigrationError::MissingRuleParent)?
                 .to_string_lossy()
                 .replace('\\', "/");
             let rebased = rebase_rule_imports(text, &base)?;
             if rebased.len() > 65_536 {
-                return Err("rebased rule exceeds the native 64 KiB bound".into());
+                return Err(MigrationError::RebasedRuleTooLarge);
             }
             let target = project_dir(target_scope).join("rules").join(name);
             let target = if files::exists(&target)? {
@@ -124,7 +127,7 @@ fn discover_rules(
                     "{}.import-claude",
                     target
                         .file_name()
-                        .ok_or("rule filename missing")?
+                        .ok_or(MigrationError::RuleFilenameMissing)?
                         .to_string_lossy()
                 ))
             } else {
@@ -133,7 +136,9 @@ fn discover_rules(
             plan.add(target.clone(), rebased.into_bytes())?;
             plan.instruction_root(target, target_scope.to_path_buf(), true)?;
         } else if scope != home {
-            let relative = path.strip_prefix(scope).map_err(|_| "rule escaped scope")?;
+            let relative = path
+                .strip_prefix(scope)
+                .map_err(MigrationError::RuleEscapedScope)?;
             ambient.push_str(&format!(
                 "\n@{}\n",
                 relative.to_string_lossy().replace('\\', "/")
@@ -160,7 +165,11 @@ fn discover_rules(
     Ok(())
 }
 
-fn discover_codex(directory: &Path, home: &Path, plan: &mut files::Plan) -> Result<(), String> {
+fn discover_codex(
+    directory: &Path,
+    home: &Path,
+    plan: &mut files::Plan,
+) -> Result<(), MigrationError> {
     for name in ["AGENTS.md", "AGENTS.override.md"] {
         let path = directory.join(name);
         if files::exists(&path)? {
@@ -216,41 +225,44 @@ fn mirror_global(
     active: &mut Vec<std::path::PathBuf>,
     depth: usize,
     budget: &mut (usize, usize),
-) -> Result<std::path::PathBuf, String> {
+) -> Result<std::path::PathBuf, MigrationError> {
     if depth >= 16 {
-        return Err("instruction imports exceed 16 active files".into());
+        return Err(MigrationError::InstructionImportsExceedActiveFiles);
     }
     let canonical =
-        std::fs::canonicalize(path).map_err(|_| "global instruction import is missing")?;
-    let root = std::fs::canonicalize(root).map_err(|_| "global instruction root is unavailable")?;
+        std::fs::canonicalize(path).map_err(MigrationError::GlobalInstructionImportMissing)?;
+    let root =
+        std::fs::canonicalize(root).map_err(MigrationError::GlobalInstructionRootUnavailable)?;
     let relative = canonical
         .strip_prefix(&root)
-        .map_err(|_| "global instruction import escapes its source configuration directory")?;
+        .map_err(MigrationError::GlobalInstructionImportEscapesSource)?;
     if active.contains(&canonical) {
-        return Err("global instruction imports contain a cycle".into());
+        return Err(MigrationError::GlobalInstructionImportsContainCycle);
     }
-    let bytes = files::read(&canonical)?.ok_or("global instruction import disappeared")?;
+    let bytes =
+        files::read(&canonical)?.ok_or(MigrationError::GlobalInstructionImportDisappeared)?;
     budget.0 = budget.0.saturating_add(1);
     budget.1 = budget.1.saturating_add(bytes.len());
     if budget.0 > 64 || budget.1 > 1024 * 1024 {
-        return Err("instruction imports exceed 64 source occurrences or 1 MiB".into());
+        return Err(MigrationError::InstructionImportsExceedSourceOccurrences);
     }
-    let text = std::str::from_utf8(&bytes).map_err(|_| "global instruction import is not UTF-8")?;
+    let text =
+        std::str::from_utf8(&bytes).map_err(MigrationError::GlobalInstructionImportNotUtf8)?;
     active.push(canonical.clone());
     if bytes.len() > 65_536 {
-        return Err("instruction source exceeds the native 64 KiB bound".into());
+        return Err(MigrationError::InstructionSourceExceedsNativeKiB);
     }
     let destination = target.join(relative);
     let parent = destination
         .parent()
-        .ok_or("mirrored instruction has no parent")?;
+        .ok_or(MigrationError::MissingMirroredInstructionParent)?;
     let mut output = String::new();
     let mut fence = graph::Fence::default();
     for line in text.split_inclusive('\n') {
         if let Some(reference) = fence.reference(line)? {
             let next = canonical
                 .parent()
-                .ok_or("instruction import has no parent")?
+                .ok_or(MigrationError::MissingInstructionImportParent)?
                 .join(reference);
             let imported = mirror_global(&next, &root, target, plan, active, depth + 1, budget)?;
             output.push_str(&include(parent, &imported)?);
@@ -268,12 +280,12 @@ fn mirror_global(
     Ok(destination)
 }
 
-fn include(base: &Path, target: &Path) -> Result<String, String> {
+fn include(base: &Path, target: &Path) -> Result<String, MigrationError> {
     let base: Vec<_> = base.components().collect();
     let target: Vec<_> = target.components().collect();
     let common = base.iter().zip(&target).take_while(|(a, b)| a == b).count();
     if common == 0 {
-        return Err("instruction reference has no shared root".into());
+        return Err(MigrationError::MissingInstructionReferenceSharedRoot);
     }
     let mut relative = std::path::PathBuf::new();
     for _ in &base[common..] {
@@ -284,15 +296,15 @@ fn include(base: &Path, target: &Path) -> Result<String, String> {
     }
     let name = relative
         .to_str()
-        .ok_or("instruction reference path is not UTF-8")?
+        .ok_or(MigrationError::InstructionReferencePathNotUtf8)?
         .replace('\\', "/");
     if name.is_empty() || name.chars().any(char::is_whitespace) || name.contains([':', '\0']) {
-        return Err("instruction reference cannot be represented by native @path grammar".into());
+        return Err(MigrationError::UnrepresentableInstructionReference);
     }
     Ok(format!("@{name}"))
 }
 
-fn rebase_rule_imports(text: &str, base: &str) -> Result<String, String> {
+fn rebase_rule_imports(text: &str, base: &str) -> Result<String, MigrationError> {
     let mut output = String::new();
     let mut fence = graph::Fence::default();
     for line in text.split_inclusive('\n') {
@@ -329,7 +341,7 @@ fn project_dir(scope: &Path) -> std::path::PathBuf {
     }
 }
 
-fn config_root(home: &Path) -> Result<std::path::PathBuf, String> {
+fn config_root(home: &Path) -> Result<std::path::PathBuf, MigrationError> {
     let path = std::env::var_os("GRAPT_CONFIG_DIR")
         .or_else(|| std::env::var_os(LEGACY_CONFIG_DIR_ENV))
         .map(std::path::PathBuf::from)
@@ -345,7 +357,7 @@ fn config_root(home: &Path) -> Result<std::path::PathBuf, String> {
             }
         });
     if !path.is_absolute() {
-        return Err("import config directory must be absolute".into());
+        return Err(MigrationError::RelativeImportConfigDirectory);
     }
     graph::normalized(&path)
 }

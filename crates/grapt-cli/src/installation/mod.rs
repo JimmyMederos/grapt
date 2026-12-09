@@ -1,5 +1,12 @@
 //! Local package installation; service election and store writes stay elsewhere.
 
+mod error;
+pub use error::{
+    AclError, ActivationError, CompatibilityAliasError, InstallCommandError, InstallFileError,
+    InstallPermissionError, InstallationError, LauncherError, PackageError, PruneError,
+    RetentionError, UserPathError,
+};
+
 #[cfg(any(target_os = "linux", windows, test))]
 mod bounds;
 
@@ -65,15 +72,14 @@ pub enum RedirectEnvironment {
 pub async fn windows_redirect(
     arguments: &[std::ffi::OsString],
     environment: RedirectEnvironment,
-) -> Result<Option<i32>, String> {
-    let binary = std::env::current_exe()
-        .map_err(|error| format!("installation binary cannot be located: {:?}", error.kind()))?;
+) -> Result<Option<i32>, InstallationError> {
+    let binary = std::env::current_exe().map_err(InstallationError::LocateInstallationBinary)?;
     if windows_bootstrap::installed_prefix(&binary)?.is_none() {
         return Ok(None);
     }
     let local = std::env::var_os("LOCALAPPDATA")
         .map(std::path::PathBuf::from)
-        .ok_or("LOCALAPPDATA is unknown; the installed launcher cannot select a build")?;
+        .ok_or(InstallCommandError::LocalAppDataUnknownEntry)?;
     windows_bootstrap::redirect(&binary, &local, arguments, environment).await
 }
 
@@ -94,12 +100,12 @@ impl ServerLaunch {
     }
 }
 
-pub(crate) fn server_launch(product: &std::path::Path) -> Result<ServerLaunch, String> {
+pub(crate) fn server_launch(product: &std::path::Path) -> Result<ServerLaunch, InstallationError> {
     #[cfg(windows)]
     if windows_bootstrap::installed_prefix(product)?.is_some() {
         let local = std::env::var_os("LOCALAPPDATA")
             .map(std::path::PathBuf::from)
-            .ok_or("LOCALAPPDATA is unknown; the installed launcher cannot select a build")?;
+            .ok_or(InstallCommandError::LocalAppDataUnknownEntry)?;
         if let Some(active) = windows_bootstrap::active_server(product, &local)? {
             return Ok(ServerLaunch {
                 binary: active.binary().to_path_buf(),
@@ -114,7 +120,7 @@ pub(crate) fn server_launch(product: &std::path::Path) -> Result<ServerLaunch, S
     })
 }
 
-pub async fn run(arguments: &[String]) -> Result<String, String> {
+pub async fn run(arguments: &[String]) -> Result<String, InstallationError> {
     if arguments
         .first()
         .is_some_and(|value| value == "recover-sign-in")
@@ -133,7 +139,7 @@ pub async fn run(arguments: &[String]) -> Result<String, String> {
     }
     #[cfg(not(any(target_os = "linux", windows)))]
     {
-        Err("local update and revert are available on Linux and Windows; this platform's launcher is not implemented yet".into())
+        Err(InstallCommandError::LocalUpdateRevertUnsupported.into())
     }
 }
 
@@ -145,7 +151,7 @@ mod recovery;
 pub use start::prepare;
 
 /// Shared durable namespace publication for per-user records.
-pub(crate) fn sync_directory(path: &std::path::Path) -> Result<(), String> {
+pub(crate) fn sync_directory(path: &std::path::Path) -> Result<(), InstallationError> {
     #[cfg(any(target_os = "linux", windows))]
     {
         io::sync_directory(path)
@@ -158,12 +164,14 @@ pub(crate) fn sync_directory(path: &std::path::Path) -> Result<(), String> {
             .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
             .open(path)
             .and_then(|directory| directory.sync_all())
-            .map_err(|error| format!("directory publication failed: {:?}", error.kind()))
+            .map_err(|error| {
+                InstallationError::InstallCommand(InstallCommandError::DirectoryPublication(error))
+            })
     }
     #[cfg(not(any(unix, windows)))]
     {
         let _ = path;
-        Err("durable directory publication is not supported on this platform".into())
+        Err(InstallCommandError::DurableDirectoryPublicationUnsupported.into())
     }
 }
 

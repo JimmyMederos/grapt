@@ -1,26 +1,27 @@
 //! The separately licensed resource inventory joins the existing package copy.
 use super::*;
+use crate::installation::{error::PackageError, InstallationError};
 
 const FILES: usize = 8193; // Includes the payload manifest itself.
 const PAYLOAD_BYTES: u64 = 512 * 1024 * 1024;
 const PAYLOAD_MANIFEST_BYTES: u64 = 2 * 1024 * 1024;
 
-fn assets(value: &Value) -> Result<Option<&serde_json::Map<String, Value>>, String> {
+fn assets(value: &Value) -> Result<Option<&serde_json::Map<String, Value>>, InstallationError> {
     if value.is_null() || value.get("status").and_then(Value::as_str) == Some("not-included") {
         return Ok(None);
     }
     if value.get("status").and_then(Value::as_str) != Some("included") {
-        return Err("package StateEngine status is unsupported".into());
+        return Err(PackageError::StateEngineStatusUnsupported.into());
     }
     let assets = value
         .get("assets")
         .and_then(Value::as_object)
         .filter(|assets| !assets.is_empty() && assets.len() <= FILES)
-        .ok_or("StateEngine asset count is outside its bound")?;
+        .ok_or(PackageError::StateEngineAssetCountOutsideBound)?;
     Ok(Some(assets))
 }
 
-pub(super) fn declared(value: &Value) -> Result<u64, String> {
+pub(super) fn declared(value: &Value) -> Result<u64, InstallationError> {
     let Some(assets) = assets(value)? else {
         return Ok(0);
     };
@@ -29,63 +30,62 @@ pub(super) fn declared(value: &Value) -> Result<u64, String> {
             .get("bytes")
             .and_then(Value::as_u64)
             .filter(|bytes| *bytes <= ASSET_BYTES)
-            .ok_or("StateEngine asset size exceeds its bound")?;
+            .ok_or(PackageError::StateEngineAssetSizeExceedsBound)?;
         sum.checked_add(bytes)
             .filter(|sum| *sum <= PAYLOAD_BYTES)
-            .ok_or_else(|| "StateEngine payload exceeds its total byte bound".into())
+            .ok_or(InstallationError::Package(
+                PackageError::StateEnginePayloadTooLarge,
+            ))
     })
 }
 
-fn resource(value: &str) -> Result<PathBuf, String> {
+fn resource(value: &str) -> Result<PathBuf, InstallationError> {
     if value.contains(['\\', ':']) {
-        return Err("StateEngine asset has an unsafe path".into());
+        return Err(PackageError::StateEngineAssetUnsafePath.into());
     }
     let path = relative(value)?;
     if !path.starts_with("stateengine") || path.components().count() < 2 {
-        return Err("StateEngine asset is outside its package directory".into());
+        return Err(PackageError::StateEngineAssetOutsideDirectory.into());
     }
     Ok(path)
 }
 
-fn payload_resource(value: &Value) -> Result<PathBuf, String> {
+fn payload_resource(value: &Value) -> Result<PathBuf, InstallationError> {
     resource(&format!(
         "stateengine/{}",
-        value.as_str().ok_or("StateEngine payload path is absent")?
+        value.as_str().ok_or(PackageError::MissingPayloadPath)?
     ))
 }
 
-pub(super) fn inventory(root: &Path) -> Result<BTreeSet<PathBuf>, String> {
+pub(super) fn inventory(root: &Path) -> Result<BTreeSet<PathBuf>, InstallationError> {
     let mut pending = vec![(root.join("stateengine"), 0)];
     let mut files = BTreeSet::new();
     let mut entries = 0;
     while let Some((directory, depth)) = pending.pop() {
         if depth > 17 {
-            return Err("StateEngine resource tree exceeds its nesting bound".into());
+            return Err(PackageError::StateEngineResourceTreeTooDeep.into());
         }
         io::directory(&directory)?;
-        for entry in std::fs::read_dir(directory)
-            .map_err(|error| format!("StateEngine directory cannot be read: {:?}", error.kind()))?
-        {
+        for entry in std::fs::read_dir(directory).map_err(PackageError::StateEngineDirectoryRead)? {
             entries += 1;
             if entries > FILES * 2 {
-                return Err("StateEngine resource tree exceeds its entry bound".into());
+                return Err(PackageError::StateEngineResourceTreeTooManyEntries.into());
             }
-            let entry = entry
-                .map_err(|error| format!("StateEngine entry cannot be read: {:?}", error.kind()))?;
+            let entry = entry.map_err(PackageError::StateEngineEntryRead)?;
             let path = entry.path();
             let kind = entry
                 .file_type()
-                .map_err(|error| format!("StateEngine type cannot be read: {:?}", error.kind()))?;
+                .map_err(PackageError::StateEngineTypeRead)?;
             if kind.is_dir() {
                 pending.push((path, depth + 1));
             } else if kind.is_file() {
                 files.insert(
                     path.strip_prefix(root)
-                        .map_err(|_| "StateEngine inventory escaped its package")?
+                        .map_err(PackageError::StateEngineInventoryEscaped)?
                         .to_path_buf(),
                 );
             } else {
-                return Err("StateEngine resource tree contains a nonregular entry".into());
+                return Err(PackageError::StateEngineResourceTreeContainsNonregular.into());
             }
         }
     }
@@ -97,7 +97,7 @@ pub(super) fn verify(
     value: &Value,
     inputs: &mut Vec<Input>,
     reporter: Option<&progress::Reporter>,
-) -> Result<Option<PathBuf>, String> {
+) -> Result<Option<PathBuf>, InstallationError> {
     let Some(assets) = assets(value)? else {
         return Ok(None);
     };
@@ -106,7 +106,7 @@ pub(super) fn verify(
         value
             .get("entry")
             .and_then(Value::as_str)
-            .ok_or("StateEngine entry is absent")?,
+            .ok_or(PackageError::StateEngineEntryAbsent)?,
     )?;
     let (manifest_name, schema, native) = match (
         assets.contains_key("stateengine/native-payload.json"),
@@ -122,16 +122,16 @@ pub(super) fn verify(
             "stateengine.se-payload.v1",
             false,
         ),
-        _ => return Err("StateEngine payload manifest is missing or ambiguous".into()),
+        _ => return Err(PackageError::StateEnginePayloadManifestMissingOrAmbiguous.into()),
     };
     let manifest_path = Path::new(manifest_name);
     let (raw, _stamp) = snapshot::read(&root.join(manifest_path), PAYLOAD_MANIFEST_BYTES)?;
     let digest = format!("{:x}", Sha256::digest(&raw));
     if value.get("manifest_sha256").and_then(Value::as_str) != Some(digest.as_str()) {
-        return Err("StateEngine manifest differs from its attestation".into());
+        return Err(PackageError::StateEngineManifestDiffersAttestation.into());
     }
     let payload: Value =
-        serde_json::from_slice(&raw).map_err(|_| "StateEngine payload manifest is malformed")?;
+        serde_json::from_slice(&raw).map_err(PackageError::StateEnginePayloadManifestMalformed)?;
     if payload.get("schema").and_then(Value::as_str) != Some(schema)
         || (native
             && (payload.get("runtime").and_then(Value::as_str) != Some("rust-embedded")
@@ -145,17 +145,21 @@ pub(super) fn verify(
             .get("source_commit")
             .and_then(Value::as_str)
             .is_some_and(commit)
-        || payload_resource(payload.get("entry").ok_or("StateEngine entry is absent")?)? != entry
+        || payload_resource(
+            payload
+                .get("entry")
+                .ok_or(PackageError::StateEngineEntryAbsent)?,
+        )? != entry
     {
-        return Err("StateEngine payload and package identities disagree".into());
+        return Err(PackageError::StateEnginePayloadIdentitiesDisagree.into());
     }
     let files = payload
         .get("files")
         .and_then(Value::as_object)
-        .ok_or("StateEngine payload has no file inventory")?;
+        .ok_or(PackageError::MissingStateEnginePayloadFileInventory)?;
     if files.len() + 1 != assets.len() || !assets.contains_key(&manifest_path.to_string_lossy()[..])
     {
-        return Err("StateEngine payload and package inventories disagree".into());
+        return Err(PackageError::StateEnginePayloadInventoriesDisagree.into());
     }
     let node = verify_required_resources(&payload, assets, &entry, manifest_path, native)?;
     let expected = assets
@@ -163,7 +167,7 @@ pub(super) fn verify(
         .map(|name| resource(name))
         .collect::<Result<BTreeSet<_>, _>>()?;
     if inventory(root)? != expected {
-        return Err("StateEngine resource tree contains unlisted or missing files".into());
+        return Err(PackageError::StateEngineResourceTreeInventoryMismatch.into());
     }
     PayloadInventory {
         assets,
@@ -182,13 +186,13 @@ fn verify_required_resources(
     entry: &Path,
     manifest_path: &Path,
     native: bool,
-) -> Result<&'static Path, String> {
+) -> Result<&'static Path, InstallationError> {
     let mut required = vec![entry.to_path_buf(), manifest_path.to_path_buf()];
     for field in ["license_path", "notices_path"] {
         required.push(payload_resource(
             payload
                 .get(field)
-                .ok_or("StateEngine legal notice is absent")?,
+                .ok_or(PackageError::StateEngineLegalNoticeAbsent)?,
         )?);
     }
     let node = if cfg!(windows) {
@@ -201,7 +205,7 @@ fn verify_required_resources(
             payload
                 .get("node")
                 .and_then(|node| node.get("license_path"))
-                .ok_or("StateEngine Node license is absent")?,
+                .ok_or(PackageError::StateEngineNodeLicenseAbsent)?,
         )?);
         required.push(node.to_path_buf());
     }
@@ -209,7 +213,7 @@ fn verify_required_resources(
         .iter()
         .any(|path| !assets.contains_key(&path.to_string_lossy()[..]))
     {
-        return Err("StateEngine runtime or legal notice is missing from its inventory".into());
+        return Err(PackageError::StateEngineRuntimeLegalNoticeMissing.into());
     }
     Ok(node)
 }
@@ -228,26 +232,26 @@ impl PayloadInventory<'_> {
         root: &Path,
         inputs: &mut Vec<Input>,
         reporter: Option<&progress::Reporter>,
-    ) -> Result<(), String> {
+    ) -> Result<(), InstallationError> {
         for (name, asset) in self.assets {
             let path = resource(name)?;
             if path != self.manifest {
                 let inner = name
                     .strip_prefix("stateengine/")
-                    .ok_or("StateEngine resource prefix is malformed")?;
+                    .ok_or(PackageError::StateEngineResourcePrefixMalformed)?;
                 if self.files.get(inner) != Some(asset) {
-                    return Err("StateEngine payload and package file attestations disagree".into());
+                    return Err(PackageError::StateEnginePayloadFileAttestationsDisagree.into());
                 }
             }
             let sha = asset
                 .get("sha256")
                 .and_then(Value::as_str)
                 .filter(|sha| hex(sha))
-                .ok_or("StateEngine resource digest is malformed")?;
+                .ok_or(PackageError::StateEngineResourceDigestMalformed)?;
             let bytes = asset
                 .get("bytes")
                 .and_then(Value::as_u64)
-                .ok_or("StateEngine resource size is malformed")?;
+                .ok_or(PackageError::StateEngineResourceSizeMalformed)?;
             if let Some(reporter) = reporter {
                 reporter.file(inputs.len() + 2, 0, &path, bytes);
             }
@@ -259,9 +263,7 @@ impl PayloadInventory<'_> {
                     && (path == self.entry || self.node.is_some_and(|node| path == node))
                     && !executable)
             {
-                return Err(
-                    "StateEngine resource differs from its digest, size or executable mode".into(),
-                );
+                return Err(PackageError::StateEngineResourceAttestationMismatch.into());
             }
             inputs.push(Input {
                 relative: path,
@@ -280,7 +282,7 @@ pub(super) fn prune(
     root: &Path,
     value: &Value,
     paths: &mut BTreeSet<PathBuf>,
-) -> Result<(), String> {
+) -> Result<(), InstallationError> {
     declared(value)?;
     let Some(assets) = assets(value)? else {
         return Ok(());
@@ -291,37 +293,37 @@ pub(super) fn prune(
             .get("sha256")
             .and_then(Value::as_str)
             .filter(|sha| hex(sha))
-            .ok_or("prune StateEngine digest is malformed")?;
+            .ok_or(PackageError::PruneStateEngineDigestMalformed)?;
         let bytes = asset
             .get("bytes")
             .and_then(Value::as_u64)
-            .ok_or("prune StateEngine size is malformed")?;
+            .ok_or(PackageError::PruneStateEngineSizeMalformed)?;
         remaining_input(root, &path, ASSET_BYTES, Some(sha), Some(bytes))?;
         paths.insert(path);
     }
     Ok(())
 }
 
-pub(super) fn entry(root: &Path, value: &Value) -> Result<PathBuf, String> {
-    let assets = assets(value)?.ok_or("this build does not include StateEngine")?;
+pub(super) fn entry(root: &Path, value: &Value) -> Result<PathBuf, InstallationError> {
+    let assets = assets(value)?.ok_or(PackageError::StateEngineNotIncluded)?;
     if value.get("target").and_then(Value::as_str) != Some(TARGET) {
-        return Err("bundled StateEngine target is unsupported".into());
+        return Err(PackageError::BundledStateEngineTargetUnsupported.into());
     }
     let path = resource(
         value
             .get("entry")
             .and_then(Value::as_str)
-            .ok_or("bundled StateEngine entry is absent")?,
+            .ok_or(PackageError::BundledStateEngineEntryAbsent)?,
     )?;
     if !assets.contains_key(&path.to_string_lossy()[..]) {
-        return Err("bundled StateEngine entry is not an attested resource".into());
+        return Err(PackageError::UnattestedBundledStateEngineEntry.into());
     }
     #[cfg(windows)]
     if path
         .extension()
         .is_none_or(|extension| !extension.to_string_lossy().eq_ignore_ascii_case("exe"))
     {
-        return Err("bundled StateEngine requires a native Windows entry".into());
+        return Err(PackageError::BundledStateEngineRequiresNativeWindows.into());
     }
     Ok(root.join(path))
 }

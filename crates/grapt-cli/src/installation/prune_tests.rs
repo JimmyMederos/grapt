@@ -155,7 +155,7 @@ fn an_aliased_inactive_file_refuses_before_other_versions_are_removed() -> Resul
     let error = prune::run(&prefix)
         .err()
         .ok_or("hard-link alias accepted")?;
-    assert!(error.contains("hard-link alias"));
+    assert!(error.to_string().contains("hard-link alias"));
     assert_eq!(std::fs::read(&outside)?, b"outside data");
     assert!(identities
         .iter()
@@ -294,7 +294,7 @@ fn a_user_held_inactive_reader_refuses_then_release_allows_prune() -> Result {
     let error = prune::run(&prefix)
         .err()
         .ok_or("held inactive version was removed")?;
-    assert!(error.contains("quarantine") || error.contains("open"));
+    assert!(error.to_string().contains("quarantine") || error.to_string().contains("open"));
     assert!(path.exists());
     drop(reader);
     prune::run(&prefix)?;

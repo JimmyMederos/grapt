@@ -1,5 +1,6 @@
 //! Bounded prune descriptions contain no handles that could block removal.
 
+use crate::installation::{error::PruneError, InstallationError};
 use std::collections::BTreeMap;
 use std::fs::Metadata;
 #[cfg(target_os = "linux")]
@@ -22,37 +23,26 @@ struct Stamp {
 }
 
 impl Stamp {
-    fn capture(path: &Path) -> Result<Self, String> {
-        io::directory(path.parent().ok_or("prune entry has no parent")?)?;
-        let metadata = std::fs::symlink_metadata(path).map_err(|error| {
-            format!(
-                "prune entry {} cannot be inspected: {:?}",
-                super::display_path(path),
-                error.kind()
-            )
-        })?;
+    fn capture(path: &Path) -> Result<Self, InstallationError> {
+        io::directory(path.parent().ok_or(PruneError::MissingEntryParent)?)?;
+        let metadata =
+            std::fs::symlink_metadata(path).map_err(|error| PruneError::InspectEntry {
+                path: super::display_path(path),
+                source: error,
+            })?;
         #[cfg(target_os = "linux")]
         let linked = metadata.file_type().is_symlink();
         #[cfg(windows)]
         let linked = metadata.file_type().is_symlink() || metadata.file_attributes() & 0x400 != 0;
         if linked {
-            return Err(format!(
-                "prune refuses linked entry {}",
-                super::display_path(path)
-            ));
+            return Err(PruneError::RefusesLinkedEntry(super::display_path(path)).into());
         }
         if !metadata.is_dir() && !metadata.is_file() {
-            return Err(format!(
-                "prune refuses nonregular entry {}",
-                super::display_path(path)
-            ));
+            return Err(PruneError::RefusesNonregularEntry(super::display_path(path)).into());
         }
         #[cfg(target_os = "linux")]
         if metadata.is_file() && metadata.nlink() != 1 {
-            return Err(format!(
-                "prune refuses hard-link alias {}",
-                super::display_path(path)
-            ));
+            return Err(PruneError::RefusesHardLinkAlias(super::display_path(path)).into());
         }
         if metadata.is_dir() {
             io::directory(path)?;
@@ -63,21 +53,17 @@ impl Stamp {
             // it here: even a shared-delete metadata handle can block moving
             // its ancestor. The exclusive owner removes through std only.
             let file = io::snapshot_identity(path, metadata.is_dir())?;
-            let metadata = file.metadata().map_err(|error| {
-                format!("prune opened metadata is unreadable: {:?}", error.kind())
-            })?;
+            let metadata = file
+                .metadata()
+                .map_err(PruneError::OpenedMetadataUnreadable)?;
             let information = winapi_util::file::information(&file).map_err(|error| {
-                format!(
-                    "prune identity {} is unreadable: {:?}",
-                    super::display_path(path),
-                    error.kind()
-                )
+                PruneError::IdentityUnreadable {
+                    path: super::display_path(path),
+                    source: error,
+                }
             })?;
             if metadata.is_file() && information.number_of_links() != 1 {
-                return Err(format!(
-                    "prune refuses hard-link alias {}",
-                    super::display_path(path)
-                ));
+                return Err(PruneError::RefusesHardLinkAlias(super::display_path(path)).into());
             }
             Ok(Self {
                 metadata,
@@ -124,7 +110,7 @@ pub(super) struct Tree {
     stamps: BTreeMap<PathBuf, Stamp>,
 }
 
-pub(super) fn inspect(root: &Path, total: &mut usize) -> Result<Tree, String> {
+pub(super) fn inspect(root: &Path, total: &mut usize) -> Result<Tree, InstallationError> {
     let mut tree = Tree::default();
     visit(root, 0, &mut 0, total, &mut tree)?;
     Ok(tree)
@@ -136,9 +122,9 @@ fn visit(
     entries: &mut usize,
     total: &mut usize,
     tree: &mut Tree,
-) -> Result<(), String> {
+) -> Result<(), InstallationError> {
     if depth > DEPTH || *entries >= TREE_ENTRIES || *total >= TOTAL_ENTRIES {
-        return Err("prune tree exceeds its depth or entry bound".into());
+        return Err(PruneError::TreeExceedsDepthEntryBound.into());
     }
     *entries += 1;
     *total += 1;
@@ -149,16 +135,12 @@ fn visit(
         tree.files.push(path.to_path_buf());
         return Ok(());
     }
-    let children = std::fs::read_dir(path).map_err(|error| {
-        format!(
-            "prune directory {} cannot be read: {:?}",
-            super::display_path(path),
-            error.kind()
-        )
+    let children = std::fs::read_dir(path).map_err(|error| PruneError::DirectoryRead {
+        path: super::display_path(path),
+        source: error,
     })?;
     for child in children {
-        let child = child
-            .map_err(|error| format!("prune directory entry is unreadable: {:?}", error.kind()))?;
+        let child = child.map_err(PruneError::DirectoryEntryUnreadable)?;
         visit(&child.path(), depth + 1, entries, total, tree)?;
     }
     tree.directories.push(path.to_path_buf());
@@ -166,48 +148,39 @@ fn visit(
 }
 
 impl Tree {
-    pub(super) fn recheck(&self) -> Result<(), String> {
+    pub(super) fn recheck(&self) -> Result<(), InstallationError> {
         for path in self.stamps.keys() {
             self.recheck_entry(path)?;
         }
         let mut counted = 0;
         for directory in &self.directories {
-            for child in std::fs::read_dir(directory)
-                .map_err(|error| format!("prune directory recheck failed: {:?}", error.kind()))?
-            {
+            for child in std::fs::read_dir(directory).map_err(PruneError::DirectoryRecheck)? {
                 counted += 1;
                 if counted > TREE_ENTRIES {
-                    return Err("prune directory changed beyond its entry bound".into());
+                    return Err(PruneError::DirectoryChangedBeyondEntryBound.into());
                 }
-                let child = child
-                    .map_err(|error| format!("prune entry recheck failed: {:?}", error.kind()))?;
+                let child = child.map_err(PruneError::EntryRecheck)?;
                 if !self.stamps.contains_key(&child.path()) {
-                    return Err("prune directory acquired an uninspected entry".into());
+                    return Err(PruneError::DirectoryAcquiredUninspectedEntry.into());
                 }
             }
         }
         Ok(())
     }
 
-    pub(super) fn recheck_entry(&self, path: &Path) -> Result<(), String> {
-        let expected = self
-            .stamps
-            .get(path)
-            .ok_or("prune entry was not inspected")?;
+    pub(super) fn recheck_entry(&self, path: &Path) -> Result<(), InstallationError> {
+        let expected = self.stamps.get(path).ok_or(PruneError::UninspectedEntry)?;
         if !expected.agrees(&Stamp::capture(path)?) {
-            return Err(format!(
-                "prune entry identity or metadata changed at {}",
-                super::display_path(path)
-            ));
+            return Err(PruneError::EntryIdentityMetadataChanged(super::display_path(path)).into());
         }
         Ok(())
     }
 
-    pub(super) fn relocate(&mut self, from: &Path, to: &Path) -> Result<(), String> {
-        let moved = |path: &Path| -> Result<PathBuf, String> {
+    pub(super) fn relocate(&mut self, from: &Path, to: &Path) -> Result<(), InstallationError> {
+        let moved = |path: &Path| -> Result<PathBuf, InstallationError> {
             Ok(to.join(
                 path.strip_prefix(from)
-                    .map_err(|_| "prune path escaped its inspected tree")?,
+                    .map_err(PruneError::PathEscapedInspectedTree)?,
             ))
         };
         self.files = self
@@ -228,13 +201,13 @@ impl Tree {
         Ok(())
     }
 
-    pub(super) fn bytes(&self) -> Result<u64, String> {
+    pub(super) fn bytes(&self) -> Result<u64, InstallationError> {
         self.stamps
             .values()
             .filter(|stamp| stamp.metadata.is_file())
             .try_fold(0_u64, |sum, stamp| {
                 sum.checked_add(stamp.metadata.len())
-                    .ok_or_else(|| "prune byte count overflow".into())
+                    .ok_or(InstallationError::Prune(PruneError::ByteCountOverflow))
             })
     }
 }

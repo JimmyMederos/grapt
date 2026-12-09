@@ -12,6 +12,7 @@
 //! read is never assumed harmless.
 
 /// SDDL's two-letter SID aliases this module recognises.
+use crate::installation::{error::AclError, InstallationError};
 const ALIASES: [(&str, &str); 15] = [
     ("SY", "S-1-5-18"),
     ("BA", "S-1-5-32-544"),
@@ -116,25 +117,7 @@ pub(super) struct Descriptor {
     labels: Vec<Ace>,
 }
 
-/// Why an installation is refused.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Refusal {
-    /// The permissions were read and are unsafe.
-    Unsafe(String),
-    /// The permissions could not be read or judged; nothing is assumed.
-    Unverifiable(String),
-}
-
-impl Refusal {
-    pub(super) fn message(&self) -> String {
-        match self {
-            Self::Unsafe(message) => format!("{message}; installation remains unchanged"),
-            Self::Unverifiable(reason) => format!(
-                "could not verify install permissions ({reason}); installation remains unchanged"
-            ),
-        }
-    }
-}
+pub(super) use crate::installation::error::InstallPermissionError as Refusal;
 
 /// Who may own and write an object.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -157,7 +140,7 @@ impl Rule {
 
 /// A SID in numeric form, from an SDDL alias or a numeric SID; anything
 /// else refuses.
-pub(super) fn account(token: &str) -> Result<String, String> {
+pub(super) fn account(token: &str) -> Result<String, InstallationError> {
     if let Some((_, sid)) = ALIASES
         .iter()
         .chain(LABELS.iter())
@@ -173,19 +156,24 @@ pub(super) fn account(token: &str) -> Result<String, String> {
     if well_formed && token.len() <= 184 {
         Ok(token.to_owned())
     } else {
-        Err(format!("unrecognised account `{token}`"))
+        Err(AclError::UnrecognisedAccount(token.to_string()).into())
     }
 }
 
-fn mask(token: &str) -> Result<u32, String> {
+fn mask(token: &str) -> Result<u32, InstallationError> {
     if let Some(hex) = token
         .strip_prefix("0x")
         .or_else(|| token.strip_prefix("0X"))
     {
-        return u32::from_str_radix(hex, 16).map_err(|_| format!("unrecognised rights `{token}`"));
+        return u32::from_str_radix(hex, 16).map_err(|source| {
+            InstallationError::Acl(AclError::UnrecognisedRights {
+                token: token.to_string(),
+                source,
+            })
+        });
     }
     if token.is_empty() || !token.len().is_multiple_of(2) || !token.is_ascii() {
-        return Err(format!("unrecognised rights `{token}`"));
+        return Err(AclError::UnrecognisedRightsEntry(token.to_string()).into());
     }
     let mut bits = 0;
     for index in (0..token.len()).step_by(2) {
@@ -193,32 +181,32 @@ fn mask(token: &str) -> Result<u32, String> {
         let (_, value) = RIGHTS
             .iter()
             .find(|(name, _)| *name == pair)
-            .ok_or_else(|| format!("unrecognised rights `{token}`"))?;
+            .ok_or_else(|| AclError::UnrecognisedRightsEntry(token.to_string()))?;
         bits |= value;
     }
     Ok(bits)
 }
 
-fn label_policy(token: &str) -> Result<u32, String> {
+fn label_policy(token: &str) -> Result<u32, InstallationError> {
     let mut bits = 0;
     if !token.len().is_multiple_of(2) || !token.is_ascii() {
-        return Err(format!("unrecognised label policy `{token}`"));
+        return Err(AclError::UnrecognisedLabelPolicy(token.to_string()).into());
     }
     for index in (0..token.len()).step_by(2) {
         bits |= match &token[index..index + 2] {
             "NW" => 0x1,
             "NR" => 0x2,
             "NX" => 0x4,
-            _ => return Err(format!("unrecognised label policy `{token}`")),
+            _ => return Err(AclError::UnrecognisedLabelPolicy(token.to_string()).into()),
         };
     }
     Ok(bits)
 }
 
-fn ace(text: &str, in_sacl: bool) -> Result<Option<Ace>, String> {
+fn ace(text: &str, in_sacl: bool) -> Result<Option<Ace>, InstallationError> {
     let fields: Vec<&str> = text.split(';').collect();
     let &[kind, flags, rights, object, inherited_object, trustee] = fields.as_slice() else {
-        return Err(format!("unrecognised access entry `({text})`"));
+        return Err(AclError::UnrecognisedAccessEntry(text.to_string()).into());
     };
     let kind = match (kind, in_sacl) {
         ("A", false) => AceKind::Allow,
@@ -226,20 +214,20 @@ fn ace(text: &str, in_sacl: bool) -> Result<Option<Ace>, String> {
         ("ML", true) => AceKind::Label,
         // Audit and alarm entries record access; they grant nothing.
         ("AU" | "AL", true) => return Ok(None),
-        _ => return Err(format!("unrecognised access entry `({text})`")),
+        _ => return Err(AclError::UnrecognisedAccessEntry(text.to_string()).into()),
     };
     if !object.is_empty() || !inherited_object.is_empty() {
-        return Err(format!("unrecognised access entry `({text})`"));
+        return Err(AclError::UnrecognisedAccessEntry(text.to_string()).into());
     }
     let mut inherit_only = false;
     if !flags.len().is_multiple_of(2) || !flags.is_ascii() {
-        return Err(format!("unrecognised access entry `({text})`"));
+        return Err(AclError::UnrecognisedAccessEntry(text.to_string()).into());
     }
     for index in (0..flags.len()).step_by(2) {
         match &flags[index..index + 2] {
             "IO" => inherit_only = true,
             "OI" | "CI" | "NP" | "ID" | "SA" | "FA" => {}
-            _ => return Err(format!("unrecognised access entry `({text})`")),
+            _ => return Err(AclError::UnrecognisedAccessEntry(text.to_string()).into()),
         }
     }
     let mask = if kind == AceKind::Label {
@@ -257,7 +245,7 @@ fn ace(text: &str, in_sacl: bool) -> Result<Option<Ace>, String> {
 
 /// An ACL body without its leading list flags (`P`, `AI`, `AR` in any
 /// combination Windows writes).
-fn unflagged(body: &str) -> Result<&str, String> {
+fn unflagged(body: &str) -> Result<&str, InstallationError> {
     let mut rest = body;
     loop {
         match ["PAI", "PAR", "AI", "AR", "P"]
@@ -268,7 +256,7 @@ fn unflagged(body: &str) -> Result<&str, String> {
             None if rest.is_empty() || rest.starts_with('(') || rest == NULL_LIST => {
                 return Ok(rest)
             }
-            None => return Err(format!("unrecognised list flags `{body}`")),
+            None => return Err(AclError::UnrecognisedListFlags(body.to_string()).into()),
         }
     }
 }
@@ -279,13 +267,11 @@ fn unflagged(body: &str) -> Result<&str, String> {
 const NULL_LIST: &str = "NO_ACCESS_CONTROL";
 
 /// The entries of one ACL body: optional flags, then parenthesised entries.
-fn acl(body: &str, in_sacl: bool) -> Result<Vec<Ace>, String> {
+fn acl(body: &str, in_sacl: bool) -> Result<Vec<Ace>, InstallationError> {
     let mut rest = unflagged(body)?;
     let mut entries = Vec::new();
     while let Some(after) = rest.strip_prefix('(') {
-        let close = after
-            .find(')')
-            .ok_or_else(|| "an access entry is not closed".to_owned())?;
+        let close = after.find(')').ok_or(AclError::UnclosedAccessEntry)?;
         if let Some(entry) = ace(&after[..close], in_sacl)? {
             entries.push(entry);
         }
@@ -294,15 +280,13 @@ fn acl(body: &str, in_sacl: bool) -> Result<Vec<Ace>, String> {
     if rest.is_empty() {
         Ok(entries)
     } else {
-        Err(format!(
-            "unrecognised text after the access entries `{rest}`"
-        ))
+        Err(AclError::UnrecognisedTextAccessEntries(rest.to_string()).into())
     }
 }
 
 /// Parse SDDL strictly. Components may be absent but never repeated or out
 /// of order; anything this parser does not know refuses.
-pub(super) fn parse(sddl: &str) -> Result<Descriptor, String> {
+pub(super) fn parse(sddl: &str) -> Result<Descriptor, InstallationError> {
     let mut descriptor = Descriptor {
         owner: None,
         dacl: None,
@@ -316,11 +300,9 @@ pub(super) fn parse(sddl: &str) -> Result<Descriptor, String> {
         let position = ["O:", "G:", "D:", "S:"]
             .iter()
             .position(|known| *known == tag)
-            .ok_or_else(|| format!("unrecognised descriptor text `{rest}`"))?;
+            .ok_or_else(|| AclError::UnrecognisedDescriptorText(rest.to_string()))?;
         if position < order {
-            return Err(format!(
-                "descriptor part `{tag}` is repeated or out of order"
-            ));
+            return Err(AclError::DescriptorPartRepeatedOrOutOfOrder(tag.to_string()).into());
         }
         order = position + 1;
         // A part ends where the next part's tag begins outside an entry.
@@ -367,8 +349,8 @@ pub(super) fn parse(sddl: &str) -> Result<Descriptor, String> {
 impl Descriptor {
     /// The owner from one reading and the DACL and label from another: the
     /// reader takes them from different tools.
-    pub(super) fn with_owner_of(mut self, other: &Descriptor) -> Result<Self, String> {
-        self.owner = Some(other.owner.clone().ok_or("the owner was not reported")?);
+    pub(super) fn with_owner_of(mut self, other: &Descriptor) -> Result<Self, InstallationError> {
+        self.owner = Some(other.owner.clone().ok_or(AclError::MissingOwner)?);
         Ok(self)
     }
 }
@@ -393,7 +375,7 @@ fn spelled(sid: &str) -> String {
 /// "could not verify", never as advice to re-permission Windows.
 pub(super) fn judge(rule: &Rule, shown: &str, descriptor: &Descriptor) -> Result<(), Refusal> {
     match (rule, findings(rule, shown, descriptor)) {
-        (Rule::System, Err(Refusal::Unsafe(_))) => Err(Refusal::Unverifiable(format!(
+        (Rule::System, Err(Refusal::Unsafe(_))) => Err(Refusal::unverifiable(format!(
             "{shown}, which this check runs, is not protected the way Windows ships it"
         ))),
         (_, verdict) => verdict,
@@ -405,7 +387,7 @@ fn findings(rule: &Rule, shown: &str, descriptor: &Descriptor) -> Result<(), Ref
     let owner = descriptor
         .owner
         .as_deref()
-        .ok_or_else(|| Refusal::Unverifiable(format!("the owner of {shown} was not reported")))?;
+        .ok_or_else(|| Refusal::unverifiable(format!("the owner of {shown} was not reported")))?;
     if !rule.trusted(owner) {
         return Err(Refusal::Unsafe(format!(
             "{shown} is owned by {}, so that account can change its permissions; only you, SYSTEM or Administrators may own Grapt's installation. Take ownership, for example in PowerShell: takeown /f '{quoted}' , then retry",
@@ -413,7 +395,7 @@ fn findings(rule: &Rule, shown: &str, descriptor: &Descriptor) -> Result<(), Ref
         )));
     }
     if !descriptor.has_dacl {
-        return Err(Refusal::Unverifiable(format!(
+        return Err(Refusal::unverifiable(format!(
             "no access list was reported for {shown}"
         )));
     }
@@ -440,7 +422,7 @@ fn findings(rule: &Rule, shown: &str, descriptor: &Descriptor) -> Result<(), Ref
             .strip_prefix("S-1-16-")
             .and_then(|rid| rid.parse::<u32>().ok())
             .ok_or_else(|| {
-                Refusal::Unverifiable(format!("unrecognised integrity label on {shown}"))
+                Refusal::unverifiable(format!("unrecognised integrity label on {shown}"))
             })?;
         if level < MEDIUM || label.mask & 0x1 == 0 {
             return Err(Refusal::Unsafe(format!(

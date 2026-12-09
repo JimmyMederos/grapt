@@ -1,4 +1,4 @@
-use super::{bound_reap, residue_message};
+use super::{bound_reap, ChildResidue};
 use std::future::Future;
 use std::io;
 use std::process::ExitStatus;
@@ -48,11 +48,16 @@ async fn real_exit_status() -> ExitStatus {
 #[tokio::test(start_paused = true)]
 async fn a_pending_reap_ends_at_exactly_the_bound() {
     let started = tokio::time::Instant::now();
-    let Err((detail, kill_error)) = bound_reap(None, pending_wait()).await else {
+    let Err(ChildResidue {
+        failure,
+        kill_error,
+        ..
+    }) = bound_reap(None, None, pending_wait()).await
+    else {
         panic!("a pending reap cannot succeed");
     };
     assert!(kill_error.is_none());
-    assert_eq!(detail, BOUND_TEXT);
+    assert_eq!(failure.to_string(), BOUND_TEXT);
     assert_eq!(
         tokio::time::Instant::now() - started,
         Duration::from_secs(10)
@@ -62,10 +67,10 @@ async fn a_pending_reap_ends_at_exactly_the_bound() {
 #[tokio::test(start_paused = true)]
 async fn a_late_reap_is_cut_at_the_bound() {
     let started = tokio::time::Instant::now();
-    let Err((detail, _)) = bound_reap(None, late_reap_wait()).await else {
+    let Err(ChildResidue { failure, .. }) = bound_reap(None, None, late_reap_wait()).await else {
         panic!("a reap past the bound cannot succeed");
     };
-    assert_eq!(detail, BOUND_TEXT);
+    assert_eq!(failure.to_string(), BOUND_TEXT);
     assert_eq!(
         tokio::time::Instant::now() - started,
         Duration::from_secs(10)
@@ -74,14 +79,20 @@ async fn a_late_reap_is_cut_at_the_bound() {
 
 #[tokio::test(start_paused = true)]
 async fn a_refused_kill_is_named_alongside_the_bound() {
-    let Err((detail, Some(kill_error))) = bound_reap(Some(refused_kill()), pending_wait()).await
+    let Err(
+        residue @ ChildResidue {
+            kill_error: Some(_),
+            ..
+        },
+    ) = bound_reap(Some(4242), Some(refused_kill()), pending_wait()).await
     else {
         panic!("the refused kill's error was dropped");
     };
     assert_eq!(
-        residue_message(Some(4242), &detail, Some(&kill_error)),
+        residue.to_string(),
         format!(
-            "the exact child (pid 4242) - {BOUND_TEXT}; the kill itself was refused: {kill_error}"
+            "the exact child (pid 4242) - {BOUND_TEXT}; the kill itself was refused: {}",
+            refused_kill()
         )
     );
 }
@@ -90,9 +101,11 @@ async fn a_refused_kill_is_named_alongside_the_bound() {
 async fn a_reaped_child_is_clean_even_when_the_kill_was_refused() {
     let status = real_exit_status().await;
     for kill_error in [None, Some(refused_kill())] {
-        match bound_reap(kill_error, std::future::ready(Ok(status))).await {
+        match bound_reap(None, kill_error, std::future::ready(Ok(status))).await {
             Ok(reaped) => assert_eq!(reaped, status),
-            Err((detail, _)) => panic!("a reaped child cannot be residue: {detail}"),
+            Err(ChildResidue { failure, .. }) => {
+                panic!("a reaped child cannot be residue: {failure}")
+            }
         }
     }
 }
@@ -100,12 +113,21 @@ async fn a_reaped_child_is_clean_even_when_the_kill_was_refused() {
 #[tokio::test]
 async fn a_failed_wait_is_named_with_the_kill_note() {
     let wait = std::future::ready(Err(io::Error::from_raw_os_error(3)));
-    let Err((detail, Some(kill_error))) = bound_reap(Some(refused_kill()), wait).await else {
+    let Err(
+        residue @ ChildResidue {
+            kill_error: Some(_),
+            ..
+        },
+    ) = bound_reap(None, Some(refused_kill()), wait).await
+    else {
         panic!("a failed wait with a refused kill must carry both");
     };
-    assert!(detail.starts_with("it was not reaped: "));
-    assert!(detail.contains("os error 3"));
-    assert!(
-        residue_message(None, &detail, Some(&kill_error)).contains("the kill itself was refused: ")
-    );
+    assert!(residue
+        .failure
+        .to_string()
+        .starts_with("it was not reaped: "));
+    assert!(residue.failure.to_string().contains("os error 3"));
+    assert!(residue
+        .to_string()
+        .contains("the kill itself was refused: "));
 }

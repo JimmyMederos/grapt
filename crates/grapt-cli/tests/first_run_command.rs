@@ -58,7 +58,8 @@ fn frc_fresh_terminal_initializes_an_empty_profile_before_starting_service() -> 
 fn frc_terminal_defaults_to_the_user_profile_outside_the_repository() -> Result<(), String> {
     let repository = Repository::new("user")?;
     let user = PathBuf::from("/home/example/.config/grapt/default");
-    let parsed = TerminalCommand::parse(&[], repository.0.clone(), Some(user.clone()))?;
+    let parsed = TerminalCommand::parse(&[], repository.0.clone(), Some(user.clone()))
+        .map_err(|error| error.to_string())?;
     assert_eq!(parsed.repository, repository.0);
     assert_eq!(parsed.profile, user);
     assert!(!repository.0.join(".grapt").exists());
@@ -70,7 +71,8 @@ fn frc_terminal_keeps_a_repository_profile_that_already_exists() -> Result<(), S
     let repository = Repository::new("local")?;
     std::fs::create_dir(repository.0.join(".grapt")).map_err(|error| error.to_string())?;
     let user = PathBuf::from("/home/example/.config/grapt/default");
-    let parsed = TerminalCommand::parse(&[], repository.0.clone(), Some(user))?;
+    let parsed = TerminalCommand::parse(&[], repository.0.clone(), Some(user))
+        .map_err(|error| error.to_string())?;
     assert_eq!(parsed.profile, repository.0.join(".grapt"));
     Ok(())
 }
@@ -104,7 +106,7 @@ fn frc_terminal_reports_an_unreadable_repository_profile_instead_of_switching() 
             "an unreadable .grapt must not fall back: {parsed:?}"
         ));
     };
-    assert!(error.contains("unreadable"), "{error}");
+    assert!(error.to_string().contains("unreadable"), "{error}");
     Ok(())
 }
 
@@ -114,7 +116,7 @@ fn frc_terminal_without_a_user_directory_asks_for_a_profile() -> Result<(), Stri
     let Err(error) = TerminalCommand::parse(&[], repository.0.clone(), None) else {
         return Err("a default profile needs a user directory".into());
     };
-    assert!(error.contains("--profile"), "{error}");
+    assert!(error.to_string().contains("--profile"), "{error}");
     Ok(())
 }
 
@@ -174,7 +176,8 @@ fn frc_terminal_explicit_profile_keeps_repository_independent() -> Result<(), St
         &["repo".into(), "--profile".into(), "profile".into()],
         current.clone(),
         None,
-    )?;
+    )
+    .map_err(|error| error.to_string())?;
     assert_eq!(parsed.repository, current.join("repo"));
     assert_eq!(parsed.profile, current.join("profile"));
     Ok(())
@@ -260,10 +263,10 @@ fn frc_terminal_option_errors_explain_the_problem_without_echoing_values() -> Re
             return Err("malformed terminal options must fail before profile discovery".into());
         };
         assert_eq!(
-            error,
+            error.to_string(),
             format!("{reason}\nRun `grapt code --help` for usage.")
         );
-        assert!(!error.contains("PRIVATE"), "{error}");
+        assert!(!error.to_string().contains("PRIVATE"), "{error}");
     }
     Ok(())
 }
@@ -277,7 +280,9 @@ fn frc_terminal_bounds_keep_diagnostics_short_and_values_private() -> Result<(),
     )
     .err()
     .ok_or("unbounded terminal arguments must fail")?;
-    assert!(excess.starts_with("too many terminal arguments"));
+    assert!(excess
+        .to_string()
+        .starts_with("too many terminal arguments"));
     for (args, reason) in [
         (
             vec!["--inspect".to_owned(); 9],
@@ -299,8 +304,8 @@ fn frc_terminal_bounds_keep_diagnostics_short_and_values_private() -> Result<(),
         let Err(error) = TerminalCommand::parse(&args, PathBuf::from("/work"), None) else {
             return Err("unbounded terminal arguments must fail".into());
         };
-        assert_eq!(error, format!("{reason}\nRun `grapt code --help` for usage."));
-        assert!(!error.contains("PRIVATE"), "{error}");
+        assert_eq!(error.to_string(), format!("{reason}\nRun `grapt code --help` for usage."));
+        assert!(!error.to_string().contains("PRIVATE"), "{error}");
     }
     Ok(())
 }
@@ -314,7 +319,8 @@ fn frc_terminal_keeps_provider_defined_effort_levels() -> Result<(), String> {
         "provider-custom",
     ]
     .map(str::to_owned);
-    let parsed = TerminalCommand::parse(&args, PathBuf::from("/work"), None)?;
+    let parsed = TerminalCommand::parse(&args, PathBuf::from("/work"), None)
+        .map_err(|error| error.to_string())?;
     assert_eq!(parsed.reasoning_effort.as_deref(), Some("provider-custom"));
     Ok(())
 }
@@ -340,7 +346,8 @@ fn frc_terminal_end_of_options_keeps_later_flags_as_one_repository() -> Result<(
         "--",
     ] {
         let args = ["--", path].map(str::to_owned);
-        let parsed = TerminalCommand::parse(&args, root.0.clone(), Some(root.0.join("user")))?;
+        let parsed = TerminalCommand::parse(&args, root.0.clone(), Some(root.0.join("user")))
+            .map_err(|error| error.to_string())?;
         assert_eq!(parsed.repository, root.0.join(path));
         assert_eq!(parsed.profile, root.0.join("user"));
         assert_eq!(parsed.profile_source, ProfileSource::UserDefault);
@@ -349,7 +356,8 @@ fn frc_terminal_end_of_options_keeps_later_flags_as_one_repository() -> Result<(
         assert_eq!(parsed.setup, None);
         assert_eq!(parsed.reasoning_effort, None);
     }
-    let parsed = TerminalCommand::parse(&["--".into()], root.0.clone(), Some(root.0.join("user")))?;
+    let parsed = TerminalCommand::parse(&["--".into()], root.0.clone(), Some(root.0.join("user")))
+        .map_err(|error| error.to_string())?;
     assert_eq!(parsed.repository, root.0);
     Ok(())
 }
@@ -373,7 +381,8 @@ fn frc_terminal_end_of_options_preserves_options_and_argument_bounds() -> Result
     ]
     .map(str::to_owned)
     .to_vec();
-    let parsed = TerminalCommand::parse(&args, root.0.clone(), None)?;
+    let parsed =
+        TerminalCommand::parse(&args, root.0.clone(), None).map_err(|error| error.to_string())?;
     assert_eq!(parsed.repository, root.0.join("--maintainer"));
     assert_eq!(parsed.profile, root.0.join("profile"));
     assert_eq!(parsed.profile_trust, ProfileTrustDecision::Remember);
@@ -421,9 +430,9 @@ fn frc_terminal_end_of_options_rejects_extra_paths_and_missing_option_values() -
         else {
             return Err("invalid end-of-options arguments were accepted".into());
         };
-        assert!(error.contains(reason), "{error}");
-        assert!(error.contains("grapt code --help"), "{error}");
-        assert!(!error.contains("PRIVATE"), "{error}");
+        assert!(error.to_string().contains(reason), "{error}");
+        assert!(error.to_string().contains("grapt code --help"), "{error}");
+        assert!(!error.to_string().contains("PRIVATE"), "{error}");
     }
     Ok(())
 }
@@ -441,7 +450,8 @@ fn frc_setup_names_the_account_source_without_changing_repository() -> Result<()
         ],
         current.clone(),
         None,
-    )?;
+    )
+    .map_err(|error| error.to_string())?;
     assert_eq!(parsed.setup, Some(current.join("account")));
     assert_eq!(parsed.profile, current.join("new"));
     assert_eq!(parsed.repository, current.join("repo"));
@@ -468,7 +478,8 @@ fn launch_preset_flags_choose_the_strictest_in_any_order() -> Result<(), String>
     ] {
         let mut args: Vec<String> = flags.into_iter().map(str::to_owned).collect();
         args.extend(["--profile", "profile", "--setup", "account", "repo"].map(str::to_owned));
-        let parsed = TerminalCommand::parse(&args, current.clone(), None)?;
+        let parsed = TerminalCommand::parse(&args, current.clone(), None)
+            .map_err(|error| error.to_string())?;
         assert_eq!(parsed.preset, expected);
         assert_eq!(parsed.profile, current.join("profile"));
         assert_eq!(parsed.repository, current.join("repo"));

@@ -143,12 +143,14 @@ fn interrupted_native_frontend_upgrade_keeps_recovery_and_revert() -> Result {
         transition::activate(&prefix, A)?;
         let stopped = transition::activate_with(&prefix, B, |seen| {
             if std::mem::discriminant(&seen) == std::mem::discriminant(&boundary) {
-                Err("interrupted frontend upgrade".into())
+                Err(crate::installation::InstallationError::Interrupted(
+                    std::io::Error::other("interrupted frontend upgrade"),
+                ))
             } else {
                 Ok(())
             }
         });
-        assert!(stopped.is_err_and(|message| message == "interrupted frontend upgrade"));
+        assert!(stopped.is_err_and(|message| message.to_string() == "interrupted frontend upgrade"));
         transition::recover(&prefix)?;
         let expected = if matches!(boundary, transition::Boundary::Intent) {
             A
@@ -191,7 +193,7 @@ fn mixed_frontend_inventory_refuses_before_activation() -> Result {
     manifest["binaries"][OLD] = manifest["binaries"][NATIVE].clone();
     std::fs::write(path, serde_json::to_vec(&manifest)?)?;
     assert!(Package::verify(&package).is_err_and(|message| {
-        message == "package does not declare the complete shipped binary set"
+        message.to_string() == "package does not declare the complete shipped binary set"
     }));
     assert!(!root.0.join("installation/current").exists());
     Ok(())

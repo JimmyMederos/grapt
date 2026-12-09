@@ -17,9 +17,8 @@ pub(super) const MAX_SECRET_BYTES: usize = 512;
 struct RawMode;
 
 impl RawMode {
-    fn enter() -> Result<Self, String> {
-        crossterm::terminal::enable_raw_mode()
-            .map_err(|_| "the terminal cannot hide input; nothing was created".to_owned())?;
+    fn enter() -> Result<Self, SecretInputError> {
+        crossterm::terminal::enable_raw_mode().map_err(SecretInputError::RawMode)?;
         Ok(Self)
     }
 }
@@ -31,28 +30,29 @@ impl Drop for RawMode {
 }
 
 /// Why a secret was not read.
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum Refused {
-    Cancelled,
-    TooLong,
-    Empty,
-    NotText,
-    /// The terminal ended, or could not be read, before Enter.
-    Interrupted,
+#[derive(Debug, thiserror::Error)]
+pub(super) enum SecretInputError {
+    #[error("the terminal cannot hide input; nothing was created")]
+    RawMode(#[source] std::io::Error),
+    #[error("an API key can only be entered at a terminal; nothing was created")]
+    NotTerminal,
+    #[error(transparent)]
+    Refused(#[from] Refused),
 }
 
-impl Refused {
-    pub(super) fn reason(&self) -> &'static str {
-        match self {
-            Self::Cancelled => "setup cancelled; nothing was created",
-            Self::TooLong => "that is longer than any API key; nothing was created",
-            Self::Empty => "no key was entered; nothing was created",
-            Self::NotText => "the key is not text; nothing was created",
-            Self::Interrupted => {
-                "the terminal closed before the key was entered; nothing was created"
-            }
-        }
-    }
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub(super) enum Refused {
+    #[error("setup cancelled; nothing was created")]
+    Cancelled,
+    #[error("that is longer than any API key; nothing was created")]
+    TooLong,
+    #[error("no key was entered; nothing was created")]
+    Empty,
+    #[error("the key is not text; nothing was created")]
+    NotText,
+    /// The terminal ended, or could not be read, before Enter.
+    #[error("the terminal closed before the key was entered; nothing was created")]
+    Interrupted,
 }
 
 /// Apply terminal keystrokes, as raw bytes, to an empty line: printable
@@ -154,10 +154,10 @@ fn nonempty(
 
 /// Prompt on stderr and read a key from the terminal without echo.
 /// Refuses, rather than reading a visible key, when stdin is not a terminal.
-pub(super) fn read_secret(prompt: &str, permits_empty: bool) -> Result<String, String> {
+pub(super) fn read_secret(prompt: &str, permits_empty: bool) -> Result<String, SecretInputError> {
     let stdin = std::io::stdin();
     if !stdin.is_terminal() {
-        return Err("an API key can only be entered at a terminal; nothing was created".into());
+        return Err(SecretInputError::NotTerminal);
     }
     let mut out = std::io::stderr();
     let _ = write!(out, "{prompt}");
@@ -187,7 +187,7 @@ pub(super) fn read_secret(prompt: &str, permits_empty: bool) -> Result<String, S
         }
     };
     let _ = writeln!(out);
-    result.map_err(|refused| refused.reason().to_owned())
+    result.map_err(SecretInputError::from)
 }
 
 #[cfg(test)]
@@ -303,7 +303,7 @@ mod tests {
             Refused::NotText,
             Refused::Interrupted,
         ] {
-            assert!(refused.reason().ends_with("nothing was created"));
+            assert!(refused.to_string().ends_with("nothing was created"));
         }
     }
 }

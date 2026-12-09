@@ -4,6 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::package;
 
+use super::error::RetentionError;
+
 const MAX_VERSIONS: usize = 64;
 const RETAINED: usize = 4;
 
@@ -12,23 +14,23 @@ pub(super) fn obsolete(
     previous: Option<&str>,
     versions: &[String],
     activations: &[String],
-) -> Result<Vec<String>, &'static str> {
+) -> Result<Vec<String>, RetentionError> {
     if versions.len() > MAX_VERSIONS {
-        return Err("installation exceeds the version inventory bound");
+        return Err(RetentionError::InventoryBound);
     }
     if !package::commit(current)
         || previous.is_some_and(|value| !package::commit(value) || value == current)
     {
-        return Err("installation protected identities are invalid");
+        return Err(RetentionError::ProtectedIdentities);
     }
     let mut complete = BTreeSet::new();
     for version in versions {
         if !package::commit(version) || !complete.insert(version.as_str()) {
-            return Err("installation version inventory is invalid or duplicated");
+            return Err(RetentionError::InvalidInventory);
         }
     }
     if !complete.contains(current) || previous.is_some_and(|value| !complete.contains(value)) {
-        return Err("installation protected version is missing");
+        return Err(RetentionError::MissingProtectedVersion);
     }
     let mut kept = BTreeSet::from([current]);
     if let Some(previous) = previous {
@@ -37,7 +39,7 @@ pub(super) fn obsolete(
     let mut recency = BTreeMap::new();
     for (position, activation) in activations.iter().enumerate() {
         if !package::commit(activation) {
-            return Err("installation activation history has an invalid build");
+            return Err(RetentionError::InvalidActivation);
         }
         recency.insert(activation.as_str(), position);
     }
@@ -71,7 +73,7 @@ mod tests {
     }
 
     #[test]
-    fn low_sorting_current_and_previous_remain_protected() -> Result<(), &'static str> {
+    fn low_sorting_current_and_previous_remain_protected() -> Result<(), super::RetentionError> {
         let inventory = versions(6);
         assert_eq!(
             obsolete(&inventory[0], Some(&inventory[1]), &inventory, &[])?,
@@ -81,8 +83,8 @@ mod tests {
     }
 
     #[test]
-    fn previous_is_optional_and_the_other_three_use_descending_identity() -> Result<(), &'static str>
-    {
+    fn previous_is_optional_and_the_other_three_use_descending_identity(
+    ) -> Result<(), super::RetentionError> {
         let inventory = versions(6);
         assert_eq!(
             obsolete(&inventory[0], None, &inventory, &[])?,
@@ -92,7 +94,7 @@ mod tests {
     }
 
     #[test]
-    fn fewer_than_five_complete_versions_need_no_deletion() -> Result<(), &'static str> {
+    fn fewer_than_five_complete_versions_need_no_deletion() -> Result<(), super::RetentionError> {
         for count in 1..=4 {
             let inventory = versions(count);
             assert!(obsolete(&inventory[0], None, &inventory, &[])?.is_empty());
@@ -129,7 +131,7 @@ mod tests {
     }
 
     #[test]
-    fn inventory_order_never_changes_the_retention_result() -> Result<(), &'static str> {
+    fn inventory_order_never_changes_the_retention_result() -> Result<(), super::RetentionError> {
         let mut inventory = versions(6);
         let current = inventory[0].clone();
         let previous = inventory[1].clone();
@@ -143,7 +145,7 @@ mod tests {
     }
 
     #[test]
-    fn activation_recency_beats_commit_order() -> Result<(), &'static str> {
+    fn activation_recency_beats_commit_order() -> Result<(), super::RetentionError> {
         let inventory = versions(6);
         let activations = vec![
             inventory[5].clone(),
@@ -159,7 +161,7 @@ mod tests {
     }
 
     #[test]
-    fn reverting_to_an_old_commit_makes_it_recent() -> Result<(), &'static str> {
+    fn reverting_to_an_old_commit_makes_it_recent() -> Result<(), super::RetentionError> {
         let inventory = versions(6);
         let activations = vec![
             inventory[1].clone(),
@@ -177,7 +179,7 @@ mod tests {
     }
 
     #[test]
-    fn recorded_activations_rank_ahead_of_unrecorded_builds() -> Result<(), &'static str> {
+    fn recorded_activations_rank_ahead_of_unrecorded_builds() -> Result<(), super::RetentionError> {
         let inventory = versions(6);
         assert_eq!(
             obsolete(&inventory[0], None, &inventory, &[inventory[1].clone()])?,

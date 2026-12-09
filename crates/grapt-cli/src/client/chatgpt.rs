@@ -27,7 +27,7 @@ impl ClockAuthority for SystemClock {
 /// start`, embedded `run`/`attach`/`acp`) calls this first. The running service
 /// continues renewal when preparing model requests. A renewal that fails
 /// while the token still works is reported on stderr and the start goes on.
-pub async fn renew_before_start(profile: &Path) -> Result<(), String> {
+pub async fn renew_before_start(profile: &Path) -> Result<(), SignInError> {
     renew_before_start_with_clock(profile, &SystemClock).await
 }
 
@@ -35,11 +35,11 @@ pub async fn renew_before_start(profile: &Path) -> Result<(), String> {
 pub async fn renew_before_start_with_clock(
     profile: &Path,
     clock: &(dyn ClockAuthority + Sync),
-) -> Result<(), String> {
-    if !requires_renewal(profile).map_err(|error| error.to_string())? {
+) -> Result<(), SignInError> {
+    if !requires_renewal(profile)? {
         return Ok(());
     }
-    let client = production_client().map_err(|error| error.to_string())?;
+    let client = production_client()?;
     match refresh_if_due(profile, &client, ISSUER, clock).await {
         Ok(Renewal::Deferred(error)) => {
             eprintln!(
@@ -48,6 +48,6 @@ pub async fn renew_before_start_with_clock(
             Ok(())
         }
         Ok(_) => Ok(()),
-        Err(error) => Err(error.to_string()),
+        Err(error) => Err(error),
     }
 }

@@ -1,11 +1,12 @@
 use super::{display, files, roots, ImportSource, Path};
+use crate::migration::MigrationError;
 
 pub(super) fn discover(
     directory: &Path,
     home: &Path,
     source: ImportSource,
     plan: &mut files::Plan,
-) -> Result<(), String> {
+) -> Result<(), MigrationError> {
     for (vendor, scope) in roots(directory, home, source) {
         let root = vendor.join("skills");
         if !files::exists(&root)? {
@@ -26,7 +27,7 @@ pub(super) fn discover(
             .map(|path| {
                 path.parent()
                     .map(Path::to_path_buf)
-                    .ok_or("skill has no directory")
+                    .ok_or(MigrationError::MissingSkillDirectory)
             })
             .collect::<Result<std::collections::BTreeSet<_>, _>>()?;
         let destination_root = scope.join(".agents/skills");
@@ -40,9 +41,9 @@ pub(super) fn discover(
             }
             let relative = parent
                 .strip_prefix(&root)
-                .map_err(|_| "skill escaped its source root")?;
+                .map_err(MigrationError::SkillEscapedSourceRoot)?;
             if relative.as_os_str().is_empty() {
-                return Err("Codex SKILL.md must live in a named skill directory".into());
+                return Err(MigrationError::UnnamedCodexSkillDirectory);
             }
             let target = destination_root.join(relative);
             let mut enclosing = None;

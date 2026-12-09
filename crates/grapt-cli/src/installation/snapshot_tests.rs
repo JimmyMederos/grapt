@@ -125,7 +125,9 @@ async fn revert_recovers_a_first_install_before_refusing_no_predecessor() -> Res
         stage::install(&prefix, &Package::verify(&fixture(&root.0, A)?)?)?;
         assert!(transition::activate_with(&prefix, A, |boundary| {
             if std::mem::discriminant(&boundary) == std::mem::discriminant(&stop) {
-                Err("injected first-install crash".into())
+                Err(crate::installation::InstallationError::Interrupted(
+                    std::io::Error::other("injected first-install crash"),
+                ))
             } else {
                 Ok(())
             }
@@ -143,7 +145,8 @@ async fn revert_recovers_a_first_install_before_refusing_no_predecessor() -> Res
         .err()
         .ok_or("revert invented a predecessor")?;
         assert!(
-            refusal.contains("no current build") || refusal.contains("no previous build"),
+            refusal.to_string().contains("no current build")
+                || refusal.to_string().contains("no previous build"),
             "{refusal}"
         );
         assert!(!prefix.join("transition.json").exists());

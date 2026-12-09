@@ -185,19 +185,23 @@ pub enum ChildLiveness {
 }
 
 /// Why a launched child's attributed readiness was not established.
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum ReadinessWait {
     /// The child's status check proved its exit; nothing is left to clean.
     /// The message is the caller's.
+    #[error("{0}")]
     Child(String),
     /// The child's status check failed; the caller must kill and reap the
     /// child before refusing. The message is the caller's.
+    #[error("{0}")]
     StatusFailed(String),
     /// Discovery refused with an error that further polling cannot change.
-    Discovery(DiscoveryError),
+    #[error("{0}")]
+    Discovery(#[source] DiscoveryError),
     /// The finite launch window ended without the child's readiness, and the
     /// deadline's final liveness check found the child alive; the caller
     /// kills and reaps it.
+    #[error("readiness window expired")]
     Window(LaunchWindowObservation),
 }
 

@@ -153,7 +153,7 @@ fn signed_packages_stage_and_activate_only_with_live_matching_signatures() -> Re
             "forged-bytes" => "signature is not Valid",
             _ => return Err("unknown signing fault".into()),
         };
-        assert!(error.contains(reason), "{fault}: {error}");
+        assert!(error.to_string().contains(reason), "{fault}: {error}");
     }
     Ok(())
 }

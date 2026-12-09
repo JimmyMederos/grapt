@@ -1,11 +1,13 @@
-use super::signal;
+use super::{signal, ReadinessError};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[tokio::test]
 async fn notification_consumes_only_its_byte_and_preserves_the_final_receipt() -> Result<(), String>
 {
     let mut input = &b"\x1e{\"outcome\":\"served\"}\n"[..];
-    signal(&mut input).await.map_err(|error| error.reason)?;
+    signal(&mut input)
+        .await
+        .map_err(|error| error.to_string())?;
     assert_eq!(input, b"{\"outcome\":\"served\"}\n");
     Ok(())
 }
@@ -14,11 +16,17 @@ async fn notification_consumes_only_its_byte_and_preserves_the_final_receipt() -
 async fn startup_refusal_keeps_its_first_byte_and_eof_is_a_failure() -> Result<(), String> {
     let mut refusal = &b"{\"outcome\":\"refused\"}"[..];
     let failure = signal(&mut refusal).await.err().ok_or("refusal accepted")?;
-    assert_eq!(failure.prefix, Some(b'{'));
+    assert!(matches!(failure, ReadinessError::InvalidNotification(b'{')));
     assert_eq!(refusal, b"\"outcome\":\"refused\"}");
     let failure = signal(&mut &b""[..]).await.err().ok_or("EOF accepted")?;
-    assert!(failure.reason.contains("closed before notification"));
-    assert_eq!(failure.prefix, None);
+    assert!(matches!(failure, ReadinessError::PipeClosed(_)));
+    assert!(failure.to_string().contains("closed before notification"));
+    let cause = std::error::Error::source(&failure)
+        .and_then(|source| source.downcast_ref::<std::io::Error>());
+    assert_eq!(
+        cause.map(std::io::Error::kind),
+        Some(std::io::ErrorKind::UnexpectedEof)
+    );
     Ok(())
 }
 
@@ -35,7 +43,9 @@ async fn a_pending_notification_read_can_be_cancelled_without_losing_the_signal(
         .write_all(b"\x1e{")
         .await
         .map_err(|error| error.to_string())?;
-    signal(&mut input).await.map_err(|error| error.reason)?;
+    signal(&mut input)
+        .await
+        .map_err(|error| error.to_string())?;
     assert_eq!(
         input.read_u8().await.map_err(|error| error.to_string())?,
         b'{'

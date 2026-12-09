@@ -3,6 +3,7 @@
 //! Copyright 2025 OpenAI. Apache-2.0; see licenses/openai-codex/
 //! Modified: preserve original segments and registry type; remove only our entry.
 use super::io;
+use crate::installation::{error::UserPathError, InstallationError};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -21,15 +22,15 @@ struct Snapshot {
 }
 
 impl Snapshot {
-    fn text(&self) -> Result<String, String> {
+    fn text(&self) -> Result<String, InstallationError> {
         if self.bytes.len() > CAP || !self.bytes.len().is_multiple_of(2) {
-            return Err("USER Path is outside its UTF-16 byte bound".into());
+            return Err(UserPathError::OutsideUtf16ByteBound.into());
         }
         if self.kind.is_none() {
             return if self.bytes.is_empty() {
                 Ok(String::new())
             } else {
-                Err("absent USER Path carries bytes".into())
+                Err(UserPathError::AbsentCarriesBytes.into())
             };
         }
         let units: Vec<u16> = self
@@ -39,13 +40,14 @@ impl Snapshot {
             .collect();
         let units = units
             .strip_suffix(&[0])
-            .ok_or("USER Path is not terminated UTF-16")?;
+            .ok_or(UserPathError::UnterminatedUtf16)?;
         if units.contains(&0) {
-            return Err("USER Path contains an embedded NUL".into());
+            return Err(UserPathError::EmbeddedNul.into());
         }
-        String::from_utf16(units).map_err(|_| "USER Path contains invalid UTF-16".into())
+        String::from_utf16(units)
+            .map_err(|source| InstallationError::UserPath(UserPathError::InvalidUtf16(source)))
     }
-    fn with_text(&self, text: &str) -> Result<Self, String> {
+    fn with_text(&self, text: &str) -> Result<Self, InstallationError> {
         let value = Self {
             kind: Some(self.kind.unwrap_or(false)),
             bytes: text
@@ -71,8 +73,8 @@ fn normalize(entry: &str) -> String {
 /// or unterminated reference stays literal, matching Windows expansion.
 fn expand_segment(
     segment: &str,
-    resolve: &mut impl FnMut(&str) -> Result<Option<String>, String>,
-) -> Result<String, String> {
+    resolve: &mut impl FnMut(&str) -> Result<Option<String>, InstallationError>,
+) -> Result<String, InstallationError> {
     let mut output = String::new();
     let mut rest = segment;
     while let Some((literal, tail)) = rest.split_once('%') {
@@ -91,7 +93,7 @@ fn expand_segment(
             }
         }
         if output.len() > CAP {
-            return Err("expanded USER Path segment exceeds its bound".into());
+            return Err(UserPathError::ExpandedSegmentExceedsBound.into());
         }
         rest = after;
     }
@@ -104,8 +106,8 @@ fn expand_segment(
 fn position(
     current: &Snapshot,
     entry: &str,
-    resolve: &mut impl FnMut(&str) -> Result<Option<String>, String>,
-) -> Result<Option<usize>, String> {
+    resolve: &mut impl FnMut(&str) -> Result<Option<String>, InstallationError>,
+) -> Result<Option<usize>, InstallationError> {
     let text = current.text()?;
     let entry = normalize(entry);
     for (index, part) in text.split(';').enumerate() {
@@ -124,7 +126,7 @@ fn position(
     Ok(None)
 }
 
-fn literal(_: &str) -> Result<Option<String>, String> {
+fn literal(_: &str) -> Result<Option<String>, InstallationError> {
     Ok(None)
 }
 
@@ -139,19 +141,19 @@ struct Ownership {
 }
 
 #[cfg(not(test))]
-fn read() -> Result<Snapshot, String> {
+fn read() -> Result<Snapshot, InstallationError> {
     use winreg::{
         enums::{HKEY_CURRENT_USER, KEY_READ},
         RegKey,
     };
     let key = RegKey::predef(HKEY_CURRENT_USER)
         .open_subkey_with_flags("Environment", KEY_READ)
-        .map_err(|error| format!("USER environment cannot be opened: {:?}", error.kind()))?;
+        .map_err(UserPathError::OpenUserEnvironment)?;
     read_value(key, "USER", "Path")
 }
 
 #[cfg(not(test))]
-fn machine() -> Result<Snapshot, String> {
+fn machine() -> Result<Snapshot, InstallationError> {
     use winreg::{
         enums::{HKEY_LOCAL_MACHINE, KEY_READ},
         RegKey,
@@ -161,22 +163,20 @@ fn machine() -> Result<Snapshot, String> {
             r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
             KEY_READ,
         )
-        .map_err(|error| format!("System environment cannot be opened: {:?}", error.kind()))?;
+        .map_err(UserPathError::OpenSystemEnvironment)?;
     read_value(key, "System", "Path")
 }
 
 #[cfg(not(test))]
-fn read_value(key: winreg::RegKey, scope: &str, name: &str) -> Result<Snapshot, String> {
+fn read_value(key: winreg::RegKey, scope: &str, name: &str) -> Result<Snapshot, InstallationError> {
     use winreg::enums::{REG_EXPAND_SZ, REG_SZ};
     if key
         .query_info()
-        .map_err(|error| error.to_string())?
+        .map_err(UserPathError::WorkerIo)?
         .max_value_len as usize
         > CAP
     {
-        return Err(format!(
-            "{scope} environment has a value above the registry read bound"
-        ));
+        return Err(UserPathError::RegistryValueTooLarge(scope.to_string()).into());
     }
     let value = match key.get_raw_value(name) {
         Ok(value) => value,
@@ -186,16 +186,25 @@ fn read_value(key: winreg::RegKey, scope: &str, name: &str) -> Result<Snapshot, 
                 bytes: Vec::new(),
             })
         }
-        Err(error) => return Err(format!("{scope} {name} is unreadable: {:?}", error.kind())),
+        Err(error) => {
+            return Err(UserPathError::Unreadable {
+                scope: scope.to_string(),
+                name: name.to_string(),
+                source: error,
+            }
+            .into())
+        }
     };
     let kind = if value.vtype == REG_EXPAND_SZ {
         true
     } else if value.vtype == REG_SZ {
         false
     } else {
-        return Err(format!(
-            "{scope} {name} must be REG_SZ or REG_EXPAND_SZ; it was not changed"
-        ));
+        return Err(UserPathError::InvalidRegistryStringType {
+            scope: scope.to_string(),
+            name: name.to_string(),
+        }
+        .into());
     };
     let snapshot = Snapshot {
         kind: Some(kind),
@@ -208,29 +217,27 @@ fn read_value(key: winreg::RegKey, scope: &str, name: &str) -> Result<Snapshot, 
 /// Resolve before USER environment merging. Never consult inherited process
 /// values: a USER override may already have replaced the System value there.
 #[cfg(not(test))]
-fn system_value(name: &str) -> Result<Option<String>, String> {
+fn system_value(name: &str) -> Result<Option<String>, InstallationError> {
     use winreg::{
         enums::{HKEY_LOCAL_MACHINE, KEY_READ},
         RegKey,
     };
     if name.is_empty() || name.len() > 256 || name.contains(['\\', '/', '=', '\0']) {
-        return Err("System Path contains an invalid variable name".into());
+        return Err(UserPathError::SystemContainsInvalidVariableName.into());
     }
     let system = RegKey::predef(HKEY_LOCAL_MACHINE)
         .open_subkey_with_flags(
             r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
             KEY_READ,
         )
-        .map_err(|error| format!("System environment is unreadable: {:?}", error.kind()))?;
+        .map_err(UserPathError::SystemEnvironmentUnreadable)?;
     let mut value = read_value(system, "System", name)?;
     if value.kind.is_none()
         && (name.eq_ignore_ascii_case("SystemRoot") || name.eq_ignore_ascii_case("windir"))
     {
         let windows = RegKey::predef(HKEY_LOCAL_MACHINE)
             .open_subkey_with_flags(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", KEY_READ)
-            .map_err(|error| {
-                format!("System Windows directory is unreadable: {:?}", error.kind())
-            })?;
+            .map_err(UserPathError::SystemWindowsDirectoryUnreadable)?;
         value = read_value(windows, "System", "SystemRoot")?;
     }
     if value.kind.is_none() {
@@ -238,7 +245,7 @@ fn system_value(name: &str) -> Result<Option<String>, String> {
     }
     let text = value.text()?;
     if value.kind == Some(true) && text.contains('%') {
-        return Err("System Path depends on a nested expandable System variable; use a literal System value before installation".into());
+        return Err(UserPathError::NestedExpandableSystemVariable.into());
     }
     Ok(Some(text))
 }
@@ -246,7 +253,7 @@ fn system_value(name: &str) -> Result<Option<String>, String> {
 /// Resolve a USER Path reference as the merged environment will: a USER
 /// variable wins over the System one of the same name.
 #[cfg(not(test))]
-fn user_value(name: &str) -> Result<Option<String>, String> {
+fn user_value(name: &str) -> Result<Option<String>, InstallationError> {
     use winreg::{
         enums::{HKEY_CURRENT_USER, KEY_READ},
         RegKey,
@@ -256,7 +263,7 @@ fn user_value(name: &str) -> Result<Option<String>, String> {
     }
     let key = RegKey::predef(HKEY_CURRENT_USER)
         .open_subkey_with_flags("Environment", KEY_READ)
-        .map_err(|error| format!("USER environment cannot be opened: {:?}", error.kind()))?;
+        .map_err(UserPathError::OpenUserEnvironment)?;
     let value = read_value(key, "USER", name)?;
     if value.kind.is_some() {
         return value.text().map(Some);
@@ -273,7 +280,7 @@ fn user_value_fallback(
     name: &str,
     system: Option<String>,
     local_app_data: impl FnOnce() -> Option<std::ffi::OsString>,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, InstallationError> {
     if system.is_some() || !name.eq_ignore_ascii_case("LOCALAPPDATA") {
         return Ok(system);
     }
@@ -281,11 +288,11 @@ fn user_value_fallback(
         return Ok(None);
     };
     if !Path::new(&path).is_absolute() {
-        return Err("LOCALAPPDATA is not an absolute profile directory".into());
+        return Err(UserPathError::InvalidLocalAppDataPath.into());
     }
     path.into_string()
         .map(Some)
-        .map_err(|_| "LOCALAPPDATA is not Unicode".into())
+        .map_err(|_| InstallationError::UserPath(UserPathError::NonUnicodeLocalAppData))
 }
 
 #[cfg(not(test))]
@@ -303,46 +310,40 @@ struct Change {
 #[cfg(windows)]
 pub fn worker() -> i32 {
     #[cfg(not(test))]
-    let result = (|| -> Result<(), String> {
+    let result = (|| -> Result<(), InstallationError> {
         use std::io::Read;
         let mut raw = Vec::new();
         std::io::stdin()
             .take((8 * CAP + 16 * 1024 + 1) as u64)
             .read_to_end(&mut raw)
-            .map_err(|error| error.to_string())?;
+            .map_err(UserPathError::WorkerIo)?;
         if raw.len() > 8 * CAP + 16 * 1024 {
-            return Err("PATH worker input exceeds its bound".into());
+            return Err(UserPathError::WorkerInputTooLarge.into());
         }
         let local = std::env::var_os("LOCALAPPDATA")
             .map(std::path::PathBuf::from)
             .filter(|path| path.is_absolute())
-            .ok_or("LOCALAPPDATA is unknown")?;
+            .ok_or(InstallationError::MissingLocalAppData)?;
         io::directory(&local)?;
         let lock = local.join("secode-path-writer");
         super::commands::prefix_directory(&lock)?;
         let _guard = grapt_service::installation::PrefixGuard::exclusive(&lock)
-            .map_err(|error| format!("another Grapt USER Path writer is active: {error}"))?;
-        let change: Change =
-            serde_json::from_slice(&raw).map_err(|_| "PATH worker input is malformed")?;
+            .map_err(UserPathError::WorkerLock)?;
+        let change: Change = serde_json::from_slice(&raw).map_err(UserPathError::WorkerDecode)?;
         let text = change.after.text()?;
         change.before.text()?;
         if read()? != change.before {
-            return Err("USER Path changed concurrently; retry installation".into());
+            return Err(UserPathError::ConcurrentChange.into());
         }
         if !Path::new(&change.entry).is_absolute() || change.entry.len() > 4096 {
-            return Err("PATH worker command directory is invalid".into());
+            return Err(UserPathError::WorkerDirectory.into());
         }
         if change.installing {
             let system = machine()?;
             let bundled = match std::fs::symlink_metadata(Path::new(&change.entry).join("se.exe")) {
                 Ok(_) => true,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-                Err(error) => {
-                    return Err(format!(
-                        "bundled launcher cannot be inspected: {:?}",
-                        error.kind()
-                    ))
-                }
+                Err(error) => return Err(UserPathError::LauncherInspection(error).into()),
             };
             resolution::verify(
                 &system.text()?,
@@ -359,15 +360,14 @@ pub fn worker() -> i32 {
             Some(false) => windows_env::set("Path", text),
             None => windows_env::remove("Path"),
         }
-        .map_err(|error| error.to_string())?;
+        .map_err(UserPathError::WriteRegistry)?;
         if read()? != change.after {
-            return Err("USER Path write did not retain its exact registry type and bytes".into());
+            return Err(UserPathError::WriteMismatch.into());
         }
         Ok(())
     })();
     #[cfg(test)]
-    let result: Result<(), String> =
-        Err("native PATH worker is qualified by the snapshot/restore walk".into());
+    let result: Result<(), InstallationError> = Err(UserPathError::WorkerTestOnly.into());
     match result {
         Ok(()) => 0,
         Err(error) => {
@@ -378,11 +378,11 @@ pub fn worker() -> i32 {
 }
 
 #[cfg(not(test))]
-async fn write(change: Change) -> Result<(), String> {
+async fn write(change: Change) -> Result<(), InstallationError> {
     use std::{process::Stdio, time::Duration};
     use tokio::io::AsyncWriteExt;
     let mut child = tokio::process::Command::from(grapt_service::launcher_environment::command(
-        std::env::current_exe().map_err(|error| error.to_string())?,
+        std::env::current_exe().map_err(UserPathError::WorkerIo)?,
     ))
     .arg("--installation-user-path")
     .stdin(Stdio::piped())
@@ -390,57 +390,55 @@ async fn write(change: Change) -> Result<(), String> {
     .stderr(Stdio::inherit())
     .kill_on_drop(true)
     .spawn()
-    .map_err(|error| format!("PATH worker cannot start: {:?}", error.kind()))?;
-    let mut input = child.stdin.take().ok_or("PATH worker has no input pipe")?;
-    let raw = serde_json::to_vec(&change).map_err(|_| "PATH worker input cannot be encoded")?;
+    .map_err(UserPathError::WorkerStart)?;
+    let mut input = child
+        .stdin
+        .take()
+        .ok_or(UserPathError::MissingWorkerInputPipe)?;
+    let raw = serde_json::to_vec(&change).map_err(UserPathError::EncodeWorkerInput)?;
     let result = tokio::time::timeout(Duration::from_secs(15), async {
         input
             .write_all(&raw)
             .await
-            .map_err(|error| error.to_string())?;
+            .map_err(UserPathError::WorkerIo)?;
         drop(input);
-        child.wait().await.map_err(|error| error.to_string())
+        child
+            .wait()
+            .await
+            .map_err(|error| InstallationError::UserPath(UserPathError::WorkerIo(error)))
     })
     .await;
     match result {
         Ok(Ok(status)) if status.success() => Ok(()),
-        Ok(Ok(_)) => Err(
-            "USER Path worker refused the change; resolve its diagnostic and rerun installation"
-                .into(),
-        ),
+        Ok(Ok(_)) => Err(UserPathError::WorkerRefusedChange.into()),
         Ok(Err(error)) => Err(error),
-        Err(_) => {
-            child.start_kill().map_err(|error| error.to_string())?;
+        Err(timeout) => {
+            child.start_kill().map_err(UserPathError::WorkerIo)?;
             tokio::time::timeout(Duration::from_secs(5), child.wait())
                 .await
-                .map_err(|_| "PATH worker could not be reaped within five seconds")?
-                .map_err(|error| error.to_string())?;
-            Err("USER Path worker exceeded 15 seconds; rerun installation to reconcile its recorded change".into())
+                .map_err(UserPathError::WorkerReapTimedOut)?
+                .map_err(UserPathError::WorkerIo)?;
+            Err(UserPathError::WorkerTimedOut(timeout).into())
         }
     }
 }
 
-fn ownership(prefix: &Path, entry: &str) -> Result<Option<Ownership>, String> {
+fn ownership(prefix: &Path, entry: &str) -> Result<Option<Ownership>, InstallationError> {
     let path = prefix.join(RECORD);
     let record: Ownership = match std::fs::symlink_metadata(&path) {
         Ok(_) => serde_json::from_slice(&io::read(&path, (16 * CAP) as u64)?)
-            .map_err(|_| "USER Path ownership record is malformed")?,
+            .map_err(UserPathError::OwnershipRecordMalformed)?,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => {
-            return Err(format!(
-                "USER Path ownership is unreadable: {:?}",
-                error.kind()
-            ))
-        }
+        Err(error) => return Err(UserPathError::OwnershipUnreadable(error).into()),
     };
     if record.schema != "secode.install.user-path.v1" || record.entry != entry {
-        return Err("USER Path ownership does not match this installation".into());
+        return Err(UserPathError::OwnershipMismatch.into());
     }
     record.before.text()?;
     record.after.text()?;
     let expected = plan_install(&record.before, entry, None)?;
     if expected.is_none_or(|expected| expected.after != record.after) {
-        return Err("USER Path ownership does not attest an added command directory".into());
+        return Err(UserPathError::UnattestedCommandDirectory.into());
     }
     Ok(Some(record))
 }
@@ -451,7 +449,7 @@ fn plan_install(
     current: &Snapshot,
     entry: &str,
     previous: Option<&Ownership>,
-) -> Result<Option<Ownership>, String> {
+) -> Result<Option<Ownership>, InstallationError> {
     plan_install_resolved(current, entry, previous, &mut literal)
 }
 
@@ -459,18 +457,18 @@ fn plan_install_resolved(
     current: &Snapshot,
     entry: &str,
     previous: Option<&Ownership>,
-    resolve: &mut impl FnMut(&str) -> Result<Option<String>, String>,
-) -> Result<Option<Ownership>, String> {
+    resolve: &mut impl FnMut(&str) -> Result<Option<String>, InstallationError>,
+) -> Result<Option<Ownership>, InstallationError> {
     if entry.is_empty()
         || entry.len() > 4096
         || entry.contains([';', '\0', '"'])
         || entry.chars().any(char::is_control)
     {
-        return Err("launcher directory cannot be represented as a USER Path entry".into());
+        return Err(UserPathError::UnrepresentableLauncherDirectory.into());
     }
     let text = current.text()?;
     if current.kind == Some(true) && entry.contains('%') {
-        return Err("launcher directory contains a percent sign that REG_EXPAND_SZ could expand; choose a prefix without percent signs".into());
+        return Err(UserPathError::LauncherDirectoryContainsPercentSign.into());
     }
     if let Some(record) = previous.filter(|record| !record.committed) {
         if *current == record.after {
@@ -483,14 +481,14 @@ fn plan_install_resolved(
             }));
         }
         if *current != record.before {
-            return Err("USER Path changed since interrupted installation; its owned intent requires inspection".into());
+            return Err(UserPathError::ChangedSinceInterruptedInstallation.into());
         }
     }
     if let Some(index) = position(current, entry, resolve)? {
         // Preserve an entry we did not add. Refuse ambiguous precedence rather
         // than silently moving it or accepting an earlier shadowing command.
         if index != 0 {
-            return Err("the command directory already occurs behind other USER Path entries that may shadow se or grapt; move that existing entry to the front and retry".into());
+            return Err(UserPathError::CommandDirectoryAlreadyOccursBehind.into());
         }
         return Ok(None);
     }
@@ -507,20 +505,18 @@ fn plan_install_resolved(
     }))
 }
 
-fn plan_remove(current: &Snapshot, record: &Ownership) -> Result<Snapshot, String> {
+fn plan_remove(current: &Snapshot, record: &Ownership) -> Result<Snapshot, InstallationError> {
     if *current == record.after {
         return Ok(record.before.clone());
     }
     if !record.committed && *current != record.before {
-        return Err(
-            "USER Path changed since interrupted installation; removal requires inspection".into(),
-        );
+        return Err(UserPathError::ChangedBeforeRemoval.into());
     }
     let text = current.text()?;
     let parts: Vec<_> = text.split(';').collect();
     let matches = parts.iter().filter(|part| **part == record.entry).count();
     if matches > 1 {
-        return Err("USER Path has duplicate owned entries; removal requires inspection".into());
+        return Err(UserPathError::DuplicateOwnedEntries.into());
     }
     if matches == 0 {
         return Ok(current.clone());
@@ -535,7 +531,7 @@ fn plan_remove(current: &Snapshot, record: &Ownership) -> Result<Snapshot, Strin
 }
 
 #[cfg(not(test))]
-pub(super) async fn install(prefix: &Path) -> Result<String, String> {
+pub(super) async fn install(prefix: &Path) -> Result<String, InstallationError> {
     let entry = super::display_path(&prefix.join("bin"));
     let current = read()?;
     let previous = ownership(prefix, &entry)?;
@@ -545,7 +541,7 @@ pub(super) async fn install(prefix: &Path) -> Result<String, String> {
         let save = |record: &Ownership| {
             io::replace(
                 &prefix.join(RECORD),
-                &serde_json::to_vec(record).map_err(|_| "USER Path ownership cannot be encoded")?,
+                &serde_json::to_vec(record).map_err(UserPathError::EncodeOwnership)?,
             )
         };
         save(&record)?;
@@ -572,7 +568,7 @@ pub(super) async fn install(prefix: &Path) -> Result<String, String> {
 }
 
 #[cfg(not(test))]
-pub(super) async fn uninstall(prefix: &Path) -> Result<String, String> {
+pub(super) async fn uninstall(prefix: &Path) -> Result<String, InstallationError> {
     let entry = super::display_path(&prefix.join("bin"));
     if let Some(record) = ownership(prefix, &entry)? {
         let current = read()?;
@@ -596,11 +592,11 @@ pub(super) async fn uninstall(prefix: &Path) -> Result<String, String> {
 // Unit tests never write the account's real registry. The executable walk uses
 // the production adapter, with a raw registry snapshot restored in finally.
 #[cfg(all(test, windows))]
-pub(super) async fn install(_prefix: &Path) -> Result<String, String> {
+pub(super) async fn install(_prefix: &Path) -> Result<String, InstallationError> {
     Ok("Native USER Path changes are covered by the snapshot/restore executable walk.".into())
 }
 #[cfg(all(test, windows))]
-pub(super) async fn uninstall(_prefix: &Path) -> Result<String, String> {
+pub(super) async fn uninstall(_prefix: &Path) -> Result<String, InstallationError> {
     Ok("Native USER Path removal is covered by the snapshot/restore executable walk.".into())
 }
 
@@ -669,7 +665,7 @@ mod tests {
 #[cfg(test)]
 mod ownership_tests {
     use super::*;
-    fn snapshot(text: &str) -> Result<Snapshot, String> {
+    fn snapshot(text: &str) -> Result<Snapshot, InstallationError> {
         Snapshot {
             kind: Some(true),
             bytes: Vec::new(),
@@ -694,7 +690,8 @@ mod ownership_tests {
         let entry = r"C:\Owned\bin";
         let before = snapshot(r"C:\Shadow;C:\Owned\bin;C:\Other")?;
         assert!(
-            plan_install(&before, entry, None).is_err_and(|reason| reason.contains("may shadow")),
+            plan_install(&before, entry, None)
+                .is_err_and(|reason| reason.to_string().contains("may shadow")),
             "shadowed command directory was accepted"
         );
         assert!(plan_install(&snapshot(r"C:\Owned\bin;C:\Shadow")?, entry, None)?.is_none());
@@ -718,7 +715,7 @@ mod ownership_tests {
         let behind = snapshot(r"C:\Shadow;%LOCALAPPDATA%\grapt\bin")?;
         assert!(
             plan_install_resolved(&behind, entry, None, &mut environment)
-                .is_err_and(|reason| reason.contains("may shadow")),
+                .is_err_and(|reason| reason.to_string().contains("may shadow")),
             "an expandable entry behind other directories must report its precedence"
         );
         let unknown = snapshot(r"%UNSET%\grapt\bin;%;C:\Other")?;
@@ -735,7 +732,7 @@ mod ownership_tests {
         let entry = r"C:\%OTHER%\bin";
         assert!(
             plan_install(&snapshot(r"C:\Other")?, entry, None)
-                .is_err_and(|reason| reason.contains("REG_EXPAND_SZ")),
+                .is_err_and(|reason| reason.to_string().contains("REG_EXPAND_SZ")),
             "expandable Path accepted a literal percent directory"
         );
         let literal = Snapshot {
