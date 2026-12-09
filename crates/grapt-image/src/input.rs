@@ -1,5 +1,5 @@
 //! Explicit client-side attachments use the same bounded pixel preparation.
-use crate::{prepare, Detail, ImageError, PreparedImage};
+use crate::{prepare, Detail, ImageError, PreparedImage, SOURCE_BYTES};
 use base64::Engine as _;
 use std::{fs::OpenOptions, io::Read, path::Path};
 
@@ -8,7 +8,6 @@ pub fn has_image_signature(bytes: &[u8]) -> bool {
     ::image::guess_format(bytes).is_ok()
 }
 
-pub const SOURCE_BYTES: usize = 16 * 1024 * 1024;
 pub fn read_path(path: &Path) -> Result<PreparedImage, ImageError> {
     let mut options = OpenOptions::new();
     options.read(true);

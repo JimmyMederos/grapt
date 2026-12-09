@@ -4,9 +4,9 @@ mod input;
 mod prepare;
 mod validation;
 pub use error::ImageError;
-pub use input::{has_image_signature, read_path, SOURCE_BYTES};
+pub use input::{has_image_signature, read_path};
 pub use prepare::{prepare, validate_capture, PreparedImage};
-
+pub const SOURCE_BYTES: usize = 16 * 1024 * 1024;
 pub const PREPARED_BYTES: usize = 700 * 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Detail {

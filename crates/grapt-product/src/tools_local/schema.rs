@@ -98,6 +98,7 @@ mod tests {
 #[cfg(test)]
 mod anthropic_original {
     use super::*;
+    use serde_json::Value;
 
     #[test]
     fn atlas_original_schema_still_rejects_ambiguous_and_missing_modes(
