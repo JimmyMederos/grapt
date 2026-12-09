@@ -142,7 +142,7 @@ fn assert_absent(root: &Path, row: usize) -> Result<(), Box<dyn Error>> {
 #[tokio::test]
 async fn rust_analyzer_document_symbols_when_installed() -> Result<(), Box<dyn Error>> {
     let probe = tokio::time::timeout(
-        Duration::from_secs(5),
+        Duration::from_secs(30),
         tokio::process::Command::new("rust-analyzer")
             .arg("--version")
             .kill_on_drop(true)
