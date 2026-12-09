@@ -247,7 +247,7 @@ pub(super) fn legacy_catalog(
     let secondary = secondary_accounts(resolution, &primary)?;
     Ok(CatalogSpec {
         service_tier: service_tier(resolution)?,
-        fallback_chain: grapt_config::fallback::FallbackChain::from_profile(resolution)?,
+        fallback_chain: fallback_chain(resolution)?,
         managed_connections: false,
         inventory: None,
         model,
@@ -701,7 +701,9 @@ pub(super) fn records(
                 })
             })
         {
-            return Err(ConfigPublicationError::FallbackTarget);
+            return Err(ConfigPublicationError::Load(Box::new(
+                UnavailableFallbackTarget,
+            )));
         }
     }
     if let Some(inventory) = &spec.inventory {
@@ -897,10 +899,19 @@ pub(super) fn service_tier(
     resolution: &Resolution<'_>,
 ) -> Result<Option<grapt_config::service_tier::ServiceTier>, ConfigPublicationError> {
     use grapt_config::service_tier::{resolve_service_tier, SERVICE_TIER_ENV};
-    Ok(resolve_service_tier(
-        resolution,
-        std::env::var_os(SERVICE_TIER_ENV).as_deref(),
-    )?)
+    resolve_service_tier(resolution, std::env::var_os(SERVICE_TIER_ENV).as_deref())
+        .map_err(|error| ConfigPublicationError::Load(Box::new(error)))
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("fallback target is missing from the configured model inventory or has no context limit")]
+struct UnavailableFallbackTarget;
+
+pub(super) fn fallback_chain(
+    resolution: &Resolution<'_>,
+) -> Result<grapt_config::fallback::FallbackChain, ConfigPublicationError> {
+    grapt_config::fallback::FallbackChain::from_profile(resolution)
+        .map_err(|error| ConfigPublicationError::Load(Box::new(error)))
 }
 
 pub(super) fn required_string(

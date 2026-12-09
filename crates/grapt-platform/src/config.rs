@@ -183,14 +183,6 @@ pub enum ConfigPublicationError {
          provider.credential file, not in configuration"
     )]
     CredentialReference,
-    #[error("invalid service_tier or GRAPT_SERVICE_TIER: {0}")]
-    ServiceTier(#[from] grapt_config::service_tier::InvalidServiceTier),
-    #[error(transparent)]
-    Fallback(#[from] grapt_config::fallback::FallbackConfigError),
-    #[error(
-        "fallback target is missing from the configured model inventory or has no context limit"
-    )]
-    FallbackTarget,
     #[error("platform configuration field {path} is missing")]
     Missing { path: &'static str },
     #[error("platform configuration field {path} must be {expected}")]
@@ -702,8 +694,7 @@ impl PublishedConfig {
         let resolution = grapt_config::resolve(session.configuration());
         derive::legacy_store_authority(&resolution)?;
         derive::service_tier(&resolution)?;
-        grapt_config::fallback::FallbackChain::from_profile(&resolution)
-            .map_err(ConfigPublicationError::from)?;
+        derive::fallback_chain(&resolution)?;
         let build = derive::required_string(&resolution, &["product", "build"], "$.product.build")?;
         if expected.is_some_and(|expected| expected != build) {
             return Err(crate::PlatformRefusal::HandoverBuildChanged);
