@@ -21,9 +21,16 @@ impl ServiceTier {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("service tier must be auto, default, flex, or priority")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InvalidServiceTier;
+
+impl std::fmt::Display for InvalidServiceTier {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("service tier must be auto, default, flex, or priority")
+    }
+}
+
+impl std::error::Error for InvalidServiceTier {}
 
 impl FromStr for ServiceTier {
     type Err = InvalidServiceTier;
