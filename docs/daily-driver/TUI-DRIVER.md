@@ -124,6 +124,9 @@ a cache hit, so a percentage below 100% alone does not establish a cache miss.
   A pending permission owns keyboard focus.
 - `Ctrl+R` searches prompt history. `Alt+R` checks or retries the original
   uncertain submission, keeping later edits for a separate send.
+- `Ctrl+G` opens the draft in `$VISUAL` (or `$EDITOR`). Save and quit to load
+  the result into the composer; a non-zero exit keeps the original draft.
+  Not available on Windows yet.
 - If startup pauses while opening the saved Session or repository, `Ctrl+O`
   retries those attachment reads. Editing, pasting or navigating cancels an
   automatic startup prompt; Enter sends the retained draft when ready.

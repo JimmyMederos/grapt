@@ -20,6 +20,8 @@ mod access;
 mod event;
 mod listener;
 
-pub use access::{Access, Restore, DISABLE_ALTERNATE_SCROLL};
+#[cfg(unix)]
+pub use access::release;
+pub use access::{enter, Access, Restore};
 pub use event::Intent;
 pub use listener::{Listener, ListenerError};

@@ -66,24 +66,54 @@ impl<'a, W: Write> Restore<'a, W> {
 impl<W: Write> Drop for Restore<'_, W> {
     fn drop(&mut self) {
         self.access.with_output(|| {
-            let _ = crossterm::terminal::disable_raw_mode();
-            #[cfg(not(windows))]
-            let _ = crossterm::execute!(self.sink, crossterm::event::DisableMouseCapture);
-            let _ = crossterm::execute!(
-                self.sink,
-                crossterm::terminal::BeginSynchronizedUpdate,
-                crossterm::event::DisableBracketedPaste,
-                crossterm::event::DisableFocusChange,
-                crossterm::style::Print("\x1b[?1003l\x1b[?1006l"),
-                // Re-enable alternate scroll on the way out, so a terminal left
-                // above the alternate screen keeps scrolling normally.
-                crossterm::style::Print(RESTORE_ALTERNATE_SCROLL),
-                crossterm::terminal::LeaveAlternateScreen,
-                crossterm::cursor::Show,
-                crossterm::terminal::EndSynchronizedUpdate
-            );
+            let _ = release(&mut self.sink);
         });
     }
+}
+
+/// Take the terminal: raw mode, the alternate screen and every input mode the
+/// interface reads. [`release`] undoes exactly this set.
+pub fn enter(sink: &mut impl Write) -> std::io::Result<()> {
+    crossterm::terminal::enable_raw_mode()?;
+    crossterm::execute!(
+        sink,
+        crossterm::terminal::BeginSynchronizedUpdate,
+        crossterm::terminal::EnterAlternateScreen,
+        crossterm::event::EnableBracketedPaste,
+        crossterm::event::EnableFocusChange,
+        crossterm::style::Print("\x1b[?1003h\x1b[?1006h"),
+        crossterm::style::Print(DISABLE_ALTERNATE_SCROLL),
+        crossterm::terminal::EndSynchronizedUpdate
+    )?;
+    // The Windows guard owns native mouse and VT input together. Crossterm's
+    // mouse command replaces that mode and discards bracketed-paste boundaries.
+    #[cfg(not(windows))]
+    crossterm::execute!(sink, crossterm::event::EnableMouseCapture)?;
+    Ok(())
+}
+
+/// Hand the terminal back as the launcher left it. Every step runs even when
+/// an earlier one fails; the first failure is reported.
+pub fn release(sink: &mut impl Write) -> std::io::Result<()> {
+    let raw = crossterm::terminal::disable_raw_mode();
+    #[cfg(not(windows))]
+    let mouse = crossterm::execute!(sink, crossterm::event::DisableMouseCapture);
+    #[cfg(windows)]
+    let mouse = Ok(());
+    let modes = crossterm::execute!(
+        sink,
+        crossterm::terminal::BeginSynchronizedUpdate,
+        crossterm::event::DisableBracketedPaste,
+        crossterm::event::DisableFocusChange,
+        crossterm::style::Print("\x1b[?1003l\x1b[?1006l"),
+        // Re-enable alternate scroll on the way out, so a terminal left
+        // above the alternate screen keeps scrolling normally.
+        crossterm::style::Print(RESTORE_ALTERNATE_SCROLL),
+        crossterm::terminal::LeaveAlternateScreen,
+        crossterm::cursor::Show,
+        crossterm::terminal::EndSynchronizedUpdate
+    );
+    raw.and(mouse).and(modes)
 }
 
 /// Alternate scroll is one terminal mode, so both halves of its toggle live

@@ -34,6 +34,37 @@ pub enum InputError {
     InvalidUtf16,
 }
 
+/// Why terminal input could not be handed to another program.
+#[cfg(unix)]
+#[derive(Debug, thiserror::Error)]
+pub enum HoldError {
+    #[error("Terminal input stopped; the editor was not started")]
+    Stopped,
+    #[error("Terminal input did not pause within one second; the editor was not started")]
+    Unacknowledged,
+}
+
+/// While held, the input owner reads nothing, so a child program owns the
+/// terminal's keystrokes. Dropping it resumes reading with a fresh parser and
+/// a size report, whatever path ended the hold.
+#[cfg(unix)]
+pub struct Held(Option<tokio::sync::oneshot::Sender<()>>);
+
+#[cfg(unix)]
+impl Drop for Held {
+    fn drop(&mut self) {
+        if let Some(resume) = self.0.take() {
+            let _ = resume.send(());
+        }
+    }
+}
+
+#[cfg(unix)]
+struct Hold {
+    parked: std::sync::mpsc::SyncSender<()>,
+    resume: tokio::sync::oneshot::Receiver<()>,
+}
+
 #[derive(Default)]
 pub struct State {
     quiet: AtomicBool,
@@ -78,6 +109,8 @@ pub struct Input {
     state: Arc<State>,
     #[cfg(unix)]
     commands: tokio::sync::mpsc::Sender<()>,
+    #[cfg(unix)]
+    holds: tokio::sync::mpsc::Sender<Hold>,
 }
 
 impl Input {
@@ -121,6 +154,26 @@ impl Input {
         Ok(())
     }
 
+    /// Park the input owner until the returned guard drops. Input already
+    /// decoded stays queued; bytes typed afterwards reach the child program.
+    #[cfg(unix)]
+    pub fn hold(&self) -> Result<Held, HoldError> {
+        let (parked, acknowledged) = std::sync::mpsc::sync_channel(1);
+        let (resume, waiting) = tokio::sync::oneshot::channel();
+        self.holds
+            .try_send(Hold {
+                parked,
+                resume: waiting,
+            })
+            .map_err(|_| HoldError::Stopped)?;
+        let held = Held(Some(resume));
+        match acknowledged.recv_timeout(std::time::Duration::from_secs(1)) {
+            Ok(()) => Ok(held),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(HoldError::Unacknowledged),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(HoldError::Stopped),
+        }
+    }
+
     pub fn retire(&self) {
         if self.state.armed.swap(false, Ordering::AcqRel) {
             #[cfg(unix)]
@@ -133,6 +186,7 @@ impl Input {
 pub fn start(wake: SyncSender<()>, armed: bool) -> Result<Input, InputError> {
     let (tx, events) = std::sync::mpsc::sync_channel(1);
     let (commands, requests) = tokio::sync::mpsc::channel(1);
+    let (holds, held) = tokio::sync::mpsc::channel(1);
     let state = Arc::new(State::default());
     state.armed.store(armed, Ordering::Release);
     let owner = state.clone();
@@ -145,7 +199,7 @@ pub fn start(wake: SyncSender<()>, armed: bool) -> Result<Input, InputError> {
                     .enable_io()
                     .enable_time()
                     .build()?;
-                runtime.block_on(read(&owner, requests, &wake, &tx))
+                runtime.block_on(read(&owner, Control { requests, held }, &wake, &tx))
             })();
             if let Err(error) = result {
                 let _ = tx.send(vec![Err(error)]);
@@ -161,7 +215,14 @@ pub fn start(wake: SyncSender<()>, armed: bool) -> Result<Input, InputError> {
         wake: ui_wake,
         state,
         commands,
+        holds,
     })
+}
+
+#[cfg(unix)]
+struct Control {
+    requests: tokio::sync::mpsc::Receiver<()>,
+    held: tokio::sync::mpsc::Receiver<Hold>,
 }
 
 #[cfg(unix)]
@@ -175,7 +236,7 @@ async fn timer(wait: Option<std::time::Duration>) {
 #[cfg(unix)]
 async fn read(
     state: &State,
-    mut requests: tokio::sync::mpsc::Receiver<()>,
+    mut control: Control,
     wake: &SyncSender<()>,
     output: &SyncSender<batch::Packet>,
 ) -> Result<(), InputError> {
@@ -230,9 +291,19 @@ async fn read(
                 let (width, height) = crossterm::terminal::size()?;
                 vec![Ok(Event::Resize(width, height))]
             }
-            request = requests.recv(), if state.observing() => {
+            request = control.requests.recv(), if state.observing() => {
                 if request.is_none() { return Err(InputError::ControlClosed); }
                 continue;
+            }
+            hold = control.held.recv() => {
+                let Some(hold) = hold else { return Err(InputError::ControlClosed); };
+                let _ = hold.parked.send(());
+                // Either a resume or a dropped guard ends the hold.
+                let _ = hold.resume.await;
+                // Bytes the child left half-read are not this parser's input.
+                parser = crate::input_bytes::Parser::new();
+                let (width, height) = crossterm::terminal::size()?;
+                vec![Ok(Event::Resize(width, height))]
             }
             _ = timer(wait) => {
                 let events = parser.expire(started.elapsed());
@@ -295,12 +366,14 @@ mod tests {
         let (sender, events) = std::sync::mpsc::sync_channel(1);
         let (wake, _notification) = std::sync::mpsc::sync_channel(1);
         let (commands, _requests) = tokio::sync::mpsc::channel(1);
+        let (holds, _held) = tokio::sync::mpsc::channel(1);
         let mut input = Input {
             events: batch::Events::new(events),
             held: None,
             wake: wake.clone(),
             state: state.clone(),
             commands,
+            holds,
         };
         let earlier = state.generation();
         state.activity(&wake);

@@ -42,6 +42,7 @@ pub(super) struct TerminalLoop<'a> {
     pub(super) notification: mpsc::Receiver<()>,
     pub(super) presenter: present::Presenter,
     pub(super) clipboard: clipboard::Worker,
+    pub(super) editor: crate::external_editor::Slot,
     pub(super) dirty: bool,
     pub(super) refresh_connections: bool,
     pub(super) last: Instant,
@@ -63,7 +64,13 @@ impl TerminalLoop<'_> {
             self.poll_console();
             self.refresh_connections();
             let previously_dirty = self.dirty;
-            let mut observed = self.read_input()?;
+            // Keys typed while an editor owns the terminal stay queued for after it.
+            let mut observed = if self.editor.active() {
+                InputBatch::default()
+            } else {
+                self.read_input()?
+            };
+            self.hand_off_draft();
             self.refresh_after_input();
             if !self.echo_input(&observed, previously_dirty) {
                 continue;
@@ -74,6 +81,7 @@ impl TerminalLoop<'_> {
             let now = Instant::now();
             if let Some(exit) = self.advance(now, &mut observed.other_input) {
                 guard.disarm();
+                self.editor.cancel();
                 if self.ui.quit.closing() {
                     // Ratatui Drop may show the cursor and BufWriter Drop may flush.
                     // Leave the unusable terminal alone on imminent process exit.
@@ -90,6 +98,9 @@ impl TerminalLoop<'_> {
     fn poll_console(&mut self) {
         if let Some(event) = self.console.poll() {
             match event.intent() {
+                // Ctrl+C in the cooked terminal reaches the whole foreground
+                // group; while the editor owns the terminal it is the editor's.
+                crate::console::Intent::Interrupt if self.editor.active() => {}
                 crate::console::Intent::Interrupt => {
                     crate::ui_ops::quit::console_interrupt(
                         &mut self.ui,
@@ -98,6 +109,7 @@ impl TerminalLoop<'_> {
                     );
                 }
                 crate::console::Intent::Close { terminal_kept } => {
+                    self.editor.cancel();
                     if !terminal_kept {
                         self.access.close();
                     }
@@ -328,6 +340,57 @@ impl TerminalLoop<'_> {
         }
     }
 
+    /// Start a requested editor, or take the terminal back from one that ended.
+    fn hand_off_draft(&mut self) {
+        if std::mem::take(&mut self.ui.editor_requested) {
+            let draft = keys::draft(&self.ui);
+            // The last frame lands before the terminal is released.
+            let started = io::Write::flush(self.terminal.backend_mut())
+                .map_err(crate::external_editor::EditorError::Release)
+                .and_then(|()| self.editor.start(draft, &self.input, &self.wake));
+            if let Err(error) = started {
+                self.ui.status = error.to_string();
+            }
+            self.dirty = true;
+        }
+        let Some(finished) = self.editor.finished() else {
+            return;
+        };
+        // The editor drew over the screen: take the terminal and repaint all.
+        // A resize resets the diff buffer without a cursor query, whose reply
+        // would arrive on input that is still held.
+        let entered = crate::console::enter(&mut io::stdout())
+            .and_then(|()| crossterm::terminal::size())
+            .and_then(|(width, height)| {
+                self.terminal
+                    .resize(ratatui::layout::Rect::new(0, 0, width, height))
+            });
+        self.presenter = present::Presenter::default();
+        let edited = finished.resume_input();
+        if let Err(error) = entered {
+            terminal_lost(
+                &mut self.ui,
+                self.backend,
+                self.access,
+                self.input_started.elapsed(),
+                error,
+            );
+            return;
+        }
+        match edited {
+            Ok(text) => {
+                self.ui.composer.edit(|area| {
+                    area.clear();
+                    area.insert_str(&text);
+                });
+                self.ui.recall.edited();
+                self.ui.status = "Draft updated from the editor".into();
+            }
+            Err(error) => self.ui.status = error.to_string(),
+        }
+        self.dirty = true;
+    }
+
     fn refresh_after_input(&mut self) {
         self.dirty |= self.ui.settle_deferred_receipt();
         self.dirty |= crate::ui_ops::clipboard::poll(
@@ -496,6 +559,7 @@ impl TerminalLoop<'_> {
 
     fn paint(&mut self, now: Instant, other_input: bool) -> bool {
         if !self.ui.quit.closing()
+            && !self.editor.active()
             && (self.dirty || self.ui.transcript.draining())
             && self.typing_pause.remaining(now).is_zero()
             && pacing::due(now.duration_since(self.last), other_input)
@@ -567,7 +631,7 @@ impl TerminalLoop<'_> {
     }
 
     fn wait_for_work(&mut self, now: Instant) {
-        if self.ui.quit.closing() {
+        if self.ui.quit.closing() || self.editor.active() {
             let _ = self
                 .notification
                 .recv_timeout(std::time::Duration::from_millis(100));

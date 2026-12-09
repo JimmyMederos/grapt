@@ -19,6 +19,7 @@ mod config;
 mod connect;
 mod console;
 mod editor;
+mod external_editor;
 mod failed_draft;
 mod followups;
 mod forms;
@@ -76,13 +77,6 @@ mod windows_input;
 use backend::Command;
 use backend::{send, Backend};
 use config::Config;
-#[cfg(not(windows))]
-use crossterm::event::EnableMouseCapture;
-use crossterm::{
-    event::{EnableBracketedPaste, EnableFocusChange},
-    execute,
-    terminal::{self, BeginSynchronizedUpdate, EndSynchronizedUpdate, EnterAlternateScreen},
-};
 #[cfg(test)]
 use keys::{draft, edits_composer, handle_key};
 use ratatui::backend::CrosstermBackend;
@@ -270,23 +264,8 @@ fn run(config: Config, access: &crate::console::Access) -> Result<(), RunError> 
     let backend = Backend::start(config.clone(), wake.clone()).map_err(RunError::Backend)?;
     #[cfg(windows)]
     let _console_mode = windows_input::Mode::enter(access).map_err(RunError::Terminal)?;
-    terminal::enable_raw_mode().map_err(RunError::Terminal)?;
     let _restore = crate::console::Restore::new(access, io::stdout());
-    execute!(
-        io::stdout(),
-        BeginSynchronizedUpdate,
-        EnterAlternateScreen,
-        EnableBracketedPaste,
-        EnableFocusChange,
-        crossterm::style::Print("\x1b[?1003h\x1b[?1006h"),
-        crossterm::style::Print(crate::console::DISABLE_ALTERNATE_SCROLL),
-        EndSynchronizedUpdate
-    )
-    .map_err(RunError::Terminal)?;
-    // The Windows guard owns native mouse and VT input together. Crossterm's
-    // mouse command replaces that mode and discards bracketed-paste boundaries.
-    #[cfg(not(windows))]
-    execute!(io::stdout(), EnableMouseCapture).map_err(RunError::Terminal)?;
+    crate::console::enter(&mut io::stdout()).map_err(RunError::Terminal)?;
     let input = startup_input::start(wake.clone(), config.prompt.is_some())?;
     let input_started = tokio::time::Instant::now();
     let mut notifier = notify::Notifier::new(config.notifications);
@@ -326,6 +305,7 @@ fn run(config: Config, access: &crate::console::Access) -> Result<(), RunError> 
         batch: &batch,
         presenter: present::Presenter::default(),
         clipboard,
+        editor: external_editor::Slot::default(),
         dirty: true,
         refresh_connections: false,
         last: tokio::time::Instant::now() - FRAME_INTERVAL,
