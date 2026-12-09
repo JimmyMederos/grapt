@@ -22,6 +22,7 @@ mod physical {
         _: &std::path::Path,
         _: &std::ffi::OsStr,
         _: &[&std::path::Path],
+        _: &[&std::path::Path],
     ) -> bool {
         false
     }
@@ -249,7 +250,12 @@ fn uncreatable(target: &Path, writable: &[PathBuf]) -> bool {
                         .iter()
                         .any(|root| existing.starts_with(root) || root.starts_with(&created))
                     && no_root_above(&existing, &roots)
-                    && physical::outside(&existing, name, &roots);
+                    && physical::outside(
+                        &existing,
+                        name,
+                        &writable.iter().map(PathBuf::as_path).collect::<Vec<_>>(),
+                        &SANDBOX_MOUNTS.map(Path::new),
+                    );
             }
         }
     }
@@ -460,8 +466,9 @@ mod tests {
 
     const BIND_PROBE: &str = "GRAPT_ALIASES_BIND_PROBE";
 
-    /// Runs where `view` shows `grant`, `inner` shows `grant/sub`, and
-    /// `plain` shows `away`, each by a bind mount.
+    /// Runs where `view` shows `grant`, `inner` shows `grant/sub`, `plain`
+    /// shows `away`, which is also mounted below the grant at `grant/data`,
+    /// and `free` shows the unrelated `other`, each by a bind mount.
     #[test]
     fn bind_alias_probe() -> std::io::Result<()> {
         let Some(root) = std::env::var_os(BIND_PROBE).map(PathBuf::from) else {
@@ -469,7 +476,13 @@ mod tests {
         };
         let helper = root.join("bin/helper");
         let grant = [root.join("grant")];
-        for (view, waived) in [("view", false), ("inner", false), ("plain", true)] {
+        let cases = [
+            ("view", false),
+            ("inner", false),
+            ("plain", false),
+            ("free", true),
+        ];
+        for (view, waived) in cases {
             let target = root.join(view).join("missing/tool");
             assert_eq!(
                 accepts(&helper, &target, &grant, &[], true)?,
@@ -491,12 +504,29 @@ mod tests {
         let image = std::env::current_exe()?;
         let TempTree(root) = &TempTree::new(image.parent().ok_or("test image has no directory")?)?;
         install_tree(root)?;
-        for directory in ["grant/sub", "away", "view", "inner", "plain"] {
+        let directories = [
+            "grant/sub",
+            "grant/data",
+            "away",
+            "other",
+            "view",
+            "inner",
+            "plain",
+            "free",
+        ];
+        for directory in directories {
             fs::create_dir_all(root.join(directory))?;
         }
         let mut bwrap = std::process::Command::new("/usr/bin/bwrap");
         bwrap.args(["--dev-bind", "/", "/"]);
-        for (source, view) in [("grant", "view"), ("grant/sub", "inner"), ("away", "plain")] {
+        let binds = [
+            ("grant", "view"),
+            ("grant/sub", "inner"),
+            ("away", "grant/data"),
+            ("away", "plain"),
+            ("other", "free"),
+        ];
+        for (source, view) in binds {
             bwrap
                 .arg("--bind")
                 .arg(root.join(source))

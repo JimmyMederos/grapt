@@ -3,6 +3,10 @@
 //! A bind mount gives a directory a second path, so no path prefix can say
 //! whether one directory lies inside another. The mount table can: each mount
 //! names its filesystem and the subtree of that filesystem it shows.
+//!
+//! Identity is only comparable within one superblock. A network or FUSE
+//! filesystem can show the same files under another device, and an overlay
+//! can share layers, so a mount of any of those kinds refuses.
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::io::Read;
@@ -30,6 +34,27 @@ struct Mount {
     device: Vec<u8>,
     root: PathBuf,
     point: PathBuf,
+    /// The filesystem can alias files across devices.
+    aliasing: bool,
+}
+
+impl Mount {
+    /// Everything this mount shows, if its identity can be trusted.
+    fn shown(&self) -> Option<Placement<'_>> {
+        (!self.aliasing && self.root.is_absolute()).then(|| Placement {
+            device: &self.device,
+            path: self.root.clone(),
+        })
+    }
+}
+
+/// Filesystem types whose files may be reachable under another device.
+fn aliasing(kind: &[u8]) -> bool {
+    matches!(
+        kind,
+        b"fuse" | b"fuseblk" | b"overlay" | b"9p" | b"virtiofs" | b"cifs" | b"smb3" | b"ceph"
+    ) || kind.starts_with(b"fuse.")
+        || kind.starts_with(b"nfs")
 }
 
 /// The calling process's mounts, by mount ID.
@@ -62,17 +87,16 @@ impl Mounts {
             let device = fields.next()?.to_vec();
             let root = unescape(fields.next()?)?;
             let point = unescape(fields.next()?)?;
-            if mounts
-                .insert(
-                    id,
-                    Mount {
-                        device,
-                        root,
-                        point,
-                    },
-                )
-                .is_some()
-            {
+            // Optional fields end at a lone `-`; the filesystem type follows.
+            fields.by_ref().find(|field| *field == b"-")?;
+            let kind = fields.next()?;
+            let mount = Mount {
+                device,
+                root,
+                point,
+                aliasing: aliasing(kind),
+            };
+            if mounts.insert(id, mount).is_some() {
                 return None;
             }
         }
@@ -87,10 +111,28 @@ impl Mounts {
         }
         let mount = self.0.get(&stat.stx_mnt_id)?;
         let below = path.strip_prefix(&mount.point).ok()?;
-        mount.root.is_absolute().then(|| Placement {
-            device: &mount.device,
-            path: mount.root.join(below),
+        let shown = mount.shown()?;
+        Some(Placement {
+            path: shown.path.join(below),
+            ..shown
         })
+    }
+
+    /// Where `root` lives and, when it is bound recursively, everything
+    /// mounted at or below it, which becomes writable with the root.
+    fn reach(&self, root: &Path, recursive: bool) -> Option<Vec<Placement<'_>>> {
+        let root = std::fs::canonicalize(root).ok()?;
+        let mut reached = vec![self.place(&root)?];
+        if recursive {
+            for mount in self
+                .0
+                .values()
+                .filter(|mount| mount.point.starts_with(&root))
+            {
+                reached.push(mount.shown()?);
+            }
+        }
+        Some(reached)
     }
 }
 
@@ -116,9 +158,11 @@ fn unescape(field: &[u8]) -> Option<PathBuf> {
 }
 
 /// Whether creating `name` in the canonical directory `existing` stays out of
-/// every root, judged where the filesystem stores each of them. Anything that
-/// cannot be placed refuses.
-pub(super) fn outside(existing: &Path, name: &OsStr, roots: &[&Path]) -> bool {
+/// every root, judged where the filesystem stores each of them. A writable
+/// root is bound recursively, so mounts below it count as the root; a fresh
+/// sandbox mount hides the host mounts below it. Anything that cannot be
+/// placed refuses.
+pub(super) fn outside(existing: &Path, name: &OsStr, writable: &[&Path], fresh: &[&Path]) -> bool {
     let Some(mounts) = Mounts::read() else {
         return false;
     };
@@ -129,15 +173,17 @@ pub(super) fn outside(existing: &Path, name: &OsStr, roots: &[&Path]) -> bool {
         device: here.device,
         path: here.path.join(name),
     };
-    roots.iter().all(|root| {
-        let Some(there) = std::fs::canonicalize(root)
-            .ok()
-            .and_then(|root| mounts.place(&root))
-        else {
-            return false;
-        };
-        !here.within(&there) && !there.within(&created)
-    })
+    writable
+        .iter()
+        .map(|root| (*root, true))
+        .chain(fresh.iter().map(|root| (*root, false)))
+        .all(|(root, recursive)| {
+            mounts.reach(root, recursive).is_some_and(|reached| {
+                reached
+                    .iter()
+                    .all(|there| !here.within(there) && !there.within(&created))
+            })
+        })
 }
 
 #[cfg(test)]
@@ -152,13 +198,19 @@ mod tests {
         let view = mounts.as_ref().and_then(|mounts| mounts.0.get(&30));
         assert!(view.is_some_and(|view| view.root == Path::new("/srv/w x")
             && view.point == Path::new("/mnt/view")
-            && view.device == b"8:2"));
+            && view.device == b"8:2"
+            && !view.aliasing));
+        let shared = Mounts::parse(b"21 1 0:50 / /srv rw shared:1 - fuse.sshfs host:/ rw\n");
+        let shared = shared.as_ref().and_then(|mounts| mounts.0.get(&21));
+        assert!(shared.is_some_and(|mount| mount.aliasing && mount.shown().is_none()));
+        assert!(!aliasing(b"fusectl") && aliasing(b"nfs4") && aliasing(b"overlay"));
         for broken in [
             &b"21 1 8:2 / /a\\04 rw\n"[..],
             b"21 1 8:2 / /a\\089 rw\n",
             b"21 1 8:2 / / rw\n21 1 8:2 / /b rw\n",
             b"x 1 8:2 / / rw\n",
             b"21 1 8:2 /\n",
+            b"21 1 8:2 / / rw ext4 /dev/sda2 rw\n",
         ] {
             assert!(Mounts::parse(broken).is_none());
         }
