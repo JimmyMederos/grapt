@@ -79,16 +79,7 @@ pub async fn execute_with(command: CliCommand, host: &Host) -> u8 {
             connection,
             selector,
             output,
-        } => {
-            let mut sink = output_sink(output, limits);
-            match connect_with(connection, limits, host).await {
-                Ok(client) => match Runner::new(client).attach(selector, &mut sink).await {
-                    Ok(receipt) => receipt_exit(&mut sink, &receipt),
-                    Err(error) => diagnostic_exit(&mut sink, error.exit_class(), &error),
-                },
-                Err(error) => diagnostic_exit(&mut sink, error.exit_class(), &error),
-            }
-        }
+        } => attach(connection, selector, output, limits, host).await,
         CliCommand::Run {
             connection,
             selector,
@@ -141,6 +132,23 @@ pub async fn execute_with(command: CliCommand, host: &Host) -> u8 {
             .await
         }
         CliCommand::Acp { connection } => acp::execute(connection, limits, host).await,
+    }
+}
+
+async fn attach(
+    connection: ConnectionChoice,
+    selector: SessionSelector,
+    output: OutputMode,
+    limits: CliLimits,
+    host: &Host,
+) -> u8 {
+    let mut sink = output_sink(output, limits);
+    match connect_with(connection, limits, host).await {
+        Ok(client) => match Runner::new(client).attach(selector, &mut sink).await {
+            Ok(receipt) => receipt_exit(&mut sink, &receipt),
+            Err(error) => diagnostic_exit(&mut sink, error.exit_class(), &error),
+        },
+        Err(error) => diagnostic_exit(&mut sink, error.exit_class(), &error),
     }
 }
 
@@ -226,14 +234,12 @@ impl PromptRun {
                     resident,
                 },
         } = self;
-        let mut sink = output_sink(
-            if output_schema.is_some() {
-                OutputMode::Text
-            } else {
-                output
-            },
-            limits,
-        );
+        let output = if output_schema.is_some() {
+            OutputMode::Text
+        } else {
+            output
+        };
+        let mut sink = output_sink(output, limits);
         if ephemeral
             && (!matches!(&connection, ConnectionChoice::Embedded { .. })
                 || selector != SessionSelector::New
@@ -248,17 +254,9 @@ impl PromptRun {
                 &crate::CommandError::EphemeralTarget,
             );
         }
-        let inputs = if images.is_empty() && files.is_empty() && output_schema.is_none() {
-            inputs::PreparedInputs::default()
-        } else {
-            let prepared = tokio::task::spawn_blocking(move || {
-                inputs::PreparedInputs::prepare(&images, &files, output_schema.as_deref())
-            });
-            match prepared.await {
-                Ok(Ok(inputs)) => inputs,
-                Ok(Err(error)) => return diagnostic_exit(&mut sink, ExitClass::Usage, &error),
-                Err(error) => return diagnostic_exit(&mut sink, ExitClass::Child, &error),
-            }
+        let inputs = match inputs::PreparedInputs::prepare(images, files, output_schema).await {
+            Ok(inputs) => inputs,
+            Err(error) => return diagnostic_exit(&mut sink, error.exit_class(), &error),
         };
         let prompt = match prompt {
             PromptSource::Argument(prompt) => prompt,

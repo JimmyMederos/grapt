@@ -375,21 +375,8 @@ impl Parsed {
             "--agent" => self
                 .selection
                 .set_agent(&string_value(arguments, index, "--agent")?)?,
-            "--max-steps" => {
-                let value = string_value(arguments, index, "--max-steps")?;
-                let maximum = value
-                    .parse::<std::num::NonZeroU32>()
-                    .map_err(|_| CommandError::MaxSteps)?;
-                assign(&mut self.max_steps, maximum, "--max-steps")?;
-            }
-            "--max-budget-usd" => {
-                let limit = string_value(arguments, index, "--max-budget-usd")?
-                    .parse()
-                    .ok()
-                    .and_then(grapt_types::UsdLimit::new)
-                    .ok_or(CommandError::MaxBudgetUsd)?;
-                assign(&mut self.max_budget_usd, limit, "--max-budget-usd")?;
-            }
+            "--max-steps" => self.read_max_steps(arguments, index)?,
+            "--max-budget-usd" => self.read_max_budget(arguments, index)?,
             "--worktree" => assign(
                 &mut self.worktree,
                 path_value(arguments, index, "--worktree")?,
@@ -409,6 +396,30 @@ impl Parsed {
             }
         }
         Ok(())
+    }
+
+    fn read_max_steps(
+        &mut self,
+        arguments: &[String],
+        index: &mut usize,
+    ) -> Result<(), CommandError> {
+        let maximum = string_value(arguments, index, "--max-steps")?
+            .parse::<std::num::NonZeroU32>()
+            .map_err(|_| CommandError::MaxSteps)?;
+        assign(&mut self.max_steps, maximum, "--max-steps")
+    }
+
+    fn read_max_budget(
+        &mut self,
+        arguments: &[String],
+        index: &mut usize,
+    ) -> Result<(), CommandError> {
+        let limit = string_value(arguments, index, "--max-budget-usd")?
+            .parse()
+            .ok()
+            .and_then(grapt_types::UsdLimit::new)
+            .ok_or(CommandError::MaxBudgetUsd)?;
+        assign(&mut self.max_budget_usd, limit, "--max-budget-usd")
     }
 
     fn read_attachment(

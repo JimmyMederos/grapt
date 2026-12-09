@@ -1,4 +1,5 @@
 //! Explicit local inputs are opened and checked before connecting to a service.
+use crate::ExitClass;
 use grapt_api::u3a::PromptInputFileAttachmentDto;
 use grapt_schema::JsonSchema;
 use std::fs::OpenOptions;
@@ -10,6 +11,8 @@ const TEXT_BYTES: usize = 16 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum InputError {
+    #[error(transparent)]
+    Preparation(#[from] tokio::task::JoinError),
     #[error("a run accepts at most four --file and --image attachments combined")]
     AttachmentCount,
     #[error("cannot read {}: {source}", path.display())]
@@ -42,6 +45,15 @@ pub(super) enum InputError {
     PromptBound,
 }
 
+impl InputError {
+    pub(super) fn exit_class(&self) -> ExitClass {
+        match self {
+            Self::Preparation(_) => ExitClass::Child,
+            _ => ExitClass::Usage,
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub(super) enum FileError {
     #[error("{0}")]
@@ -60,7 +72,18 @@ pub(super) struct PreparedInputs {
 }
 
 impl PreparedInputs {
-    pub(super) fn prepare(
+    pub(super) async fn prepare(
+        images: Vec<PathBuf>,
+        files: Vec<PathBuf>,
+        schema: Option<String>,
+    ) -> Result<Self, InputError> {
+        if images.is_empty() && files.is_empty() && schema.is_none() {
+            return Ok(Self::default());
+        }
+        tokio::task::spawn_blocking(move || Self::read(&images, &files, schema.as_deref())).await?
+    }
+
+    fn read(
         images: &[PathBuf],
         files: &[PathBuf],
         schema: Option<&str>,
