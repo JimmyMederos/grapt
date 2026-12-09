@@ -527,7 +527,6 @@ impl PermissionToolRunner {
                 &self.session,
                 lock(&self.permissions).msys_session_granted(&self.session),
             )
-            .map_err(mcp_call::EffectFailure::from)
         } else if tool == terminal::WRITE_STDIN {
             self.terminals
                 .prepare_stdin(&self.root, &self.session, &input)
