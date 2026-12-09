@@ -20,6 +20,9 @@ use super::{
 #[path = "stateengine_package.rs"]
 mod stateengine;
 
+const MANIFEST_SCHEMA: &str = "grapt.release.package.v1";
+const LEGACY_MANIFEST_SCHEMA: &str = "secode.release.package.v1"; // grapt-rename: keep
+
 const ARTIFACT_BYTES: u64 = 512 * 1024 * 1024;
 const ASSET_BYTES: u64 = 160 * 1024 * 1024;
 const GUIDE_BYTES: u64 = 64 * 1024;
@@ -509,7 +512,10 @@ impl Package {
         let manifest: Manifest =
             serde_json::from_slice(&bytes).map_err(PackageError::MalformedReleaseManifest)?;
         if !matches!(manifest.profile.as_str(), "debug" | "release")
-            || manifest.schema != "secode.release.package.v1"
+            || !matches!(
+                manifest.schema.as_str(),
+                MANIFEST_SCHEMA | LEGACY_MANIFEST_SCHEMA
+            )
             || manifest.target != TARGET
             || !commit(&manifest.engine_version)
         {
@@ -651,8 +657,10 @@ pub(super) fn prune_paths(
     };
     let manifest: Manifest =
         serde_json::from_slice(&bytes).map_err(PackageError::PruneManifestMalformed)?;
-    if manifest.schema != "secode.release.package.v1"
-        || manifest.target != TARGET
+    if !matches!(
+        manifest.schema.as_str(),
+        MANIFEST_SCHEMA | LEGACY_MANIFEST_SCHEMA
+    ) || manifest.target != TARGET
         || manifest.engine_version != expected
         || !commit(expected)
         || !matches!(manifest.profile.as_str(), "debug" | "release")

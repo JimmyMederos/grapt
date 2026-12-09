@@ -96,7 +96,7 @@ impl Serialize for ServiceStatusReceipt<'_> {
     {
         let owner = self.registration.owner();
         let mut state = serializer.serialize_struct("ServiceStatusReceipt", 9)?;
-        state.serialize_field("schema", "secode.cli.service-status.v1")?;
+        state.serialize_field("schema", "grapt.cli.service-status.v1")?;
         state.serialize_field("outcome", "ready")?;
         state.serialize_field("serviceSlot", owner.slot().as_str())?;
         state.serialize_field("serviceInstance", owner.instance().as_str())?;
@@ -522,7 +522,7 @@ struct ReadyReceipt {
 impl ReadyReceipt {
     fn matches(&self, registration: &RegistrationRecord) -> bool {
         let owner = registration.owner();
-        self.schema == grapt_api::product_health::PRODUCT_READY_SCHEMA
+        grapt_api::product_health::accepts_product_ready_schema(&self.schema)
             && self.operation == "serve"
             && self.service_slot == owner.slot().as_str()
             && self.service_instance == owner.instance().as_str()

@@ -136,9 +136,12 @@ fn read_receipt(path: &Path) -> Result<Option<ReadyReceipt>, ReadyReceiptRefusal
     if bytes.len() > MAX_READY_RECEIPT_BYTES {
         return Err(ReadyReceiptRefusal::TooLarge);
     }
-    serde_json::from_slice(&bytes)
-        .map(Some)
-        .map_err(ReadyReceiptRefusal::Encode)
+    let mut receipt: ReadyReceipt =
+        serde_json::from_slice(&bytes).map_err(ReadyReceiptRefusal::Encode)?;
+    if grapt_api::product_health::accepts_product_ready_schema(&receipt.schema) {
+        receipt.schema = grapt_api::product_health::PRODUCT_READY_SCHEMA.to_owned();
+    }
+    Ok(Some(receipt))
 }
 
 /// Only restart admission can supply the observed-dead predecessor. Its exact

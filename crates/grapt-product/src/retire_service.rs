@@ -11,6 +11,7 @@ use grapt_store::SystemClock;
 use crate::{input, ready, startup};
 
 const MAX_REGISTRATION_BYTES: usize = 8_512;
+pub(crate) const RETIREMENT_SCHEMA: &str = "grapt.product.service-retirement.v1";
 
 pub(crate) const HELP: &str = "usage: grapt-server retire-service --service <absolute-profile> --expected-registration <captured-record>\n\nRetire only the captured registration after its service has stopped. Supply the\nprofile's username:secret credential on stdin, never as an argument. A live\nservice, changed registration or foreign ready receipt refuses. No process is\nstarted or signaled, and no database is opened. An already-empty slot is an\nobservation, not proof that this invocation performed an earlier retirement.";
 
@@ -170,7 +171,7 @@ fn receipt(
 ) -> Result<String, String> {
     let owner = expected.owner();
     serde_json::to_string(&serde_json::json!({
-        "schema": "secode.product.service-retirement.v1", "outcome": outcome,
+        "schema": RETIREMENT_SCHEMA, "outcome": outcome,
         "service_slot": owner.slot().as_str(), "service_instance": owner.instance().as_str(),
         "environment": owner.environment().as_str(), "generation": owner.generation().value(),
         "pid": owner.pid().value(), "endpoint": owner.endpoint().as_str(),

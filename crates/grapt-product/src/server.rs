@@ -106,7 +106,7 @@ fn dispatch_profile_independent(args: &[String]) -> Option<i32> {
                 0
             }
             Err(reason) => refuse_as(
-                "secode.product.service-retirement.v1",
+                retire_service::RETIREMENT_SCHEMA,
                 "service retirement",
                 &reason,
             ),

@@ -22,30 +22,28 @@ pub(super) const LEGACY_LAUNCH_HEADER: &str = "x-secode-launch"; // grapt-rename
 /// it as `interactive` would arm the close grace against a client that asked to
 /// run headless, which is the failure this whole fact exists to prevent.
 pub(super) fn launch(headers: &HeaderMap) -> Result<Option<SessionLaunch>, QueryError> {
-    // Both spellings may be sent only when they agree.
-    if headers.contains_key(LAUNCH_HEADER)
-        && headers.contains_key(LEGACY_LAUNCH_HEADER)
-        && headers.get(LAUNCH_HEADER) != headers.get(LEGACY_LAUNCH_HEADER)
-    {
-        return Err(QueryError::DuplicateField);
+    // Both spellings may be sent only when each appears once and they agree.
+    let mut launch = None;
+    for name in [LAUNCH_HEADER, LEGACY_LAUNCH_HEADER] {
+        let mut values = headers.get_all(name).iter();
+        let first = values.next();
+        if values.next().is_some() {
+            return Err(QueryError::DuplicateField);
+        }
+        let Some(value) = first else {
+            continue;
+        };
+        if value.len() > MAX_QUERY_BYTES {
+            return Err(QueryError::TooLarge);
+        }
+        let raw = value.to_str().map_err(|_| QueryError::InvalidEncoding)?;
+        let parsed =
+            SessionLaunch::parse(raw).ok_or(QueryError::InvalidValue { field: "launch" })?;
+        match launch {
+            Some(earlier) if earlier != parsed => return Err(QueryError::DuplicateField),
+            Some(_) => {}
+            None => launch = Some(parsed),
+        }
     }
-    let name = if headers.contains_key(LAUNCH_HEADER) {
-        LAUNCH_HEADER
-    } else {
-        LEGACY_LAUNCH_HEADER
-    };
-    let mut values = headers.get_all(name).iter();
-    let Some(value) = values.next() else {
-        return Ok(None);
-    };
-    if values.next().is_some() {
-        return Err(QueryError::DuplicateField);
-    }
-    if value.len() > MAX_QUERY_BYTES {
-        return Err(QueryError::TooLarge);
-    }
-    let raw = value.to_str().map_err(|_| QueryError::InvalidEncoding)?;
-    SessionLaunch::parse(raw)
-        .map(Some)
-        .ok_or(QueryError::InvalidValue { field: "launch" })
+    Ok(launch)
 }

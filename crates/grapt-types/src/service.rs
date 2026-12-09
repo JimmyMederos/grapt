@@ -8,6 +8,13 @@
 
 use core::cmp::Ordering;
 
+pub const PRODUCT_HEALTH_SCHEMA: &str = "grapt.api.health.v1";
+const LEGACY_PRODUCT_HEALTH_SCHEMA: &str = "secode.api.health.v1"; // grapt-rename: keep
+
+pub fn accepts_product_health_schema(schema: &str) -> bool {
+    matches!(schema, PRODUCT_HEALTH_SCHEMA | LEGACY_PRODUCT_HEALTH_SCHEMA)
+}
+
 crate::id::opaque_id! { ServiceSlotId }
 crate::id::opaque_id! { ServiceInstanceId }
 crate::id::opaque_id! { EnvironmentReceipt }

@@ -138,6 +138,41 @@ fn package_and_staged_inputs_reverify_with_plugin_and_guide_paths() -> Result {
 }
 
 #[test]
+fn both_package_and_state_spellings_preserve_identity_checks() -> Result {
+    let scratch = Scratch::new()?;
+    let prefix = prefix(&scratch.0)?;
+    let package = fixture(&scratch.0, A)?;
+    for schema in [
+        "secode.release.package.v1", // grapt-rename: keep
+        "grapt.release.package.v1",
+    ] {
+        change_manifest(&package, |manifest| manifest["schema"] = json!(schema))?;
+        assert_eq!(Package::verify(&package)?.commit, A);
+        assert!(super::package::prune_paths(&package, A)?.is_some());
+    }
+    stage::install(&prefix, &Package::verify(&package)?)?;
+    transition::activate(&prefix, A)?;
+    let state_path = prefix.join("state.json");
+    let mut state: Value = serde_json::from_slice(&std::fs::read(&state_path)?)?;
+    assert_eq!(state["schema"], "secode.install.state.v1"); // grapt-rename: keep
+    state["schema"] = json!("grapt.install.state.v1");
+    std::fs::write(&state_path, serde_json::to_vec(&state)?)?;
+    assert_eq!(
+        transition::state(&prefix)?.ok_or("missing state")?.current,
+        A
+    );
+    state["schema"] = json!("grapt.install.state.v2");
+    std::fs::write(&state_path, serde_json::to_vec(&state)?)?;
+    assert!(transition::state(&prefix).is_err());
+    change_manifest(&package, |manifest| {
+        manifest["schema"] = json!("grapt.release.package.v2");
+    })?;
+    assert!(Package::verify(&package).is_err());
+    assert!(super::package::prune_paths(&package, A).is_err());
+    Ok(())
+}
+
+#[test]
 fn digest_identity_signature_and_unsafe_path_refuse_before_activation() -> Result {
     for mutation in [
         "digest",

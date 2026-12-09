@@ -130,7 +130,7 @@ async fn live_status_text_json_jsonl_and_compatibility_share_the_attributed_iden
     write_discovery_fixture(root.path(), pid, &endpoint, build)?;
     let before = snapshot(root.path())?;
     let expected = serde_json::json!({
-        "schema": "secode.cli.service-status.v1",
+        "schema": "grapt.cli.service-status.v1",
         "outcome": "ready",
         "serviceSlot": "grapt",
         "serviceInstance": "instance-live",

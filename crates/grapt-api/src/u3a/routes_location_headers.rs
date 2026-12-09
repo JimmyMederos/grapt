@@ -19,21 +19,19 @@ fn either(
     current: &'static str,
     legacy: &'static str,
 ) -> Result<Option<String>, QueryError> {
-    // Both spellings may be sent only when they agree.
-    if headers.contains_key(current)
-        && headers.contains_key(legacy)
-        && headers.get(current) != headers.get(legacy)
-    {
-        return Err(QueryError::DuplicateField);
+    // Both spellings may be sent only when each appears once and they agree.
+    let mut named = None;
+    for name in [current, legacy] {
+        let Some(value) = header(headers, name)? else {
+            continue;
+        };
+        match &named {
+            Some(earlier) if *earlier != value => return Err(QueryError::DuplicateField),
+            Some(_) => {}
+            None => named = Some(value),
+        }
     }
-    header(
-        headers,
-        if headers.contains_key(current) {
-            current
-        } else {
-            legacy
-        },
-    )
+    Ok(named)
 }
 
 fn header(headers: &HeaderMap, name: &'static str) -> Result<Option<String>, QueryError> {

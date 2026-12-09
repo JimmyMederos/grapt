@@ -53,9 +53,13 @@ async fn login_request(
             let mut stream = BufReader::new(stream);
             let (headers, request) = read_request(&mut stream, method, path).await?;
             if method == "POST" {
+                let headers = headers.to_ascii_lowercase();
                 assert!(headers
-                    .to_ascii_lowercase()
-                    .contains("x-grapt-connection-id: work"));
+                    .lines()
+                    .any(|line| line == "x-grapt-connection-id: work"));
+                assert!(!headers
+                    .lines()
+                    .any(|line| line.starts_with("x-secode-connection-id:"))); // grapt-rename: keep
                 let request: Value = serde_json::from_slice(&request)?;
                 if aws {
                     assert_eq!(request["key"], "");
@@ -216,13 +220,13 @@ fn register_peer(root: &std::path::Path, endpoint: &str) -> TestResult<String> {
     std::fs::write(
         root.join("serve-ready.json"),
         json!({
-            "schema":"secode.product.ready.v2","operation":"serve","service_slot":"grapt",
+            "schema":"grapt.product.ready.v2","operation":"serve","service_slot":"grapt",
             "service_instance":"instance-live","environment":"test","service_generation":7,
             "pid":pid,"observed_endpoint":endpoint,"serve_window_ms":1,"build":"diagnostic-test"
         })
         .to_string(),
     )?;
-    let health = json!({"schema":"secode.api.health.v1","pid":pid,"build":"diagnostic-test",
+    let health = json!({"schema":"grapt.api.health.v1","pid":pid,"build":"diagnostic-test",
         "environment":"test","service_instance":"instance-live"})
     .to_string();
     Ok(health)

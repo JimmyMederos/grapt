@@ -95,7 +95,7 @@ not establish ownership. A live elected owner, changed registration, malformed
 state or foreign ready receipt refuses. This operation opens no database and
 neither starts nor signals a process.
 
-Success emits `secode.product.service-retirement.v1` with `outcome: released`,
+Success emits `grapt.product.service-retirement.v1` with `outcome: released`,
 `registration_released: true` and an empty-slot readback. Only matching ready
 custody is retired. If interrupted after that ready receipt was removed but
 before the registration was released, retry with the same captured record. If a
