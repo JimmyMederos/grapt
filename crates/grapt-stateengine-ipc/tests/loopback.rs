@@ -519,6 +519,7 @@ async fn an_endpoint_outside_its_rules_is_refused() -> TestResult {
         absent
             .source()
             .and_then(Error::source)
+            .and_then(Error::source)
             .and_then(|cause| cause.downcast_ref::<rustix::io::Errno>()),
         Some(&rustix::io::Errno::NOENT),
     );
