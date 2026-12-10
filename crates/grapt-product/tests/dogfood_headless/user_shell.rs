@@ -131,7 +131,7 @@ fn a_typed_command_runs_in_the_workspace_persists_and_reaches_the_next_turn() {
     spoof_stays_output(&row(&rows, SPOOF), None);
     // Thirty KiB of control bytes escape sixfold in JSON; the row stays readable.
     let noisy = row(&rows, NOISY);
-    let kept = noisy["output"]["output"].as_str().unwrap_or_default();
+    let kept = command_output(&noisy);
     assert!(
         kept.ends_with("ctl-end") && kept.contains('\u{1b}'),
         "{noisy:?}"
@@ -332,10 +332,7 @@ fn a_command_waits_on_its_permission_ask_and_follows_the_answer() {
     let rejected = row(&rows, "printf denied-run");
     assert_eq!(rejected["metadata"]["outcome"], "refused", "{rejected:?}");
     assert!(
-        !rejected["output"]["output"]
-            .as_str()
-            .unwrap_or_default()
-            .ends_with("denied-run"),
+        !command_output(&rejected).ends_with("denied-run"),
         "a rejected command ran"
     );
 
