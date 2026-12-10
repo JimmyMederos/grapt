@@ -24,10 +24,9 @@ fn assert_wire(ep: &Endpoint, count: usize, prov: &str, tier: Option<&str>) -> V
     let cache = reqs
         .first()
         .map_or(Value::Null, |(_, b)| b["prompt_cache_key"].clone());
-    let path = if prov == "custom" {
-        "/v1/chat/completions"
-    } else {
-        "/v1/responses"
+    let path = match prov {
+        "custom" => "/v1/chat/completions",
+        _ => "/v1/responses",
     };
     for (head, body) in reqs {
         assert_eq!(head.uri.path(), path);
@@ -106,23 +105,23 @@ fn provider_fallback_respects_attempt_budget_model_compaction_and_partial_output
         if partial {
             let content = ans.and_then(|r| r["content"].as_array()).ok_or("partial")?;
             for txt in ["wire prefix", "wire partial"] {
-                assert_eq!(content.iter().filter(|i| i["text"] == txt).count(), 1);
+                let n = content.iter().filter(|i| i["text"] == txt).count();
+                assert_eq!(n, 1, "{content:?}");
             }
-            let tools = content.iter().filter(|i| i["type"] == "tool");
-            assert_eq!(
-                tools.map(|i| &i["state"]["status"]).collect::<Vec<_>>(),
-                [&json!("error")]
-            );
+            let ts: Vec<_> = content
+                .iter()
+                .filter(|i| i["type"] == "tool")
+                .map(|i| &i["state"]["status"])
+                .collect();
+            assert_eq!(ts, [&json!("error")], "{content:?}");
         } else if let Some(prov) = prod {
             let ans = ans.ok_or("fallback")?;
-            assert_eq!(
-                ans["model"],
-                json!({"providerID": prov, "id": format!("fixture-{prov}")})
-            );
+            let want = json!({"providerID": prov, "id": format!("fixture-{prov}")});
+            assert_eq!(ans["model"], want, "{ans}");
             assert!(ans.to_string().contains("wire answer") && err.contains("provider-fallback"));
         }
         let compacted = rows.iter().any(|r| r["type"] == "compaction");
-        assert_eq!(compacted, prod == Some("third"));
+        assert_eq!(compacted, prod == Some("third"), "{out}");
     }
     Ok(())
 }

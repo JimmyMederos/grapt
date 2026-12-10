@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
 use super::jsonl::JsonlMessages;
-use super::{ProgressBound, RunError, RunRows, Runner, TERMINAL_POLL_INTERVAL};
+use super::permission_stall::pending_permission_stall;
+use super::{ProgressBound, RunError, RunRows, Runner, MAX_TERMINAL_POLLS, TERMINAL_POLL_INTERVAL};
 use crate::{AdvisoryEvent, ApiClientError, AutoReply, BoundedOutput, OutputError};
 
 pub(crate) const PROTOCOL: &str = "grapt.bidi.v1";
@@ -85,6 +86,10 @@ struct AckFrame<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     id: Option<&'a str>,
     command: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    queued: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -126,14 +131,16 @@ struct IdHint {
 
 struct ActiveTurn {
     admitted_message_id: String,
-    terminal_hint: Option<TurnStatus>,
     interrupt_requested: bool,
+    queued_reason: Option<String>,
+    last_progress_at: tokio::time::Instant,
 }
 
 struct BidiSession<'a, O, E> {
     runner: &'a Runner,
     session: &'a SessionId,
     messages: JsonlMessages,
+    last_messages: Option<Vec<u8>>,
     last_permissions: Option<Vec<u8>>,
     reconnects: ProgressBound,
     active_turn: Option<ActiveTurn>,
@@ -147,27 +154,50 @@ pub(super) async fn run_selected<O: Write, E: Write>(
     session: SessionId,
     output: &mut BoundedOutput<O, E>,
 ) -> Result<(), RunError> {
+    let events = prepare_session(runner, &session, output).await?;
     let rx = spawn_stdin_reader(MAX_LINE_BYTES)?;
-    run_with_frames(runner, session, rx, output).await
+    run_prepared(runner, session, events, rx, output).await
 }
 
+#[cfg(test)]
 async fn run_with_frames<O: Write, E: Write>(
     runner: &Runner,
     session: SessionId,
     rx: mpsc::Receiver<StdinFrame>,
     output: &mut BoundedOutput<O, E>,
 ) -> Result<(), RunError> {
-    runner.configure_session(&session).await?;
-    let events = subscribe_events(runner, &session).await?;
+    let events = prepare_session(runner, &session, output).await?;
+    run_prepared(runner, session, events, rx, output).await
+}
+
+async fn prepare_session<O: Write, E: Write>(
+    runner: &Runner,
+    session: &SessionId,
+    output: &mut BoundedOutput<O, E>,
+) -> Result<crate::client::AdvisoryStream, RunError> {
+    output.set_flush_each_write(true);
+    runner.configure_session(session).await?;
+    let events = subscribe_events(runner, session).await?;
     output.machine(&ReadyFrame {
         r#type: "ready",
         protocol: PROTOCOL,
-        session_id: &session,
+        session_id: session,
     })?;
+    Ok(events)
+}
+
+async fn run_prepared<O: Write, E: Write>(
+    runner: &Runner,
+    session: SessionId,
+    events: crate::client::AdvisoryStream,
+    rx: mpsc::Receiver<StdinFrame>,
+    output: &mut BoundedOutput<O, E>,
+) -> Result<(), RunError> {
     let mut state = BidiSession {
         runner,
         session: &session,
         messages: JsonlMessages::default(),
+        last_messages: None,
         last_permissions: None,
         reconnects: ProgressBound::default(),
         active_turn: None,
@@ -176,10 +206,16 @@ async fn run_with_frames<O: Write, E: Write>(
         output,
     };
     let result = state.run_loop(events, rx).await;
-    if matches!(result, Err(RunError::Output(OutputError::BrokenPipe)))
-        && state.active_turn.is_some()
-    {
-        let _ = runner.client.interrupt(&session).await;
+    if let Err(ref error) = result {
+        if state.active_turn.is_some() {
+            let _ = runner.client.interrupt(&session).await;
+        }
+        if !matches!(
+            error,
+            RunError::Output(OutputError::BrokenPipe | OutputError::Io(_))
+        ) {
+            emit_terminal_error(state.output, error);
+        }
     }
     result
 }
@@ -194,14 +230,15 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
         mut events: crate::client::AdvisoryStream,
         mut rx: mpsc::Receiver<StdinFrame>,
     ) -> Result<(), RunError> {
-        self.sync_durable(false).await?;
+        self.seed_initial_state().await?;
         let poll = tokio::time::sleep(TERMINAL_POLL_INTERVAL);
         tokio::pin!(poll);
         loop {
             tokio::select! {
                 frame = rx.recv(), if !self.stdin_closed => {
+                    let was_inactive = self.active_turn.is_none();
                     self.handle_stdin_event(frame).await?;
-                    if self.active_turn.is_some() {
+                    if was_inactive && self.active_turn.is_some() {
                         poll.as_mut().reset(tokio::time::Instant::now() + ACTIVE_POLL_INTERVAL);
                     }
                     if self.is_done() {
@@ -215,9 +252,30 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
                     }
                 }
                 () = &mut poll => {
-                    self.sync_durable(false).await?;
-                    self.reconnects.observe(true);
-                    self.settle_if_inactive().await?;
+                    let changed = self.sync_durable(false).await?;
+                    if self.active_turn.is_some() {
+                        self.reconnects.observe(changed);
+                        self.maybe_interrupt_blocked_close().await?;
+                        self.settle_if_inactive(None).await?;
+                        if let Some(turn) = self.active_turn.as_ref() {
+                            if turn.last_progress_at.elapsed()
+                                >= TERMINAL_POLL_INTERVAL
+                                    .saturating_mul(u32::from(MAX_TERMINAL_POLLS))
+                            {
+                                return Err(RunError::TerminalTimeout {
+                                    maximum: MAX_TERMINAL_POLLS,
+                                    pending: pending_permission_stall(
+                                        &self.last_permissions,
+                                        self.session,
+                                    ),
+                                });
+                            }
+                        }
+                    } else {
+                        // Match resident.rs: idle polls reset consecutive stream failures so
+                        // routine idle stream renewals succeed without tripping MAX_SSE_RECONNECTS.
+                        self.reconnects.observe(true);
+                    }
                     if self.is_done() {
                         return Ok(());
                     }
@@ -232,14 +290,76 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
         }
     }
 
-    async fn sync_durable(&mut self, terminal: bool) -> Result<(), RunError> {
+    async fn seed_initial_state(&mut self) -> Result<(), RunError> {
         let page = self.runner.client.messages(self.session).await?;
-        self.messages
-            .emit(self.session, &page, terminal, self.output)?;
+        let canonical = serde_json::to_vec(&page).map_err(|_| ApiClientError::Encode)?;
+        self.last_messages = Some(canonical);
+        self.messages.seed(&page)?;
         let _ = self
             .runner
-            .emit_changed_permissions(self.session, &mut self.last_permissions, self.output)
+            .emit_changed_permissions_with_policy(
+                self.session,
+                &mut self.last_permissions,
+                self.output,
+                true,
+            )
             .await?;
+        Ok(())
+    }
+
+    async fn sync_durable(&mut self, terminal: bool) -> Result<bool, RunError> {
+        let page = self.runner.client.messages(self.session).await?;
+        let canonical = serde_json::to_vec(&page).map_err(|_| ApiClientError::Encode)?;
+        let messages_changed = self.last_messages.as_ref() != Some(&canonical);
+        if messages_changed {
+            self.last_messages = Some(canonical);
+        }
+        self.messages
+            .emit(self.session, &page, terminal, self.output)?;
+        let permissions_changed = self
+            .runner
+            .emit_changed_permissions_with_policy(
+                self.session,
+                &mut self.last_permissions,
+                self.output,
+                true,
+            )
+            .await?;
+        let changed = messages_changed || permissions_changed;
+        if changed {
+            if let Some(turn) = self.active_turn.as_mut() {
+                turn.last_progress_at = tokio::time::Instant::now();
+            }
+        }
+        Ok(changed)
+    }
+
+    fn has_unanswered_pending_permission(&self) -> bool {
+        self.runner.auto == AutoReply::Off && has_pending_permission(&self.last_permissions)
+    }
+
+    async fn interrupt_active_turn(&mut self) -> Result<(), RunError> {
+        if let Some(turn) = self.active_turn.as_mut() {
+            turn.interrupt_requested = true;
+        }
+        match self.runner.client.interrupt(self.session).await {
+            Ok(()) | Err(ApiClientError::Status(_)) => Ok(()),
+            Err(error) => Err(RunError::Api(error)),
+        }
+    }
+
+    async fn maybe_interrupt_blocked_close(&mut self) -> Result<(), RunError> {
+        if !(self.closing || self.stdin_closed) {
+            return Ok(());
+        }
+        let needs_interrupt = self
+            .active_turn
+            .as_ref()
+            .is_some_and(|turn| !turn.interrupt_requested)
+            && self.has_unanswered_pending_permission();
+        if needs_interrupt {
+            self.interrupt_active_turn().await?;
+        }
         Ok(())
     }
 
@@ -251,8 +371,10 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
         match event {
             Ok(event) => self.on_event(&event).await,
             Err(_advisory_error) => {
-                self.sync_durable(false).await?;
-                self.settle_if_inactive().await?;
+                let changed = self.sync_durable(false).await?;
+                self.reconnects.observe(changed);
+                self.maybe_interrupt_blocked_close().await?;
+                self.settle_if_inactive(None).await?;
                 if self.is_done() {
                     return Ok(());
                 }
@@ -271,21 +393,28 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
             return Ok(());
         }
         if event.is_output_delta() {
-            self.reconnects.observe(event.has_output_delta());
+            let has_delta = event.has_output_delta();
+            self.reconnects.observe(has_delta);
+            if has_delta {
+                if let Some(turn) = self.active_turn.as_mut() {
+                    turn.last_progress_at = tokio::time::Instant::now();
+                }
+            }
         } else if event.requires_durable_relist() {
-            self.sync_durable(false).await?;
-            self.reconnects.observe(true);
+            let changed = self.sync_durable(false).await?;
+            self.reconnects.observe(changed);
+            self.maybe_interrupt_blocked_close().await?;
         }
         if let Some(status) = turn_status_from_event(event) {
-            if let Some(turn) = self.active_turn.as_mut() {
-                turn.terminal_hint = Some(status);
-            }
-            self.settle_if_inactive().await?;
+            self.settle_if_inactive(Some(status)).await?;
         }
         Ok(())
     }
 
-    async fn settle_if_inactive(&mut self) -> Result<(), RunError> {
+    async fn settle_if_inactive(
+        &mut self,
+        terminal_hint: Option<TurnStatus>,
+    ) -> Result<(), RunError> {
         if self.active_turn.is_none() || self.runner.client.session_active(self.session).await? {
             return Ok(());
         }
@@ -293,51 +422,96 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
             return Ok(());
         };
         let messages = self.runner.client.messages(self.session).await?;
+        let canonical = serde_json::to_vec(&messages).map_err(|_| ApiClientError::Encode)?;
+        self.last_messages = Some(canonical);
         self.messages
             .emit(self.session, &messages, true, self.output)?;
         let _ = self
             .runner
-            .emit_changed_permissions(self.session, &mut self.last_permissions, self.output)
+            .emit_changed_permissions_with_policy(
+                self.session,
+                &mut self.last_permissions,
+                self.output,
+                true,
+            )
             .await?;
-        let status = self.resolve_turn_status(&turn, messages).await?;
+        let status = self
+            .resolve_turn_status(&turn, terminal_hint, messages)
+            .await?;
         self.output.machine(&TurnCompleteFrame {
             r#type: "turn_complete",
             session_id: self.session,
             status,
         })?;
+        self.output.reset_stdout_window();
         Ok(())
     }
 
     async fn resolve_turn_status(
-        &self,
+        &mut self,
         turn: &ActiveTurn,
+        terminal_hint: Option<TurnStatus>,
         messages: grapt_api::SessionMessagesResponseDto,
     ) -> Result<TurnStatus, RunError> {
-        if let Some(status) = turn.terminal_hint {
-            return Ok(status);
-        }
-        let failed = match self
+        match self
             .runner
             .since_admission(self.session, &turn.admitted_message_id, messages)
             .await?
         {
-            Some(RunRows::Run(rows)) => crate::render::execution_failure(&rows).is_some(),
-            Some(RunRows::Queued(_)) | None => false,
-        };
-        Ok(if failed {
-            TurnStatus::Failed
-        } else if turn.interrupt_requested {
-            TurnStatus::Interrupted
-        } else {
-            TurnStatus::Completed
-        })
+            Some(RunRows::Run(rows)) => Ok(classify_run_rows(
+                &rows,
+                terminal_hint,
+                turn.interrupt_requested,
+            )),
+            Some(RunRows::Queued(notice)) => {
+                emit_error(self.output, None, "not_run_yet", &notice)?;
+                Ok(TurnStatus::Failed)
+            }
+            None => {
+                if let Some(reason) = turn.queued_reason.as_deref() {
+                    emit_error(
+                        self.output,
+                        None,
+                        "not_run_yet",
+                        &format!("Not run yet: {reason}."),
+                    )?;
+                } else {
+                    emit_error(
+                        self.output,
+                        None,
+                        "admission_unseen",
+                        &format!(
+                            "session {} history never showed admitted prompt {}",
+                            self.session, turn.admitted_message_id
+                        ),
+                    )?;
+                }
+                Ok(TurnStatus::Failed)
+            }
+        }
+    }
+
+    async fn handle_stdin_closed(&mut self) -> Result<(), RunError> {
+        let unexpected_eof = !self.closing;
+        self.stdin_closed = true;
+        self.closing = true;
+        if self.active_turn.is_some() {
+            let already_interrupted = self
+                .active_turn
+                .as_ref()
+                .is_some_and(|turn| turn.interrupt_requested);
+            if !already_interrupted && (unexpected_eof || self.has_unanswered_pending_permission())
+            {
+                self.interrupt_active_turn().await?;
+            }
+            self.settle_if_inactive(None).await?;
+        }
+        Ok(())
     }
 
     async fn handle_stdin_event(&mut self, frame: Option<StdinFrame>) -> Result<(), RunError> {
         let Some(frame) = frame else {
-            self.stdin_closed = true;
-            self.closing = true;
-            return Ok(());
+            return self.handle_stdin_closed().await;
         };
         let line = match frame {
             StdinFrame::Line(bytes) => bytes,
@@ -350,14 +524,13 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
                 );
             }
             StdinFrame::IoError(kind) => {
-                self.stdin_closed = true;
-                self.closing = true;
-                return emit_error(
+                emit_error(
                     self.output,
                     None,
                     "stdin_io_error",
                     &format!("stdin read failed: {kind:?}"),
-                );
+                )?;
+                return self.handle_stdin_closed().await;
             }
         };
         let command = match parse_stdin_command(&line) {
@@ -381,7 +554,13 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
             }
             StdinCommand::Close { id } => {
                 self.closing = true;
-                emit_ack(self.output, id.as_deref(), "close")
+                emit_ack(self.output, id.as_deref(), "close", None, None)?;
+                if self.active_turn.is_some() {
+                    let _ = self.sync_durable(false).await?;
+                    self.maybe_interrupt_blocked_close().await?;
+                    self.settle_if_inactive(None).await?;
+                }
+                Ok(())
             }
         }
     }
@@ -403,22 +582,37 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
                 "prompt text must not be empty",
             );
         }
+        self.settle_if_inactive(None).await?;
+        if self.active_turn.is_some() {
+            return emit_error(
+                self.output,
+                id.as_deref(),
+                "turn_active",
+                "a turn is already active; wait for turn_complete or send interrupt",
+            );
+        }
         match self.runner.client.prompt(self.session, text).await {
             Ok(accepted) => {
-                if let Some(queued) = accepted.queued().as_present() {
-                    return emit_error(
-                        self.output,
-                        id.as_deref(),
-                        "not_run_yet",
-                        &format!("Not run yet: {}.", queued.reason().get().as_str()),
-                    );
-                }
-                emit_ack(self.output, id.as_deref(), "prompt")?;
+                let admitted_message_id = accepted.data().get().id().get().as_inner().to_string();
+                let queued_reason = accepted
+                    .queued()
+                    .as_present()
+                    .map(|queued| queued.reason().get().as_str().to_owned());
+                self.output.reset_stdout_window();
+                self.reconnects = ProgressBound::default();
                 self.active_turn = Some(ActiveTurn {
-                    admitted_message_id: accepted.data().get().id().get().as_inner().to_string(),
-                    terminal_hint: None,
+                    admitted_message_id,
                     interrupt_requested: false,
+                    queued_reason: queued_reason.clone(),
+                    last_progress_at: tokio::time::Instant::now(),
                 });
+                emit_ack(
+                    self.output,
+                    id.as_deref(),
+                    "prompt",
+                    queued_reason.is_some().then_some(true),
+                    queued_reason.as_deref(),
+                )?;
                 Ok(())
             }
             Err(ApiClientError::PromptBound) => emit_error(
@@ -443,7 +637,7 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
                 if let Some(turn) = self.active_turn.as_mut() {
                     turn.interrupt_requested = true;
                 }
-                emit_ack(self.output, id.as_deref(), "interrupt")
+                emit_ack(self.output, id.as_deref(), "interrupt", None, None)
             }
             Err(ApiClientError::Status(status)) => emit_error(
                 self.output,
@@ -481,7 +675,7 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
             )
             .await
         {
-            Ok(()) => emit_ack(self.output, id.as_deref(), "permission"),
+            Ok(()) => emit_ack(self.output, id.as_deref(), "permission", None, None),
             Err(ApiClientError::Status(status)) => emit_error(
                 self.output,
                 id.as_deref(),
@@ -491,6 +685,65 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
             Err(error) => Err(RunError::Api(error)),
         }
     }
+}
+
+fn classify_run_rows(
+    rows: &[grapt_api::wire::SessionMessageInfoDto],
+    terminal_hint: Option<TurnStatus>,
+    interrupt_requested: bool,
+) -> TurnStatus {
+    use grapt_api::wire::SessionMessageInfoDto;
+
+    let has_execution_failure_notice = rows.iter().any(|row| {
+        let SessionMessageInfoDto::System(system) = row else {
+            return false;
+        };
+        system
+            .metadata()
+            .as_present()
+            .and_then(|metadata| serde_json::to_value(metadata).ok())
+            .is_some_and(|metadata| metadata["executionFailure"] == true)
+    });
+    if has_execution_failure_notice {
+        return TurnStatus::Failed;
+    }
+    let mut saw_aborted = false;
+    for row in rows {
+        if let SessionMessageInfoDto::Assistant(assistant) = row {
+            if let Some(error) = assistant.error().as_present() {
+                if error.kind().get().as_str() == "aborted" {
+                    saw_aborted = true;
+                } else {
+                    return TurnStatus::Failed;
+                }
+            }
+        }
+    }
+    if saw_aborted {
+        return TurnStatus::Interrupted;
+    }
+    if let Some(status) = terminal_hint {
+        return status;
+    }
+    if interrupt_requested {
+        TurnStatus::Interrupted
+    } else {
+        TurnStatus::Completed
+    }
+}
+
+fn has_pending_permission(last_permissions: &Option<Vec<u8>>) -> bool {
+    let Some(canonical) = last_permissions.as_ref() else {
+        return false;
+    };
+    let Ok(rows) = serde_json::from_slice::<serde_json::Value>(canonical) else {
+        return false;
+    };
+    rows["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|row| row["status"] == "pending")
 }
 
 async fn subscribe_events(
@@ -514,15 +767,44 @@ fn turn_status_from_event(event: &AdvisoryEvent) -> Option<TurnStatus> {
     }
 }
 
+fn terminal_error_code(error: &RunError) -> &'static str {
+    match error {
+        RunError::Output(OutputError::StdoutBytes { .. } | OutputError::StdoutRecords { .. }) => {
+            "output_bound"
+        }
+        RunError::SseReconnectBound { .. } => "sse_reconnect_bound",
+        RunError::TerminalTimeout { .. } => "terminal_timeout",
+        RunError::Api(_) => "service_error",
+        _ => "session_error",
+    }
+}
+
+fn emit_terminal_error<O: Write, E: Write>(output: &mut BoundedOutput<O, E>, error: &RunError) {
+    output.reset_stdout_window();
+    let code = terminal_error_code(error);
+    let message = error.to_string();
+    if matches!(
+        emit_error(output, None, code, &message),
+        Err(RunError::Output(OutputError::StdoutBytes { .. }))
+    ) {
+        output.reset_stdout_window();
+        let _ = emit_error(output, None, code, "session terminated");
+    }
+}
+
 fn emit_ack<O: Write, E: Write>(
     output: &mut BoundedOutput<O, E>,
     id: Option<&str>,
     command: &'static str,
+    queued: Option<bool>,
+    reason: Option<&str>,
 ) -> Result<(), RunError> {
     output.machine(&AckFrame {
         r#type: "ack",
         id,
         command,
+        queued,
+        reason,
     })?;
     Ok(())
 }
@@ -653,143 +935,4 @@ fn drain_to_newline<R: BufRead>(reader: &mut R, max_bytes: usize) -> StdinFrame 
 }
 
 #[cfg(test)]
-mod tests {
-    use std::io::{BufReader, Cursor};
-
-    use super::{
-        parse_stdin_command, read_bounded_line, PermissionDecision, StdinCommand, StdinFrame,
-    };
-    use crate::command::completions::Shell;
-    use crate::{CliCommand, CommandError, OutputMode, PromptSource};
-
-    #[test]
-    fn oversized_line_drains_without_losing_next_frame() {
-        let mut raw = vec![b'x'; 128];
-        raw.push(b'\n');
-        raw.extend_from_slice(b"{\"type\":\"close\",\"id\":\"c1\"}\r\n");
-        let mut reader = BufReader::with_capacity(16, Cursor::new(raw));
-        assert_eq!(
-            read_bounded_line(&mut reader, 32),
-            Some(StdinFrame::Oversized { max_bytes: 32 })
-        );
-        assert_eq!(
-            read_bounded_line(&mut reader, 32),
-            Some(StdinFrame::Line(
-                b"{\"type\":\"close\",\"id\":\"c1\"}".to_vec()
-            ))
-        );
-        assert_eq!(read_bounded_line(&mut reader, 32), None);
-    }
-
-    #[test]
-    fn unbounded_no_newline_stream_drains_to_eof_without_oom() {
-        let mut reader = BufReader::with_capacity(16, Cursor::new(vec![b'a'; 1024]));
-        assert_eq!(
-            read_bounded_line(&mut reader, 64),
-            Some(StdinFrame::Oversized { max_bytes: 64 })
-        );
-        assert_eq!(read_bounded_line(&mut reader, 64), None);
-    }
-
-    #[test]
-    fn protocol_parsing_accepts_all_commands_and_rejects_unknown_fields() {
-        assert_eq!(parse_stdin_command(b"   \t  "), Ok(None));
-        assert_eq!(
-            parse_stdin_command(br#"{"type":"prompt","id":"p1","text":"hello"}"#),
-            Ok(Some(StdinCommand::Prompt {
-                id: Some("p1".to_owned()),
-                text: "hello".to_owned(),
-            }))
-        );
-        assert_eq!(
-            parse_stdin_command(br#"{"type":"interrupt"}"#),
-            Ok(Some(StdinCommand::Interrupt { id: None }))
-        );
-        for (raw, expected) in [
-            ("once", PermissionDecision::Once),
-            ("session", PermissionDecision::Session),
-            ("always", PermissionDecision::Always),
-            ("reject", PermissionDecision::Reject),
-        ] {
-            let frame = format!(
-                r#"{{"type":"permission","id":"k1","request_id":"per_1","decision":"{raw}"}}"#
-            );
-            assert_eq!(
-                parse_stdin_command(frame.as_bytes()),
-                Ok(Some(StdinCommand::Permission {
-                    id: Some("k1".to_owned()),
-                    request_id: "per_1".to_owned(),
-                    decision: expected,
-                    message: None,
-                }))
-            );
-        }
-        assert_eq!(
-            parse_stdin_command(br#"{"type":"close","id":"c1"}"#),
-            Ok(Some(StdinCommand::Close {
-                id: Some("c1".to_owned()),
-            }))
-        );
-
-        let bad_json = parse_stdin_command(b"{broken");
-        assert!(matches!(
-            bad_json,
-            Err(error) if error.code == "invalid_json" && error.id.is_none()
-        ));
-        let unknown_field = parse_stdin_command(br#"{"type":"close","id":"x1","unexpected":true}"#);
-        assert!(matches!(
-            unknown_field,
-            Err(error) if error.code == "invalid_command" && error.id.as_deref() == Some("x1")
-        ));
-        let unknown_type = parse_stdin_command(br#"{"type":"bogus","id":"x2"}"#);
-        assert!(matches!(
-            unknown_type,
-            Err(error) if error.code == "invalid_command" && error.id.as_deref() == Some("x2")
-        ));
-    }
-
-    #[test]
-    fn cli_flag_validation_and_completions_cover_bidi_stdio() -> Result<(), CommandError> {
-        let parsed = CliCommand::parse([
-            "run",
-            "--bidi-stdio",
-            "--jsonl",
-            "--new",
-            "--mode",
-            "plan",
-            "--inspect",
-            "--auto",
-        ])?;
-        assert!(matches!(
-            parsed,
-            CliCommand::Run {
-                prompt: PromptSource::BidiStdio,
-                output: OutputMode::Jsonl,
-                ..
-            }
-        ));
-        for invalid in [
-            vec!["run", "--bidi-stdio"],
-            vec!["run", "--bidi-stdio", "--json"],
-            vec!["run", "--bidi-stdio", "--jsonl", "positional"],
-            vec!["run", "--bidi-stdio", "--jsonl", "--prompt", "hi"],
-            vec!["run", "--bidi-stdio", "--jsonl", "--stdin"],
-            vec!["run", "--bidi-stdio", "--jsonl", "--background"],
-            vec!["run", "--bidi-stdio", "--jsonl", "--resident"],
-            vec!["run", "--bidi-stdio", "--jsonl", "--ephemeral"],
-            vec!["run", "--bidi-stdio", "--jsonl", "--output-schema", "{}"],
-            vec!["run", "--bidi-stdio", "--jsonl", "--max-steps", "2"],
-            vec!["run", "--bidi-stdio", "--jsonl", "--max-budget-usd", "1.0"],
-        ] {
-            assert!(CliCommand::parse(invalid.clone()).is_err(), "{invalid:?}");
-        }
-        for shell in [Shell::Bash, Shell::Zsh, Shell::Fish, Shell::PowerShell] {
-            let script = shell.script();
-            assert!(
-                script.contains("bidi-stdio"),
-                "{shell:?} missing --bidi-stdio completion"
-            );
-        }
-        Ok(())
-    }
-}
+mod tests;

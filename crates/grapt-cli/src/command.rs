@@ -683,11 +683,10 @@ fn parse_run(arguments: &[String]) -> Result<CliCommand, CommandError> {
 }
 
 fn parse_prompt_source(parsed: &Parsed) -> Result<PromptSource, CommandError> {
-    let words = message(&parsed.message);
     if parsed.has(Flag::BidiStdio) {
         if parsed.prompt.is_some()
             || parsed.has(Flag::Stdin)
-            || words.is_some()
+            || !parsed.message.is_empty()
             || parsed.has(Flag::Background)
             || parsed.has(Flag::Resident)
             || parsed.has(Flag::Ephemeral)
@@ -702,6 +701,7 @@ fn parse_prompt_source(parsed: &Parsed) -> Result<PromptSource, CommandError> {
         }
         return Ok(PromptSource::BidiStdio);
     }
+    let words = message(&parsed.message);
     match (
         parsed.prompt.as_ref(),
         parsed.has(Flag::Stdin),

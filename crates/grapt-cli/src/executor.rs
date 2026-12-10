@@ -232,6 +232,51 @@ struct RunMode {
     resident: bool,
 }
 
+enum SingleShotPrompt {
+    Argument(String),
+    Stdin,
+}
+
+struct BidiRun {
+    connection: ConnectionChoice,
+    selector: SessionSelector,
+    title: Option<String>,
+    reasoning: bool,
+    reasoning_effort: Option<String>,
+    selection: crate::StartupSelection,
+    fork: bool,
+    worktree: Option<std::path::PathBuf>,
+    preset: Option<&'static str>,
+    session_mode: Option<grapt_types::SessionMode>,
+    auto: crate::command::AutoReply,
+}
+
+impl BidiRun {
+    async fn execute(
+        self,
+        limits: CliLimits,
+        host: &Host,
+        mut sink: BoundedOutput<io::Stdout, io::Stderr>,
+    ) -> u8 {
+        match connect_with(self.connection, limits, host).await {
+            Ok(client) => {
+                let runner = Runner::new(client)
+                    .with_title(self.title)
+                    .with_reasoning(self.reasoning)
+                    .with_reasoning_effort(self.reasoning_effort)
+                    .with_selection(self.selection)
+                    .with_fork(self.fork)
+                    .with_worktree(self.worktree)
+                    .with_preset(self.preset)
+                    .with_session_mode(self.session_mode)
+                    .with_auto(self.auto);
+                run_bidi_foreground(runner, self.selector, sink).await
+            }
+            Err(error) => diagnostic_exit(&mut sink, error.exit_class(), &error),
+        }
+    }
+}
+
 struct PromptRun {
     connection: ConnectionChoice,
     selector: SessionSelector,
@@ -291,42 +336,48 @@ impl PromptRun {
         Ok(())
     }
 
-    async fn execute_bidi(
-        self,
-        limits: CliLimits,
-        host: &Host,
-        mut sink: BoundedOutput<io::Stdout, io::Stderr>,
-    ) -> u8 {
-        match connect_with(self.connection, limits, host).await {
-            Ok(client) => {
-                let runner = Runner::new(client)
-                    .with_title(self.title)
-                    .with_reasoning(self.reasoning)
-                    .with_reasoning_effort(self.reasoning_effort)
-                    .with_selection(self.selection)
-                    .with_fork(self.fork)
-                    .with_worktree(self.worktree)
-                    .with_preset(self.preset)
-                    .with_session_mode(self.session_mode)
-                    .with_auto(self.auto);
-                run_bidi_foreground(runner, self.selector, sink).await
-            }
-            Err(error) => diagnostic_exit(&mut sink, error.exit_class(), &error),
+    fn into_bidi_run(self) -> BidiRun {
+        BidiRun {
+            connection: self.connection,
+            selector: self.selector,
+            title: self.title,
+            reasoning: self.reasoning,
+            reasoning_effort: self.reasoning_effort,
+            selection: self.selection,
+            fork: self.fork,
+            worktree: self.worktree,
+            preset: self.preset,
+            session_mode: self.session_mode,
+            auto: self.auto,
         }
     }
 
-    async fn execute(self, limits: CliLimits, host: &Host) -> u8 {
+    async fn execute(mut self, limits: CliLimits, host: &Host) -> u8 {
         let mut sink = output_sink(self.output, limits);
         if let Err(error) = self.validate_target() {
             return diagnostic_exit(&mut sink, ExitClass::Usage, &error);
         }
-        if matches!(self.prompt, PromptSource::BidiStdio) {
-            return self.execute_bidi(limits, host, sink).await;
-        }
+        let single_shot = match std::mem::replace(&mut self.prompt, PromptSource::Stdin) {
+            PromptSource::BidiStdio => {
+                return self.into_bidi_run().execute(limits, host, sink).await;
+            }
+            PromptSource::Argument(prompt) => SingleShotPrompt::Argument(prompt),
+            PromptSource::Stdin => SingleShotPrompt::Stdin,
+        };
+        self.execute_single_shot(single_shot, limits, host, sink)
+            .await
+    }
+
+    async fn execute_single_shot(
+        self,
+        single_shot: SingleShotPrompt,
+        limits: CliLimits,
+        host: &Host,
+        mut sink: BoundedOutput<io::Stdout, io::Stderr>,
+    ) -> u8 {
         let Self {
             connection,
             selector,
-            prompt,
             input_id,
             images,
             files,
@@ -355,13 +406,12 @@ impl PromptRun {
             Ok(inputs) => inputs,
             Err(error) => return diagnostic_exit(&mut sink, error.exit_class(), &error),
         };
-        let prompt = match prompt {
-            PromptSource::Argument(prompt) => prompt,
-            PromptSource::Stdin => match read_stdin(limits).await {
+        let prompt = match single_shot {
+            SingleShotPrompt::Argument(prompt) => prompt,
+            SingleShotPrompt::Stdin => match read_stdin(limits).await {
                 Ok(prompt) => prompt,
                 Err(message) => return diagnostic_exit(&mut sink, ExitClass::Usage, &message),
             },
-            PromptSource::BidiStdio => unreachable!("handled above"),
         };
         let prompt = match inputs.prompt(prompt) {
             Ok(prompt) => prompt,

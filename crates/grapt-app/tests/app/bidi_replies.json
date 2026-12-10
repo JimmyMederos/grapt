@@ -25,5 +25,11 @@
     ["{not-json", "invalid_json", null],
     ["{\"type\":\"close\",\"id\":\"bad1\",\"extra\":1}", "invalid_command", "bad1"],
     ["{\"type\":\"prompt\",\"id\":\"bad2\",\"text\":\"   \"}", "invalid_prompt", "bad2"]
+  ],
+  "turns": [
+    ["{\"type\":\"prompt\",\"id\":\"p1\",\"text\":\"remember alpha\"}", null, "p1", "completed", "turn-one-reply", null],
+    ["{\"type\":\"prompt\",\"id\":\"p2\",\"text\":\"write approved\"}", true, "k1", "completed", "write-done", ["approved.txt", "ok"]],
+    ["{\"type\":\"prompt\",\"id\":\"p3\",\"text\":\"write aborted\"}", false, "i1", "interrupted", "", ["aborted.txt", "old"]]
   ]
 }
+

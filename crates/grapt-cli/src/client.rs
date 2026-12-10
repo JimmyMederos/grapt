@@ -377,7 +377,7 @@ impl ApiClient {
 
     /// A client of the loopback service at `endpoint`, under `credential`
     /// and these allowances.
-    fn loopback_within(
+    pub(crate) fn loopback_within(
         endpoint: ClientEndpoint,
         credential: Option<(&str, &str)>,
         limits: CliLimits,

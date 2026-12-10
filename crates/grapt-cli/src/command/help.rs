@@ -249,8 +249,11 @@ Other run options:
   --bidi-stdio            Bidirectional NDJSON stream over stdin/stdout (requires --jsonl).
                           Accepts prompt, interrupt, permission, and close JSON lines;
                           emits ready, ack, error, messages, permissions, and turn_complete.
+                          Attaching with --session or --continue streams new updates from
+                          attach forward without replaying prior history.
                           Incompatible with positional prompt, --prompt, --stdin, --background,
-                          --resident, --ephemeral, --output-schema, --max-steps, and --max-budget-usd.
+                          --resident, --ephemeral, --output-schema, --max-steps,
+                          --max-budget-usd, --input-id, --file, and --image.
   --background            Persistent service only; no client auto-approval.
   --worktree <new-directory>  New local session only; no remote, resume or fork.
   --title <name>          Name the run's Session (a nonempty line of at most 100 characters).

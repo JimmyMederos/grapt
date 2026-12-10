@@ -35,6 +35,21 @@ struct Updates<'a> {
 }
 
 impl JsonlMessages {
+    /// Seed already-completed history from an initial attach snapshot so later
+    /// calls emit only new updates without replaying prior messages.
+    pub(super) fn seed(&mut self, page: &SessionMessagesResponseDto) -> Result<(), RunError> {
+        let mut emitted = BTreeMap::new();
+        for row in page.data().get().as_slice() {
+            if complete(row) {
+                let encoded = serde_json::to_vec(row).map_err(|_| ApiClientError::Encode)?;
+                emitted.insert(id(row).clone(), encoded);
+            }
+        }
+        self.initialized = true;
+        self.emitted = emitted;
+        Ok(())
+    }
+
     pub(super) fn emit<O: Write, E: Write>(
         &mut self,
         session: &SessionId,

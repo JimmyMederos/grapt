@@ -45,6 +45,9 @@ pub struct BoundedOutput<O, E> {
     mode: OutputMode,
     limits: CliLimits,
     receipt: OutputReceipt,
+    window_stdout_bytes: usize,
+    window_stdout_records: usize,
+    flush_each_write: bool,
     stdout_lifetime: StdoutLifetime,
 }
 
@@ -61,8 +64,22 @@ impl<O: Write, E: Write> BoundedOutput<O, E> {
                 stderr_bytes: 0,
                 visible: false,
             },
+            window_stdout_bytes: 0,
+            window_stdout_records: 0,
+            flush_each_write: false,
             stdout_lifetime: StdoutLifetime::Foreground,
         }
+    }
+
+    pub(crate) fn set_flush_each_write(&mut self, flush: bool) {
+        self.flush_each_write = flush;
+    }
+
+    /// Reset the active stdout byte/record budget for a new interactive turn
+    /// while preserving monotonic process-wide totals in [`Self::receipt`].
+    pub(crate) fn reset_stdout_window(&mut self) {
+        self.window_stdout_bytes = 0;
+        self.window_stdout_records = 0;
     }
 
     pub const fn receipt(&self) -> OutputReceipt {
@@ -117,6 +134,7 @@ impl<O: Write, E: Write> BoundedOutput<O, E> {
             &record,
             &mut self.receipt.stderr_bytes,
             false,
+            false,
             &mut self.receipt.visible,
         )?;
         Ok(())
@@ -127,14 +145,14 @@ impl<O: Write, E: Write> BoundedOutput<O, E> {
             return Ok(());
         }
         let values = self.limits.values();
-        let next_records = self.receipt.stdout_records.saturating_add(1);
-        if next_records > values.stdout_records {
+        let next_window_records = self.window_stdout_records.saturating_add(1);
+        if next_window_records > values.stdout_records {
             return Err(OutputError::StdoutRecords {
                 maximum: values.stdout_records,
             });
         }
-        let next_bytes = self.receipt.stdout_bytes.saturating_add(record.len());
-        if next_bytes > values.stdout_bytes {
+        let next_window_bytes = self.window_stdout_bytes.saturating_add(record.len());
+        if next_window_bytes > values.stdout_bytes {
             return Err(OutputError::StdoutBytes {
                 maximum: values.stdout_bytes,
             });
@@ -144,6 +162,7 @@ impl<O: Write, E: Write> BoundedOutput<O, E> {
             record,
             &mut self.receipt.stdout_bytes,
             true,
+            self.flush_each_write,
             &mut self.receipt.visible,
         );
         if matches!(written, Err(OutputError::BrokenPipe))
@@ -156,7 +175,9 @@ impl<O: Write, E: Write> BoundedOutput<O, E> {
             return Ok(());
         }
         written?;
-        self.receipt.stdout_records = next_records;
+        self.window_stdout_bytes = next_window_bytes;
+        self.window_stdout_records = next_window_records;
+        self.receipt.stdout_records = self.receipt.stdout_records.saturating_add(1);
         Ok(())
     }
 }
@@ -179,6 +200,7 @@ fn write_counted(
     bytes: &[u8],
     count: &mut usize,
     stdout: bool,
+    flush_after: bool,
     visible: &mut bool,
 ) -> Result<(), OutputError> {
     let mut written = 0_usize;
@@ -198,9 +220,14 @@ fn write_counted(
             Err(error) => return Err(OutputError::Io(error.kind())),
         }
     }
-    match in_place_of_worker(|| writer.flush().map(|()| 0)) {
-        Ok(_) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Err(OutputError::BrokenPipe),
-        Err(error) => Err(OutputError::Io(error.kind())),
+    if flush_after {
+        match in_place_of_worker(|| writer.flush().map(|()| 0)) {
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => {
+                return Err(OutputError::BrokenPipe)
+            }
+            Err(error) => return Err(OutputError::Io(error.kind())),
+        }
     }
+    Ok(())
 }

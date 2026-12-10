@@ -12,14 +12,12 @@ mod provider_wire;
 #[path = "app/service_tier.rs"]
 mod service_tier;
 
+use std::collections::BTreeMap;
+use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::{
-    collections::BTreeMap,
-    fs::{self, File},
-    sync::atomic::{AtomicUsize, Ordering},
-    time::Duration,
-};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 const APP: &str = env!("CARGO_BIN_EXE_grapt");
@@ -114,8 +112,7 @@ fn bounded(mut child: Child) -> TestResult<ExitStatus> {
         }
         std::thread::sleep(POLL);
     }
-    let _ = child.kill();
-    let _ = child.wait();
+    let _ = (child.kill(), child.wait());
     Err("command exceeded its bound and was killed".into())
 }
 
@@ -148,14 +145,14 @@ fn helpers_and_serve_run_before_the_command_line() -> TestResult {
     clip.arg("--clipboard-read-image").env_remove("DISPLAY");
     clip.env_remove("WAYLAND_DISPLAY");
     let (st, _, err) = s.finish(clip)?;
-    assert!(matches!(st.code(), Some(0 | 1)) && !err.contains("grapt:"));
+    let ok = matches!(st.code(), Some(0 | 1)) && !err.contains("grapt:");
+    assert!(ok, "{st}: {err}");
     let (st, out, err) = s.run(&["serve-service"])?;
-    assert!(!st.success() && (out + &err).contains("grapt.product.launch.v1"));
+    assert!(!st.success(), "{out}{err}");
+    expect_in(&(out + &err), "grapt.product.launch.v1");
     let (st, out, err) = s.run(&["serve", "--help"])?;
-    assert!(
-        st.success() && out.contains("serve --service <root> --port 0"),
-        "{err}"
-    );
+    let ok = st.success() && out.contains("serve --service <root> --port 0");
+    assert!(ok, "{out}{err}");
     Ok(())
 }
 
@@ -165,12 +162,15 @@ fn init_profile_help_and_staging_cleanup() -> TestResult {
     let (st, out, _) = s.run(&["--help"])?;
     assert!(st.success() && out.contains("init-profile"));
     let (st, out, err) = s.run(&["init-profile", "--help"])?;
-    assert!(st.success() && out.starts_with("usage: grapt init-profile") && err.is_empty());
+    let ok = st.success() && out.starts_with("usage: grapt init-profile") && err.is_empty();
+    assert!(ok, "{out}{err}");
     let p = s.profile()?;
-    let (st, _, _) = s.run(&["init-profile", "--service", text(&p)?])?;
-    assert!(!st.success() && p.join("database.sqlite3").is_file());
+    let (st, out, err) = s.run(&["init-profile", "--service", text(&p)?])?;
+    let dup = !st.success() && p.join("database.sqlite3").is_file();
+    assert!(dup, "{out}{err}");
     for e in fs::read_dir(&s.0)? {
-        assert!(!e?.file_name().to_string_lossy().starts_with(".grapt-init-"));
+        let n = e?.file_name().to_string_lossy().into_owned();
+        assert!(!n.starts_with(".grapt-init-"), "{n}");
     }
     Ok(())
 }
@@ -182,12 +182,15 @@ fn cold_and_volatile_runs_are_served_in_process() -> TestResult {
     let (st, _, err) = s.run(&embedded_run(text(&p)?, &["hello"]))?;
     assert_eq!(st.code(), Some(2), "{err}");
     let log = fs::read_to_string(p.join("logs/server.log"))?;
-    assert!(err.contains(NO_PROVIDER) && log.contains(HOSTED));
+    let ok = err.contains(NO_PROVIDER) && log.contains(HOSTED);
+    assert!(ok, "{err}{log}");
     let prov = provider_profile(&s.0.join("provider"))?;
     let before = listing(&prov)?;
     let (st, out, err) = s.run(&embedded_run(text(&prov)?, &["--ephemeral", "hello"]))?;
-    assert!(!st.success() && err.contains(HOSTED) && (out + &err).contains("prompt accepted"));
-    assert_eq!(listing(&prov)?, before);
+    let both = out + &err;
+    let ok = !st.success() && err.contains(HOSTED) && both.contains("prompt accepted");
+    assert!(ok, "{both}");
+    assert_eq!(listing(&prov)?, before, "a volatile run wrote its profile");
     Ok(())
 }
 
@@ -233,12 +236,12 @@ fn hosted_service_serves_client_terminal_and_heartbeat() -> TestResult {
         })
     });
     if res.is_err() {
-        let _ = owner.kill();
-        let _ = owner.wait();
+        let _ = (owner.kill(), owner.wait());
         return res;
     }
     drop(owner.stdin.take());
-    assert!(bounded(owner)?.success() && !ready.exists());
+    let ok = bounded(owner)?.success() && !ready.exists();
+    assert!(ok, "owner failed or kept ready receipt");
     Ok(())
 }
 
@@ -271,17 +274,11 @@ fn terminal_setup_tui_and_connection_commands_use_one_executable() -> TestResult
     let (p, a, r) = (text(&prof)?, text(&acc)?, text(&s.0)?);
     let (st, out, err) = s.run_bin("grapt", &["code", "--profile", p, "--setup", a, r])?;
     assert_eq!(st.code(), Some(2), "{out}{err}");
-    assert!(err.contains("account input") && err.contains("is missing") && !prof.exists());
+    let ok = err.contains("account input") && err.contains("is missing") && !prof.exists();
+    assert!(ok, "{err}");
     fs::create_dir(&prof)?;
-    let args = [
-        "tui",
-        "--service",
-        p,
-        "--session",
-        "ses_000000000001",
-        "--prompt",
-        "",
-    ];
+    let mut args = vec!["tui", "--service", p];
+    args.extend(["--session", "ses_000000000001", "--prompt", ""]);
     let (st, out, err) = s.run_bin("grapt", &args)?;
     assert_eq!(st.code(), Some(1), "{out}{err}");
     expect_in(&err, "startup prompt must be nonempty");
@@ -290,18 +287,19 @@ fn terminal_setup_tui_and_connection_commands_use_one_executable() -> TestResult
     fs::remove_file(p2.join("database.sqlite3"))?;
     let (_, out, err) = s.run_bin("grapt", &["auth", "status", "--profile", text(&p2)?])?;
     expect_in(&(out + &err), "No providers connected");
-    assert!(!fs::read_to_string(p2.join("logs/server.log"))?.contains(HOSTED));
-    assert!(!p2.join("database.sqlite3").exists());
+    let log = fs::read_to_string(p2.join("logs/server.log"))?;
+    assert!(!log.contains(HOSTED), "hosted full service: {log}");
+    let has_db = p2.join("database.sqlite3").exists();
+    assert!(!has_db, "created Session store");
     Ok(())
 }
 
 fn provider_profile(root: &Path) -> TestResult<PathBuf> {
     fs::create_dir(root)?;
     let st = Command::new("git")
-        .args(["init", "--quiet"])
-        .arg(root)
+        .args(["init", "--quiet", text(root)?])
         .status()?;
-    assert!(st.success());
+    assert!(st.success(), "git init failed");
     let raw = include_str!("app/provider_profile.json");
     for (k, v) in serde_json::from_str::<BTreeMap<String, String>>(raw)? {
         fs::write(root.join(k), v)?;
@@ -332,14 +330,13 @@ fn listing(root: &Path) -> TestResult<Vec<(PathBuf, u64)>> {
     while let Some(dir) = pending.pop() {
         for e in fs::read_dir(dir)? {
             let e = e?;
-            if e.file_name() == ".git" {
-                continue;
+            if e.file_name() != ".git" {
+                let m = e.metadata()?;
+                if m.is_dir() {
+                    pending.push(e.path());
+                }
+                found.push((e.path(), m.len()));
             }
-            let m = e.metadata()?;
-            if m.is_dir() {
-                pending.push(e.path());
-            }
-            found.push((e.path(), m.len()));
         }
     }
     found.sort();
@@ -348,10 +345,8 @@ fn listing(root: &Path) -> TestResult<Vec<(PathBuf, u64)>> {
 
 fn wait_for(path: &Path) -> TestResult<String> {
     for _ in 0..2400 {
-        if let Some(raw) = fs::read_to_string(path)
-            .ok()
-            .filter(|s| serde_json::from_str::<serde_json::Value>(s).is_ok())
-        {
+        let ok = fs::read_to_string(path).ok();
+        if let Some(raw) = ok.filter(|s| serde_json::from_str::<serde_json::Value>(s).is_ok()) {
             return Ok(raw);
         }
         std::thread::sleep(POLL);

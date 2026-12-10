@@ -24,10 +24,13 @@ fn a_start_its_caller_abandoned_is_still_stopped_by_the_drain() -> TestResult {
                 embed::start(EmbedMode::Profile { root }, READY)
             }));
             let poll = std::future::poll_fn(|cx| Poll::Ready(start.as_mut().poll(cx).is_pending()));
-            assert!(rt.block_on(poll));
+            assert!(
+                rt.block_on(poll),
+                "the start answered before it was abandoned"
+            );
             drop((start, rt));
             release.send(())?;
-            assert_eq!(hosts.drain()?, 1);
+            assert_eq!(hosts.drain()?, 1, "the abandoned host was never stopped");
             embed::start(EmbedMode::Profile { root: profile }, READY)?.shutdown(STOP_ALLOWANCE)?;
             Ok(())
         },
@@ -64,7 +67,7 @@ fn scenario(test: &str, body: fn(&Path) -> TestResult) -> TestResult {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         output.status.success(),
-        "{stdout}\n{}",
+        "scenario failed:\n{stdout}\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(stdout.contains("1 passed"), "{stdout}");

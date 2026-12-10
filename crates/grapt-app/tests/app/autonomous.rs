@@ -15,8 +15,8 @@ struct AutoFixture {
 #[test]
 fn file_attachments_and_schema_reach_the_provider() -> TestResult {
     let fx: AutoFixture = serde_json::from_str(include_str!("autonomous_replies.json"))?;
-    let rt = runtime()?;
     let script = ["stop", "stop", "length", "length"].map(|n| fx.replies[n].clone());
+    let rt = runtime()?;
     let ep = rt.block_on(Endpoint::bind(script, fx.replies["stop"].clone()))?;
     let s = Scratch::new()?;
     let p = wire_profile(
@@ -54,7 +54,7 @@ fn file_attachments_and_schema_reach_the_provider() -> TestResult {
     let (st, out, err) = run("Budget probe", &["--max-budget-usd", "0.006", "--jsonl"])?;
     assert!(!st.success(), "{err}");
     let last: Value = serde_json::from_str(out.lines().next_back().ok_or("budget")?)?;
-    assert_eq!(last["type"], "budget_exceeded");
+    assert_eq!(last["type"], "budget_exceeded", "{err}");
     expect_in(&err, "$0.0088");
     let reqs: Vec<_> = ep.requests.try_iter().collect();
     assert_eq!(reqs.len(), 4, "an invalid input reached the provider");
