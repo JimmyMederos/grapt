@@ -310,7 +310,9 @@ impl Drop for Reads {
 }
 
 /// The worker: take the command, or else the next filled request slot, send
-/// it, and leave the answer in its answer slot.
+/// it, and leave the answer in its answer slot. A periodic read's answer is
+/// refused here if its attachment was revoked meanwhile; a command's is left
+/// to its caller, which fences it to the attachment it was sent on.
 fn work(shared: &Shared, wake: &SyncSender<()>) {
     loop {
         let (index, (peer, request)) = {
@@ -332,7 +334,10 @@ fn work(shared: &Shared, wake: &SyncSender<()>) {
                 slots = shared.1.wait(slots).unwrap_or_else(PoisonError::into_inner);
             }
         };
-        let answer = peer.call(&request);
+        let answer = match index {
+            Some(_) => peer.call(&request),
+            None => peer.send(&request),
+        };
         let mut slots = lock(shared);
         match index {
             Some(index) => slots.answers[index] = Some(answer),

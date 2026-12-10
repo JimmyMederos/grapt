@@ -26,6 +26,8 @@ pub fn select_view(
         });
     }
     ui.views.pending = Some(selection);
+    // A checkpoint's follow-up hint belongs to the Session it ran in.
+    ui.checkpoint_next = None;
     let agent = ui.agents.iter().find(|a| a.row.id == id).cloned();
     ui.session_update(
         Some(id.clone()),

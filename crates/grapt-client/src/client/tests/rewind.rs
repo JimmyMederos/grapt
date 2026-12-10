@@ -54,6 +54,11 @@ impl Connection for LostRewind {
 }
 
 fn fixture(lose: usize) -> Client<LostRewind> {
+    fixture_reopening(lose, "reopen this")
+}
+
+/// As `fixture`, with `latest` as the prompt a rewind of one reopens.
+fn fixture_reopening(lose: usize, latest: &str) -> Client<LostRewind> {
     let mut client = Client::new(
         LostRewind {
             inner: ContractDouble::new(),
@@ -77,7 +82,7 @@ fn fixture(lose: usize) -> Client<LostRewind> {
         .pump()
         .unwrap_or_else(|error| panic!("first response: {error}"));
     client
-        .submit_prompt("reopen this")
+        .submit_prompt(latest)
         .unwrap_or_else(|error| panic!("second prompt: {error}"));
     client
         .pump()
@@ -377,4 +382,24 @@ fn a_shown_prompt_rewind_cuts_only_the_prompt_it_showed() {
         Ok(Done::Rewound(prompt)) if prompt == "reopen this"
     ));
     assert_eq!(client.connection.commits.len(), 1);
+}
+
+/// The shown prompt is compared as raw UTF-8: tabs, escapes and control
+/// characters that a row displays differently still match their prompt.
+#[test]
+fn a_shown_prompt_with_control_characters_still_matches_its_prompt() {
+    let raw = "tab\there \u{1b}[31mred\u{7}";
+    for (text, whole) in [(raw, true), ("tab\the", false)] {
+        let mut client = fixture_reopening(0, raw);
+        let shown = ShownPrompt {
+            text: text.into(),
+            whole,
+        };
+        let first = client.prepare_rewind(1, Some(shown));
+        assert!(
+            matches!(run_steps(&mut client, first), Ok(Done::Rewound(prompt)) if prompt == raw),
+            "{text:?} was refused"
+        );
+        assert_eq!(client.connection.commits.len(), 1);
+    }
 }

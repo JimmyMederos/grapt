@@ -252,3 +252,18 @@ fn kss_picker_management_requires_confirmation_and_keeps_the_draft_on_refusal(
     assert_eq!(crate::draft(&ui), "human draft");
     Ok(())
 }
+
+/// A checkpoint's follow-up hint belongs to the Session it ran in: switching
+/// drops it, so a rewind settling in the next Session never shows it.
+#[test]
+fn a_session_switch_drops_a_pending_checkpoint_hint() -> Result<(), Box<dyn std::error::Error>> {
+    let (backend, commands, _) = backend();
+    let mut ui = Ui::new(false);
+    ui.agents = agents()?.into_iter().take(2).collect();
+    ui.checkpoint_next = Some("Conversation rewound. Run /undo to review.");
+    let second = ui.agents[1].row.id.clone();
+    crate::ui_ops::views::select_view(&mut ui, &backend, second)?;
+    assert!(matches!(commands.try_recv()?, Command::Select(_)));
+    assert!(ui.checkpoint_next.is_none());
+    Ok(())
+}
