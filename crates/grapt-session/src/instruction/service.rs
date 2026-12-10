@@ -284,6 +284,16 @@ impl InstructionService {
     /// the journal is read once. A move or rewind clears the Session's
     /// instructions but not what it began with, so a cleared Session answers
     /// from the values it last held.
+    /// Read what `session` currently records for `key` without mutating the journal.
+    pub fn recorded_value(
+        store: &EventStore,
+        session: &SessionId,
+        key: &InstructionKey,
+    ) -> Result<RecordedValue, InstructionError> {
+        let fold = fold_history(store.connection(), session)?;
+        recorded_in(store.connection(), &fold, key)
+    }
+
     pub fn refresh_recorded<E: From<InstructionError>>(
         store: &mut EventStore,
         session: &SessionId,

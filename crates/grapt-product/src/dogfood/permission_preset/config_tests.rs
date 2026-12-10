@@ -22,6 +22,7 @@ pub(super) fn policy(documents: &[CatalogDocument], agent: &str) -> Result<Resol
         configured: config::layers(documents, agent)?,
         agent_tools: Vec::new(),
         agent_roots: Default::default(),
+        memory_read_only: false,
         ceilings: Vec::new(),
     })
 }
@@ -357,5 +358,61 @@ fn sec03_a_configured_deny_is_stricter_than_the_authority_file_ask() -> Result<(
         decide(&policy, "fs.modify", "/repo/service.conf"),
         Effect::Deny
     );
+    Ok(())
+}
+
+#[test]
+fn read_only_and_plan_agents_deny_memory_write_while_author_asks() -> Result<(), String> {
+    let tmp = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let service = tmp.path().join("service");
+    let workspace = tmp.path().join("workspace");
+    std::fs::create_dir_all(&service).map_err(|error| error.to_string())?;
+    std::fs::create_dir_all(&workspace).map_err(|error| error.to_string())?;
+    let ws_str = workspace
+        .to_str()
+        .ok_or_else(|| "workspace path is not UTF-8".to_owned())?;
+    let placement =
+        grapt_types::LocationRef::new(ws_str, None).map_err(|error| error.to_string())?;
+    let project = grapt_types::ProjectId::new("proj_mem").ok_or("project id")?;
+    let make_record = |agent: &str, preset: &str| -> Result<grapt_session::SessionRecord, String> {
+        let session = "ses_mem_policy"
+            .parse()
+            .map_err(|error: grapt_types::IdError| error.to_string())?;
+        Ok(grapt_session::SessionRecord {
+            session,
+            project: project.clone(),
+            placement: placement.clone(),
+            parent: None,
+            title: "memory policy".to_owned(),
+            slug: None,
+            agent: Some(agent.to_owned()),
+            model: None,
+            preset: Some(preset.to_owned()),
+            workspace: None,
+            launch: None,
+            created_ms: 1,
+        })
+    };
+
+    let default_author = resolve(&service, &make_record("default", "author")?)?;
+    assert_eq!(
+        decide(&default_author, "memory.read", "MEMORY"),
+        Effect::Allow
+    );
+    assert_eq!(
+        decide(&default_author, "memory.write", "MEMORY"),
+        Effect::Ask
+    );
+    assert!(!default_author.denies_memory_write());
+
+    for agent in ["explorer", "reviewer", "plan"] {
+        let ro_author = resolve(&service, &make_record(agent, "author")?)?;
+        assert_eq!(decide(&ro_author, "memory.read", "MEMORY"), Effect::Allow);
+        assert_eq!(decide(&ro_author, "memory.write", "MEMORY"), Effect::Deny);
+        assert!(ro_author.denies_memory_write());
+
+        let ro_bypass = resolve(&service, &make_record(agent, "bypass")?)?;
+        assert!(ro_bypass.denies_memory_write());
+    }
     Ok(())
 }

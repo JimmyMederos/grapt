@@ -1,13 +1,12 @@
-//! Bounded case-insensitive recall across workspace memory files and persisted
-//! workspace-scoped sessions.
+//! Bounded case-insensitive recall across workspace-scoped persisted root sessions.
 
 use std::path::Path;
 
 use grapt_store::artifact::{ArtifactStore, ReadBudget};
 use grapt_store::EventStore;
 use grapt_types::memory::{
-    extract_snippet, validate_query, workspace_canonical_key, MAX_SEARCH_HITS,
-    MAX_SEARCH_OUTPUT_BYTES, MAX_SNIPPET_BYTES,
+    extract_snippet, strip_windows_verbatim_prefix, validate_query, workspace_canonical_key,
+    MAX_SEARCH_HITS, MAX_SEARCH_OUTPUT_BYTES, MAX_SNIPPET_BYTES,
 };
 use grapt_types::{ArtifactRef, ContentKind, LocationRef, SessionId};
 
@@ -17,40 +16,72 @@ use crate::{
 };
 
 use super::{
-    MemoryError, MemoryName, MemorySearchHit, MemorySearchResult, MemorySearchSource, MemoryStore,
+    SessionRecallBudget, SessionRecallError, SessionRecallHit, SessionRecallResult,
+    SessionRecallSource,
 };
 
 const MAX_RECALL_SESSIONS: usize = 32;
-const MAX_USER_ROWS_PER_SESSION: i64 = 64;
+const MAX_USER_ROWS_PER_SESSION: usize = 64;
 const MAX_ASSISTANT_MESSAGES_PER_SESSION: usize = 32;
 const MAX_TEXT_SCAN_BYTES: usize = 32 * 1024;
+const MAX_TOTAL_ARTIFACTS: usize = 64;
+const MAX_TOTAL_ARTIFACT_BYTES: usize = 512 * 1024;
 const MAX_HISTORY_FOLD_ROWS: usize = 512;
 const MAX_HISTORY_FOLD_BYTES: usize = 1_048_576;
-const ENVELOPE_OVERHEAD_BYTES: usize = 128;
+const ENVELOPE_OVERHEAD_BYTES: usize = 160;
 
-struct SearchAccumulator {
-    query: String,
-    hits: Vec<MemorySearchHit>,
+struct SearchAccumulator<'a> {
+    hits: Vec<SessionRecallHit>,
+    total_hits: usize,
     bytes_used: usize,
     truncated: bool,
+    skipped_sources: usize,
+    artifacts_read: usize,
+    artifact_bytes_read: usize,
+    deadline_exceeded: &'a dyn Fn() -> bool,
 }
 
-impl SearchAccumulator {
-    fn new(query: &str) -> Self {
+impl<'a> SearchAccumulator<'a> {
+    fn new(query: &str, budget: SessionRecallBudget<'a>) -> Self {
+        let initial_bytes = if budget.initial_bytes > 0 {
+            budget.initial_bytes
+        } else {
+            let encoded_query = serde_json::to_vec(query)
+                .map_or_else(|_| query.len().saturating_mul(6), |buf| buf.len());
+            ENVELOPE_OVERHEAD_BYTES.saturating_add(encoded_query)
+        };
         Self {
-            query: query.to_owned(),
             hits: Vec::new(),
-            bytes_used: ENVELOPE_OVERHEAD_BYTES.saturating_add(query.len()),
-            truncated: false,
+            total_hits: budget.initial_hits,
+            bytes_used: initial_bytes,
+            truncated: budget.initial_hits >= MAX_SEARCH_HITS
+                || initial_bytes >= MAX_SEARCH_OUTPUT_BYTES,
+            skipped_sources: 0,
+            artifacts_read: 0,
+            artifact_bytes_read: 0,
+            deadline_exceeded: budget.deadline_exceeded,
         }
     }
 
-    fn is_full(&self) -> bool {
-        self.truncated
+    fn is_output_full(&self) -> bool {
+        self.total_hits >= MAX_SEARCH_HITS || self.bytes_used >= MAX_SEARCH_OUTPUT_BYTES
     }
 
-    fn push(&mut self, hit: MemorySearchHit) -> bool {
-        if self.hits.len() >= MAX_SEARCH_HITS {
+    fn check_deadline(&mut self) -> bool {
+        if (self.deadline_exceeded)() {
+            self.mark_skipped();
+            return true;
+        }
+        false
+    }
+
+    fn mark_skipped(&mut self) {
+        self.truncated = true;
+        self.skipped_sources = self.skipped_sources.saturating_add(1);
+    }
+
+    fn push(&mut self, hit: SessionRecallHit) -> bool {
+        if self.total_hits >= MAX_SEARCH_HITS {
             self.truncated = true;
             return false;
         }
@@ -60,42 +91,51 @@ impl SearchAccumulator {
             return false;
         }
         self.bytes_used = self.bytes_used.saturating_add(encoded);
+        self.total_hits = self.total_hits.saturating_add(1);
         self.hits.push(hit);
         true
     }
 
-    fn finish(self) -> MemorySearchResult {
-        MemorySearchResult {
-            query: self.query,
+    fn can_read_artifact(&mut self, length: u64) -> bool {
+        if self.check_deadline() {
+            return false;
+        }
+        let Ok(len) = usize::try_from(length) else {
+            self.mark_skipped();
+            return false;
+        };
+        if len > MAX_TEXT_SCAN_BYTES
+            || self.artifacts_read >= MAX_TOTAL_ARTIFACTS
+            || self.artifact_bytes_read.saturating_add(len) > MAX_TOTAL_ARTIFACT_BYTES
+        {
+            self.mark_skipped();
+            return false;
+        }
+        self.artifacts_read = self.artifacts_read.saturating_add(1);
+        self.artifact_bytes_read = self.artifact_bytes_read.saturating_add(len);
+        true
+    }
+
+    fn finish(self) -> SessionRecallResult {
+        SessionRecallResult {
             truncated: self.truncated,
+            skipped_sources: self.skipped_sources,
             hits: self.hits,
         }
     }
 }
 
-#[cfg(test)]
-pub(super) fn search_memories(
-    memory: &MemoryStore,
-    raw_query: &str,
-) -> Result<MemorySearchResult, MemoryError> {
-    let query = validate_query(raw_query).ok_or(MemoryError::InvalidQuery)?;
-    let mut acc = SearchAccumulator::new(query);
-    collect_memory_hits(memory, query, &mut acc)?;
-    Ok(acc.finish())
-}
-
-pub(super) fn search_with_sessions(
-    memory: &MemoryStore,
+pub(super) fn search_sessions(
     event_store: &mut EventStore,
     artifacts: &impl ArtifactStore,
     workspace_root: &Path,
     raw_query: &str,
     exclude_session: Option<&SessionId>,
-) -> Result<MemorySearchResult, MemoryError> {
-    let query = validate_query(raw_query).ok_or(MemoryError::InvalidQuery)?;
-    let mut acc = SearchAccumulator::new(query);
-    collect_memory_hits(memory, query, &mut acc)?;
-    if !acc.is_full() {
+    budget: SessionRecallBudget<'_>,
+) -> Result<SessionRecallResult, SessionRecallError> {
+    let query = validate_query(raw_query).ok_or(SessionRecallError::InvalidQuery)?;
+    let mut acc = SearchAccumulator::new(query, budget);
+    if !acc.is_output_full() {
         collect_session_hits(
             event_store,
             artifacts,
@@ -108,78 +148,48 @@ pub(super) fn search_with_sessions(
     Ok(acc.finish())
 }
 
-fn collect_memory_hits(
-    memory: &MemoryStore,
-    query: &str,
-    acc: &mut SearchAccumulator,
-) -> Result<(), MemoryError> {
-    let entries = memory.list()?;
-    let lowered = query.to_lowercase();
-    for entry in entries {
-        if acc.is_full() {
-            break;
-        }
-        let name = MemoryName::parse(&entry.name)?;
-        let Some(file) = memory.read(&name)? else {
-            continue;
-        };
-        let snippet = extract_snippet(&file.content, query, MAX_SNIPPET_BYTES).or_else(|| {
-            file.name
-                .to_lowercase()
-                .contains(&lowered)
-                .then(|| first_line_preview(&file.content))
-        });
-        if let Some(snippet) = snippet {
-            let hit = MemorySearchHit {
-                source: MemorySearchSource::Memory,
-                name: Some(file.name),
-                session_id: None,
-                timestamp_ms: file.updated_ms,
-                snippet,
-            };
-            if !acc.push(hit) {
-                break;
-            }
-        }
-    }
-    Ok(())
-}
-
 fn collect_session_hits(
     event_store: &mut EventStore,
     artifacts: &impl ArtifactStore,
     workspace_root: &Path,
     query: &str,
     exclude_session: Option<&SessionId>,
-    acc: &mut SearchAccumulator,
-) -> Result<(), MemoryError> {
+    acc: &mut SearchAccumulator<'_>,
+) -> Result<(), SessionRecallError> {
     if !has_table(event_store.connection(), "session_list_projection")? {
         return Ok(());
     }
-    let canonical = std::fs::canonicalize(workspace_root).map_err(MemoryError::WorkspaceRoot)?;
-    let canonical_str = canonical.to_str().ok_or(MemoryError::WorkspacePathUtf8)?;
+    let canonical =
+        std::fs::canonicalize(workspace_root).map_err(SessionRecallError::WorkspaceRoot)?;
+    let canonical_str = canonical
+        .to_str()
+        .ok_or(SessionRecallError::WorkspacePathUtf8)?;
     let expected_key = workspace_canonical_key(canonical_str);
-    let location = LocationRef::new(canonical_str, None)
-        .map_err(|error| MemoryError::SessionRecall(error.to_string()))?;
+    let location_dir = strip_windows_verbatim_prefix(canonical_str);
+    let location = LocationRef::new(location_dir.as_ref(), None)?;
     let criteria = SessionListCriteria::new(
         SessionListScope::Directory(location),
         None,
         None,
-        ParentFilter::Any,
+        ParentFilter::Root,
         SessionListOrder::Descending,
         SessionListDirection::Next,
         None,
-        MAX_RECALL_SESSIONS,
+        MAX_RECALL_SESSIONS + 1,
         SessionListLimits::production(),
-    )
-    .map_err(|error| MemoryError::SessionRecall(error.to_string()))?;
+    )?;
 
-    let page = SessionListStore::over(event_store)
-        .list(&criteria)
-        .map_err(|error| MemoryError::SessionRecall(error.to_string()))?;
+    let page = SessionListStore::over(event_store).list(&criteria)?;
+    if page.continue_after().is_some() || page.items().len() > MAX_RECALL_SESSIONS {
+        acc.mark_skipped();
+    }
+    if !page.degraded().is_empty() {
+        acc.truncated = true;
+        acc.skipped_sources = acc.skipped_sources.saturating_add(page.degraded().len());
+    }
 
-    for item in page.items() {
-        if acc.is_full() {
+    for item in page.items().iter().take(MAX_RECALL_SESSIONS) {
+        if acc.is_output_full() || acc.check_deadline() {
             break;
         }
         if workspace_canonical_key(&item.directory) != expected_key {
@@ -191,10 +201,9 @@ fn collect_session_hits(
         }
         let updated_ms = u64::try_from(item.key.updated_ms().value()).unwrap_or(0);
         if let Some(snippet) = extract_snippet(&item.title, query, MAX_SNIPPET_BYTES) {
-            if !acc.push(MemorySearchHit {
-                source: MemorySearchSource::SessionTitle,
-                name: None,
-                session_id: Some(session_id.as_str().to_owned()),
+            if !acc.push(SessionRecallHit {
+                source: SessionRecallSource::SessionTitle,
+                session_id: session_id.as_str().to_owned(),
                 timestamp_ms: updated_ms,
                 snippet,
             }) {
@@ -202,7 +211,7 @@ fn collect_session_hits(
             }
         }
         search_session_users(event_store, session_id, updated_ms, query, acc)?;
-        if acc.is_full() {
+        if acc.is_output_full() || acc.check_deadline() {
             break;
         }
         search_session_assistants(event_store, artifacts, session_id, updated_ms, query, acc);
@@ -215,41 +224,52 @@ fn search_session_users(
     session_id: &SessionId,
     updated_ms: u64,
     query: &str,
-    acc: &mut SearchAccumulator,
-) -> Result<(), MemoryError> {
+    acc: &mut SearchAccumulator<'_>,
+) -> Result<(), SessionRecallError> {
     let conn = event_store.connection();
     if !has_table(conn, "session_message")? {
         return Ok(());
     }
-    let visible = grapt_store::history_visibility::HistoryVisibility::read(conn, session_id)
-        .map_err(|error| MemoryError::SessionRecall(error.to_string()))?
-        .sql("seq");
+    let visible =
+        grapt_store::history_visibility::HistoryVisibility::read(conn, session_id)?.sql("seq");
     let max_bytes = i64::try_from(MAX_TEXT_SCAN_BYTES).unwrap_or(32_768);
+    let row_cap = i64::try_from(MAX_USER_ROWS_PER_SESSION + 1).unwrap_or(65);
     let sql = format!(
-        "SELECT text FROM session_message
+        "SELECT CASE WHEN octet_length(text) <= ?2 THEN text ELSE NULL END,
+                octet_length(text) > ?2 AS oversized
+         FROM session_message
          WHERE session_id = ?1 AND type = 'user' AND {visible}
            AND text IS NOT NULL
-           AND length(CAST(text AS BLOB)) <= ?2
          ORDER BY seq DESC LIMIT ?3"
     );
-    let mut stmt = conn
-        .prepare(&sql)
-        .map_err(|error| MemoryError::SessionRecall(error.to_string()))?;
-    let rows = stmt
-        .query_map(
-            (session_id.as_str(), max_bytes, MAX_USER_ROWS_PER_SESSION),
-            |row| row.get::<_, String>(0),
-        )
-        .map_err(|error| MemoryError::SessionRecall(error.to_string()))?;
-    for row in rows {
-        let Ok(text) = row else {
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map((session_id.as_str(), max_bytes, row_cap), |row| {
+        Ok((row.get::<_, Option<String>>(0)?, row.get::<_, i64>(1)?))
+    })?;
+    for (seen, row) in rows.enumerate() {
+        if acc.check_deadline() {
+            break;
+        }
+        if seen >= MAX_USER_ROWS_PER_SESSION {
+            acc.mark_skipped();
+            break;
+        }
+        let Ok((maybe_text, oversized)) = row else {
+            acc.mark_skipped();
+            continue;
+        };
+        if oversized != 0 {
+            acc.mark_skipped();
+            continue;
+        }
+        let Some(text) = maybe_text else {
+            acc.mark_skipped();
             continue;
         };
         if let Some(snippet) = extract_snippet(&text, query, MAX_SNIPPET_BYTES) {
-            let hit = MemorySearchHit {
-                source: MemorySearchSource::SessionUser,
-                name: None,
-                session_id: Some(session_id.as_str().to_owned()),
+            let hit = SessionRecallHit {
+                source: SessionRecallSource::SessionUser,
+                session_id: session_id.as_str().to_owned(),
                 timestamp_ms: updated_ms,
                 snippet,
             };
@@ -267,24 +287,29 @@ fn search_session_assistants(
     session_id: &SessionId,
     fallback_ms: u64,
     query: &str,
-    acc: &mut SearchAccumulator,
+    acc: &mut SearchAccumulator<'_>,
 ) {
     let Ok(history) = SessionHistoryStore::over(event_store).fold_bounded(
         session_id,
         MAX_HISTORY_FOLD_ROWS,
         MAX_HISTORY_FOLD_BYTES,
     ) else {
+        acc.mark_skipped();
         return;
     };
     let Ok(messages) = history.messages() else {
+        acc.mark_skipped();
         return;
     };
+    if messages.len() > MAX_ASSISTANT_MESSAGES_PER_SESSION {
+        acc.mark_skipped();
+    }
     for message in messages
         .iter()
         .rev()
         .take(MAX_ASSISTANT_MESSAGES_PER_SESSION)
     {
-        if acc.is_full() {
+        if acc.is_output_full() || acc.check_deadline() {
             break;
         }
         let Some(content) = &message.content else {
@@ -295,20 +320,24 @@ fn search_session_assistants(
             .and_then(|ms| u64::try_from(ms).ok())
             .unwrap_or(fallback_ms);
         for held in content.items() {
-            if acc.is_full() {
+            if acc.is_output_full() {
                 break;
             }
             if !matches!(held.item.kind(), ContentKind::Text) {
                 continue;
             }
-            let Some(text) = read_artifact_snippet_source(artifacts, held.item.payload()) else {
+            let reference = held.item.payload();
+            if !acc.can_read_artifact(reference.length()) {
+                continue;
+            }
+            let Some(text) = read_artifact_snippet_source(artifacts, reference) else {
+                acc.mark_skipped();
                 continue;
             };
             if let Some(snippet) = extract_snippet(&text, query, MAX_SNIPPET_BYTES) {
-                if !acc.push(MemorySearchHit {
-                    source: MemorySearchSource::SessionAssistant,
-                    name: None,
-                    session_id: Some(session_id.as_str().to_owned()),
+                if !acc.push(SessionRecallHit {
+                    source: SessionRecallSource::SessionAssistant,
+                    session_id: session_id.as_str().to_owned(),
                     timestamp_ms,
                     snippet,
                 }) {
@@ -344,7 +373,7 @@ fn read_artifact_snippet_source(
     String::from_utf8(bytes).ok()
 }
 
-fn has_table(conn: &rusqlite::Connection, table: &str) -> Result<bool, MemoryError> {
+fn has_table(conn: &rusqlite::Connection, table: &str) -> Result<bool, SessionRecallError> {
     let found: Option<String> = conn
         .query_row(
             "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?1",
@@ -354,22 +383,9 @@ fn has_table(conn: &rusqlite::Connection, table: &str) -> Result<bool, MemoryErr
         .map_or_else(
             |error| match error {
                 rusqlite::Error::QueryReturnedNoRows => Ok(None),
-                other => Err(MemoryError::SessionRecall(other.to_string())),
+                other => Err(SessionRecallError::Sqlite(other)),
             },
             |name| Ok(Some(name)),
         )?;
     Ok(found.is_some())
-}
-
-fn first_line_preview(content: &str) -> String {
-    let first = content
-        .lines()
-        .find(|line| !line.trim().is_empty())
-        .unwrap_or("")
-        .trim();
-    let mut end = first.len().min(MAX_SNIPPET_BYTES);
-    while end > 0 && !first.is_char_boundary(end) {
-        end -= 1;
-    }
-    first[..end].to_owned()
 }

@@ -271,7 +271,7 @@ fn argument_error(message: &'static str) -> TerminalArgumentError {
 
 /// Select a candidate, not authority to use it. Repository defaults must pass
 /// the content-bound trust check before any account input or process is opened.
-fn default_profile(
+pub(crate) fn default_profile(
     repository: &Path,
     user_profile: Option<PathBuf>,
 ) -> Result<(PathBuf, ProfileSource), TerminalArgumentError> {

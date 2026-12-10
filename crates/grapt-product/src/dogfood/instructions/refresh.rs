@@ -7,8 +7,8 @@ pub(super) struct InstructionRefresh {
     pub(super) session: SessionId,
     pub(super) ambient: SourceObservation,
     pub(super) skill_guidance: SourceObservation,
-    pub(super) project_memory: Option<String>,
-    pub(super) notices: [Option<String>; 3],
+    pub(super) project_memory: ProjectMemoryLoad,
+    pub(super) notices: [Option<String>; 2],
     pub(super) catalog: Vec<SourceObservation>,
     pub(super) catalog_failed: bool,
     pub(super) environment: String,
@@ -48,25 +48,21 @@ impl InstructionRefresh {
             .map_err(|error| error.to_string())?;
         let date = date.ok_or("injected clock is outside the supported calendar")?;
         let memory_key = key("core/project-memory")?;
-        let mut recorded_keys = BuiltinEpoch::keys()?;
+        let builtin_keys = BuiltinEpoch::keys()?;
+        let builtin_len = builtin_keys.len();
+        let mut recorded_keys = builtin_keys;
         recorded_keys.push(memory_key.clone());
+        let (memory_content, memory_unavailable) = match project_memory {
+            ProjectMemoryLoad::Loaded(content) => (content, None),
+            ProjectMemoryLoad::Unavailable(reason) => (None, Some(reason)),
+        };
         let refreshed =
             InstructionService::refresh_recorded(store, &session, &recorded_keys, |recorded| {
                 Ok::<_, RefreshError>(RefreshInput {
                     event,
                     session: session.clone(),
                     created_ms: now,
-                    required: vec![
-                        key("core/base")?,
-                        key("core/environment")?,
-                        key("core/date")?,
-                        key("core/instructions")?,
-                        key("session/id")?,
-                        // core/skill-guidance is observed but not required: a
-                        // skill catalog that cannot be read must not stop a new
-                        // Session from starting, only withhold its guidance.
-                        entries_key.clone(),
-                    ],
+                    required: required_keys(&entries_key)?,
                     observations: {
                         let mut observations = vec![
                             SourceObservation::Available {
@@ -92,12 +88,14 @@ impl InstructionRefresh {
                             },
                             skill_guidance,
                         ];
-                        let epoch_recorded = recorded.get(..2).unwrap_or(recorded);
+                        let epoch_recorded = recorded.get(..builtin_len).unwrap_or(recorded);
                         observations
                             .extend(BuiltinEpoch::from_recorded(epoch_recorded).observations()?);
-                        if let Some(obs) =
-                            project_memory_observation(recorded.get(2), memory_key, project_memory)
-                        {
+                        if let Some(obs) = project_memory_observation(
+                            recorded.get(builtin_len),
+                            memory_key,
+                            memory_content,
+                        ) {
                             observations.push(obs);
                         }
                         observations.extend(catalog);
@@ -109,9 +107,11 @@ impl InstructionRefresh {
             .map_err(RefreshError::history)?
             .ok_or("effective instructions have no durable baseline")?;
         warn_skipped(&history.skipped);
-        let mut prepared = epoch::prepare(history, notices)?;
+        let memory_notice = project_memory_notice(memory_unavailable, refreshed.1.get(builtin_len));
+        let [ambient_notice, skill_notice] = notices;
+        let mut prepared = epoch::prepare(history, [ambient_notice, skill_notice, memory_notice])?;
         prepared.tools.epoch =
-            BuiltinEpoch::from_recorded(refreshed.1.get(..2).unwrap_or(&refreshed.1));
+            BuiltinEpoch::from_recorded(refreshed.1.get(..builtin_len).unwrap_or(&refreshed.1));
         prepared.standalone_child_context = standalone_child_context(store, &session)?;
         if catalog_failed {
             prepared.notices.push(CodexInputItem::Message(InputMessage {
@@ -203,6 +203,29 @@ fn project_memory_observation(
                 value: InstructionValue::Text(existing.clone()),
             })
         }
+        _ => None,
+    }
+}
+
+fn required_keys(entries_key: &InstructionKey) -> Result<Vec<InstructionKey>, RefreshError> {
+    Ok(vec![
+        key("core/base")?,
+        key("core/environment")?,
+        key("core/date")?,
+        key("core/instructions")?,
+        key("session/id")?,
+        entries_key.clone(),
+    ])
+}
+
+fn project_memory_notice(
+    unavailable: Option<String>,
+    recorded: Option<&grapt_session::instruction::RecordedValue>,
+) -> Option<String> {
+    match (unavailable, recorded) {
+        (Some(reason), Some(grapt_session::instruction::RecordedValue::Never)) => Some(format!(
+            "Project memory MEMORY.md could not be loaded: {reason}"
+        )),
         _ => None,
     }
 }

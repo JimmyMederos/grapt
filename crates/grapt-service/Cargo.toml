@@ -27,6 +27,7 @@ path = "tests/compile_fail.rs"
 grapt-types = { path = "../grapt-types" }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "net", "time"] }
 
@@ -55,6 +56,7 @@ regex-lite = { workspace = true }
 # R4D-2C: rollback-after-commit is forbidden by ownership, so its witness must
 # be a compile failure. `trybuild` is already resolved elsewhere in the
 # workspace; the controller itself needs no external locking dependency.
+tempfile = { workspace = true }
 trybuild = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "time"] }
 

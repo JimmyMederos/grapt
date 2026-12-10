@@ -1,10 +1,14 @@
 //! Built-in `memory` tool: bounded per-workspace memory and cross-session recall.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
+use grapt_service::memory::{
+    MemoryError, MemoryName, MemorySearchHit, MemorySearchSource, MemoryStore, MAX_FILE_BYTES,
+    MAX_INDEX_LINES, MAX_QUERY_BYTES,
+};
 use grapt_session::memory::{
-    search_with_sessions, MemoryError, MemoryName, MemoryStore, MAX_FILE_BYTES, MAX_INDEX_LINES,
-    MAX_QUERY_BYTES,
+    search_sessions, SessionRecallBudget, SessionRecallError, SessionRecallSource,
 };
 use grapt_types::memory::validate_query;
 use serde::Deserialize;
@@ -14,6 +18,7 @@ use super::*;
 
 pub(super) const TOOL: &str = "memory";
 pub(super) const DESCRIPTION: &str = "Project memory outside the repo and workspace session recall. Actions: list, read, write, delete, search.";
+const RECALL_TIME_BUDGET: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -98,6 +103,8 @@ pub(super) enum MemoryToolError {
     Snapshot(String),
     #[error("{0}")]
     Store(#[from] MemoryError),
+    #[error("{0}")]
+    SessionRecall(#[from] SessionRecallError),
     #[error("memory task failed: {0}")]
     Join(#[source] tokio::task::JoinError),
     #[error("memory output encoding failed: {0}")]
@@ -272,30 +279,76 @@ fn run_blocking(
                 "deleted": deleted,
             })
         }
-        Request::Search(query) => {
-            let app = seam
-                .get()
-                .and_then(std::sync::Weak::upgrade)
-                .ok_or(MemoryToolError::ApplicationUnavailable)?;
-            let workspace_dir = workspace_root.to_path_buf();
-            let current = session.clone();
-            let result = app.read_blocking(
-                move |read| {
-                    let mut inbox = read.inbox();
-                    search_with_sessions(
-                        &store,
-                        inbox.store_mut(),
-                        read.app().executor.artifacts(),
-                        &workspace_dir,
-                        &query,
-                        Some(&current),
-                    )
-                    .map_err(MemoryToolError::from)
-                },
-                MemoryToolError::Snapshot,
-            )?;
-            serde_json::to_value(result).map_err(MemoryToolError::Encode)?
-        }
+        Request::Search(query) => run_search(&store, workspace_root, seam, session, query)?,
     };
     serde_json::to_vec(&value).map_err(MemoryToolError::Encode)
+}
+
+fn run_search(
+    store: &MemoryStore,
+    workspace_root: &Path,
+    seam: &crate::dogfood::subagent::ChildSeam,
+    session: &SessionId,
+    query: String,
+) -> Result<serde_json::Value, MemoryToolError> {
+    // Run filesystem memory reads BEFORE acquiring a SQLite reader slot.
+    let started = tokio::time::Instant::now();
+    let mem = store.search(&query)?;
+    let mut hits = mem.hits;
+    let mut truncated = mem.truncated;
+    let mut skipped_sources = mem.skipped_sources;
+
+    if !truncated {
+        let app = seam
+            .get()
+            .and_then(std::sync::Weak::upgrade)
+            .ok_or(MemoryToolError::ApplicationUnavailable)?;
+        let workspace_dir = workspace_root.to_path_buf();
+        let current = session.clone();
+        let query_for_sessions = query.clone();
+        let initial_hits = hits.len();
+        let initial_bytes = mem.bytes_used;
+        let sess = app.read_blocking(
+            move |read| {
+                let mut inbox = read.inbox();
+                let deadline = || started.elapsed() >= RECALL_TIME_BUDGET;
+                search_sessions(
+                    inbox.store_mut(),
+                    read.app().executor.artifacts(),
+                    &workspace_dir,
+                    &query_for_sessions,
+                    Some(&current),
+                    SessionRecallBudget {
+                        initial_hits,
+                        initial_bytes,
+                        deadline_exceeded: &deadline,
+                    },
+                )
+                .map_err(MemoryToolError::from)
+            },
+            MemoryToolError::Snapshot,
+        )?;
+        for hit in sess.hits {
+            hits.push(MemorySearchHit {
+                source: match hit.source {
+                    SessionRecallSource::SessionTitle => MemorySearchSource::SessionTitle,
+                    SessionRecallSource::SessionUser => MemorySearchSource::SessionUser,
+                    SessionRecallSource::SessionAssistant => MemorySearchSource::SessionAssistant,
+                },
+                name: None,
+                session_id: Some(hit.session_id),
+                timestamp_ms: hit.timestamp_ms,
+                snippet: hit.snippet,
+            });
+        }
+        truncated |= sess.truncated;
+        skipped_sources = skipped_sources.saturating_add(sess.skipped_sources);
+    }
+
+    Ok(json!({
+        "query": query,
+        "truncated": truncated,
+        "skipped_sources": skipped_sources,
+        "hits": hits,
+    }))
 }

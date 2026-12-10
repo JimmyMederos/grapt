@@ -31,6 +31,7 @@ pub(super) struct ResolvedPolicy {
     configured: Vec<config::ConfiguredLayer>,
     agent_tools: Vec<std::collections::BTreeSet<String>>,
     agent_roots: std::collections::BTreeSet<String>,
+    memory_read_only: bool,
     ceilings: Vec<Ceiling>,
 }
 
@@ -117,6 +118,7 @@ pub(super) fn effective(
         policy.ceilings.push(inherited.ceiling());
         policy.agent_tools.extend(inherited.agent_tools);
         policy.agent_roots.extend(inherited.agent_roots);
+        policy.memory_read_only |= inherited.memory_read_only;
         policy.preset = policy.preset.strictest(inherited.preset);
         policy.mode = policy.mode.max(inherited.mode);
         policy.owner_paths.extend(inherited.owner_paths);
@@ -228,7 +230,13 @@ fn resolve(
         .and_then(|agent| agent.tools.clone())
         .into_iter()
         .collect();
-    if record.agent.as_deref() == Some(super::agent_definitions::PLAN_AGENT) {
+    let selected_agent = record.agent.as_deref().unwrap_or("default");
+    let read_only_agent = matches!(selected_agent, "explorer" | "reviewer");
+    let plan_agent = selected_agent == super::agent_definitions::PLAN_AGENT;
+    if read_only_agent {
+        configured.push(config::ConfiguredLayer::read_only_memory());
+    }
+    if plan_agent {
         let workspace = resolved_path(Path::new(record.placement.directory()))?;
         let plans = Path::new(&workspace).join("plans");
         configured.push(config::ConfiguredLayer::planning(
@@ -252,6 +260,7 @@ fn resolve(
         workspace: record.placement.directory().to_owned(),
         agent_tools,
         agent_roots,
+        memory_read_only: read_only_agent || plan_agent,
         configured,
         ceilings: Vec::new(),
     })
@@ -424,6 +433,12 @@ impl ResolvedPolicy {
             });
         }
         layers
+    }
+
+    /// Read-only and planning built-in agents cannot mutate or delete project
+    /// memory even under `bypass`.
+    pub(super) fn denies_memory_write(&self) -> bool {
+        self.memory_read_only
     }
 
     /// Definition tool lists only narrow the Session and every descendant.
@@ -660,6 +675,7 @@ mod withholding_tests {
             agent_tools: Vec::new(),
             agent_roots: Default::default(),
             workspace: "/repo".to_owned(),
+            memory_read_only: false,
             configured: Vec::new(),
             ceilings: Vec::new(),
         };
@@ -687,6 +703,7 @@ mod withholding_tests {
                 "/home/example/.claude/agents".to_owned(),
             ]),
             workspace: "/repo".to_owned(),
+            memory_read_only: false,
             configured: Vec::new(),
             ceilings: Vec::new(),
         };

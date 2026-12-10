@@ -21,7 +21,7 @@ fn swr_t4_an_unreadable_ambient_instruction_source_keeps_a_safe_reason() -> Resu
         config: root.join("config"),
         skills: Ok(Vec::new()),
         skill_warnings: Vec::new(),
-        project_memory: Ok(None),
+        project_memory: ProjectMemoryLoad::Loaded(None),
     };
     let observation = roots.ambient()?;
     let SourceObservation::Unavailable { key } = observation.source else {

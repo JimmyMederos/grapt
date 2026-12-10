@@ -212,7 +212,7 @@ macro_rules! authoring {
             rule("fs.overwrite", "*", Effect::Ask),
             rule("fs.move", "*", Effect::Ask),
             rule("fs.delete", "*", Effect::Ask),
-            rule("memory.write", "*", Effect::Allow),
+            rule("memory.write", "*", Effect::Ask),
         ]
     };
 }

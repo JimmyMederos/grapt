@@ -53,7 +53,7 @@ impl Fixture {
                 config: root.join("config"),
                 skills: Ok(Vec::new()),
                 skill_warnings: Vec::new(),
-                project_memory: Ok(None),
+                project_memory: ProjectMemoryLoad::Loaded(None),
             },
             gateway: inbox.gateway(),
             session,
@@ -1181,4 +1181,24 @@ fn planned_catalog_request(
         return Err("wrong family".into());
     };
     Ok(request)
+}
+
+#[test]
+fn mid_session_project_memory_error_emits_no_notice_once_recorded(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut fixture = Fixture::new()?;
+    let first = fixture.effective.refresh()?;
+    assert!(first.notices.is_empty());
+
+    // Turn 2: simulate a mid-session memory read error after core/project-memory
+    // was already established as Absent on turn 1.
+    fixture.effective.roots.project_memory =
+        ProjectMemoryLoad::Unavailable("corrupt MEMORY.md".to_owned());
+    let second = fixture.effective.refresh()?;
+    assert!(
+        second.notices.is_empty(),
+        "mid-session memory error must not inject a notice after session start: {:?}",
+        second.notices
+    );
+    Ok(())
 }

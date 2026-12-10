@@ -1,5 +1,6 @@
 //! Bounded project memory identities, bounds, and snippet extraction.
 
+use std::borrow::Cow;
 use std::fmt;
 
 /// Canonical stem for the per-workspace index file (`MEMORY.md`).
@@ -123,6 +124,19 @@ pub fn workspace_canonical_key(canonical: &str) -> String {
     key
 }
 
+/// Strip Windows verbatim path prefixes (`\\?\UNC\` -> `\\`, `\\?\` -> ``)
+/// so canonicalized Windows paths match persisted `LocationRef` spellings.
+pub fn strip_windows_verbatim_prefix(path: &str) -> Cow<'_, str> {
+    if let Some(rest) = path.strip_prefix(r"\\?\") {
+        let bytes = rest.as_bytes();
+        if bytes.len() >= 4 && bytes[..3].eq_ignore_ascii_case(b"unc") && bytes[3] == b'\\' {
+            return Cow::Owned(format!(r"\\{}", &rest[4..]));
+        }
+        return Cow::Borrowed(rest);
+    }
+    Cow::Borrowed(path)
+}
+
 /// Validate and trim a search query.
 pub fn validate_query(raw: &str) -> Option<&str> {
     let trimmed = raw.trim();
@@ -137,15 +151,15 @@ pub fn validate_query(raw: &str) -> Option<&str> {
 pub fn extract_snippet(text: &str, query: &str, max_bytes: usize) -> Option<String> {
     let needle = validate_query(query)?.to_lowercase();
     for line in text.lines() {
-        let lowered = line.to_lowercase();
-        let Some(match_byte) = lowered.find(&needle) else {
-            continue;
-        };
         let sanitized: String = line
             .chars()
             .map(|ch| if ch.is_control() { ' ' } else { ch })
             .collect();
         let trimmed = sanitized.trim();
+        let lowered = trimmed.to_lowercase();
+        let Some(match_byte) = lowered.find(&needle) else {
+            continue;
+        };
         if trimmed.len() <= max_bytes {
             return Some(trimmed.to_owned());
         }
@@ -153,6 +167,20 @@ pub fn extract_snippet(text: &str, query: &str, max_bytes: usize) -> Option<Stri
         return Some(bounded_window(trimmed, match_chars, max_bytes));
     }
     None
+}
+
+/// Return a bounded UTF-8 preview of the first non-empty line in `content`.
+pub fn first_line_preview(content: &str, max_bytes: usize) -> String {
+    let first = content
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or("")
+        .trim();
+    let mut end = first.len().min(max_bytes);
+    while end > 0 && !first.is_char_boundary(end) {
+        end -= 1;
+    }
+    first[..end].to_owned()
 }
 
 fn bounded_window(text: &str, focus_char: usize, max_bytes: usize) -> String {
@@ -169,4 +197,35 @@ fn bounded_window(text: &str, focus_char: usize, max_bytes: usize) -> String {
         end -= 1;
     }
     slice[..end].trim().to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{LocationRef, Platform};
+
+    #[test]
+    fn verbatim_prefix_and_indented_snippets_normalize_cleanly(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let raw = format!(r"\\?\{}:\work\repo", 'C');
+        let drive = strip_windows_verbatim_prefix(&raw);
+        assert_eq!(drive.as_ref(), format!(r"{}:\work\repo", 'C'));
+        let loc = LocationRef::on(Platform::Windows, drive.as_ref(), None)?;
+        assert_eq!(loc.directory(), format!("{}:/work/repo", 'C'));
+        let unc = strip_windows_verbatim_prefix(r"\\?\UNC\server\share\repo");
+        assert_eq!(unc.as_ref(), r"\\server\share\repo");
+        let unc_loc = LocationRef::on(Platform::Windows, unc.as_ref(), None)?;
+        assert_eq!(unc_loc.directory(), "//server/share/repo");
+        assert_eq!(
+            strip_windows_verbatim_prefix("/var/repo").as_ref(),
+            "/var/repo"
+        );
+
+        let line = format!("{}NEEDLE_TOKEN {}", " ".repeat(80), "trailing ".repeat(20));
+        let snippet = extract_snippet(&line, "needle_token", 80);
+        assert!(snippet
+            .as_deref()
+            .is_some_and(|s| s.contains("NEEDLE_TOKEN")));
+        Ok(())
+    }
 }
