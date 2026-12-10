@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 #[tokio::test]
 async fn worktree_warning_and_consented_repair_cross_authenticated_ingress() -> TestResult {
     let root = Root::new()?;
-    let project = root.0.join("project");
+    let project = root.path.join("project");
     for args in [
         &["init", "--quiet"][..],
         &["config", "extensions.worktreeConfig", "true"][..],
@@ -22,7 +22,7 @@ async fn worktree_warning_and_consented_repair_cross_authenticated_ingress() -> 
             String::from_utf8_lossy(&output.stderr)
         );
     }
-    let config = root.0.join("service/grapt.jsonc");
+    let config = root.path.join("service/grapt.jsonc");
     let deny = br#"{"sandbox":{"enabled":true},"permission":{"edit":"deny","shell":"deny"}}"#;
     std::fs::write(&config, deny)?;
     let git_config = std::fs::read(project.join(".git/config"))?;

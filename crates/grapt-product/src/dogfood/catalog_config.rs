@@ -99,6 +99,17 @@ impl CatalogEnvironment {
         }
     }
 
+    /// Isolate `service_root` to [`Self::isolated`] under `root` for the life of
+    /// the returned guard, so in-process tests never inherit host `~/.config` or
+    /// `XDG_CONFIG_HOME` without mutating process-wide environment variables.
+    #[cfg(test)]
+    pub(super) fn isolate_service(
+        service_root: &Path,
+        root: &Path,
+    ) -> test_isolation::IsolatedServiceGuard {
+        test_isolation::register(service_root, root)
+    }
+
     /// The process environment's sources, under the profile at `service_root`.
     pub(super) fn read(service_root: &Path) -> Result<Self, String> {
         Self::configured(service_root)?
@@ -108,6 +119,10 @@ impl CatalogEnvironment {
     /// Startup can remain available without a catalog home; execution still
     /// requires it through `read`. Invalid configured sources remain errors.
     pub(super) fn configured(service_root: &Path) -> Result<Option<Self>, String> {
+        #[cfg(test)]
+        if let Some(environment) = test_isolation::environment(service_root) {
+            return Ok(Some(environment));
+        }
         let Some(home) = renamed("GRAPT_TEST_HOME", legacy_names::LEGACY_TEST_HOME)?.or(
             environment(if cfg!(windows) { "USERPROFILE" } else { "HOME" })?,
         ) else {
@@ -657,5 +672,53 @@ pub(crate) fn config_json(value: &ConfigValue) -> Result<Value, String> {
             .map(|(key, value)| Ok((key.value().as_str().to_owned(), config_json(value.value())?)))
             .collect::<Result<serde_json::Map<_, _>, String>>()
             .map(Value::Object),
+    }
+}
+
+#[cfg(test)]
+pub(super) mod test_isolation {
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::{Mutex, OnceLock};
+
+    static ISOLATED_SERVICES: OnceLock<Mutex<HashMap<PathBuf, PathBuf>>> = OnceLock::new();
+
+    pub(in crate::dogfood) struct IsolatedServiceGuard {
+        keys: Vec<PathBuf>,
+    }
+
+    impl Drop for IsolatedServiceGuard {
+        fn drop(&mut self) {
+            if let Ok(mut map) = ISOLATED_SERVICES.get_or_init(Default::default).lock() {
+                for key in &self.keys {
+                    map.remove(key);
+                }
+            }
+        }
+    }
+
+    pub(super) fn register(service_root: &Path, root: &Path) -> IsolatedServiceGuard {
+        let mut keys = vec![service_root.to_path_buf()];
+        if let Ok(canonical) = std::fs::canonicalize(service_root) {
+            if canonical != service_root {
+                keys.push(canonical);
+            }
+        }
+        if let Ok(mut map) = ISOLATED_SERVICES.get_or_init(Default::default).lock() {
+            for key in &keys {
+                map.insert(key.clone(), root.to_path_buf());
+            }
+        }
+        IsolatedServiceGuard { keys }
+    }
+
+    pub(super) fn environment(service_root: &Path) -> Option<super::CatalogEnvironment> {
+        let map = ISOLATED_SERVICES.get()?.lock().ok()?;
+        let root = map.get(service_root).cloned().or_else(|| {
+            std::fs::canonicalize(service_root)
+                .ok()
+                .and_then(|p| map.get(&p).cloned())
+        })?;
+        Some(super::CatalogEnvironment::isolated(&root))
     }
 }

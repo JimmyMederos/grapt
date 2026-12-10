@@ -112,6 +112,7 @@ pub(in crate::dogfood) mod run;
 use interrupt_truth::InterruptTruth;
 pub(super) use publication::PublicationLedger;
 use publication::{PublishedSnapshotGuard, PublishedSnapshots};
+pub(in crate::dogfood) use run::ExecutionStartup;
 
 #[derive(Debug)]
 struct LiveBlock {
@@ -381,6 +382,9 @@ mod interrupt_truth_tests;
 #[cfg(test)]
 #[path = "execution/latch_tests.rs"]
 mod latch_tests;
+#[cfg(test)]
+#[path = "execution/settlement_order_tests.rs"]
+mod settlement_order_tests;
 
 #[cfg(test)]
 mod allocation_tests;

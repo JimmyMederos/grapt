@@ -1,5 +1,5 @@
 //! The registry supplies owned observations to the session-status owner.
-use super::{LiveActiveExecutions, SessionStatusEmitter, Waits};
+use super::{ActiveEntry, LiveActiveExecutions, PendingActiveRelease, SessionStatusEmitter, Waits};
 use crate::dogfood::execution_types::StatusInputs;
 use grapt_types::{ExecutionId, SessionId};
 use std::sync::Arc;
@@ -9,17 +9,9 @@ impl LiveActiveExecutions {
         self.status.as_deref()
     }
 
-    pub(in crate::dogfood) fn status_inputs(
-        &self,
-        session: &SessionId,
-        expected: Option<&ExecutionId>,
-    ) -> Option<StatusInputs> {
-        let active = self.lock();
-        let entry = active
-            .get(session)
-            .filter(|entry| expected.is_none_or(|expected| expected == &entry.execution))?;
+    fn status_inputs_from_entry(&self, session: &SessionId, entry: &ActiveEntry) -> StatusInputs {
         let cancelled = *entry.cancel.borrow();
-        Some(StatusInputs {
+        StatusInputs {
             execution: entry.execution.clone(),
             retry: entry.retry.clone(),
             phase: entry
@@ -33,7 +25,19 @@ impl LiveActiveExecutions {
                 .is_some_and(|entry| !entry.handed_off),
             cancelled,
             shutdown: entry.shutdown,
-        })
+        }
+    }
+
+    pub(in crate::dogfood) fn status_inputs(
+        &self,
+        session: &SessionId,
+        expected: Option<&ExecutionId>,
+    ) -> Option<StatusInputs> {
+        let active = self.lock();
+        let entry = active
+            .get(session)
+            .filter(|entry| expected.is_none_or(|expected| expected == &entry.execution))?;
+        Some(self.status_inputs_from_entry(session, entry))
     }
 
     pub(in crate::dogfood) fn status_committed(
@@ -52,10 +56,40 @@ impl LiveActiveExecutions {
     }
 
     pub(in crate::dogfood) fn release_state(&self, session: &SessionId, execution: &ExecutionId) {
-        let released = self.status_inputs(session, Some(execution));
-        self.settle(session, execution);
-        if let Some(released) = released {
-            self.observe_release(session, execution, released);
+        self.take_release_state(session, execution).finish();
+    }
+
+    pub(in crate::dogfood) fn take_release_state(
+        &self,
+        session: &SessionId,
+        execution: &ExecutionId,
+    ) -> PendingActiveRelease<'_> {
+        let mut active = self.lock();
+        let Some(entry) = active
+            .get(session)
+            .filter(|entry| &entry.execution == execution)
+        else {
+            return PendingActiveRelease {
+                active: self,
+                session: session.clone(),
+                execution: execution.clone(),
+                owe_idle: false,
+                released: None,
+            };
+        };
+        let released = self.status_inputs_from_entry(session, entry);
+        active.remove(session);
+        let owe_idle = self
+            .status
+            .as_ref()
+            .is_some_and(|emitter| emitter.settle_decision(session));
+        drop(active);
+        PendingActiveRelease {
+            active: self,
+            session: session.clone(),
+            execution: execution.clone(),
+            owe_idle,
+            released: Some(released),
         }
     }
 

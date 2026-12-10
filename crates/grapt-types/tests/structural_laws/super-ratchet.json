@@ -127,9 +127,6 @@
     "crates/grapt-product/src/dogfood/execution/publication.rs": {
       "super::super": 3
     },
-    "crates/grapt-product/src/dogfood/execution/run.rs": {
-      "super::super": 2
-    },
     "crates/grapt-product/src/dogfood/execution/side_context.rs": {
       "super::super": 1
     },

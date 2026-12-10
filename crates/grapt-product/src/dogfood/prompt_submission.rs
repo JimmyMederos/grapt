@@ -493,7 +493,7 @@ impl ServerApplication {
                 let application = self.clone();
                 let completion = wake.as_ref().map(|wake| wake.completion());
                 async move {
-                    let _completion = completion;
+                    let mut completion = completion;
                     let _ended = ended;
                     let Some(wake) = application
                         .acquire_wake_custody(&native_wake, wake, &started, receiver.clone())
@@ -501,11 +501,21 @@ impl ServerApplication {
                     else {
                         return;
                     };
+                    // When no background child settlement follows `executor.run`,
+                    // hand the wake completion into the executor so it releases
+                    // atomically with the active-execution entry.
+                    let wake_completion = if background.is_none() {
+                        completion.take()
+                    } else {
+                        None
+                    };
+                    let _retained_completion = completion;
                     application
                         .execute_owned_prompt(
                             ExecutionRequest {
                                 started,
                                 wake,
+                                wake_completion,
                                 external_notice: native_wake,
                                 inherited_spend,
                                 session,

@@ -32,6 +32,7 @@ impl ExecutionPort for LiveExecutor {
             let ExecutionRequest {
                 started,
                 wake,
+                wake_completion,
                 external_notice,
                 inherited_spend,
                 session,
@@ -46,17 +47,18 @@ impl ExecutionPort for LiveExecutor {
                 session,
                 principal,
                 agent,
-                (
+                crate::dogfood::execution::ExecutionStartup {
                     execution,
                     started,
-                    wake.ok_or_else(|| {
+                    wake: wake.ok_or_else(|| {
                         ExecutionFailure::Unpublished("production wake custody is absent".into())
                     })?,
-                    interrupted,
+                    wake_completion,
+                    shutdown: interrupted,
                     input,
                     external_notice,
                     inherited_spend,
-                ),
+                },
             )
             .await
             .map(|_| ())

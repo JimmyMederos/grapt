@@ -374,6 +374,21 @@ impl LiveExecutor {
         outcome: Option<Outcome>,
         failure: &Failure,
     ) -> Result<ObservationPublication, ExecutionRefusal> {
+        let durable = self.record_execution_observation(session, execution, outcome, failure);
+        announce(&self.active, &self.hub, session, execution, durable)
+    }
+
+    /// Commit the durable execution observation without yet settling the active
+    /// registry or publishing the live frame. Terminal settlement commits here
+    /// first, finishes advisory follow-ups, and then announces while releasing
+    /// wake custody atomically.
+    pub(super) fn record_execution_observation(
+        &self,
+        session: &SessionId,
+        execution: &ExecutionId,
+        outcome: Option<Outcome>,
+        failure: &Failure,
+    ) -> Result<Observation, ExecutionRefusal> {
         let input = self
             .principals
             .get(session)
@@ -433,7 +448,7 @@ impl LiveExecutor {
         if let (Some(input), Some(Outcome::Interrupted)) = (input, outcome) {
             self.record_interrupted_turn(session, execution, &input);
         }
-        announce(&self.active, &self.hub, session, execution, durable)
+        durable
     }
 
     pub(in crate::dogfood) fn observe_abandoned(
@@ -546,10 +561,20 @@ pub(super) fn announce(
     durable: Result<Observation, ExecutionRefusal>,
 ) -> Result<ObservationPublication, ExecutionRefusal> {
     let observation = durable?;
-    let terminal = observation.outcome.is_some();
-    if terminal {
+    if observation.outcome.is_some() {
         active.settle(session, execution);
     }
+    Ok(publish_observation(active, hub, session, observation))
+}
+
+/// Publish a durable execution observation's authoritative status and lifecycle
+/// SSE frames after any terminal active-registry settlement has already run.
+pub(super) fn publish_observation(
+    active: &LiveActiveExecutions,
+    hub: &DogfoodEventHub,
+    session: &SessionId,
+    observation: Observation,
+) -> ObservationPublication {
     // Keep legacy terminal activity last; the revisioned detail is already
     // committed, and a failed live offer cannot swallow its lifecycle frame.
     let status_published = active.status_emitter().is_none_or(|status| {
@@ -574,7 +599,7 @@ pub(super) fn announce(
                         "session {session}: execution observation could not be published: {error}"
                     ),
                 );
-                return Ok(ObservationPublication::Unavailable);
+                return ObservationPublication::Unavailable;
             }
         }
         Err(error) => {
@@ -584,14 +609,14 @@ pub(super) fn announce(
                     "session {session}: execution observation could not be projected: {error}"
                 ),
             );
-            return Ok(ObservationPublication::Unavailable);
+            return ObservationPublication::Unavailable;
         }
     }
-    Ok(if status_published {
+    if status_published {
         ObservationPublication::Published
     } else {
         ObservationPublication::Unavailable
-    })
+    }
 }
 
 /// Keep a compactor's closed cause in the existing execution failure message.

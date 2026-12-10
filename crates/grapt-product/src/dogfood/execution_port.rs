@@ -19,7 +19,7 @@ use super::{
     provider_generation::Generation,
     provider_limits::ProductionProviderLimits,
     session_status::ActiveExecutionError,
-    wake_custody::WakeCustody,
+    wake_custody::{WakeCompletion, WakeCustody},
 };
 
 #[allow(
@@ -29,6 +29,7 @@ use super::{
 pub(super) struct ExecutionRequest {
     pub(super) started: Started,
     pub(super) wake: Option<WakeCustody>,
+    pub(super) wake_completion: Option<WakeCompletion>,
     pub(super) external_notice: Option<ExternalNoticeFence>,
     pub(super) inherited_spend: Option<grapt_runtime::SpendBudget>,
     pub(super) session: SessionId,

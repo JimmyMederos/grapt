@@ -279,11 +279,6 @@ impl InstructionService {
         Self::refresh_folded(store, &session, |_, _| Ok((input, ()))).map(|(outcome, ())| outcome)
     }
 
-    /// Refresh with an input chosen from what the Session records for each
-    /// of `keys`, in order, read from the same fold the refresh applies, so
-    /// the journal is read once. A move or rewind clears the Session's
-    /// instructions but not what it began with, so a cleared Session answers
-    /// from the values it last held.
     /// Read what `session` currently records for `key` without mutating the journal.
     pub fn recorded_value(
         store: &EventStore,
@@ -294,6 +289,11 @@ impl InstructionService {
         recorded_in(store.connection(), &fold, key)
     }
 
+    /// Refresh with an input chosen from what the Session records for each
+    /// of `keys`, in order, read from the same fold the refresh applies, so
+    /// the journal is read once. A move or rewind clears the Session's
+    /// instructions but not what it began with, so a cleared Session answers
+    /// from the values it last held.
     pub fn refresh_recorded<E: From<InstructionError>>(
         store: &mut EventStore,
         session: &SessionId,

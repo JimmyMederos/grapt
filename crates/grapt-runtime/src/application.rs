@@ -522,6 +522,10 @@ impl<L: LocationRuntime> RuntimeDrain<L> {
                             source: crate::SharedError::erased(error),
                         });
                     }
+                    grapt_tools::diagnostics::report(format!(
+                        "session {}: context owner shutdown failed after step error: {error}",
+                        self.session.as_str(),
+                    ));
                 }
                 Err(_) => {
                     if outcome.is_ok() {
@@ -529,6 +533,10 @@ impl<L: LocationRuntime> RuntimeDrain<L> {
                             self.run_failure("context owner shutdown deadline exceeded".into())
                         );
                     }
+                    grapt_tools::diagnostics::report(format!(
+                        "session {}: context owner shutdown deadline exceeded after step error",
+                        self.session.as_str(),
+                    ));
                 }
             }
         }

@@ -212,10 +212,26 @@ struct SlotState {
 #[derive(Debug)]
 struct OwnerLife {
     slot: Arc<Slot>,
+    released: bool,
+}
+
+impl OwnerLife {
+    fn release_under_lock(mut self, state: &mut SlotState) {
+        self.released = true;
+        state.owners = state.owners.saturating_sub(1);
+        if state.owners == 0 {
+            // This runs under the state lock, so a drain that read the count
+            // before this point cannot also miss the notification.
+            self.slot.owners_settled.notify_waiters();
+        }
+    }
 }
 
 impl Drop for OwnerLife {
     fn drop(&mut self) {
+        if self.released {
+            return;
+        }
         let mut state = self.slot.state.lock().unwrap_or_else(|p| p.into_inner());
         state.owners = state.owners.saturating_sub(1);
         if state.owners == 0 {
@@ -227,8 +243,12 @@ impl Drop for OwnerLife {
 }
 
 impl Slot {
+    fn lock_state(&self) -> std::sync::MutexGuard<'_, SlotState> {
+        self.state.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
     fn live_owners(&self) -> usize {
-        self.state.lock().unwrap_or_else(|p| p.into_inner()).owners
+        self.lock_state().owners
     }
 }
 
@@ -479,6 +499,17 @@ impl WorkspaceIdleReservation {
     }
 }
 
+/// Keeps the Session's async custody mutex held across terminal SSE publication
+/// after wake admission and active-registry state have already released.
+pub(in crate::dogfood) struct CustodyHold {
+    _custody: OwnedMutexGuard<()>,
+    /// Keeps this Session's `Slot` pinned in `WakeSlots`'s weak catalog until
+    /// terminal SSE publication finishes, so a successor arriving while `owners
+    /// == 0` attaches to the same `custody` mutex instead of allocating a fresh
+    /// `Slot` and racing past this hold.
+    _slot: Arc<Slot>,
+}
+
 pub(in crate::dogfood) struct WakeGuard {
     _custody: OwnedMutexGuard<()>,
     _reservation: WakeReservation,
@@ -641,7 +672,10 @@ impl WakeSlots {
             cancelled,
             _workspace: None,
             interrupt_wait: None,
-            _life: Arc::new(OwnerLife { slot }),
+            _life: Arc::new(OwnerLife {
+                slot,
+                released: false,
+            }),
         })
     }
 
@@ -788,6 +822,79 @@ impl WakeGuard {
         slots.bind_workspace(&mut self._reservation, root.clone())?;
         Ok(root)
     }
+
+    /// Release wake admission under `Slot::state` (outer), then run `inner`
+    /// while holding `Slot::state`, keeping the Session's async `custody` mutex
+    /// alive in the returned [`CustodyHold`] until terminal SSE frames publish.
+    ///
+    /// This enforces the single global lock order `Slot::state` ->
+    /// `LiveActiveExecutions::sessions` while ensuring idle-only operations and
+    /// stop drains see the wake slot free the moment the Session leaves the
+    /// active registry.
+    pub(in crate::dogfood) fn release_admission_with<R>(
+        self,
+        completion: Option<WakeCompletion>,
+        inner: impl FnOnce() -> R,
+    ) -> (CustodyHold, R) {
+        let WakeGuard {
+            _custody,
+            _reservation,
+        } = self;
+        let WakeReservation {
+            slot,
+            capacity,
+            _cancel,
+            cancelled,
+            _workspace,
+            _life,
+            ..
+        } = _reservation;
+        // Declared before `state` so even if `inner` unwinds, `slot.state`
+        // unlocks before any retained `Arc<OwnerLife>` or foreign completion
+        // can run `OwnerLife::drop`.
+        let mut retained_life: Option<Arc<OwnerLife>> = None;
+        let mut foreign_completion: Option<WakeCompletion> = None;
+        let mut state = slot.lock_state();
+        drop(cancelled);
+        drop(_cancel);
+        state.waiters.retain(|waiter| waiter.strong_count() > 0);
+        drop(_workspace);
+        match completion {
+            Some(matching) if Arc::ptr_eq(&matching._life, &_life) => {
+                // `_life` is still held here, so dropping the matching receipt
+                // cannot trigger `OwnerLife::drop` under `slot.state`.
+                drop(matching);
+            }
+            other => foreign_completion = other,
+        }
+        match Arc::try_unwrap(_life) {
+            Ok(life) => {
+                let permit = lock_capacity_cell(&capacity).take();
+                drop(permit);
+                life.release_under_lock(&mut state);
+            }
+            Err(life) => retained_life = Some(life),
+        }
+        let result = inner();
+        drop(state);
+        drop(retained_life);
+        drop(foreign_completion);
+        (
+            CustodyHold {
+                _custody,
+                _slot: slot,
+            },
+            result,
+        )
+    }
+}
+
+fn lock_capacity_cell(
+    capacity: &Mutex<Option<Arc<OwnedSemaphorePermit>>>,
+) -> std::sync::MutexGuard<'_, Option<Arc<OwnedSemaphorePermit>>> {
+    capacity
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 impl WakeReservation {
@@ -820,10 +927,7 @@ impl WakeReservation {
     /// Take the Session's running allowance for custody this owner has won.
     /// A refused acquisition leaves the wake queued instead of running.
     fn take_capacity(&self) -> Result<Arc<OwnedSemaphorePermit>, WakeError> {
-        let mut held = self
-            .capacity
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut held = lock_capacity_cell(&self.capacity);
         if let Some(capacity) = held.as_ref() {
             return Ok(Arc::clone(capacity));
         }
@@ -877,7 +981,12 @@ impl WakeReservation {
             Err(_) => {
                 // The response acknowledges the committed INPUT, not an
                 // ExecutionId or a promise to make another provider call.
-                if self.interrupt_wait.is_none() {
+                // When we are the sole admitted owner (`live_owners == 1`), the
+                // predecessor has already settled its execution and is only
+                // finishing terminal SSE publication under `CustodyHold`: wait
+                // for that handoff before acknowledging so a sequential turn
+                // registers in `active` before HTTP 200 returns.
+                if self.interrupt_wait.is_none() && self.slot.live_owners() > 1 {
                     started.settle(Ok(()));
                 }
                 let acquire = async {
