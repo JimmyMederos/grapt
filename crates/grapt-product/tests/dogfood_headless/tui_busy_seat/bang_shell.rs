@@ -2,9 +2,10 @@
 //! the command's output reaches the transcript without a provider call, a bare
 //! `!` runs nothing and keeps its draft, and Vim mode sends a `!command` from
 //! its insert mode.
+// The commands are POSIX shell.
+#[cfg(unix)]
 use super::*;
 
-// The commands are POSIX shell.
 #[cfg(unix)]
 #[test]
 fn a_bang_command_reaches_the_transcript_and_a_bare_bang_keeps_its_draft() {
