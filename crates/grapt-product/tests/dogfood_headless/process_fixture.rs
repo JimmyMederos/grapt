@@ -143,6 +143,22 @@ impl SiblingWorkspace {
         )
     }
 
+    #[cfg(unix)]
+    pub(super) fn spawn_with(
+        &self,
+        provider: SocketAddr,
+        environment: &[(&str, &str)],
+    ) -> ManagedChild {
+        spawn_service(
+            &self.service,
+            Some(&self.workspace),
+            provider,
+            environment,
+            "serve",
+            Stdio::inherit(),
+        )
+    }
+
     pub(super) fn spawn_controlled_with(
         &self,
         provider: SocketAddr,

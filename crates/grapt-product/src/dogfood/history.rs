@@ -1001,4 +1001,52 @@ mod tests {
         );
         Ok(())
     }
+
+    #[test]
+    fn a_shell_row_with_the_longest_control_byte_detail_decodes() -> Result<(), String> {
+        use grapt_session::shell::{
+            ShellEnded, ShellRecord, ShellResult, ShellStatus, MAX_DETAIL_BYTES,
+        };
+        use grapt_session::CommittedPosition;
+        let position = |seq: u64| -> Result<CommittedPosition, String> {
+            Ok(CommittedPosition {
+                event: format!("evt_shell_{seq}")
+                    .parse()
+                    .map_err(|error| format!("{error:?}"))?,
+                seq,
+                created_ms: 1,
+            })
+        };
+        // The most control bytes a stored detail may hold: each encodes to six.
+        let detail = "\u{1}".repeat(MAX_DETAIL_BYTES / 6);
+        // A refusal's detail is its outcome's; a timeout's is the service's note.
+        for (status, key) in [
+            (ShellStatus::Refused, "detail"),
+            (ShellStatus::Timeout, "notes"),
+        ] {
+            let record = ShellRecord {
+                started: position(1)?,
+                shell: "sh_noisy".into(),
+                message: "msg_shell_noisy"
+                    .parse()
+                    .map_err(|error| format!("{error:?}"))?,
+                command: "noisy".into(),
+                ended: Some(ShellEnded {
+                    position: position(2)?,
+                    result: ShellResult {
+                        status,
+                        exit: None,
+                        output: None,
+                        detail: Some(detail.clone()),
+                    },
+                }),
+            };
+            let row = shell_message(&record).map_err(|error| error.to_string())?;
+            let decoded: grapt_api::wire::SessionMessageShellDto =
+                serde_json::from_str(&row).map_err(|error| error.to_string())?;
+            let metadata = serde_json::to_value(&decoded).map_err(|error| error.to_string())?;
+            assert_eq!(metadata["metadata"][key], detail.as_str(), "{status:?}");
+        }
+        Ok(())
+    }
 }

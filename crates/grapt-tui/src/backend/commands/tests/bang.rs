@@ -16,6 +16,15 @@ fn bang_runs_a_command_a_bare_bang_refuses_and_a_double_bang_is_a_literal() -> T
     let done = execute(&mut client, "!git status").ok_or("bang not recognized")?;
     assert_eq!(done.shell, Some((session, "git status".to_owned())));
     assert!(done.consume && done.prepared_prompt.is_none());
+    // A command that could not start ran nothing: its draft comes back.
+    let mut unstarted = execute(&mut client, "!git status").ok_or("bang not recognized")?;
+    unstarted.shell_not_started(&grapt_client::ClientError::InvalidInput("No worker."));
+    assert!(!unstarted.consume, "an unstarted !command lost its draft");
+    assert!(
+        matches!(&unstarted.view, Some(View::Notice(notice)) if notice.ends_with("Draft kept.")),
+        "{:?}",
+        unstarted.view
+    );
     assert!(!submits_prompt("!ls") && submits_prompt("!!ls"));
     assert!(is_shell("  !ls") && !is_shell("!!ls"));
     client.pump()?;

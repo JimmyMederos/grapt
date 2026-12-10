@@ -126,6 +126,31 @@ fn a_start_commits_before_its_end_and_reads_back_bounded() -> TestResult {
     let at = record_at(store.connection(), &session, all.records[1].started.seq)?;
     assert_eq!(at.as_ref(), all.records.get(1));
 
+    // A detail of control bytes is bounded by its JSON encoding, so the
+    // public row's metadata object can always hold it.
+    let third: MessageId = "msg_shell_refused".parse()?;
+    let refused = start(&mut store, &authorities, &session, &third, "refused", None)?;
+    let noisy_detail = "\u{1}".repeat(MAX_DETAIL_BYTES);
+    end(
+        &mut store,
+        &authorities,
+        &session,
+        &refused,
+        &ShellResult {
+            status: ShellStatus::Refused,
+            exit: None,
+            output: None,
+            detail: Some(noisy_detail),
+        },
+    )?;
+    let detail = records(store.connection(), &session, 0, None)?
+        .records
+        .get(2)
+        .and_then(|record| record.ended.as_ref())
+        .and_then(|ended| ended.result.detail.clone())
+        .ok_or("refused detail missing")?;
+    assert_eq!(detail, "\u{1}".repeat(MAX_DETAIL_BYTES / 6));
+
     // A window bounds starts; an end at or past `until` is not yet visible.
     let split = all.records[1].started.seq;
     assert_eq!(
@@ -137,10 +162,9 @@ fn a_start_commits_before_its_end_and_reads_back_bounded() -> TestResult {
     let unended = records(store.connection(), &session, split, Some(split + 1))?;
     assert_eq!(unended.records[0].ended, None);
     // A turn's open ceiling is `u64::MAX`; it bounds nothing rather than failing.
-    assert_eq!(
-        records(store.connection(), &session, 0, Some(u64::MAX))?,
-        all
-    );
+    let open = records(store.connection(), &session, 0, Some(u64::MAX))?;
+    assert_eq!(open.records.get(..2), Some(&all.records[..]));
+    assert_eq!(open.records.len(), 3);
     Ok(())
 }
 

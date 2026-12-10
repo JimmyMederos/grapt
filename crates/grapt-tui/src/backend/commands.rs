@@ -100,6 +100,13 @@ impl Completion {
             shell: None,
         }
     }
+    /// A `!command` that could not start: nothing ran, so its draft is kept
+    /// and the notice says why.
+    pub(super) fn shell_not_started(&mut self, why: &grapt_client::ClientError) {
+        self.consume = false;
+        self.notice = format!("{why} Draft kept.");
+        self.view = Some(View::Notice(self.notice.clone()));
+    }
     /// Whether the command lane runs this command's steps before it settles.
     pub fn planned(&self) -> bool {
         self.read.is_some()

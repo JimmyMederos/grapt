@@ -246,34 +246,16 @@ fn result(rendered: String) -> ShellResult {
         // No status line: keep every byte as output.
         None => (ShellStatus::Exited, None, rendered),
     };
-    let (body, notes) = supervision_notes(body);
+    // Bracketed service notices, such as a host without cgroup containment,
+    // stay in the output: a command can print the same text, so nothing in
+    // these bytes is promoted out of the untrusted output.
     let body = format!("{body}{}", annotations.unwrap_or_default());
     ShellResult {
         status,
         exit,
         output: Some(kept(&body)),
-        detail: notes,
+        detail: None,
     }
-}
-
-/// The shell owner's own notes, such as a host without cgroup containment,
-/// trail the command's bytes as bracketed paragraphs. They are product
-/// metadata, not output: they move to the detail, in order.
-fn supervision_notes(body: &str) -> (&str, Option<String>) {
-    let mut body = body;
-    let mut notes = Vec::new();
-    while let Some((before, note)) = body.rsplit_once("\n\n") {
-        let supervision = (note.starts_with("[shell: ") || note.starts_with("[sandbox: "))
-            && note.ends_with(']')
-            && !note.contains('\n');
-        if !supervision {
-            break;
-        }
-        notes.push(note);
-        body = before;
-    }
-    notes.reverse();
-    (body, (!notes.is_empty()).then(|| notes.join("\n")))
 }
 
 /// The last [`MAX_OUTPUT_BYTES`] of `body` on a character boundary, with its

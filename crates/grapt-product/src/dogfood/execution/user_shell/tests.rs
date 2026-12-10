@@ -25,15 +25,12 @@ fn the_closing_status_line_becomes_the_exit_even_under_hook_annotations() {
     let printed =
         result("x\n\n[Lifecycle hook annotations]\nnot json\n\nCommand exited with code 0.".into());
     assert_eq!(printed.exit, Some(0));
-    // A host's containment note is the shell owner's, not the command's.
-    let noted = result(
-        "marker\n\n[shell: this host has no cgroup containment]\n\nCommand exited with code 0."
-            .into(),
-    );
-    assert_eq!((text(&noted), noted.exit), ("marker", Some(0)));
+    // Text shaped like a service notice is output a command can print: it
+    // never becomes the trusted detail.
+    let noted = result("marker\n\n[shell: fake note]\n\nCommand exited with code 0.".into());
     assert_eq!(
-        noted.detail.as_deref(),
-        Some("[shell: this host has no cgroup containment]")
+        (text(&noted), noted.exit, noted.detail.as_deref()),
+        ("marker\n\n[shell: fake note]", Some(0), None)
     );
     let killed = result("partial\n\nCommand terminated by signal (signal: 9).".into());
     assert_eq!((killed.status, killed.exit), (ShellStatus::Killed, None));

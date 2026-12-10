@@ -345,6 +345,9 @@ struct ToolRunOptions {
     /// A caller's stop signal for the effect; `None` for runs that stop only
     /// when their future is dropped.
     cancellation: Option<ToolCancellation>,
+    /// The input is what a person typed: a plugin before hook may read it
+    /// but not rewrite it, so the recorded command is the one that runs.
+    typed_input: bool,
 }
 
 #[derive(Debug)]

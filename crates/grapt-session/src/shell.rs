@@ -14,14 +14,16 @@ const ENDED: &str = "session.shell.ended";
 pub const MAX_COMMAND_BYTES: usize = 16 * 1024;
 /// The most combined output one record keeps.
 pub const MAX_OUTPUT_BYTES: usize = 32 * 1024;
-/// The longest explanation a refused or lost command keeps.
+/// The longest explanation a command keeps, measured JSON-encoded: escaped
+/// control bytes count six each, so the detail always fits the public
+/// row's metadata object.
 pub const MAX_DETAIL_BYTES: usize = 4 * 1024;
 /// The most commands one read returns: the oldest in its range.
 pub const MAX_RECORDS: usize = 128;
 /// The largest stored payload. JSON escapes a control byte to six bytes
-/// (`\u0001`), so a valid record's text can grow sixfold; the writer refuses
-/// or trims anything larger and every reader admits exactly this much.
-pub const MAX_DATA_BYTES: usize = 6 * (MAX_OUTPUT_BYTES + MAX_DETAIL_BYTES) + 1024;
+/// (`\u0001`), so kept output can grow sixfold; the writer refuses or trims
+/// anything larger and every reader admits exactly this much.
+pub const MAX_DATA_BYTES: usize = 6 * MAX_OUTPUT_BYTES + MAX_DETAIL_BYTES + 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ShellRecordError {
@@ -81,7 +83,7 @@ pub struct ShellResult {
     pub exit: Option<i64>,
     /// `None` when no output was collected, which is not the same as empty.
     pub output: Option<ShellOutput>,
-    /// Why it was refused or lost, at most [`MAX_DETAIL_BYTES`].
+    /// Why it was refused or lost, at most [`MAX_DETAIL_BYTES`] encoded.
     pub detail: Option<String>,
 }
 
@@ -183,7 +185,7 @@ pub fn end(
     let detail = result
         .detail
         .as_deref()
-        .map(|detail| tail(detail, MAX_DETAIL_BYTES).0);
+        .map(|detail| encoded_tail(detail, MAX_DETAIL_BYTES));
     let mut output = result.output.clone();
     if let Some(kept) = &mut output {
         let (text, cut) = tail(&kept.text, MAX_OUTPUT_BYTES);
@@ -222,6 +224,36 @@ fn tail(text: &str, limit: usize) -> (&str, bool) {
         start += 1;
     }
     (&text[start..], start > 0)
+}
+
+/// The longest tail of `text` whose JSON string encoding, quotes excluded,
+/// is at most `limit` bytes.
+fn encoded_tail(text: &str, limit: usize) -> &str {
+    let mut total = 0usize;
+    let mut start = text.len();
+    for (at, character) in text.char_indices().rev() {
+        total = total.saturating_add(encoded_width(character));
+        if total > limit {
+            break;
+        }
+        start = at;
+    }
+    &text[start..]
+}
+
+/// The JSON-encoded bytes of `text`, quotes excluded.
+fn encoded_len(text: &str) -> usize {
+    text.chars().fold(0usize, |total, character| {
+        total.saturating_add(encoded_width(character))
+    })
+}
+
+fn encoded_width(character: char) -> usize {
+    match character {
+        '"' | '\\' | '\u{0008}' | '\u{0009}' | '\u{000A}' | '\u{000C}' | '\u{000D}' => 2,
+        '\u{0000}'..='\u{001F}' => 6,
+        other => other.len_utf8(),
+    }
 }
 
 fn append(
@@ -426,7 +458,7 @@ fn attach_ends(
             || data
                 .detail
                 .as_ref()
-                .is_some_and(|detail| detail.len() > MAX_DETAIL_BYTES)
+                .is_some_and(|detail| encoded_len(detail) > MAX_DETAIL_BYTES)
         {
             return Err(ShellRecordError::Invalid("end"));
         }

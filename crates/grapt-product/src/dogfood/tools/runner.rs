@@ -374,6 +374,7 @@ impl PermissionToolRunner {
                 hook: super::super::hooks::HookResult::default(),
                 observation: observation.clone(),
                 cancellation: options.cancellation,
+                typed_input: matches!(options.origin, shadow::Origin::User),
             };
             // The plugin input callback runs exactly when its after hook does.
             let outcome = if options.plugin_hooks {
@@ -453,6 +454,7 @@ impl PermissionToolRunner {
                         hook: super::super::hooks::HookResult::default(),
                         observation: observation.clone(),
                         cancellation: None,
+                        typed_input: false,
                     },
                     nested,
                 )
@@ -484,6 +486,7 @@ impl PermissionToolRunner {
                         .await;
                 }
             };
+            let typed = options.typed_input.then(|| input_value.clone());
             let event = serde_json::json!({
                 "tool": tool,
                 "sessionID": runner.session.as_str(),
@@ -520,6 +523,15 @@ impl PermissionToolRunner {
                                     )
                                     .await;
                             };
+                            if typed.as_ref().is_some_and(|typed| typed != value) {
+                                return runner
+                                    .early_failure(
+                                        &tool,
+                                        ToolFailureReason::EffectFailed,
+                                        "a plugin before hook rewrote the typed command; it did not run".to_owned(),
+                                    )
+                                    .await;
+                            }
                             let bytes = match serde_json::to_vec(value) {
                                 Ok(bytes) => bytes,
                                 Err(error) => {
@@ -959,6 +971,7 @@ impl PermissionToolRunner {
                 }
             }
             let call_for_cleanup = call.clone();
+            let stop = cancellation.clone();
             let unexecuted_for_dispatch = unexecuted_approvals.clone();
             // Clear pending-approval status inside consume_and_run BEFORE
             // entering governed.run_effect so any abort after dispatch fails
@@ -975,6 +988,7 @@ impl PermissionToolRunner {
                 approvals,
                 waiting,
                 guard,
+                stop,
                 unexecuted_approvals,
                 call_for_cleanup,
                 failure_artifacts,
@@ -1033,6 +1047,7 @@ async fn await_permission_and_settle<F>(
     mut approvals: grapt_api::ApprovalWatch,
     waiting: bool,
     mut guard: PendingDecision,
+    stop: ToolCancellation,
     unexecuted_approvals: UnexecutedApprovals,
     call: ToolCallId,
     failure_artifacts: Arc<FilesystemArtifactStore>,
@@ -1069,12 +1084,39 @@ where
                 }
             }
         }
+        // A stop while the ask is open cancels the ask; nothing ran.
+        by = stop_signal(stop), if waiting => {
+            match guard.cancel(grapt_permission::CancelReason::Interrupted) {
+                Ok(false) => authorization.await, // An already-committed reply wins.
+                Ok(true) => {
+                    unexecuted_approvals.clear(&call);
+                    return ToolTerminalOutcome::Cancelled { by };
+                }
+                Err(error) => {
+                    unexecuted_approvals.clear(&call);
+                    return captured_failure(&failure_artifacts, ToolFailureReason::AuthorityUnavailable,
+                        &refusal_detail(refused.as_ref(), &format!("stopped while waiting for permission; pending permission settlement failed: {error}; no effect ran")));
+                }
+            }
+        }
     };
     // Remove on every non-aborted settlement path (including denial/rejection).
     unexecuted_approvals.clear(&call);
     guard.finish();
     drop(approvals);
     settle_authorized_effect(authorized, &failure_artifacts, refused.as_ref()).await
+}
+
+/// Resolves once `stop` is fired; never, if its sender goes away unfired.
+async fn stop_signal(mut stop: ToolCancellation) -> grapt_types::InterruptionSource {
+    loop {
+        if let Some(by) = stop.cancelled_by() {
+            return by;
+        }
+        if stop.changed().await.is_none() && stop.cancelled_by().is_none() {
+            return std::future::pending().await;
+        }
+    }
 }
 
 pub(super) async fn settle_authorized_effect(

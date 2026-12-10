@@ -271,7 +271,14 @@ impl Driver<'_> {
         if let Some(shell) = dispatched.shell {
             self.status = match self.shells.start(&mut self.client, shell, &self.wake) {
                 Ok(notice) => notice,
-                Err(error) => error.to_string(),
+                // Nothing ran: the composer keeps the draft.
+                Err(error) => match &mut self.submissions.command {
+                    Some((origin, done)) if *origin == id => {
+                        done.shell_not_started(&error);
+                        done.notice.clone()
+                    }
+                    _ => error.to_string(),
+                },
             };
         }
         if let Some(done) = dispatched.planned {
