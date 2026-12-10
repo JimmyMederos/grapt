@@ -91,7 +91,7 @@ pub fn run(action: Action, ui: &mut Ui, backend: &Backend) -> Result<bool, SendE
         Action::Agents => send(backend, Command::Roster)?,
         Action::Checkpoints => {
             ui.modal = Some(ui::ActiveModal::Checkpoints(
-                crate::checkpoints::Picker::new(ui.transcript.prompts()),
+                crate::checkpoints::Picker::new(ui.transcript.checkpoint_prompts()),
             ))
         }
         Action::Usage => ui.modal = Some(ui::ActiveModal::Usage(crate::usage::Pane::default())),

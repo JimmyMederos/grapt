@@ -972,6 +972,7 @@ mod presets;
 mod status;
 
 mod rewind;
+pub use rewind::ShownPrompt;
 mod sandbox_worktree_config;
 mod undo;
 

@@ -96,14 +96,21 @@ fn edited(label: &str, asks: bool) -> Edited {
 }
 
 impl Edited {
-    fn undo(&self) {
+    /// Undo the turn and answer the reviewed body it applied.
+    fn undo(&self) -> String {
         let selected = preview(self.address, &self.session);
-        let (status, receipt) = restore(self.address, &self.session, "undo", &undo_body(&selected));
+        let body = undo_body(&selected);
+        let (status, receipt) = restore(self.address, &self.session, "undo", &body);
         assert_eq!(
             (status, &receipt["data"]["status"]),
             (200, &"applied".into()),
             "{receipt}"
         );
+        self.assert_undone();
+        body
+    }
+
+    fn assert_undone(&self) {
         assert_eq!(
             bytes(&self.workspace.join("binary.dat")).as_deref(),
             Some(BEFORE)
@@ -111,7 +118,8 @@ impl Edited {
         assert!(!self.workspace.join("created.txt").exists());
     }
 
-    fn redo(&self) {
+    /// Redo the turn and answer the reviewed body it applied.
+    fn redo(&self) -> String {
         let (status, selected) = redo_preview(self.address, &self.session);
         assert_eq!(status, 200, "{selected}");
         let mut paths = selected["data"]["paths"]
@@ -123,13 +131,29 @@ impl Edited {
             serde_json::Value::Array(paths),
             serde_json::json!(["binary.dat", "created.txt"])
         );
-        let (status, receipt) = restore(self.address, &self.session, "redo", &undo_body(&selected));
+        let body = undo_body(&selected);
+        let (status, receipt) = restore(self.address, &self.session, "redo", &body);
         assert_eq!(
             (status, &receipt["data"]["status"]),
             (200, &"applied".into()),
             "{receipt}"
         );
         self.assert_edited();
+        body
+    }
+
+    /// Commit `body` on `verb` again: it answers its journaled receipt and
+    /// writes nothing.
+    fn replay(&self, verb: &str, body: &str) {
+        let (status, receipt) = restore(self.address, &self.session, verb, body);
+        assert_eq!(
+            (status, &receipt["data"]["status"]),
+            (200, &"applied".into()),
+            "{verb} replay: {receipt}"
+        );
+        let sent: serde_json::Value = serde_json::from_str(body)
+            .unwrap_or_else(|error| panic!("reviewed body was not JSON: {error}"));
+        assert_eq!(receipt["data"]["target"], sent["target"], "{receipt}");
     }
 
     fn assert_edited(&self) {
@@ -163,14 +187,34 @@ fn redo_re_applies_an_undone_turn_byte_for_byte_and_cycles_again() {
             .is_some_and(|message| message.contains("Run /undo first")),
         "{refused}"
     );
-    edited.undo();
-    edited.redo();
+    let first_undo = edited.undo();
+    let first_redo = edited.redo();
+    // A retried redo, and a stale replay of the undo before it, answer their
+    // own receipts and write nothing.
+    edited.replay("redo", &first_redo);
+    edited.replay("undo", &first_undo);
+    edited.assert_edited();
     // A redone turn is undone and redone again, each through its own
     // journal operation.
-    edited.undo();
-    edited.redo();
+    let second_undo = edited.undo();
+    assert_ne!(second_undo, first_undo);
+    edited.replay("undo", &second_undo);
+    edited.replay("redo", &first_redo);
+    edited.assert_undone();
+    let second_redo = edited.redo();
+    assert_ne!(second_redo, first_redo);
+    edited.replay("redo", &second_redo);
     // A repeated redo has nothing left to re-apply.
     let (status, refused) = redo_preview(edited.address, &edited.session);
+    assert_eq!(status, 409, "{refused}");
+    assert!(
+        refused["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("already re-applied")),
+        "{refused}"
+    );
+    // A reviewed redo is never applied on the undo route.
+    let (status, refused) = restore(edited.address, &edited.session, "undo", &second_redo);
     assert_eq!(status, 409, "{refused}");
     edited.assert_edited();
     edited.finish();
@@ -197,11 +241,52 @@ fn redo_refuses_after_an_outside_edit_and_keeps_that_edit() {
     assert_eq!(status, 409, "{refused}");
     assert_eq!(read(&human), "a person's later edit");
     assert!(!edited.workspace.join("created.txt").exists());
+    // The undo already applied, so /undo points at /redo, consistently.
+    let path = format!("/api/session/{}/undo/preview", edited.session);
+    let (status, refused) = request(edited.address, "POST", &path, "{}");
+    let refused: serde_json::Value = serde_json::from_slice(&refused)
+        .unwrap_or_else(|error| panic!("undo preview response was not JSON: {error}"));
+    assert_eq!(status, 409, "{refused}");
+    assert!(
+        refused["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("use /redo")),
+        "{refused}"
+    );
+    // Once the person's edit is gone, the same reviewed redo applies: the
+    // refusal journaled nothing that would leave the turn stuck.
+    fs::write(&human, BEFORE).unwrap_or_else(|error| panic!("revert: {error}"));
+    let (status, again) = redo_preview(edited.address, &edited.session);
+    assert_eq!(status, 200, "{again}");
+    assert_eq!(again["data"]["target"], selected["data"]["target"]);
+    assert!(again["data"].get("note").is_none(), "{again}");
+    // After the turn's prompt is rewound away, the preview says so.
+    super::rewind_one_prompt(edited.address, &edited.session);
+    let (status, rewound) = redo_preview(edited.address, &edited.session);
+    assert_eq!(status, 200, "{rewound}");
+    assert!(
+        rewound["data"]["note"]
+            .as_str()
+            .is_some_and(|note| note.contains("rewound out of the visible conversation")),
+        "{rewound}"
+    );
+    let (status, receipt) = restore(
+        edited.address,
+        &edited.session,
+        "redo",
+        &undo_body(&selected),
+    );
+    assert_eq!(
+        (status, &receipt["data"]["status"]),
+        (200, &"applied".into()),
+        "{receipt}"
+    );
+    edited.assert_edited();
     edited.finish();
 }
 
 #[test]
-fn redo_is_refused_in_plan_mode_and_applies_only_once_a_command_ends() {
+fn undo_and_redo_are_refused_in_plan_mode_and_apply_only_once_a_command_ends() {
     let _journey = process_journey_custody();
     let edited = edited("redo-refusals", false);
     edited.undo();
@@ -214,9 +299,15 @@ fn redo_is_refused_in_plan_mode_and_applies_only_once_a_command_ends() {
         request(edited.address, "POST", &preset, r#"{"preset":"plan"}"#).0,
         204
     );
+    let undo_preview = format!("/api/session/{}/undo/preview", edited.session);
+    let (status, undo_refused) = request(edited.address, "POST", &undo_preview, "{}");
+    let undo_refused = serde_json::from_slice(&undo_refused)
+        .unwrap_or_else(|error| panic!("undo preview response was not JSON: {error}"));
     for (status, refused) in [
         redo_preview(edited.address, &edited.session),
         restore(edited.address, &edited.session, "redo", &body),
+        (status, undo_refused),
+        restore(edited.address, &edited.session, "undo", &body),
     ] {
         assert_eq!(status, 400, "{refused}");
         assert!(
@@ -238,7 +329,12 @@ fn redo_is_refused_in_plan_mode_and_applies_only_once_a_command_ends() {
             address,
             "POST",
             &format!("/api/session/{session}/shell"),
-            r#"{"command":"echo started > started; sleep 3"}"#,
+            &serde_json::json!({"command": if cfg!(windows) {
+                "echo started> started& ping -n 4 127.0.0.1 > NUL"
+            } else {
+                "echo started > started; sleep 3"
+            }})
+            .to_string(),
             Duration::from_secs(60),
         )
     });

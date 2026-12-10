@@ -278,18 +278,54 @@ fn modal_key(
 
 /// Run a checkpoint's command as if typed: it completes into the composer,
 /// so a rewind's reopened prompt lands there. A draft the user is writing
-/// is never displaced; nothing runs until it is cleared.
-fn run_checkpoint(ui: &mut Ui, backend: &Backend, command: String, next: Option<&'static str>) {
+/// is never displaced, and nothing is touched while another submission or
+/// the launch is still settling.
+fn run_checkpoint(ui: &mut Ui, backend: &Backend, outcome: crate::checkpoints::Outcome) {
+    let crate::checkpoints::Outcome::Run {
+        command,
+        shown,
+        next,
+    } = outcome
+    else {
+        return;
+    };
     if !draft(ui).is_empty() || ui.images.len() > 0 {
         ui.status =
             "Keep or clear the current draft before returning to a checkpoint; nothing changed"
                 .into();
         return;
     }
+    if ui.pending.is_some()
+        || ui.sending.busy()
+        || !ui.launch.readiness.can_submit()
+        || ui.quit.waiting()
+    {
+        ui.status =
+            "Wait for the current submission before returning to a checkpoint; nothing changed"
+                .into();
+        return;
+    }
     ui.composer.insert_str(&command);
     ui.recall.edited();
-    ui.checkpoint_next = next;
-    crate::ui_ops::sending::enter(ui, backend, command);
+    match shown {
+        Some(shown) => {
+            let rewind = crate::checkpoints::Rewind {
+                text: command,
+                shown,
+            };
+            if crate::ui_ops::sending::checkpoint(ui, backend, rewind) {
+                ui.checkpoint_next = next;
+            }
+        }
+        None => crate::ui_ops::sending::enter(ui, backend, command),
+    }
+}
+
+/// A chooser acts only on a plain key press: a release, a repeat, or a
+/// chord with Ctrl, Alt or another modifier never confirms a choice.
+fn plain_press(key: &event::KeyEvent) -> bool {
+    key.kind == event::KeyEventKind::Press
+        && (key.modifiers - event::KeyModifiers::SHIFT).is_empty()
 }
 
 fn picker_key(
@@ -299,12 +335,15 @@ fn picker_key(
     now: std::time::Duration,
 ) -> Result<Option<bool>, SendError> {
     if let Some(crate::ui::ActiveModal::Checkpoints(picker)) = &mut ui.modal {
+        if !plain_press(&key) {
+            return Ok(Some(false));
+        }
         match picker.key(key.code) {
             crate::checkpoints::Outcome::Stay => {}
             crate::checkpoints::Outcome::Close => ui.modal = None,
-            crate::checkpoints::Outcome::Run { command, next } => {
+            outcome @ crate::checkpoints::Outcome::Run { .. } => {
                 ui.modal = None;
-                run_checkpoint(ui, backend, command, next);
+                run_checkpoint(ui, backend, outcome);
             }
         }
         return Ok(Some(false));

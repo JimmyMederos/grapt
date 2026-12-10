@@ -87,7 +87,7 @@ fn fixture(lose: usize) -> Client<LostRewind> {
 
 /// Rewind the latest prompt as the command lane would; the reopened prompt.
 fn rewind(client: &mut Client<LostRewind>) -> Result<String, ClientError> {
-    let first = client.prepare_rewind(1);
+    let first = client.prepare_rewind(1, None);
     match run_steps(client, first)? {
         Done::Rewound(prompt) => Ok(prompt),
         _ => Err(ClientError::InvalidInput(
@@ -265,7 +265,7 @@ fn rw_immediate_history_refresh_replaces_the_browsed_page_at_the_confirmed_cut()
 fn rw_a_preview_answered_after_the_session_moved_cuts_nothing() {
     let mut client = fixture(0);
     let preview = client
-        .prepare_rewind(1)
+        .prepare_rewind(1, None)
         .unwrap_or_else(|e| panic!("prepare: {e}"));
     let response = client.connection.call(&preview.request);
     let other = client
@@ -284,7 +284,7 @@ fn cut_for(client: &mut Client<LostRewind>) -> (PreparedCall, SessionWireId) {
         .cloned()
         .unwrap_or_else(|| panic!("session"));
     let preview = client
-        .prepare_rewind(1)
+        .prepare_rewind(1, None)
         .unwrap_or_else(|e| panic!("prepare: {e}"));
     let answer = client.connection.call(&preview.request);
     let Ok(Accepted::Next(cut)) = client.accept(preview, answer) else {
@@ -335,7 +335,7 @@ fn rw_a_preview_answered_after_a_round_trip_cuts_nothing() {
         .cloned()
         .unwrap_or_else(|| panic!("session"));
     let preview = client
-        .prepare_rewind(1)
+        .prepare_rewind(1, None)
         .unwrap_or_else(|e| panic!("prepare: {e}"));
     let answer = client.connection.call(&preview.request);
     client
@@ -347,4 +347,34 @@ fn rw_a_preview_answered_after_a_round_trip_cuts_nothing() {
     assert!(client.accept(preview, answer).is_err());
     assert!(client.connection.commits.is_empty(), "no cut was sent");
     assert_eq!(client.selected(), Some(&session));
+}
+
+/// A chooser's rewind cuts only the prompt it showed for that position;
+/// a different selection is refused before anything is cut.
+#[test]
+fn a_shown_prompt_rewind_cuts_only_the_prompt_it_showed() {
+    let mut client = fixture(0);
+    let shown = |text: &str, whole| ShownPrompt {
+        text: text.into(),
+        whole,
+    };
+    for wrong in [
+        shown("keep this", true),
+        shown("reopen", true),
+        shown("keep", false),
+    ] {
+        let first = client.prepare_rewind(1, Some(wrong.clone()));
+        let refused = run_steps(&mut client, first);
+        assert!(
+            matches!(&refused, Err(ClientError::Body { reason, .. }) if reason.contains("nothing was cut")),
+            "{wrong:?}: {refused:?}"
+        );
+    }
+    assert!(client.connection.commits.is_empty());
+    let first = client.prepare_rewind(1, Some(shown("reopen", false)));
+    assert!(matches!(
+        run_steps(&mut client, first),
+        Ok(Done::Rewound(prompt)) if prompt == "reopen this"
+    ));
+    assert_eq!(client.connection.commits.len(), 1);
 }

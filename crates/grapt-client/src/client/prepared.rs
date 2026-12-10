@@ -96,7 +96,11 @@ pub(super) enum Step {
     Reconcile,
     /// `/rewind`: the preview read in the Session and selection it began
     /// in, then the cut.
-    RewindPreview(SessionWireId, SelectionStamp),
+    RewindPreview(
+        SessionWireId,
+        SelectionStamp,
+        Option<super::rewind::ShownPrompt>,
+    ),
     Rewind(Box<Cut>),
     /// `/fork n`: the preview read in the parent, then the fork.
     ForkPreview(SessionWireId, SelectionStamp),

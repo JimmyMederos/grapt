@@ -6,6 +6,7 @@ struct UndoConnection {
     lose: usize,
     conflicts: usize,
     commits: Vec<Vec<u8>>,
+    applied: Vec<Operation>,
     status: &'static str,
 }
 impl Transport for UndoConnection {
@@ -13,7 +14,10 @@ impl Transport for UndoConnection {
         let operation = request.operation();
         if !matches!(
             operation,
-            Operation::SessionUndoPreview | Operation::SessionUndo
+            Operation::SessionUndoPreview
+                | Operation::SessionUndo
+                | Operation::SessionRedoPreview
+                | Operation::SessionRedo
         ) {
             return self.inner.call(request);
         }
@@ -25,11 +29,15 @@ impl Transport for UndoConnection {
                 .ok_or_else(|| TransportError::Unavailable {
                     reason: "Session missing".into(),
                 })?;
-        let body = if operation == Operation::SessionUndoPreview {
+        let body = if matches!(
+            operation,
+            Operation::SessionUndoPreview | Operation::SessionRedoPreview
+        ) {
             serde_json::json!({"data":{"sessionID":session,"inputID":"msg_undo_fixture","target":"checkpoint_fixture","paths":["a.txt","b.txt"],"incompletePatches":0,"writes":1,"deletes":1,"bytes":8}})
         } else {
             self.commits
                 .push(request.body().unwrap_or_default().to_vec());
+            self.applied.push(operation);
             if self.lose > 0 {
                 self.lose -= 1;
                 return Err(TransportError::AfterSend {
@@ -69,6 +77,7 @@ fn fixture(lose: usize, status: &'static str) -> Client<UndoConnection> {
             lose,
             conflicts: 0,
             commits: Vec::new(),
+            applied: Vec::new(),
             status,
         },
         Bounds::PRODUCTION,
@@ -88,6 +97,16 @@ fn preview(client: &mut Client<UndoConnection>) -> Result<String, ClientError> {
 
 fn apply(client: &mut Client<UndoConnection>) -> Result<String, ClientError> {
     let first = client.prepare_apply_file_undo();
+    reported(run_steps(client, first)?)
+}
+
+fn redo_preview(client: &mut Client<UndoConnection>) -> Result<String, ClientError> {
+    let first = client.prepare_file_redo();
+    reported(run_steps(client, first)?)
+}
+
+fn redo_apply(client: &mut Client<UndoConnection>) -> Result<String, ClientError> {
+    let first = client.prepare_apply_file_redo();
     reported(run_steps(client, first)?)
 }
 
@@ -128,7 +147,7 @@ fn pu_lost_undo_replies_block_prompts_until_the_same_journal_receipt_arrives() {
         Err(ClientError::UndoUnconfirmed)
     ));
     assert!(matches!(
-        client.prepare_rewind(1),
+        client.prepare_rewind(1, None),
         Err(ClientError::UndoUnconfirmed)
     ));
     let receipt = apply(&mut client).unwrap_or_else(|error| panic!("reconcile: {error}"));
@@ -244,7 +263,68 @@ fn pu_previews_are_reads_whatever_verb_carries_them() {
         .unwrap_or_else(|error| panic!("undo preview: {error}"));
     assert!(!undo.writes());
     let rewind = client
-        .prepare_rewind(1)
+        .prepare_rewind(1, None)
         .unwrap_or_else(|error| panic!("rewind preview: {error}"));
     assert!(!rewind.writes());
+}
+
+/// A lost `/redo apply` reply retries the identical reviewed redo, on the
+/// redo route, and only its journal receipt clears the uncertainty.
+#[test]
+fn a_lost_redo_reply_reconciles_through_the_same_reviewed_redo() {
+    let mut client = fixture(2, "applied");
+    let summary = redo_preview(&mut client).unwrap_or_else(|error| panic!("preview: {error}"));
+    assert!(summary.starts_with("File redo:"), "{summary}");
+    assert!(matches!(
+        redo_apply(&mut client),
+        Err(ClientError::UndoUnconfirmed)
+    ));
+    assert_eq!(
+        client.submit_prompt("new edits"),
+        Err(ClientError::UndoUnconfirmed)
+    );
+    assert!(matches!(
+        redo_preview(&mut client),
+        Err(ClientError::UndoUnconfirmed)
+    ));
+    assert!(matches!(
+        preview(&mut client),
+        Err(ClientError::UndoUnconfirmed)
+    ));
+    let receipt = redo_apply(&mut client).unwrap_or_else(|error| panic!("reconcile: {error}"));
+    assert_eq!(receipt, "fixture journal outcome");
+    assert!(client.undo.uncertain.is_none());
+    assert_eq!(client.connection.applied, [Operation::SessionRedo; 3]);
+    assert!(client
+        .connection
+        .commits
+        .windows(2)
+        .all(|calls| calls[0] == calls[1]));
+}
+
+/// A reviewed undo is never applied as a redo, nor the reverse, and the
+/// refusal sends nothing.
+#[test]
+fn a_reviewed_restore_applies_only_in_its_own_direction() {
+    let mut client = fixture(0, "applied");
+    assert!(redo_apply(&mut client).is_err());
+    preview(&mut client).unwrap_or_else(|error| panic!("preview: {error}"));
+    let crossed = redo_apply(&mut client);
+    assert!(
+        matches!(&crossed, Err(ClientError::Body { reason, .. }) if reason.contains("/undo apply")),
+        "{crossed:?}"
+    );
+    redo_preview(&mut client).unwrap_or_else(|error| panic!("redo preview: {error}"));
+    let crossed = apply(&mut client);
+    assert!(
+        matches!(&crossed, Err(ClientError::Body { reason, .. }) if reason.contains("/redo apply")),
+        "{crossed:?}"
+    );
+    assert!(client.connection.commits.is_empty());
+    redo_apply(&mut client).unwrap_or_else(|error| panic!("redo: {error}"));
+    assert_eq!(client.connection.applied, [Operation::SessionRedo]);
+    let redo = client
+        .prepare_file_redo()
+        .unwrap_or_else(|error| panic!("redo preview: {error}"));
+    assert!(!redo.writes());
 }

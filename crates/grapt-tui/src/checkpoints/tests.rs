@@ -1,7 +1,21 @@
 use super::*;
 
 fn three() -> Picker {
-    Picker::new(["third prompt", "second\nprompt", "first prompt"].into_iter())
+    Picker::new(
+        [
+            ("third prompt", true),
+            ("second\nprompt", true),
+            ("first pro", false),
+        ]
+        .into_iter(),
+    )
+}
+
+fn shown(text: &str, whole: bool) -> Option<ShownPrompt> {
+    Some(ShownPrompt {
+        text: text.into(),
+        whole,
+    })
 }
 
 #[test]
@@ -37,6 +51,8 @@ fn each_choice_runs_its_existing_command_only_after_confirmation() {
         picker.key(KeyCode::Enter),
         Outcome::Run {
             command: "/rewind 3".into(),
+            // A truncated prompt still counts, and binds as a prefix.
+            shown: shown("first pro", false),
             next: None
         }
     );
@@ -48,6 +64,7 @@ fn each_choice_runs_its_existing_command_only_after_confirmation() {
         files.key(KeyCode::Char('f')),
         Outcome::Run {
             command: "/undo".into(),
+            shown: None,
             next: None
         }
     );
@@ -58,10 +75,16 @@ fn each_choice_runs_its_existing_command_only_after_confirmation() {
     both.key(KeyCode::Char('b'));
     assert_eq!(both.key(KeyCode::Char('n')), Outcome::Stay);
     both.key(KeyCode::Char('b'));
-    let Outcome::Run { command, next } = both.key(KeyCode::Char('y')) else {
+    let Outcome::Run {
+        command,
+        shown: bound,
+        next,
+    } = both.key(KeyCode::Char('y'))
+    else {
         panic!("a confirmed choice did not run");
     };
     assert_eq!(command, "/rewind 2");
+    assert_eq!(bound, shown("second\nprompt", true));
     assert!(next.is_some_and(|next| next.contains("/undo")));
 }
 
@@ -74,7 +97,7 @@ fn an_empty_history_offers_nothing_to_run() {
 
 #[test]
 fn rows_stop_at_the_rewind_bound() {
-    let prompts = vec!["p"; MAX_CHECKPOINTS + 5];
+    let prompts = vec![("p", true); MAX_CHECKPOINTS + 5];
     let picker = Picker::new(prompts.iter().copied());
     assert_eq!(picker.rows.len(), MAX_CHECKPOINTS);
 }

@@ -61,6 +61,9 @@ pub(super) struct Submissions {
     retry_image: Option<(SessionWireId, CommandId)>,
     /// The staged draft came from MCP content, outside the command order.
     staged_content: bool,
+    /// The prompt a checkpoint chooser showed for the rewind it submits;
+    /// set only for that one submission.
+    pub shown: Option<grapt_client::client::ShownPrompt>,
 }
 
 impl Submissions {
@@ -171,6 +174,11 @@ impl Submissions {
                 commands::execute(client, &text)
             };
             if let Some(mut done) = done {
+                if let (Some(shown), Some(commands::session::Change::Rewind(_, slot))) =
+                    (self.shown.take(), done.change.as_mut())
+                {
+                    *slot = Some(shown);
+                }
                 dispatched.shell = done.shell.take();
                 if done.planned() {
                     self.reject_image(image, origin);

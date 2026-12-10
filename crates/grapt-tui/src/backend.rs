@@ -48,6 +48,8 @@ pub enum Command {
     SessionSearch(String),
     ManageSession(crate::sessions::Request),
     Submit(String),
+    /// A checkpoint chooser's typed rewind, bound to the prompt it showed.
+    Checkpoint(crate::checkpoints::Rewind),
     SubmitImages(crate::images::Prompt),
     Followup(crate::followups::Request),
     StartupPrompt(String),

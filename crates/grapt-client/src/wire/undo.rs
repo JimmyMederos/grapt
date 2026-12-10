@@ -10,6 +10,9 @@ pub struct UndoSelection {
     pub incomplete_patches: u64,
     pub writes: u64,
     pub deletes: u64,
+    /// A server caution to show with the preview, such as edits from a
+    /// prompt no longer in the visible conversation.
+    pub note: Option<String>,
 }
 
 #[derive(Debug)]
@@ -37,6 +40,16 @@ pub fn decode_undo_preview(bytes: &[u8]) -> Result<UndoSelection, WireError> {
         return Err(WireError::Invalid {
             what: "undo target",
             value: "invalid checkpoint identity".into(),
+        });
+    }
+    let note = data
+        .note()
+        .as_present()
+        .map(|note| note.as_str().to_owned());
+    if note.as_ref().is_some_and(|note| note.len() > 1024) {
+        return Err(WireError::Invalid {
+            what: "undo note",
+            value: "the preview note exceeds 1 KiB".into(),
         });
     }
     let paths = data.paths().get().as_slice();
@@ -67,6 +80,7 @@ pub fn decode_undo_preview(bytes: &[u8]) -> Result<UndoSelection, WireError> {
         incomplete_patches: number(data.incomplete_patches().get())?,
         writes: number(data.writes().get())?,
         deletes: number(data.deletes().get())?,
+        note,
     })
 }
 

@@ -24,43 +24,84 @@ pub(in crate::dogfood) enum Direction {
     Redo,
 }
 
-/// Each undo and redo of one turn is a journal operation of its own; an
-/// applied pair opens the next cycle. Manifests are content-addressed, so
-/// the cycle is what keeps a later undo of the same turn distinct.
-const MAX_RESTORE_CYCLES: u32 = 64;
+impl Direction {
+    fn verb(self) -> &'static str {
+        match self {
+            Self::Undo => "undo",
+            Self::Redo => "redo",
+        }
+    }
 
-/// The two restore targets of one turn: its undo and the inverse redo.
-struct Targets {
-    undo: WorkspaceCheckpointId,
-    redo: WorkspaceCheckpointId,
-}
-
-impl Targets {
-    fn of(&self, direction: Direction) -> &WorkspaceCheckpointId {
-        match direction {
-            Direction::Undo => &self.undo,
-            Direction::Redo => &self.redo,
+    fn flipped(self) -> Self {
+        match self {
+            Self::Undo => Self::Redo,
+            Self::Redo => Self::Undo,
         }
     }
 }
 
-/// A restore the journal names: its operation and target.
-struct Restore {
+/// Every undo and redo attempt of one turn takes the next journal slot:
+/// slot 0 is the turn's first undo, and each applied restore flips the
+/// direction the next slot takes. Both verbs name the turn's undo target.
+const MAX_RESTORE_SLOTS: u32 = 128;
+
+/// One journaled restore of a turn and its settled outcome.
+struct Recorded {
+    direction: Direction,
     operation: CheckpointOperationId,
-    target: WorkspaceCheckpointId,
+    outcome: RestoreRecoveryOutcome,
+}
+
+/// What a turn's journal allows next.
+enum Next {
+    /// The slot a new restore in `direction` takes; `last` is the direction
+    /// of the latest applied restore.
+    Open {
+        direction: Direction,
+        operation: CheckpointOperationId,
+        last: Option<Direction>,
+    },
+    /// A restore left uncertain partial effects: no further restore runs.
+    Quarantined,
+}
+
+/// A turn's restore journal, walked from its first slot.
+struct History {
+    recorded: Vec<Recorded>,
+    next: Next,
+}
+
+impl History {
+    /// The reviewed operation of a `direction` restore, or why none is next.
+    fn open(&self, direction: Direction) -> Result<&CheckpointOperationId, FileUndoError> {
+        match &self.next {
+            Next::Quarantined => Err(FileUndoError::Quarantined),
+            Next::Open {
+                direction: next,
+                operation,
+                ..
+            } if *next == direction => Ok(operation),
+            Next::Open { last, .. } => Err(match (direction, last) {
+                (Direction::Undo, _) => FileUndoError::AlreadyApplied,
+                (Direction::Redo, Some(Direction::Redo)) => FileUndoError::RedoAlreadyApplied,
+                (Direction::Redo, Some(Direction::Undo) | None) => FileUndoError::NothingToRedo,
+            }),
+        }
+    }
 }
 
 /// Consent for one reviewed checkpoint in one native workspace.
 pub(in crate::dogfood) struct ApprovedUndo {
     root: PathBuf,
-    target: WorkspaceCheckpointId,
+    operation: CheckpointOperationId,
     input: MessageId,
     principal: SealedPrincipal,
 }
 impl ApprovedUndo {
-    /// The reviewed restore target this consent covers.
-    pub(in crate::dogfood) fn target(&self) -> &WorkspaceCheckpointId {
-        &self.target
+    /// The reviewed restore operation this consent covers, which the wire
+    /// names as the restore's target.
+    pub(in crate::dogfood) fn operation(&self) -> &CheckpointOperationId {
+        &self.operation
     }
 
     fn permission(&self, plan: &grapt_types::SettledRestorePlan) -> Option<PermissionId> {
@@ -79,8 +120,8 @@ impl ApprovedUndo {
         format!("per_native_undo_{digest}").parse().ok()
     }
 
-    fn permits(&self, root: &Path, target: &WorkspaceCheckpointId, input: &MessageId) -> bool {
-        self.root == root && &self.target == target && &self.input == input
+    fn permits(&self, root: &Path, input: &MessageId) -> bool {
+        self.root == root && &self.input == input
     }
 }
 
@@ -198,13 +239,14 @@ impl Workspace {
     }
 
     /// Consent for one reviewed restore in `direction`, created only after
-    /// the reviewed input is still eligible and `target` is still its
-    /// restore that way. A redo's input must also be the latest edited turn.
+    /// the reviewed input is still eligible and `operation` is one of its
+    /// restore slots that way. A redo's input must also be the latest edited
+    /// turn. Which slot may run, or replay, is settled when it applies.
     pub(in crate::dogfood) fn approve(
         &self,
         store: &grapt_store::EventStore,
         session: &SessionId,
-        (input, target): (&MessageId, &WorkspaceCheckpointId),
+        (input, operation): (&MessageId, &CheckpointOperationId),
         principal: SealedPrincipal,
         direction: Direction,
     ) -> Result<(UndoSelection, ApprovedUndo), RestoreFailure> {
@@ -233,17 +275,17 @@ impl Workspace {
                 return Err(RestoreFailure::Refused(FileUndoError::SelectionChanged));
             }
         }
-        let reviewed = self
-            .targets(&selection)
-            .map_err(RestoreFailure::Refused)?
-            .of(direction)
-            .clone();
-        if &reviewed != target || &selection.input != input {
+        if &selection.input != input
+            || !(0..MAX_RESTORE_SLOTS).any(|slot| {
+                Self::operation(direction, &selection.target, slot)
+                    .is_ok_and(|candidate| &candidate == operation)
+            })
+        {
             return Err(RestoreFailure::Refused(FileUndoError::SelectionChanged));
         }
         let approval = ApprovedUndo {
             root: self.root.clone(),
-            target: reviewed,
+            operation: operation.clone(),
             input: selection.input.clone(),
             principal,
         };
@@ -285,101 +327,100 @@ impl Workspace {
             .ok_or(FileUndoError::RootNotUtf8)
     }
 
-    /// The turn's undo target and its inverse: the same files and origin,
-    /// with each file's before- and after-image swapped.
-    fn targets(&self, selection: &UndoSelection) -> Result<Targets, FileUndoError> {
-        let undo = manifest::load(&self.artifacts, &selection.target)?;
-        let after = undo
-            .expected
-            .clone()
-            .ok_or(FileUndoError::MissingUndoPreconditions)?;
-        let redo = manifest::save(
-            &self.artifacts,
-            &manifest::Manifest {
-                root: undo.root.clone(),
-                input: undo.input.clone(),
-                origin: undo.origin.clone(),
-                files: after,
-                expected: Some(undo.files),
-            },
-        )?;
-        Ok(Targets {
-            undo: selection.target.clone(),
-            redo,
-        })
+    /// The checkpoint a `direction` restore applies: the turn's undo target,
+    /// or for a redo its saved inverse.
+    fn target(
+        &self,
+        selection: &UndoSelection,
+        direction: Direction,
+    ) -> Result<WorkspaceCheckpointId, FileUndoError> {
+        match direction {
+            Direction::Undo => Ok(selection.target.clone()),
+            Direction::Redo => manifest::save(
+                &self.artifacts,
+                &manifest::inverse(manifest::load(&self.artifacts, &selection.target)?)?,
+            ),
+        }
     }
 
     fn operation(
         direction: Direction,
-        target: &WorkspaceCheckpointId,
-        cycle: u32,
+        undo: &WorkspaceCheckpointId,
+        slot: u32,
     ) -> Result<CheckpointOperationId, FileUndoError> {
-        let verb = match direction {
-            Direction::Undo => "undo",
-            Direction::Redo => "redo",
-        };
-        // The first cycle keeps the original undo operation identity.
-        let id = match cycle {
-            0 => format!("{verb}_{}", target.as_str()),
-            cycle => format!("{verb}_{}_{cycle}", target.as_str()),
+        // Slot 0 keeps the original undo operation identity.
+        let id = match slot {
+            0 => format!("{}_{}", direction.verb(), undo.as_str()),
+            slot => format!("{}_{}_{slot}", direction.verb(), undo.as_str()),
         };
         CheckpointOperationId::new(id).ok_or(FileUndoError::InvalidUndoIdentity)
     }
 
-    /// Whether the journal holds an applied receipt for `operation`.
-    fn applied(&self, operation: &CheckpointOperationId) -> Result<bool, FileUndoError> {
+    /// The settled journal outcome of `operation`, if it has one. Recovery
+    /// settles a restore left applying as quarantined.
+    fn recorded(
+        &self,
+        operation: &CheckpointOperationId,
+    ) -> Result<Option<RestoreRecoveryOutcome>, FileUndoError> {
         match self.product.recover(operation) {
-            Ok(RestoreRecoveryOutcome::Applied(_)) => Ok(true),
-            Ok(RestoreRecoveryOutcome::Quarantined(_) | RestoreRecoveryOutcome::Refused(_)) => {
-                Ok(false)
-            }
+            Ok(outcome) => Ok(Some(outcome)),
             Err(CheckpointProductError::Checkpoint(
                 crate::checkpoint::CheckpointError::Journal(
                     crate::checkpoint::JournalError::Missing
                     | crate::checkpoint::JournalError::Incomplete,
                 ),
-            )) => Ok(false),
+            )) => Ok(None),
             Err(error) => Err(error.into()),
         }
     }
 
-    /// The restore `direction` names now. Each applied undo-then-redo pair
-    /// opens the next cycle; a redo needs its cycle's undo applied.
-    fn restore_for(
-        &self,
-        selection: &UndoSelection,
-        direction: Direction,
-    ) -> Result<Restore, FileUndoError> {
-        let targets = self.targets(selection)?;
-        let mut cycle = 0;
-        loop {
-            let undone = self.applied(&Self::operation(Direction::Undo, &targets.undo, cycle)?)?;
-            let redone =
-                undone && self.applied(&Self::operation(Direction::Redo, &targets.redo, cycle)?)?;
-            if !redone {
-                if direction == Direction::Redo && !undone {
-                    return Err(FileUndoError::NothingToRedo);
+    /// Walk the turn's restore slots. A refused restore wrote nothing, so the
+    /// next slot retries the same direction; a quarantined one ends the walk.
+    fn history(&self, selection: &UndoSelection) -> Result<History, FileUndoError> {
+        let (mut direction, mut last, mut recorded) = (Direction::Undo, None, Vec::new());
+        for slot in 0..MAX_RESTORE_SLOTS {
+            let operation = Self::operation(direction, &selection.target, slot)?;
+            let Some(outcome) = self.recorded(&operation)? else {
+                let next = Next::Open {
+                    direction,
+                    operation,
+                    last,
+                };
+                return Ok(History { recorded, next });
+            };
+            let settled = direction;
+            let quarantined = match &outcome {
+                RestoreRecoveryOutcome::Applied(_) => {
+                    (last, direction) = (Some(direction), direction.flipped());
+                    false
                 }
-                let target = targets.of(direction).clone();
-                return Ok(Restore {
-                    operation: Self::operation(direction, &target, cycle)?,
-                    target,
-                });
-            }
-            cycle += 1;
-            if cycle == MAX_RESTORE_CYCLES {
-                return Err(FileUndoError::RestoreCycleBound);
+                RestoreRecoveryOutcome::Refused(_) => false,
+                RestoreRecoveryOutcome::Quarantined(_) => true,
+            };
+            recorded.push(Recorded {
+                direction: settled,
+                operation,
+                outcome,
+            });
+            if quarantined {
+                let next = Next::Quarantined;
+                return Ok(History { recorded, next });
             }
         }
+        Err(FileUndoError::RestoreCycleBound)
     }
 
-    fn request(&self, restore: &Restore) -> Result<RestorePlanRequest, FileUndoError> {
-        let operation = restore.operation.clone();
+    fn request(
+        &self,
+        operation: &CheckpointOperationId,
+        target: &WorkspaceCheckpointId,
+    ) -> Result<RestorePlanRequest, FileUndoError> {
+        let operation = operation.clone();
         let reference = WorkspaceCheckpointRef::new(
             CheckpointProviderId::new("native-patch-artifacts")
                 .ok_or(FileUndoError::InvalidProviderIdentity)?,
             CheckpointProviderVersion::new("1").ok_or(FileUndoError::InvalidProviderVersion)?,
-            restore.target.clone(),
+            target.clone(),
         );
         let expires = self
             .clock
@@ -398,58 +439,25 @@ impl Workspace {
         .map_err(FileUndoError::from)
     }
 
-    fn recover(
-        &self,
-        request: &RestorePlanRequest,
-    ) -> Result<Option<RestoreApplyOutcome>, FileUndoError> {
-        match self.product.recover(request.operation()) {
-            Ok(RestoreRecoveryOutcome::Applied(receipt)) => {
-                return Ok(Some(RestoreApplyOutcome::Applied(receipt)))
-            }
-            Ok(RestoreRecoveryOutcome::Quarantined(receipt)) => {
-                return Ok(Some(RestoreApplyOutcome::Quarantined(receipt)))
-            }
-            Ok(RestoreRecoveryOutcome::Refused(receipt)) => {
-                let crate::checkpoint::ReconciledState::Refused(reason) = receipt.state() else {
-                    return Err(FileUndoError::JournalRefusalNotTerminal);
-                };
-                return Ok(Some(RestoreApplyOutcome::Refused(
-                    crate::checkpoint::RestoreApplicationRefusal::Provider(reason.clone()),
-                )));
-            }
-            Err(CheckpointProductError::Checkpoint(
-                crate::checkpoint::CheckpointError::Journal(
-                    crate::checkpoint::JournalError::Missing
-                    | crate::checkpoint::JournalError::Incomplete,
-                ),
-            )) => {}
-            Err(error) => return Err(error.into()),
-        }
-        Ok(None)
-    }
-
-    /// The target a restore in `direction` would apply, and what it writes.
+    /// What `direction` restore would apply next: its reviewed operation,
+    /// which the wire names as its target, and what it writes.
     pub fn preview_toward(
         &self,
         selection: &UndoSelection,
         direction: Direction,
-    ) -> Result<(WorkspaceCheckpointId, RestoreConsequences), FileUndoError> {
-        let restore = self.restore_for(selection, direction)?;
-        match self.recover(&self.request(&restore)?)? {
-            Some(RestoreApplyOutcome::Applied(_)) => return Err(FileUndoError::AlreadyApplied),
-            Some(RestoreApplyOutcome::Quarantined(_)) => return Err(FileUndoError::Quarantined),
-            Some(RestoreApplyOutcome::Refused(_) | RestoreApplyOutcome::Ambiguous { .. }) => {
-                return Err(FileUndoError::PreviouslyRefusedOrAmbiguous);
-            }
-            None => {}
-        }
+    ) -> Result<(CheckpointOperationId, RestoreConsequences), FileUndoError> {
+        let history = self.history(selection)?;
+        let operation = history.open(direction)?;
+        let target = self.target(selection, direction)?;
         self.product
-            .plan_restore(self.request(&restore)?)
-            .map(|plan| (restore.target, plan.consequences().clone()))
+            .plan_restore(self.request(operation, &target)?)
+            .map(|plan| (operation.clone(), plan.consequences().clone()))
             .map_err(preview_failure)
     }
 
-    /// Apply the approved restore in `direction` through the journal.
+    /// Apply the approved `direction` restore through the journal. A retried
+    /// or replayed commit of an already journaled slot answers that slot's
+    /// receipt and writes nothing.
     pub fn restore_toward(
         &self,
         selection: &UndoSelection,
@@ -457,45 +465,74 @@ impl Workspace {
         approval: &ApprovedUndo,
         direction: Direction,
     ) -> Result<RestoreApplyOutcome, RestoreFailure> {
-        let restore = self
-            .restore_for(selection, direction)
-            .map_err(RestoreFailure::Refused)?;
-        if !idle.matches(&self.root)
-            || !approval.permits(&self.root, &restore.target, &selection.input)
-        {
+        if !idle.matches(&self.root) || !approval.permits(&self.root, &selection.input) {
             return Err(RestoreFailure::Refused(
                 FileUndoError::MissingApprovalOrCustody,
             ));
         }
-        let request = self.request(&restore).map_err(RestoreFailure::Refused)?;
-        if let Some(outcome) = self.recover(&request).map_err(RestoreFailure::Unknown)? {
-            return Ok(outcome);
+        let history = self.history(selection).map_err(RestoreFailure::Refused)?;
+        if let Some(recorded) = history
+            .recorded
+            .iter()
+            .find(|recorded| recorded.operation == approval.operation)
+        {
+            if recorded.direction != direction {
+                return Err(RestoreFailure::Refused(FileUndoError::SelectionChanged));
+            }
+            return replayed(&recorded.outcome).map_err(RestoreFailure::Unknown);
         }
+        let operation = history.open(direction).map_err(RestoreFailure::Refused)?;
+        if operation != &approval.operation {
+            return Err(RestoreFailure::Refused(FileUndoError::SelectionChanged));
+        }
+        let target = self
+            .target(selection, direction)
+            .map_err(RestoreFailure::Refused)?;
+        let request = self
+            .request(operation, &target)
+            .map_err(RestoreFailure::Refused)?;
         let authority = self.authority.clone();
         // Lock the existing engine once, plan, invoke
         // this grant callback, then apply through CheckpointEngine. Rescue
         // scope and exact authority cannot interleave with another operation.
         self.product
-            .plan_and_apply_restore(
-                self.request(&restore).map_err(RestoreFailure::Refused)?,
-                |plan| {
-                    if let (Ok(mut held), Some(permission)) =
-                        (authority.0.lock(), approval.permission(plan))
-                    {
-                        *held = Some(Approved {
-                            operation: plan.operation().clone(),
-                            capability: plan.required_capability().clone(),
-                            permission,
-                        });
-                    }
-                },
-            )
+            .plan_and_apply_restore(request, |plan| {
+                if let (Ok(mut held), Some(permission)) =
+                    (authority.0.lock(), approval.permission(plan))
+                {
+                    *held = Some(Approved {
+                        operation: plan.operation().clone(),
+                        capability: plan.required_capability().clone(),
+                        permission,
+                    });
+                }
+            })
             .map_err(|error| match error {
                 CheckpointProductError::Checkpoint(
                     crate::checkpoint::CheckpointError::Journal(_),
                 ) => RestoreFailure::Unknown(error.into()),
                 _ => RestoreFailure::Refused(preview_failure(error)),
             })
+    }
+}
+
+/// A journaled restore's settled outcome, answered again on replay.
+fn replayed(outcome: &RestoreRecoveryOutcome) -> Result<RestoreApplyOutcome, FileUndoError> {
+    match outcome {
+        RestoreRecoveryOutcome::Applied(receipt) => {
+            Ok(RestoreApplyOutcome::Applied(receipt.clone()))
+        }
+        RestoreRecoveryOutcome::Quarantined(receipt) => {
+            Ok(RestoreApplyOutcome::Quarantined(receipt.clone()))
+        }
+        RestoreRecoveryOutcome::Refused(receipt) => {
+            let crate::checkpoint::ReconciledState::Refused(reason) = receipt.state() else {
+                return Err(FileUndoError::JournalRefusalNotTerminal);
+            };
+            Ok(RestoreApplyOutcome::Refused(
+                crate::checkpoint::RestoreApplicationRefusal::Provider(reason.clone()),
+            ))
+        }
     }
 }
 

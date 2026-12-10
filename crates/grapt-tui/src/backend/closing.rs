@@ -44,6 +44,7 @@ pub(super) fn refuse(
         }
         let outcome = match command {
             Command::Submit(text) | Command::Retry(text) => Outcome::Submission(text, None, true),
+            Command::Checkpoint(rewind) => Outcome::Submission(rewind.text, None, true),
             Command::StartupPrompt(text) => Outcome::Submission(text, None, false),
             Command::SubmitImages(prompt) => {
                 ledger.settle(id, Outcome::Image(crate::images::Settlement::Rejected));

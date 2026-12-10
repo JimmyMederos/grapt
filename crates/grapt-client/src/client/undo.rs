@@ -115,13 +115,17 @@ impl<C: Connection> Client<C> {
             Direction::Undo => "Use /undo apply to restore these files; /redo can re-apply them after.",
             Direction::Redo => "Use /redo apply to re-apply the undone edits; it refuses if any of these files changed since the undo.",
         };
+        let note = selected
+            .note
+            .as_ref()
+            .map(|note| format!(" {note}"))
+            .unwrap_or_default();
         let summary = format!(
-            "{}: {} writes, {} deletes. {}.{} {next} Conversation stays unchanged.",
+            "{}: {} writes, {} deletes. {}.{coverage}{note} {next} Conversation stays unchanged.",
             direction.noun(),
             selected.writes,
             selected.deletes,
             selected.paths.join(", "),
-            coverage
         );
         self.undo.preview = Some(selected);
         self.undo.direction = direction;

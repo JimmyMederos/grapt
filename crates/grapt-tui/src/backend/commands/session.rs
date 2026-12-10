@@ -20,7 +20,9 @@ pub enum Change {
     Reconcile,
     /// Fork the latest history, or before the nth most recent prompt.
     Fork(Option<u64>),
-    Rewind(u64),
+    /// Rewind before the nth most recent prompt; a chooser's rewind also
+    /// names the prompt it showed there.
+    Rewind(u64, Option<grapt_client::client::ShownPrompt>),
     Resume(Target),
     Undo,
     UndoApply,
@@ -123,7 +125,7 @@ pub(super) fn rewind(text: &str, done: &mut Completion) {
         value.parse::<u64>().ok()
     };
     match prompts.filter(|count| (1..=200).contains(count)) {
-        Some(prompts) => done.change = Some(Change::Rewind(prompts)),
+        Some(prompts) => done.change = Some(Change::Rewind(prompts, None)),
         None => {
             done.notice =
                 "Use /rewind or /rewind <1–200 earlier prompts>. Files stay unchanged.".into();
@@ -196,7 +198,7 @@ pub(in crate::backend) fn begin<C: Connection>(
         ),
         Change::Reconcile => (Stage::Reconcile, client.prepare_reconcile()),
         Change::Fork(prompts) => (Stage::Fork, client.prepare_fork(prompts)),
-        Change::Rewind(prompts) => (Stage::Rewind, client.prepare_rewind(prompts)),
+        Change::Rewind(prompts, shown) => (Stage::Rewind, client.prepare_rewind(prompts, shown)),
         Change::Resume(Target::Id(session)) => {
             let open = client.prepare_open(&session, stamp);
             (Stage::Resume, open)

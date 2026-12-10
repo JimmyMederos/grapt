@@ -1,9 +1,12 @@
 //! The checkpoint chooser: the selected Session's earlier prompts, newest
 //! first, and what returning to one changes. A choice runs the existing
 //! `/rewind <n>` and `/undo` commands; nothing changes until a choice is
-//! confirmed, and Esc always leaves without one.
+//! confirmed, and Esc always leaves without one. A rewind is bound to the
+//! prompt its row showed: if the service counts a different prompt at that
+//! position, nothing is cut.
 use crate::transcript::{markdown::literal, palette::Palette};
 use crossterm::event::KeyCode;
+use grapt_client::client::ShownPrompt;
 use ratatui::{
     layout::Rect,
     text::Line,
@@ -11,7 +14,8 @@ use ratatui::{
     Frame,
 };
 
-/// `/rewind` reaches at most this many prompts back.
+/// `/rewind` reaches at most this many prompts back; the service also
+/// refuses a position beyond its bounded history scan, cutting nothing.
 pub const MAX_CHECKPOINTS: usize = 200;
 /// The characters of a prompt a row shows.
 const EXCERPT_CHARS: usize = 120;
@@ -21,6 +25,15 @@ const EXCERPT_CHARS: usize = 120;
 pub struct Checkpoint {
     pub prompts: u64,
     pub excerpt: String,
+    /// The prompt as loaded, which its rewind must select.
+    pub shown: ShownPrompt,
+}
+
+/// A chooser rewind: the typed command and the prompt its row showed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rewind {
+    pub text: String,
+    pub shown: ShownPrompt,
 }
 
 /// What returning to a checkpoint changes.
@@ -46,9 +59,11 @@ enum Stage {
 pub enum Outcome {
     Stay,
     Close,
-    /// Close and run `command`; `next` says what to do after it.
+    /// Close and run `command`; `next` says what to do after it. A rewind
+    /// carries the prompt its row showed.
     Run {
         command: String,
+        shown: Option<ShownPrompt>,
         next: Option<&'static str>,
     },
 }
@@ -61,14 +76,19 @@ pub struct Picker {
 }
 
 impl Picker {
-    /// Rows for `prompts`, newest first, as `/rewind` counts them.
-    pub fn new<'a>(prompts: impl Iterator<Item = &'a str>) -> Self {
+    /// Rows for `prompts`, newest first, as `/rewind` counts them; each is
+    /// its loaded text and whether that text is the whole prompt.
+    pub fn new<'a>(prompts: impl Iterator<Item = (&'a str, bool)>) -> Self {
         let rows = prompts
             .take(MAX_CHECKPOINTS)
             .zip(1u64..)
-            .map(|(text, prompts)| Checkpoint {
+            .map(|((text, whole), prompts)| Checkpoint {
                 prompts,
                 excerpt: excerpt(text),
+                shown: ShownPrompt {
+                    text: text.to_owned(),
+                    whole,
+                },
             })
             .collect();
         Self {
@@ -86,7 +106,7 @@ impl Picker {
                 _ => Outcome::Stay,
             };
         };
-        let prompts = row.prompts;
+        let (prompts, shown) = (row.prompts, row.shown.clone());
         match self.stage {
             Stage::List => {
                 let last = self.rows.len().saturating_sub(1);
@@ -113,14 +133,14 @@ impl Picker {
                     KeyCode::Char('b') => self.stage = Stage::Confirm(Choice::Both),
                     // A file undo review is read-only; its apply is a
                     // separate, explicit `/undo apply`.
-                    KeyCode::Char('f') => return run(Choice::Files, prompts),
+                    KeyCode::Char('f') => return run(Choice::Files, prompts, shown),
                     _ => {}
                 }
                 Outcome::Stay
             }
             Stage::Confirm(choice) => {
                 match key {
-                    KeyCode::Enter | KeyCode::Char('y') => return run(choice, prompts),
+                    KeyCode::Enter | KeyCode::Char('y') => return run(choice, prompts, shown),
                     KeyCode::Esc | KeyCode::Char('n') => self.stage = Stage::Choose,
                     _ => {}
                 }
@@ -176,18 +196,21 @@ impl Picker {
     }
 }
 
-fn run(choice: Choice, prompts: u64) -> Outcome {
+fn run(choice: Choice, prompts: u64, shown: ShownPrompt) -> Outcome {
     match choice {
         Choice::Conversation => Outcome::Run {
             command: format!("/rewind {prompts}"),
+            shown: Some(shown),
             next: None,
         },
         Choice::Files => Outcome::Run {
             command: "/undo".into(),
+            shown: None,
             next: None,
         },
         Choice::Both => Outcome::Run {
             command: format!("/rewind {prompts}"),
+            shown: Some(shown),
             next: Some("Conversation rewound. Run /undo to review the latest edited turn's files, then /undo apply to restore them."),
         },
     }

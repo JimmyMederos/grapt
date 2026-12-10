@@ -41,6 +41,7 @@ fn runs_on_lane(command: &Command) -> bool {
     matches!(
         command,
         Command::Submit(_)
+            | Command::Checkpoint(_)
             | Command::SubmitImages(_)
             | Command::StartupPrompt(_)
             | Command::Retry(_)
