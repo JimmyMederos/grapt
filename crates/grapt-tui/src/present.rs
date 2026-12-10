@@ -122,7 +122,10 @@ impl Presenter {
                         rows,
                         cursor,
                         ui.palette,
-                        ui.activity_label().as_deref(),
+                        composer::Labels {
+                            activity: ui.activity_label().as_deref(),
+                            mode: ui.vim_label(),
+                        },
                         &mut ui.images,
                     );
                     return true;

@@ -127,6 +127,15 @@ a cache hit, so a percentage below 100% alone does not establish a cache miss.
 - `Ctrl+G` opens the draft in `$VISUAL` (or `$EDITOR`). Save and quit to load
   the result into the composer; a non-zero exit keeps the original draft.
   Not available on Windows yet.
+- `/vim` (or Settings → Input mode) turns on Vim modal keys and saves the choice
+  as `"input_mode": "vim"` in the profile's `display.json`; the default is
+  `"standard"`. The composer rule shows `-- INSERT --` or `-- NORMAL --`.
+  Normal mode supports `h j k l`, `w b e`, `0 ^ $`, `gg G`, `i a I A o O`, `x`,
+  `dd dw d$ D`, `cc cw c$ C`, `yy p P` and `u`; operators also take `j k G`
+  and the motions above. Enter sends from either mode and the next draft starts
+  in Insert. While a turn runs, the first `Esc` leaves Insert and the next one
+  interrupts; when idle, `Esc` in Normal mode does nothing. Chords such as
+  `Ctrl+C`, `Ctrl+G` and function keys keep their meaning in every mode.
 - If startup pauses while opening the saved Session or repository, `Ctrl+O`
   retries those attachment reads. Editing, pasting or navigating cancels an
   automatic startup prompt; Enter sends the retained draft when ready.

@@ -8,7 +8,7 @@ When both theme flags are present, the last one wins.
 Notifications are enabled by default; --no-notifications disables them.
 
 Defaults: Ctrl+A connect · F7 agents · F3 model/effort · Ctrl+P commands · F1 help · F4 usage · F6 questions
-Enter sends · Shift+Enter newline · Ctrl+R recall · Esc interrupts · Ctrl+C interrupts/clears; press twice to exit · /quit exits";
+Enter sends · Shift+Enter newline · Ctrl+R recall · Esc interrupts · Ctrl+C interrupts/clears; press twice to exit · /quit exits · /vim toggles Vim keys";
 
 use crate::record::read;
 use crate::service::{AttachError, Attached, Limits};

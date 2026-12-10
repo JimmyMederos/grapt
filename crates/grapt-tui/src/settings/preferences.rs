@@ -15,6 +15,29 @@ pub struct Values {
     pub notifications: bool,
     pub copy_on_select: bool,
     pub wheel_rows: u8,
+    /// Written only when Vim, so standard profiles stay readable by builds
+    /// that predate the field.
+    #[serde(skip_serializing_if = "InputMode::is_standard")]
+    pub input_mode: InputMode,
+}
+/// How the composer reads keys: ordinary editing, or Vim's modal keys.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum InputMode {
+    #[default]
+    Standard,
+    Vim,
+}
+impl InputMode {
+    fn is_standard(&self) -> bool {
+        *self == Self::Standard
+    }
+    pub fn toggled(self) -> Self {
+        match self {
+            Self::Standard => Self::Vim,
+            Self::Vim => Self::Standard,
+        }
+    }
 }
 impl Default for Values {
     fn default() -> Self {
@@ -23,6 +46,7 @@ impl Default for Values {
             notifications: true,
             copy_on_select: true,
             wheel_rows: 3,
+            input_mode: InputMode::Standard,
         }
     }
 }

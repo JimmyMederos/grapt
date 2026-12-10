@@ -28,8 +28,10 @@ pub fn key(key: KeyEvent, ui: &mut Ui) {
                 setting.change(&mut values, key.code == KeyCode::Left);
                 match ui.preferences.save(values) {
                     Ok(()) => {
-                        if matches!(setting, Setting::Theme) {
-                            ui.palette = Palette::new(values.light);
+                        match setting {
+                            Setting::Theme => ui.palette = Palette::new(values.light),
+                            Setting::Input => ui.vim = crate::vim::Vim::default(),
+                            Setting::Notifications | Setting::Copy | Setting::Wheel => {}
                         }
                         picker.notice = Some(Notice::Saved(setting.title()));
                     }

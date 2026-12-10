@@ -32,6 +32,8 @@ pub struct Editor<'a> {
     undo: VecDeque<Snapshot>,
     redo: VecDeque<Snapshot>,
     limit: usize,
+    /// The undo depth where a modal insert began; its edits undo as one.
+    group: Option<usize>,
 }
 impl Default for Editor<'_> {
     fn default() -> Self {
@@ -55,6 +57,7 @@ impl<'a> Editor<'a> {
             undo: VecDeque::new(),
             redo: VecDeque::new(),
             limit: MAX_EDITS,
+            group: None,
         }
     }
     pub fn set_max_histories(&mut self, limit: usize) {
@@ -112,6 +115,18 @@ impl<'a> Editor<'a> {
             }),
         }
     }
+    /// Later edits undo together until [`Self::end_group`].
+    pub fn begin_group(&mut self) {
+        self.group = Some(self.undo.len());
+    }
+    /// Keep only the snapshot from before the group began.
+    pub fn end_group(&mut self) {
+        if let Some(depth) = self.group.take() {
+            if self.undo.len() > depth + 1 {
+                self.undo.drain(depth + 1..);
+            }
+        }
+    }
     pub fn undo(&mut self) -> bool {
         let Some(before) = self.undo.pop_back() else {
             return false;
@@ -144,6 +159,9 @@ impl<'a> Editor<'a> {
             || self.history_bytes() > MAX_HISTORY_BYTES
         {
             let oldest = if !self.undo.is_empty() {
+                if let Some(depth) = &mut self.group {
+                    *depth = depth.saturating_sub(1);
+                }
                 self.undo.pop_front()
             } else {
                 self.redo.pop_front()
@@ -160,20 +178,25 @@ impl<'a> Editor<'a> {
         self.area.cancel_selection();
         self.area.clear();
         self.area.insert_str(&state.text);
-        let max = usize::from(u16::MAX);
-        self.area.move_cursor(CursorMove::Jump(
-            state.cursor.0.min(max) as u16,
-            state.cursor.1.min(max) as u16,
-        ));
-        // A valid 64 KiB draft can put its last row or column one past u16.
-        for _ in max..state.cursor.0 {
-            self.area.move_cursor(CursorMove::Down);
-        }
-        for _ in max..state.cursor.1 {
-            self.area.move_cursor(CursorMove::Forward);
-        }
+        goto(&mut self.area, state.cursor);
         self.area.set_yank_text(yank);
         current
+    }
+}
+
+/// Put the cursor at `(row, column)`, clamped to the text.
+pub fn goto(area: &mut TextArea<'_>, (row, column): (usize, usize)) {
+    let max = usize::from(u16::MAX);
+    area.move_cursor(CursorMove::Jump(
+        row.min(max) as u16,
+        column.min(max) as u16,
+    ));
+    // A valid 64 KiB draft can put its last row or column one past u16.
+    for _ in max..row {
+        area.move_cursor(CursorMove::Down);
+    }
+    for _ in max..column {
+        area.move_cursor(CursorMove::Forward);
     }
 }
 

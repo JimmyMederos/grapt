@@ -109,6 +109,9 @@ pub(super) fn handle_at(
     if let Some(action) = action {
         return Ok(crate::actions::activate(action, ui, backend));
     }
+    if vim_key(key, ui) {
+        return Ok(false);
+    }
     if let Some(outcome) = composer_overlay_key(key, ui, backend) {
         return outcome;
     }
@@ -335,6 +338,34 @@ fn picker_key(
         return Ok(Some(crate::ui_ops::sessions::handle(key, ui, backend, now)));
     }
     Ok(None)
+}
+
+/// Vim mode's turn at a draft key; `true` when it consumed the key.
+fn vim_key(key: event::KeyEvent, ui: &mut Ui) -> bool {
+    // Recall search owns typing; an open suggestion list owns Esc in Insert.
+    let suggesting = ui.mentions.visible() || ui.slash.visible();
+    if ui.preferences.values.input_mode != crate::settings::InputMode::Vim
+        || ui.recall.searching()
+        || (ui.vim.mode() == crate::vim::Mode::Insert && suggesting)
+    {
+        return false;
+    }
+    let room = MAX_DRAFT.saturating_sub(draft(ui).len());
+    match ui.vim.key(key, &mut ui.composer, room) {
+        crate::vim::Outcome::Handled { edited } => {
+            if edited {
+                ui.recall.edited();
+            }
+            true
+        }
+        crate::vim::Outcome::TooLarge => {
+            ui.status = "Draft is at its size limit; nothing was added".into();
+            true
+        }
+        // Normal mode's Esc interrupts a running turn or closes suggestions,
+        // but never opens the session picker on a habitual press.
+        crate::vim::Outcome::Pass => key.code == KeyCode::Esc && !ui.running() && !suggesting,
+    }
 }
 
 fn composer_overlay_key(

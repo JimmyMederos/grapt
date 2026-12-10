@@ -70,6 +70,7 @@ mod ui;
 mod ui_ops;
 mod usage;
 mod views;
+mod vim;
 #[cfg(windows)]
 mod windows_input;
 

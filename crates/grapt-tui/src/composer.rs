@@ -3,6 +3,14 @@
 use crate::transcript::palette::Palette;
 use ratatui::text::Line;
 
+/// The labels painted around the draft.
+pub struct Labels<'a> {
+    /// The live activity row above the composer.
+    pub activity: Option<&'a str>,
+    /// The Vim mode indicator on the composer's rule.
+    pub mode: Option<&'static str>,
+}
+
 /// Paint the editor region completely, including stale characters and borders.
 pub fn paint(
     frame: &mut ratatui::Frame<'_>,
@@ -10,9 +18,10 @@ pub fn paint(
     composer_rows: Vec<Line<'static>>,
     cursor_row: usize,
     p: Palette,
-    activity: Option<&str>,
+    labels: Labels<'_>,
     images: &mut crate::images::Images,
 ) {
+    let Labels { activity, mode } = labels;
     use ratatui::{
         layout::{Margin, Rect},
         style::Style,
@@ -26,10 +35,13 @@ pub fn paint(
         ..area
     };
     frame.render_widget(Block::default().style(p.normal()), area);
-    let block = Block::default()
+    let mut block = Block::default()
         .borders(Borders::TOP)
         .border_style(Style::default().fg(p.muted))
         .style(p.normal());
+    if let Some(mode) = mode {
+        block = block.title(Line::from(format!(" {mode} ")).style(p.normal().fg(p.accent)));
+    }
     let inner = block.inner(area).inner(Margin::new(1, 0));
     frame.render_widget(block, area);
     let image_rows = (images.len() as u16).min(inner.height.saturating_sub(1));

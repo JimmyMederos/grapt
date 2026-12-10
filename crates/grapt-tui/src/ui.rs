@@ -31,6 +31,8 @@ pub struct Ui {
     pub forms: crate::forms::Board,
     pub launch: crate::launch::Launch,
     pub composer: TextArea<'static>,
+    /// Modal state, consulted only while the input mode is Vim.
+    pub vim: crate::vim::Vim,
     pub mentions: crate::mentions::Mentions,
     pub agents: Vec<Agent>,
     /// Whether the last session-list read could list anything.
@@ -185,6 +187,7 @@ impl Ui {
             forms: crate::forms::Board::default(),
             launch: crate::launch::Launch::default(),
             composer,
+            vim: Default::default(),
             mentions: crate::mentions::Mentions::default(),
             recall: crate::recall::Recall::default(),
             agents: Vec::new(),
@@ -629,6 +632,12 @@ impl Ui {
         })
     }
 
+    /// The Vim mode indicator, while the input mode is Vim.
+    pub fn vim_label(&self) -> Option<&'static str> {
+        (self.preferences.values.input_mode == crate::settings::InputMode::Vim)
+            .then(|| self.vim.label())
+    }
+
     pub fn running(&self) -> bool {
         // Before the first backend snapshot, retain the existing session-row
         // presentation. Afterwards, the selected session may be outside that page.
@@ -904,7 +913,10 @@ impl Ui {
             composer_rows,
             cursor_row,
             p,
-            self.activity_label().as_deref(),
+            crate::composer::Labels {
+                activity: self.activity_label().as_deref(),
+                mode: self.vim_label(),
+            },
             &mut self.images,
         );
         if self.mentions_enabled() && !self.forms.input_band() {
