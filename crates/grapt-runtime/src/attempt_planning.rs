@@ -185,6 +185,14 @@ pub trait AttemptPlan: Send {
         Box::pin(async { Ok(()) })
     }
 
+    /// Evaluate whether a normally completed chain should run one bounded
+    /// continuation Step instead of closing. Defaulted to Ok(false).
+    fn continue_on_idle(
+        &mut self,
+    ) -> crate::BoxFuture<'_, Result<bool, crate::step::ContextCleanupError>> {
+        Box::pin(async { Ok(false) })
+    }
+
     /// Close the chain's context resources before the owning drain drops it.
     fn shutdown(&mut self) -> crate::BoxFuture<'_, Result<(), crate::step::ContextCleanupError>> {
         Box::pin(async { Ok(()) })

@@ -535,3 +535,63 @@ async fn invocation_cap_counts_logical_steps_and_survives_a_steer(
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn continue_on_idle_error_and_timeout_still_run_shutdown() {
+    for (label, mode, expected_substring) in [
+        (
+            "error",
+            super::ContinueOnIdleMode::Error,
+            "scripted continue_on_idle failure",
+        ),
+        (
+            "timeout",
+            super::ContinueOnIdleMode::Hang,
+            "stop continuation deadline exceeded",
+        ),
+    ] {
+        let inbox_owner = open_inbox();
+        let inbox = inbox_owner.handle();
+        let ses = session(&format!("idleclose{label}"));
+        let dir = format!("/work/idleclose-{label}");
+        seed(&inbox, &ses, &dir).await;
+        admit(&inbox, &ses, "a", DeliveryMode::Queue).await;
+        let policy = match crate::StepPolicy::new(
+            super::test_version(),
+            1,
+            std::time::Duration::ZERO,
+            1,
+            std::time::Duration::from_millis(100),
+        ) {
+            Ok(policy) => policy,
+            Err(error) => panic!("policy must be valid: {error}"),
+        };
+        let (harness, runtimes) = build(
+            inbox_owner,
+            vec![(
+                dir.as_str(),
+                LocationSpec {
+                    scripts: vec![stop_script()],
+                    continue_on_idle: mode,
+                    ..LocationSpec::default()
+                },
+            )],
+            policy,
+            allowance(2),
+        );
+        let woke = within("wake", harness.coordinator.wake(ses)).await;
+        let Err(error) = woke else {
+            panic!("{label}: expected continue_on_idle failure, got Ok");
+        };
+        assert!(
+            error.to_string().contains(expected_substring),
+            "{label}: unexpected error: {error}"
+        );
+        let shutdowns = locked(&runtimes[0].log).shutdowns;
+        assert_eq!(
+            shutdowns, 1,
+            "{label}: shutdown must still run when continue_on_idle fails or times out"
+        );
+        harness.close().await;
+    }
+}

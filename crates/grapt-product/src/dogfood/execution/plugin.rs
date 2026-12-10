@@ -126,7 +126,11 @@ impl LiveLocation {
             .map(str::to_owned)
             .collect();
         crate::dogfood::hooks::HookRuntime::load(workspace, &self.service_root, &credentials)
-            .map(|hooks| hooks.with_process_owner(self.terminals.shell_owners()))
+            .map(|hooks| {
+                hooks
+                    .with_process_owner(self.terminals.shell_owners())
+                    .with_async_hooks(self.session_ends.async_hooks())
+            })
             .map_err(|error| HookError::Load(error.to_string()))
     }
 }

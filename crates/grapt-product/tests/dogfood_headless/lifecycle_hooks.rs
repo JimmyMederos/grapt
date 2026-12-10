@@ -22,7 +22,11 @@ fn configure(root: &Path, mode: &str) -> Result<PathBuf, Box<dyn std::error::Err
         &script,
         r#"import json, os, sys, time
 v = json.load(sys.stdin)
-assert set(v) <= {'hook_event_name', 'session_id', 'cwd', 'tool_name', 'tool_use_id'}
+assert set(v) <= {'hook_event_name', 'session_id', 'cwd', 'tool_name', 'tool_use_id', 'stop_hook_active'}
+if v['hook_event_name'] in ('Stop', 'SubagentStop'):
+    assert v.get('stop_hook_active') is False
+else:
+    assert 'stop_hook_active' not in v
 assert not any(n in os.environ for n in ['SC_HOOK_API_KEY', 'SC_HOOK_AUTH'])
 assert not any(n.upper().startswith(('STATEENGINE_', 'SECODE_STATEENGINE_')) or n.upper() == 'SECODE_SESSION_ID' for n in os.environ)
 with open(sys.argv[1], 'a', encoding='utf-8') as f:
@@ -839,3 +843,6 @@ fn v2_ask_keeps_the_approver_across_receipts_and_unrelated_notifier_failure(
 
 #[path = "lifecycle_hooks/permission_request.rs"]
 mod permission_request;
+
+#[path = "lifecycle_hooks/stop_continuation.rs"]
+mod stop_continuation;

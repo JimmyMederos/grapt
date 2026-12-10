@@ -20,7 +20,7 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
 use super::config::HookCommand;
-use super::decision::HookError;
+use super::decision::{HookError, HookRefusal, RefusalKind};
 use super::helper;
 use crate::dogfood::process_control::ShellControl;
 use crate::dogfood::shell_environment::Environment;
@@ -45,6 +45,16 @@ pub(super) async fn run_controlled(
     input: &[u8],
     control: Option<&ShellControl>,
 ) -> Result<super::decision::HookResult, HookError> {
+    run_cancellable(command, environment, input, control, None).await
+}
+
+pub(super) async fn run_cancellable(
+    command: &HookCommand,
+    environment: &Environment,
+    input: &[u8],
+    control: Option<&ShellControl>,
+    cancellation: Option<&grapt_runtime::ToolCancellation>,
+) -> Result<super::decision::HookResult, HookError> {
     let (status, out, err) = ConfiguredCommand {
         argv: &command.command,
         directory: &command.directory,
@@ -56,7 +66,7 @@ pub(super) async fn run_controlled(
     }
     .run(helper::Control {
         owner: control,
-        cancellation: None,
+        cancellation,
         deadline: tokio::time::Instant::now() + Duration::from_millis(command.timeout_ms),
     })
     .await
@@ -188,10 +198,19 @@ fn interpret(
             super::decision::parse(out, controls)
         }
         // Exit 2 is the hook's refusal; an unreadable reason never weakens it.
-        Some(2) => Err(HookError::Refused(format!(
-            "hook denied (exit 2): {}",
-            nonempty(&String::from_utf8_lossy(err)).unwrap_or("no reason supplied")
-        ))),
+        Some(2) => {
+            let stderr = String::from_utf8_lossy(err);
+            let reason = nonempty(&stderr).map(str::to_owned);
+            let message = format!(
+                "hook denied (exit 2): {}",
+                reason.as_deref().unwrap_or("no reason supplied")
+            );
+            Err(HookError::Refused(HookRefusal {
+                kind: RefusalKind::Exit2,
+                reason,
+                message,
+            }))
+        }
         Some(code) => Err(format!("hook failed with exit code {code}").into()),
         None => Err("hook terminated without an exit code".into()),
     }

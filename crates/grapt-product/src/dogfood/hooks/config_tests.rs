@@ -109,6 +109,7 @@ fn all_json_event_names_resolve_with_user_selected_argv_and_cwd() -> Result<(), 
                 permits_allow: false,
                 plugin: None,
                 required: false,
+                async_run: false,
             }]
         );
     }
@@ -539,4 +540,142 @@ fn matcher_groups_load_claude_commands_without_granting_project_authority() -> R
         from_sources(&sources),
         "project config cannot declare inline",
     )
+}
+
+#[test]
+fn async_hook_declarations_and_fail_closed_validation() -> Result<(), String> {
+    let allowed = [
+        ("PostToolUse", Event::PostToolUse),
+        ("PostCompact", Event::PostCompact),
+        ("Notification", Event::Notification),
+        ("Stop", Event::Stop),
+        ("SubagentStop", Event::SubagentStop),
+        ("WaitingForInput", Event::WaitingForInput),
+    ];
+    let bindings = allowed
+        .iter()
+        .map(|(name, _)| ((*name).to_owned(), json!(["bg"])))
+        .collect::<Map<_, _>>();
+    let settings = from_sources(&[source(
+        PluginOrigin::UserGlobal,
+        json!({
+            "hook_commands": {"bg": {"command": [executable(), "bg.js"], "async": true}},
+            "hooks": bindings
+        }),
+    )?])?;
+    for (_, event) in allowed {
+        assert!(settings.commands(event)[0].async_run);
+    }
+    let inline_ok = from_sources(&[source(
+        PluginOrigin::UserGlobal,
+        json!({"hooks": {"PostToolUse": [{"matcher": "Edit", "hooks": [
+            {"type": "command", "command": "echo bg", "async": true}
+        ]}]}}),
+    )?])?;
+    assert!(inline_ok.commands(Event::PostToolUse)[0].async_run);
+
+    // Non-boolean async is refused.
+    for bad in [json!("true"), json!(1), json!(null)] {
+        refused(
+            from_sources(&[source(
+                PluginOrigin::UserGlobal,
+                json!({"hook_commands": {"bg": {"command": [executable()], "async": bad}}}),
+            )?]),
+            "hook async must be true or false",
+        )?;
+        refused(
+            from_sources(&[source(
+                PluginOrigin::UserGlobal,
+                json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "echo x", "async": bad}]}]}}),
+            )?]),
+            "hook async must be true or false",
+        )?;
+    }
+
+    // async: true + required: true is refused.
+    refused(
+        from_sources(&[source(
+            PluginOrigin::UserGlobal,
+            json!({"hook_commands": {"bg": {"command": [executable()], "async": true, "required": true}}}),
+        )?]),
+        "cannot combine async: true with required: true",
+    )?;
+    refused(
+        from_sources(&[source(
+            PluginOrigin::UserGlobal,
+            json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "echo x", "async": true, "required": true}]}]}}),
+        )?]),
+        "cannot combine async: true with required: true",
+    )?;
+
+    // Gating/pre-turn events refuse async: true on both named and inline bindings.
+    for gating in [
+        "PreToolUse",
+        "PermissionRequest",
+        "UserPromptSubmit",
+        "SessionStart",
+        "PreCompact",
+        "SubagentStart",
+        "SessionEnd",
+    ] {
+        refused(
+            from_sources(&[source(
+                PluginOrigin::UserGlobal,
+                json!({
+                    "hook_commands": {"bg": {"command": [executable()], "async": true}},
+                    "hooks": {gating: ["bg"]}
+                }),
+            )?]),
+            "only permitted on non-gating",
+        )?;
+        refused(
+            from_sources(&[source(
+                PluginOrigin::UserGlobal,
+                json!({"hooks": {gating: [{"hooks": [{"type": "command", "command": "echo x", "async": true}]}]}}),
+            )?]),
+            "only permitted on non-gating",
+        )?;
+    }
+
+    Ok(())
+}
+
+#[test]
+fn project_config_cannot_downgrade_user_sync_hook_to_async() -> Result<(), String> {
+    // Project config cannot downgrade a user-declared sync hook to async: true.
+    let user_sync = || {
+        source(
+            PluginOrigin::UserGlobal,
+            json!({"hook_commands": {"audit": command()}, "hooks": {"PostToolUse": ["audit"]}}),
+        )
+    };
+    refused(
+        from_sources(&[
+            user_sync()?,
+            source(
+                PluginOrigin::Project,
+                json!({"hooks": {"PostToolUse": [{"matcher": "Edit", "async": true, "hooks": ["audit"]}]}}),
+            )?,
+        ]),
+        "unknown or repeated field",
+    )?;
+    refused(
+        from_sources(&[
+            user_sync()?,
+            source(
+                PluginOrigin::Project,
+                json!({"hooks": {"PostToolUse": [{"hooks": [{"name": "audit", "async": true}]}]}}),
+            )?,
+        ]),
+        "project config cannot declare inline",
+    )?;
+    let kept = from_sources(&[
+        user_sync()?,
+        source(
+            PluginOrigin::Project,
+            json!({"hooks": {"PostToolUse": ["audit"]}}),
+        )?,
+    ])?;
+    assert!(!kept.commands(Event::PostToolUse)[0].async_run);
+    Ok(())
 }

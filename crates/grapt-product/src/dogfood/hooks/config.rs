@@ -110,6 +110,12 @@ pub(in crate::dogfood) enum HookRuleError {
     InvalidIdentity,
     #[error("hook required must be true or false")]
     RequiredNotBool,
+    #[error("hook async must be true or false")]
+    AsyncNotBool,
+    #[error("hook cannot combine async: true with required: true")]
+    AsyncRequiredConflict,
+    #[error("hook async: true is only permitted on non-gating observation or post events")]
+    AsyncDisallowedEvent,
     #[error("plugin hooks require command objects")]
     PluginNamedBinding,
     #[error("hook matcher must be a string")]
@@ -167,6 +173,9 @@ pub(in crate::dogfood) struct HookCommand {
     /// Set only by the user: a failure of this hook stops the turn instead of
     /// being skipped with a warning.
     pub(super) required: bool,
+    /// When true, the hook runs asynchronously on a bounded background tracker
+    /// without blocking the triggering tool call or turn.
+    pub(in crate::dogfood) async_run: bool,
 }
 
 impl HookCommand {
@@ -295,6 +304,9 @@ impl HookSettings {
             for binding in bindings {
                 for command in inline::binding(binding.value(), declared, document, event, context)?
                 {
+                    if command.async_run && !allows_async(event) {
+                        return Err(HookRuleError::AsyncDisallowedEvent);
+                    }
                     // A project repetition cannot rerun or weaken a user binding.
                     if commands.iter().any(|previous| {
                         previous.name == command.name && previous.matcher == command.matcher
@@ -363,7 +375,7 @@ fn parse_command(
     let mut seen = BTreeSet::new();
     for (key, _) in object {
         let key = key.value().as_str();
-        if !matches!(key, "command" | "timeout_ms" | "required") || !seen.insert(key) {
+        if !matches!(key, "command" | "timeout_ms" | "required" | "async") || !seen.insert(key) {
             return Err(HookRuleError::CommandField);
         }
     }
@@ -402,6 +414,11 @@ fn parse_command(
             .ok_or(HookRuleError::TimeoutMsRange)?,
         None => DEFAULT_TIMEOUT_MS,
     };
+    let required = required(value)?;
+    let async_run = async_flag(value)?;
+    if async_run && required {
+        return Err(HookRuleError::AsyncRequiredConflict);
+    }
     Ok(HookCommand {
         name: grapt_types::HookId::new(name).ok_or(HookRuleError::InvalidIdentity)?,
         directory: directory.to_path_buf(),
@@ -410,7 +427,8 @@ fn parse_command(
         matcher: None,
         permits_allow: false,
         plugin: None,
-        required: required(value)?,
+        required,
+        async_run,
     })
 }
 
@@ -422,6 +440,34 @@ pub(super) fn required(value: &ConfigValue) -> Result<bool, HookRuleError> {
             .as_bool()
             .ok_or(HookRuleError::RequiredNotBool)
     })
+}
+
+/// `async` is an optional boolean; anything else is refused, not ignored.
+pub(super) fn async_flag(value: &ConfigValue) -> Result<bool, HookRuleError> {
+    value.get("async").map_or(Ok(false), |value| {
+        value.value().as_bool().ok_or(HookRuleError::AsyncNotBool)
+    })
+}
+
+/// Only non-gating observation and post events that outlive turn dispatch permit
+/// non-blocking `async: true` hooks. `SessionEnd` runs only during service close
+/// right before background hooks are cancelled, so `async: true` is refused there.
+pub(super) fn allows_async(event: Event) -> bool {
+    match event {
+        Event::PostToolUse
+        | Event::PostCompact
+        | Event::Notification
+        | Event::Stop
+        | Event::SubagentStop
+        | Event::WaitingForInput => true,
+        Event::SessionStart
+        | Event::UserPromptSubmit
+        | Event::PreToolUse
+        | Event::PermissionRequest
+        | Event::PreCompact
+        | Event::SubagentStart
+        | Event::SessionEnd => false,
+    }
 }
 
 #[cfg(test)]

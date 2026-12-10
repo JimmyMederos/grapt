@@ -76,8 +76,8 @@ fn command(
     }
     // Only the user may make a hook's failure stop the turn; a plugin may not.
     match context {
-        Some(_) => fields(value, &["type", "command", "timeout"])?,
-        None => fields(value, &["type", "command", "timeout", "required"])?,
+        Some(_) => fields(value, &["type", "command", "timeout", "async"])?,
+        None => fields(value, &["type", "command", "timeout", "required", "async"])?,
     }
     if value.get("type").and_then(|value| value.value().as_str()) != Some("command") {
         return Err(HookRuleError::TypeNotCommand);
@@ -101,13 +101,21 @@ fn command(
         }
         None => DEFAULT_TIMEOUT_MS,
     };
-    let identity = serde_json::to_vec(&serde_json::json!([
-        document.source,
-        event.as_str(),
-        text,
-        timeout_ms,
-    ]))
-    .map_err(HookRuleError::InlineIdentityEncode)?;
+    let required = super::required(value)?;
+    let async_run = super::async_flag(value)?;
+    if async_run && required {
+        return Err(HookRuleError::AsyncRequiredConflict);
+    }
+    if async_run && !super::allows_async(event) {
+        return Err(HookRuleError::AsyncDisallowedEvent);
+    }
+    let identity_value = if async_run {
+        serde_json::json!([document.source, event.as_str(), text, timeout_ms, true])
+    } else {
+        serde_json::json!([document.source, event.as_str(), text, timeout_ms])
+    };
+    let identity =
+        serde_json::to_vec(&identity_value).map_err(HookRuleError::InlineIdentityEncode)?;
     let digest: String = ring::digest::digest(&ring::digest::SHA256, &identity)
         .as_ref()
         .iter()
@@ -125,7 +133,8 @@ fn command(
         matcher,
         permits_allow: true,
         plugin: context.cloned(),
-        required: super::required(value)?,
+        required,
+        async_run,
     })
 }
 

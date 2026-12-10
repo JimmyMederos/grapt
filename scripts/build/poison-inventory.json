@@ -1569,7 +1569,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/hooks/session_end.rs",
-   "line": 38,
+   "line": 43,
    "function": "remember",
    "guard": "self.attached",
    "kind": "std-lock",
@@ -1586,7 +1586,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/hooks/session_end.rs",
-   "line": 54,
+   "line": 59,
    "function": "forget",
    "guard": "self.attached",
    "kind": "std-lock",
@@ -1603,7 +1603,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/hooks/session_end.rs",
-   "line": 63,
+   "line": 68,
    "function": "close",
    "guard": "self.attached",
    "kind": "std-lock",
@@ -4231,7 +4231,7 @@
   },
   {
    "file": "crates/grapt-runtime/src/application.rs",
-   "line": 589,
+   "line": 639,
    "function": "run_step",
    "guard": null,
    "kind": "unresolved",

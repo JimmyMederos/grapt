@@ -257,6 +257,14 @@ struct AttemptLog {
     contexts: Vec<Vec<String>>,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+enum ContinueOnIdleMode {
+    #[default]
+    Stop,
+    Error,
+    Hang,
+}
+
 #[derive(Debug)]
 struct ScriptedAttempts {
     adapter: Arc<Mutex<DeterministicAdapter>>,
@@ -270,10 +278,29 @@ struct ScriptedAttempts {
     /// Distinguishes attempts across chains within one Session, so a reused
     /// identity is a real defect rather than an artefact of the harness.
     chain: u64,
+    continue_on_idle: ContinueOnIdleMode,
 }
 
 impl AttemptSource for ScriptedAttempts {
     type Reader = ScriptReader;
+
+    fn continue_on_idle(
+        &mut self,
+    ) -> BoxFuture<'_, Result<bool, crate::step::ContextCleanupError>> {
+        let mode = self.continue_on_idle;
+        Box::pin(async move {
+            match mode {
+                ContinueOnIdleMode::Stop => Ok(false),
+                ContinueOnIdleMode::Error => Err(crate::step::ContextCleanupError::Owner(
+                    Box::new(std::io::Error::other("scripted continue_on_idle failure")),
+                )),
+                ContinueOnIdleMode::Hang => {
+                    std::future::pending::<()>().await;
+                    Ok(false)
+                }
+            }
+        })
+    }
 
     fn shutdown(&mut self) -> BoxFuture<'_, Result<(), crate::step::ContextCleanupError>> {
         Box::pin(async move {
@@ -385,6 +412,7 @@ struct TestLocation {
     record_only: bool,
     notifications: Arc<Mutex<Vec<DurableFact>>>,
     begin_gate: Option<Arc<BeginGate>>,
+    continue_on_idle: ContinueOnIdleMode,
 }
 
 impl LocationRuntime for TestLocation {
@@ -454,6 +482,7 @@ impl LocationRuntime for TestLocation {
                 close_gate: self.close_gate.clone(),
                 inbox: self.inbox.clone(),
                 chain: self.chains.fetch_add(1, Ordering::SeqCst),
+                continue_on_idle: self.continue_on_idle,
             },
             history: StoreHistory {
                 inbox: self.inbox.clone(),
@@ -590,6 +619,7 @@ struct LocationSpec {
     record_only: bool,
     close_gate: Option<Arc<CloseGate>>,
     begin_gate: Option<Arc<BeginGate>>,
+    continue_on_idle: ContinueOnIdleMode,
 }
 
 fn build(
@@ -631,6 +661,7 @@ fn build(
             record_only: spec.record_only,
             notifications: Arc::new(Mutex::new(Vec::new())),
             begin_gate: spec.begin_gate,
+            continue_on_idle: spec.continue_on_idle,
         });
         map.register(Arc::clone(&runtime));
         runtimes.push(runtime);

@@ -875,3 +875,42 @@ fn unpinnable_git_versions_are_refused() {
         assert_eq!(acquisition::pins_addresses(version), pins, "{version}");
     }
 }
+
+#[test]
+fn plugin_async_hooks_admit_observation_events_and_refuse_gating_events(
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    use crate::dogfood::hooks::{Event, HookSettings};
+    let fixture = Fixture::new()?;
+    write(
+        &fixture.market.join("one/hooks/hooks.json"),
+        &json!({"hooks": {
+            "Stop": [{"hooks": [{"type": "command", "command": "echo stop-bg", "async": true}]}],
+            "Notification": [{"hooks": [{"type": "command", "command": "echo note-bg", "async": true}]}]
+        }})
+        .to_string(),
+    )?;
+    fixture.add()?;
+    fixture.operation(json!({"action": "install", "plugin": "one@local"}))?;
+    let settings = HookSettings::from_catalog(&fixture.sources()?)?;
+    for event in [Event::Stop, Event::Notification] {
+        let hook = settings
+            .commands(event)
+            .first()
+            .ok_or("plugin async hook missing")?;
+        assert!(hook.async_run, "{event:?} plugin hook should be async");
+    }
+    for bad in [
+        json!({"SessionStart": [{"hooks": [{"type": "command", "command": "echo x", "async": true}]}]}),
+        json!({"SessionEnd": [{"hooks": [{"type": "command", "command": "echo x", "async": true}]}]}),
+        json!({"Stop": [{"hooks": [{"type": "command", "command": "echo x", "async": "yes"}]}]}),
+    ] {
+        write(
+            &fixture.market.join("two/hooks/hooks.json"),
+            &json!({"hooks": bad}).to_string(),
+        )?;
+        assert!(fixture
+            .operation(json!({"action": "install", "plugin": "two@local"}))
+            .is_err());
+    }
+    Ok(())
+}

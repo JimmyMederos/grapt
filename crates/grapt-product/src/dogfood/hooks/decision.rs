@@ -17,6 +17,16 @@ pub(in crate::dogfood) enum PermissionDecision {
     Ask,
 }
 
+impl PermissionDecision {
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "Default",
+            Self::Allow => "Allow",
+            Self::Ask => "Ask",
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub(in crate::dogfood) struct HookResult {
     pub notes: Vec<String>,
@@ -25,12 +35,34 @@ pub(in crate::dogfood) struct HookResult {
     pub event: Option<String>,
 }
 
+/// Structured classification of a hook's explicit refusal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RefusalKind {
+    /// Exit code 2 with stderr feedback (eligible to trigger `Stop` continuation).
+    Exit2,
+    /// Top-level JSON `decision: "block"` with `reason` (eligible to trigger `Stop` continuation).
+    Block,
+    /// Tool-level denial (`decision: "deny"`, `permissionDecision: "deny"`, or
+    /// PermissionRequest `decision.behavior: "deny"`). Never triggers `Stop` continuation.
+    PermissionDeny,
+    /// Hard halt (`continue: false`). Never triggers `Stop` continuation.
+    StopProcessing,
+}
+
+/// Explicit refusal returned by a hook, preserving both typed metadata and display message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HookRefusal {
+    pub kind: RefusalKind,
+    pub reason: Option<String>,
+    pub message: String,
+}
+
 /// Why a hook produced no decision to apply.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum HookError {
     /// The hook's own refusal (exit 2, deny, block, or `continue: false`). It
     /// always stands.
-    Refused(String),
+    Refused(HookRefusal),
     /// The hook itself failed. Only a hook the user marked required stops the
     /// turn; any other is skipped with a visible warning.
     Failed(String),
@@ -39,7 +71,8 @@ pub(crate) enum HookError {
 impl std::fmt::Display for HookError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Refused(reason) | Self::Failed(reason) => f.write_str(reason),
+            Self::Refused(refusal) => f.write_str(&refusal.message),
+            Self::Failed(reason) => f.write_str(reason),
         }
     }
 }
@@ -218,39 +251,61 @@ pub(super) fn explicit_refusal(text: &str, nested: bool) -> Option<HookError> {
     }
     let value: Value = serde_json::from_str(text).ok()?;
     let specific = value.get("hookSpecificOutput");
-    // The first reason that is readable text; a malformed one is not quoted.
-    let reason = |candidates: &[Option<&Value>]| {
-        nonempty(
-            candidates
-                .iter()
-                .find_map(|candidate| candidate.and_then(Value::as_str)),
-        )
-        .to_owned()
+    // The first reason that is readable non-empty text; a malformed one is not quoted.
+    let explicit_reason = |candidates: &[Option<&Value>]| {
+        candidates
+            .iter()
+            .find_map(|candidate| candidate.and_then(Value::as_str).and_then(nonempty))
+            .map(str::to_owned)
     };
     if value.get("continue") == Some(&Value::Bool(false)) {
-        let why = reason(&[value.get("stopReason")]);
-        return Some(HookError::Refused(format!(
-            "hook stopped processing: {why}"
-        )));
+        let reason = explicit_reason(&[value.get("stopReason")]);
+        let message = format!(
+            "hook stopped processing: {}",
+            reason.as_deref().unwrap_or("no reason supplied")
+        );
+        return Some(HookError::Refused(HookRefusal {
+            kind: RefusalKind::StopProcessing,
+            reason,
+            message,
+        }));
     }
     let request = field(specific, "decision").filter(|_| nested);
-    let deny = matches!(
-        value.get("decision").and_then(Value::as_str),
-        Some("deny" | "block")
-    ) || field(specific, "permissionDecision").and_then(Value::as_str) == Some("deny")
-        || field(request, "behavior").and_then(Value::as_str) == Some("deny");
-    deny.then(|| {
-        let why = reason(&[
+    let top_decision = value.get("decision").and_then(Value::as_str);
+    let perm_deny = field(specific, "permissionDecision").and_then(Value::as_str) == Some("deny");
+    let request_deny = field(request, "behavior").and_then(Value::as_str) == Some("deny");
+    if perm_deny || request_deny || top_decision == Some("deny") {
+        let reason = explicit_reason(&[
             field(specific, "permissionDecisionReason"),
             field(request, "message"),
             value.get("reason"),
         ]);
-        HookError::Refused(format!("hook denied: {why}"))
-    })
+        let message = format!(
+            "hook denied: {}",
+            reason.as_deref().unwrap_or("no reason supplied")
+        );
+        return Some(HookError::Refused(HookRefusal {
+            kind: RefusalKind::PermissionDeny,
+            reason,
+            message,
+        }));
+    }
+    if top_decision == Some("block") {
+        let reason = explicit_reason(&[value.get("reason")]);
+        let message = format!(
+            "hook denied: {}",
+            reason.as_deref().unwrap_or("no reason supplied")
+        );
+        return Some(HookError::Refused(HookRefusal {
+            kind: RefusalKind::Block,
+            reason,
+            message,
+        }));
+    }
+    None
 }
 
-fn nonempty(text: Option<&str>) -> &str {
-    text.map(str::trim)
-        .filter(|text| !text.is_empty())
-        .unwrap_or("no reason supplied")
+fn nonempty(text: &str) -> Option<&str> {
+    let text = text.trim();
+    (!text.is_empty()).then_some(text)
 }

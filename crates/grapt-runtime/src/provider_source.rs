@@ -709,6 +709,13 @@ impl<P: AttemptPlan> AttemptSource for ProviderAttemptSource<P> {
         })
     }
 
+    fn continue_on_idle(
+        &mut self,
+    ) -> crate::BoxFuture<'_, Result<bool, crate::step::ContextCleanupError>> {
+        self.plan_state.clear();
+        self.planner.continue_on_idle()
+    }
+
     fn shutdown(&mut self) -> crate::BoxFuture<'_, Result<(), crate::step::ContextCleanupError>> {
         self.plan_state.clear();
         self.planner.shutdown()
