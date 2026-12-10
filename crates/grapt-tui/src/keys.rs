@@ -276,12 +276,39 @@ fn modal_key(
     Ok(None)
 }
 
+/// Run a checkpoint's command as if typed: it completes into the composer,
+/// so a rewind's reopened prompt lands there. A draft the user is writing
+/// is never displaced; nothing runs until it is cleared.
+fn run_checkpoint(ui: &mut Ui, backend: &Backend, command: String, next: Option<&'static str>) {
+    if !draft(ui).is_empty() || ui.images.len() > 0 {
+        ui.status =
+            "Keep or clear the current draft before returning to a checkpoint; nothing changed"
+                .into();
+        return;
+    }
+    ui.composer.insert_str(&command);
+    ui.recall.edited();
+    ui.checkpoint_next = next;
+    crate::ui_ops::sending::enter(ui, backend, command);
+}
+
 fn picker_key(
     key: event::KeyEvent,
     ui: &mut Ui,
     backend: &Backend,
     now: std::time::Duration,
 ) -> Result<Option<bool>, SendError> {
+    if let Some(crate::ui::ActiveModal::Checkpoints(picker)) = &mut ui.modal {
+        match picker.key(key.code) {
+            crate::checkpoints::Outcome::Stay => {}
+            crate::checkpoints::Outcome::Close => ui.modal = None,
+            crate::checkpoints::Outcome::Run { command, next } => {
+                ui.modal = None;
+                run_checkpoint(ui, backend, command, next);
+            }
+        }
+        return Ok(Some(false));
+    }
     if let Some(crate::ui::ActiveModal::Agents(picker)) = &mut ui.modal {
         if !picker.pending {
             match key.code {

@@ -273,16 +273,30 @@ fn session_extension(operation: &Operation) -> bool {
     }
     if matches!(
         operation,
-        Operation::SessionUndoPreview | Operation::SessionUndo
+        Operation::SessionUndoPreview
+            | Operation::SessionUndo
+            | Operation::SessionRedoPreview
+            | Operation::SessionRedo
     ) {
-        let suffix = if *operation == Operation::SessionUndoPreview {
+        let suffix = if matches!(
+            operation,
+            Operation::SessionUndoPreview | Operation::SessionRedoPreview
+        ) {
             "/preview"
         } else {
             ""
         };
+        let verb = if matches!(
+            operation,
+            Operation::SessionUndoPreview | Operation::SessionUndo
+        ) {
+            "undo"
+        } else {
+            "redo"
+        };
         assert_eq!(
             operation.template(),
-            format!("/api/session/{{sessionID}}/undo{suffix}")
+            format!("/api/session/{{sessionID}}/{verb}{suffix}")
         );
         assert_eq!(operation.method().as_str(), "POST");
         return true;
@@ -351,6 +365,8 @@ const EVERY_NAMEABLE: &[Operation] = &[
     Operation::SessionRewind,
     Operation::SessionUndoPreview,
     Operation::SessionUndo,
+    Operation::SessionRedoPreview,
+    Operation::SessionRedo,
     Operation::SessionShell,
     Operation::SessionSandboxWorktreeConfigGet,
     Operation::SessionSandboxWorktreeConfigCreate,
@@ -426,6 +442,8 @@ fn exhaustive(operation: Operation) {
         | Operation::SessionRewind
         | Operation::SessionUndoPreview
         | Operation::SessionUndo
+        | Operation::SessionRedoPreview
+        | Operation::SessionRedo
         | Operation::SessionSandboxWorktreeConfigGet
         | Operation::SessionSandboxWorktreeConfigCreate
         | Operation::SessionReconcile => "",

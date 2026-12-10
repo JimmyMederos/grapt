@@ -24,6 +24,8 @@ pub enum Change {
     Resume(Target),
     Undo,
     UndoApply,
+    Redo,
+    RedoApply,
 }
 
 /// The Session `/resume` names.
@@ -64,6 +66,7 @@ enum Stage {
     Find(String),
     Resume,
     Undo,
+    Redo,
 }
 
 pub(super) fn create(text: &str, done: &mut Completion) {
@@ -154,6 +157,19 @@ pub(super) fn file_undo(command: &str, done: &mut Completion) {
     }
 }
 
+pub(super) fn file_redo(command: &str, done: &mut Completion) {
+    match command {
+        "/redo" => done.change = Some(Change::Redo),
+        "/redo apply" => done.change = Some(Change::RedoApply),
+        _ => {
+            done.notice = ClientError::NotOffered {
+                what: "Use /redo to review re-applying the last file undo, then /redo apply; conversation stays unchanged",
+            }
+            .to_string();
+        }
+    }
+}
+
 /// Start the change `done` was planned with; settled at once when it has
 /// none or cannot start.
 pub(in crate::backend) fn begin<C: Connection>(
@@ -190,6 +206,8 @@ pub(in crate::backend) fn begin<C: Connection>(
         }
         Change::Undo => (Stage::Undo, client.prepare_file_undo()),
         Change::UndoApply => (Stage::Undo, client.prepare_apply_file_undo()),
+        Change::Redo => (Stage::Redo, client.prepare_file_redo()),
+        Change::RedoApply => (Stage::Redo, client.prepare_apply_file_redo()),
     };
     let changing = Changing { stage, done, stamp };
     Turn::Step(changing, first.map(Accepted::Next))
@@ -322,6 +340,11 @@ fn settle<C: Connection>(
         (Stage::Undo, Ok(Done::Reported(message))) => {
             done.consume = true;
             done.view = Some(View::Text(vec!["FILE UNDO".into(), message.clone()]));
+            done.notice = message;
+        }
+        (Stage::Redo, Ok(Done::Reported(message))) => {
+            done.consume = true;
+            done.view = Some(View::Text(vec!["FILE REDO".into(), message.clone()]));
             done.notice = message;
         }
         (_, Ok(_)) => {

@@ -26,6 +26,9 @@ mod resume;
 #[path = "tui_busy_seat/bang_shell.rs"]
 mod bang_shell;
 
+#[path = "tui_busy_seat/checkpoints.rs"]
+mod checkpoints;
+
 use proxy::Relay;
 use terminal::Terminal;
 

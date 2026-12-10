@@ -164,6 +164,26 @@ impl Provider {
     }
 }
 
+/// Whether `operation` names a restore of exactly `target`: an undo or redo
+/// of it, in its first cycle or a numbered later one.
+fn names_restore_of(operation: &CheckpointOperationId, target: &WorkspaceCheckpointId) -> bool {
+    let Some(rest) = ["undo_", "redo_"]
+        .iter()
+        .find_map(|verb| operation.as_str().strip_prefix(verb))
+    else {
+        return false;
+    };
+    match rest.strip_prefix(target.as_str()) {
+        Some("") => true,
+        Some(cycle) => cycle.strip_prefix('_').is_some_and(|cycle| {
+            !cycle.is_empty()
+                && !cycle.starts_with('0')
+                && cycle.bytes().all(|byte| byte.is_ascii_digit())
+        }),
+        None => false,
+    }
+}
+
 fn sync_parent(parent: &std::path::Path) -> Result<(), FileUndoError> {
     #[cfg(unix)]
     {
@@ -301,7 +321,7 @@ impl CheckpointProvider for Provider {
         if root.root().as_canonical() != self.root.to_str() || lanes != [lane()?] {
             return Err(ProviderRefusal::WrongRoot);
         }
-        if operation.as_str().strip_prefix("undo_") != Some(checkpoint.checkpoint().as_str()) {
+        if !names_restore_of(operation, checkpoint.checkpoint()) {
             return Err(ProviderRefusal::Conflict);
         }
         let manifest = self

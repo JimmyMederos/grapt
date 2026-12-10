@@ -10,6 +10,7 @@ mod agents;
 mod backend;
 mod bridge;
 mod catalog_gate;
+mod checkpoints;
 mod chrome;
 mod clipboard;
 mod command_palette;

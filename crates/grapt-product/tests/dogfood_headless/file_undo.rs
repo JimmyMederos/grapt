@@ -3,6 +3,8 @@ use super::*;
 use sha2::{Digest, Sha256};
 #[path = "file_undo/ordinary.rs"]
 mod ordinary;
+#[path = "file_undo/redo.rs"]
+mod redo;
 fn hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }

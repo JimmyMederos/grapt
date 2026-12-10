@@ -15,7 +15,7 @@ use serde_json::json;
 
 use super::{
     context, continuation, execution, read_projection,
-    tools::coding::checkpoints,
+    tools::coding::checkpoints::{self, Direction},
     wire_dto::{conflict, decode, invalid, unknown},
     ServerApplication,
 };
@@ -65,7 +65,7 @@ impl grapt_api::wire::SessionEditApplicationPort for ServerApplication {
     ) -> ApplicationFuture<SessionUndoPreviewResponseDto, Error> {
         let app = self.clone();
         off_worker(
-            move || app.preview_undo(session_id.into_inner()),
+            move || app.preview_restore(session_id.into_inner(), Direction::Undo),
             |error| Error::Unknown(unknown(error)),
         )
     }
@@ -77,7 +77,35 @@ impl grapt_api::wire::SessionEditApplicationPort for ServerApplication {
     ) -> ApplicationFuture<SessionUndoResponseDto, Error> {
         let app = self.clone();
         off_worker(
-            move || app.commit_undo(principal, session_id.into_inner(), request),
+            move || {
+                app.commit_restore(principal, session_id.into_inner(), request, Direction::Undo)
+            },
+            |error| Error::Unknown(unknown(error)),
+        )
+    }
+    fn session_redo_preview(
+        &self,
+        _principal: SealedPrincipal,
+        session_id: WireId<SessionId>,
+        _request: SessionUndoPreviewRequestDto,
+    ) -> ApplicationFuture<SessionUndoPreviewResponseDto, Error> {
+        let app = self.clone();
+        off_worker(
+            move || app.preview_restore(session_id.into_inner(), Direction::Redo),
+            |error| Error::Unknown(unknown(error)),
+        )
+    }
+    fn session_redo(
+        &self,
+        principal: SealedPrincipal,
+        session_id: WireId<SessionId>,
+        request: SessionUndoRequestDto,
+    ) -> ApplicationFuture<SessionUndoResponseDto, Error> {
+        let app = self.clone();
+        off_worker(
+            move || {
+                app.commit_restore(principal, session_id.into_inner(), request, Direction::Redo)
+            },
             |error| Error::Unknown(unknown(error)),
         )
     }
@@ -120,16 +148,47 @@ fn off_worker<T: Send + 'static, E: Send + 'static>(
     })
 }
 
-fn lookup(application: &ServerApplication, session: &SessionId) -> Result<PathBuf, Error> {
-    let record = context::session_record(application, session).map_err(|error| match error {
+fn lookup(
+    application: &ServerApplication,
+    session: &SessionId,
+    direction: Direction,
+) -> Result<PathBuf, Error> {
+    let record = context::session_record(application, session).map_err(lookup_error)?;
+    if direction == Direction::Redo {
+        refuse_plan(application, &record)?;
+    }
+    std::fs::canonicalize(record.placement.directory())
+        .map_err(|error| Error::Conflict(conflict(error)))
+}
+
+fn lookup_error(error: SessionLookupApplicationError) -> Error {
+    match error {
         SessionLookupApplicationError::Unavailable => Error::InvalidRequest(invalid(
             "History is temporarily unavailable; retry the request",
         )),
         SessionLookupApplicationError::SessionNotFound(value) => Error::SessionNotFound(value),
         SessionLookupApplicationError::InvalidRequest(value) => Error::InvalidRequest(value),
-    })?;
-    std::fs::canonicalize(record.placement.directory())
-        .map_err(|error| Error::Conflict(conflict(error)))
+    }
+}
+
+/// Plan mode is read-only: a redo writes files, so it is refused there,
+/// with the Session's whole ancestry deciding the mode as tool runs do.
+fn refuse_plan(
+    application: &ServerApplication,
+    record: &grapt_session::SessionRecord,
+) -> Result<(), Error> {
+    let catalog = application.catalog_snapshot();
+    let policy = super::permission_preset::effective(Path::new(&catalog.directory), record, |id| {
+        context::session_record(application, id)
+            .map_err(super::permission_preset::EffectivePolicyError::AncestorLookup)
+    })
+    .map_err(|error| Error::Conflict(conflict(error)))?;
+    if policy.mode == grapt_types::SessionMode::Plan {
+        return Err(Error::InvalidRequest(invalid(
+            "Plan mode is read-only, so /redo cannot write files; switch out of plan mode, then run /redo again. Nothing changed.",
+        )));
+    }
+    Ok(())
 }
 
 impl ServerApplication {
@@ -150,8 +209,12 @@ impl ServerApplication {
         .map_err(|error| Error::Conflict(conflict(error)))
     }
 
-    fn preview_undo(&self, session: SessionId) -> Result<SessionUndoPreviewResponseDto, Error> {
-        let root = lookup(self, &session)?;
+    fn preview_restore(
+        &self,
+        session: SessionId,
+        direction: Direction,
+    ) -> Result<SessionUndoPreviewResponseDto, Error> {
+        let root = lookup(self, &session, direction)?;
         let _idle = self
             .wake_slots
             .reserve_workspace_idle(&root)
@@ -170,23 +233,24 @@ impl ServerApplication {
             })
         })
         .map_err(writer_failure)??;
-        let consequences = workspace
-            .preview(&selection)
+        let (target, consequences) = workspace
+            .preview_toward(&selection, direction)
             .map_err(|error| Error::Conflict(conflict(error)))?;
         decode(json!({"data":{
-            "sessionID":session.as_str(),"inputID":selection.input.as_str(),"target":selection.target.as_str(),
+            "sessionID":session.as_str(),"inputID":selection.input.as_str(),"target":target.as_str(),
             "paths":selection.paths,"incompletePatches":selection.incomplete_patches,
             "writes":consequences.writes(),"deletes":consequences.deletes(),"bytes":consequences.bytes(),
         }})).map_err(|error| Error::Unknown(unknown(error)))
     }
 
-    fn commit_undo(
+    fn commit_restore(
         &self,
         principal: SealedPrincipal,
         session: SessionId,
         request: SessionUndoRequestDto,
+        direction: Direction,
     ) -> Result<SessionUndoResponseDto, Error> {
-        let root = lookup(self, &session)?;
+        let root = lookup(self, &session, direction)?;
         let idle = self
             .wake_slots
             .reserve_workspace_idle(&root)
@@ -207,23 +271,33 @@ impl ServerApplication {
         let (workspace, selection, approval) = read_projection::blocking(|| {
             self.inbox_gateway().exclusive_blocking(move |inbox| {
                 let (selection, approval) = workspace
-                    .approve_undo(inbox.store(), &owner, &input, &target, principal)
+                    .approve(
+                        inbox.store(),
+                        &owner,
+                        (&input, &target),
+                        principal,
+                        direction,
+                    )
                     .map_err(restore_error)?;
                 Ok::<_, Error>((workspace, selection, approval))
             })
         })
         .map_err(writer_failure)??;
         let outcome = workspace
-            .restore(&selection, &idle, &approval)
+            .restore_toward(&selection, &idle, &approval, direction)
             .map_err(restore_error)?;
+        let applied = match direction {
+            Direction::Undo => "Patch files restored; /redo can re-apply the undone edits. Conversation history is unchanged.",
+            Direction::Redo => "Undone edits re-applied. Conversation history is unchanged.",
+        };
         let (status, message) = match outcome {
-            RestoreApplyOutcome::Applied(_) => ("applied", "Patch files restored. Conversation history is unchanged."),
+            RestoreApplyOutcome::Applied(_) => ("applied", applied),
             RestoreApplyOutcome::Quarantined(_) => ("quarantined", "File undo has uncertain partial effects. Inspect files before further edits. This operation will not apply again."),
             RestoreApplyOutcome::Ambiguous {..} => return Err(Error::Unknown(unknown("File undo could not confirm its journal. Retry the same undo to reconcile before further edits."))),
             RestoreApplyOutcome::Refused(crate::checkpoint::RestoreApplicationRefusal::ProviderReceiptMismatch) => ("quarantined", "File undo returned an inconsistent effect receipt. Inspect the files; its journal prevents replay."),
             RestoreApplyOutcome::Refused(_) => ("refused", "File undo refused before applying. Preview again after resolving the file or authority conflict."),
         };
-        decode(json!({"data":{"sessionID":session.as_str(),"inputID":selection.input.as_str(),"target":selection.target.as_str(),"status":status,"message":message}}))
+        decode(json!({"data":{"sessionID":session.as_str(),"inputID":selection.input.as_str(),"target":approval.target().as_str(),"status":status,"message":message}}))
             .map_err(|error| Error::Unknown(unknown(error)))
     }
 }

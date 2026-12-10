@@ -11,6 +11,7 @@ pub enum Action {
     SessionSlot(u8),
     Models,
     Agents,
+    Checkpoints,
     Usage,
     Theme,
     Questions,
@@ -44,6 +45,7 @@ impl Action {
             .unwrap_or("session_slot"),
             Self::Models => "models",
             Self::Agents => "agents",
+            Self::Checkpoints => "checkpoints",
             Self::Usage => "usage",
             Self::Theme => "theme",
             Self::Questions => "questions",
@@ -110,6 +112,13 @@ pub const SPECS: &[Spec] = &[
         "Choose agent",
         Some("agents"),
         Some(KeyCode::F(7)),
+        NONE
+    ),
+    spec!(
+        Checkpoints,
+        "Rewind or undo to an earlier prompt",
+        Some("checkpoints"),
+        None,
         NONE
     ),
     spec!(
@@ -253,6 +262,10 @@ pub fn slash(text: &str) -> Option<Action> {
     if name == "effort" {
         return Some(Action::Models);
     }
+    // A bare `/rewind` chooses its prompt; `/rewind <n>` still runs directly.
+    if name == "rewind" {
+        return Some(Action::Checkpoints);
+    }
     SPECS
         .iter()
         .find(|s| s.slash == Some(name) && s.action != Action::Usage)
@@ -296,7 +309,11 @@ pub fn names(spec: &Spec) -> String {
 }
 pub fn group(action: Action) -> &'static str {
     match action {
-        Action::Sessions | Action::SessionSlot(_) | Action::Usage | Action::Questions => "Session",
+        Action::Sessions
+        | Action::SessionSlot(_)
+        | Action::Usage
+        | Action::Questions
+        | Action::Checkpoints => "Session",
         Action::Models | Action::Agents => "Agent",
         Action::Connect => "Integrations",
         _ => "System",

@@ -25,7 +25,9 @@ impl PreparedCall {
         }
         !matches!(
             self.operation,
-            Operation::SessionRewindPreview | Operation::SessionUndoPreview
+            Operation::SessionRewindPreview
+                | Operation::SessionUndoPreview
+                | Operation::SessionRedoPreview
         ) && self.operation.method() != crate::contract::Method::Get
     }
 
@@ -101,7 +103,7 @@ pub(super) enum Step {
     Fork(Box<Branch>),
     /// `/undo`: the preview read in the Session and selection it began in,
     /// then the restore `/undo apply` sends.
-    UndoPreview(SessionWireId, SelectionStamp),
+    UndoPreview(SessionWireId, SelectionStamp, super::undo::Direction),
     Undo(Box<Restore>),
     /// `/permissions`: the preset selection, or the readback of the
     /// effective policy.
@@ -163,6 +165,7 @@ pub(super) struct Restore {
     pub(super) stamp: SelectionStamp,
     /// The one exact retry was already sent.
     pub(super) retried: bool,
+    pub(super) direction: super::undo::Direction,
 }
 
 /// A preset step: the Session, selection and preset read generation it was

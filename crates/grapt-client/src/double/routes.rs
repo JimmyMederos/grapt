@@ -41,7 +41,10 @@ impl Transport for ContractDouble {
                 501,
                 b"the contract double has no shell to run commands in",
             )),
-            Operation::SessionUndoPreview | Operation::SessionUndo => {
+            Operation::SessionUndoPreview
+            | Operation::SessionUndo
+            | Operation::SessionRedoPreview
+            | Operation::SessionRedo => {
                 Ok(refusal(409, b"the contract double has no patch filesystem"))
             }
             Operation::SessionRewindPreview | Operation::SessionRewind => {

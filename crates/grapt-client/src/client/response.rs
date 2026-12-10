@@ -53,6 +53,8 @@ impl<C: Connection> Client<C> {
                     operation,
                     Operation::SessionUndoPreview
                         | Operation::SessionUndo
+                        | Operation::SessionRedoPreview
+                        | Operation::SessionRedo
                         | Operation::SessionReconcile
                         // A shell run refused while a turn is running.
                         | Operation::SessionShell

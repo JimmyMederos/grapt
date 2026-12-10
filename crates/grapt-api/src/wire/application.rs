@@ -234,6 +234,14 @@ pub enum ApplicationRequest {
         session_id: WireId<grapt_types::SessionId>,
         request: super::SessionUndoRequestDto,
     },
+    SessionRedoPreview {
+        session_id: WireId<grapt_types::SessionId>,
+        request: super::SessionUndoPreviewRequestDto,
+    },
+    SessionRedo {
+        session_id: WireId<grapt_types::SessionId>,
+        request: super::SessionUndoRequestDto,
+    },
     SessionShell {
         session_id: WireId<grapt_types::SessionId>,
         request: super::SessionShellRequestDto,
@@ -314,6 +322,23 @@ pub trait SessionEditApplicationPort {
     ) -> ApplicationFuture<super::SessionUndoPreviewResponseDto, SessionUndoApplicationError>;
 
     fn session_undo(
+        &self,
+        principal: SealedPrincipal,
+        session_id: WireId<grapt_types::SessionId>,
+        request: super::SessionUndoRequestDto,
+    ) -> ApplicationFuture<super::SessionUndoResponseDto, SessionUndoApplicationError>;
+
+    /// What re-applying the most recent file undo would write. Its shape is
+    /// the undo preview's: the target restores the undone turn's files.
+    fn session_redo_preview(
+        &self,
+        principal: SealedPrincipal,
+        session_id: WireId<grapt_types::SessionId>,
+        request: super::SessionUndoPreviewRequestDto,
+    ) -> ApplicationFuture<super::SessionUndoPreviewResponseDto, SessionUndoApplicationError>;
+
+    /// Re-apply the reviewed redo target, refusing if any file changed since.
+    fn session_redo(
         &self,
         principal: SealedPrincipal,
         session_id: WireId<grapt_types::SessionId>,

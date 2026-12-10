@@ -61,7 +61,7 @@ fn fixture() -> Result<Fixture, Box<dyn std::error::Error>> {
     };
     let workspace = Workspace::open(&service, &project, artifacts, Arc::new(SystemClock), ids)?;
     assert!(
-        workspace.preview(&selected).is_ok(),
+        workspace.preview_toward(&selected, Direction::Undo).is_ok(),
         "fixture has no initial undo preview"
     );
     let operation = format!("undo_{}", selected.target.as_str());
@@ -85,7 +85,9 @@ fn torn_initial_undo_journal_preserves_evidence_and_allows_safe_preview() -> Tes
     let fixture = fixture()?;
     let damaged = br#"{"kind":"applying","schema":1,"operation":"#;
     std::fs::write(&fixture.journal, damaged)?;
-    let result = fixture.workspace.preview(&fixture.selected);
+    let result = fixture
+        .workspace
+        .preview_toward(&fixture.selected, Direction::Undo);
     assert!(
         result.is_ok(),
         "torn initial record permanently disabled undo: {result:?}"
@@ -111,7 +113,10 @@ fn torn_initial_undo_journal_cannot_authorize_preview_over_later_edits() -> Test
     )?;
     std::fs::write(fixture.project.join("a.txt"), b"human edit")?;
     assert!(
-        fixture.workspace.preview(&fixture.selected).is_err(),
+        fixture
+            .workspace
+            .preview_toward(&fixture.selected, Direction::Undo)
+            .is_err(),
         "damaged journal bypassed file preconditions"
     );
     assert_eq!(std::fs::read(fixture.project.join("a.txt"))?, b"human edit");
@@ -140,7 +145,7 @@ fn torn_terminal_undo_journal_keeps_the_admitted_operation_quarantined() -> Test
     for _ in 0..2 {
         let error = fixture
             .workspace
-            .preview(&fixture.selected)
+            .preview_toward(&fixture.selected, Direction::Undo)
             .err()
             .ok_or("admitted undo became a fresh preview")?;
         assert!(
@@ -167,7 +172,7 @@ fn complete_invalid_undo_records_and_operation_mismatches_remain_corruption() ->
         std::fs::write(&fixture.journal, &damaged)?;
         let error = fixture
             .workspace
-            .preview(&fixture.selected)
+            .preview_toward(&fixture.selected, Direction::Undo)
             .err()
             .ok_or("complete corrupt journal became a fresh preview")?;
         assert!(

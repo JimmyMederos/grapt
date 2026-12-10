@@ -110,6 +110,27 @@ A bare `!` runs nothing. One `!command` runs at a time, never during a turn, and
 never with attached images; a refused draft is kept. Use `!!text` to send a
 message that starts with `!`.
 
+## Checkpoints, undo and redo
+
+`/checkpoints`, a bare `/rewind`, or the palette's checkpoint action lists the
+Session's earlier prompts, newest first. Choose one with Enter, then:
+
+- `r` rewinds the conversation to before it, after a confirmation. The prompt
+  reopens in the composer, and it and every later prompt are removed with their
+  replies. Files stay unchanged. `/rewind <n>` does the same without the list.
+- `f` previews the file undo. Nothing changes until `/undo apply`.
+- `b` rewinds as `r` does, then asks you to run `/undo` for the files.
+
+`Esc` steps back at every stage and leaves without changing anything. File undo
+always targets the latest turn that edited files, whichever prompt you choose.
+
+`/undo` previews restoring the files the latest edited turn changed, and
+`/undo apply` restores them. `/redo` previews re-applying those edits, and
+`/redo apply` writes them back exactly as the turn left them. Redo refuses if
+any of those files changed after the undo. It also refuses after a newer edit,
+in plan mode, and while a turn or `!command` runs. Undo and redo can alternate
+for the same turn, and the conversation is never changed by either.
+
 ## Cache usage
 
 The transcript footer shows `cache read` for the latest assistant usage and
