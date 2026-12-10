@@ -364,6 +364,13 @@ closed_object! { pub struct SessionUndoResponseDto => "inline:session-undo-respo
     required data: SessionUndoCommittedDto => "data",
 } }
 
+// One user-typed shell command run in the Session's working directory. The
+// optional `id` names the event the run is recorded under.
+closed_object! { pub struct SessionShellRequestDto => "inline:session-shell-request" {
+    optional_nullable(grapt_schema::tri_state_ledger::WireSessionShellId) id: WireId<grapt_types::EventId> => "id",
+    required command: DtoString => "command",
+} }
+
 // Settles nested tool starts that process loss left without a result: each is
 // recorded as an unknown effect so the Session can continue, warned.
 closed_object! { pub struct SessionReconcileRequestDto => "inline:session-reconcile-request" { } }

@@ -550,6 +550,15 @@ pub fn encode_rename(title: &str) -> Result<Vec<u8>, WireError> {
     Ok(bytes)
 }
 
+/// A `!command` shell run, checked against the DTO the server decodes.
+pub fn encode_shell(command: &str) -> Result<Vec<u8>, WireError> {
+    let bytes = serde_json::json!({"command":command})
+        .to_string()
+        .into_bytes();
+    let _: grapt_api::wire::SessionShellRequestDto = decode_request(&bytes, limits()?)?;
+    Ok(bytes)
+}
+
 pub fn decode_rename(bytes: &[u8]) -> Result<String, WireError> {
     let request: grapt_api::wire::SessionRenameRequestDto = decode_request(bytes, limits()?)?;
     Ok(request.title().get().as_str().to_owned())

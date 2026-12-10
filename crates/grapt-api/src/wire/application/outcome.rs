@@ -119,6 +119,16 @@ pub enum SessionUndoApplicationError {
     Conflict(ConflictErrorDto),
     Unknown(UnknownErrorDto),
 }
+/// `session.shell` refuses a command that does not decode, an unknown
+/// Session, and a Session that is busy with a turn; a run the service could
+/// not start or record is unknown.
+#[derive(Debug)]
+pub enum SessionShellApplicationError {
+    InvalidRequest(InvalidRequestErrorDto),
+    SessionNotFound(SessionNotFoundErrorDto),
+    Conflict(ConflictErrorDto),
+    Unknown(UnknownErrorDto),
+}
 /// `session.reconcile` refuses a body that does not decode, an unknown
 /// Session, and a Session that is not idle; a failed commit is unknown.
 #[derive(Debug)]

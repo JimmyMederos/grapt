@@ -21,6 +21,8 @@ pub(super) enum Origin {
     Direct,
     Nested,
     PluginHost,
+    /// A command a person typed into their Session.
+    User,
 }
 impl Origin {
     fn label(self) -> &'static str {
@@ -28,6 +30,7 @@ impl Origin {
             Self::Direct => "direct",
             Self::Nested => "nested",
             Self::PluginHost => "plugin_host",
+            Self::User => "user",
         }
     }
 }

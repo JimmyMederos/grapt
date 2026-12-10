@@ -11,7 +11,8 @@ use super::super::application::{
     PermissionApplicationError, SessionActiveApplicationError, SessionCompactApplicationError,
     SessionCreateApplicationError, SessionListApplicationError, SessionLookupApplicationError,
     SessionMessageApplicationError, SessionMessagesApplicationError, SessionPromptApplicationError,
-    SessionReconcileApplicationError, SessionRewindApplicationError, SessionUndoApplicationError,
+    SessionReconcileApplicationError, SessionRewindApplicationError, SessionShellApplicationError,
+    SessionUndoApplicationError,
 };
 
 use super::{json, unavailable_response, ApplicationUnavailable, Endpoint};
@@ -141,6 +142,7 @@ pub(super) async fn execute_application(
         | R::SessionReconcile { .. }
         | R::SessionUndoPreview { .. }
         | R::SessionUndo { .. }
+        | R::SessionShell { .. }
         | R::SessionCompact { .. } => d.history(request).await,
         R::SandboxGrantList(_)
         | R::SandboxGrantRevoke { .. }
@@ -807,6 +809,16 @@ async fn execute_session_history(
             StatusCode::OK,
             session_undo_error_response,
         ),
+        ApplicationRequest::SessionShell {
+            session_id,
+            request,
+        } => empty_or(
+            application
+                .session_shell(principal, session_id, request)
+                .await,
+            Endpoint::SessionShell.success_status(),
+            session_shell_error_response,
+        ),
         ApplicationRequest::SessionCompact {
             session_id,
             request,
@@ -1116,6 +1128,21 @@ fn session_undo_error_response(error: SessionUndoApplicationError) -> Response {
         SessionUndoApplicationError::SessionNotFound(value) => json(StatusCode::NOT_FOUND, &value),
         SessionUndoApplicationError::Conflict(value) => json(StatusCode::CONFLICT, &value),
         SessionUndoApplicationError::Unknown(value) => {
+            json(StatusCode::INTERNAL_SERVER_ERROR, &value)
+        }
+    }
+}
+
+/// The frozen operation declares 400 and 404. A Session busy with a turn
+/// answers 409 and an unrecorded run 500, as the sibling session commands do.
+pub(super) fn session_shell_error_response(error: SessionShellApplicationError) -> Response {
+    match error {
+        SessionShellApplicationError::InvalidRequest(value) => {
+            json(StatusCode::BAD_REQUEST, &value)
+        }
+        SessionShellApplicationError::SessionNotFound(value) => json(StatusCode::NOT_FOUND, &value),
+        SessionShellApplicationError::Conflict(value) => json(StatusCode::CONFLICT, &value),
+        SessionShellApplicationError::Unknown(value) => {
             json(StatusCode::INTERNAL_SERVER_ERROR, &value)
         }
     }

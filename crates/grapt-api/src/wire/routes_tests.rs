@@ -27,6 +27,8 @@ mod host_control;
 mod preset;
 #[path = "routes_tests/rewind.rs"]
 mod rewind;
+#[path = "routes_tests/shell.rs"]
+mod shell;
 #[path = "routes_tests/undo.rs"]
 mod undo;
 
@@ -356,8 +358,13 @@ fn every_registered_endpoint_owns_its_exact_success_status() {
             .filter(|status| **status == StatusCode::NO_CONTENT)
             .count(),
         // Selection/context/reply writes, durable delete, and MCP registration,
-        // configuration edits and reconnect settle without a response document.
-        17
+        // configuration edits, reconnect and a shell run settle without a
+        // response document.
+        18
+    );
+    assert_eq!(
+        Endpoint::SessionShell.success_status(),
+        StatusCode::NO_CONTENT
     );
     assert_eq!(
         Endpoint::SessionInterrupt.success_status(),
@@ -373,6 +380,7 @@ fn every_registered_endpoint_owns_its_exact_success_status() {
             !matches!(
                 endpoint,
                 Endpoint::SessionInterrupt
+                    | Endpoint::SessionShell
                     | Endpoint::McpAdd
                     | Endpoint::McpConfiguration
                     | Endpoint::McpReconnect

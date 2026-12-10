@@ -366,6 +366,7 @@ pub mod tri_state_ledger {
         WirePromptDelivery => "operation:POST /api/session/{sessionID}/prompt.body.delivery",
         WirePromptResume => "operation:POST /api/session/{sessionID}/prompt.body.resume",
         WireInterruptExecutionId => "operation:POST /api/session/{sessionID}/interrupt.body.executionID",
+        WireSessionShellId => "operation:POST /api/session/{sessionID}/shell.body.id",
     }
 }
 

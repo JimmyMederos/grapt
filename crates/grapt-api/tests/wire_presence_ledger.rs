@@ -65,14 +65,15 @@ frozen_rows! {
     WirePromptDelivery => "operation:POST /api/session/{sessionID}/prompt.body.delivery",
     WirePromptResume => "operation:POST /api/session/{sessionID}/prompt.body.resume",
     WireInterruptExecutionId => "operation:POST /api/session/{sessionID}/interrupt.body.executionID",
+    WireSessionShellId => "operation:POST /api/session/{sessionID}/shell.body.id",
 }
 
 #[test]
-fn exact_48_frozen_contract_rows_are_unique_and_attributable() {
+fn exact_49_frozen_contract_rows_are_unique_and_attributable() {
     let actual = ledger::WIRE_OPTIONAL_NULLABLE_LEDGER;
     assert_eq!(actual, EXPECTED);
-    assert_eq!(actual.len(), 48);
-    assert_eq!(actual.iter().copied().collect::<BTreeSet<_>>().len(), 48);
+    assert_eq!(actual.len(), 49);
+    assert_eq!(actual.iter().copied().collect::<BTreeSet<_>>().len(), 49);
     assert!(actual
         .iter()
         .all(|row| row.starts_with("schema:") || row.starts_with("operation:")));

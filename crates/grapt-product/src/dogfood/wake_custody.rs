@@ -186,6 +186,8 @@ struct Slot {
     /// Signalled when the last admitted owner ends. A running permit cannot
     /// witness that: a parked owner holds none.
     owners_settled: tokio::sync::Notify,
+    /// Signalled when a stop is reserved, so an idle holder can end its work.
+    stop_requested: tokio::sync::Notify,
     state: Mutex<SlotState>,
 }
 
@@ -267,6 +269,32 @@ pub(in crate::dogfood) struct IdleReservation {
     capacity: Option<OwnedSemaphorePermit>,
     #[cfg(test)]
     after_capacity_release: Option<Box<dyn FnOnce() + Send>>,
+}
+
+impl IdleReservation {
+    /// Resolves once a stop is reserved for this Session. A stop drains every
+    /// permit this reservation holds, so the holder ends its work and drops it.
+    pub(in crate::dogfood) fn stopped(&self) -> impl std::future::Future<Output = ()> + Send {
+        // Only the slot is carried, so the future never borrows the holder.
+        let slot = Arc::clone(&self.slot);
+        async move {
+            loop {
+                // Registered before the read, so a stop between the two still wakes.
+                let notified = slot.stop_requested.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if slot
+                    .state
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .stopping
+                {
+                    return;
+                }
+                notified.await;
+            }
+        }
+    }
 }
 
 impl Drop for IdleReservation {
@@ -484,6 +512,7 @@ impl WakeSlots {
                         SlotKey::Workspace(_) => MAX_ACTIVE_EXECUTIONS,
                     })),
                     owners_settled: tokio::sync::Notify::new(),
+                    stop_requested: tokio::sync::Notify::new(),
                     state: Mutex::new(SlotState::default()),
                 });
                 slots.insert(key, Arc::downgrade(&slot));
@@ -548,6 +577,7 @@ impl WakeSlots {
         let (execution, control) = interrupt().map_err(StopAdmissionError::Interrupt)?;
         let (completed, response) = watch::channel(None);
         state.stopping = true;
+        slot.stop_requested.notify_waiters();
         state.stop = Some(StopFlight {
             receipt: StopReceipt {
                 completed: response,
@@ -702,6 +732,7 @@ impl WakeSlots {
                     custody: Arc::new(tokio::sync::Mutex::new(())),
                     capacity: Arc::new(Semaphore::new(max)),
                     owners_settled: tokio::sync::Notify::new(),
+                    stop_requested: tokio::sync::Notify::new(),
                     state: Mutex::new(SlotState::default()),
                 });
                 slots.insert(key, Arc::downgrade(&slot));

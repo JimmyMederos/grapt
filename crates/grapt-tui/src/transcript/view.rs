@@ -540,6 +540,7 @@ impl Transcript {
             }
             SliceKind::Tool => "Tool",
             SliceKind::System => "Session",
+            SliceKind::Shell => "Shell · ran directly",
             SliceKind::Unsupported => "Unsupported",
         };
         let mut rows = vec![Line::from(Span::styled(

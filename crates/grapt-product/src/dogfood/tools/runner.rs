@@ -272,6 +272,15 @@ impl PermissionToolRunner {
     }
 }
 
+/// How a run outside any turn differs by who asked for it.
+struct OutsideTurn {
+    origin: shadow::Origin,
+    machine_output: bool,
+    plugin_hooks: bool,
+    /// Why an ephemeral Session refuses it.
+    ephemeral: &'static str,
+}
+
 impl PermissionToolRunner {
     /// Run a host operation that originated inside a plugin callback.
     ///
@@ -286,6 +295,50 @@ impl PermissionToolRunner {
         tool: String,
         input: BoundedToolInput,
     ) -> BoxFuture<'static, ToolTerminalOutcome> {
+        self.run_outside_turn(
+            call,
+            tool,
+            input,
+            OutsideTurn {
+                origin: shadow::Origin::PluginHost,
+                machine_output: true,
+                plugin_hooks: false,
+                ephemeral:
+                    "plugin host effects are unavailable in ephemeral sessions; no effect ran",
+            },
+        )
+    }
+
+    /// Run a command a person typed into their Session, outside any turn.
+    /// It takes the ordinary prepared permission and governed-effect path,
+    /// plugin hooks included, and its output reads as a model-facing shell
+    /// result: any exit code completes, ending with that code.
+    pub(in crate::dogfood) fn run_user_shell(
+        &self,
+        call: ToolCallId,
+        input: BoundedToolInput,
+    ) -> BoxFuture<'static, ToolTerminalOutcome> {
+        self.run_outside_turn(
+            call,
+            SHELL_TOOL.to_owned(),
+            input,
+            OutsideTurn {
+                origin: shadow::Origin::User,
+                machine_output: false,
+                plugin_hooks: true,
+                ephemeral:
+                    "direct shell commands are unavailable in ephemeral sessions; no command ran",
+            },
+        )
+    }
+
+    fn run_outside_turn(
+        &self,
+        call: ToolCallId,
+        tool: String,
+        input: BoundedToolInput,
+        options: OutsideTurn,
+    ) -> BoxFuture<'static, ToolTerminalOutcome> {
         if self.planning() {
             return self.early_failure(
                 &tool,
@@ -297,15 +350,14 @@ impl PermissionToolRunner {
             return self.early_failure(
                 &tool,
                 ToolFailureReason::EffectFailed,
-                "plugin host effects are unavailable in ephemeral sessions; no effect ran".into(),
+                options.ephemeral.into(),
             );
         }
         let runner = self.clone();
         Box::pin(async move {
-            let observation =
-                runner
-                    .shadow
-                    .dispatch(&runner.session, None, shadow::Origin::PluginHost, &tool);
+            let observation = runner
+                .shadow
+                .dispatch(&runner.session, None, options.origin, &tool);
             if let Some(refused) = runner.repeated_key(&tool, &input, observation.as_deref()) {
                 return finished(observation, refused.await);
             }
@@ -316,8 +368,8 @@ impl PermissionToolRunner {
                     tool,
                     input,
                     ToolRunOptions {
-                        machine_output: true,
-                        plugin_hooks: false,
+                        machine_output: options.machine_output,
+                        plugin_hooks: options.plugin_hooks,
                         hook: super::super::hooks::HookResult::default(),
                         observation: observation.clone(),
                     },

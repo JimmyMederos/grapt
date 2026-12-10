@@ -133,6 +133,8 @@ pub struct Bridge {
 pub(super) struct StopPeer {
     rpc: Box<dyn Commands>,
     valid: Arc<AtomicBool>,
+    /// What the peer carries, named in its refusals: a stop or a command.
+    action: &'static str,
 }
 
 impl StopPeer {
@@ -142,7 +144,10 @@ impl StopPeer {
         let identity = self.rpc.verify_pinned();
         self.require_live()?;
         identity.map_err(|error| TransportError::Unavailable {
-            reason: format!("stop product verification failed: {error}; reconnect and retry stop"),
+            reason: format!(
+                "{} product verification failed: {error}; reconnect and retry {}",
+                self.action, self.action
+            ),
         })?;
         Ok(self.rpc)
     }
@@ -154,7 +159,10 @@ impl StopPeer {
             Ok(())
         } else {
             Err(TransportError::Unavailable {
-                reason: "stop connection changed; reconnect and retry stop".into(),
+                reason: format!(
+                    "{} connection changed; reconnect and retry {}",
+                    self.action, self.action
+                ),
             })
         }
     }
@@ -406,10 +414,20 @@ impl Bridge {
     }
 
     pub(super) fn stop_peer(&self) -> Result<StopPeer, TransportError> {
+        self.command_peer("stop")
+    }
+
+    /// A peer for one `!command`, which waits for the command to end.
+    pub(super) fn shell_peer(&self) -> Result<StopPeer, TransportError> {
+        self.command_peer("command")
+    }
+
+    fn command_peer(&self, action: &'static str) -> Result<StopPeer, TransportError> {
         self.require_rpc()?;
         Ok(StopPeer {
             rpc: self.rpc.peer()?,
             valid: self.fence.clone(),
+            action,
         })
     }
 

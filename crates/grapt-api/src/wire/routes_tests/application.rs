@@ -700,6 +700,15 @@ impl crate::wire::SessionEditApplicationPort for NeverApplication {
         never!()
     }
 
+    fn session_shell(
+        &self,
+        _principal: SealedPrincipal,
+        _session_id: WireId<grapt_types::SessionId>,
+        _request: crate::wire::SessionShellRequestDto,
+    ) -> ApplicationFuture<(), crate::wire::SessionShellApplicationError> {
+        never!()
+    }
+
     fn session_reconcile(
         &self,
         _principal: SealedPrincipal,

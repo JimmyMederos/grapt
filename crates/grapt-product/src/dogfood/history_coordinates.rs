@@ -62,6 +62,7 @@ pub(super) enum IndexSource {
     Compaction,
     Failure,
     Notice,
+    Shell,
 }
 
 pub(super) fn sources(
@@ -78,14 +79,19 @@ pub(super) fn sources(
         SELECT seq, CASE WHEN (type='session.assistant-message.opened' OR type GLOB 'session.assistant-message.opened.*') THEN
             CASE WHEN length(CAST(data AS BLOB))<=16384 AND json_valid(data) AND length(CAST(json_extract(data,'$.message') AS BLOB))<=512
                  THEN json_extract(data,'$.message') END
+            WHEN type='session.shell.started.1' THEN
+            CASE WHEN length(CAST(data AS BLOB))<=65536 AND json_valid(data) AND length(CAST(json_extract(data,'$.messageID') AS BLOB))<=512
+                 THEN json_extract(data,'$.messageID') END
             ELSE CASE WHEN length(CAST(id AS BLOB))<=256 AND substr(id,1,4)='evt_'
                  THEN 'msg_'||substr(id,5) END END,
             CASE WHEN (type='session.assistant-message.opened' OR type GLOB 'session.assistant-message.opened.*') THEN 1
                  WHEN type='session.compaction.ended.2' THEN 2
-                 WHEN type='session.execution.failed.1' THEN 3 ELSE 4 END
+                 WHEN type='session.execution.failed.1' THEN 3
+                 WHEN type='session.shell.started.1' THEN 5 ELSE 4 END
         FROM event WHERE aggregate_family='session' AND aggregate_id=?1 AND {visible}
         AND ((type='session.assistant-message.opened' OR type GLOB 'session.assistant-message.opened.*') OR type='session.compaction.ended.2'
-            OR type='session.execution.failed.1' OR (type='session.notice.recorded.1' AND ({notices}))))"))
+            OR type='session.execution.failed.1' OR type='session.shell.started.1'
+            OR (type='session.notice.recorded.1' AND ({notices}))))"))
 }
 
 pub(super) fn selected(raw: (i64, Option<String>, i64)) -> Result<PublicRow, RecoveryPointError> {
@@ -97,6 +103,7 @@ pub(super) fn selected(raw: (i64, Option<String>, i64)) -> Result<PublicRow, Rec
         2 => IndexSource::Compaction,
         3 => IndexSource::Failure,
         4 => IndexSource::Notice,
+        5 => IndexSource::Shell,
         _ => return Err(RecoveryPointError::InvalidPublicSource),
     };
     let Some(id) = id else {

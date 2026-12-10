@@ -74,6 +74,28 @@ impl<C: Connection> Client<C> {
         self.prepare_call(Step::Reconcile, route)
     }
 
+    /// Run `!command` once in `session`'s directory and wait for it to end.
+    /// The command, its output and how it ended arrive as a durable Session
+    /// row; the answer itself is an empty acknowledgement. Blocking: callers
+    /// run it on a worker of its own, never on the command lane, so a
+    /// permission reply for the command can still be sent.
+    pub fn run_session_shell(
+        &mut self,
+        session: &SessionWireId,
+        command: &str,
+    ) -> Result<(), ClientError> {
+        let body = crate::wire::encode_shell(command)?;
+        self.ingest(
+            Operation::SessionShell,
+            Some(session),
+            None,
+            Some(body),
+            None,
+            None,
+        )?;
+        Ok(())
+    }
+
     pub(super) fn accept_compact(
         answer: Result<Vec<u8>, ClientError>,
     ) -> Result<Accepted, ClientError> {

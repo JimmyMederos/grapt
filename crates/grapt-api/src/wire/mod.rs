@@ -112,7 +112,8 @@ pub use application::{
     SessionActiveApplicationError, SessionCompactApplicationError, SessionCreateApplicationError,
     SessionEditApplicationPort, SessionListApplicationError, SessionLookupApplicationError,
     SessionMessageApplicationError, SessionMessagesApplicationError, SessionPromptApplicationError,
-    SessionReconcileApplicationError, SessionRewindApplicationError, SessionUndoApplicationError,
+    SessionReconcileApplicationError, SessionRewindApplicationError, SessionShellApplicationError,
+    SessionUndoApplicationError,
 };
 pub use capture::{
     register_capture_event_route, CapturePage, CapturePageError, CapturePageRow,

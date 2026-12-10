@@ -32,7 +32,7 @@ const OPENAPI: &str = include_str!(concat!(
     "/../../fixtures/rust-reconstruction/compat/openapi/openapi.json"
 ));
 
-const OPERATIONS: [(&str, &str); 14] = [
+const OPERATIONS: [(&str, &str); 15] = [
     ("/api/health", "get"),
     ("/api/project", "get"),
     ("/api/project/current", "get"),
@@ -47,6 +47,7 @@ const OPERATIONS: [(&str, &str); 14] = [
     ("/api/session", "post"),
     ("/api/session/{sessionID}/prompt", "post"),
     ("/api/session/{sessionID}/interrupt", "post"),
+    ("/api/session/{sessionID}/shell", "post"),
 ];
 
 fn must<T, E: std::fmt::Display>(result: Result<T, E>, context: &str) -> T {
@@ -290,7 +291,7 @@ fn frozen_selection_is_exactly_75_compile_resolved_rust_codecs() {
 }
 
 #[test]
-fn each_of_48_optional_nullable_sites_has_its_own_sealed_ledger_row() {
+fn each_of_49_optional_nullable_sites_has_its_own_sealed_ledger_row() {
     let document = document();
     let expected = frozen_presence_rows(&document, &frozen_closure(&document));
     let actual: BTreeSet<&str> = OPTIONAL_NULLABLE_CARRIERS
@@ -299,10 +300,10 @@ fn each_of_48_optional_nullable_sites_has_its_own_sealed_ledger_row() {
         .filter(|row| !row.is_empty())
         .collect();
     let ledger: BTreeSet<&str> = WIRE_OPTIONAL_NULLABLE_LEDGER.iter().copied().collect();
-    assert_eq!(expected.len(), 48, "frozen presence census changed");
+    assert_eq!(expected.len(), 49, "frozen presence census changed");
     assert_eq!(
         actual.len(),
-        48,
+        49,
         "duplicate or missing Rust evidence marker"
     );
     assert_eq!(
@@ -322,7 +323,7 @@ fn each_of_48_optional_nullable_sites_has_its_own_sealed_ledger_row() {
     );
     assert_eq!(
         vocabulary.matches("optional_nullable(").count(),
-        48,
+        49,
         "a typed field carrier escaped its evidence marker"
     );
     assert!(!vocabulary.contains("serde_json::Value"));
@@ -330,12 +331,12 @@ fn each_of_48_optional_nullable_sites_has_its_own_sealed_ledger_row() {
 }
 
 #[test]
-fn all_48_optional_nullable_sites_encode_absent_null_and_value_independently() {
+fn all_49_optional_nullable_sites_encode_absent_null_and_value_independently() {
     let mut receipts = Vec::new();
     for carrier in OPTIONAL_NULLABLE_ENCODING_CARRIERS {
         receipts.extend(must(carrier(), "build tri-state encoding receipts"));
     }
-    assert_eq!(receipts.len(), 48, "tri-state encoding census changed");
+    assert_eq!(receipts.len(), 49, "tri-state encoding census changed");
     assert_eq!(
         receipts
             .iter()

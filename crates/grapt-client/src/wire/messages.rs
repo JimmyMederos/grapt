@@ -149,6 +149,11 @@ pub enum DurableMessage {
     System {
         text: String,
     },
+    /// A command the person ran directly in the Session, outside any turn:
+    /// the command, its kept output and how it ended, already composed.
+    Shell {
+        text: String,
+    },
     /// A System row explicitly tagged as an execution failure by the service.
     ExecutionFailure {
         text: String,

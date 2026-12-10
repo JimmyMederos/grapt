@@ -430,6 +430,53 @@ fn failure_message(
     serde_json::to_string(&message).map_err(|error| error.to_string())
 }
 
+/// Why a direct shell command has no public row.
+#[derive(Debug, thiserror::Error)]
+enum ShellRowError {
+    #[error("shell command has no recorded end")]
+    Unended,
+    #[error("shell output size is out of range: {0}")]
+    Size(#[from] std::num::TryFromIntError),
+    #[error("shell row does not match its contract: {0}")]
+    Contract(String),
+    #[error("shell row could not be encoded: {0}")]
+    Encode(#[from] serde_json::Error),
+}
+
+/// The public row for one direct shell command, with its end.
+fn shell_message(record: &grapt_session::shell::ShellRecord) -> Result<String, ShellRowError> {
+    use grapt_session::shell::ShellStatus;
+    let ended = record.ended.as_ref().ok_or(ShellRowError::Unended)?;
+    let result = &ended.result;
+    let status = match result.status {
+        ShellStatus::Exited => "exited",
+        ShellStatus::Timeout => "timeout",
+        ShellStatus::Killed => "killed",
+    };
+    let kept = u64::try_from(result.output.len())?;
+    let mut row = json!({
+        "type": "shell",
+        "id": record.message.as_str(),
+        "time": {"created": record.started.created_ms, "completed": ended.position.created_ms},
+        "shellID": record.shell,
+        "command": record.command,
+        "status": status,
+        // The kept output is the tail: its cursor is where it starts.
+        "output": {
+            "output": result.output,
+            "cursor": result.size.saturating_sub(kept),
+            "size": result.size,
+            "truncated": result.truncated,
+        },
+    });
+    if let Some(exit) = result.exit {
+        row["exit"] = json!(exit);
+    }
+    let message: grapt_api::wire::SessionMessageShellDto =
+        super::decode(row).map_err(ShellRowError::Contract)?;
+    Ok(serde_json::to_string(&message)?)
+}
+
 /// A public row for a selected message whose content could not be read.
 ///
 /// The index selected this identity from its durable coordinate,

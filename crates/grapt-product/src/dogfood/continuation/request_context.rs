@@ -260,8 +260,8 @@ impl DurableContinuation {
         })
     }
 
-    /// Mail, presented operation mail and output recovery notices below the
-    /// ceiling.
+    /// Mail, presented operation mail, output recovery notices and direct
+    /// shell commands below the ceiling.
     fn push_delivered_rows<S: grapt_session::inbox::ExposedStore>(
         &self,
         inbox: &Inbox<S>,
@@ -290,6 +290,12 @@ impl DurableContinuation {
             )?;
         }
         for (seq, item) in output_recovery::rows(inbox, &self.session, messages, from, ceiling)? {
+            conversation.push(seq, item)?;
+        }
+        let connection = inbox.store().connection();
+        for (seq, item) in user_shell::rows(connection, &self.session, from, until, ceiling)
+            .map_err(|error| ContextError::from(error.to_string()))?
+        {
             conversation.push(seq, item)?;
         }
         Ok(())

@@ -1124,7 +1124,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/continuation.rs",
-   "line": 617,
+   "line": 618,
    "function": "lock",
    "guard": "mutex",
    "kind": "std-lock",
@@ -2419,6 +2419,24 @@
    "note": ""
   },
   {
+   "file": "crates/grapt-product/src/dogfood/shell_route.rs",
+   "line": 26,
+   "function": "run_user_shell",
+   "guard": null,
+   "kind": "unresolved",
+   "state_bearing": true,
+   "needs_review": true,
+   "poison_recovery": "unknown",
+   "suggested_exempt": null,
+   "snippet": "let session = session_id.into_inner();",
+   "test": false,
+   "guard_type": null,
+   "scope": "single-scope",
+   "action": "needs-review",
+   "reason": "No positive proof either way: the detector lists this candidate but cannot classify the recovery; a human must confirm whether a poisoned lock guard is involved before allowlisting or conversion.",
+   "note": ""
+  },
+  {
    "file": "crates/grapt-product/src/dogfood/skills_watch.rs",
    "line": 95,
    "function": "lock",
@@ -2935,7 +2953,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/undo_route.rs",
-   "line": 95,
+   "line": 104,
    "function": "session_reconcile",
    "guard": null,
    "kind": "unresolved",
@@ -2953,7 +2971,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/wake_custody.rs",
-   "line": 217,
+   "line": 219,
    "function": "drop",
    "guard": "self.slot.state",
    "kind": "std-lock",
@@ -2970,7 +2988,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/wake_custody.rs",
-   "line": 229,
+   "line": 231,
    "function": "live_owners",
    "guard": "self.state",
    "kind": "std-lock",
@@ -2987,7 +3005,24 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/wake_custody.rs",
-   "line": 281,
+   "line": 289,
+   "function": "stopped",
+   "guard": "slot.state",
+   "kind": "std-lock",
+   "state_bearing": true,
+   "needs_review": true,
+   "poison_recovery": "certain",
+   "suggested_exempt": null,
+   "test": false,
+   "guard_type": "SlotState",
+   "scope": "single-scope",
+   "action": "needs-review",
+   "reason": "Single-scope state (a session, connection or request); if confirmed as a plain value, recover by re-establishing that scope rather than swallowing a poisoned guard.",
+   "note": ""
+  },
+  {
+   "file": "crates/grapt-product/src/dogfood/wake_custody.rs",
+   "line": 309,
    "function": "drop",
    "guard": "self.slot.state",
    "kind": "std-lock",
@@ -3004,7 +3039,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/wake_custody.rs",
-   "line": 353,
+   "line": 381,
    "function": "processes_requested",
    "guard": "self.slot.state",
    "kind": "std-lock",
@@ -3021,7 +3056,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/wake_custody.rs",
-   "line": 366,
+   "line": 394,
    "function": "release_admission",
    "guard": "self.slot.state",
    "kind": "std-lock",
@@ -3038,7 +3073,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/wake_custody.rs",
-   "line": 430,
+   "line": 458,
    "function": "drop",
    "guard": "self.slot.state",
    "kind": "std-lock",
@@ -3055,7 +3090,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/wake_custody.rs",
-   "line": 472,
+   "line": 500,
    "function": "slot",
    "guard": "self.0",
    "kind": "std-lock",
@@ -3072,7 +3107,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/wake_custody.rs",
-   "line": 506,
+   "line": 535,
    "function": "reserve_idle",
    "guard": "slot.state",
    "kind": "std-lock",
@@ -3089,7 +3124,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/wake_custody.rs",
-   "line": 538,
+   "line": 567,
    "function": "reserve_stop",
    "guard": "slot.state",
    "kind": "std-lock",
@@ -3106,7 +3141,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/wake_custody.rs",
-   "line": 578,
+   "line": 608,
    "function": "reserve",
    "guard": "slot.state",
    "kind": "std-lock",
@@ -3123,7 +3158,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/wake_custody.rs",
-   "line": 722,
+   "line": 753,
    "function": "cancel_waiters",
    "guard": "self.0",
    "kind": "std-lock",
@@ -3140,7 +3175,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/wake_custody.rs",
-   "line": 730,
+   "line": 761,
    "function": "cancel_waiters",
    "guard": "slot.state",
    "kind": "std-lock",
@@ -3157,7 +3192,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/wake_custody.rs",
-   "line": 795,
+   "line": 826,
    "function": "take_capacity",
    "guard": "self.capacity",
    "kind": "std-lock",
@@ -4805,7 +4840,7 @@
   },
   {
    "file": "crates/grapt-tui/src/bridge.rs",
-   "line": 212,
+   "line": 220,
    "function": "current_watched",
    "guard": "shared",
    "kind": "std-lock",
@@ -4822,7 +4857,7 @@
   },
   {
    "file": "crates/grapt-tui/src/bridge.rs",
-   "line": 501,
+   "line": 519,
    "function": "watch_session",
    "guard": "self.session",
    "kind": "std-lock",

@@ -22,7 +22,9 @@ impl Driver<'_> {
     ) -> Update {
         let agents = self.session_rows();
         let title = self.session_title(selected.as_ref());
-        let running = selected_running(&self.client);
+        // A `!command` reads as running, so a stop key reaches its process.
+        let running =
+            selected_running(&self.client) || self.shells.running_in(self.client.selected());
         let streamed_tokens = self
             .client
             .view()

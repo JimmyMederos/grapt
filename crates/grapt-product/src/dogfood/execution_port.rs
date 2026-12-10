@@ -110,6 +110,15 @@ pub(super) trait ExecutionPort: Send + Sync {
         principal: SealedPrincipal,
         command: String,
     ) -> BoxFuture<'_, Result<String, ExecutionPortError>>;
+    /// Run a command a person typed, once, outside any turn.
+    fn user_shell(
+        &self,
+        session: SessionId,
+        message: MessageId,
+        agent: AgentId,
+        principal: SealedPrincipal,
+        command: String,
+    ) -> BoxFuture<'_, Result<grapt_session::shell::ShellResult, super::execution::UserShellError>>;
     fn plugin_integration_command(
         &self,
         session: SessionId,

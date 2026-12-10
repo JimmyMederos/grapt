@@ -23,6 +23,9 @@ mod terminal;
 #[path = "tui_busy_seat/resume.rs"]
 mod resume;
 
+#[path = "tui_busy_seat/bang_shell.rs"]
+mod bang_shell;
+
 use proxy::Relay;
 use terminal::Terminal;
 

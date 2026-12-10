@@ -17,6 +17,20 @@ pub(super) struct Dispatch {
     /// A command whose read or Session change the command lane runs before
     /// it settles.
     pub planned: Option<commands::Completion>,
+    /// A `!command` to run in its Session, off the command lane.
+    pub shell: Option<(SessionWireId, String)>,
+}
+
+impl Dispatch {
+    fn new(notice: &str) -> Self {
+        Self {
+            notice: notice.into(),
+            navigation: None,
+            models: None,
+            planned: None,
+            shell: None,
+        }
+    }
 }
 
 /// The selection moved while a first prompt waited; it stays unsent.
@@ -127,12 +141,7 @@ impl Submissions {
         image: bool,
         origin: CommandId,
     ) -> Dispatch {
-        let mut dispatched = Dispatch {
-            notice: "Preparing launch permissions; draft kept".into(),
-            navigation: None,
-            models: None,
-            planned: None,
-        };
+        let mut dispatched = Dispatch::new("Preparing launch permissions; draft kept");
         if let Some(notice) = self.held_back(&text, startup, (image, origin)) {
             dispatched.notice = notice;
             return dispatched;
@@ -162,6 +171,7 @@ impl Submissions {
                 commands::execute(client, &text)
             };
             if let Some(mut done) = done {
+                dispatched.shell = done.shell.take();
                 if done.planned() {
                     self.reject_image(image, origin);
                     dispatched.notice = planned_notice(&done).into();

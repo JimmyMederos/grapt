@@ -1,7 +1,7 @@
 //! Command intake, dispatch and per-command status reporting.
 use super::Driver;
 use crate::backend::{
-    activity::selected_running, closing, first_prompt, import, interrupt, setup, Command,
+    activity::selected_running, closing, commands, first_prompt, import, interrupt, setup, Command,
     CommandId, QuitReply,
 };
 use grapt_client::{wire::SessionWireId, ClientError};
@@ -202,6 +202,16 @@ impl Driver<'_> {
             self.record_command_result(Err(error));
             return;
         }
+        if !literal_startup
+            && commands::is_shell(&text)
+            && self.shells.running_in(self.client.selected())
+        {
+            self.submissions.outcome = Some((id, (text, None, true)));
+            self.record_command_result(Err(ClientError::InvalidInput(
+                "Another !command is running; wait for it, or press Esc to stop it. Draft kept.",
+            )));
+            return;
+        }
         if !literal_startup && import::matches(&text) {
             let ready = self.client.peer_mut().connection().state.streaming()
                 && !selected_running(&self.client)
@@ -238,6 +248,12 @@ impl Driver<'_> {
         self.status = dispatched.notice;
         if let Some((movement, changed)) = dispatched.navigation {
             self.pages.moved(id, movement, changed);
+        }
+        if let Some(shell) = dispatched.shell {
+            self.status = match self.shells.start(&mut self.client, shell, &self.wake) {
+                Ok(notice) => notice,
+                Err(error) => error.to_string(),
+            };
         }
         if let Some(done) = dispatched.planned {
             self.lane

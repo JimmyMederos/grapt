@@ -95,6 +95,16 @@ editable. An uncertain send retains the original input identity; Alt+R checks
 or retries that original, keeping edits for a separate send after confirmation.
 Commands clear only their original draft, preserving edits made while waiting.
 
+`!<command>` runs the command once in the selected Session's directory without
+a model turn, through the same permission policy, sandbox and sanitized
+environment as the agent's shell tool. The transcript shows a `Shell` block with
+the command, the last 32 KiB of output and its exit status. The block persists
+with the Session, and the next prompt's model request includes it. A nonzero exit
+is recorded as a result. While the command runs, `Esc` or `Ctrl+C` stops it and
+its process group. A bare `!` runs nothing. A `!command` is refused while a turn
+or another `!command` runs, and the draft is kept. Use `!!text` to send a message
+that starts with `!`.
+
 ## Cache usage
 
 The transcript footer shows `cache read` for the latest assistant usage and

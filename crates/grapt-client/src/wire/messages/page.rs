@@ -1,8 +1,8 @@
 //! Reading one durable message page into the rows the transcript folds.
 use super::*;
 use grapt_api::wire::{
-    SessionMessageAssistantDto, SessionMessageInfoDto, SessionMessageSystemDto,
-    SessionMessagesResponseDto,
+    SessionMessageAssistantDto, SessionMessageInfoDto, SessionMessageShellDto,
+    SessionMessageSystemDto, SessionMessagesResponseDto,
 };
 
 /// Decode a real `SessionMessagesResponseDto`.
@@ -74,6 +74,7 @@ fn decode_row(row: &SessionMessageInfoDto) -> Result<Option<DurableMessage>, Wir
         // failure explanation a user needs most — so it is RENDERED.
         SessionMessageInfoDto::System(system) => decode_system(system)?,
         SessionMessageInfoDto::Compaction(row) => compaction::decode(row.as_ref())?,
+        SessionMessageInfoDto::Shell(shell) => decode_shell(shell)?,
         _ => return Ok(None),
     }))
 }
@@ -167,6 +168,38 @@ fn decode_system(system: &SessionMessageSystemDto) -> Result<DurableMessage, Wir
     } else {
         DurableMessage::System { text }
     })
+}
+
+/// A command the person ran directly: what they typed, its kept output and
+/// how it ended, as one block. Absent output and an absent exit stay absent.
+fn decode_shell(shell: &SessionMessageShellDto) -> Result<DurableMessage, WireError> {
+    let row = serde_json::to_value(shell).map_err(|error| WireError::Codec {
+        reason: error.to_string(),
+    })?;
+    let command = row["command"].as_str().unwrap_or_default();
+    let mut text = format!("$ {command}\n");
+    let output = &row["output"];
+    if let Some(body) = output["output"].as_str() {
+        if output["truncated"] == true {
+            text.push_str(&format!(
+                "… last {} of {} bytes\n",
+                body.len(),
+                output["size"]
+            ));
+        }
+        text.push_str(body);
+        if !body.is_empty() && !body.ends_with('\n') {
+            text.push('\n');
+        }
+    }
+    text.push_str(&match (row["status"].as_str(), row["exit"].as_f64()) {
+        (Some("exited"), Some(code)) => format!("exit {code}"),
+        (Some("timeout"), _) => "timed out; stopped".to_owned(),
+        (Some("killed"), _) => "stopped".to_owned(),
+        (Some("running"), _) => "running".to_owned(),
+        (status, _) => status.unwrap_or("ended").to_owned(),
+    });
+    Ok(DurableMessage::Shell { text })
 }
 
 /// The frozen union tag for a durable message row.

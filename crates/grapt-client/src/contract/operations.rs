@@ -90,6 +90,8 @@ pub enum Operation {
     SessionRewind,
     SessionUndoPreview,
     SessionUndo,
+    /// `v2.session.shell` — the composer's `!command` shell run.
+    SessionShell,
     /// Native read-only compatibility preview and explicit user-consent creation.
     SessionSandboxWorktreeConfigGet,
     SessionSandboxWorktreeConfigCreate,
@@ -246,6 +248,7 @@ impl Operation {
         Operation::SessionRewind,
         Operation::SessionUndoPreview,
         Operation::SessionUndo,
+        Operation::SessionShell,
         Operation::SessionSandboxWorktreeConfigGet,
         Operation::SessionSandboxWorktreeConfigCreate,
         Operation::SessionReconcile,
@@ -334,6 +337,7 @@ impl Operation {
             Operation::SessionRewind => "grapt.session.rewind",
             Operation::SessionUndoPreview => "grapt.session.undo.preview",
             Operation::SessionUndo => "grapt.session.undo",
+            Operation::SessionShell => "v2.session.shell",
             Operation::SessionSandboxWorktreeConfigGet => {
                 "grapt.session.sandbox.worktreeConfig.get"
             }
@@ -430,6 +434,7 @@ impl Operation {
             Operation::SessionRewind => "/api/session/{sessionID}/rewind",
             Operation::SessionUndoPreview => "/api/session/{sessionID}/undo/preview",
             Operation::SessionUndo => "/api/session/{sessionID}/undo",
+            Operation::SessionShell => "/api/session/{sessionID}/shell",
             Operation::SessionSandboxWorktreeConfigGet
             | Operation::SessionSandboxWorktreeConfigCreate => {
                 "/api/session/{sessionID}/sandbox/worktree-config"
@@ -545,6 +550,7 @@ impl Operation {
             | Operation::SessionRewind
             | Operation::SessionUndoPreview
             | Operation::SessionUndo
+            | Operation::SessionShell
             | Operation::SessionSandboxWorktreeConfigCreate
             | Operation::SessionReconcile
             | Operation::SessionPermissionCreate

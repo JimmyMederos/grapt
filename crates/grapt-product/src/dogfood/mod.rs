@@ -115,6 +115,7 @@ mod session_snapshot;
 mod session_status;
 pub(crate) mod session_title;
 mod shell_environment;
+mod shell_route;
 mod side_route;
 mod skills_watch;
 mod source_cache;
