@@ -84,6 +84,7 @@ pub(super) const SHELL_TOOL: &str = "shell";
 pub(super) const INTEGRATION_COMMAND_TOOL: &str = grapt_permission::INTEGRATION_COMMAND_ACTION;
 pub(super) const SUBAGENT_TOOL: &str = "subagent";
 pub(super) const HISTORY_TOOL: &str = "history";
+pub(super) const MEMORY_TOOL: &str = memory::TOOL;
 pub(super) const PLAN_TOOL: &str = "update_plan";
 pub(super) const EXECUTE_TOOL: &str = "execute";
 
@@ -731,6 +732,18 @@ fn prepare_effect_with_plugins(
     )
 }
 
+fn prepare_edit(root: &Path, input: &BoundedToolInput) -> Result<PreparedEffect, PreparationError> {
+    let args: EditArguments = decode_tool_input(input).map_err(PreparationError::native)?;
+    let target = resolve_existing(root, &args.path, true).map_err(PreparationError::native)?;
+    let resource = path_text(&target);
+    Ok(PreparedEffect {
+        capability: filesystem_capability(EffectClass::FilesystemWrite, &resource, true),
+        target: EffectTarget::Edit(target),
+        action: "fs.modify".to_owned(),
+        resource,
+    })
+}
+
 fn prepare_effect_inner(
     root: &Path,
     tool: &str,
@@ -807,18 +820,7 @@ fn prepare_effect_inner(
             diagnostics::navigation::prepare(root, service, credential_environment, input)
                 .map_err(PreparationError::native)
         }
-        EDIT_TOOL => {
-            let args: EditArguments = decode_tool_input(input).map_err(PreparationError::native)?;
-            let target =
-                resolve_existing(root, &args.path, true).map_err(PreparationError::native)?;
-            let resource = path_text(&target);
-            Ok(PreparedEffect {
-                capability: filesystem_capability(EffectClass::FilesystemWrite, &resource, true),
-                target: EffectTarget::Edit(target),
-                action: "fs.modify".to_owned(),
-                resource,
-            })
-        }
+        EDIT_TOOL => prepare_edit(root, input),
         SUBAGENT_TOOL => {
             delegation::prepare_subagent(root, input).map_err(PreparationError::native)
         }
@@ -833,6 +835,7 @@ fn prepare_effect_inner(
         ask::TOOL => ask::prepare(root, input).map_err(PreparationError::native),
         HISTORY_TOOL => history::prepare(root, input).map_err(PreparationError::native),
         read_history::TOOL => read_history::prepare(root, input).map_err(PreparationError::native),
+        memory::TOOL => memory::prepare(root, input, false),
         sandbox_access::TOOL => sandbox_access::prepare(
             root,
             input,
@@ -982,6 +985,7 @@ pub(super) mod agent_wait;
 mod call_repair;
 mod delegation;
 mod effects;
+mod memory;
 pub(in crate::dogfood) mod read_history;
 mod skill;
 mod web;

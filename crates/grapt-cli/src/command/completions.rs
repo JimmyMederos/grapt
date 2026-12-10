@@ -29,7 +29,7 @@ const SHELLS: &str = "bash zsh fish powershell";
 
 fn commands() -> String {
     let mut commands = String::from(
-        "acp attach auth check-models check-profile cleanup-sessions code completions doctor documents help import init-profile launch login logout mcp plugin revert run sandbox-policy serve service session status toolchain tui uninstall update usage",
+        "acp attach auth check-models check-profile cleanup-sessions code completions doctor documents help import init-profile launch login logout mcp memory plugin revert run sandbox-policy serve service session status toolchain tui uninstall update usage",
     );
     if cfg!(windows) {
         commands.push_str(" recover-sign-in");
@@ -44,6 +44,7 @@ const ARGUMENTS: &[(&str, &str)] = &[
     ("documents", "pdf notebook"),
     ("import", "hooks instructions mcp skills"),
     ("mcp", "add list login logout remove"),
+    ("memory", "clear list search show"),
     ("plugin", "install marketplace"),
     (
         "run",

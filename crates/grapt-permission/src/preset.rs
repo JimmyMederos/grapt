@@ -198,6 +198,7 @@ macro_rules! inspection {
             rule("shell.poll", "session terminal output", Effect::Allow),
             rule("websearch", "*", Effect::Allow),
             rule("webfetch", "*", Effect::Allow),
+            rule("memory.read", "*", Effect::Allow),
         ]
     };
 }
@@ -211,6 +212,7 @@ macro_rules! authoring {
             rule("fs.overwrite", "*", Effect::Ask),
             rule("fs.move", "*", Effect::Ask),
             rule("fs.delete", "*", Effect::Ask),
+            rule("memory.write", "*", Effect::Ask),
         ]
     };
 }
@@ -231,13 +233,13 @@ const fn concat<const N: usize>(parts: &[&[Builtin]]) -> [Builtin; N] {
     out
 }
 
-const INSPECT: &[Builtin] = &concat::<13>(&[
+const INSPECT: &[Builtin] = &concat::<14>(&[
     &[rule("*", "*", Effect::Deny)],
     &inspection!(),
     &[rule("question", "*", Effect::Allow)],
 ]);
 
-const AUTHOR: &[Builtin] = &concat::<21>(&[
+const AUTHOR: &[Builtin] = &concat::<23>(&[
     &[rule("*", "*", Effect::Ask)],
     &inspection!(),
     &authoring!(),
@@ -251,7 +253,7 @@ const AUTHOR: &[Builtin] = &concat::<21>(&[
 
 // Default Ask with explicit read-only inspection and authoring allowances;
 // shell commands, external directories, and unknown tools ask unless approved.
-const MAINTAINER: &[Builtin] = &concat::<21>(&[
+const MAINTAINER: &[Builtin] = &concat::<23>(&[
     &[rule("*", "*", Effect::Ask)],
     &inspection!(),
     &authoring!(),

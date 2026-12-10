@@ -67,6 +67,7 @@ mod differential;
 mod differential_refusal;
 pub mod installation;
 pub mod launcher_environment;
+pub mod memory;
 mod operator_refusal;
 mod receipt;
 mod registration;

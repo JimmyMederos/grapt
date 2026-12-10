@@ -241,10 +241,13 @@ impl LiveExecutor {
         record: &grapt_session::SessionRecord,
         location: &ResolvedLocation,
     ) -> Result<ProductPlan, TransientGenerationError> {
-        let roots = InstructionRoots::discover(
+        let gateway = self.location.access.gateway();
+        let roots = InstructionRoots::discover_for_session(
             location,
             &self.plugins,
             record.agent.as_deref().unwrap_or("default"),
+            &gateway,
+            session,
         )
         .await
         .map_err(TransientGenerationError::Instructions)?;

@@ -75,6 +75,13 @@ pub(super) struct InstructionRoots {
     skills: Result<Vec<super::catalogs::SkillSummary>, String>,
     skill_warnings: Vec<String>,
     agents: String,
+    project_memory: ProjectMemoryLoad,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ProjectMemoryLoad {
+    Loaded(Option<String>),
+    Unavailable(String),
 }
 
 struct AmbientObservation {
@@ -102,10 +109,30 @@ use source::{read_file, read_scoped_relative};
 impl InstructionRoots {
     /// The roots for a turn at `location`, which the Session resolved once
     /// and reuses (SC-REL-11): no turn spawns Git to find them.
+    #[cfg(test)]
     pub(super) async fn discover(
         location: &super::locations::ResolvedLocation,
         plugins: &Arc<super::plugins::PluginRuntime>,
         agent: &str,
+    ) -> Result<Self, String> {
+        Self::discover_inner(location, plugins, agent, None).await
+    }
+
+    pub(super) async fn discover_for_session(
+        location: &super::locations::ResolvedLocation,
+        plugins: &Arc<super::plugins::PluginRuntime>,
+        agent: &str,
+        gateway: &InboxGateway,
+        session: &SessionId,
+    ) -> Result<Self, String> {
+        Self::discover_inner(location, plugins, agent, Some((gateway, session))).await
+    }
+
+    async fn discover_inner(
+        location: &super::locations::ResolvedLocation,
+        plugins: &Arc<super::plugins::PluginRuntime>,
+        agent: &str,
+        recorded: Option<(&InboxGateway, &SessionId)>,
     ) -> Result<Self, String> {
         let environment = super::catalog_config::CatalogEnvironment::read(plugins.service_root())?;
         let directory = PathBuf::from(&location.directory);
@@ -119,6 +146,15 @@ impl InstructionRoots {
             };
         let agents = super::agent_definitions::Catalog::read(plugins.service_root(), &directory)?
             .guidance(agent)?;
+        let skip_memory = match recorded {
+            Some((gateway, session)) => project_memory_recorded(gateway, session).await,
+            None => false,
+        };
+        let project_memory = if skip_memory {
+            ProjectMemoryLoad::Loaded(None)
+        } else {
+            load_project_memory(plugins, &directory).await
+        };
         Ok(Self {
             directory,
             project: PathBuf::from(&location.project_directory),
@@ -126,6 +162,7 @@ impl InstructionRoots {
             config: environment.config,
             skills,
             skill_warnings,
+            project_memory,
         })
     }
 
@@ -303,6 +340,7 @@ impl EffectiveInstructions {
             session: self.session.clone(),
             ambient: ambient.source,
             skill_guidance,
+            project_memory: self.roots.project_memory.clone(),
             notices: [ambient_notice, skill_notice],
             catalog,
             catalog_failed: tools.is_some_and(|(_, failed)| failed),
@@ -327,7 +365,7 @@ pub(in crate::dogfood) fn snapshot<S: ExposedStore>(
         .map_err(|error| error.to_string())?
         .ok_or("Complete a response in this Session before using /side.")?;
     warn_skipped(&history.skipped);
-    let prepared = epoch::prepare(history, [None, None])?;
+    let prepared = epoch::prepare(history, [None, None, None])?;
     Ok(prepared.prefix(false, include_session))
 }
 
@@ -372,6 +410,56 @@ fn bounded_reason(reason: &str) -> String {
         "source read failed".to_owned()
     } else {
         safe
+    }
+}
+
+/// Whether `core/project-memory` has already been established for `session`
+/// (`Present` or `Absent`), so later turns skip re-reading `MEMORY.md`.
+async fn project_memory_recorded(gateway: &InboxGateway, session: &SessionId) -> bool {
+    let Ok(memory_key) = key("core/project-memory") else {
+        return false;
+    };
+    let gateway = gateway.clone();
+    let session = session.clone();
+    tokio::task::spawn_blocking(move || {
+        super::read_projection::blocking(|| {
+            gateway.exclusive_blocking(move |inbox| {
+                InstructionService::recorded_value(inbox.store(), &session, &memory_key)
+            })
+        })
+        .ok()
+        .and_then(Result::ok)
+        .is_some_and(|recorded| {
+            matches!(
+                recorded,
+                grapt_session::instruction::RecordedValue::Present(_)
+                    | grapt_session::instruction::RecordedValue::Absent
+            )
+        })
+    })
+    .await
+    .unwrap_or(false)
+}
+
+async fn load_project_memory(
+    plugins: &Arc<super::plugins::PluginRuntime>,
+    workspace_root: &Path,
+) -> ProjectMemoryLoad {
+    if plugins.is_ephemeral_runtime() || plugins.service_root().as_os_str().is_empty() {
+        return ProjectMemoryLoad::Loaded(None);
+    }
+    let service_root = plugins.service_root().to_path_buf();
+    let workspace_root = workspace_root.to_path_buf();
+    let result = tokio::task::spawn_blocking(move || {
+        grapt_service::memory::MemoryStore::open(&service_root, &workspace_root)
+            .and_then(|store| store.read_index_framed())
+            .map_err(|error| bounded_reason(&error.to_string()))
+    })
+    .await;
+    match result {
+        Ok(Ok(memory)) => ProjectMemoryLoad::Loaded(memory),
+        Ok(Err(reason)) => ProjectMemoryLoad::Unavailable(reason),
+        Err(error) => ProjectMemoryLoad::Unavailable(bounded_reason(&error.to_string())),
     }
 }
 

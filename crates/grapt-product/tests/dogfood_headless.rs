@@ -996,3 +996,6 @@ mod formatting;
 
 #[path = "dogfood_headless/formatting_interruption.rs"]
 mod formatting_interruption;
+
+#[path = "dogfood_headless/memory_recall.rs"]
+mod memory_recall;

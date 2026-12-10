@@ -112,6 +112,11 @@ mod tests {
             ("plugin_integration_command", r#"{"argv":["secret"]}"#),
             ("mcp_external", r#"{"secret":"value"}"#),
             ("undo", r#"{}"#),
+            ("memory", r#"{"action":"list"}"#),
+            (
+                "memory",
+                r#"{"action":"write","name":"MEMORY","content":"secret"}"#,
+            ),
         ] {
             let error = prepare(
                 &scratch.0,

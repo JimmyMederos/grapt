@@ -612,51 +612,7 @@ impl PermissionToolRunner {
                 )
                 .await;
         }
-        let preparation = if self.planning() && tool == SHELL_TOOL {
-            plan_mode::prepare_git(&self.root, &input)
-        } else if self.ephemeral {
-            ephemeral::prepare(
-                &self.root,
-                self.plugins.service_root(),
-                &tool,
-                &input,
-                &self.credential_environment,
-                &self.session,
-                lock(&self.permissions).msys_session_granted(&self.session),
-            )
-        } else if tool == terminal::WRITE_STDIN {
-            self.terminals
-                .prepare_stdin(&self.root, &self.session, &input)
-                .await
-                .map_err(PreparationError::native)
-        } else if tool == diagnostics::navigation::TOOL {
-            self.prepare_lsp(&input).await
-        } else if tool == EXECUTE_TOOL {
-            codemode::prepare(&self.published, &input, nested).map_err(PreparationError::native)
-        } else if matches!(
-            tool.as_str(),
-            SHELL_TOOL | terminal::EXEC_COMMAND | sandbox_access::TOOL
-        ) {
-            shell_environment::prepare_session(
-                &self.root,
-                self.plugins.service_root(),
-                &tool,
-                &input,
-                &self.credential_environment,
-                &self.session,
-                lock(&self.permissions).msys_session_granted(&self.session),
-            )
-        } else {
-            prepare_effect_with_plugins(
-                &self.root,
-                &tool,
-                &input,
-                &self.published,
-                &self.plugins,
-                self.plugin_generation.as_deref(),
-                &self.credential_environment,
-            )
-        };
+        let preparation = self.prepare_tool_effect(&tool, &input, nested).await;
         let mut prepared = match preparation {
             Ok(prepared) => prepared,
             Err(error) => {
@@ -665,6 +621,16 @@ impl PermissionToolRunner {
                     .await;
             }
         };
+        if self.policy.denies_memory_write() && prepared.action == "memory.write" {
+            return self
+                .early_failure(
+                    &tool,
+                    ToolFailureReason::AuthorityUnavailable,
+                    "memory.write is denied by the agent permission policy; do not repeat the call"
+                        .to_owned(),
+                )
+                .await;
+        }
         if let EffectTarget::TerminalExec(spec) = &mut prepared.target {
             if let Err(error) = self.terminals.prepare_grants(&self.project, spec) {
                 return self
@@ -678,6 +644,61 @@ impl PermissionToolRunner {
         }
         self.authorize_with_hooks(attempt, call, tool, input, options, prepared)
             .await
+    }
+
+    async fn prepare_tool_effect(
+        &self,
+        tool: &str,
+        input: &BoundedToolInput,
+        nested: Option<grapt_runtime::NestedTools>,
+    ) -> Result<PreparedEffect, PreparationError> {
+        if self.planning() && tool == SHELL_TOOL {
+            plan_mode::prepare_git(&self.root, input)
+        } else if self.planning() && tool == memory::TOOL {
+            memory::prepare(&self.root, input, true)
+        } else if self.ephemeral {
+            ephemeral::prepare(
+                &self.root,
+                self.plugins.service_root(),
+                tool,
+                input,
+                &self.credential_environment,
+                &self.session,
+                lock(&self.permissions).msys_session_granted(&self.session),
+            )
+        } else if tool == terminal::WRITE_STDIN {
+            self.terminals
+                .prepare_stdin(&self.root, &self.session, input)
+                .await
+                .map_err(PreparationError::native)
+        } else if tool == diagnostics::navigation::TOOL {
+            self.prepare_lsp(input).await
+        } else if tool == EXECUTE_TOOL {
+            codemode::prepare(&self.published, input, nested).map_err(PreparationError::native)
+        } else if matches!(
+            tool,
+            SHELL_TOOL | terminal::EXEC_COMMAND | sandbox_access::TOOL
+        ) {
+            shell_environment::prepare_session(
+                &self.root,
+                self.plugins.service_root(),
+                tool,
+                input,
+                &self.credential_environment,
+                &self.session,
+                lock(&self.permissions).msys_session_granted(&self.session),
+            )
+        } else {
+            prepare_effect_with_plugins(
+                &self.root,
+                tool,
+                input,
+                &self.published,
+                &self.plugins,
+                self.plugin_generation.as_deref(),
+                &self.credential_environment,
+            )
+        }
     }
 
     async fn prepare_lsp(

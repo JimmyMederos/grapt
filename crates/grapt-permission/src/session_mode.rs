@@ -13,6 +13,7 @@ pub(crate) const READ_ACTIONS: &[&str] = &[
     "glob",
     "history",
     "read_history",
+    "memory.read",
     "webfetch",
     "websearch",
     "list_agents",

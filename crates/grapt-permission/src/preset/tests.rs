@@ -710,3 +710,36 @@ fn plan_floor_precedes_bypass_grants_and_ordinary_presets() {
         assert_eq!(decide("read", &["fixture"], &layers).effect, Effect::Allow);
     }
 }
+
+#[test]
+fn memory_write_asks_under_author_and_maintainer_and_denies_under_inspect() {
+    assert_eq!(
+        under(Preset::Inspect, "memory.read", "MEMORY"),
+        Effect::Allow
+    );
+    assert_eq!(
+        under(Preset::Inspect, "memory.write", "MEMORY"),
+        Effect::Deny
+    );
+    assert_eq!(
+        under(Preset::Author, "memory.read", "MEMORY"),
+        Effect::Allow
+    );
+    assert_eq!(under(Preset::Author, "memory.write", "MEMORY"), Effect::Ask);
+    assert_eq!(
+        under(Preset::Maintainer, "memory.read", "MEMORY"),
+        Effect::Allow
+    );
+    assert_eq!(
+        under(Preset::Maintainer, "memory.write", "MEMORY"),
+        Effect::Ask
+    );
+    assert_eq!(
+        under(Preset::Bypass, "memory.read", "MEMORY"),
+        Effect::Allow
+    );
+    assert_eq!(
+        under(Preset::Bypass, "memory.write", "MEMORY"),
+        Effect::Allow
+    );
+}

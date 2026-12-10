@@ -19,12 +19,28 @@ impl ConfiguredLayer {
         Self {
             ordinary: Layer {
                 name: LayerName::Config,
-                rules: vec![Rule::new("edit", "*", Effect::Deny)],
+                rules: vec![
+                    Rule::new("edit", "*", Effect::Deny),
+                    Rule::new("memory.write", "*", Effect::Deny),
+                ],
                 floor: true,
                 compose: Compose::Narrow,
             },
             execution: Vec::new(),
             planning_root: Some(root),
+        }
+    }
+
+    pub(super) fn read_only_memory() -> Self {
+        Self {
+            ordinary: Layer {
+                name: LayerName::Config,
+                rules: vec![Rule::new("memory.write", "*", Effect::Deny)],
+                floor: true,
+                compose: Compose::Narrow,
+            },
+            execution: Vec::new(),
+            planning_root: None,
         }
     }
 

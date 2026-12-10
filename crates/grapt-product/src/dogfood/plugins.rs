@@ -258,6 +258,10 @@ impl PluginRuntime {
         })
     }
 
+    pub(in crate::dogfood) fn is_ephemeral_runtime(&self) -> bool {
+        self.ephemeral
+    }
+
     pub(crate) fn compose_ephemeral(service_root: &Path) -> Arc<Self> {
         Arc::new(Self {
             service_root: service_root.to_path_buf(),

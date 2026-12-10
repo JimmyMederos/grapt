@@ -21,6 +21,8 @@ pub enum CommandError {
     #[error("{0}")]
     Documents(&'static str),
     #[error("{0}")]
+    Memory(&'static str),
+    #[error("{0}")]
     Plugin(&'static str),
     #[error("{0}")]
     Import(&'static str),

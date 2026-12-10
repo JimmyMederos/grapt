@@ -21,6 +21,7 @@ pub mod instruction;
 pub mod interrupted_turn;
 pub mod lifecycle;
 pub mod list;
+pub mod memory;
 pub mod notice;
 pub mod patch_receipt;
 pub mod projection;

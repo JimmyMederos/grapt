@@ -16,6 +16,7 @@ pub enum Topic {
     Acp,
     Login,
     Documents,
+    Memory,
 }
 
 /// Recognize only standalone help forms; never reinterpret an option value.
@@ -25,6 +26,7 @@ pub fn parse(command: &str, rest: &[String]) -> Option<Topic> {
         "completions" => (Topic::Completions, rest),
         "status" => (Topic::Status, rest),
         "documents" => (Topic::Documents, rest),
+        "memory" => (Topic::Memory, rest),
         "run" => (Topic::Run, rest),
         "attach" => (Topic::Attach, rest),
         "acp" => (Topic::Acp, rest),
@@ -60,6 +62,7 @@ impl Topic {
             Self::Acp => ACP,
             Self::Login => LOGIN,
             Self::Documents => super::documents::HELP,
+            Self::Memory => super::memory::HELP,
         }
     }
 }

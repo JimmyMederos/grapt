@@ -19,6 +19,7 @@ pub(super) fn allows_tool(tool: &str) -> bool {
             | ask::TOOL
     ) || tool == read_history::TOOL
         || tool == agents::LIST_AGENTS_TOOL
+        || tool == memory::TOOL
 }
 
 pub(super) fn prepare_git(

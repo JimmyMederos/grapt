@@ -20,5 +20,6 @@ mod import_files;
 mod login_chatgpt;
 #[path = "../mcp_commands.rs"]
 mod mcp_commands;
+mod memory;
 #[path = "../server_logs.rs"]
 mod server_logs;

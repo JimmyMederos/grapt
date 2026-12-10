@@ -103,12 +103,25 @@ impl Dispatch {
                 .map_err(mcp_call::EffectFailure::from),
             EffectTarget::ReadHistory(request) => read_history::run(child, parent, request)
                 .map_err(mcp_call::EffectFailure::caused_by),
+            EffectTarget::Memory(request) => self.memory(request).await,
             EffectTarget::History {
                 call,
                 cursor,
                 offset,
             } => self.history(call, cursor, offset).await,
         }
+    }
+
+    async fn memory(&self, request: memory::Request) -> Result<Vec<u8>, mcp_call::EffectFailure> {
+        memory::run(
+            self.plugins.service_root().to_path_buf(),
+            self.root.clone(),
+            self.child.clone(),
+            self.parent.clone(),
+            request,
+        )
+        .await
+        .map_err(mcp_call::EffectFailure::caused_by)
     }
 
     async fn integration_command(

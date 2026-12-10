@@ -12,7 +12,7 @@ fn message(content: String) -> CodexInputItem {
 }
 pub(super) fn prepare(
     history: InstructionHistory,
-    notices: [Option<String>; 2],
+    notices: [Option<String>; 3],
 ) -> Result<PreparedInstructions, String> {
     let initial_session_index = history
         .initial

@@ -49,6 +49,7 @@ pub(super) enum EffectTarget {
     /// Discover installed metadata, or load one skill/resource by id.
     Skill(skill::Request),
     ReadHistory(read_history::Request),
+    Memory(memory::Request),
     History {
         call: Option<ToolCallId>,
         cursor: Option<u64>,

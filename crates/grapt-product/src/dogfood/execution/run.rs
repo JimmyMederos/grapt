@@ -53,13 +53,9 @@ impl LiveExecutor {
                 .location
                 .preflight(&session)
                 .map_err(ExecutionRefusal::run_source)?;
-            let roots = super::super::instructions::InstructionRoots::discover(
-                &location,
-                &self.plugins,
-                agent.as_str(),
-            )
-            .await
-            .map_err(ExecutionRefusal::Run)?;
+            let roots = self
+                .discover_roots(&location, agent.as_str(), &session)
+                .await?;
             let workspace = wake
                 .bind_workspace(&self.wake_slots, &checked.tool_root)
                 .map_err(ExecutionRefusal::run_source)?;
@@ -359,6 +355,26 @@ pub(super) fn failed_start_refusal(
         Ok(true) => None,
         Ok(false) => Some("another writer holds this Session".to_owned()),
         Err(error) => Some(format!("its writer could not be confirmed ({error})")),
+    }
+}
+
+impl LiveExecutor {
+    async fn discover_roots(
+        &self,
+        location: &crate::dogfood::locations::ResolvedLocation,
+        agent: &str,
+        session: &SessionId,
+    ) -> Result<crate::dogfood::instructions::InstructionRoots, ExecutionRefusal> {
+        let gateway = self.location.access.gateway();
+        crate::dogfood::instructions::InstructionRoots::discover_for_session(
+            location,
+            &self.plugins,
+            agent,
+            &gateway,
+            session,
+        )
+        .await
+        .map_err(ExecutionRefusal::Run)
     }
 }
 

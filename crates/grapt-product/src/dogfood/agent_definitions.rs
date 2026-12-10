@@ -529,6 +529,7 @@ fn read_tools() -> BTreeSet<String> {
             "web_fetch",
             "websearch",
             "read_history",
+            "memory",
             "view_image",
             "skill",
             "update_plan",
