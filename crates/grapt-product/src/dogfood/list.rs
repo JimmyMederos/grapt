@@ -2,7 +2,7 @@
 
 use base64::engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD};
 use base64::Engine;
-use grapt_api::u3a::{
+use grapt_api::wire::{
     OpenObject, SessionListApplicationError, SessionListQueryDto, SessionsResponseDto,
 };
 use grapt_session::{

@@ -3,7 +3,7 @@ use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use grapt_api::u3a::{
+use grapt_api::wire::{
     AggregateIdDto, DogfoodEvent, DurableEvent, DurableEventRef, FiniteF64, LiveEvent,
     SliceDeltaData, SliceEndedData, SliceStartedData, UsageUpdatedData, WireId,
 };
@@ -150,7 +150,7 @@ struct LiveSink {
     attempt_ordinals: (u64, u64),
     step: StepNumber,
     agent: WireId<AgentId>,
-    model: grapt_api::u3a::ModelRefDto,
+    model: grapt_api::wire::ModelRefDto,
     message: Option<MessageId>,
 }
 

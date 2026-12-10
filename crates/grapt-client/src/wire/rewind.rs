@@ -5,7 +5,7 @@ use super::*;
 pub struct RewindSelection {
     pub session: SessionWireId,
     pub before: WireId<grapt_types::MessageId>,
-    pub tip: grapt_api::u3a::dto::NonNegativeU64,
+    pub tip: grapt_api::wire::dto::NonNegativeU64,
     pub prompt: String,
 }
 
@@ -13,12 +13,12 @@ pub fn encode_rewind_preview(prompts: u64) -> Result<Vec<u8>, WireError> {
     let bytes = serde_json::json!({"prompts":prompts})
         .to_string()
         .into_bytes();
-    let _: grapt_api::u3a::SessionRewindPreviewRequestDto = decode_request(&bytes, limits()?)?;
+    let _: grapt_api::wire::SessionRewindPreviewRequestDto = decode_request(&bytes, limits()?)?;
     Ok(bytes)
 }
 
 pub fn decode_rewind_preview(bytes: &[u8]) -> Result<RewindSelection, WireError> {
-    let dto: grapt_api::u3a::SessionRewindPreviewResponseDto = decode_page(bytes, limits()?)?;
+    let dto: grapt_api::wire::SessionRewindPreviewResponseDto = decode_page(bytes, limits()?)?;
     let data = dto.data().get();
     Ok(RewindSelection {
         session: data.session_id().get().clone(),
@@ -32,12 +32,12 @@ pub fn encode_rewind(selection: &RewindSelection) -> Result<Vec<u8>, WireError> 
     let bytes = serde_json::json!({"messageID":selection.before, "tip":selection.tip})
         .to_string()
         .into_bytes();
-    let _: grapt_api::u3a::SessionRewindRequestDto = decode_request(&bytes, limits()?)?;
+    let _: grapt_api::wire::SessionRewindRequestDto = decode_request(&bytes, limits()?)?;
     Ok(bytes)
 }
 
 pub fn decode_rewound(bytes: &[u8], selected: &RewindSelection) -> Result<(), WireError> {
-    let dto: grapt_api::u3a::SessionRewindResponseDto = decode_page(bytes, limits()?)?;
+    let dto: grapt_api::wire::SessionRewindResponseDto = decode_page(bytes, limits()?)?;
     let data = dto.data().get();
     if data.session_id().get() != &selected.session
         || data.message_id().get() != &selected.before
@@ -52,7 +52,7 @@ pub fn decode_rewound(bytes: &[u8], selected: &RewindSelection) -> Result<(), Wi
     Ok(())
 }
 
-fn number(value: grapt_api::u3a::dto::NonNegativeU64) -> Result<u64, WireError> {
+fn number(value: grapt_api::wire::dto::NonNegativeU64) -> Result<u64, WireError> {
     serde_json::to_value(value)
         .map_err(|error| WireError::Codec {
             reason: error.to_string(),

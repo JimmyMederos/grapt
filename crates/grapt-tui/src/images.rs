@@ -2,7 +2,7 @@
 //! Copyright 2025 OpenAI. Apache-2.0; see licenses/openai-codex/
 //! Modified by Grapt: four bounded inline attachments and submission identities.
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use grapt_api::u3a::PromptInputFileAttachmentDto;
+use grapt_api::wire::PromptInputFileAttachmentDto;
 use ratatui::{
     layout::{Position, Rect},
     widgets::Paragraph,

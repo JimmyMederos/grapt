@@ -147,7 +147,24 @@
    "note": ""
   },
   {
-   "file": "crates/grapt-api/src/u3a/capture.rs",
+   "file": "crates/grapt-api/src/window_lease.rs",
+   "line": 407,
+   "function": "with_registry",
+   "guard": "self.registry",
+   "kind": "std-lock",
+   "state_bearing": true,
+   "needs_review": true,
+   "poison_recovery": "certain",
+   "suggested_exempt": null,
+   "test": false,
+   "guard_type": "CloseRegistry",
+   "scope": "single-scope",
+   "action": "needs-review",
+   "reason": "Single-scope state (a session, connection or request); if confirmed as a plain value, recover by re-establishing that scope rather than swallowing a poisoned guard.",
+   "note": ""
+  },
+  {
+   "file": "crates/grapt-api/src/wire/capture.rs",
    "line": 275,
    "function": "arm_terminal",
    "guard": "self.terminal",
@@ -164,7 +181,7 @@
    "note": ""
   },
   {
-   "file": "crates/grapt-api/src/u3a/capture.rs",
+   "file": "crates/grapt-api/src/wire/capture.rs",
    "line": 285,
    "function": "terminal",
    "guard": "self.terminal",
@@ -181,7 +198,7 @@
    "note": ""
   },
   {
-   "file": "crates/grapt-api/src/u3a/capture.rs",
+   "file": "crates/grapt-api/src/wire/capture.rs",
    "line": 308,
    "function": "lock_fence",
    "guard": "self.fence",
@@ -198,7 +215,7 @@
    "note": ""
   },
   {
-   "file": "crates/grapt-api/src/u3a/capture_tests.rs",
+   "file": "crates/grapt-api/src/wire/capture_tests.rs",
    "line": 340,
    "function": "push_page_committing",
    "guard": "self.script",
@@ -215,7 +232,7 @@
    "note": ""
   },
   {
-   "file": "crates/grapt-api/src/u3a/capture_tests.rs",
+   "file": "crates/grapt-api/src/wire/capture_tests.rs",
    "line": 351,
    "function": "push_refusal",
    "guard": "self.script",
@@ -232,7 +249,7 @@
    "note": ""
   },
   {
-   "file": "crates/grapt-api/src/u3a/capture_tests.rs",
+   "file": "crates/grapt-api/src/wire/capture_tests.rs",
    "line": 359,
    "function": "push_width",
    "guard": "self.widths",
@@ -249,7 +266,7 @@
    "note": ""
   },
   {
-   "file": "crates/grapt-api/src/u3a/capture_tests.rs",
+   "file": "crates/grapt-api/src/wire/capture_tests.rs",
    "line": 367,
    "function": "push_width_refusal",
    "guard": "self.widths",
@@ -266,7 +283,7 @@
    "note": ""
   },
   {
-   "file": "crates/grapt-api/src/u3a/capture_tests.rs",
+   "file": "crates/grapt-api/src/wire/capture_tests.rs",
    "line": 374,
    "function": "call_count",
    "guard": "self.calls",
@@ -283,7 +300,7 @@
    "note": ""
   },
   {
-   "file": "crates/grapt-api/src/u3a/capture_tests.rs",
+   "file": "crates/grapt-api/src/wire/capture_tests.rs",
    "line": 390,
    "function": "capture_page",
    "guard": "self.calls",
@@ -300,7 +317,7 @@
    "note": ""
   },
   {
-   "file": "crates/grapt-api/src/u3a/capture_tests.rs",
+   "file": "crates/grapt-api/src/wire/capture_tests.rs",
    "line": 396,
    "function": "capture_page",
    "guard": "self.hub",
@@ -317,7 +334,7 @@
    "note": ""
   },
   {
-   "file": "crates/grapt-api/src/u3a/capture_tests.rs",
+   "file": "crates/grapt-api/src/wire/capture_tests.rs",
    "line": 401,
    "function": "capture_page",
    "guard": "self.script",
@@ -334,7 +351,7 @@
    "note": ""
   },
   {
-   "file": "crates/grapt-api/src/u3a/capture_tests.rs",
+   "file": "crates/grapt-api/src/wire/capture_tests.rs",
    "line": 449,
    "function": "count_capture_aggregates",
    "guard": "self.widths",
@@ -351,7 +368,7 @@
    "note": ""
   },
   {
-   "file": "crates/grapt-api/src/u3a/sse.rs",
+   "file": "crates/grapt-api/src/wire/sse.rs",
    "line": 644,
    "function": "invalidate_because",
    "guard": "self.subscribers",
@@ -368,7 +385,7 @@
    "note": ""
   },
   {
-   "file": "crates/grapt-api/src/u3a/sse.rs",
+   "file": "crates/grapt-api/src/wire/sse.rs",
    "line": 693,
    "function": "finish_streams",
    "guard": "self.subscribers",
@@ -385,7 +402,7 @@
    "note": ""
   },
   {
-   "file": "crates/grapt-api/src/u3a/sse.rs",
+   "file": "crates/grapt-api/src/wire/sse.rs",
    "line": 880,
    "function": "drop",
    "guard": "approval.subscribers",
@@ -402,7 +419,7 @@
    "note": ""
   },
   {
-   "file": "crates/grapt-api/src/u3a/sse/provisional.rs",
+   "file": "crates/grapt-api/src/wire/sse/provisional.rs",
    "line": 38,
    "function": "registry",
    "guard": "self.provisional",
@@ -413,23 +430,6 @@
    "suggested_exempt": null,
    "test": false,
    "guard_type": null,
-   "scope": "single-scope",
-   "action": "needs-review",
-   "reason": "Single-scope state (a session, connection or request); if confirmed as a plain value, recover by re-establishing that scope rather than swallowing a poisoned guard.",
-   "note": ""
-  },
-  {
-   "file": "crates/grapt-api/src/window_lease.rs",
-   "line": 407,
-   "function": "with_registry",
-   "guard": "self.registry",
-   "kind": "std-lock",
-   "state_bearing": true,
-   "needs_review": true,
-   "poison_recovery": "certain",
-   "suggested_exempt": null,
-   "test": false,
-   "guard_type": "CloseRegistry",
    "scope": "single-scope",
    "action": "needs-review",
    "reason": "Single-scope state (a session, connection or request); if confirmed as a plain value, recover by re-establishing that scope rather than swallowing a poisoned guard.",
@@ -1879,7 +1879,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/permission.rs",
-   "line": 83,
+   "line": 84,
    "function": "create",
    "guard": null,
    "kind": "unresolved",
@@ -1897,7 +1897,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/permission.rs",
-   "line": 198,
+   "line": 199,
    "function": "session_list",
    "guard": null,
    "kind": "unresolved",
@@ -1915,24 +1915,6 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/permission.rs",
-   "line": 207,
-   "function": "get",
-   "guard": null,
-   "kind": "unresolved",
-   "state_bearing": true,
-   "needs_review": true,
-   "poison_recovery": "unknown",
-   "suggested_exempt": null,
-   "snippet": "let session = session_id.into_inner();",
-   "test": false,
-   "guard_type": null,
-   "scope": "single-scope",
-   "action": "needs-review",
-   "reason": "No positive proof either way: the detector lists this candidate but cannot classify the recovery; a human must confirm whether a poisoned lock guard is involved before allowlisting or conversion.",
-   "note": ""
-  },
-  {
-   "file": "crates/grapt-product/src/dogfood/permission.rs",
    "line": 208,
    "function": "get",
    "guard": null,
@@ -1941,7 +1923,7 @@
    "needs_review": true,
    "poison_recovery": "unknown",
    "suggested_exempt": null,
-   "snippet": "let id = request_id.into_inner();",
+   "snippet": "let session = session_id.into_inner();",
    "test": false,
    "guard_type": null,
    "scope": "single-scope",
@@ -1951,15 +1933,15 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/permission.rs",
-   "line": 234,
-   "function": "reply",
+   "line": 209,
+   "function": "get",
    "guard": null,
    "kind": "unresolved",
    "state_bearing": true,
    "needs_review": true,
    "poison_recovery": "unknown",
    "suggested_exempt": null,
-   "snippet": "let session = session_id.into_inner();",
+   "snippet": "let id = request_id.into_inner();",
    "test": false,
    "guard_type": null,
    "scope": "single-scope",
@@ -1977,6 +1959,24 @@
    "needs_review": true,
    "poison_recovery": "unknown",
    "suggested_exempt": null,
+   "snippet": "let session = session_id.into_inner();",
+   "test": false,
+   "guard_type": null,
+   "scope": "single-scope",
+   "action": "needs-review",
+   "reason": "No positive proof either way: the detector lists this candidate but cannot classify the recovery; a human must confirm whether a poisoned lock guard is involved before allowlisting or conversion.",
+   "note": ""
+  },
+  {
+   "file": "crates/grapt-product/src/dogfood/permission.rs",
+   "line": 236,
+   "function": "reply",
+   "guard": null,
+   "kind": "unresolved",
+   "state_bearing": true,
+   "needs_review": true,
+   "poison_recovery": "unknown",
+   "suggested_exempt": null,
    "snippet": "let id = request_id.into_inner();",
    "test": false,
    "guard_type": null,
@@ -1987,7 +1987,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/permission.rs",
-   "line": 357,
+   "line": 358,
    "function": "lock_permissions",
    "guard": "self.permissions",
    "kind": "std-lock",

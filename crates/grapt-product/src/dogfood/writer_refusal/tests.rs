@@ -120,7 +120,7 @@ async fn a_full_writer_queue_is_a_retryable_wait() -> TestResult {
     assert!(
         matches!(
             lookup,
-            Err(grapt_api::u3a::SessionLookupApplicationError::Unavailable)
+            Err(grapt_api::wire::SessionLookupApplicationError::Unavailable)
         ),
         "a full queue was not a retryable lookup: {lookup:?}"
     );

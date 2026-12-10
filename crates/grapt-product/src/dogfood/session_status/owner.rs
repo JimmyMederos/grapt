@@ -117,12 +117,12 @@ impl LiveActiveExecutions {
         let status = if snapshot.state.active() {
             entry
                 .and_then(|entry| entry.retry.clone())
-                .unwrap_or_else(grapt_api::u3a::SessionStatusInfo::busy)
+                .unwrap_or_else(grapt_api::wire::SessionStatusInfo::busy)
         } else {
-            grapt_api::u3a::SessionStatusInfo::idle()
+            grapt_api::wire::SessionStatusInfo::idle()
         };
         let phase = (snapshot.state.active() && entry.is_some_and(|entry| entry.phase.is_some()))
-            .then_some(grapt_api::u3a::SessionStatusPhase::Compacting);
+            .then_some(grapt_api::wire::SessionStatusPhase::Compacting);
         Ok(crate::dogfood::session_status::Presentation { status, phase })
     }
 
@@ -174,7 +174,7 @@ impl LiveActiveExecutions {
                 ),
             });
         }
-        if let Some(grapt_api::u3a::SessionStatusInfo::Retry { action, .. }) = &entry.retry {
+        if let Some(grapt_api::wire::SessionStatusInfo::Retry { action, .. }) = &entry.retry {
             let provider_slot = action
                 .as_ref()
                 .is_some_and(|action| action.reason() == "provider_slot");

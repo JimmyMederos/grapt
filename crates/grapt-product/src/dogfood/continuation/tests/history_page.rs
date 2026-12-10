@@ -157,7 +157,7 @@ fn page(
         move |read| {
             RENDERED_ROWS.with(|rows| rows.set(0));
             let raw = crate::dogfood::history::History::from_read(*read)
-                .history_json(&session, &page, grapt_api::u3a::MessageListView::Durable)
+                .history_json(&session, &page, grapt_api::wire::MessageListView::Durable)
                 .map_err(|error| format!("{error:?}"))?;
             Ok((raw, RENDERED_ROWS.with(std::cell::Cell::get)))
         },

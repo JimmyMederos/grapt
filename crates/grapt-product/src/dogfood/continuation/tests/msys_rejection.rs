@@ -94,7 +94,7 @@ fn assert_public_projection(
     )?;
     let raw =
         crate::dogfood::history_json::tool_state_json(&projection, fixture.artifacts()?, true)?;
-    serde_json::from_str::<grapt_api::u3a::SessionMessageToolStateErrorDto>(&raw)
+    serde_json::from_str::<grapt_api::wire::SessionMessageToolStateErrorDto>(&raw)
         .map_err(|error| error.to_string())?;
     let public: serde_json::Value =
         serde_json::from_str(&raw).map_err(|error| error.to_string())?;

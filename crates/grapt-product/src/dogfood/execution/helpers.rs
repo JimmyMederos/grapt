@@ -55,8 +55,8 @@ fn next_step_on(
         .ok_or(InputReadError::StepIdentity)
 }
 
-pub(super) fn dto_string(value: &str) -> Result<grapt_api::u3a::DtoString, ExecutionRefusal> {
-    grapt_api::u3a::DtoString::try_new(value.to_owned())
+pub(super) fn dto_string(value: &str) -> Result<grapt_api::wire::DtoString, ExecutionRefusal> {
+    grapt_api::wire::DtoString::try_new(value.to_owned())
         .map_err(|error| ExecutionRefusal::Run(error.to_owned()))
 }
 

@@ -1,7 +1,7 @@
 # Accepted deviations from the frozen compatibility record
 
 `openapi.json` in this directory is the frozen OpenCode mirror and stays byte-for-byte
-unchanged (`FROZEN_OPENAPI_SHA256`, asserted by `crates/grapt-api/tests/u3a_typed_contract.rs`).
+unchanged (`FROZEN_OPENAPI_SHA256`, asserted by `crates/grapt-api/tests/wire_typed_contract.rs`).
 This file lists the only places where frames on the live wire knowingly differ from it, why, and
 under which condition. A deviation not listed here is a defect.
 
@@ -27,7 +27,7 @@ under which condition. A deviation not listed here is a defect.
 - **Durable truth:** unchanged. The `session.content.appended` fact and its artifact keep the
   full text; nothing new is persisted, so a revert needs no migration.
 - **Where:** `crates/grapt-product/src/dogfood/execution/block_events.rs` (`ended_elided`),
-  `live_sink.rs` (`publish_capture`), `crates/grapt-api/src/u3a/events.rs`
+  `live_sink.rs` (`publish_capture`), `crates/grapt-api/src/wire/events.rs`
   (`SliceEndedData::elided`).
 
 ## `Session.Info` without `tokens` when lifetime metrics exceed their bound
@@ -54,7 +54,7 @@ under which condition. A deviation not listed here is a defect.
   a row. No in-repo reader (`grapt-tui`, `grapt-cli`) reads `Session.Info.tokens`.
 - **Durable truth:** unchanged. Nothing new is persisted.
 - **Where:** `crates/grapt-product/src/dogfood/mod.rs` (`session_metrics`, `session_info`),
-  `crates/grapt-api/src/u3a/vocabulary/session.rs` (`SessionInfoDtoMetrics`),
+  `crates/grapt-api/src/wire/vocabulary/session.rs` (`SessionInfoDtoMetrics`),
   `crates/grapt-session/src/history/store.rs` (`fold_bounded`, `newest_commit_ms`).
 
 ## SC-LIST-01 — unreadable session metadata preserves the indexed row

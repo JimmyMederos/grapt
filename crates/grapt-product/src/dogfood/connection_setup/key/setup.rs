@@ -106,7 +106,7 @@ impl ModelSetup {
         secret: VaultSecret,
         id: &str,
     ) -> Result<(grapt_login::key::VerifiedKey, KeyProvider), InvalidRequestErrorDto> {
-        let budget = grapt_api::u3a::INTEGRATION_KEY_CONNECT_BUDGET;
+        let budget = grapt_api::wire::INTEGRATION_KEY_CONNECT_BUDGET;
         tokio::time::timeout(budget, self.check(provider, wire, base, secret, id))
             .await
             .unwrap_or_else(|_| {
@@ -232,8 +232,8 @@ impl ModelSetup {
     }
 }
 
-fn wire(protocol: grapt_api::u3a::CustomProtocolDto) -> grapt_connections::store::Family {
-    use grapt_api::u3a::CustomProtocolDto;
+fn wire(protocol: grapt_api::wire::CustomProtocolDto) -> grapt_connections::store::Family {
+    use grapt_api::wire::CustomProtocolDto;
     use grapt_connections::store::Family;
     match protocol {
         CustomProtocolDto::Chat => Family::OpenaiCompatible,
@@ -329,7 +329,7 @@ fn served_refusal(
 fn endpoint_refusal(message: String) -> InvalidRequestErrorDto {
     serde_json::from_value(serde_json::json!({
         "_tag": "InvalidRequestError",
-        "kind": grapt_api::u3a::INTEGRATION_ENDPOINT_KIND,
+        "kind": grapt_api::wire::INTEGRATION_ENDPOINT_KIND,
         "message": message,
     }))
     .unwrap_or_else(|_| invalid("the endpoint connection could not be completed"))

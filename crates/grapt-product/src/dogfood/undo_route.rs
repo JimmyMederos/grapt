@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::checkpoint::RestoreApplyOutcome;
-use grapt_api::u3a::{
+use grapt_api::wire::{
     ApplicationFuture, SessionLookupApplicationError, SessionUndoApplicationError as Error,
     SessionUndoPreviewRequestDto, SessionUndoPreviewResponseDto, SessionUndoRequestDto,
     SessionUndoResponseDto, WireId,
@@ -24,20 +24,20 @@ use super::{
 #[path = "route_capacity_tests.rs"]
 pub(in crate::dogfood) mod route_capacity_tests;
 
-impl grapt_api::u3a::SessionEditApplicationPort for ServerApplication {
+impl grapt_api::wire::SessionEditApplicationPort for ServerApplication {
     fn session_rewind_preview(
         &self,
         _principal: SealedPrincipal,
         session_id: WireId<SessionId>,
-        request: grapt_api::u3a::SessionRewindPreviewRequestDto,
+        request: grapt_api::wire::SessionRewindPreviewRequestDto,
     ) -> ApplicationFuture<
-        grapt_api::u3a::SessionRewindPreviewResponseDto,
-        grapt_api::u3a::SessionRewindApplicationError,
+        grapt_api::wire::SessionRewindPreviewResponseDto,
+        grapt_api::wire::SessionRewindApplicationError,
     > {
         let app = self.clone();
         off_worker(
             move || app.preview_rewind(session_id, request),
-            |error| grapt_api::u3a::SessionRewindApplicationError::Unknown(unknown(error)),
+            |error| grapt_api::wire::SessionRewindApplicationError::Unknown(unknown(error)),
         )
     }
 
@@ -45,15 +45,15 @@ impl grapt_api::u3a::SessionEditApplicationPort for ServerApplication {
         &self,
         _principal: SealedPrincipal,
         session_id: WireId<SessionId>,
-        request: grapt_api::u3a::SessionRewindRequestDto,
+        request: grapt_api::wire::SessionRewindRequestDto,
     ) -> ApplicationFuture<
-        grapt_api::u3a::SessionRewindResponseDto,
-        grapt_api::u3a::SessionRewindApplicationError,
+        grapt_api::wire::SessionRewindResponseDto,
+        grapt_api::wire::SessionRewindApplicationError,
     > {
         let app = self.clone();
         off_worker(
             move || app.commit_rewind(session_id, request),
-            |error| grapt_api::u3a::SessionRewindApplicationError::Unknown(unknown(error)),
+            |error| grapt_api::wire::SessionRewindApplicationError::Unknown(unknown(error)),
         )
     }
 
@@ -85,15 +85,15 @@ impl grapt_api::u3a::SessionEditApplicationPort for ServerApplication {
         &self,
         _principal: SealedPrincipal,
         session_id: WireId<SessionId>,
-        _request: grapt_api::u3a::SessionReconcileRequestDto,
+        _request: grapt_api::wire::SessionReconcileRequestDto,
     ) -> ApplicationFuture<
-        grapt_api::u3a::SessionReconcileResponseDto,
-        grapt_api::u3a::SessionReconcileApplicationError,
+        grapt_api::wire::SessionReconcileResponseDto,
+        grapt_api::wire::SessionReconcileApplicationError,
     > {
         let app = self.clone();
         off_worker(
             move || app.reconcile(session_id.into_inner()),
-            |error| grapt_api::u3a::SessionReconcileApplicationError::Unknown(unknown(error)),
+            |error| grapt_api::wire::SessionReconcileApplicationError::Unknown(unknown(error)),
         )
     }
 }

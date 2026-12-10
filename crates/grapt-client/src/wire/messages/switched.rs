@@ -11,8 +11,8 @@ use super::*;
 /// has, and the count it checks would have quietly gone to zero.
 pub fn model_switched_message(
     id: &str,
-) -> Result<grapt_api::u3a::SessionMessageInfoDto, WireError> {
-    use grapt_api::u3a::{
+) -> Result<grapt_api::wire::SessionMessageInfoDto, WireError> {
+    use grapt_api::wire::{
         ModelRefDto, SessionMessageInfoDto, SessionMessageModelSelectedDto,
         SessionMessageModelSelectedDtoTime, SessionMessageModelSelectedDtoType,
     };

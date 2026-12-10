@@ -1,5 +1,5 @@
 //! Explicit host resume changes native eligibility, never admits replacement input.
-use grapt_api::u3a::{
+use grapt_api::wire::{
     HostNoticeBindingDto, NativeMailResumeRequestDto, SessionPromptApplicationError,
 };
 use grapt_types::{ClockAuthority, SessionId};

@@ -5,7 +5,7 @@ use super::continuity_principal::verify;
 use super::continuity_principal::{bounded_string, Principal};
 use super::mcp::{LaunchIdentity, McpRegistry, PublishedTools};
 use super::session_capability_store::SessionCapabilityStore;
-use grapt_api::u3a::ContinuityAttentionInfo;
+use grapt_api::wire::ContinuityAttentionInfo;
 use grapt_provider::{CodexInputItem, InputMessage, MessageRole};
 use grapt_session::inbox::{Inbox, InboxGateway};
 use grapt_session::instruction::InstructionService;

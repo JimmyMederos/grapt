@@ -2,7 +2,7 @@
 //!
 //! The gateway's own refusal stays typed so a route can tell a full writer
 //! queue, which is a transient wait, from a request the work itself refused.
-use grapt_api::u3a::SessionLookupApplicationError;
+use grapt_api::wire::SessionLookupApplicationError;
 use grapt_store::gateway::GatewayError;
 
 #[derive(Debug)]

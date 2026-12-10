@@ -9,7 +9,7 @@ pub struct SandboxWorktreeConfig {
 }
 
 pub fn decode_sandbox_worktree_config(bytes: &[u8]) -> Result<SandboxWorktreeConfig, WireError> {
-    let dto: grapt_api::u3a::SandboxWorktreeConfigResponseDto = decode_page(bytes, limits()?)?;
+    let dto: grapt_api::wire::SandboxWorktreeConfigResponseDto = decode_page(bytes, limits()?)?;
     let data = dto.data().get();
     let missing = *data.missing().get();
     let path = data
@@ -40,6 +40,6 @@ pub fn encode_sandbox_worktree_config_consent(path: &str) -> Result<Vec<u8>, Wir
                 reason: error.to_string(),
             }
         })?;
-    let _: grapt_api::u3a::SandboxWorktreeConfigRequestDto = decode_request(&bytes, limits()?)?;
+    let _: grapt_api::wire::SandboxWorktreeConfigRequestDto = decode_request(&bytes, limits()?)?;
     Ok(bytes)
 }

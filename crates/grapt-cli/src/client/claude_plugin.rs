@@ -1,5 +1,5 @@
 use super::{bounded_body, json_response, route, ApiClient, ApiClientError};
-use grapt_api::u3a::{ClaudePluginRequestDto, ClaudePluginResponseDto};
+use grapt_api::wire::{ClaudePluginRequestDto, ClaudePluginResponseDto};
 use grapt_client::contract::Operation;
 impl ApiClient {
     pub async fn claude_plugin(
@@ -14,7 +14,7 @@ impl ApiClient {
         let response = self
             .exchange(&request)
             .limit(65_536)
-            .timeout(grapt_api::u3a::CLAUDE_PLUGIN_ALLOWANCE)
+            .timeout(grapt_api::wire::CLAUDE_PLUGIN_ALLOWANCE)
             .send()
             .await?;
         let body = bounded_body(json_response(response).await?, 65536).await?;

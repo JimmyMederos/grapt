@@ -40,7 +40,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::retained::{Selection, MAX_SELECTION_BYTES};
 use super::*;
-use grapt_api::u3a::Utf16Text;
+use grapt_api::wire::Utf16Text;
 use grapt_types::{ContentKind, EventSeq, RetainedHistory};
 
 /// The oracle DEFAULT_KEEP_TOKENS.
@@ -68,7 +68,7 @@ pub(super) const MAX_RECENT_WINDOW_ROWS: usize = 65_536;
 pub(super) const MAX_RECENT_MATERIALIZATION_BYTES: usize = 2 * MAX_CONTEXT_BYTES;
 const _: () = assert!(
     MAX_CONTEXT_BYTES
-        + grapt_api::u3a::limits::MAX_PROMPT_TEXT_BYTES
+        + grapt_api::wire::limits::MAX_PROMPT_TEXT_BYTES
         + (MAX_CONTEXT_ITEMS + 1) * (2 * MAX_RECENT_ID_BYTES + SYNTHETIC_LABEL.len() + 2)
         <= MAX_RECENT_MATERIALIZATION_BYTES
 );
@@ -261,7 +261,7 @@ fn publish(recent: &[u16]) -> Result<Utf16Text, RecentProjectionError> {
     let marker: Vec<u16> = RECENT_CLIPPED_MARKER.encode_utf16().collect();
     // Utf16Text's own measure: a pair or a lone surrogate is four bytes.
     let budget =
-        grapt_api::u3a::limits::MAX_DTO_STRING_BYTES.saturating_sub(RECENT_CLIPPED_MARKER.len());
+        grapt_api::wire::limits::MAX_DTO_STRING_BYTES.saturating_sub(RECENT_CLIPPED_MARKER.len());
     let mut used = 0usize;
     let mut start = recent.len();
     while start > 0 {

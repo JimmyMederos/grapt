@@ -43,8 +43,8 @@ fn a_discovered_local_effort_reaches_the_request() -> Result<(), Box<dyn std::er
     let address = await_ready(&root, &mut child);
     let (status, bytes) = request(address, "GET", "/api/model", "");
     assert_eq!(status, 200);
-    let _: grapt_api::u3a::ModelListResponseDto =
-        grapt_api::u3a::decode_page(&bytes, grapt_api::u3a::U3aLimits::production()?)?;
+    let _: grapt_api::wire::ModelListResponseDto =
+        grapt_api::wire::decode_page(&bytes, grapt_api::wire::WireLimits::production()?)?;
     let models: serde_json::Value = serde_json::from_slice(&bytes)?;
     assert_eq!(models["data"].as_array().ok_or("model list")?.len(), 2);
     assert_eq!(models["data"][0]["limit"]["context"], 200000);

@@ -2,7 +2,7 @@
 use super::prepared::{Accepted, Done, PreparedCall, Route, Step};
 use super::session_export::{Reading, SessionExport};
 use super::*;
-use grapt_api::u3a::{decode_page, SessionMessagesResponseDto};
+use grapt_api::wire::{decode_page, SessionMessagesResponseDto};
 use std::collections::BTreeSet;
 
 const MAX_EXPORT_BYTES: usize = 64 * 1024 * 1024;

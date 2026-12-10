@@ -8,7 +8,7 @@ use grapt_api::auth::{AuthenticationPolicyVersion, SubjectId};
 use grapt_api::auth_basic::BasicAuthVerifier;
 use grapt_api::directory::{MaxPrincipalMappings, SeatDirectoryEntry, SeatPrincipalDirectory};
 use grapt_api::router::{ApiRouterBuilder, MaxRouterModules, RouteMethod, RoutePath};
-use grapt_api::u3a::ServerConnectedEvent;
+use grapt_api::wire::ServerConnectedEvent;
 use grapt_api::{
     register_dogfood_event_route, AuthenticatedApiService, DogfoodEvent, DogfoodEventHub,
     LocalHost, MaxRequestBodyBytes, SeatTrustBoundary, SseLimitValues, SseLimits, WireId,

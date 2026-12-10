@@ -4,7 +4,7 @@
 //! lands: the input an execution takes, or the one left pending.
 use super::*;
 use crate::dogfood::wire_dto::decode;
-use grapt_api::u3a::InstructionEntryKeyDto;
+use grapt_api::wire::InstructionEntryKeyDto;
 use std::time::Duration;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;

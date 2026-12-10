@@ -1,5 +1,5 @@
 //! Debounce transport drops in presentation; never turn a stale count into a live fact.
-use grapt_api::u3a::MailAttentionInfo;
+use grapt_api::wire::MailAttentionInfo;
 use std::time::Duration;
 const GRACE: Duration = Duration::from_secs(30);
 #[derive(Default, Clone, PartialEq, Eq)]

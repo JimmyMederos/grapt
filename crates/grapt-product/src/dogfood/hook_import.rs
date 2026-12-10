@@ -6,7 +6,7 @@ use super::{
     hooks::HookSettings,
     mcp_config, ServerApplication,
 };
-use grapt_api::u3a::{
+use grapt_api::wire::{
     ApplicationFuture, HookImportRequestDto, HookImportResponseDto, InvalidRequestErrorDto,
     ProjectCurrentLocationQueryDto,
 };

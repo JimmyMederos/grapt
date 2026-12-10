@@ -6,7 +6,7 @@
 //! invents observed zero. The exact inclusive 2^53 ceiling keeps every public f64
 //! token integer exact and is enforced before conversion and aggregate addition.
 
-use grapt_api::u3a::{FiniteF64, MoneyUSDDto, TokenUsageInfoDto, TokenUsageInfoDtoCache};
+use grapt_api::wire::{FiniteF64, MoneyUSDDto, TokenUsageInfoDto, TokenUsageInfoDtoCache};
 use grapt_provider::TokenUsage;
 use grapt_schema::{Optional, Required};
 use grapt_types::{MoneyUsd, RecordedAttemptUsage, TokenCount};
@@ -272,8 +272,8 @@ fn reconciled_counts(usage: &grapt_types::ReconciledUsage) -> ReconciledUsage {
 
 pub(super) fn observed_usage_dto(
     observations: &[RecordedAttemptUsage],
-) -> Result<grapt_api::u3a::TokenUsageObservationDto, String> {
-    use grapt_api::u3a::{SafeTokenCount, TokenUsageObservationDto};
+) -> Result<grapt_api::wire::TokenUsageObservationDto, String> {
+    use grapt_api::wire::{SafeTokenCount, TokenUsageObservationDto};
     let usage = grapt_types::usage::reconcile_recorded_usage(observations)
         .map_err(|error| error.to_string())?;
     let count = |field: Option<&grapt_types::usage::ReconciledUsageField>| {

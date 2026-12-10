@@ -9,8 +9,8 @@
 //!
 //! ## Why the client owns a vocabulary at all
 //!
-//! It would be shorter to reach into `grapt_api::u3a` for the event enum and
-//! render that. It would also be wrong. The U3a `DogfoodEvent` closure is
+//! It would be shorter to reach into `grapt_api::wire` for the event enum and
+//! render that. It would also be wrong. The wire `DogfoodEvent` closure is
 //! today's TWELVE-member implementation of a FIFTEEN-member frozen union:
 //! `session.created`, `session.execution.started` and `session.idle` are
 //! declared frozen and have no emitter yet. A client shaped by the current
@@ -227,13 +227,13 @@ impl EventMember {
         matches!(self, EventMember::ExecutionStarted) || self.is_execution_terminal()
     }
 
-    /// Whether `grapt-api`'s U3a closure emits this member TODAY.
+    /// Whether `grapt-api`'s wire closure emits this member TODAY.
     ///
     /// This is a measured fact about the current engine, not a property of the
     /// contract, and it is recorded so the client can say "the contract
     /// promises this and nothing emits it yet" instead of rendering a silent
     /// hole. Measured at base `151edd66` against the eleven-member
-    /// `dogfood_event_closure!` in `crates/grapt-api/src/u3a/events.rs`, and
+    /// `dogfood_event_closure!` in `crates/grapt-api/src/wire/events.rs`, and
     /// re-measured at base `c755c828` when the SESSION-QUIESCENCE emitter
     /// admitted `session.status` to the
     /// twelve-member closure.

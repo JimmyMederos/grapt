@@ -4,10 +4,13 @@ use std::sync::Arc;
 
 use axum::http::header::CONTENT_TYPE;
 use axum::http::StatusCode;
+use grapt_schema::Required;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::event_stream::replay::ReplayCounts;
+use crate::wire::dto::{DtoString, PositiveU64, TrueValue};
+use crate::wire::ServiceHealthDto;
 use crate::{
     ApiRefusal, ApiRouterBuilder, DogfoodEventHub, ReconcileCounts, RouteMethod, RoutePath,
 };
@@ -228,12 +231,25 @@ fn hub_health_body(
             found: version.len(),
         });
     }
+    let summary = ServiceHealthDto::new(
+        Required::new(TrueValue::try_new(true).map_err(|_| ProductHealthError::ZeroPid)?),
+        Required::new(DtoString::try_new(version).map_err(|_| {
+            ProductHealthError::FieldTooLarge {
+                field: "version",
+                maximum: MAX_PRODUCT_HEALTH_FIELD_BYTES,
+                found: version.len(),
+            }
+        })?),
+        Required::new(
+            PositiveU64::try_new(u64::from(health.pid)).map_err(|_| ProductHealthError::ZeroPid)?,
+        ),
+    );
     #[derive(Serialize)]
     struct Snapshot<'a> {
         #[serde(flatten)]
         health: &'a ProductHealth,
-        healthy: bool,
-        version: &'a str,
+        healthy: &'a Required<TrueValue>,
+        version: &'a Required<DtoString>,
         #[serde(skip_serializing_if = "Option::is_none")]
         global_reconciles: Option<ReconcileCounts>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -241,8 +257,8 @@ fn hub_health_body(
     }
     let body = serde_json::to_string(&Snapshot {
         health,
-        healthy: true,
-        version,
+        healthy: summary.healthy(),
+        version: summary.version(),
         global_reconciles,
         replays,
     })?;
@@ -333,7 +349,7 @@ mod tests {
     #[tokio::test]
     async fn health_reads_live_reason_counts_without_changing_identity_or_routes(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        use crate::u3a::{ServerConnectedEvent, WireId};
+        use crate::wire::{ServerConnectedEvent, WireId};
         use crate::{ReconcileReason, SseLimits};
         use hyper::service::Service;
         use hyper_util::service::TowerToHyperService;

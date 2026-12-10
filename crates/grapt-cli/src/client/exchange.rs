@@ -181,7 +181,7 @@ fn operation_allowance(operation: Operation) -> Option<Duration> {
         operation,
         Operation::SessionCreate | Operation::SessionModelSelect
     )
-    .then_some(grapt_api::u3a::SESSION_MODEL_SELECT_ALLOWANCE)
+    .then_some(grapt_api::wire::SESSION_MODEL_SELECT_ALLOWANCE)
 }
 
 /// A status as received; one outside the HTTP range is not an answer.
@@ -229,7 +229,7 @@ mod tests {
     fn a_selection_is_allowed_the_services_whole_refresh_wait() {
         for operation in [Operation::SessionCreate, Operation::SessionModelSelect] {
             assert!(operation_allowance(operation)
-                .is_some_and(|allowance| allowance > grapt_api::u3a::SESSION_MODEL_REFRESH_WAIT));
+                .is_some_and(|allowance| allowance > grapt_api::wire::SESSION_MODEL_REFRESH_WAIT));
         }
     }
 }

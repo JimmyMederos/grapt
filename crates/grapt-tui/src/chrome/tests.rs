@@ -68,7 +68,7 @@ fn offline_mail_keeps_priority_over_hints_and_history_recall() {
     let mut ui = Ui::new(false);
     ui.status = "Connected".into();
     ui.prompt_ready = true;
-    ui.mail_attention = Some(grapt_api::u3a::MailAttentionInfo::Unavailable);
+    ui.mail_attention = Some(grapt_api::wire::MailAttentionInfo::Unavailable);
     ui.mail_recovery
         .advance(ui.mail_attention, std::time::Duration::ZERO);
     ui.mail_recovery
@@ -210,7 +210,7 @@ fn long_session_labels_preserve_model_and_effort_within_available_cells() -> Res
 
 #[test]
 fn degraded_continuity_is_a_status_line_state_beside_mail() {
-    use grapt_api::u3a::{ContinuityAttentionInfo, ContinuityDegradedReason};
+    use grapt_api::wire::{ContinuityAttentionInfo, ContinuityDegradedReason};
     let mut ui = Ui::new(false);
     ui.status = "Connected".into();
     ui.prompt_ready = true;
@@ -236,7 +236,7 @@ fn degraded_continuity_is_a_status_line_state_beside_mail() {
             );
         }
     }
-    ui.mail_attention = Some(grapt_api::u3a::MailAttentionInfo::RebindRequired);
+    ui.mail_attention = Some(grapt_api::wire::MailAttentionInfo::RebindRequired);
     let row = &footer(&ui, 160)[0];
     assert!(row.contains("continuity offline · mail offline"), "{row}");
 }

@@ -148,7 +148,7 @@ fn aws_chain_retry_retains_the_explicit_profile_after_refusal() -> TestResult {
             .bedrock
             .as_present()
             .ok_or("Bedrock coordinates absent")?;
-        let Some(grapt_api::u3a::BedrockAuthRequestDto::AwsChain { profile }) =
+        let Some(grapt_api::wire::BedrockAuthRequestDto::AwsChain { profile }) =
             native.auth.as_present()
         else {
             return Err("AWS selection absent".into());
@@ -160,7 +160,7 @@ fn aws_chain_retry_retains_the_explicit_profile_after_refusal() -> TestResult {
         );
         if attempt == 0 {
             outgoing.send(Reply::Failed(super::ConnectError::Credentials(
-                grapt_api::u3a::INTEGRATION_AWS_CREDENTIALS_MESSAGE,
+                grapt_api::wire::INTEGRATION_AWS_CREDENTIALS_MESSAGE,
             )))?;
             connect.poll();
         }

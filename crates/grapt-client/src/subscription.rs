@@ -40,7 +40,7 @@ pub(crate) fn request(watched: &WatchedSessions) -> Result<WireRequest, Transpor
     for kept in watched.retained() {
         let separator = if retain.is_empty() { 0 } else { ",".len() * 3 };
         let added = separator + crate::percent::encode(kept.as_str()).len();
-        if bytes + added > grapt_api::u3a::MAX_QUERY_BYTES {
+        if bytes + added > grapt_api::wire::MAX_QUERY_BYTES {
             break;
         }
         bytes += added;
@@ -72,7 +72,7 @@ pub(crate) fn refusal(status: u16) -> TransportError {
 pub(crate) fn reader(mut bounds: Bounds) -> SseReader {
     bounds.max_frame_bytes = bounds
         .max_frame_bytes
-        .max(grapt_api::u3a::MAX_POSITIONED_FRAME_BYTES);
+        .max(grapt_api::wire::MAX_POSITIONED_FRAME_BYTES);
     SseReader::new(bounds)
 }
 

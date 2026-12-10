@@ -1,6 +1,6 @@
 //! Connection operators use the existing authenticated local API transport.
 use super::{route, ApiClient, ApiClientError, ClientMode};
-use grapt_api::u3a::{
+use grapt_api::wire::{
     CredentialIdDto, IntegrationAttemptIdDto, IntegrationIdDto, IntegrationKeyConnectRequestDto,
     IntegrationOAuthConnectRequestDto, IntegrationOAuthConnectResponseDto,
     IntegrationOAuthStatusResponseDto,
@@ -10,12 +10,12 @@ use grapt_client::transport::WireRequest;
 
 /// The service's own provider checks bound a connect: its model list and the
 /// completion check on a loading local model, with room for the reads after.
-const CONNECT_ALLOWANCE: std::time::Duration = grapt_api::u3a::INTEGRATION_KEY_CONNECT_WAIT;
+const CONNECT_ALLOWANCE: std::time::Duration = grapt_api::wire::INTEGRATION_KEY_CONNECT_WAIT;
 
 impl ApiClient {
     pub(crate) async fn authentication_status(
         &self,
-    ) -> Result<grapt_api::u3a::AuthenticationStatusResponseDto, ApiClientError> {
+    ) -> Result<grapt_api::wire::AuthenticationStatusResponseDto, ApiClientError> {
         let request = self.loopback(route::to(Operation::AuthStatus, None)?)?;
         self.send_wire(&request).await
     }
@@ -64,20 +64,20 @@ impl ApiClient {
                         detail: format!("error response could not be read: {error}"),
                     })?;
                 if let Ok(error) =
-                    serde_json::from_slice::<grapt_api::u3a::InvalidRequestErrorDto>(&bytes)
+                    serde_json::from_slice::<grapt_api::wire::InvalidRequestErrorDto>(&bytes)
                 {
                     if error.kind().as_value().is_some_and(|kind| {
-                        kind.as_str() == grapt_api::u3a::INTEGRATION_AZURE_CREDENTIALS_KIND
+                        kind.as_str() == grapt_api::wire::INTEGRATION_AZURE_CREDENTIALS_KIND
                     }) {
                         return Err(ApiClientError::AzureCredentials);
                     }
                     if error.kind().as_value().is_some_and(|kind| {
-                        kind.as_str() == grapt_api::u3a::INTEGRATION_KEY_REJECTED_KIND
+                        kind.as_str() == grapt_api::wire::INTEGRATION_KEY_REJECTED_KIND
                     }) {
                         return Err(ApiClientError::ProviderKeyRejected);
                     }
                     if error.kind().as_value().is_some_and(|kind| {
-                        kind.as_str() == grapt_api::u3a::INTEGRATION_ENDPOINT_KIND
+                        kind.as_str() == grapt_api::wire::INTEGRATION_ENDPOINT_KIND
                     }) {
                         let message = error.message().get().as_str();
                         if !message.is_empty()
@@ -95,17 +95,17 @@ impl ApiClient {
                         return Err(ApiClientError::ProviderVerificationFailed);
                     }
                     if error.kind().as_value().is_some_and(|kind| {
-                        kind.as_str() == grapt_api::u3a::INTEGRATION_GOOGLE_ADC_KIND
+                        kind.as_str() == grapt_api::wire::INTEGRATION_GOOGLE_ADC_KIND
                     }) {
                         return Err(ApiClientError::GoogleAdcCredentials);
                     }
                     if error.kind().as_value().is_some_and(|kind| {
-                        kind.as_str() == grapt_api::u3a::INTEGRATION_AWS_CREDENTIALS_KIND
+                        kind.as_str() == grapt_api::wire::INTEGRATION_AWS_CREDENTIALS_KIND
                     }) {
                         return Err(ApiClientError::AwsCredentials);
                     }
                     if error.kind().as_value().is_some_and(|kind| {
-                        kind.as_str() == grapt_api::u3a::INTEGRATION_AWS_PROFILE_KIND
+                        kind.as_str() == grapt_api::wire::INTEGRATION_AWS_PROFILE_KIND
                     }) {
                         return Err(ApiClientError::AwsProfileConfiguration);
                     }
@@ -161,7 +161,7 @@ impl ApiClient {
         &self,
         provider: &IntegrationIdDto,
         connection: Option<&str>,
-        body: &grapt_api::u3a::IntegrationEnvironmentConnectRequestDto,
+        body: &grapt_api::wire::IntegrationEnvironmentConnectRequestDto,
     ) -> Result<(), ApiClientError> {
         let request = route::integration(Operation::IntegrationEnvConnect, provider, None)?;
         self.connection_no_content(request, connection, body, None)
@@ -172,7 +172,7 @@ impl ApiClient {
         &self,
         provider: &IntegrationIdDto,
         attempt: &IntegrationAttemptIdDto,
-    ) -> Result<grapt_api::u3a::IntegrationOAuthChallengeResponseDto, ApiClientError> {
+    ) -> Result<grapt_api::wire::IntegrationOAuthChallengeResponseDto, ApiClientError> {
         let request = self.loopback(route::integration(
             Operation::IntegrationOAuthChallenge,
             provider,

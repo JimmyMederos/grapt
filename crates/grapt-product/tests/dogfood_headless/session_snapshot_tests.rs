@@ -14,7 +14,7 @@ fn snapshot(address: SocketAddr, session: &str) -> TestResult<serde_json::Value>
         "",
     );
     assert_eq!(status, 200, "snapshot: {}", String::from_utf8_lossy(&body));
-    let _: grapt_api::u3a::SessionSnapshotResponseDto = serde_json::from_slice(&body)?;
+    let _: grapt_api::wire::SessionSnapshotResponseDto = serde_json::from_slice(&body)?;
     Ok(serde_json::from_slice(&body)?)
 }
 
@@ -70,7 +70,7 @@ fn snapshot_finishes_on_committed_sections_while_the_permission_writer_holds_com
         answer.map_err(|_| "snapshot waited for an unrelated writer's COMMIT lock")?;
     assert_eq!(status, 200);
     let during: serde_json::Value = serde_json::from_slice(&body)?;
-    let _: grapt_api::u3a::SessionSnapshotResponseDto = serde_json::from_slice(&body)?;
+    let _: grapt_api::wire::SessionSnapshotResponseDto = serde_json::from_slice(&body)?;
     assert_eq!(during["revision"], before["revision"]);
     for section in ["rows", "cursor", "permissions", "forms"] {
         assert_eq!(
@@ -172,7 +172,7 @@ fn snapshot_carries_the_unfinished_live_prefix_then_the_committed_answer_without
         "",
     );
     assert_eq!(status, 200);
-    let _: grapt_api::u3a::SessionMessagesResponseDto = serde_json::from_slice(&body)?;
+    let _: grapt_api::wire::SessionMessagesResponseDto = serde_json::from_slice(&body)?;
     let legacy: serde_json::Value = serde_json::from_slice(&body)?;
     assert!(legacy.get("revision").is_none() && legacy.get("provisional").is_none());
     HOLD.store(false, Ordering::SeqCst);
@@ -236,7 +236,8 @@ fn snapshot_and_legacy_rows_keep_the_same_omission_and_encoded_content() -> Test
         "legacy: {}",
         String::from_utf8_lossy(&legacy_bytes)
     );
-    let legacy: grapt_api::u3a::SessionMessagesResponseDto = serde_json::from_slice(&legacy_bytes)?;
+    let legacy: grapt_api::wire::SessionMessagesResponseDto =
+        serde_json::from_slice(&legacy_bytes)?;
     let value: serde_json::Value = serde_json::from_slice(&legacy_bytes)?;
     assert!(
         value["data"]
@@ -265,7 +266,7 @@ fn snapshot_and_legacy_rows_keep_the_same_omission_and_encoded_content() -> Test
         "snapshot: {}",
         String::from_utf8_lossy(&snapshot_bytes)
     );
-    let current: grapt_api::u3a::SessionSnapshotResponseDto =
+    let current: grapt_api::wire::SessionSnapshotResponseDto =
         serde_json::from_slice(&snapshot_bytes)?;
     assert_eq!(
         serde_json::to_vec(current.rows().get())?,

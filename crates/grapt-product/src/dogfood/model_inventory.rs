@@ -216,7 +216,7 @@ mod listing_capability_tests {
             default_effort: None,
             credential_record: None,
         };
-        let decoded: Vec<grapt_api::u3a::ModelInfoDto> = serde_json::from_value(models(&catalog))?;
+        let decoded: Vec<grapt_api::wire::ModelInfoDto> = serde_json::from_value(models(&catalog))?;
         assert_eq!(decoded.len(), 1);
         Ok(())
     }
@@ -647,7 +647,7 @@ mod tests {
         let (_scratch, mut catalog) = composed("default-effort");
         catalog.default_effort = Some(grapt_types::ModelVariantId::new("high").ok_or("effort")?);
         let selected = default_model(&catalog);
-        let dto: grapt_api::u3a::ModelInfoDto = super::super::decode(selected.clone())?;
+        let dto: grapt_api::wire::ModelInfoDto = super::super::decode(selected.clone())?;
         assert_eq!(
             serde_json::to_value(dto)?["settings"]["metadata"]["default_effort"],
             "high"
@@ -711,7 +711,7 @@ mod tests {
             // Context admission is independent of the retained output-limit spelling.
             assert_eq!(model.context(), Some(258400));
             let selected = default_model(&catalog);
-            let dto: grapt_api::u3a::ModelInfoDto = super::super::decode(selected.clone())?;
+            let dto: grapt_api::wire::ModelInfoDto = super::super::decode(selected.clone())?;
             let decoded = serde_json::to_value(dto)?;
             assert_eq!(decoded["limit"]["output"], capacity.unwrap_or(0));
             assert!(accepts(&catalog, &selected));
@@ -769,7 +769,7 @@ mod tests {
             vec!["shown", "direct", "legacy", "vendor-model-a"]
         );
         for row in projected.as_array().ok_or("missing picker rows")? {
-            let _: grapt_api::u3a::ModelInfoDto = super::super::decode(row.clone())?;
+            let _: grapt_api::wire::ModelInfoDto = super::super::decode(row.clone())?;
             assert!(accepts(&catalog, row));
         }
         for id in ["hidden", "future", "null", "numeric", "object"] {

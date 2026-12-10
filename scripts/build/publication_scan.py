@@ -191,7 +191,7 @@ LEGACY_PROVENANCE_LINES = {
 # Known path examples by exact file and normalized token.
 WINDOWS_PATH_EXAMPLES = {
     "crates/grapt-api/R4HA_RESIDUALS.md": {'c:/workspace/repo/fixtures/rust-reconstruction'},
-    "crates/grapt-api/src/u3a/routes_form_tests.rs": {'e:/project'},
+    "crates/grapt-api/src/wire/routes_form_tests.rs": {'e:/project'},
     "crates/grapt-cli/src/installation/acl/tests.rs": {
         'c:\\users\\example\\appdata\\local', 'c:\\users\\example\\appdata\\local\\grapt\\versions',
         'c:\\windows\\system32', 'c:\\windows\\system32\\windowspowershell\\v1.0',

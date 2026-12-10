@@ -20,8 +20,8 @@ pub fn session_info(
     title: &str,
     directory: &str,
     parent: Option<&SessionWireId>,
-) -> Result<grapt_api::u3a::SessionInfoDto, WireError> {
-    use grapt_api::u3a::{
+) -> Result<grapt_api::wire::SessionInfoDto, WireError> {
+    use grapt_api::wire::{
         LocationRefDto, MoneyUSDDto, SessionInfoDto, SessionInfoDtoTime, TokenUsageInfoDto,
         TokenUsageInfoDtoCache,
     };
@@ -58,7 +58,7 @@ pub fn session_info(
         mode: Optional::absent(),
         model: Optional::absent(),
         cost: Optional::present(MoneyUSDDto::new(finite(0.0)?)),
-        cost_status: Optional::present(grapt_api::u3a::SessionInfoDtoCostStatus::KnownNonbillable),
+        cost_status: Optional::present(grapt_api::wire::SessionInfoDtoCostStatus::KnownNonbillable),
         tokens: Optional::present(tokens),
         time: Required::new(time),
         title: Required::new(dto_string(title)?),
@@ -73,8 +73,8 @@ pub fn session_info(
 }
 
 /// Encode a real `SessionsResponseDto`.
-pub fn encode_sessions(rows: Vec<grapt_api::u3a::SessionInfoDto>) -> Result<Vec<u8>, WireError> {
-    use grapt_api::u3a::{SessionsResponseDto, SessionsResponseDtoCursor};
+pub fn encode_sessions(rows: Vec<grapt_api::wire::SessionInfoDto>) -> Result<Vec<u8>, WireError> {
+    use grapt_api::wire::{SessionsResponseDto, SessionsResponseDtoCursor};
     let data = BoundedVec::try_new(rows).map_err(|reason| WireError::Invalid {
         what: "session page",
         value: reason.to_owned(),
@@ -117,17 +117,19 @@ pub struct SessionDetail {
     pub created_ms: Option<u64>,
     pub updated_ms: Option<u64>,
     pub directory: Option<String>,
-    pub metadata_status: Option<grapt_api::u3a::SessionInfoDtoMetadataStatus>,
+    pub metadata_status: Option<grapt_api::wire::SessionInfoDtoMetadataStatus>,
 }
 
 /// An exact JavaScript-safe non-negative integer, or unknown; never a saturating cast.
-fn exact(value: &grapt_api::u3a::FiniteF64) -> Option<u64> {
+fn exact(value: &grapt_api::wire::FiniteF64) -> Option<u64> {
     let number = serde_json::to_value(value).ok()?.as_f64()?;
-    (number >= 0.0 && number.fract() == 0.0 && number <= grapt_api::u3a::SafeTokenCount::MAX as f64)
+    (number >= 0.0
+        && number.fract() == 0.0
+        && number <= grapt_api::wire::SafeTokenCount::MAX as f64)
         .then_some(number as u64)
 }
 
-fn detail(info: &grapt_api::u3a::SessionInfoDto) -> SessionDetail {
+fn detail(info: &grapt_api::wire::SessionInfoDto) -> SessionDetail {
     SessionDetail {
         agent: info
             .agent()
@@ -147,7 +149,7 @@ fn detail(info: &grapt_api::u3a::SessionInfoDto) -> SessionDetail {
         context_tokens: info.tokens().as_present().and_then(|tokens| {
             exact(tokens.input().get())?
                 .checked_add(exact(tokens.cache().get().read().get())?)
-                .filter(|sum| *sum <= grapt_api::u3a::SafeTokenCount::MAX)
+                .filter(|sum| *sum <= grapt_api::wire::SafeTokenCount::MAX)
         }),
         created_ms: info.time().get().created().as_present().and_then(exact),
         updated_ms: exact(info.time().get().updated().get()),
@@ -163,7 +165,7 @@ pub fn decode_sessions(bytes: &[u8]) -> Result<Vec<SessionRow>, WireError> {
 /// Decode one `SessionsResponseDto` page and the cursor that continues it,
 /// present whenever more rows follow, even after a page with no rows.
 pub fn decode_sessions_page(bytes: &[u8]) -> Result<(Vec<SessionRow>, Option<String>), WireError> {
-    use grapt_api::u3a::SessionsResponseDto;
+    use grapt_api::wire::SessionsResponseDto;
     let dto: SessionsResponseDto = decode_page(bytes, limits()?)?;
     let more = dto
         .cursor()
@@ -188,16 +190,16 @@ pub fn decode_sessions_page(bytes: &[u8]) -> Result<(Vec<SessionRow>, Option<Str
 }
 
 /// Encode a real `SessionResponseDto`.
-pub fn encode_session(info: grapt_api::u3a::SessionInfoDto) -> Result<Vec<u8>, WireError> {
-    use grapt_api::u3a::SessionResponseDto;
+pub fn encode_session(info: grapt_api::wire::SessionInfoDto) -> Result<Vec<u8>, WireError> {
+    use grapt_api::wire::SessionResponseDto;
     let dto = SessionResponseDto::new(Required::new(info));
     Ok(encode_page(&dto, limits()?)?)
 }
 
 /// Encode a complete session lookup, retaining its selected model coordinate.
 pub fn encode_session_with_model(
-    info: grapt_api::u3a::SessionInfoDto,
-    model: Option<grapt_api::u3a::ModelRefDto>,
+    info: grapt_api::wire::SessionInfoDto,
+    model: Option<grapt_api::wire::ModelRefDto>,
 ) -> Result<Vec<u8>, WireError> {
     let encoded = encode_session(info)?;
     let mut value: serde_json::Value =
@@ -213,13 +215,13 @@ pub fn encode_session_with_model(
             })?;
     }
     let bytes = value.to_string().into_bytes();
-    let _validated: grapt_api::u3a::SessionResponseDto = decode_page(&bytes, limits()?)?;
+    let _validated: grapt_api::wire::SessionResponseDto = decode_page(&bytes, limits()?)?;
     Ok(bytes)
 }
 
 /// Decode a real `SessionResponseDto` and return its identity and title.
 pub fn decode_session(bytes: &[u8]) -> Result<SessionRow, WireError> {
-    use grapt_api::u3a::SessionResponseDto;
+    use grapt_api::wire::SessionResponseDto;
     let dto: SessionResponseDto = decode_page(bytes, limits()?)?;
     let info = dto.data().get();
     Ok(SessionRow {
@@ -232,7 +234,7 @@ pub fn decode_session(bytes: &[u8]) -> Result<SessionRow, WireError> {
 
 /// Read a session's complete model coordinate without losing its effort.
 pub fn decode_session_model(bytes: &[u8]) -> Result<Option<ModelRow>, WireError> {
-    let dto: grapt_api::u3a::SessionResponseDto = decode_page(bytes, limits()?)?;
+    let dto: grapt_api::wire::SessionResponseDto = decode_page(bytes, limits()?)?;
     Ok(dto
         .data()
         .get()
@@ -251,7 +253,7 @@ pub struct SessionAttachment {
 }
 
 pub fn decode_session_attachment(bytes: &[u8]) -> Result<SessionAttachment, WireError> {
-    let dto: grapt_api::u3a::SessionResponseDto = decode_page(bytes, limits()?)?;
+    let dto: grapt_api::wire::SessionResponseDto = decode_page(bytes, limits()?)?;
     let info = dto.data().get();
     let directory = info.location().get().directory().get().as_str();
     if directory.is_empty() || directory.len() > 8_192 || directory.chars().any(char::is_control) {
@@ -284,7 +286,7 @@ pub fn decode_session_attachment(bytes: &[u8]) -> Result<SessionAttachment, Wire
 /// ## Why requests are validated rather than constructed
 ///
 /// `PromptRequestDto`'s `text` field is `Required<PromptText>`, and
-/// `PromptText` is NOT exported from `grapt_api::u3a` — it lives in that
+/// `PromptText` is NOT exported from `grapt_api::wire` — it lives in that
 /// crate's internal prelude. So an outside crate can DECODE a prompt request
 /// but cannot CONSTRUCT one. That is a property of the exported surface, not a
 /// shortcut taken here.
@@ -295,7 +297,7 @@ pub fn decode_session_attachment(bytes: &[u8]) -> Result<SessionAttachment, Wire
 /// at a server that would answer 400 — which is the same guarantee
 /// construction would have given.
 pub fn encode_prompt(text: &str) -> Result<Vec<u8>, WireError> {
-    use grapt_api::u3a::PromptRequestDto;
+    use grapt_api::wire::PromptRequestDto;
     let bytes = serde_json::json!({ "text": text }).to_string().into_bytes();
     let _validated: PromptRequestDto = decode_request(&bytes, limits()?)?;
     Ok(bytes)
@@ -312,7 +314,7 @@ pub fn encode_seat_startup(
 pub fn encode_submission(
     text: &str,
     id: &WireId<grapt_types::MessageId>,
-    files: &[grapt_api::u3a::PromptInputFileAttachmentDto],
+    files: &[grapt_api::wire::PromptInputFileAttachmentDto],
     origin: super::SubmissionOrigin,
 ) -> Result<Vec<u8>, WireError> {
     let delivery = if origin == super::SubmissionOrigin::Composer {
@@ -333,16 +335,16 @@ pub fn encode_submission(
         reason: error.to_string(),
     })?;
     if files.is_empty() {
-        let _: grapt_api::u3a::PromptRequestDto = decode_request(&bytes, limits()?)?;
+        let _: grapt_api::wire::PromptRequestDto = decode_request(&bytes, limits()?)?;
     } else {
-        grapt_api::u3a::decode_image_prompt(&bytes)?;
+        grapt_api::wire::decode_image_prompt(&bytes)?;
     }
     Ok(bytes)
 }
 
 /// The input id a real `PromptRequestDto` carries, if any.
 pub fn decode_prompt_id(bytes: &[u8]) -> Result<Option<String>, WireError> {
-    use grapt_api::u3a::PromptRequestDto;
+    use grapt_api::wire::PromptRequestDto;
     let dto: PromptRequestDto = decode_request(bytes, limits()?)?;
     Ok(dto
         .id()
@@ -352,14 +354,14 @@ pub fn decode_prompt_id(bytes: &[u8]) -> Result<Option<String>, WireError> {
 
 /// Decode a real `PromptRequestDto` and return its text.
 pub fn decode_prompt(bytes: &[u8]) -> Result<String, WireError> {
-    use grapt_api::u3a::PromptRequestDto;
+    use grapt_api::wire::PromptRequestDto;
     let dto: PromptRequestDto = decode_request(bytes, limits()?)?;
     Ok(dto.text().get().as_str().to_owned())
 }
 
 /// Encode a real `InterruptRequestDto`, validated by the real decoder.
 pub fn encode_interrupt() -> Result<Vec<u8>, WireError> {
-    use grapt_api::u3a::InterruptRequestDto;
+    use grapt_api::wire::InterruptRequestDto;
     let bytes = b"{}".to_vec();
     let _validated: InterruptRequestDto = decode_request(&bytes, limits()?)?;
     Ok(bytes)
@@ -367,7 +369,7 @@ pub fn encode_interrupt() -> Result<Vec<u8>, WireError> {
 
 /// A stop fenced to one execution, so it cannot reach a later one.
 pub fn encode_interrupt_execution(execution: &ExecutionWireId) -> Result<Vec<u8>, WireError> {
-    use grapt_api::u3a::InterruptRequestDto;
+    use grapt_api::wire::InterruptRequestDto;
     let body = serde_json::json!({"executionID": execution.spelled()});
     let bytes = serde_json::to_vec(&body).map_err(|error| WireError::Codec {
         reason: error.to_string(),
@@ -380,7 +382,7 @@ pub fn encode_interrupt_execution(execution: &ExecutionWireId) -> Result<Vec<u8>
 pub fn encode_interrupt_and_resume(
     execution: Option<&ExecutionWireId>,
 ) -> Result<Vec<u8>, WireError> {
-    use grapt_api::u3a::InterruptRequestDto;
+    use grapt_api::wire::InterruptRequestDto;
     let mut body = serde_json::json!({"resumePending":true});
     if let Some(execution) = execution {
         body["executionID"] = serde_json::json!(execution.spelled());
@@ -401,7 +403,7 @@ pub fn encode_fork(before: Option<&WireId<grapt_types::MessageId>>) -> Result<Ve
     let bytes = serde_json::to_vec(&value).map_err(|error| WireError::Codec {
         reason: error.to_string(),
     })?;
-    let _: grapt_api::u3a::SessionForkRequestDto = decode_request(&bytes, limits()?)?;
+    let _: grapt_api::wire::SessionForkRequestDto = decode_request(&bytes, limits()?)?;
     Ok(bytes)
 }
 
@@ -425,21 +427,21 @@ pub fn encode_compact_with_instructions(instructions: Option<&str>) -> Result<Ve
 
 /// Decode a real `CompactRequestDto`.
 pub fn decode_compact(bytes: &[u8]) -> Result<(), WireError> {
-    use grapt_api::u3a::CompactRequestDto;
+    use grapt_api::wire::CompactRequestDto;
     let _validated: CompactRequestDto = decode_request(bytes, limits()?)?;
     Ok(())
 }
 
 /// Decode a real `CompactResponseDto`: the compaction the server admitted.
 pub fn decode_compacted(bytes: &[u8]) -> Result<(), WireError> {
-    use grapt_api::u3a::CompactResponseDto;
+    use grapt_api::wire::CompactResponseDto;
     let _admitted: CompactResponseDto = decode_page(bytes, limits()?)?;
     Ok(())
 }
 
 /// Encode a real `SessionReconcileRequestDto`, validated by the real decoder.
 pub fn encode_reconcile() -> Result<Vec<u8>, WireError> {
-    use grapt_api::u3a::SessionReconcileRequestDto;
+    use grapt_api::wire::SessionReconcileRequestDto;
     let bytes = b"{}".to_vec();
     let _validated: SessionReconcileRequestDto = decode_request(&bytes, limits()?)?;
     Ok(bytes)
@@ -447,7 +449,7 @@ pub fn encode_reconcile() -> Result<Vec<u8>, WireError> {
 
 /// Decode a real `SessionReconcileResponseDto`: how many lost runs it settled.
 pub fn decode_reconciled(bytes: &[u8]) -> Result<u64, WireError> {
-    use grapt_api::u3a::SessionReconcileResponseDto;
+    use grapt_api::wire::SessionReconcileResponseDto;
     let reconciled: SessionReconcileResponseDto = decode_page(bytes, limits()?)?;
     serde_json::to_value(reconciled.data().get().reconciled().get())
         .map_err(|error| WireError::Codec {
@@ -489,7 +491,7 @@ pub fn encode_session_create_choice(
     directory: &str,
     variant: Option<&WireId<grapt_types::ModelVariantId>>,
 ) -> Result<Vec<u8>, WireError> {
-    use grapt_api::u3a::SessionCreateRequestDto;
+    use grapt_api::wire::SessionCreateRequestDto;
     let mut value = serde_json::json!({
         "agent": agent.spelled(),
         "model": { "id": model.spelled(), "providerID": provider.spelled() },
@@ -508,7 +510,7 @@ pub fn encode_session_create_choice(
 /// Used by the contract double to prove the client actually SENT the selection
 /// rather than merely holding one locally while creating a defaulted session.
 pub fn decode_session_create(bytes: &[u8]) -> Result<SessionCreateSelection, WireError> {
-    use grapt_api::u3a::SessionCreateRequestDto;
+    use grapt_api::wire::SessionCreateRequestDto;
     let dto: SessionCreateRequestDto = decode_request(bytes, limits()?)?;
     Ok(SessionCreateSelection {
         agent: dto.agent().as_value().cloned(),
@@ -549,7 +551,7 @@ pub fn encode_rename(title: &str) -> Result<Vec<u8>, WireError> {
 }
 
 pub fn decode_rename(bytes: &[u8]) -> Result<String, WireError> {
-    let request: grapt_api::u3a::SessionRenameRequestDto = decode_request(bytes, limits()?)?;
+    let request: grapt_api::wire::SessionRenameRequestDto = decode_request(bytes, limits()?)?;
     Ok(request.title().get().as_str().to_owned())
 }
 
@@ -560,11 +562,11 @@ pub fn encode_side_question(prompt: &str) -> Result<Vec<u8>, WireError> {
             reason: error.to_string(),
         }
     })?;
-    let _: grapt_api::u3a::SideQuestionRequestDto = decode_request(&bytes, limits()?)?;
+    let _: grapt_api::wire::SideQuestionRequestDto = decode_request(&bytes, limits()?)?;
     Ok(bytes)
 }
 
 pub fn decode_side_answer(bytes: &[u8]) -> Result<String, WireError> {
-    let value: grapt_api::u3a::SideQuestionResponseDto = decode_page(bytes, limits()?)?;
+    let value: grapt_api::wire::SideQuestionResponseDto = decode_page(bytes, limits()?)?;
     Ok(value.text().get().as_str().to_owned())
 }

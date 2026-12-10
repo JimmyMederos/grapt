@@ -8,7 +8,7 @@ use grapt_api::location::{
     BindHost, BindLimits, BindPort, ListenerBindPlan, ListenerBinder, LiteralAddressResolver,
     MaxBindAttempts, MaxResolvedAddresses,
 };
-use grapt_api::u3a::{
+use grapt_api::wire::{
     AggregateIdDto, DogfoodEvent, DtoString, DurableEvent, DurableEventRef, FiniteF64, LiveEvent,
     ServerConnectedEvent, SliceDeltaData, SliceEndedData, SliceStartedData,
 };
@@ -41,7 +41,7 @@ impl IdAuthority for Authority {
     }
 }
 
-fn wire<I: grapt_api::u3a::codec::WireIdentity>(raw: &str) -> WireId<I> {
+fn wire<I: grapt_api::wire::codec::WireIdentity>(raw: &str) -> WireId<I> {
     WireId::parse(raw.to_owned()).unwrap_or_else(|| panic!("fixture id: {raw}"))
 }
 
@@ -132,7 +132,7 @@ fn next(reader: &mut BufReader<TcpStream>) -> TestResult<Option<String>> {
             return Ok(None);
         }
         assert!(
-            frame.len().saturating_add(line.len()) <= grapt_api::u3a::MAX_POSITIONED_FRAME_BYTES
+            frame.len().saturating_add(line.len()) <= grapt_api::wire::MAX_POSITIONED_FRAME_BYTES
         );
         let end = line == "\n" || line == "\r\n";
         frame.push_str(&line);

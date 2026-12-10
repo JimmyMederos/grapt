@@ -131,7 +131,7 @@ returns one page, at most 128 rows; the caller supplies the returned opaque
 cursor to the next invocation. This also bounds request count and memory.
 
 Models request `GET /api/model?location[directory]=<encoded directory>` and
-decode `grapt_api::u3a::ModelListResponseDto`. This API is a single bounded
+decode `grapt_api::wire::ModelListResponseDto`. This API is a single bounded
 catalog, not a paginated collection: retain its existing `MAX_MODEL_ROWS`
 (2048) bound and do not add a fictitious cursor or use session pagination flags.
 Preserve API row order, disabled rows and every variant ID. The TUI decoder at

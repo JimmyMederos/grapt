@@ -1,6 +1,6 @@
 //! Reading one durable message page into the rows the transcript folds.
 use super::*;
-use grapt_api::u3a::{
+use grapt_api::wire::{
     SessionMessageAssistantDto, SessionMessageInfoDto, SessionMessageSystemDto,
     SessionMessagesResponseDto,
 };
@@ -47,7 +47,7 @@ pub fn decode_messages(bytes: &[u8]) -> Result<MessagePage, WireError> {
 }
 
 /// A cursor offers another page; only following it establishes completeness.
-fn cursor_next(cursor: &grapt_api::u3a::SessionMessagesResponseDtoCursor) -> Option<String> {
+fn cursor_next(cursor: &grapt_api::wire::SessionMessagesResponseDtoCursor) -> Option<String> {
     cursor
         .next()
         .as_value()
@@ -81,7 +81,7 @@ fn decode_row(row: &SessionMessageInfoDto) -> Result<Option<DurableMessage>, Wir
 fn decode_assistant(assistant: &SessionMessageAssistantDto) -> Result<DurableMessage, WireError> {
     let items = assistant_items(assistant)?;
     let finish = assistant.finish().as_present().map(|value| {
-        use grapt_api::u3a::SessionMessageAssistantDtoFinish as F;
+        use grapt_api::wire::SessionMessageAssistantDtoFinish as F;
         match value {
             F::Stop => DurableFinish::Stop,
             F::Error => DurableFinish::Error,
@@ -112,7 +112,7 @@ fn decode_assistant(assistant: &SessionMessageAssistantDto) -> Result<DurableMes
 
 /// The assistant message's ordered content, in order.
 fn assistant_items(assistant: &SessionMessageAssistantDto) -> Result<Vec<MessageItem>, WireError> {
-    use grapt_api::u3a::SessionMessageAssistantDtoContentItem as Item;
+    use grapt_api::wire::SessionMessageAssistantDtoContentItem as Item;
     assistant
         .content()
         .get()
@@ -141,7 +141,7 @@ fn durable_usage(assistant: &SessionMessageAssistantDto) -> Option<(u64, u64)> {
     // own `Serialize` — the same route the wire takes, and the same one
     // `form_fields` uses for an open object. A parallel reader would be a
     // second way to interpret a contract value.
-    let count = |value: &grapt_api::u3a::FiniteF64| -> Option<u64> {
+    let count = |value: &grapt_api::wire::FiniteF64| -> Option<u64> {
         let number = serde_json::to_value(value).ok()?.as_f64()?;
         // The frozen field is a finite number, not an integer. A negative or
         // fractional count is a value this client cannot render as tokens, and
@@ -175,7 +175,7 @@ fn decode_system(system: &SessionMessageSystemDto) -> Result<DurableMessage, Wir
 /// and gets a deliberate decision about presentation instead of silently
 /// becoming another anonymous placeholder.
 fn union_tag(row: &SessionMessageInfoDto) -> &'static str {
-    use grapt_api::u3a::SessionMessageInfoDto as Row;
+    use grapt_api::wire::SessionMessageInfoDto as Row;
     match row {
         Row::AgentSelected(_) => "agent-switched",
         Row::ModelSelected(_) => "model-switched",

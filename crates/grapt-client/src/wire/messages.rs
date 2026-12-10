@@ -98,7 +98,7 @@ pub struct DurableTool {
     pub id: ToolCallWireId,
     pub name: String,
     pub state: DurableToolState,
-    pub progress: Vec<grapt_api::u3a::ToolProgressEntry>,
+    pub progress: Vec<grapt_api::wire::ToolProgressEntry>,
 }
 
 /// Where a tool call had got to when the record was written.
@@ -191,8 +191,8 @@ pub enum DurableMessage {
 pub fn user_message(
     id: &str,
     text: &str,
-) -> Result<grapt_api::u3a::SessionMessageInfoDto, WireError> {
-    use grapt_api::u3a::{
+) -> Result<grapt_api::wire::SessionMessageInfoDto, WireError> {
+    use grapt_api::wire::{
         SessionMessageInfoDto, SessionMessageUserDto, SessionMessageUserDtoTime,
         SessionMessageUserDtoType,
     };
@@ -220,30 +220,30 @@ pub fn user_message(
 /// reformatted: they are what the user was asked to approve, and a client that
 /// paraphrased them would be showing something other than the thing that ran.
 fn decode_tool(
-    tool: &grapt_api::u3a::SessionMessageAssistantToolDto,
+    tool: &grapt_api::wire::SessionMessageAssistantToolDto,
 ) -> Result<DurableTool, WireError> {
-    use grapt_api::u3a::SessionMessageAssistantToolDtoState as S;
+    use grapt_api::wire::SessionMessageAssistantToolDtoState as S;
 
     // Use the DTO's serializer, as the wire and `form_fields` do.
     // Serialization failure must not become `{}`: that would falsely claim
     // the user approved a call without arguments.
-    let open = |value: &grapt_api::u3a::ToolInputObject| -> Result<String, WireError> {
+    let open = |value: &grapt_api::wire::ToolInputObject| -> Result<String, WireError> {
         serde_json::to_string(value).map_err(|_| WireError::Invalid {
             what: "tool arguments",
             value: "unserialisable".to_owned(),
         })
     };
-    let content = |items: &[grapt_api::u3a::ToolContentDto]| {
+    let content = |items: &[grapt_api::wire::ToolContentDto]| {
         let mut out = String::new();
         for item in items {
             if !out.is_empty() {
                 out.push('\n');
             }
             match item {
-                grapt_api::u3a::ToolContentDto::TextContent(text) => {
+                grapt_api::wire::ToolContentDto::TextContent(text) => {
                     out.push_str(text.text().get().as_str())
                 }
-                grapt_api::u3a::ToolContentDto::FileContent(file) => {
+                grapt_api::wire::ToolContentDto::FileContent(file) => {
                     let safe = |text: &str| {
                         text.chars()
                             .take(96)
@@ -301,7 +301,7 @@ fn decode_tool(
         })?
         .and_then(|mut value| value.get_mut("toolCalls").map(serde_json::Value::take))
         .map(|calls| {
-            serde_json::from_value::<grapt_api::u3a::ToolProgressMetadata>(
+            serde_json::from_value::<grapt_api::wire::ToolProgressMetadata>(
                 serde_json::json!({"toolCalls": calls}),
             )
         })
@@ -329,8 +329,8 @@ fn decode_tool(
 /// else, which is exactly the shape that hid the reordering defect.
 fn tool_content_item(
     tool: &DurableTool,
-) -> Result<grapt_api::u3a::SessionMessageAssistantDtoContentItem, WireError> {
-    use grapt_api::u3a::{
+) -> Result<grapt_api::wire::SessionMessageAssistantDtoContentItem, WireError> {
+    use grapt_api::wire::{
         SessionMessageAssistantDtoContentItem, SessionMessageAssistantToolDto,
         SessionMessageAssistantToolDtoType,
     };
@@ -351,8 +351,8 @@ fn tool_content_item(
 
 fn tool_state_dto(
     state: &DurableToolState,
-) -> Result<grapt_api::u3a::SessionMessageAssistantToolDtoState, WireError> {
-    use grapt_api::u3a::{
+) -> Result<grapt_api::wire::SessionMessageAssistantToolDtoState, WireError> {
+    use grapt_api::wire::{
         OpenObject, SessionMessageAssistantToolDtoState, SessionMessageToolStateCompletedDto,
         SessionMessageToolStateCompletedDtoStatus, SessionMessageToolStateErrorDto,
         SessionMessageToolStateErrorDtoStatus, SessionMessageToolStateRunningDto,
@@ -360,7 +360,7 @@ fn tool_state_dto(
         SessionMessageToolStateStreamingDtoStatus, SessionStructuredErrorDto, ToolContentDto,
         ToolTextContentDto, ToolTextContentDtoType,
     };
-    let object = |text: &str| -> Result<grapt_api::u3a::ToolInputObject, WireError> {
+    let object = |text: &str| -> Result<grapt_api::wire::ToolInputObject, WireError> {
         let value: serde_json::Value =
             serde_json::from_str(text).map_err(|_| WireError::Invalid {
                 what: "tool input",
@@ -442,16 +442,16 @@ fn tool_state_dto(
 /// one. A client that rendered both as blank would be reporting "nobody said"
 /// where the product said "the default".
 pub fn decode_subagent_model(bytes: &[u8]) -> Result<Option<ModelRow>, WireError> {
-    use grapt_api::u3a::SessionSubagentModelResponseDto;
+    use grapt_api::wire::SessionSubagentModelResponseDto;
     let dto: SessionSubagentModelResponseDto = decode_page(bytes, limits()?)?;
     Ok(dto.data().as_value().map(super::catalogs::model_ref_row))
 }
 
 pub fn encode_messages(
-    rows: Vec<grapt_api::u3a::SessionMessageInfoDto>,
+    rows: Vec<grapt_api::wire::SessionMessageInfoDto>,
     next: Option<&str>,
 ) -> Result<Vec<u8>, WireError> {
-    use grapt_api::u3a::{SessionMessagesResponseDto, SessionMessagesResponseDtoCursor};
+    use grapt_api::wire::{SessionMessagesResponseDto, SessionMessagesResponseDtoCursor};
     let data = BoundedVec::try_new(rows).map_err(|reason| WireError::Invalid {
         what: "message page",
         value: reason.to_owned(),
@@ -472,8 +472,8 @@ pub fn encode_messages(
 
 /// A durable row's identity. Every member of the frozen union carries one,
 /// and a member added later is a compile error here.
-pub fn row_id(row: &grapt_api::u3a::SessionMessageInfoDto) -> MessageWireId {
-    use grapt_api::u3a::{SessionMessageCompactionDto as C, SessionMessageInfoDto as Row};
+pub fn row_id(row: &grapt_api::wire::SessionMessageInfoDto) -> MessageWireId {
+    use grapt_api::wire::{SessionMessageCompactionDto as C, SessionMessageInfoDto as Row};
     match row {
         Row::AgentSelected(row) => row.id().get().clone(),
         Row::ModelSelected(row) => row.id().get().clone(),

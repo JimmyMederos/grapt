@@ -1,6 +1,6 @@
 use super::WireError;
 use crate::cache::CacheUsage;
-use grapt_api::u3a::TokenUsageObservationDto;
+use grapt_api::wire::TokenUsageObservationDto;
 
 pub(super) fn observation(
     usage: Option<&TokenUsageObservationDto>,
@@ -20,7 +20,7 @@ pub(super) fn observation(
             fresh
                 .checked_add(read)
                 .and_then(|input| input.checked_add(write))
-                .filter(|input| *input <= grapt_api::u3a::SafeTokenCount::MAX)
+                .filter(|input| *input <= grapt_api::wire::SafeTokenCount::MAX)
                 .ok_or_else(invalid)?,
         ),
         _ => None,
@@ -72,7 +72,7 @@ impl super::DurableMessage {
 }
 
 pub(super) fn assistant(
-    message: &grapt_api::u3a::SessionMessageAssistantDto,
+    message: &grapt_api::wire::SessionMessageAssistantDto,
 ) -> Result<CacheUsage, WireError> {
     let mut usage = observation(message.observed_usage().as_present())?;
     usage.estimated_usd = message.metadata().as_present().and_then(|metadata| {
@@ -99,7 +99,7 @@ pub(super) fn assistant(
     usage.observed_calls = message.metadata().as_present().and_then(observed_calls);
     Ok(usage)
 }
-fn request_change(metadata: &grapt_api::u3a::OpenObject) -> Option<crate::cache::RequestChange> {
+fn request_change(metadata: &grapt_api::wire::OpenObject) -> Option<crate::cache::RequestChange> {
     use crate::cache::RequestChange;
     let index = || {
         metadata
@@ -126,7 +126,7 @@ fn request_change(metadata: &grapt_api::u3a::OpenObject) -> Option<crate::cache:
     })
 }
 
-fn observed_calls(metadata: &grapt_api::u3a::OpenObject) -> Option<crate::cache::CallObservation> {
+fn observed_calls(metadata: &grapt_api::wire::OpenObject) -> Option<crate::cache::CallObservation> {
     let metadata = serde_json::to_value(metadata).ok()?;
     let calls = metadata.get("cacheObservedCalls")?;
     Some(match parse_calls(calls) {
@@ -140,7 +140,7 @@ fn parse_calls(calls: &serde_json::Value) -> Option<crate::cache::ObservedCalls>
         calls
             .get(key)?
             .as_u64()
-            .filter(|value| *value <= grapt_api::u3a::SafeTokenCount::MAX)
+            .filter(|value| *value <= grapt_api::wire::SafeTokenCount::MAX)
     };
     let scope: [u8; 64] = calls.get("scope")?.as_str()?.as_bytes().try_into().ok()?;
     if !scope.iter().all(u8::is_ascii_hexdigit) {
@@ -177,7 +177,7 @@ mod call_tests {
     use super::*;
     #[test]
     fn missing_and_malformed_call_metadata_have_distinct_projections() -> Result<(), String> {
-        let missing: grapt_api::u3a::OpenObject =
+        let missing: grapt_api::wire::OpenObject =
             serde_json::from_value(serde_json::json!({})).map_err(|error| error.to_string())?;
         assert_eq!(observed_calls(&missing), None);
         for calls in [

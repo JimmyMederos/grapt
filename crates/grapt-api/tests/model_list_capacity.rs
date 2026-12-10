@@ -11,10 +11,10 @@
 //! it is declared, the smaller catalogs are demonstrably untouched, and a
 //! row-valid list too large to send REFUSES rather than truncating.
 
-use grapt_api::u3a::{
+use grapt_api::wire::{
     ModelListResponseDto, ProviderListResponseDto, MAX_CATALOG_ROWS, MAX_MODEL_ROWS,
 };
-use grapt_api::{decode_page, decode_request, encode_page, U3aLimits, U3A_PRODUCTION_LIMITS};
+use grapt_api::{decode_page, decode_request, encode_page, WireLimits, WIRE_PRODUCTION_LIMITS};
 use serde_json::{json, Value};
 
 /// The measured size of the real configured catalog: 7 OpenAI rows plus 359
@@ -31,9 +31,9 @@ fn must<T, E: core::fmt::Display>(result: Result<T, E>, context: &str) -> T {
     }
 }
 
-fn limits() -> U3aLimits {
+fn limits() -> WireLimits {
     must(
-        U3aLimits::try_new(U3A_PRODUCTION_LIMITS),
+        WireLimits::try_new(WIRE_PRODUCTION_LIMITS),
         "production limits are admissible",
     )
 }
@@ -131,11 +131,11 @@ fn a_full_list_encodes_inside_the_response_byte_bound() {
     );
     let encoded = must(encode_page(&decoded, limits()), "a full-sized list encodes");
     assert!(
-        encoded.len() < U3A_PRODUCTION_LIMITS.page_bytes,
+        encoded.len() < WIRE_PRODUCTION_LIMITS.page_bytes,
         "a full list is {} bytes against a {}-byte page bound; the row bound must \
          remain the binding constraint",
         encoded.len(),
-        U3A_PRODUCTION_LIMITS.page_bytes
+        WIRE_PRODUCTION_LIMITS.page_bytes
     );
 }
 
@@ -245,10 +245,10 @@ fn a_real_catalog_page_is_decodable_by_a_client_not_only_encodable() {
     let decoded: ModelListResponseDto = must(serde_json::from_value(list), "fixture decodes");
     let page = must(encode_page(&decoded, limits()), "the real catalog encodes");
     assert!(
-        page.len() > U3A_PRODUCTION_LIMITS.request_dto_bytes,
+        page.len() > WIRE_PRODUCTION_LIMITS.request_dto_bytes,
         "this witness is only meaningful while the real page EXCEEDS the request          bound; it is {} bytes against {}",
         page.len(),
-        U3A_PRODUCTION_LIMITS.request_dto_bytes
+        WIRE_PRODUCTION_LIMITS.request_dto_bytes
     );
 
     // The request decoder refuses it — that is the defect, pinned.
@@ -277,8 +277,8 @@ fn a_real_catalog_page_is_decodable_by_a_client_not_only_encodable() {
 /// anything less than N".
 #[test]
 fn the_page_decoder_enforces_the_page_bound_exactly() {
-    let at_limit = vec![b'a'; U3A_PRODUCTION_LIMITS.page_bytes];
-    let past_limit = vec![b'a'; U3A_PRODUCTION_LIMITS.page_bytes + 1];
+    let at_limit = vec![b'a'; WIRE_PRODUCTION_LIMITS.page_bytes];
+    let past_limit = vec![b'a'; WIRE_PRODUCTION_LIMITS.page_bytes + 1];
 
     let at = decode_page::<ModelListResponseDto>(&at_limit, limits());
     let past = decode_page::<ModelListResponseDto>(&past_limit, limits());
@@ -329,7 +329,7 @@ fn the_page_decoder_still_refuses_malformed_and_invalid_documents() {
 fn the_captured_real_catalog_round_trips_through_the_page_codec() {
     const CAPTURED: &str = include_str!("j01_real_model_catalog.json");
     assert!(
-        CAPTURED.len() > U3A_PRODUCTION_LIMITS.request_dto_bytes,
+        CAPTURED.len() > WIRE_PRODUCTION_LIMITS.request_dto_bytes,
         "the captured catalog must exceed the request bound to be meaningful"
     );
 

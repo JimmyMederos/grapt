@@ -1,6 +1,6 @@
 //! Exercise installation as one operation, including the publication failure seam.
 use super::*;
-use grapt_api::u3a::ClaudePluginRequestDto;
+use grapt_api::wire::ClaudePluginRequestDto;
 use serde_json::json;
 
 struct Fixture {

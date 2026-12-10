@@ -354,7 +354,7 @@ fn an_explicit_close_stops_the_turn_before_the_grace_expires() -> TestResult {
 
     // Bounded strictly below DEFAULT_CLOSE_GRACE, so idle here can only come
     // from the explicit stop and never from a grace that has not run out.
-    let horizon = grapt_api::u3a::DEFAULT_CLOSE_GRACE
+    let horizon = grapt_api::wire::DEFAULT_CLOSE_GRACE
         .checked_sub(Duration::from_secs(5))
         .unwrap_or(Duration::from_secs(1));
     wait_idle_within(address, &watched, horizon);

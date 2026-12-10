@@ -128,7 +128,7 @@ pub(super) struct ToolProjection {
     /// Unsettled, and provably never ran: its permission was asked and never
     /// granted (see `effect_withheld`).
     pub(super) never_ran: bool,
-    pub(super) progress: Option<grapt_api::u3a::ToolProgressMetadata>,
+    pub(super) progress: Option<grapt_api::wire::ToolProgressMetadata>,
     pub(super) files: Vec<files::FinalFile>,
 }
 

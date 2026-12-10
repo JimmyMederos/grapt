@@ -581,7 +581,7 @@ fn a_contract_sized_model_list_is_kept_whole() {
     // The size is the contract's own rather than a comfortable number: the
     // property is "whatever the contract admits, this client keeps".
     let mut client = Client::new(
-        ContractDouble::new().with_model_catalog_of(grapt_api::u3a::MAX_MODEL_ROWS),
+        ContractDouble::new().with_model_catalog_of(grapt_api::wire::MAX_MODEL_ROWS),
         Bounds::PRODUCTION,
     );
     let Ok(()) = client.refresh_projects() else {
@@ -594,7 +594,7 @@ fn a_contract_sized_model_list_is_kept_whole() {
 
     assert_eq!(
         client.models().len(),
-        grapt_api::u3a::MAX_MODEL_ROWS,
+        grapt_api::wire::MAX_MODEL_ROWS,
         "a model list the size the contract admits must arrive whole"
     );
     assert_eq!(

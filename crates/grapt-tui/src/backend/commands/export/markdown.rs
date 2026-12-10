@@ -1,7 +1,9 @@
 // Copyright 2023-2026 SpaceXAI. Licensed under Apache-2.0.
 // at 2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8. Modified by Grapt:
 // raw public DTO content in source order, including reasoning and structured records.
-use grapt_api::u3a::{SessionMessageAssistantDtoContentItem as Item, SessionMessageInfoDto as Row};
+use grapt_api::wire::{
+    SessionMessageAssistantDtoContentItem as Item, SessionMessageInfoDto as Row,
+};
 use grapt_client::{client::SessionExport, wire::Spelled};
 use std::io::{self, Write};
 

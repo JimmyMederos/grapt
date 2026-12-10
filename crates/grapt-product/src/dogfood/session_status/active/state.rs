@@ -24,7 +24,7 @@ impl LiveActiveExecutions {
             retry: entry.retry.clone(),
             phase: entry
                 .compacting
-                .then_some(grapt_api::u3a::SessionStatusPhase::Compacting),
+                .then_some(grapt_api::wire::SessionStatusPhase::Compacting),
             available: entry.state_available,
             human_input: entry.human_input.as_ref().and_then(|waits| waits.pending()),
             preparing: self

@@ -24,7 +24,7 @@ use grapt_provider::ToolDefinition;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use grapt_api::u3a::ApplicationPort as _;
+use grapt_api::wire::ApplicationPort as _;
 
 use super::catalog_config::{CatalogEnvironment, CatalogSources};
 use super::mcp::{PublishedTools, WithheldTool};
@@ -74,10 +74,10 @@ pub(crate) fn project_blocked(
 
 pub(crate) fn list(
     application: &super::ServerApplication,
-    query: grapt_api::u3a::ProjectCurrentLocationQueryDto,
-) -> grapt_api::u3a::ApplicationFuture<
-    grapt_api::u3a::PluginListResponseDto,
-    grapt_api::u3a::InvalidRequestErrorDto,
+    query: grapt_api::wire::ProjectCurrentLocationQueryDto,
+) -> grapt_api::wire::ApplicationFuture<
+    grapt_api::wire::PluginListResponseDto,
+    grapt_api::wire::InvalidRequestErrorDto,
 > {
     let catalog = Arc::clone(&application.catalog_snapshot());
     let plugins = Arc::clone(&application.plugins);

@@ -19,7 +19,7 @@ pub(in crate::dogfood) enum ChildAdmissionError {
     #[error("the history source must be this child admission's tool call")]
     HistorySourceMismatch,
     #[error("{0:?}")]
-    ParentLookup(grapt_api::u3a::SessionLookupApplicationError),
+    ParentLookup(grapt_api::wire::SessionLookupApplicationError),
     #[error("{0}")]
     PermissionPolicy(#[source] crate::dogfood::permission_preset::EffectivePolicyError),
     #[error("{0}")]

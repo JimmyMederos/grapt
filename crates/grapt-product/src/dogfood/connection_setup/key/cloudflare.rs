@@ -1,6 +1,6 @@
 //! Typed gateway setup before any network request or credential publication.
 use super::*;
-use grapt_api::u3a::IntegrationCloudflareGatewayConnectDto;
+use grapt_api::wire::IntegrationCloudflareGatewayConnectDto;
 use grapt_types::cloudflare::CloudflareGatewayScope;
 
 pub(super) fn scope(

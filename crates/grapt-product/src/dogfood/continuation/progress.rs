@@ -1,6 +1,6 @@
 //! Status-only views of native nested admissions; no payload reads or retained cache.
 use super::*;
-use grapt_api::u3a::{ToolProgressEntry, ToolProgressMetadata, ToolProgressStatus};
+use grapt_api::wire::{ToolProgressEntry, ToolProgressMetadata, ToolProgressStatus};
 
 pub(in crate::dogfood) fn parent(
     store: &EventStore,

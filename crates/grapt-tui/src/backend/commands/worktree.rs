@@ -1,6 +1,6 @@
 //! Worktree commands are operator effects, never model prompts.
 use super::*;
-use grapt_api::u3a::{BoundedString, WorkspaceWorktreeRequestDto};
+use grapt_api::wire::{BoundedString, WorkspaceWorktreeRequestDto};
 
 const USAGE: &str = "Use /worktree create <destination> [--copy <JSON array of relative files>], merge <checkout>, remove <checkout>, or open <absolute backend checkout path>. Paths may contain spaces or be JSON quoted. Setup copies: explicit untracked/ignored files from repo root only, with guarded Unix/Windows access. Merge: committed fast-forward only into selected source. Remove: no dirty/untracked/ignored/unmerged/current/unrelated trees; no force. Open creates a NEW session; use the absolute path printed by create.";
 

@@ -42,9 +42,9 @@ pub struct Ui {
     pub policy: Option<String>,
     pub bypass_permissions: bool,
     pub mail_recovery: crate::mail_status::Recovery,
-    pub mail_attention: Option<grapt_api::u3a::MailAttentionInfo>,
+    pub mail_attention: Option<grapt_api::wire::MailAttentionInfo>,
     /// StateEngine continuity's level; `None` is unknown and shows nothing.
-    pub continuity_attention: Option<grapt_api::u3a::ContinuityAttentionInfo>,
+    pub continuity_attention: Option<grapt_api::wire::ContinuityAttentionInfo>,
     /// One neutral, self-clearing line for a live-event gap.
     pub gap_notice: crate::gap_notice::Notice,
     pub history: HistoryStatus,

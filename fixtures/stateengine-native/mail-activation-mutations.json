@@ -3,20 +3,20 @@
   "rows": [
     {
       "id": "NMA04",
-      "path": "crates/grapt-api/src/u3a/sse.rs",
+      "path": "crates/grapt-api/src/wire/sse.rs",
       "before": "location.is_some_and(|location| !v2_interested(interest, Some(location)))",
       "after": "location.is_some_and(|location| !v2_interested(interest, Some(location))) && false",
-      "witness": "u3a::sse::tests::mail_attention_hydration_and_live_frames_keep_owner_location_scope",
+      "witness": "wire::sse::tests::mail_attention_hydration_and_live_frames_keep_owner_location_scope",
       "law": "Reconnect mail readback preserves Session owner location scope",
       "crate": "grapt-api",
       "target": "lib"
     },
     {
       "id": "NMA05",
-      "path": "crates/grapt-api/src/u3a/sse.rs",
+      "path": "crates/grapt-api/src/wire/sse.rs",
       "before": "let location = event.mail_attention_location().or(location);",
       "after": "let location = location;",
-      "witness": "u3a::sse::tests::mail_attention_hydration_and_live_frames_keep_owner_location_scope",
+      "witness": "wire::sse::tests::mail_attention_hydration_and_live_frames_keep_owner_location_scope",
       "law": "Live mail scope cannot be replaced by caller location",
       "crate": "grapt-api",
       "target": "lib"

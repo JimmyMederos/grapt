@@ -1,5 +1,5 @@
 //! JSON conversion and fixed response values for the application boundary.
-use grapt_api::u3a::{
+use grapt_api::wire::{
     ApplicationFuture, ConflictErrorDto, InvalidRequestErrorDto, SessionActiveApplicationError,
     SessionNotFoundErrorDto, UnknownErrorDto,
 };

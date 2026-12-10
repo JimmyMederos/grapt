@@ -27,7 +27,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub use crate::failure::ApiClientError;
-use grapt_api::u3a::ProjectListResponseDto;
+use grapt_api::wire::ProjectListResponseDto;
 use grapt_api::{
     InterruptRequestDto, SessionActiveResponseDto, SessionMessagesResponseDto, SessionResponseDto,
     SessionsResponseDto, WireId,

@@ -2,7 +2,7 @@
 //! the permission runner consumes. It never grants or changes authority.
 //! Copyright 2025 OpenAI. Modified by Grapt: existing bounded ask metadata.
 use super::*;
-use grapt_api::u3a::{OpenObject, PermissionPreviewDto, MAX_PERMISSION_PREVIEW_BYTES};
+use grapt_api::wire::{OpenObject, PermissionPreviewDto, MAX_PERMISSION_PREVIEW_BYTES};
 use serde_json::{json, Value};
 
 const UNAVAILABLE_PREVIEW_REASON: &str =

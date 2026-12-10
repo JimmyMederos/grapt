@@ -4,7 +4,7 @@ use super::{
     support::{decode, invalid},
     ServerApplication,
 };
-use grapt_api::u3a::*;
+use grapt_api::wire::*;
 use grapt_store::form::{
     catalog::FormState,
     global_catalog::{global_form, GlobalFormRecord},

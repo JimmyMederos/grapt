@@ -106,12 +106,12 @@ fn aws_chain_refusals_keep_safe_causes_without_refreshing_or_echoing_backend_tex
 ) -> Result<(), Box<dyn std::error::Error>> {
     for (kind, expected) in [
         (
-            grapt_api::u3a::INTEGRATION_AWS_CREDENTIALS_KIND,
-            grapt_api::u3a::INTEGRATION_AWS_CREDENTIALS_MESSAGE,
+            grapt_api::wire::INTEGRATION_AWS_CREDENTIALS_KIND,
+            grapt_api::wire::INTEGRATION_AWS_CREDENTIALS_MESSAGE,
         ),
         (
-            grapt_api::u3a::INTEGRATION_AWS_PROFILE_KIND,
-            grapt_api::u3a::INTEGRATION_AWS_PROFILE_MESSAGE,
+            grapt_api::wire::INTEGRATION_AWS_PROFILE_KIND,
+            grapt_api::wire::INTEGRATION_AWS_PROFILE_MESSAGE,
         ),
     ] {
         let mut api = Api {
@@ -159,7 +159,7 @@ fn an_endpoint_refusal_shows_the_services_recovery_step() -> Result<(), Box<dyn 
             WireResponse {
                 status: 400,
                 body: serde_json::to_vec(&serde_json::json!({
-                    "_tag":"InvalidRequestError", "kind":grapt_api::u3a::INTEGRATION_ENDPOINT_KIND,
+                    "_tag":"InvalidRequestError", "kind":grapt_api::wire::INTEGRATION_ENDPOINT_KIND,
                     "message":"could not reach http://127.0.0.1:11434/v1; start the server there or enter its API base URL"
                 }))?,
             },

@@ -1,5 +1,5 @@
 use super::{LiveActiveExecutions, SessionStatusEmitter};
-use grapt_api::u3a::{
+use grapt_api::wire::{
     DogfoodEventHub, SseLimitValues, SseLimits, MAX_SSE_EVENT_BYTES, MAX_SSE_FRAME_BYTES,
 };
 use grapt_store::{OsRandomIds, SystemClock};
@@ -25,9 +25,9 @@ pub(super) fn hub() -> Arc<DogfoodEventHub> {
         frame_bytes: MAX_SSE_FRAME_BYTES,
     })
     .unwrap_or_else(|error| panic!("fixture limits: {error}"));
-    let id = grapt_api::u3a::WireId::<EventId>::parse("evt_execution_active_fixture".to_owned())
+    let id = grapt_api::wire::WireId::<EventId>::parse("evt_execution_active_fixture".to_owned())
         .unwrap_or_else(|| panic!("fixture event id"));
-    let connected = grapt_api::u3a::ServerConnectedEvent::new(id);
+    let connected = grapt_api::wire::ServerConnectedEvent::new(id);
     Arc::new(
         DogfoodEventHub::try_new(limits, connected)
             .unwrap_or_else(|error| panic!("fixture hub: {error}")),

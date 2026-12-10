@@ -64,7 +64,7 @@ pub(super) enum EffectivePolicyError {
     #[error("{0}")]
     Ancestor(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error("{0:?}")]
-    AncestorLookup(grapt_api::u3a::SessionLookupApplicationError),
+    AncestorLookup(grapt_api::wire::SessionLookupApplicationError),
     #[error("Session permission lineage contains a cycle")]
     Cycle,
     #[error("effective permission configuration exceeds 4096 rules")]

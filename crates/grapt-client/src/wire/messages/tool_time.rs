@@ -1,6 +1,6 @@
 //! Preserve reported tool duration; missing or reversed timestamps stay unknown.
 use super::*;
-use grapt_api::u3a::SessionMessageAssistantToolDtoTime;
+use grapt_api::wire::SessionMessageAssistantToolDtoTime;
 use std::time::Duration;
 
 pub(super) fn decode(time: &SessionMessageAssistantToolDtoTime) -> Result<Option<u64>, WireError> {

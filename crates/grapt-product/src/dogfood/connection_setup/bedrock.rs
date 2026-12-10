@@ -1,5 +1,5 @@
 //! Secret-free Bedrock form validation; credentials stay in the shared key owner.
-use grapt_api::u3a::BedrockProviderRequestDto;
+use grapt_api::wire::BedrockProviderRequestDto;
 use grapt_connections::{catalog::KeyProvider, store::Family};
 
 #[derive(Debug)]
@@ -35,14 +35,14 @@ pub(super) fn prepare(
         return Err("invalid Bedrock region".into());
     }
     let aws = match native.auth.as_present() {
-        Some(grapt_api::u3a::BedrockAuthRequestDto::AwsChain { profile }) => Some(
+        Some(grapt_api::wire::BedrockAuthRequestDto::AwsChain { profile }) => Some(
             grapt_login::aws::Selection::new(
                 region.into(),
                 profile.as_present().map(|p| p.as_str().into()),
             )
             .map_err(|error| error.to_string())?,
         ),
-        Some(grapt_api::u3a::BedrockAuthRequestDto::Bearer) | None => None,
+        Some(grapt_api::wire::BedrockAuthRequestDto::Bearer) | None => None,
     };
     let base = native
         .endpoint

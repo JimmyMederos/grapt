@@ -1,6 +1,6 @@
 use super::*;
 use crate::{wire::Spelled, ContractDouble};
-use grapt_api::u3a::{
+use grapt_api::wire::{
     encode_page, BoundedVec, DtoString, SessionMessagesResponseDto,
     SessionMessagesResponseDtoCursor,
 };

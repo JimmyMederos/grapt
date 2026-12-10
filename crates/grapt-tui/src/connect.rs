@@ -4,7 +4,7 @@
 use crate::config::Config;
 use crate::transcript::palette::Palette;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use grapt_api::u3a::{
+use grapt_api::wire::{
     AzureProviderRequestDto, BedrockProviderRequestDto, ConnectionInfoDto, CredentialIdDto,
     CredentialUpdateRequestDto, CustomProtocolDto, CustomProviderRequestDto,
     DatabricksProviderRequestDto, IntegrationAttemptStatusDto, IntegrationIdDto,

@@ -1,7 +1,7 @@
 //! The capture application port for the dogfood composition (charter
 //! EVENT-STREAM-REPLAY-CURSOR-01, revision 8, obligation B4).
 //!
-//! The API route (`grapt-api/src/u3a/capture.rs`) owns the wire protocol and
+//! The API route (`grapt-api/src/wire/capture.rs`) owns the wire protocol and
 //! the store owns the durable rows; this module is the product-side
 //! projection between them, and its law is:
 //!
@@ -31,7 +31,7 @@
 //! and the content, usage, step-terminal and tool rows (their wire payloads
 //! are assembled by the history serializer and the executor from non-durable
 //! state), and `session.compaction.ended.2` (references-only descriptor).
-use grapt_api::u3a::{
+use grapt_api::wire::{
     AggregateIdDto, CapturePage, CapturePageError, CapturePageRow, CompactionEndedData,
     CompactionReason, DogfoodEvent, DtoString, DurableEvent, DurableEventRef, ExecutionFailedData,
     ExecutionInterruptedData, ExecutionSucceededData, FiniteF64, InterruptReason, StepStartedData,

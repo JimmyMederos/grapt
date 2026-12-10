@@ -1,7 +1,7 @@
 //! Durable coordinates shared by public history paging and compaction recovery.
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
-use grapt_api::u3a::WireId;
+use grapt_api::wire::WireId;
 use grapt_store::commit_projection::ProjectionConnection as Connection;
 use grapt_types::{MessageId, SessionId};
 use serde::{Deserialize, Serialize};

@@ -1,7 +1,7 @@
 //! Gateway input is separate from the masked token and is never a header map.
 use super::input::InputError;
 use super::*;
-use grapt_api::u3a::{DtoString, IntegrationCloudflareGatewayConnectDto};
+use grapt_api::wire::{DtoString, IntegrationCloudflareGatewayConnectDto};
 use grapt_schema::Optional;
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]

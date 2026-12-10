@@ -153,8 +153,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 #[cfg(test)]
-use grapt_api::u3a::SessionListQueryDto;
-use grapt_api::u3a::{
+use grapt_api::wire::SessionListQueryDto;
+use grapt_api::wire::{
     InvalidRequestErrorDto, ServerConnectedEvent, SessionLookupApplicationError,
     SessionResponseDto, SseLimits, WireId,
 };
@@ -184,7 +184,7 @@ const ARTIFACT_READ_BYTES: u64 = grapt_runtime::MAX_BLOCK_CAPTURE_BYTES;
 pub(crate) const PRODUCTION_ARTIFACT_KEY: &[u8] = b"secode-live-headless1-artifacts-v1";
 
 pub(crate) fn event_hub() -> Result<Arc<DogfoodEventHub>, String> {
-    event_hub_with_grace(grapt_api::u3a::DEFAULT_CLOSE_GRACE)
+    event_hub_with_grace(grapt_api::wire::DEFAULT_CLOSE_GRACE)
 }
 
 /// The same hub with a service deployment's own silent-loss grace.

@@ -62,7 +62,7 @@ impl AuthenticatedApiService {
             let gate = Arc::clone(&service.inner.local);
             let _in_flight = gate.in_flight.read().await;
             if gate.closed.load(Ordering::Acquire) {
-                return crate::u3a::host_stopped_response()
+                return crate::wire::host_stopped_response()
                     .map(|body| LocalBody { body, gate: None });
             }
             match service.dispatch(request).await {

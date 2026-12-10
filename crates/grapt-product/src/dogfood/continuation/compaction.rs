@@ -58,7 +58,7 @@ pub(in crate::dogfood) struct CompactionAuthorities {
     pub(in crate::dogfood) feedback: super::super::session_status::RetryFeedback,
     pub(in crate::dogfood) ids: Arc<dyn IdAuthority + Send + Sync>,
     pub(in crate::dogfood) clock: Arc<dyn ClockAuthority + Send + Sync>,
-    pub(in crate::dogfood) hub: Arc<grapt_api::u3a::DogfoodEventHub>,
+    pub(in crate::dogfood) hub: Arc<grapt_api::wire::DogfoodEventHub>,
 }
 
 pub(in crate::dogfood) struct ProductCompactor {
@@ -71,7 +71,7 @@ pub(in crate::dogfood) struct ProductCompactor {
     ids: Arc<dyn IdAuthority + Send + Sync>,
     clock: Arc<dyn ClockAuthority + Send + Sync>,
     admission_diagnosis: super::admission::DiagnosisSlot,
-    hub: Arc<grapt_api::u3a::DogfoodEventHub>,
+    hub: Arc<grapt_api::wire::DogfoodEventHub>,
     /// `compaction.server_side`: an OpenAI Responses route compacts on the
     /// provider first.
     server_side: bool,

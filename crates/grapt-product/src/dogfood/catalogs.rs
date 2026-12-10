@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use grapt_api::u3a::{ApplicationFuture, InvalidRequestErrorDto, ProjectCurrentLocationQueryDto};
+use grapt_api::wire::{ApplicationFuture, InvalidRequestErrorDto, ProjectCurrentLocationQueryDto};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 use yaml_rust2::Yaml;

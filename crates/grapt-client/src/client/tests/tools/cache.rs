@@ -25,7 +25,7 @@ fn cache_page(two: bool) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
                 "missingPricing":if two {1} else {0},"errors":0,"overflow":false,
                 "policy":"pinned-v1","scope":"observed-dispatch-api-equivalent","subscription":"unknown"},
         }});
-        messages.push(grapt_api::u3a::SessionMessageInfoDto::Assistant(Box::new(
+        messages.push(grapt_api::wire::SessionMessageInfoDto::Assistant(Box::new(
             serde_json::from_value(row)?,
         )));
     }

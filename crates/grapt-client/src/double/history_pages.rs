@@ -70,17 +70,17 @@ fn parse(token: &str) -> Option<(bool, usize)> {
 /// would carry, its two encoded anchors on the first and last kept rows. A
 /// first row that cannot fit alone is refused, as the product refuses it.
 pub(super) fn rows_within_page_bytes(
-    rows: &[grapt_api::u3a::SessionMessageInfoDto],
+    rows: &[grapt_api::wire::SessionMessageInfoDto],
     ascending: bool,
 ) -> Result<usize, crate::wire::WireError> {
-    let bound = grapt_api::u3a::U3A_PRODUCTION_LIMITS.page_bytes;
+    let bound = grapt_api::wire::WIRE_PRODUCTION_LIMITS.page_bytes;
     let limits = crate::wire::limits()?;
     let order = if ascending { "asc" } else { "desc" };
     let mut row_bytes = 0usize;
     let mut kept = 0usize;
     let mut first = None;
     for row in rows {
-        let Ok(raw) = grapt_api::u3a::encode_page(row, limits) else {
+        let Ok(raw) = grapt_api::wire::encode_page(row, limits) else {
             break;
         };
         let id = message_id(&raw)?;
@@ -175,7 +175,7 @@ impl ContractDouble {
         &self,
         index: usize,
         row: Synthetic,
-    ) -> Result<grapt_api::u3a::SessionMessageInfoDto, crate::wire::WireError> {
+    ) -> Result<grapt_api::wire::SessionMessageInfoDto, crate::wire::WireError> {
         use crate::wire::{DurableFinish, MessageItem};
         let id = format!("msg_{:012x}", index + 1);
         let text = |what: &str| vec![MessageItem::Text(format!("{what} {index}"))];
@@ -273,7 +273,7 @@ impl ContractDouble {
     fn recorded_rows(
         &self,
         session: &SessionWireId,
-    ) -> Result<Vec<grapt_api::u3a::SessionMessageInfoDto>, crate::wire::WireError> {
+    ) -> Result<Vec<grapt_api::wire::SessionMessageInfoDto>, crate::wire::WireError> {
         let entry = self.sessions.get(session);
         let messages = entry.map(|e| e.messages.as_slice()).unwrap_or_default();
         let mut rows = Vec::new();

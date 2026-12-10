@@ -40,7 +40,7 @@ impl ProductPluginHost {
         self.application.upgrade().ok_or(ApplicationUnavailable)
     }
 
-    fn query() -> Result<grapt_api::u3a::ProjectCurrentLocationQueryDto, HostError> {
+    fn query() -> Result<grapt_api::wire::ProjectCurrentLocationQueryDto, HostError> {
         serde_json::from_value(json!({})).map_err(HostError::Json)
     }
 
@@ -167,8 +167,8 @@ impl ProductPluginHost {
             .as_object_mut()
             .ok_or(HostError::MalformedPrompt)?
             .remove("sessionID");
-        let request = serde_json::from_value::<grapt_api::u3a::PromptRequestDto>(request)?;
-        let session = grapt_api::u3a::WireId::parse(scope.session.as_str().to_owned())
+        let request = serde_json::from_value::<grapt_api::wire::PromptRequestDto>(request)?;
+        let session = grapt_api::wire::WireId::parse(scope.session.as_str().to_owned())
             .ok_or(HostError::PromptWireSession)?;
         let response = self
             .handle
@@ -639,11 +639,11 @@ pub(super) enum HostError {
     #[error("{0}")]
     Synthetic(#[from] crate::dogfood::synthetic_input::SyntheticSubmitError),
     #[error("{0:?}")]
-    Lookup(grapt_api::u3a::SessionLookupApplicationError),
+    Lookup(grapt_api::wire::SessionLookupApplicationError),
     #[error("{0:?}")]
-    InvalidRequest(grapt_api::u3a::InvalidRequestErrorDto),
+    InvalidRequest(grapt_api::wire::InvalidRequestErrorDto),
     #[error("{0:?}")]
-    Prompt(grapt_api::u3a::SessionPromptApplicationError),
+    Prompt(grapt_api::wire::SessionPromptApplicationError),
     #[error("{0}")]
     Selection(String),
     #[error("{0}")]

@@ -3,7 +3,7 @@ use super::{
     support::{decode, invalid},
     ServerApplication,
 };
-use grapt_api::{u3a::*, SealedPrincipal};
+use grapt_api::{wire::*, SealedPrincipal};
 use grapt_connections::{
     catalog::KeyProvider,
     store::{Connections, Store},

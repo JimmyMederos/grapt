@@ -43,7 +43,7 @@ pub(super) fn bounded(mut metadata: Value) -> Value {
 
 /// Whether the public reader accepts this metadata unchanged.
 fn fits(metadata: &Value) -> bool {
-    serde_json::from_value::<grapt_api::u3a::OpenObject>(metadata.clone()).is_ok()
+    serde_json::from_value::<grapt_api::wire::OpenObject>(metadata.clone()).is_ok()
 }
 
 #[cfg(test)]

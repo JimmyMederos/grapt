@@ -1,7 +1,7 @@
 //! Real MCP call notifications reach only their bounded live display owner.
 use super::super::*;
 use crate::dogfood::elicitation::FormProducer;
-use grapt_api::u3a::ToolProgressData;
+use grapt_api::wire::ToolProgressData;
 use grapt_types::{MessageId, SessionId, ToolCallId};
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};

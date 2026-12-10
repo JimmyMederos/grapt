@@ -9,7 +9,7 @@ use super::super::recent::{
 };
 use super::recent::{on_fixture, raw_conn};
 use super::*;
-use grapt_api::u3a::Utf16Text;
+use grapt_api::wire::Utf16Text;
 
 /// 25_000 characters a row: 340 rows breach the budget, 320 fit it.
 const ROW: usize = 25_000;

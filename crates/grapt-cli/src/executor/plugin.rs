@@ -1,7 +1,7 @@
 use crate::command::plugin::{PluginAction, PluginCommand};
 use crate::host::Host;
 use crate::{CliLimits, CommandFailure, ExitClass};
-use grapt_api::u3a::{BoundedString, ClaudePluginRequestDto};
+use grapt_api::wire::{BoundedString, ClaudePluginRequestDto};
 
 pub(super) async fn execute(command: PluginCommand, limits: CliLimits, host: &Host) -> u8 {
     let result = run(command, limits, host).await;

@@ -1,6 +1,6 @@
 //! Command templates come from the existing location-scoped catalog DTO.
 use super::*;
-pub use grapt_api::u3a::CommandOriginDto as CommandOrigin;
+pub use grapt_api::wire::CommandOriginDto as CommandOrigin;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandTemplate {
@@ -9,7 +9,7 @@ pub struct CommandTemplate {
     pub template: String,
     /// R supports prompt templates; specialized execution stays explicit.
     pub unsupported: bool,
-    pub origin: grapt_api::u3a::CommandOriginDto,
+    pub origin: grapt_api::wire::CommandOriginDto,
     pub source: String,
     pub unavailable: Option<String>,
     pub mcp: Option<McpPrompt>,
@@ -44,7 +44,7 @@ pub struct CommandCatalog {
 
 /// Only the public capture is rendered: keys and ambient core/instructions.
 pub fn decode_instruction_context(bytes: &[u8]) -> Result<Vec<String>, WireError> {
-    let dto: grapt_api::u3a::InstructionInspectionDto = decode_page(bytes, limits()?)?;
+    let dto: grapt_api::wire::InstructionInspectionDto = decode_page(bytes, limits()?)?;
     let mut lines = vec![
         "INSTRUCTION CONTEXT".into(),
         "Last-captured instruction state; not a disk refresh.".into(),
@@ -73,7 +73,7 @@ pub fn decode_instruction_context(bytes: &[u8]) -> Result<Vec<String>, WireError
 }
 
 pub fn decode_commands(bytes: &[u8]) -> Result<CommandCatalog, WireError> {
-    let dto: grapt_api::u3a::CommandInspectionResponseDto = decode_page(bytes, limits()?)?;
+    let dto: grapt_api::wire::CommandInspectionResponseDto = decode_page(bytes, limits()?)?;
     let location = dto.location().get();
     let owner = FormLocation {
         project: location.project().get().id().get().clone(),

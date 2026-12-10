@@ -184,7 +184,7 @@ impl ContractDouble {
         &self,
         session: &SessionWireId,
     ) -> Result<Option<Vec<u8>>, crate::wire::WireError> {
-        use grapt_api::u3a::{
+        use grapt_api::wire::{
             decode_page, encode_page, BoundedVec, PermissionListResponseDto,
             SessionFormListResponseDto, SessionMessagesResponseDto, SessionSnapshotExecutionDto,
             SessionSnapshotResponseDto, SessionSnapshotRevisionDto,
@@ -229,7 +229,7 @@ impl ContractDouble {
             execution["state"] = state.dto();
         }
         let execution: SessionSnapshotExecutionDto = decode_page(&json_bytes(&execution)?, limits)?;
-        let aggregate = grapt_api::u3a::WireId::parse(session.spelled().to_owned())
+        let aggregate = grapt_api::wire::WireId::parse(session.spelled().to_owned())
             .ok_or_else(|| invalid("session identity"))?;
         let snapshot = SessionSnapshotResponseDto::new(
             Required::new(SessionSnapshotRevisionDto::new(
@@ -255,7 +255,7 @@ pub fn page_snapshot(
     page: &[u8],
     seq: u64,
 ) -> Result<Vec<u8>, crate::wire::WireError> {
-    use grapt_api::u3a::{
+    use grapt_api::wire::{
         decode_page, encode_page, BoundedVec, SessionMessagesResponseDto,
         SessionSnapshotExecutionDto, SessionSnapshotResponseDto, SessionSnapshotRevisionDto,
     };
@@ -269,7 +269,7 @@ pub fn page_snapshot(
     let execution: SessionSnapshotExecutionDto =
         decode_page(&json_bytes(&serde_json::json!({}))?, limits)?;
     let aggregate = ContractDouble::session_of(request.path())
-        .and_then(|session| grapt_api::u3a::WireId::parse(session.spelled().to_owned()))
+        .and_then(|session| grapt_api::wire::WireId::parse(session.spelled().to_owned()))
         .ok_or_else(|| invalid("session identity"))?;
     let snapshot = SessionSnapshotResponseDto::new(
         Required::new(SessionSnapshotRevisionDto::new(

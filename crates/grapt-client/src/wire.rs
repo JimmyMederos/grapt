@@ -1,4 +1,4 @@
-//! The real U3a DTOs, encoded and decoded through the real codecs.
+//! The real wire DTOs, encoded and decoded through the real codecs.
 //!
 //! ## Why this module exists
 //!
@@ -6,7 +6,7 @@
 //! referenced it. It hand-rolled a parallel JSON vocabulary — `{"sessions": …}`
 //! for the session list, `{"messages": …}` for the re-list — and because the
 //! contract double agreed with the client on that invention, **every in-crate
-//! test passed while the client was incompatible with the admitted U3a
+//! test passed while the client was incompatible with the admitted wire
 //! surface**. A dependency-direction gate cannot catch that: it proves an edge
 //! exists in the manifest, not that anything crosses it.
 //!
@@ -15,10 +15,10 @@
 //! whose fields are `grapt_schema` presence types, so nothing here can drift
 //! from the contract without failing to compile.
 //!
-//! Every encode goes through [`grapt_api::u3a::encode_page`] and every decode
-//! through [`grapt_api::u3a::decode_page`] for responses and
-//! [`grapt_api::u3a::decode_request`] for requests, under limits from
-//! [`grapt_api::u3a::U3aLimits::production`]. Both directions are exercised in
+//! Every encode goes through [`grapt_api::wire::encode_page`] and every decode
+//! through [`grapt_api::wire::decode_page`] for responses and
+//! [`grapt_api::wire::decode_request`] for requests, under limits from
+//! [`grapt_api::wire::WireLimits::production`]. Both directions are exercised in
 //! this crate's witnesses, so an invented key cannot survive: it fails to
 //! decode as the real DTO.
 //!
@@ -28,8 +28,8 @@
 //! wire edge, never a raw `String` in a map key. A client that keyed on
 //! `String` could hold two spellings of one session and render them as two.
 
-use grapt_api::u3a::{
-    decode_page, decode_request, encode_page, BoundedVec, DtoString, FiniteF64, U3aLimits, WireId,
+use grapt_api::wire::{
+    decode_page, decode_request, encode_page, BoundedVec, DtoString, FiniteF64, WireId, WireLimits,
 };
 use grapt_schema::{Optional, OptionalNullable, Required};
 
@@ -57,8 +57,8 @@ pub use crate::preset::PresetSnapshot;
 pub use spelling::session_identity;
 
 /// The production limit set, constructed once per call site.
-pub fn limits() -> Result<U3aLimits, WireError> {
-    U3aLimits::production().map_err(|error| WireError::Codec {
+pub fn limits() -> Result<WireLimits, WireError> {
+    WireLimits::production().map_err(|error| WireError::Codec {
         reason: format!("{error:?}"),
     })
 }

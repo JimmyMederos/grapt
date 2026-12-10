@@ -3,7 +3,7 @@
 use std::sync::MutexGuard;
 pub(crate) mod grants;
 
-use grapt_api::u3a::{
+use grapt_api::wire::{
     ApplicationFuture, ApplicationUnavailable, NoContent, PermissionApplicationError,
     PermissionCreateRequestDto, PermissionCreateResponseDto, PermissionGlobalListResponseDto,
     PermissionListResponseDto, PermissionLocationQueryDto, PermissionReplyDto,
@@ -27,7 +27,8 @@ use super::{decode, invalid, ready, static_dto, ServerApplication};
 pub(crate) fn saved(
     application: &ServerApplication,
     project: Option<grapt_types::ProjectId>,
-) -> ApplicationFuture<grapt_api::u3a::PermissionSavedListResponseDto, PermissionApplicationError> {
+) -> ApplicationFuture<grapt_api::wire::PermissionSavedListResponseDto, PermissionApplicationError>
+{
     application.read_projection(
         move |read| saved_on(read.inbox().store(), project.as_ref()),
         |_| unavailable(),
@@ -37,7 +38,7 @@ pub(crate) fn saved(
 fn saved_on(
     store: &grapt_store::EventStore,
     project: Option<&grapt_types::ProjectId>,
-) -> Result<grapt_api::u3a::PermissionSavedListResponseDto, PermissionApplicationError> {
+) -> Result<grapt_api::wire::PermissionSavedListResponseDto, PermissionApplicationError> {
     use base64::Engine as _;
     let rules = PermissionHttpState::saved_rules(store, project)
         .map_err(|error| map_permission_error(error, None))?;
@@ -637,12 +638,12 @@ pub(crate) fn permission_json(row: &PermissionHttpRequest) -> Value {
 /// otherwise valid stored permission impossible to answer.
 pub(crate) fn include_preview(value: &mut Value) {
     if let Some(preview) = value.pointer("/metadata/request/approvalPreview").cloned() {
-        value["preview"] = if serde_json::from_value::<grapt_api::u3a::PermissionPreviewDto>(
+        value["preview"] = if serde_json::from_value::<grapt_api::wire::PermissionPreviewDto>(
             preview.clone(),
         )
         .is_ok()
             && serde_json::to_vec(&preview)
-                .is_ok_and(|bytes| bytes.len() <= grapt_api::u3a::MAX_PERMISSION_PREVIEW_BYTES)
+                .is_ok_and(|bytes| bytes.len() <= grapt_api::wire::MAX_PERMISSION_PREVIEW_BYTES)
         {
             preview
         } else {
@@ -687,7 +688,7 @@ fn map_permission_error(
         | PermissionHttpError::Projection(_)
         | PermissionHttpError::ToolAuthority(_)
         | PermissionHttpError::Denied { .. }) => {
-            match grapt_api::u3a::ApplicationUnavailable::try_new("permission") {
+            match grapt_api::wire::ApplicationUnavailable::try_new("permission") {
                 Ok(unavailable) => PermissionApplicationError::Unavailable(unavailable),
                 Err(_) => match request {
                     Some(id) => permission_not_found(id),

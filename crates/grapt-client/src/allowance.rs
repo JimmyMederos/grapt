@@ -44,7 +44,7 @@ pub(crate) fn catalog(operation: Operation) -> Limit {
 pub(crate) fn operator(operation: Operation) -> Limit {
     match operation {
         Operation::McpList | Operation::McpInspect => Limit::Startup,
-        Operation::ClaudePlugin => Limit::Within(grapt_api::u3a::CLAUDE_PLUGIN_ALLOWANCE),
+        Operation::ClaudePlugin => Limit::Within(grapt_api::wire::CLAUDE_PLUGIN_ALLOWANCE),
         _ => Limit::Within(OPERATOR_ALLOWANCE),
     }
 }

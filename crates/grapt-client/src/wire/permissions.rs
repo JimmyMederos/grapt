@@ -21,7 +21,7 @@ pub struct PermissionRow {
     /// The tool call waiting on this ask, when a tool asked.
     pub call: Option<ToolCallWireId>,
     /// Display context from the committed ask; approval still uses its ID.
-    pub preview: Option<grapt_api::u3a::PermissionPreviewDto>,
+    pub preview: Option<grapt_api::wire::PermissionPreviewDto>,
 }
 
 /// The complete closed reply vocabulary carried by the permission wire.
@@ -44,18 +44,18 @@ impl PermissionReplyChoice {
     }
 }
 
-use grapt_api::u3a::OpenObject;
+use grapt_api::wire::OpenObject;
 
 pub fn decode_permissions(bytes: &[u8]) -> Result<Vec<PermissionRow>, WireError> {
-    use grapt_api::u3a::PermissionGlobalListResponseDto;
+    use grapt_api::wire::PermissionGlobalListResponseDto;
     let dto: PermissionGlobalListResponseDto = decode_page(bytes, limits()?)?;
     Ok(permission_rows(dto.data().get().as_slice()))
 }
 
 /// The one projection of typed pending permissions, whichever response
 /// carried them: the global list or a session snapshot.
-pub fn permission_rows(rows: &[grapt_api::u3a::PermissionRequestStateDto]) -> Vec<PermissionRow> {
-    use grapt_api::u3a::PermissionRequestStateDto;
+pub fn permission_rows(rows: &[grapt_api::wire::PermissionRequestStateDto]) -> Vec<PermissionRow> {
+    use grapt_api::wire::PermissionRequestStateDto;
     rows.iter()
         .map(|row| {
             macro_rules! project {
@@ -157,7 +157,7 @@ pub fn encode_permission_reply(
     request_id: &PermissionWireId,
     choice: PermissionReplyChoice,
 ) -> Result<Vec<u8>, WireError> {
-    use grapt_api::u3a::{PermissionReplyDto, PermissionReplyRequestDto, WireId};
+    use grapt_api::wire::{PermissionReplyDto, PermissionReplyRequestDto, WireId};
     let reply = match choice {
         PermissionReplyChoice::Once => PermissionReplyDto::Once,
         PermissionReplyChoice::Session => PermissionReplyDto::Session,
@@ -193,7 +193,7 @@ pub fn encode_permission_reply(
 }
 
 pub fn encode_permission_create(action: &str, resources: &[&str]) -> Result<Vec<u8>, WireError> {
-    use grapt_api::u3a::PermissionCreateRequestDto;
+    use grapt_api::wire::PermissionCreateRequestDto;
     let bytes = serde_json::json!({"action": action, "resources": resources})
         .to_string()
         .into_bytes();
@@ -202,19 +202,19 @@ pub fn encode_permission_create(action: &str, resources: &[&str]) -> Result<Vec<
 }
 
 pub fn decode_permission_create(bytes: &[u8]) -> Result<String, WireError> {
-    use grapt_api::u3a::PermissionCreateRequestDto;
+    use grapt_api::wire::PermissionCreateRequestDto;
     let dto: PermissionCreateRequestDto = decode_request(bytes, limits()?)?;
     Ok(dto.action().get().as_str().to_owned())
 }
 
 pub fn decode_permission_created(bytes: &[u8]) -> Result<PermissionWireId, WireError> {
-    use grapt_api::u3a::PermissionCreateResponseDto;
+    use grapt_api::wire::PermissionCreateResponseDto;
     let dto: PermissionCreateResponseDto = decode_page(bytes, limits()?)?;
     Ok(dto.data().get().id().get().clone())
 }
 
 pub fn decode_permission_reply(bytes: &[u8]) -> Result<PermissionReplyChoice, WireError> {
-    use grapt_api::u3a::{PermissionReplyDto, PermissionReplyRequestDto};
+    use grapt_api::wire::{PermissionReplyDto, PermissionReplyRequestDto};
     let dto: PermissionReplyRequestDto = decode_request(bytes, limits()?)?;
     match dto.reply().get() {
         PermissionReplyDto::Once => Ok(PermissionReplyChoice::Once),
@@ -245,7 +245,7 @@ mod preview_tests {
             assert_eq!(rows.len(), 1);
             match rows[0].preview.as_ref() {
                 None => assert!(preview.is_null()),
-                Some(grapt_api::u3a::PermissionPreviewDto::Shell(shell)) => {
+                Some(grapt_api::wire::PermissionPreviewDto::Shell(shell)) => {
                     assert_eq!(shell.command().get().as_str(), "pwd");
                     assert_eq!(shell.cwd().get().as_str(), "/repo");
                     assert_eq!(shell.shell().get().as_str(), "/bin/sh");

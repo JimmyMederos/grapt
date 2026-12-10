@@ -151,10 +151,10 @@ pub struct SessionView {
     /// `None` is "not reported", and the renderer says so.
     pub idle: Option<bool>,
     /// Live payload-free inbox attention; unrelated to execution/quiescence.
-    pub mail_attention: Option<grapt_api::u3a::MailAttentionInfo>,
+    pub mail_attention: Option<grapt_api::wire::MailAttentionInfo>,
     /// Live StateEngine continuity level, replaced by every frame. `None` is
     /// unknown (no frame on this connection), never healthy.
-    pub continuity_attention: Option<grapt_api::u3a::ContinuityAttentionInfo>,
+    pub continuity_attention: Option<grapt_api::wire::ContinuityAttentionInfo>,
     /// The server stamp of the newest quiescence fact applied to this view,
     /// `None` while `idle` is `None`. See `idle` for why the fact is live-only.
     pub idle_created: Option<u64>,
@@ -449,12 +449,12 @@ impl SessionView {
                     if envelope.data.get("staleSince").is_some()
                         && !matches!(
                             status,
-                            grapt_api::u3a::MailAttentionInfo::Disabled
-                                | grapt_api::u3a::MailAttentionInfo::RebindRequired
-                                | grapt_api::u3a::MailAttentionInfo::Stopped
+                            grapt_api::wire::MailAttentionInfo::Disabled
+                                | grapt_api::wire::MailAttentionInfo::RebindRequired
+                                | grapt_api::wire::MailAttentionInfo::Stopped
                         )
                     {
-                        grapt_api::u3a::MailAttentionInfo::Retrying
+                        grapt_api::wire::MailAttentionInfo::Retrying
                     } else {
                         status
                     },

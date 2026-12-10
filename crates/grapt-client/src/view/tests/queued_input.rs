@@ -50,18 +50,18 @@ impl Transport for Peer {
                     "id":"msg_saved_question","sessionID":session,"timeCreated":1,
                     "data":{"text":QUESTION},"delivery":delivery.word()}))
                     .map_err(|_| TransportError::NotConnected)?;
-                vec![grapt_api::u3a::SessionPendingInfoDto::User(Box::new(user))]
+                vec![grapt_api::wire::SessionPendingInfoDto::User(Box::new(user))]
             } else {
                 Vec::new()
             };
             let page =
-                grapt_api::u3a::SessionPendingListResponseDto::new(grapt_schema::Required::new(
-                    grapt_api::u3a::BoundedVec::try_new(rows)
+                grapt_api::wire::SessionPendingListResponseDto::new(grapt_schema::Required::new(
+                    grapt_api::wire::BoundedVec::try_new(rows)
                         .map_err(|_| TransportError::NotConnected)?,
                 ));
             return Ok(WireResponse {
                 status: 200,
-                body: grapt_api::u3a::encode_page(
+                body: grapt_api::wire::encode_page(
                     &page,
                     crate::wire::limits().map_err(|_| TransportError::NotConnected)?,
                 )

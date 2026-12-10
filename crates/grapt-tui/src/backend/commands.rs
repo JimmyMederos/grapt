@@ -46,7 +46,7 @@ pub struct Completion {
     pub view: Option<View>,
     pub notice: String,
     pub prepared_prompt: Option<String>,
-    pub prepared_files: Vec<grapt_api::u3a::PromptInputFileAttachmentDto>,
+    pub prepared_files: Vec<grapt_api::wire::PromptInputFileAttachmentDto>,
     /// The service accepted the prompt this command expanded to.
     pub sent: bool,
     /// The read the command lane runs before this completion settles.

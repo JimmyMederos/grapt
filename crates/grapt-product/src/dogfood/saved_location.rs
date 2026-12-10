@@ -1,7 +1,7 @@
 //! A saved Session supplies its binding; Git is optional repository metadata.
 use std::path::Path;
 
-use grapt_api::u3a::ProjectCurrentLocationQueryDto;
+use grapt_api::wire::ProjectCurrentLocationQueryDto;
 
 use super::{
     locations::{self, ResolvedLocation, MAX_PATH_BYTES},

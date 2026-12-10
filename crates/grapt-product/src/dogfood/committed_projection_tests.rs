@@ -118,9 +118,9 @@ fn step_opening_uses_its_committed_identity_and_rejects_missing_or_duplicate_ste
         _ => panic!("fresh opening reconciled"),
     };
     let mut inbox = Inbox::new(store)?;
-    let agent: grapt_api::u3a::WireId<grapt_types::AgentId> =
+    let agent: grapt_api::wire::WireId<grapt_types::AgentId> =
         super::decode(serde_json::json!("agt_opening"))?;
-    let model: grapt_api::u3a::ModelRefDto =
+    let model: grapt_api::wire::ModelRefDto =
         super::decode(serde_json::json!({"providerID": "openai", "id": "gpt-5.6"}))?;
     let (identity, projected) =
         super::step_events::opening(&inbox, &session, step, agent.clone(), model.clone())?;

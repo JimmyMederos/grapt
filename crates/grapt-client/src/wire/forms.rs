@@ -33,7 +33,7 @@ pub struct FormLocation {
 /// to serialize it back through the REAL codec and read the members the frozen
 /// validator already proved are there. A field whose shape the validator would
 /// refuse never reaches this function: the decode failed first.
-fn form_fields(info: &grapt_api::u3a::FormInfoDto) -> Result<Vec<FormField>, WireError> {
+fn form_fields(info: &grapt_api::wire::FormInfoDto) -> Result<Vec<FormField>, WireError> {
     let value = serde_json::to_value(info.fields().get()).map_err(|error| WireError::Invalid {
         what: "form fields",
         value: error.to_string(),
@@ -88,7 +88,7 @@ fn form_fields(info: &grapt_api::u3a::FormInfoDto) -> Result<Vec<FormField>, Wir
     Ok(fields)
 }
 
-fn form_row(info: &grapt_api::u3a::FormInfoDto) -> Result<FormRow, WireError> {
+fn form_row(info: &grapt_api::wire::FormInfoDto) -> Result<FormRow, WireError> {
     Ok(FormRow {
         metadata: info
             .metadata()
@@ -124,13 +124,13 @@ fn form_row(info: &grapt_api::u3a::FormInfoDto) -> Result<FormRow, WireError> {
 
 /// Decode a real `FormListResponseDto` — pending forms across sessions.
 pub fn decode_form_requests(bytes: &[u8]) -> Result<Vec<FormRow>, WireError> {
-    use grapt_api::u3a::FormListResponseDto;
+    use grapt_api::wire::FormListResponseDto;
     let dto: FormListResponseDto = decode_page(bytes, limits()?)?;
     dto.data().get().as_slice().iter().map(form_row).collect()
 }
 
 pub fn decode_location_forms(bytes: &[u8]) -> Result<(FormLocation, Vec<FormRow>), WireError> {
-    use grapt_api::u3a::FormListResponseDto;
+    use grapt_api::wire::FormListResponseDto;
     let dto: FormListResponseDto = decode_page(bytes, limits()?)?;
     let location = dto.location().get();
     Ok((
@@ -149,19 +149,19 @@ pub fn decode_location_forms(bytes: &[u8]) -> Result<(FormLocation, Vec<FormRow>
 
 /// Decode a real `SessionFormListResponseDto` — pending forms in one session.
 pub fn decode_session_forms(bytes: &[u8]) -> Result<Vec<FormRow>, WireError> {
-    use grapt_api::u3a::SessionFormListResponseDto;
+    use grapt_api::wire::SessionFormListResponseDto;
     let dto: SessionFormListResponseDto = decode_page(bytes, limits()?)?;
     form_rows(dto.data().get().as_slice())
 }
 
 /// The one projection of typed pending forms, whichever response carried them.
-pub fn form_rows(rows: &[grapt_api::u3a::FormInfoDto]) -> Result<Vec<FormRow>, WireError> {
+pub fn form_rows(rows: &[grapt_api::wire::FormInfoDto]) -> Result<Vec<FormRow>, WireError> {
     rows.iter().map(form_row).collect()
 }
 
 /// Encode a real `FormListResponseDto`, validated by the real decoder.
 pub fn encode_form_requests(location: &ProjectRow, rows: &[FormRow]) -> Result<Vec<u8>, WireError> {
-    use grapt_api::u3a::FormListResponseDto;
+    use grapt_api::wire::FormListResponseDto;
     let bytes = serde_json::json!({
         "location": location_value(location),
         "data": rows.iter().map(form_value).collect::<Vec<_>>(),
@@ -174,7 +174,7 @@ pub fn encode_form_requests(location: &ProjectRow, rows: &[FormRow]) -> Result<V
 
 /// Encode a real `SessionFormListResponseDto`, validated by the real decoder.
 pub fn encode_session_forms(rows: &[FormRow]) -> Result<Vec<u8>, WireError> {
-    use grapt_api::u3a::SessionFormListResponseDto;
+    use grapt_api::wire::SessionFormListResponseDto;
     let bytes = serde_json::json!({
         "data": rows.iter().map(form_value).collect::<Vec<_>>(),
     })
@@ -298,7 +298,7 @@ fn form_answer_from(value: &serde_json::Value) -> Result<FormValue, WireError> {
 pub fn encode_form_reply(
     answer: &std::collections::BTreeMap<String, FormValue>,
 ) -> Result<Vec<u8>, WireError> {
-    use grapt_api::u3a::FormReplyRequestDto;
+    use grapt_api::wire::FormReplyRequestDto;
     let bytes = serde_json::json!({ "answer": form_answer_object(answer) })
         .to_string()
         .into_bytes();
@@ -310,7 +310,7 @@ pub fn encode_form_reply(
 pub fn decode_form_reply(
     bytes: &[u8],
 ) -> Result<std::collections::BTreeMap<String, FormValue>, WireError> {
-    use grapt_api::u3a::FormReplyRequestDto;
+    use grapt_api::wire::FormReplyRequestDto;
     let dto: FormReplyRequestDto = decode_request(bytes, limits()?)?;
     let mut answer = std::collections::BTreeMap::new();
     for (key, value) in dto.answer().get().get().as_map() {
@@ -321,7 +321,7 @@ pub fn decode_form_reply(
 
 /// Encode a real `FormStateResponseDto`, validated by the real decoder.
 pub fn encode_form_state(state: &FormState) -> Result<Vec<u8>, WireError> {
-    use grapt_api::u3a::FormStateResponseDto;
+    use grapt_api::wire::FormStateResponseDto;
     // The tag is written FIRST, and that ordering is load-bearing rather than
     // stylistic. `tagged_union!` decodes tag-first BY DESIGN: it reads the
     // leading key and refuses the object outright if that key is not the tag,
@@ -348,7 +348,7 @@ pub fn encode_form_state(state: &FormState) -> Result<Vec<u8>, WireError> {
 
 /// Decode a real `FormStateResponseDto`.
 pub fn decode_form_state(bytes: &[u8]) -> Result<FormState, WireError> {
-    use grapt_api::u3a::{FormStateDto, FormStateResponseDto};
+    use grapt_api::wire::{FormStateDto, FormStateResponseDto};
     let dto: FormStateResponseDto = decode_page(bytes, limits()?)?;
     match dto.data().get() {
         FormStateDto::Pending(_) => Ok(FormState::Pending),
@@ -361,7 +361,7 @@ pub fn decode_form_state(bytes: &[u8]) -> Result<FormState, WireError> {
         }
         FormStateDto::Cancelled(_) => Ok(FormState::Cancelled),
         FormStateDto::Suspended(suspended) => {
-            use grapt_api::u3a::FormSuspendedReasonDto;
+            use grapt_api::wire::FormSuspendedReasonDto;
             Ok(FormState::Suspended(match suspended.reason().get() {
                 FormSuspendedReasonDto::Shutdown => FormSuspension::Shutdown,
                 FormSuspendedReasonDto::ProcessLoss => FormSuspension::ProcessLoss,
@@ -372,7 +372,7 @@ pub fn decode_form_state(bytes: &[u8]) -> Result<FormState, WireError> {
 
 /// Encode a real `FormResponseDto` — one form, by its own identity.
 pub fn encode_form(form: &FormRow) -> Result<Vec<u8>, WireError> {
-    use grapt_api::u3a::FormResponseDto;
+    use grapt_api::wire::FormResponseDto;
     let bytes = serde_json::json!({ "data": form_value(form) })
         .to_string()
         .into_bytes();
@@ -382,7 +382,7 @@ pub fn encode_form(form: &FormRow) -> Result<Vec<u8>, WireError> {
 
 /// Decode a real `FormResponseDto`.
 pub fn decode_form(bytes: &[u8]) -> Result<FormRow, WireError> {
-    use grapt_api::u3a::FormResponseDto;
+    use grapt_api::wire::FormResponseDto;
     let dto: FormResponseDto = decode_page(bytes, limits()?)?;
     form_row(dto.data().get())
 }
@@ -428,7 +428,7 @@ fn form_value(form: &FormRow) -> serde_json::Value {
 
 /// The authoritative validation refusal retains the form's own identity.
 pub fn decode_form_invalid_answer(bytes: &[u8]) -> Result<(FormWireId, String), WireError> {
-    let dto: grapt_api::u3a::FormInvalidAnswerErrorDto = decode_page(bytes, limits()?)?;
+    let dto: grapt_api::wire::FormInvalidAnswerErrorDto = decode_page(bytes, limits()?)?;
     Ok((
         dto.id().get().clone(),
         dto.message().get().as_str().to_owned(),

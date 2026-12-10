@@ -1,7 +1,7 @@
 //! Checkout management crosses the bounded public DTO boundary in both directions.
 use super::*;
-pub use grapt_api::u3a::WorkspaceWorktreeEffectDto as WorktreeEffect;
-pub use grapt_api::u3a::WorkspaceWorktreeRequestDto as WorktreeRequest;
+pub use grapt_api::wire::WorkspaceWorktreeEffectDto as WorktreeEffect;
+pub use grapt_api::wire::WorkspaceWorktreeRequestDto as WorktreeRequest;
 
 /// Encode checkout coordinates without exposing identity text to client state.
 pub fn with_worktree_location(
@@ -53,7 +53,7 @@ pub fn encode_worktree(request: &WorktreeRequest) -> Result<Vec<u8>, WireError> 
 }
 
 pub fn decode_worktree(bytes: &[u8]) -> Result<WorktreeReply, WireError> {
-    let dto: grapt_api::u3a::WorkspaceWorktreeResponseDto = decode_page(bytes, limits()?)?;
+    let dto: grapt_api::wire::WorkspaceWorktreeResponseDto = decode_page(bytes, limits()?)?;
     let location = dto.location().get();
     let data = dto.data().get();
     Ok(WorktreeReply {

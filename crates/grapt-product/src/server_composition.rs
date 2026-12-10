@@ -7,9 +7,9 @@ mod driver;
 pub(crate) use driver::ServiceDriver;
 
 pub(crate) struct ServerComposition {
-    pub(crate) ports: Arc<grapt_api::u3a::ApplicationSlot>,
-    pub(crate) integrations: Option<Arc<dyn grapt_api::u3a::IntegrationApplicationPort>>,
-    pub(crate) installer: Option<Arc<dyn grapt_api::u3a::ClaudePluginApplicationPort>>,
+    pub(crate) ports: Arc<grapt_api::wire::ApplicationSlot>,
+    pub(crate) integrations: Option<Arc<dyn grapt_api::wire::IntegrationApplicationPort>>,
+    pub(crate) installer: Option<Arc<dyn grapt_api::wire::ClaudePluginApplicationPort>>,
     pub(crate) hub: Arc<DogfoodEventHub>,
     pub(crate) driver: Option<ServiceDriver>,
 }
@@ -22,7 +22,10 @@ impl ServerComposition {
         driver: Option<crate::dogfood::prompt_driver::PromptDriver>,
     ) -> Self {
         Self {
-            ports: Arc::new(grapt_api::u3a::ApplicationSlot::ready(application, capture)),
+            ports: Arc::new(grapt_api::wire::ApplicationSlot::ready(
+                application,
+                capture,
+            )),
             integrations: None,
             installer: None,
             hub,

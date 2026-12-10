@@ -67,17 +67,17 @@ fn announce(
         let event: grapt_types::EventId = format!("evt_{}", ids.mint().as_str())
             .parse()
             .map_err(|_| "shutdown notice identity was refused")?;
-        let id = grapt_api::u3a::WireId::parse(event.as_str().to_owned())
+        let id = grapt_api::wire::WireId::parse(event.as_str().to_owned())
             .ok_or("shutdown notice identity was refused")?;
-        let created = grapt_api::u3a::FiniteF64::try_new(clock.now().as_millis() as f64)
+        let created = grapt_api::wire::FiniteF64::try_new(clock.now().as_millis() as f64)
             .map_err(|error| error.to_string())?;
-        let reason = grapt_api::u3a::BoundedString::try_new(reason.as_str().to_owned())
+        let reason = grapt_api::wire::BoundedString::try_new(reason.as_str().to_owned())
             .map_err(|error| error.to_string())?;
-        Ok(grapt_api::u3a::DogfoodEvent::ServerStopping(
-            grapt_api::u3a::LiveEvent::new(
+        Ok(grapt_api::wire::DogfoodEvent::ServerStopping(
+            grapt_api::wire::LiveEvent::new(
                 id,
                 created,
-                grapt_api::u3a::ServerStoppingData { reason },
+                grapt_api::wire::ServerStoppingData { reason },
             ),
         ))
     })();

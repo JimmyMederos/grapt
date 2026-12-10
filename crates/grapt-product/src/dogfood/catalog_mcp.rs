@@ -19,7 +19,7 @@ pub(super) async fn append(
     mut warnings: Vec<String>,
 ) -> Vec<String> {
     let base = json!({"data":&*rows,"location":selection.location.wire(),"warnings":[],"mcp_scope":scope(&selection.registry_key)});
-    let available = grapt_api::u3a::U3A_PRODUCTION_LIMITS
+    let available = grapt_api::wire::WIRE_PRODUCTION_LIMITS
         .page_bytes
         .saturating_sub(base.to_string().len());
     let warning_budget = available.min(65_536);

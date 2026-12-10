@@ -153,17 +153,17 @@ fn put_selection(
 }
 
 fn publish_updated(application: &super::ServerApplication) -> Result<(), WebsearchError> {
-    let id = grapt_api::u3a::WireId::parse(format!("evt_{}", application.ids.mint().as_str()))
+    let id = grapt_api::wire::WireId::parse(format!("evt_{}", application.ids.mint().as_str()))
         .ok_or(WebsearchError::EventId)?;
-    let created = grapt_api::u3a::FiniteF64::try_new(application.clock.now().as_millis() as f64)
+    let created = grapt_api::wire::FiniteF64::try_new(application.clock.now().as_millis() as f64)
         .map_err(WebsearchError::EventTime)?;
     application
         .hub
-        .publish(&grapt_api::u3a::DogfoodEvent::WebSearchUpdated(
-            grapt_api::u3a::LiveEvent::new(
+        .publish(&grapt_api::wire::DogfoodEvent::WebSearchUpdated(
+            grapt_api::wire::LiveEvent::new(
                 id,
                 created,
-                grapt_api::u3a::WebSearchUpdatedData::default(),
+                grapt_api::wire::WebSearchUpdatedData::default(),
             ),
         ))
         .map(|_| ())

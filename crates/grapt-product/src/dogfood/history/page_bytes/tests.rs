@@ -23,8 +23,8 @@ fn render(rows: &[IndexedRow]) -> Result<Vec<String>, String> {
         .collect()
 }
 fn encoded(raw: &str) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
-    let page: grapt_api::u3a::SessionMessagesResponseDto = serde_json::from_str(raw)?;
-    Ok(encode_page(&page, U3aLimits::production()?)?)
+    let page: grapt_api::wire::SessionMessagesResponseDto = serde_json::from_str(raw)?;
+    Ok(encode_page(&page, WireLimits::production()?)?)
 }
 fn page(previous: bool) -> MessagePage {
     MessagePage {
@@ -199,7 +199,7 @@ fn typed_page_matches_legacy(
         .map_err(|error| format!("{error:?}"))?;
     assert_eq!(serde_json::to_value(data)?, legacy["data"]);
     assert_eq!(serde_json::to_value(cursor)?, legacy["cursor"]);
-    assert!(encoded(&raw)?.len() <= U3A_PRODUCTION_LIMITS.page_bytes);
+    assert!(encoded(&raw)?.len() <= WIRE_PRODUCTION_LIMITS.page_bytes);
     Ok(legacy)
 }
 
@@ -333,6 +333,6 @@ fn review_a_render_failure_refuses_only_the_pages_holding_the_row(
         .render(&spared, fail_one)
         .map_err(|error| format!("{error:?}"))?;
     assert!(!raw.contains("unreadableMessage"));
-    assert!(encoded(&raw)?.len() <= U3A_PRODUCTION_LIMITS.page_bytes);
+    assert!(encoded(&raw)?.len() <= WIRE_PRODUCTION_LIMITS.page_bytes);
     Ok(())
 }

@@ -7,7 +7,7 @@ pub(crate) use approval::preview;
 use crate::dogfood::{
     catalog_config::CatalogEnvironment, session_catalog, support::invalid, ServerApplication,
 };
-use grapt_api::u3a::{
+use grapt_api::wire::{
     ApplicationFuture, InvalidRequestErrorDto, McpConfigurationRequestDto, NoContent,
     ProjectCurrentLocationQueryDto,
 };

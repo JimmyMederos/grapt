@@ -12,9 +12,9 @@ pub struct Compaction {
     pub phase: CompactionPhase,
 }
 pub(super) fn decode(
-    row: &grapt_api::u3a::SessionMessageCompactionDto,
+    row: &grapt_api::wire::SessionMessageCompactionDto,
 ) -> Result<DurableMessage, WireError> {
-    use grapt_api::u3a::SessionMessageCompactionDto as C;
+    use grapt_api::wire::SessionMessageCompactionDto as C;
     let (id, phase, mut text) = match row {
         C::Completed(row) => (
             row.id().get().clone(),

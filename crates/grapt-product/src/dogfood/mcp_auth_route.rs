@@ -8,7 +8,7 @@ use super::{
     support::invalid,
     ServerApplication,
 };
-use grapt_api::u3a::{
+use grapt_api::wire::{
     ApplicationFuture, InvalidRequestErrorDto, McpAuthRequestDto, McpAuthResponseDto, McpAuthState,
     ProjectCurrentLocationQueryDto, WireId,
 };

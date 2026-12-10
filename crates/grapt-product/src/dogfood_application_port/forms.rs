@@ -1,4 +1,4 @@
-use grapt_api::u3a::{
+use grapt_api::wire::{
     ApplicationFuture, FormCancelApplicationError, FormCreateApplicationError,
     FormCreateRequestDto, FormLookupApplicationError, FormReplyApplicationError,
     FormReplyRequestDto, FormResponseDto, FormStateResponseDto, NoContent,

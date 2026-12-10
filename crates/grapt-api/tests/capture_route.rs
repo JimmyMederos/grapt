@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use grapt_api::u3a::{DtoString, ServerConnectedEvent};
+use grapt_api::wire::{DtoString, ServerConnectedEvent};
 use grapt_api::{
     register_capture_event_route, register_dogfood_event_route, ApiRefusal, ApiRouterBuilder,
     ApplicationFuture, CaptureApplicationPort, CapturePage, CapturePageError, DogfoodEventHub,

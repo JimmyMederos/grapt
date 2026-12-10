@@ -1,4 +1,4 @@
-use grapt_api::u3a::{
+use grapt_api::wire::{
     AgentListResponseDto, AgentLocationQueryDto, ApplicationFuture, ApplicationPort,
     CatalogApplicationError, CommandInspectionResponseDto, CommandListResponseDto,
     CompactRequestDto, CompactResponseDto, FormCancelApplicationError, FormCreateApplicationError,

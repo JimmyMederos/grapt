@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use grapt_api::u3a::{NoContent, SessionLookupApplicationError};
+use grapt_api::wire::{NoContent, SessionLookupApplicationError};
 use grapt_permission::{preset::Preset, session_mode::Selection};
 use grapt_session::selection::{
     select_agent_committed, select_model_committed, select_preset_committed, SelectionError,
@@ -66,7 +66,7 @@ pub(crate) fn resolve_model(
 /// How long a selection that names no composed model waits for an announced
 /// provider refresh, such as discovery after start, to publish. Clients allow
 /// more than this for the answer.
-const REFRESH_SETTLE: std::time::Duration = grapt_api::u3a::SESSION_MODEL_REFRESH_WAIT;
+const REFRESH_SETTLE: std::time::Duration = grapt_api::wire::SESSION_MODEL_REFRESH_WAIT;
 
 /// Wait for an announced provider refresh when `model` names no composed
 /// model yet, so the caller's own resolution reads the generation it published.
@@ -131,8 +131,8 @@ fn commit_selection(
 pub(crate) fn subagent_get(
     application: &ServerApplication,
     session: SessionId,
-) -> grapt_api::u3a::ApplicationFuture<
-    grapt_api::u3a::SessionSubagentModelResponseDto,
+) -> grapt_api::wire::ApplicationFuture<
+    grapt_api::wire::SessionSubagentModelResponseDto,
     SessionLookupApplicationError,
 > {
     application.read_projection(
@@ -152,7 +152,7 @@ pub(crate) fn subagent_get(
 pub(crate) fn subagent_set(
     application: &ServerApplication,
     session: SessionId,
-    request: Option<grapt_api::u3a::SessionModelSelectDto>,
+    request: Option<grapt_api::wire::SessionModelSelectDto>,
 ) -> Result<NoContent, SessionLookupApplicationError> {
     let model = request
         .map(|request| serde_json::to_value(request.model().get()))
@@ -171,7 +171,7 @@ pub(crate) fn subagent_set(
 pub(crate) fn agent(
     application: &ServerApplication,
     session: SessionId,
-    request: grapt_api::u3a::SessionAgentSelectDto,
+    request: grapt_api::wire::SessionAgentSelectDto,
 ) -> Result<NoContent, SessionLookupApplicationError> {
     let agent = request.agent().get().as_inner().clone();
     let record = super::context::stored_record(application, &session)?;
@@ -207,8 +207,8 @@ pub(crate) fn agent(
 pub(crate) fn preset_get(
     application: &ServerApplication,
     session: SessionId,
-) -> grapt_api::u3a::ApplicationFuture<
-    grapt_api::u3a::SessionPresetResponseDto,
+) -> grapt_api::wire::ApplicationFuture<
+    grapt_api::wire::SessionPresetResponseDto,
     SessionLookupApplicationError,
 > {
     application.read_projection(
@@ -235,7 +235,7 @@ pub(crate) fn preset_get(
 pub(crate) fn preset(
     application: &ServerApplication,
     session: SessionId,
-    request: grapt_api::u3a::SessionPresetSelectDto,
+    request: grapt_api::wire::SessionPresetSelectDto,
 ) -> Result<NoContent, SessionLookupApplicationError> {
     let name = request.preset().get().as_str();
     let (preset, mode) = (Preset::parse(name), SessionMode::parse(name));
@@ -278,7 +278,7 @@ fn mode_change_refusal(
 ) -> SessionLookupApplicationError {
     use super::wake_custody::IdleReservationError;
     use super::wire_dto::static_dto;
-    use grapt_api::u3a::{SESSION_MODE_BUSY_KIND, SESSION_MODE_CAPACITY_KIND};
+    use grapt_api::wire::{SESSION_MODE_BUSY_KIND, SESSION_MODE_CAPACITY_KIND};
     use tokio::sync::TryAcquireError;
 
     let (kind, message) = match error {
@@ -309,7 +309,7 @@ fn mode_change_refusal(
 pub(crate) fn model(
     application: &ServerApplication,
     session: SessionId,
-    request: grapt_api::u3a::SessionModelSelectDto,
+    request: grapt_api::wire::SessionModelSelectDto,
 ) -> Result<NoContent, SessionLookupApplicationError> {
     let model = serde_json::to_value(request.model().get())
         .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))?;

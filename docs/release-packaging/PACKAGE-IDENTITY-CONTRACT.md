@@ -61,8 +61,8 @@ would tell a future investigator nothing at all.
 
 ### 3. Schema compatibility identity
 
-    grapt.api.dogfood0.dto.v1   crates/grapt-api/src/u3a/dto.rs
-                                 `U3A_DTO_VERSION` — the versioned DTO surface
+    grapt.api.dto.v1   crates/grapt-api/src/wire/dto.rs
+                                 `WIRE_DTO_VERSION` — the versioned DTO surface
     grapt.product.ready.v2      crates/grapt-api/src/product_health.rs
                                  the ready receipt a serving product
                                  publishes and a client reads to attach;

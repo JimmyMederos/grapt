@@ -1,6 +1,6 @@
 //! Naming follows successful admission; it never changes admission's outcome.
 //! A live catalog hint follows each committed title change.
-use grapt_api::u3a::{NoContent, SessionLookupApplicationError};
+use grapt_api::wire::{NoContent, SessionLookupApplicationError};
 use grapt_session::title::{name_from_first_prompt, rename_session, TitleError};
 use grapt_session::SessionStoreError;
 use grapt_types::{ClockAuthority, DeterministicAuthorities, IdAuthority, SessionId};
@@ -42,7 +42,7 @@ pub(crate) fn automatic(application: &ServerApplication, session: &SessionId) {
 pub(crate) fn manual(
     application: &ServerApplication,
     session: SessionId,
-    request: grapt_api::u3a::SessionRenameRequestDto,
+    request: grapt_api::wire::SessionRenameRequestDto,
 ) -> Result<NoContent, SessionLookupApplicationError> {
     let (clock, ids) = (Arc::clone(&application.clock), Arc::clone(&application.ids));
     let owner = session.clone();
@@ -78,7 +78,7 @@ pub(crate) fn manual(
 }
 
 fn announce(application: &ServerApplication, session: &SessionId) {
-    use grapt_api::u3a::{DogfoodEvent, FiniteF64, LiveEvent, SessionTitleChangedData, WireId};
+    use grapt_api::wire::{DogfoodEvent, FiniteF64, LiveEvent, SessionTitleChangedData, WireId};
     let event = (|| -> Result<_, String> {
         let id = WireId::parse(format!("evt_{}", application.ids.mint().as_str()))
             .ok_or("title notice identity was refused")?;

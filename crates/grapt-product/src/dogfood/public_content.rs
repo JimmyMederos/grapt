@@ -1,6 +1,6 @@
 //! Bound the text projected to the public API.
 
-/// Public U3a string ceiling. This is deliberately separate from the durable
+/// Public wire string ceiling. This is deliberately separate from the durable
 /// capture bound: the public projection may compact, but never narrow truth.
 pub(super) const PUBLIC_CONTENT_BYTES: usize = 256 * 1_024;
 

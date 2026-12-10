@@ -203,8 +203,8 @@ fn set_state(
             )?,
         };
     }
-    let page: grapt_api::u3a::SessionMessagesResponseDto =
-        grapt_api::u3a::decode_page(&peer.page.body, wire::limits()?)?;
+    let page: grapt_api::wire::SessionMessagesResponseDto =
+        grapt_api::wire::decode_page(&peer.page.body, wire::limits()?)?;
     #[derive(serde::Serialize)]
     struct Snapshot<'a, R, C> {
         revision: Value,

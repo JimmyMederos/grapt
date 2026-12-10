@@ -2,7 +2,7 @@
 //! One active MCP call publishes throttled, display-only tool progress.
 use super::FormProducer;
 use crate::dogfood::mcp::channel::ProgressObserver;
-use grapt_api::u3a::{
+use grapt_api::wire::{
     DogfoodEvent, FiniteF64, LiveEvent, ToolProgressData, ToolProgressEntry, ToolProgressMetadata,
     ToolProgressStatus, WireId,
 };

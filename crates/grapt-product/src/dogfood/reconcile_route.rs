@@ -9,7 +9,7 @@
 
 use std::sync::Arc;
 
-use grapt_api::u3a::{
+use grapt_api::wire::{
     SessionLookupApplicationError, SessionReconcileApplicationError as Error,
     SessionReconcileResponseDto,
 };

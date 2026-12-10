@@ -1,6 +1,6 @@
 //! Explicit local inputs are opened and checked before connecting to a service.
 use crate::ExitClass;
-use grapt_api::u3a::PromptInputFileAttachmentDto;
+use grapt_api::wire::PromptInputFileAttachmentDto;
 use grapt_schema::JsonSchema;
 use std::fs::OpenOptions;
 use std::io::{self, Read as _};
@@ -128,7 +128,7 @@ impl PreparedInputs {
             return Ok(text);
         }
         text.push_str(&self.suffix);
-        let limit = grapt_api::u3a::dto::MAX_PROMPT_TEXT_BYTES;
+        let limit = grapt_api::wire::dto::MAX_PROMPT_TEXT_BYTES;
         if text.len() > limit
             || (self.images.is_empty()
                 && serde_json::json!({"text": &text}).to_string().len() > limit)

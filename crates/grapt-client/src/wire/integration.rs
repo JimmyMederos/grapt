@@ -1,6 +1,6 @@
 //! Integration coordinates retain their owning API identities until encoding.
 use super::Spelled;
-use grapt_api::u3a::{CredentialIdDto, IntegrationAttemptIdDto, IntegrationIdDto};
+use grapt_api::wire::{CredentialIdDto, IntegrationAttemptIdDto, IntegrationIdDto};
 
 impl Spelled for IntegrationIdDto {
     fn spelled(&self) -> &str {

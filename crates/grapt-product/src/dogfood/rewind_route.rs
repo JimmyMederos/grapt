@@ -1,6 +1,6 @@
 //! Conversation editing retains the event ledger and performs no file effects.
 
-use grapt_api::u3a::{
+use grapt_api::wire::{
     SessionLookupApplicationError, SessionRewindApplicationError as Error,
     SessionRewindPreviewRequestDto, SessionRewindPreviewResponseDto, SessionRewindRequestDto,
     SessionRewindResponseDto, WireId,
@@ -75,7 +75,7 @@ impl ServerApplication {
         })
         .map_err(writer_failure)?
         .map_err(refusal)?;
-        if selected.prompt().len() > grapt_api::u3a::limits::MAX_PROMPT_TEXT_BYTES {
+        if selected.prompt().len() > grapt_api::wire::limits::MAX_PROMPT_TEXT_BYTES {
             return Err(Error::InvalidRequest(invalid(
                 "The selected prompt exceeds the native composer limit.",
             )));

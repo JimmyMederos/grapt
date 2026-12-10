@@ -1,7 +1,7 @@
 //! One non-idempotent prompt admission, including explicit prepared images.
 use super::route;
 use super::{bounded_body, json_response, ApiClient, ApiClientError, MAX_RESPONSE_BODY_BYTES};
-use grapt_api::u3a::PromptInputFileAttachmentDto;
+use grapt_api::wire::PromptInputFileAttachmentDto;
 use grapt_api::{PromptRequestDto, PromptResponseDto, PromptText};
 use grapt_client::contract::Operation;
 use grapt_schema::{Optional, OptionalNullable, Required};
@@ -114,7 +114,7 @@ impl ApiClient {
             body["maxBudgetUsd"] = serde_json::json!(limit.amount().amount());
         }
         let bytes = serde_json::to_vec(&body).map_err(|_| ApiClientError::Encode)?;
-        grapt_api::u3a::decode_image_prompt(&bytes).map_err(|_| ApiClientError::PromptBound)?;
+        grapt_api::wire::decode_image_prompt(&bytes).map_err(|_| ApiClientError::PromptBound)?;
         let response = self
             .exchange(&route::to(Operation::SessionPrompt, Some(session))?.with_body(bytes))
             .send()

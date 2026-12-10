@@ -12,7 +12,7 @@ impl<C: Connection> Client<C> {
     }
     pub fn begin_claude_plugin(
         &mut self,
-        request: grapt_api::u3a::ClaudePluginRequestDto,
+        request: grapt_api::wire::ClaudePluginRequestDto,
     ) -> Result<Option<Vec<String>>, ClientError> {
         // Host-started I/O never coexists with a pending resume.
         self.abandon_resume();

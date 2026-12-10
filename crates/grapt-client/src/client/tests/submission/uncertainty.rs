@@ -128,23 +128,23 @@ impl QueuedPeer {
             .cloned()
             .map(|row| {
                 if row["type"] == "synthetic" {
-                    grapt_api::u3a::SessionPendingInfoDto::Synthetic(Box::new(
+                    grapt_api::wire::SessionPendingInfoDto::Synthetic(Box::new(
                         serde_json::from_value(row)
                             .unwrap_or_else(|error| panic!("fixture synthetic DTO: {error}")),
                     ))
                 } else {
-                    grapt_api::u3a::SessionPendingInfoDto::User(Box::new(
+                    grapt_api::wire::SessionPendingInfoDto::User(Box::new(
                         serde_json::from_value(row)
                             .unwrap_or_else(|error| panic!("fixture user DTO: {error}")),
                     ))
                 }
             })
             .collect();
-        let dto = grapt_api::u3a::SessionPendingListResponseDto::new(grapt_schema::Required::new(
-            grapt_api::u3a::BoundedVec::try_new(rows)
+        let dto = grapt_api::wire::SessionPendingListResponseDto::new(grapt_schema::Required::new(
+            grapt_api::wire::BoundedVec::try_new(rows)
                 .unwrap_or_else(|error| panic!("fixture row bound: {error}")),
         ));
-        grapt_api::u3a::encode_page(&dto, limits)
+        grapt_api::wire::encode_page(&dto, limits)
             .unwrap_or_else(|error| panic!("fixture pending encode: {error}"))
     }
 }
@@ -463,10 +463,10 @@ fn valid_history_can_confirm_despite_an_unreadable_pending_response() {
 fn uncertain_images_require_an_exact_wire_retry_instead_of_text_only_confirmation(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (mut client, _) = queued();
-    let image: grapt_api::u3a::PromptInputFileAttachmentDto = serde_json::from_value(
+    let image: grapt_api::wire::PromptInputFileAttachmentDto = serde_json::from_value(
         serde_json::json!({"uri":"data:image/png;base64,aW1hZ2U=","name":"image.png"}),
     )?;
-    let different: grapt_api::u3a::PromptInputFileAttachmentDto = serde_json::from_value(
+    let different: grapt_api::wire::PromptInputFileAttachmentDto = serde_json::from_value(
         serde_json::json!({"uri":"data:image/png;base64,b3RoZXI=","name":"other.png"}),
     )?;
     assert_eq!(

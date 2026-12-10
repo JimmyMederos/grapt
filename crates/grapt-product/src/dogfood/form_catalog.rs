@@ -4,7 +4,7 @@ use super::{
     support::{decode, invalid},
     ServerApplication,
 };
-use grapt_api::u3a::{
+use grapt_api::wire::{
     ApplicationFuture, FormListResponseDto, InvalidRequestErrorDto, ProjectCurrentLocationQueryDto,
 };
 use serde_json::json;

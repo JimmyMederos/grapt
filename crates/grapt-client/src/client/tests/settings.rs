@@ -3,7 +3,7 @@
 use super::*;
 use crate::preset::Preset;
 use crate::transport::WireResponse;
-use grapt_api::u3a::McpContentRequestDto;
+use grapt_api::wire::McpContentRequestDto;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 

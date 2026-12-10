@@ -1,7 +1,7 @@
 //! Authenticated MCP and integration catalog routes.
 use std::sync::Arc;
 
-use grapt_api::u3a::{
+use grapt_api::wire::{
     ApplicationFuture, InvalidRequestErrorDto, McpAddRequestDto, NoContent,
     ProjectCurrentLocationQueryDto,
 };
@@ -24,7 +24,7 @@ pub(crate) enum Kind {
 pub(crate) fn integrations(
     application: &ServerApplication,
     query: ProjectCurrentLocationQueryDto,
-) -> ApplicationFuture<grapt_api::u3a::IntegrationListResponseDto, InvalidRequestErrorDto> {
+) -> ApplicationFuture<grapt_api::wire::IntegrationListResponseDto, InvalidRequestErrorDto> {
     let application = application.clone();
     let plugins = Arc::clone(&application.plugins);
     Box::pin(async move {
@@ -72,7 +72,7 @@ pub(crate) fn integrations(
 pub(crate) fn inspect(
     application: &ServerApplication,
     query: ProjectCurrentLocationQueryDto,
-) -> ApplicationFuture<grapt_api::u3a::McpInspectionResponseDto, InvalidRequestErrorDto> {
+) -> ApplicationFuture<grapt_api::wire::McpInspectionResponseDto, InvalidRequestErrorDto> {
     response(application.clone(), query, Kind::McpInspection)
 }
 
@@ -85,7 +85,7 @@ pub(crate) fn inspect(
 pub(crate) fn configuration(
     application: &ServerApplication,
     query: ProjectCurrentLocationQueryDto,
-) -> ApplicationFuture<grapt_api::u3a::McpConfigurationListResponseDto, InvalidRequestErrorDto> {
+) -> ApplicationFuture<grapt_api::wire::McpConfigurationListResponseDto, InvalidRequestErrorDto> {
     let application = application.clone();
     Box::pin(async move {
         let selection = session_catalog::select(&application, &query)

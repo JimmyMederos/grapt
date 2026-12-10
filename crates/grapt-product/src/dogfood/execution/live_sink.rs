@@ -40,7 +40,7 @@ fn bounded<T>(published: Result<T, grapt_api::SseError>) -> Result<(), Execution
 
 impl LiveSink {
     fn publish_tool_progress(&mut self, fact: &DurableFact) -> Result<(), ToolPublicationError> {
-        use grapt_api::u3a::ToolProgressData;
+        use grapt_api::wire::ToolProgressData;
         let Some(message) = self.message.clone() else {
             return Ok(());
         };

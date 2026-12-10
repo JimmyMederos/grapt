@@ -5,7 +5,7 @@ use super::held_input::{Check, Confirm, PendingPrompt, Prompt};
 use super::prepared::{Route, Step};
 use super::*;
 use crate::wire::SubmissionOrigin;
-use grapt_api::u3a::WireId;
+use grapt_api::wire::WireId;
 
 impl<C: Connection> Client<C> {
     /// Send a new prompt or an exact retry. An edit of an unresolved prompt
@@ -18,7 +18,7 @@ impl<C: Connection> Client<C> {
     pub fn submit_prompt_with_files(
         &mut self,
         text: &str,
-        files: &[grapt_api::u3a::PromptInputFileAttachmentDto],
+        files: &[grapt_api::wire::PromptInputFileAttachmentDto],
     ) -> Result<(), ClientError> {
         self.submit_with_origin(text, files, SubmissionOrigin::Composer)
     }
@@ -28,7 +28,7 @@ impl<C: Connection> Client<C> {
     pub fn submit_queued_prompt(
         &mut self,
         text: &str,
-        files: &[grapt_api::u3a::PromptInputFileAttachmentDto],
+        files: &[grapt_api::wire::PromptInputFileAttachmentDto],
     ) -> Result<(), ClientError> {
         self.submit_with_origin(text, files, SubmissionOrigin::Followup)
     }
@@ -41,7 +41,7 @@ impl<C: Connection> Client<C> {
     fn submit_with_origin(
         &mut self,
         text: &str,
-        files: &[grapt_api::u3a::PromptInputFileAttachmentDto],
+        files: &[grapt_api::wire::PromptInputFileAttachmentDto],
         origin: SubmissionOrigin,
     ) -> Result<(), ClientError> {
         let check = match self.admit(text, files, origin)? {
@@ -88,7 +88,7 @@ impl<C: Connection> Client<C> {
         &mut self,
         session: &SessionWireId,
         text: &str,
-        files: &[grapt_api::u3a::PromptInputFileAttachmentDto],
+        files: &[grapt_api::wire::PromptInputFileAttachmentDto],
         origin: SubmissionOrigin,
     ) -> Result<Accepted, ClientError> {
         if self.selected.as_ref() != Some(session) {
@@ -110,7 +110,7 @@ impl<C: Connection> Client<C> {
     fn prepare_admitted(
         &mut self,
         text: &str,
-        files: &[grapt_api::u3a::PromptInputFileAttachmentDto],
+        files: &[grapt_api::wire::PromptInputFileAttachmentDto],
         origin: SubmissionOrigin,
         retry: Option<bool>,
     ) -> Result<Accepted, ClientError> {
@@ -208,7 +208,7 @@ impl<C: Connection> Client<C> {
     ) -> Result<
         (
             String,
-            Vec<grapt_api::u3a::PromptInputFileAttachmentDto>,
+            Vec<grapt_api::wire::PromptInputFileAttachmentDto>,
             SubmissionOrigin,
         ),
         ClientError,
@@ -226,7 +226,7 @@ impl<C: Connection> Client<C> {
     fn admit(
         &mut self,
         text: &str,
-        files: &[grapt_api::u3a::PromptInputFileAttachmentDto],
+        files: &[grapt_api::wire::PromptInputFileAttachmentDto],
         origin: SubmissionOrigin,
     ) -> Result<Admission, ClientError> {
         let session = self.selected.clone().ok_or(ClientError::NoSelection)?;
@@ -362,7 +362,7 @@ impl<C: Connection> Client<C> {
         &self,
         session: &SessionWireId,
         text: &str,
-        files: &[grapt_api::u3a::PromptInputFileAttachmentDto],
+        files: &[grapt_api::wire::PromptInputFileAttachmentDto],
         origin: SubmissionOrigin,
     ) -> Result<(PendingPrompt, Vec<u8>), ClientError> {
         let id = match self.pending.get(session) {

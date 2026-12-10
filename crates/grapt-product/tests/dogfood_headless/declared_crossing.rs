@@ -14,7 +14,7 @@ pub(super) const DECLARED_CONTEXT_BYTES: usize = 4 * 1024 * 1024;
 /// crosses it.
 pub(super) const DECLARED_INPUT_BYTES: usize = 64_528;
 pub(super) const DECLARED_INPUTS: usize = DECLARED_CONTEXT_BYTES / DECLARED_INPUT_BYTES + 1;
-const _: () = assert!(DECLARED_INPUT_BYTES <= grapt_api::u3a::limits::MAX_PROMPT_TEXT_BYTES);
+const _: () = assert!(DECLARED_INPUT_BYTES <= grapt_api::wire::limits::MAX_PROMPT_TEXT_BYTES);
 const _: () = assert!((DECLARED_INPUTS - 1) * DECLARED_INPUT_BYTES <= DECLARED_CONTEXT_BYTES);
 const _: () = assert!(DECLARED_INPUTS * DECLARED_INPUT_BYTES > DECLARED_CONTEXT_BYTES);
 /// A model window no request under the byte bound presses, so the trigger

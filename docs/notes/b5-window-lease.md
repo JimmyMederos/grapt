@@ -59,7 +59,7 @@ without a window registers no lease and never starts a grace.
     (`api/src/stream.rs:18`, `:140-155`); when it elapses the write fails, the
     connection ends, and dropping the response body releases the `WindowClaim`
     that body holds, which detaches the window and wakes the lease owner
-    (`api/src/u3a/sse.rs:800-825`). The socket adds TCP keepalive probes and,
+    (`api/src/wire/sse.rs:800-825`). The socket adds TCP keepalive probes and,
     where the platform exposes it, `TCP_USER_TIMEOUT` at the same allowance
     (`api/src/stream/transport.rs:40-56`).
   - What is still missing is a **client heartbeat the service requires**, so a

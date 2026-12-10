@@ -2,7 +2,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use grapt_api::u3a::{
+use grapt_api::wire::{
     ApplicationFuture, HostControlRequest, HostControlResponse, HostInputReadbackDto,
     HostNoticeBindingDto, HostServiceIdentityDto, NativeNoticeRequestDto,
     SessionLookupApplicationError, SessionPromptApplicationError,
@@ -22,7 +22,7 @@ use super::{
 #[cfg(test)]
 pub(in crate::dogfood) mod tests;
 
-impl grapt_api::u3a::HostControlApplicationPort for ServerApplication {
+impl grapt_api::wire::HostControlApplicationPort for ServerApplication {
     fn host_control(
         &self,
         principal: SealedPrincipal,

@@ -254,7 +254,7 @@ fn lifetime_history_beyond_one_page_continues_after_compacted_restart() -> Resul
             role: MessageRole::User,
             content: "current objective".to_owned(),
         })],
-        recent: grapt_api::u3a::Utf16Text::empty(),
+        recent: grapt_api::wire::Utf16Text::empty(),
         previous_generation: None,
         source_epoch: grapt_types::ContextEpoch::FIRST,
         removed_bytes: 30_000,

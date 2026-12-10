@@ -39,9 +39,9 @@ mod refusal_contract;
 mod router_contract;
 #[path = "../shutdown_contract.rs"]
 mod shutdown_contract;
-#[path = "../u3a_codec_primitives.rs"]
-mod u3a_codec_primitives;
-#[path = "../u3a_presence_ledger.rs"]
-mod u3a_presence_ledger;
-#[path = "../u3a_typed_contract.rs"]
-mod u3a_typed_contract;
+#[path = "../wire_codec_primitives.rs"]
+mod wire_codec_primitives;
+#[path = "../wire_presence_ledger.rs"]
+mod wire_presence_ledger;
+#[path = "../wire_typed_contract.rs"]
+mod wire_typed_contract;

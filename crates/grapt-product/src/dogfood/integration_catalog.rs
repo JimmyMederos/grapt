@@ -1,7 +1,7 @@
 //! Read-only integration rows shared by product routes and plugins.
 use std::path::Path;
 
-use grapt_api::u3a::{InvalidRequestErrorDto, ProjectCurrentLocationQueryDto};
+use grapt_api::wire::{InvalidRequestErrorDto, ProjectCurrentLocationQueryDto};
 use grapt_connections::store::{Connections, Store};
 use serde_json::{json, Value};
 

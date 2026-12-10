@@ -116,10 +116,10 @@ impl Connection for WorktreePeer {
                 self.inner
                     .call(&WireRequest::new(Operation::SessionGet, Some(&id), None)?)?;
             let limits = grapt_client::wire::limits().map_err(|_| TransportError::NotConnected)?;
-            let dto: grapt_api::u3a::SessionResponseDto =
-                grapt_api::u3a::decode_page(&response.body, limits)
+            let dto: grapt_api::wire::SessionResponseDto =
+                grapt_api::wire::decode_page(&response.body, limits)
                     .map_err(|_| TransportError::NotConnected)?;
-            response.body = grapt_api::u3a::encode_page(&dto, limits)
+            response.body = grapt_api::wire::encode_page(&dto, limits)
                 .map_err(|_| TransportError::NotConnected)?;
             return Ok(Some(response));
         }
@@ -271,12 +271,12 @@ fn worktree_commands_encode_paths_and_complete_on_the_operator_lane() -> TestRes
     assert!(request
         .query()
         .contains(&("session".into(), session.spelled().into())));
-    let body: grapt_api::u3a::WorkspaceWorktreeRequestDto = grapt_api::u3a::decode_request(
+    let body: grapt_api::wire::WorkspaceWorktreeRequestDto = grapt_api::wire::decode_request(
         request.body().ok_or("body")?,
         grapt_client::wire::limits()?,
     )?;
     assert!(
-        matches!(body, grapt_api::u3a::WorkspaceWorktreeRequestDto::Create { destination, setup_files }
+        matches!(body, grapt_api::wire::WorkspaceWorktreeRequestDto::Create { destination, setup_files }
         if destination.as_str() == "../review task" && setup_files[1].as_str() == "config/local file")
     );
     assert!(submissions.advance(&mut client).is_none());

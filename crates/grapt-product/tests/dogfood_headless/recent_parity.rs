@@ -423,7 +423,7 @@ fn assert_boundary_message_wire_format(
     );
     push_units(&mut units, &numbered_prefix(b'a', WINDOW_BYTES, 2_000));
     push_units(&mut units, "\n[truncated]");
-    let expected = grapt_api::u3a::Utf16Text::try_new(units)
+    let expected = grapt_api::wire::Utf16Text::try_new(units)
         .unwrap_or_else(|error| panic!("hand-derived units exceed the dto bound: {error}"));
     assert!(
         expected.as_str().is_none(),

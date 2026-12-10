@@ -8,9 +8,9 @@ pub(super) struct DescriptorCommit {
     pub(super) clock: Arc<dyn ClockAuthority + Send + Sync>,
     pub(super) descriptor: CompactionDescriptor,
     pub(super) previous_generation: Option<EventId>,
-    pub(super) recent: grapt_api::u3a::Utf16Text,
+    pub(super) recent: grapt_api::wire::Utf16Text,
     pub(super) text: String,
-    pub(super) hub: Arc<grapt_api::u3a::DogfoodEventHub>,
+    pub(super) hub: Arc<grapt_api::wire::DogfoodEventHub>,
 }
 
 impl DescriptorCommit {

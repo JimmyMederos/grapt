@@ -4,7 +4,7 @@ use crate::identity::{
     EventWireId, ExecutionWireId, MessageWireId, PermissionWireId, SessionWireId, Spelled,
     ToolCallWireId,
 };
-use grapt_api::u3a::WireId;
+use grapt_api::wire::WireId;
 
 /// Pass a Session identity from the wire to a domain-facing subscription.
 pub fn session_identity(session: &SessionWireId) -> grapt_types::SessionId {

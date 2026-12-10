@@ -1,13 +1,13 @@
 //! A prompt held under its identity until the service confirms it, and the
 //! payloads of the prepared steps that send or confirm it.
 use crate::wire::{SessionWireId, SubmissionOrigin};
-use grapt_api::u3a::WireId;
+use grapt_api::wire::WireId;
 use grapt_types::MessageId;
 
 /// A prompt whose delivery is not yet confirmed, kept with its identity.
 pub(super) struct PendingPrompt {
     pub(super) text: String,
-    pub(super) files: Vec<grapt_api::u3a::PromptInputFileAttachmentDto>,
+    pub(super) files: Vec<grapt_api::wire::PromptInputFileAttachmentDto>,
     pub(super) id: WireId<MessageId>,
     pub(super) origin: SubmissionOrigin,
 }

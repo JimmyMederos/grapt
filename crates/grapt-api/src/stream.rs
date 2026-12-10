@@ -21,7 +21,7 @@ pub(crate) fn is_event_stream(method: &axum::http::Method, path: &str) -> bool {
     *method == axum::http::Method::GET
         && matches!(
             path,
-            crate::u3a::DOGFOOD_EVENT_PATH | crate::u3a::CAPTURE_EVENT_PATH
+            crate::wire::DOGFOOD_EVENT_PATH | crate::wire::CAPTURE_EVENT_PATH
         )
 }
 

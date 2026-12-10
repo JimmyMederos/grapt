@@ -2,7 +2,7 @@
 //! state whenever it changes and offered to every new subscriber while it is
 //! degraded, so a window that missed a change still gets the truth.
 use grapt_api::{
-    u3a::{
+    wire::{
         ContinuityAttentionData, ContinuityAttentionInfo, ContinuityDegradedReason, DogfoodEvent,
         FiniteF64, LiveEvent, WireId,
     },
@@ -154,7 +154,7 @@ pub(super) fn degraded(failure: E) -> Option<ContinuityAttentionInfo> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use grapt_api::u3a::{ServerConnectedEvent, SseLimitValues, SseLimits};
+    use grapt_api::wire::{ServerConnectedEvent, SseLimitValues, SseLimits};
     use grapt_types::{IdToken, Timestamp};
 
     #[derive(Debug)]
@@ -178,8 +178,8 @@ mod tests {
         let limits = SseLimits::try_new(SseLimitValues {
             subscribers: 2,
             pending_events: 16,
-            event_bytes: grapt_api::u3a::MAX_SSE_EVENT_BYTES,
-            frame_bytes: grapt_api::u3a::MAX_SSE_FRAME_BYTES,
+            event_bytes: grapt_api::wire::MAX_SSE_EVENT_BYTES,
+            frame_bytes: grapt_api::wire::MAX_SSE_FRAME_BYTES,
         })?;
         let connected =
             ServerConnectedEvent::new(WireId::parse("evt_continuity".into()).ok_or("event")?);

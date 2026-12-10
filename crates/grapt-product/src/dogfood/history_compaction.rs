@@ -9,7 +9,7 @@
 //! (compaction, context window, epoch and trigger) is carried in `metadata`.
 
 use super::application_read::ReadInbox;
-use grapt_api::u3a::SessionMessageCompactionCompletedDto;
+use grapt_api::wire::SessionMessageCompactionCompletedDto;
 use grapt_types::{CaptureDisposition, CompactionSummary, CompactionTrigger, SessionId};
 use serde_json::json;
 

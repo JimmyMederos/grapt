@@ -2,7 +2,7 @@
 
 use crate::command::terminal::TerminalCommand;
 use crate::{ApiClient, CliLimits, CommandFailure, DiscoveredService};
-use grapt_api::u3a::DtoString;
+use grapt_api::wire::DtoString;
 use grapt_types::SessionId;
 use std::path::Path;
 

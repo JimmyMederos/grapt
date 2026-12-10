@@ -1,4 +1,4 @@
-use grapt_api::u3a::{
+use grapt_api::wire::{
     ApplicationFuture, NoContent, PermissionApplicationError, PermissionCreateRequestDto,
     PermissionCreateResponseDto, PermissionGlobalListResponseDto, PermissionListResponseDto,
     PermissionLocationQueryDto, PermissionReplyRequestDto, PermissionResponseDto,

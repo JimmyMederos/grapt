@@ -1,4 +1,4 @@
-use grapt_api::u3a::{
+use grapt_api::wire::{
     ApplicationFuture, PromptRequestDto, PromptResponseDto, SessionPromptApplicationError, WireId,
 };
 use grapt_api::SealedPrincipal;
@@ -281,7 +281,7 @@ impl ServerApplication {
         session: &SessionId,
     ) -> Result<grapt_session::SessionRecord, SessionPromptApplicationError> {
         self.control_record(session).map_err(|error| match error {
-            grapt_api::u3a::SessionLookupApplicationError::SessionNotFound(_) => {
+            grapt_api::wire::SessionLookupApplicationError::SessionNotFound(_) => {
                 SessionPromptApplicationError::SessionNotFound(not_found(session))
             }
             other => SessionPromptApplicationError::Conflict(conflict(format!("{other:?}"))),

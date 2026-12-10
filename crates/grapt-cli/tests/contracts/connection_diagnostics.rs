@@ -372,23 +372,23 @@ async fn typed_cloud_refusals_keep_safe_causes_and_authentication_exit_status() 
     for (provider, kind, expected) in [
         (
             "amazon-bedrock",
-            grapt_api::u3a::INTEGRATION_AWS_CREDENTIALS_KIND,
-            grapt_api::u3a::INTEGRATION_AWS_CREDENTIALS_MESSAGE,
+            grapt_api::wire::INTEGRATION_AWS_CREDENTIALS_KIND,
+            grapt_api::wire::INTEGRATION_AWS_CREDENTIALS_MESSAGE,
         ),
         (
             "amazon-bedrock",
-            grapt_api::u3a::INTEGRATION_AWS_PROFILE_KIND,
-            grapt_api::u3a::INTEGRATION_AWS_PROFILE_MESSAGE,
+            grapt_api::wire::INTEGRATION_AWS_PROFILE_KIND,
+            grapt_api::wire::INTEGRATION_AWS_PROFILE_MESSAGE,
         ),
         (
             "google-vertex",
-            grapt_api::u3a::INTEGRATION_GOOGLE_ADC_KIND,
-            grapt_api::u3a::INTEGRATION_GOOGLE_ADC_MESSAGE,
+            grapt_api::wire::INTEGRATION_GOOGLE_ADC_KIND,
+            grapt_api::wire::INTEGRATION_GOOGLE_ADC_MESSAGE,
         ),
         (
             "google-vertex-anthropic",
-            grapt_api::u3a::INTEGRATION_GOOGLE_ADC_KIND,
-            grapt_api::u3a::INTEGRATION_GOOGLE_ADC_MESSAGE,
+            grapt_api::wire::INTEGRATION_GOOGLE_ADC_KIND,
+            grapt_api::wire::INTEGRATION_GOOGLE_ADC_MESSAGE,
         ),
     ] {
         let body = json!({"_tag":"InvalidRequestError", "kind":kind, "message":format!("private-backend-body {KEY}")}).to_string();

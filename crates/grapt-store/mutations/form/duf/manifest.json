@@ -98,8 +98,8 @@
       "law": "A settled form refuses a reply with 409, never 404: the form EXISTS and the caller is late, which is not the same as the form being gone.",
       "package": "grapt-api",
       "test_target": "__lib__",
-      "test": "u3a::routes::tests::form_tests::each_form_route_emits_only_the_refusals_its_frozen_contract_admits",
-      "file": "crates/grapt-api/src/u3a/routes_dispatch.rs",
+      "test": "wire::routes::tests::form_tests::each_form_route_emits_only_the_refusals_its_frozen_contract_admits",
+      "file": "crates/grapt-api/src/wire/routes_dispatch.rs",
       "old": "        FormReplyApplicationError::FormAlreadySettled(value) => json(StatusCode::CONFLICT, &value),",
       "new": "        // MUTATED: DUF09\n        FormReplyApplicationError::FormAlreadySettled(value) => json(StatusCode::NOT_FOUND, &value),",
       "red": "right: 409"
@@ -109,8 +109,8 @@
       "law": "An invalid answer refuses with 400, never 409: it can be corrected and retried, which a settled form never can.",
       "package": "grapt-api",
       "test_target": "__lib__",
-      "test": "u3a::routes::tests::form_tests::each_form_route_emits_only_the_refusals_its_frozen_contract_admits",
-      "file": "crates/grapt-api/src/u3a/routes_dispatch.rs",
+      "test": "wire::routes::tests::form_tests::each_form_route_emits_only_the_refusals_its_frozen_contract_admits",
+      "file": "crates/grapt-api/src/wire/routes_dispatch.rs",
       "old": "        FormReplyApplicationError::FormInvalidAnswer(value) => {\n            json(StatusCode::BAD_REQUEST, &value)\n        }",
       "new": "        FormReplyApplicationError::FormInvalidAnswer(value) => {\n            // MUTATED: DUF10\n            json(StatusCode::CONFLICT, &value)\n        }",
       "red": "right: 400"
@@ -154,7 +154,7 @@
       "package": "grapt-api",
       "test_target": "integration",
       "test": "model_list_capacity::the_real_configured_catalog_is_carried",
-      "file": "crates/grapt-api/src/u3a/vocabulary/operations.rs",
+      "file": "crates/grapt-api/src/wire/vocabulary/operations.rs",
       "old": "    required data: BoundedVec<ModelInfoDto, MAX_MODEL_ROWS> => \"data\",\n} }\nclosed_object! { pub struct ModelDefaultResponseDto => \"inline:model-default-response\" {",
       "new": "    // MUTATED: DUF14\n    required data: BoundedVec<ModelInfoDto, MAX_CATALOG_ROWS> => \"data\",\n} }\nclosed_object! { pub struct ModelDefaultResponseDto => \"inline:model-default-response\" {",
       "red": "the measured real catalog must decode"
@@ -165,7 +165,7 @@
       "package": "grapt-api",
       "test_target": "integration",
       "test": "model_list_capacity::a_real_catalog_page_is_decodable_by_a_client_not_only_encodable",
-      "file": "crates/grapt-api/src/u3a/codec.rs",
+      "file": "crates/grapt-api/src/wire/codec.rs",
       "old": "    let decode = DecodeLimits::new(receipt.page_bytes, receipt.nested_items)\n        .map_err(|_| DtoCodecError::Limits)?;",
       "new": "    // MUTATED: DUF15\n    let decode = DecodeLimits::new(receipt.request_dto_bytes, receipt.nested_items)\n        .map_err(|_| DtoCodecError::Limits)?;",
       "red": "a client decodes the page"

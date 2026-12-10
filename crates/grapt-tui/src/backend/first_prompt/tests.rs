@@ -817,7 +817,7 @@ fn held_elsewhere() -> Result<(Client<Peer>, SessionWireId), Box<dyn std::error:
     let mut client = client()?;
     client.set_launch_preset(None);
     let held = client.create_session()?;
-    let files: Vec<grapt_api::u3a::PromptInputFileAttachmentDto> = serde_json::from_value(
+    let files: Vec<grapt_api::wire::PromptInputFileAttachmentDto> = serde_json::from_value(
         serde_json::json!([{"uri":"data:image/png;base64,AA==", "name":"held.png"}]),
     )?;
     client.peer_mut().lose_prompt_reply = true;

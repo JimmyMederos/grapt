@@ -24,7 +24,7 @@ fn page_with_legacy(
         if let Some(observation) = observation {
             value["observedUsage"] = observation.clone();
         }
-        rows.push(grapt_api::u3a::SessionMessageInfoDto::Assistant(Box::new(
+        rows.push(grapt_api::wire::SessionMessageInfoDto::Assistant(Box::new(
             serde_json::from_value(value).map_err(|error| error.to_string())?,
         )));
     }
@@ -77,7 +77,7 @@ fn inconsistent_reported_partitions_refuse_before_display() {
     for observation in [
         json!({"inputTotal":100,"cacheRead":101}),
         json!({"inputTotal":100,"inputFresh":20,"cacheRead":80,"cacheWrite":10}),
-        json!({"inputFresh":grapt_api::u3a::SafeTokenCount::MAX,"cacheRead":1,"cacheWrite":0}),
+        json!({"inputFresh":grapt_api::wire::SafeTokenCount::MAX,"cacheRead":1,"cacheWrite":0}),
     ] {
         assert!(page(&[Some(observation)]).is_err());
     }
@@ -89,8 +89,8 @@ fn session_overflow_stays_unavailable_instead_of_saturating_to_a_ratio() {
     cache.history_complete(true);
     for _ in 0..2049 {
         cache.observe(CacheUsage {
-            input: Some(grapt_api::u3a::SafeTokenCount::MAX),
-            read: Some(grapt_api::u3a::SafeTokenCount::MAX),
+            input: Some(grapt_api::wire::SafeTokenCount::MAX),
+            read: Some(grapt_api::wire::SafeTokenCount::MAX),
             ..CacheUsage::default()
         });
     }

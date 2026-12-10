@@ -10,7 +10,7 @@
 //! So this double serves the FROZEN fourteen-member vocabulary and the frozen
 //! route set, including the three members `grapt-api` has no emitter for yet
 //! (`session.created`, `session.execution.started`, `session.idle`) and the
-//! permission routes the U3a vertical does not implement. A client proved
+//! permission routes the wire vertical does not implement. A client proved
 //! against today's eleven members would acquire a hole exactly where the
 //! contract promises a value.
 //!
@@ -82,7 +82,7 @@ struct DoubleSession {
     /// The model reference this session was switched to, if any. The PAIR is
     /// kept because that is what the frozen `Model.Ref` carries.
     model: Option<(crate::wire::ModelWireId, crate::wire::ProviderWireId)>,
-    variant: Option<grapt_api::u3a::WireId<grapt_types::ModelVariantId>>,
+    variant: Option<grapt_api::wire::WireId<grapt_types::ModelVariantId>>,
     /// The session that spawned this one. A subagent's session has one.
     parent: Option<crate::wire::SessionWireId>,
     /// The execution state last reported, at its committed position.
@@ -630,7 +630,7 @@ impl ContractDouble {
                 id: crate::wire::agent_id(id).ok()?,
                 name: name.to_owned(),
                 description: description.map(str::to_owned),
-                mode: grapt_api::u3a::AgentInfoDtoMode::Primary,
+                mode: grapt_api::wire::AgentInfoDtoMode::Primary,
                 hidden,
                 source: None,
             })
@@ -756,7 +756,7 @@ impl ContractDouble {
     /// frozen union would refuse never leaves: the validation fails first, so
     /// this fault cannot serve a shape the product could not.
     fn with_unrenderable_row(
-        mut rows: Vec<grapt_api::u3a::SessionMessageInfoDto>,
+        mut rows: Vec<grapt_api::wire::SessionMessageInfoDto>,
     ) -> Result<Vec<u8>, crate::wire::WireError> {
         rows.push(crate::wire::model_switched_message("msg_000000000099")?);
         crate::wire::encode_messages(rows, Some("more"))

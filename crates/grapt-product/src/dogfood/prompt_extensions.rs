@@ -73,7 +73,7 @@ pub(crate) fn compose_prompt_extensions(
         text.push_str("]\n");
         text.push_str(uri);
     }
-    grapt_api::u3a::PromptText::try_new(text.clone())
+    grapt_api::wire::PromptText::try_new(text.clone())
         .map(|_| text)
         .map_err(|_| "prompt plus file references exceeds its text bound".to_owned())
 }

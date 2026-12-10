@@ -1,4 +1,4 @@
-use grapt_api::u3a::{SessionMessageInfoDto, TokenUsageObservationDto};
+use grapt_api::wire::{SessionMessageInfoDto, TokenUsageObservationDto};
 
 #[test]
 fn observed_counts_preserve_absence_zero_and_safe_integer_bounds() -> Result<(), String> {

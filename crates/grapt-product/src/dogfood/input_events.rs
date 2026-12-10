@@ -1,7 +1,7 @@
 //! Advisory input and selection events project exact committed aggregate rows, never request
 //! bytes or invented sequence anchors. A failed projection invalidates streams;
 //! it cannot turn a successful durable admission into a retryable write failure.
-use grapt_api::u3a::{
+use grapt_api::wire::{
     AggregateIdDto, DogfoodEvent, DurableEvent, DurableEventRef, FiniteF64, WireId,
 };
 use grapt_api::DogfoodEventHub;
@@ -210,8 +210,8 @@ fn permission_replied_data(value: &serde_json::Value) -> Result<serde_json::Valu
 
 pub(super) fn admitted_data(
     value: serde_json::Value,
-) -> Result<grapt_api::u3a::InputAdmittedData, String> {
-    use grapt_api::u3a::{InputAdmittedData, InputAdmittedMessageDto};
+) -> Result<grapt_api::wire::InputAdmittedData, String> {
+    use grapt_api::wire::{InputAdmittedData, InputAdmittedMessageDto};
     use grapt_schema::Required;
     if value
         .as_object()

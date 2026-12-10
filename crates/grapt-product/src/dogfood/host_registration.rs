@@ -1,7 +1,7 @@
 //! Resolve the exact registration and process incarnation used by host control.
 use std::path::Path;
 
-use grapt_api::u3a::{HostServiceIdentityDto, SessionPromptApplicationError};
+use grapt_api::wire::{HostServiceIdentityDto, SessionPromptApplicationError};
 use grapt_service::{
     FileRegistrationStore, LockAttemptPolicy, RegistrationRecord, RegistrationStore,
 };

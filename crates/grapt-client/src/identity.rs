@@ -5,7 +5,7 @@
 //! contract, the transport and the preset state read identities from here, and
 //! the `wire` module re-exports them under the paths clients already use.
 
-use grapt_api::u3a::{DtoCodecError, WireId};
+use grapt_api::wire::{DtoCodecError, WireId};
 use thiserror::Error;
 
 /// The session identity this client uses everywhere.

@@ -155,7 +155,7 @@
     "",
     "AN ATTENDED RUN REFUTED THAT, and the product was right. The settled row",
     "read `durable failed` while the `saw` row was present, because after any",
-    "reconciliation the terminal comes from the DURABLE re-list, and the U3a",
+    "reconciliation the terminal comes from the DURABLE re-list, and the wire",
     "contract cannot say `interrupted`: `SessionMessageAssistantDtoFinish` has",
     "stop / length / tool-calls / content-filter / error / unknown and no",
     "interrupted member, and the assistant DTO carries no interrupted flag. So",

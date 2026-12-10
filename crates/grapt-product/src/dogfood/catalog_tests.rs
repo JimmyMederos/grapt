@@ -176,15 +176,15 @@ fn retained_catalogs_fold_real_sources_and_never_hide_corruption_as_empty() {
     let location =
         json!({"directory":project_text,"project":{"id":"prj_catalog","directory":project_text}});
     for result in [
-        serde_json::from_value::<grapt_api::u3a::CommandListResponseDto>(
+        serde_json::from_value::<grapt_api::wire::CommandListResponseDto>(
             json!({"location":location,"data":commands}),
         )
         .map(|_| ()),
-        serde_json::from_value::<grapt_api::u3a::SkillListResponseDto>(
+        serde_json::from_value::<grapt_api::wire::SkillListResponseDto>(
             json!({"location":location,"data":skills}),
         )
         .map(|_| ()),
-        serde_json::from_value::<grapt_api::u3a::ReferenceListResponseDto>(
+        serde_json::from_value::<grapt_api::wire::ReferenceListResponseDto>(
             json!({"location":location,"data":references}),
         )
         .map(|_| ()),
@@ -288,7 +288,7 @@ fn file_skills_join_commands_with_standard_invocation_flags_and_provenance(
     assert!(rows
         .iter()
         .any(|row| row["name"] == "collision" && row["template"] == "custom"));
-    serde_json::from_value::<grapt_api::u3a::CommandInfoDto>(command::strip_source(
+    serde_json::from_value::<grapt_api::wire::CommandInfoDto>(command::strip_source(
         release.clone(),
     ))?;
     let loaded = skills(&sources, &directory).map_err(|error| error.to_string())?;
@@ -306,7 +306,7 @@ fn file_skills_join_commands_with_standard_invocation_flags_and_provenance(
         .iter()
         .any(|warning| warning.contains("https://other.invalid")));
     for skill in &loaded {
-        serde_json::from_value::<grapt_api::u3a::SkillInfoDto>(skill.clone())?;
+        serde_json::from_value::<grapt_api::wire::SkillInfoDto>(skill.clone())?;
     }
     assert!(offered(&loaded)
         .iter()

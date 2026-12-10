@@ -285,8 +285,8 @@ impl Credential {
             (Some(setup), None, SecretInput::VertexAdc) => grapt_login::key::verify_vertex_adc(
                 base, &setup.model, vertex_protocol, setup.listing,
             ).await.map_err(|_| crate::dogfood::support::static_dto(serde_json::json!({
-                "_tag":"InvalidRequestError", "kind":grapt_api::u3a::INTEGRATION_GOOGLE_ADC_KIND,
-                "message":grapt_api::u3a::INTEGRATION_GOOGLE_ADC_MESSAGE,
+                "_tag":"InvalidRequestError", "kind":grapt_api::wire::INTEGRATION_GOOGLE_ADC_KIND,
+                "message":grapt_api::wire::INTEGRATION_GOOGLE_ADC_MESSAGE,
             })))?,
             (Some(setup), None, SecretInput::Vertex(key)) => grapt_login::key::verify_vertex(
                 base,
@@ -636,26 +636,26 @@ impl ConnectionSetup {
 fn verification_failed(id: &str, error: grapt_login::key::KeyError) -> InvalidRequestErrorDto {
     if matches!(error, grapt_login::key::KeyError::AzureCredentials) {
         return crate::dogfood::support::static_dto(serde_json::json!({
-            "_tag":"InvalidRequestError", "kind":grapt_api::u3a::INTEGRATION_AZURE_CREDENTIALS_KIND,
-            "message":grapt_api::u3a::INTEGRATION_AZURE_CREDENTIALS_MESSAGE,
+            "_tag":"InvalidRequestError", "kind":grapt_api::wire::INTEGRATION_AZURE_CREDENTIALS_KIND,
+            "message":grapt_api::wire::INTEGRATION_AZURE_CREDENTIALS_MESSAGE,
         }));
     }
     if matches!(error, grapt_login::key::KeyError::AwsProfileConfiguration) {
         return crate::dogfood::support::static_dto(serde_json::json!({
-            "_tag":"InvalidRequestError", "kind":grapt_api::u3a::INTEGRATION_AWS_PROFILE_KIND,
-            "message":grapt_api::u3a::INTEGRATION_AWS_PROFILE_MESSAGE,
+            "_tag":"InvalidRequestError", "kind":grapt_api::wire::INTEGRATION_AWS_PROFILE_KIND,
+            "message":grapt_api::wire::INTEGRATION_AWS_PROFILE_MESSAGE,
         }));
     }
     if matches!(error, grapt_login::key::KeyError::AwsCredentials) {
         return crate::dogfood::support::static_dto(serde_json::json!({
-            "_tag":"InvalidRequestError", "kind":grapt_api::u3a::INTEGRATION_AWS_CREDENTIALS_KIND,
-            "message":grapt_api::u3a::INTEGRATION_AWS_CREDENTIALS_MESSAGE,
+            "_tag":"InvalidRequestError", "kind":grapt_api::wire::INTEGRATION_AWS_CREDENTIALS_KIND,
+            "message":grapt_api::wire::INTEGRATION_AWS_CREDENTIALS_MESSAGE,
         }));
     }
     if matches!(error, grapt_login::key::KeyError::Refused) {
         return crate::dogfood::support::static_dto(serde_json::json!({
             "_tag":"InvalidRequestError",
-            "kind":grapt_api::u3a::INTEGRATION_KEY_REJECTED_KIND,
+            "kind":grapt_api::wire::INTEGRATION_KEY_REJECTED_KIND,
             "message":"the provider rejected this key",
         }));
     }

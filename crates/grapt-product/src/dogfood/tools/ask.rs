@@ -269,7 +269,7 @@ impl LiveQuestion {
             pending: false,
         };
         let fields = args.fields();
-        serde_json::from_value::<grapt_api::u3a::FormFieldsDto>(fields.clone())
+        serde_json::from_value::<grapt_api::wire::FormFieldsDto>(fields.clone())
             .map_err(QuestionError::FieldEncoding)?;
         if let Some(error) = grapt_store::form::answer::validate_fields(&fields) {
             return Err(QuestionError::Fields(error));
@@ -494,7 +494,7 @@ mod reader_tests {
         let mut live = LiveQuestion::create(producer, &session, &args, &call)?;
         assert!(matches!(
             crate::dogfood::form::state(&app, session.clone(), live.id.clone()).await,
-            Err(grapt_api::u3a::FormLookupApplicationError::Unavailable)
+            Err(grapt_api::wire::FormLookupApplicationError::Unavailable)
         ));
         let answer = json!({"choice":"first"});
         let request = crate::dogfood::decode(json!({"answer":answer}))?;
