@@ -120,6 +120,8 @@ enum SessionTurnBodyEndpoint {
     Reconcile,
     UndoPreview,
     Undo,
+    RedoPreview,
+    Redo,
     Shell,
     Compact,
 }
@@ -234,6 +236,8 @@ fn group_endpoint(endpoint: Endpoint) -> GroupedEndpoint {
         E::SessionReconcile => G::SessionTurnBody(Stb::Reconcile),
         E::SessionUndoPreview => G::SessionTurnBody(Stb::UndoPreview),
         E::SessionUndo => G::SessionTurnBody(Stb::Undo),
+        E::SessionRedoPreview => G::SessionTurnBody(Stb::RedoPreview),
+        E::SessionRedo => G::SessionTurnBody(Stb::Redo),
         E::SessionShell => G::SessionTurnBody(Stb::Shell),
         E::SessionCompact => G::SessionTurnBody(Stb::Compact),
         E::PermissionList => G::Permission(Pm::PermissionList),
@@ -732,6 +736,14 @@ async fn decode_session_turn_body(
             request: body::<wire::SessionUndoPreviewRequestDto>(request).await?,
         }),
         SessionTurnBodyEndpoint::Undo => Ok(ApplicationRequest::SessionUndo {
+            session_id,
+            request: body::<wire::SessionUndoRequestDto>(request).await?,
+        }),
+        SessionTurnBodyEndpoint::RedoPreview => Ok(ApplicationRequest::SessionRedoPreview {
+            session_id,
+            request: body::<wire::SessionUndoPreviewRequestDto>(request).await?,
+        }),
+        SessionTurnBodyEndpoint::Redo => Ok(ApplicationRequest::SessionRedo {
             session_id,
             request: body::<wire::SessionUndoRequestDto>(request).await?,
         }),

@@ -193,7 +193,7 @@ fn status_advice(status: u16) -> &'static str {
 pub enum ClientError {
     #[error("Rewind outcome unknown. Reopen the affected session before sending or rewinding.")]
     RewindUnconfirmed,
-    #[error("File undo has an unconfirmed outcome. Use /undo apply to reconcile before sending another prompt.")]
+    #[error("A file undo or redo has an unconfirmed outcome. Repeat its /undo apply or /redo apply to reconcile before sending another prompt.")]
     UndoUnconfirmed,
     #[error("{0}")]
     Transport(#[from] TransportError),
@@ -297,6 +297,8 @@ struct UndoState {
     uncertain: Option<SessionWireId>,
     review_open: bool,
     preview: Option<crate::wire::UndoSelection>,
+    /// Whether the preview is an undo or a redo.
+    direction: undo::Direction,
 }
 
 /// The controller.
@@ -970,6 +972,7 @@ mod presets;
 mod status;
 
 mod rewind;
+pub use rewind::ShownPrompt;
 mod sandbox_worktree_config;
 mod undo;
 

@@ -158,6 +158,8 @@ dogfood_endpoints! {
     SessionRewind => Post "/api/session/{sessionID}/rewind",
     SessionUndoPreview => Post "/api/session/{sessionID}/undo/preview",
     SessionUndo => Post "/api/session/{sessionID}/undo",
+    SessionRedoPreview => Post "/api/session/{sessionID}/redo/preview",
+    SessionRedo => Post "/api/session/{sessionID}/redo",
     SessionShell => Post "/api/session/{sessionID}/shell",
     SessionReconcile => Post "/api/session/{sessionID}/reconcile",
     PermissionList => Get "/api/permission/request",

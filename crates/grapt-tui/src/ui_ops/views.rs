@@ -49,7 +49,11 @@ pub fn select_view(
     ui.model = None;
     if matches!(
         ui.modal,
-        Some(crate::ui::ActiveModal::Models(_)) | Some(crate::ui::ActiveModal::Sessions(_))
+        Some(
+            crate::ui::ActiveModal::Models(_)
+                | crate::ui::ActiveModal::Sessions(_)
+                | crate::ui::ActiveModal::Checkpoints(_)
+        )
     ) {
         ui.modal = None;
     }

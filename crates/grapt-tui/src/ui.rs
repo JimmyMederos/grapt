@@ -58,6 +58,9 @@ pub struct Ui {
     pub status: String,
     /// A shortcut asked the frame loop to hand the draft to `$VISUAL`.
     pub editor_requested: bool,
+    /// What to say once a checkpoint's rewind reopens its prompt; any other
+    /// settlement drops it.
+    pub checkpoint_next: Option<&'static str>,
     pub directory: Option<String>,
     pub repository_status: Option<String>,
     pub command_notice: Option<String>,
@@ -207,6 +210,7 @@ impl Ui {
             heartbeat: String::new(),
             status: "Connecting…".into(),
             editor_requested: false,
+            checkpoint_next: None,
             directory: None,
             repository_status: None,
             command_notice: None,
@@ -435,6 +439,8 @@ impl Ui {
                 | ActiveModal::Models(_),
             )
             | None => false,
+            // Its choice changes the conversation, so nothing displaces it.
+            Some(ActiveModal::Checkpoints(_)) => true,
         }
     }
 
@@ -523,6 +529,11 @@ impl Ui {
             // receipt at or below it is stale and never resurfaces.
             self.receipts_seen = self.receipt_seq;
         }
+        if let Some(next) = self.checkpoint_next.take() {
+            if done.effect == crate::backend::commands::Effect::Reopened {
+                self.status = next.into();
+            }
+        }
     }
 
     /// A roster refresh opens the picker only when no other modal owns the
@@ -583,7 +594,12 @@ impl Ui {
             self.clipboard.reset();
             if matches!(
                 self.modal,
-                Some(ActiveModal::Agents(_) | ActiveModal::Command { .. } | ActiveModal::Grants(_))
+                Some(
+                    ActiveModal::Agents(_)
+                        | ActiveModal::Command { .. }
+                        | ActiveModal::Grants(_)
+                        | ActiveModal::Checkpoints(_)
+                )
             ) {
                 self.modal = None;
             }
@@ -975,6 +991,8 @@ impl Ui {
             pane.draw(frame, center(area, 94, 90), p);
         } else if let Some(ActiveModal::Agents(picker)) = &mut self.modal {
             picker.draw(frame, center(area, 80, 80), p);
+        } else if let Some(ActiveModal::Checkpoints(picker)) = &mut self.modal {
+            picker.draw(frame, center(area, 90, 80), p);
         } else if let Some(ActiveModal::Models(picker)) = &mut self.modal {
             picker.draw(frame, center(area, 90, 80), self.model.as_ref(), p);
         } else if let Some(ActiveModal::Sessions(picker)) = &mut self.modal {
@@ -1027,6 +1045,8 @@ pub enum ActiveModal {
         mcp: Option<bool>,
     },
     Agents(crate::agents::Picker),
+    /// Earlier prompts of the selected Session, to rewind or undo to.
+    Checkpoints(crate::checkpoints::Picker),
     Models(crate::models::Picker),
     Sessions(crate::sessions::Picker),
 }
@@ -1042,6 +1062,7 @@ impl ActiveModal {
             | Self::Usage(_)
             | Self::Command { .. }
             | Self::Agents(_)
+            | Self::Checkpoints(_)
             | Self::Models(_) => None,
         }
     }
@@ -1070,8 +1091,11 @@ impl Ui {
             Action::SessionSlot(slot) if self.session_pins.slot(slot).is_none() => {
                 Some("Pin a session to fill this slot")
             }
-            Action::Models | Action::Agents if self.pending.is_some() => {
+            Action::Models | Action::Agents | Action::Checkpoints if self.pending.is_some() => {
                 Some("Wait for the submitted prompt")
+            }
+            Action::Checkpoints if self.recall.selected().is_none() => {
+                Some("Open a session to choose a checkpoint")
             }
             Action::Models | Action::Agents if !self.launch.readiness.attached() => {
                 Some("Wait for session setup")

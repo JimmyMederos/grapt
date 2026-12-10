@@ -9,7 +9,7 @@ mod owner;
 mod provider;
 mod receipts;
 
-pub(in crate::dogfood) use owner::{RestoreFailure, Workspace};
+pub(in crate::dogfood) use owner::{Direction, RestoreFailure, Workspace};
 
 use super::super::mcp_call::EffectFailure;
 use super::patch;

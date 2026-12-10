@@ -90,6 +90,9 @@ pub enum Operation {
     SessionRewind,
     SessionUndoPreview,
     SessionUndo,
+    /// Re-applying the most recent file undo: preview, then commit.
+    SessionRedoPreview,
+    SessionRedo,
     /// `v2.session.shell` — the composer's `!command` shell run.
     SessionShell,
     /// Native read-only compatibility preview and explicit user-consent creation.
@@ -248,6 +251,8 @@ impl Operation {
         Operation::SessionRewind,
         Operation::SessionUndoPreview,
         Operation::SessionUndo,
+        Operation::SessionRedoPreview,
+        Operation::SessionRedo,
         Operation::SessionShell,
         Operation::SessionSandboxWorktreeConfigGet,
         Operation::SessionSandboxWorktreeConfigCreate,
@@ -337,6 +342,8 @@ impl Operation {
             Operation::SessionRewind => "grapt.session.rewind",
             Operation::SessionUndoPreview => "grapt.session.undo.preview",
             Operation::SessionUndo => "grapt.session.undo",
+            Operation::SessionRedoPreview => "grapt.session.redo.preview",
+            Operation::SessionRedo => "grapt.session.redo",
             Operation::SessionShell => "v2.session.shell",
             Operation::SessionSandboxWorktreeConfigGet => {
                 "grapt.session.sandbox.worktreeConfig.get"
@@ -434,6 +441,8 @@ impl Operation {
             Operation::SessionRewind => "/api/session/{sessionID}/rewind",
             Operation::SessionUndoPreview => "/api/session/{sessionID}/undo/preview",
             Operation::SessionUndo => "/api/session/{sessionID}/undo",
+            Operation::SessionRedoPreview => "/api/session/{sessionID}/redo/preview",
+            Operation::SessionRedo => "/api/session/{sessionID}/redo",
             Operation::SessionShell => "/api/session/{sessionID}/shell",
             Operation::SessionSandboxWorktreeConfigGet
             | Operation::SessionSandboxWorktreeConfigCreate => {
@@ -550,6 +559,8 @@ impl Operation {
             | Operation::SessionRewind
             | Operation::SessionUndoPreview
             | Operation::SessionUndo
+            | Operation::SessionRedoPreview
+            | Operation::SessionRedo
             | Operation::SessionShell
             | Operation::SessionSandboxWorktreeConfigCreate
             | Operation::SessionReconcile

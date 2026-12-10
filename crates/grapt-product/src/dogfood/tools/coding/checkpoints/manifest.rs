@@ -222,6 +222,21 @@ pub(super) fn save(
         .ok_or(FileUndoError::InvalidSavedIdentity)
 }
 
+/// The redo target of an undo target: the same files and origin, with each
+/// file's before- and after-image swapped.
+pub(super) fn inverse(undo: Manifest) -> Result<Manifest, FileUndoError> {
+    let after = undo
+        .expected
+        .ok_or(FileUndoError::MissingUndoPreconditions)?;
+    Ok(Manifest {
+        root: undo.root,
+        input: undo.input,
+        origin: undo.origin,
+        files: after,
+        expected: Some(undo.files),
+    })
+}
+
 pub(super) fn encoded(manifest: &Manifest) -> Result<Vec<u8>, FileUndoError> {
     let bytes = serde_json::to_vec(
         &json!({"version":1,"root":manifest.root,"input":manifest.input.as_str(),

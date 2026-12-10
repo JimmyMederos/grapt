@@ -7,7 +7,8 @@ pub fn context(ui: &Ui) -> Context {
     }
     if let Some(modal) = &ui.modal {
         return match modal {
-            ActiveModal::Settings(_) => Context::Exclusive,
+            // The chooser owns every key: its letters pick and confirm.
+            ActiveModal::Settings(_) | ActiveModal::Checkpoints(_) => Context::Exclusive,
             ActiveModal::Palette(_) => Context::Palette,
             ActiveModal::Grants(_) => Context::Grants,
             ActiveModal::Models(_) => Context::Models,

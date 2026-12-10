@@ -193,15 +193,21 @@ pub(in crate::dogfood) enum FileUndoError {
     UndoExpiryOverflow,
     #[error("restore journal refusal has invalid state")]
     JournalRefusalNotTerminal,
-    #[error("This turn’s patch files were already restored. Conversation history is unchanged.")]
+    #[error("This turn’s patch files were already restored; use /redo to re-apply the undone edits. Conversation history is unchanged.")]
     AlreadyApplied,
-    #[error("File undo has uncertain partial effects; inspect the files. The journal prevents this operation from applying again.")]
+    #[error("There is no applied file undo to redo for the latest edited turn. Run /undo first. Nothing changed.")]
+    NothingToRedo,
+    #[error(
+        "The undone edits were already re-applied; run /undo to undo them again. Nothing changed."
+    )]
+    RedoAlreadyApplied,
+    #[error("This turn reached its bound of 128 file undo and redo attempts; no further file restore will run for it.")]
+    RestoreCycleBound,
+    #[error("A file undo or redo of this turn has uncertain partial effects; inspect the files. Its journal prevents any further undo or redo of this turn.")]
     Quarantined,
-    #[error("This file undo was refused; no new restore will run for the same target.")]
-    PreviouslyRefusedOrAmbiguous,
     #[error("undo target has no post-patch preconditions")]
     MissingUndoPreconditions,
-    #[error("files changed after the undo preview")]
+    #[error("files changed after the reviewed preview; nothing more was written")]
     FilesChangedSincePreview,
     #[error("checkpoint before-image hash differs from its receipt")]
     BeforeImageMismatch,

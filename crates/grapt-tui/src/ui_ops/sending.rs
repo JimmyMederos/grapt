@@ -117,6 +117,23 @@ pub fn submission(
     dirty
 }
 
+/// Run a checkpoint chooser's rewind, as `enter` runs a typed command; its
+/// draft stays in place until the command settles. False when not sent.
+pub fn checkpoint(ui: &mut Ui, backend: &Backend, rewind: crate::checkpoints::Rewind) -> bool {
+    let text = rewind.text.clone();
+    match send_tracked(backend, Command::Checkpoint(rewind)) {
+        Ok(_) => {
+            ui.pending = Some(text);
+            ui.status = "Running command; draft kept until it completes".into();
+            true
+        }
+        Err(error) => {
+            ui.status = error.to_string();
+            false
+        }
+    }
+}
+
 /// Sends the next queued text once the previous submission is confirmed.
 /// None is sent while a quit waits: it resumes only if the quit is refused.
 pub fn advance(ui: &mut Ui, backend: &Backend) -> bool {

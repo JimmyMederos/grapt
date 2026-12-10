@@ -1,6 +1,49 @@
-//! Native file undo keeps the exact preview across uncertain transport replies.
+//! Native file undo and redo keep the exact preview across uncertain
+//! transport replies. Redo re-applies what the most recent undo restored,
+//! through the same review, apply and reconcile steps.
 use super::prepared::{Accepted, Done, PreparedCall, Restore, Route, SelectionStamp, Step};
 use super::*;
+
+/// Which way a file restore goes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Direction {
+    /// Back to the files before the last turn's edits.
+    #[default]
+    Undo,
+    /// Forward again, to the files the last undo replaced.
+    Redo,
+}
+
+impl Direction {
+    fn preview(self) -> Operation {
+        match self {
+            Self::Undo => Operation::SessionUndoPreview,
+            Self::Redo => Operation::SessionRedoPreview,
+        }
+    }
+
+    fn apply(self) -> Operation {
+        match self {
+            Self::Undo => Operation::SessionUndo,
+            Self::Redo => Operation::SessionRedo,
+        }
+    }
+
+    /// The slash command that reviews it.
+    fn command(self) -> &'static str {
+        match self {
+            Self::Undo => "/undo",
+            Self::Redo => "/redo",
+        }
+    }
+
+    fn noun(self) -> &'static str {
+        match self {
+            Self::Undo => "File undo",
+            Self::Redo => "File redo",
+        }
+    }
+}
 
 impl<C: Connection> Client<C> {
     pub fn visible_file_undo(&self) -> Option<&crate::wire::UndoSelection> {
@@ -12,6 +55,16 @@ impl<C: Connection> Client<C> {
     /// Build `/undo`: the preview of the files the last turn changed.
     /// Nothing is reviewed until the preview is answered.
     pub fn prepare_file_undo(&mut self) -> Result<PreparedCall, ClientError> {
+        self.prepare_file_restore(Direction::Undo)
+    }
+
+    /// Build `/redo`: the preview of the files the most recent undo
+    /// replaced. Nothing is reviewed until the preview is answered.
+    pub fn prepare_file_redo(&mut self) -> Result<PreparedCall, ClientError> {
+        self.prepare_file_restore(Direction::Redo)
+    }
+
+    fn prepare_file_restore(&mut self, direction: Direction) -> Result<PreparedCall, ClientError> {
         if self.undo.uncertain.is_some() {
             return Err(ClientError::UndoUnconfirmed);
         }
@@ -24,28 +77,33 @@ impl<C: Connection> Client<C> {
         }
         let route = Route {
             body: Some(b"{}".to_vec()),
-            ..Route::new(Operation::SessionUndoPreview, Some(&session))
+            ..Route::new(direction.preview(), Some(&session))
         };
         let stamp = self.selection_stamp;
-        self.prepare_call(Step::UndoPreview(session.clone(), stamp), route)
+        self.prepare_call(Step::UndoPreview(session.clone(), stamp, direction), route)
     }
 
     /// Install the preview for review, while its Session is still selected.
     pub(super) fn accept_undo_preview(
         &mut self,
-        (session, stamp): (SessionWireId, SelectionStamp),
+        (session, stamp, direction): (SessionWireId, SelectionStamp, Direction),
         answer: Result<Vec<u8>, ClientError>,
     ) -> Result<Accepted, ClientError> {
         let bytes = answer?;
-        self.still_selected(
-            stamp,
-            "The selection changed before its file undo was read; run /undo again.",
-        )?;
+        let moved = match direction {
+            Direction::Undo => {
+                "The selection changed before its file undo was read; run /undo again."
+            }
+            Direction::Redo => {
+                "The selection changed before its file redo was read; run /redo again."
+            }
+        };
+        self.still_selected(stamp, moved)?;
         let selected = crate::wire::decode_undo_preview(&bytes)?;
         if selected.session != session {
             return Err(ClientError::Body {
-                operation: Operation::SessionUndoPreview.operation_id(),
-                reason: "file undo preview names another Session".into(),
+                operation: direction.preview().operation_id(),
+                reason: "file restore preview names another Session".into(),
             });
         }
         let coverage = if selected.incomplete_patches > 0 {
@@ -53,27 +111,66 @@ impl<C: Connection> Client<C> {
         } else {
             String::new()
         };
-        let summary = format!("File undo: {} writes, {} deletes. {}.{} Use /undo apply to restore these files. Conversation stays unchanged.", selected.writes, selected.deletes, selected.paths.join(", "), coverage);
+        let next = match direction {
+            Direction::Undo => "Use /undo apply to restore these files; /redo can re-apply them after.",
+            Direction::Redo => "Use /redo apply to re-apply the undone edits; it refuses if any of these files changed since the undo.",
+        };
+        let note = selected
+            .note
+            .as_ref()
+            .map(|note| format!(" {note}"))
+            .unwrap_or_default();
+        let summary = format!(
+            "{}: {} writes, {} deletes. {}.{coverage}{note} {next} Conversation stays unchanged.",
+            direction.noun(),
+            selected.writes,
+            selected.deletes,
+            selected.paths.join(", "),
+        );
         self.undo.preview = Some(selected);
+        self.undo.direction = direction;
         self.undo.review_open = true;
         Ok(Accepted::Done(Done::Reported(summary)))
     }
 
     /// Build `/undo apply` for the reviewed preview of the selected Session.
     pub fn prepare_apply_file_undo(&mut self) -> Result<PreparedCall, ClientError> {
-        let selected = self
-            .undo
-            .preview
-            .as_ref()
-            .ok_or_else(|| ClientError::Body {
-                operation: Operation::SessionUndo.operation_id(),
-                reason: "Use /undo to review the files first.".into(),
-            })?;
+        self.prepare_apply_file_restore(Direction::Undo)
+    }
+
+    /// Build `/redo apply` for the reviewed redo preview of the selected
+    /// Session.
+    pub fn prepare_apply_file_redo(&mut self) -> Result<PreparedCall, ClientError> {
+        self.prepare_apply_file_restore(Direction::Redo)
+    }
+
+    fn prepare_apply_file_restore(
+        &mut self,
+        direction: Direction,
+    ) -> Result<PreparedCall, ClientError> {
+        let refused = |reason: String| ClientError::Body {
+            operation: direction.apply().operation_id(),
+            reason,
+        };
+        let selected = self.undo.preview.as_ref().ok_or_else(|| {
+            refused(format!(
+                "Use {} to review the files first.",
+                direction.command()
+            ))
+        })?;
+        // A reviewed undo is never applied as a redo, nor the reverse.
+        if self.undo.direction != direction {
+            return Err(refused(format!(
+                "The reviewed files are for {}; use {} apply, or run {} to review again.",
+                self.undo.direction.command(),
+                self.undo.direction.command(),
+                direction.command()
+            )));
+        }
         if self.selected.as_ref() != Some(&selected.session) {
-            return Err(ClientError::Body {
-                operation: Operation::SessionUndo.operation_id(),
-                reason: "Select the Session whose file undo you reviewed.".into(),
-            });
+            return Err(refused(
+                "Select the Session whose file restore you reviewed.".into(),
+            ));
         }
         if self.pending.contains_key(&selected.session) {
             return Err(ClientError::Unconfirmed);
@@ -83,6 +180,7 @@ impl<C: Connection> Client<C> {
             session: selected.session.clone(),
             stamp: self.selection_stamp,
             retried: false,
+            direction,
         };
         self.restore_step(restore)
     }
@@ -136,7 +234,7 @@ impl<C: Connection> Client<C> {
         let session = restore.session.clone();
         let route = Route {
             body: Some(restore.body.clone()),
-            ..Route::new(Operation::SessionUndo, Some(&session))
+            ..Route::new(restore.direction.apply(), Some(&session))
         };
         self.prepare_call(Step::Undo(Box::new(restore)), route)
     }

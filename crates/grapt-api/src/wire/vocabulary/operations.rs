@@ -349,6 +349,7 @@ closed_object! { named pub struct SessionUndoSelectionDto => "inline:session-und
     required writes: NonNegativeU64 => "writes",
     required deletes: NonNegativeU64 => "deletes",
     required bytes: NonNegativeU64 => "bytes",
+    optional note: DtoString => "note",
 } }
 closed_object! { pub struct SessionUndoPreviewResponseDto => "inline:session-undo-preview-response" {
     required data: SessionUndoSelectionDto => "data",

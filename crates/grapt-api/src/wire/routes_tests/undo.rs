@@ -19,6 +19,16 @@ async fn pu_file_undo_requires_authentication_and_closed_exact_target_bodies() {
             "/api/session/ses_undo/undo",
             r#"{"inputID":"msg_selected","target":"checkpoint"}"#,
         ),
+        (
+            Endpoint::SessionRedoPreview,
+            "/api/session/ses_undo/redo/preview",
+            "{}",
+        ),
+        (
+            Endpoint::SessionRedo,
+            "/api/session/ses_undo/redo",
+            r#"{"inputID":"msg_selected","target":"checkpoint"}"#,
+        ),
     ] {
         let state = Arc::new(RouteState {
             application: ApplicationBinding::Fixed(never_application()),

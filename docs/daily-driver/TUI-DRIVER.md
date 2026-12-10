@@ -110,6 +110,34 @@ A bare `!` runs nothing. One `!command` runs at a time, never during a turn, and
 never with attached images; a refused draft is kept. Use `!!text` to send a
 message that starts with `!`.
 
+## Checkpoints, undo and redo
+
+`/checkpoints`, a bare `/rewind`, or the palette's checkpoint action lists the
+Session's earlier prompts, newest first. Choose one with Enter, then:
+
+- `r` rewinds the conversation to before it, after a confirmation. The prompt
+  reopens in the composer, and it and every later prompt are removed with their
+  replies. Files stay unchanged. `/rewind <n>` does the same without the list.
+- `f` previews the file undo. Nothing changes until `/undo apply`.
+- `b` rewinds as `r` does, then asks you to run `/undo` for the files.
+
+`Esc` steps back at every stage and leaves without changing anything. A rewind
+cuts only the prompt its row showed: if the Session's history no longer has
+that prompt at that position, nothing is cut, and the list can be opened again.
+File undo always targets the latest turn that edited files, whichever prompt
+you choose.
+
+`/undo` previews restoring the files the latest edited turn changed, and
+`/undo apply` restores them. `/redo` previews re-applying those edits, and
+`/redo apply` writes them back exactly as the turn left them. Redo refuses if
+any of those files changed after the undo; once they match again, the same
+redo applies. It also refuses after a newer edit. Both refuse in plan mode,
+which is read-only, and both wait while a turn or `!command` runs. Undo and
+redo can alternate for the same turn, and the conversation is never changed by
+either. Repeating an apply after a lost reply returns that apply's result and
+writes nothing more. If an undo or redo leaves uncertain partial changes,
+neither runs again for that turn; inspect the files.
+
 ## Cache usage
 
 The transcript footer shows `cache read` for the latest assistant usage and

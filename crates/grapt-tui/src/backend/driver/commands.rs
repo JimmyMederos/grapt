@@ -89,6 +89,12 @@ impl Driver<'_> {
                 self.submit_text(id, text, literal_startup);
                 return;
             }
+            Command::Checkpoint(rewind) => {
+                self.submissions.shown = Some(rewind.shown);
+                self.submit_text(id, rewind.text, false);
+                self.submissions.shown = None;
+                return;
+            }
             Command::Retry(text) => {
                 self.retry_prompt(id, text);
                 return;

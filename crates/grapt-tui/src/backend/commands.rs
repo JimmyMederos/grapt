@@ -336,6 +336,7 @@ enum Parsed {
     Reconcile,
     Rename,
     Undo,
+    Redo,
     Rewind,
     Fork,
     Side,
@@ -357,6 +358,7 @@ fn parse(text: &str) -> Option<Parsed> {
         _ if argument(text, "/plugin").is_some() => Parsed::Plugin,
         _ if argument(text, "/rename").is_some() => Parsed::Rename,
         _ if argument(text, "/undo").is_some() => Parsed::Undo,
+        _ if argument(text, "/redo").is_some() => Parsed::Redo,
         _ if argument(text, "/rewind").is_some() => Parsed::Rewind,
         _ if argument(text, "/fork").is_some() => Parsed::Fork,
         _ if argument(text, "/side").is_some() => Parsed::Side,
@@ -495,6 +497,7 @@ fn dispatch_normalized<C: Connection>(
         Parsed::Compact => session::compact(text, &mut done),
         Parsed::Rename => session::rename(text, &mut done),
         Parsed::Undo => session::file_undo(command, &mut done),
+        Parsed::Redo => session::file_redo(command, &mut done),
         Parsed::Side => side_question(client, text, &mut done),
         Parsed::Worktree => worktree::execute(
             client,
@@ -812,7 +815,9 @@ Sandbox preview expires on session change or any create attempt; opening/closing
 /rename <title> — rename the selected session
 /export [markdown|json] [path] — save complete selected history to a new file
 /undo — review patch files; /undo apply restores the reviewed files
-/rewind [n] — reopen an earlier prompt for editing; files stay unchanged
+/redo — review re-applying the last undo; /redo apply restores the undone edits
+/rewind <n> — reopen the nth most recent prompt for editing; files stay unchanged
+/rewind or /checkpoints — choose an earlier prompt to rewind to, or review its file undo
 /fork [n] — branch here, or before an earlier prompt and edit its copy
 /side <question> — ask from this conversation without saving a turn
 /worktree create <destination> [--copy <JSON array>] — detached checkout; explicit setup copies only

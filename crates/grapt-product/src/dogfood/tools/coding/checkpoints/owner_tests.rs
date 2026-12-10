@@ -73,12 +73,13 @@ fn pu_native_restore_authority_matches_the_exact_operation_and_capability_once()
         incomplete_patches: 0,
     };
     let workspace = Workspace::open(&service, &project, artifacts, clock, ids)?;
+    let operation = Workspace::operation(Direction::Undo, &selected.target, 0)?;
     let plan = workspace
         .product
-        .plan_restore(workspace.request(&selected)?)?;
+        .plan_restore(workspace.request(&operation, &selected.target)?)?;
     let another_plan = workspace
         .product
-        .plan_restore(workspace.request(&selected)?)?;
+        .plan_restore(workspace.request(&operation, &selected.target)?)?;
     assert_ne!(
         plan.required_capability(),
         another_plan.required_capability()

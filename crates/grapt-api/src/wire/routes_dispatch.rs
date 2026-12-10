@@ -142,6 +142,8 @@ pub(super) async fn execute_application(
         | R::SessionReconcile { .. }
         | R::SessionUndoPreview { .. }
         | R::SessionUndo { .. }
+        | R::SessionRedoPreview { .. }
+        | R::SessionRedo { .. }
         | R::SessionShell { .. }
         | R::SessionCompact { .. } => d.history(request).await,
         R::SandboxGrantList(_)
@@ -805,6 +807,26 @@ async fn execute_session_history(
         } => json_or(
             application
                 .session_undo(principal, session_id, request)
+                .await,
+            StatusCode::OK,
+            session_undo_error_response,
+        ),
+        ApplicationRequest::SessionRedoPreview {
+            session_id,
+            request,
+        } => json_or(
+            application
+                .session_redo_preview(principal, session_id, request)
+                .await,
+            StatusCode::OK,
+            session_undo_error_response,
+        ),
+        ApplicationRequest::SessionRedo {
+            session_id,
+            request,
+        } => json_or(
+            application
+                .session_redo(principal, session_id, request)
                 .await,
             StatusCode::OK,
             session_undo_error_response,

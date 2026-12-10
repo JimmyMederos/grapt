@@ -19,6 +19,7 @@ impl Pages {
             command,
             Command::Browse(_)
                 | Command::Submit(_)
+                | Command::Checkpoint(_)
                 | Command::SubmitImages(_)
                 | Command::StartupPrompt(_)
                 | Command::Retry(_)

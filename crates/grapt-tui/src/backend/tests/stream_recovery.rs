@@ -355,7 +355,7 @@ fn a_rewind_reload_waits_for_its_fresh_stream_to_prove_itself() -> Result {
         std::thread::sleep(Duration::from_millis(2));
     }
     client.pump()?;
-    let preview = client.prepare_rewind(1)?;
+    let preview = client.prepare_rewind(1, None)?;
     let answer = client.peer_mut().call(&preview.request);
     let Accepted::Next(cut) = client.accept(preview, answer)? else {
         return Err("the preview leads to the cut".into());

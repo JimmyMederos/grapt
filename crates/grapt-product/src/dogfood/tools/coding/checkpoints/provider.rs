@@ -38,6 +38,39 @@ impl Provider {
         Ok(manifest)
     }
 
+    /// Whether `operation` restores exactly `target`: an undo names it, and
+    /// a redo names the undo target whose inverse is byte-for-byte `planned`.
+    fn binds(
+        &self,
+        operation: &CheckpointOperationId,
+        target: &WorkspaceCheckpointId,
+        planned: &Manifest,
+    ) -> Result<bool, ProviderRefusal> {
+        let text = operation.as_str();
+        if let Some(rest) = text.strip_prefix("undo_") {
+            return Ok(rest.strip_prefix(target.as_str()).is_some_and(|slot| {
+                slot.is_empty() || slot.strip_prefix('_').is_some_and(later_slot)
+            }));
+        }
+        // A redo always takes a later slot, so its last `_` ends the target.
+        let Some((base, slot)) = text
+            .strip_prefix("redo_")
+            .and_then(|rest| rest.rsplit_once('_'))
+        else {
+            return Ok(false);
+        };
+        if !later_slot(slot) {
+            return Ok(false);
+        }
+        let undo = WorkspaceCheckpointId::new(base).ok_or(ProviderRefusal::Conflict)?;
+        let inverse = manifest::inverse(self.load(&undo).map_err(LoadError::refusal)?)
+            .map_err(|_| ProviderRefusal::Conflict)?;
+        let encoded = |manifest: &Manifest| {
+            manifest::encoded(manifest).map_err(|_| ProviderRefusal::Conflict)
+        };
+        Ok(encoded(&inverse)? == encoded(planned)?)
+    }
+
     fn current_matches(&self, files: &[FileState]) -> Result<bool, FileUndoError> {
         for file in files {
             let current = manifest::read_file(&self.root, &file.path)
@@ -162,6 +195,13 @@ impl Provider {
         }
         Ok(())
     }
+}
+
+/// The number of a restore slot after the first: canonical and nonzero.
+fn later_slot(digits: &str) -> bool {
+    !digits.is_empty()
+        && !digits.starts_with('0')
+        && digits.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 fn sync_parent(parent: &std::path::Path) -> Result<(), FileUndoError> {
@@ -301,12 +341,12 @@ impl CheckpointProvider for Provider {
         if root.root().as_canonical() != self.root.to_str() || lanes != [lane()?] {
             return Err(ProviderRefusal::WrongRoot);
         }
-        if operation.as_str().strip_prefix("undo_") != Some(checkpoint.checkpoint().as_str()) {
-            return Err(ProviderRefusal::Conflict);
-        }
         let manifest = self
             .load(checkpoint.checkpoint())
             .map_err(LoadError::refusal)?;
+        if !self.binds(operation, checkpoint.checkpoint(), &manifest)? {
+            return Err(ProviderRefusal::Conflict);
+        }
         if !self
             .current_matches(
                 manifest

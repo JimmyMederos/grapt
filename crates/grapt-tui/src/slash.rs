@@ -71,7 +71,9 @@ pub(crate) const BUILTINS: &[(&str, &str)] = &[
         "Save session [markdown|json] [path]; never overwrite",
     ),
     ("undo", "Review the last file effect"),
-    ("rewind", "Reopen a prompt for editing"),
+    ("redo", "Review re-applying the last file undo"),
+    ("rewind", "Choose an earlier prompt, or /rewind <n>"),
+    ("checkpoints", "Rewind or undo to an earlier prompt"),
     ("fork", "Branch here or before an earlier prompt"),
     ("side", "Ask a side question without saving a turn"),
     (

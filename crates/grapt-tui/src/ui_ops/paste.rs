@@ -26,6 +26,7 @@ pub(crate) fn paste(text: &str, ui: &mut Ui) -> bool {
                     | crate::ui::ActiveModal::Command { .. }
                     | crate::ui::ActiveModal::Grants(_)
                     | crate::ui::ActiveModal::Agents(_)
+                    | crate::ui::ActiveModal::Checkpoints(_)
             )
         )
     {

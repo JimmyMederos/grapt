@@ -5,10 +5,35 @@
 use super::prepared::{Accepted, Cut, Done, PreparedCall, Route, SelectionStamp, Step};
 use super::*;
 
+/// The prompt a chooser showed for a rewind position. The rewind cuts
+/// nothing unless the service selects that same prompt; `whole` is false
+/// when the shown text was only the prompt's beginning.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShownPrompt {
+    pub text: String,
+    pub whole: bool,
+}
+
+impl ShownPrompt {
+    fn matches(&self, prompt: &str) -> bool {
+        if self.whole {
+            prompt == self.text
+        } else {
+            prompt.starts_with(&self.text)
+        }
+    }
+}
+
 impl<C: Connection> Client<C> {
     /// Build `/rewind`: the preview of the `prompts`th most recent prompt,
     /// then the cut it selects. Nothing changes before the cut is answered.
-    pub fn prepare_rewind(&mut self, prompts: u64) -> Result<PreparedCall, ClientError> {
+    /// With `shown`, the cut runs only if the selected prompt is the one
+    /// shown for that position.
+    pub fn prepare_rewind(
+        &mut self,
+        prompts: u64,
+        shown: Option<ShownPrompt>,
+    ) -> Result<PreparedCall, ClientError> {
         let session = self.selected.clone().ok_or(ClientError::NoSelection)?;
         if self.undo.uncertain.is_some() {
             return Err(ClientError::UndoUnconfirmed);
@@ -24,13 +49,13 @@ impl<C: Connection> Client<C> {
             ..Route::new(Operation::SessionRewindPreview, Some(&session))
         };
         let stamp = self.selection_stamp;
-        self.prepare_call(Step::RewindPreview(session.clone(), stamp), route)
+        self.prepare_call(Step::RewindPreview(session.clone(), stamp, shown), route)
     }
 
     /// Apply the preview: next, the cut of exactly the previewed prompt.
     pub(super) fn accept_rewind_preview(
         &mut self,
-        (session, stamp): (SessionWireId, SelectionStamp),
+        (session, stamp, shown): (SessionWireId, SelectionStamp, Option<ShownPrompt>),
         answer: Result<Vec<u8>, ClientError>,
     ) -> Result<Accepted, ClientError> {
         let bytes = answer?;
@@ -43,6 +68,12 @@ impl<C: Connection> Client<C> {
             return Err(ClientError::Body {
                 operation: Operation::SessionRewindPreview.operation_id(),
                 reason: "selected prompt is foreign or exceeds the composer bound".into(),
+            });
+        }
+        if shown.is_some_and(|shown| !shown.matches(&selection.prompt)) {
+            return Err(ClientError::Body {
+                operation: Operation::SessionRewindPreview.operation_id(),
+                reason: "That position now names a different prompt, so nothing was cut. Open /checkpoints again to choose from the current history.".into(),
             });
         }
         let cut = Cut {

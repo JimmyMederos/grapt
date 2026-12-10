@@ -207,6 +207,16 @@ impl Transcript {
             .map(|cell| cell.slice.text.as_str())
     }
 
+    /// Every loaded user prompt, newest first, as a rewind counts them: each
+    /// one's text and whether that text is the whole prompt.
+    pub fn checkpoint_prompts(&self) -> impl Iterator<Item = (&str, bool)> {
+        self.cells
+            .iter()
+            .rev()
+            .filter(|cell| cell.slice.kind == SliceKind::User && cell.slice.closed)
+            .map(|cell| (cell.slice.text.as_str(), cell.slice.truncated_bytes == 0))
+    }
+
     pub fn set_wake(&self, wake: std::sync::mpsc::SyncSender<()>) {
         self.renderer.set_wake(wake);
     }

@@ -700,6 +700,30 @@ impl crate::wire::SessionEditApplicationPort for NeverApplication {
         never!()
     }
 
+    fn session_redo_preview(
+        &self,
+        _principal: SealedPrincipal,
+        _session_id: WireId<grapt_types::SessionId>,
+        _request: crate::wire::SessionUndoPreviewRequestDto,
+    ) -> ApplicationFuture<
+        crate::wire::SessionUndoPreviewResponseDto,
+        crate::wire::SessionUndoApplicationError,
+    > {
+        never!()
+    }
+
+    fn session_redo(
+        &self,
+        _principal: SealedPrincipal,
+        _session_id: WireId<grapt_types::SessionId>,
+        _request: crate::wire::SessionUndoRequestDto,
+    ) -> ApplicationFuture<
+        crate::wire::SessionUndoResponseDto,
+        crate::wire::SessionUndoApplicationError,
+    > {
+        never!()
+    }
+
     fn session_shell(
         &self,
         _principal: SealedPrincipal,
