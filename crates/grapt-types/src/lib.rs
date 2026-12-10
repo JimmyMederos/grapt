@@ -31,6 +31,7 @@ pub mod lineage;
 pub mod location;
 pub mod mailbox;
 pub mod mcp_auth;
+pub mod memory;
 pub mod message;
 pub mod migration;
 pub mod model;

@@ -79,6 +79,7 @@ fn assert_projections_published(definitions: &[ToolDefinition]) {
         tool_definition::<terminal::ExecArguments>(terminal::EXEC_DESCRIPTION),
         tool_definition::<terminal::StdinArguments>(terminal::STDIN_DESCRIPTION),
         tool_definition::<read_history::Arguments>(read_history::DESCRIPTION),
+        tool_definition::<memory::Arguments>(memory::DESCRIPTION),
     ];
     for projection in projections {
         assert!(

@@ -13,6 +13,7 @@ pub(in super::super) const BUILTIN_TOOL_NAMES: &[&str] = &[
     super::skill::SKILL_TOOL,
     super::HISTORY_TOOL,
     super::read_history::TOOL,
+    super::memory::TOOL,
     super::WRITE_TOOL,
     super::GLOB_TOOL,
     super::GREP_TOOL,
@@ -97,6 +98,7 @@ pub(super) fn definitions() -> Vec<ToolDefinition> {
         tool_definition::<super::terminal::ExecArguments>(super::terminal::EXEC_DESCRIPTION),
         tool_definition::<super::terminal::StdinArguments>(super::terminal::STDIN_DESCRIPTION),
         tool_definition::<super::read_history::Arguments>(super::read_history::DESCRIPTION),
+        tool_definition::<super::memory::Arguments>(super::memory::DESCRIPTION),
     ]
 }
 

@@ -8,6 +8,7 @@ pub mod help;
 pub mod import;
 pub mod login;
 pub mod mcp;
+pub mod memory;
 pub mod plugin;
 mod session;
 pub mod terminal;
@@ -87,6 +88,7 @@ pub enum AutoReply {
 pub enum CliCommand {
     Documents(documents::DocumentsCommand),
     Mcp(mcp::McpCommand),
+    Memory(memory::MemoryCommand),
     Plugin(plugin::PluginCommand),
     Import(import::ImportCommand),
     Help,
@@ -193,6 +195,10 @@ impl CliCommand {
             "attach" => parse_attach(&rest),
             "run" => parse_run(&rest),
             "documents" => documents::parse(&rest).map(Self::Documents),
+            "memory" if rest.len() == 1 && rest[0] == "help" => {
+                Ok(Self::FocusedHelp(help::Topic::Memory))
+            }
+            "memory" => memory::parse(&rest).map(Self::Memory),
             "mcp"
                 if rest.first().is_some_and(|value| {
                     matches!(

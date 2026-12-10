@@ -53,6 +53,7 @@ impl Fixture {
                 config: root.join("config"),
                 skills: Ok(Vec::new()),
                 skill_warnings: Vec::new(),
+                project_memory: Ok(None),
             },
             gateway: inbox.gateway(),
             session,

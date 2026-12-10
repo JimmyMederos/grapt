@@ -1977,6 +1977,7 @@ version = "0.1.0"
 dependencies = [
  "grapt-store",
  "grapt-types",
+ "libc",
  "regex-lite",
  "rusqlite",
  "serde",

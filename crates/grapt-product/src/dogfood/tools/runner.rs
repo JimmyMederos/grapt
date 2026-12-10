@@ -540,6 +540,8 @@ impl PermissionToolRunner {
         }
         let preparation = if self.planning() && tool == SHELL_TOOL {
             plan_mode::prepare_git(&self.root, &input)
+        } else if self.planning() && tool == memory::TOOL {
+            memory::prepare(&self.root, &input, true)
         } else if self.ephemeral {
             ephemeral::prepare(
                 &self.root,

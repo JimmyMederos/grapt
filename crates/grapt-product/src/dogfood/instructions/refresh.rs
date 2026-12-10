@@ -7,7 +7,8 @@ pub(super) struct InstructionRefresh {
     pub(super) session: SessionId,
     pub(super) ambient: SourceObservation,
     pub(super) skill_guidance: SourceObservation,
-    pub(super) notices: [Option<String>; 2],
+    pub(super) project_memory: Option<String>,
+    pub(super) notices: [Option<String>; 3],
     pub(super) catalog: Vec<SourceObservation>,
     pub(super) catalog_failed: bool,
     pub(super) environment: String,
@@ -25,6 +26,7 @@ impl InstructionRefresh {
             session,
             ambient,
             skill_guidance,
+            project_memory,
             notices,
             catalog,
             catalog_failed,
@@ -45,11 +47,11 @@ impl InstructionRefresh {
             })
             .map_err(|error| error.to_string())?;
         let date = date.ok_or("injected clock is outside the supported calendar")?;
-        let refreshed = InstructionService::refresh_recorded(
-            store,
-            &session,
-            &BuiltinEpoch::keys()?,
-            |recorded| {
+        let memory_key = key("core/project-memory")?;
+        let mut recorded_keys = BuiltinEpoch::keys()?;
+        recorded_keys.push(memory_key.clone());
+        let refreshed =
+            InstructionService::refresh_recorded(store, &session, &recorded_keys, |recorded| {
                 Ok::<_, RefreshError>(RefreshInput {
                     event,
                     session: session.clone(),
@@ -90,19 +92,26 @@ impl InstructionRefresh {
                             },
                             skill_guidance,
                         ];
-                        observations.extend(BuiltinEpoch::from_recorded(recorded).observations()?);
+                        let epoch_recorded = recorded.get(..2).unwrap_or(recorded);
+                        observations
+                            .extend(BuiltinEpoch::from_recorded(epoch_recorded).observations()?);
+                        if let Some(obs) =
+                            project_memory_observation(recorded.get(2), memory_key, project_memory)
+                        {
+                            observations.push(obs);
+                        }
                         observations.extend(catalog);
                         observations
                     },
                 })
-            },
-        )?;
+            })?;
         let history = InstructionService::request_history(store, &session)
             .map_err(RefreshError::history)?
             .ok_or("effective instructions have no durable baseline")?;
         warn_skipped(&history.skipped);
         let mut prepared = epoch::prepare(history, notices)?;
-        prepared.tools.epoch = BuiltinEpoch::from_recorded(&refreshed.1);
+        prepared.tools.epoch =
+            BuiltinEpoch::from_recorded(refreshed.1.get(..2).unwrap_or(&refreshed.1));
         prepared.standalone_child_context = standalone_child_context(store, &session)?;
         if catalog_failed {
             prepared.notices.push(CodexInputItem::Message(InputMessage {
@@ -174,4 +183,26 @@ fn render_session_entries(
         entry_text.push('\n');
     }
     Ok(entry_text)
+}
+
+fn project_memory_observation(
+    recorded: Option<&grapt_session::instruction::RecordedValue>,
+    key: InstructionKey,
+    project_memory: Option<String>,
+) -> Option<SourceObservation> {
+    match recorded {
+        Some(grapt_session::instruction::RecordedValue::Never) => {
+            project_memory.map(|memory| SourceObservation::AvailableOnce {
+                key,
+                value: InstructionValue::Text(memory),
+            })
+        }
+        Some(grapt_session::instruction::RecordedValue::Present(existing)) => {
+            Some(SourceObservation::AvailableOnce {
+                key,
+                value: InstructionValue::Text(existing.clone()),
+            })
+        }
+        _ => None,
+    }
 }

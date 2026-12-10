@@ -26,6 +26,7 @@ mod inputs;
 mod login;
 mod lossy_stderr;
 mod mcp;
+mod memory;
 mod plugin;
 mod session;
 mod signals;
@@ -43,6 +44,7 @@ pub async fn execute_with(command: CliCommand, host: &Host) -> u8 {
     match command {
         CliCommand::Documents(command) => documents::execute(command, limits).await,
         CliCommand::Mcp(command) => mcp::execute(command, limits).await,
+        CliCommand::Memory(command) => memory::execute(command, limits).await,
         CliCommand::Plugin(command) => plugin::execute(command, limits, host).await,
         CliCommand::Import(command) => import::execute(command, limits).await,
         CliCommand::FocusedHelp(topic) => print_text(topic.text(), limits),
@@ -1227,6 +1229,8 @@ commands:
   import mcp --from <claude|codex> --service <root> [--directory <repository>] [--apply]
   import <instructions|skills|hooks> --from <claude|codex> [--service <root>] [--directory <repository>] [--apply]
              copy MCP server definitions into Grapt configuration; dry run by default
+  memory [list | show <name> | search <query> | clear (<name> | --all)] [--project <path>] [--service <root>] [--json]
+          inspect, search, or remove bounded per-workspace project memory
   documents --help
           extract PDF pages and read or edit Jupyter notebooks
   acp     [<connection>]

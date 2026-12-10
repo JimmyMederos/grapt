@@ -502,6 +502,7 @@ fn tool_actions(tool: &str) -> Vec<&str> {
         WRITE_TOOL => vec!["fs.create", "fs.overwrite"],
         PATCH_TOOL => vec!["fs.create", "fs.modify", "fs.delete", "fs.move"],
         "web_fetch" => vec!["webfetch"],
+        super::tools::MEMORY_TOOL => vec!["memory.read", "memory.write"],
         APPLY_PATCH_TOOL => vec![
             "fs.create",
             "fs.modify",

@@ -75,6 +75,7 @@ pub(super) struct InstructionRoots {
     skills: Result<Vec<super::catalogs::SkillSummary>, String>,
     skill_warnings: Vec<String>,
     agents: String,
+    project_memory: Result<Option<String>, String>,
 }
 
 struct AmbientObservation {
@@ -119,6 +120,7 @@ impl InstructionRoots {
             };
         let agents = super::agent_definitions::Catalog::read(plugins.service_root(), &directory)?
             .guidance(agent)?;
+        let project_memory = load_project_memory(plugins, &directory).await;
         Ok(Self {
             directory,
             project: PathBuf::from(&location.project_directory),
@@ -126,6 +128,7 @@ impl InstructionRoots {
             config: environment.config,
             skills,
             skill_warnings,
+            project_memory,
         })
     }
 
@@ -297,13 +300,23 @@ impl EffectiveInstructions {
             self.roots.project.display(),
             std::env::consts::OS
         );
+        let (project_memory, memory_notice) = match &self.roots.project_memory {
+            Ok(value) => (value.clone(), None),
+            Err(reason) => (
+                None,
+                Some(format!(
+                    "Project memory MEMORY.md could not be loaded: {reason}"
+                )),
+            ),
+        };
         let refresh = InstructionRefresh {
             ids: self.ids.clone(),
             clock: self.clock.clone(),
             session: self.session.clone(),
             ambient: ambient.source,
             skill_guidance,
-            notices: [ambient_notice, skill_notice],
+            project_memory,
+            notices: [ambient_notice, skill_notice, memory_notice],
             catalog,
             catalog_failed: tools.is_some_and(|(_, failed)| failed),
             environment,
@@ -327,7 +340,7 @@ pub(in crate::dogfood) fn snapshot<S: ExposedStore>(
         .map_err(|error| error.to_string())?
         .ok_or("Complete a response in this Session before using /side.")?;
     warn_skipped(&history.skipped);
-    let prepared = epoch::prepare(history, [None, None])?;
+    let prepared = epoch::prepare(history, [None, None, None])?;
     Ok(prepared.prefix(false, include_session))
 }
 
@@ -373,6 +386,24 @@ fn bounded_reason(reason: &str) -> String {
     } else {
         safe
     }
+}
+
+async fn load_project_memory(
+    plugins: &Arc<super::plugins::PluginRuntime>,
+    workspace_root: &Path,
+) -> Result<Option<String>, String> {
+    if plugins.is_ephemeral_runtime() || plugins.service_root().as_os_str().is_empty() {
+        return Ok(None);
+    }
+    let service_root = plugins.service_root().to_path_buf();
+    let workspace_root = workspace_root.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        grapt_session::memory::MemoryStore::open(&service_root, &workspace_root)
+            .and_then(|store| store.read_index_framed())
+            .map_err(|error| bounded_reason(&error.to_string()))
+    })
+    .await
+    .map_err(|error| bounded_reason(&error.to_string()))?
 }
 
 fn key(value: &str) -> Result<InstructionKey, String> {
