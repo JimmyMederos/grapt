@@ -1,11 +1,8 @@
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, fs};
 
-use super::{provider_profile, Scratch, TestResult, APP};
-
-#[path = "../../../grapt-runtime/tests/support/provider_wire.rs"]
-mod provider_wire;
-use provider_wire::{Endpoint, WireReply};
+use super::provider_wire::{Endpoint, WireReply};
+use super::{embedded_run, provider_profile, runtime, text, Scratch, TestResult, APP};
 
 #[derive(serde::Deserialize)]
 struct Fixture {
@@ -50,10 +47,7 @@ fn provider_fallback_respects_attempt_budget_model_compaction_and_partial_output
     let settings = dir.join("service.conf");
     let config_text = fs::read_to_string(&settings)? + "prompt_cache_scope=project-key\n";
     fs::write(settings, config_text)?;
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()?;
+    let runtime = runtime()?;
     let mut config: Value = serde_json::from_slice(&fs::read(dir.join("grapt.jsonc"))?)?;
     let fixture: Fixture = serde_json::from_str(include_str!("provider_wire_cases.json"))?;
     config["provider"]["supports_service_tier"] = json!(true);
@@ -79,11 +73,8 @@ fn provider_fallback_respects_attempt_budget_model_compaction_and_partial_output
         config["provider"]["accounts"] = json!(routes);
         config["fallback_chain"] = json!(fixture.fallback[..bound]);
         let mut command = scratch.command(APP.as_ref());
-        command
-            .env_remove("GRAPT_SERVICE_TIER")
-            .args(["run", "--embedded", "--ephemeral", "--service"])
-            .arg(&dir)
-            .args(["--product", APP]);
+        command.env_remove("GRAPT_SERVICE_TIER");
+        command.args(embedded_run(text(&dir)?, &["--ephemeral"]));
         if b > 0 {
             config["service_tier"] = json!("default");
             command.env("GRAPT_SERVICE_TIER", "priority");
@@ -102,11 +93,7 @@ fn provider_fallback_respects_attempt_budget_model_compaction_and_partial_output
         assert_wire(&secondary, b, "custom", chat_tier);
         let third_key = assert_wire(&third, c, "third", Some("flex"));
         assert!(c == 0 || (third_key.is_string() && third_key != primary_key));
-        let producing = if c > 0 {
-            Some("third")
-        } else {
-            chat_tier.map(|_| "custom")
-        };
+        let producing = (c > 0).then_some("third").or(chat_tier.map(|_| "custom"));
         assert_history(&stdout, &stderr, partial, producing)?;
     }
     Ok(())
@@ -144,17 +131,11 @@ fn assert_history(
         assert_eq!(statuses, [&json!("error")], "{content:?}");
     } else if let Some(provider) = producing {
         let answer = answer.ok_or("missing fallback answer")?;
-        assert_eq!(
-            answer["model"],
-            json!({"providerID":provider,"id":format!("fixture-{provider}")}),
-            "{answer}"
-        );
+        let model = json!({"providerID": provider, "id": format!("fixture-{provider}")});
+        assert_eq!(answer["model"], model, "{answer}");
         assert!(answer.to_string().contains("wire answer") && stderr.contains("provider-fallback"));
     }
-    assert_eq!(
-        rows.iter().any(|row| row["type"] == "compaction"),
-        producing == Some("third"),
-        "{stdout}"
-    );
+    let compacted = rows.iter().any(|row| row["type"] == "compaction");
+    assert_eq!(compacted, producing == Some("third"), "{stdout}");
     Ok(())
 }

@@ -1,0 +1,6 @@
+{
+  "service.conf": "slot=product\ninstance=instance-a\nenvironment=internal-alpha\nversion=0.1.0\nserve_window_ms=1000\nprovider_mode=production\nprovider_connect_ms=10000\nprovider_response_head_ms=60000\nprovider_active_attempts=4\n",
+  "provider.credential": "provider-placeholder",
+  "grapt.jsonc": "{\"store\":{\"authority\":\"open-ready\"},\"product\":{\"build\":\"build-a\"},\"provider\":{\"id\":\"openai\",\"model\":\"gpt-5.6\",\"base_model\":\"gpt-5.6\",\"family\":\"gpt-5\",\"route\":\"responses\",\"account\":\"account-a\",\"credential_version\":\"credential-v1\",\"policy_version\":\"df0-policy-v1\",\"variants\":[],\"protocol_family\":\"openai-responses\",\"endpoint\":\"http://127.0.0.1:1\"}}",
+  "account-models.json": "{\"data\":[{\"id\":\"gpt-5.6\",\"max_model_len\":128000}]}"
+}

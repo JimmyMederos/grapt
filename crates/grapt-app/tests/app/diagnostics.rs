@@ -12,9 +12,8 @@ fn doctor_reports_read_only_health_and_keeps_credentials_private() -> TestResult
     assert_eq!(report["providers"], serde_json::json!(["openai"]));
     assert_eq!(report["store"]["status"], "absent");
     assert_eq!(report["version"], env!("CARGO_PKG_VERSION"));
-    assert!(report["build"]
-        .as_str()
-        .is_some_and(|build| build.starts_with("build ")));
+    let build = report["build"].as_str().unwrap_or_default();
+    assert!(build.starts_with("build "), "{report}");
     assert_eq!(report["healthy"], status.success());
     assert_eq!(report["healthy"], report["sandbox"]["ready"]);
     assert!(!stdout.contains("provider-placeholder") && !stderr.contains("provider-placeholder"));
@@ -31,6 +30,8 @@ fn doctor_reports_read_only_health_and_keeps_credentials_private() -> TestResult
     Ok(())
 }
 
+const POWERSHELL: &str = "Register-ArgumentCompleter -Native -CommandName grapt";
+
 #[test]
 fn completions_register_each_shell_and_list_actual_commands() -> TestResult {
     let scratch = Scratch::new()?;
@@ -38,31 +39,16 @@ fn completions_register_each_shell_and_list_actual_commands() -> TestResult {
         ("bash", "complete -F _grapt grapt"),
         ("zsh", "#compdef grapt"),
         ("fish", "complete -c grapt"),
-        (
-            "powershell",
-            "Register-ArgumentCompleter -Native -CommandName grapt",
-        ),
+        ("powershell", POWERSHELL),
     ] {
         let (status, script, stderr) = scratch.run(&["completions", shell])?;
         assert!(status.success(), "{shell}: {stderr}");
         assert!(script.contains(registration), "{shell}: {script}");
-        for name in [
-            "bash",
-            "zsh",
-            "fish",
-            "powershell",
-            "doctor",
-            "documents",
-            "session",
-            "status",
-            "tui",
-        ] {
-            assert!(
-                script
-                    .split(|ch: char| !ch.is_ascii_alphanumeric())
-                    .any(|word| word == name),
-                "{shell} did not complete {name}"
-            );
+        let words: Vec<_> = script
+            .split(|ch: char| !ch.is_ascii_alphanumeric())
+            .collect();
+        for name in "bash zsh fish powershell doctor documents session status tui".split(' ') {
+            assert!(words.contains(&name), "{shell} did not complete {name}");
         }
         #[cfg(not(windows))]
         if shell == "bash" && std::path::Path::new("/bin/bash").is_file() {
