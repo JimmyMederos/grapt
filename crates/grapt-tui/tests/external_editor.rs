@@ -1,5 +1,6 @@
 //! Ctrl+G hands the draft to the user's editor in a real terminal, takes the
 //! terminal back on every way the editor ends, and loads the edited draft.
+//! Vim mode's edits are read back through that same editor.
 #![cfg(target_os = "linux")]
 
 /// Drives the built binary in a kernel pseudo-terminal with a scripted
@@ -40,8 +41,10 @@ def pump(seconds, done):
     until = time.monotonic() + seconds
     while not done() and time.monotonic() < until:
         if select.select([master], [], [], 0.05)[0]:
+            # A read can fail while the editor holds the terminal; keep
+            # waiting for the condition rather than ending the window early.
             try: output.extend(os.read(master, 65536))
-            except OSError: break
+            except OSError: time.sleep(0.05)
     return done()
 def alive(pid):
     try:
@@ -64,6 +67,31 @@ def exits_with_launcher_modes():
     child.send_signal(signal.SIGTERM)
     assert pump(5, lambda: child.poll() is not None), 'did not exit'
     assert termios.tcgetattr(slave) == launcher, "terminal modes differ from the launcher's"
+def key(data, *expect):
+    output.clear()
+    os.write(master, data)
+    # A lone Esc needs a pause, or the next key reads as an Alt chord.
+    assert pump(5, lambda: all(e in output for e in expect)) if expect else not pump(0.3, lambda: False), \
+        'missing %r after %r: %r' % (expect, data, bytes(output[-600:]))
+def draft():
+    report = open_editor()
+    assert pump(10, lambda: not alive(report['pid'])), 'editor never finished'
+    taken_back()
+    return report['draft']
+def vim():
+    key(b'/vim\r', b'Vim keys on', b'-- INSERT --')
+    assert json.load(open(os.path.join(root, 'input.json'))) == {'input_mode': 'vim'}
+    assert not os.path.exists(os.path.join(root, 'display.json')), 'older builds would refuse it'
+    # Only changed cells repaint, so the mode word is the witness.
+    key(b'one two three'), key(b'\x1b', b'NORMAL')
+    for data in [b'0', b'w', b'd', b'w', b'$', b'h', b'i', b'X', b'\x1b', b'o', b'second', b'\x1b',
+                 b'd', b'd', b'0', b'c', b'w', b'ONE', b'\x1b']:
+        key(data)
+    assert draft() == 'ONE thrXee'
+    key(b'u')
+    assert draft() == 'one thrXee', 'u did not undo the whole change'
+    key(b'\r', b'INSERT')
+    assert draft() == 'one thrXee', 'Enter lost the unsendable draft'
 root = tempfile.mkdtemp()
 child = None
 try:
@@ -73,7 +101,8 @@ try:
     marks = os.path.join(root, 'marks.json')
     visual = '/bin/sh %s' % wrapper if mode == 'wrapped' else '%s -I %s' % (sys.executable, script)
     env = {'HOME': root, 'XDG_CONFIG_HOME': root, 'XDG_DATA_HOME': root, 'TMPDIR': root,
-           'PATH': '/usr/bin:/bin', 'TERM': 'xterm-256color', 'EDIT_MARKS': marks, 'EDIT_MODE': mode,
+           'PATH': '/usr/bin:/bin', 'TERM': 'xterm-256color', 'EDIT_MARKS': marks,
+           'EDIT_MODE': 'same' if mode == 'vim' else mode,
            'EDIT_PYTHON': sys.executable, 'EDIT_SCRIPT': script, 'VISUAL': visual}
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 30, 100, 0, 0))
@@ -84,6 +113,10 @@ try:
     output = bytearray()
     assert pump(30, lambda: b'\x1b[?1049h' in output and not cooked(slave)), 'never started'
     pump(1, lambda: False)
+    if mode == 'vim':
+        vim()
+        exits_with_launcher_modes()
+        sys.exit(0)
     # The newline case pastes a draft that already ends in a newline.
     os.write(master, b'\x1b[200~draft-before\n\x1b[201~' if mode == 'same' else b'draft-before')
     pump(0.5, lambda: False)
@@ -188,4 +221,10 @@ fn a_wrapper_editor_descendant_is_stopped_with_the_interface(
 fn an_unchanged_draft_keeps_its_final_newline_across_round_trips(
 ) -> Result<(), Box<dyn std::error::Error>> {
     edits("same")
+}
+
+#[test]
+fn vim_mode_edits_in_normal_mode_submit_and_restore_the_terminal(
+) -> Result<(), Box<dyn std::error::Error>> {
+    edits("vim")
 }

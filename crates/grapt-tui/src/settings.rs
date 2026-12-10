@@ -3,7 +3,7 @@
 // settings, bounded search and immediate effects only after a successful save.
 mod preferences;
 pub(crate) use crate::transcript::palette::Palette;
-pub use preferences::{Preferences, PreferencesError, Values};
+pub use preferences::{InputMode, Preferences, PreferencesError, Values};
 use ratatui::{
     layout::Rect,
     text::Line,
@@ -16,6 +16,7 @@ pub(crate) enum Setting {
     Notifications,
     Copy,
     Wheel,
+    Input,
 }
 impl Setting {
     pub(crate) fn title(self) -> &'static str {
@@ -24,6 +25,7 @@ impl Setting {
             Self::Notifications => "Notifications",
             Self::Copy => "Copy on selection",
             Self::Wheel => "Mouse wheel speed",
+            Self::Input => "Input mode",
         }
     }
     fn description(self) -> &'static str {
@@ -32,6 +34,7 @@ impl Setting {
             Self::Notifications => "Attention · notify when unfocused or idle",
             Self::Copy => "Mouse · copy transcript text after dragging",
             Self::Wheel => "Mouse · transcript rows per wheel tick (1–12)",
+            Self::Input => "Editing · standard keys or Vim modal keys (/vim)",
         }
     }
     fn value(self, v: Values) -> String {
@@ -40,6 +43,11 @@ impl Setting {
             Self::Notifications => on_off(v.notifications).into(),
             Self::Copy => on_off(v.copy_on_select).into(),
             Self::Wheel => format!("{} rows", v.wheel_rows),
+            Self::Input => match v.input_mode {
+                InputMode::Standard => "Standard",
+                InputMode::Vim => "Vim",
+            }
+            .into(),
         }
     }
     pub(crate) fn change(self, v: &mut Values, backwards: bool) {
@@ -54,6 +62,7 @@ impl Setting {
                     v.wheel_rows.saturating_add(1).min(12)
                 }
             }
+            Self::Input => v.input_mode = v.input_mode.toggled(),
         }
     }
 }
@@ -82,6 +91,7 @@ impl Picker {
             Setting::Notifications,
             Setting::Copy,
             Setting::Wheel,
+            Setting::Input,
         ]
         .into_iter()
         .filter(|s| {

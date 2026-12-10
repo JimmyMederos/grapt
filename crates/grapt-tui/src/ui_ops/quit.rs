@@ -78,6 +78,7 @@ pub fn key(key: KeyEvent, ui: &mut Ui, backend: &Backend, now: Duration) -> Opti
             ui.composer.edit(|area| {
                 area.clear();
             });
+            ui.vim.settle(&mut ui.composer);
             ui.recall.edited();
         }
     }

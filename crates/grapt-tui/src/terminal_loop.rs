@@ -383,6 +383,7 @@ impl TerminalLoop<'_> {
                     area.clear();
                     area.insert_str(&text);
                 });
+                self.ui.vim.settle(&mut self.ui.composer);
                 self.ui.recall.edited();
                 self.ui.status = "Draft updated from the editor".into();
             }

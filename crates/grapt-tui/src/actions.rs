@@ -105,9 +105,28 @@ pub fn run(action: Action, ui: &mut Ui, backend: &Backend) -> Result<bool, SendE
             })
         }
         Action::Editor => ui.editor_requested = true,
+        Action::Vim => toggle_vim(ui),
         Action::Quit => return Ok(true),
     }
     Ok(false)
+}
+/// Persist the other input mode, then use it; a failed save changes nothing.
+fn toggle_vim(ui: &mut Ui) {
+    let mut values = ui.preferences.values;
+    values.input_mode = values.input_mode.toggled();
+    ui.status = match ui.preferences.save(values) {
+        Ok(()) => {
+            ui.vim.reset(&mut ui.composer);
+            match values.input_mode {
+                crate::settings::InputMode::Vim => {
+                    "Vim keys on · Esc for Normal mode · /vim turns them off"
+                }
+                crate::settings::InputMode::Standard => "Vim keys off",
+            }
+            .into()
+        }
+        Err(error) => error.to_string(),
+    };
 }
 pub fn dismiss_views(ui: &mut Ui) {
     ui.modal = None;

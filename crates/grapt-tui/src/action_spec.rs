@@ -16,6 +16,7 @@ pub enum Action {
     Questions,
     Help,
     Editor,
+    Vim,
     Quit,
 }
 
@@ -48,6 +49,7 @@ impl Action {
             Self::Questions => "questions",
             Self::Help => "help",
             Self::Editor => "editor",
+            Self::Vim => "vim",
             Self::Quit => "quit",
         }
     }
@@ -145,6 +147,7 @@ pub const SPECS: &[Spec] = &[
         Some(KeyCode::Char('g')),
         CONTROL
     ),
+    spec!(Vim, "Toggle Vim modal keys", Some("vim"), None, NONE),
     spec!(Quit, "Quit Grapt", Some("quit"), None, NONE),
     Spec {
         action: Action::SessionSlot(1),
