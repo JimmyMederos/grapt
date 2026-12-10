@@ -14,9 +14,6 @@ pub(super) fn binding(
         }
         return Ok(vec![named(name, declared, document, None)?]);
     }
-    if !user_owned(document.origin) && value.get("async").is_some() {
-        return Err(HookRuleError::ProjectAsyncDowngrade);
-    }
     fields(value, &["matcher", "hooks"])?;
     let pattern = match value.get("matcher") {
         Some(value) => value
@@ -72,9 +69,6 @@ fn command(
     context: Option<&super::super::plugin::Context>,
 ) -> Result<HookCommand, HookRuleError> {
     if !user_owned(document.origin) {
-        if value.get("async").is_some() && value.get("type").is_none() {
-            return Err(HookRuleError::ProjectAsyncDowngrade);
-        }
         return Err(HookRuleError::ProjectInlineCommand);
     }
     if !document.directory.is_absolute() {

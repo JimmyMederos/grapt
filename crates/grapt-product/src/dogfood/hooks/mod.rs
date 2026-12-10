@@ -22,6 +22,7 @@ pub(in crate::dogfood) use matcher::aliases as claude_tool_aliases;
 pub(in crate::dogfood) mod plugin;
 pub(in crate::dogfood) mod session_end;
 mod waiting;
+use decision::RefusalKind;
 pub(in crate::dogfood) use decision::{HookError, HookResult, PermissionDecision};
 pub(in crate::dogfood) mod plan;
 use super::process_control::ShellRunError;
@@ -114,26 +115,24 @@ pub(in crate::dogfood) enum HookLoadError {
 }
 
 impl HookDispatchError {
-    /// Extract a bounded non-empty continuation reason from an explicit `Stop`
-    /// hook block/refusal (`decision: "block"` or exit 2). `continue: false`
-    /// hard halts and empty refusals return `None`.
+    /// Extract a bounded non-empty continuation reason from a typed `Stop`
+    /// hook block/refusal (`decision: "block"` or exit 2). Tool permission
+    /// denials, `continue: false` hard halts, and empty refusals return `None`.
     pub(super) fn stop_block_reason(&self) -> Option<String> {
         let Self::Command {
             event: Event::Stop,
-            source: HookAttemptError::Command(HookError::Refused(message)),
+            source: HookAttemptError::Command(HookError::Refused(refusal)),
             ..
         } = self
         else {
             return None;
         };
-        let reason = message
-            .strip_prefix("hook denied (exit 2): ")
-            .or_else(|| message.strip_prefix("hook denied: "))?;
-        let trimmed = reason.trim();
-        if trimmed.is_empty() || trimmed == "no reason supplied" {
-            return None;
+        match refusal.kind {
+            RefusalKind::Block | RefusalKind::Exit2 => {
+                refusal.reason.as_deref().map(bounded_stop_reason)
+            }
+            RefusalKind::PermissionDeny | RefusalKind::StopProcessing => None,
         }
-        Some(bounded_stop_reason(trimmed))
     }
 }
 
@@ -486,6 +485,11 @@ impl HookRuntime {
                     request.event.as_str(),
                     hook.name.as_str()
                 )),
+                Err(background::SpawnSkip::LockPoisoned) => warnings.push(format!(
+                    "{} async hook {} skipped: async hook task registry lock poisoned",
+                    request.event.as_str(),
+                    hook.name.as_str()
+                )),
             }
         }
     }
@@ -537,7 +541,7 @@ impl HookRuntime {
     ) -> Result<(), HookDispatchError> {
         let text = match result {
             Ok(output) => serde_json::to_string(&serde_json::json!({
-                "decision":format!("{:?}", output.permission),
+                "decision": output.permission.as_str(),
                 "modifiedInput":output.input.is_some(), "notes":output.notes,
             }))
             .map_err(HookDispatchError::Encode)?,

@@ -550,7 +550,6 @@ fn async_hook_declarations_and_fail_closed_validation() -> Result<(), String> {
         ("Notification", Event::Notification),
         ("Stop", Event::Stop),
         ("SubagentStop", Event::SubagentStop),
-        ("SessionEnd", Event::SessionEnd),
         ("WaitingForInput", Event::WaitingForInput),
     ];
     let bindings = allowed
@@ -617,6 +616,7 @@ fn async_hook_declarations_and_fail_closed_validation() -> Result<(), String> {
         "SessionStart",
         "PreCompact",
         "SubagentStart",
+        "SessionEnd",
     ] {
         refused(
             from_sources(&[source(
@@ -657,7 +657,7 @@ fn project_config_cannot_downgrade_user_sync_hook_to_async() -> Result<(), Strin
                 json!({"hooks": {"PostToolUse": [{"matcher": "Edit", "async": true, "hooks": ["audit"]}]}}),
             )?,
         ]),
-        "project config cannot downgrade",
+        "unknown or repeated field",
     )?;
     refused(
         from_sources(&[
@@ -667,7 +667,7 @@ fn project_config_cannot_downgrade_user_sync_hook_to_async() -> Result<(), Strin
                 json!({"hooks": {"PostToolUse": [{"hooks": [{"name": "audit", "async": true}]}]}}),
             )?,
         ]),
-        "project config cannot downgrade",
+        "project config cannot declare inline",
     )?;
     let kept = from_sources(&[
         user_sync()?,

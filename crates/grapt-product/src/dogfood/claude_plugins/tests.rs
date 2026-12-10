@@ -901,6 +901,7 @@ fn plugin_async_hooks_admit_observation_events_and_refuse_gating_events(
     }
     for bad in [
         json!({"SessionStart": [{"hooks": [{"type": "command", "command": "echo x", "async": true}]}]}),
+        json!({"SessionEnd": [{"hooks": [{"type": "command", "command": "echo x", "async": true}]}]}),
         json!({"Stop": [{"hooks": [{"type": "command", "command": "echo x", "async": "yes"}]}]}),
     ] {
         write(

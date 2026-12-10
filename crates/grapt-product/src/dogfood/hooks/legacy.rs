@@ -54,14 +54,22 @@ pub(super) fn notes(stdout: &str) -> Result<Vec<String>, super::HookError> {
         return Ok(Vec::new());
     };
     match specific.permission_decision.as_deref() {
-        Some("deny") => Err(super::HookError::Refused(format!(
-            "hook denied: {}",
-            specific
+        Some("deny") => {
+            let reason = specific
                 .permission_decision_reason
                 .as_deref()
                 .and_then(nonempty)
-                .unwrap_or("no reason supplied")
-        ))),
+                .map(str::to_owned);
+            let message = format!(
+                "hook denied: {}",
+                reason.as_deref().unwrap_or("no reason supplied")
+            );
+            Err(super::HookError::Refused(super::HookRefusal {
+                kind: super::RefusalKind::PermissionDeny,
+                reason,
+                message,
+            }))
+        }
         // An allow decision has NO authorization effect; permission checking
         // still belongs to the permission layer. updatedInput is never applied.
         None | Some("allow") => Ok(specific

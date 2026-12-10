@@ -116,8 +116,6 @@ pub(in crate::dogfood) enum HookRuleError {
     AsyncRequiredConflict,
     #[error("hook async: true is only permitted on non-gating observation or post events")]
     AsyncDisallowedEvent,
-    #[error("project config cannot downgrade a hook to async: true")]
-    ProjectAsyncDowngrade,
     #[error("plugin hooks require command objects")]
     PluginNamedBinding,
     #[error("hook matcher must be a string")]
@@ -451,18 +449,25 @@ pub(super) fn async_flag(value: &ConfigValue) -> Result<bool, HookRuleError> {
     })
 }
 
-/// Only non-gating observation and post events permit non-blocking `async: true` hooks.
+/// Only non-gating observation and post events that outlive turn dispatch permit
+/// non-blocking `async: true` hooks. `SessionEnd` runs only during service close
+/// right before background hooks are cancelled, so `async: true` is refused there.
 pub(super) fn allows_async(event: Event) -> bool {
-    matches!(
-        event,
+    match event {
         Event::PostToolUse
-            | Event::PostCompact
-            | Event::Notification
-            | Event::Stop
-            | Event::SubagentStop
-            | Event::SessionEnd
-            | Event::WaitingForInput
-    )
+        | Event::PostCompact
+        | Event::Notification
+        | Event::Stop
+        | Event::SubagentStop
+        | Event::WaitingForInput => true,
+        Event::SessionStart
+        | Event::UserPromptSubmit
+        | Event::PreToolUse
+        | Event::PermissionRequest
+        | Event::PreCompact
+        | Event::SubagentStart
+        | Event::SessionEnd => false,
+    }
 }
 
 #[cfg(test)]

@@ -20,7 +20,7 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
 use super::config::HookCommand;
-use super::decision::HookError;
+use super::decision::{HookError, HookRefusal, RefusalKind};
 use super::helper;
 use crate::dogfood::process_control::ShellControl;
 use crate::dogfood::shell_environment::Environment;
@@ -198,10 +198,19 @@ fn interpret(
             super::decision::parse(out, controls)
         }
         // Exit 2 is the hook's refusal; an unreadable reason never weakens it.
-        Some(2) => Err(HookError::Refused(format!(
-            "hook denied (exit 2): {}",
-            nonempty(&String::from_utf8_lossy(err)).unwrap_or("no reason supplied")
-        ))),
+        Some(2) => {
+            let stderr = String::from_utf8_lossy(err);
+            let reason = nonempty(&stderr).map(str::to_owned);
+            let message = format!(
+                "hook denied (exit 2): {}",
+                reason.as_deref().unwrap_or("no reason supplied")
+            );
+            Err(HookError::Refused(HookRefusal {
+                kind: RefusalKind::Exit2,
+                reason,
+                message,
+            }))
+        }
         Some(code) => Err(format!("hook failed with exit code {code}").into()),
         None => Err("hook terminated without an exit code".into()),
     }

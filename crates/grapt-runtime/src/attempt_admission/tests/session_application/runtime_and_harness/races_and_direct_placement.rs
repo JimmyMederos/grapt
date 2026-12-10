@@ -365,6 +365,7 @@ async fn an_eligibility_pass_promotes_at_most_one_input() {
         step_limit: None,
         notifications: Arc::new(Mutex::new(Vec::new())),
         begin_gate: None,
+        continue_on_idle: super::ContinueOnIdleMode::Stop,
     }));
 
     let mut drain = match application.begin_drain(&ses).await {

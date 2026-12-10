@@ -477,15 +477,11 @@ impl<L: LocationRuntime> RuntimeDrain<L> {
         };
         match tokio::time::timeout(deadline, chain.attempts.continue_on_idle()).await {
             Ok(Ok(should_continue)) => Ok(should_continue),
-            Ok(Err(error)) => {
-                self.chain = None;
-                Err(CoordinatorError::RunFailure {
-                    session: self.session.as_str().to_owned(),
-                    source: crate::SharedError::erased(error),
-                })
-            }
+            Ok(Err(error)) => Err(CoordinatorError::RunFailure {
+                session: self.session.as_str().to_owned(),
+                source: crate::SharedError::erased(error),
+            }),
             Err(_) => {
-                self.chain = None;
                 Err(self.run_failure("context owner stop continuation deadline exceeded".into()))
             }
         }
@@ -498,13 +494,16 @@ impl<L: LocationRuntime> RuntimeDrain<L> {
     ) -> Result<RunOutcome, CoordinatorError> {
         let cleanup_deadline = policy.no_progress_timeout();
         let cancel = cancellation.signal();
-        let outcome = self.run_step(policy, cancellation).await;
+        let mut outcome = self.run_step(policy, cancellation).await;
         if matches!(outcome, Ok(RunOutcome::Idle))
             && cancel.borrow().is_none()
             && self.chain.as_ref().is_some_and(ActiveChain::can_continue)
-            && self.maybe_continue_on_idle(cleanup_deadline).await?
         {
-            return Ok(RunOutcome::Continue);
+            match self.maybe_continue_on_idle(cleanup_deadline).await {
+                Ok(true) => return Ok(RunOutcome::Continue),
+                Ok(false) => {}
+                Err(error) => outcome = Err(error),
+            }
         }
         if !matches!(outcome, Ok(RunOutcome::Continue)) {
             let closed = match self.chain.as_mut() {
@@ -517,13 +516,19 @@ impl<L: LocationRuntime> RuntimeDrain<L> {
             match closed {
                 Ok(Ok(())) => {}
                 Ok(Err(error)) => {
-                    return Err(CoordinatorError::RunFailure {
-                        session: self.session.as_str().to_owned(),
-                        source: crate::SharedError::erased(error),
-                    })
+                    if outcome.is_ok() {
+                        return Err(CoordinatorError::RunFailure {
+                            session: self.session.as_str().to_owned(),
+                            source: crate::SharedError::erased(error),
+                        });
+                    }
                 }
                 Err(_) => {
-                    return Err(self.run_failure("context owner shutdown deadline exceeded".into()))
+                    if outcome.is_ok() {
+                        return Err(
+                            self.run_failure("context owner shutdown deadline exceeded".into())
+                        );
+                    }
                 }
             }
         }
