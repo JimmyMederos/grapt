@@ -430,6 +430,85 @@ fn failure_message(
     serde_json::to_string(&message).map_err(|error| error.to_string())
 }
 
+/// Why a direct shell command has no public row.
+#[derive(Debug, thiserror::Error)]
+enum ShellRowError {
+    #[error("shell output size is out of range: {0}")]
+    Size(#[from] std::num::TryFromIntError),
+    #[error("shell row does not match its contract: {0}")]
+    Contract(String),
+    #[error("shell row could not be encoded: {0}")]
+    Encode(#[from] serde_json::Error),
+}
+
+/// The public row for one direct shell command. One with no end reads as
+/// running. The frozen status has no member for a command that never ran or
+/// whose result was lost: those read as `killed`, say so in their output,
+/// and name the real outcome in `metadata.outcome`.
+fn shell_message(record: &grapt_session::shell::ShellRecord) -> Result<String, ShellRowError> {
+    use grapt_session::shell::ShellStatus;
+    let mut row = json!({
+        "type": "shell",
+        "id": record.message.as_str(),
+        "time": {"created": record.started.created_ms},
+        "shellID": record.shell,
+        "command": record.command,
+        "status": "running",
+    });
+    if let Some(ended) = &record.ended {
+        let result = &ended.result;
+        row["time"]["completed"] = json!(ended.position.created_ms);
+        let (status, outcome, explained) = match result.status {
+            ShellStatus::Exited => ("exited", None, None),
+            ShellStatus::Timeout => ("timeout", None, None),
+            ShellStatus::Killed => ("killed", None, None),
+            ShellStatus::Refused => (
+                "killed",
+                Some("refused"),
+                Some("Refused; the command did not run"),
+            ),
+            ShellStatus::Lost => (
+                "killed",
+                Some("lost"),
+                Some("The command's result could not be read"),
+            ),
+        };
+        row["status"] = json!(status);
+        if let Some(exit) = result.exit {
+            row["exit"] = json!(exit);
+        }
+        match (outcome, &result.detail) {
+            (Some(outcome), detail) => {
+                row["metadata"] = json!({"outcome": outcome, "detail": detail});
+            }
+            // The shell owner's own notes, kept apart from the command's output.
+            (None, Some(notes)) => row["metadata"] = json!({"notes": notes}),
+            (None, None) => {}
+        }
+        let output = match (&result.output, explained) {
+            (Some(output), _) => Some((output.text.clone(), output.size, output.truncated)),
+            (None, Some(explained)) => {
+                let text = match &result.detail {
+                    Some(detail) => format!("{explained}: {detail}"),
+                    None => format!("{explained}."),
+                };
+                let size = u64::try_from(text.len())?;
+                Some((text, size, false))
+            }
+            (None, None) => None,
+        };
+        if let Some((text, size, truncated)) = output {
+            // The kept output is the tail: its cursor is where it starts.
+            let cursor = size.saturating_sub(u64::try_from(text.len())?);
+            row["output"] =
+                json!({"output": text, "cursor": cursor, "size": size, "truncated": truncated});
+        }
+    }
+    let message: grapt_api::wire::SessionMessageShellDto =
+        super::decode(row).map_err(ShellRowError::Contract)?;
+    Ok(serde_json::to_string(&message)?)
+}
+
 /// A public row for a selected message whose content could not be read.
 ///
 /// The index selected this identity from its durable coordinate,
@@ -920,6 +999,54 @@ mod tests {
             "Execution failed: The execution stopped before completing. Inspect the Session before retrying.",
             "a known row keeps its byte-identical rendering, name and all"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_shell_row_with_the_longest_control_byte_detail_decodes() -> Result<(), String> {
+        use grapt_session::shell::{
+            ShellEnded, ShellRecord, ShellResult, ShellStatus, MAX_DETAIL_BYTES,
+        };
+        use grapt_session::CommittedPosition;
+        let position = |seq: u64| -> Result<CommittedPosition, String> {
+            Ok(CommittedPosition {
+                event: format!("evt_shell_{seq}")
+                    .parse()
+                    .map_err(|error| format!("{error:?}"))?,
+                seq,
+                created_ms: 1,
+            })
+        };
+        // The most control bytes a stored detail may hold: each encodes to six.
+        let detail = "\u{1}".repeat(MAX_DETAIL_BYTES / 6);
+        // A refusal's detail is its outcome's; a timeout's is the service's note.
+        for (status, key) in [
+            (ShellStatus::Refused, "detail"),
+            (ShellStatus::Timeout, "notes"),
+        ] {
+            let record = ShellRecord {
+                started: position(1)?,
+                shell: "sh_noisy".into(),
+                message: "msg_shell_noisy"
+                    .parse()
+                    .map_err(|error| format!("{error:?}"))?,
+                command: "noisy".into(),
+                ended: Some(ShellEnded {
+                    position: position(2)?,
+                    result: ShellResult {
+                        status,
+                        exit: None,
+                        output: None,
+                        detail: Some(detail.clone()),
+                    },
+                }),
+            };
+            let row = shell_message(&record).map_err(|error| error.to_string())?;
+            let decoded: grapt_api::wire::SessionMessageShellDto =
+                serde_json::from_str(&row).map_err(|error| error.to_string())?;
+            let metadata = serde_json::to_value(&decoded).map_err(|error| error.to_string())?;
+            assert_eq!(metadata["metadata"][key], detail.as_str(), "{status:?}");
+        }
         Ok(())
     }
 }

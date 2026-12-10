@@ -158,6 +158,7 @@ dogfood_endpoints! {
     SessionRewind => Post "/api/session/{sessionID}/rewind",
     SessionUndoPreview => Post "/api/session/{sessionID}/undo/preview",
     SessionUndo => Post "/api/session/{sessionID}/undo",
+    SessionShell => Post "/api/session/{sessionID}/shell",
     SessionReconcile => Post "/api/session/{sessionID}/reconcile",
     PermissionList => Get "/api/permission/request",
     PermissionSavedList => Get "/api/permission/saved",
@@ -175,6 +176,7 @@ impl Endpoint {
     const fn success_status(self) -> StatusCode {
         match self {
             Self::SessionInterrupt
+            | Self::SessionShell
             | Self::McpReconnect
             | Self::McpConfiguration
             | Self::McpAdd

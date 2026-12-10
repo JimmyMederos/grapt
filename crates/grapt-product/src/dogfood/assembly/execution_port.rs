@@ -10,7 +10,9 @@ use serde_json::{Map, Value};
 
 use crate::dogfood::{
     backend_result::ExecutionFailure,
-    execution::{LiveExecutor, PluginEffectError, TransientGenerationError},
+    execution::{
+        LiveExecutor, PluginEffectError, TransientGenerationError, UserShell, UserShellError,
+    },
     execution_port::{ExecutionPort, ExecutionPortError, ExecutionRequest},
     execution_types::{ProcessStopError, RunningWriteGrant, StopReason, TransientContext},
     provider_endpoint::LiveEndpoint,
@@ -195,6 +197,13 @@ impl ExecutionPort for LiveExecutor {
             .await
             .map_err(plugin_port_error)
         })
+    }
+
+    fn user_shell(
+        &self,
+        shell: UserShell,
+    ) -> BoxFuture<'_, Result<grapt_session::shell::ShellResult, UserShellError>> {
+        Box::pin(LiveExecutor::user_shell(self, shell))
     }
 
     fn plugin_integration_command(

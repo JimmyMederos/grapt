@@ -533,6 +533,8 @@ mod recovery;
 
 mod presets;
 mod rewind;
+#[path = "tests/shell.rs"]
+mod shell;
 #[path = "tests/undo.rs"]
 mod undo;
 

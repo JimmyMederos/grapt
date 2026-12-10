@@ -60,6 +60,8 @@ pub struct Completion {
     /// An effect the command had that cannot be undone, kept wherever its
     /// result lands.
     pub effect: Effect,
+    /// A `!command` to run directly in this Session, outside any turn.
+    pub shell: Option<(grapt_client::wire::SessionWireId, String)>,
 }
 
 /// An effect a command had at the service that moving away cannot undo.
@@ -95,7 +97,15 @@ impl Completion {
             setting: None,
             content: None,
             effect: Effect::None,
+            shell: None,
         }
+    }
+    /// A `!command` that could not start: nothing ran, so its draft is kept
+    /// and the notice says why.
+    pub(super) fn shell_not_started(&mut self, why: &grapt_client::ClientError) {
+        self.consume = false;
+        self.notice = format!("{why} Draft kept.");
+        self.view = Some(View::Notice(self.notice.clone()));
     }
     /// Whether the command lane runs this command's steps before it settles.
     pub fn planned(&self) -> bool {
@@ -369,7 +379,14 @@ fn parse(text: &str) -> Option<Parsed> {
 
 /// Read-only commands preserve the reading window; prompts return to live history.
 pub fn submits_prompt(text: &str) -> bool {
-    text.trim() == "/init" || parse(text).is_none()
+    !is_shell(text) && (text.trim() == "/init" || parse(text).is_none())
+}
+
+/// Whether `text` is a `!command` (or a bare `!`), not a `!!` literal prompt.
+pub fn is_shell(text: &str) -> bool {
+    text.trim_start()
+        .strip_prefix('!')
+        .is_some_and(|rest| !rest.starts_with('!'))
 }
 
 /// None means ordinary prompt text. Every slash command is handled here;
@@ -410,6 +427,9 @@ fn dispatch_normalized<C: Connection>(
         submit(client, &literal, &mut done);
         // Keep the escape on refusal so Enter retries the same literal text.
         return Some(done);
+    }
+    if let Some(command) = text[start..].strip_prefix('!') {
+        return Some(bang(client, text, command));
     }
     if text[start..].starts_with('/') {
         client.enable_commands();
@@ -494,6 +514,35 @@ fn dispatch_normalized<C: Connection>(
     }
     done.session = client.selected().cloned();
     Some(done)
+}
+
+/// `!command` runs `command` directly in the Session; `!!text` sends
+/// `!text` as a prompt. A bare `!` runs nothing and keeps the draft.
+fn bang<C: Connection>(client: &Client<C>, text: &str, command: &str) -> Completion {
+    let mut done = Completion::new(text);
+    done.session = client.selected().cloned();
+    if command.starts_with('!') {
+        submit(client, &text.replacen("!!", "!", 1), &mut done);
+        return done;
+    }
+    let command = command.trim();
+    let running = super::activity::selected_running(client);
+    done.notice = match (&done.session, command.is_empty()) {
+        (_, true) => "Type a command after !, such as !git status; use !! to send a message that starts with !. Nothing ran.".into(),
+        (None, false) => "Open or start a session before running a !command; draft kept.".into(),
+        (Some(_), false) if running => {
+            "A turn is running; wait for it or press Esc to stop it, then run the !command. Draft kept.".into()
+        }
+        (Some(session), false) => {
+            done.shell = Some((session.clone(), command.to_owned()));
+            done.consume = true;
+            format!("Running !{command}")
+        }
+    };
+    if !done.consume {
+        done.view = Some(View::Notice(done.notice.clone()));
+    }
+    done
 }
 
 fn prepare_init<C: Connection>(client: &Client<C>, command: &str, done: &mut Completion) {
@@ -786,6 +835,8 @@ Worktree failures/cancellation can leave effects: inspect checkouts and Sessions
 /review [commit|branch|pr] — review changes; defaults to uncommitted
 /help — this reference
 //text — send /text literally, without command dispatch
+!command — run command in the session directory now, no model turn; Esc stops it
+!!text — send !text literally as a message
 
 Enter sends / steers · Shift+Enter newline
 Tab queues a plain follow-up during work; Alt+Up edits it; Alt+Delete cancels it

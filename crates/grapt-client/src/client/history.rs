@@ -167,6 +167,7 @@ pub(super) fn tail_terminal(
             }
             DurableMessage::Compaction { .. }
             | DurableMessage::System { .. }
+            | DurableMessage::Shell { .. }
             | DurableMessage::Unsupported { .. } => {}
         }
     }

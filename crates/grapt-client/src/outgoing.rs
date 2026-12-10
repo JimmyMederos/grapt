@@ -17,6 +17,8 @@ pub(crate) fn allowance(operation: Operation) -> Duration {
         Operation::MessageList | Operation::SessionSnapshot => Duration::from_secs(30),
         // Covers interrupt drain, cleanup, and pending-input resume.
         Operation::SessionInterrupt => Duration::from_secs(60),
+        // A shell run answers once the command has ended.
+        Operation::SessionShell => Duration::from_secs(600),
         // Key setup performs bounded provider checks before confirmation.
         Operation::IntegrationKeyConnect => grapt_api::wire::INTEGRATION_KEY_CONNECT_WAIT,
         // A selection naming a model still being discovered waits for it.

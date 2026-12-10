@@ -120,6 +120,7 @@ enum SessionTurnBodyEndpoint {
     Reconcile,
     UndoPreview,
     Undo,
+    Shell,
     Compact,
 }
 
@@ -151,21 +152,13 @@ enum GroupedEndpoint {
 }
 
 fn group_endpoint(endpoint: Endpoint) -> GroupedEndpoint {
-    use CatalogEndpoint as Cat;
-    use Endpoint as E;
-    use FormTargetEndpoint as Ft;
-    use GroupedEndpoint as G;
-    use HostControlEndpoint as Hc;
-    use HostInstructionEndpoint as Hi;
-    use InstructionEntryEndpoint as Ie;
-    use McpServerEndpoint as Ms;
-    use PermissionEndpoint as Pm;
-    use SessionConfigBodyEndpoint as Scb;
-    use SessionConfigEndpoint as Sc;
-    use SessionFormEndpoint as Sf;
-    use SessionTurnBodyEndpoint as Stb;
-    use SessionTurnEndpoint as St;
-    use WorkspaceMcpEndpoint as Wm;
+    use self::{
+        CatalogEndpoint as Cat, Endpoint as E, FormTargetEndpoint as Ft, GroupedEndpoint as G,
+        HostControlEndpoint as Hc, HostInstructionEndpoint as Hi, InstructionEntryEndpoint as Ie,
+        McpServerEndpoint as Ms, PermissionEndpoint as Pm, SessionConfigBodyEndpoint as Scb,
+        SessionConfigEndpoint as Sc, SessionFormEndpoint as Sf, SessionTurnBodyEndpoint as Stb,
+        SessionTurnEndpoint as St, WorkspaceMcpEndpoint as Wm,
+    };
     match endpoint {
         E::HostInput => G::HostInstruction(Hi::HostInput),
         E::SessionCapabilityPut => G::HostInstruction(Hi::SessionCapabilityPut),
@@ -241,6 +234,7 @@ fn group_endpoint(endpoint: Endpoint) -> GroupedEndpoint {
         E::SessionReconcile => G::SessionTurnBody(Stb::Reconcile),
         E::SessionUndoPreview => G::SessionTurnBody(Stb::UndoPreview),
         E::SessionUndo => G::SessionTurnBody(Stb::Undo),
+        E::SessionShell => G::SessionTurnBody(Stb::Shell),
         E::SessionCompact => G::SessionTurnBody(Stb::Compact),
         E::PermissionList => G::Permission(Pm::PermissionList),
         E::SandboxGrantList => G::Permission(Pm::SandboxGrantList),
@@ -740,6 +734,10 @@ async fn decode_session_turn_body(
         SessionTurnBodyEndpoint::Undo => Ok(ApplicationRequest::SessionUndo {
             session_id,
             request: body::<wire::SessionUndoRequestDto>(request).await?,
+        }),
+        SessionTurnBodyEndpoint::Shell => Ok(ApplicationRequest::SessionShell {
+            session_id,
+            request: body::<wire::SessionShellRequestDto>(request).await?,
         }),
         SessionTurnBodyEndpoint::Compact => Ok(ApplicationRequest::SessionCompact {
             session_id,

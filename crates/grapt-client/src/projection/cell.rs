@@ -17,6 +17,8 @@ pub enum SliceKind {
     /// what is there instead of leaving a silent hole. A reader must be able to
     /// tell "the client will not draw this" from "there was nothing here".
     Unsupported,
+    /// A command the person ran directly, with its output and how it ended.
+    Shell,
     /// One tool call: its identity, what it was asked to do, and how it ended.
     ///
     /// The live contract carries no tool member, so a tool reaches the

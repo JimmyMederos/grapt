@@ -29,6 +29,7 @@ fn completion(
         setting: None,
         content: None,
         effect: crate::backend::commands::Effect::None,
+        shell: None,
     }
 }
 

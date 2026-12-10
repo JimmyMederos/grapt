@@ -73,6 +73,8 @@ mod rewind;
 mod tui_busy_seat;
 #[path = "dogfood_headless/unknown_effect.rs"]
 mod unknown_effect;
+#[path = "dogfood_headless/user_shell.rs"]
+mod user_shell;
 
 use std::collections::VecDeque;
 use std::fs;

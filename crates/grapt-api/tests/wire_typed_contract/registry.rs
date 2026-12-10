@@ -276,6 +276,7 @@ pub const OPTIONAL_NULLABLE_CARRIERS: &[fn() -> &'static [&'static str]] = &[
     presence_rows::<SessionCreateRequestDto>,
     presence_rows::<PromptRequestDto>,
     presence_rows::<InterruptRequestDto>,
+    presence_rows::<SessionShellRequestDto>,
 ];
 
 pub type EncodingCarrier = fn() -> Result<Vec<TriStateEncodingReceipt>, serde_json::Error>;
@@ -305,4 +306,5 @@ pub const OPTIONAL_NULLABLE_ENCODING_CARRIERS: &[EncodingCarrier] = &[
     encoding_receipts::<SessionCreateRequestDto>,
     encoding_receipts::<PromptRequestDto>,
     encoding_receipts::<InterruptRequestDto>,
+    encoding_receipts::<SessionShellRequestDto>,
 ];

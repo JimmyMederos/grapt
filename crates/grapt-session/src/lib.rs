@@ -28,6 +28,7 @@ pub mod record;
 pub mod rewind;
 pub mod selection;
 pub mod service_state;
+pub mod shell;
 pub mod store;
 mod stored_json;
 #[cfg(feature = "subagent")]

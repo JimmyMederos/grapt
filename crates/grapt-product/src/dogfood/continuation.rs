@@ -50,6 +50,7 @@ mod summary_owner;
 mod test_support;
 mod unknown_effects;
 mod user_input;
+mod user_shell;
 use artifact_reads::{fetch_bytes, fetch_bytes_bounded, tool_artifact_read_bound, OutputReads};
 pub(in crate::dogfood) use artifact_reads::{read_text as read_artifact_text, ArtifactReadError};
 pub(super) use compaction::{CompactionAuthorities, ProductCompactor, REFUSED_SUMMARY};

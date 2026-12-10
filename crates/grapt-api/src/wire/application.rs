@@ -234,6 +234,10 @@ pub enum ApplicationRequest {
         session_id: WireId<grapt_types::SessionId>,
         request: super::SessionUndoRequestDto,
     },
+    SessionShell {
+        session_id: WireId<grapt_types::SessionId>,
+        request: super::SessionShellRequestDto,
+    },
     SessionReconcile {
         session_id: WireId<grapt_types::SessionId>,
         request: super::SessionReconcileRequestDto,
@@ -315,6 +319,16 @@ pub trait SessionEditApplicationPort {
         session_id: WireId<grapt_types::SessionId>,
         request: super::SessionUndoRequestDto,
     ) -> ApplicationFuture<super::SessionUndoResponseDto, SessionUndoApplicationError>;
+
+    /// Run one user-typed shell command in the Session's working directory.
+    /// Success is an empty acknowledgement; the run's output is reported as
+    /// Session events.
+    fn session_shell(
+        &self,
+        principal: SealedPrincipal,
+        session_id: WireId<grapt_types::SessionId>,
+        request: super::SessionShellRequestDto,
+    ) -> ApplicationFuture<(), SessionShellApplicationError>;
 
     fn session_reconcile(
         &self,

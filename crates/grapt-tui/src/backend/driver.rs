@@ -7,7 +7,7 @@ use super::{
     closing, command_lane, diff_labels, family, first_prompt, followups, forms, idle, import,
     interrupt, pages, reads,
     rows::RowSync,
-    setup,
+    setup, user_shell,
     view::{Failure, Ledger},
     Backend, Command, CommandId, Handoff, QuitReply,
 };
@@ -168,6 +168,7 @@ pub(super) fn serve(
         followups: followups::Submissions::default(),
         imports: import::Import::default(),
         stops: interrupt::Stops::default(),
+        shells: user_shell::Shells::default(),
         pages: pages::Pages::default(),
         models: None,
         catalog_needs: CatalogNeeds::default(),
@@ -224,6 +225,8 @@ struct Driver<'a> {
     followups: followups::Submissions,
     imports: import::Import,
     stops: interrupt::Stops,
+    /// The `!command` waiting for its command to end, off the lane.
+    shells: user_shell::Shells,
     pages: pages::Pages,
     models: Option<Vec<ModelRow>>,
     catalog_needs: CatalogNeeds,
@@ -389,6 +392,11 @@ impl Driver<'_> {
             self.publish = true;
             let _ = self.ui_wake.try_send(());
             let _ = self.wake.try_send(());
+        }
+        if let Some(notice) = self.shells.advance() {
+            self.status = notice;
+            self.publish = true;
+            let _ = self.ui_wake.try_send(());
         }
         match self
             .directory

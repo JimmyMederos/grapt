@@ -4,8 +4,8 @@
 // Modified by Grapt: durable sequence, visible public sources, existing decoders.
 //! Select public identities before reading payloads or rendering a history page.
 use super::{
-    failure_message, unreadable_message_row, History, IndexedRow, MessagePage, PageRefusal,
-    RowSource,
+    failure_message, shell_message, unreadable_message_row, History, IndexedRow, MessagePage,
+    PageRefusal, RowSource,
 };
 use crate::dogfood::history_compaction::compaction_at;
 use crate::dogfood::history_coordinates::{
@@ -381,6 +381,15 @@ impl History<'_, '_> {
                     ));
                 }
                 rows.pop().ok_or("selected notice is absent")?
+            }
+            IndexSource::Shell => {
+                let held = self.application.inbox();
+                let record =
+                    grapt_session::shell::record_at(held.store().connection(), session, row.seq)
+                        .map_err(|error| format!("history row {}: {error}", row.id))?
+                        .ok_or("selected shell command is absent")?;
+                let raw = shell_message(&record).map_err(|error| error.to_string())?;
+                IndexedRow::rendered(record.started.seq, record.message.as_str().into(), raw)
             }
         };
         if loaded.seq != row.seq || loaded.id != row.id {

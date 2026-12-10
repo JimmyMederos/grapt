@@ -16,6 +16,7 @@ mod idle;
 mod import;
 mod interrupt;
 mod rows;
+mod user_shell;
 #[cfg(test)]
 use idle::{wait, wake_delay};
 mod publish;

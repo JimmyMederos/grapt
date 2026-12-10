@@ -351,6 +351,7 @@ const EVERY_NAMEABLE: &[Operation] = &[
     Operation::SessionRewind,
     Operation::SessionUndoPreview,
     Operation::SessionUndo,
+    Operation::SessionShell,
     Operation::SessionSandboxWorktreeConfigGet,
     Operation::SessionSandboxWorktreeConfigCreate,
     Operation::SessionReconcile,
@@ -419,6 +420,7 @@ fn exhaustive(operation: Operation) {
         Operation::SessionPrompt => "",
         Operation::SessionPendingList => "",
         Operation::SessionInterrupt => "",
+        Operation::SessionShell => "",
         Operation::SessionCompact => "",
         Operation::SessionRewindPreview
         | Operation::SessionRewind

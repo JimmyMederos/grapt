@@ -64,7 +64,7 @@ struct WaitingQuit {
 }
 
 /// Wakes even if a worker unwinds, so a lost completion is a visible failure.
-struct CompletionWake(SyncSender<()>);
+pub(super) struct CompletionWake(pub(super) SyncSender<()>);
 impl Drop for CompletionWake {
     fn drop(&mut self) {
         let _ = self.0.try_send(());

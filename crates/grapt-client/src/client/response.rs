@@ -54,6 +54,8 @@ impl<C: Connection> Client<C> {
                     Operation::SessionUndoPreview
                         | Operation::SessionUndo
                         | Operation::SessionReconcile
+                        // A shell run refused while a turn is running.
+                        | Operation::SessionShell
                         // A prompt refused by a lost tool run names /reconcile.
                         | Operation::SessionPrompt
                 )
@@ -86,6 +88,14 @@ impl<C: Connection> Client<C> {
             return Err(ClientError::Body {
                 operation: operation.operation_id(),
                 reason: "Expected an empty HTTP 204 deletion acknowledgement".into(),
+            });
+        }
+        if operation == Operation::SessionShell
+            && (response.status != 204 || !response.body.is_empty())
+        {
+            return Err(ClientError::Body {
+                operation: operation.operation_id(),
+                reason: "Expected an empty HTTP 204 shell run acknowledgement".into(),
             });
         }
         Ok(response.body)

@@ -1,7 +1,7 @@
 //! Command intake, dispatch and per-command status reporting.
 use super::Driver;
 use crate::backend::{
-    activity::selected_running, closing, first_prompt, import, interrupt, setup, Command,
+    activity::selected_running, closing, commands, first_prompt, import, interrupt, setup, Command,
     CommandId, QuitReply,
 };
 use grapt_client::{wire::SessionWireId, ClientError};
@@ -183,6 +183,15 @@ impl Driver<'_> {
     }
 
     fn submit_images(&mut self, id: CommandId, prompt: crate::images::Prompt) {
+        // A command carries no images; the draft and its images are kept.
+        if commands::is_shell(&prompt.text) {
+            self.submissions.image_result = Some((id, crate::images::Settlement::Rejected));
+            self.submissions.outcome = Some((id, (prompt.text, None, true)));
+            self.record_command_result(Err(ClientError::InvalidInput(
+                "A !command cannot carry images; remove them, or start with !! to send the text as a message. Draft kept.",
+            )));
+            return;
+        }
         if !self.startup.can_submit() || self.stops.pending_for(self.client.selected()) {
             self.submissions.image_result = Some((id, crate::images::Settlement::Rejected));
             self.submissions.outcome = Some((id, (prompt.text, None, true)));
@@ -201,6 +210,13 @@ impl Driver<'_> {
             let error = self.submission_refusal();
             self.record_command_result(Err(error));
             return;
+        }
+        if !literal_startup && commands::is_shell(&text) {
+            if let Some(refusal) = self.shell_refusal() {
+                self.submissions.outcome = Some((id, (text, None, true)));
+                self.record_command_result(Err(refusal));
+                return;
+            }
         }
         if !literal_startup && import::matches(&text) {
             let ready = self.client.peer_mut().connection().state.streaming()
@@ -226,6 +242,19 @@ impl Driver<'_> {
         self.deliver();
     }
 
+    /// Why a `!command` cannot start now, before its draft is consumed. One
+    /// runs at a time, in whichever Session started it.
+    fn shell_refusal(&self) -> Option<ClientError> {
+        let running = self.shells.session()?;
+        Some(ClientError::InvalidInput(
+            if Some(running) == self.client.selected() {
+                "Another !command is running here; wait for it, or press Esc to stop it. Draft kept."
+            } else {
+                "A !command is running in another session; wait for it, or switch there to stop it. Draft kept."
+            },
+        ))
+    }
+
     fn submission_refusal(&self) -> ClientError {
         if self.stops.pending_for(self.client.selected()) {
             interrupt::submission_refused()
@@ -238,6 +267,19 @@ impl Driver<'_> {
         self.status = dispatched.notice;
         if let Some((movement, changed)) = dispatched.navigation {
             self.pages.moved(id, movement, changed);
+        }
+        if let Some(shell) = dispatched.shell {
+            self.status = match self.shells.start(&mut self.client, shell, &self.wake) {
+                Ok(notice) => notice,
+                // Nothing ran: the composer keeps the draft.
+                Err(error) => match &mut self.submissions.command {
+                    Some((origin, done)) if *origin == id => {
+                        done.shell_not_started(&error);
+                        done.notice.clone()
+                    }
+                    _ => error.to_string(),
+                },
+            };
         }
         if let Some(done) = dispatched.planned {
             self.lane
@@ -386,6 +428,15 @@ impl Driver<'_> {
             let _ = reply.try_send(Err(crate::backend::QuitError::ImportRunning));
         } else if let Some(session) = started {
             // The prompt's own Session, wherever the selection is now.
+            self.status = self.stops.dispatch(
+                &mut self.client,
+                Command::InterruptSession(session),
+                Some(reply),
+                &self.wake,
+            );
+        } else if let Some(session) = self.shells.session().cloned() {
+            // A running !command is stopped, and its process group reaped,
+            // before the interface leaves.
             self.status = self.stops.dispatch(
                 &mut self.client,
                 Command::InterruptSession(session),

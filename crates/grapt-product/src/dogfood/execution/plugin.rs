@@ -152,7 +152,7 @@ impl LiveExecutor {
         Ok(())
     }
 
-    fn plugin_hooks(
+    pub(super) fn plugin_hooks(
         &self,
         root: &Path,
         input: &MessageId,
@@ -332,7 +332,7 @@ impl LiveExecutor {
         }
     }
 
-    fn plugin_policy(
+    pub(super) fn plugin_policy(
         &self,
         record: &grapt_session::SessionRecord,
     ) -> Result<crate::dogfood::permission_preset::ResolvedPolicy, PluginEffectError> {

@@ -750,6 +750,11 @@ impl SessionView {
                 self.push_slice(SliceKind::System, text, bounds);
                 Ok(Applied::Changed)
             }
+            // Not a turn: it neither starts nor settles an execution.
+            DurableMessage::Shell { text } => {
+                self.push_slice(SliceKind::Shell, text, bounds);
+                Ok(Applied::Changed)
+            }
             DurableMessage::Unsupported { kind } => {
                 self.push_slice(SliceKind::Unsupported, kind, bounds);
                 Ok(Applied::Changed)

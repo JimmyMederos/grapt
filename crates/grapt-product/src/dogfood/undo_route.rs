@@ -81,6 +81,15 @@ impl grapt_api::wire::SessionEditApplicationPort for ServerApplication {
             |error| Error::Unknown(unknown(error)),
         )
     }
+    fn session_shell(
+        &self,
+        principal: SealedPrincipal,
+        session_id: WireId<SessionId>,
+        request: grapt_api::wire::SessionShellRequestDto,
+    ) -> ApplicationFuture<(), grapt_api::wire::SessionShellApplicationError> {
+        let app = self.clone();
+        Box::pin(async move { app.run_user_shell(principal, session_id, request).await })
+    }
     fn session_reconcile(
         &self,
         _principal: SealedPrincipal,
