@@ -11,6 +11,7 @@ use grapt_session::notice::{LifecycleHookScope, NoticeError};
 use grapt_store::{OsRandomIds, SystemClock};
 use grapt_types::{DeterministicAuthorities, SessionId, ToolCallId};
 
+pub(super) mod background;
 mod command;
 pub(in crate::dogfood) use command::{CommandError, ConfiguredCommand};
 mod config;
@@ -29,6 +30,7 @@ pub(in crate::dogfood) use config::Event;
 pub(in crate::dogfood) use config::{HookSettings, HookSettingsError};
 
 const MAX_INPUT_BYTES: usize = 16 * 1024;
+const MAX_STOP_REASON_BYTES: usize = 2048;
 const EVENT_TIMEOUT: Duration = Duration::from_secs(60);
 // Both terminal events must finish inside the runtime's 60-second shutdown
 // allowance, leaving time for existing context-resource cleanup.
@@ -111,10 +113,43 @@ pub(in crate::dogfood) enum HookLoadError {
     Environment(#[from] EnvironmentError),
 }
 
+impl HookDispatchError {
+    /// Extract a bounded non-empty continuation reason from an explicit `Stop`
+    /// hook block/refusal (`decision: "block"` or exit 2). `continue: false`
+    /// hard halts and empty refusals return `None`.
+    pub(super) fn stop_block_reason(&self) -> Option<String> {
+        let Self::Command {
+            event: Event::Stop,
+            source: HookAttemptError::Command(HookError::Refused(message)),
+            ..
+        } = self
+        else {
+            return None;
+        };
+        let reason = message
+            .strip_prefix("hook denied (exit 2): ")
+            .or_else(|| message.strip_prefix("hook denied: "))?;
+        let trimmed = reason.trim();
+        if trimmed.is_empty() || trimmed == "no reason supplied" {
+            return None;
+        }
+        Some(bounded_stop_reason(trimmed))
+    }
+}
+
 impl From<HookDispatchError> for String {
     fn from(error: HookDispatchError) -> Self {
         error.to_string()
     }
+}
+
+struct DispatchRequest<'a> {
+    event: Event,
+    session: &'a SessionId,
+    tool: Option<(&'a str, &'a ToolCallId)>,
+    payload: Option<&'a serde_json::Value>,
+    alias: Option<&'a str>,
+    stop_hook_active: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -124,6 +159,7 @@ pub(in crate::dogfood) struct HookRuntime {
     workspace: PathBuf,
     notices: Option<NoticeContext>,
     process_owner: Option<Arc<super::process_control::ShellOwners>>,
+    async_hooks: Arc<background::AsyncHookHandle>,
 }
 impl HookRuntime {
     pub(in crate::dogfood) fn disabled(workspace: &Path) -> Self {
@@ -133,6 +169,7 @@ impl HookRuntime {
             workspace: workspace.into(),
             notices: None,
             process_owner: None,
+            async_hooks: Arc::new(background::AsyncHookHandle::default()),
         }
     }
 
@@ -153,6 +190,7 @@ impl HookRuntime {
             workspace: workspace.into(),
             notices: None,
             process_owner: None,
+            async_hooks: Arc::new(background::AsyncHookHandle::default()),
         })
     }
 
@@ -176,6 +214,7 @@ impl HookRuntime {
             workspace: workspace.into(),
             notices: None,
             process_owner: None,
+            async_hooks: Arc::new(background::AsyncHookHandle::default()),
         })
     }
     pub(in crate::dogfood) fn with_notices(mut self, notices: NoticeContext) -> Self {
@@ -187,6 +226,13 @@ impl HookRuntime {
         shells: Arc<super::process_control::ShellOwners>,
     ) -> Self {
         self.process_owner = Some(shells);
+        self
+    }
+    pub(in crate::dogfood) fn with_async_hooks(
+        mut self,
+        async_hooks: Arc<background::AsyncHookHandle>,
+    ) -> Self {
+        self.async_hooks = async_hooks;
         self
     }
     pub(in crate::dogfood) async fn fire(
@@ -218,15 +264,100 @@ impl HookRuntime {
         payload: Option<&serde_json::Value>,
         alias: Option<&str>,
     ) -> Result<HookResult, HookDispatchError> {
-        let commands = self.settings.commands(event);
-        let name = tool.map(|(name, _)| name);
-        if !commands.iter().any(|hook| hook.matches(name, alias)) {
+        self.dispatch_request(DispatchRequest {
+            event,
+            session,
+            tool,
+            payload,
+            alias,
+            stop_hook_active: false,
+        })
+        .await
+    }
+
+    pub(super) async fn dispatch_stop(
+        &self,
+        session: &SessionId,
+        stop_hook_active: bool,
+    ) -> Result<HookResult, HookDispatchError> {
+        self.dispatch_request(DispatchRequest {
+            event: Event::Stop,
+            session,
+            tool: None,
+            payload: None,
+            alias: None,
+            stop_hook_active,
+        })
+        .await
+    }
+
+    async fn dispatch_request(
+        &self,
+        request: DispatchRequest<'_>,
+    ) -> Result<HookResult, HookDispatchError> {
+        let commands = self.settings.commands(request.event);
+        let name = request.tool.map(|(name, _)| name);
+        let mut sync_hooks = Vec::new();
+        let mut async_hooks = Vec::new();
+        for hook in commands
+            .iter()
+            .filter(|hook| hook.matches(name, request.alias))
+        {
+            if hook.async_run {
+                async_hooks.push(hook);
+            } else {
+                sync_hooks.push(hook);
+            }
+        }
+        if sync_hooks.is_empty() && async_hooks.is_empty() {
             return Ok(HookResult::default());
         }
         let environment = self
             .environment
             .as_ref()
             .ok_or(HookDispatchError::MissingEnvironment)?;
+        let mut warnings = Vec::new();
+        let result = if sync_hooks.is_empty() {
+            Ok(HookResult::default())
+        } else {
+            self.run_sync_hooks(&request, &sync_hooks, environment, &mut warnings)
+                .await
+        };
+        if let Ok(completed) = &result {
+            if !async_hooks.is_empty() {
+                self.spawn_async_hooks(
+                    &request,
+                    &async_hooks,
+                    completed,
+                    environment,
+                    &mut warnings,
+                );
+            }
+        }
+        if !sync_hooks.is_empty() {
+            self.record_dispatch(request.session, request.event, &result, warnings)
+                .await?;
+        } else {
+            for warning in warnings {
+                self.record(
+                    request.session,
+                    request.event,
+                    bounded_notice(&format!("warning: {warning}")),
+                )
+                .await?;
+            }
+        }
+        result
+    }
+
+    async fn run_sync_hooks(
+        &self,
+        request: &DispatchRequest<'_>,
+        sync_hooks: &[&config::HookCommand],
+        environment: &Environment,
+        warnings: &mut Vec<String>,
+    ) -> Result<HookResult, HookDispatchError> {
+        let event = request.event;
         let deadline = if matches!(
             event,
             Event::Stop | Event::Notification | Event::SubagentStop | Event::SessionEnd
@@ -239,7 +370,6 @@ impl HookRuntime {
         // Tool-call events keep their own per-call outcome: their failure
         // refuses or annotates that one call and never fails the turn.
         let skippable = |hook: &config::HookCommand| !hook.required && !per_call(event);
-        let mut warnings = Vec::new();
         // How many matching hooks ran to completion before any event timeout.
         let finished = std::sync::atomic::AtomicUsize::new(0);
         // Hooks that complete before an event timeout keep their result.
@@ -247,12 +377,13 @@ impl HookRuntime {
         let outcome = tokio::time::timeout(deadline, async {
             let result = &mut completed;
             let mut bytes = 0usize;
-            for hook in commands.iter().filter(|hook| hook.matches(name, alias)) {
+            for hook in sync_hooks {
                 // Legacy bindings retain their metadata-only input contract.
-                let prior = hook.matcher.as_ref().and(result.input.as_ref().or(payload));
-                let output = self
-                    .run_one(event, session, tool, hook, prior, environment)
-                    .await;
+                let prior = hook
+                    .matcher
+                    .as_ref()
+                    .and(result.input.as_ref().or(request.payload));
+                let output = self.run_one(request, hook, prior, environment).await;
                 finished.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let output = match output {
                     Ok(output) => output,
@@ -282,7 +413,7 @@ impl HookRuntime {
             Ok::<_, HookDispatchError>(())
         })
         .await;
-        let result = match outcome {
+        match outcome {
             Ok(ran) => ran.map(|()| completed),
             Err(source) => {
                 let error = HookDispatchError::Timeout {
@@ -292,35 +423,91 @@ impl HookRuntime {
                 };
                 // Only a hook that never completed can be the cause.
                 let done = finished.load(std::sync::atomic::Ordering::Relaxed);
-                if commands
-                    .iter()
-                    .filter(|hook| hook.matches(name, alias))
-                    .skip(done)
-                    .any(|hook| !skippable(hook))
-                {
+                if sync_hooks.iter().skip(done).any(|hook| !skippable(hook)) {
                     Err(error)
                 } else {
                     warnings.push(format!("{error}; its unfinished hooks were skipped"));
                     Ok(completed)
                 }
             }
-        };
-        self.record_dispatch(session, event, &result, warnings)
-            .await?;
-        result
+        }
+    }
+
+    fn spawn_async_hooks(
+        &self,
+        request: &DispatchRequest<'_>,
+        async_hooks: &[&config::HookCommand],
+        completed: &HookResult,
+        environment: &Environment,
+        warnings: &mut Vec<String>,
+    ) {
+        for hook in async_hooks {
+            let prior = hook
+                .matcher
+                .as_ref()
+                .and(completed.input.as_ref().or(request.payload));
+            let input = match metadata(
+                request.event,
+                request.session,
+                &self.workspace,
+                request.tool,
+                prior,
+                request.stop_hook_active,
+            ) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    warnings.push(format!(
+                        "{} async hook {} skipped: {error}",
+                        request.event.as_str(),
+                        hook.name.as_str()
+                    ));
+                    continue;
+                }
+            };
+            let job = background::AsyncHookJob {
+                event: request.event,
+                session: request.session.clone(),
+                hook: (*hook).clone(),
+                environment: environment.clone(),
+                input,
+                notices: self.notices.clone(),
+                process_owner: self.process_owner.clone(),
+            };
+            match self.async_hooks.spawn(job) {
+                Ok(()) => {}
+                Err(background::SpawnSkip::Saturated) => warnings.push(format!(
+                    "{} async hook {} skipped: async hook concurrency limit ({}) reached",
+                    request.event.as_str(),
+                    hook.name.as_str(),
+                    background::MAX_CONCURRENT_ASYNC_HOOKS
+                )),
+                Err(background::SpawnSkip::ShuttingDown) => warnings.push(format!(
+                    "{} async hook {} skipped: hook runtime is shutting down",
+                    request.event.as_str(),
+                    hook.name.as_str()
+                )),
+            }
+        }
     }
 
     /// Run one matching hook on its input and check its output conforms.
     async fn run_one(
         &self,
-        event: Event,
-        session: &SessionId,
-        tool: Option<(&str, &ToolCallId)>,
+        request: &DispatchRequest<'_>,
         hook: &config::HookCommand,
         prior: Option<&serde_json::Value>,
         environment: &Environment,
     ) -> Result<HookResult, HookAttemptError> {
-        let input = metadata(event, session, &self.workspace, tool, prior)?;
+        let event = request.event;
+        let session = request.session;
+        let input = metadata(
+            event,
+            session,
+            &self.workspace,
+            request.tool,
+            prior,
+            request.stop_hook_active,
+        )?;
         let output = if let Some(shells) = &self.process_owner {
             let hook = hook.clone();
             let environment = environment.clone();
@@ -386,57 +573,66 @@ impl HookRuntime {
         let Some(context) = &self.notices else {
             return Ok(());
         };
-        let session = session.clone();
-        let clock = Arc::clone(&context.clock);
-        let ids = Arc::clone(&context.ids);
-        let scope = if event == Event::SessionEnd {
-            LifecycleHookScope::Session
-        } else {
-            context.scope.clone()
-        };
-        // Normal tool/permission lifecycle activity hydrates these durable receipts.
-        // Ending the advisory stream here would drop its approver before authorization.
-        context
-            .gateway
-            .exclusive(move |inbox| {
-                let authorities = DeterministicAuthorities::new(&*clock, &*ids);
-                match &scope {
-                    LifecycleHookScope::Session => {
-                        grapt_session::notice::record_session_lifecycle_hook(
-                            inbox.store_mut(),
-                            &authorities,
-                            &session,
-                            event,
-                            &text,
-                        )
-                    }
-                    LifecycleHookScope::Execution(execution) => {
-                        grapt_session::notice::record_lifecycle_hook(
-                            inbox.store_mut(),
-                            &authorities,
-                            &session,
-                            execution,
-                            event,
-                            &text,
-                        )
-                    }
-                    LifecycleHookScope::Input(input) => {
-                        grapt_session::notice::record_input_lifecycle_hook(
-                            inbox.store_mut(),
-                            &authorities,
-                            &session,
-                            input,
-                            event,
-                            &text,
-                        )
-                    }
-                }
-                .map(|_| ())
-            })
-            .await
-            .map_err(HookDispatchError::Gateway)?
-            .map_err(HookDispatchError::Record)
+        record_with_context(context, session, event, text).await
     }
+}
+
+pub(super) async fn record_with_context(
+    context: &NoticeContext,
+    session: &SessionId,
+    event: Event,
+    text: String,
+) -> Result<(), HookDispatchError> {
+    let session = session.clone();
+    let clock = Arc::clone(&context.clock);
+    let ids = Arc::clone(&context.ids);
+    let scope = if event == Event::SessionEnd {
+        LifecycleHookScope::Session
+    } else {
+        context.scope.clone()
+    };
+    // Normal tool/permission lifecycle activity hydrates these durable receipts.
+    // Ending the advisory stream here would drop its approver before authorization.
+    context
+        .gateway
+        .exclusive(move |inbox| {
+            let authorities = DeterministicAuthorities::new(&*clock, &*ids);
+            match &scope {
+                LifecycleHookScope::Session => {
+                    grapt_session::notice::record_session_lifecycle_hook(
+                        inbox.store_mut(),
+                        &authorities,
+                        &session,
+                        event,
+                        &text,
+                    )
+                }
+                LifecycleHookScope::Execution(execution) => {
+                    grapt_session::notice::record_lifecycle_hook(
+                        inbox.store_mut(),
+                        &authorities,
+                        &session,
+                        execution,
+                        event,
+                        &text,
+                    )
+                }
+                LifecycleHookScope::Input(input) => {
+                    grapt_session::notice::record_input_lifecycle_hook(
+                        inbox.store_mut(),
+                        &authorities,
+                        &session,
+                        input,
+                        event,
+                        &text,
+                    )
+                }
+            }
+            .map(|_| ())
+        })
+        .await
+        .map_err(HookDispatchError::Gateway)?
+        .map_err(HookDispatchError::Record)
 }
 
 /// Fold one hook's output into the event's result. Notes share one byte
@@ -512,7 +708,7 @@ fn conforms(
     Ok(output)
 }
 
-fn bounded_notice(text: &str) -> String {
+pub(super) fn bounded_notice(text: &str) -> String {
     const SUFFIX: &str = " [hook detail truncated]";
     let limit = grapt_session::notice::MAX_HOOK_RESULT_BYTES;
     let text = text.replace('\0', "\u{fffd}");
@@ -526,14 +722,31 @@ fn bounded_notice(text: &str) -> String {
     format!("{}{SUFFIX}", &text[..end])
 }
 
+fn bounded_stop_reason(text: &str) -> String {
+    const SUFFIX: &str = " [truncated]";
+    let text = text.replace('\0', "\u{fffd}");
+    if text.len() <= MAX_STOP_REASON_BYTES {
+        return text;
+    }
+    let mut end = MAX_STOP_REASON_BYTES - SUFFIX.len();
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{SUFFIX}", &text[..end])
+}
+
 fn metadata(
     event: Event,
     session: &SessionId,
     workspace: &Path,
     tool: Option<(&str, &ToolCallId)>,
     payload: Option<&serde_json::Value>,
+    stop_hook_active: bool,
 ) -> Result<Vec<u8>, HookInputError> {
     let mut value = serde_json::json!({"hook_event_name":event.as_str(), "session_id":session.as_str(), "cwd":workspace});
+    if matches!(event, Event::Stop | Event::SubagentStop) {
+        value["stop_hook_active"] = stop_hook_active.into();
+    }
     if let Some((name, call)) = tool {
         value["tool_name"] = name.into();
         value["tool_use_id"] = call.as_str().into();

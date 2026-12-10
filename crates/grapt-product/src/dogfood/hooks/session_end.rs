@@ -12,6 +12,7 @@ const CLOSE_ALLOWANCE: Duration = Duration::from_secs(5);
 #[derive(Debug, Default)]
 pub(in crate::dogfood) struct SessionEnds {
     attached: Mutex<BTreeMap<SessionId, Arc<HookRuntime>>>,
+    async_hooks: Arc<super::background::AsyncHookHandle>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -27,6 +28,10 @@ pub(crate) enum SessionEndError {
 pub(in crate::dogfood) struct AttachmentLimit;
 
 impl SessionEnds {
+    pub(in crate::dogfood) fn async_hooks(&self) -> Arc<super::background::AsyncHookHandle> {
+        Arc::clone(&self.async_hooks)
+    }
+
     pub(in crate::dogfood) fn remember(
         &self,
         session: &SessionId,
@@ -63,7 +68,7 @@ impl SessionEnds {
                 .unwrap_or_else(|error| error.into_inner());
             std::mem::take(&mut *held)
         };
-        tokio::time::timeout(CLOSE_ALLOWANCE, async {
+        let outcome = tokio::time::timeout(CLOSE_ALLOWANCE, async {
             let mut failure = None;
             for (session, runtime) in attached {
                 if let Err(reason) = runtime
@@ -76,7 +81,9 @@ impl SessionEnds {
             failure.map_or(Ok(()), Err)
         })
         .await
-        .map_err(SessionEndError::Timeout)?
+        .map_err(SessionEndError::Timeout);
+        self.async_hooks.shutdown().await;
+        outcome?
     }
 }
 
@@ -128,6 +135,7 @@ mod tests {
             workspace: root.path().into(),
             notices: None,
             process_owner: None,
+            async_hooks: Arc::new(crate::dogfood::hooks::background::AsyncHookHandle::default()),
         }
         .with_notices(NoticeContext {
             gateway: owner.handle(),

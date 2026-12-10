@@ -84,6 +84,7 @@ impl Fixture {
             workspace: self.root.clone(),
             notices: None,
             process_owner: None,
+            async_hooks: Arc::new(crate::dogfood::hooks::background::AsyncHookHandle::default()),
         };
         let session = "ses_hook_plan_fixture"
             .parse::<SessionId>()
@@ -360,6 +361,7 @@ fn warning_runtime(fixture: &Fixture, value: &serde_json::Value) -> Result<Warne
             scope: grapt_session::notice::LifecycleHookScope::Session,
         }),
         process_owner: None,
+        async_hooks: Arc::new(crate::dogfood::hooks::background::AsyncHookHandle::default()),
     };
     Ok((runtime, inbox, session))
 }
@@ -395,5 +397,194 @@ async fn an_optional_hook_timeout_does_not_fail_a_finished_required_hook() -> Re
             .any(|notice| notice.text.contains("hooks were skipped")),
         "{notices:?}"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn async_hook_runs_non_blocking_and_records_durable_notice_and_marker() -> Result<(), String>
+{
+    let _slot = CHILD_SLOT.lock().await;
+    let fixture = Fixture::new()?;
+    let marker = fixture.root.join("async-marker.txt");
+    let marker_str = marker.to_string_lossy().into_owned();
+    let payload = r#"{"hookSpecificOutput":{"additionalContext":"async completed"}}"#;
+    let script = shell(
+        format!("sleep 1.5; printf done > '{marker_str}'; printf '%s' '{payload}'"),
+        format!(
+            "Start-Sleep -Milliseconds 1500; [IO.File]::WriteAllText('{marker_str}','done'); \
+             [Console]::Out.Write('{payload}')"
+        ),
+    )?;
+    let value = json!({
+        "hook_commands": {"bg": {"command": script, "timeout_ms": 10000, "async": true}},
+        "hooks": {"PostToolUse": ["bg"]}
+    });
+    let (runtime, inbox, session) = warning_runtime(&fixture, &value)?;
+    let started = tokio::time::Instant::now();
+    let notes = runtime.fire(Event::PostToolUse, &session, None).await?;
+    let elapsed = started.elapsed();
+    assert!(notes.is_empty());
+    assert!(
+        elapsed < std::time::Duration::from_millis(500),
+        "async hook blocked dispatch for {elapsed:?}"
+    );
+    assert!(
+        !marker.exists(),
+        "marker unexpectedly existed before background sleep completed"
+    );
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(6);
+    loop {
+        let owner = session.clone();
+        let notices = inbox
+            .on_writer(move |held| {
+                grapt_session::notice::lifecycle_hook_notices(held.store().connection(), &owner)
+            })?
+            .map_err(|error| error.to_string())?;
+        if marker.exists()
+            && notices.iter().any(|notice| {
+                notice.text.contains("async completed") && notice.text.contains("\"async\":true")
+            })
+        {
+            break;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(format!(
+                "async hook did not complete in background: marker={}, notices={notices:?}",
+                marker.exists()
+            ));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    runtime.async_hooks.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn async_hook_saturation_emits_bounded_warning_and_shutdown_reaps_children(
+) -> Result<(), String> {
+    let _slot = CHILD_SLOT.lock().await;
+    let fixture = Fixture::new()?;
+    let pid_file = fixture.root.join("child.pid");
+    let survived = fixture.root.join("survived.txt");
+    let pid_str = pid_file.to_string_lossy().into_owned();
+    let survived_str = survived.to_string_lossy().into_owned();
+    let sleeper = shell(
+        format!("printf '%s' $$ > '{pid_str}'; sleep 30; printf alive > '{survived_str}'"),
+        format!(
+            "[IO.File]::WriteAllText('{pid_str}',[string]$PID); Start-Sleep -Seconds 30; \
+             [IO.File]::WriteAllText('{survived_str}','alive')"
+        ),
+    )?;
+    let value = json!({
+        "hook_commands": {"slow": {"command": sleeper, "timeout_ms": 35000, "async": true}},
+        "hooks": {"Notification": ["slow"]}
+    });
+    let (runtime, inbox, session) = warning_runtime(&fixture, &value)?;
+    let total = crate::dogfood::hooks::background::MAX_CONCURRENT_ASYNC_HOOKS + 2;
+    for _ in 0..total {
+        runtime.fire(Event::Notification, &session, None).await?;
+    }
+    let owner = session.clone();
+    let notices = inbox
+        .on_writer(move |held| {
+            grapt_session::notice::lifecycle_hook_notices(held.store().connection(), &owner)
+        })?
+        .map_err(|error| error.to_string())?;
+    assert!(
+        notices
+            .iter()
+            .any(|notice| notice.text.contains("async hook concurrency limit")),
+        "expected saturation warning notice, got {notices:?}"
+    );
+    let wait_pid = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+    while !pid_file.exists() && tokio::time::Instant::now() < wait_pid {
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    let stop_started = tokio::time::Instant::now();
+    runtime.async_hooks.shutdown().await;
+    assert!(
+        stop_started.elapsed() < std::time::Duration::from_secs(6),
+        "shutdown did not cancel in-flight async hooks promptly"
+    );
+    assert!(!survived.exists(), "cancelled async hook survived shutdown");
+    // Also prove dropping HookRuntime without explicit shutdown cancels & reaps.
+    let drop_pid = fixture.root.join("drop-child.pid");
+    let drop_survived = fixture.root.join("drop-survived.txt");
+    let drop_pid_str = drop_pid.to_string_lossy().into_owned();
+    let drop_survived_str = drop_survived.to_string_lossy().into_owned();
+    let drop_sleeper = shell(
+        format!("printf '%s' $$ > '{drop_pid_str}'; sleep 30; printf alive > '{drop_survived_str}'"),
+        format!(
+            "[IO.File]::WriteAllText('{drop_pid_str}',[string]$PID); Start-Sleep -Seconds 30;              [IO.File]::WriteAllText('{drop_survived_str}','alive')"
+        ),
+    )?;
+    let drop_value = json!({
+        "hook_commands": {"slow": {"command": drop_sleeper, "timeout_ms": 35000, "async": true}},
+        "hooks": {"Notification": ["slow"]}
+    });
+    let (drop_runtime, _drop_inbox, drop_session) = warning_runtime(&fixture, &drop_value)?;
+    drop_runtime
+        .fire(Event::Notification, &drop_session, None)
+        .await?;
+    let wait_drop = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+    while !drop_pid.exists() && tokio::time::Instant::now() < wait_drop {
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    drop(drop_runtime);
+    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    assert!(
+        !drop_survived.exists(),
+        "cancelled async hook survived drop"
+    );
+    #[cfg(unix)]
+    if let Ok(raw) = std::fs::read_to_string(&pid_file) {
+        if let Ok(pid) = raw.trim().parse::<i32>() {
+            let status = std::process::Command::new("/bin/kill")
+                .args(["-0", &pid.to_string()])
+                .status()
+                .map_err(|error| error.to_string())?;
+            assert!(
+                !status.success(),
+                "async hook child pid {pid} still alive after shutdown"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn stop_hook_active_guard_allows_at_most_one_continuation() -> Result<(), String> {
+    let _slot = CHILD_SLOT.lock().await;
+    let fixture = Fixture::new()?;
+    let log = fixture.root.join("stop.log");
+    let log_str = log.to_string_lossy().into_owned();
+    let block_json = r#"{"decision":"block","reason":"verify output"}"#;
+    let blocker = shell(
+        format!("cat >> '{log_str}'; printf '%s' '{block_json}'"),
+        format!(
+            "$in=[Console]::In.ReadToEnd(); [IO.File]::AppendAllText('{log_str}',$in); \
+             [Console]::Out.Write('{block_json}')"
+        ),
+    )?;
+    let value = json!({
+        "hook_commands": {"gate": {"command": blocker, "timeout_ms": 10000}},
+        "hooks": {"Stop": ["gate"]}
+    });
+    let (runtime, _inbox, session) = warning_runtime(&fixture, &value)?;
+    let mut plan = LifecyclePlan::new(Arc::new(runtime), session);
+    plan.prepare().await;
+    assert!(plan.evaluate_stop().await.map_err(|e| e.to_string())?);
+    assert_eq!(plan.stop_continuation_cue(), Some("verify output"));
+    assert!(plan.stop_continuation_started());
+    assert!(!plan.evaluate_stop().await.map_err(|e| e.to_string())?);
+    plan.stop().await.map_err(|e| e.to_string())?;
+    let rows: Vec<serde_json::Value> = std::fs::read_to_string(&log)
+        .map_err(|e| e.to_string())?
+        .lines()
+        .map(|line| serde_json::from_str(line).map_err(|e| e.to_string()))
+        .collect::<Result<_, _>>()?;
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(rows[0]["stop_hook_active"], json!(false));
+    assert_eq!(rows[1]["stop_hook_active"], json!(true));
     Ok(())
 }

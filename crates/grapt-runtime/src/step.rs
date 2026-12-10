@@ -662,6 +662,12 @@ pub trait AttemptSource {
     /// Discard a request that never opened when this logical Step terminates.
     fn discard_preparation(&mut self) {}
 
+    /// Evaluate whether a normally completed chain should run one bounded
+    /// continuation Step instead of closing. Defaulted to Ok(false).
+    fn continue_on_idle(&mut self) -> crate::BoxFuture<'_, Result<bool, ContextCleanupError>> {
+        Box::pin(async { Ok(false) })
+    }
+
     /// Explicitly close context resources when the owning chain terminates.
     fn shutdown(&mut self) -> crate::BoxFuture<'_, Result<(), ContextCleanupError>> {
         Box::pin(async { Ok(()) })

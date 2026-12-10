@@ -167,6 +167,7 @@ mod tests {
             permits_allow: true,
             plugin: Some(context.clone()),
             required: false,
+            async_run: false,
         };
         assert!(shell("echo '${CLAUDE_PLUGIN_ROOT}'", &context).is_err());
         let environment = crate::dogfood::shell_environment::Environment::parent()?;

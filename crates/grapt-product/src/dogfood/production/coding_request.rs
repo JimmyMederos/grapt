@@ -122,6 +122,13 @@ impl ProductPlan {
         if self.output_continuation.cued() {
             output_continuation::append(&mut input);
         }
+        if let Some(reason) = self
+            .lifecycle
+            .as_ref()
+            .and_then(crate::dogfood::hooks::plan::LifecyclePlan::stop_continuation_cue)
+        {
+            input.push(crate::dogfood::hooks::plan::stop_continuation_item(reason));
+        }
         self.prepare_context_hook(target, &mut input, &mut tools, &mut boundary)?;
         self.compactable_items = boundary.compactable(&input);
         // Judge the definitions that will actually be sent, again: a callback
@@ -424,8 +431,12 @@ impl ProductPlan {
             PlanContext::Transient(history) => return Ok(self.transient_history(history, target)),
         };
         let prompt = self.prompt.clone();
-        let required =
-            step.value() > self.initial_step.value() && !self.output_continuation.started();
+        let required = step.value() > self.initial_step.value()
+            && !self.output_continuation.started()
+            && !self
+                .lifecycle
+                .as_ref()
+                .is_some_and(crate::dogfood::hooks::plan::LifecyclePlan::stop_continuation_started);
         let updates = instructions
             .filter(|_| *epochs)
             .map_or_else(Vec::new, |instructions| instructions.updates.clone());

@@ -725,6 +725,11 @@ impl grapt_runtime::AttemptPlan for ProductPlan {
     fn output_continuation(&mut self, enabled: bool) -> bool {
         let supported = matches!(&self.context, PlanContext::Durable(_));
         self.output_continuation.set(enabled && supported);
+        if !enabled {
+            if let Some(hooks) = &mut self.lifecycle {
+                hooks.clear_stop_continuation_cue();
+            }
+        }
         supported
     }
 
@@ -782,11 +787,29 @@ impl grapt_runtime::AttemptPlan for ProductPlan {
         })
     }
 
+    fn continue_on_idle(
+        &mut self,
+    ) -> grapt_runtime::BoxFuture<'_, Result<bool, grapt_runtime::ContextCleanupError>> {
+        let durable = matches!(&self.context, PlanContext::Durable(_));
+        Box::pin(async move {
+            if !durable {
+                return Ok(false);
+            }
+            match &mut self.lifecycle {
+                Some(hooks) => hooks
+                    .evaluate_stop()
+                    .await
+                    .map_err(|error| grapt_runtime::ContextCleanupError::Owner(Box::new(error))),
+                None => Ok(false),
+            }
+        })
+    }
+
     fn shutdown(
         &mut self,
     ) -> grapt_runtime::BoxFuture<'_, Result<(), grapt_runtime::ContextCleanupError>> {
         Box::pin(async move {
-            match &self.lifecycle {
+            match &mut self.lifecycle {
                 Some(hooks) => hooks
                     .stop()
                     .await

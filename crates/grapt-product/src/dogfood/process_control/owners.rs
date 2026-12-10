@@ -224,6 +224,22 @@ impl ShellOwners {
         self.run(session, None, None, None, work).await
     }
 
+    pub(in crate::dogfood) async fn run_helper_cancellable<T, E, F, Fut>(
+        &self,
+        session: SessionId,
+        cancellation: ToolCancellation,
+        work: F,
+    ) -> Result<T, ShellRunError<E>>
+    where
+        T: Send + 'static,
+        F: FnOnce(ShellControl) -> Fut + Send + 'static,
+        E: std::error::Error + Send + 'static,
+        Fut: std::future::Future<Output = Result<T, E>> + Send + 'static,
+    {
+        self.run(session, None, None, Some(cancellation), work)
+            .await
+    }
+
     pub(in crate::dogfood) async fn run<T, E, F, Fut>(
         &self,
         session: SessionId,

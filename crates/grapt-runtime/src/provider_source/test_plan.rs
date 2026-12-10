@@ -135,6 +135,12 @@ impl AttemptPlan for Box<dyn AttemptPlan + '_> {
         self.as_mut().refresh_context(step, generation)
     }
 
+    fn continue_on_idle(
+        &mut self,
+    ) -> crate::BoxFuture<'_, Result<bool, crate::step::ContextCleanupError>> {
+        self.as_mut().continue_on_idle()
+    }
+
     fn shutdown(&mut self) -> crate::BoxFuture<'_, Result<(), crate::step::ContextCleanupError>> {
         self.as_mut().shutdown()
     }

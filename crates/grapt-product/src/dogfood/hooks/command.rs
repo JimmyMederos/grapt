@@ -45,6 +45,16 @@ pub(super) async fn run_controlled(
     input: &[u8],
     control: Option<&ShellControl>,
 ) -> Result<super::decision::HookResult, HookError> {
+    run_cancellable(command, environment, input, control, None).await
+}
+
+pub(super) async fn run_cancellable(
+    command: &HookCommand,
+    environment: &Environment,
+    input: &[u8],
+    control: Option<&ShellControl>,
+    cancellation: Option<&grapt_runtime::ToolCancellation>,
+) -> Result<super::decision::HookResult, HookError> {
     let (status, out, err) = ConfiguredCommand {
         argv: &command.command,
         directory: &command.directory,
@@ -56,7 +66,7 @@ pub(super) async fn run_controlled(
     }
     .run(helper::Control {
         owner: control,
-        cancellation: None,
+        cancellation,
         deadline: tokio::time::Instant::now() + Duration::from_millis(command.timeout_ms),
     })
     .await

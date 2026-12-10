@@ -345,6 +345,20 @@ impl<L: LocationRuntime> ActiveChain<L> {
         }
     }
 
+    fn can_continue(&self) -> bool {
+        self.run_budget
+            .as_ref()
+            .is_none_or(|budget| budget.spent < budget.granted)
+            && self
+                .allowance
+                .as_ref()
+                .is_none_or(|ledger| ledger.spent < ledger.allowance.value())
+            && self
+                .spend_budget
+                .as_ref()
+                .is_none_or(|budget| budget.check().is_ok())
+    }
+
     fn progress(&self) -> ChainProgress {
         ChainProgress {
             next_step: self.next_step,
@@ -454,13 +468,44 @@ impl<L: LocationRuntime> RuntimeDrain<L> {
         Ok(())
     }
 
+    async fn maybe_continue_on_idle(
+        &mut self,
+        deadline: std::time::Duration,
+    ) -> Result<bool, CoordinatorError> {
+        let Some(chain) = self.chain.as_mut() else {
+            return Ok(false);
+        };
+        match tokio::time::timeout(deadline, chain.attempts.continue_on_idle()).await {
+            Ok(Ok(should_continue)) => Ok(should_continue),
+            Ok(Err(error)) => {
+                self.chain = None;
+                Err(CoordinatorError::RunFailure {
+                    session: self.session.as_str().to_owned(),
+                    source: crate::SharedError::erased(error),
+                })
+            }
+            Err(_) => {
+                self.chain = None;
+                Err(self.run_failure("context owner stop continuation deadline exceeded".into()))
+            }
+        }
+    }
+
     async fn step_and_close(
         &mut self,
         policy: StepPolicy,
         cancellation: Cancellation,
     ) -> Result<RunOutcome, CoordinatorError> {
         let cleanup_deadline = policy.no_progress_timeout();
+        let cancel = cancellation.signal();
         let outcome = self.run_step(policy, cancellation).await;
+        if matches!(outcome, Ok(RunOutcome::Idle))
+            && cancel.borrow().is_none()
+            && self.chain.as_ref().is_some_and(ActiveChain::can_continue)
+            && self.maybe_continue_on_idle(cleanup_deadline).await?
+        {
+            return Ok(RunOutcome::Continue);
+        }
         if !matches!(outcome, Ok(RunOutcome::Continue)) {
             let closed = match self.chain.as_mut() {
                 Some(chain) => {
