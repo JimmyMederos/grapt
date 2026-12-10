@@ -14,9 +14,9 @@
 //!
 //! So this encoding is **canonical in both directions**:
 //!
-//! * `encode` is a total function from a record to exactly one byte sequence;
-//! * `decode` refuses every byte sequence its own encoder would not have
-//!   produced.
+//! * `encode` preserves the record's header and writes exactly one byte sequence;
+//! * `decode` preserves either version-1 header and refuses any field
+//!   spelling the encoder would not have produced.
 //!
 //! Together those give `encode(decode(b)?) == b` for every accepted `b`, which
 //! is the property that makes byte-CAS and record-CAS the same operation.
@@ -52,7 +52,7 @@ use grapt_types::service::{
 };
 use thiserror::Error;
 
-/// The exact first line of every registration file.
+/// The header written by new records so older rollback binaries can read them.
 ///
 /// A version header rather than a bare field list so that a future change to
 /// *what the record covers* is a visible refusal against old bytes rather than
@@ -67,7 +67,8 @@ use thiserror::Error;
 /// never R4D-1 identity, and this record keeps all three where
 /// [`OwnerReceipt`] already puts them — as attributes travelling beside
 /// `{ServiceSlotId, ServiceInstanceId, EnvironmentReceipt}`, never inside it.
-const HEADER: &str = "secode-service/registration/1";
+const HEADER: &str = "secode-service/registration/1"; // grapt-rename: keep
+const GRAPT_HEADER: &str = "grapt-service/registration/1";
 
 /// Maximum bytes in one textual registration field.
 ///
@@ -131,13 +132,14 @@ pub enum RegistrationDecodeError {
          with a missing or extra field is refused rather than partially read"
     )]
     WrongLineCount { expected: usize, found: usize },
-    /// The header line is not this version's header.
+    /// The header line is not one of this version's accepted headers.
     #[error(
-        "registration header is {found:?}, not {expected:?}: these bytes were written by a \
-         different version of this contract and are not reinterpreted under this one"
+        "registration header is {found:?}, not {expected:?} or {alternate:?}: these bytes were \
+         written by a different version of this contract and are not reinterpreted under this one"
     )]
     WrongHeader {
         expected: &'static str,
+        alternate: &'static str,
         found: String,
     },
     /// A field line carried no `=`.
@@ -232,6 +234,7 @@ pub enum RegistrationBuildError {
 /// attributes a probe may check.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RegistrationRecord {
+    header: &'static str,
     owner: OwnerReceipt,
     version: ServiceRegistrationVersion,
     registered_at: Timestamp,
@@ -243,7 +246,17 @@ impl RegistrationRecord {
         version: ServiceRegistrationVersion,
         registered_at: Timestamp,
     ) -> Result<Self, RegistrationBuildError> {
+        Self::with_header(HEADER, owner, version, registered_at)
+    }
+
+    fn with_header(
+        header: &'static str,
+        owner: OwnerReceipt,
+        version: ServiceRegistrationVersion,
+        registered_at: Timestamp,
+    ) -> Result<Self, RegistrationBuildError> {
         let record = Self {
+            header,
             owner,
             version,
             registered_at,
@@ -277,7 +290,7 @@ impl RegistrationRecord {
     pub fn encode(&self) -> Vec<u8> {
         let values = self.encoded_values();
         let mut out = String::with_capacity(self.encoded_len());
-        out.push_str(HEADER);
+        out.push_str(self.header);
         out.push('\n');
         for (key, value) in KEYS.iter().zip(values.iter()) {
             out.push_str(key);
@@ -312,7 +325,7 @@ impl RegistrationRecord {
     }
 
     fn encoded_len(&self) -> usize {
-        HEADER.len()
+        self.header.len()
             + 1
             + KEYS
                 .iter()
@@ -362,12 +375,17 @@ impl RegistrationRecord {
                 found: 0,
             });
         };
-        if header != HEADER {
-            return Err(RegistrationDecodeError::WrongHeader {
-                expected: HEADER,
-                found: header.to_owned(),
-            });
-        }
+        let header = match header {
+            HEADER => HEADER,
+            GRAPT_HEADER => GRAPT_HEADER,
+            _ => {
+                return Err(RegistrationDecodeError::WrongHeader {
+                    expected: HEADER,
+                    alternate: GRAPT_HEADER,
+                    found: header.to_owned(),
+                });
+            }
+        };
         let mut values = [""; KEYS.len()];
         for (index, key) in KEYS.iter().enumerate() {
             let line_number = index + 1;
@@ -404,7 +422,8 @@ impl RegistrationRecord {
             .ok_or_else(|| invalid(KEYS[6], values[6]))?;
         let registered_at = Timestamp::from_millis(canonical_i64(KEYS[7], values[7])?);
 
-        Self::new(
+        Self::with_header(
+            header,
             OwnerReceipt::new(slot, instance, environment, generation, pid, endpoint),
             version,
             registered_at,
@@ -529,15 +548,27 @@ mod tests {
         let original = record("inst-1", 3, 4242).ok_or("record")?;
         let bytes = original.encode();
         let decoded = RegistrationRecord::decode(&bytes)?;
-        assert_eq!(
-            decoded, original,
-            "decode must recover the record it was given"
+        assert_eq!(decoded, original);
+        assert_eq!(decoded.encode(), bytes);
+
+        let renamed = String::from_utf8(bytes)?.replacen(HEADER, GRAPT_HEADER, 1);
+        let decoded = RegistrationRecord::decode(renamed.as_bytes())?;
+        assert_eq!(decoded.owner(), original.owner());
+        assert_eq!(decoded.version(), original.version());
+        assert_ne!(decoded, original, "the record must retain its header bytes");
+        assert_eq!(decoded.encode(), renamed.as_bytes());
+
+        let foreign = String::from_utf8(original.encode())?.replacen(
+            HEADER,
+            "grapt-service/registration/2",
+            1,
         );
-        assert_eq!(
-            decoded.encode(),
-            bytes,
-            "a contents compare-and-swap is only a record comparison when the round trip is exact"
-        );
+        let error = RegistrationRecord::decode(foreign.as_bytes())
+            .err()
+            .ok_or("foreign header decoded")?;
+        let rendered = error.to_string();
+        assert!(rendered.contains(HEADER), "{rendered}");
+        assert!(rendered.contains(GRAPT_HEADER), "{rendered}");
         Ok(())
     }
 

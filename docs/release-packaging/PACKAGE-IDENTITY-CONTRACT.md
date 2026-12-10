@@ -63,11 +63,10 @@ would tell a future investigator nothing at all.
 
     grapt.api.dogfood0.dto.v1   crates/grapt-api/src/u3a/dto.rs
                                  `U3A_DTO_VERSION` — the versioned DTO surface
-    secode.product.ready.v2     crates/grapt-api/src/product_health.rs  # grapt-rename: keep
+    grapt.product.ready.v2      crates/grapt-api/src/product_health.rs
                                  the ready receipt a serving product
                                  publishes and a client reads to attach;
-                                 StateEngine reads it too, so it keeps this
-                                 spelling until StateEngine accepts both
+                                 Grapt and StateEngine read both spellings
 
 **THESE ARE PROTOCOL AND READINESS DOCUMENT IDENTITIES. THEY ARE NOT ON-DISK
 DATABASE COMPATIBILITY, AND MUST NEVER BE USED AS PROOF THAT A STORE IS
@@ -109,8 +108,11 @@ work.
 
 The native terminal client the preceding campaign accepted ships inside `grapt`.
 
-**Inventories across the rename.** The schema id stays
-`secode.release.package.v1`, so a verifier recognises exactly three complete
+**Inventories across the rename.** Packages keep emitting
+`secode.release.package.v1` so pre-rename rollback binaries keep working for <!-- grapt-rename: keep -->
+`revert` and `update --prune`; the verifier reads both
+`secode.release.package.v1` and `grapt.release.package.v1`. <!-- grapt-rename: keep -->
+Both spellings use the same three complete
 inventories: the four `grapt*` binaries, the unified `grapt` and `grapt-migrate`,
 or the five pre-rename `secode*` <!-- grapt-rename: keep -->
 binaries (with the retired `secode-tui-r` in place of `secode-tui` where a <!-- grapt-rename: keep -->

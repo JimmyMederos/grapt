@@ -165,7 +165,7 @@ def test_a_valid_package_is_accepted(tmp_path: Path) -> None:
     assert run_packager(tmp_path, artifacts, receipt) == 0
 
     manifest = json.loads((tmp_path / "package" / "release-manifest.json").read_text(encoding="utf-8"))
-    assert manifest["schema"] == "secode.release.package.v1"
+    assert manifest["schema"] == "secode.release.package.v1"  # grapt-rename: keep
     assert manifest["entry_points"] == shipped.names()
     assert manifest["engine_version"] == head()
     # The disclosure the disposition requires must be IN the manifest, not

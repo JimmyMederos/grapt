@@ -13,7 +13,9 @@ use super::{io, package, progress};
 
 const RECORD_BYTES: u64 = 16 * 1024;
 const HISTORY_BYTES: u64 = 2 * 1024 * 1024;
-const STATE_SCHEMA: &str = "secode.install.state.v1";
+// Keep writes readable by older rollback binaries.
+const STATE_SCHEMA: &str = "secode.install.state.v1"; // grapt-rename: keep
+const GRAPT_STATE_SCHEMA: &str = "grapt.install.state.v1";
 const INTENT_SCHEMA: &str = "secode.install.transition.v1";
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -90,7 +92,7 @@ fn recorded_state(prefix: &Path) -> Result<Option<State>, InstallationError> {
         return Ok(None);
     };
     let state: State = serde_json::from_slice(&bytes).map_err(ActivationError::StateMalformed)?;
-    if state.schema != STATE_SCHEMA
+    if !matches!(state.schema.as_str(), STATE_SCHEMA | GRAPT_STATE_SCHEMA)
         || !package::commit(&state.current)
         || state
             .previous

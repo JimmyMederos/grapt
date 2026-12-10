@@ -3,7 +3,7 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use grapt_types::service::OwnerReceipt;
+use grapt_types::service::{accepts_product_health_schema, OwnerReceipt};
 use serde::Deserialize;
 use thiserror::Error;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -11,10 +11,6 @@ use tokio::net::TcpStream;
 use tokio::time::timeout;
 
 use crate::ProbeOutcome;
-
-// The product health schema StateEngine also reads; it equals
-// grapt_api::product_health::PRODUCT_HEALTH_SCHEMA.
-const HEALTH_SCHEMA: &str = "secode.api.health.v1"; // grapt-rename: keep
 
 const MAX_RESPONSE_BYTES: usize = 8_192;
 const MAX_BODY_BYTES: usize = 4_096;
@@ -173,7 +169,7 @@ impl AuthenticatedHealthProbe {
         let health: WireHealth =
             serde_json::from_slice(body).map_err(|_| HealthProbeRefusal::InvalidBody)?;
         let owner = &self.expected.owner;
-        if health.schema != HEALTH_SCHEMA
+        if !accepts_product_health_schema(&health.schema)
             || health.pid != owner.pid().value()
             || health.build != self.expected.build
             || health.environment != owner.environment().as_str()

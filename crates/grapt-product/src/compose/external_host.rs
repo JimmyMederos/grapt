@@ -17,7 +17,7 @@ pub(crate) fn probe(args: &[String]) -> Option<i32> {
         return Some(2);
     }
     let capabilities = serde_json::json!({
-        "schema": "secode.external-host-capabilities.v1",
+        "schema": "grapt.external-host-capabilities.v1",
         "external_host": true,
         "stateengine": {
             "owner": "external",

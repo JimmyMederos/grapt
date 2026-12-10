@@ -351,7 +351,7 @@ fn the_shipped_serve_recovers_a_torn_store_before_it_serves() {
     let mut product = launch_serve(&root);
     let ready = wait_ready(&root, &mut product);
     assert_eq!(
-        ready["schema"], "secode.product.ready.v2",
+        ready["schema"], "grapt.product.ready.v2",
         "ready receipt schema drifted"
     );
     let address = endpoint(&ready);

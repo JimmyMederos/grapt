@@ -42,7 +42,7 @@ pub(crate) fn verify(
     expected: &ProductHealth,
     response: WireResponse,
 ) -> Result<(), TransportError> {
-    if &observed(response)? != expected {
+    if !expected.matches_identity(&observed(response)?) {
         return Err(TransportError::Io {
             reason: "endpoint belongs to a different product; restart the terminal".into(),
         });

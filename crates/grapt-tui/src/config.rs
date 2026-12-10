@@ -124,7 +124,7 @@ impl Config {
                         health.service_instance.clone(),
                     )
                     .map_err(LaunchError::ExpectedInvalid)?;
-                    if checked != health {
+                    if !checked.matches_identity(&health) {
                         return Err(LaunchError::ExpectedNoncanonical);
                     }
                     expected = Some(checked);
@@ -211,7 +211,7 @@ impl Config {
         if self
             .expected
             .as_ref()
-            .is_some_and(|expected| expected != health)
+            .is_some_and(|expected| !expected.matches_identity(health))
         {
             return Err(AttachError::OtherProduct);
         }
@@ -228,7 +228,7 @@ impl Config {
         let path = self.root.join("serve-ready.json");
         let receipt = read(&path, 8192)?;
         let ready: Ready = serde_json::from_str(&receipt).map_err(AttachError::InvalidReceipt)?;
-        if ready.schema != grapt_api::product_health::PRODUCT_READY_SCHEMA
+        if !grapt_api::product_health::accepts_product_ready_schema(&ready.schema)
             || ready.operation != "serve"
         {
             return Err(AttachError::IncompatibleReceipt);

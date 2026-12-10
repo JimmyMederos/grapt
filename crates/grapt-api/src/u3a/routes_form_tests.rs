@@ -387,6 +387,16 @@ async fn renamed_location_headers_preserve_old_clients_and_refuse_disagreement(
             (vec![(current, value)], true),
             (vec![(current, value), (legacy, value)], true),
             (vec![(current, value), (legacy, other)], false),
+            (vec![(current, value), (current, other)], false),
+            (vec![(legacy, value), (legacy, other)], false),
+            (
+                vec![(current, value), (legacy, value), (legacy, other)],
+                false,
+            ),
+            (
+                vec![(current, value), (legacy, value), (legacy, value)],
+                false,
+            ),
         ] {
             let mut builder = Request::builder().uri("/api/session/global/form/frm_live");
             for (name, value) in headers {

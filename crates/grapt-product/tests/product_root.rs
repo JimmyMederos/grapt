@@ -24,7 +24,7 @@ mod shipped_cli;
 mod shutdown_diagnostics;
 
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -131,7 +131,7 @@ fn ready_store_serves_registers_probes_drains_and_releases() {
         };
     let (mut child, ready) = await_positive_ready(child, &root);
     assert_eq!(
-        ready["schema"], "secode.product.ready.v2",
+        ready["schema"], "grapt.product.ready.v2",
         "ready receipt schema drifted"
     );
     assert_eq!(ready["operation"], "serve", "ready receipt verb drifted");
@@ -165,6 +165,9 @@ fn ready_store_serves_registers_probes_drains_and_releases() {
         _ => panic!("ready receipt omitted the OS-observed address: {ready}"),
     };
     assert_ready_location(address, &root);
+    if let Err(error) = assert_approver_aliases(address) {
+        panic!("approver header wire check failed: {error}");
+    }
     assert_positive_shutdown(child, &root, &database, address);
 }
 
@@ -325,24 +328,8 @@ fn location_request(
     path: &str,
     authenticated: bool,
 ) -> (u16, Option<serde_json::Value>) {
-    let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(2))
-        .unwrap_or_else(|error| panic!("location endpoint connection failed: {error}"));
-    stream
-        .set_read_timeout(Some(Duration::from_secs(2)))
-        .unwrap_or_else(|error| panic!("location read timeout failed: {error}"));
-    stream
-        .set_write_timeout(Some(Duration::from_secs(2)))
-        .unwrap_or_else(|error| panic!("location write timeout failed: {error}"));
-    let auth = if authenticated {
-        "Authorization: Basic YWxwaGE6emVwaHly\r\n"
-    } else {
-        ""
-    };
-    write!(
-        stream,
-        "GET {path} HTTP/1.1\r\nHost: {address}\r\n{auth}Connection: close\r\n\r\n"
-    )
-    .unwrap_or_else(|error| panic!("location request write failed: {error}"));
+    let stream = get_request(address, path, authenticated, &[])
+        .unwrap_or_else(|error| panic!("location request failed: {error}"));
     let mut wire = String::new();
     stream
         .take(64 * 1024)
@@ -364,6 +351,41 @@ fn location_request(
         }))
     };
     (status, body)
+}
+
+fn assert_approver_aliases(address: SocketAddr) -> std::io::Result<()> {
+    let mut headers = vec![
+        ("x-grapt-approver", "*"),
+        ("x-secode-approver", "*"), // grapt-rename: keep
+    ];
+    for status in ["200", "400"] {
+        let stream = get_request(address, "/api/event", true, &headers)?;
+        let mut head = String::new();
+        BufReader::new(stream).take(1024).read_line(&mut head)?;
+        assert_eq!(head.split_whitespace().nth(1), Some(status), "{head}");
+        headers.push(("x-secode-approver", "ses_other")); // grapt-rename: keep
+    }
+    Ok(())
+}
+
+fn get_request(
+    address: SocketAddr,
+    path: &str,
+    authenticated: bool,
+    headers: &[(&str, &str)],
+) -> std::io::Result<TcpStream> {
+    let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(2))?;
+    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+    write!(stream, "GET {path} HTTP/1.1\r\nHost: {address}\r\n")?;
+    if authenticated {
+        write!(stream, "Authorization: Basic YWxwaGE6emVwaHly\r\n")?;
+    }
+    for (name, value) in headers {
+        write!(stream, "{name}: {value}\r\n")?;
+    }
+    write!(stream, "Connection: close\r\n\r\n")?;
+    Ok(stream)
 }
 
 /// A store that cannot be opened refuses at first contact, before the

@@ -394,11 +394,11 @@ fn legacy_profile_opens_with_approval_credentials_plugin_and_mail_intact() -> Te
     assert_retained_store(&fixture)?;
     fixture.ready_store()?;
     let (running, ready) = Running::launch(fixture.command()?, &fixture)?;
-    assert_eq!(ready["schema"], "secode.product.ready.v2");
+    assert_eq!(ready["schema"], "grapt.product.ready.v2");
     let address = address(&ready)?;
     assert_eq!(
         get(address, "/api/health")?["schema"],
-        "secode.api.health.v1"
+        "grapt.api.health.v1"
     );
     let commands = get(address, "/api/command")?;
     assert!(

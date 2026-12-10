@@ -66,8 +66,12 @@ fn external_host_probe_needs_no_profile_or_launcher_admission(
             assert_eq!(output.status.code(), Some(if extra { 2 } else { 0 }));
             if !extra {
                 let probe: serde_json::Value = serde_json::from_slice(&output.stdout)?;
-                assert_eq!(probe["schema"], "secode.external-host-capabilities.v1");
+                assert_eq!(probe["schema"], "grapt.external-host-capabilities.v1");
                 assert_eq!(probe["stateengine"]["embedded_owner_composed"], false);
+                assert_eq!(
+                    probe["service"]["readiness"]["schema"],
+                    "grapt.product.ready.v2"
+                );
                 assert_eq!(
                     probe["service"]["readiness"]["authenticated_health_path"],
                     "/api/health"
