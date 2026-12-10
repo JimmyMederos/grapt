@@ -37,6 +37,10 @@ struct Service {
     requests: Vec<String>,
     /// Snapshot reads and stream connects, in the order they happened.
     log: Vec<&'static str>,
+    /// A `POST` whose path ends so closes every stream, as a conversation
+    /// cut's invalidation does, and is answered shortly after with this
+    /// status: 200 serves the double's answer; 0 drops the reply.
+    close_on: Option<(&'static str, u16)>,
 }
 
 impl Service {
@@ -53,6 +57,7 @@ impl Service {
             held_prompts: None,
             requests: Vec::new(),
             log: Vec::new(),
+            close_on: None,
         }
     }
 
@@ -75,6 +80,19 @@ impl Service {
             .iter()
             .filter(|seen| seen.ends_with("/prompt"));
         prompts.cloned().collect()
+    }
+
+    /// Close every stream, then send `reply` once the client has had time
+    /// to see the stream end.
+    fn close_then(&mut self, reply: Reply) -> Reply {
+        self.feeds.clear();
+        self.log.push("closed");
+        let (send, later) = tokio::sync::oneshot::channel();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            let _ = send.send(reply);
+        });
+        Reply::Later(later)
     }
 
     /// Open a subscription that starts with its connect.
@@ -140,6 +158,19 @@ fn answer(service: &Arc<Mutex<Service>>, seen: &Seen, health: &str) -> Reply {
         held.parked.push(send);
         return Reply::Later(later);
     }
+    let closing = held
+        .close_on
+        .filter(|(suffix, _)| seen.method == "POST" && seen.path.ends_with(suffix));
+    if let Some((_, status)) = closing.filter(|(_, status)| *status != 200) {
+        let reply = if status == 0 {
+            Reply::Drop
+        } else {
+            let refused =
+                br#"{"_tag":"ConflictError","message":"fixture refusal","resource":"execution"}"#;
+            Reply::Body(status, refused.to_vec())
+        };
+        return held.close_then(reply);
+    }
     let target = match seen.query.as_str() {
         "" => seen.path.clone(),
         query => format!("{}?{query}", seen.path),
@@ -151,6 +182,9 @@ fn answer(service: &Arc<Mutex<Service>>, seen: &Seen, health: &str) -> Reply {
         Ok(response) => Reply::Body(response.status, response.body),
         Err(error) => Reply::Body(500, error.into_bytes()),
     };
+    if closing.is_some() {
+        return held.close_then(reply);
+    }
     if let Some(held) = held
         .held_prompts
         .as_mut()
@@ -487,3 +521,6 @@ fn text_queued_while_the_selection_is_unknown_follows_the_session_that_accepted(
     assert_eq!(prompts, [accepted.clone(), accepted], "sent where shown");
     Ok(())
 }
+
+#[path = "stream_recovery/revoked_answers.rs"]
+mod revoked_answers;

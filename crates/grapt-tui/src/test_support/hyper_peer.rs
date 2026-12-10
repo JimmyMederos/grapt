@@ -31,6 +31,8 @@ pub(crate) enum Reply {
     Stream(mpsc::Receiver<Vec<u8>>),
     /// A reply decided now and sent once the test releases it.
     Later(oneshot::Receiver<Reply>),
+    /// Close the connection without writing an HTTP response.
+    Drop,
 }
 
 /// An open event stream.
@@ -133,7 +135,7 @@ async fn serve(
     Ok(())
 }
 
-fn respond(reply: Reply) -> Result<Response<Body>, hyper::http::Error> {
+fn respond(reply: Reply) -> Result<Response<Body>, std::io::Error> {
     let (mut sender, body) = Channel::new(1);
     let (status, kind, mut pieces) = match reply {
         Reply::Body(status, bytes) => {
@@ -143,6 +145,12 @@ fn respond(reply: Reply) -> Result<Response<Body>, hyper::http::Error> {
         }
         Reply::Stream(pieces) => (200, "text/event-stream", pieces),
         Reply::Later(_) => (503, "application/json", mpsc::channel(1).1),
+        Reply::Drop => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::ConnectionAborted,
+                "fixture dropped connection",
+            ));
+        }
     };
     tokio::spawn(async move {
         let mut cuts = CUTS.iter().cycle();
@@ -166,4 +174,5 @@ fn respond(reply: Reply) -> Result<Response<Body>, hyper::http::Error> {
         .status(status)
         .header("content-type", kind)
         .body(body)
+        .map_err(std::io::Error::other)
 }

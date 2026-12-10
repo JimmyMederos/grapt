@@ -9,6 +9,7 @@ impl TerminalLoop<'_> {
             match update {
                 Ok(update) => self.install_update(update),
                 Err(error) => {
+                    self.ui.checkpoint_next = None;
                     self.ui.followups.disconnected();
                     self.ui.quit.backend_failed(error.unattached());
                     self.ui.status = error.to_string();

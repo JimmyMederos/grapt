@@ -455,6 +455,16 @@ impl Ui {
     pub fn command_update(&mut self, mut done: crate::backend::commands::Completion) {
         use crate::backend::commands::View;
         self.pending = None;
+        // A checkpoint's follow-up leads the rewind's own notice, which stays
+        // shown, where a status line would be replaced by the next update.
+        if let Some(next) = self.checkpoint_next.take() {
+            if done.effect == crate::backend::commands::Effect::Reopened {
+                done.notice = format!("{next} Edit the reopened prompt and send it when ready.");
+                if matches!(done.view, Some(View::Notice(_))) {
+                    done.view = Some(View::Notice(done.notice.clone()));
+                }
+            }
+        }
         if done.consume || done.replacement.is_some() {
             // The user may have edited while the protocol worker was busy.
             // Reuse submission's exact-draft check before clearing or expanding.
@@ -529,11 +539,6 @@ impl Ui {
             // receipt at or below it is stale and never resurfaces.
             self.receipts_seen = self.receipt_seq;
         }
-        if let Some(next) = self.checkpoint_next.take() {
-            if done.effect == crate::backend::commands::Effect::Reopened {
-                self.status = next.into();
-            }
-        }
     }
 
     /// A roster refresh opens the picker only when no other modal owns the
@@ -579,6 +584,8 @@ impl Ui {
         self.live_running = Some(running);
         let changed = self.recall.session(selected.clone(), &mut self.composer);
         if changed {
+            // A checkpoint's follow-up hint belongs to the Session it ran in.
+            self.checkpoint_next = None;
             self.deferred_receipts.retain(|receipt| {
                 receipt
                     .confirmation

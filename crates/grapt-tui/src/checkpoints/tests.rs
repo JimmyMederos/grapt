@@ -127,3 +127,22 @@ fn every_stage_paints_in_a_tiny_and_a_zero_area() {
         picker.key(KeyCode::Esc);
     }
 }
+
+/// A row binds its rewind to the prompt's raw text, never the row's display
+/// excerpt, so tabs and control characters cannot read as another prompt.
+#[test]
+fn a_rewind_binds_the_raw_prompt_not_its_display_excerpt() {
+    let raw = "tab\there \u{1b}[31mred\u{7}\nsecond line";
+    let mut picker = Picker::new([(raw, true)].into_iter());
+    assert_ne!(picker.rows[0].excerpt, raw);
+    picker.key(KeyCode::Enter);
+    picker.key(KeyCode::Char('r'));
+    assert_eq!(
+        picker.key(KeyCode::Enter),
+        Outcome::Run {
+            command: "/rewind 1".into(),
+            shown: shown(raw, true),
+            next: None
+        }
+    );
+}

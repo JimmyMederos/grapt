@@ -63,6 +63,8 @@ enum Next {
     },
     /// A restore left uncertain partial effects: no further restore runs.
     Quarantined,
+    /// Every slot is journaled; only a replay of one of them answers.
+    Bound,
 }
 
 /// A turn's restore journal, walked from its first slot.
@@ -76,6 +78,7 @@ impl History {
     fn open(&self, direction: Direction) -> Result<&CheckpointOperationId, FileUndoError> {
         match &self.next {
             Next::Quarantined => Err(FileUndoError::Quarantined),
+            Next::Bound => Err(FileUndoError::RestoreCycleBound),
             Next::Open {
                 direction: next,
                 operation,
@@ -407,7 +410,8 @@ impl Workspace {
                 return Ok(History { recorded, next });
             }
         }
-        Err(FileUndoError::RestoreCycleBound)
+        let next = Next::Bound;
+        Ok(History { recorded, next })
     }
 
     fn request(

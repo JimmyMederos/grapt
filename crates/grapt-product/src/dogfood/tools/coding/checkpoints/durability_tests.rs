@@ -326,3 +326,38 @@ fn an_unsettled_redo_quarantines_both_directions_and_keeps_earlier_receipts() ->
     );
     Ok(())
 }
+
+/// Once every slot is journaled no new restore runs, but the last one still
+/// answers its receipt: a retry of the 128th restore after a lost reply
+/// reconciles instead of meeting the bound.
+#[test]
+fn a_full_journal_refuses_new_restores_and_still_replays_the_last_slot() -> TestResult {
+    let fixture = fixture()?;
+    for index in 0..MAX_RESTORE_SLOTS {
+        let verb = if index % 2 == 0 { "undo" } else { "redo" };
+        record(&fixture, &slot(&fixture, verb, index), Some("applied"))?;
+    }
+    for direction in [Direction::Undo, Direction::Redo] {
+        assert!(
+            matches!(
+                reviewed(&fixture, direction),
+                Err(FileUndoError::RestoreCycleBound)
+            ),
+            "{direction:?} ran past the slot bound"
+        );
+    }
+    let history = fixture.workspace.history(&fixture.selected)?;
+    assert!(matches!(history.next, Next::Bound));
+    let last = slot(&fixture, "redo", MAX_RESTORE_SLOTS - 1);
+    let recorded = history
+        .recorded
+        .iter()
+        .find(|recorded| recorded.operation.as_str() == last)
+        .ok_or("the last slot left the history")?;
+    assert_eq!(recorded.direction, Direction::Redo);
+    assert!(matches!(
+        replayed(&recorded.outcome)?,
+        RestoreApplyOutcome::Applied(_)
+    ));
+    Ok(())
+}

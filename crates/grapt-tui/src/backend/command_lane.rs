@@ -505,6 +505,18 @@ impl Lane {
             bridge.read_health.call(&call.request, &response);
             let next = client.accept(call, response);
             self.drive((client, reads), job, next, fence);
+        } else if survives_revocation(&job, &call, &response) {
+            // The cut's own invalidation closes the stream it was sent on.
+            // Its answer is the service's receipt, which the client verifies
+            // against the reviewed selection before it discards the old
+            // conversation and reloads it; no frame of the revoked stream is
+            // trusted, so the fence is kept for every later step.
+            let next = client.accept(call, response);
+            let fence = Fence {
+                revoked: true,
+                ..fence
+            };
+            self.drive((client, reads), job, next, fence);
         } else {
             self.revoked((client, reads), (job, call), fence);
         }
@@ -851,3 +863,17 @@ fn reconnected() -> ClientError {
 
 #[cfg(test)]
 mod tests;
+
+/// Whether a Session change's answer stands though its attachment was
+/// revoked while it was in flight: only a conversation cut's success, which
+/// revokes the attachment itself and is verified, then followed by a full
+/// reload. A refusal or a lost answer there stays unconfirmed.
+fn survives_revocation(
+    job: &Job,
+    call: &PreparedCall,
+    response: &Result<WireResponse, TransportError>,
+) -> bool {
+    matches!(job, Job::Change(..))
+        && call.request.operation() == Operation::SessionRewind
+        && matches!(response, Ok(wire) if wire.is_success())
+}

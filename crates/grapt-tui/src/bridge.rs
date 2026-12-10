@@ -183,6 +183,19 @@ impl ReadPeer {
     }
 
     /// Blocking: invoke only on the read worker. An attachment revoked
+    /// before the send is sent nothing. The answer comes back as the service
+    /// gave it, for a caller that fences it to the attachment itself, with
+    /// the attachment this peer returned.
+    pub(crate) fn send(mut self, request: &WireRequest) -> Result<WireResponse, TransportError> {
+        if !self.valid.load(Ordering::Acquire) {
+            return Err(TransportError::Unavailable {
+                reason: "service reconnecting; not sent".into(),
+            });
+        }
+        self.rpc.call(request)
+    }
+
+    /// Blocking: invoke only on the read worker. An attachment revoked
     /// before the send, by a reconnect or a refusal, is sent nothing; one
     /// revoked during it has its answer refused.
     pub(crate) fn call(mut self, request: &WireRequest) -> Result<WireResponse, TransportError> {

@@ -104,6 +104,10 @@ pub fn submission(
     current: bool,
 ) -> bool {
     ui.pending = None;
+    // A refused checkpoint rewind never reopens anything to describe.
+    if accepted.is_none() {
+        ui.checkpoint_next = None;
+    }
     let dirty = accepted.is_some()
         && human
         && if current {
