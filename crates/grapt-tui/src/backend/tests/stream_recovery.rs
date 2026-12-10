@@ -82,17 +82,15 @@ impl Service {
         prompts.cloned().collect()
     }
 
-    /// Close every stream, then send `reply` (or, when `drop`, nothing)
-    /// once the client has had time to see the stream end.
-    fn close_then(&mut self, reply: Reply, drop: bool) -> Reply {
+    /// Close every stream, then send `reply` once the client has had time
+    /// to see the stream end.
+    fn close_then(&mut self, reply: Reply) -> Reply {
         self.feeds.clear();
         self.log.push("closed");
         let (send, later) = tokio::sync::oneshot::channel();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(300));
-            if !drop {
-                let _ = send.send(reply);
-            }
+            let _ = send.send(reply);
         });
         Reply::Later(later)
     }
@@ -164,9 +162,14 @@ fn answer(service: &Arc<Mutex<Service>>, seen: &Seen, health: &str) -> Reply {
         .close_on
         .filter(|(suffix, _)| seen.method == "POST" && seen.path.ends_with(suffix));
     if let Some((_, status)) = closing.filter(|(_, status)| *status != 200) {
-        let refused =
-            br#"{"_tag":"ConflictError","message":"fixture refusal","resource":"execution"}"#;
-        return held.close_then(Reply::Body(status, refused.to_vec()), status == 0);
+        let reply = if status == 0 {
+            Reply::Drop
+        } else {
+            let refused =
+                br#"{"_tag":"ConflictError","message":"fixture refusal","resource":"execution"}"#;
+            Reply::Body(status, refused.to_vec())
+        };
+        return held.close_then(reply);
     }
     let target = match seen.query.as_str() {
         "" => seen.path.clone(),
@@ -180,7 +183,7 @@ fn answer(service: &Arc<Mutex<Service>>, seen: &Seen, health: &str) -> Reply {
         Err(error) => Reply::Body(500, error.into_bytes()),
     };
     if closing.is_some() {
-        return held.close_then(reply, false);
+        return held.close_then(reply);
     }
     if let Some(held) = held
         .held_prompts
