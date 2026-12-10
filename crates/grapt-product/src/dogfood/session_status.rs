@@ -22,7 +22,7 @@ use grapt_store::{OsRandomIds, SystemClock};
 use grapt_types::{ClockAuthority, EventId, IdAuthority, SessionId};
 
 mod active;
-pub(in crate::dogfood) use active::{ActiveExecutionError, LiveActiveExecutions};
+pub(in crate::dogfood) use active::{ActiveExecutionError, LiveActiveExecutions, LiveActiveGuard};
 mod feedback;
 mod hydration;
 mod journal;

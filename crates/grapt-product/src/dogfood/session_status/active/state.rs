@@ -52,8 +52,17 @@ impl LiveActiveExecutions {
     }
 
     pub(in crate::dogfood) fn release_state(&self, session: &SessionId, execution: &ExecutionId) {
+        self.release_state_with(session, execution, || {});
+    }
+
+    pub(in crate::dogfood) fn release_state_with(
+        &self,
+        session: &SessionId,
+        execution: &ExecutionId,
+        before_unlock: impl FnOnce(),
+    ) {
         let released = self.status_inputs(session, Some(execution));
-        self.settle(session, execution);
+        self.settle_with(session, execution, before_unlock);
         if let Some(released) = released {
             self.observe_release(session, execution, released);
         }

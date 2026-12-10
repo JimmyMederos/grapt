@@ -15,19 +15,23 @@ pub(in crate::dogfood) mod ingress;
 mod sandbox_worktree_api_tests;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-struct Root(PathBuf);
+struct Root(
+    PathBuf,
+    catalog_config::test_isolation::IsolatedServiceGuard,
+);
 impl Root {
     fn new() -> TestResult<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        let root = Self(std::env::temp_dir().join(format!(
+        let path = std::env::temp_dir().join(format!(
             "grapt-session-config-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
-        )));
-        for name in ["service", "project", "private"] {
-            std::fs::create_dir_all(root.0.join(name))?;
+        ));
+        for name in ["service", "project", "private", "home", "config", "repos"] {
+            std::fs::create_dir_all(path.join(name))?;
         }
-        Ok(root)
+        let isolated = CatalogEnvironment::isolate_service(&path.join("service"), &path);
+        Ok(Self(path, isolated))
     }
     fn config(&self, file: &str, session: &SessionId, agent: &str) -> TestResult<PathBuf> {
         let path = self.0.join(file);
@@ -69,6 +73,7 @@ impl Root {
 }
 impl Drop for Root {
     fn drop(&mut self) {
+        let _ = &self.1;
         let _removed = std::fs::remove_dir_all(&self.0);
     }
 }

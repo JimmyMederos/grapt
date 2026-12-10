@@ -374,6 +374,21 @@ impl LiveExecutor {
         outcome: Option<Outcome>,
         failure: &Failure,
     ) -> Result<ObservationPublication, ExecutionRefusal> {
+        let durable = self.record_execution_observation(session, execution, outcome, failure);
+        announce(&self.active, &self.hub, session, execution, durable)
+    }
+
+    /// Commit the durable execution observation without yet settling the active
+    /// registry or publishing the live frame. Terminal settlement commits here
+    /// first, finishes advisory follow-ups, and then announces while releasing
+    /// wake custody atomically.
+    pub(super) fn record_execution_observation(
+        &self,
+        session: &SessionId,
+        execution: &ExecutionId,
+        outcome: Option<Outcome>,
+        failure: &Failure,
+    ) -> Result<Observation, ExecutionRefusal> {
         let input = self
             .principals
             .get(session)
@@ -433,7 +448,7 @@ impl LiveExecutor {
         if let (Some(input), Some(Outcome::Interrupted)) = (input, outcome) {
             self.record_interrupted_turn(session, execution, &input);
         }
-        announce(&self.active, &self.hub, session, execution, durable)
+        durable
     }
 
     pub(in crate::dogfood) fn observe_abandoned(
@@ -545,10 +560,21 @@ pub(super) fn announce(
     execution: &ExecutionId,
     durable: Result<Observation, ExecutionRefusal>,
 ) -> Result<ObservationPublication, ExecutionRefusal> {
+    announce_with(active, hub, session, execution, durable, || {})
+}
+
+pub(super) fn announce_with(
+    active: &LiveActiveExecutions,
+    hub: &DogfoodEventHub,
+    session: &SessionId,
+    execution: &ExecutionId,
+    durable: Result<Observation, ExecutionRefusal>,
+    before_unlock: impl FnOnce(),
+) -> Result<ObservationPublication, ExecutionRefusal> {
     let observation = durable?;
     let terminal = observation.outcome.is_some();
     if terminal {
-        active.settle(session, execution);
+        active.settle_with(session, execution, before_unlock);
     }
     // Keep legacy terminal activity last; the revisioned detail is already
     // committed, and a failed live offer cannot swallow its lifecycle frame.

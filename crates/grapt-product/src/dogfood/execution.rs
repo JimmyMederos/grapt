@@ -112,6 +112,7 @@ pub(in crate::dogfood) mod run;
 use interrupt_truth::InterruptTruth;
 pub(super) use publication::PublicationLedger;
 use publication::{PublishedSnapshotGuard, PublishedSnapshots};
+pub(in crate::dogfood) use run::ExecutionStartup;
 
 #[derive(Debug)]
 struct LiveBlock {

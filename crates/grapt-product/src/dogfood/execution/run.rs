@@ -1,89 +1,80 @@
 //! One owned wake settles its execution and child callbacks before releasing custody.
 use super::*;
 
+pub(in crate::dogfood) struct ExecutionStartup {
+    pub(in crate::dogfood) execution: ExecutionId,
+    pub(in crate::dogfood) started: crate::dogfood::execution_started::Started,
+    pub(in crate::dogfood) wake: WakeCustody,
+    pub(in crate::dogfood) wake_completion: Option<crate::dogfood::wake_custody::WakeCompletion>,
+    pub(in crate::dogfood) shutdown: tokio::sync::watch::Receiver<bool>,
+    pub(in crate::dogfood) input: MessageId,
+    pub(in crate::dogfood) external_notice:
+        Option<super::super::native_notice_fence::ExternalNoticeFence>,
+    pub(in crate::dogfood) inherited_spend: Option<grapt_runtime::SpendBudget>,
+}
+
+struct EnterRun<'a> {
+    execution: &'a ExecutionId,
+    started: &'a crate::dogfood::execution_started::Started,
+    wake: WakeCustody,
+    shutdown: tokio::sync::watch::Receiver<bool>,
+    input: &'a MessageId,
+    external_notice: Option<crate::dogfood::native_notice_fence::ExternalNoticeFence>,
+    inherited_spend: Option<grapt_runtime::SpendBudget>,
+    observed_start: &'a Arc<std::sync::atomic::AtomicBool>,
+}
+
+struct EnteredRun<'a> {
+    wake: crate::dogfood::wake_custody::WakeGuard,
+    active: crate::dogfood::session_status::LiveActiveGuard<'a>,
+    principal_custody: super::principals::PromptPrincipalCustody,
+    mcp_location: std::sync::Arc<()>,
+}
+
+struct SettledRun {
+    result: Result<WakeOutcome, grapt_runtime::CoordinatorError>,
+    recorded: Option<Result<grapt_session::execution::Observation, ExecutionRefusal>>,
+}
+
 impl LiveExecutor {
-    pub async fn run(
+    pub(in crate::dogfood) async fn run(
         &self,
         session: SessionId,
         principal: SealedPrincipal,
         agent: AgentId,
-        startup: (
-            ExecutionId,
-            crate::dogfood::execution_started::Started,
-            WakeCustody,
-            tokio::sync::watch::Receiver<bool>,
-            MessageId,
-            Option<super::super::native_notice_fence::ExternalNoticeFence>,
-            Option<grapt_runtime::SpendBudget>,
-        ),
+        startup: ExecutionStartup,
     ) -> Result<Option<WakeOutcome>, ExecutionRefusal> {
-        let (execution, started, wake, shutdown, input, external_notice, inherited_spend) = startup;
+        let ExecutionStartup {
+            execution,
+            started,
+            wake,
+            wake_completion,
+            shutdown,
+            input,
+            external_notice,
+            inherited_spend,
+        } = startup;
         // A block before the acknowledgement happens before the input is
         // promoted: the prompt stays admitted and queued for the Session's
         // next turn, and the block is a not-run-yet notice, not a refused
         // prompt (the oracle keeps it pending too).
         let observed_start = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (mut wake_cancelled, restarting) = (wake.cancellation(), wake.restarting());
-        let entered = async {
-            let Some(mut wake) = wake
-                .enter(&session, &started, shutdown)
-                .await
-                .map_err(ExecutionRefusal::run_source)?
-            else {
-                return Ok(None);
-            };
-            let gateway = self.location.access.gateway();
-            if task_application::already_promoted(&gateway, &session, &input)
-                .await
-                .map_err(ExecutionRefusal::run_source)?
-            {
-                return Ok(None);
-            }
-            let max = crate::dogfood::wake_custody::MAX_ACTIVE_EXECUTIONS;
-            let active = self
-                .active
-                .register(session.clone(), execution.clone(), max)
-                .map_err(ExecutionRefusal::run_source)?;
-            let location = self
-                .location
-                .resolved(&session)
-                .await
-                .map_err(ExecutionRefusal::run_source)?;
-            let checked = self
-                .location
-                .preflight(&session)
-                .map_err(ExecutionRefusal::run_source)?;
-            let roots = self
-                .discover_roots(&location, agent.as_str(), &session)
-                .await?;
-            let workspace = wake
-                .bind_workspace(&self.wake_slots, &checked.tool_root)
-                .map_err(ExecutionRefusal::run_source)?;
-            let registry_key = super::super::session_config::registry_key(
-                &self.location.access.gateway(),
-                &session,
-                checked.record.placement.directory(),
-            )
-            .map_err(ExecutionRefusal::Run)?;
-            let mcp_location = self.mcp.hold_location(&registry_key).await.ok_or_else(|| {
-                ExecutionRefusal::Run(
-                    "MCP location capacity reached; this turn remains queued".to_owned(),
-                )
-            })?;
-            let marks = (
-                started.clone(),
-                execution.clone(),
-                Arc::clone(&observed_start),
-                workspace,
-                input.clone(),
+        let entered = self.enter_run(
+            &session,
+            principal,
+            agent,
+            EnterRun {
+                execution: &execution,
+                started: &started,
+                wake,
+                shutdown,
+                input: &input,
                 external_notice,
                 inherited_spend,
-            );
-            let custody =
-                self.principals
-                    .register(session.clone(), principal, agent, roots, marks)?;
-            Ok::<_, ExecutionRefusal>(Some((wake, active, custody, mcp_location)))
-        };
+                observed_start: &observed_start,
+            },
+        );
         // Reservation cancellation also covers the acquired-but-unregistered
         // gap and asynchronous preflight, before an active signal exists.
         let entered = tokio::select! {
@@ -92,7 +83,12 @@ impl LiveExecutor {
                 crate::dogfood::wake_custody::WakeReservation::cancelled_result(restarting).map(|_| None).map_err(ExecutionRefusal::run_source),
             result = entered => result,
         };
-        let (_wake, _active, _principal_custody, _mcp_location) = match entered {
+        let EnteredRun {
+            wake,
+            active,
+            principal_custody,
+            mcp_location,
+        } = match entered {
             Ok(Some(held)) => held,
             Ok(None) => {
                 started.settle(Ok(()));
@@ -112,19 +108,107 @@ impl LiveExecutor {
             observed_start: &observed_start,
         });
         tokio::pin!(running);
-        tokio::select! {
+        let settled = tokio::select! {
             biased;
-            result = &mut running => result,
+            settled = &mut running => Ok(settled),
             _ = async { drop(wake_cancelled.wait_for(|stopped| *stopped).await); } => {
-                self.interrupt(&session, None).await?;
-                running.await
+                match self.interrupt(&session, None).await {
+                    Ok(_) => Ok(running.await),
+                    Err(error) => Err(error),
+                }
             }
+        };
+        drop(mcp_location);
+        drop(principal_custody);
+        let mut custody = Some((wake, wake_completion));
+        let settled = match settled {
+            Ok(settled) => settled,
+            Err(error) => {
+                active.release_with(|| {
+                    let _ = custody.take();
+                });
+                return Err(error);
+            }
+        };
+        self.finish_settlement(&session, &execution, active, custody, settled)
+    }
+
+    async fn enter_run(
+        &self,
+        session: &SessionId,
+        principal: SealedPrincipal,
+        agent: AgentId,
+        enter: EnterRun<'_>,
+    ) -> Result<Option<EnteredRun<'_>>, ExecutionRefusal> {
+        let Some(mut wake) = enter
+            .wake
+            .enter(session, enter.started, enter.shutdown)
+            .await
+            .map_err(ExecutionRefusal::run_source)?
+        else {
+            return Ok(None);
+        };
+        let gateway = self.location.access.gateway();
+        if task_application::already_promoted(&gateway, session, enter.input)
+            .await
+            .map_err(ExecutionRefusal::run_source)?
+        {
+            return Ok(None);
         }
+        let max = crate::dogfood::wake_custody::MAX_ACTIVE_EXECUTIONS;
+        let active = self
+            .active
+            .register(session.clone(), enter.execution.clone(), max)
+            .map_err(ExecutionRefusal::run_source)?;
+        let location = self
+            .location
+            .resolved(session)
+            .await
+            .map_err(ExecutionRefusal::run_source)?;
+        let checked = self
+            .location
+            .preflight(session)
+            .map_err(ExecutionRefusal::run_source)?;
+        let roots = self
+            .discover_roots(&location, agent.as_str(), session)
+            .await?;
+        let workspace = wake
+            .bind_workspace(&self.wake_slots, &checked.tool_root)
+            .map_err(ExecutionRefusal::run_source)?;
+        let registry_key = super::super::session_config::registry_key(
+            &self.location.access.gateway(),
+            session,
+            checked.record.placement.directory(),
+        )
+        .map_err(ExecutionRefusal::Run)?;
+        let mcp_location = self.mcp.hold_location(&registry_key).await.ok_or_else(|| {
+            ExecutionRefusal::Run(
+                "MCP location capacity reached; this turn remains queued".to_owned(),
+            )
+        })?;
+        let marks = (
+            enter.started.clone(),
+            enter.execution.clone(),
+            Arc::clone(enter.observed_start),
+            workspace,
+            enter.input.clone(),
+            enter.external_notice,
+            enter.inherited_spend,
+        );
+        let principal_custody =
+            self.principals
+                .register(session.clone(), principal, agent, roots, marks)?;
+        Ok(Some(EnteredRun {
+            wake,
+            active,
+            principal_custody,
+            mcp_location,
+        }))
     }
 
     /// Drain the acknowledged execution: fire the child start hook, snapshot
     /// the MCP catalog, run the wake, then settle its terminal record.
-    async fn drain(&self, run: Execution<'_>) -> Result<Option<WakeOutcome>, ExecutionRefusal> {
+    async fn drain(&self, run: Execution<'_>) -> SettledRun {
         let Execution {
             session, execution, ..
         } = run;
@@ -206,14 +290,16 @@ impl LiveExecutor {
         self.settle(&run, settlement, child_hooks).await
     }
 
-    /// Record the execution's terminal, then run the advisory follow-ups that
-    /// never change it: tail timing, calibration and the child stop hook.
+    /// Record the execution's durable terminal, then run the advisory follow-ups
+    /// that never change it: tail timing, calibration and the child stop hook.
+    /// Live idle announcement happens only after these finish so wake custody
+    /// releases atomically with the active-execution entry.
     async fn settle(
         &self,
         run: &Execution<'_>,
         settlement: Settlement,
         child_hooks: Option<Arc<crate::dogfood::hooks::HookRuntime>>,
-    ) -> Result<Option<WakeOutcome>, ExecutionRefusal> {
+    ) -> SettledRun {
         let Settlement {
             result,
             was_interrupted,
@@ -234,9 +320,10 @@ impl LiveExecutor {
         } else {
             grapt_session::execution::Outcome::Succeeded
         };
-        let terminal = self.observe_terminal(run, observed, &failure);
+        let recorded = self.record_terminal(run, observed, &failure);
         self.report_tail_samples();
-        // Advisory: the calibration write follows the terminal, never delays it.
+        // Advisory: the calibration write follows the durable terminal commit,
+        // never altering or delaying persistence.
         self.location.persist_calibration(session);
         // This observer follows settlement even when preparation or the provider failed.
         // Its failure cannot turn an already completed child into a retry.
@@ -250,15 +337,59 @@ impl LiveExecutor {
                 ));
             }
         }
+        // Session-scoped diagnostics are consumed by their own run and never
+        // promoted into provider/runtime failure after commit.
+        let _advisory = self.publication.take(session);
+        SettledRun { result, recorded }
+    }
+
+    fn finish_settlement(
+        &self,
+        session: &SessionId,
+        execution: &ExecutionId,
+        active: crate::dogfood::session_status::LiveActiveGuard<'_>,
+        mut custody: Option<(
+            crate::dogfood::wake_custody::WakeGuard,
+            Option<crate::dogfood::wake_custody::WakeCompletion>,
+        )>,
+        settled: SettledRun,
+    ) -> Result<Option<WakeOutcome>, ExecutionRefusal> {
+        let SettledRun { result, recorded } = settled;
+        let terminal = match recorded {
+            Some(durable) => {
+                let announced = observations::announce_with(
+                    &self.active,
+                    &self.hub,
+                    session,
+                    execution,
+                    durable,
+                    || {
+                        let _ = custody.take();
+                    },
+                );
+                if let Err(error) = &announced {
+                    self.hub.invalidate_session_because(
+                        session,
+                        &format!(
+                            "session {session}: execution terminal could not be recorded: {error}"
+                        ),
+                    );
+                }
+                announced
+            }
+            None => Ok(observations::ObservationPublication::Unavailable),
+        };
+        if custody.is_some() {
+            active.release_with(|| {
+                let _ = custody.take();
+            });
+        }
         let published = matches!(
             terminal,
             Ok(observations::ObservationPublication::Published)
         );
         let outcome = result.map_err(|error| ExecutionRefusal::settled_run(error, published))?;
         terminal?;
-        // Session-scoped diagnostics are consumed by their own run and never
-        // promoted into provider/runtime failure after commit.
-        let _advisory = self.publication.take(session);
         Ok(Some(outcome))
     }
 
@@ -297,14 +428,13 @@ impl LiveExecutor {
         }
     }
 
-    /// Publish the terminal observation once a start was observed; a failure
-    /// to record it invalidates the Session for its clients.
-    fn observe_terminal(
+    /// Record the durable terminal observation once a start was observed.
+    fn record_terminal(
         &self,
         run: &Execution<'_>,
         observed: grapt_session::execution::Outcome,
         failure: &grapt_session::execution::Failure,
-    ) -> Result<observations::ObservationPublication, ExecutionRefusal> {
+    ) -> Option<Result<grapt_session::execution::Observation, ExecutionRefusal>> {
         let session = run.session;
         let _settle_span = timing::session_context(
             &self.location.timing,
@@ -312,21 +442,11 @@ impl LiveExecutor {
             grapt_types::timing::TimingClass::Execution,
         )
         .span(grapt_types::timing::TimingStage::ExecutionSettle);
-        let terminal = if run
-            .observed_start
+        run.observed_start
             .load(std::sync::atomic::Ordering::Acquire)
-        {
-            self.observe_execution(session, run.execution, Some(observed), failure)
-        } else {
-            Ok(observations::ObservationPublication::Unavailable)
-        };
-        if let Err(error) = &terminal {
-            self.hub.invalidate_session_because(
-                session,
-                &format!("session {session}: execution terminal could not be recorded: {error}"),
-            );
-        }
-        terminal
+            .then(|| {
+                self.record_execution_observation(session, run.execution, Some(observed), failure)
+            })
     }
 }
 

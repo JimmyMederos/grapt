@@ -165,12 +165,16 @@ async fn identity_checks_keep_this_process_sqlite_lock_on_the_database() -> Test
         .execute_batch("CREATE TABLE probe (name TEXT PRIMARY KEY, body TEXT NOT NULL)")?;
     let inode = format!(":{}", std::fs::metadata(&path)?.ino());
     let pid = std::process::id().to_string();
+    // Per-process fdinfo avoids global /proc/locks pagination skips.
     let held = || -> std::io::Result<bool> {
-        Ok(std::fs::read_to_string("/proc/locks")?.lines().any(|line| {
-            let fields: Vec<&str> = line.split_whitespace().collect();
-            fields.get(1) == Some(&"POSIX")
-                && fields.get(4) == Some(&pid.as_str())
-                && fields.get(5).is_some_and(|file| file.ends_with(&inode))
+        let text: String = std::fs::read_dir("/proc/self/fdinfo")?
+            .filter_map(|e| std::fs::read_to_string(e.ok()?.path()).ok())
+            .collect();
+        Ok(text.lines().any(|line| {
+            let mut f = line.strip_prefix("lock:").unwrap_or("").split_whitespace();
+            f.nth(1) == Some("POSIX")
+                && f.nth(2) == Some(pid.as_str())
+                && f.next().is_some_and(|s| s.ends_with(&inode))
         }))
     };
     assert!(

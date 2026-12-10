@@ -711,6 +711,7 @@ async fn drive(
                     ExecutionRequest {
                         started,
                         wake: Some(wake_custody::WakeCustody::Acquired(guard)),
+                        wake_completion: None,
                         external_notice: None,
                         inherited_spend: pending.inherited_spend.take(),
                         session: run.child,

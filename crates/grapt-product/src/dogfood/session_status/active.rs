@@ -54,13 +54,27 @@ pub(in crate::dogfood) struct LiveActiveGuard<'a> {
     active: &'a LiveActiveExecutions,
     session: SessionId,
     execution: ExecutionId,
+    released: bool,
+}
+
+impl LiveActiveGuard<'_> {
+    /// Release this execution from the active registry and run `before_unlock`
+    /// while still holding the registry lock, so no observer can see the
+    /// Session idle before custody finishes releasing.
+    pub(in crate::dogfood) fn release_with(mut self, before_unlock: impl FnOnce()) {
+        self.released = true;
+        self.active
+            .release_state_with(&self.session, &self.execution, before_unlock);
+    }
 }
 
 impl Drop for LiveActiveGuard<'_> {
     /// Removes only its own execution: a successor that registered after this
     /// one settled keeps its entry.
     fn drop(&mut self) {
-        self.active.release_state(&self.session, &self.execution);
+        if !self.released {
+            self.active.release_state(&self.session, &self.execution);
+        }
     }
 }
 
@@ -120,16 +134,33 @@ impl LiveActiveExecutions {
             active: self,
             session,
             execution,
+            released: false,
         })
     }
 
     /// `execution` has a durable terminal: it is no longer active to clients,
     /// before its terminal is published. Only that
     /// execution's entry goes; a successor's stays.
+    #[cfg(test)]
     pub(in crate::dogfood) fn settle(&self, session: &SessionId, execution: &ExecutionId) {
+        self.settle_with(session, execution, || {});
+    }
+
+    /// Like [`Self::settle`], running `before_unlock` while the registry lock
+    /// is still held after removing `execution`. Releasing wake custody inside
+    /// `before_unlock` ensures that once any client sees the Session leave
+    /// `/api/session/active` (or receives its idle/terminal event), idle-only
+    /// operations and successor prompts immediately see the wake slot free,
+    /// while a successor cannot register ahead of the removal.
+    pub(in crate::dogfood) fn settle_with(
+        &self,
+        session: &SessionId,
+        execution: &ExecutionId,
+        before_unlock: impl FnOnce(),
+    ) {
         let owe_idle = {
             let mut active = self.lock();
-            if active.get(session).map(|entry| &entry.execution) == Some(execution) {
+            let owe = if active.get(session).map(|entry| &entry.execution) == Some(execution) {
                 active.remove(session);
                 if let Some(emitter) = &self.status {
                     emitter.settle_decision(session)
@@ -138,7 +169,9 @@ impl LiveActiveExecutions {
                 }
             } else {
                 false
-            }
+            };
+            before_unlock();
+            owe
         };
         if owe_idle {
             if let Some(emitter) = &self.status {
