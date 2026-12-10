@@ -267,3 +267,49 @@ fn a_session_switch_drops_a_pending_checkpoint_hint() -> Result<(), Box<dyn std:
     assert!(ui.checkpoint_next.is_none());
     Ok(())
 }
+
+/// A rewind's completion, as the backend settles it.
+fn rewound(effect: crate::backend::commands::Effect) -> crate::backend::commands::Completion {
+    let notice = "Conversation rewound; files unchanged.".to_owned();
+    crate::backend::commands::Completion {
+        prepared_prompt: None,
+        prepared_files: Vec::new(),
+        text: "/rewind 1".into(),
+        session: None,
+        consume: false,
+        replacement: Some("reopened".into()),
+        view: Some(crate::backend::commands::View::Notice(notice.clone())),
+        notice,
+        sent: false,
+        read: None,
+        change: None,
+        setting: None,
+        content: None,
+        effect,
+        shell: None,
+    }
+}
+
+/// A rewind-then-undo's pointer to `/undo` leads the rewind's own notice,
+/// which stays shown, and is spent once the rewind settles.
+#[test]
+fn a_checkpoint_hint_leads_the_notice_of_the_rewind_it_follows() {
+    let mut ui = Ui::new(false);
+    ui.checkpoint_next = Some("Conversation rewound. Run /undo to review.");
+    ui.command_update(rewound(crate::backend::commands::Effect::Reopened));
+    assert!(ui.checkpoint_next.is_none());
+    let shown = ui.command_notice.clone().unwrap_or_default();
+    assert!(
+        shown.starts_with("Conversation rewound. Run /undo"),
+        "{shown}"
+    );
+    // Nothing reopened: the hint is dropped, not shown.
+    ui.checkpoint_next = Some("Conversation rewound. Run /undo to review.");
+    ui.command_update(rewound(crate::backend::commands::Effect::None));
+    assert!(ui.checkpoint_next.is_none());
+    assert!(!ui
+        .command_notice
+        .clone()
+        .unwrap_or_default()
+        .contains("/undo"));
+}
