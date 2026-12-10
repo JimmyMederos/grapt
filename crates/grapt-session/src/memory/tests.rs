@@ -36,15 +36,19 @@ impl IdAuthority for SeqIds {
 }
 
 fn setup_store(tmp: &std::path::Path) -> TestResult<(EventStore, FilesystemArtifactStore)> {
-    let store = EventStore::open_in_memory()?;
-    store.connection().execute_batch(
-        "CREATE TABLE IF NOT EXISTS session_message (
-             session_id TEXT NOT NULL,
-             seq INTEGER NOT NULL,
-             type TEXT NOT NULL,
-             text TEXT
-         );",
-    )?;
+    let mut store = EventStore::open_in_memory()?;
+    {
+        let tx = store.governed_transaction()?;
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS session_message (
+                 session_id TEXT NOT NULL,
+                 seq INTEGER NOT NULL,
+                 type TEXT NOT NULL,
+                 text TEXT
+             );",
+        )?;
+        let _ = tx.commit()?;
+    }
     let artifacts = FilesystemArtifactStore::open(
         tmp.join("artifacts"),
         b"recall-test-key".to_vec(),
@@ -128,10 +132,14 @@ fn oversized_user_rows_and_deadline_report_truncated_and_skipped_sources() -> Te
     let created = create_session(&mut store, &authorities, &seed, &mut [&mut projector])?;
 
     let huge = format!("{} HIDDEN_OVERSIZED_TOKEN", "x".repeat(40 * 1024));
-    store.connection().execute(
-        "INSERT INTO session_message (session_id, seq, type, text) VALUES (?1, 1, 'user', ?2)",
-        (created.session.as_str(), huge.as_str()),
-    )?;
+    {
+        let tx = store.governed_transaction()?;
+        tx.execute(
+            "INSERT INTO session_message (session_id, seq, type, text) VALUES (?1, 1, 'user', ?2)",
+            (created.session.as_str(), huge.as_str()),
+        )?;
+        let _ = tx.commit()?;
+    }
 
     let oversized_res = search_sessions(
         &mut store,
