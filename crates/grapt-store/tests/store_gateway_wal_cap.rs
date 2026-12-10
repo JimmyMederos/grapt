@@ -163,32 +163,28 @@ async fn identity_checks_keep_this_process_sqlite_lock_on_the_database() -> Test
     store
         .connection()
         .execute_batch("CREATE TABLE probe (name TEXT PRIMARY KEY, body TEXT NOT NULL)")?;
-    let inode = format!(":{}", std::fs::metadata(&path)?.ino());
-    let pid = std::process::id().to_string();
+    let (m, pid) = (std::fs::metadata(&path)?, std::process::id().to_string());
+    let (maj, min, ino) = (libc::major(m.dev()), libc::minor(m.dev()), m.ino());
+    let target = format!("{maj:02x}:{min:02x}:{ino}");
+    let is_lock = |line: &str| {
+        let mut f = line.strip_prefix("lock:").unwrap_or("").split_whitespace();
+        f.nth(1) == Some("POSIX")
+            && f.nth(2) == Some(pid.as_str())
+            && f.next() == Some(target.as_str())
+    };
     // Per-process fdinfo avoids global /proc/locks pagination skips.
     let held = || -> std::io::Result<bool> {
-        let text: String = std::fs::read_dir("/proc/self/fdinfo")?
+        Ok(std::fs::read_dir("/proc/self/fdinfo")?
             .filter_map(|e| std::fs::read_to_string(e.ok()?.path()).ok())
-            .collect();
-        Ok(text.lines().any(|line| {
-            let mut f = line.strip_prefix("lock:").unwrap_or("").split_whitespace();
-            f.nth(1) == Some("POSIX")
-                && f.nth(2) == Some(pid.as_str())
-                && f.next().is_some_and(|s| s.ends_with(&inode))
-        }))
+            .any(|text| text.lines().any(is_lock)))
     };
-    assert!(
-        held()?,
-        "SQLite holds no POSIX lock on the database to keep"
-    );
+    assert!(held()?, "SQLite holds no POSIX lock on the database");
     // A one-byte cap measures the WAL, through the identity check, every job.
-    let owner = StoreGateway::start(
-        store,
-        GatewayConfig {
-            wal_cap_bytes: 1,
-            ..GatewayConfig::default()
-        },
-    )?;
+    let cfg = GatewayConfig {
+        wal_cap_bytes: 1,
+        ..Default::default()
+    };
+    let owner = StoreGateway::start(store, cfg)?;
     let gateway = owner.handle();
     for name in ["first", "second"] {
         gateway

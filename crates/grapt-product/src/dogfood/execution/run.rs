@@ -9,7 +9,7 @@ pub(in crate::dogfood) struct ExecutionStartup {
     pub(in crate::dogfood) shutdown: tokio::sync::watch::Receiver<bool>,
     pub(in crate::dogfood) input: MessageId,
     pub(in crate::dogfood) external_notice:
-        Option<super::super::native_notice_fence::ExternalNoticeFence>,
+        Option<crate::dogfood::native_notice_fence::ExternalNoticeFence>,
     pub(in crate::dogfood) inherited_spend: Option<grapt_runtime::SpendBudget>,
 }
 
@@ -17,6 +17,7 @@ struct EnterRun<'a> {
     execution: &'a ExecutionId,
     started: &'a crate::dogfood::execution_started::Started,
     wake: WakeCustody,
+    wake_completion: Option<crate::dogfood::wake_custody::WakeCompletion>,
     shutdown: tokio::sync::watch::Receiver<bool>,
     input: &'a MessageId,
     external_notice: Option<crate::dogfood::native_notice_fence::ExternalNoticeFence>,
@@ -24,9 +25,84 @@ struct EnterRun<'a> {
     observed_start: &'a Arc<std::sync::atomic::AtomicBool>,
 }
 
+/// RAII custody guard binding wake admission, its optional completion receipt,
+/// and the active-registry guard so every exit path (normal settlement,
+/// preflight failure, cancellation, or future abort) releases in strict global
+/// lock order `Slot::state` (outer) -> `LiveActiveExecutions::sessions` (inner)
+/// while keeping `Slot::custody` alive across SSE publication.
+struct RunCustody<'a> {
+    wake: Option<crate::dogfood::wake_custody::WakeGuard>,
+    wake_completion: Option<crate::dogfood::wake_custody::WakeCompletion>,
+    active: Option<crate::dogfood::session_status::LiveActiveGuard<'a>>,
+}
+
+impl<'a> RunCustody<'a> {
+    fn new(
+        wake: crate::dogfood::wake_custody::WakeGuard,
+        wake_completion: Option<crate::dogfood::wake_custody::WakeCompletion>,
+        active: crate::dogfood::session_status::LiveActiveGuard<'a>,
+    ) -> Self {
+        Self {
+            wake: Some(wake),
+            wake_completion,
+            active: Some(active),
+        }
+    }
+
+    fn bind_workspace(
+        &mut self,
+        slots: &crate::dogfood::wake_custody::WakeSlots,
+        root: &std::path::Path,
+    ) -> Result<std::path::PathBuf, crate::dogfood::wake_custody::WakeError> {
+        match self.wake.as_mut() {
+            Some(wake) => wake.bind_workspace(slots, root),
+            None => Err(crate::dogfood::wake_custody::WakeError::WorkspaceOwnerUnavailable),
+        }
+    }
+
+    fn settle_active(mut self) -> (Option<crate::dogfood::wake_custody::CustodyHold>, bool) {
+        let completion = self.wake_completion.take();
+        let active = self.active.take();
+        match self.wake.take() {
+            Some(wake) => {
+                let (hold, owe_idle) = wake.release_admission_with(completion, || {
+                    active.is_some_and(
+                        crate::dogfood::session_status::LiveActiveGuard::settle_under_lock,
+                    )
+                });
+                (Some(hold), owe_idle)
+            }
+            None => (
+                None,
+                active.is_some_and(
+                    crate::dogfood::session_status::LiveActiveGuard::settle_under_lock,
+                ),
+            ),
+        }
+    }
+}
+
+impl Drop for RunCustody<'_> {
+    fn drop(&mut self) {
+        let completion = self.wake_completion.take();
+        let active = self.active.take();
+        if let Some(wake) = self.wake.take() {
+            let (custody_hold, release) = wake.release_admission_with(completion, || {
+                active.map(crate::dogfood::session_status::LiveActiveGuard::release_under_lock)
+            });
+            if let Some(release) = release {
+                release.finish();
+            }
+            drop(custody_hold);
+        } else {
+            drop(active);
+            drop(completion);
+        }
+    }
+}
+
 struct EnteredRun<'a> {
-    wake: crate::dogfood::wake_custody::WakeGuard,
-    active: crate::dogfood::session_status::LiveActiveGuard<'a>,
+    custody: RunCustody<'a>,
     principal_custody: super::principals::PromptPrincipalCustody,
     mcp_location: std::sync::Arc<()>,
 }
@@ -34,6 +110,7 @@ struct EnteredRun<'a> {
 struct SettledRun {
     result: Result<WakeOutcome, grapt_runtime::CoordinatorError>,
     recorded: Option<Result<grapt_session::execution::Observation, ExecutionRefusal>>,
+    child_hooks: Option<Arc<crate::dogfood::hooks::HookRuntime>>,
 }
 
 impl LiveExecutor {
@@ -68,6 +145,7 @@ impl LiveExecutor {
                 execution: &execution,
                 started: &started,
                 wake,
+                wake_completion,
                 shutdown,
                 input: &input,
                 external_notice,
@@ -84,8 +162,7 @@ impl LiveExecutor {
             result = entered => result,
         };
         let EnteredRun {
-            wake,
-            active,
+            custody,
             principal_custody,
             mcp_location,
         } = match entered {
@@ -120,17 +197,21 @@ impl LiveExecutor {
         };
         drop(mcp_location);
         drop(principal_custody);
-        let mut custody = Some((wake, wake_completion));
         let settled = match settled {
             Ok(settled) => settled,
             Err(error) => {
-                active.release_with(|| {
-                    let _ = custody.take();
-                });
+                drop(custody);
                 return Err(error);
             }
         };
-        self.finish_settlement(&session, &execution, active, custody, settled)
+        let (outcome, child_hooks) = self.finish_settlement(&session, custody, settled);
+        // Advisory post-settlement I/O (calibration persistence and child stop
+        // hooks) runs after active status, wake custody, and terminal SSE
+        // frames have settled, and outside `wake_cancelled` selection so it can
+        // neither stall active status nor allow late cancellation to skip
+        // terminal SSE publication.
+        self.run_post_settlement(&session, child_hooks).await;
+        outcome
     }
 
     async fn enter_run(
@@ -140,7 +221,7 @@ impl LiveExecutor {
         agent: AgentId,
         enter: EnterRun<'_>,
     ) -> Result<Option<EnteredRun<'_>>, ExecutionRefusal> {
-        let Some(mut wake) = enter
+        let Some(wake) = enter
             .wake
             .enter(session, enter.started, enter.shutdown)
             .await
@@ -160,6 +241,7 @@ impl LiveExecutor {
             .active
             .register(session.clone(), enter.execution.clone(), max)
             .map_err(ExecutionRefusal::run_source)?;
+        let mut custody = RunCustody::new(wake, enter.wake_completion, active);
         let location = self
             .location
             .resolved(session)
@@ -172,10 +254,10 @@ impl LiveExecutor {
         let roots = self
             .discover_roots(&location, agent.as_str(), session)
             .await?;
-        let workspace = wake
+        let workspace = custody
             .bind_workspace(&self.wake_slots, &checked.tool_root)
             .map_err(ExecutionRefusal::run_source)?;
-        let registry_key = super::super::session_config::registry_key(
+        let registry_key = crate::dogfood::session_config::registry_key(
             &self.location.access.gateway(),
             session,
             checked.record.placement.directory(),
@@ -199,8 +281,7 @@ impl LiveExecutor {
             self.principals
                 .register(session.clone(), principal, agent, roots, marks)?;
         Ok(Some(EnteredRun {
-            wake,
-            active,
+            custody,
             principal_custody,
             mcp_location,
         }))
@@ -290,10 +371,9 @@ impl LiveExecutor {
         self.settle(&run, settlement, child_hooks).await
     }
 
-    /// Record the execution's durable terminal, then run the advisory follow-ups
-    /// that never change it: tail timing, calibration and the child stop hook.
-    /// Live idle announcement happens only after these finish so wake custody
-    /// releases atomically with the active-execution entry.
+    /// Record the execution's durable terminal and tail timing, deferring
+    /// advisory post-settlement I/O (`persist_calibration`, `SubagentStop`)
+    /// until after active status and terminal SSE frames have settled.
     async fn settle(
         &self,
         run: &Execution<'_>,
@@ -305,7 +385,6 @@ impl LiveExecutor {
             was_interrupted,
             failure,
         } = settlement;
-        let session = run.session;
         if result.is_err()
             && !run
                 .observed_start
@@ -322,8 +401,85 @@ impl LiveExecutor {
         };
         let recorded = self.record_terminal(run, observed, &failure);
         self.report_tail_samples();
-        // Advisory: the calibration write follows the durable terminal commit,
-        // never altering or delaying persistence.
+        SettledRun {
+            result,
+            recorded,
+            child_hooks,
+        }
+    }
+
+    fn finish_settlement(
+        &self,
+        session: &SessionId,
+        custody: RunCustody<'_>,
+        settled: SettledRun,
+    ) -> (
+        Result<Option<WakeOutcome>, ExecutionRefusal>,
+        Option<Arc<crate::dogfood::hooks::HookRuntime>>,
+    ) {
+        let SettledRun {
+            result,
+            recorded,
+            child_hooks,
+        } = settled;
+        // Session-scoped diagnostics are consumed by their own run before
+        // releasing custody so a successor's diagnostics cannot be cleared.
+        let _advisory = self.publication.take(session);
+        let terminal = match recorded {
+            Some(Ok(observation)) if observation.outcome.is_some() => {
+                let (custody_hold, owe_idle) = custody.settle_active();
+                self.active.publish_idle_if_owed(session, owe_idle);
+                let publication = observations::publish_observation(
+                    &self.active,
+                    &self.hub,
+                    session,
+                    observation,
+                );
+                drop(custody_hold);
+                Ok(publication)
+            }
+            Some(Ok(observation)) => {
+                let publication = observations::publish_observation(
+                    &self.active,
+                    &self.hub,
+                    session,
+                    observation,
+                );
+                drop(custody);
+                Ok(publication)
+            }
+            Some(Err(error)) => {
+                self.hub.invalidate_session_because(
+                    session,
+                    &format!(
+                        "session {session}: execution terminal could not be recorded: {error}"
+                    ),
+                );
+                drop(custody);
+                Err(error)
+            }
+            None => {
+                drop(custody);
+                Ok(observations::ObservationPublication::Unavailable)
+            }
+        };
+        let published = matches!(
+            terminal,
+            Ok(observations::ObservationPublication::Published)
+        );
+        let outcome = result
+            .map_err(|error| ExecutionRefusal::settled_run(error, published))
+            .and_then(|outcome| terminal.map(|_| Some(outcome)));
+        (outcome, child_hooks)
+    }
+
+    async fn run_post_settlement(
+        &self,
+        session: &SessionId,
+        child_hooks: Option<Arc<crate::dogfood::hooks::HookRuntime>>,
+    ) {
+        // Advisory: the calibration write follows terminal settlement, never
+        // altering or delaying active status or SSE publication.
         self.location.persist_calibration(session);
         // This observer follows settlement even when preparation or the provider failed.
         // Its failure cannot turn an already completed child into a retry.
@@ -337,60 +493,6 @@ impl LiveExecutor {
                 ));
             }
         }
-        // Session-scoped diagnostics are consumed by their own run and never
-        // promoted into provider/runtime failure after commit.
-        let _advisory = self.publication.take(session);
-        SettledRun { result, recorded }
-    }
-
-    fn finish_settlement(
-        &self,
-        session: &SessionId,
-        execution: &ExecutionId,
-        active: crate::dogfood::session_status::LiveActiveGuard<'_>,
-        mut custody: Option<(
-            crate::dogfood::wake_custody::WakeGuard,
-            Option<crate::dogfood::wake_custody::WakeCompletion>,
-        )>,
-        settled: SettledRun,
-    ) -> Result<Option<WakeOutcome>, ExecutionRefusal> {
-        let SettledRun { result, recorded } = settled;
-        let terminal = match recorded {
-            Some(durable) => {
-                let announced = observations::announce_with(
-                    &self.active,
-                    &self.hub,
-                    session,
-                    execution,
-                    durable,
-                    || {
-                        let _ = custody.take();
-                    },
-                );
-                if let Err(error) = &announced {
-                    self.hub.invalidate_session_because(
-                        session,
-                        &format!(
-                            "session {session}: execution terminal could not be recorded: {error}"
-                        ),
-                    );
-                }
-                announced
-            }
-            None => Ok(observations::ObservationPublication::Unavailable),
-        };
-        if custody.is_some() {
-            active.release_with(|| {
-                let _ = custody.take();
-            });
-        }
-        let published = matches!(
-            terminal,
-            Ok(observations::ObservationPublication::Published)
-        );
-        let outcome = result.map_err(|error| ExecutionRefusal::settled_run(error, published))?;
-        terminal?;
-        Ok(Some(outcome))
     }
 
     async fn record_failed_start(

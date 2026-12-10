@@ -57,14 +57,46 @@ pub(in crate::dogfood) struct LiveActiveGuard<'a> {
     released: bool,
 }
 
-impl LiveActiveGuard<'_> {
-    /// Release this execution from the active registry and run `before_unlock`
-    /// while still holding the registry lock, so no observer can see the
-    /// Session idle before custody finishes releasing.
-    pub(in crate::dogfood) fn release_with(mut self, before_unlock: impl FnOnce()) {
+/// Deferred SSE/status publication after an active-registry entry has already
+/// been removed under the registry lock.
+pub(in crate::dogfood) struct PendingActiveRelease<'a> {
+    pub(super) active: &'a LiveActiveExecutions,
+    pub(super) session: SessionId,
+    pub(super) execution: ExecutionId,
+    pub(super) owe_idle: bool,
+    pub(super) released: Option<crate::dogfood::execution_types::StatusInputs>,
+}
+
+impl PendingActiveRelease<'_> {
+    pub(in crate::dogfood) fn finish(self) {
+        self.active
+            .publish_idle_if_owed(&self.session, self.owe_idle);
+        if let Some(released) = self.released {
+            self.active
+                .observe_release(&self.session, &self.execution, released);
+        }
+    }
+}
+
+impl<'a> LiveActiveGuard<'a> {
+    /// Remove this execution from the active registry and record its settle
+    /// decision without publishing SSE frames, disarming `Drop` so it will not
+    /// re-lock `sessions`. Call [`LiveActiveExecutions::publish_idle_if_owed`]
+    /// after releasing any outer custody lock.
+    pub(in crate::dogfood) fn settle_under_lock(mut self) -> bool {
         self.released = true;
         self.active
-            .release_state_with(&self.session, &self.execution, before_unlock);
+            .settle_decision_for(&self.session, &self.execution)
+    }
+
+    /// Capture status inputs, remove this execution from the active registry,
+    /// and record its settle decision under a single `sessions` lock hold,
+    /// disarming `Drop`. Call [`PendingActiveRelease::finish`] after releasing
+    /// any outer custody lock.
+    pub(in crate::dogfood) fn release_under_lock(mut self) -> PendingActiveRelease<'a> {
+        self.released = true;
+        self.active
+            .take_release_state(&self.session, &self.execution)
     }
 }
 
@@ -141,38 +173,33 @@ impl LiveActiveExecutions {
     /// `execution` has a durable terminal: it is no longer active to clients,
     /// before its terminal is published. Only that
     /// execution's entry goes; a successor's stays.
-    #[cfg(test)]
     pub(in crate::dogfood) fn settle(&self, session: &SessionId, execution: &ExecutionId) {
-        self.settle_with(session, execution, || {});
+        let owe_idle = self.settle_decision_for(session, execution);
+        self.publish_idle_if_owed(session, owe_idle);
     }
 
-    /// Like [`Self::settle`], running `before_unlock` while the registry lock
-    /// is still held after removing `execution`. Releasing wake custody inside
-    /// `before_unlock` ensures that once any client sees the Session leave
-    /// `/api/session/active` (or receives its idle/terminal event), idle-only
-    /// operations and successor prompts immediately see the wake slot free,
-    /// while a successor cannot register ahead of the removal.
-    pub(in crate::dogfood) fn settle_with(
+    /// Remove `execution` from the active registry and compute whether an idle
+    /// edge is owed, without taking any subscriber/hub lock. Callers holding an
+    /// outer `Slot::state` lock must invoke [`Self::publish_idle_if_owed`] only
+    /// after dropping that outer lock.
+    pub(in crate::dogfood) fn settle_decision_for(
         &self,
         session: &SessionId,
         execution: &ExecutionId,
-        before_unlock: impl FnOnce(),
-    ) {
-        let owe_idle = {
-            let mut active = self.lock();
-            let owe = if active.get(session).map(|entry| &entry.execution) == Some(execution) {
-                active.remove(session);
-                if let Some(emitter) = &self.status {
-                    emitter.settle_decision(session)
-                } else {
-                    false
-                }
-            } else {
-                false
-            };
-            before_unlock();
-            owe
-        };
+    ) -> bool {
+        let mut active = self.lock();
+        if active.get(session).map(|entry| &entry.execution) == Some(execution) {
+            active.remove(session);
+            self.status
+                .as_ref()
+                .is_some_and(|emitter| emitter.settle_decision(session))
+        } else {
+            false
+        }
+    }
+
+    /// Publish the idle SSE edge decided by [`Self::settle_decision_for`].
+    pub(in crate::dogfood) fn publish_idle_if_owed(&self, session: &SessionId, owe_idle: bool) {
         if owe_idle {
             if let Some(emitter) = &self.status {
                 emitter.publish_idle(session);

@@ -15,10 +15,10 @@ pub(in crate::dogfood) mod ingress;
 mod sandbox_worktree_api_tests;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-struct Root(
-    PathBuf,
-    catalog_config::test_isolation::IsolatedServiceGuard,
-);
+struct Root {
+    path: PathBuf,
+    _isolated: catalog_config::test_isolation::IsolatedServiceGuard,
+}
 impl Root {
     fn new() -> TestResult<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -31,10 +31,13 @@ impl Root {
             std::fs::create_dir_all(path.join(name))?;
         }
         let isolated = CatalogEnvironment::isolate_service(&path.join("service"), &path);
-        Ok(Self(path, isolated))
+        Ok(Self {
+            path,
+            _isolated: isolated,
+        })
     }
     fn config(&self, file: &str, session: &SessionId, agent: &str) -> TestResult<PathBuf> {
-        let path = self.0.join(file);
+        let path = self.path.join(file);
         std::fs::create_dir_all(path.parent().ok_or("parent")?)?;
         grapt_login::profile_security::protect_directory(path.parent().ok_or("parent")?)?;
         let temporary = path.with_extension("tmp");
@@ -63,8 +66,8 @@ impl Root {
         crate::dogfood::prompt_driver::PromptDriver,
     )> {
         Ok(crate::dogfood::test_provider::open(
-            &self.0.join("service"),
-            grapt_store::EventStore::open(&self.0.join("service/events.db"), "session-config")?,
+            &self.path.join("service"),
+            grapt_store::EventStore::open(&self.path.join("service/events.db"), "session-config")?,
             &projection_target()?,
             crate::dogfood::event_hub()?,
             crate::dogfood::plugins::PluginRuntime::empty(),
@@ -73,15 +76,14 @@ impl Root {
 }
 impl Drop for Root {
     fn drop(&mut self) {
-        let _ = &self.1;
-        let _removed = std::fs::remove_dir_all(&self.0);
+        let _removed = std::fs::remove_dir_all(&self.path);
     }
 }
 
 fn session(root: &Root, app: &Arc<ServerApplication>, agent: &str) -> TestResult<SessionId> {
     let seed = grapt_session::SessionSeed::new(
         ProjectId::new("prj_config").ok_or("project")?,
-        root.0.join("project").to_str().ok_or("path")?,
+        root.path.join("project").to_str().ok_or("path")?,
         "config witness",
     )?;
     let session = app.create_session_record(&seed)?;
@@ -139,8 +141,8 @@ fn project_sources(
     sources(
         &app.inbox_gateway(),
         session,
-        &root.0.join("service"),
-        &root.0.join("project"),
+        &root.path.join("service"),
+        &root.path.join("project"),
     )
 }
 
@@ -149,7 +151,7 @@ fn project_key(app: &ServerApplication, root: &Root, session: &SessionId) -> Tes
     Ok(registry_key(
         &app.inbox_gateway(),
         session,
-        root.0.join("project").to_str().ok_or("path")?,
+        root.path.join("project").to_str().ok_or("path")?,
     )?)
 }
 
@@ -317,7 +319,7 @@ async fn configured_bad_paths_and_file_protection_refuse_before_binding() -> Tes
     }
     let other_repository = root.config("private/other-repository/config.json", &alice, "alice")?;
     std::fs::write(
-        root.0.join("private/other-repository/.git"),
+        root.path.join("private/other-repository/.git"),
         b"gitdir: /unused",
     )?;
     bind(&app, &alice, &other_repository, false).await?;
@@ -338,7 +340,7 @@ async fn configured_bad_paths_and_file_protection_refuse_before_binding() -> Tes
         bind(&app, &alice, &deep, false).await?;
     }
     bind(&app, &alice, Path::new("relative.json"), false).await?;
-    bind(&app, &alice, &root.0.join("private/absent.json"), false).await?;
+    bind(&app, &alice, &root.path.join("private/absent.json"), false).await?;
     assert!(binding(&app, &alice)?.is_none());
     Ok(())
 }
@@ -528,7 +530,7 @@ async fn scoped_content_keeps_startup_directory_and_refresh_namespace_distinct()
         std::fs::write(&path, serde_json::to_vec(&config)?)?;
         bind(&app, owner, &path, true).await?;
     }
-    let directory = root.0.join("project");
+    let directory = root.path.join("project");
     let location = grapt_types::LocationRef::new(directory.to_str().ok_or("cwd")?, None)?;
     let cwd = location.directory();
     let query = url::form_urlencoded::Serializer::new(String::new())

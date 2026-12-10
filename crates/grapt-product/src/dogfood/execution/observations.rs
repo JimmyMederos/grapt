@@ -560,22 +560,21 @@ pub(super) fn announce(
     execution: &ExecutionId,
     durable: Result<Observation, ExecutionRefusal>,
 ) -> Result<ObservationPublication, ExecutionRefusal> {
-    announce_with(active, hub, session, execution, durable, || {})
+    let observation = durable?;
+    if observation.outcome.is_some() {
+        active.settle(session, execution);
+    }
+    Ok(publish_observation(active, hub, session, observation))
 }
 
-pub(super) fn announce_with(
+/// Publish a durable execution observation's authoritative status and lifecycle
+/// SSE frames after any terminal active-registry settlement has already run.
+pub(super) fn publish_observation(
     active: &LiveActiveExecutions,
     hub: &DogfoodEventHub,
     session: &SessionId,
-    execution: &ExecutionId,
-    durable: Result<Observation, ExecutionRefusal>,
-    before_unlock: impl FnOnce(),
-) -> Result<ObservationPublication, ExecutionRefusal> {
-    let observation = durable?;
-    let terminal = observation.outcome.is_some();
-    if terminal {
-        active.settle_with(session, execution, before_unlock);
-    }
+    observation: Observation,
+) -> ObservationPublication {
     // Keep legacy terminal activity last; the revisioned detail is already
     // committed, and a failed live offer cannot swallow its lifecycle frame.
     let status_published = active.status_emitter().is_none_or(|status| {
@@ -600,7 +599,7 @@ pub(super) fn announce_with(
                         "session {session}: execution observation could not be published: {error}"
                     ),
                 );
-                return Ok(ObservationPublication::Unavailable);
+                return ObservationPublication::Unavailable;
             }
         }
         Err(error) => {
@@ -610,14 +609,14 @@ pub(super) fn announce_with(
                     "session {session}: execution observation could not be projected: {error}"
                 ),
             );
-            return Ok(ObservationPublication::Unavailable);
+            return ObservationPublication::Unavailable;
         }
     }
-    Ok(if status_published {
+    if status_published {
         ObservationPublication::Published
     } else {
         ObservationPublication::Unavailable
-    })
+    }
 }
 
 /// Keep a compactor's closed cause in the existing execution failure message.
