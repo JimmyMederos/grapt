@@ -30,7 +30,7 @@ pub fn key(key: KeyEvent, ui: &mut Ui) {
                     Ok(()) => {
                         match setting {
                             Setting::Theme => ui.palette = Palette::new(values.light),
-                            Setting::Input => ui.vim = crate::vim::Vim::default(),
+                            Setting::Input => ui.vim.reset(&mut ui.composer),
                             Setting::Notifications | Setting::Copy | Setting::Wheel => {}
                         }
                         picker.notice = Some(Notice::Saved(setting.title()));

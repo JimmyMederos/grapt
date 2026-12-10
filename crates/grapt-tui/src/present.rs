@@ -204,6 +204,8 @@ struct Chrome {
     feedback: Option<grapt_client::projection::feedback::Feedback>,
     composer: Vec<String>,
     cursor: ratatui_textarea::DataCursor,
+    /// A mode change can leave the draft and cursor exactly as they were.
+    vim_label: Option<&'static str>,
     loading: bool,
     execution: ExecutionChrome,
     browsing: bool,
@@ -240,6 +242,7 @@ impl Chrome {
             feedback: ui.feedback.clone(),
             composer: ui.composer.lines().to_vec(),
             cursor: ui.composer.cursor(),
+            vim_label: ui.vim_label(),
             loading: ui.navigation.loading(),
             execution: ExecutionChrome {
                 running: ui.running(),
@@ -273,6 +276,7 @@ impl Chrome {
             && self.feedback == ui.feedback
             && self.composer == ui.composer.lines()
             && self.cursor == ui.composer.cursor()
+            && self.vim_label == ui.vim_label()
             && self.loading == ui.navigation.loading()
             && self.execution.running == ui.running()
             && self.execution.active == ui.activity.active()

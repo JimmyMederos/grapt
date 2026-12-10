@@ -128,7 +128,7 @@ a cache hit, so a percentage below 100% alone does not establish a cache miss.
   the result into the composer; a non-zero exit keeps the original draft.
   Not available on Windows yet.
 - `/vim` (or Settings → Input mode) turns on Vim modal keys and saves the choice
-  as `"input_mode": "vim"` in the profile's `display.json`; the default is
+  as `"input_mode": "vim"` in the profile's `input.json`; the default is
   `"standard"`. The composer rule shows `-- INSERT --` or `-- NORMAL --`.
   Normal mode supports `h j k l`, `w b e`, `0 ^ $`, `gg G`, `i a I A o O`, `x`,
   `dd dw d$ D`, `cc cw c$ C`, `yy p P` and `u`; operators also take `j k G`

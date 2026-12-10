@@ -89,3 +89,33 @@ fn a_withdrawn_activity_label_is_blanked_on_a_stream_paint() -> Result<(), Strin
     assert!(!painted(&mut ui)?.contains("Compacting"));
     Ok(())
 }
+
+#[test]
+fn a_vim_mode_change_alone_repaints_the_composer_rule() -> Result<(), Box<dyn std::error::Error>> {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let mut ui = Ui::new(false);
+    ui.preferences.values.input_mode = crate::settings::InputMode::Vim;
+    let mut presenter = Presenter::default();
+    let mut terminal = Terminal::new(TestBackend::new(60, 18))?;
+    // The draft is empty and the cursor stays at (0, 0) throughout.
+    for (key, label) in [
+        (None, "INSERT"),
+        (Some(KeyCode::Esc), "NORMAL"),
+        (Some(KeyCode::Enter), "INSERT"),
+    ] {
+        if let Some(code) = key {
+            ui.vim
+                .key(KeyEvent::new(code, KeyModifiers::NONE), &mut ui.composer, 9);
+        }
+        terminal.draw(|frame| presenter.render(&mut ui, frame, false))?;
+        let screen: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(screen.contains(label), "{label}: {screen}");
+    }
+    Ok(())
+}

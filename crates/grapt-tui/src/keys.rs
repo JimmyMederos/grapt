@@ -109,9 +109,6 @@ pub(super) fn handle_at(
     if let Some(action) = action {
         return Ok(crate::actions::activate(action, ui, backend));
     }
-    if vim_key(key, ui) {
-        return Ok(false);
-    }
     if let Some(outcome) = composer_overlay_key(key, ui, backend) {
         return outcome;
     }
@@ -341,6 +338,7 @@ fn picker_key(
 }
 
 /// Vim mode's turn at a draft key; `true` when it consumed the key.
+/// Suggestion lists must already be synced to the draft.
 fn vim_key(key: event::KeyEvent, ui: &mut Ui) -> bool {
     // Recall search owns typing; an open suggestion list owns Esc in Insert.
     let suggesting = ui.mentions.visible() || ui.slash.visible();
@@ -398,6 +396,15 @@ fn composer_overlay_key(
     }
     if ui.mentions_enabled() {
         ui.mentions.sync(&ui.composer, true);
+    }
+    let enabled = ui.pending.is_none() && ui.launch.readiness.attached() && !ui.recall.searching();
+    ui.slash.sync(&draft(ui), ui.composer.cursor(), enabled);
+    // Focused attachments, switcher and disclosures answered above; Vim
+    // reads the suggestion lists as this draft now shows them.
+    if vim_key(key, ui) {
+        return Some(Ok(false));
+    }
+    if ui.mentions_enabled() {
         match ui.mentions.key(key, &mut ui.composer) {
             Ok(true) => {
                 ui.recall.edited();
@@ -410,8 +417,6 @@ fn composer_overlay_key(
             Ok(false) => {}
         }
     }
-    let enabled = ui.pending.is_none() && ui.launch.readiness.attached() && !ui.recall.searching();
-    ui.slash.sync(&draft(ui), ui.composer.cursor(), enabled);
     if let Some(suffix) = ui.slash.key(key) {
         if !suffix.is_empty() {
             ui.composer.insert_str(suffix);
@@ -532,6 +537,7 @@ fn send_or_run_draft(ui: &mut Ui, backend: &Backend) -> Result<bool, SendError> 
         ui.composer.edit(|area| {
             area.clear();
         });
+        ui.vim.settle(&mut ui.composer);
         ui.recall.edited();
         return Ok(exit);
     }

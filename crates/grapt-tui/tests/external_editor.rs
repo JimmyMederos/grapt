@@ -41,8 +41,10 @@ def pump(seconds, done):
     until = time.monotonic() + seconds
     while not done() and time.monotonic() < until:
         if select.select([master], [], [], 0.05)[0]:
+            # A read can fail while the editor holds the terminal; keep
+            # waiting for the condition rather than ending the window early.
             try: output.extend(os.read(master, 65536))
-            except OSError: break
+            except OSError: time.sleep(0.05)
     return done()
 def alive(pid):
     try:
@@ -78,7 +80,8 @@ def draft():
     return report['draft']
 def vim():
     key(b'/vim\r', b'Vim keys on', b'-- INSERT --')
-    assert json.load(open(os.path.join(root, 'display.json')))['input_mode'] == 'vim'
+    assert json.load(open(os.path.join(root, 'input.json'))) == {'input_mode': 'vim'}
+    assert not os.path.exists(os.path.join(root, 'display.json')), 'older builds would refuse it'
     # Only changed cells repaint, so the mode word is the witness.
     key(b'one two three'), key(b'\x1b', b'NORMAL')
     for data in [b'0', b'w', b'd', b'w', b'$', b'h', b'i', b'X', b'\x1b', b'o', b'second', b'\x1b',

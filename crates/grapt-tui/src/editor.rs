@@ -62,6 +62,7 @@ impl<'a> Editor<'a> {
     }
     pub fn set_max_histories(&mut self, limit: usize) {
         self.limit = limit.min(MAX_EDITS);
+        self.group = None;
         self.undo.clear();
         self.redo.clear();
     }
@@ -128,6 +129,8 @@ impl<'a> Editor<'a> {
         }
     }
     pub fn undo(&mut self) -> bool {
+        // Undoing ends any open group: its depth no longer names its start.
+        self.group = None;
         let Some(before) = self.undo.pop_back() else {
             return false;
         };
@@ -137,6 +140,7 @@ impl<'a> Editor<'a> {
         true
     }
     pub fn redo(&mut self) -> bool {
+        self.group = None;
         let Some(after) = self.redo.pop_back() else {
             return false;
         };

@@ -55,6 +55,8 @@ enum Motion {
     WordEnd,
     /// `w`: an operator stops at the end of the line.
     WordForward,
+    /// `cw` on a word: just past the word's last character, on its row.
+    WordTail,
 }
 
 impl Motion {
@@ -84,6 +86,13 @@ impl Motion {
             Self::FirstNonBlank => first_non_blank(area),
             Self::WordEnd => area.move_cursor(CursorMove::WordEnd),
             Self::WordForward => area.move_cursor(CursorMove::WordForward),
+            Self::WordTail => {
+                let row = area.cursor().0;
+                let mut rest = line(area).chars().skip(column);
+                let class = rest.next().map(kind);
+                let length = 1 + rest.take_while(|c| Some(kind(*c)) == class).count();
+                goto(area, (row, column + length));
+            }
         }
     }
 }
@@ -102,6 +111,22 @@ impl Vim {
             Mode::OperatorPending(Operator::Delete) => "-- NORMAL -- d",
             Mode::OperatorPending(Operator::Change) => "-- NORMAL -- c",
             Mode::OperatorPending(Operator::Yank) => "-- NORMAL -- y",
+        }
+    }
+
+    /// Start over in Insert with an empty register.
+    pub fn reset(&mut self, editor: &mut Editor<'_>) {
+        editor.end_group();
+        *self = Self::default();
+    }
+
+    /// Follow a draft replaced outside Vim: close the open undo group, drop
+    /// a pending operator and rest Normal mode on a character.
+    pub fn settle(&mut self, editor: &mut Editor<'_>) {
+        editor.end_group();
+        if self.mode != Mode::Insert {
+            self.mode = Mode::Normal;
+            clamp(editor);
         }
     }
 
@@ -251,12 +276,13 @@ impl Vim {
             .is_some_and(|c| !c.is_whitespace());
         if operator == Operator::Change && on_word && matches!(motion, Motion::WordForward) {
             // `cw` on a word changes to its end, keeping the following space.
-            motion = Motion::WordEnd;
+            motion = Motion::WordTail;
         }
         if operator == Operator::Change {
             editor.begin_group();
             self.mode = Mode::Insert;
         }
+        let mut spanned = false;
         let edited = editor.edit(|area| {
             area.start_selection();
             motion.apply(area);
@@ -270,6 +296,7 @@ impl Vim {
                 }
                 _ => {}
             }
+            spanned = area.cursor() != (row, column);
             if operator == Operator::Yank {
                 area.copy();
                 let DataCursor(end_row, end_column) = area.cursor();
@@ -279,7 +306,8 @@ impl Vim {
             }
         });
         let text = editor.yank_text();
-        if edited || operator == Operator::Yank {
+        // A zero-width yank keeps the register it found.
+        if edited || (operator == Operator::Yank && spanned) {
             self.register = Register {
                 text,
                 linewise: false,
@@ -344,6 +372,9 @@ impl Vim {
     /// `p` puts the register after the cursor or line; `P` before.
     fn put(&mut self, after: bool, editor: &mut Editor<'_>, room: usize) -> Outcome {
         let Register { text, linewise } = &self.register;
+        if text.is_empty() {
+            return Outcome::Handled { edited: false };
+        }
         if text.len() > room {
             return Outcome::TooLarge;
         }
@@ -377,6 +408,17 @@ impl Vim {
 
 fn line<'t>(area: &'t TextArea<'_>) -> &'t str {
     area.lines().get(area.cursor().0).map_or("", String::as_str)
+}
+
+/// Word classes as the editor's word motions draw them.
+fn kind(c: char) -> u8 {
+    if c.is_whitespace() {
+        0
+    } else if c.is_ascii_punctuation() && c != '_' {
+        1
+    } else {
+        2
+    }
 }
 
 fn first_non_blank(area: &mut TextArea<'_>) {

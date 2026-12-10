@@ -153,3 +153,44 @@ fn unrelated_settings_edits_preserve_temporary_and_launch_theme_overrides(
     }
     Ok(())
 }
+
+#[test]
+fn vim_input_mode_persists_beside_a_display_file_older_builds_still_accept(
+) -> Result<(), Box<dyn std::error::Error>> {
+    // `display.json` exactly as builds before the input mode read it.
+    #[derive(serde::Deserialize, Default)]
+    #[serde(default, deny_unknown_fields)]
+    struct Legacy {
+        light: bool,
+        notifications: bool,
+        copy_on_select: bool,
+        wheel_rows: u8,
+    }
+    let profile = Profile::new()?;
+    let mut preferences = Preferences::load(&profile.0)?;
+    let values = Values {
+        light: true,
+        input_mode: InputMode::Vim,
+        ..Values::default()
+    };
+    preferences.save(values)?;
+    let display = std::fs::read_to_string(profile.0.join("display.json"))?;
+    let legacy: Legacy = serde_json::from_str(&display)?;
+    assert!(legacy.light && legacy.notifications && legacy.copy_on_select);
+    assert_eq!(legacy.wheel_rows, 3);
+    assert_eq!(Preferences::load(&profile.0)?.values, values);
+    // Toggling only the input mode leaves the display file as it was.
+    preferences.save(Values {
+        input_mode: InputMode::Standard,
+        ..values
+    })?;
+    assert_eq!(
+        std::fs::read_to_string(profile.0.join("display.json"))?,
+        display
+    );
+    assert_eq!(
+        Preferences::load(&profile.0)?.values.input_mode,
+        InputMode::Standard
+    );
+    Ok(())
+}

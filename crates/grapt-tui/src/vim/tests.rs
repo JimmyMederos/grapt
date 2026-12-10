@@ -52,6 +52,11 @@ fn normal_mode_motions_and_operators_edit_the_draft_like_vim() {
         ("ab", "Ox\x1b", "x\nab", (0, 0)),
         ("ab", "Ix\x1b", "xab", (0, 0)),
         ("ab", "dq", "ab", (0, 0)),
+        ("a b", "cwX\x1b", "X b", (0, 0)),
+        ("foo bar", "llcwX\x1b", "foX bar", (0, 2)),
+        ("a\nhello", "cwX\x1b", "X\nhello", (0, 0)),
+        ("a\n", "jp", "a\n", (1, 0)),
+        ("ab cd", "yyy0p", "ab cd\nab cd", (1, 0)),
     ] {
         let (vim, editor) = typed(text, keys);
         let context = format!("{text:?} after {keys:?}");
@@ -100,4 +105,65 @@ fn edits_past_the_draft_bound_are_refused_unchanged() {
         assert_eq!(editor.lines(), ["ab"]);
         assert_eq!(vim.mode(), Mode::Normal);
     }
+}
+
+#[test]
+fn a_draft_replaced_outside_vim_closes_the_insert_undo_group() {
+    let (mut vim, mut editor) = typed("ab", "Ax");
+    // A readback or clear replaces the draft mid-insert.
+    vim.settle(&mut editor);
+    editor.insert_str("y");
+    let esc = press(KeyCode::Esc, KeyModifiers::NONE);
+    vim.key(esc, &mut editor, 9);
+    vim.key(
+        press(KeyCode::Char('u'), KeyModifiers::NONE),
+        &mut editor,
+        9,
+    );
+    assert_eq!(editor.lines(), ["abx"]);
+    // Undo ends a group whose start it may have passed.
+    let mut editor = Editor::default();
+    editor.begin_group();
+    editor.insert_str("a");
+    editor.undo();
+    editor.insert_str("b");
+    editor.insert_str("c");
+    editor.end_group();
+    editor.undo();
+    assert_eq!(editor.lines(), ["b"]);
+    // Normal mode rests on a character after a shorter draft arrives.
+    let (mut vim, mut editor) = typed("abc", "$");
+    editor.edit(|area| {
+        area.clear();
+        area.insert_str("a");
+    });
+    vim.settle(&mut editor);
+    assert_eq!((vim.mode(), editor.cursor()), (Mode::Normal, (0, 0).into()));
+}
+
+#[test]
+fn focused_overlays_and_freshly_synced_suggestions_answer_before_vim(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (backend, _commands, _wake) = crate::test_support::backend();
+    let mut ui = crate::ui::Ui::new(false);
+    ui.preferences.values.input_mode = crate::settings::InputMode::Vim;
+    let key = |code| press(code, KeyModifiers::NONE);
+    // Insert mode: Esc right after `/` dismisses the new suggestion list.
+    crate::keys::handle_key(key(KeyCode::Char('/')), &mut ui, &backend)?;
+    crate::keys::handle_key(key(KeyCode::Esc), &mut ui, &backend)?;
+    assert_eq!(ui.vim.mode(), Mode::Insert);
+    assert!(!ui.slash.visible());
+    // Normal mode: a focused attachment still takes Backspace.
+    ui.composer.edit(|area| {
+        area.clear();
+    });
+    crate::keys::handle_key(key(KeyCode::Esc), &mut ui, &backend)?;
+    assert_eq!(ui.vim.mode(), Mode::Normal);
+    let image = grapt_image::prepare_rgba(2, 2, vec![255; 16])?;
+    ui.images
+        .add(crate::images::prepared("a.png".into(), image)?)?;
+    crate::keys::handle_key(key(KeyCode::Up), &mut ui, &backend)?;
+    crate::keys::handle_key(key(KeyCode::Backspace), &mut ui, &backend)?;
+    assert_eq!(ui.images.len(), 0);
+    Ok(())
 }

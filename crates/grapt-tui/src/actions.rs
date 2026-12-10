@@ -116,7 +116,7 @@ fn toggle_vim(ui: &mut Ui) {
     values.input_mode = values.input_mode.toggled();
     ui.status = match ui.preferences.save(values) {
         Ok(()) => {
-            ui.vim = crate::vim::Vim::default();
+            ui.vim.reset(&mut ui.composer);
             match values.input_mode {
                 crate::settings::InputMode::Vim => {
                     "Vim keys on · Esc for Normal mode · /vim turns them off"
