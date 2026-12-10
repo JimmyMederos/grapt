@@ -167,3 +167,44 @@ fn focused_overlays_and_freshly_synced_suggestions_answer_before_vim(
     assert_eq!(ui.images.len(), 0);
     Ok(())
 }
+
+#[test]
+fn a_child_view_returns_to_main_only_on_an_esc_vim_does_not_need(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::backend::{Agent, Command};
+    let (backend, commands, _wake) = crate::test_support::backend();
+    let mut ui = crate::ui::Ui::new(false);
+    ui.preferences.values.input_mode = crate::settings::InputMode::Vim;
+    let agent = |id, parent, current| Agent {
+        display_name: None,
+        context: Default::default(),
+        row: grapt_client::SessionSummary {
+            id,
+            title: "Agent".into(),
+            parent,
+            detail: Default::default(),
+        },
+        status: "idle".into(),
+        current,
+    };
+    let parent = grapt_client::wire::session_id("ses_vim_parent")?;
+    let child = grapt_client::wire::session_id("ses_vim_child")?;
+    ui.agents = vec![
+        agent(parent.clone(), None, false),
+        agent(child, Some(parent.clone()), true),
+    ];
+    let esc = press(KeyCode::Esc, KeyModifiers::NONE);
+    // Insert Esc and a pending operator's Esc stay with Vim.
+    let operator = press(KeyCode::Char('d'), KeyModifiers::NONE);
+    for keys in [vec![esc], vec![operator, esc]] {
+        for key in keys {
+            crate::keys::handle_key(key, &mut ui, &backend)?;
+        }
+        assert_eq!(ui.vim.mode(), Mode::Normal);
+        assert!(commands.try_recv().is_err(), "left the child view");
+    }
+    crate::keys::handle_key(esc, &mut ui, &backend)?;
+    let selected = commands.try_recv()?;
+    assert!(matches!(selected, Command::Select(request) if request.id == parent));
+    Ok(())
+}

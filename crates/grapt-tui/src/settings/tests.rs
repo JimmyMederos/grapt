@@ -192,5 +192,12 @@ fn vim_input_mode_persists_beside_a_display_file_older_builds_still_accept(
         Preferences::load(&profile.0)?.values.input_mode,
         InputMode::Standard
     );
+    // A field from a later build does not stop this one from reading the mode.
+    std::fs::write(
+        profile.0.join("input.json"),
+        r#"{"input_mode":"vim","later":1}"#,
+    )?;
+    let mode = Preferences::load(&profile.0)?.values.input_mode;
+    assert_eq!(mode, InputMode::Vim);
     Ok(())
 }

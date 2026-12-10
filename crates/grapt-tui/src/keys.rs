@@ -337,16 +337,17 @@ fn picker_key(
     Ok(None)
 }
 
-/// Vim mode's turn at a draft key; `true` when it consumed the key.
-/// Suggestion lists must already be synced to the draft.
-fn vim_key(key: event::KeyEvent, ui: &mut Ui) -> bool {
+/// Vim mode's turn at a draft key: `None` when Vim is not reading keys,
+/// otherwise whether it consumed this one. Suggestion lists must already be
+/// synced to the draft.
+fn vim_key(key: event::KeyEvent, ui: &mut Ui) -> Option<bool> {
     // Recall search owns typing; an open suggestion list owns Esc in Insert.
     let suggesting = ui.mentions.visible() || ui.slash.visible();
     if ui.preferences.values.input_mode != crate::settings::InputMode::Vim
         || ui.recall.searching()
         || (ui.vim.mode() == crate::vim::Mode::Insert && suggesting)
     {
-        return false;
+        return None;
     }
     let room = MAX_DRAFT.saturating_sub(draft(ui).len());
     match ui.vim.key(key, &mut ui.composer, room) {
@@ -354,15 +355,13 @@ fn vim_key(key: event::KeyEvent, ui: &mut Ui) -> bool {
             if edited {
                 ui.recall.edited();
             }
-            true
+            Some(true)
         }
         crate::vim::Outcome::TooLarge => {
             ui.status = "Draft is at its size limit; nothing was added".into();
-            true
+            Some(true)
         }
-        // Normal mode's Esc interrupts a running turn or closes suggestions,
-        // but never opens the session picker on a habitual press.
-        crate::vim::Outcome::Pass => key.code == KeyCode::Esc && !ui.running() && !suggesting,
+        crate::vim::Outcome::Pass => Some(false),
     }
 }
 
@@ -384,7 +383,13 @@ fn composer_overlay_key(
     if ui.mentions_enabled() && ui.images.key(key, ui.composer.cursor() == (0, 0)) {
         return Some(Ok(false));
     }
-    if crate::ui_ops::subagents::key(key, ui, backend) {
+    // A focused switcher owns its keys. Unfocused, its Esc back to the main
+    // view waits until Vim has had Insert and pending-operator Esc.
+    let vim = ui.preferences.values.input_mode == crate::settings::InputMode::Vim;
+    let switcher_first = !vim
+        || ui.switcher.focus.is_some()
+        || (key.code == KeyCode::Down && key.modifiers.contains(KeyModifiers::ALT));
+    if switcher_first && crate::ui_ops::subagents::key(key, ui, backend) {
         return Some(Ok(false));
     }
     if !ui.recall.searching()
@@ -401,8 +406,16 @@ fn composer_overlay_key(
     ui.slash.sync(&draft(ui), ui.composer.cursor(), enabled);
     // Focused attachments, switcher and disclosures answered above; Vim
     // reads the suggestion lists as this draft now shows them.
-    if vim_key(key, ui) {
-        return Some(Ok(false));
+    if let Some(consumed) = vim_key(key, ui) {
+        if consumed || (!switcher_first && crate::ui_ops::subagents::key(key, ui, backend)) {
+            return Some(Ok(false));
+        }
+        // Normal mode's Esc interrupts a running turn or closes suggestions,
+        // but never opens the session picker on a habitual press.
+        let suggesting = ui.mentions.visible() || ui.slash.visible();
+        if key.code == KeyCode::Esc && !ui.running() && !suggesting {
+            return Some(Ok(false));
+        }
     }
     if ui.mentions_enabled() {
         match ui.mentions.key(key, &mut ui.composer) {
