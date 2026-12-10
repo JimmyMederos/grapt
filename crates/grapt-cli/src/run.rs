@@ -4,6 +4,7 @@ use std::io::Write;
 
 mod admission;
 mod background;
+mod bidi;
 mod gates;
 mod jsonl;
 mod location;
@@ -317,6 +318,14 @@ impl Runner {
     ) -> Result<RunReceipt, RunError> {
         let (session, attempts) = self.select_for_run(selector, output.receipt()).await?;
         self.run_selected(session, attempts, prompt, output).await
+    }
+
+    pub async fn run_bidi_selected<O: Write, E: Write>(
+        &self,
+        session: SessionId,
+        output: &mut BoundedOutput<O, E>,
+    ) -> Result<(), RunError> {
+        bidi::run_selected(self, session, output).await
     }
 
     pub async fn run_selected<O: Write, E: Write>(

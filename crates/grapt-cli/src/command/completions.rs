@@ -45,6 +45,10 @@ const ARGUMENTS: &[(&str, &str)] = &[
     ("import", "hooks instructions mcp skills"),
     ("mcp", "add list login logout remove"),
     ("plugin", "install marketplace"),
+    (
+        "run",
+        "--auto --background --bidi-stdio --continue --embedded --ephemeral --file --fork --help --image --json --jsonl --max-budget-usd --max-steps --mode --model --new --output-schema --plan --project --prompt --resident --resume --service --session --stdin --thinking --title --worktree",
+    ),
     ("service", "start status"),
     ("session", "provision rename"),
 ];

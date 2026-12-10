@@ -7,7 +7,7 @@ fn route(program: &str, first: &str) -> Entry {
 }
 
 #[test]
-fn the_bundled_stateengine_gets_every_verb_and_flag() {
+fn the_bundled_stateengine_and_server_routing_match() {
     for first in ["usage", "startup", "serve", "--external-host-capabilities"] {
         assert_eq!(route("se", first), Entry::CommandLine, "se {first}");
         assert_eq!(route("bin/se", first), Entry::CommandLine, "se {first}");
@@ -16,19 +16,16 @@ fn the_bundled_stateengine_gets_every_verb_and_flag() {
         assert_eq!(route(r"bin\SE.EXE", "usage"), Entry::CommandLine);
         assert_eq!(route(r"bin\Grapt-Server.exe", "anything"), Entry::Server);
     }
-}
-
-#[test]
-fn the_server_is_named_by_its_executable_or_its_verb() {
-    for verb in ["usage", "startup", "serve"] {
-        assert_eq!(route("grapt", verb), Entry::Server, "grapt {verb}");
+    for (prog, arg, want) in [
+        ("grapt", "usage", Entry::Server),
+        ("grapt", "startup", Entry::Server),
+        ("grapt", "serve", Entry::Server),
+        ("grapt-server", "anything", Entry::Server),
+        ("secode-server", "anything", Entry::Server),
+        ("grapt", "--external-host-capabilities", Entry::Helpers),
+        ("grapt", "run", Entry::Helpers),
+    ] {
+        assert_eq!(route(prog, arg), want, "{prog} {arg}");
     }
-    assert_eq!(route("grapt-server", "anything"), Entry::Server);
-    assert_eq!(route("secode-server", "anything"), Entry::Server);
-    assert_eq!(
-        route("grapt", "--external-host-capabilities"),
-        Entry::Helpers
-    );
-    assert_eq!(route("grapt", "run"), Entry::Helpers);
     assert_eq!(entry(OsStr::new("grapt"), None), Entry::Helpers);
 }

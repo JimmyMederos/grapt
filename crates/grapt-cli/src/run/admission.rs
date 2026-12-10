@@ -27,16 +27,7 @@ impl Runner {
         self
     }
 
-    pub(super) async fn admit_prompt(
-        &self,
-        session: &SessionId,
-        prompt: String,
-    ) -> Result<PromptResponseDto, RunError> {
-        if self.resident && self.max_steps.is_some() {
-            return Err(RunError::Execution(
-                crate::CommandError::MaxSteps.to_string(),
-            ));
-        }
+    pub(super) async fn configure_session(&self, session: &SessionId) -> Result<(), RunError> {
         if let Some(grapt_types::SessionMode::Plan) = self.session_mode {
             self.client
                 .select_session_mode(session, grapt_types::SessionMode::Plan)
@@ -56,6 +47,20 @@ impl Runner {
                 .select_session_mode(session, grapt_types::SessionMode::Implement)
                 .await?;
         }
+        Ok(())
+    }
+
+    pub(super) async fn admit_prompt(
+        &self,
+        session: &SessionId,
+        prompt: String,
+    ) -> Result<PromptResponseDto, RunError> {
+        if self.resident && self.max_steps.is_some() {
+            return Err(RunError::Execution(
+                crate::CommandError::MaxSteps.to_string(),
+            ));
+        }
+        self.configure_session(session).await?;
         // Non-idempotent admission is never hidden behind transport retry.
         let accepted = if let Some(limit) = self.max_budget_usd {
             self.client

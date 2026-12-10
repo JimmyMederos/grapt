@@ -264,6 +264,20 @@ impl PromptRun {
         if self.service_tier.is_some() && !self.mode.ephemeral {
             return Err(crate::CommandError::ServiceTierTarget);
         }
+        if matches!(self.prompt, PromptSource::BidiStdio)
+            && (self.output != OutputMode::Jsonl
+                || self.mode.ephemeral
+                || self.mode.background
+                || self.mode.resident
+                || self.output_schema.is_some()
+                || self.max_steps.is_some()
+                || self.max_budget_usd.is_some()
+                || self.input_id.is_some()
+                || !self.images.is_empty()
+                || !self.files.is_empty())
+        {
+            return Err(crate::CommandError::BidiStdioTarget);
+        }
         if self.mode.ephemeral
             && (!matches!(&self.connection, ConnectionChoice::Embedded { .. })
                 || self.selector != SessionSelector::New
@@ -277,10 +291,37 @@ impl PromptRun {
         Ok(())
     }
 
+    async fn execute_bidi(
+        self,
+        limits: CliLimits,
+        host: &Host,
+        mut sink: BoundedOutput<io::Stdout, io::Stderr>,
+    ) -> u8 {
+        match connect_with(self.connection, limits, host).await {
+            Ok(client) => {
+                let runner = Runner::new(client)
+                    .with_title(self.title)
+                    .with_reasoning(self.reasoning)
+                    .with_reasoning_effort(self.reasoning_effort)
+                    .with_selection(self.selection)
+                    .with_fork(self.fork)
+                    .with_worktree(self.worktree)
+                    .with_preset(self.preset)
+                    .with_session_mode(self.session_mode)
+                    .with_auto(self.auto);
+                run_bidi_foreground(runner, self.selector, sink).await
+            }
+            Err(error) => diagnostic_exit(&mut sink, error.exit_class(), &error),
+        }
+    }
+
     async fn execute(self, limits: CliLimits, host: &Host) -> u8 {
         let mut sink = output_sink(self.output, limits);
         if let Err(error) = self.validate_target() {
             return diagnostic_exit(&mut sink, ExitClass::Usage, &error);
+        }
+        if matches!(self.prompt, PromptSource::BidiStdio) {
+            return self.execute_bidi(limits, host, sink).await;
         }
         let Self {
             connection,
@@ -320,6 +361,7 @@ impl PromptRun {
                 Ok(prompt) => prompt,
                 Err(message) => return diagnostic_exit(&mut sink, ExitClass::Usage, &message),
             },
+            PromptSource::BidiStdio => unreachable!("handled above"),
         };
         let prompt = match inputs.prompt(prompt) {
             Ok(prompt) => prompt,
@@ -382,6 +424,56 @@ async fn connect_running(
             .await?
             .ok_or_else(refused),
         connection => connect_with(connection, limits, host).await,
+    }
+}
+
+async fn run_bidi_foreground(
+    runner: Runner,
+    selector: SessionSelector,
+    mut output: BoundedOutput<io::Stdout, io::Stderr>,
+) -> u8 {
+    let (session, _attempts) = match runner.select_session(selector, output.receipt()).await {
+        Ok(selected) => selected,
+        Err(error) => return run_error_exit(&mut output, &error),
+    };
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let mut task = tokio::spawn({
+        let runner = runner.for_task();
+        let session = session.clone();
+        async move {
+            let result = tokio::select! {
+                result = runner.run_bidi_selected(session, &mut output) => Some(result),
+                _stop = stopped => None,
+            };
+            (result, output)
+        }
+    });
+    let (result, output) = tokio::select! {
+        joined = &mut task => match joined {
+            Ok((Some(result), output)) => (result.map(|()| None), Some(output)),
+            Ok((None, output)) => (Err(RunError::CancellationRace), Some(output)),
+            Err(error) => std::panic::resume_unwind(error.into_panic()),
+        },
+        signal = termination_signal() => {
+            let _stop_result = stop.send(());
+            let output = match tokio::time::timeout(CANCELLATION_HANDOFF, task).await {
+                Ok(Ok((_stopped, output))) => Some(output),
+                Ok(Err(error)) => std::panic::resume_unwind(error.into_panic()),
+                Err(_blocked_in_write) => None,
+            };
+            let result = match signal {
+                Ok(cause) => runner.cancel(session, cause).await.map(Some),
+                Err(error) => Err(RunError::Signal(error.kind())),
+            };
+            (result, output)
+        }
+    };
+    match (result, output) {
+        (Ok(None), _) => ExitClass::Success.code(),
+        (Ok(Some(receipt)), _) => receipt.exit.code(),
+        (Err(RunError::Output(OutputError::BrokenPipe)), _) => ExitClass::Output.code(),
+        (Err(error), Some(mut sink)) => run_error_exit(&mut sink, &error),
+        (Err(error), None) => error.exit_class().code(),
     }
 }
 

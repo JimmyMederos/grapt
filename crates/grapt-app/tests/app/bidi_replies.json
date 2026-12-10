@@ -1,0 +1,29 @@
+{
+  "replies": {
+    "turn1": {
+      "status": 200,
+      "body": "data: {\"type\":\"response.output_text.delta\",\"item_id\":\"a\",\"delta\":\"turn-one-reply\"}\n\ndata: {\"type\":\"response.output_text.done\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{}}\n\n"
+    },
+    "turn2": {
+      "status": 200,
+      "body": "data: {\"type\":\"response.output_text.delta\",\"item_id\":\"b\",\"delta\":\"turn-two-reply\"}\n\ndata: {\"type\":\"response.output_text.done\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{}}\n\n"
+    },
+    "write1": {
+      "status": 200,
+      "body": "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"id\":\"i1\",\"call_id\":\"call_w1\",\"name\":\"write\"}}\n\ndata: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"i1\",\"delta\":\"{\\\"path\\\":\\\"approved.txt\\\",\\\"content\\\":\\\"ok\\\"}\"}\n\ndata: {\"type\":\"response.function_call_arguments.done\",\"item_id\":\"i1\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{}}\n\n"
+    },
+    "after_write": {
+      "status": 200,
+      "body": "data: {\"type\":\"response.output_text.delta\",\"item_id\":\"c\",\"delta\":\"write-done\"}\n\ndata: {\"type\":\"response.output_text.done\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{}}\n\n"
+    },
+    "write2": {
+      "status": 200,
+      "body": "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"id\":\"i2\",\"call_id\":\"call_w2\",\"name\":\"write\"}}\n\ndata: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"i2\",\"delta\":\"{\\\"path\\\":\\\"aborted.txt\\\",\\\"content\\\":\\\"no\\\"}\"}\n\ndata: {\"type\":\"response.function_call_arguments.done\",\"item_id\":\"i2\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{}}\n\n"
+    }
+  },
+  "bad_frames": [
+    ["{not-json", "invalid_json", null],
+    ["{\"type\":\"close\",\"id\":\"bad1\",\"extra\":1}", "invalid_command", "bad1"],
+    ["{\"type\":\"prompt\",\"id\":\"bad2\",\"text\":\"   \"}", "invalid_prompt", "bad2"]
+  ]
+}

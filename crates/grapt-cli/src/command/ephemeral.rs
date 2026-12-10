@@ -45,6 +45,7 @@ pub(super) fn validate(parsed: &Parsed) -> Result<(), CommandError> {
             || parsed.has(Flag::Fork)
             || parsed.has(Flag::Background)
             || parsed.has(Flag::Resident)
+            || parsed.has(Flag::BidiStdio)
             || parsed.worktree.is_some())
     {
         return Err(CommandError::EphemeralTarget);

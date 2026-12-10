@@ -198,5 +198,9 @@ fn write_counted(
             Err(error) => return Err(OutputError::Io(error.kind())),
         }
     }
-    Ok(())
+    match in_place_of_worker(|| writer.flush().map(|()| 0)) {
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Err(OutputError::BrokenPipe),
+        Err(error) => Err(OutputError::Io(error.kind())),
+    }
 }
