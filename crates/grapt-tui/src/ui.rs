@@ -579,6 +579,8 @@ impl Ui {
         self.live_running = Some(running);
         let changed = self.recall.session(selected.clone(), &mut self.composer);
         if changed {
+            // A checkpoint's follow-up hint belongs to the Session it ran in.
+            self.checkpoint_next = None;
             self.deferred_receipts.retain(|receipt| {
                 receipt
                     .confirmation

@@ -865,8 +865,9 @@ fn reconnected() -> ClientError {
 mod tests;
 
 /// Whether a Session change's answer stands though its attachment was
-/// revoked while it was in flight: only a conversation cut's, which revokes
-/// the attachment itself and is verified, then followed by a full reload.
+/// revoked while it was in flight: only a conversation cut's success, which
+/// revokes the attachment itself and is verified, then followed by a full
+/// reload. A refusal or a lost answer there stays unconfirmed.
 fn survives_revocation(
     job: &Job,
     call: &PreparedCall,
@@ -874,5 +875,5 @@ fn survives_revocation(
 ) -> bool {
     matches!(job, Job::Change(..))
         && call.request.operation() == Operation::SessionRewind
-        && response.is_ok()
+        && matches!(response, Ok(wire) if wire.is_success())
 }

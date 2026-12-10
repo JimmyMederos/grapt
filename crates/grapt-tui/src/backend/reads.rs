@@ -91,17 +91,19 @@ fn lock(shared: &Shared) -> MutexGuard<'_, Slots> {
 
 impl Reads {
     pub(super) fn start(wake: SyncSender<()>) -> Result<Self, std::io::Error> {
-        let spawn = |name: &str, wake: SyncSender<()>| {
+        // The read worker's command answers are fenced by the command lane;
+        // the preview worker refuses a revoked preview answer itself.
+        let spawn = |name: &str, wake: SyncSender<()>, fenced: Fenced| {
             let shared = Shared::default();
             let worker = Arc::clone(&shared);
             std::thread::Builder::new()
                 .name(name.into())
-                .spawn(move || work(&worker, &wake))
+                .spawn(move || work(&worker, &wake, fenced))
                 .map(|_| shared)
         };
-        let shared = spawn("tui-r-reads", wake.clone())?;
+        let shared = spawn("tui-r-reads", wake.clone(), Fenced::ByCaller)?;
         // A preview worker that cannot start stops the read worker with it.
-        let previews = spawn("tui-r-preview", wake).inspect_err(|_| {
+        let previews = spawn("tui-r-preview", wake, Fenced::Here).inspect_err(|_| {
             lock(&shared).closed = true;
             shared.1.notify_all();
         })?;
@@ -151,8 +153,11 @@ impl Reads {
         let answer = lock(&self.previews).command_answer.take()?;
         let (prepared, attachment) = self.previewing.take()?;
         let bridge = client.peer_mut();
-        bridge.read_health.call(&prepared.request, &answer);
         let current = bridge.attachment_current(&attachment);
+        // A revoked answer speaks for nothing, nor for the read health.
+        if current {
+            bridge.read_health.call(&prepared.request, &answer);
+        }
         Some((prepared, current.then_some(answer)))
     }
 
@@ -309,11 +314,20 @@ impl Drop for Reads {
     }
 }
 
+/// Who refuses a command slot's answer that crossed a revoked attachment.
+#[derive(Clone, Copy)]
+enum Fenced {
+    /// The worker, as for every periodic read.
+    Here,
+    /// The command lane, which fences it to the attachment it was sent on.
+    ByCaller,
+}
+
 /// The worker: take the command, or else the next filled request slot, send
 /// it, and leave the answer in its answer slot. A periodic read's answer is
-/// refused here if its attachment was revoked meanwhile; a command's is left
-/// to its caller, which fences it to the attachment it was sent on.
-fn work(shared: &Shared, wake: &SyncSender<()>) {
+/// refused here if its attachment was revoked meanwhile, as is the command
+/// slot's unless `fenced` leaves that to its caller.
+fn work(shared: &Shared, wake: &SyncSender<()>, fenced: Fenced) {
     loop {
         let (index, (peer, request)) = {
             let mut slots = lock(shared);
@@ -334,9 +348,9 @@ fn work(shared: &Shared, wake: &SyncSender<()>) {
                 slots = shared.1.wait(slots).unwrap_or_else(PoisonError::into_inner);
             }
         };
-        let answer = match index {
-            Some(_) => peer.call(&request),
-            None => peer.send(&request),
+        let answer = match (index, fenced) {
+            (None, Fenced::ByCaller) => peer.send(&request),
+            (Some(_), _) | (None, Fenced::Here) => peer.call(&request),
         };
         let mut slots = lock(shared);
         match index {
