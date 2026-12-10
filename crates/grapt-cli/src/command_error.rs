@@ -84,6 +84,8 @@ pub enum CommandError {
     BudgetTarget,
     #[error("--resident requires --jsonl and cannot be combined with --background")]
     ResidentOutput,
+    #[error("--bidi-stdio requires --jsonl and cannot be combined with a prompt, --stdin, --background, --resident, --ephemeral, --output-schema, --max-steps, --max-budget-usd, --input-id, --file, or --image")]
+    BidiStdioTarget,
     #[error("session identity is invalid")]
     InvalidSession,
     #[error("project identity is invalid")]

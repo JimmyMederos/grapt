@@ -4,6 +4,7 @@ use std::io::Write;
 
 mod admission;
 mod background;
+mod bidi;
 mod gates;
 mod jsonl;
 mod location;
@@ -319,6 +320,14 @@ impl Runner {
         self.run_selected(session, attempts, prompt, output).await
     }
 
+    pub(crate) async fn run_bidi_selected<O: Write, E: Write>(
+        &self,
+        session: SessionId,
+        output: &mut BoundedOutput<O, E>,
+    ) -> Result<(), RunError> {
+        bidi::run_selected(self, session, output).await
+    }
+
     pub async fn run_selected<O: Write, E: Write>(
         &self,
         session: SessionId,
@@ -591,6 +600,17 @@ impl Runner {
         last: &mut Option<Vec<u8>>,
         output: &mut BoundedOutput<O, E>,
     ) -> Result<bool, RunError> {
+        self.emit_changed_permissions_with_policy(session, last, output, false)
+            .await
+    }
+
+    async fn emit_changed_permissions_with_policy<O: Write, E: Write>(
+        &self,
+        session: &SessionId,
+        last: &mut Option<Vec<u8>>,
+        output: &mut BoundedOutput<O, E>,
+        tolerate_already_replied: bool,
+    ) -> Result<bool, RunError> {
         let permissions = self.client.session_permissions(session).await?;
         let canonical = serde_json::to_vec(&permissions).map_err(|_| ApiClientError::Encode)?;
         if last.as_ref() == Some(&canonical) {
@@ -603,7 +623,8 @@ impl Runner {
                 &format!("pending permissions for {session}"),
             )?;
             if self.auto != crate::AutoReply::Off {
-                self.auto_reply(session, &permissions, output).await?;
+                self.auto_reply(session, &permissions, output, tolerate_already_replied)
+                    .await?;
             }
         }
         *last = Some(canonical);
@@ -618,6 +639,7 @@ impl Runner {
         session: &SessionId,
         permissions: &grapt_api::PermissionListResponseDto,
         output: &mut BoundedOutput<O, E>,
+        tolerate_already_replied: bool,
     ) -> Result<(), RunError> {
         let rows = serde_json::to_value(permissions).map_err(|_| ApiClientError::Encode)?;
         for row in rows["data"].as_array().into_iter().flatten() {
@@ -628,7 +650,7 @@ impl Runner {
                 continue;
             }
             let permission = crate::client::route::permission(id)?;
-            if auto_reply_for(action, self.auto, row.get("metadata")) == "reject" {
+            let reply = if auto_reply_for(action, self.auto, row.get("metadata")) == "reject" {
                 let resources: Vec<&str> = row["resources"]
                     .as_array()
                     .into_iter()
@@ -643,11 +665,17 @@ impl Runner {
                 output.diagnostic(&refusal)?;
                 self.client
                     .reply_permission(session, &permission, "reject", Some(&refusal))
-                    .await?;
+                    .await
             } else {
                 self.client
                     .reply_permission(session, &permission, "once", None)
-                    .await?;
+                    .await
+            };
+            match reply {
+                Ok(()) => {}
+                Err(ApiClientError::Status(status))
+                    if tolerate_already_replied && matches!(status.as_u16(), 404 | 409) => {}
+                Err(error) => return Err(RunError::Api(error)),
             }
         }
         Ok(())

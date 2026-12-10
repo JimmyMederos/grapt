@@ -1,32 +1,32 @@
 use super::{provider_profile, Scratch, TestResult};
+use serde_json::{json, Value};
 
 #[test]
 fn doctor_reports_read_only_health_and_keeps_credentials_private() -> TestResult {
-    let scratch = Scratch::new()?;
-    let directory = scratch.0.join("home/grapt");
-    std::fs::create_dir(&directory)?;
-    let profile = provider_profile(&directory.join("default"))?;
-    let (status, stdout, stderr) = scratch.run(&["doctor", "--json"])?;
-    let report: serde_json::Value = serde_json::from_str(&stdout)?;
-    assert_eq!(report["configuration"]["status"], "valid", "{report}");
-    assert_eq!(report["providers"], serde_json::json!(["openai"]));
-    assert_eq!(report["store"]["status"], "absent");
-    assert_eq!(report["version"], env!("CARGO_PKG_VERSION"));
-    let build = report["build"].as_str().unwrap_or_default();
-    assert!(build.starts_with("build "), "{report}");
-    assert_eq!(report["healthy"], status.success());
-    assert_eq!(report["healthy"], report["sandbox"]["ready"]);
-    assert!(!stdout.contains("provider-placeholder") && !stderr.contains("provider-placeholder"));
-    let database = profile.join("database.sqlite3");
-    assert!(!database.try_exists()?);
+    let s = Scratch::new()?;
+    let dir = s.0.join("home/grapt");
+    std::fs::create_dir(&dir)?;
+    let profile = provider_profile(&dir.join("default"))?;
+    let (st, out, err) = s.run(&["doctor", "--json"])?;
+    let rep: Value = serde_json::from_str(&out)?;
+    assert_eq!(rep["configuration"]["status"], "valid", "{rep}");
+    assert_eq!(rep["providers"], json!(["openai"]));
+    assert_eq!(rep["store"]["status"], "absent");
+    assert_eq!(rep["version"], env!("CARGO_PKG_VERSION"));
+    assert!(rep["build"]
+        .as_str()
+        .unwrap_or_default()
+        .starts_with("build "));
+    assert!(rep["healthy"] == st.success() && rep["healthy"] == rep["sandbox"]["ready"]);
+    assert!(!out.contains("provider-placeholder") && !err.contains("provider-placeholder"));
+    let db = profile.join("database.sqlite3");
+    assert!(!db.try_exists()?);
     let broken = b"invalid database header";
-    std::fs::write(&database, broken)?;
-    let (status, stdout, _) = scratch.run(&["doctor", "--json"])?;
-    let report: serde_json::Value = serde_json::from_str(&stdout)?;
-    assert_eq!(status.code(), Some(4));
-    assert_eq!(report["healthy"], false);
-    assert_eq!(report["store"]["status"], "corrupt_or_quarantined");
-    assert_eq!(std::fs::read(database)?, broken);
+    std::fs::write(&db, broken)?;
+    let (st, out, _) = s.run(&["doctor", "--json"])?;
+    let rep: Value = serde_json::from_str(&out)?;
+    assert!(st.code() == Some(4) && rep["healthy"] == false);
+    assert!(rep["store"]["status"] == "corrupt_or_quarantined" && std::fs::read(db)? == broken);
     Ok(())
 }
 
@@ -34,33 +34,30 @@ const POWERSHELL: &str = "Register-ArgumentCompleter -Native -CommandName grapt"
 
 #[test]
 fn completions_register_each_shell_and_list_actual_commands() -> TestResult {
-    let scratch = Scratch::new()?;
-    for (shell, registration) in [
+    let s = Scratch::new()?;
+    for (sh, reg) in [
         ("bash", "complete -F _grapt grapt"),
         ("zsh", "#compdef grapt"),
         ("fish", "complete -c grapt"),
         ("powershell", POWERSHELL),
     ] {
-        let (status, script, stderr) = scratch.run(&["completions", shell])?;
-        assert!(status.success(), "{shell}: {stderr}");
-        assert!(script.contains(registration), "{shell}: {script}");
-        let words: Vec<_> = script
-            .split(|ch: char| !ch.is_ascii_alphanumeric())
-            .collect();
+        let (st, script, err) = s.run(&["completions", sh])?;
+        assert!(
+            st.success() && script.contains(reg) && script.contains("bidi-stdio"),
+            "{sh}: {err}"
+        );
+        let words: Vec<_> = script.split(|c: char| !c.is_ascii_alphanumeric()).collect();
         for name in "bash zsh fish powershell doctor documents session status tui".split(' ') {
-            assert!(words.contains(&name), "{shell} did not complete {name}");
+            assert!(words.contains(&name), "{sh} missing {name}");
         }
         #[cfg(not(windows))]
-        if shell == "bash" && std::path::Path::new("/bin/bash").is_file() {
-            let mut bash = scratch.command("/bin/bash".as_ref());
-            bash.args([
-                "-c",
-                &format!("{script}\nCOMP_CWORD=1; COMP_WORDS=(grapt doct); _grapt; [[ ${{COMPREPLY[*]}} == doctor ]]"),
-            ]);
-            assert!(scratch.finish(bash)?.0.success());
+        if sh == "bash" && std::path::Path::new("/bin/bash").is_file() {
+            let mut bash = s.command("/bin/bash".as_ref());
+            bash.args(["-c", &format!("{script}\nCOMP_CWORD=1; COMP_WORDS=(grapt doct); _grapt; [[ ${{COMPREPLY[*]}} == doctor ]]")]);
+            assert!(s.finish(bash)?.0.success());
         }
     }
-    assert_eq!(scratch.run(&["completions", "python"])?.0.code(), Some(2));
-    assert!(!scratch.0.join("home/grapt").try_exists()?);
+    assert_eq!(s.run(&["completions", "python"])?.0.code(), Some(2));
+    assert!(!s.0.join("home/grapt").try_exists()?);
     Ok(())
 }

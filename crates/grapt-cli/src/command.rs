@@ -47,6 +47,7 @@ pub enum SessionSelector {
 pub enum PromptSource {
     Argument(String),
     Stdin,
+    BidiStdio,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -255,6 +256,7 @@ enum Flag {
     Ephemeral,
     Background,
     Resident,
+    BidiStdio,
 }
 
 #[derive(Default)]
@@ -305,6 +307,7 @@ impl Parsed {
             "--json" => (Flag::Json, "--json"),
             "--jsonl" => (Flag::Jsonl, "--jsonl"),
             "--resident" => (Flag::Resident, "--resident"),
+            "--bidi-stdio" => (Flag::BidiStdio, "--bidi-stdio"),
             _ => return Ok(false),
         };
         if !self.flags.insert(flag) {
@@ -515,6 +518,7 @@ impl Parsed {
             || self.has(Flag::Ephemeral)
             || self.has(Flag::Background)
             || self.has(Flag::Resident)
+            || self.has(Flag::BidiStdio)
             || self.worktree.is_some()
             || self.preset.is_some()
             || self.session_mode.is_some()
@@ -623,22 +627,7 @@ fn parse_run(arguments: &[String]) -> Result<CliCommand, CommandError> {
     {
         return Err(CommandError::BudgetTarget);
     }
-    let words = message(&parsed.message);
-    let prompt = match (
-        parsed.prompt.as_ref(),
-        parsed.has(Flag::Stdin),
-        words.as_ref(),
-    ) {
-        (Some(value), false, None) | (None, false, Some(value)) => {
-            check_len("--prompt", value, MAX_STDIN_BYTES)?;
-            PromptSource::Argument(value.clone())
-        }
-        (None, true, None) => PromptSource::Stdin,
-        (None, false, None) if !parsed.images.is_empty() || !parsed.files.is_empty() => {
-            PromptSource::Argument(String::new())
-        }
-        _ => return Err(CommandError::PromptSource),
-    };
+    let prompt = parse_prompt_source(&parsed)?;
     // As the TypeScript `run` did (run.ts): a fork needs a Session to fork.
     if parsed.has(Flag::Fork) && parsed.session.is_none() && !parsed.has(Flag::Resume) {
         return Err(CommandError::ForkTarget);
@@ -661,6 +650,9 @@ fn parse_run(arguments: &[String]) -> Result<CliCommand, CommandError> {
     }
     if parsed.has(Flag::Resident) && (output != OutputMode::Jsonl || parsed.has(Flag::Background)) {
         return Err(CommandError::ResidentOutput);
+    }
+    if parsed.has(Flag::BidiStdio) && output != OutputMode::Jsonl {
+        return Err(CommandError::BidiStdioTarget);
     }
     let title = parsed.title.as_deref().map(validate_title).transpose()?;
     Ok(CliCommand::Run {
@@ -688,6 +680,43 @@ fn parse_run(arguments: &[String]) -> Result<CliCommand, CommandError> {
         session_mode: parsed.session_mode,
         auto: parsed.auto,
     })
+}
+
+fn parse_prompt_source(parsed: &Parsed) -> Result<PromptSource, CommandError> {
+    if parsed.has(Flag::BidiStdio) {
+        if parsed.prompt.is_some()
+            || parsed.has(Flag::Stdin)
+            || !parsed.message.is_empty()
+            || parsed.has(Flag::Background)
+            || parsed.has(Flag::Resident)
+            || parsed.has(Flag::Ephemeral)
+            || parsed.output_schema.is_some()
+            || parsed.max_steps.is_some()
+            || parsed.max_budget_usd.is_some()
+            || parsed.input_id.is_some()
+            || !parsed.images.is_empty()
+            || !parsed.files.is_empty()
+        {
+            return Err(CommandError::BidiStdioTarget);
+        }
+        return Ok(PromptSource::BidiStdio);
+    }
+    let words = message(&parsed.message);
+    match (
+        parsed.prompt.as_ref(),
+        parsed.has(Flag::Stdin),
+        words.as_ref(),
+    ) {
+        (Some(value), false, None) | (None, false, Some(value)) => {
+            check_len("--prompt", value, MAX_STDIN_BYTES)?;
+            Ok(PromptSource::Argument(value.clone()))
+        }
+        (None, true, None) => Ok(PromptSource::Stdin),
+        (None, false, None) if !parsed.images.is_empty() || !parsed.files.is_empty() => {
+            Ok(PromptSource::Argument(String::new()))
+        }
+        _ => Err(CommandError::PromptSource),
+    }
 }
 
 /// Joins message words the way the TypeScript `run` did: a word containing a

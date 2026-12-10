@@ -177,7 +177,7 @@ Example (replace placeholder):
   grapt service status --service <service-root>";
 
 const RUN: &str = "\
-usage: grapt run [<connection>] [session] [<message>... | --prompt <text> | --stdin] [options]
+usage: grapt run [<connection>] [session] [<message>... | --prompt <text> | --stdin | --bidi-stdio --jsonl] [options]
 
 Run one prompt noninteractively. Supply text or at least one --file or --image.
 --max-steps <positive-integer> caps logical provider calls for this input.
@@ -246,6 +246,14 @@ Other run options:
                           --product <binary> and a new session. No --project, fork,
                           resume/session, background, resident or worktree.
   --fork                  Requires --session or --continue/--resume.
+  --bidi-stdio            Bidirectional NDJSON stream over stdin/stdout (requires --jsonl).
+                          Accepts prompt, interrupt, permission, and close JSON lines;
+                          emits ready, ack, error, messages, permissions, and turn_complete.
+                          Attaching with --session or --continue streams new updates from
+                          attach forward without replaying prior history.
+                          Incompatible with positional prompt, --prompt, --stdin, --background,
+                          --resident, --ephemeral, --output-schema, --max-steps,
+                          --max-budget-usd, --input-id, --file, and --image.
   --background            Persistent service only; no client auto-approval.
   --worktree <new-directory>  New local session only; no remote, resume or fork.
   --title <name>          Name the run's Session (a nonempty line of at most 100 characters).
@@ -271,7 +279,8 @@ Examples (replace placeholders):
   grapt run --ephemeral --embedded --service <provider-profile> --product <binary> --prompt \"review this code\"
   grapt run --service <service-root> --prompt \"summarize the repository\"
   grapt run --remote <https-url> --credential <credential-file> --stdin --jsonl
-  grapt run --service <service-root> --continue --fork -- explain the last change";
+  grapt run --service <service-root> --continue --fork -- explain the last change
+  grapt run --service <service-root> --bidi-stdio --jsonl";
 
 const ATTACH: &str = "\
 usage: grapt attach [<connection>] (--session <id> | --resume | --new) [--project <id>] [--json|--jsonl]

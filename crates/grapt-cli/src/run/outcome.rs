@@ -72,6 +72,8 @@ pub enum RunError {
     RetryBound,
     #[error("signal stream failed: {0:?}")]
     Signal(std::io::ErrorKind),
+    #[error("stdin reader failed to start: {0:?}")]
+    StdinReader(std::io::ErrorKind),
     #[error("session published no terminal truth and no live output or durable progress within {maximum} consecutive quiet polls{pending}")]
     TerminalTimeout { maximum: u16, pending: String },
     #[error("advisory event was refused: {0}")]
