@@ -342,6 +342,9 @@ struct ToolRunOptions {
     plugin_hooks: bool,
     hook: super::hooks::HookResult,
     observation: Option<Arc<shadow::Dispatch>>,
+    /// A caller's stop signal for the effect; `None` for runs that stop only
+    /// when their future is dropped.
+    cancellation: Option<ToolCancellation>,
 }
 
 #[derive(Debug)]

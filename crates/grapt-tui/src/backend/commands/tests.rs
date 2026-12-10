@@ -252,6 +252,7 @@ fn run(client: &mut Client<Peer>, text: &str) -> TestResult<Completion> {
         .ok_or_else(|| "the staged prompt is still waiting".into())
 }
 
+mod bang;
 mod export;
 mod fork;
 mod inspection;

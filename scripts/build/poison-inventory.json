@@ -2420,7 +2420,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/shell_route.rs",
-   "line": 26,
+   "line": 45,
    "function": "run_user_shell",
    "guard": null,
    "kind": "unresolved",

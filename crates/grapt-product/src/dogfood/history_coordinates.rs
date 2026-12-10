@@ -72,6 +72,8 @@ pub(super) fn sources(
     let visible =
         grapt_store::history_visibility::HistoryVisibility::read(connection, session)?.sql("seq");
     let notices = grapt_session::notice::public_notice_predicate("data");
+    // The writer bounds every shell payload to exactly this.
+    let shell_data = grapt_session::shell::MAX_DATA_BYTES;
     Ok(format!("WITH public AS (
         SELECT seq, CASE WHEN length(CAST(id AS BLOB))<=512 THEN id END AS id, 0 AS source
         FROM session_message WHERE session_id=?1 AND type IN ('user','synthetic') AND {visible}
@@ -80,7 +82,7 @@ pub(super) fn sources(
             CASE WHEN length(CAST(data AS BLOB))<=16384 AND json_valid(data) AND length(CAST(json_extract(data,'$.message') AS BLOB))<=512
                  THEN json_extract(data,'$.message') END
             WHEN type='session.shell.started.1' THEN
-            CASE WHEN length(CAST(data AS BLOB))<=65536 AND json_valid(data) AND length(CAST(json_extract(data,'$.messageID') AS BLOB))<=512
+            CASE WHEN length(CAST(data AS BLOB))<={shell_data} AND json_valid(data) AND length(CAST(json_extract(data,'$.messageID') AS BLOB))<=512
                  THEN json_extract(data,'$.messageID') END
             ELSE CASE WHEN length(CAST(id AS BLOB))<=256 AND substr(id,1,4)='evt_'
                  THEN 'msg_'||substr(id,5) END END,

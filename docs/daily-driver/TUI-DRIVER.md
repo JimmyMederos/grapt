@@ -97,13 +97,18 @@ Commands clear only their original draft, preserving edits made while waiting.
 
 `!<command>` runs the command once in the selected Session's directory without
 a model turn, through the same permission policy, sandbox and sanitized
-environment as the agent's shell tool. The transcript shows a `Shell` block with
-the command, the last 32 KiB of output and its exit status. The block persists
-with the Session, and the next prompt's model request includes it. A nonzero exit
-is recorded as a result. While the command runs, `Esc` or `Ctrl+C` stops it and
-its process group. A bare `!` runs nothing. A `!command` is refused while a turn
-or another `!command` runs, and the draft is kept. Use `!!text` to send a message
-that starts with `!`.
+environment as the agent's shell tool. A permission ask for it can be answered
+while it waits. The transcript shows a `Shell` block with the command, the last
+32 KiB of output and how it ended once it ends; while it runs the Session shows as
+busy, and its history already lists it as running. The block persists with the
+Session. The next prompt's model request includes
+the command, with its output quoted as untrusted data. A nonzero exit is recorded
+as a result. While the command runs, `Esc` or `Ctrl+C` stops it: its process
+group is reaped and the block records it as stopped. Quitting the TUI also stops
+it. Plan mode and permission refusals are recorded as commands that did not run.
+A bare `!` runs nothing. One `!command` runs at a time, never during a turn, and
+never with attached images; a refused draft is kept. Use `!!text` to send a
+message that starts with `!`.
 
 ## Cache usage
 

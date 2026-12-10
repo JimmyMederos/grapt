@@ -183,6 +183,15 @@ impl Driver<'_> {
     }
 
     fn submit_images(&mut self, id: CommandId, prompt: crate::images::Prompt) {
+        // A command carries no images; the draft and its images are kept.
+        if commands::is_shell(&prompt.text) {
+            self.submissions.image_result = Some((id, crate::images::Settlement::Rejected));
+            self.submissions.outcome = Some((id, (prompt.text, None, true)));
+            self.record_command_result(Err(ClientError::InvalidInput(
+                "A !command cannot carry images; remove them, or start with !! to send the text as a message. Draft kept.",
+            )));
+            return;
+        }
         if !self.startup.can_submit() || self.stops.pending_for(self.client.selected()) {
             self.submissions.image_result = Some((id, crate::images::Settlement::Rejected));
             self.submissions.outcome = Some((id, (prompt.text, None, true)));
@@ -202,15 +211,12 @@ impl Driver<'_> {
             self.record_command_result(Err(error));
             return;
         }
-        if !literal_startup
-            && commands::is_shell(&text)
-            && self.shells.running_in(self.client.selected())
-        {
-            self.submissions.outcome = Some((id, (text, None, true)));
-            self.record_command_result(Err(ClientError::InvalidInput(
-                "Another !command is running; wait for it, or press Esc to stop it. Draft kept.",
-            )));
-            return;
+        if !literal_startup && commands::is_shell(&text) {
+            if let Some(refusal) = self.shell_refusal() {
+                self.submissions.outcome = Some((id, (text, None, true)));
+                self.record_command_result(Err(refusal));
+                return;
+            }
         }
         if !literal_startup && import::matches(&text) {
             let ready = self.client.peer_mut().connection().state.streaming()
@@ -234,6 +240,19 @@ impl Driver<'_> {
             .submit(&mut self.client, text, literal_startup, id);
         self.apply_dispatch(id, dispatched);
         self.deliver();
+    }
+
+    /// Why a `!command` cannot start now, before its draft is consumed. One
+    /// runs at a time, in whichever Session started it.
+    fn shell_refusal(&self) -> Option<ClientError> {
+        let running = self.shells.session()?;
+        Some(ClientError::InvalidInput(
+            if Some(running) == self.client.selected() {
+                "Another !command is running here; wait for it, or press Esc to stop it. Draft kept."
+            } else {
+                "A !command is running in another session; wait for it, or switch there to stop it. Draft kept."
+            },
+        ))
     }
 
     fn submission_refusal(&self) -> ClientError {
@@ -402,6 +421,15 @@ impl Driver<'_> {
             let _ = reply.try_send(Err(crate::backend::QuitError::ImportRunning));
         } else if let Some(session) = started {
             // The prompt's own Session, wherever the selection is now.
+            self.status = self.stops.dispatch(
+                &mut self.client,
+                Command::InterruptSession(session),
+                Some(reply),
+                &self.wake,
+            );
+        } else if let Some(session) = self.shells.session().cloned() {
+            // A running !command is stopped, and its process group reaped,
+            // before the interface leaves.
             self.status = self.stops.dispatch(
                 &mut self.client,
                 Command::InterruptSession(session),

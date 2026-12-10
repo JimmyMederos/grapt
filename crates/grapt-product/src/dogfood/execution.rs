@@ -87,7 +87,9 @@ pub(super) use self::authorities::{RuntimeClock, RuntimeEventIds};
 use self::location::{registry_location, SessionTargetError};
 use self::principals::{PromptPrincipal, PromptPrincipals};
 pub(super) use self::{
-    plugin::PluginEffectError, transient::TransientGenerationError, user_shell::UserShellError,
+    plugin::PluginEffectError,
+    transient::TransientGenerationError,
+    user_shell::{stopped as user_shell_stopped, UserShell, UserShellError},
 };
 use super::session_status::LiveActiveExecutions;
 

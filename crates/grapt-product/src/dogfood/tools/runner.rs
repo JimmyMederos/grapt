@@ -276,7 +276,9 @@ impl PermissionToolRunner {
 struct OutsideTurn {
     origin: shadow::Origin,
     machine_output: bool,
+    /// Plugin `hook.execute.before` and `hook.execute.after` run together or not at all.
     plugin_hooks: bool,
+    cancellation: Option<ToolCancellation>,
     /// Why an ephemeral Session refuses it.
     ephemeral: &'static str,
 }
@@ -303,6 +305,7 @@ impl PermissionToolRunner {
                 origin: shadow::Origin::PluginHost,
                 machine_output: true,
                 plugin_hooks: false,
+                cancellation: None,
                 ephemeral:
                     "plugin host effects are unavailable in ephemeral sessions; no effect ran",
             },
@@ -310,13 +313,16 @@ impl PermissionToolRunner {
     }
 
     /// Run a command a person typed into their Session, outside any turn.
-    /// It takes the ordinary prepared permission and governed-effect path,
-    /// plugin hooks included, and its output reads as a model-facing shell
-    /// result: any exit code completes, ending with that code.
+    /// It takes the ordinary plugin-callback, prepared permission and
+    /// governed-effect path, and its output reads as a model-facing shell
+    /// result: any exit code completes, ending with that code. Firing
+    /// `cancellation` stops the command; the run returns once its process
+    /// group is reaped.
     pub(in crate::dogfood) fn run_user_shell(
         &self,
         call: ToolCallId,
         input: BoundedToolInput,
+        cancellation: ToolCancellation,
     ) -> BoxFuture<'static, ToolTerminalOutcome> {
         self.run_outside_turn(
             call,
@@ -326,6 +332,7 @@ impl PermissionToolRunner {
                 origin: shadow::Origin::User,
                 machine_output: false,
                 plugin_hooks: true,
+                cancellation: Some(cancellation),
                 ephemeral:
                     "direct shell commands are unavailable in ephemeral sessions; no command ran",
             },
@@ -361,21 +368,23 @@ impl PermissionToolRunner {
             if let Some(refused) = runner.repeated_key(&tool, &input, observation.as_deref()) {
                 return finished(observation, refused.await);
             }
-            let outcome = runner
-                .run_prepared(
-                    None,
-                    call,
-                    tool,
-                    input,
-                    ToolRunOptions {
-                        machine_output: options.machine_output,
-                        plugin_hooks: options.plugin_hooks,
-                        hook: super::super::hooks::HookResult::default(),
-                        observation: observation.clone(),
-                    },
-                    None,
-                )
-                .await;
+            let run = ToolRunOptions {
+                machine_output: options.machine_output,
+                plugin_hooks: options.plugin_hooks,
+                hook: super::super::hooks::HookResult::default(),
+                observation: observation.clone(),
+                cancellation: options.cancellation,
+            };
+            // The plugin input callback runs exactly when its after hook does.
+            let outcome = if options.plugin_hooks {
+                runner
+                    .apply_input_callbacks(None, call, tool, input, run, None)
+                    .await
+            } else {
+                runner
+                    .run_prepared(None, call, tool, input, run, None)
+                    .await
+            };
             finished(observation, outcome)
         })
     }
@@ -443,6 +452,7 @@ impl PermissionToolRunner {
                         plugin_hooks: true,
                         hook: super::super::hooks::HookResult::default(),
                         observation: observation.clone(),
+                        cancellation: None,
                     },
                     nested,
                 )
@@ -888,7 +898,7 @@ impl PermissionToolRunner {
         call: ToolCallId,
         tool: String,
         input: BoundedToolInput,
-        options: ToolRunOptions,
+        mut options: ToolRunOptions,
         prepared: PreparedEffect,
         plan: permission_hooks::PermissionPlan,
     ) -> BoxFuture<'static, ToolTerminalOutcome> {
@@ -907,6 +917,7 @@ impl PermissionToolRunner {
         let waiting_hooks = self.hooks.as_ref().map(Arc::clone);
         let hook_session = self.session.clone();
         let authorization_observation = options.observation.clone();
+        let external = options.cancellation.take();
         let governed = GovernedToolRunner::new(
             Arc::new(self.project_executor(
                 prepared.target,
@@ -918,14 +929,20 @@ impl PermissionToolRunner {
             Arc::clone(&self.artifacts),
         );
         let (progress, _drain) = BoundedProgressSink::channel();
-        let (cancel, cancellation) = ToolCancellation::channel();
+        // A caller's signal stops the effect and awaits its cleanup. Without
+        // one, the sender is held for the effect's lifetime so the channel
+        // reads as open: an interrupt drops this future, and each effect's
+        // drop guard is what cancels its external work.
+        let (cancel, cancellation) = match external {
+            Some(cancellation) => (None, cancellation),
+            None => {
+                let (cancel, cancellation) = ToolCancellation::channel();
+                (Some(cancel), cancellation)
+            }
+        };
         let failure_artifacts = Arc::clone(&self.artifacts);
         let unexecuted_approvals = self.unexecuted_approvals.clone();
         Box::pin(async move {
-            // The sender is held for the effect's lifetime so the channel reads
-            // as open rather than closed. No product owner sends on it: an
-            // interrupt drops this future, and each effect's drop guard is what
-            // cancels its external work.
             let _cancel = cancel;
             let waiting = pending.awaits_decision();
             if waiting {

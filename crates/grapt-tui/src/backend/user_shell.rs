@@ -20,9 +20,13 @@ pub(super) struct Shells {
 impl Shells {
     /// Whether a command runs in `session`: a stop key aims at it.
     pub(super) fn running_in(&self, session: Option<&SessionWireId>) -> bool {
-        self.running
-            .as_ref()
-            .is_some_and(|running| Some(&running.session) == session)
+        self.session()
+            .is_some_and(|running| Some(running) == session)
+    }
+
+    /// The Session a command runs in, wherever the selection is now.
+    pub(super) fn session(&self) -> Option<&SessionWireId> {
+        self.running.as_ref().map(|running| &running.session)
     }
 
     /// Start `command` in `session`; the notice says it runs or why not.

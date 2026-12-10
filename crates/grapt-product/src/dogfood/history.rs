@@ -433,8 +433,6 @@ fn failure_message(
 /// Why a direct shell command has no public row.
 #[derive(Debug, thiserror::Error)]
 enum ShellRowError {
-    #[error("shell command has no recorded end")]
-    Unended,
     #[error("shell output size is out of range: {0}")]
     Size(#[from] std::num::TryFromIntError),
     #[error("shell row does not match its contract: {0}")]
@@ -443,34 +441,68 @@ enum ShellRowError {
     Encode(#[from] serde_json::Error),
 }
 
-/// The public row for one direct shell command, with its end.
+/// The public row for one direct shell command. One with no end reads as
+/// running. The frozen status has no member for a command that never ran or
+/// whose result was lost: those read as `killed`, say so in their output,
+/// and name the real outcome in `metadata.outcome`.
 fn shell_message(record: &grapt_session::shell::ShellRecord) -> Result<String, ShellRowError> {
     use grapt_session::shell::ShellStatus;
-    let ended = record.ended.as_ref().ok_or(ShellRowError::Unended)?;
-    let result = &ended.result;
-    let status = match result.status {
-        ShellStatus::Exited => "exited",
-        ShellStatus::Timeout => "timeout",
-        ShellStatus::Killed => "killed",
-    };
-    let kept = u64::try_from(result.output.len())?;
     let mut row = json!({
         "type": "shell",
         "id": record.message.as_str(),
-        "time": {"created": record.started.created_ms, "completed": ended.position.created_ms},
+        "time": {"created": record.started.created_ms},
         "shellID": record.shell,
         "command": record.command,
-        "status": status,
-        // The kept output is the tail: its cursor is where it starts.
-        "output": {
-            "output": result.output,
-            "cursor": result.size.saturating_sub(kept),
-            "size": result.size,
-            "truncated": result.truncated,
-        },
+        "status": "running",
     });
-    if let Some(exit) = result.exit {
-        row["exit"] = json!(exit);
+    if let Some(ended) = &record.ended {
+        let result = &ended.result;
+        row["time"]["completed"] = json!(ended.position.created_ms);
+        let (status, outcome, explained) = match result.status {
+            ShellStatus::Exited => ("exited", None, None),
+            ShellStatus::Timeout => ("timeout", None, None),
+            ShellStatus::Killed => ("killed", None, None),
+            ShellStatus::Refused => (
+                "killed",
+                Some("refused"),
+                Some("Refused; the command did not run"),
+            ),
+            ShellStatus::Lost => (
+                "killed",
+                Some("lost"),
+                Some("The command's result could not be read"),
+            ),
+        };
+        row["status"] = json!(status);
+        if let Some(exit) = result.exit {
+            row["exit"] = json!(exit);
+        }
+        match (outcome, &result.detail) {
+            (Some(outcome), detail) => {
+                row["metadata"] = json!({"outcome": outcome, "detail": detail});
+            }
+            // The shell owner's own notes, kept apart from the command's output.
+            (None, Some(notes)) => row["metadata"] = json!({"notes": notes}),
+            (None, None) => {}
+        }
+        let output = match (&result.output, explained) {
+            (Some(output), _) => Some((output.text.clone(), output.size, output.truncated)),
+            (None, Some(explained)) => {
+                let text = match &result.detail {
+                    Some(detail) => format!("{explained}: {detail}"),
+                    None => format!("{explained}."),
+                };
+                let size = u64::try_from(text.len())?;
+                Some((text, size, false))
+            }
+            (None, None) => None,
+        };
+        if let Some((text, size, truncated)) = output {
+            // The kept output is the tail: its cursor is where it starts.
+            let cursor = size.saturating_sub(u64::try_from(text.len())?);
+            row["output"] =
+                json!({"output": text, "cursor": cursor, "size": size, "truncated": truncated});
+        }
     }
     let message: grapt_api::wire::SessionMessageShellDto =
         super::decode(row).map_err(ShellRowError::Contract)?;

@@ -192,13 +192,20 @@ fn decode_shell(shell: &SessionMessageShellDto) -> Result<DurableMessage, WireEr
             text.push('\n');
         }
     }
-    text.push_str(&match (row["status"].as_str(), row["exit"].as_f64()) {
-        (Some("exited"), Some(code)) => format!("exit {code}"),
-        (Some("timeout"), _) => "timed out; stopped".to_owned(),
-        (Some("killed"), _) => "stopped".to_owned(),
-        (Some("running"), _) => "running".to_owned(),
-        (status, _) => status.unwrap_or("ended").to_owned(),
-    });
+    // The frozen status has no member for a refusal or a lost result; the
+    // product names those in `metadata.outcome`.
+    let outcome = row["metadata"]["outcome"].as_str();
+    text.push_str(
+        &match (row["status"].as_str(), row["exit"].as_f64(), outcome) {
+            (_, _, Some("refused")) => "refused; it did not run".to_owned(),
+            (_, _, Some("lost")) => "result unavailable".to_owned(),
+            (Some("exited"), Some(code), _) => format!("exit {code}"),
+            (Some("timeout"), _, _) => "timed out; stopped".to_owned(),
+            (Some("killed"), _, _) => "stopped".to_owned(),
+            (Some("running"), _, _) => "running…".to_owned(),
+            (status, _, _) => status.unwrap_or("ended").to_owned(),
+        },
+    );
     Ok(DurableMessage::Shell { text })
 }
 

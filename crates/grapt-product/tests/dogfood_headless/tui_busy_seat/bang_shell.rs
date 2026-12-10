@@ -4,6 +4,8 @@
 //! its insert mode.
 use super::*;
 
+// The commands are POSIX shell.
+#[cfg(unix)]
 #[test]
 fn a_bang_command_reaches_the_transcript_and_a_bare_bang_keeps_its_draft() {
     let _journey = process_journey_custody();
