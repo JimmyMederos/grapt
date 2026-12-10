@@ -53,6 +53,7 @@ pub(super) async fn connect_ephemeral(
     connection: ConnectionChoice,
     limits: CliLimits,
     host: &Host,
+    service_tier: Option<grapt_types::service_tier::ServiceTier>,
 ) -> Result<ApiClient, CommandFailure> {
     let ConnectionChoice::Embedded {
         product_binary,
@@ -67,18 +68,23 @@ pub(super) async fn connect_ephemeral(
     // No creation, credential renewal, registration, log opening or profile
     // migration is permitted here. Product opens only existing provider inputs.
     existing_profile(&service_root).await?;
-    if let Some(hosted) = host
-        .start_service(
-            service_root.clone(),
-            Some(product_binary.clone()),
-            StartPurpose::Ephemeral,
-        )
-        .await
-    {
-        return hosted.map_err(CommandFailure::from);
+    if service_tier.is_none() {
+        if let Some(hosted) = host
+            .start_service(
+                service_root.clone(),
+                Some(product_binary.clone()),
+                StartPurpose::Ephemeral,
+            )
+            .await
+        {
+            return hosted.map_err(CommandFailure::from);
+        }
     }
     let mut launch = tokio::process::Command::new(product_binary);
     grapt_service::launcher_environment::scrub(launch.as_std_mut());
+    if let Some(tier) = service_tier {
+        launch.env(grapt_types::service_tier::SERVICE_TIER_ENV, tier.as_str());
+    }
     let mut child = launch
         .arg("serve-ephemeral")
         .arg("--service")

@@ -187,6 +187,11 @@ impl ProductCompactor {
         model: grapt_types::ModelRef,
         input: Vec<CodexInputItem>,
     ) -> Result<ProviderRequest, SummaryPlanError> {
+        let cache_key = || {
+            self.cache_affinity
+                .as_ref()
+                .map(|affinity| affinity.for_model(&model))
+        };
         Ok(match self.targets.protocol_family() {
             ProtocolFamily::BedrockConverse => {
                 ProviderRequest::BedrockConverse(grapt_provider::BedrockConverseRequest {
@@ -200,9 +205,9 @@ impl ProductCompactor {
             }
             ProtocolFamily::OpenAiResponses => {
                 ProviderRequest::OpenAiResponses(grapt_provider::OpenAiResponsesRequest {
+                    prompt_cache_key: cache_key(),
                     model,
                     input,
-                    prompt_cache_key: self.routing_session.clone(),
                     max_output_tokens: Some(
                         grapt_provider::MaxOutputTokens::new(8192)
                             .ok_or(SummaryPlanError::InvalidOutputBound)?,
@@ -225,9 +230,9 @@ impl ProductCompactor {
             }
             ProtocolFamily::ChatGptCodex => {
                 ProviderRequest::ChatGptCodex(grapt_provider::ChatGptCodexRequest {
+                    prompt_cache_key: cache_key(),
                     model,
                     input,
-                    prompt_cache_key: self.routing_session.clone(),
                     tools: Vec::new(),
                     web_search: None,
                     tool_choice: None,
@@ -268,7 +273,7 @@ impl ProductCompactor {
             }
             family @ (ProtocolFamily::OpenAiCompatible | ProtocolFamily::WatsonxChat) => {
                 let routing_session = (family == ProtocolFamily::OpenAiCompatible)
-                    .then(|| self.routing_session.clone())
+                    .then(cache_key)
                     .flatten();
                 compatible_summary_request(family, model, input, routing_session)?
             }

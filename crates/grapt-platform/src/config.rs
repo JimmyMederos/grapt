@@ -294,6 +294,7 @@ pub fn composed_catalogs_advice() -> String {
 /// `$.provider.*` fields, so a single-account configuration composes to exactly
 /// one of these and keeps its prior behavior.
 struct AccountSpec {
+    supports_service_tier: bool,
     watsonx_project: Option<grapt_types::WatsonxProjectId>,
     chatgpt_files: Option<grapt_login::chatgpt::SignInFiles>,
     provider: ProviderId,
@@ -318,6 +319,8 @@ struct AccountSpec {
 }
 
 struct CatalogSpec {
+    service_tier: Option<grapt_config::service_tier::ServiceTier>,
+    fallback_chain: grapt_config::fallback::FallbackChain,
     managed_connections: bool,
     model: ModelId,
     base_model: BaseModelId,
@@ -386,6 +389,15 @@ pub struct ProviderTargetAuthority {
 }
 
 impl ProviderTargetAuthority {
+    /// The profile's validated fallback order for this provider publication.
+    pub fn fallback_chain(&self) -> &grapt_config::fallback::FallbackChain {
+        &self.catalog.fallback_chain
+    }
+
+    pub fn service_tier(&self) -> Option<grapt_config::service_tier::ServiceTier> {
+        self.catalog.service_tier
+    }
+
     /// The catalog effort inherited by the primary model when a session names
     /// none. This is a read-only fact; it issues no target or selection.
     pub fn default_effort(&self) -> Option<ModelVariantId> {
@@ -482,6 +494,14 @@ impl ProviderTargetAuthority {
             .account_for(provider)
             .and_then(|account| account.endpoint.as_deref())
     }
+    /// Explicit opt-in for an OpenAI-compatible endpoint that accepts the
+    /// OpenAI service tier field; the opener also recognizes official OpenAI.
+    pub fn supports_service_tier_for(&self, provider: &ProviderId) -> bool {
+        self.catalog
+            .account_for(provider)
+            .is_some_and(|account| account.supports_service_tier)
+    }
+
     pub fn cloudflare_for(
         &self,
         provider: &ProviderId,
@@ -681,6 +701,8 @@ impl PublishedConfig {
         .map_err(|error| ConfigPublicationError::Load(error.into()))?;
         let resolution = grapt_config::resolve(session.configuration());
         derive::legacy_store_authority(&resolution)?;
+        derive::service_tier(&resolution)?;
+        derive::fallback_chain(&resolution)?;
         let build = derive::required_string(&resolution, &["product", "build"], "$.product.build")?;
         if expected.is_some_and(|expected| expected != build) {
             return Err(crate::PlatformRefusal::HandoverBuildChanged);

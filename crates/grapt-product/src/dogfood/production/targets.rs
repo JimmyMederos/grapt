@@ -1,5 +1,5 @@
 //! Platform-owned target selection and read-only generation policy.
-use super::{thinking, OutputLimitError, ProductTargetAuthority};
+use super::{thinking, OutputLimitError, ProductPlan, ProductTargetAuthority};
 use crate::dogfood::provider_generation::PlatformTargets;
 use grapt_provider::ProtocolFamily;
 use grapt_types::ResolvedModelTarget;
@@ -114,6 +114,14 @@ struct SelectedTargets {
 }
 
 impl ProductTargetAuthority for SelectedTargets {
+    fn fallback_target(
+        &self,
+        target: &grapt_provider::fallback::FallbackTarget,
+    ) -> Result<Arc<dyn ProductTargetAuthority>, TargetError> {
+        self.platform
+            .selected_coordinates(target.provider.clone(), target.model.clone(), None)
+    }
+
     fn compatible_reasoning_replay(&self) -> grapt_provider::CompatibleReasoningReplay {
         self.platform
             .0
@@ -254,14 +262,6 @@ impl PlatformTargets {
             .and_then(serde_json::Value::as_str)
             .and_then(grapt_types::ProviderId::new)
             .ok_or(TargetError::ProviderId)?;
-        // An unconfigured provider is refused by name. It is never served by
-        // the default connection: that substitution would be a silent
-        // cross-account swap, and it would also make "unconfigured" look
-        // identical to "configured" at the one place it still matters.
-        let protocol_family = self
-            .0
-            .protocol_family_for(&provider)
-            .ok_or(TargetError::Connection)?;
         let model = selection
             .get("id")
             .and_then(serde_json::Value::as_str)
@@ -273,6 +273,19 @@ impl PlatformTargets {
             .filter(|value| *value != "default")
             .map(|value| grapt_types::ModelVariantId::new(value).ok_or(TargetError::VariantId))
             .transpose()?;
+        self.selected_coordinates(provider, model, variant)
+    }
+
+    fn selected_coordinates(
+        self: &Arc<Self>,
+        provider: grapt_types::ProviderId,
+        model: grapt_types::ModelId,
+        variant: Option<grapt_types::ModelVariantId>,
+    ) -> Result<Arc<dyn ProductTargetAuthority>, TargetError> {
+        let protocol_family = self
+            .0
+            .protocol_family_for(&provider)
+            .ok_or(TargetError::Connection)?;
         let selected = SelectedTargets {
             platform: Arc::clone(self),
             provider,
@@ -395,6 +408,21 @@ impl ProductTargetAuthority for PlatformTargets {
 
     fn issue(&self) -> Result<ResolvedModelTarget, TargetError> {
         self.0.issue().map_err(TargetError::from)
+    }
+}
+
+impl ProductPlan {
+    pub(super) fn switch_fallback(
+        &mut self,
+        target: &grapt_provider::fallback::FallbackTarget,
+    ) -> bool {
+        let Ok(targets) = self.targets.fallback_target(target) else {
+            return false;
+        };
+        self.family = targets.protocol_family();
+        self.first_target = None;
+        self.targets = targets;
+        true
     }
 }
 

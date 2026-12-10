@@ -226,6 +226,15 @@ pub enum TerminalPublication {
 /// or block, and their store work is synchronous: each transaction opens and
 /// commits between two awaits.
 pub trait AttemptOwner: Send {
+    /// The model is supplied by the authenticated admission when routing may
+    /// switch. Owners without a transcript do not need to project it.
+    fn select_attempt_model(&mut self, _model: grapt_types::ModelRef) {}
+
+    /// An already published assistant opening belongs to its original route.
+    fn can_switch_provider(&self) -> bool {
+        true
+    }
+
     /// Capture a provider-hosted result through the same artifact owner as
     /// local output. A reference reaches ToolTerminal only after capture.
     fn capture_hosted_output(

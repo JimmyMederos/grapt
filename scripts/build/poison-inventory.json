@@ -1195,7 +1195,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/execution/chain.rs",
-   "line": 168,
+   "line": 167,
    "function": "admit",
    "guard": "providers.first_target",
    "kind": "std-lock",
@@ -3924,7 +3924,7 @@
   },
   {
    "file": "crates/grapt-product/tests/dogfood_headless/subagent_child.rs",
-   "line": 369,
+   "line": 370,
    "function": "a_child_whose_own_turn_fails_does_not_answer_its_parent",
    "guard": "provider_bodies",
    "kind": "std-lock",
@@ -4421,7 +4421,7 @@
   },
   {
    "file": "crates/grapt-runtime/src/provider_source/compaction.rs",
-   "line": 151,
+   "line": 152,
    "function": "lock",
    "guard": "value",
    "kind": "std-lock",
@@ -4456,7 +4456,7 @@
   },
   {
    "file": "crates/grapt-runtime/src/settlement.rs",
-   "line": 698,
+   "line": 706,
    "function": "a_successful_step_writes_a_durable_success_terminal",
    "guard": null,
    "kind": "unresolved",
@@ -4474,7 +4474,7 @@
   },
   {
    "file": "crates/grapt-runtime/src/settlement.rs",
-   "line": 792,
+   "line": 800,
    "function": "same_owner_replay_of_the_success_terminal_is_idempotent",
    "guard": null,
    "kind": "unresolved",
@@ -4492,7 +4492,7 @@
   },
   {
    "file": "crates/grapt-runtime/src/settlement.rs",
-   "line": 853,
+   "line": 861,
    "function": "same_owner_replay_is_idempotent_and_suppresses_duplicate_advisory",
    "guard": null,
    "kind": "unresolved",
@@ -4510,7 +4510,7 @@
   },
   {
    "file": "crates/grapt-runtime/src/settlement.rs",
-   "line": 939,
+   "line": 947,
    "function": "reused_call_token_is_scoped_by_physical_attempt_and_same_pair_is_idempotent",
    "guard": null,
    "kind": "unresolved",

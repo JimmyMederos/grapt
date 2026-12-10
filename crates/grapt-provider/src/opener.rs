@@ -210,6 +210,7 @@ pub type ProviderActivityObserver = std::sync::Arc<dyn Fn(ProviderActivity) + Se
 )]
 pub struct AttemptReader {
     error_detail: Option<crate::ProviderErrorDetail>,
+    http_refusal: Option<u16>,
     state: ReaderState,
 }
 
@@ -228,6 +229,11 @@ enum ReaderState {
 }
 
 impl AttemptReader {
+    /// A rejected HTTP response head, independent of optional error text.
+    pub fn take_http_refusal(&mut self) -> Option<u16> {
+        self.http_refusal.take()
+    }
+
     /// Consume the attempt-owned sidecar. It never enters normalized history.
     pub fn take_error_detail(&mut self) -> Option<crate::ProviderErrorDetail> {
         self.error_detail.take()
@@ -246,25 +252,27 @@ impl AttemptReader {
     ) -> Option<AttemptFragment> {
         loop {
             match std::mem::replace(&mut self.state, ReaderState::Finished) {
-                ReaderState::Staged(staged) => match staged.send(activity).await {
-                    ProviderOpen::Streaming(stream) => {
-                        self.state = ReaderState::Streaming(stream);
+                ReaderState::Staged(staged) => {
+                    match staged.send(activity, &mut self.http_refusal).await {
+                        ProviderOpen::Streaming(stream) => {
+                            self.state = ReaderState::Streaming(stream);
+                        }
+                        ProviderOpen::FailedWithDetail { fragment, detail } => {
+                            self.error_detail = Some(detail);
+                            self.state = ReaderState::Failing(fragment);
+                            return Some(AttemptFragment::AttemptOpened);
+                        }
+                        ProviderOpen::Failed(fragment) => {
+                            // Open FIRST, then hand the typed failure
+                            // over unchanged. A failure at position one is refused
+                            // as InvalidProviderOutput by the positional opening
+                            // law, which would overwrite the adapter's own class
+                            // and make a retryable 429 or drop arrive terminal.
+                            self.state = ReaderState::Failing(fragment);
+                            return Some(AttemptFragment::AttemptOpened);
+                        }
                     }
-                    ProviderOpen::FailedWithDetail { fragment, detail } => {
-                        self.error_detail = Some(detail);
-                        self.state = ReaderState::Failing(fragment);
-                        return Some(AttemptFragment::AttemptOpened);
-                    }
-                    ProviderOpen::Failed(fragment) => {
-                        // Open FIRST, then hand the typed failure
-                        // over unchanged. A failure at position one is refused
-                        // as InvalidProviderOutput by the positional opening
-                        // law, which would overwrite the adapter's own class
-                        // and make a retryable 429 or drop arrive terminal.
-                        self.state = ReaderState::Failing(fragment);
-                        return Some(AttemptFragment::AttemptOpened);
-                    }
-                },
+                }
                 ReaderState::Streaming(mut stream) => {
                     let next = stream.next_fragment_observing(activity).await;
                     self.error_detail = stream.take_error_detail();
@@ -337,6 +345,42 @@ impl AttemptOpener {
             Transport::Deterministic(_) => {}
         }
         self
+    }
+
+    /// Bind the tier to the opener's actual route once, before any requests
+    /// are sized or sent.
+    pub fn with_service_tier(
+        mut self,
+        requested: Option<crate::ServiceTier>,
+        opted_in: bool,
+    ) -> Result<Self, AttemptOpenRefusal> {
+        let effective = if let Some(tier) = requested {
+            let endpoint = self.issue_endpoint()?;
+            let official = Some(endpoint.base())
+                == crate::family_default_endpoint(ProtocolFamily::OpenAiResponses);
+            let openai = matches!(
+                self.family,
+                ProtocolFamily::OpenAiResponses | ProtocolFamily::OpenAiCompatible
+            );
+            ((official || opted_in) && openai && endpoint.cloudflare().is_none()).then_some(tier)
+        } else {
+            None
+        };
+        match &mut self.transport {
+            Transport::Real(adapter) => adapter.set_service_tier(effective),
+            #[cfg(any(test, feature = "deterministic-testkit"))]
+            Transport::Deterministic(_) => {}
+        }
+        Ok(self)
+    }
+
+    /// The same route option shared with context sizing before dispatch.
+    pub fn service_tier(&self) -> Option<crate::ServiceTier> {
+        match &self.transport {
+            Transport::Real(adapter) => adapter.service_tier(),
+            #[cfg(any(test, feature = "deterministic-testkit"))]
+            Transport::Deterministic(_) => None,
+        }
     }
 
     /// Bind the verified connection's IBM project before any attempt is staged.
@@ -692,6 +736,7 @@ impl AttemptOpener {
             Transport::Real(adapter) => match adapter.stage_reserved(input, capacity.0, session) {
                 Ok(staged) => AttemptReader {
                     error_detail: None,
+                    http_refusal: None,
                     state: ReaderState::Staged(Box::new(staged)),
                 },
                 Err(error) => {
@@ -725,6 +770,7 @@ impl AttemptOpener {
                 };
                 AttemptReader {
                     error_detail: None,
+                    http_refusal: None,
                     state: ReaderState::Scripted(stream),
                 }
             }

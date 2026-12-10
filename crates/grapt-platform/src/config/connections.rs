@@ -123,6 +123,7 @@ fn connection_account(
         _ => None,
     };
     let account = AccountSpec {
+        supports_service_tier: false,
         watsonx_project: connection.watsonx_project,
         chatgpt_files,
         credential_format: connection.credential_format,
@@ -183,6 +184,8 @@ pub(super) fn catalog(
         "$.default_model.id",
     )?;
     Ok(CatalogSpec {
+        service_tier: super::derive::service_tier(resolution)?,
+        fallback_chain: super::derive::fallback_chain(resolution)?,
         managed_connections: true,
         model: selected.model,
         base_model,

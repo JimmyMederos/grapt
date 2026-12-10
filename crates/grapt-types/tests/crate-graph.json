@@ -195,7 +195,9 @@
     "grapt-api",
     "grapt-cli",
     "grapt-client",
+    "grapt-platform",
     "grapt-product",
+    "grapt-sandbox",
     "grapt-service",
     "grapt-tui"
    ],

@@ -1,6 +1,7 @@
 use super::compaction_recovery::Cause;
 use super::summarization::{SummaryPreparation, SUMMARY_INSTRUCTION};
 use super::*;
+use crate::dogfood::cache_scope::CacheAffinity;
 use grapt_provider::{PhysicalAttemptAuthoritySnapshot, ProtocolFamily, ProviderRequest};
 use grapt_runtime::{
     CompactionContext, CompactionError, CompactionFailure, PlannedAttempt, ProviderCompactionCall,
@@ -79,9 +80,7 @@ pub(in crate::dogfood) struct ProductCompactor {
     ceiling: Option<Option<u64>>,
     failure_cause: Option<Cause>,
     manual_instructions: Option<String>,
-    /// The turn's own cache key, so a cold summary routes as the turns it
-    /// summarizes do.
-    routing_session: Option<grapt_provider::PromptCacheKey>,
+    cache_affinity: Option<CacheAffinity>,
 }
 
 impl std::fmt::Debug for ProductCompactor {
@@ -116,15 +115,12 @@ impl ProductCompactor {
             ceiling: Some(None),
             failure_cause: None,
             manual_instructions: None,
-            routing_session: None,
+            cache_affinity: None,
         }
     }
 
-    pub(in crate::dogfood) fn with_routing_session(
-        mut self,
-        key: grapt_provider::PromptCacheKey,
-    ) -> Self {
-        self.routing_session = Some(key);
+    pub(in crate::dogfood) fn with_cache_affinity(mut self, affinity: CacheAffinity) -> Self {
+        self.cache_affinity = Some(affinity);
         self
     }
 
@@ -281,6 +277,14 @@ impl ProductCompactor {
     }
 
     async fn run(&mut self, context: CompactionContext) -> Result<(), CompactionFailure> {
+        if let Some(target) = self.call.alternate_target() {
+            self.targets = self
+                .targets
+                .fallback_target(&target)
+                .map_err(CompactionFailure::failed_source)?;
+            self.server_side = crate::dogfood::compaction_config::CompactionSettings::default()
+                .server_side_on(self.targets.protocol_family());
+        }
         self.manual_instructions = if context.trigger == CompactionTrigger::UserRequested {
             let session = self.continuation.session.clone();
             self.continuation

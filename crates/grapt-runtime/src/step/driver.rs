@@ -1,6 +1,7 @@
 //! Bounded physical-attempt execution, retry and history rebuild for one Step.
 use super::*;
 use crate::supervisor::{AttemptReport, InterruptHandle};
+use grapt_types::AttemptTerminalReason;
 
 impl StepDriver {
     /// Run one Step, retrying and rebuilding under policy.
@@ -122,14 +123,7 @@ impl<S: AttemptSource, H: HistorySource, T: ToolRunner> Driver<'_, S, H, T> {
                 .watch_attempt(run, &interrupt, &progress, &provider_finished, receiver)
                 .await;
             owner = returned;
-            let decision = classify(
-                &report,
-                &self.policy,
-                timed_out,
-                self.ordinal.saturating_sub(self.rate_limit_waits),
-                self.rebuilds,
-                self.rate_limit_waits,
-            );
+            let decision = self.attempt_decision(&report, timed_out, owner.can_switch_provider());
             let attempt_salt = backoff::salt_from_str(attempt.as_str());
             self.receipts.push(AttemptReceipt {
                 attempt,
@@ -145,6 +139,7 @@ impl<S: AttemptSource, H: HistorySource, T: ToolRunner> Driver<'_, S, H, T> {
                 AttemptDecision::Stop { reason } => {
                     break step_outcome(report.outcome, Some(reason))
                 }
+                AttemptDecision::Fallback(_) => continue,
                 AttemptDecision::Retry { after } => self.retry(&report, after, attempt_salt).await,
                 AttemptDecision::Rebuild => {
                     self.rebuild(grapt_types::CompactionTrigger::ContextOverflow)
@@ -171,6 +166,73 @@ impl<S: AttemptSource, H: HistorySource, T: ToolRunner> Driver<'_, S, H, T> {
         )
     }
 
+    fn attempts_remaining(&self) -> u32 {
+        self.policy
+            .max_attempts
+            .saturating_sub(self.attempts_used())
+    }
+
+    fn attempts_used(&self) -> u32 {
+        self.ordinal.saturating_sub(self.rate_limit_waits)
+    }
+
+    fn attempt_decision(
+        &mut self,
+        report: &AttemptReport,
+        timed_out: bool,
+        can_switch: bool,
+    ) -> AttemptDecision {
+        can_switch
+            .then(|| self.fallback_decision(report, timed_out))
+            .flatten()
+            .unwrap_or_else(|| {
+                classify(
+                    report,
+                    &self.policy,
+                    timed_out,
+                    self.attempts_used(),
+                    self.rebuilds,
+                    self.rate_limit_waits,
+                )
+            })
+    }
+
+    fn fallback_decision(
+        &mut self,
+        report: &AttemptReport,
+        timed_out: bool,
+    ) -> Option<AttemptDecision> {
+        use grapt_provider::fallback::FallbackPolicy;
+
+        // Keep one physical attempt for each remaining alternate that fits the
+        // Step's ceiling. Only a 429 uses the unused primary slots for backoff.
+        let remaining = self.attempts_remaining();
+        let alternates = self.source.fallback_remaining();
+        if remaining == 0
+            || alternates == 0
+            || timed_out
+            || report.diagnostics.visible_output
+            || report.provider_failure.is_none()
+            || report.diagnostics.cancelled
+            || !matches!(
+                &report.outcome,
+                StepOutcome::Failed { failure }
+                    if matches!(failure.reason(), AttemptTerminalReason::ProviderFailure { .. })
+            )
+            || self.cancel.borrow().is_some()
+        {
+            return None;
+        }
+        let policy = if remaining <= alternates {
+            FallbackPolicy::RateLimitExhausted
+        } else {
+            FallbackPolicy::Outage
+        };
+        let trace = self.source.provider_fallback(policy)?;
+        grapt_tools::diagnostics::report(format!("provider-fallback {trace}"));
+        Some(AttemptDecision::Fallback(trace))
+    }
+
     async fn prepare_attempt(
         &mut self,
     ) -> Result<Option<AttemptPreparation<S::Reader>>, StepFailure> {
@@ -182,7 +244,7 @@ impl<S: AttemptSource, H: HistorySource, T: ToolRunner> Driver<'_, S, H, T> {
             ));
         }
         // Summary calls and explicit Retry-After waits have separate bounds.
-        if self.ordinal.saturating_sub(self.rate_limit_waits) >= self.policy.max_attempts {
+        if self.attempts_remaining() == 0 {
             return Err(StepFailure::new(
                 StepTerminalReason::PolicyLimit {
                     policy: self.policy.version.clone(),

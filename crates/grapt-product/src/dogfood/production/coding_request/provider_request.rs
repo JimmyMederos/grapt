@@ -23,6 +23,7 @@ impl ProductPlan {
         shaped: Shaped<'_>,
     ) -> Result<ProviderRequest, PlanRefusal> {
         let model = shaped.target.model_ref().clone();
+        let cache_key = || self.cache_affinity.for_model(shaped.target.model_ref());
         let (input, tools) = (shaped.input, shaped.tools);
         // A small window keeps most of itself for input: the reserve is at
         // most a quarter of a known window (8,000 of 32,000). A fixed 16,384
@@ -39,7 +40,7 @@ impl ProductPlan {
                 ProviderRequest::OpenAiResponses(grapt_provider::OpenAiResponsesRequest {
                     model,
                     input,
-                    prompt_cache_key: Some(self.prompt_cache_key.clone()),
+                    prompt_cache_key: Some(cache_key()),
                     max_output_tokens: reserve(),
                     tools,
                     web_search: shaped.web_search,
@@ -63,7 +64,7 @@ impl ProductPlan {
             ProtocolFamily::ChatGptCodex => ProviderRequest::ChatGptCodex(ChatGptCodexRequest {
                 model,
                 input,
-                prompt_cache_key: Some(self.prompt_cache_key.clone()),
+                prompt_cache_key: Some(cache_key()),
                 tools,
                 web_search: shaped.web_search,
                 tool_choice: Some(ToolChoice::Auto),
@@ -102,8 +103,7 @@ impl ProductPlan {
                     max_tokens,
                     tools,
                     tool_choice: Some(ToolChoice::Auto),
-                    routing_session: (family == ProtocolFamily::OpenAiCompatible)
-                        .then(|| self.prompt_cache_key.clone()),
+                    routing_session: (family == ProtocolFamily::OpenAiCompatible).then(cache_key),
                 };
                 if family == ProtocolFamily::WatsonxChat {
                     ProviderRequest::WatsonxChat(request)

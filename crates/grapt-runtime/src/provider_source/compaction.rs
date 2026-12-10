@@ -6,8 +6,9 @@ use crate::owner::{AttemptOwner, ToolOutcome};
 use crate::step::CompactionContext;
 use crate::supervisor::{AttemptCancelCause, AttemptReport, BoxFuture, ToolRunner};
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(super) struct CompactionBinding {
+    pub alternate: Option<(grapt_provider::fallback::FallbackTarget, Arc<AttemptOpener>)>,
     pub terminal: Option<StepTerminalHandoff>,
     pub generation: Option<HistoryGeneration>,
     /// Calls this compaction has made: provider, SE fallback, and SE repair.
@@ -211,6 +212,14 @@ impl ToolRunner for NoSummaryTools {
 }
 
 impl ProviderCompactionCall {
+    /// The route this Step's ordinary provider source has switched to.
+    pub fn alternate_target(&self) -> Option<grapt_provider::fallback::FallbackTarget> {
+        lock(&self.binding)
+            .alternate
+            .as_ref()
+            .map(|(target, _)| target.clone())
+    }
+
     /// Enter the same sealed admission/supervisor path as coding attempts.
     /// The operation owner must persist summary identity, content and accounting
     /// separately from ordinary assistant messages. No tool executor is exposed.
@@ -322,8 +331,12 @@ impl ProviderCompactionCall {
         owner: O,
     ) -> Result<(O, AttemptReport), SummaryRefusal> {
         let mut cancel = context.cancellation.signal();
+        let opener = lock(&self.binding).alternate.as_ref().map_or_else(
+            || Arc::clone(&self.opener),
+            |(_, opener)| Arc::clone(opener),
+        );
         let mut source = ProviderAttemptSource::new(
-            self.opener.clone(),
+            opener,
             self.gateway.clone(),
             self.ids.clone(),
             self.clock.clone(),

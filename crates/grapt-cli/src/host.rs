@@ -53,6 +53,14 @@ pub enum StartPurpose {
 
 /// The hooks a process embedding this CLI may answer.
 pub trait CliHost: Send + Sync {
+    /// Local readiness checks owned by the assembled product.
+    fn doctor(
+        &self,
+        _profile: Option<PathBuf>,
+    ) -> Option<HostFuture<'_, Result<crate::doctor::DoctorChecks, HostFailure>>> {
+        None
+    }
+
     /// The interactive terminal's service for `start`. Start nothing until
     /// the answer is awaited: the CLI renews the profile's sign-in between.
     fn terminal<'a>(
@@ -167,6 +175,13 @@ impl Host {
 
     pub(crate) async fn serve(&self, arguments: &[String]) -> Option<u8> {
         Some(self.0.as_ref()?.serve(arguments)?.await)
+    }
+
+    pub(crate) fn doctor(
+        &self,
+        profile: Option<PathBuf>,
+    ) -> Option<HostFuture<'_, Result<crate::doctor::DoctorChecks, HostFailure>>> {
+        self.0.as_ref()?.doctor(profile)
     }
 
     /// The host's own product binary, when it names one.

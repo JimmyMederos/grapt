@@ -581,6 +581,18 @@ impl StepTerminalHandoff {
 pub trait AttemptSource {
     type Reader: ProviderReader;
 
+    /// Remaining configured alternates, sharing this Step's attempt ceiling.
+    fn fallback_remaining(&self) -> u32 {
+        0
+    }
+
+    fn provider_fallback(
+        &mut self,
+        _policy: grapt_provider::fallback::FallbackPolicy,
+    ) -> Option<grapt_provider::fallback::FallbackTrace> {
+        None
+    }
+
     /// Read-only notification around the driver's own backoff; no I/O policy.
     fn retrying(&mut self, _notice: Option<RetryNotice>) {}
 
@@ -688,6 +700,7 @@ pub enum AttemptDecision {
     Retry {
         after: Duration,
     },
+    Fallback(grapt_provider::fallback::FallbackTrace),
     Rebuild,
     /// The driver stopped, carrying the STEP-level reason it will make
     /// durable. Not an attempt reason: the two sets differ, and the compiler
@@ -812,6 +825,14 @@ impl<O> ProgressOwner<O> {
 }
 
 impl<O: AttemptOwner> AttemptOwner for ProgressOwner<O> {
+    fn select_attempt_model(&mut self, model: grapt_types::ModelRef) {
+        self.inner.select_attempt_model(model);
+    }
+
+    fn can_switch_provider(&self) -> bool {
+        self.inner.can_switch_provider()
+    }
+
     fn committed_output(&self) -> bool {
         self.inner.committed_output()
     }

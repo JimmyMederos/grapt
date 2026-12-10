@@ -171,6 +171,7 @@ impl SessionRouting {
 pub struct ProviderAdapter {
     clients: ScopedClients,
     compatible_protocol: crate::CompatibleProtocol,
+    service_tier: Option<crate::ServiceTier>,
     session_routing: SessionRouting,
     deadlines: CodexDeadlines,
     active: ActiveAttempts,
@@ -201,6 +202,7 @@ impl ProviderAdapter {
         Self {
             clients: ScopedClients::new(factory, deadlines),
             compatible_protocol: crate::CompatibleProtocol::OpenAi,
+            service_tier: None,
             session_routing: SessionRouting::default(),
             deadlines,
             active,
@@ -210,6 +212,27 @@ impl ProviderAdapter {
             error_text: None,
             credential_owner: None,
         }
+    }
+
+    fn request_body(
+        &self,
+        input: &AttemptInput,
+    ) -> Result<serde_json::Value, crate::RequestEncodingError> {
+        crate::RequestEncoding::new(
+            self.compatible_protocol,
+            input.endpoint.cloudflare().cloned(),
+            input.endpoint.watsonx_project().cloned(),
+        )
+        .with_service_tier(self.service_tier)
+        .body(&input.request)
+    }
+
+    pub(crate) fn set_service_tier(&mut self, tier: Option<crate::ServiceTier>) {
+        self.service_tier = tier;
+    }
+
+    pub(crate) fn service_tier(&self) -> Option<crate::ServiceTier> {
+        self.service_tier
     }
 
     pub(crate) fn set_compatible_protocol(&mut self, protocol: crate::CompatibleProtocol) {
@@ -265,7 +288,7 @@ impl ProviderAdapter {
     /// `stage` then `send` — same work, same order, split so a caller that must
     /// make the attempt durable before bytes leave can hold the staged half.
     pub async fn open(&self, input: AttemptInput) -> Result<ProviderOpen, CodexError> {
-        Ok(self.stage(input)?.send(None).await)
+        Ok(self.stage(input)?.send(None, &mut None).await)
     }
 
     /// How many attempts are streaming right now. Test-only: production has no
@@ -323,7 +346,8 @@ impl ProviderAdapter {
         let family = input.request.family();
 
         verify_scope(&input, family)?;
-        let projected = request_body(&input.request, &input.endpoint, self.compatible_protocol)
+        let projected = self
+            .request_body(&input)
             .map_err(CodexError::RequestProjection)?;
         let body = serde_json::to_string(&projected).map_err(|error| CodexError::RequestBuild {
             reason: error.to_string(),
@@ -520,19 +544,6 @@ pub fn placement_for(family: ProtocolFamily) -> CredentialPlacement {
         ProtocolFamily::GoogleGemini => CredentialPlacement::GoogleApiKey,
         ProtocolFamily::VertexGemini => CredentialPlacement::BearerAuthorization,
     }
-}
-
-fn request_body(
-    request: &ProviderRequest,
-    endpoint: &ProviderEndpoint,
-    compatible: crate::CompatibleProtocol,
-) -> Result<serde_json::Value, crate::RequestEncodingError> {
-    crate::RequestEncoding::new(
-        compatible,
-        endpoint.cloudflare().cloned(),
-        endpoint.watsonx_project().cloned(),
-    )
-    .body(request)
 }
 
 /// Whether the request asks for a provider compaction.
@@ -756,6 +767,7 @@ impl StagedAttempt {
     pub(crate) async fn send(
         self,
         activity: Option<&crate::ProviderActivityObserver>,
+        http_refusal: &mut Option<u16>,
     ) -> ProviderOpen {
         let StagedAttempt {
             clients,
@@ -850,6 +862,7 @@ impl StagedAttempt {
             turn.handle.capture(&turn.account, token).await;
         }
         if !status.is_success() {
+            *http_refusal = Some(status.as_u16());
             return ResponseRefusal {
                 route: overflow_route(&decoder),
                 response_head,

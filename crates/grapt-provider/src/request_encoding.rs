@@ -33,6 +33,7 @@ pub struct RequestEncoding {
     compatible: CompatibleProtocol,
     cloudflare: Option<CloudflareGatewayScope>,
     watsonx_project: Option<WatsonxProjectId>,
+    service_tier: Option<crate::ServiceTier>,
 }
 impl Default for RequestEncoding {
     fn default() -> Self {
@@ -49,8 +50,14 @@ impl RequestEncoding {
             compatible,
             cloudflare,
             watsonx_project,
+            service_tier: None,
         }
     }
+    pub fn with_service_tier(mut self, tier: Option<crate::ServiceTier>) -> Self {
+        self.service_tier = tier;
+        self
+    }
+
     /// Encoded bytes plus the existing image allowance, never reported usage.
     /// It sizes what send carries: replays this request's protocol can never
     /// send, such as a switched target's, are dropped before sending, so
@@ -86,6 +93,33 @@ impl RequestEncoding {
         })
     }
     pub(crate) fn body(
+        &self,
+        request: &ProviderRequest,
+    ) -> Result<serde_json::Value, RequestEncodingError> {
+        let mut body = self.project(request)?;
+        if let Some(tier) = self.service_tier.filter(|_| self.cloudflare.is_none()) {
+            match request {
+                ProviderRequest::OpenAiResponses(_) | ProviderRequest::OpenAiCompatible(_) => {
+                    body.as_object_mut()
+                        .ok_or(RequestEncodingError::Body(
+                            "OpenAI request body must be an object",
+                        ))?
+                        .insert("service_tier".to_owned(), tier.as_str().into());
+                }
+                ProviderRequest::ChatGptCodex(_)
+                | ProviderRequest::AnthropicMessages(_)
+                | ProviderRequest::VertexAnthropic(_)
+                | ProviderRequest::BedrockConverse(_)
+                | ProviderRequest::GoogleGemini(_)
+                | ProviderRequest::VertexGemini(_)
+                | ProviderRequest::CohereChat(_)
+                | ProviderRequest::WatsonxChat(_) => {}
+            }
+        }
+        Ok(body)
+    }
+
+    fn project(
         &self,
         request: &ProviderRequest,
     ) -> Result<serde_json::Value, RequestEncodingError> {

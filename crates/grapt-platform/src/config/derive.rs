@@ -190,6 +190,10 @@ fn primary_account(
         && credential_environment.is_none())
     .then(grapt_login::chatgpt::SignInFiles::legacy);
     Ok(AccountSpec {
+        supports_service_tier: supports_service_tier(
+            nearest(resolution, &["provider", "supports_service_tier"]),
+            "$.provider.supports_service_tier",
+        )?,
         watsonx_project: None,
         credential_format: grapt_connections::store::CredentialFormat::LegacyFile,
         chatgpt_files,
@@ -246,6 +250,8 @@ pub(super) fn legacy_catalog(
     let primary = primary_account(resolution, provider, routing)?;
     let secondary = secondary_accounts(resolution, &primary)?;
     Ok(CatalogSpec {
+        service_tier: service_tier(resolution)?,
+        fallback_chain: fallback_chain(resolution)?,
         managed_connections: false,
         inventory: None,
         model,
@@ -407,6 +413,13 @@ fn parse_secondary_account(
     .transpose()?
     .unwrap_or_else(|| provider.clone());
     Ok(AccountSpec {
+        supports_service_tier: supports_service_tier(
+            fields
+                .iter()
+                .find(|(name, _)| name.value().as_str() == "supports_service_tier")
+                .map(|(_, value)| value.value()),
+            "$.provider.accounts[].supports_service_tier",
+        )?,
         watsonx_project: None,
         credential_format: grapt_connections::store::CredentialFormat::LegacyFile,
         chatgpt_files: None,
@@ -460,6 +473,18 @@ pub(super) fn secondary_accounts(
         admitted.push(parse_secondary_account(fields, primary, &admitted, index)?);
     }
     Ok(admitted)
+}
+
+fn supports_service_tier(
+    value: Option<&ConfigValue>,
+    path: &'static str,
+) -> Result<bool, ConfigPublicationError> {
+    value.map_or(Ok(false), |value| {
+        value.as_bool().ok_or(ConfigPublicationError::WrongType {
+            path,
+            expected: "a boolean",
+        })
+    })
 }
 
 /// An optional account field. Absent is absent; present-but-empty is a
@@ -689,6 +714,21 @@ pub(super) fn install(
 pub(super) fn records(
     spec: &CatalogSpec,
 ) -> Result<Vec<ModelCatalogRecord>, ConfigPublicationError> {
+    for target in spec.fallback_chain.targets() {
+        if spec.account_for(&target.provider).is_none()
+            || !spec.inventory.as_ref().is_some_and(|inventory| {
+                inventory.available().iter().any(|row| {
+                    row.provider() == &target.provider
+                        && row.id() == &target.model
+                        && row.context().is_some()
+                })
+            })
+        {
+            return Err(ConfigPublicationError::Load(Box::new(
+                UnavailableFallbackTarget,
+            )));
+        }
+    }
     if let Some(inventory) = &spec.inventory {
         return inventory
             .records()
@@ -875,6 +915,25 @@ pub(super) fn nearest<'a>(
         .contributions_at(path)
         .last()
         .map(|contribution| contribution.value())
+}
+
+pub(super) fn service_tier(
+    resolution: &Resolution<'_>,
+) -> Result<Option<grapt_config::service_tier::ServiceTier>, ConfigPublicationError> {
+    use grapt_config::service_tier::{resolve_service_tier, SERVICE_TIER_ENV};
+    resolve_service_tier(resolution, std::env::var_os(SERVICE_TIER_ENV).as_deref())
+        .map_err(|error| ConfigPublicationError::Load(Box::new(error)))
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("fallback target is missing from the configured model inventory or has no context limit")]
+struct UnavailableFallbackTarget;
+
+pub(super) fn fallback_chain(
+    resolution: &Resolution<'_>,
+) -> Result<grapt_config::fallback::FallbackChain, ConfigPublicationError> {
+    grapt_config::fallback::FallbackChain::from_profile(resolution)
+        .map_err(|error| ConfigPublicationError::Load(Box::new(error)))
 }
 
 pub(super) fn required_string(

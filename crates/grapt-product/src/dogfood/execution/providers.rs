@@ -143,6 +143,12 @@ fn opener(
     route
         .open(endpoint, credential)?
         .and_then(|opener| with_watsonx_project(opener, targets, target, family))
+        .and_then(|opener| {
+            opener.with_service_tier(
+                targets.service_tier(),
+                targets.supports_service_tier_for(target.provider()),
+            )
+        })
         .map(|opener| {
             let opener = opener
                 .with_compatible_protocol(compatible_protocol)
@@ -303,19 +309,23 @@ fn with_watsonx_project(
 }
 
 #[derive(Debug, thiserror::Error)]
-#[error("{0}")]
-pub(super) struct ProviderCapacityError(String);
+pub(super) enum ProviderPreparationError {
+    #[error("{0}")]
+    Capacity(String),
+    #[error(transparent)]
+    Fallback(#[from] grapt_runtime::provider_source::MissingFallbackOpener),
+}
 
 impl LiveLocation {
     pub(super) fn provider_attempts<P: AttemptPlan>(
         &self,
-        opener: &Arc<AttemptOpener>,
+        (opener, providers): (&Arc<AttemptOpener>, &LiveProviders),
         session: &SessionId,
         record: &grapt_session::SessionRecord,
         plan: P,
         retry_feedback: crate::dogfood::session_status::RetryFeedback,
         execution: &ExecutionId,
-    ) -> Result<ProviderAttemptSource<P>, ProviderCapacityError> {
+    ) -> Result<ProviderAttemptSource<P>, ProviderPreparationError> {
         let mut attempts = ProviderAttemptSource::new(
             Arc::clone(opener),
             self.access.gateway(),
@@ -325,6 +335,7 @@ impl LiveLocation {
             self.ceiling,
             plan,
         )
+        .with_fallback_chain(providers.targets.0.fallback_chain(), &providers.openers)?
         .with_capacity_observer(Arc::new(move |waiting| {
             retry_feedback.provider_slot(waiting)
         }));
@@ -344,7 +355,7 @@ impl LiveLocation {
                 &self.service_root,
                 Path::new(record.placement.directory()),
             )
-            .map_err(ProviderCapacityError)?;
+            .map_err(ProviderPreparationError::Capacity)?;
             attempts = attempts.with_child_capacity(limit);
         }
         Ok(attempts)

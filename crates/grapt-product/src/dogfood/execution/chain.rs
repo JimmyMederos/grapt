@@ -2,10 +2,10 @@
 //! before the Session's writer is elected, then the plan, compactor, tools and
 //! owner the chain runs with.
 use super::*;
+use crate::dogfood::cache_scope::{session_affinity, CacheAffinity};
 use crate::dogfood::continuation::admission::DiagnosisSlot;
 use crate::dogfood::hooks::HookRuntime;
 use crate::dogfood::session_status::RetryFeedback;
-use grapt_provider::PromptCacheKey;
 use grapt_runtime::ProviderCompactionCall;
 
 /// What the chain's preflight and admitted principal established.
@@ -64,14 +64,13 @@ impl LiveLocation {
             hooks,
         };
         let principal = &opening.admitted.principal;
-        let prompt_cache_key = crate::dogfood::cache_scope::session_cache_key_via_gateway(
+        let cache_affinity = session_affinity(
             &self.service_root,
             &opening.gateway,
             session,
             &opening.admitted.record.project,
-            &first_target,
         )
-        .map_err(refusal)?;
+        .map_err(|error| refusal(error.to_string()))?;
         let selection = grapt_store::event::session_message::AssistantSelection::new(
             principal.agent.clone(),
             first_target.provider().clone(),
@@ -97,14 +96,14 @@ impl LiveLocation {
         let plan = self.chain_plan(
             &opening,
             first_target,
-            (prompt.clone(), prompt_cache_key.clone()),
+            (prompt.clone(), cache_affinity.clone()),
             &continuation,
             &retry_feedback,
             &diagnosis,
         )?;
         let attempts = self
             .provider_attempts(
-                opener,
+                (opener, &opening.admitted.providers),
                 session,
                 &opening.admitted.record,
                 plan,
@@ -115,7 +114,7 @@ impl LiveLocation {
         let compactor = self.compactor(
             &opening,
             continuation,
-            (prompt, prompt_cache_key),
+            (prompt, cache_affinity),
             attempts.compaction_call(),
             &retry_feedback,
             diagnosis,
@@ -349,7 +348,7 @@ impl LiveLocation {
         &self,
         opening: &Opening<'_>,
         first_target: ResolvedModelTarget,
-        (prompt, prompt_cache_key): (String, PromptCacheKey),
+        (prompt, cache_affinity): (String, CacheAffinity),
         continuation: &DurableContinuation,
         retry_feedback: &RetryFeedback,
         diagnosis: &DiagnosisSlot,
@@ -360,7 +359,7 @@ impl LiveLocation {
         let plan = ProductPlan::new(
             admitted.targets.protocol_family(),
             prompt,
-            prompt_cache_key,
+            cache_affinity,
             Some(first_target),
             admitted.targets.clone(),
             // This Session's own snapshot. Every attempt in the execution
@@ -458,7 +457,7 @@ impl LiveLocation {
         &self,
         opening: &Opening<'_>,
         continuation: DurableContinuation,
-        (prompt, prompt_cache_key): (String, PromptCacheKey),
+        (prompt, cache_affinity): (String, CacheAffinity),
         call: ProviderCompactionCall,
         retry_feedback: &RetryFeedback,
         diagnosis: DiagnosisSlot,
@@ -481,7 +480,7 @@ impl LiveLocation {
         .with_server_side(compaction.server_side_on(admitted.targets.protocol_family()))
         .with_ceiling(compaction.auto, compaction.model_auto_compact_token_limit)
         .with_hooks(Arc::clone(&opening.hooks))
-        .with_routing_session(prompt_cache_key)
+        .with_cache_affinity(cache_affinity)
     }
 
     fn chain_tools(

@@ -3,6 +3,10 @@ use super::*;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 
+#[path = "../../tests/support/provider_wire.rs"]
+mod provider_wire;
+use provider_wire::{Endpoint, WireReply};
+
 struct Wire {
     base: grapt_provider::route::LoopbackBase,
     worker: Option<std::thread::JoinHandle<()>>,
@@ -225,9 +229,20 @@ impl AttemptSource for AlreadyStaged {
 #[tokio::test]
 async fn a_staged_step_keeps_its_idle_budget_after_an_account_cooldown(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let base = grapt_provider::LoopbackBase::parse(&format!("http://{}", listener.local_addr()?))?;
-    let server = tokio::spawn(serve_cooldown(listener));
+    let terminal = WireReply {
+        status: 200,
+        retry_after: None,
+        body: "data: {\"type\":\"response.completed\",\"response\":{}}\n\n".into(),
+        disconnect: false,
+    };
+    let refusal = WireReply {
+        status: 429,
+        retry_after: Some("2".into()),
+        body: r#"{"error":{"type":"rate_limit_exceeded"}}"#.into(),
+        ..terminal.clone()
+    };
+    let server = Endpoint::bind([refusal, terminal.clone()], terminal).await?;
+    let base = grapt_provider::LoopbackBase::parse(&server.base)?;
 
     let capacity = std::num::NonZeroUsize::new(1).ok_or("zero capacity")?;
     let opener = Arc::new(
@@ -311,49 +326,6 @@ async fn a_staged_step_keeps_its_idle_budget_after_an_account_cooldown(
         began.elapsed() > idle,
         "cooldown did not outlast the idle allowance"
     );
-    server.await?.map_err(|error| error.to_string())?;
+    assert_eq!(server.requests.try_iter().count(), 2);
     Ok(())
-}
-
-async fn serve_cooldown(
-    listener: tokio::net::TcpListener,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
-
-    let terminal = "data: {\"type\":\"response.completed\",\"response\":{}}\n\n";
-    for (status, headers, body) in [
-        (
-            "429 Too Many Requests",
-            "Retry-After: 2\r\nContent-Type: application/json\r\n",
-            r#"{"error":{"type":"rate_limit_exceeded"}}"#,
-        ),
-        ("200 OK", "Content-Type: text/event-stream\r\n", terminal),
-    ] {
-        let (mut socket, _) =
-            tokio::time::timeout(Duration::from_secs(5), listener.accept()).await??;
-        let mut head = String::new();
-        let mut reader = tokio::io::BufReader::new(&mut socket);
-        while !head.ends_with("\r\n\r\n") && head.len() < 8192 {
-            if reader.read_line(&mut head).await? == 0 {
-                return Err("incomplete provider request".into());
-            }
-        }
-        let length = head
-            .lines()
-            .find_map(|header| {
-                let (name, value) = header.split_once(':')?;
-                (name.eq_ignore_ascii_case("content-length"))
-                    .then(|| value.trim().parse::<usize>().ok())
-                    .flatten()
-            })
-            .filter(|&length| length < 8192)
-            .ok_or("provider request length missing")?;
-        reader.read_exact(&mut vec![0; length]).await?;
-        let response = format!(
-            "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        );
-        socket.write_all(response.as_bytes()).await?;
-    }
-    Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
 }

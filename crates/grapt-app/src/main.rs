@@ -18,6 +18,7 @@ use grapt_cli::entrypoint::{self, Invocation};
 use grapt_cli::Host;
 
 mod client;
+mod doctor;
 mod host;
 mod hosts;
 mod interface;

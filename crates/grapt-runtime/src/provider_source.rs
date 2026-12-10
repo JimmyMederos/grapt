@@ -164,6 +164,9 @@ pub trait ProviderErrorObserver: Send + Sync {
     ) -> crate::BoxFuture<'static, ()>;
 }
 
+mod fallback;
+pub use fallback::MissingFallbackOpener;
+
 /// The production attempt source. See the module note for the prepare order.
 #[allow(
     missing_debug_implementations,
@@ -171,6 +174,7 @@ pub trait ProviderErrorObserver: Send + Sync {
 )]
 pub struct ProviderAttemptSource<P: AttemptPlan> {
     opener: Arc<AttemptOpener>,
+    fallbacks: Option<fallback::Routing>,
     error_observer: Option<Arc<dyn ProviderErrorObserver>>,
     capacity_observer: Option<Arc<dyn Fn(Option<usize>) + Send + Sync>>,
     capacity_error: Option<AttemptAdmissionRefusal>,
@@ -202,10 +206,12 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
         clock: Arc<dyn Clock>,
         session: SessionId,
         ceiling: AttemptRecordCeiling,
-        planner: P,
+        mut planner: P,
     ) -> Self {
+        planner.set_service_tier(opener.service_tier());
         Self {
             opener,
+            fallbacks: None,
             error_observer: None,
             capacity_observer: None,
             capacity_error: None,
@@ -224,6 +230,17 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
             capacity: grapt_provider::AttemptCapacity::default(),
             unanswered: None,
         }
+    }
+
+    /// Retain the ordered routes and their independently bound opener leases
+    /// from the same provider publication as the initial target.
+    pub fn with_fallback_chain(
+        mut self,
+        chain: &grapt_provider::fallback::FallbackChain,
+        openers: &std::collections::BTreeMap<grapt_types::ProviderId, Arc<AttemptOpener>>,
+    ) -> Result<Self, MissingFallbackOpener> {
+        self.fallbacks = fallback::Routing::bind(chain, openers)?;
+        Ok(self)
     }
 
     /// Install the product observer on this source's exact physical attempts.
@@ -324,6 +341,13 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
         if let Some(refusal) = open_refusal_faulted() {
             return AttemptPreparation::refused(refusal);
         }
+        let fallback_status = self
+            .fallbacks
+            .as_mut()
+            .map(|routes| routes.begin(planned.request.model()));
+        let model = fallback_status
+            .as_ref()
+            .map(|_| planned.authority.model().model_ref().clone());
         let opened = match self.opener.open_reserved_for_session(
             attempt.clone(),
             planned.authority,
@@ -332,25 +356,13 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
             Some(&self.session),
         ) {
             Ok(opened) => opened.with_diagnostic_session(&self.session),
-            Err(refusal) if refusal.is_saturated() => {
-                return AttemptPreparation::refused(AttemptAdmissionRefusal::Saturated {
-                    detail: refusal.to_string(),
-                })
-            }
-            Err(refusal) => {
-                return AttemptPreparation::refused(AttemptAdmissionRefusal::OpenFailure(
-                    refusal.into(),
-                ))
-            }
+            Err(refusal) => return AttemptPreparation::refused(open_admission_refusal(refusal)),
         };
 
         // 5. Reserve the durable receipt and send permit BEFORE the stream can
         //    open. A store refusal discards the staged reader unpolled.
-        let receipt_ordinal = {
-            let binding = compaction::lock(&self.compaction);
-            ordinal.checked_add(binding.calls)
-        };
-        let Some(receipt_ordinal) = receipt_ordinal else {
+        let Some(receipt_ordinal) = ordinal.checked_add(compaction::lock(&self.compaction).calls)
+        else {
             return AttemptPreparation::refused(AttemptAdmissionRefusal::StoreRefused {
                 detail: "physical receipt ordinal overflowed".to_owned(),
             });
@@ -387,11 +399,12 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
         let observed_attempt = attempt.clone();
         let unopened = UnopenedAttempt::new(attempt.clone(), move || {
             let mut reader = ProviderStreamReader::new(reader);
+            reader.fallback_status = fallback_status;
             reader.spend = spend;
             reader.error_observer = observer.map(|observer| (observer, observed_attempt));
             reader
         });
-        AttemptPreparation::reserved(unopened, ReservedAttemptAdmission::new(attempt))
+        AttemptPreparation::reserved(unopened, ReservedAttemptAdmission::new(attempt, model))
     }
 
     fn admit_spend(
@@ -562,6 +575,17 @@ enum ReservationBoundsError {
     Session(grapt_types::IdTooLong),
 }
 
+/// A saturated provider is a wait; any other open refusal fails the attempt.
+fn open_admission_refusal(refusal: grapt_provider::AttemptOpenRefusal) -> AttemptAdmissionRefusal {
+    if refusal.is_saturated() {
+        AttemptAdmissionRefusal::Saturated {
+            detail: refusal.to_string(),
+        }
+    } else {
+        AttemptAdmissionRefusal::OpenFailure(refusal.into())
+    }
+}
+
 /// Fault injection for the admission-refusal witness: the open step refuses
 /// before any byte is staged or sent. Testkit builds only.
 #[cfg(feature = "loopback-testkit")]
@@ -578,6 +602,27 @@ fn open_refusal_faulted() -> Option<AttemptAdmissionRefusal> {
 
 impl<P: AttemptPlan> AttemptSource for ProviderAttemptSource<P> {
     type Reader = ProviderStreamReader;
+
+    fn fallback_remaining(&self) -> u32 {
+        self.fallbacks
+            .as_ref()
+            .map_or(0, fallback::Routing::remaining)
+    }
+
+    fn provider_fallback(
+        &mut self,
+        policy: grapt_provider::fallback::FallbackPolicy,
+    ) -> Option<grapt_provider::fallback::FallbackTrace> {
+        let (trace, opener) = self
+            .fallbacks
+            .as_mut()?
+            .advance(&mut self.planner, policy)?;
+        self.planner.set_service_tier(opener.service_tier());
+        self.opener = Arc::clone(&opener);
+        compaction::lock(&self.compaction).alternate = Some((trace.to.clone(), opener));
+        self.plan_state.clear();
+        Some(trace)
+    }
 
     fn retrying(&mut self, notice: Option<crate::step::RetryNotice>) {
         self.planner.retrying(notice);
@@ -708,6 +753,7 @@ impl<P: AttemptPlan> AttemptSource for ProviderAttemptSource<P> {
             *binding = CompactionBinding {
                 terminal: Some(terminal.clone()),
                 epoch: binding.epoch.wrapping_add(1),
+                alternate: binding.alternate.take(),
                 ..CompactionBinding::default()
             };
         }
@@ -737,6 +783,7 @@ pub struct ProviderStreamReader {
     activity: Option<grapt_provider::ProviderActivityObserver>,
     error_observer: Option<(Arc<dyn ProviderErrorObserver>, PhysicalAttemptId)>,
     opening_decided: bool,
+    fallback_status: Option<Arc<std::sync::atomic::AtomicU16>>,
     spend: Option<crate::spend_budget::ProviderCallSpend>,
 }
 
@@ -747,6 +794,7 @@ impl ProviderStreamReader {
             activity: None,
             error_observer: None,
             opening_decided: false,
+            fallback_status: None,
             spend: None,
         }
     }
@@ -766,6 +814,13 @@ impl ProviderReader for ProviderStreamReader {
                 .inner
                 .next_fragment_observing(self.activity.as_ref())
                 .await;
+            if let Some((status, target)) = self
+                .inner
+                .take_http_refusal()
+                .zip(self.fallback_status.as_ref())
+            {
+                target.store(status, std::sync::atomic::Ordering::Relaxed);
+            }
             if let Some(AttemptFragment::ProviderTerminal { usage, .. }) = &fragment {
                 if let Some(spend) = self.spend.take() {
                     spend.finish(usage.as_ref());

@@ -47,6 +47,8 @@ pub async fn execute_with(command: CliCommand, host: &Host) -> u8 {
         CliCommand::Import(command) => import::execute(command, limits).await,
         CliCommand::FocusedHelp(topic) => print_text(topic.text(), limits),
         CliCommand::Help => print_text(USAGE, limits),
+        CliCommand::Doctor { json } => doctor(json, limits, host).await,
+        CliCommand::Completions(shell) => print_text(&shell.script(), limits),
         CliCommand::Version => print_text(&version_text(), limits),
         CliCommand::SessionProvision(command) => crate::seat::execute(command).await,
         CliCommand::Connections(command) => connections::execute(command, limits, host).await,
@@ -86,6 +88,7 @@ pub async fn execute_with(command: CliCommand, host: &Host) -> u8 {
             output,
             reasoning,
             reasoning_effort,
+            service_tier,
             selection,
             max_steps,
             max_budget_usd,
@@ -110,6 +113,7 @@ pub async fn execute_with(command: CliCommand, host: &Host) -> u8 {
                 output,
                 reasoning,
                 reasoning_effort,
+                service_tier,
                 selection,
                 max_steps,
                 max_budget_usd,
@@ -128,6 +132,45 @@ pub async fn execute_with(command: CliCommand, host: &Host) -> u8 {
             .await
         }
         CliCommand::Acp { connection } => acp::execute(connection, limits, host).await,
+    }
+}
+
+async fn doctor(json: bool, limits: CliLimits, host: &Host) -> u8 {
+    let Ok((profile, build)) = tokio::task::spawn_blocking(|| {
+        (
+            crate::command::terminal::user_profile(|name| std::env::var_os(name)),
+            crate::build_identity::of_running_binary().to_string(),
+        )
+    })
+    .await
+    else {
+        eprintln!("grapt: diagnostic worker failed");
+        return ExitClass::Child.code();
+    };
+    let Some(checks) = host.doctor(profile) else {
+        eprintln!("grapt: run doctor with the installed grapt executable");
+        return ExitClass::Refused.code();
+    };
+    let checks = match checks.await {
+        Ok(checks) => checks,
+        Err(failure) => {
+            eprintln!("grapt: {}", failure.message);
+            return failure.class.code();
+        }
+    };
+    let healthy = checks.healthy;
+    let text = match crate::doctor::render(checks, build, json) {
+        Ok(text) => text,
+        Err(_) => {
+            eprintln!("grapt: diagnostic report cannot be encoded");
+            return ExitClass::Output.code();
+        }
+    };
+    let exit = print_text(&text, limits);
+    if exit == 0 && !healthy {
+        ExitClass::Refused.code()
+    } else {
+        exit
     }
 }
 
@@ -201,6 +244,7 @@ struct PromptRun {
     output: OutputMode,
     reasoning: bool,
     reasoning_effort: Option<String>,
+    service_tier: Option<grapt_types::service_tier::ServiceTier>,
     selection: crate::StartupSelection,
     max_steps: Option<std::num::NonZeroU32>,
     max_budget_usd: Option<grapt_types::UsdLimit>,
@@ -216,6 +260,9 @@ impl PromptRun {
     fn validate_target(&self) -> Result<(), crate::CommandError> {
         if self.output_schema.is_some() && self.output != OutputMode::Text {
             return Err(crate::CommandError::OutputSchemaFormat);
+        }
+        if self.service_tier.is_some() && !self.mode.ephemeral {
+            return Err(crate::CommandError::ServiceTierTarget);
         }
         if self.mode.ephemeral
             && (!matches!(&self.connection, ConnectionChoice::Embedded { .. })
@@ -246,6 +293,7 @@ impl PromptRun {
             title,
             reasoning,
             reasoning_effort,
+            service_tier,
             selection,
             max_steps,
             max_budget_usd,
@@ -278,7 +326,7 @@ impl PromptRun {
             Err(error) => return diagnostic_exit(&mut sink, ExitClass::Usage, &error),
         };
         let connected = if ephemeral {
-            ephemeral::connect_ephemeral(connection, limits, host).await
+            ephemeral::connect_ephemeral(connection, limits, host, service_tier).await
         } else if background {
             connect_running(connection, limits, host).await
         } else {
@@ -997,6 +1045,8 @@ const USAGE: &str = "\
 usage: grapt <command> [options]
 
 commands:
+  doctor [--json]
+  completions <bash|zsh|fish|powershell>
   recover-sign-in --profile <profile> [--restore-legacy] (Windows)
   update  --from <package-directory> [--prefix <installation>]
   update  --prune [--prefix <installation>]

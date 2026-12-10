@@ -264,3 +264,57 @@ fn skd_an_unavailable_subagent_model_refuses_without_running_a_child() {
     );
     service.stop_after_witness(&root);
 }
+
+#[test]
+fn fallback_model_reaches_live_opening_and_durable_history(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let _journey = process_journey_custody();
+    let root = root("fallback-live-model");
+    let _cleanup = terminal_coordination::RootCleanup(root.clone());
+    prepare(&root, 8_000);
+    offer_child_model(&root, true);
+    let config_path = root.join("grapt.jsonc");
+    let mut config: serde_json::Value = serde_json::from_slice(&fs::read(&config_path)?)?;
+    config["fallback_chain"] = serde_json::json!([{"provider":"openai", "model":CHILD_MODEL}]);
+    fs::write(&config_path, config.to_string())?;
+    let provider = ProviderFixture::start(vec![
+        Script::Refused {
+            status: 503,
+            body: "unavailable",
+        },
+        Script::Success,
+    ]);
+    let mut child = spawn(&root, provider.address);
+    let address = await_ready(&root, &mut child);
+    let session = new_session(address);
+    let (events, connected) = event_stream(address);
+    let collector = thread::spawn(move || collect(events, connected, "execution.succeeded"));
+    json(
+        address,
+        "POST",
+        &format!("/api/session/{session}/prompt"),
+        r#"{"id":"msg_fallback_live","text":"hello","delivery":"queue","resume":true}"#,
+    );
+    let observed = collector.join().map_err(|_| "event collector panicked")?;
+    let opening = observed
+        .lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|event| event["type"] == "session.step.started")
+        .ok_or("missing live opening")?;
+    assert_eq!(opening["data"]["model"]["id"], CHILD_MODEL, "{opening}");
+    let history = json(
+        address,
+        "GET",
+        &format!("/api/session/{session}/message"),
+        "",
+    );
+    let rows = history["data"].as_array().ok_or("missing history rows")?;
+    let answer = rows
+        .iter()
+        .find(|row| row["type"] == "assistant")
+        .ok_or("missing assistant")?;
+    assert_eq!(answer["model"]["id"], CHILD_MODEL, "{answer}");
+    assert_eq!(requested_models(&provider), ["gpt-live", CHILD_MODEL]);
+    Ok(())
+}

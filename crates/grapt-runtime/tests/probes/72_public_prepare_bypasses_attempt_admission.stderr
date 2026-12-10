@@ -9,7 +9,7 @@ error[E0624]: associated function `prepare` is private
    | /     pub(crate) fn prepare<R, T, O>(
    | |         preparation: AttemptPreparation<R>,
    | |         _tools: Arc<T>,
-   | |         owner: O,
+   | |         mut owner: O,
 ...  |
    | |         T: ToolRunner,
    | |         O: AttemptOwner,

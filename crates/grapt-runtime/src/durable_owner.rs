@@ -122,6 +122,11 @@ pub trait CommittedFactSink: std::fmt::Debug + Send {
     /// by a normalized ordinal (which a legal stream may reuse after close).
     fn content_opened(&mut self, _position: &CommittedPosition, _fact: &ContentBlockOpenedFact) {}
     fn content_captured(&mut self, _position: &CommittedPosition, _fact: &ContentAppendedFact) {}
+    fn assistant_opened(
+        &mut self,
+        _selection: Option<&grapt_store::event::session_message::AssistantSelection>,
+    ) {
+    }
     fn step_began(&mut self, _step: StepNumber) {}
     fn step_settled(&mut self, _position: &CommittedPosition, _fact: &DurableFact) {}
     /// The failed attempt's open blocks were discarded uncommitted; the Step
@@ -188,6 +193,7 @@ impl HeldReasoning {
 pub struct DurableAttemptOwner<'a, A: ArtifactStore + Send, S: CommittedFactSink> {
     timing: Option<Arc<dyn grapt_types::timing::TimingObserver>>,
     selection: Option<grapt_store::event::session_message::AssistantSelection>,
+    attempt_model: Option<grapt_types::ModelRef>,
     gateway: InboxGateway,
     writer: FencedWriter,
     artifacts: A,
@@ -248,11 +254,11 @@ enum StepState {
         next_ordinal: ContentOrdinal,
         continuation: PhysicalAttemptId,
     },
-    /// The Step's assistant message is committed and one attempt streams
-    /// under it. `continuation` is the attempt a resume authorized, if this
+    /// One attempt streams. If routing can switch, the assistant opening
+    /// waits until the attempt can publish an item or succeeds. `continuation` is the attempt a resume authorized, if this
     /// Step was resumed: every admission must be it.
     Opened {
-        message: MessageId,
+        message: Option<MessageId>,
         next_ordinal: ContentOrdinal,
         continuation: Option<PhysicalAttemptId>,
         streaming: StreamingAttempt,
@@ -421,6 +427,7 @@ impl<'a, A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'a, 
             gateway,
             writer,
             selection: None,
+            attempt_model: None,
             timing: None,
             artifacts,
             clock,
@@ -458,8 +465,10 @@ impl<'a, A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'a, 
     pub fn message(&self) -> Option<&MessageId> {
         match &self.state {
             StepState::Fresh => None,
-            StepState::Resumed { message, .. } | StepState::Opened { message, .. } => Some(message),
-            StepState::Settled { message, .. } => message.as_ref(),
+            StepState::Resumed { message, .. } => Some(message),
+            StepState::Opened { message, .. } | StepState::Settled { message, .. } => {
+                message.as_ref()
+            }
         }
     }
 
@@ -641,7 +650,15 @@ impl<'a, A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'a, 
                 });
             }
         }
-        let message = self.open_message(attempt).await?;
+        let message = match self.message() {
+            Some(message) => {
+                let message = message.clone();
+                self.sink.assistant_opened(None);
+                Some(message)
+            }
+            None if self.attempt_model.is_some() => None,
+            None => Some(self.open_message(attempt).await?),
+        };
         let next_ordinal = self.state.next_ordinal();
         let continuation = self.state.continuation().cloned();
         // The admission REPLACES the streaming attempt: a retry starts with
@@ -658,14 +675,24 @@ impl<'a, A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'a, 
     /// The Step's assistant message, committing its opening on the first
     /// attempt that needs one. A resumed Step already owns its message.
     async fn open_message(&mut self, attempt: &PhysicalAttemptId) -> Result<MessageId, OwnerError> {
-        if let Some(message) = self.message() {
-            return Ok(message.clone());
-        }
         let message: MessageId =
             self.mint("message", |token| format!("msg_{token}").parse().ok())?;
         let id = self.event_id()?;
         let opening = AssistantMessageOpenedFact::new(attempt.clone(), self.step, message.clone());
-        let opening = match &self.selection {
+        let selection = self.selection.as_ref().map(|selection| {
+            self.attempt_model.as_ref().map_or_else(
+                || selection.clone(),
+                |model| {
+                    grapt_store::event::session_message::AssistantSelection::new(
+                        selection.agent().clone(),
+                        model.provider().clone(),
+                        model.model().clone(),
+                        model.variant().cloned(),
+                    )
+                },
+            )
+        });
+        let opening = match &selection {
             Some(selection) => opening.with_selection(selection.clone()),
             None => opening,
         };
@@ -684,9 +711,45 @@ impl<'a, A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'a, 
             .map_err(write)
         })
         .await?;
+        self.sink.assistant_opened(selection.as_ref());
         // Publication and retry reuse can see this identity only after commit;
         // the caller places it in the Step state on this function's return.
         Ok(message)
+    }
+
+    async fn open_for_fragment(&mut self, fragment: &AttemptFragment) -> Result<(), OwnerError> {
+        let opens_message = match fragment {
+            AttemptFragment::TextOpened { .. }
+            | AttemptFragment::ReasoningOpened { .. }
+            | AttemptFragment::ToolCalled { .. }
+            | AttemptFragment::HostedToolResult { .. }
+            | AttemptFragment::HostedToolFailed { .. }
+            | AttemptFragment::ProviderTerminal { .. } => true,
+            AttemptFragment::AttemptOpened
+            | AttemptFragment::TextDelta { .. }
+            | AttemptFragment::TextClosed { .. }
+            | AttemptFragment::ReasoningDelta { .. }
+            | AttemptFragment::ReasoningClosed { .. }
+            | AttemptFragment::ToolInputOpened { .. }
+            | AttemptFragment::ToolInputDelta { .. }
+            | AttemptFragment::ToolInputClosed { .. }
+            | AttemptFragment::ToolInputInvalid { .. }
+            | AttemptFragment::Usage { .. }
+            | AttemptFragment::ProviderFailure { .. } => false,
+        };
+        if self.message().is_some() || !opens_message {
+            return Ok(());
+        }
+        let Some(attempt) = self.streaming_attempt().cloned() else {
+            return Err(OwnerError {
+                reason: "content arrived before any attempt opened".into(),
+            });
+        };
+        let opened = self.open_message(&attempt).await?;
+        if let StepState::Opened { message, .. } = &mut self.state {
+            *message = Some(opened);
+        }
+        Ok(())
     }
 
     async fn append_tool_terminal(
@@ -864,6 +927,14 @@ impl<A: ArtifactStore + Send, S: CommittedFactSink> AttemptOwner for DurableAtte
         Ok(())
     }
 
+    fn select_attempt_model(&mut self, model: grapt_types::ModelRef) {
+        self.attempt_model = Some(model);
+    }
+
+    fn can_switch_provider(&self) -> bool {
+        self.message().is_none()
+    }
+
     fn committed_output(&self) -> bool {
         self.attempt_visible()
     }
@@ -945,6 +1016,7 @@ impl<A: ArtifactStore + Send, S: CommittedFactSink> AttemptOwner for DurableAtte
                 if let Some(stage) = stage {
                     let _text = self.timing_context().map(|context| context.span(stage));
                 }
+                self.open_for_fragment(fragment).await?;
                 self.note_fragment(fragment.is_visible_output(), fragment.may_retry());
                 self.apply_fragment(fragment).await
             }

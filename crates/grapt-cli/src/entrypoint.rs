@@ -100,6 +100,14 @@ pub async fn run(invocation: Invocation, host: Host) -> i32 {
     if let Some(topic) = help {
         return i32::from(execute_with(CliCommand::FocusedHelp(topic), &host).await);
     }
+    // These commands inspect the running executable or print shell source.
+    // They also work when installation preparation would refuse.
+    if matches!(
+        arguments.first().map(String::as_str),
+        Some("doctor" | "completions")
+    ) {
+        return i32::from(parsed(arguments, &host).await);
+    }
     #[cfg(windows)]
     if let Some(code) = redirect_installed(&raw).await {
         return code;

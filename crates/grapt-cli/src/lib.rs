@@ -18,6 +18,7 @@ pub mod compatibility;
 mod connection_choice;
 pub mod convergence;
 pub mod discovery;
+pub mod doctor;
 pub mod entrypoint;
 pub mod events;
 pub mod executor;
