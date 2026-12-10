@@ -412,7 +412,7 @@ impl Drive {
         }
     }
     fn emit(&self, location: &LocationRef) -> Result<(), WatchError> {
-        use grapt_api::u3a::{DogfoodEvent, FiniteF64, LiveEvent, SkillsChangedData, WireId};
+        use grapt_api::wire::{DogfoodEvent, FiniteF64, LiveEvent, SkillsChangedData, WireId};
         let id = WireId::<EventId>::parse(format!("evt_{}", self.ids.mint().as_str()))
             .ok_or(WatchError::InvalidEventId)?;
         let created = FiniteF64::try_new(self.clock.now().as_millis() as f64)

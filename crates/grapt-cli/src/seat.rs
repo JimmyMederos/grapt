@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use grapt_api::u3a::{InstructionEntryPutDto, SessionCapabilityPutDto};
+use grapt_api::wire::{InstructionEntryPutDto, SessionCapabilityPutDto};
 use grapt_api::SessionCreateRequestDto;
 use grapt_types::{AgentId, ModelId, ProviderId, Secret, SessionId};
 use serde_json::{json, Value};

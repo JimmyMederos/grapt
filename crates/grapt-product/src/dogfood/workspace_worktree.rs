@@ -1,7 +1,7 @@
 //! Explicit worktree effects at the authenticated, canonical location boundary.
 use std::path::{Component, Path, PathBuf};
 
-use grapt_api::u3a::{
+use grapt_api::wire::{
     ApplicationFuture, BoundedString, InvalidRequestErrorDto, LocationInfoDto,
     ProjectCurrentLocationQueryDto, WorkspaceWorktreeDataDto, WorkspaceWorktreeEffectDto,
     WorkspaceWorktreeRequestDto, WorkspaceWorktreeResponseDto,

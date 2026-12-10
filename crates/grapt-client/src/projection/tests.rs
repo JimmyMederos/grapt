@@ -33,7 +33,7 @@ const SESSION: &str = SES;
 
 #[test]
 fn continuity_attention_is_a_replaced_level_cleared_on_disconnect() {
-    use grapt_api::u3a::{ContinuityAttentionInfo, ContinuityDegradedReason};
+    use grapt_api::wire::{ContinuityAttentionInfo, ContinuityDegradedReason};
     let mut view = SessionView::new(&sid(SESSION));
     let frame = |session: &str, status: serde_json::Value| {
         event(
@@ -64,7 +64,7 @@ fn continuity_attention_is_a_replaced_level_cleared_on_disconnect() {
 
 #[test]
 fn mail_attention_is_independent_scoped_and_invalidated_on_disconnect() {
-    use grapt_api::u3a::{MailAttentionInfo, MailPendingCount};
+    use grapt_api::wire::{MailAttentionInfo, MailPendingCount};
     let mut view = SessionView::new(&sid(SESSION));
     for (raw_session, status) in [
         (
@@ -172,7 +172,7 @@ fn plain(member: EventMember) -> EventEnvelope {
 }
 
 fn delta(member: EventMember, text: &str) -> EventEnvelope {
-    use grapt_api::u3a::{DtoString, SliceDeltaData, WireId};
+    use grapt_api::wire::{DtoString, SliceDeltaData, WireId};
     let message = WireId::parse("msg_live_delta".to_owned())
         .unwrap_or_else(|| panic!("witness assistant message identity must parse"));
     let text = DtoString::try_new(text)

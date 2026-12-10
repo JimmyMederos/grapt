@@ -240,7 +240,7 @@ async fn a_failed_turn_is_published_on_a_freshly_reported_session() {
 
 /// A hub with one subscriber slot that restates `ses_hydrated` as busy.
 fn busy_hub() -> Result<Arc<grapt_api::DogfoodEventHub>, Box<dyn std::error::Error>> {
-    use grapt_api::u3a::{
+    use grapt_api::wire::{
         DogfoodEvent, FiniteF64, LiveEvent, ServerConnectedEvent, SessionStatusData,
         SessionStatusInfo, SseLimitValues, SseLimits, WireId,
     };
@@ -279,7 +279,7 @@ async fn the_observer_restates_before_deciding_waits_for_room_and_stops_idle() -
     drop(held);
     let first = subscribed(&stop, None)?;
     hub.reconcile_because(
-        grapt_api::u3a::ReconcileReason::UnpublishedAdvisoryNotice,
+        grapt_api::wire::ReconcileReason::UnpublishedAdvisoryNotice,
         "fixture",
     );
     // A reconciliation ends the stream; the next subscription restates the

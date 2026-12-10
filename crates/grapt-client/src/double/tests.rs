@@ -88,7 +88,7 @@ fn every_frame_the_double_emits_satisfies_the_frozen_envelope() {
 
 #[test]
 fn the_double_serves_frozen_members_the_engine_has_no_emitter_for() {
-    // The reason this double exists rather than a thin wrapper over U3a.
+    // The reason this double exists rather than a thin wrapper over the wire module.
     let mut double = ContractDouble::new();
     let session = seed(&mut double, "first");
     double.run_turn(&session, "hello", "hi");
@@ -420,7 +420,7 @@ fn a_page_is_cut_exactly_where_the_products_two_anchor_page_bytes_cut_it(
     // the unpadded URL-safe base64 of {"id","order","direction"} on the first
     // and last kept rows. Rows here fill the bound exactly under that framing,
     // so one byte more must move the last row to the next page.
-    let bound = grapt_api::u3a::U3A_PRODUCTION_LIMITS.page_bytes;
+    let bound = grapt_api::wire::WIRE_PRODUCTION_LIMITS.page_bytes;
     let limits = crate::wire::limits()?;
     let row = |index: usize, len: usize| {
         crate::wire::assistant_message(
@@ -436,7 +436,7 @@ fn a_page_is_cut_exactly_where_the_products_two_anchor_page_bytes_cut_it(
     let next = r#"{"id":"msg_000000000000","order":"desc","direction":"next"}"#.len();
     let framing =
         r#"{"data":[],"cursor":{"previous":"","next":""}}"#.len() + base64(previous) + base64(next);
-    let overhead = grapt_api::u3a::encode_page(&row(0, 0)?, limits)?.len();
+    let overhead = grapt_api::wire::encode_page(&row(0, 0)?, limits)?.len();
     let count = 100usize;
     // count rows and their count - 1 commas fill exactly bound - framing.
     let rows_total = bound - framing - (count - 1);

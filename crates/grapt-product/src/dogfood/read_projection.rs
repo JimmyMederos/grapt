@@ -2,7 +2,7 @@
 use super::{
     application_read::ApplicationRead, read_refusal::ReadRefusal, Inbox, ServerApplication,
 };
-use grapt_api::u3a::ApplicationFuture;
+use grapt_api::wire::ApplicationFuture;
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -354,10 +354,10 @@ impl ServerApplication {
         &self,
         session: grapt_types::SessionId,
     ) -> ApplicationFuture<
-        grapt_api::u3a::SessionResponseDto,
-        grapt_api::u3a::SessionLookupApplicationError,
+        grapt_api::wire::SessionResponseDto,
+        grapt_api::wire::SessionLookupApplicationError,
     > {
-        use grapt_api::u3a::SessionLookupApplicationError;
+        use grapt_api::wire::SessionLookupApplicationError;
         self.read_projection(
             move |application| super::session_info::lookup(application, &session),
             |_| SessionLookupApplicationError::Unavailable,

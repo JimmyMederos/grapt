@@ -5,7 +5,7 @@ use super::{
     wire_dto::{bounded_message, decode},
     CatalogProjection,
 };
-use grapt_api::u3a::ProjectCurrentLocationQueryDto;
+use grapt_api::wire::ProjectCurrentLocationQueryDto;
 use grapt_session::inbox::{AdmitOutcome, WakeDisposition};
 use grapt_types::ProjectId;
 use serde_json::json;

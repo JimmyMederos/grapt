@@ -159,7 +159,7 @@ fn agent_picker_keys_leave_the_draft_close_on_escape_and_submit_nothing(
                 id: grapt_client::wire::agent_id(&format!("agt_picker_{i}"))?,
                 name: name.into(),
                 description: None,
-                mode: grapt_api::u3a::AgentInfoDtoMode::Primary,
+                mode: grapt_api::wire::AgentInfoDtoMode::Primary,
                 hidden: false,
                 source: None,
             })
@@ -249,7 +249,7 @@ fn mail_offline_survives_pane_close_typing_and_clears_only_on_readback(
     let mut presenter = Presenter::default();
     terminal.draw(|frame| presenter.render(&mut ui, frame, false))?;
     // This is an input paint on a previously healthy retained canvas.
-    ui.mail_attention = Some(grapt_api::u3a::MailAttentionInfo::Unavailable);
+    ui.mail_attention = Some(grapt_api::wire::MailAttentionInfo::Unavailable);
     ui.mail_recovery
         .advance(ui.mail_attention, std::time::Duration::ZERO);
     ui.mail_recovery
@@ -258,9 +258,9 @@ fn mail_offline_survives_pane_close_typing_and_clears_only_on_readback(
     terminal.draw(|frame| presenter.render(&mut ui, frame, true))?;
     let screen = |terminal: &Terminal<TestBackend>| crate::test_support::screen(terminal);
     assert!(screen(&terminal).contains("offline"));
-    ui.mail_attention = Some(grapt_api::u3a::MailAttentionInfo::Retrying);
+    ui.mail_attention = Some(grapt_api::wire::MailAttentionInfo::Retrying);
     terminal.draw(|frame| presenter.render(&mut ui, frame, true))?;
-    ui.mail_attention = Some(grapt_api::u3a::MailAttentionInfo::RebindRequired);
+    ui.mail_attention = Some(grapt_api::wire::MailAttentionInfo::RebindRequired);
     terminal.draw(|frame| presenter.render(&mut ui, frame, true))?;
     assert!(screen(&terminal).contains("offline"));
     assert!(!screen(&terminal).contains("retrying"));
@@ -284,7 +284,7 @@ fn mail_offline_survives_pane_close_typing_and_clears_only_on_readback(
 #[test]
 fn paused_mail_minute_invalidates_retained_chrome_without_other_input() {
     let mut ui = Ui::new(false);
-    ui.mail_attention = Some(grapt_api::u3a::MailAttentionInfo::Stopped);
+    ui.mail_attention = Some(grapt_api::wire::MailAttentionInfo::Stopped);
     ui.mail_recovery
         .advance(ui.mail_attention, std::time::Duration::ZERO);
     let area = Rect::new(0, 0, 80, 24);

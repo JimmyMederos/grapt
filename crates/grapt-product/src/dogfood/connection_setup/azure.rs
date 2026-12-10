@@ -1,5 +1,5 @@
 //! Secret-free Azure form validation before credential work.
-use grapt_api::u3a::AzureProviderRequestDto;
+use grapt_api::wire::AzureProviderRequestDto;
 use grapt_connections::catalog::KeyProvider;
 
 pub(super) struct Prepared {
@@ -25,7 +25,7 @@ pub(super) fn prepare(
         .map_err(|_| "use an HTTPS Azure resource endpoint or its /openai/v1 API base")?;
     let cli = matches!(
         native.auth.as_present(),
-        Some(grapt_api::u3a::AzureAuthRequestDto::AzureCli)
+        Some(grapt_api::wire::AzureAuthRequestDto::AzureCli)
     );
     if cli {
         grapt_login::azure::validate_endpoint(&base).map_err(|error| error.to_string())?;

@@ -208,9 +208,9 @@ mod tests;
 /// The status-line words for a degraded continuity level; nothing when it is
 /// healthy or unknown.
 fn continuity_label(
-    level: Option<grapt_api::u3a::ContinuityAttentionInfo>,
+    level: Option<grapt_api::wire::ContinuityAttentionInfo>,
 ) -> Option<&'static str> {
-    use grapt_api::u3a::{ContinuityAttentionInfo as Level, ContinuityDegradedReason as Reason};
+    use grapt_api::wire::{ContinuityAttentionInfo as Level, ContinuityDegradedReason as Reason};
     match level? {
         Level::Ok => None,
         // Only putting the capability again clears this one.

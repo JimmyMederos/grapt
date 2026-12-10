@@ -1,7 +1,7 @@
 //! `session.compact` (CODING-QUALITY-01 /compact slice 3): admit a durable
 //! compaction request. It runs in the Session's next input's first Step
 //! (slice 2), so admission neither wakes nor runs anything.
-use grapt_api::u3a::{
+use grapt_api::wire::{
     CompactRequestDto, CompactResponseDto, SessionCompactApplicationError,
     SessionLookupApplicationError, WireId,
 };

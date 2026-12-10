@@ -1,6 +1,6 @@
 //! Isolate metadata hydration failures without changing the indexed page.
 use super::support::decode;
-use grapt_api::u3a::{SessionInfoDto, SessionInfoDtoMetadataStatus as Status};
+use grapt_api::wire::{SessionInfoDto, SessionInfoDtoMetadataStatus as Status};
 use grapt_session::{SessionListItem, SessionStore, SessionStoreError};
 use serde_json::json;
 

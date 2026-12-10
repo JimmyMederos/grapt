@@ -2,7 +2,7 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use grapt_api::u3a::{DogfoodEvent, NativeNoticeRequestDto, SessionPromptApplicationError};
+use grapt_api::wire::{DogfoodEvent, NativeNoticeRequestDto, SessionPromptApplicationError};
 use grapt_session::inbox::{Inbox, InboxGateway, SyntheticAdmitRequest};
 use grapt_store::{OsRandomIds, SystemClock};
 use grapt_types::remote_mail::RemoteMailboxMessageId;

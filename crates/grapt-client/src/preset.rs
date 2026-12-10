@@ -1,6 +1,6 @@
 //! Preset vocabulary and wire data. Effective authority always comes from the server.
 
-pub use grapt_api::u3a::PermissionPresetDto as Preset;
+pub use grapt_api::wire::PermissionPresetDto as Preset;
 
 /// The service's statement of a session's preset: what was selected, if
 /// anything, and what is in effect.

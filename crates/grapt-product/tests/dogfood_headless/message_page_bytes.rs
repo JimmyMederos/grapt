@@ -43,7 +43,7 @@ fn collect(address: SocketAddr, session: &str, limit: usize) -> Vec<serde_json::
             "API01_PAGE_BYTES: status={status}, body_bytes={}",
             bytes.len()
         );
-        assert!(bytes.len() <= grapt_api::u3a::U3A_PRODUCTION_LIMITS.page_bytes);
+        assert!(bytes.len() <= grapt_api::wire::WIRE_PRODUCTION_LIMITS.page_bytes);
         let page: serde_json::Value = serde_json::from_slice(&bytes)
             .unwrap_or_else(|error| panic!("history page JSON: {error}"));
         let data = page["data"]

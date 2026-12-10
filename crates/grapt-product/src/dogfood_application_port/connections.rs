@@ -1,4 +1,4 @@
-use grapt_api::u3a::{
+use grapt_api::wire::{
     ApplicationFuture, IntegrationListResponseDto, InvalidRequestErrorDto, McpAddRequestDto,
     McpApprovalPreviewDto, McpAuthRequestDto, McpAuthResponseDto, McpConfigurationListResponseDto,
     McpConfigurationRequestDto, McpContentRequestDto, McpContentResponseDto,

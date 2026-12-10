@@ -1,7 +1,7 @@
 //! Resolve the authenticated command catalog and apply its view policy.
 use std::path::{Path, PathBuf};
 
-use grapt_api::u3a::{ApplicationFuture, InvalidRequestErrorDto, ProjectCurrentLocationQueryDto};
+use grapt_api::wire::{ApplicationFuture, InvalidRequestErrorDto, ProjectCurrentLocationQueryDto};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 

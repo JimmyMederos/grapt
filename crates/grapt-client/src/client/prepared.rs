@@ -198,7 +198,7 @@ pub enum McpContent {
     /// A pin or unpin, and the service's notice.
     Subscription(String),
     /// A resource or prompt, to submit as the user's prompt.
-    User(grapt_api::u3a::McpUserContentDto),
+    User(grapt_api::wire::McpUserContentDto),
     /// The server's resource catalog, as rows.
     Resources(Vec<String>),
 }

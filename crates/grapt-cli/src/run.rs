@@ -49,7 +49,7 @@ use crate::{
     ApiClient, ApiClientError, BoundedOutput, CursorConvergence, CursorPage, OutputError,
     OutputMode, OutputReceipt, SessionSelector,
 };
-use grapt_api::u3a::SessionMessageInfoDto;
+use grapt_api::wire::SessionMessageInfoDto;
 use grapt_api::SessionMessagesResponseDto;
 
 const MAX_SSE_RECONNECTS: u8 = 8;
@@ -166,7 +166,7 @@ pub struct Runner {
     auto: crate::AutoReply,
     resident: bool,
     title: Option<String>,
-    images: Vec<grapt_api::u3a::PromptInputFileAttachmentDto>,
+    images: Vec<grapt_api::wire::PromptInputFileAttachmentDto>,
     output_schema: Option<std::sync::Arc<grapt_schema::JsonSchema>>,
 }
 impl std::fmt::Debug for Runner {
@@ -201,7 +201,7 @@ impl Runner {
 
     pub fn with_images(
         mut self,
-        images: Vec<grapt_api::u3a::PromptInputFileAttachmentDto>,
+        images: Vec<grapt_api::wire::PromptInputFileAttachmentDto>,
     ) -> Self {
         self.images = images;
         self

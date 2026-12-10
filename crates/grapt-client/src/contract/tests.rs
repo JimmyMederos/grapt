@@ -834,7 +834,7 @@ fn execution_ids_are_declared_on_exactly_the_four_execution_members() {
 #[test]
 fn unserved_members_are_exactly_the_measured_three() {
     // Measured at base 151edd66 against the eleven-member
-    // `dogfood_event_closure!` in `crates/grapt-api/src/u3a/events.rs`. When
+    // `dogfood_event_closure!` in `crates/grapt-api/src/wire/events.rs`. When
     // an emitter lands this reddens, and re-measuring is the point: the client
     // must not carry a stale claim about what the engine serves.
     let unserved: BTreeSet<&'static str> = EventMember::ALL

@@ -9,7 +9,7 @@ use super::super::recent::{
 };
 use super::recent::on_fixture;
 use super::*;
-use grapt_api::u3a::Utf16Text;
+use grapt_api::wire::Utf16Text;
 
 fn entry(seq: u64, user: bool, text: &str) -> ConversationEntry {
     ConversationEntry {

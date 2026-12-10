@@ -1,6 +1,6 @@
 use super::tests::{execution, hub, session};
 use super::{LiveActiveExecutions, SessionStatusEmitter};
-use grapt_api::u3a::{DogfoodEventSubscription, SessionStatusInfo};
+use grapt_api::wire::{DogfoodEventSubscription, SessionStatusInfo};
 use grapt_runtime::step::RetryNotice;
 use grapt_store::{OsRandomIds, SystemClock};
 use std::sync::Arc;
@@ -18,7 +18,7 @@ fn drain(sub: &DogfoodEventSubscription) -> Result<Vec<String>> {
 fn setup() -> Result<(
     Arc<LiveActiveExecutions>,
     Arc<SessionStatusEmitter>,
-    Arc<grapt_api::u3a::DogfoodEventHub>,
+    Arc<grapt_api::wire::DogfoodEventHub>,
 )> {
     let hub = hub();
     let emitter = Arc::new(SessionStatusEmitter::new(

@@ -5,7 +5,7 @@
 //! duplicate and one after it applies once. A service without positions or
 //! without the snapshot is refused as too old, naming the upgrade.
 use super::*;
-use grapt_api::u3a::{decode_page, SessionSnapshotResponseDto};
+use grapt_api::wire::{decode_page, SessionSnapshotResponseDto};
 
 /// What the one live stream has proved about itself.
 #[derive(Debug, Default)]
@@ -276,7 +276,7 @@ impl<C: Connection> Client<C> {
 /// The execution section: a state, its typed error, or neither. Both at once
 /// is a contradiction, refused before any install.
 fn execution(
-    section: &grapt_api::u3a::SessionSnapshotExecutionDto,
+    section: &grapt_api::wire::SessionSnapshotExecutionDto,
     p: u64,
 ) -> Result<super::observation::Observation, ClientError> {
     use super::observation::Observation;

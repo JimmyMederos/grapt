@@ -16,7 +16,7 @@ fn session_state(
     connection: &rusqlite::Connection,
     session: &SessionId,
     expected: Option<&ExecutionId>,
-) -> Result<grapt_api::u3a::SessionStateDto, ReadError> {
+) -> Result<grapt_api::wire::SessionStateDto, ReadError> {
     let snapshot =
         grapt_session::service_state::read(connection, session).map_err(ReadError::Unreadable)?;
     active
@@ -45,7 +45,7 @@ pub(crate) fn fields(
 }
 
 fn error_value(session: &SessionId, error: ReadError) -> Value {
-    use grapt_api::u3a::SessionStateErrorCode as Code;
+    use grapt_api::wire::SessionStateErrorCode as Code;
     let (code, message) = match error {
         ReadError::Unreadable(detail) => {
             crate::server_log::warn(format_args!(

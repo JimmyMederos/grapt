@@ -5,7 +5,7 @@ use super::{
     session_config::{current_via_writer, key_for_revision, sources_with},
     ServerApplication,
 };
-use grapt_api::u3a::ProjectCurrentLocationQueryDto;
+use grapt_api::wire::ProjectCurrentLocationQueryDto;
 use grapt_types::SessionId;
 use std::path::Path;
 

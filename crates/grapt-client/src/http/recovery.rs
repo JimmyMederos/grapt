@@ -56,7 +56,7 @@ impl HttpConnection {
             if subscription {
                 self.bounds
                     .max_frame_bytes
-                    .max(grapt_api::u3a::MAX_POSITIONED_FRAME_BYTES)
+                    .max(grapt_api::wire::MAX_POSITIONED_FRAME_BYTES)
             } else {
                 bound
             },

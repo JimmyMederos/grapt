@@ -2,7 +2,7 @@
 //!
 //! ## The one architectural claim
 //!
-//! This crate observes and drives the product ONLY through the versioned U3a
+//! This crate observes and drives the product ONLY through the versioned wire
 //! DTO/protocol surface. That is ratified law, not a preference:
 //!
 //! > TUI and desktop consume the same DTO/protocol surface even when embedded;

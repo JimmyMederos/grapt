@@ -1,7 +1,7 @@
 //! A side question uses an uncommitted conversation snapshot and ordinary provider I/O.
 use std::sync::Arc;
 
-use grapt_api::u3a::{
+use grapt_api::wire::{
     ApplicationFuture, SessionLookupApplicationError, SideQuestionRequestDto,
     SideQuestionResponseDto,
 };

@@ -2,7 +2,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
-use grapt_api::u3a::{ContinuityAttentionInfo, ContinuityDegradedReason};
+use grapt_api::wire::{ContinuityAttentionInfo, ContinuityDegradedReason};
 
 use grapt_session::instruction::InstructionService;
 use grapt_types::{LocationRef, Secret, SessionId};

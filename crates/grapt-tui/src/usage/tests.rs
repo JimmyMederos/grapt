@@ -13,7 +13,7 @@ type Result = std::result::Result<(), Box<dyn std::error::Error>>;
 #[derive(Debug)]
 struct Peer {
     inner: ContractDouble,
-    rows: Vec<grapt_api::u3a::SessionMessageInfoDto>,
+    rows: Vec<grapt_api::wire::SessionMessageInfoDto>,
     partial: bool,
 }
 impl Peer {
@@ -54,7 +54,7 @@ fn row(
     input: Option<u64>,
     read: Option<u64>,
     calls: bool,
-) -> std::result::Result<grapt_api::u3a::SessionMessageInfoDto, Box<dyn std::error::Error>> {
+) -> std::result::Result<grapt_api::wire::SessionMessageInfoDto, Box<dyn std::error::Error>> {
     let row = grapt_client::wire::assistant_message(
         &format!("msg_{index:012}"),
         &[],
@@ -87,12 +87,12 @@ fn row(
                 "subscription":"unknown"}
         }});
     }
-    Ok(grapt_api::u3a::SessionMessageInfoDto::Assistant(Box::new(
+    Ok(grapt_api::wire::SessionMessageInfoDto::Assistant(Box::new(
         serde_json::from_value(value)?,
     )))
 }
 fn client(
-    rows: Vec<grapt_api::u3a::SessionMessageInfoDto>,
+    rows: Vec<grapt_api::wire::SessionMessageInfoDto>,
     partial: bool,
 ) -> std::result::Result<Client<Peer>, Box<dyn std::error::Error>> {
     let mut client = Client::new(

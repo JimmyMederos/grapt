@@ -1,6 +1,6 @@
 //! Native operator content reads use the same Session selection as MCP controls.
 use super::{connections, decode, invalid, session_catalog, ServerApplication};
-use grapt_api::u3a::{
+use grapt_api::wire::{
     ApplicationFuture, InvalidRequestErrorDto, McpContentRequestDto, McpContentResponseDto,
     McpResourcesResponseDto, ProjectCurrentLocationQueryDto,
 };

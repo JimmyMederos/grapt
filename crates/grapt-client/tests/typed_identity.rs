@@ -331,7 +331,7 @@ fn there_is_exactly_one_route_from_a_typed_identity_to_text() {
 /// out from the compiler's own source of truth instead of from a reviewer.
 fn wire_id_accessors() -> BTreeSet<String> {
     let path = crate_root()
-        .join("../grapt-api/src/u3a/codec.rs")
+        .join("../grapt-api/src/wire/codec.rs")
         .canonicalize()
         .unwrap_or_else(|error| panic!("the WireId producer must be locatable: {error}"));
     let source = strip_line_comments(&read_normalized(&path));

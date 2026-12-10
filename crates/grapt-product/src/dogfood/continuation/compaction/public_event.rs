@@ -7,9 +7,9 @@ pub(super) fn public_ended(
     seq: u64,
     descriptor: &CompactionDescriptor,
     text: &str,
-    recent: &grapt_api::u3a::Utf16Text,
-) -> Result<grapt_api::u3a::DogfoodEvent, CompactionEventError> {
-    use grapt_api::u3a::{
+    recent: &grapt_api::wire::Utf16Text,
+) -> Result<grapt_api::wire::DogfoodEvent, CompactionEventError> {
+    use grapt_api::wire::{
         AggregateIdDto, CompactionEndedData, CompactionReason, DogfoodEvent, DurableEvent,
         DurableEventRef, FiniteF64, WireId,
     };

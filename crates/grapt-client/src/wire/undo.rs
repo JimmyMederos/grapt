@@ -14,12 +14,12 @@ pub struct UndoSelection {
 
 #[derive(Debug)]
 pub struct UndoReceipt {
-    pub status: grapt_api::u3a::SessionUndoStatusDto,
+    pub status: grapt_api::wire::SessionUndoStatusDto,
     pub message: String,
 }
 
 pub fn decode_undo_preview(bytes: &[u8]) -> Result<UndoSelection, WireError> {
-    let dto: grapt_api::u3a::SessionUndoPreviewResponseDto = decode_page(bytes, limits()?)?;
+    let dto: grapt_api::wire::SessionUndoPreviewResponseDto = decode_page(bytes, limits()?)?;
     let data = dto.data().get();
     let number = |value| -> Result<u64, WireError> {
         serde_json::to_value(value)
@@ -77,12 +77,12 @@ pub fn encode_undo(selection: &UndoSelection) -> Result<Vec<u8>, WireError> {
     .map_err(|error| WireError::Codec {
         reason: error.to_string(),
     })?;
-    let _: grapt_api::u3a::SessionUndoRequestDto = decode_request(&bytes, limits()?)?;
+    let _: grapt_api::wire::SessionUndoRequestDto = decode_request(&bytes, limits()?)?;
     Ok(bytes)
 }
 
 pub fn decode_undone(bytes: &[u8], selection: &UndoSelection) -> Result<UndoReceipt, WireError> {
-    let dto: grapt_api::u3a::SessionUndoResponseDto = decode_page(bytes, limits()?)?;
+    let dto: grapt_api::wire::SessionUndoResponseDto = decode_page(bytes, limits()?)?;
     let data = dto.data().get();
     if data.session_id().get() != &selection.session
         || data.input_id().get() != &selection.input
@@ -101,6 +101,6 @@ pub fn decode_undone(bytes: &[u8], selection: &UndoSelection) -> Result<UndoRece
 
 /// Native refusals name why the reviewed restore could not proceed.
 pub fn decode_undo_conflict_message(bytes: &[u8]) -> Result<String, WireError> {
-    let dto: grapt_api::u3a::ConflictErrorDto = decode_page(bytes, limits()?)?;
+    let dto: grapt_api::wire::ConflictErrorDto = decode_page(bytes, limits()?)?;
     Ok(dto.message().get().as_str().to_owned())
 }

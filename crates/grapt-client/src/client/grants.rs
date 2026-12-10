@@ -1,7 +1,7 @@
 //! The inventory is a projection of the authenticated service, never authority.
 use super::prepared::{Accepted, Done, PreparedCall, Revoke, Route, SelectionStamp, Step};
 use super::*;
-use grapt_api::u3a::{
+use grapt_api::wire::{
     SandboxGrantDto, SandboxGrantListResponseDto, SandboxGrantRevokeResponseDto,
     SandboxGrantRevokeStateDto,
 };

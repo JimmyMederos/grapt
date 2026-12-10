@@ -230,7 +230,7 @@ mod tests {
     #[test]
     fn every_global_reconcile_offers_one_structured_line_with_its_fixed_reason(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        use grapt_api::u3a::{ServerConnectedEvent, WireId};
+        use grapt_api::wire::{ServerConnectedEvent, WireId};
         use grapt_api::{ReconcileReason, SseLimits};
         let (send, receive) = sync_channel(6);
         let recorder = Recorder::spawn(SCHEMA, 6, move |line| {

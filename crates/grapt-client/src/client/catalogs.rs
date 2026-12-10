@@ -43,7 +43,7 @@ impl<C: Connection> Client<C> {
         self.catalog_refresh.hidden_agents = agents
             .iter()
             .filter(|agent| {
-                agent.hidden || agent.mode == grapt_api::u3a::AgentInfoDtoMode::Subagent
+                agent.hidden || agent.mode == grapt_api::wire::AgentInfoDtoMode::Subagent
             })
             .take(self.bounds.max_catalog_rows)
             .map(|agent| agent.id.clone())
@@ -51,7 +51,7 @@ impl<C: Connection> Client<C> {
         let visible = agents
             .into_iter()
             .filter(|agent| {
-                !agent.hidden && agent.mode != grapt_api::u3a::AgentInfoDtoMode::Subagent
+                !agent.hidden && agent.mode != grapt_api::wire::AgentInfoDtoMode::Subagent
             })
             .collect();
         self.agents = self.keep_catalog(visible, self.bounds.max_catalog_rows);
@@ -232,7 +232,7 @@ impl<C: Connection> Client<C> {
                     self.mcp_watches.clear();
                 }
                 if read.operation == Operation::McpInspect {
-                    let dto: grapt_api::u3a::McpInspectionResponseDto =
+                    let dto: grapt_api::wire::McpInspectionResponseDto =
                         serde_json::from_slice(&bytes)
                             .map_err(|error| ClientError::Mcp(error.to_string()))?;
                     if let Some(rows) = dto.subscriptions().as_present() {

@@ -132,7 +132,7 @@ fn run_with_platform(
         crate::dogfood::provider_endpoint::provider_endpoint().map_err(ProductRefusal::Compose)?,
         endpoint::provider_limits(service_root, &config)?,
         config.close_grace_ms.map_or(
-            grapt_api::u3a::DEFAULT_CLOSE_GRACE,
+            grapt_api::wire::DEFAULT_CLOSE_GRACE,
             std::time::Duration::from_millis,
         ),
         host_mode,

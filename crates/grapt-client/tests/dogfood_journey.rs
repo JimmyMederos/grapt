@@ -13,7 +13,7 @@
 //! Basic credential, and drives the essential journey through the ORDINARY
 //! `Client` — the same `Client` every double-backed witness in this crate
 //! drives. Nothing here is a shim: if the client and the real server disagreed
-//! about a single byte of the U3a surface, this file is where it surfaces.
+//! about a single byte of the wire surface, this file is where it surfaces.
 //!
 //! # Why the client crate can prepare a service root at all
 //!

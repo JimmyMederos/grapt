@@ -299,7 +299,7 @@ fn fresh_profile_connects_and_replaces_keys_without_restarting_or_losing_a_sessi
     assert!(!refusal.to_string().contains("fixture-invalid"));
     assert_eq!(
         refusal,
-        json!({"_tag":"InvalidRequestError","kind":grapt_api::u3a::INTEGRATION_KEY_REJECTED_KIND,"message":"the provider rejected this key"})
+        json!({"_tag":"InvalidRequestError","kind":grapt_api::wire::INTEGRATION_KEY_REJECTED_KIND,"message":"the provider rejected this key"})
     );
     assert_eq!(
         grapt_connections::store::Store::read_snapshot(&profile)?,
@@ -374,7 +374,7 @@ fn assert_connect_catalog_and_command_refusals(client: &Client) -> TestResult {
             .as_array()
             .and_then(|rows| rows.iter().find(|row| row["id"] == id))
             .ok_or("compatible provider is missing from Connect")?;
-        let _: grapt_api::u3a::IntegrationInfoDto = serde_json::from_value(row.clone())?;
+        let _: grapt_api::wire::IntegrationInfoDto = serde_json::from_value(row.clone())?;
         let methods = row["methods"].as_array().ok_or("Connect methods missing")?;
         assert!(methods.iter().any(|method| method["type"] == "key"), "{id}");
         assert!(
@@ -470,7 +470,7 @@ fn assert_uninstalled_key_refusals(
     assert_eq!(status, 400);
     assert_eq!(
         refusal,
-        json!({"_tag":"InvalidRequestError","kind":grapt_api::u3a::INTEGRATION_KEY_REJECTED_KIND,"message":"the provider rejected this key"})
+        json!({"_tag":"InvalidRequestError","kind":grapt_api::wire::INTEGRATION_KEY_REJECTED_KIND,"message":"the provider rejected this key"})
     );
     assert_eq!(fs::read(profile.join("connections.json"))?, original);
     Ok(())

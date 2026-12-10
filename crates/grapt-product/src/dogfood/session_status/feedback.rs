@@ -1,6 +1,6 @@
 //! Read-only backoff feedback tied to the active execution identity.
 use super::LiveActiveExecutions;
-use grapt_api::u3a::SessionStatusInfo;
+use grapt_api::wire::SessionStatusInfo;
 use grapt_runtime::step::RetryNotice;
 use grapt_types::{ExecutionId, ProviderId, SessionId};
 use std::sync::Arc;

@@ -1053,7 +1053,7 @@ fn shell_route_returns_an_empty_scoped_list_without_shell_tables() {
     let mut query = url::form_urlencoded::Serializer::new(String::new());
     query.append_pair("location[directory]", &directory);
     let page = restart_request(&ready, "GET", &format!("/api/shell?{}", query.finish()), "");
-    let _: grapt_api::u3a::ShellListResponseDto = serde_json::from_value(page.clone())
+    let _: grapt_api::wire::ShellListResponseDto = serde_json::from_value(page.clone())
         .unwrap_or_else(|error| panic!("shell wire response: {error}"));
     assert_eq!(page["location"]["directory"], directory);
     assert_eq!(page["data"], serde_json::json!([]));

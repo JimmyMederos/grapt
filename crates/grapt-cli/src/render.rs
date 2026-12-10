@@ -8,7 +8,7 @@
 use std::collections::BTreeSet;
 use std::io::Write;
 
-use grapt_api::u3a::{SessionMessageAssistantDtoContentItem, SessionMessageInfoDto};
+use grapt_api::wire::{SessionMessageAssistantDtoContentItem, SessionMessageInfoDto};
 
 use crate::{BoundedOutput, OutputError};
 
@@ -194,7 +194,7 @@ pub(crate) fn admission(rows: &[SessionMessageInfoDto], admitted: &str) -> Optio
 /// Read the newest assistant message only. Tool and reasoning blocks never
 /// enter the JSON document.
 pub(crate) fn final_answer(run: &[SessionMessageInfoDto]) -> Option<String> {
-    use grapt_api::u3a::SessionMessageAssistantDtoFinish as Finish;
+    use grapt_api::wire::SessionMessageAssistantDtoFinish as Finish;
     let answer = run.iter().find_map(|row| match row {
         SessionMessageInfoDto::Assistant(assistant) => Some(assistant),
         _ => None,

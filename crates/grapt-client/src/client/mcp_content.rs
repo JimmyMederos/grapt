@@ -5,7 +5,7 @@ use super::prepared::{
 };
 use super::*;
 use crate::wire::Spelled;
-use grapt_api::u3a::{McpContentRequestDto, McpContentResponseDto};
+use grapt_api::wire::{McpContentRequestDto, McpContentResponseDto};
 
 struct Server<'a>(&'a str);
 impl Spelled for Server<'_> {

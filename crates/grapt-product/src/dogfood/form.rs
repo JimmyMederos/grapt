@@ -5,7 +5,7 @@
 //! ONE form is, what it ended up as, and how it settles — so they read through
 //! the settled-inclusive by-id read and write through the form service.
 
-use grapt_api::u3a::{
+use grapt_api::wire::{
     FormCancelApplicationError, FormCreateApplicationError, FormLookupApplicationError,
     FormReplyApplicationError, NoContent, SessionLookupApplicationError, UnknownErrorDto,
 };
@@ -26,7 +26,7 @@ use super::ServerApplication;
 #[path = "form_tests.rs"]
 mod tests;
 
-pub(crate) fn form_missing(id: &FormId) -> grapt_api::u3a::FormNotFoundErrorDto {
+pub(crate) fn form_missing(id: &FormId) -> grapt_api::wire::FormNotFoundErrorDto {
     static_dto(json!({
         "_tag": "FormNotFoundError",
         "id": id.as_str(),
@@ -34,7 +34,7 @@ pub(crate) fn form_missing(id: &FormId) -> grapt_api::u3a::FormNotFoundErrorDto 
     }))
 }
 
-pub(crate) fn form_settled(id: &FormId) -> grapt_api::u3a::FormAlreadySettledErrorDto {
+pub(crate) fn form_settled(id: &FormId) -> grapt_api::wire::FormAlreadySettledErrorDto {
     static_dto(json!({
         "_tag": "FormAlreadySettledError",
         "id": id.as_str(),
@@ -45,7 +45,7 @@ pub(crate) fn form_settled(id: &FormId) -> grapt_api::u3a::FormAlreadySettledErr
 pub(crate) fn form_invalid_answer(
     id: &FormId,
     message: &str,
-) -> grapt_api::u3a::FormInvalidAnswerErrorDto {
+) -> grapt_api::wire::FormInvalidAnswerErrorDto {
     static_dto(json!({
         "_tag": "FormInvalidAnswerError",
         "id": id.as_str(),
@@ -90,7 +90,7 @@ fn read<T: Send + 'static>(
 pub(crate) fn list(
     application: &ServerApplication,
     session: SessionId,
-) -> ApplicationFuture<grapt_api::u3a::SessionFormListResponseDto, SessionLookupApplicationError> {
+) -> ApplicationFuture<grapt_api::wire::SessionFormListResponseDto, SessionLookupApplicationError> {
     application.read_projection(
         move |read| {
             context::require_readable_session(read, &session)?;
@@ -124,7 +124,7 @@ pub(crate) fn get(
     application: &ServerApplication,
     session: SessionId,
     id: FormId,
-) -> ApplicationFuture<grapt_api::u3a::FormResponseDto, FormLookupApplicationError> {
+) -> ApplicationFuture<grapt_api::wire::FormResponseDto, FormLookupApplicationError> {
     read(application, session, id, |record, id| {
         if matches!(record.state, FormState::Answered(_) | FormState::Cancelled) {
             return Err(FormLookupApplicationError::FormNotFound(form_missing(id)));
@@ -139,7 +139,7 @@ pub(crate) fn state(
     application: &ServerApplication,
     session: SessionId,
     id: FormId,
-) -> ApplicationFuture<grapt_api::u3a::FormStateResponseDto, FormLookupApplicationError> {
+) -> ApplicationFuture<grapt_api::wire::FormStateResponseDto, FormLookupApplicationError> {
     read(application, session, id, |record, _| {
         state_response(&record.state)
     })
@@ -188,8 +188,8 @@ pub(crate) fn settlement_unconfirmed() -> UnknownErrorDto {
 
 pub(crate) fn state_response(
     state: &FormState,
-) -> Result<grapt_api::u3a::FormStateResponseDto, FormLookupApplicationError> {
-    use grapt_api::u3a::*;
+) -> Result<grapt_api::wire::FormStateResponseDto, FormLookupApplicationError> {
+    use grapt_api::wire::*;
     use grapt_schema::Required;
     let state = match state {
         FormState::Pending => FormStateDto::Pending(Box::new(FormStatePendingDto::new(
@@ -223,8 +223,8 @@ pub(crate) fn state_response(
 pub(crate) fn create_and_notify(
     application: &ServerApplication,
     session: SessionId,
-    request: grapt_api::u3a::FormCreateRequestDto,
-) -> ApplicationFuture<grapt_api::u3a::FormResponseDto, FormCreateApplicationError> {
+    request: grapt_api::wire::FormCreateRequestDto,
+) -> ApplicationFuture<grapt_api::wire::FormResponseDto, FormCreateApplicationError> {
     let wake = application
         .wake_slots
         .reserve(&session)
@@ -255,8 +255,8 @@ pub(crate) fn create_and_notify(
 pub(crate) fn create(
     application: &ServerApplication,
     session: SessionId,
-    request: grapt_api::u3a::FormCreateRequestDto,
-) -> Result<grapt_api::u3a::FormResponseDto, FormCreateApplicationError> {
+    request: grapt_api::wire::FormCreateRequestDto,
+) -> Result<grapt_api::wire::FormResponseDto, FormCreateApplicationError> {
     context::require_session(application, &session).map_err(|error| {
         match session_lookup(error) {
             FormLookupApplicationError::SessionNotFound(value) => {
@@ -367,7 +367,7 @@ pub(crate) fn reply(
     application: &ServerApplication,
     session: SessionId,
     id: FormId,
-    request: grapt_api::u3a::FormReplyRequestDto,
+    request: grapt_api::wire::FormReplyRequestDto,
 ) -> Result<NoContent, FormReplyApplicationError> {
     let value = serde_json::to_value(request)
         .map_err(|error| FormReplyApplicationError::InvalidRequest(invalid(error)))?;

@@ -14,7 +14,7 @@ use super::super::recent::{
 };
 use super::super::retained::{Selection, MAX_SUMMARY_BYTES, RETENTION_POLICY};
 use super::*;
-use grapt_api::u3a::Utf16Text;
+use grapt_api::wire::Utf16Text;
 use grapt_types::{
     CompactionDescriptor, CompactionDescriptorParts, CompactionId, CompactionSummary,
     CompactionTrigger, ContextEpoch, ContextWindowId, NextRequestRef, RetainedHistory,
@@ -889,7 +889,7 @@ fn a_promoted_input_crossing_of_the_request_bound_projects() -> Result<(), Strin
     const INPUT_BYTES: usize = 64_528;
     const INPUTS: usize = MAX_CONTEXT_BYTES / INPUT_BYTES + 1;
     const _: () = assert!(INPUTS * INPUT_BYTES > MAX_CONTEXT_BYTES);
-    const _: () = assert!(INPUT_BYTES <= grapt_api::u3a::limits::MAX_PROMPT_TEXT_BYTES);
+    const _: () = assert!(INPUT_BYTES <= grapt_api::wire::limits::MAX_PROMPT_TEXT_BYTES);
     let inputs = INPUTS;
     let crossing = Fixture::new("srp-crossing")?;
     {

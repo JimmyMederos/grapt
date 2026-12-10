@@ -413,7 +413,7 @@ impl<C: Connection> Client<C> {
     ) -> Result<Option<(bool, Outcome)>, ClientError> {
         if envelope.member == Some(crate::contract::EventMember::ToolProgress) {
             if let Ok(data) =
-                serde_json::from_value::<grapt_api::u3a::ToolProgressData>(envelope.data.clone())
+                serde_json::from_value::<grapt_api::wire::ToolProgressData>(envelope.data.clone())
             {
                 if data
                     .metadata()
@@ -579,7 +579,7 @@ impl<C: Connection> Client<C> {
                     outcome = Outcome::Reads;
                 }
                 if envelope.kind_raw == "session.input.promoted" {
-                    let input: grapt_api::u3a::InputPromotedData =
+                    let input: grapt_api::wire::InputPromotedData =
                         serde_json::from_value(envelope.data.clone()).map_err(|error| {
                             crate::wire::WireError::Codec {
                                 reason: error.to_string(),

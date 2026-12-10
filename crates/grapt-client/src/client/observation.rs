@@ -10,7 +10,7 @@
 //! picker's activity) is derived from that pair alone.
 use super::*;
 use crate::contract::EventMember;
-use grapt_api::u3a::{SessionStateDto, SessionStateKind as Kind, SessionStateReason as Reason};
+use grapt_api::wire::{SessionStateDto, SessionStateKind as Kind, SessionStateReason as Reason};
 
 /// One typed observation of a session's execution state.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,7 +21,7 @@ pub enum Observation {
         reason: Option<Reason>,
     },
     /// The service could not read the state (its typed error code).
-    Unreadable(grapt_api::u3a::SessionStateErrorCode),
+    Unreadable(grapt_api::wire::SessionStateErrorCode),
     Absent,
 }
 
@@ -118,7 +118,7 @@ impl<C: Connection> Client<C> {
                 Admission::Handled(false).or_ordinary(self.observations.contains_key(&session))
             );
         };
-        let state: SessionStateDto = grapt_api::u3a::decode_page(
+        let state: SessionStateDto = grapt_api::wire::decode_page(
             &serde_json::to_vec(state).map_err(|_| projection_error())?,
             crate::wire::limits()?,
         )

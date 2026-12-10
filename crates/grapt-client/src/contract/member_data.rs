@@ -8,7 +8,7 @@ use serde_json::{Map, Value};
 /// Every member-specific check `member`'s payload must pass, in order.
 pub(super) fn check(member: EventMember, data: &Value) -> Result<(), ContractError> {
     if member == EventMember::ToolProgress {
-        serde_json::from_value::<grapt_api::u3a::ToolProgressData>(data.clone())
+        serde_json::from_value::<grapt_api::wire::ToolProgressData>(data.clone())
             .map_err(|_| ContractError::ToolProgressMalformed)?;
     }
     if member == EventMember::SessionStatus {
@@ -26,7 +26,7 @@ pub(super) fn check(member: EventMember, data: &Value) -> Result<(), ContractErr
             table,
             ContractError::ContinuityAttentionMalformed,
             |status| {
-                serde_json::from_value::<grapt_api::u3a::ContinuityAttentionInfo>(status).is_ok()
+                serde_json::from_value::<grapt_api::wire::ContinuityAttentionInfo>(status).is_ok()
             },
         )?;
     }
@@ -48,7 +48,7 @@ fn session_status(data: &Value) -> Result<(), ContractError> {
     // projection fold mutate whichever view it was applied to. The same wire
     // helper the generic path uses refuses them here, where the member names them.
     session_and_status(table, ContractError::SessionStatusMalformed, |status| {
-        serde_json::from_value::<grapt_api::u3a::SessionStatusInfo>(status).is_ok()
+        serde_json::from_value::<grapt_api::wire::SessionStatusInfo>(status).is_ok()
     })
 }
 
@@ -64,7 +64,7 @@ fn mail_attention(data: &Value) -> Result<(), ContractError> {
         return Err(ContractError::MailAttentionMalformed);
     }
     session_and_status(table, ContractError::MailAttentionMalformed, |status| {
-        serde_json::from_value::<grapt_api::u3a::MailAttentionInfo>(status).is_ok()
+        serde_json::from_value::<grapt_api::wire::MailAttentionInfo>(status).is_ok()
     })
 }
 

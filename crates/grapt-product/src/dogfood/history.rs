@@ -2,7 +2,7 @@ use super::application_read::ApplicationRead;
 use super::history_coordinates::{Cursor, Direction, Order};
 use base64::engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD};
 use base64::Engine;
-use grapt_api::u3a::{
+use grapt_api::wire::{
     MessageListQueryDto, SessionMessagesApplicationError, SessionMessagesResponseDto, WireId,
 };
 use grapt_types::{MessageId, SessionId};
@@ -420,7 +420,7 @@ fn failure_message(
     if let Some(kind) = grapt_types::money::UsdBudgetFailureKind::from_failure_name(&failure.name) {
         metadata["budgetOutcome"] = json!({"kind": kind.wire_name(), "message": message});
     }
-    let message: grapt_api::u3a::SessionMessageSystemDto = super::decode(json!({
+    let message: grapt_api::wire::SessionMessageSystemDto = super::decode(json!({
         "type": "system",
         "id": id,
         "metadata": metadata,
@@ -438,7 +438,7 @@ fn failure_message(
 /// system row carrying the durable coordinate, never as the user's or the
 /// model's words, and its metadata marks it as an unreadable item.
 fn unreadable_message_row(id: &str, seq: u64) -> Result<String, String> {
-    let message: grapt_api::u3a::SessionMessageSystemDto = super::decode(json!({
+    let message: grapt_api::wire::SessionMessageSystemDto = super::decode(json!({
         "type": "system",
         "id": id,
         "metadata": {"unreadableMessage": true, "seq": seq},
@@ -452,7 +452,7 @@ pub(crate) fn messages_get(
     application: &ApplicationRead<'_, '_>,
     session: &SessionId,
     query: MessageListQueryDto,
-    view: grapt_api::u3a::MessageListView,
+    view: grapt_api::wire::MessageListView,
 ) -> Result<SessionMessagesResponseDto, SessionMessagesApplicationError> {
     let page = MessagePage::parse(query)?;
     let result = History::from_read(*application)
@@ -474,9 +474,11 @@ pub(crate) fn message_get(
     application: &ApplicationRead<'_, '_>,
     session: &SessionId,
     message: &MessageId,
-) -> Result<grapt_api::u3a::SessionMessageResponseDto, grapt_api::u3a::SessionMessageApplicationError>
-{
-    use grapt_api::u3a::{SessionLookupApplicationError, SessionMessageApplicationError as Error};
+) -> Result<
+    grapt_api::wire::SessionMessageResponseDto,
+    grapt_api::wire::SessionMessageApplicationError,
+> {
+    use grapt_api::wire::{SessionLookupApplicationError, SessionMessageApplicationError as Error};
     super::context::require_readable_session(application, session).map_err(
         |error| match error {
             SessionLookupApplicationError::InvalidRequest(error) => Error::InvalidRequest(error),
@@ -489,13 +491,13 @@ pub(crate) fn message_get(
         .map_err(|error| Error::Unknown(super::unknown(error)))?
     {
         Some(raw) => {
-            let value: grapt_api::u3a::SessionMessageResponseDto = serde_json::from_str(&raw)
+            let value: grapt_api::wire::SessionMessageResponseDto = serde_json::from_str(&raw)
                 .map_err(|error| Error::Unknown(super::unknown(error)))?;
-            let limits = grapt_api::u3a::U3aLimits::production()
+            let limits = grapt_api::wire::WireLimits::production()
                 .map_err(|error| Error::Unknown(super::unknown(error)))?;
-            match grapt_api::u3a::encode_page(&value, limits) {
+            match grapt_api::wire::encode_page(&value, limits) {
                 Ok(_) => Ok(value),
-                Err(grapt_api::u3a::DtoCodecError::PageBytes) => {
+                Err(grapt_api::wire::DtoCodecError::PageBytes) => {
                     Err(Error::Unknown(super::unknown(format!(
                         "History row {message} exceeds the {}-byte encoded page bound",
                         limits.receipt().page_bytes
@@ -532,7 +534,7 @@ impl<'a, 's> History<'a, 's> {
         &self,
         session: &SessionId,
         page: &MessagePage,
-        view: grapt_api::u3a::MessageListView,
+        view: grapt_api::wire::MessageListView,
     ) -> Result<String, PageRefusal> {
         self.history_page(session, page, view, |page, rows, render| {
             page.render(rows, render)
@@ -545,11 +547,11 @@ impl<'a, 's> History<'a, 's> {
         &self,
         session: &SessionId,
         page: &MessagePage,
-        view: grapt_api::u3a::MessageListView,
+        view: grapt_api::wire::MessageListView,
     ) -> Result<
         (
-            Vec<grapt_api::u3a::SessionMessageInfoDto>,
-            grapt_api::u3a::SessionMessagesResponseDtoCursor,
+            Vec<grapt_api::wire::SessionMessageInfoDto>,
+            grapt_api::wire::SessionMessagesResponseDtoCursor,
         ),
         PageRefusal,
     > {
@@ -563,7 +565,7 @@ impl<'a, 's> History<'a, 's> {
         &self,
         session: &SessionId,
         page: &MessagePage,
-        view: grapt_api::u3a::MessageListView,
+        view: grapt_api::wire::MessageListView,
         finish: impl FnOnce(
             &MessagePage,
             &[IndexedRow],
@@ -586,7 +588,7 @@ impl<'a, 's> History<'a, 's> {
             &mut Vec::new(),
         )?;
         let mut renderer = self.row_renderer(session);
-        renderer.cache_diagnostics = view == grapt_api::u3a::MessageListView::LiveCache;
+        renderer.cache_diagnostics = view == grapt_api::wire::MessageListView::LiveCache;
         let mut recent = RowRenderer::page_recent(&rows);
         // Each unreadable owned item is reported on the row whose durable range
         // contains it, as data in that row's metadata. Nothing rewrites a user's
@@ -795,7 +797,7 @@ mod tests {
                 |rows| rows.iter().map(ready).collect(),
             )
             .map_err(|error| format!("{error:?}"))?;
-        let decoded = serde_json::from_str::<grapt_api::u3a::SessionMessagesResponseDto>(&raw)
+        let decoded = serde_json::from_str::<grapt_api::wire::SessionMessagesResponseDto>(&raw)
             .map_err(|error| format!("failure history rejected by public DTO: {error}"))?;
         let output = serde_json::to_value(decoded).map_err(|error| error.to_string())?;
         assert_eq!(output["data"][0]["id"], "msg_failure_wire");
@@ -804,7 +806,7 @@ mod tests {
         assert_eq!(output["data"][0]["time"]["created"], 123.0);
         let reordered: Value = serde_json::from_str(&row).map_err(|error| error.to_string())?;
         assert!(
-            serde_json::from_str::<grapt_api::u3a::SessionMessageInfoDto>(&reordered.to_string())
+            serde_json::from_str::<grapt_api::wire::SessionMessageInfoDto>(&reordered.to_string())
                 .is_err(),
             "public tag-first decoder guard was not reached"
         );

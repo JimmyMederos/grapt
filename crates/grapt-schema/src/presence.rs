@@ -295,7 +295,7 @@ mod sealed {
 ///
 /// Frozen-contract-proven exact Rust-owned field carriers; no blanket marker.
 pub mod tri_state_ledger {
-    macro_rules! u3a_rows {
+    macro_rules! wire_rows {
         ($( $marker:ident => $row:literal ),+ $(,)?) => {
             $(
                 #[doc = concat!("Evidence marker for `", $row, "`.")]
@@ -309,63 +309,63 @@ pub mod tri_state_ledger {
                 }
             )+
 
-            /// Exact frozen-contract inventory consumed by U3a-A1.
+            /// Exact frozen-contract inventory consumed by the wire contract.
             ///
             /// The compatibility contract requires one unique row per proven
             /// tri-state carrier; this is not an empirical runtime census.
-            pub const U3A_OPTIONAL_NULLABLE_LEDGER: &[&str] = &[$($row),+];
+            pub const WIRE_OPTIONAL_NULLABLE_LEDGER: &[&str] = &[$($row),+];
         };
     }
 
-    u3a_rows! {
-        U3aConflictErrorResource => "schema:ConflictError.resource",
-        U3aInvalidRequestErrorKind => "schema:InvalidRequestError.kind",
-        U3aInvalidRequestErrorField => "schema:InvalidRequestError.field",
-        U3aInvalidRequestError1Kind => "schema:InvalidRequestError1.kind",
-        U3aInvalidRequestError1Field => "schema:InvalidRequestError1.field",
-        U3aServiceUnavailableErrorService => "schema:ServiceUnavailableError.service",
-        U3aSessionActiveExecutionId => "schema:SessionActive.executionID",
-        U3aSessionMessagesCursorPrevious => "schema:SessionMessagesResponse.cursor.previous",
-        U3aSessionMessagesCursorNext => "schema:SessionMessagesResponse.cursor.next",
-        U3aSessionsCursorPrevious => "schema:SessionsResponse.cursor.previous",
-        U3aSessionsCursorNext => "schema:SessionsResponse.cursor.next",
-        U3aToolFileContentName => "schema:Tool.FileContent.name",
-        U3aUnknownErrorRef => "schema:UnknownError.ref",
-        U3aProjectCurrentLocation => "operation:GET /api/project/current.query.location",
-        U3aProjectCurrentLocationDirectory => "operation:GET /api/project/current.query.location.directory",
-        U3aProjectCurrentLocationWorkspace => "operation:GET /api/project/current.query.location.workspace",
-        U3aProviderLocation => "operation:GET /api/provider.query.location",
-        U3aProviderLocationDirectory => "operation:GET /api/provider.query.location.directory",
-        U3aProviderLocationWorkspace => "operation:GET /api/provider.query.location.workspace",
-        U3aModelLocation => "operation:GET /api/model.query.location",
-        U3aModelLocationDirectory => "operation:GET /api/model.query.location.directory",
-        U3aModelLocationWorkspace => "operation:GET /api/model.query.location.workspace",
-        U3aModelDefaultLocation => "operation:GET /api/model/default.query.location",
-        U3aModelDefaultLocationDirectory => "operation:GET /api/model/default.query.location.directory",
-        U3aModelDefaultLocationWorkspace => "operation:GET /api/model/default.query.location.workspace",
-        U3aAgentLocation => "operation:GET /api/agent.query.location",
-        U3aAgentLocationDirectory => "operation:GET /api/agent.query.location.directory",
-        U3aAgentLocationWorkspace => "operation:GET /api/agent.query.location.workspace",
-        U3aSessionListWorkspace => "operation:GET /api/session.query.workspace",
-        U3aSessionListLimit => "operation:GET /api/session.query.limit",
-        U3aSessionListOrder => "operation:GET /api/session.query.order",
-        U3aSessionListSearch => "operation:GET /api/session.query.search",
-        U3aSessionListParentId => "operation:GET /api/session.query.parentID",
-        U3aSessionListDirectory => "operation:GET /api/session.query.directory",
-        U3aSessionListProject => "operation:GET /api/session.query.project",
-        U3aSessionListSubpath => "operation:GET /api/session.query.subpath",
-        U3aSessionListCursor => "operation:GET /api/session.query.cursor",
-        U3aMessageListLimit => "operation:GET /api/session/{sessionID}/message.query.limit",
-        U3aMessageListOrder => "operation:GET /api/session/{sessionID}/message.query.order",
-        U3aMessageListCursor => "operation:GET /api/session/{sessionID}/message.query.cursor",
-        U3aSessionCreateId => "operation:POST /api/session.body.id",
-        U3aSessionCreateAgent => "operation:POST /api/session.body.agent",
-        U3aSessionCreateModel => "operation:POST /api/session.body.model",
-        U3aSessionCreateLocation => "operation:POST /api/session.body.location",
-        U3aPromptId => "operation:POST /api/session/{sessionID}/prompt.body.id",
-        U3aPromptDelivery => "operation:POST /api/session/{sessionID}/prompt.body.delivery",
-        U3aPromptResume => "operation:POST /api/session/{sessionID}/prompt.body.resume",
-        U3aInterruptExecutionId => "operation:POST /api/session/{sessionID}/interrupt.body.executionID",
+    wire_rows! {
+        WireConflictErrorResource => "schema:ConflictError.resource",
+        WireInvalidRequestErrorKind => "schema:InvalidRequestError.kind",
+        WireInvalidRequestErrorField => "schema:InvalidRequestError.field",
+        WireInvalidRequestError1Kind => "schema:InvalidRequestError1.kind",
+        WireInvalidRequestError1Field => "schema:InvalidRequestError1.field",
+        WireServiceUnavailableErrorService => "schema:ServiceUnavailableError.service",
+        WireSessionActiveExecutionId => "schema:SessionActive.executionID",
+        WireSessionMessagesCursorPrevious => "schema:SessionMessagesResponse.cursor.previous",
+        WireSessionMessagesCursorNext => "schema:SessionMessagesResponse.cursor.next",
+        WireSessionsCursorPrevious => "schema:SessionsResponse.cursor.previous",
+        WireSessionsCursorNext => "schema:SessionsResponse.cursor.next",
+        WireToolFileContentName => "schema:Tool.FileContent.name",
+        WireUnknownErrorRef => "schema:UnknownError.ref",
+        WireProjectCurrentLocation => "operation:GET /api/project/current.query.location",
+        WireProjectCurrentLocationDirectory => "operation:GET /api/project/current.query.location.directory",
+        WireProjectCurrentLocationWorkspace => "operation:GET /api/project/current.query.location.workspace",
+        WireProviderLocation => "operation:GET /api/provider.query.location",
+        WireProviderLocationDirectory => "operation:GET /api/provider.query.location.directory",
+        WireProviderLocationWorkspace => "operation:GET /api/provider.query.location.workspace",
+        WireModelLocation => "operation:GET /api/model.query.location",
+        WireModelLocationDirectory => "operation:GET /api/model.query.location.directory",
+        WireModelLocationWorkspace => "operation:GET /api/model.query.location.workspace",
+        WireModelDefaultLocation => "operation:GET /api/model/default.query.location",
+        WireModelDefaultLocationDirectory => "operation:GET /api/model/default.query.location.directory",
+        WireModelDefaultLocationWorkspace => "operation:GET /api/model/default.query.location.workspace",
+        WireAgentLocation => "operation:GET /api/agent.query.location",
+        WireAgentLocationDirectory => "operation:GET /api/agent.query.location.directory",
+        WireAgentLocationWorkspace => "operation:GET /api/agent.query.location.workspace",
+        WireSessionListWorkspace => "operation:GET /api/session.query.workspace",
+        WireSessionListLimit => "operation:GET /api/session.query.limit",
+        WireSessionListOrder => "operation:GET /api/session.query.order",
+        WireSessionListSearch => "operation:GET /api/session.query.search",
+        WireSessionListParentId => "operation:GET /api/session.query.parentID",
+        WireSessionListDirectory => "operation:GET /api/session.query.directory",
+        WireSessionListProject => "operation:GET /api/session.query.project",
+        WireSessionListSubpath => "operation:GET /api/session.query.subpath",
+        WireSessionListCursor => "operation:GET /api/session.query.cursor",
+        WireMessageListLimit => "operation:GET /api/session/{sessionID}/message.query.limit",
+        WireMessageListOrder => "operation:GET /api/session/{sessionID}/message.query.order",
+        WireMessageListCursor => "operation:GET /api/session/{sessionID}/message.query.cursor",
+        WireSessionCreateId => "operation:POST /api/session.body.id",
+        WireSessionCreateAgent => "operation:POST /api/session.body.agent",
+        WireSessionCreateModel => "operation:POST /api/session.body.model",
+        WireSessionCreateLocation => "operation:POST /api/session.body.location",
+        WirePromptId => "operation:POST /api/session/{sessionID}/prompt.body.id",
+        WirePromptDelivery => "operation:POST /api/session/{sessionID}/prompt.body.delivery",
+        WirePromptResume => "operation:POST /api/session/{sessionID}/prompt.body.resume",
+        WireInterruptExecutionId => "operation:POST /api/session/{sessionID}/interrupt.body.executionID",
     }
 }
 

@@ -2,7 +2,7 @@
 use super::*;
 
 pub(super) fn context_window(
-    model: &grapt_api::u3a::ModelInfoDto,
+    model: &grapt_api::wire::ModelInfoDto,
 ) -> Result<Option<u64>, WireError> {
     let value = serde_json::to_value(model.limit().get().context().get()).map_err(|error| {
         WireError::Codec {
@@ -19,7 +19,7 @@ pub(super) fn context_window(
 /// Reported capabilities, with fields the catalog names as unknown kept
 /// unknown rather than read as the retained DTO's false/empty spelling.
 pub(super) fn capabilities(
-    model: &grapt_api::u3a::ModelInfoDto,
+    model: &grapt_api::wire::ModelInfoDto,
 ) -> Result<ModelCapabilities, WireError> {
     let value =
         serde_json::to_value(model.capabilities().get()).map_err(|error| WireError::Codec {
@@ -59,7 +59,7 @@ pub(super) fn capabilities(
 }
 
 /// The catalog's own list of fields it did not report, when it names one.
-fn unknown_fields(model: &grapt_api::u3a::ModelInfoDto) -> Result<Vec<String>, WireError> {
+fn unknown_fields(model: &grapt_api::wire::ModelInfoDto) -> Result<Vec<String>, WireError> {
     let Some(settings) = model.settings().as_present() else {
         return Ok(Vec::new());
     };
@@ -99,7 +99,7 @@ pub fn decode_provider_account(
     bytes: &[u8],
     provider: &ProviderWireId,
 ) -> Result<Option<String>, WireError> {
-    let dto: grapt_api::u3a::ProviderListResponseDto = decode_page(bytes, limits()?)?;
+    let dto: grapt_api::wire::ProviderListResponseDto = decode_page(bytes, limits()?)?;
     let mut matches = dto
         .data()
         .get()
@@ -140,7 +140,7 @@ pub fn decode_provider_account(
 /// Catalog fact: the model preset's default reasoning effort.
 /// Apache-2.0, Copyright 2025 OpenAI; licenses/openai-codex/).
 pub(super) fn default_effort(
-    model: &grapt_api::u3a::ModelInfoDto,
+    model: &grapt_api::wire::ModelInfoDto,
 ) -> Result<Option<ModelVariantWireId>, WireError> {
     let Some(settings) = model.settings().as_present() else {
         return Ok(None);
@@ -183,14 +183,14 @@ mod capability_tests {
     #[test]
     fn named_unknowns_stay_unknown_and_reported_fields_are_facts(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let dto: grapt_api::u3a::ModelInfoDto =
+        let dto: grapt_api::wire::ModelInfoDto =
             serde_json::from_value(model(json!(["tools", "input", "output"])))?;
         let reported = capabilities(&dto)?;
         assert_eq!(reported.tools, None);
         assert_eq!(reported.input_text, None);
         assert_eq!(reported.output_text, None);
 
-        let dto: grapt_api::u3a::ModelInfoDto = serde_json::from_value(model(json!([])))?;
+        let dto: grapt_api::wire::ModelInfoDto = serde_json::from_value(model(json!([])))?;
         let reported = capabilities(&dto)?;
         assert_eq!(reported.tools, Some(false));
         assert_eq!(reported.input_text, Some(false));
@@ -199,7 +199,7 @@ mod capability_tests {
         let mut value = model(json!([]));
         value["settings"] = json!({});
         value["capabilities"] = json!({"tools":true,"input":["text"],"output":["text"]});
-        let dto: grapt_api::u3a::ModelInfoDto = serde_json::from_value(value)?;
+        let dto: grapt_api::wire::ModelInfoDto = serde_json::from_value(value)?;
         let reported = capabilities(&dto)?;
         assert_eq!(reported.tools, Some(true));
         assert_eq!(reported.input_text, Some(true));
@@ -217,14 +217,14 @@ mod effort_tests {
     fn default_effort_is_a_validated_catalog_fact_not_a_selection(
     ) -> Result<(), Box<dyn std::error::Error>> {
         for (value, expected) in [(Value::Null, None), (json!("high"), Some("high"))] {
-            let model: grapt_api::u3a::ModelInfoDto = serde_json::from_value(model(value))?;
+            let model: grapt_api::wire::ModelInfoDto = serde_json::from_value(model(value))?;
             assert_eq!(
                 default_effort(&model)?.as_ref().map(Spelled::spelled),
                 expected
             );
         }
         for value in [json!(""), json!("high\n"), json!(42), json!({})] {
-            let model: grapt_api::u3a::ModelInfoDto = serde_json::from_value(model(value))?;
+            let model: grapt_api::wire::ModelInfoDto = serde_json::from_value(model(value))?;
             assert!(default_effort(&model).is_err());
         }
         Ok(())

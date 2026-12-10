@@ -22,7 +22,7 @@ pub struct EndpointCoordinates {
     /// Present only with a model: the user's own window for it.
     pub context_window: Option<u32>,
     /// A custom endpoint's wire; absent is Chat Completions.
-    pub protocol: Option<grapt_api::u3a::CustomProtocolDto>,
+    pub protocol: Option<grapt_api::wire::CustomProtocolDto>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,7 +104,7 @@ pub(super) fn operator(
         (None, &arguments[1..])
     } else {
         let provider = arguments.first().ok_or(CommandError::Login(USAGE))?;
-        if grapt_api::u3a::connection_target(provider).is_err() {
+        if grapt_api::wire::connection_target(provider).is_err() {
             return Err(CommandError::Login("provider identity is invalid"));
         }
         (Some(provider.clone()), &arguments[1..])
@@ -184,7 +184,7 @@ struct LoginOptions {
     base_url: Option<String>,
     model: Option<String>,
     context_window: Option<u32>,
-    protocol: Option<grapt_api::u3a::CustomProtocolDto>,
+    protocol: Option<grapt_api::wire::CustomProtocolDto>,
     google_project: Option<String>,
     google_location: Option<String>,
     region: Option<String>,
@@ -340,7 +340,7 @@ impl LoginOptions {
                 );
             }
             "--protocol" if verb == "login" => {
-                use grapt_api::u3a::CustomProtocolDto;
+                use grapt_api::wire::CustomProtocolDto;
                 self.protocol = Some(match value.trim() {
                     "chat" => CustomProtocolDto::Chat,
                     "responses" => CustomProtocolDto::Responses,
@@ -353,7 +353,7 @@ impl LoginOptions {
                 });
             }
             "--id" if verb == "login" => {
-                if grapt_api::u3a::connection_target(value).is_err() {
+                if grapt_api::wire::connection_target(value).is_err() {
                     return Err(CommandError::Login("connection identity is invalid"));
                 }
                 self.connection = Some(value.to_owned());
@@ -711,7 +711,7 @@ mod tests {
         ];
         assert_eq!(
             setup(&[&custom[..], &["anthropic"]].concat()).and_then(|setup| setup.protocol),
-            Some(grapt_api::u3a::CustomProtocolDto::Anthropic)
+            Some(grapt_api::wire::CustomProtocolDto::Anthropic)
         );
         assert!(parse(&words(&[&custom[..], &["grpc"]].concat())).is_err());
         assert!(parse(&words(&["vllm", "--protocol", "responses"])).is_err());

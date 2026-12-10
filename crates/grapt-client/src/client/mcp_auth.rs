@@ -1,6 +1,6 @@
 //! Bounded MCP operator actions share the DTO ingress, independent of live events.
 use super::*;
-use grapt_api::u3a::{
+use grapt_api::wire::{
     decode_page, BoundedString, InvalidRequestErrorDto, McpApprovalPreviewDto, McpAuthRequestDto,
     McpAuthResponseDto, McpAuthState, McpConfigurationRequestDto, WireId,
 };

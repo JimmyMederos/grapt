@@ -1,7 +1,7 @@
 //! Local follow-ups restore pending input.
 // Copyright 2025 OpenAI. Modified for bounded Session ownership and explicit custody.
 use crate::ids::CommandId;
-use grapt_api::u3a::PromptInputFileAttachmentDto;
+use grapt_api::wire::PromptInputFileAttachmentDto;
 use grapt_client::{
     wire::{MessageWireId, SessionWireId},
     Outcome,

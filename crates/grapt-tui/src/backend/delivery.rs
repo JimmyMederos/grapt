@@ -5,7 +5,7 @@
 //! lost answer leaves the prompt held under its identity until a read
 //! confirms it.
 use super::{commands::Completion, step::Turn, CommandId};
-use grapt_api::u3a::PromptInputFileAttachmentDto;
+use grapt_api::wire::PromptInputFileAttachmentDto;
 use grapt_client::{
     wire::{SessionWireId, SubmissionOrigin},
     Accepted, Client, ClientError, Connection, Done, SelectionStamp,

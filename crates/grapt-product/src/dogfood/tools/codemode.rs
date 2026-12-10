@@ -127,7 +127,7 @@ fn catalog(
             .saturating_add(1)
             .saturating_mul(64)
             .saturating_add(1024)
-            > grapt_api::u3a::limits::MAX_METADATA_BYTES
+            > grapt_api::wire::limits::MAX_METADATA_BYTES
         {
             return Err(CodeModeError::NameTooLong);
         }

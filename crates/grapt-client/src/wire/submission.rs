@@ -1,6 +1,6 @@
 //! Positive admission evidence, decoded through the real bounded DTOs.
 use super::*;
-use grapt_api::u3a::{
+use grapt_api::wire::{
     SessionMessageInfoDto, SessionMessagesResponseDto, SessionPendingInfoDto,
     SessionPendingListResponseDto, SessionPendingUserDtoDelivery,
 };
@@ -79,9 +79,9 @@ pub fn pending_holds_input(
 ) -> Result<bool, WireError> {
     let dto: SessionPendingListResponseDto = decode_page(bytes, limits()?)?;
     let delivery = if origin == SubmissionOrigin::Composer {
-        grapt_api::u3a::SessionPendingUserDtoDelivery::Steer
+        grapt_api::wire::SessionPendingUserDtoDelivery::Steer
     } else {
-        grapt_api::u3a::SessionPendingUserDtoDelivery::Queue
+        grapt_api::wire::SessionPendingUserDtoDelivery::Queue
     };
     for row in dto.data().get().as_slice() {
         if let SessionPendingInfoDto::User(user) = row {
@@ -119,7 +119,7 @@ pub fn history_holds_input(
 }
 
 pub(super) fn is_seat_startup(
-    metadata: Option<&grapt_api::u3a::OpenObject>,
+    metadata: Option<&grapt_api::wire::OpenObject>,
 ) -> Result<bool, WireError> {
     let value = serde_json::to_value(metadata).map_err(|error| WireError::Codec {
         reason: error.to_string(),

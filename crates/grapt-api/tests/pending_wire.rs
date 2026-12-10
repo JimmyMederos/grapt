@@ -1,5 +1,5 @@
 //! Pending response rows must decode through the same tagged union they encode.
-use grapt_api::u3a::*;
+use grapt_api::wire::*;
 use grapt_schema::Required;
 use serde_json::json;
 
@@ -26,8 +26,8 @@ fn pending_user_synthetic_and_compaction_rows_round_trip() -> Result<(), Box<dyn
         SessionPendingInfoDto::Compaction(Box::new(compaction)),
     ])?;
     let page = SessionPendingListResponseDto::new(Required::new(rows));
-    let bytes = encode_page(&page, U3aLimits::production()?)?;
-    let decoded: SessionPendingListResponseDto = decode_page(&bytes, U3aLimits::production()?)?;
+    let bytes = encode_page(&page, WireLimits::production()?)?;
+    let decoded: SessionPendingListResponseDto = decode_page(&bytes, WireLimits::production()?)?;
     assert_eq!(decoded, page);
     Ok(())
 }

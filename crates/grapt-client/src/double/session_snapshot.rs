@@ -26,7 +26,7 @@ impl ContractDouble {
             }
             let info = serde_json::from_value(value).map_err(snapshot_error)?;
             let model = entry.model.as_ref().map(|(id, provider)| {
-                grapt_api::u3a::ModelRefDto::new(
+                grapt_api::wire::ModelRefDto::new(
                     grapt_schema::Required::new(id.clone()),
                     grapt_schema::Required::new(provider.clone()),
                     entry.variant.clone().map_or_else(

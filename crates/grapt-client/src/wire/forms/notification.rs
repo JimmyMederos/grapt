@@ -1,7 +1,7 @@
 //! Notification-driven elicitation handling.
 // Copyright OpenAI. Licensed under the Apache License, Version 2.0.
 
-use grapt_api::u3a::{FormCancelledData, FormCreatedData, FormRepliedData, FormSuspendedData};
+use grapt_api::wire::{FormCancelledData, FormCreatedData, FormRepliedData, FormSuspendedData};
 use serde_json::Value;
 
 /// A validated hint to re-read, never a replacement for durable form rows.

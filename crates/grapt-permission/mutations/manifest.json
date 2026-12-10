@@ -131,10 +131,10 @@
     {
       "id": "DGPR07",
       "law": "The open permission DTO cannot represent a terminal status or a suspension without its reason",
-      "file": "crates/grapt-api/src/u3a/vocabulary/permission.rs",
+      "file": "crates/grapt-api/src/wire/vocabulary/permission.rs",
       "package": "grapt-api",
       "lib": true,
-      "test": "u3a::permission::tests::request_state_cannot_represent_impossible_lifecycle_pairs",
+      "test": "wire::permission::tests::request_state_cannot_represent_impossible_lifecycle_pairs",
       "red": "suspended state without reason must refuse",
       "old": "        required suspended_reason: PermissionSuspendedReasonDto => \"suspendedReason\",",
       "new": "        optional suspended_reason: PermissionSuspendedReasonDto => \"suspendedReason\","
@@ -142,7 +142,7 @@
     {
       "id": "DGPR08",
       "law": "The global permission list carries its LocationQuery into product selection and never silently falls back for a foreign location",
-      "file": "crates/grapt-api/src/u3a/routes.rs",
+      "file": "crates/grapt-api/src/wire/routes.rs",
       "package": "grapt-product",
       "features": [
         "loopback-provider-testkit"

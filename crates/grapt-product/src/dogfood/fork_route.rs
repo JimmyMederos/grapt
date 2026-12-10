@@ -1,6 +1,6 @@
 //! Fork requests use the existing bounded Session copy and commit owner.
 use super::*;
-use grapt_api::u3a::SessionForkRequestDto;
+use grapt_api::wire::SessionForkRequestDto;
 
 impl ServerApplication {
     pub(crate) fn fork_session_request(

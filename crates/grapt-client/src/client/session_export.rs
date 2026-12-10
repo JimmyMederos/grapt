@@ -1,7 +1,7 @@
 //! A Session's exported history and the paged read that collects it: the
 //! data both the export steps and their answers carry.
 use crate::wire::{MessageWireId, SessionWireId};
-use grapt_api::u3a::SessionMessageInfoDto;
+use grapt_api::wire::SessionMessageInfoDto;
 use std::collections::BTreeSet;
 
 /// Public DTO rows in source order. No projection or retention truncation.

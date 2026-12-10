@@ -73,7 +73,7 @@ fn sr_h02_safe_failure_detail_is_actionable_and_bounded() -> Result<(), String> 
         mime: "text/plain".to_owned(),
     });
     let visible = tool_state_json(&safe_projection, &artifacts, true)?;
-    serde_json::from_str::<grapt_api::u3a::SessionMessageToolStateErrorDto>(&visible)
+    serde_json::from_str::<grapt_api::wire::SessionMessageToolStateErrorDto>(&visible)
         .map_err(|error| format!("desktop-facing tool DTO rejected safe detail: {error}"))?;
     let visible: Value = serde_json::from_str(&visible).map_err(|error| error.to_string())?;
     let detail = visible["content"][0]["text"]

@@ -1,5 +1,5 @@
 use super::*;
-use grapt_api::u3a::{
+use grapt_api::wire::{
     ApplicationFuture, ClaudePluginRequestDto, ClaudePluginResponseDto, InvalidRequestErrorDto,
     ProjectCurrentLocationQueryDto,
 };
@@ -14,7 +14,7 @@ impl Installer {
         }
     }
 }
-impl grapt_api::u3a::ClaudePluginApplicationPort for Installer {
+impl grapt_api::wire::ClaudePluginApplicationPort for Installer {
     fn install(
         &self,
         _principal: grapt_api::SealedPrincipal,
@@ -208,7 +208,7 @@ pub(super) fn publish_with(
                 validate_activation(directory, &environment, config_path, &output)?;
             }
             let result = ClaudePluginResponseDto {
-                message: grapt_api::u3a::BoundedString::try_new(message)
+                message: grapt_api::wire::BoundedString::try_new(message)
                     .map_err(|_| InstallError::ResponseSize)?,
             };
             Ok((output.into_bytes(), result))

@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
-use grapt_api::u3a::{ApplicationFuture, CatalogApplicationError, ProjectListResponseDto};
+use grapt_api::wire::{ApplicationFuture, CatalogApplicationError, ProjectListResponseDto};
 use grapt_session::SessionListStore;
 use serde_json::{json, Value};
 
@@ -34,7 +34,7 @@ impl ServerApplication {
             |read| {
                 list(read).map_err(|error| CatalogApplicationError::InvalidRequest(invalid(error)))
             },
-            |detail| match grapt_api::u3a::ApplicationUnavailable::try_new("project-list") {
+            |detail| match grapt_api::wire::ApplicationUnavailable::try_new("project-list") {
                 Ok(unavailable) => CatalogApplicationError::Unavailable(unavailable),
                 Err(_) => CatalogApplicationError::InvalidRequest(invalid(detail)),
             },

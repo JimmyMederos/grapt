@@ -1,6 +1,6 @@
 //! The familiar plugin commands call the product's authenticated installer.
 use super::*;
-use grapt_api::u3a::{BoundedString, ClaudePluginRequestDto};
+use grapt_api::wire::{BoundedString, ClaudePluginRequestDto};
 
 /// Why a plugin command did not start the installer.
 #[derive(Debug, thiserror::Error)]

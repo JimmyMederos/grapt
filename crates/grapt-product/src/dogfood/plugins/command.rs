@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use grapt_api::u3a::ApplicationPort as _;
+use grapt_api::wire::ApplicationPort as _;
 use grapt_types::IdAuthority as _;
 use serde_json::{json, Value};
 
@@ -92,8 +92,8 @@ impl ProductPluginHost {
                     request[field] = value.clone();
                 }
             }
-            let request = serde_json::from_value::<grapt_api::u3a::PromptRequestDto>(request)?;
-            let wire = grapt_api::u3a::WireId::parse(session.as_str().to_owned())
+            let request = serde_json::from_value::<grapt_api::wire::PromptRequestDto>(request)?;
+            let wire = grapt_api::wire::WireId::parse(session.as_str().to_owned())
                 .ok_or(CommandError::SessionWireId)?;
             let response = application
                 .session_prompt(principal, wire, request)
@@ -283,9 +283,9 @@ pub(crate) enum CommandError {
         source: ShellError,
     },
     #[error("{0:?}")]
-    Selection(grapt_api::u3a::SessionLookupApplicationError),
+    Selection(grapt_api::wire::SessionLookupApplicationError),
     #[error("{0:?}")]
-    Prompt(grapt_api::u3a::SessionPromptApplicationError),
+    Prompt(grapt_api::wire::SessionPromptApplicationError),
     #[error("Command not found: {0}")]
     NoCommand(String),
     #[error("session.command requires a bounded command")]

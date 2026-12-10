@@ -1,6 +1,6 @@
 //! The close-grace deadline: when a Session's last window has been gone for
 //! its grace, the driver stops the turn.
-use grapt_api::u3a::STALL_TICK;
+use grapt_api::wire::STALL_TICK;
 use grapt_types::SessionId;
 use std::sync::Arc;
 

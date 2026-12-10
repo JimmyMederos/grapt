@@ -3,9 +3,9 @@
 // Modified by Grapt: exact encoded-byte accounting and bidirectional byte cuts.
 use super::*;
 use crate::dogfood::history_notices::{HistoryNoticeError, NoticeRows};
-use grapt_api::u3a::{
+use grapt_api::wire::{
     encode_page, DtoCodecError, DtoString, SessionMessageInfoDto, SessionMessagesResponseDtoCursor,
-    U3aLimits, U3A_PRODUCTION_LIMITS,
+    WireLimits, WIRE_PRODUCTION_LIMITS,
 };
 
 impl NoticeRows for Vec<IndexedRow> {
@@ -71,7 +71,7 @@ impl MessagePage {
         rows: &[IndexedRow],
         render: impl FnMut(&[IndexedRow]) -> Result<Vec<String>, String>,
     ) -> Result<String, PageRefusal> {
-        self.render_bounded(rows, render, U3A_PRODUCTION_LIMITS.page_bytes)
+        self.render_bounded(rows, render, WIRE_PRODUCTION_LIMITS.page_bytes)
     }
 
     /// The same page as [`Self::render`], typed: the kept rows' DTOs and a
@@ -81,7 +81,7 @@ impl MessagePage {
         rows: &[IndexedRow],
         render: impl FnMut(&[IndexedRow]) -> Result<Vec<String>, String>,
     ) -> Result<(Vec<SessionMessageInfoDto>, SessionMessagesResponseDtoCursor), PageRefusal> {
-        let kept = self.kept_rows(rows, render, U3A_PRODUCTION_LIMITS.page_bytes)?;
+        let kept = self.kept_rows(rows, render, WIRE_PRODUCTION_LIMITS.page_bytes)?;
         let (previous, next) = self.anchors(self.span(rows, kept.len()))?;
         let cursor = SessionMessagesResponseDtoCursor::new(anchor(previous)?, anchor(next)?);
         Ok((kept.into_iter().map(|(dto, _)| dto).collect(), cursor))
@@ -110,9 +110,9 @@ impl MessagePage {
         mut render: impl FnMut(&[IndexedRow]) -> Result<Vec<String>, String>,
         bound: usize,
     ) -> Result<Vec<KeptRow>, PageRefusal> {
-        let limits = U3aLimits::try_new(grapt_api::u3a::U3aLimitValues {
+        let limits = WireLimits::try_new(grapt_api::wire::WireLimitValues {
             page_bytes: bound,
-            ..U3A_PRODUCTION_LIMITS
+            ..WIRE_PRODUCTION_LIMITS
         })
         .map_err(|error| error.to_string())?;
         let mut data = Vec::new();
@@ -262,7 +262,7 @@ fn drop_metadata_member(object: &mut serde_json::Map<String, Value>) -> usize {
         return 0;
     };
     if !metadata.is_object()
-        || serde_json::from_value::<grapt_api::u3a::OpenObject>(metadata.clone()).is_ok()
+        || serde_json::from_value::<grapt_api::wire::OpenObject>(metadata.clone()).is_ok()
     {
         return 0;
     }

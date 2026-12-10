@@ -1,6 +1,6 @@
 //! Assistant rows built through the real DTOs, for doubles and witnesses.
 use super::*;
-use grapt_api::u3a::{
+use grapt_api::wire::{
     SessionMessageAssistantDtoContentItem as ContentItem, SessionMessageAssistantDtoFinish,
     SessionMessageAssistantToolDtoState, SessionMessageInfoDto, SessionStructuredErrorDto,
     TokenUsageInfoDto,
@@ -37,7 +37,7 @@ pub fn assistant_message(
 /// and a record that said `in 0 out 0` would be reporting a measurement that
 /// was never taken.
 fn usage_tokens(usage: Option<(u64, u64)>) -> Result<Optional<TokenUsageInfoDto>, WireError> {
-    use grapt_api::u3a::TokenUsageInfoDtoCache;
+    use grapt_api::wire::TokenUsageInfoDtoCache;
     let Some((input, output)) = usage else {
         return Ok(Optional::absent());
     };
@@ -54,7 +54,7 @@ fn usage_tokens(usage: Option<(u64, u64)>) -> Result<Optional<TokenUsageInfoDto>
 
 /// One item of an assistant message's ordered content.
 fn content_item(item: &MessageItem) -> Result<ContentItem, WireError> {
-    use grapt_api::u3a::{
+    use grapt_api::wire::{
         SessionMessageAssistantReasoningDto, SessionMessageAssistantReasoningDtoTime,
         SessionMessageAssistantReasoningDtoType, SessionMessageAssistantTextDto,
         SessionMessageAssistantTextDtoType,
@@ -108,7 +108,7 @@ fn assistant_row(
     tokens: Optional<TokenUsageInfoDto>,
     error: Option<&DurableError>,
 ) -> Result<SessionMessageInfoDto, WireError> {
-    use grapt_api::u3a::{
+    use grapt_api::wire::{
         ModelRefDto, SessionMessageAssistantDto, SessionMessageAssistantDtoTime,
         SessionMessageAssistantDtoType,
     };
@@ -189,7 +189,7 @@ pub fn assistant_tool_message_in(
     call_id: &str,
     state: ToolStateDouble,
 ) -> Result<SessionMessageInfoDto, WireError> {
-    use grapt_api::u3a::{
+    use grapt_api::wire::{
         SessionMessageAssistantToolDto, SessionMessageAssistantToolDtoTime,
         SessionMessageAssistantToolDtoType,
     };
@@ -223,7 +223,7 @@ pub fn assistant_tool_message_in(
 }
 
 fn double_state(state: &ToolStateDouble) -> Result<SessionMessageAssistantToolDtoState, WireError> {
-    use grapt_api::u3a::{
+    use grapt_api::wire::{
         SessionMessageToolStateCompletedDto, SessionMessageToolStateCompletedDtoStatus,
         SessionMessageToolStateErrorDto, SessionMessageToolStateErrorDtoStatus,
         SessionMessageToolStateRunningDto, SessionMessageToolStateRunningDtoStatus, ToolContentDto,
@@ -274,7 +274,7 @@ fn double_state(state: &ToolStateDouble) -> Result<SessionMessageAssistantToolDt
 }
 
 /// A tool input object, decoded from its JSON text as the wire would carry it.
-fn tool_input(text: &str) -> Result<grapt_api::u3a::ToolInputObject, WireError> {
+fn tool_input(text: &str) -> Result<grapt_api::wire::ToolInputObject, WireError> {
     let invalid = || WireError::Invalid {
         what: "tool input",
         value: text.to_owned(),
@@ -286,7 +286,7 @@ fn tool_input(text: &str) -> Result<grapt_api::u3a::ToolInputObject, WireError> 
 /// `OpenObject` has no public constructor, so an empty one is DECODED through
 /// its own `Deserialize` — the same route the wire takes. A parallel
 /// constructor would be a second way to build a contract value.
-fn empty_object() -> Result<grapt_api::u3a::OpenObject, WireError> {
+fn empty_object() -> Result<grapt_api::wire::OpenObject, WireError> {
     serde_json::from_slice(b"{}").map_err(|error| WireError::Invalid {
         what: "open object",
         value: error.to_string(),
@@ -299,7 +299,7 @@ mod tests {
 
     #[test]
     fn malformed_input_is_reported_before_an_oversized_name() {
-        let name = "n".repeat(grapt_api::u3a::limits::MAX_DTO_STRING_BYTES + 1);
+        let name = "n".repeat(grapt_api::wire::limits::MAX_DTO_STRING_BYTES + 1);
         let state = ToolStateDouble::Completed {
             input: "not json".to_owned(),
             output: String::new(),

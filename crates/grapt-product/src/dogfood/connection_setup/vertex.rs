@@ -11,7 +11,7 @@ impl Setup {
     pub fn new(provider: KeyProvider, request: VertexProviderRequestDto) -> Result<Self, String> {
         let application_default = matches!(
             request.auth.as_present(),
-            Some(grapt_api::u3a::VertexAuthRequestDto::ApplicationDefault)
+            Some(grapt_api::wire::VertexAuthRequestDto::ApplicationDefault)
         );
         let project = coordinate(
             request.project.as_str(),

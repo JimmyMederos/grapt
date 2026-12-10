@@ -65,7 +65,7 @@ async fn edit_fork_and_stop_routes_answer_while_every_reader_is_held() -> TestRe
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn edit_and_stop_dispatch_yield_before_touching_the_writer() -> TestResult {
-    use grapt_api::u3a::SessionEditApplicationPort;
+    use grapt_api::wire::SessionEditApplicationPort;
     let root = tempfile::tempdir()?;
     let store = grapt_store::EventStore::open(&root.path().join("dispatch.sqlite3"), "dispatch")?;
     let (app, _driver) = crate::dogfood::test_provider::open(

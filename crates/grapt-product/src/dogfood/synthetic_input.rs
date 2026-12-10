@@ -1,7 +1,7 @@
 //! A synthetic input for a Session, how it is admitted, why one is refused,
 //! and the receivers its scheduled execution settles. Data only: admitting
 //! and scheduling it is `prompt_submission`'s.
-use grapt_api::u3a::SessionLookupApplicationError;
+use grapt_api::wire::SessionLookupApplicationError;
 use grapt_session::inbox::InboxError;
 use grapt_types::{DeliveryMode, MessageId, SessionId};
 use serde_json::Value;

@@ -7,7 +7,7 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
-use grapt_api::u3a::ProjectCurrentLocationQueryDto;
+use grapt_api::wire::ProjectCurrentLocationQueryDto;
 use grapt_types::{LocationRef, ProjectId};
 use serde_json::{json, Value};
 use tokio::io::{AsyncRead, AsyncReadExt};
@@ -397,7 +397,7 @@ mod tests {
         query: Q,
         data: serde_json::Value,
         refusal: fn(String) -> E,
-    ) -> grapt_api::u3a::ApplicationFuture<T, E>
+    ) -> grapt_api::wire::ApplicationFuture<T, E>
     where
         T: serde::de::DeserializeOwned + Send + 'static,
         Q: serde::Serialize + Send + 'static,
@@ -581,12 +581,12 @@ mod tests {
             "discovery wrote oracle metadata"
         );
         let default = std::sync::Arc::new(projection("different-project", "/different-location"));
-        let query: grapt_api::u3a::ProviderLocationQueryDto =
+        let query: grapt_api::wire::ProviderLocationQueryDto =
             decode(json!({"location": {"directory": directory}}))
                 .unwrap_or_else(|error| panic!("catalog query evidence failed: {error}"));
         let data =
             json!([{"id": "openai", "name": "Configured provider", "package": "builtin:live"}]);
-        let response: grapt_api::u3a::ProviderListResponseDto =
+        let response: grapt_api::wire::ProviderListResponseDto =
             catalog_response(default, query, data.clone(), invalid)
                 .await
                 .unwrap_or_else(|error| panic!("selected catalog refused: {error:?}"));

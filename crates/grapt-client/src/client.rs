@@ -115,7 +115,7 @@ pub struct PermissionAsk {
     /// The tool call waiting on this ask, when a tool asked.
     pub call: Option<crate::wire::ToolCallWireId>,
     /// What the ask will do, for display; the answer still names `request_id`.
-    pub preview: Option<grapt_api::u3a::PermissionPreviewDto>,
+    pub preview: Option<grapt_api::wire::PermissionPreviewDto>,
 }
 
 /// Counters the client can render truthfully.
@@ -359,7 +359,7 @@ pub struct Client<C: Connection> {
     location_forms: location_forms::Retained,
     /// The configured MCP servers for the selected project, once read.
     mcp_servers: Vec<crate::wire::McpServerRow>,
-    mcp_watches: Vec<grapt_api::u3a::McpResourceWatchDto>,
+    mcp_watches: Vec<grapt_api::wire::McpResourceWatchDto>,
     mcp_watch_owner: Option<(Option<SessionWireId>, crate::wire::FormLocation)>,
     /// Config refusal or native inspection read failure, shown instead of rows.
     mcp_refusal: Option<String>,

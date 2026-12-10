@@ -1,7 +1,7 @@
 //! User-config preflight and immutable provenance for remote installation.
 use super::operation::InstallError;
 use super::*;
-use grapt_api::u3a::ClaudePluginRequestDto;
+use grapt_api::wire::ClaudePluginRequestDto;
 use grapt_plugin::claude::{GitSource, PluginSource};
 
 pub(super) enum Kind {

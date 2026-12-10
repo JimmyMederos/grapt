@@ -106,7 +106,7 @@ impl Attachment {
 
     fn check_catalog_location(
         &self,
-        location: &grapt_api::u3a::LocationInfoDto,
+        location: &grapt_api::wire::LocationInfoDto,
     ) -> Result<(), ClientError> {
         if location.project().get().id().get() != &self.saved.project.id
             || location.project().get().directory().get().as_str() != self.saved.project.worktree
@@ -124,7 +124,7 @@ impl Attachment {
     }
 
     fn accept(&mut self, bytes: Vec<u8>, bounds: Bounds) -> Result<bool, ClientError> {
-        use grapt_api::u3a::{
+        use grapt_api::wire::{
             decode_page, AgentListResponseDto, ModelDefaultResponseDto, ModelListResponseDto,
         };
         match self.phase {

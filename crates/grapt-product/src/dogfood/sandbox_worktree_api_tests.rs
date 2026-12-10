@@ -1,6 +1,6 @@
 //! Public HTTP regression; declared under session_config::tests to reuse its fixtures.
 use super::{ingress, Root, TestResult};
-use grapt_api::u3a::{SandboxWorktreeConfigRequestDto, SandboxWorktreeConfigResponseDto};
+use grapt_api::wire::{SandboxWorktreeConfigRequestDto, SandboxWorktreeConfigResponseDto};
 use serde_json::{json, Value};
 
 #[tokio::test]

@@ -17,10 +17,10 @@ fn cost_page_for(
         "scope":"a".repeat(64),"attempts":attempts,"unreported":0,"pairedInput":100,"pairedRead":90,
         "knownWrite":0,"unreportedWrites":0,"lostAtLeast":0,"overflow":false,"cost":cost,
     }});
-    let assistant: grapt_api::u3a::SessionMessageAssistantDto =
+    let assistant: grapt_api::wire::SessionMessageAssistantDto =
         serde_json::from_value(value).map_err(|e| e.to_string())?;
     let bytes = wire::encode_messages(
-        vec![grapt_api::u3a::SessionMessageInfoDto::Assistant(Box::new(
+        vec![grapt_api::wire::SessionMessageInfoDto::Assistant(Box::new(
             assistant,
         ))],
         None,

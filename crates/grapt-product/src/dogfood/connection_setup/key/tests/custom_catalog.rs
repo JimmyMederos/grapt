@@ -1,7 +1,7 @@
 //! A custom connect carries the endpoint's own catalogue facts into the
 //! installed discovery listing, and unknowns stay unknown.
 use crate::dogfood::connection_setup::{key::KeyRequest, ConnectionSetup};
-use grapt_api::u3a::{
+use grapt_api::wire::{
     IntegrationIdDto, IntegrationKeyConnectRequestDto, ProjectCurrentLocationQueryDto,
 };
 use grapt_connections::store::Store;
@@ -139,7 +139,7 @@ async fn connect(
     root: &std::path::Path,
     base: String,
 ) -> Result<
-    Result<grapt_api::u3a::NoContent, grapt_api::u3a::InvalidRequestErrorDto>,
+    Result<grapt_api::wire::NoContent, grapt_api::wire::InvalidRequestErrorDto>,
     Box<dyn std::error::Error>,
 > {
     let limits = crate::dogfood::production::ProductionProviderLimits {

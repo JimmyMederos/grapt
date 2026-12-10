@@ -8,7 +8,7 @@
 //! live in `import_source`.
 use crate::command::import::{ImportCommand, ImportSource};
 use crate::{ApiClient, CliLimits, ExitClass, ServiceDiscovery};
-use grapt_api::u3a::McpConfigurationRequestDto;
+use grapt_api::wire::McpConfigurationRequestDto;
 use std::collections::BTreeSet;
 
 use super::import_source::{read_source, Imported, McpImportError};

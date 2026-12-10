@@ -709,7 +709,7 @@ fn mode_remote(error: crate::ApiClientError) -> RpcFault {
         crate::ApiClientError::StatusDetail { status, detail }
             if *status == http::StatusCode::BAD_REQUEST =>
         {
-            serde_json::from_str::<grapt_api::u3a::InvalidRequestErrorDto>(detail).ok()
+            serde_json::from_str::<grapt_api::wire::InvalidRequestErrorDto>(detail).ok()
         }
         _ => None,
     };
@@ -718,8 +718,8 @@ fn mode_remote(error: crate::ApiClientError) -> RpcFault {
         .and_then(|body| body.kind().as_value())
         .map(|kind| kind.as_str());
     match kind {
-        Some(grapt_api::u3a::SESSION_MODE_BUSY_KIND) => RpcFault::session_mode_busy(),
-        Some(grapt_api::u3a::SESSION_MODE_CAPACITY_KIND) => RpcFault::session_mode_capacity(),
+        Some(grapt_api::wire::SESSION_MODE_BUSY_KIND) => RpcFault::session_mode_busy(),
+        Some(grapt_api::wire::SESSION_MODE_CAPACITY_KIND) => RpcFault::session_mode_capacity(),
         Some(_) | None => remote(error),
     }
 }

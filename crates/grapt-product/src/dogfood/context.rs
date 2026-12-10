@@ -1,7 +1,7 @@
 //! Session context composition: non-secret entries are durable; capabilities
 //! are write-only, process-private custody and are never a persisted identity.
 
-use grapt_api::u3a::{
+use grapt_api::wire::{
     ApplicationFuture, InstructionEntryKeyDto, InstructionEntryListDto, InstructionEntryPutDto,
     InstructionInspectionDto, NoContent, SessionCapabilityPutDto, SessionLookupApplicationError,
 };
@@ -296,7 +296,7 @@ pub(crate) fn entries(
             let mut data = Vec::with_capacity(entries.len());
             for entry in entries {
                 // A corrupt stored JSON value must fail the read.
-                let value: grapt_api::u3a::InstructionJsonDto =
+                let value: grapt_api::wire::InstructionJsonDto =
                     serde_json::from_str(&entry.value).map_err(refused)?;
                 data.push(json!({"key":entry.key.as_str(), "value":value}));
             }

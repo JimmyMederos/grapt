@@ -123,7 +123,7 @@ impl Submissions {
         client: &mut Client<C>,
         text: String,
         startup: bool,
-        files: Vec<grapt_api::u3a::PromptInputFileAttachmentDto>,
+        files: Vec<grapt_api::wire::PromptInputFileAttachmentDto>,
         image: bool,
         origin: CommandId,
     ) -> Dispatch {

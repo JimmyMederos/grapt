@@ -213,7 +213,7 @@ fn assert_device_attempt_cancelled(
         "authorization refusal did not reach the issuer fixture"
     );
     let start = client.request("POST", route, body)?;
-    let typed: grapt_api::u3a::IntegrationOAuthConnectResponseDto =
+    let typed: grapt_api::wire::IntegrationOAuthConnectResponseDto =
         serde_json::from_value(start.clone())?;
     assert!(!format!("{typed:?}").contains("private-fixture"));
     let id = start["data"]["attemptID"]

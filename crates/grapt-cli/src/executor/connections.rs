@@ -6,7 +6,7 @@
 //! License and NOTICE.
 use crate::command::login::{ConnectionAction, ConnectionCommand, KeyInput};
 use crate::{ApiClient, CliLimits, CommandFailure, ExitClass};
-use grapt_api::u3a::*;
+use grapt_api::wire::*;
 use grapt_connections::store::{Connection, Store};
 use grapt_schema::Optional;
 use serde_json::{json, Value};

@@ -580,7 +580,7 @@ mod metadata_bound_tests {
             &artifacts,
             true,
         )?;
-        serde_json::from_str::<grapt_api::u3a::SessionMessageToolStateCompletedDto>(&state)
+        serde_json::from_str::<grapt_api::wire::SessionMessageToolStateCompletedDto>(&state)
             .map_err(|error| format!("reader refused the bounded tool state: {error}"))?;
         let state: Value = serde_json::from_str(&state).map_err(|error| error.to_string())?;
         assert!(state["metadata"].get("files").is_none());
@@ -599,15 +599,15 @@ mod metadata_bound_tests {
         let (root, artifacts) = artifact_store("metadata-bound-calls")?;
         let calls = (0..40)
             .map(|index| {
-                grapt_api::u3a::ToolProgressEntry::new(
+                grapt_api::wire::ToolProgressEntry::new(
                     "read",
-                    grapt_api::u3a::ToolProgressStatus::Running,
+                    grapt_api::wire::ToolProgressStatus::Running,
                 )
                 .and_then(|entry| entry.with_message(&format!("{} {index}", "d".repeat(400))))
             })
             .collect::<Result<Vec<_>, _>>()
             .map_err(str::to_owned)?;
-        let progress = grapt_api::u3a::ToolProgressMetadata::new(calls).map_err(str::to_owned)?;
+        let progress = grapt_api::wire::ToolProgressMetadata::new(calls).map_err(str::to_owned)?;
         let state = tool_state_json(
             &continuation::ToolProjection {
                 execution: grapt_types::ToolExecution::Local,
@@ -627,7 +627,7 @@ mod metadata_bound_tests {
             &artifacts,
             true,
         )?;
-        serde_json::from_str::<grapt_api::u3a::SessionMessageToolStateCompletedDto>(&state)
+        serde_json::from_str::<grapt_api::wire::SessionMessageToolStateCompletedDto>(&state)
             .map_err(|error| format!("reader refused the bounded tool state: {error}"))?;
         let state: Value = serde_json::from_str(&state).map_err(|error| error.to_string())?;
         assert!(state["metadata"].get("toolCalls").is_none());
@@ -665,7 +665,7 @@ mod metadata_bound_tests {
             &artifacts,
             true,
         )?;
-        serde_json::from_str::<grapt_api::u3a::SessionMessageToolStateCompletedDto>(&state)
+        serde_json::from_str::<grapt_api::wire::SessionMessageToolStateCompletedDto>(&state)
             .map_err(|error| format!("reader refused the bounded tool state: {error}"))?;
         let state: Value = serde_json::from_str(&state).map_err(|error| error.to_string())?;
         let marker = &state["metadata"][super::super::metadata_bound::DROPPED];

@@ -1,7 +1,7 @@
 //! MCP sign-in stays in the public client; token custody stays in the product.
 use crate::command::mcp::{McpAction, McpCommand};
 use crate::{ApiClient, CliLimits, ExitClass, ServiceDiscovery};
-use grapt_api::u3a::{BoundedString, McpAuthRequestDto, McpAuthState};
+use grapt_api::wire::{BoundedString, McpAuthRequestDto, McpAuthState};
 use grapt_types::Secret;
 use std::time::Duration;
 
@@ -96,11 +96,11 @@ async fn run(command: McpCommand, limits: CliLimits) -> Result<(), Failure> {
         "MCP authentication requires a server name".to_owned(),
     ))?;
     let configuration = match &action {
-        McpAction::Add(config) => Some(grapt_api::u3a::McpConfigurationRequestDto::Add {
+        McpAction::Add(config) => Some(grapt_api::wire::McpConfigurationRequestDto::Add {
             config: serde_json::from_str(config.encoded())
                 .map_err(|_| (ExitClass::Usage, "MCP configuration is invalid".to_owned()))?,
         }),
-        McpAction::Remove => Some(grapt_api::u3a::McpConfigurationRequestDto::Remove {}),
+        McpAction::Remove => Some(grapt_api::wire::McpConfigurationRequestDto::Remove {}),
         _ => None,
     };
     if let Some(configuration) = configuration {
@@ -191,7 +191,7 @@ async fn wait_for_login(
     discovery: &ServiceDiscovery,
     endpoint: &str,
     expected: grapt_api::ProductHealth,
-    login_id: grapt_api::u3a::WireId<grapt_types::McpLoginId>,
+    login_id: grapt_api::wire::WireId<grapt_types::McpLoginId>,
 ) -> Result<(), Failure> {
     let polling = async {
         loop {
@@ -242,7 +242,7 @@ async fn configure(
     client: &ApiClient,
     server: &str,
     directory: Option<&str>,
-    configuration: &grapt_api::u3a::McpConfigurationRequestDto,
+    configuration: &grapt_api::wire::McpConfigurationRequestDto,
     limits: CliLimits,
 ) -> Result<(), Failure> {
     client
@@ -286,8 +286,8 @@ async fn list(
         .map_err(|error| (ExitClass::Output, error.to_string()))
 }
 
-fn list_text(response: &grapt_api::u3a::McpListResponseDto) -> String {
-    use grapt_api::u3a::McpStatusDto;
+fn list_text(response: &grapt_api::wire::McpListResponseDto) -> String {
+    use grapt_api::wire::McpStatusDto;
     let servers = response.data().get().as_slice();
     if servers.is_empty() {
         return "No MCP servers configured.".to_owned();

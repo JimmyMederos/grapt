@@ -98,7 +98,7 @@ pub struct ProjectRow {
 
 /// Decode a real `ProjectListResponseDto`.
 pub fn decode_projects(bytes: &[u8]) -> Result<Vec<ProjectRow>, WireError> {
-    use grapt_api::u3a::ProjectListResponseDto;
+    use grapt_api::wire::ProjectListResponseDto;
     let dto: ProjectListResponseDto = decode_page(bytes, limits()?)?;
     Ok(dto
         .as_inner()
@@ -121,7 +121,7 @@ pub struct AgentRow {
     pub id: AgentWireId,
     pub name: String,
     pub description: Option<String>,
-    pub mode: grapt_api::u3a::AgentInfoDtoMode,
+    pub mode: grapt_api::wire::AgentInfoDtoMode,
     /// The roster hides what the product marks hidden. This is carried rather
     /// than filtered at decode so the FILTER is a rendering decision with a
     /// witness, not an invisible loss of rows at the wire edge.
@@ -134,7 +134,7 @@ pub struct AgentRow {
 
 /// Decode a real `AgentListResponseDto`.
 pub fn decode_agents(bytes: &[u8]) -> Result<Vec<AgentRow>, WireError> {
-    use grapt_api::u3a::AgentListResponseDto;
+    use grapt_api::wire::AgentListResponseDto;
     let dto: AgentListResponseDto = decode_page(bytes, limits()?)?;
     Ok(dto
         .data()
@@ -189,7 +189,7 @@ pub struct ModelCapabilities {
     pub output_text: Option<bool>,
 }
 
-fn model_row(model: &grapt_api::u3a::ModelInfoDto) -> Result<ModelRow, WireError> {
+fn model_row(model: &grapt_api::wire::ModelInfoDto) -> Result<ModelRow, WireError> {
     Ok(ModelRow {
         id: model.id().get().clone(),
         provider_id: model.provider_id().get().clone(),
@@ -203,7 +203,7 @@ fn model_row(model: &grapt_api::u3a::ModelInfoDto) -> Result<ModelRow, WireError
 }
 
 /// Model references carry identities, with the catalog name left unknown.
-pub(super) fn model_ref_row(model: &grapt_api::u3a::ModelRefDto) -> ModelRow {
+pub(super) fn model_ref_row(model: &grapt_api::wire::ModelRefDto) -> ModelRow {
     ModelRow {
         id: model.id().get().clone(),
         provider_id: model.provider_id().get().clone(),
@@ -222,7 +222,7 @@ pub(super) fn model_ref_row(model: &grapt_api::u3a::ModelRefDto) -> ModelRow {
 
 /// Decode a real `ModelListResponseDto`.
 pub fn decode_models(bytes: &[u8]) -> Result<Vec<ModelRow>, WireError> {
-    use grapt_api::u3a::ModelListResponseDto;
+    use grapt_api::wire::ModelListResponseDto;
     let dto: ModelListResponseDto = decode_page(bytes, limits()?)?;
     let mut rows = Vec::new();
     for model in dto.data().get().as_slice() {
@@ -244,14 +244,14 @@ pub fn decode_models(bytes: &[u8]) -> Result<Vec<ModelRow>, WireError> {
 /// rather than an error. Collapsing it to an error would make an ordinary
 /// unconfigured location look like a broken product.
 pub fn decode_model_default(bytes: &[u8]) -> Result<Option<ModelRow>, WireError> {
-    use grapt_api::u3a::ModelDefaultResponseDto;
+    use grapt_api::wire::ModelDefaultResponseDto;
     let dto: ModelDefaultResponseDto = decode_page(bytes, limits()?)?;
     dto.data().as_value().map(model_row).transpose()
 }
 
 /// Encode a real `SessionAgentSelectDto`, validated by the real decoder.
 pub fn encode_agent_select(agent: &AgentWireId) -> Result<Vec<u8>, WireError> {
-    use grapt_api::u3a::SessionAgentSelectDto;
+    use grapt_api::wire::SessionAgentSelectDto;
     let bytes = serde_json::json!({ "agent": agent.spelled() })
         .to_string()
         .into_bytes();
@@ -261,7 +261,7 @@ pub fn encode_agent_select(agent: &AgentWireId) -> Result<Vec<u8>, WireError> {
 
 /// Decode a real `SessionAgentSelectDto` and return the chosen agent.
 pub fn decode_agent_select(bytes: &[u8]) -> Result<AgentWireId, WireError> {
-    use grapt_api::u3a::SessionAgentSelectDto;
+    use grapt_api::wire::SessionAgentSelectDto;
     let dto: SessionAgentSelectDto = decode_request(bytes, limits()?)?;
     Ok(dto.agent().get().clone())
 }
@@ -285,7 +285,7 @@ pub fn encode_model_choice(
     provider: &ProviderWireId,
     variant: Option<&WireId<grapt_types::ModelVariantId>>,
 ) -> Result<Vec<u8>, WireError> {
-    use grapt_api::u3a::SessionModelSelectDto;
+    use grapt_api::wire::SessionModelSelectDto;
     let mut value = serde_json::json!({
         "model": { "id": model.spelled(), "providerID": provider.spelled() }
     });
@@ -299,7 +299,7 @@ pub fn encode_model_choice(
 
 /// Decode a real `SessionModelSelectDto` and return the chosen model reference.
 pub fn decode_model_select(bytes: &[u8]) -> Result<(ModelWireId, ProviderWireId), WireError> {
-    use grapt_api::u3a::SessionModelSelectDto;
+    use grapt_api::wire::SessionModelSelectDto;
     let dto: SessionModelSelectDto = decode_request(bytes, limits()?)?;
     let model = dto.model().get();
     Ok((model.id().get().clone(), model.provider_id().get().clone()))
@@ -309,7 +309,7 @@ pub fn decode_model_select(bytes: &[u8]) -> Result<(ModelWireId, ProviderWireId)
 pub fn decode_model_variant(
     bytes: &[u8],
 ) -> Result<Option<WireId<grapt_types::ModelVariantId>>, WireError> {
-    let dto: grapt_api::u3a::SessionModelSelectDto = decode_request(bytes, limits()?)?;
+    let dto: grapt_api::wire::SessionModelSelectDto = decode_request(bytes, limits()?)?;
     Ok(dto.model().get().variant().as_present().cloned())
 }
 
@@ -331,7 +331,7 @@ pub(super) fn location_value(project: &ProjectRow) -> serde_json::Value {
 /// drifted from the frozen record fails here rather than at a client that
 /// would have to interpret a 400.
 pub fn encode_projects(rows: &[ProjectRow]) -> Result<Vec<u8>, WireError> {
-    use grapt_api::u3a::ProjectListResponseDto;
+    use grapt_api::wire::ProjectListResponseDto;
     let data: Vec<serde_json::Value> = rows
         .iter()
         .map(|project| {
@@ -354,7 +354,7 @@ pub fn encode_projects(rows: &[ProjectRow]) -> Result<Vec<u8>, WireError> {
 
 /// Encode a real `AgentListResponseDto`, validated by the real decoder.
 pub fn encode_agents(location: &ProjectRow, rows: &[AgentRow]) -> Result<Vec<u8>, WireError> {
-    use grapt_api::u3a::AgentListResponseDto;
+    use grapt_api::wire::AgentListResponseDto;
     let data: Vec<serde_json::Value> = rows
         .iter()
         .map(|agent| {
@@ -431,7 +431,7 @@ fn model_value(model: &ModelRow) -> serde_json::Value {
 
 /// Encode a real `ModelListResponseDto`, validated by the real decoder.
 pub fn encode_models(location: &ProjectRow, rows: &[ModelRow]) -> Result<Vec<u8>, WireError> {
-    use grapt_api::u3a::ModelListResponseDto;
+    use grapt_api::wire::ModelListResponseDto;
     let data: Vec<serde_json::Value> = rows.iter().map(model_value).collect();
     let bytes = serde_json::json!({ "location": location_value(location), "data": data })
         .to_string()
@@ -450,7 +450,7 @@ pub fn encode_model_default(
     location: &ProjectRow,
     row: Option<&ModelRow>,
 ) -> Result<Vec<u8>, WireError> {
-    use grapt_api::u3a::ModelDefaultResponseDto;
+    use grapt_api::wire::ModelDefaultResponseDto;
     let data = row.map_or(serde_json::Value::Null, model_value);
     let bytes = serde_json::json!({ "location": location_value(location), "data": data })
         .to_string()
@@ -461,7 +461,7 @@ pub fn encode_model_default(
 
 /// Encode a real `ProjectCurrentDto`, validated by the real decoder.
 pub fn encode_project_current(project: &ProjectRow) -> Result<Vec<u8>, WireError> {
-    use grapt_api::u3a::ProjectCurrentDto;
+    use grapt_api::wire::ProjectCurrentDto;
     let bytes = serde_json::json!({
         "id": project.id.spelled(),
         "directory": project.worktree,
@@ -474,7 +474,7 @@ pub fn encode_project_current(project: &ProjectRow) -> Result<Vec<u8>, WireError
 
 /// Decode a real `ProjectCurrentDto`.
 pub fn decode_project_current(bytes: &[u8]) -> Result<(ProjectWireId, String), WireError> {
-    use grapt_api::u3a::ProjectCurrentDto;
+    use grapt_api::wire::ProjectCurrentDto;
     let dto: ProjectCurrentDto = decode_page(bytes, limits()?)?;
     Ok((
         dto.id().get().clone(),
@@ -543,8 +543,8 @@ pub struct McpServerRow {
 }
 
 /// Decode a real `McpListResponseDto`.
-pub(super) fn mcp_server_row(server: &grapt_api::u3a::McpServerDto) -> McpServerRow {
-    use grapt_api::u3a::McpStatusDto;
+pub(super) fn mcp_server_row(server: &grapt_api::wire::McpServerDto) -> McpServerRow {
+    use grapt_api::wire::McpStatusDto;
     let status = match server.status().get() {
         McpStatusDto::Connected(_) => McpServerStatus::Connected,
         McpStatusDto::Pending(_) => McpServerStatus::Pending,
@@ -576,7 +576,7 @@ pub struct McpToolRow {
 }
 
 pub fn decode_mcp_servers(bytes: &[u8]) -> Result<Vec<McpServerRow>, WireError> {
-    let dto: grapt_api::u3a::McpListResponseDto = decode_page(bytes, limits()?)?;
+    let dto: grapt_api::wire::McpListResponseDto = decode_page(bytes, limits()?)?;
     Ok(dto
         .data()
         .get()
@@ -591,7 +591,7 @@ pub fn encode_mcp_servers(
     location: &ProjectRow,
     rows: &[McpServerRow],
 ) -> Result<Vec<u8>, WireError> {
-    use grapt_api::u3a::McpListResponseDto;
+    use grapt_api::wire::McpListResponseDto;
     let data: Vec<serde_json::Value> = rows
         .iter()
         .map(|server| {
@@ -637,7 +637,7 @@ pub fn encode_mcp_servers(
 /// the whole body apart from the tag: the product's own message already names
 /// the faulting file, and the pane renders it as the refusal line.
 pub fn encode_invalid_request(message: &str) -> Result<Vec<u8>, WireError> {
-    use grapt_api::u3a::InvalidRequestErrorDto;
+    use grapt_api::wire::InvalidRequestErrorDto;
     let bytes = serde_json::json!({
         "_tag": "InvalidRequestError",
         "message": message,
@@ -654,7 +654,7 @@ pub fn encode_invalid_request(message: &str) -> Result<Vec<u8>, WireError> {
 /// is not the frozen error shape refuses here rather than arriving as a bare
 /// status the pane could not show.
 pub fn decode_invalid_request_message(bytes: &[u8]) -> Result<String, WireError> {
-    use grapt_api::u3a::InvalidRequestErrorDto;
+    use grapt_api::wire::InvalidRequestErrorDto;
     let dto: InvalidRequestErrorDto = decode_page(bytes, limits()?)?;
     Ok(dto.message().get().as_str().to_owned())
 }
@@ -811,7 +811,7 @@ mod tests {
                 id: agent_id("agt_one")?,
                 name: "one".to_owned(),
                 description: Some("First".to_owned()),
-                mode: grapt_api::u3a::AgentInfoDtoMode::Subagent,
+                mode: grapt_api::wire::AgentInfoDtoMode::Subagent,
                 hidden: false,
                 source: Some("claude-project".to_owned()),
             },
@@ -819,7 +819,7 @@ mod tests {
                 id: agent_id("agt_two")?,
                 name: "two".to_owned(),
                 description: None,
-                mode: grapt_api::u3a::AgentInfoDtoMode::Primary,
+                mode: grapt_api::wire::AgentInfoDtoMode::Primary,
                 hidden: true,
                 source: None,
             },

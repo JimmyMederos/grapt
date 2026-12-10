@@ -7,7 +7,7 @@
 use std::{collections::BTreeMap, io::Write};
 
 use grapt_api::{
-    u3a::{SessionMessageCompactionDto as Compaction, SessionMessageInfoDto as Message},
+    wire::{SessionMessageCompactionDto as Compaction, SessionMessageInfoDto as Message},
     SessionMessagesResponseDto,
 };
 use grapt_types::{MessageId, SessionId};

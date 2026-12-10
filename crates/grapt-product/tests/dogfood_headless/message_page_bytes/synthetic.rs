@@ -71,11 +71,11 @@ fn views(
     metadata: Option<&serde_json::Value>,
     seq: i64,
 ) -> TestResult {
-    let (_, page) = read::<grapt_api::u3a::SessionMessagesResponseDto>(
+    let (_, page) = read::<grapt_api::wire::SessionMessagesResponseDto>(
         address,
         &format!("/api/session/{session}/message?order=asc&limit=50"),
     )?;
-    let (_, snapshot) = read::<grapt_api::u3a::SessionSnapshotResponseDto>(
+    let (_, snapshot) = read::<grapt_api::wire::SessionSnapshotResponseDto>(
         address,
         &format!("/api/session/{session}/snapshot"),
     )?;

@@ -9,7 +9,7 @@ fn assistant(
     finish: Option<wire::DurableFinish>,
     created: u64,
     completed: Option<u64>,
-) -> Result<grapt_api::u3a::SessionMessageInfoDto, Box<dyn std::error::Error>> {
+) -> Result<grapt_api::wire::SessionMessageInfoDto, Box<dyn std::error::Error>> {
     let dto =
         wire::assistant_message(&format!("msg_{index:012}"), &[], finish, Some((1, 2)), None)?;
     let mut value = serde_json::to_value(dto)?;
@@ -22,13 +22,13 @@ fn assistant(
         "status":"estimated","usd":0.00023575,"policy":"pinned",
         "scope":"assistant-message-api-equivalent"
     }});
-    Ok(grapt_api::u3a::SessionMessageInfoDto::Assistant(Box::new(
+    Ok(grapt_api::wire::SessionMessageInfoDto::Assistant(Box::new(
         serde_json::from_value(value)?,
     )))
 }
 
 fn fold(
-    rows: Vec<grapt_api::u3a::SessionMessageInfoDto>,
+    rows: Vec<grapt_api::wire::SessionMessageInfoDto>,
 ) -> Result<SessionView, Box<dyn std::error::Error>> {
     let bytes = wire::encode_messages(rows, None)?;
     let page = wire::decode_messages(&bytes)?;
@@ -219,7 +219,7 @@ fn switching_history_preserves_each_reply_model_and_usage() -> Result<(), Box<dy
     let mut changed = serde_json::to_value(second)?;
     changed["model"]["id"] = "different-model".into();
     changed["model"]["providerID"] = "different-provider".into();
-    let second = grapt_api::u3a::SessionMessageInfoDto::Assistant(Box::new(
+    let second = grapt_api::wire::SessionMessageInfoDto::Assistant(Box::new(
         serde_json::from_value(changed)?,
     ));
     let view = fold(vec![first, second])?;
@@ -297,7 +297,7 @@ fn unpaired_cache_reads_never_borrow_the_legacy_input_denominator(
         )?;
         let mut value = serde_json::to_value(message)?;
         value["observedUsage"] = json!({"cacheRead":read});
-        let message = grapt_api::u3a::SessionMessageInfoDto::Assistant(Box::new(
+        let message = grapt_api::wire::SessionMessageInfoDto::Assistant(Box::new(
             serde_json::from_value(value)?,
         ));
         let view = fold(vec![message])?;
@@ -499,9 +499,9 @@ fn public_terminal_not_usage_selects_the_footer_label() -> Result<(), Box<dyn st
             // typed DTOs, as the server does, before testing the real decoder.
             let view = fold(vec![
                 wire::user_message("msg_000000000001", "Review the change")?,
-                grapt_api::u3a::SessionMessageInfoDto::Assistant(Box::new(serde_json::from_value(
-                    message.clone(),
-                )?)),
+                grapt_api::wire::SessionMessageInfoDto::Assistant(Box::new(
+                    serde_json::from_value(message.clone())?,
+                )),
             ])?;
             let rows = reply(footer(&view)?, 160, Palette::new(false));
             let text = rows.iter().map(ToString::to_string).collect::<String>();

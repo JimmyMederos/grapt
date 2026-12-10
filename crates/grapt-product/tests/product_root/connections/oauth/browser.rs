@@ -166,7 +166,7 @@ fn assert_browser_callback_activates(
         route,
         r#"{"methodID":"chatgpt-browser","inputs":{}}"#,
     )?;
-    let _typed: grapt_api::u3a::IntegrationOAuthConnectResponseDto =
+    let _typed: grapt_api::wire::IntegrationOAuthConnectResponseDto =
         serde_json::from_value(start.clone())?;
     assert_eq!(start["data"]["mode"], "auto");
     let id = start["data"]["attemptID"]

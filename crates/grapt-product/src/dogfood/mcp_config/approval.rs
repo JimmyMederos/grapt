@@ -9,7 +9,7 @@ use crate::dogfood::{
     session_catalog,
     support::invalid,
 };
-use grapt_api::u3a::{BoundedString, McpApprovalPreviewDto};
+use grapt_api::wire::{BoundedString, McpApprovalPreviewDto};
 use grapt_types::Secret;
 
 fn selected(

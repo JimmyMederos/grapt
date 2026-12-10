@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use grapt_api::u3a::{
+use grapt_api::wire::{
     ApplicationFuture, CompactRequestDto, CompactResponseDto, InstructionEntryKeyDto,
     InstructionEntryListDto, InstructionEntryPutDto, InstructionInspectionDto, InterruptRequestDto,
     MessageListQueryDto, MessageListView, NoContent, PromptRequestDto, PromptResponseDto,

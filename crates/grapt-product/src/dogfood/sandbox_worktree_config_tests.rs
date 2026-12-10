@@ -27,7 +27,7 @@ fn git(root: &Path, args: &[&str]) -> TestResult {
     }
     Ok(())
 }
-fn consent(path: &Path, yes: bool) -> TestResult<grapt_api::u3a::SandboxWorktreeConfigRequestDto> {
+fn consent(path: &Path, yes: bool) -> TestResult<grapt_api::wire::SandboxWorktreeConfigRequestDto> {
     Ok(serde_json::from_value(
         json!({"consent":yes,"path":path.to_str().ok_or("fixture path not UTF-8")?}),
     )?)

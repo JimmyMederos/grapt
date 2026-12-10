@@ -3,7 +3,7 @@
 // the held channel's sole reader, and location-scoped live refresh hints.
 use super::{channel::HeldIo, Declaration, LiveIo, McpRegistry, ServerEntry};
 use grapt_api::{
-    u3a::{BoundedString, DogfoodEvent, FiniteF64, LiveEvent, McpCatalogChangedData, WireId},
+    wire::{BoundedString, DogfoodEvent, FiniteF64, LiveEvent, McpCatalogChangedData, WireId},
     DogfoodEventHub,
 };
 use grapt_types::{ClockAuthority, EventId, IdAuthority};

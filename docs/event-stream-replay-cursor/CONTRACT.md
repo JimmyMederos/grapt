@@ -12,7 +12,7 @@ Every pin below was re-verified against the trees on 2026-09-22.
 | accepted base | Rust `dev` = `0bacbff42f66f1a38f2215c02344ce7d23e9b2ff`, tree `80968d5ffcbc28577293c602d555279d11132fed` (canonical dev at the r9 composition release; supersedes `cf1719dd7d4d21d90d936848267eb9d0fe463b6b`, the r7-r8 base, which carries the LIVE-USAGE-ACCOUNTING-01 landing) |
 | author root | branch `event-replay-composition`, clean tree at r9 merge candidate `6f93e74a865c20e4560f5b23eaee16c213286eb2`; the r5 root is preserved with `event-replay-sha2` at candidate `2d183d98e39e302bd6d8fe2eac648a528589955c` (tree `c32a90ee60a71c0157f84ff05d4a6ecde9ca418a`) and `event-replay-current` untouched at `c6f1a302708bf61061be600bea94c93a47fd913a` |
 | law-pack | `fixtures/rust-reconstruction/law-pack.json` (TS tree), revision 9, blob `9d60bf2cb6f7ec08518167f87d0de6614de6dc3f` |
-| frozen v2 OpenAPI | `FROZEN_OPENAPI_SHA256 = "0c3801f00ebc474222dd8bcf026aac5d34c82bf23ef24ac7111f5d776e758f4b"`, 75 schemas, 23,820 bytes, DTO version `grapt.api.dogfood0.dto.v1`; pinned at `crates/grapt-api/src/u3a/dto.rs:19`, fixture `fixtures/rust-reconstruction/compat/openapi/openapi.json` asserted by `crates/grapt-api/tests/u3a_typed_contract.rs` |
+| frozen v2 OpenAPI | `FROZEN_OPENAPI_SHA256 = "0c3801f00ebc474222dd8bcf026aac5d34c82bf23ef24ac7111f5d776e758f4b"`, 75 schemas, 23,820 bytes, DTO version `grapt.api.dto.v1`; pinned at `crates/grapt-api/tests/wire_typed_contract.rs` (DTO version at `crates/grapt-api/src/wire/dto.rs`), fixture `fixtures/rust-reconstruction/compat/openapi/openapi.json` asserted by `crates/grapt-api/tests/wire_typed_contract.rs` |
 
 ### Revision history (J01 start -> r9)
 
@@ -54,7 +54,7 @@ Diagnosis (health board, 2026-09-22, CRIT row; diagnosis input only, not authori
 Mechanism, traced to code at the accepted base:
 
 1. A capture client connects to `GET /api/event` and receives a bounded queue of pending frames
-   (`MAX_SSE_PENDING_EVENTS = 64`, `crates/grapt-api/src/u3a/sse.rs:31`).
+   (`MAX_SSE_PENDING_EVENTS = 64`, `crates/grapt-api/src/wire/sse.rs:31`).
 2. When the queue overflows, the subscriber is REMOVED from the fan-out with a typed outcome
    (HTTP sink: one error frame then EOF, `sse.rs:391`, `sse.rs:539-543`; host sink:
    `Err(SseError::SubscriberOverflow)`). There is no replay: the hub "stores no replay cursor and
@@ -140,7 +140,7 @@ fan-out and overflow policy the HTTP SSE body uses (`sse.rs:467-486`), so the pr
 
 ### API (grapt-api)
 
-- Hub: `crates/grapt-api/src/u3a/sse.rs`. `DogfoodEventHub` (`:312`), `try_new` (`:328`),
+- Hub: `crates/grapt-api/src/wire/sse.rs`. `DogfoodEventHub` (`:312`), `try_new` (`:328`),
   `publish` / `publish_at` (`:337` / `:343`) through `publish_scoped` (`:354`): encode once,
   `interested` filter (`:488`), `offer` per subscriber; overflow removes the subscriber
   (`:391`). `invalidate()` (`:407`, projection failure -> error close) vs `reconcile()`
@@ -150,15 +150,15 @@ fan-out and overflow policy the HTTP SSE body uses (`sse.rs:467-486`), so the pr
   (`:28-31`).
 - Route: `register_dogfood_event_route` (`sse.rs:590`) on `GET /api/event`: auth is the
   `SealedPrincipal` request extension (missing -> 401), interest is the frozen deep-object query
-  grammar `EventLocationQuery` (`crates/grapt-api/src/u3a/query.rs:167`, parser `:176`):
+  grammar `EventLocationQuery` (`crates/grapt-api/src/wire/query.rs:167`, parser `:176`):
   `Absent | Null | Value { directory, workspace }`.
-- Event DTO: `crates/grapt-api/src/u3a/events.rs`. 32-variant closure (`:372`). Durable variants
+- Event DTO: `crates/grapt-api/src/wire/events.rs`. 32-variant closure (`:372`). Durable variants
   carry `DurableEventRef { aggregateID, seq, version }` (`:30-59`); the six kinds without a
   durable coordinate are `ServerConnected`, `ReasoningDelta`, `TextDelta`, `UsageUpdated`,
   `WebSearchUpdated`, `ToolProgress`.
-- Composition: `DogfoodApplicationPort` (`crates/grapt-api/src/u3a/mod.rs:5`, application
+- Composition: `DogfoodApplicationPort` (`crates/grapt-api/src/wire/mod.rs:5`, application
   module) routes dispatch; the fake-port test idiom is `NeverApplication`
-  (`u3a/routes_tests.rs:22-30`). Product wiring lives in `grapt-product` (not owned here), and
+  (`wire/routes_tests.rs:22-30`). Product wiring lives in `grapt-product` (not owned here), and
   `grapt-api` has NO `grapt-store` dependency: API-side tests use port doubles, never the real
   store.
 
@@ -167,7 +167,7 @@ fan-out and overflow policy the HTTP SSE body uses (`sse.rs:467-486`), so the pr
 - `GET /api/event` remains protocol-v2 volatile SSE: frames carry no SSE `id:`, the route accepts
   no `Last-Event-ID`, and there is no replay. Its OpenAPI bytes are frozen at
   `FROZEN_OPENAPI_SHA256` (section 1); 75 schemas, 23,820 bytes, 14 operations.
-- Existing tests already pin this: `u3a_typed_contract.rs` (frozen OpenAPI), and the in-crate
+- Existing tests already pin this: `wire_typed_contract.rs` (frozen OpenAPI), and the in-crate
   `sse.rs` tests `connection_frame_has_no_replay_id_or_retry_field` (asserts no `id:`/`retry:`
   across the 32-variant closure) and
   `a_slow_subscriber_overflows_and_fails_instead_of_replaying`. J04 re-runs them against the
@@ -281,7 +281,7 @@ truth:
 - Terminals: `capture.terminated { reason: overflow | invalidated | reconciled | corrupt-row |
   unreadable-store, final cursor token }` then EOF. The new sink variant carries the terminal
   reason so invalidate (error close) and reconcile (drain then close) stay distinct.
-- `CaptureApplicationPort` in `u3a/mod.rs`: a single `capture_page` method (the live side needs
+- `CaptureApplicationPort` in `wire/mod.rs`: a single `capture_page` method (the live side needs
   no port: hub frames already carry full `DogfoodEvent`s).
 - Journeys (fake port doubles in `crates/grapt-api/tests/`): start from cursor, replay,
   crossover, overflow/disconnect, reconnect from the last acknowledged token with exactly-once

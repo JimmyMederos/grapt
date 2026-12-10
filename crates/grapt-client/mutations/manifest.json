@@ -155,7 +155,7 @@
       "test": "typed_identity::there_is_exactly_one_route_from_a_typed_identity_to_text",
       "edits": [
         {
-          "file": "crates/grapt-api/src/u3a/codec.rs",
+          "file": "crates/grapt-api/src/wire/codec.rs",
           "old": "impl<T> WireId<T> {\n    pub fn as_inner(&self) -> &T {\n        &self.0\n    }",
           "new": "impl<T> WireId<T> {\n    pub fn peek_inner(&self) -> &T {\n        &self.0\n    }\n\n    pub fn as_inner(&self) -> &T {\n        &self.0\n    }"
         }

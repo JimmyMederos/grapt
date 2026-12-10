@@ -41,82 +41,82 @@
   },
   "evidence": [
     {
-      "path": "crates/grapt-api/src/u3a/capture_tests.rs",
+      "path": "crates/grapt-api/src/wire/capture_tests.rs",
       "test": "the_stream_opens_with_the_connected_frame",
       "claim": "The stream opens with the capture.connected frame and an empty replay crosses straight into the live join."
     },
     {
-      "path": "crates/grapt-api/src/u3a/capture_tests.rs",
+      "path": "crates/grapt-api/src/wire/capture_tests.rs",
       "test": "replay_pages_cross_to_live_without_a_gap",
       "claim": "Replay pages cross to live without a gap; a live frame committed at the crossover is fenced."
     },
     {
-      "path": "crates/grapt-api/src/u3a/capture_tests.rs",
+      "path": "crates/grapt-api/src/wire/capture_tests.rs",
       "test": "a_cursor_token_frame_mints_every_64_presented_rows",
       "claim": "The 64th presented row mints the capture.cursor token sealed at the last presented coordinates; row 65 follows the token."
     },
     {
-      "path": "crates/grapt-api/src/u3a/capture_tests.rs",
+      "path": "crates/grapt-api/src/wire/capture_tests.rs",
       "test": "a_replay_fenced_live_frame_is_presented_exactly_once",
       "claim": "A live frame at the replayed coordinate is presented exactly once; EVR3 removes the fence and this turns red."
     },
     {
-      "path": "crates/grapt-api/src/u3a/capture_tests.rs",
+      "path": "crates/grapt-api/src/wire/capture_tests.rs",
       "test": "overflow_terminates_the_stream_with_the_named_reason",
       "claim": "An overflowed bounded queue terminates the stream with the named reason and presents no queued frame."
     },
     {
-      "path": "crates/grapt-api/src/u3a/capture_tests.rs",
+      "path": "crates/grapt-api/src/wire/capture_tests.rs",
       "test": "reconnect_from_the_minted_token_resumes_past_the_fence",
       "claim": "A reconnect from the minted token presents only truth strictly after the fence; a re-served fenced row is dropped."
     },
     {
-      "path": "crates/grapt-api/src/u3a/capture_tests.rs",
+      "path": "crates/grapt-api/src/wire/capture_tests.rs",
       "test": "a_restart_preserves_the_same_coordinate_set",
       "claim": "A restart presents the same coordinates in the same order."
     },
     {
-      "path": "crates/grapt-api/src/u3a/capture_tests.rs",
+      "path": "crates/grapt-api/src/wire/capture_tests.rs",
       "test": "a_location_interest_only_presents_its_own_frames",
       "claim": "A location interest presents only frames scoped to its location; the terminal token holds only honestly served coordinates."
     },
     {
-      "path": "crates/grapt-api/src/u3a/capture_tests.rs",
+      "path": "crates/grapt-api/src/wire/capture_tests.rs",
       "test": "unauthenticated_capture_is_refused_before_any_port_call",
       "claim": "401 before any store page call."
     },
     {
-      "path": "crates/grapt-api/src/u3a/capture_tests.rs",
+      "path": "crates/grapt-api/src/wire/capture_tests.rs",
       "test": "an_invalid_capture_query_refuses_before_any_stream",
       "claim": "A malformed query refuses 400 before any stream."
     },
     {
-      "path": "crates/grapt-api/src/u3a/capture_tests.rs",
+      "path": "crates/grapt-api/src/wire/capture_tests.rs",
       "test": "malformed_and_wrong_version_cursors_refuse_with_400",
       "claim": "Malformed and wrong-version cursors refuse 400 before any store page call."
     },
     {
-      "path": "crates/grapt-api/src/u3a/capture_tests.rs",
+      "path": "crates/grapt-api/src/wire/capture_tests.rs",
       "test": "a_wrong_location_cursor_refuses_with_409",
       "claim": "A cursor sealed to another location refuses 409 before any store page call."
     },
     {
-      "path": "crates/grapt-api/src/u3a/capture_tests.rs",
+      "path": "crates/grapt-api/src/wire/capture_tests.rs",
       "test": "a_refused_first_page_answers_409_and_503_by_failure_class",
       "claim": "Future coordinate and stale aggregate answer 409; corrupt row and unreadable store answer 503; each refusal is the first page itself."
     },
     {
-      "path": "crates/grapt-api/src/u3a/capture_tests.rs",
+      "path": "crates/grapt-api/src/wire/capture_tests.rs",
       "test": "reconcile_drains_the_queued_frames_then_closes",
       "claim": "Reconcile drains the queued frames then closes."
     },
     {
-      "path": "crates/grapt-api/src/u3a/capture_tests.rs",
+      "path": "crates/grapt-api/src/wire/capture_tests.rs",
       "test": "invalidate_closes_immediately_without_a_drain",
       "claim": "Invalidate closes immediately without a drain."
     },
     {
-      "path": "crates/grapt-api/src/u3a/capture_tests.rs",
+      "path": "crates/grapt-api/src/wire/capture_tests.rs",
       "test": "an_oversized_row_terminates_with_frame_bound_without_advancing_the_fence",
       "claim": "An oversized row terminates with the frame bound without advancing the fence."
     },

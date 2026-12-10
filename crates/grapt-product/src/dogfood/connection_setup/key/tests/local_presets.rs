@@ -1,7 +1,7 @@
 //! A local server preset connected without a model offers every model it
 //! serves, and a reconnect never keeps a default that can no longer run.
 use crate::dogfood::connection_setup::{key::KeyRequest, ConnectionSetup};
-use grapt_api::u3a::{
+use grapt_api::wire::{
     IntegrationIdDto, IntegrationKeyConnectRequestDto, ProjectCurrentLocationQueryDto,
 };
 use grapt_connections::store::Store;

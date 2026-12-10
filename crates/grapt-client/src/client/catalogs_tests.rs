@@ -272,9 +272,9 @@ fn primary_picker_excludes_subagent_only_rows_but_preserves_saved_sessions(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut client = Client::new(ContractDouble::new(), Bounds::PRODUCTION);
     let rows = [
-        ("build", grapt_api::u3a::AgentInfoDtoMode::Primary),
-        ("worker", grapt_api::u3a::AgentInfoDtoMode::Subagent),
-        ("custom", grapt_api::u3a::AgentInfoDtoMode::All),
+        ("build", grapt_api::wire::AgentInfoDtoMode::Primary),
+        ("worker", grapt_api::wire::AgentInfoDtoMode::Subagent),
+        ("custom", grapt_api::wire::AgentInfoDtoMode::All),
     ]
     .into_iter()
     .map(|(name, mode)| {

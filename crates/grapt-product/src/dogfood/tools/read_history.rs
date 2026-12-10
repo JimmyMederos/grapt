@@ -1,6 +1,6 @@
 //! Read the caller's public conversation through the existing application routes.
 use super::*;
-use grapt_api::u3a::WireId;
+use grapt_api::wire::WireId;
 
 pub(super) const TOOL: &str = "read_history";
 pub(super) const DESCRIPTION: &str =
@@ -116,7 +116,7 @@ fn respond(
     // The model cannot supply a Session or principal. The authenticated,
     // permission-governed runner supplies its own Session; use the same
     // bounded, redacted handlers as the public message routes.
-    let limits = grapt_api::u3a::U3aLimits::production()?;
+    let limits = grapt_api::wire::WireLimits::production()?;
     let result = match request {
         Request::List { cursor } => {
             let query = serde_json::from_value(serde_json::json!({"limit":"16", "cursor":cursor}))?;
@@ -124,12 +124,12 @@ fn respond(
                 read,
                 session,
                 query,
-                grapt_api::u3a::MessageListView::Durable,
+                grapt_api::wire::MessageListView::Durable,
             )
             .map_err(ReadHistoryError::Listing)?;
             // Keep the route's byte bound even though only its public identities
             // are returned here. Content is fetched on demand, never dumped whole.
-            let encoded = grapt_api::u3a::encode_page(&page, limits)?;
+            let encoded = grapt_api::wire::encode_page(&page, limits)?;
             let page: serde_json::Value = serde_json::from_slice(&encoded)?;
             let messages = page["data"].as_array().ok_or(ReadHistoryError::MissingPageData)?
                 .iter().map(|row| serde_json::json!({"id":row["id"], "type":row["type"], "time":row["time"]}))
@@ -139,7 +139,7 @@ fn respond(
         Request::Message { id, offset } => {
             let message = crate::dogfood::history::message_get(read, session, &id)
                 .map_err(ReadHistoryError::Message)?;
-            let bytes = grapt_api::u3a::encode_page(&message, limits)?;
+            let bytes = grapt_api::wire::encode_page(&message, limits)?;
             let text = std::str::from_utf8(&bytes)?;
             if !text.is_char_boundary(offset) {
                 return Err(ReadHistoryError::OffsetOutsideText);
@@ -178,13 +178,13 @@ pub(in crate::dogfood) enum ReadHistoryError {
     #[error("{0}")]
     Snapshot(String),
     #[error("{0}")]
-    Limits(#[from] grapt_api::u3a::U3aLimitsError),
+    Limits(#[from] grapt_api::wire::WireLimitsError),
     #[error("history listing refused: {0:?}")]
-    Listing(grapt_api::u3a::SessionMessagesApplicationError),
+    Listing(grapt_api::wire::SessionMessagesApplicationError),
     #[error("history message refused: {0:?}")]
-    Message(grapt_api::u3a::SessionMessageApplicationError),
+    Message(grapt_api::wire::SessionMessageApplicationError),
     #[error("{0}")]
-    Page(#[from] grapt_api::u3a::DtoCodecError),
+    Page(#[from] grapt_api::wire::DtoCodecError),
     #[error("{0}")]
     Json(#[from] serde_json::Error),
     #[error("{0}")]

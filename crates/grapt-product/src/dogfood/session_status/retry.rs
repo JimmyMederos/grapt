@@ -13,7 +13,7 @@ impl SessionStatusEmitter {
             0.into(),
             format!("Waiting for provider slot (position {position})"),
             Some(
-                grapt_api::u3a::SessionStatusAction::new(
+                grapt_api::wire::SessionStatusAction::new(
                     "provider_slot".into(),
                     provider.as_str().into(),
                     "Waiting for provider slot".into(),
@@ -68,7 +68,7 @@ impl SessionStatusEmitter {
         Some(SessionStatusInfo::retry(
             u64::from(notice.attempt).into(),
             message,
-            Some(grapt_api::u3a::SessionStatusAction::new(
+            Some(grapt_api::wire::SessionStatusAction::new(
                 reason.into(),
                 provider.as_str().into(),
                 if notice.capacity_wait.is_some() {
@@ -97,7 +97,7 @@ impl SessionStatusEmitter {
         &self,
         session: &SessionId,
         status: SessionStatusInfo,
-        phase: Option<grapt_api::u3a::SessionStatusPhase>,
+        phase: Option<grapt_api::wire::SessionStatusPhase>,
     ) -> Option<DogfoodEvent> {
         let created = FiniteF64::try_new(self.clock.now().as_millis() as f64).ok()?;
         let event = format!("evt_{}", self.ids.mint().as_str())
@@ -120,7 +120,7 @@ impl SessionStatusEmitter {
         &self,
         session: &SessionId,
         status: SessionStatusInfo,
-        phase: Option<grapt_api::u3a::SessionStatusPhase>,
+        phase: Option<grapt_api::wire::SessionStatusPhase>,
         current: impl FnOnce() -> bool,
     ) {
         let Some(event) = self.build_info_phase(session, status, phase) else {
@@ -138,7 +138,7 @@ impl SessionStatusEmitter {
         &self,
         session: &SessionId,
         status: SessionStatusInfo,
-        phase: Option<grapt_api::u3a::SessionStatusPhase>,
+        phase: Option<grapt_api::wire::SessionStatusPhase>,
         frames: &mut Vec<DogfoodEvent>,
     ) {
         if let Some(event) = self.build_info_phase(session, status, phase) {

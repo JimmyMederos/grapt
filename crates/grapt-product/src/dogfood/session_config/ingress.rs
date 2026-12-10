@@ -67,7 +67,7 @@ pub(super) async fn call(
             let mut chunk = [0; 2048];
             let count = tokio::time::timeout(std::time::Duration::from_secs(5), socket.read(&mut chunk)).await??;
             if count == 0 { return Ok::<_, Box<dyn std::error::Error>>(response); }
-            if response.len() + count > grapt_api::u3a::U3A_PRODUCTION_LIMITS.page_bytes + 8192 {
+            if response.len() + count > grapt_api::wire::WIRE_PRODUCTION_LIMITS.page_bytes + 8192 {
                 return Err("fixture HTTP response exceeded its page and header bound".into());
             }
             response.extend_from_slice(&chunk[..count]);
@@ -95,9 +95,9 @@ pub(super) fn page<T: serde::de::DeserializeOwned>(
         .windows(4)
         .position(|part| part == b"\r\n\r\n")
         .ok_or("HTTP head")?;
-    Ok(grapt_api::u3a::decode_page(
+    Ok(grapt_api::wire::decode_page(
         &response[end + 4..],
-        grapt_api::u3a::U3aLimits::production().map_err(|error| format!("{error:?}"))?,
+        grapt_api::wire::WireLimits::production().map_err(|error| format!("{error:?}"))?,
     )
     .map_err(|error| {
         format!(
@@ -121,7 +121,7 @@ pub(in crate::dogfood) async fn form_approver(
 ) -> Result<(grapt_api::RunningApiHost, TcpStream), Box<dyn std::error::Error>> {
     open_approver(
         crate::compose::ServerComposition {
-            ports: Arc::new(grapt_api::u3a::ApplicationSlot::default()),
+            ports: Arc::new(grapt_api::wire::ApplicationSlot::default()),
             integrations: None,
             installer: None,
             hub: hub.clone(),

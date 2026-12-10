@@ -1,7 +1,7 @@
 //! Esc stops the current owner before already-admitted human input can restart.
 use std::path::Path;
 
-use grapt_api::u3a::{
+use grapt_api::wire::{
     ApplicationFuture, InterruptRequestDto, NoContent, SessionLookupApplicationError, WireId,
 };
 use grapt_api::SealedPrincipal;

@@ -34,7 +34,7 @@ pub(crate) enum StatusError {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Presentation {
     pub status: SessionStatusInfo,
-    pub phase: Option<grapt_api::u3a::SessionStatusPhase>,
+    pub phase: Option<grapt_api::wire::SessionStatusPhase>,
 }
 
 /// Where authoritative status commits, and the one order every status
@@ -204,7 +204,7 @@ impl SessionStatusEmitter {
     }
 }
 
-pub(crate) fn wire(snapshot: Snapshot) -> Result<grapt_api::u3a::SessionStateDto, StatusError> {
+pub(crate) fn wire(snapshot: Snapshot) -> Result<grapt_api::wire::SessionStateDto, StatusError> {
     let mut value = serde_json::to_value(snapshot.state)?;
     value["revision"] = serde_json::json!(snapshot.position.seq);
     if let Some(execution) = snapshot.execution {

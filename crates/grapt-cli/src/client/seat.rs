@@ -1,5 +1,5 @@
 use super::{route, ApiClient, ApiClientError};
-use grapt_api::u3a::{InstructionEntryPutDto, SessionCapabilityPutDto};
+use grapt_api::wire::{InstructionEntryPutDto, SessionCapabilityPutDto};
 use grapt_api::{SessionCreateRequestDto, SessionResponseDto};
 use grapt_client::contract::Operation;
 use grapt_types::SessionId;

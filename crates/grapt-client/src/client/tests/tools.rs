@@ -66,8 +66,8 @@ impl Transport for ProgressPeer {
 /// The same page with its rows in the opposite order, through the real DTO
 /// codec rather than a JSON round trip that would lose its numeric shapes.
 fn newest_first(body: &[u8]) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
-    let page: grapt_api::u3a::SessionMessagesResponseDto =
-        grapt_api::u3a::decode_page(body, crate::wire::limits()?)?;
+    let page: grapt_api::wire::SessionMessagesResponseDto =
+        grapt_api::wire::decode_page(body, crate::wire::limits()?)?;
     let mut rows = page.data().get().as_slice().to_vec();
     rows.reverse();
     Ok(crate::wire::encode_messages(rows, None)?)
@@ -272,7 +272,7 @@ fn assert_bad_progress_hints(
 #[test]
 fn codemode_settled_tool_cannot_be_reopened_by_stale_progress(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use grapt_api::u3a::{ToolProgressEntry, ToolProgressStatus};
+    use grapt_api::wire::{ToolProgressEntry, ToolProgressStatus};
     let session = crate::wire::session_id("ses_000000000001")?;
     let mut view = SessionView::new(&session);
     let mut tool = crate::wire::DurableTool {

@@ -26,7 +26,7 @@ fn page_with_legacy(
         if let Some(observation) = observation {
             value["observedUsage"] = observation.clone();
         }
-        rows.push(grapt_api::u3a::SessionMessageInfoDto::Assistant(Box::new(
+        rows.push(grapt_api::wire::SessionMessageInfoDto::Assistant(Box::new(
             serde_json::from_value(value).map_err(|error| error.to_string())?,
         )));
     }
@@ -160,7 +160,7 @@ fn request_diagnostic_metadata_is_closed_and_does_not_invent_a_miss_cause() -> R
         value["metadata"] = json!({"cacheRequestChange":kind,"cacheRequestChangedItem":index});
         let message = serde_json::from_value(value).map_err(|error| error.to_string())?;
         let bytes = wire::encode_messages(
-            vec![grapt_api::u3a::SessionMessageInfoDto::Assistant(Box::new(
+            vec![grapt_api::wire::SessionMessageInfoDto::Assistant(Box::new(
                 message,
             ))],
             None,
@@ -226,7 +226,7 @@ fn live_cost_wire_keeps_zero_and_refuses_billed_negative_or_unbound_estimates() 
         value["metadata"] = json!({"estimatedCost":cost});
         let message = serde_json::from_value(value).map_err(|error| error.to_string())?;
         let bytes = wire::encode_messages(
-            vec![grapt_api::u3a::SessionMessageInfoDto::Assistant(Box::new(
+            vec![grapt_api::wire::SessionMessageInfoDto::Assistant(Box::new(
                 message,
             ))],
             None,

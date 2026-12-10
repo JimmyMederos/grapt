@@ -1,7 +1,7 @@
 //! MCP argument groups use the existing quoted command parser, never expansion.
 use super::{Completion, View};
 use crate::backend::step::Turn;
-use grapt_api::u3a::McpContentRequestDto;
+use grapt_api::wire::McpContentRequestDto;
 use grapt_client::{client::McpContent, Accepted, Client, ClientError, Connection, Done};
 
 /// Why an MCP content or prompt command could not become a request.

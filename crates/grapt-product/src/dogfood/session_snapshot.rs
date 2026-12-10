@@ -12,7 +12,7 @@
 //! route answers unavailable and the client keeps its legacy reads.
 use std::sync::Arc;
 
-use grapt_api::u3a::{
+use grapt_api::wire::{
     ApplicationFuture, FormInfoDto, MessageListQueryDto, MessageListView,
     PermissionListResponseDto, SessionFormListResponseDto, SessionMessageInfoDto,
     SessionMessagesApplicationError as Error, SessionMessagesResponseDtoCursor,
@@ -44,7 +44,7 @@ struct Sections {
     execution: SessionSnapshotExecutionDto,
 }
 
-impl grapt_api::u3a::SessionSnapshotApplicationPort for ServerApplication {
+impl grapt_api::wire::SessionSnapshotApplicationPort for ServerApplication {
     fn session_snapshot(
         &self,
         principal: SealedPrincipal,
@@ -139,7 +139,7 @@ fn provisional_block(
     // The registry reports a text-less block as incomplete before this.
     let text = held.text.ok_or(Error::Unavailable)?;
     let bytes = held.bytes;
-    let text = grapt_api::u3a::BoundedString::try_new(text)
+    let text = grapt_api::wire::BoundedString::try_new(text)
         .map_err(|error| Error::Unknown(unknown(error)))?;
     let message = WireId::parse(held.block.message.as_str().to_owned())
         .ok_or_else(|| Error::Unknown(unknown("live block message identity")))?;
@@ -170,15 +170,15 @@ fn assemble(
             Required::new(aggregate),
             Required::new(sections.seq.into()),
         )),
-        Required::new(grapt_api::u3a::BoundedVec::try_new(sections.rows).map_err(bounded)?),
+        Required::new(grapt_api::wire::BoundedVec::try_new(sections.rows).map_err(bounded)?),
         Required::new(sections.cursor),
         Required::new(sections.permissions.data().get().clone()),
-        Required::new(grapt_api::u3a::BoundedVec::try_new(forms).map_err(bounded)?),
+        Required::new(grapt_api::wire::BoundedVec::try_new(forms).map_err(bounded)?),
         Required::new(sections.execution),
-        Required::new(grapt_api::u3a::BoundedVec::try_new(provisional).map_err(bounded)?),
+        Required::new(grapt_api::wire::BoundedVec::try_new(provisional).map_err(bounded)?),
     );
-    let limits =
-        grapt_api::u3a::U3aLimits::production().map_err(|error| Error::Unknown(unknown(error)))?;
-    grapt_api::u3a::encode_page(&value, limits).map_err(|error| Error::Unknown(unknown(error)))?;
+    let limits = grapt_api::wire::WireLimits::production()
+        .map_err(|error| Error::Unknown(unknown(error)))?;
+    grapt_api::wire::encode_page(&value, limits).map_err(|error| Error::Unknown(unknown(error)))?;
     Ok(value)
 }

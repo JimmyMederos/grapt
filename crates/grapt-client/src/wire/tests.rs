@@ -10,7 +10,7 @@
 //! every in-crate test while being incompatible with the admitted surface.
 
 use super::*;
-use grapt_api::u3a::DtoCodecError;
+use grapt_api::wire::DtoCodecError;
 
 #[test]
 fn mixed_files_keep_order_without_inlining_bytes_or_paths() -> Result<(), Box<dyn std::error::Error>>
@@ -242,10 +242,10 @@ fn an_interrupt_and_a_session_create_validate_as_contract_objects() {
 fn esc_names_the_observed_execution_and_stop_only_stays_the_default(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let observed = execution_id("exe_esc_observed")?;
-    let stop: grapt_api::u3a::InterruptRequestDto =
+    let stop: grapt_api::wire::InterruptRequestDto =
         decode_request(&encode_interrupt()?, limits()?)?;
     assert!(stop.resume_pending().as_present().is_none());
-    let esc: grapt_api::u3a::InterruptRequestDto =
+    let esc: grapt_api::wire::InterruptRequestDto =
         decode_request(&encode_interrupt_and_resume(Some(&observed))?, limits()?)?;
     assert_eq!(esc.resume_pending().as_present(), Some(&true));
     assert_eq!(esc.execution_id().as_value(), Some(&observed));
@@ -321,7 +321,7 @@ fn a_message_page_round_trips_through_the_real_codec() -> Result<(), Box<dyn std
             cache: Box::default(),
             footer: Some(Box::new(AssistantFooter {
                 message: MessageWireId::parse("msg_000000000002".into()).ok_or("message id")?,
-                model: grapt_api::u3a::ModelRefDto::new(
+                model: grapt_api::wire::ModelRefDto::new(
                     Required::new(WireId::parse("m1".into()).ok_or("model id")?),
                     Required::new(WireId::parse("p1".into()).ok_or("provider id")?),
                     Optional::absent(),
@@ -903,7 +903,7 @@ fn the_mcp_refusal_body_round_trips_and_a_foreign_body_is_refused() {
 fn startup_origin_survives_the_wire_and_reconciliation_never_changes_it(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let id =
-        grapt_api::u3a::WireId::<grapt_types::MessageId>::parse("msg_startup_origin".to_owned())
+        grapt_api::wire::WireId::<grapt_types::MessageId>::parse("msg_startup_origin".to_owned())
             .ok_or("message id")?;
     let encoded = encode_seat_startup("packet", &id)?;
     let value: serde_json::Value = serde_json::from_slice(&encoded)?;

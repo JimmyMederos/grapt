@@ -42,7 +42,7 @@ fn configured_and_markdown_agents_keep_project_limits_and_execution_modes() -> T
     let inventory = catalog.inventory()?;
     assert!(!inventory.iter().any(|agent| agent["id"] == "build"));
     for agent in inventory {
-        serde_json::from_value::<grapt_api::u3a::AgentInfoDto>(agent)?;
+        serde_json::from_value::<grapt_api::wire::AgentInfoDto>(agent)?;
     }
     std::fs::write(&markdown, "---\nsteps: 0\n---\nInvalid step cap.\n")?;
     assert!(Catalog::from_sources(&sources).is_err());

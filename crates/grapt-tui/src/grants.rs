@@ -1,7 +1,7 @@
 //! A presentation of the existing Client's grant inventory; never authority.
 use crate::transcript::palette::Palette;
 use crossterm::event::KeyCode;
-use grapt_api::u3a::{SandboxGrantDto, SandboxGrantScopeDto};
+use grapt_api::wire::{SandboxGrantDto, SandboxGrantScopeDto};
 use grapt_client::{wire::SessionWireId, Client, Connection};
 use ratatui::{
     layout::Rect,

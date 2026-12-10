@@ -34,8 +34,8 @@ pub(crate) struct CommittedSessionError {
 pub(crate) fn lookup(
     application: &ApplicationRead<'_, '_>,
     session: &SessionId,
-) -> Result<grapt_api::u3a::SessionResponseDto, grapt_api::u3a::SessionLookupApplicationError> {
-    use grapt_api::u3a::SessionLookupApplicationError as Error;
+) -> Result<grapt_api::wire::SessionResponseDto, grapt_api::wire::SessionLookupApplicationError> {
+    use grapt_api::wire::SessionLookupApplicationError as Error;
     let record = {
         let inbox = application.inbox();
         grapt_session::SessionStore::over(inbox.store()).record(session)
@@ -58,7 +58,7 @@ pub(crate) fn lookup(
 impl ApplicationRead<'_, '_> {
     pub(crate) fn active_session_response(
         &self,
-    ) -> Result<grapt_api::u3a::SessionActiveResponseDto, SessionInfoError> {
+    ) -> Result<grapt_api::wire::SessionActiveResponseDto, SessionInfoError> {
         let inbox = self.inbox();
         let data: std::collections::BTreeMap<String, Value> = self
             .app()
@@ -91,7 +91,7 @@ pub(crate) struct CommittedSession {
 impl CommittedSession {
     pub(crate) fn response(
         &self,
-    ) -> Result<grapt_api::u3a::SessionResponseDto, grapt_api::u3a::InvalidRequestErrorDto> {
+    ) -> Result<grapt_api::wire::SessionResponseDto, grapt_api::wire::InvalidRequestErrorDto> {
         serde_json::from_value(json!({"data": &self.info})).map_err(super::invalid)
     }
 }

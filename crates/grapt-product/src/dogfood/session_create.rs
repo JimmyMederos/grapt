@@ -16,7 +16,7 @@
 
 use std::path::{Path, PathBuf};
 
-use grapt_api::u3a::{InvalidRequestErrorDto, ProjectCurrentLocationQueryDto};
+use grapt_api::wire::{InvalidRequestErrorDto, ProjectCurrentLocationQueryDto};
 use grapt_session::SessionSeed;
 use grapt_types::SessionId;
 use serde_json::{json, Value};

@@ -169,8 +169,8 @@ pub(in crate::dogfood) enum ProcessStopError {
 #[derive(Clone)]
 pub(in crate::dogfood) struct StatusInputs {
     pub execution: grapt_types::ExecutionId,
-    pub retry: Option<grapt_api::u3a::SessionStatusInfo>,
-    pub phase: Option<grapt_api::u3a::SessionStatusPhase>,
+    pub retry: Option<grapt_api::wire::SessionStatusInfo>,
+    pub phase: Option<grapt_api::wire::SessionStatusPhase>,
     pub available: bool,
     pub human_input: Option<super::human_input::Kind>,
     pub preparing: bool,

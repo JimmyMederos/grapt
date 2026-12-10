@@ -307,7 +307,7 @@ impl AuthenticatedApiService {
 /// and a transport that helpfully distinguished "unknown subject" from "bad
 /// credential" would rebuild the oracle A removed.
 fn unauthenticated() -> Response<Body> {
-    crate::u3a::unauthorized_response()
+    crate::wire::unauthorized_response()
 }
 
 #[derive(Clone, Copy)]

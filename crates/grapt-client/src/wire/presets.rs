@@ -3,8 +3,8 @@ use super::*;
 use crate::preset::{name, Preset, PresetSnapshot};
 
 pub fn decode_preset(bytes: &[u8]) -> Result<PresetSnapshot, WireError> {
-    let dto: grapt_api::u3a::SessionPresetResponseDto =
-        grapt_api::u3a::decode_request(bytes, limits()?)?;
+    let dto: grapt_api::wire::SessionPresetResponseDto =
+        grapt_api::wire::decode_request(bytes, limits()?)?;
     let data = dto.data().get();
     Ok(PresetSnapshot {
         selected: data.selected().as_value().copied(),
@@ -16,14 +16,14 @@ pub fn encode_preset(preset: Preset) -> Result<Vec<u8>, WireError> {
     let bytes = serde_json::json!({"preset":name(preset)})
         .to_string()
         .into_bytes();
-    let _: grapt_api::u3a::SessionPresetSelectDto =
-        grapt_api::u3a::decode_request(&bytes, limits()?)?;
+    let _: grapt_api::wire::SessionPresetSelectDto =
+        grapt_api::wire::decode_request(&bytes, limits()?)?;
     Ok(bytes)
 }
 
 pub fn decode_preset_selection(bytes: &[u8]) -> Result<Preset, WireError> {
-    let dto: grapt_api::u3a::SessionPresetSelectDto =
-        grapt_api::u3a::decode_request(bytes, limits()?)?;
+    let dto: grapt_api::wire::SessionPresetSelectDto =
+        grapt_api::wire::decode_request(bytes, limits()?)?;
     if dto.preset().get().as_str() == "bypass" {
         return Ok(Preset::Bypass);
     }

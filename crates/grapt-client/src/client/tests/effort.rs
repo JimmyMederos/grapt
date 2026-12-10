@@ -7,7 +7,7 @@ fn effort_choice_is_offered_and_atomic_on_create_and_switch(
     client.select_first_offer()?;
     let base = client.model().cloned().ok_or("model")?;
     let mut high = base.clone();
-    high.variant = Some(grapt_api::u3a::WireId::parse("high".to_owned()).ok_or("effort")?);
+    high.variant = Some(grapt_api::wire::WireId::parse("high".to_owned()).ok_or("effort")?);
     let project = client.project().ok_or("project")?;
     let bytes = crate::wire::encode_models(project, client.models())?;
     let mut catalog: serde_json::Value = serde_json::from_slice(&bytes)?;

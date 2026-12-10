@@ -30,7 +30,7 @@ pub(super) enum HistoryNoticeError {
 }
 
 fn system_row(value: serde_json::Value) -> Result<String, HistoryNoticeError> {
-    let message: grapt_api::u3a::SessionMessageSystemDto =
+    let message: grapt_api::wire::SessionMessageSystemDto =
         serde_json::from_value(value).map_err(HistoryNoticeError::Decode)?;
     serde_json::to_string(&message).map_err(HistoryNoticeError::Encode)
 }
@@ -472,7 +472,7 @@ mod tests {
             "text": 7,
         });
         let legacy =
-            super::super::decode::<grapt_api::u3a::SessionMessageSystemDto>(malformed.clone())
+            super::super::decode::<grapt_api::wire::SessionMessageSystemDto>(malformed.clone())
                 .err()
                 .ok_or("legacy decoder accepted a numeric notice body")?;
         let error = system_row(malformed)

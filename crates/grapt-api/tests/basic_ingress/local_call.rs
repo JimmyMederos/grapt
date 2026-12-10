@@ -9,7 +9,7 @@ use axum::body::Bytes;
 use axum::http::{Request, Response};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use grapt_api::u3a::{
+use grapt_api::wire::{
     register_claude_plugin_route, ApplicationFuture, BoundedString, ClaudePluginApplicationPort,
     ClaudePluginRequestDto, ClaudePluginResponseDto, InvalidRequestErrorDto,
     ProjectCurrentLocationQueryDto, ServerConnectedEvent,

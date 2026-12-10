@@ -28,7 +28,7 @@ fn oversized_stream_reports_loss_and_retires_before_parsing_its_suffix() -> Test
             let body = format!(
                 "data: {}\n\ndata: suffix must not become an event\n\n",
                 // Past the positioned bound this subscription reads with.
-                "x".repeat(grapt_api::u3a::MAX_POSITIONED_FRAME_BYTES)
+                "x".repeat(grapt_api::wire::MAX_POSITIONED_FRAME_BYTES)
             );
             stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n")?;
             stream.write_all(body.as_bytes())?;

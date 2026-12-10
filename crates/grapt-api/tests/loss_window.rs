@@ -16,7 +16,7 @@
 //! contract; the machine-readable scenario lives in
 //! `fixtures/event-stream-replay-cursor/`.
 
-use grapt_api::u3a::{ServerConnectedEvent, MAX_SSE_EVENT_BYTES};
+use grapt_api::wire::{ServerConnectedEvent, MAX_SSE_EVENT_BYTES};
 use grapt_api::{
     DogfoodEvent, DogfoodEventHub, DogfoodEventSubscription, PublishReceipt, SseError,
     SseLimitValues, SseLimits, WireId, MAX_SSE_FRAME_BYTES,

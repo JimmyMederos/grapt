@@ -4,7 +4,7 @@
 //! Copyright 2025 OpenAI. Apache-2.0; see licenses/openai-codex/
 use std::path::{Path, PathBuf};
 
-use grapt_api::u3a::{ApplicationFuture, SessionLookupApplicationError};
+use grapt_api::wire::{ApplicationFuture, SessionLookupApplicationError};
 use grapt_types::SessionId;
 use serde_json::json;
 
@@ -123,7 +123,7 @@ async fn inspect(root: &Path, service: &Path) -> Result<Option<PathBuf>, String>
 fn response(
     path: Option<PathBuf>,
     text: &str,
-) -> Result<grapt_api::u3a::SandboxWorktreeConfigResponseDto, SessionLookupApplicationError> {
+) -> Result<grapt_api::wire::SandboxWorktreeConfigResponseDto, SessionLookupApplicationError> {
     let mut data = json!({"missing":path.is_some(), "text":text});
     if let Some(path) = path {
         data["path"] =
@@ -141,7 +141,7 @@ pub(crate) fn get(
     application: ServerApplication,
     session: SessionId,
 ) -> ApplicationFuture<
-    grapt_api::u3a::SandboxWorktreeConfigResponseDto,
+    grapt_api::wire::SandboxWorktreeConfigResponseDto,
     SessionLookupApplicationError,
 > {
     Box::pin(async move {
@@ -162,7 +162,7 @@ pub(crate) fn get(
 
 async fn create_missing(
     root: &Path,
-    request: grapt_api::u3a::SandboxWorktreeConfigRequestDto,
+    request: grapt_api::wire::SandboxWorktreeConfigRequestDto,
 ) -> Result<(), String> {
     let value = serde_json::to_value(request).map_err(|e| e.to_string())?;
     if value["consent"].as_bool() != Some(true) {
@@ -195,9 +195,9 @@ async fn create_missing(
 pub(crate) fn create(
     application: ServerApplication,
     session: SessionId,
-    request: grapt_api::u3a::SandboxWorktreeConfigRequestDto,
+    request: grapt_api::wire::SandboxWorktreeConfigRequestDto,
 ) -> ApplicationFuture<
-    grapt_api::u3a::SandboxWorktreeConfigResponseDto,
+    grapt_api::wire::SandboxWorktreeConfigResponseDto,
     SessionLookupApplicationError,
 > {
     Box::pin(async move {

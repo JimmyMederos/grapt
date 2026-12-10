@@ -120,7 +120,7 @@ fn a_terminal_that_failed_to_append_leaves_the_execution_active() -> Result<(), 
 #[test]
 fn a_refused_terminal_publication_invalidates_and_rebinds_within_the_bound() -> Result<(), String> {
     use super::observations::ObservationPublication;
-    use grapt_api::u3a::{ServerConnectedEvent, SseLimitValues, SseLimits};
+    use grapt_api::wire::{ServerConnectedEvent, SseLimitValues, SseLimits};
     let (mut store, session, execution) = begun()?;
     let durable = settle(
         &mut store,

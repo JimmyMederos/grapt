@@ -40,7 +40,7 @@ async fn repeated_images_reach_prompt_admission_in_order_and_stay_bounded() -> T
         .into_iter()
         .map(|name| serde_json::json!({"uri":image.data_url(),"name":name}))
         .collect();
-    let files: Vec<grapt_api::u3a::PromptInputFileAttachmentDto> = values
+    let files: Vec<grapt_api::wire::PromptInputFileAttachmentDto> = values
         .iter()
         .cloned()
         .map(serde_json::from_value)

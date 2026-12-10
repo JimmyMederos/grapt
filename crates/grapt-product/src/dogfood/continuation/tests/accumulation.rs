@@ -282,7 +282,7 @@ async fn pre_compaction_unresolved_effects_still_quarantine_after_restart() -> R
         // descriptor owner. Read-time safety cannot trust a summary to settle it.
         let selected = super::super::summarization::SummaryPreparation {
             text: String::new(),
-            recent: grapt_api::u3a::Utf16Text::empty(),
+            recent: grapt_api::wire::Utf16Text::empty(),
             prefix: Vec::new(),
             retained: Vec::new(),
             removed_bytes: 100,

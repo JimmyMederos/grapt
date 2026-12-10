@@ -174,13 +174,13 @@ impl<T: Transport> Api<T> {
         {
             if reply.status == 400 && request.operation() == Operation::IntegrationKeyConnect {
                 if let Ok(error) =
-                    serde_json::from_slice::<grapt_api::u3a::InvalidRequestErrorDto>(&reply.body)
+                    serde_json::from_slice::<grapt_api::wire::InvalidRequestErrorDto>(&reply.body)
                 {
                     // The service's own statement about an endpoint: an
                     // unreachable server, no models, or a model with no window,
                     // each with the step that fixes it.
                     if error.kind().as_value().is_some_and(|kind| {
-                        kind.as_str() == grapt_api::u3a::INTEGRATION_ENDPOINT_KIND
+                        kind.as_str() == grapt_api::wire::INTEGRATION_ENDPOINT_KIND
                     }) {
                         let message = error.message().get().as_str();
                         if !message.is_empty()
@@ -191,31 +191,31 @@ impl<T: Transport> Api<T> {
                         }
                     }
                     if error.kind().as_value().is_some_and(|kind| {
-                        kind.as_str() == grapt_api::u3a::INTEGRATION_AZURE_CREDENTIALS_KIND
+                        kind.as_str() == grapt_api::wire::INTEGRATION_AZURE_CREDENTIALS_KIND
                     }) {
                         return Err(ConnectError::Credentials(
-                            grapt_api::u3a::INTEGRATION_AZURE_CREDENTIALS_MESSAGE,
+                            grapt_api::wire::INTEGRATION_AZURE_CREDENTIALS_MESSAGE,
                         ));
                     }
                     if error.kind().as_value().is_some_and(|kind| {
-                        kind.as_str() == grapt_api::u3a::INTEGRATION_GOOGLE_ADC_KIND
+                        kind.as_str() == grapt_api::wire::INTEGRATION_GOOGLE_ADC_KIND
                     }) {
                         return Err(ConnectError::Credentials(
-                            grapt_api::u3a::INTEGRATION_GOOGLE_ADC_MESSAGE,
+                            grapt_api::wire::INTEGRATION_GOOGLE_ADC_MESSAGE,
                         ));
                     }
                     if error.kind().as_value().is_some_and(|kind| {
-                        kind.as_str() == grapt_api::u3a::INTEGRATION_AWS_CREDENTIALS_KIND
+                        kind.as_str() == grapt_api::wire::INTEGRATION_AWS_CREDENTIALS_KIND
                     }) {
                         return Err(ConnectError::Credentials(
-                            grapt_api::u3a::INTEGRATION_AWS_CREDENTIALS_MESSAGE,
+                            grapt_api::wire::INTEGRATION_AWS_CREDENTIALS_MESSAGE,
                         ));
                     }
                     if error.kind().as_value().is_some_and(|kind| {
-                        kind.as_str() == grapt_api::u3a::INTEGRATION_AWS_PROFILE_KIND
+                        kind.as_str() == grapt_api::wire::INTEGRATION_AWS_PROFILE_KIND
                     }) {
                         return Err(ConnectError::Credentials(
-                            grapt_api::u3a::INTEGRATION_AWS_PROFILE_MESSAGE,
+                            grapt_api::wire::INTEGRATION_AWS_PROFILE_MESSAGE,
                         ));
                     }
                 }

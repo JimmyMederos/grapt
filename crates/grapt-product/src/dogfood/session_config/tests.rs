@@ -398,7 +398,7 @@ async fn mcp_inspection_uses_the_selected_session_and_refuses_stale_or_mismatche
 /// Poll the cwd form list until the global startup form appears, then
 /// answer it.
 async fn answer_startup_form(app: &Arc<ServerApplication>, query: &str, cwd: &str) -> TestResult {
-    use grapt_api::u3a::{FormListResponseDto, FormReplyRequestDto};
+    use grapt_api::wire::{FormListResponseDto, FormReplyRequestDto};
     for _ in 0..100 {
         let forms: FormListResponseDto = ingress::page(
             &ingress::call(app, "GET", &format!("/api/form/request?{query}"), "").await?,
@@ -440,7 +440,7 @@ async fn answer_startup_form(app: &Arc<ServerApplication>, query: &str, cwd: &st
 async fn assert_owner_catalog(
     app: &Arc<ServerApplication>,
     owner: &SessionId,
-    commands: &grapt_api::u3a::CommandInspectionResponseDto,
+    commands: &grapt_api::wire::CommandInspectionResponseDto,
     label: &str,
     cwd: &str,
 ) -> TestResult {
@@ -454,7 +454,7 @@ async fn assert_owner_catalog(
         .collect();
     assert_eq!(prompts, [format!("{label}_prompt")]);
     assert_eq!(commands.location().get().directory().get().as_str(), cwd);
-    let resources: grapt_api::u3a::McpResourcesResponseDto = ingress::page(
+    let resources: grapt_api::wire::McpResourcesResponseDto = ingress::page(
         &ingress::call(
             app,
             "GET",
@@ -507,7 +507,7 @@ fn catalog_refresh_scopes(
 
 #[tokio::test]
 async fn scoped_content_keeps_startup_directory_and_refresh_namespace_distinct() -> TestResult {
-    use grapt_api::u3a::{
+    use grapt_api::wire::{
         CommandInspectionResponseDto, McpContentRequestDto, McpContentResponseDto,
     };
     let root = Root::new()?;

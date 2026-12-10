@@ -1,6 +1,6 @@
 //! Compatibility Step opening projected from its committed assistant fact.
 //! Selection is captured by the executor, not invented by the event publisher.
-use grapt_api::u3a::{
+use grapt_api::wire::{
     AggregateIdDto, DogfoodEvent, DurableEvent, DurableEventRef, FiniteF64, ModelRefDto,
     StepStartedData, WireId,
 };

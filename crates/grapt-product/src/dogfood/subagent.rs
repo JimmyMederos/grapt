@@ -447,7 +447,7 @@ async fn waited(
     budget: std::time::Duration,
     cancellation: &grapt_runtime::ToolCancellation,
 ) -> Result<String, ChildOutcome> {
-    use grapt_api::u3a::WireId;
+    use grapt_api::wire::WireId;
 
     let request = super::support::decode(serde_json::json!({
         "text": prompt,

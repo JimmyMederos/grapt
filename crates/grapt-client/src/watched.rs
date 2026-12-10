@@ -28,7 +28,7 @@ impl WatchedSessions {
     }
 
     /// The Sessions left, newest first, at most
-    /// [`grapt_api::u3a::MAX_RETAINED_SESSIONS`].
+    /// [`grapt_api::wire::MAX_RETAINED_SESSIONS`].
     pub fn retained(&self) -> &[SessionId] {
         &self.retained
     }
@@ -47,7 +47,7 @@ impl WatchedSessions {
             self.retained.retain(|kept| kept != current);
         }
         self.retained
-            .truncate(grapt_api::u3a::MAX_RETAINED_SESSIONS);
+            .truncate(grapt_api::wire::MAX_RETAINED_SESSIONS);
         true
     }
 }

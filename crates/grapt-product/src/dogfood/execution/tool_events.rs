@@ -2,7 +2,7 @@
 use super::inbox_access::InboxAccessError;
 use super::*;
 use crate::dogfood::continuation::progress::ProgressError;
-use grapt_api::u3a::{ToolCalledData, ToolFailedData, ToolInputStartedData, ToolSuccessData};
+use grapt_api::wire::{ToolCalledData, ToolFailedData, ToolInputStartedData, ToolSuccessData};
 use grapt_session::CommittedPosition;
 use grapt_store::event_publication::PublicationReadError;
 
@@ -35,7 +35,7 @@ pub(super) enum ToolPublicationError {
     #[error("{0}")]
     Dto(&'static str),
     #[error("{0}")]
-    Called(#[source] grapt_api::u3a::ToolCalledError),
+    Called(#[source] grapt_api::wire::ToolCalledError),
     #[error("{0}")]
     Publish(#[from] grapt_api::SseError),
     #[error("{0}")]

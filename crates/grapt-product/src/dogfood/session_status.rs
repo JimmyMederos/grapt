@@ -13,7 +13,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use grapt_api::u3a::{
+use grapt_api::wire::{
     DogfoodEvent, FiniteF64, LiveEvent, SessionStatusData, SessionStatusInfo, WireId,
 };
 use grapt_api::DogfoodEventHub;
@@ -383,7 +383,7 @@ impl SessionStatusEmitter {
 #[cfg(test)]
 mod tests {
     use super::{LastKnown, SessionStatusEmitter, StatusKind, LAST_KNOWN_CAP};
-    use grapt_api::u3a::{SessionStatusInfo, WireId};
+    use grapt_api::wire::{SessionStatusInfo, WireId};
     use grapt_api::DogfoodEventHub;
     use grapt_store::{OsRandomIds, SystemClock};
     use grapt_types::{EventId, SessionId};
@@ -395,16 +395,16 @@ mod tests {
     }
 
     fn hub() -> Arc<DogfoodEventHub> {
-        let limits = grapt_api::u3a::SseLimits::try_new(grapt_api::u3a::SseLimitValues {
+        let limits = grapt_api::wire::SseLimits::try_new(grapt_api::wire::SseLimitValues {
             subscribers: 1,
             pending_events: 1,
-            event_bytes: grapt_api::u3a::MAX_SSE_EVENT_BYTES,
-            frame_bytes: grapt_api::u3a::MAX_SSE_FRAME_BYTES,
+            event_bytes: grapt_api::wire::MAX_SSE_EVENT_BYTES,
+            frame_bytes: grapt_api::wire::MAX_SSE_FRAME_BYTES,
         })
         .unwrap_or_else(|error| panic!("fixture limits: {error}"));
         let id = WireId::<EventId>::parse("evt_status_fixture".to_owned())
             .unwrap_or_else(|| panic!("fixture event id"));
-        let connected = grapt_api::u3a::ServerConnectedEvent::new(id);
+        let connected = grapt_api::wire::ServerConnectedEvent::new(id);
         Arc::new(
             DogfoodEventHub::try_new(limits, connected)
                 .unwrap_or_else(|error| panic!("fixture hub: {error}")),
@@ -552,16 +552,16 @@ mod tests {
     /// transition, not the cache membership.
     #[test]
     fn an_evicted_sessions_settle_still_reaches_its_live_subscriber() {
-        let limits = grapt_api::u3a::SseLimits::try_new(grapt_api::u3a::SseLimitValues {
+        let limits = grapt_api::wire::SseLimits::try_new(grapt_api::wire::SseLimitValues {
             subscribers: 4,
             pending_events: 8,
-            event_bytes: grapt_api::u3a::MAX_SSE_EVENT_BYTES,
-            frame_bytes: grapt_api::u3a::MAX_SSE_FRAME_BYTES,
+            event_bytes: grapt_api::wire::MAX_SSE_EVENT_BYTES,
+            frame_bytes: grapt_api::wire::MAX_SSE_FRAME_BYTES,
         })
         .unwrap_or_else(|error| panic!("fixture limits: {error}"));
         let id = WireId::<EventId>::parse("evt_evicted_settle".to_owned())
             .unwrap_or_else(|| panic!("fixture event id"));
-        let connected = grapt_api::u3a::ServerConnectedEvent::new(id);
+        let connected = grapt_api::wire::ServerConnectedEvent::new(id);
         let hub = Arc::new(
             DogfoodEventHub::try_new(limits, connected)
                 .unwrap_or_else(|error| panic!("fixture hub: {error}")),

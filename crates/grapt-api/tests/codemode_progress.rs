@@ -1,4 +1,4 @@
-use grapt_api::u3a::{ToolProgressEntry, ToolProgressMetadata, ToolProgressStatus};
+use grapt_api::wire::{ToolProgressEntry, ToolProgressMetadata, ToolProgressStatus};
 use serde_json::json;
 
 #[test]
@@ -47,7 +47,7 @@ fn malformed_names_status_and_private_fields_are_refused() {
 #[test]
 fn retained_tool_lifecycle_has_typed_bounds_and_terminal_versions(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use grapt_api::u3a::*;
+    use grapt_api::wire::*;
     let coordinates =
         json!({"sessionID":"ses_live","assistantMessageID":"msg_live","callID":"call_live"});
     let mut started = coordinates.clone();
@@ -97,7 +97,7 @@ fn retained_tool_lifecycle_has_typed_bounds_and_terminal_versions(
 #[test]
 fn admitted_execute_source_is_not_limited_by_metadata_scalars(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use grapt_api::u3a::*;
+    use grapt_api::wire::*;
     let called = |input: &str| -> Result<_, Box<dyn std::error::Error>> {
         Ok(ToolCalledData::new(
             WireId::parse("ses_source".into()).ok_or("session")?,

@@ -81,13 +81,13 @@ pub enum ApiClientError {
     EndpointRefused(String),
     #[error("no provider is connected to this profile yet; connect one with grapt login <provider>, then retry")]
     ProviderSetup,
-    #[error("{}", grapt_api::u3a::INTEGRATION_GOOGLE_ADC_MESSAGE)]
+    #[error("{}", grapt_api::wire::INTEGRATION_GOOGLE_ADC_MESSAGE)]
     GoogleAdcCredentials,
-    #[error("{}", grapt_api::u3a::INTEGRATION_AWS_CREDENTIALS_MESSAGE)]
+    #[error("{}", grapt_api::wire::INTEGRATION_AWS_CREDENTIALS_MESSAGE)]
     AwsCredentials,
-    #[error("{}", grapt_api::u3a::INTEGRATION_AZURE_CREDENTIALS_MESSAGE)]
+    #[error("{}", grapt_api::wire::INTEGRATION_AZURE_CREDENTIALS_MESSAGE)]
     AzureCredentials,
-    #[error("{}", grapt_api::u3a::INTEGRATION_AWS_PROFILE_MESSAGE)]
+    #[error("{}", grapt_api::wire::INTEGRATION_AWS_PROFILE_MESSAGE)]
     AwsProfileConfiguration,
     #[error("server returned HTTP status {status}: {detail}")]
     StatusDetail { status: StatusCode, detail: String },

@@ -12,8 +12,8 @@ pub(crate) struct LiveQuiescence {
     idle: Option<bool>,
     idle_created: Option<u64>,
     idle_seq: Option<u64>,
-    mail_attention: Option<grapt_api::u3a::MailAttentionInfo>,
-    continuity_attention: Option<grapt_api::u3a::ContinuityAttentionInfo>,
+    mail_attention: Option<grapt_api::wire::MailAttentionInfo>,
+    continuity_attention: Option<grapt_api::wire::ContinuityAttentionInfo>,
     /// Only transient feedback is live; any other feedback stays on the view.
     feedback: Option<feedback::Feedback>,
 }

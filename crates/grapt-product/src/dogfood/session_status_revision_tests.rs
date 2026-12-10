@@ -1,7 +1,7 @@
 //! A delayed owner observation cannot replace newer committed detail on the stream.
 use super::*;
 use crate::dogfood::session_status::SessionStatusEmitter;
-use grapt_api::u3a::{ServerConnectedEvent, SessionStatusInfo, SseLimitValues, SseLimits};
+use grapt_api::wire::{ServerConnectedEvent, SessionStatusInfo, SseLimitValues, SseLimits};
 use grapt_session::service_state::{self, Action, Change, Reason, State};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -32,8 +32,8 @@ fn fixture() -> Result<Fixture> {
     let limits = SseLimits::try_new(SseLimitValues {
         subscribers: 1,
         pending_events: 8,
-        event_bytes: grapt_api::u3a::MAX_SSE_EVENT_BYTES,
-        frame_bytes: grapt_api::u3a::MAX_SSE_FRAME_BYTES,
+        event_bytes: grapt_api::wire::MAX_SSE_EVENT_BYTES,
+        frame_bytes: grapt_api::wire::MAX_SSE_FRAME_BYTES,
     })?;
     let hub = Arc::new(DogfoodEventHub::try_new(
         limits,
@@ -71,7 +71,7 @@ fn fixture() -> Result<Fixture> {
 }
 
 fn states(
-    subscription: &grapt_api::u3a::DogfoodEventSubscription,
+    subscription: &grapt_api::wire::DogfoodEventSubscription,
 ) -> Result<Vec<serde_json::Value>> {
     subscription.cancel();
     let mut states = Vec::new();

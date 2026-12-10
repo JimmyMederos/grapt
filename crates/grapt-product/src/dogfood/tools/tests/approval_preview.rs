@@ -202,7 +202,7 @@ fn a_preview_that_cannot_fit_the_policy_envelope_is_dropped_without_failing() ->
     let (effect, input) = prepared(&scratch.0, SHELL_TOOL, json!({"command":"pwd"}))?;
     let consequences = vec![grapt_permission::PermissionConsequence {
         action: "fs.modify".into(),
-        resource: "x".repeat(grapt_api::u3a::limits::MAX_METADATA_BYTES),
+        resource: "x".repeat(grapt_api::wire::limits::MAX_METADATA_BYTES),
     }];
     assert!(
         metadata(&scratch.0, &effect, &input, Some(&consequences)).is_none(),

@@ -8,7 +8,7 @@ use super::*;
 #[derive(Debug, Clone, PartialEq)]
 pub struct AssistantFooter {
     pub message: MessageWireId,
-    pub model: grapt_api::u3a::ModelRefDto,
+    pub model: grapt_api::wire::ModelRefDto,
     pub created_ms: Option<u64>,
     pub completed_ms: Option<u64>,
     /// Earliest assistant start after an input boundary observed in this fold.
@@ -26,7 +26,7 @@ pub struct AssistantFooter {
 }
 
 pub(super) fn decode(
-    message: &grapt_api::u3a::SessionMessageAssistantDto,
+    message: &grapt_api::wire::SessionMessageAssistantDto,
     usage: Option<(u64, u64)>,
     cache: crate::cache::CacheUsage,
 ) -> AssistantFooter {
@@ -59,6 +59,8 @@ pub(super) fn decode(
 
 fn timestamp(value: &FiniteF64) -> Option<u64> {
     let number = serde_json::to_value(value).ok()?.as_f64()?;
-    (number >= 0.0 && number.fract() == 0.0 && number <= grapt_api::u3a::SafeTokenCount::MAX as f64)
+    (number >= 0.0
+        && number.fract() == 0.0
+        && number <= grapt_api::wire::SafeTokenCount::MAX as f64)
         .then_some(number as u64)
 }

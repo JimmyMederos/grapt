@@ -95,7 +95,7 @@ fn request(
     }
     let mut response = source.lock().map_err(|_| "source lock")?.call(&wire)?;
     if wire.operation() == Operation::MessageList && response.status == 200 {
-        let page: grapt_api::u3a::SessionMessagesResponseDto =
+        let page: grapt_api::wire::SessionMessagesResponseDto =
             serde_json::from_slice(&response.body)?;
         let mut rows = page.data().get().as_slice().to_vec();
         with_tool(&mut rows)?;
@@ -156,7 +156,7 @@ pub(super) fn wire_request(method: &str, target: &str, body: &[u8]) -> Result<Wi
 const PAGE_ROWS: usize = 200;
 
 /// One mixed tool row beside the newest durable rows, as both reads serve it.
-fn with_tool(rows: &mut Vec<grapt_api::u3a::SessionMessageInfoDto>) -> Result {
+fn with_tool(rows: &mut Vec<grapt_api::wire::SessionMessageInfoDto>) -> Result {
     // A full page has no room for it.
     if !rows.is_empty() && rows.len() < PAGE_ROWS {
         let tool = grapt_client::wire::assistant_tool_message_in(
@@ -174,7 +174,7 @@ fn with_tool(rows: &mut Vec<grapt_api::u3a::SessionMessageInfoDto>) -> Result {
 }
 
 fn snapshot_with_tool(body: &[u8]) -> Result<Vec<u8>> {
-    use grapt_api::u3a::{decode_page, encode_page, BoundedVec, SessionSnapshotResponseDto};
+    use grapt_api::wire::{decode_page, encode_page, BoundedVec, SessionSnapshotResponseDto};
     use grapt_schema::Required;
     let limits = grapt_client::wire::limits()?;
     let snapshot: SessionSnapshotResponseDto = decode_page(body, limits)?;

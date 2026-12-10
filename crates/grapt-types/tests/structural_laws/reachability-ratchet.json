@@ -23,45 +23,19 @@
     "crates/grapt-api/src/router.rs": {
       "impl ApiRouter::fn route_set": 1
     },
-    "crates/grapt-api/src/u3a/capture.rs": {
-      "fn register_capture_event_route": 1
-    },
-    "crates/grapt-api/src/u3a/dto.rs": {
-      "const FROZEN_OPENAPI_SHA256": 1,
-      "const FROZEN_SCHEMA_BYTES": 1,
-      "const FROZEN_SCHEMA_COUNT": 1,
-      "type GenericItems": 1,
-      "type MessageRows": 1,
-      "type PromptAgents": 1,
-      "type PromptFiles": 1,
-      "type SessionRows": 1
-    },
-    "crates/grapt-api/src/u3a/events/mail_attention.rs": {
-      "impl MailAttentionData::fn with_stale_since": 1
-    },
-    "crates/grapt-api/src/u3a/routes.rs": {
-      "fn register_dogfood_routes": 1
-    },
-    "crates/grapt-api/src/u3a/vocabulary/catalog.rs": {
-      "macro invocation": 3
-    },
-    "crates/grapt-api/src/u3a/vocabulary/registry.rs": {
-      "const NAMED_SCHEMA_CODECS": 1,
-      "const NAMED_SCHEMA_MANIFEST": 1,
-      "const OPTIONAL_NULLABLE_CARRIERS": 1,
-      "const OPTIONAL_NULLABLE_ENCODING_CARRIERS": 1,
-      "fn encoding_receipts": 1,
-      "fn named_schema_name": 1,
-      "fn presence_rows": 1,
-      "type EncodingCarrier": 1
-    },
-    "crates/grapt-api/src/u3a/vocabulary/session.rs": {
-      "type SessionMessageShellDtoExitValue1": 1
-    },
     "crates/grapt-api/src/window_lease.rs": {
       "impl CloseRegistry::fn detach_for_handover": 1,
       "impl CloseRegistry::fn grace": 1,
       "impl WindowWatch::fn unwatched": 1
+    },
+    "crates/grapt-api/src/wire/capture.rs": {
+      "fn register_capture_event_route": 1
+    },
+    "crates/grapt-api/src/wire/events/mail_attention.rs": {
+      "impl MailAttentionData::fn with_stale_since": 1
+    },
+    "crates/grapt-api/src/wire/routes.rs": {
+      "fn register_dogfood_routes": 1
     },
     "crates/grapt-cli/src/acp/transport.rs": {
       "fn _join_is_send": 1

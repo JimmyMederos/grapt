@@ -1334,8 +1334,8 @@
       "package": "grapt-api",
       "features": [],
       "test_target": "lib",
-      "test": "u3a::sse::tests::reconciliation_drains_valid_frames_then_closes_without_replaying",
-      "file": "crates/grapt-api/src/u3a/sse.rs",
+      "test": "wire::sse::tests::reconciliation_drains_valid_frames_then_closes_without_replaying",
+      "file": "crates/grapt-api/src/wire/sse.rs",
       "old": "    pub fn reconcile(&self) {\n        let mut subscribers = match self.subscribers.lock() {",
       "new": "    pub fn reconcile(&self) {\n        self.invalidate(); // MUTATED: make a successful boundary discard valid frames.\n        let mut subscribers = match self.subscribers.lock() {",
       "red": "reconciliation discarded a valid queued frame"

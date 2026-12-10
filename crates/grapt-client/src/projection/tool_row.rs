@@ -107,7 +107,7 @@ fn describe_tool(tool: &crate::wire::DurableTool) -> String {
 
     let mut text = format!("tool {} {}  {}", tool.name, status, tool.id.spelled());
     for row in &tool.progress {
-        use grapt_api::u3a::ToolProgressStatus as P;
+        use grapt_api::wire::ToolProgressStatus as P;
         let status = match row.status() {
             P::Running => "running",
             P::Completed => "completed",

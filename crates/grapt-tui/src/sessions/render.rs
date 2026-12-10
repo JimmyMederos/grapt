@@ -168,10 +168,10 @@ impl Picker {
                 .map_or_else(|| "  ".into(), |n| format!("{} ", n + 1));
             let title = literal(&row.row.title).replace('\n', "\\n");
             let title = match row.row.detail.metadata_status {
-                Some(grapt_api::u3a::SessionInfoDtoMetadataStatus::Unavailable) => {
+                Some(grapt_api::wire::SessionInfoDtoMetadataStatus::Unavailable) => {
                     format!("{title} (unavailable)")
                 }
-                Some(grapt_api::u3a::SessionInfoDtoMetadataStatus::Quarantined) => {
+                Some(grapt_api::wire::SessionInfoDtoMetadataStatus::Quarantined) => {
                     format!("{title} (quarantined)")
                 }
                 None => title,

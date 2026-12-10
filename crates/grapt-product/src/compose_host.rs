@@ -110,7 +110,7 @@ fn product_service_mode(
             + usize::from(!ephemeral && dogfood.installer.is_some())
             + 2
             + if dogfood.integrations.is_some() {
-                grapt_api::u3a::INTEGRATION_ROUTE_COUNT - 1
+                grapt_api::wire::INTEGRATION_ROUTE_COUNT - 1
             } else {
                 0
             }
@@ -140,7 +140,7 @@ fn product_service_mode(
     if let Some(dogfood) = dogfood {
         if !ephemeral {
             if let Some(installer) = dogfood.installer {
-                grapt_api::u3a::register_claude_plugin_route(&mut builder, installer)
+                grapt_api::wire::register_claude_plugin_route(&mut builder, installer)
                     .map_err(|error| ProductRefusal::Compose(error.to_string()))?;
             }
         }
@@ -151,7 +151,7 @@ fn product_service_mode(
             grapt_api::register_ephemeral_dogfood_routes(&mut builder, application)
                 .map_err(|error| ProductRefusal::Compose(error.to_string()))?;
         } else {
-            grapt_api::u3a::register_pending_dogfood_routes(
+            grapt_api::wire::register_pending_dogfood_routes(
                 &mut builder,
                 Arc::clone(&dogfood.ports),
                 dogfood.integrations,
@@ -161,7 +161,7 @@ fn product_service_mode(
         let hub = dogfood.hub;
         register_dogfood_event_route(&mut builder, Arc::clone(&hub))
             .map_err(|error| ProductRefusal::Compose(error.to_string()))?;
-        grapt_api::u3a::register_pending_capture_event_route(&mut builder, hub, dogfood.ports)
+        grapt_api::wire::register_pending_capture_event_route(&mut builder, hub, dogfood.ports)
             .map_err(|error| ProductRefusal::Compose(error.to_string()))?;
     }
     Ok(AuthenticatedApiService::with_inline_image_prompts(

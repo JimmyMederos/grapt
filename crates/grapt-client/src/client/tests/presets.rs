@@ -43,7 +43,7 @@ impl PresetPeer {
                 });
             }
             let bytes = request.body().unwrap_or_default();
-            let dto: grapt_api::u3a::SessionPresetSelectDto = grapt_api::u3a::decode_request(
+            let dto: grapt_api::wire::SessionPresetSelectDto = grapt_api::wire::decode_request(
                 bytes,
                 crate::wire::limits().map_err(|error| TransportError::Io {
                     reason: error.to_string(),

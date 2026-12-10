@@ -447,7 +447,7 @@ impl Pane {
         })
     }
 }
-fn dto_string(value: &str) -> Result<grapt_api::u3a::DtoString, InputError> {
+fn dto_string(value: &str) -> Result<grapt_api::wire::DtoString, InputError> {
     serde_json::from_value(serde_json::Value::String(value.into()))
         .map_err(InputError::InvalidInput)
 }
@@ -518,9 +518,9 @@ fn key_request(pane: &mut Pane) -> Result<Request, InputError> {
         Optional::present(dto_string(pane.label.trim())?)
     };
     let vertex = if pane.is_vertex() {
-        Optional::present(grapt_api::u3a::VertexProviderRequestDto {
+        Optional::present(grapt_api::wire::VertexProviderRequestDto {
             auth: if pane.google_adc {
-                Optional::present(grapt_api::u3a::VertexAuthRequestDto::ApplicationDefault)
+                Optional::present(grapt_api::wire::VertexAuthRequestDto::ApplicationDefault)
             } else {
                 Optional::absent()
             },
@@ -532,7 +532,7 @@ fn key_request(pane: &mut Pane) -> Result<Request, InputError> {
         Optional::absent()
     };
     let watsonx = if pane.is_watsonx() {
-        Optional::present(grapt_api::u3a::WatsonxProviderRequestDto {
+        Optional::present(grapt_api::wire::WatsonxProviderRequestDto {
             project: dto_string(pane.project.trim())?,
             region: dto_string(pane.location.trim())?,
             model: dto_string(pane.model.trim())?,
@@ -566,7 +566,7 @@ fn bedrock_request(pane: &Pane) -> Result<Optional<BedrockProviderRequestDto>, I
         }
         Optional::present(BedrockProviderRequestDto {
             auth: if pane.aws_chain {
-                Optional::present(grapt_api::u3a::BedrockAuthRequestDto::AwsChain {
+                Optional::present(grapt_api::wire::BedrockAuthRequestDto::AwsChain {
                     profile: if pane.input.trim().is_empty() {
                         Optional::absent()
                     } else {
@@ -639,9 +639,9 @@ fn azure_request(pane: &Pane) -> Result<Optional<AzureProviderRequestDto>, Input
         }
         Optional::present(AzureProviderRequestDto {
             auth: Optional::present(if pane.azure_cli {
-                grapt_api::u3a::AzureAuthRequestDto::AzureCli
+                grapt_api::wire::AzureAuthRequestDto::AzureCli
             } else {
-                grapt_api::u3a::AzureAuthRequestDto::ApiKey
+                grapt_api::wire::AzureAuthRequestDto::ApiKey
             }),
             endpoint: dto_string(pane.endpoint.trim())?,
             model: dto_string(pane.model.trim())?,

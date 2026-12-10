@@ -6,7 +6,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
-use grapt_api::u3a::{
+use grapt_api::wire::{
     ApplicationFuture, InvalidRequestErrorDto, ProjectCurrentLocationQueryDto,
     WorkspaceDiffResponseDto,
 };
@@ -19,7 +19,7 @@ use super::{locations, CatalogProjection};
 mod plan;
 pub(super) use plan::inspect_git;
 
-const MAX_DIFF_BYTES: usize = grapt_api::u3a::MAX_WORKSPACE_DIFF_BYTES;
+const MAX_DIFF_BYTES: usize = grapt_api::wire::MAX_WORKSPACE_DIFF_BYTES;
 const MAX_UNTRACKED_FILES: usize = 128;
 const MAX_FILTER_DRIVERS: usize = 64;
 const DIFF_DEADLINE: Duration = Duration::from_secs(10);

@@ -1,6 +1,6 @@
 //! Publish compatibility payloads from committed Form aggregate facts.
 use grapt_api::{
-    u3a::{AggregateIdDto, DogfoodEvent, DurableEvent, DurableEventRef, FiniteF64},
+    wire::{AggregateIdDto, DogfoodEvent, DurableEvent, DurableEventRef, FiniteF64},
     DogfoodEventHub,
 };
 use grapt_session::inbox::{ExposedStore, Inbox};
@@ -153,9 +153,9 @@ mod tests {
                 ),
             ] {
                 let projected = project(&inbox, &form, event)?;
-                let bytes = grapt_api::u3a::encode_page(
+                let bytes = grapt_api::wire::encode_page(
                     &projected,
-                    grapt_api::u3a::U3aLimits::production()?,
+                    grapt_api::wire::WireLimits::production()?,
                 )?;
                 let wire: Value = serde_json::from_slice(&bytes)?;
                 assert_eq!(wire["type"], expected);

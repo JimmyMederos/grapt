@@ -2,7 +2,7 @@
 use super::{files, home, ImportCommand, Path};
 use crate::migration::{ImportError, MigrationError};
 use crate::{ApiClient, CliLimits, ServiceDiscovery};
-use grapt_api::u3a::HookImportRequestDto;
+use grapt_api::wire::HookImportRequestDto;
 use serde_json::{Map, Value};
 
 pub(super) async fn run(
@@ -27,7 +27,7 @@ pub(super) async fn run(
     let client = ApiClient::from_discovered(&discovered, limits).map_err(ImportError::Client)?;
     let encoded = serde_json::to_string(&hooks).map_err(ImportError::HooksEncode)?;
     let request = HookImportRequestDto {
-        hooks: grapt_api::u3a::BoundedString::try_new(encoded)
+        hooks: grapt_api::wire::BoundedString::try_new(encoded)
             .map_err(|_| ImportError::HooksBound)?,
         apply: command.apply,
     };

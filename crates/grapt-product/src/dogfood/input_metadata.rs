@@ -3,7 +3,7 @@ use serde_json::{json, Value};
 
 pub(super) fn public_metadata(mut value: Value) -> Value {
     if value.get("native_mail_wake").and_then(Value::as_u64) != Some(1)
-        || serde_json::from_value::<grapt_api::u3a::OpenObject>(value.clone()).is_ok()
+        || serde_json::from_value::<grapt_api::wire::OpenObject>(value.clone()).is_ok()
     {
         return value;
     }

@@ -117,7 +117,7 @@ pub(super) async fn run(
     task: &SpawnTask,
 ) -> Result<Vec<u8>, AgentSpawnError> {
     use crate::dogfood::subagent::{admit_with_options, ChildOptions, SettleOnDrop};
-    use grapt_api::u3a::WireId;
+    use grapt_api::wire::WireId;
 
     let application = seam
         .get()
@@ -221,7 +221,7 @@ pub(super) enum AgentSpawnError {
     #[error("{0}")]
     Json(#[source] serde_json::Error),
     #[error("the background child could not start: {0:?}")]
-    Submission(grapt_api::u3a::SessionPromptApplicationError),
+    Submission(grapt_api::wire::SessionPromptApplicationError),
 }
 
 #[cfg(test)]

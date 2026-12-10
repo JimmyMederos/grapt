@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use grapt_api::u3a::{
+use grapt_api::wire::{
     AgentListResponseDto, AgentLocationQueryDto, ApplicationFuture, CatalogApplicationError,
     CommandInspectionResponseDto, CommandListResponseDto, FormListResponseDto,
     HookImportRequestDto, HookImportResponseDto, InvalidRequestErrorDto, LocationInfoDto,

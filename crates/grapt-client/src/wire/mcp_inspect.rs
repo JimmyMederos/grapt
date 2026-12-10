@@ -1,7 +1,7 @@
 //! Native inspection supplements the retained closed MCP status catalog.
 use super::*;
 pub fn decode_mcp_inspection(bytes: &[u8]) -> Result<Vec<McpServerRow>, WireError> {
-    let dto: grapt_api::u3a::McpInspectionResponseDto = decode_page(bytes, limits()?)?;
+    let dto: grapt_api::wire::McpInspectionResponseDto = decode_page(bytes, limits()?)?;
     Ok(dto
         .data()
         .get()
@@ -66,6 +66,6 @@ pub fn encode_mcp_inspection(
     let bytes = serde_json::to_vec(&value).map_err(|error| WireError::Codec {
         reason: error.to_string(),
     })?;
-    let _validated: grapt_api::u3a::McpInspectionResponseDto = decode_page(&bytes, limits()?)?;
+    let _validated: grapt_api::wire::McpInspectionResponseDto = decode_page(&bytes, limits()?)?;
     Ok(bytes)
 }

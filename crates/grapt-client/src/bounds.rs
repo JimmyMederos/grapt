@@ -119,7 +119,7 @@ pub struct Bounds {
     /// bound would adopt a new memory ceiling without anyone choosing it.
     ///
     /// The number is not trusted. `the_mirrored_bounds_are_the_wire_bounds`
-    /// asserts it against `grapt_api::u3a::limits::MAX_PROMPT_TEXT_BYTES`, so
+    /// asserts it against `grapt_api::wire::limits::MAX_PROMPT_TEXT_BYTES`, so
     /// a drift on either side fails a witness rather than shipping.
     pub max_prompt_bytes: usize,
     /// Maximum message-list pages one reconciliation will follow.
@@ -139,7 +139,7 @@ impl Bounds {
     /// send could not be exercised by any real transport, and a client that
     /// accepted less would refuse conformant traffic.
     pub const PRODUCTION: Self = Self {
-        max_frame_bytes: grapt_api::u3a::MAX_SSE_FRAME_BYTES,
+        max_frame_bytes: grapt_api::wire::MAX_SSE_FRAME_BYTES,
         max_pending_events: 1_024,
         max_response_bytes: 8 * 1024 * 1024,
         max_retained_slices: 512,
@@ -147,8 +147,8 @@ impl Bounds {
         max_retained_sessions: 256,
         max_retained_permissions: 128,
         max_retained_log_entries: 4_096,
-        max_catalog_rows: grapt_api::u3a::MAX_CATALOG_ROWS,
-        max_model_rows: grapt_api::u3a::MAX_MODEL_ROWS,
+        max_catalog_rows: grapt_api::wire::MAX_CATALOG_ROWS,
+        max_model_rows: grapt_api::wire::MAX_MODEL_ROWS,
         max_prompt_bytes: 65_536,
         max_message_pages: 64,
     };
@@ -239,7 +239,7 @@ mod tests {
     /// the literal it is checking.
     #[test]
     fn the_mirrored_bounds_are_the_wire_bounds() {
-        use grapt_api::u3a::limits::{MAX_PAGE_BYTES, MAX_PROMPT_TEXT_BYTES};
+        use grapt_api::wire::limits::{MAX_PAGE_BYTES, MAX_PROMPT_TEXT_BYTES};
 
         assert_eq!(
             Bounds::PRODUCTION.max_response_bytes,

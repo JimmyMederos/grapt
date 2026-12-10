@@ -49,7 +49,7 @@ fn sink(
 
 /// Whether this subscriber was invalidated: an invalidated host queue
 /// refuses at once, while a live one still holds its connected frame.
-fn invalidated(subscription: &grapt_api::u3a::DogfoodEventSubscription) -> bool {
+fn invalidated(subscription: &grapt_api::wire::DogfoodEventSubscription) -> bool {
     subscription.next_frame().is_err()
 }
 
@@ -144,7 +144,9 @@ fn a_bound_refusal_drains_queued_frames_before_ending_the_stream() -> Result<(),
 
 /// The JSON of each frame a cancelled subscriber drains, or why its stream
 /// failed: an invalidated stream refuses at once.
-fn drained(subscription: &grapt_api::u3a::DogfoodEventSubscription) -> Result<Vec<String>, String> {
+fn drained(
+    subscription: &grapt_api::wire::DogfoodEventSubscription,
+) -> Result<Vec<String>, String> {
     subscription.cancel();
     let mut frames = Vec::new();
     while let Some(frame) = subscription
@@ -321,10 +323,10 @@ fn a_ceiling_sized_delta_of_worst_case_text_fits_one_live_event() -> Result<(), 
             )
         })?;
     assert!(
-        delta.len() <= grapt_api::u3a::MAX_SSE_EVENT_BYTES,
+        delta.len() <= grapt_api::wire::MAX_SSE_EVENT_BYTES,
         "the delta frame is {} bytes, over the {}-byte event bound",
         delta.len(),
-        grapt_api::u3a::MAX_SSE_EVENT_BYTES
+        grapt_api::wire::MAX_SSE_EVENT_BYTES
     );
     let _cleanup = std::fs::remove_dir_all(&root);
     Ok(())

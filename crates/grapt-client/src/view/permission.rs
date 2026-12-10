@@ -4,7 +4,7 @@ use super::approval;
 use crate::client::PermissionAsk;
 use crate::style::{Style, Token};
 use crate::wire::Spelled;
-use grapt_api::u3a::{PermissionPatchFormatDto, PermissionPreviewDto};
+use grapt_api::wire::{PermissionPatchFormatDto, PermissionPreviewDto};
 
 /// Safely wrapped service feedback followed by the literal approval context.
 pub fn review_rows_with_notice(

@@ -18,7 +18,7 @@ fn estimate(cost: &Value, attempts: u64, calls: &Value) -> Option<CostEstimate> 
     let number = |key| {
         cost.get(key)?
             .as_u64()
-            .filter(|n| *n <= grapt_api::u3a::SafeTokenCount::MAX)
+            .filter(|n| *n <= grapt_api::wire::SafeTokenCount::MAX)
     };
     let priced = number("priced")?;
     let missing_usage = number("missingUsage")?;

@@ -19,7 +19,7 @@ fn permission_preview_survives_polling_and_store_reopen() -> TestResult {
         assert_eq!(page.requests.len(), 1);
         let wire = crate::dogfood::permission::permission_json(&page.requests[0]);
         assert_eq!(wire["preview"], preview);
-        serde_json::from_value::<grapt_api::u3a::PermissionRequestStateDto>(wire)?;
+        serde_json::from_value::<grapt_api::wire::PermissionRequestStateDto>(wire)?;
         Ok(())
     };
     check(&app)?;

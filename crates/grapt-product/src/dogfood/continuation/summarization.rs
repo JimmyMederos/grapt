@@ -5,7 +5,7 @@ pub(super) use preparation_error::PreparationError;
 
 use super::retained::Selection;
 use super::*;
-use grapt_api::u3a::Utf16Text;
+use grapt_api::wire::Utf16Text;
 
 mod working_set;
 

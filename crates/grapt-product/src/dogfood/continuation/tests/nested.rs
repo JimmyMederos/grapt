@@ -156,7 +156,7 @@ fn assert_open_child_quarantines(fixture: &Fixture, parent: &ToolCallId) -> Resu
             .ok_or("committed child progress absent")?;
         assert_eq!(
             progress.calls()[0].status(),
-            grapt_api::u3a::ToolProgressStatus::Running
+            grapt_api::wire::ToolProgressStatus::Running
         );
         assert!(stored_outputs(inbox.store(), &session, &artifacts, None, None,)?.is_empty());
         Ok(())
@@ -186,9 +186,9 @@ fn assert_child_progress_settled(
         assert_eq!(
             progress.calls()[0].status(),
             if unknown {
-                grapt_api::u3a::ToolProgressStatus::Error
+                grapt_api::wire::ToolProgressStatus::Error
             } else {
-                grapt_api::u3a::ToolProgressStatus::Completed
+                grapt_api::wire::ToolProgressStatus::Completed
             }
         );
         Ok(())

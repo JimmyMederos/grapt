@@ -1,5 +1,5 @@
 use super::*;
-use grapt_api::u3a::{HostControlApplicationPort, InstructionEntryKeyDto, WireId};
+use grapt_api::wire::{HostControlApplicationPort, InstructionEntryKeyDto, WireId};
 use grapt_service::RegistrationRecord;
 use grapt_types::service::{
     Endpoint, EnvironmentReceipt, OwnerReceipt, ProcessId, ServiceGeneration, ServiceInstanceId,

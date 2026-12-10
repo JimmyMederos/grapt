@@ -159,7 +159,7 @@ fn malformed_status_preserves_its_source_and_diagnostic_through_tcp() {
 
 #[test]
 fn malformed_dto_preserves_its_source_and_diagnostic_through_tcp() -> Result<(), TransportError> {
-    use grapt_api::u3a::DtoCodecError;
+    use grapt_api::wire::DtoCodecError;
 
     let reply = acquire(
         b"HTTP/1.1 400 Bad Request\r\nContent-Length: 2\r\n\r\n{}",

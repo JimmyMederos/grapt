@@ -1,5 +1,5 @@
 //! Project committed execution facts through the existing event vocabulary.
-use grapt_api::u3a::{
+use grapt_api::wire::{
     AggregateIdDto, DogfoodEvent, DurableEvent, DurableEventRef, ExecutionInterruptedData,
     ExecutionSucceededData, FiniteF64, InterruptReason, WireId,
 };
@@ -62,7 +62,7 @@ pub(crate) fn project(observation: Observation) -> Result<DogfoodEvent, Lifecycl
                 id,
                 created,
                 durable,
-                grapt_api::u3a::ExecutionFailedData::new(session, execution, error),
+                grapt_api::wire::ExecutionFailedData::new(session, execution, error),
             ))
         }
         Some(Outcome::Interrupted) => DogfoodEvent::ExecutionInterrupted(DurableEvent::new(

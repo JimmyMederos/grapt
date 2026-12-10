@@ -1,6 +1,6 @@
 //! Advisory MCP progress is bounded to this live view and discarded on recovery.
 use super::*;
-use grapt_api::u3a::ToolProgressData;
+use grapt_api::wire::ToolProgressData;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(super) struct Messages(

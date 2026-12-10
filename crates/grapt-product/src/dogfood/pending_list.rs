@@ -1,7 +1,7 @@
 //! `v2.session.pending.list`: admitted work not yet in projected history, in
 //! admission order, including a pending compaction barrier.
 use super::{application_read::ApplicationRead, context, decode, invalid};
-use grapt_api::u3a::{SessionLookupApplicationError, SessionPendingListResponseDto, WireId};
+use grapt_api::wire::{SessionLookupApplicationError, SessionPendingListResponseDto, WireId};
 use grapt_types::{DeliveryMode, SessionId};
 use serde_json::json;
 
@@ -32,7 +32,7 @@ impl ApplicationRead<'_, '_> {
                 "timeCreated": barrier.created_ms,
             }))
             .map(Box::new)
-            .map(grapt_api::u3a::SessionPendingInfoDto::Compaction)
+            .map(grapt_api::wire::SessionPendingInfoDto::Compaction)
             .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))
         };
         let mut rows = Vec::with_capacity(pending.len() + 1);
@@ -65,10 +65,10 @@ impl ApplicationRead<'_, '_> {
             let decoded = match row.kind {
                 grapt_session::inbox::PromotedInputKind::User => decode(value)
                     .map(Box::new)
-                    .map(grapt_api::u3a::SessionPendingInfoDto::User),
+                    .map(grapt_api::wire::SessionPendingInfoDto::User),
                 grapt_session::inbox::PromotedInputKind::Synthetic => decode(value)
                     .map(Box::new)
-                    .map(grapt_api::u3a::SessionPendingInfoDto::Synthetic),
+                    .map(grapt_api::wire::SessionPendingInfoDto::Synthetic),
             }
             .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))?;
             rows.push(decoded);
@@ -76,7 +76,7 @@ impl ApplicationRead<'_, '_> {
         if let Some(last) = barrier {
             rows.push(compaction_row(last)?);
         }
-        let rows = grapt_api::u3a::BoundedVec::try_new(rows)
+        let rows = grapt_api::wire::BoundedVec::try_new(rows)
             .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))?;
         Ok(SessionPendingListResponseDto::new(
             grapt_schema::Required::new(rows),

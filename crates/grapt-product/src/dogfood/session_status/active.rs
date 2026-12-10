@@ -22,7 +22,7 @@ pub(in crate::dogfood) struct LiveActiveExecutions {
 #[derive(Debug, Clone)]
 struct ActiveEntry {
     execution: ExecutionId,
-    retry: Option<grapt_api::u3a::SessionStatusInfo>,
+    retry: Option<grapt_api::wire::SessionStatusInfo>,
     compacting: bool,
     state_available: bool,
     human_input: Option<Arc<Waits>>,

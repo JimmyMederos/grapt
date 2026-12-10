@@ -4,7 +4,7 @@
 //! path and method come from the table every client reads, never from a
 //! hand-typed string here. The request stays bytes, so whichever transport
 //! carries it, a socket or an in-process host, sends the same request.
-use grapt_api::u3a::{CredentialIdDto, IntegrationAttemptIdDto, IntegrationIdDto};
+use grapt_api::wire::{CredentialIdDto, IntegrationAttemptIdDto, IntegrationIdDto};
 use grapt_client::contract::Operation;
 use grapt_client::transport::WireRequest;
 use grapt_client::wire::{self, FormWireId, PermissionWireId, SessionWireId, Spelled, WireError};

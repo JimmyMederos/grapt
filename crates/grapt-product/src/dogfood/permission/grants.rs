@@ -1,6 +1,6 @@
 //! Resource consent uses the permission owner; process cleanup uses its existing registry.
 use super::*;
-use grapt_api::u3a::{
+use grapt_api::wire::{
     SandboxGrantDto, SandboxGrantListResponseDto, SandboxGrantRevokeResponseDto,
     SandboxGrantScopeDto,
 };
@@ -54,7 +54,7 @@ fn list_on(
             json!({"scope":"run","resource":grant.resource,"operation":grant.operation.as_str()}),
         );
     }
-    if data.len() > grapt_api::u3a::MAX_SANDBOX_GRANTS {
+    if data.len() > grapt_api::wire::MAX_SANDBOX_GRANTS {
         return Err(failure("Sandbox grant list exceeds its bound"));
     }
     decode(json!({"data":data})).map_err(failure)

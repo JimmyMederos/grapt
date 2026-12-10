@@ -23,20 +23,22 @@ impl ContractDouble {
         let Some(entry) = self.sessions.get_mut(&session) else {
             return error(404);
         };
-        let Ok(limits) = grapt_api::u3a::U3aLimits::production() else {
+        let Ok(limits) = grapt_api::wire::WireLimits::production() else {
             return error(500);
         };
         let bytes = request.body().unwrap_or_default();
         let input = if request.operation() == Operation::SessionRewindPreview {
-            grapt_api::u3a::decode_request::<grapt_api::u3a::SessionRewindPreviewRequestDto>(
+            grapt_api::wire::decode_request::<grapt_api::wire::SessionRewindPreviewRequestDto>(
                 bytes, limits,
             )
             .ok()
             .and_then(|dto| serde_json::to_value(dto).ok())
         } else {
-            grapt_api::u3a::decode_request::<grapt_api::u3a::SessionRewindRequestDto>(bytes, limits)
-                .ok()
-                .and_then(|dto| serde_json::to_value(dto).ok())
+            grapt_api::wire::decode_request::<grapt_api::wire::SessionRewindRequestDto>(
+                bytes, limits,
+            )
+            .ok()
+            .and_then(|dto| serde_json::to_value(dto).ok())
         };
         let Some(input) = input else {
             return error(400);

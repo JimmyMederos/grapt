@@ -539,7 +539,7 @@ mod undo;
 #[test]
 fn mail_attention_survives_relist_but_stream_loss_invalidates_it(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use grapt_api::u3a::{MailAttentionInfo, MailPendingCount};
+    use grapt_api::wire::{MailAttentionInfo, MailPendingCount};
     let mut client = client();
     let session = client.create_session()?;
     prove(&mut client);
@@ -560,7 +560,7 @@ fn mail_attention_survives_relist_but_stream_loss_invalidates_it(
 #[test]
 fn an_install_keeps_only_this_connections_continuity_level(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use grapt_api::u3a::{ContinuityAttentionInfo, ContinuityDegradedReason};
+    use grapt_api::wire::{ContinuityAttentionInfo, ContinuityDegradedReason};
     let mut client = client();
     let session = client.create_session()?;
     prove(&mut client);

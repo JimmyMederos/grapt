@@ -1,7 +1,7 @@
 //! MCP operator requests use the ordinary authenticated API transport.
 use super::route;
 use super::{bounded_body, json_response, ApiClient, ApiClientError};
-use grapt_api::u3a::{McpAuthRequestDto, McpAuthResponseDto, McpAuthState, McpListResponseDto};
+use grapt_api::wire::{McpAuthRequestDto, McpAuthResponseDto, McpAuthState, McpListResponseDto};
 use grapt_client::contract::Operation;
 use std::time::Duration;
 
@@ -9,7 +9,7 @@ impl ApiClient {
     pub(crate) async fn mcp_configuration_list(
         &self,
         directory: Option<&str>,
-    ) -> Result<grapt_api::u3a::McpConfigurationListResponseDto, ApiClientError> {
+    ) -> Result<grapt_api::wire::McpConfigurationListResponseDto, ApiClientError> {
         let request = route::located(route::to(Operation::McpConfigurationList, None)?, directory);
         let response = self
             .exchange(&request)
@@ -43,7 +43,7 @@ impl ApiClient {
         &self,
         server: &str,
         directory: Option<&str>,
-        request: &grapt_api::u3a::McpConfigurationRequestDto,
+        request: &grapt_api::wire::McpConfigurationRequestDto,
     ) -> Result<(), ApiClientError> {
         let request = route::json(
             route::located(
