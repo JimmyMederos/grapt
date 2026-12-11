@@ -294,3 +294,99 @@ fn disk_cache_failures_keep_their_codec_and_io_sources() -> Result {
         .is_some_and(serde_json::Error::is_eof));
     Ok(())
 }
+
+fn fresh_peer() -> Peer {
+    Peer {
+        inner: ContractDouble::new(),
+        saved: Vec::new(),
+        pending: None,
+        blocked: false,
+        enabled: true,
+        fail: false,
+        prompts: 0,
+        catalog_starts: 0,
+        cancellations: 0,
+    }
+}
+
+#[test]
+fn fresh_draft_auto_selects_default_and_restores_last_choice_across_directories() -> Result {
+    let profile = Profile::new()?;
+    // 1. Fresh profile with no cached choice auto-selects offered agent and enabled model.
+    let mut client = Client::new(fresh_peer(), Bounds::PRODUCTION);
+    client.set_catalog_profile(&profile.0);
+    client.refresh_projects()?;
+    let project_a = client.projects().first().cloned().ok_or("project a")?;
+    client.select_project(&project_a)?;
+    while client.catalog_pending() {
+        client.advance_catalog();
+    }
+    assert!(
+        client.agent().is_some(),
+        "fresh draft should auto-select default agent"
+    );
+    assert!(
+        client.model().is_some(),
+        "fresh draft should auto-select default model"
+    );
+    assert!(
+        client.ready_to_chat(),
+        "fresh draft should be immediately ready to chat"
+    );
+
+    // Pick a specific offered model (if multiple exist, pick the last enabled one) so it persists.
+    let chosen_model = client
+        .models()
+        .iter()
+        .rev()
+        .find(|row| row.enabled)
+        .cloned()
+        .ok_or("enabled model")?;
+    let chosen_agent = client.agents().last().ok_or("agent")?.id.clone();
+    client.select_agent(&chosen_agent)?;
+    client.select_model(&chosen_model)?;
+
+    // 2. New client in a DIFFERENT directory of the same profile restores last-used choice.
+    let mut second = Client::new(fresh_peer(), Bounds::PRODUCTION);
+    second.set_catalog_profile(&profile.0);
+    second.refresh_projects()?;
+    let project_b = second.projects().last().cloned().ok_or("project b")?;
+    assert_ne!(project_a.worktree, project_b.worktree);
+    second.select_project(&project_b)?;
+    while second.catalog_pending() {
+        second.advance_catalog();
+    }
+    assert_eq!(second.agent(), Some(&chosen_agent));
+    assert_eq!(second.model(), Some(&chosen_model));
+    Ok(())
+}
+
+#[test]
+fn corrupt_catalog_file_surfaces_note_while_falling_back_to_default_choice() -> Result {
+    let profile = Profile::new()?;
+    std::fs::write(profile.0.join("tui-catalog.json"), b"{not valid json")?;
+    let mut client = Client::new(fresh_peer(), Bounds::PRODUCTION);
+    client.set_catalog_profile(&profile.0);
+    client.refresh_projects()?;
+    let project = client.projects().first().cloned().ok_or("project")?;
+    client.select_project(&project)?;
+    while client.catalog_pending() {
+        client.advance_catalog();
+    }
+    assert!(
+        client
+            .catalog_status()
+            .is_some_and(|note| note.contains("previous choice unreadable")),
+        "expected corrupt previous-choice note, got {:?}",
+        client.catalog_status()
+    );
+    assert!(
+        client.agent().is_some(),
+        "fallback agent must still be selected"
+    );
+    assert!(
+        client.model().is_some(),
+        "fallback model must still be selected"
+    );
+    Ok(())
+}

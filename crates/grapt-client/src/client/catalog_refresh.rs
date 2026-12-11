@@ -377,7 +377,13 @@ impl<C: Connection> Client<C> {
                 .find(|row| same_model(row, &selected) && row.enabled)
                 .cloned()
         });
-        self.catalog_refresh.note = None;
+        let choice_error = if !bound_session && self.selected.is_none() {
+            self.restore_or_default_fresh_choice()
+        } else {
+            None
+        };
+        self.catalog_refresh.note =
+            choice_error.map(|error| format!("Catalog: previous choice unreadable; {error}"));
         if self
             .launch_effort
             .as_ref()
@@ -401,6 +407,64 @@ impl<C: Connection> Client<C> {
                 self.catalog_refresh.note = Some(format!("Catalog refreshed; {error}"));
             }
         }
+    }
+    fn restore_or_default_fresh_choice(&mut self) -> Option<CatalogCacheError> {
+        let mut choice_error = None;
+        let last_choice = match self
+            .catalog_refresh
+            .root
+            .as_deref()
+            .map(|root| disk::load_last_choice(root, self.bounds.max_response_bytes))
+        {
+            Some(Ok(choice)) => choice,
+            Some(Err(error)) => {
+                choice_error = Some(error);
+                None
+            }
+            None => None,
+        };
+        if self.agent.is_none() {
+            self.agent = last_choice
+                .as_ref()
+                .and_then(|choice| {
+                    self.agents
+                        .iter()
+                        .find(|row| row.id == choice.agent)
+                        .map(|row| row.id.clone())
+                })
+                .or_else(|| {
+                    self.agents
+                        .iter()
+                        .find(|row| row.name.eq_ignore_ascii_case("default"))
+                        .or_else(|| self.agents.first())
+                        .map(|row| row.id.clone())
+                });
+        }
+        if self.model.is_none() {
+            self.model = last_choice
+                .as_ref()
+                .and_then(|choice| {
+                    self.models
+                        .iter()
+                        .find(|row| {
+                            row.enabled
+                                && row.id == choice.model
+                                && row.provider_id == choice.provider
+                                && row.variant == choice.variant
+                        })
+                        .cloned()
+                })
+                .or_else(|| {
+                    self.default_model.as_ref().and_then(|default| {
+                        self.models
+                            .iter()
+                            .find(|row| same_model(row, default) && row.enabled)
+                            .cloned()
+                    })
+                })
+                .or_else(|| self.models.iter().find(|row| row.enabled).cloned());
+        }
+        choice_error
     }
 }
 

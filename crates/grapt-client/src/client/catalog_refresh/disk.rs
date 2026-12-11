@@ -40,6 +40,21 @@ pub(super) fn load(
     snapshot(doc, bound).map(Some)
 }
 
+/// Read the profile's last-used agent/model/effort choice even when opening a
+/// different directory in the same profile.
+pub(super) fn load_last_choice(
+    root: &Path,
+    bound: usize,
+) -> Result<Option<Choice>, CatalogCacheError> {
+    let Some(doc) = read(root, bound)? else {
+        return Ok(None);
+    };
+    if doc.version != 2 {
+        return Ok(None);
+    }
+    Ok(doc.choice)
+}
+
 fn read(root: &Path, bound: usize) -> Result<Option<Document>, CatalogCacheError> {
     let path = root.join(FILE);
     match std::fs::symlink_metadata(&path) {

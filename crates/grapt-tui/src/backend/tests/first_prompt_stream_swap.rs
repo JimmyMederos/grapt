@@ -238,9 +238,11 @@ fn start_fresh_session_backend(
             send_tracked(&backend, Command::Model(model))?;
         }
     }
-    let _ready = take_until(&backend, &ui_ready, |update| {
-        update.prompt_ready && update.selected.is_none()
-    })?;
+    if !initial.prompt_ready {
+        let _ready = take_until(&backend, &ui_ready, |update| {
+            update.prompt_ready && update.selected.is_none()
+        })?;
+    }
     Ok((backend, ui_ready, profile))
 }
 

@@ -1,14 +1,11 @@
 // Copyright 2025 OpenAI. Licensed under Apache-2.0.
 // Modified by Grapt. Contextual footer and transient feedback.
 //! Compact session metadata and exceptional feedback fit whole terminal cells.
-use crate::transcript::{markdown::literal, palette::Palette};
+use crate::transcript::markdown::literal;
 use crate::ui::Ui;
 use grapt_client::cells;
 use ratatui::{
     layout::{Margin, Rect},
-    style::Modifier,
-    text::{Line, Span},
-    widgets::Paragraph,
     Frame,
 };
 mod bypass;
@@ -40,32 +37,6 @@ fn title(text: &str) -> String {
         }
     }
     safe
-}
-
-pub fn header(frame: &mut Frame<'_>, area: Rect, text: &str, p: Palette) {
-    if area.height == 0 {
-        return;
-    }
-    let area = Rect {
-        height: 1,
-        ..inner(area)
-    };
-    let left_width = area.width;
-    let brand = cells::cut("Grapt  ", usize::from(left_width));
-    let text = fit(
-        &title(text),
-        usize::from(left_width).saturating_sub(cells::cells(&brand)),
-    );
-    frame.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::styled(brand, p.normal().fg(p.accent).add_modifier(Modifier::BOLD)),
-            Span::raw(text),
-        ])),
-        Rect {
-            width: left_width,
-            ..area
-        },
-    );
 }
 
 fn append(line: &mut String, hint: &str, width: usize) {

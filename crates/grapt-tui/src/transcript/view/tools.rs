@@ -68,10 +68,35 @@ pub(super) fn summary(
     let status = progress
         .map(|message| format!(" · {message}"))
         .unwrap_or_else(|| status.into());
-    let mut rows = vec![Line::styled(
-        tool_groups::fit(&format!("● {title}{elapsed}{status} {disclosure}"), width),
-        style,
-    )];
+    let full = tool_groups::fit(&format!("• {title}{elapsed}{status} {disclosure}"), width);
+    let heading_line = if let Some(rest) = full.strip_prefix("• ") {
+        let mut bullet_style = palette.normal().fg(palette.muted);
+        if focused {
+            bullet_style = bullet_style.add_modifier(Modifier::UNDERLINED);
+        }
+        if let Some((verb, tail)) = rest.split_once(' ') {
+            let mut verb_style = palette
+                .normal()
+                .fg(if failed { palette.bad } else { palette.text })
+                .add_modifier(Modifier::BOLD);
+            if focused {
+                verb_style = verb_style.add_modifier(Modifier::UNDERLINED);
+            }
+            Line::from(vec![
+                Span::styled("• ", bullet_style),
+                Span::styled(verb.to_owned(), verb_style),
+                Span::styled(format!(" {tail}"), style),
+            ])
+        } else {
+            Line::from(vec![
+                Span::styled("• ", bullet_style),
+                Span::styled(rest.to_owned(), style),
+            ])
+        }
+    } else {
+        Line::styled(full, style)
+    };
+    let mut rows = vec![heading_line];
     let dim = palette
         .normal()
         .fg(palette.muted)

@@ -162,7 +162,7 @@ try:
         if mode == 'edit':
             assert b'Draft updated from the editor' in repaint(), repaint()[-600:]
         if mode == 'fail':
-            assert b'draft-before' in repaint(), 'the kept draft is not shown'
+            assert pump(5, lambda: b'draft-before' in repaint()), 'the kept draft is not shown'
             assert b'typed-in-editor' not in repaint(), 'a failed edit replaced the draft'
         assert not os.path.exists(os.path.dirname(report['path'])), 'draft directory left behind'
         # The interface reads keys again in raw mode.

@@ -114,8 +114,10 @@ fn failed_directory_keeps_unknown_binding_and_retry_restores_the_live_roster(
         for _ in 0..3 {
             client.pump()?;
         }
-        assert!(roster(&client).is_some_and(|rows| !rows.is_empty()));
-        assert_eq!(crate::launch::readiness(&client), Readiness::Manual);
+        assert!(!client.agents().is_empty());
+        assert!(client.agent().is_some());
+        assert!(client.model().is_some());
+        assert_eq!(crate::launch::readiness(&client), Readiness::Ready);
         assert_eq!(client.peer_mut().writes, 0);
         Ok(())
     })();

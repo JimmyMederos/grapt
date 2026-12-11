@@ -6,11 +6,17 @@
 //! PageUp and PageDown.
 use crate::transcript::{markdown::literal, palette::Palette};
 use crossterm::event::KeyCode;
-use grapt_client::wire::{AgentRow, AgentWireId};
+use grapt_client::{
+    cells,
+    wire::{AgentRow, AgentWireId, Spelled},
+};
 use ratatui::{
     layout::Rect,
     text::Line,
-    widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph},
+    widgets::{
+        Block, Borders, Clear, List, ListItem, ListState, Paragraph, Scrollbar,
+        ScrollbarOrientation, ScrollbarState,
+    },
     Frame,
 };
 
@@ -29,6 +35,7 @@ pub struct Picker {
     rows: Vec<AgentRow>,
     selected: usize,
     page: usize,
+    query: String,
     pub pending: bool,
     detail_lines: Vec<String>,
     detail_band: usize,
@@ -40,33 +47,97 @@ impl Picker {
             rows,
             selected: 0,
             page: 1,
+            query: String::new(),
             pending: false,
             detail_lines: Vec::new(),
             detail_band: 0,
             detail_scroll: 0,
         }
     }
-    pub fn selected(&self) -> Option<&AgentWireId> {
-        self.rows.get(self.selected).map(|row| &row.id)
+
+    fn entries(&self) -> Vec<usize> {
+        let query = self.query.trim().to_lowercase();
+        self.rows
+            .iter()
+            .enumerate()
+            .filter_map(|(index, row)| {
+                if query.is_empty() {
+                    return Some(index);
+                }
+                let haystack = format!(
+                    "{} {} {}",
+                    row.name,
+                    row.id.spelled(),
+                    row.description.as_deref().unwrap_or_default()
+                )
+                .to_lowercase();
+                haystack.contains(&query).then_some(index)
+            })
+            .collect()
     }
+
+    pub fn selected(&self) -> Option<&AgentWireId> {
+        self.entries()
+            .contains(&self.selected)
+            .then(|| self.rows.get(self.selected).map(|row| &row.id))
+            .flatten()
+    }
+
+    pub fn clear_filter(&mut self) {
+        self.query.clear();
+        self.filtered();
+    }
+
+    fn filtered(&mut self) {
+        let entries = self.entries();
+        if !entries.contains(&self.selected) {
+            self.selected = entries.first().copied().unwrap_or(0);
+            self.detail_scroll = 0;
+        }
+    }
+
     pub fn key(&mut self, key: KeyCode) {
-        let last = self.rows.len().saturating_sub(1);
+        match key {
+            KeyCode::Char(ch) if !ch.is_control() => {
+                if self.query.len() < 128 {
+                    self.query.push(ch);
+                    self.filtered();
+                }
+                return;
+            }
+            KeyCode::Backspace => {
+                self.query.pop();
+                self.filtered();
+                return;
+            }
+            _ => {}
+        }
+        let entries = self.entries();
+        if entries.is_empty() {
+            return;
+        }
+        let current = entries
+            .iter()
+            .position(|&index| index == self.selected)
+            .unwrap_or(0);
+        let last = entries.len().saturating_sub(1);
         // A diagnostic taller than the detail band pages itself first;
         // otherwise the page keys page the roster.
         let note = self.detail_lines.len() > self.detail_band;
         let step = self.detail_band.max(1);
         let max_scroll = self.detail_lines.len().saturating_sub(self.detail_band);
-        let selected = match key {
-            KeyCode::Up => self.selected.saturating_sub(1),
-            KeyCode::Down => self.selected.saturating_add(1).min(last),
-            KeyCode::PageUp if note => self.selected,
-            KeyCode::PageDown if note => self.selected,
-            KeyCode::PageUp => self.selected.saturating_sub(self.page),
-            KeyCode::PageDown => self.selected.saturating_add(self.page).min(last),
+        let next_pos = match key {
+            KeyCode::Up => current.saturating_sub(1),
+            KeyCode::Down => current.saturating_add(1).min(last),
+            KeyCode::PageUp if note => current,
+            KeyCode::PageDown if note => current,
+            KeyCode::PageUp => current.saturating_sub(self.page),
+            KeyCode::PageDown => current.saturating_add(self.page).min(last),
             KeyCode::Home => 0,
             KeyCode::End => last,
-            _ => self.selected,
+            _ => current,
         };
+        let selected = entries[next_pos];
         if selected != self.selected {
             // A new selection starts its diagnostic at the first line.
             self.selected = selected;
@@ -84,49 +155,79 @@ impl Picker {
         frame.render_widget(Clear, area);
         let block = Block::default()
             .borders(Borders::ALL)
+            .border_style(palette.normal().bg(palette.panel).fg(palette.rule()))
             .title(if self.pending {
                 " Selecting agent… "
             } else {
                 " Agents · Enter select · Esc close "
             })
+            .title_bottom(" type to filter · Ctrl+U clear ")
             .style(palette.normal().bg(palette.panel));
         let inner = block.inner(area);
         frame.render_widget(block, area);
+        if inner.is_empty() {
+            return;
+        }
+        let search = format!("Search: {}", literal(&self.query));
+        frame.render_widget(
+            Paragraph::new(cells::tail(&search, usize::from(inner.width)))
+                .style(palette.normal().bg(palette.panel).fg(palette.muted)),
+            Rect { height: 1, ..inner },
+        );
+        let body = Rect {
+            y: inner.y.saturating_add(1),
+            height: inner.height.saturating_sub(1),
+            ..inner
+        };
+        if body.is_empty() {
+            return;
+        }
         if self.rows.is_empty() {
             frame.render_widget(
-                Paragraph::new("No agents offered; Esc then /agents to reopen"),
-                inner,
+                Paragraph::new("No agents offered; Esc then /agents to reopen")
+                    .style(palette.normal().bg(palette.panel).fg(palette.muted)),
+                body,
             );
             return;
         }
-        // Wrap at the pane width minus the highlight symbol so an appended
-        // diagnostic stays readable in a narrow pane.
-        let width = inner.width.saturating_sub(2).max(1) as usize;
-        let row_texts: Vec<String> = self
-            .rows
+        let entries = self.entries();
+        if entries.is_empty() {
+            frame.render_widget(
+                Paragraph::new("No matching agents")
+                    .style(palette.normal().bg(palette.panel).fg(palette.muted)),
+                body,
+            );
+            self.detail_lines.clear();
+            self.detail_band = 0;
+            return;
+        }
+        self.draw_entries(frame, body, &entries, palette);
+    }
+
+    fn draw_entries(
+        &mut self,
+        frame: &mut Frame<'_>,
+        body: Rect,
+        entries: &[usize],
+        palette: Palette,
+    ) {
+        let selected_pos = entries
             .iter()
-            .map(|row| {
-                let name = format!(
-                    "{}{}",
-                    literal(&row.name).replace('\n', " "),
-                    claude_source_badge(row.source.as_deref())
-                );
-                match row.description.as_deref() {
-                    Some(description) if !description.is_empty() => {
-                        format!("{name}  {}", literal(description).replace('\n', " "))
-                    }
-                    _ => name,
-                }
-            })
+            .position(|&index| index == self.selected)
+            .unwrap_or(0);
+        let selected_row = entries[selected_pos];
+        let row_texts: Vec<String> = entries
+            .iter()
+            .map(|&index| format_agent_row(&self.rows[index]))
             .collect();
         let detail_lines: Vec<String> = if self
             .rows
-            .get(self.selected)
+            .get(selected_row)
             .is_some_and(|row| row.description.as_deref().is_some_and(|d| !d.is_empty()))
         {
             row_texts
-                .get(self.selected)
-                .map(|text| wrap_row(text, width))
+                .get(selected_pos)
+                .map(|text| wrap_row(text, usize::from(body.width.saturating_sub(2).max(1))))
                 .unwrap_or_default()
         } else {
             Vec::new()
@@ -134,44 +235,100 @@ impl Picker {
         let detail_band = detail_lines
             .len()
             .min(DETAIL_MAX_LINES)
-            .min(inner.height.saturating_sub(LIST_MIN_ROWS) as usize);
-        let list_height = inner.height - detail_band as u16;
+            .min(body.height.saturating_sub(LIST_MIN_ROWS) as usize);
+        let list_height = body.height - detail_band as u16;
         self.page = usize::from(list_height).max(1);
         self.detail_scroll = self
             .detail_scroll
             .min(detail_lines.len().saturating_sub(detail_band));
+        let show_scroll = entries.len() > usize::from(list_height) && body.width > 4;
         let list_rect = Rect {
-            x: inner.x,
-            y: inner.y,
-            width: inner.width,
+            x: body.x,
+            y: body.y,
+            width: body.width.saturating_sub(u16::from(show_scroll)),
             height: list_height,
         };
+        let width = list_rect.width.saturating_sub(2).max(1) as usize;
         let rows = row_texts.iter().map(|text| roster_row(text, width));
         frame.render_stateful_widget(
             List::new(rows)
+                .style(palette.normal().bg(palette.panel))
                 .highlight_symbol("› ")
-                .highlight_style(palette.normal().fg(palette.accent)),
+                .highlight_style(palette.normal().fg(palette.accent).bg(palette.panel)),
             list_rect,
-            &mut ListState::default().with_selected(Some(self.selected)),
+            &mut ListState::default().with_selected(Some(selected_pos)),
         );
+        if show_scroll {
+            draw_scrollbar(
+                frame,
+                Rect {
+                    x: body.right().saturating_sub(1),
+                    y: body.y,
+                    width: 1,
+                    height: list_height,
+                },
+                entries.len(),
+                usize::from(list_height),
+                selected_pos,
+                palette,
+            );
+        }
         if detail_band > 0 {
-            let detail_rect = Rect {
-                x: inner.x,
-                y: inner.y + list_height,
-                width: inner.width,
-                height: detail_band as u16,
-            };
             let window: Vec<Line> = detail_lines
                 .iter()
                 .skip(self.detail_scroll)
                 .take(detail_band)
                 .map(|line| Line::from(line.clone()))
                 .collect();
-            frame.render_widget(Paragraph::new(window), detail_rect);
+            frame.render_widget(
+                Paragraph::new(window).style(palette.normal().bg(palette.panel).fg(palette.muted)),
+                Rect {
+                    x: body.x,
+                    y: body.y + list_height,
+                    width: body.width,
+                    height: detail_band as u16,
+                },
+            );
         }
         self.detail_lines = detail_lines;
         self.detail_band = detail_band;
     }
+}
+
+fn format_agent_row(row: &AgentRow) -> String {
+    let name = format!(
+        "{}{}",
+        literal(&row.name).replace('\n', " "),
+        claude_source_badge(row.source.as_deref())
+    );
+    match row.description.as_deref() {
+        Some(description) if !description.is_empty() => {
+            format!("{name}  {}", literal(description).replace('\n', " "))
+        }
+        _ => name,
+    }
+}
+
+fn draw_scrollbar(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    total: usize,
+    viewport: usize,
+    position: usize,
+    palette: Palette,
+) {
+    let mut sb = ScrollbarState::new(total)
+        .viewport_content_length(viewport)
+        .position(position);
+    frame.render_stateful_widget(
+        Scrollbar::new(ScrollbarOrientation::VerticalRight)
+            .begin_symbol(None)
+            .end_symbol(None)
+            .track_style(palette.normal().bg(palette.panel).fg(palette.rule()))
+            .thumb_style(palette.normal().bg(palette.panel).fg(palette.muted)),
+        area,
+        &mut sb,
+    );
 }
 
 /// Only a row the product loaded from a Claude-format agent file gets the badge:
@@ -414,7 +571,7 @@ mod tests {
                 "long row lost its head {fragment}"
             );
         }
-        for _ in 0..8 {
+        for _ in 0..10 {
             picker.key(KeyCode::PageDown);
         }
         let shown = capture_screen(&mut picker, &mut terminal);
@@ -591,7 +748,7 @@ mod tests {
         )?;
         assert!(commands.try_recv().is_err());
         ui.model_update(None, Some(Vec::new()), None);
-        assert!(matches!(ui.modal, Some(ActiveModal::Models(_))));
+        assert!(ui.modal.is_none());
         assert_eq!(keys::draft(&ui), "unsent draft");
         Ok(())
     }
@@ -614,6 +771,66 @@ mod tests {
             &backend
         )?);
         assert!(commands.try_recv().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn agents_picker_filters_on_type_clears_on_ctrl_u_and_renders_scrollbar(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let rows: Vec<AgentRow> = (0..12)
+            .map(|i| {
+                Ok(AgentRow {
+                    id: grapt_client::wire::agent_id(&format!("agt_{i}"))?,
+                    name: if i == 9 {
+                        "planner".into()
+                    } else {
+                        format!("agent-{i}")
+                    },
+                    description: Some(if i == 9 {
+                        "Inspects repository and writes plans".into()
+                    } else {
+                        format!("Helper number {i}")
+                    }),
+                    mode: grapt_api::wire::AgentInfoDtoMode::Primary,
+                    hidden: false,
+                    source: None,
+                })
+            })
+            .collect::<Result<_, Box<dyn std::error::Error>>>()?;
+        let mut picker = Picker::new(rows);
+        let mut terminal = Terminal::new(TestBackend::new(60, 12))?;
+        let full = capture_screen(&mut picker, &mut terminal);
+        assert!(full.contains("Search:"), "missing search row:\n{full}");
+        assert!(full.contains("agent-0"), "missing first agent:\n{full}");
+
+        for ch in "plan".chars() {
+            picker.key(KeyCode::Char(ch));
+        }
+        let filtered = capture_screen(&mut picker, &mut terminal);
+        assert!(
+            filtered.contains("Search: plan"),
+            "missing typed query:\n{filtered}"
+        );
+        assert!(
+            filtered.contains("planner"),
+            "missing filtered match:\n{filtered}"
+        );
+        assert!(
+            !filtered.contains("agent-0"),
+            "non-matching row must be hidden:\n{filtered}"
+        );
+        assert_eq!(picker.selected().map(|id| id.spelled()), Some("agt_9"));
+
+        picker.clear_filter();
+        let cleared = capture_screen(&mut picker, &mut terminal);
+        assert!(
+            cleared.contains("agent-2"),
+            "clearing filter must restore rows:\n{cleared}"
+        );
+        assert!(
+            cleared.contains('█'),
+            "overflowing agents list must render scrollbar:\n{cleared}"
+        );
         Ok(())
     }
 }
