@@ -1,7 +1,7 @@
 //! Rebuild a promoted user input and replay its stored image receipts.
 use grapt_types::CaptureDisposition;
 
-use crate::dogfood::tools;
+use crate::tools;
 
 pub(super) fn input(
     artifacts: &grapt_store::artifact::FilesystemArtifactStore,

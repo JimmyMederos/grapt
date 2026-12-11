@@ -22,8 +22,8 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use super::config::HookCommand;
 use super::decision::{HookError, HookRefusal, RefusalKind};
 use super::helper;
-use crate::dogfood::process_control::ShellControl;
-use crate::dogfood::shell_environment::Environment;
+use crate::process_control::ShellControl;
+use crate::shell_environment::Environment;
 
 const MAX_STREAM_BYTES: usize = 16 * 1024;
 

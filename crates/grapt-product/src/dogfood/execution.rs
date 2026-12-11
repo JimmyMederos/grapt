@@ -33,11 +33,11 @@ use grapt_types::{DeterministicAuthorities, ToolCallId, ToolTerminalOutcome};
 use super::context_trim_notice::TrimFeedback;
 use super::execution_types::ExecutionRefusal;
 use super::production::ProductPlan;
-use super::tools::{PermissionToolRunner, ToolRunnerContext, ToolRunnerServices};
 use super::usage::costed_usage_dto;
 use crate::continuation::DurableContinuation;
 use crate::providers::generation::PlatformTargets;
 use crate::providers::limits::ProductionProviderLimits;
+use crate::tools::{PermissionToolRunner, ToolRunnerContext, ToolRunnerServices};
 use durable_history::DurableHistory;
 
 pub(super) mod artifacts;
@@ -185,9 +185,9 @@ struct LiveLocation {
     tool_permissions: Arc<ToolPermissionAuthority>,
     principals: Arc<PromptPrincipals>,
     tool_artifacts: Arc<FilesystemArtifactStore>,
-    codemode_workers: Arc<super::tools::WorkerRegistry>,
-    shadow: Arc<super::tools::shadow::Ledger>,
-    terminals: Arc<super::tools::TerminalRegistry>,
+    codemode_workers: Arc<crate::tools::WorkerRegistry>,
+    shadow: Arc<crate::tools::shadow::Ledger>,
+    terminals: Arc<crate::tools::TerminalRegistry>,
     /// Shared with the executor that refreshes it, so the snapshot a Session
     /// took in the async run before planning is the one this synchronous seam
     /// reads for THAT Session.
@@ -311,7 +311,7 @@ pub(super) struct LiveDependencies {
 }
 
 impl LiveExecutor {
-    pub(super) fn terminals(&self) -> Arc<super::tools::TerminalRegistry> {
+    pub(super) fn terminals(&self) -> Arc<crate::tools::TerminalRegistry> {
         Arc::clone(&self.location.terminals)
     }
 

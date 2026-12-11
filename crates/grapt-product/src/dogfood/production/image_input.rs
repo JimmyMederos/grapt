@@ -109,7 +109,7 @@ mod tests {
 
     #[test]
     fn nonvision_models_keep_ordinary_tools_and_do_not_offer_view_image() {
-        let original = crate::dogfood::tools::definitions();
+        let original = crate::tools::definitions();
         let mut tools = original.clone();
         filter_tools(&mut tools, false);
         assert!(!tools.iter().any(|tool| tool.name == "view_image"));

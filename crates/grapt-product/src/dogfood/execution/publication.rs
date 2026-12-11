@@ -12,9 +12,10 @@ use std::sync::{Arc, Mutex};
 use grapt_session::notice::Unavailable;
 use grapt_types::SessionId;
 
-use super::super::{connections, session_config, tools};
+use super::super::{connections, session_config};
 use super::{registry_location, LiveExecutor};
 use crate::mcp;
+use crate::tools;
 
 #[derive(Debug, thiserror::Error)]
 enum CapabilityReadError {

@@ -6,9 +6,10 @@ use super::{
     application_read::ApplicationRead,
     public_content::{public_content, PUBLIC_CONTENT_BYTES},
     public_terminal::{public_terminal, terminal_fragments},
-    tools, usage, ServerApplication,
+    usage, ServerApplication,
 };
 use crate::continuation;
+use crate::tools;
 
 mod image_failure;
 
@@ -526,7 +527,7 @@ mod metadata_bound_tests {
 
     use super::tool_state_json;
     use crate::continuation;
-    use crate::dogfood::tools;
+    use crate::tools;
 
     fn artifact_store(
         name: &str,

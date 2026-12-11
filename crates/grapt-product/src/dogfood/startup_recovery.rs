@@ -37,7 +37,7 @@ pub(super) enum StartupRecoveryError {
     #[error("{0}")]
     Attempts(#[from] grapt_runtime::ProcessLossRecoveryError),
     #[error("{0}")]
-    Questions(#[from] super::tools::ask::QuestionError),
+    Questions(#[from] crate::tools::ask::QuestionError),
     #[error("{0}")]
     Forms(#[from] elicitation::RecoveryError),
 }
@@ -81,7 +81,7 @@ pub(super) fn recover(
         ));
     }
     let pre_recovery_forms = auto_resume::fence_pre_recovery_form_sessions(store, clock.as_ref())?;
-    let mut forms = super::tools::ask::recover(store, ids.as_ref(), clock.as_ref())?;
+    let mut forms = crate::tools::ask::recover(store, ids.as_ref(), clock.as_ref())?;
     forms.extend(elicitation::recover(store, ids.as_ref(), clock.as_ref())?);
     for warning in &forms {
         crate::server_log::warn(format_args!(

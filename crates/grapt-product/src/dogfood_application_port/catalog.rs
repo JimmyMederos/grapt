@@ -19,8 +19,9 @@ use crate::catalogs;
 use crate::dogfood::support::{decode, invalid};
 use crate::dogfood::{
     command_catalog_route, form_catalog, hook_import, locations, plugins, saved_location,
-    selection, workspace_diff, workspace_worktree, ServerApplication,
+    selection, ServerApplication,
 };
+use crate::{workspace_diff, workspace_worktree};
 
 async fn resolve_transformed_catalog<Q: Serialize>(
     application: ServerApplication,

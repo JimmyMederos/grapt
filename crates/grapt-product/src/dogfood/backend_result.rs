@@ -2,7 +2,7 @@
 use super::execution_types::ExecutionRefusal;
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum ExecutionFailure {
+pub(crate) enum ExecutionFailure {
     #[error("{0}")]
     Published(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error("{0}")]

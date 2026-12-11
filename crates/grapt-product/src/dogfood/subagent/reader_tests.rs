@@ -55,7 +55,7 @@ async fn waiting_tools_read_committed_state_while_wal_readers_are_held(
         matches!(result, Observation::Ready(true)),
         "the child's committed terminal must remain readable"
     );
-    let wait = crate::dogfood::tools::agent_wait::run(&seam, &child, 1000, &cancellation);
+    let wait = crate::tools::agent_wait::run(&seam, &child, 1000, &cancellation);
     let result: serde_json::Value =
         serde_json::from_slice(&tokio::time::timeout(Duration::from_secs(3), wait).await??)?;
     assert_eq!(result["timed_out"], true);

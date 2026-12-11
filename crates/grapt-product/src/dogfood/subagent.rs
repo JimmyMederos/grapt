@@ -19,12 +19,12 @@ mod placement;
 #[cfg(test)]
 mod reader_tests;
 mod run_output;
-pub(super) use admission::{admit_with_options, ChildAdmissionError, ChildOptions};
-pub(super) use custody::{SettleOnDrop, SpawnCustody, SpawnCustodyError};
+pub(crate) use admission::{admit_with_options, ChildAdmissionError, ChildOptions};
+pub(crate) use custody::{SettleOnDrop, SpawnCustody, SpawnCustodyError};
 pub(super) use run_output::child_output_for_execution;
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum ChildControlError {
+pub(crate) enum ChildControlError {
     #[error("{0}")]
     Gateway(#[from] grapt_store::gateway::GatewayError),
     #[error("{0}")]
@@ -50,7 +50,7 @@ pub(super) enum ChildControlError {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum ChildOutputError {
+pub(crate) enum ChildOutputError {
     #[error("the child output capture bound is zero")]
     ZeroCaptureBound,
     #[error("the child's output could not be captured: {0:?}")]
@@ -71,7 +71,7 @@ pub(super) enum ChildOutputError {
 /// Each variant carries the reason it will be recorded with, so the mapping in
 /// `run_subagent` is a match on a type and cannot drift from the words.
 #[derive(Debug)]
-pub(super) enum ChildOutcome {
+pub(crate) enum ChildOutcome {
     /// The child settled `Ended` and said something.
     Answered(String),
     /// The parent stopped: interrupted, or its execution ended under it.
@@ -84,7 +84,7 @@ pub(super) enum ChildOutcome {
 
 impl ChildOutcome {
     /// The reason text, for the tool's own failure detail.
-    pub(super) fn reason(&self) -> &str {
+    pub(crate) fn reason(&self) -> &str {
         match self {
             Self::Answered(text) => text,
             Self::Cancelled(reason) | Self::Budget(reason) | Self::Failed(reason) => reason,
@@ -104,11 +104,11 @@ impl ChildOutcome {
 /// application owns the executor that owns this, and an `Arc` here would be a
 /// cycle that never drops. A seam that cannot be upgraded means the application
 /// is gone, which is a refusal, never a silently skipped child.
-pub(super) type ChildSeam = Arc<std::sync::OnceLock<std::sync::Weak<ServerApplication>>>;
+pub(crate) type ChildSeam = Arc<std::sync::OnceLock<std::sync::Weak<ServerApplication>>>;
 
 /// One admitted subagent operation and the Session it will run in.
 #[derive(Debug, Clone)]
-pub(super) struct AdmittedChild {
+pub(crate) struct AdmittedChild {
     /// The child's own Session. Distinct from the operation address, and never
     /// a substitute for it.
     pub session: SessionId,
@@ -117,7 +117,7 @@ pub(super) struct AdmittedChild {
 }
 
 /// Admit a foreground child in its parent's directory.
-pub(super) fn admit(
+pub(crate) fn admit(
     application: &ServerApplication,
     parent: &SessionId,
     agent: &AgentId,
@@ -266,7 +266,7 @@ pub(super) fn allow_human_prompt(
 
 /// Resolve a direct child for interruption, cancelling an unclaimed prompt
 /// while the same writer excludes `claim_single_prompt`.
-pub(super) fn interrupt_target_context(
+pub(crate) fn interrupt_target_context(
     application: &ServerApplication,
     parent: &SessionId,
     child: &SessionId,
@@ -313,7 +313,7 @@ pub(super) fn interrupt_target_context(
 /// cannot be minted here from a bare string.
 ///
 /// The execution already owns the running operation.
-pub(super) fn settle(
+pub(crate) fn settle(
     application: &ServerApplication,
     operation: &SubagentOperationId,
     terminal: &grapt_session::subagent::SubagentTerminal,
@@ -349,7 +349,7 @@ pub(super) fn settle(
 /// reference would defeat exactly the guarantee it exists for. The operation's
 /// durable output and the tool's terminal artifact are two different facts with
 /// two different owners, so each captures its own.
-pub(super) fn completed(
+pub(crate) fn completed(
     application: &ServerApplication,
     answer: &str,
 ) -> Result<grapt_session::subagent::SubagentTerminal, ChildOutputError> {
@@ -410,7 +410,7 @@ const CHILD_POLL: std::time::Duration = std::time::Duration::from_millis(20);
 /// Wait for the exact initial execution's durable terminal. Live projection
 /// alone misses fast runs and may already describe a human followup instead.
 /// Capacity remains a synchronous refusal; no inbox lock survives a poll.
-pub(super) async fn run_child(
+pub(crate) async fn run_child(
     application: &ServerApplication,
     principal: grapt_api::SealedPrincipal,
     parent: &SessionId,

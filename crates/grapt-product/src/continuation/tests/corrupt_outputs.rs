@@ -87,8 +87,8 @@ async fn corrupt_outputs_and_receipts_degrade_in_history_and_the_next_request() 
 {
     for (tool, action) in [
         (READ_TOOL, "read"),
-        (crate::dogfood::tools::image::TOOL, "read"),
-        (crate::dogfood::tools::EDIT_TOOL, "edit"),
+        (crate::tools::image::TOOL, "read"),
+        (crate::tools::EDIT_TOOL, "edit"),
     ] {
         let fixture = Fixture::new("corrupt-receipt")?;
         fixture
@@ -209,7 +209,7 @@ async fn a_corrupt_image_tail_after_a_verified_first_chunk_degrades() -> Result<
     let fixture = Fixture::new("corrupt-image-tail")?;
     let mut receipt = br#"{"kind":"secode-image-v1""#.to_vec();
     receipt.resize(100_000, b' ');
-    let tool = crate::dogfood::tools::image::TOOL;
+    let tool = crate::tools::image::TOOL;
     fixture
         .record_exchange_output(true, false, false, tool, "read", &receipt)
         .await?;
@@ -338,7 +338,7 @@ async fn a_malformed_image_receipt_degrades_to_a_failed_output() -> Result<(), S
     // proves the image read, so a missing marker is corruption too.
     for unpermitted in [false, true] {
         let fixture = Fixture::new("malformed-image-receipt")?;
-        let tool = crate::dogfood::tools::image::TOOL;
+        let tool = crate::tools::image::TOOL;
         fixture
             .record_exchange_output(true, false, false, tool, "read", b"not a receipt")
             .await?;

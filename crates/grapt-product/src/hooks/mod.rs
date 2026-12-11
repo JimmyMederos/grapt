@@ -25,8 +25,8 @@ mod waiting;
 use decision::RefusalKind;
 pub(crate) use decision::{HookError, HookResult, PermissionDecision};
 pub(crate) mod plan;
-use crate::dogfood::process_control::ShellRunError;
-use crate::dogfood::shell_environment::{Environment, EnvironmentError};
+use crate::process_control::ShellRunError;
+use crate::shell_environment::{Environment, EnvironmentError};
 pub(crate) use config::Event;
 pub(crate) use config::{HookSettings, HookSettingsError};
 
@@ -157,7 +157,7 @@ pub(crate) struct HookRuntime {
     environment: Option<Environment>,
     workspace: PathBuf,
     notices: Option<NoticeContext>,
-    process_owner: Option<Arc<crate::dogfood::process_control::ShellOwners>>,
+    process_owner: Option<Arc<crate::process_control::ShellOwners>>,
     async_hooks: Arc<background::AsyncHookHandle>,
 }
 impl HookRuntime {
@@ -219,7 +219,7 @@ impl HookRuntime {
     }
     pub(crate) fn with_process_owner(
         mut self,
-        shells: Arc<crate::dogfood::process_control::ShellOwners>,
+        shells: Arc<crate::process_control::ShellOwners>,
     ) -> Self {
         self.process_owner = Some(shells);
         self

@@ -3,7 +3,7 @@ use std::sync::{Mutex, MutexGuard};
 use tokio::sync::watch;
 
 #[derive(Debug, Clone, Copy)]
-pub(in crate::dogfood) enum Kind {
+pub(crate) enum Kind {
     Permission,
     Question,
 }
@@ -15,7 +15,7 @@ struct Counts {
 }
 
 #[derive(Debug)]
-pub(in crate::dogfood) struct Waits {
+pub(crate) struct Waits {
     counts: Mutex<Counts>,
     total: watch::Sender<u32>,
 }
@@ -37,7 +37,7 @@ impl Waits {
         }
     }
 
-    pub(in crate::dogfood) fn subscribe(&self) -> watch::Receiver<u32> {
+    pub(crate) fn subscribe(&self) -> watch::Receiver<u32> {
         self.total.subscribe()
     }
 
@@ -52,7 +52,7 @@ impl Waits {
         }
     }
 
-    pub(in crate::dogfood) fn begin(&self, kind: Kind) -> Result<(), WaitCountError> {
+    pub(crate) fn begin(&self, kind: Kind) -> Result<(), WaitCountError> {
         let mut counts = self.lock();
         let total = counts
             .permissions
@@ -69,7 +69,7 @@ impl Waits {
         Ok(())
     }
 
-    pub(in crate::dogfood) fn end(&self, kind: Kind) -> Result<(), WaitCountError> {
+    pub(crate) fn end(&self, kind: Kind) -> Result<(), WaitCountError> {
         let mut counts = self.lock();
         let count = match kind {
             Kind::Permission => &mut counts.permissions,
@@ -86,7 +86,7 @@ impl Waits {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(in crate::dogfood) enum WaitCountError {
+pub(crate) enum WaitCountError {
     #[error("human input wait count overflow")]
     Overflow,
     #[error("human input wait bound exhausted")]

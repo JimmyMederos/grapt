@@ -143,7 +143,7 @@ impl ProductPluginHost {
             .control_record(&created.session)
             .map_err(HostError::Lookup)?;
         self.handle
-            .block_on(super::super::sandbox_worktree_config::observe(
+            .block_on(crate::sandbox_worktree_config::observe(
                 application,
                 &created.session,
                 Path::new(record.placement.directory()),
@@ -403,10 +403,10 @@ impl ProductPluginHost {
     fn catalog_list(
         &self,
         application: &super::ServerApplication,
-        kind: super::catalogs::Kind,
+        kind: crate::catalogs::Kind,
     ) -> Result<Value, HostError> {
         self.handle
-            .block_on(super::catalogs::response::<Value>(
+            .block_on(crate::catalogs::response::<Value>(
                 Arc::clone(&application.catalog_snapshot()),
                 Self::query()?,
                 kind,
@@ -511,13 +511,13 @@ impl ProductPluginHost {
             HostOperation::CatalogModelList => project(super::model_inventory::models),
             HostOperation::CatalogModelDefault => project(super::model_inventory::default_model),
             HostOperation::CommandList => {
-                self.catalog_list(&application, super::catalogs::Kind::Commands)
+                self.catalog_list(&application, crate::catalogs::Kind::Commands)
             }
             HostOperation::SkillList => {
-                self.catalog_list(&application, super::catalogs::Kind::Skills)
+                self.catalog_list(&application, crate::catalogs::Kind::Skills)
             }
             HostOperation::ReferenceList => {
-                self.catalog_list(&application, super::catalogs::Kind::References)
+                self.catalog_list(&application, crate::catalogs::Kind::References)
             }
             HostOperation::IntegrationList => self.integration_list(&application),
             HostOperation::IntegrationGet => self.integration_get(&application, &payload),

@@ -171,8 +171,8 @@ fn finish_projection(
 fn corrupt_image_receipt(
     call: &StoredCall,
     output: &RawStoredOutput,
-) -> Option<crate::dogfood::tools::image::ImageReplayError> {
-    use crate::dogfood::tools::image;
+) -> Option<crate::tools::image::ImageReplayError> {
+    use crate::tools::image;
     let receipt = output.output.as_str();
     let image_read = call.execution == grapt_types::ToolExecution::Local
         && call
@@ -356,7 +356,7 @@ fn local_image_read(
 ) -> Option<LocalImageRead> {
     let identity = identity?;
     if identity.execution != grapt_types::ToolExecution::Local
-        || identity.tool.as_str() != crate::dogfood::tools::image::TOOL
+        || identity.tool.as_str() != crate::tools::image::TOOL
     {
         return None;
     }
@@ -540,7 +540,7 @@ impl<'a> OutputCallIndex<'a> {
                         || call
                             .tool
                             .as_ref()
-                            .is_none_or(|tool| tool.as_str() != crate::dogfood::tools::image::TOOL)
+                            .is_none_or(|tool| tool.as_str() != crate::tools::image::TOOL)
                     {
                         return None;
                     }
@@ -558,7 +558,7 @@ impl<'a> OutputCallIndex<'a> {
                 calls
                     .iter()
                     .filter(|call| {
-                        crate::dogfood::tools::codemode_failure::owns(
+                        crate::tools::codemode_failure::owns(
                             call.tool.as_ref().map_or("", |tool| tool.as_str()),
                             call.execution,
                             call.permission_tool.as_ref().map(|tool| tool.as_str()),
@@ -590,12 +590,12 @@ fn codemode_public_cause(
             // An unreadable cause loses its detail, never the turn.
             let prefix = artifacts.fetch(artifact.reference(), 0, bound);
             let prefix = prefix.as_ref().map_or(&[][..], |page| page.bytes());
-            Ok(crate::dogfood::tools::codemode_failure::public(
+            Ok(crate::tools::codemode_failure::public(
                 reason,
                 &String::from_utf8_lossy(&prefix[..prefix.len().min(2048)]),
             ))
         }
-        (None, Some(reason)) => Ok(crate::dogfood::tools::codemode_failure::public(reason, "")),
+        (None, Some(reason)) => Ok(crate::tools::codemode_failure::public(reason, "")),
         _ => Ok(None),
     }
 }
@@ -627,7 +627,7 @@ fn resolve_budgeted_error(
                 artifact.disposition(),
                 "skill failure",
             )?;
-            crate::dogfood::tools::public_missing_skill_detail(text.as_str()).map(str::to_owned)
+            crate::tools::public_missing_skill_detail(text.as_str()).map(str::to_owned)
         } else if let Some((tool, action)) = index.native_calls.get(call).filter(|_| {
             matches!(
                 failure_reason,
@@ -638,15 +638,14 @@ fn resolve_budgeted_error(
                         | grapt_types::ToolFailureReason::InfrastructureFailed
                         | grapt_types::ToolFailureReason::ApprovalUnavailable
                 )
-            ) && artifact.reference().length()
-                <= crate::dogfood::tools::native_failure::MAX_BYTES as u64
+            ) && artifact.reference().length() <= crate::tools::native_failure::MAX_BYTES as u64
         }) {
             let text = reads.text(
                 artifact.reference(),
                 artifact.disposition(),
                 "native failure",
             )?;
-            crate::dogfood::tools::native_failure::public_detail(
+            crate::tools::native_failure::public_detail(
                 tool,
                 action.as_deref(),
                 true,
@@ -706,14 +705,14 @@ fn resolve_budgeted_success(
     if !reads.unreadable()
         && image_calls
             .get(call)
-            .is_some_and(|proven| *proven || crate::dogfood::tools::image::has_receipt(&text))
+            .is_some_and(|proven| *proven || crate::tools::image::has_receipt(&text))
     {
         let full = reads.text(reference, artifact.disposition(), "image output")?;
         // A later chunk can fail after the first verified.
         if reads.unreadable() {
             Ok(full.as_str().to_owned())
         } else {
-            match crate::dogfood::tools::image::replay(full.as_str()) {
+            match crate::tools::image::replay(full.as_str()) {
                 Ok((description, _)) => Ok(description.as_str().to_owned()),
                 // A receipt that does not parse is a lost output, as one failing its digest is.
                 Err(error) => {

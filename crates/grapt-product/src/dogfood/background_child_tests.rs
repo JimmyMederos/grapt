@@ -81,7 +81,7 @@ async fn a_wait_ignores_unrelated_advice_and_wakes_for_a_durable_child_result() 
         .ok_or("missing custody")?;
     let seam = wait_seam(&fixture)?;
     let (_cancel, cancellation) = grapt_runtime::ToolCancellation::channel();
-    let mut wait = Box::pin(crate::dogfood::tools::agent_wait::run(
+    let mut wait = Box::pin(crate::tools::agent_wait::run(
         &seam,
         &fixture.parent,
         60000,
@@ -119,8 +119,7 @@ async fn a_result_that_precedes_wait_subscription_is_not_missed() -> TestResult 
     drop(guard);
     let seam = wait_seam(&fixture)?;
     let (_cancel, cancellation) = grapt_runtime::ToolCancellation::channel();
-    let result =
-        crate::dogfood::tools::agent_wait::run(&seam, &fixture.parent, 1000, &cancellation).await?;
+    let result = crate::tools::agent_wait::run(&seam, &fixture.parent, 1000, &cancellation).await?;
     let result: serde_json::Value = serde_json::from_slice(&result)?;
     assert_eq!(result["timed_out"], false);
     Ok(())
@@ -132,11 +131,10 @@ async fn a_wait_times_out_or_cancels_without_retaining_a_subscription() -> TestR
     let fixture = Fixture::new(SubagentMode::Background)?;
     let seam = wait_seam(&fixture)?;
     let (cancel, cancellation) = grapt_runtime::ToolCancellation::channel();
-    let result =
-        crate::dogfood::tools::agent_wait::run(&seam, &fixture.parent, 1000, &cancellation).await?;
+    let result = crate::tools::agent_wait::run(&seam, &fixture.parent, 1000, &cancellation).await?;
     let result: serde_json::Value = serde_json::from_slice(&result)?;
     assert_eq!(result["timed_out"], true);
-    let mut wait = Box::pin(crate::dogfood::tools::agent_wait::run(
+    let mut wait = Box::pin(crate::tools::agent_wait::run(
         &seam,
         &fixture.parent,
         60000,
@@ -182,7 +180,7 @@ fn a_wait_stopped_behind_the_writer_cannot_publish_mail_after_returning() -> Tes
             acquired.await?;
             let seam = wait_seam(&fixture)?;
             let (cancel, cancellation) = grapt_runtime::ToolCancellation::channel();
-            let mut wait = Box::pin(crate::dogfood::tools::agent_wait::run(
+            let mut wait = Box::pin(crate::tools::agent_wait::run(
                 &seam,
                 &fixture.parent,
                 1000,
@@ -353,7 +351,7 @@ fn drop_wait_at(
         .build()?;
     let seam = wait_seam(fixture)?;
     let (_cancel, cancellation) = grapt_runtime::ToolCancellation::channel();
-    let mut wait = Box::pin(crate::dogfood::tools::agent_wait::run(
+    let mut wait = Box::pin(crate::tools::agent_wait::run(
         &seam,
         &fixture.parent,
         60_000,
@@ -598,8 +596,7 @@ async fn queued_messages_do_not_hold_back_a_new_child_result() -> TestResult {
     drop(guard);
     let seam = wait_seam(&fixture)?;
     let (_cancel, cancellation) = grapt_runtime::ToolCancellation::channel();
-    let result =
-        crate::dogfood::tools::agent_wait::run(&seam, &fixture.parent, 1000, &cancellation).await?;
+    let result = crate::tools::agent_wait::run(&seam, &fixture.parent, 1000, &cancellation).await?;
     let result: serde_json::Value = serde_json::from_slice(&result)?;
     assert_eq!(result["message"], "Wait completed.");
     let (parent, step) = (fixture.parent.clone(), StepNumber::new(1).ok_or("step")?);

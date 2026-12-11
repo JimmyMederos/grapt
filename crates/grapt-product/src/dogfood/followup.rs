@@ -21,7 +21,7 @@ use super::execution_port::ExecutionRequest;
 use super::{background_child, input_events, subagent, wake_custody, ServerApplication};
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum FollowupError {
+pub(crate) enum FollowupError {
     #[error("the agent execution seam was never bound")]
     SeamUnbound,
     #[error("the application is gone; agent followup is unavailable")]
@@ -103,7 +103,7 @@ impl RunIds {
     }
 }
 
-pub(super) fn receipt_json(receipt: &FollowupReceipt) -> Value {
+pub(crate) fn receipt_json(receipt: &FollowupReceipt) -> Value {
     let (status, operation, reason) = match &receipt.state {
         FollowupState::Queued => ("queued", None, None),
         FollowupState::Started(operation) => ("started", Some(operation.as_str()), None),
@@ -136,7 +136,7 @@ fn on_writer<R: Send + 'static>(
 /// Why a followup was not delivered: refused with nothing queued, or queued
 /// perhaps, with no wake this process can confirm it owns.
 #[derive(Debug, thiserror::Error)]
-pub(super) enum SubmissionError {
+pub(crate) enum SubmissionError {
     #[error("{0}")]
     Refused(#[from] FollowupError),
     #[error("{0}")]
@@ -144,7 +144,7 @@ pub(super) enum SubmissionError {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum UnconfirmedFollowup {
+pub(crate) enum UnconfirmedFollowup {
     #[error("the followup may be queued ({write}); reading it back failed: {read}")]
     QueueReadBack {
         write: grapt_store::gateway::GatewayError,
@@ -289,7 +289,7 @@ fn admit(
     })
 }
 
-pub(super) fn submit(
+pub(crate) fn submit(
     app: &Arc<ServerApplication>,
     sender: &SessionId,
     child: &SessionId,

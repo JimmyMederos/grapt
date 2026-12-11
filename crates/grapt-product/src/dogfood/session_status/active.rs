@@ -9,7 +9,7 @@ use crate::dogfood::{execution_types::StopReason, human_input::Waits};
 use grapt_types::{ExecutionId, SessionId};
 
 #[derive(Debug, Default)]
-pub(in crate::dogfood) struct LiveActiveExecutions {
+pub(crate) struct LiveActiveExecutions {
     sessions: Mutex<HashMap<SessionId, ActiveEntry>>,
     /// Sessions whose acknowledged execution is still preparing (MCP startup)
     /// and has no drain yet, each with the signal an interrupt trips.
@@ -50,7 +50,7 @@ impl Drop for PreparingGuard<'_> {
     }
 }
 
-pub(in crate::dogfood) struct LiveActiveGuard<'a> {
+pub(crate) struct LiveActiveGuard<'a> {
     active: &'a LiveActiveExecutions,
     session: SessionId,
     execution: ExecutionId,
@@ -111,7 +111,7 @@ impl Drop for LiveActiveGuard<'_> {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(in crate::dogfood) enum ActiveExecutionError {
+pub(crate) enum ActiveExecutionError {
     #[error("session {0} already has a projected execution")]
     AlreadyProjected(SessionId),
     #[error("the active execution bound is exhausted")]

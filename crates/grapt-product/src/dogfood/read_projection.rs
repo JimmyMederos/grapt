@@ -29,7 +29,7 @@ pub(crate) enum ReadProjectionError {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(in crate::dogfood) enum InboxDispatchError {
+pub(crate) enum InboxDispatchError {
     #[error("inbox writer task failed: {0}")]
     Task(#[from] tokio::task::JoinError),
     #[error("{0}")]
@@ -44,7 +44,7 @@ impl From<InboxDispatchError> for String {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum WriterSessionRecordError {
+pub(crate) enum WriterSessionRecordError {
     #[error("{0}")]
     Gateway(#[source] grapt_store::gateway::GatewayError),
     #[error("{0}")]
@@ -147,7 +147,7 @@ pub(crate) fn off_worker<T: Send + 'static, E: Send + 'static>(
 
 /// Run bounded writer work off the runtime, including with the transitional
 /// shared inbox. Settlement must not queue behind WAL readers.
-pub(in crate::dogfood) async fn on_inbox_writer<
+pub(crate) async fn on_inbox_writer<
     T: Send + 'static,
     E: From<InboxDispatchError> + Send + 'static,
 >(

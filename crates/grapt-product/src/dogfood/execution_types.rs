@@ -50,7 +50,7 @@ impl ExecutionRefusal {
     }
 }
 
-pub(in crate::dogfood) enum TransientContext {
+pub(crate) enum TransientContext {
     Plugin {
         history: Vec<grapt_provider::CodexInputItem>,
         hook: Option<serde_json::Value>,
@@ -138,21 +138,21 @@ pub(crate) enum SpawnSettlementWriteError {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(in crate::dogfood) enum TerminalStopError {
+pub(crate) enum TerminalStopError {
     #[error("{0}")]
     Terminal(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error("{0}")]
-    Shell(#[source] super::process_control::ShellStopError),
+    Shell(#[source] crate::process_control::ShellStopError),
     #[error("{terminals}; {shells}")]
     Both {
         terminals: Box<dyn std::error::Error + Send + Sync>,
         #[source]
-        shells: super::process_control::ShellStopError,
+        shells: crate::process_control::ShellStopError,
     },
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(in crate::dogfood) enum ProcessStopError {
+pub(crate) enum ProcessStopError {
     #[error("{0}")]
     Terminal(#[source] TerminalStopError),
     #[error("{0}")]
@@ -167,7 +167,7 @@ pub(in crate::dogfood) enum ProcessStopError {
 
 /// A single registry observation; never retained as a second activity map.
 #[derive(Clone)]
-pub(in crate::dogfood) struct StatusInputs {
+pub(crate) struct StatusInputs {
     pub execution: grapt_types::ExecutionId,
     pub retry: Option<grapt_api::wire::SessionStatusInfo>,
     pub phase: Option<grapt_api::wire::SessionStatusPhase>,
@@ -179,7 +179,7 @@ pub(in crate::dogfood) struct StatusInputs {
 }
 
 #[derive(Debug)]
-pub(in crate::dogfood) struct RunningWriteGrant {
+pub(crate) struct RunningWriteGrant {
     pub operation: grapt_types::OperationId,
     pub resource: String,
 }

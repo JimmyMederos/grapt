@@ -10,7 +10,7 @@ use super::inbox_access::InboxAccessError;
 use super::location::NoProvider;
 
 #[derive(Debug, thiserror::Error)]
-pub(in crate::dogfood) enum HookError {
+pub(crate) enum HookError {
     #[error("{0}")]
     Provider(#[from] NoProvider),
     #[error("{0}")]
@@ -38,7 +38,7 @@ pub(in crate::dogfood) enum ShellDescriptionError {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(in crate::dogfood) enum PluginEffectError {
+pub(crate) enum PluginEffectError {
     #[error("ephemeral sessions do not support plugin execution")]
     Ephemeral,
     #[error("{0}")]
@@ -64,7 +64,7 @@ pub(in crate::dogfood) enum PluginEffectError {
     #[error("{0}")]
     Artifact(#[source] crate::continuation::ArtifactReadError),
     #[error("{0}")]
-    Output(#[source] crate::dogfood::tools::sandbox::CommandTextError),
+    Output(#[source] crate::tools::sandbox::CommandTextError),
     #[error("shell interpolation failed: {reason:?}: {detail}")]
     InterpolationFailed {
         reason: grapt_types::ToolFailureReason,
@@ -98,13 +98,13 @@ impl LiveLocation {
             .credential_environment_names()
             .map(str::to_owned)
             .collect::<Vec<_>>();
-        let environment = super::super::tools::shell_environment::Environment::read(
+        let environment = crate::tools::shell_environment::Environment::read(
             &self.service_root,
             workspace,
             &credentials,
         )
         .map_err(ShellDescriptionError::Environment)?;
-        Ok(super::super::tools::exec_description(&environment))
+        Ok(crate::tools::exec_description(&environment))
     }
 
     pub(super) fn load_hooks(
@@ -212,7 +212,7 @@ impl LiveExecutor {
             .with_hooks(hooks)
             .with_shadow_ledger(Arc::clone(&self.location.shadow));
         match runner
-            .run_plugin_host_effect(call, super::super::tools::SHELL_TOOL.to_owned(), input)
+            .run_plugin_host_effect(call, crate::tools::SHELL_TOOL.to_owned(), input)
             .await
         {
             ToolTerminalOutcome::Completed {
@@ -225,7 +225,7 @@ impl LiveExecutor {
             )
             .map_err(PluginEffectError::Artifact)
             .and_then(|text| {
-                crate::dogfood::tools::sandbox::command_text(text.as_str())
+                crate::tools::sandbox::command_text(text.as_str())
                     .map_err(PluginEffectError::Output)
             }),
             ToolTerminalOutcome::Completed { output: None } => Ok(String::new()),
@@ -301,7 +301,7 @@ impl LiveExecutor {
         match runner
             .run_plugin_host_effect(
                 call,
-                super::super::tools::INTEGRATION_COMMAND_TOOL.to_owned(),
+                crate::tools::INTEGRATION_COMMAND_TOOL.to_owned(),
                 input,
             )
             .await

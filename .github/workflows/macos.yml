@@ -129,7 +129,7 @@ jobs:
           set -euo pipefail
           cargo clippy --locked -p grapt-sandbox --all-targets -- -D warnings 2>&1 | tee "$RUNNER_TEMP/macos-results/seatbelt-clippy.log"
           cargo test --locked -p grapt-sandbox --all-targets --no-fail-fast 2>&1 | tee "$RUNNER_TEMP/macos-results/seatbelt-tests.log"
-          cargo test --locked -p grapt-product --lib dogfood::tools::terminal::tests::macos::exiting_root_cleans_its_descendant_and_preserves_status -- --exact 2>&1 | tee "$RUNNER_TEMP/macos-results/seatbelt-cleanup.log"
+          cargo test --locked -p grapt-product --lib tools::terminal::tests::macos::exiting_root_cleans_its_descendant_and_preserves_status -- --exact 2>&1 | tee "$RUNNER_TEMP/macos-results/seatbelt-cleanup.log"
           grep -Fq 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/macos-results/seatbelt-cleanup.log"
           policy=crates/grapt-sandbox/src/seatbelt/profile.rs
           original="$RUNNER_TEMP/macos-results/seatbelt-profile.rs.original"

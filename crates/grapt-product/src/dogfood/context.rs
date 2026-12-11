@@ -19,7 +19,7 @@ use super::ServerApplication;
 
 impl ServerApplication {
     // Composition still owns a shared inbox until the final gateway cutover.
-    pub(super) fn control_gateway(&self) -> grapt_session::inbox::InboxGateway {
+    pub(crate) fn control_gateway(&self) -> grapt_session::inbox::InboxGateway {
         self.inbox_gateway()
     }
 

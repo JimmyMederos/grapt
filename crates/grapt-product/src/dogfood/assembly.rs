@@ -20,11 +20,11 @@ use super::{
     execution_types::ATTEMPT_RECEIPT_BYTES,
     launch_mode, lifecycle, permission_view, plugins, prompt_driver,
     provider_catalog::CatalogProjection,
-    sandbox_worktree_notices::SandboxWorktreeNotices,
     schemas, session_capabilities, session_status, startup_recovery, subagent, wake_custody,
     MetricsBound, ServerApplication, ServerRefusal,
 };
 use crate::providers::{endpoint::LiveEndpoint, limits::ProductionProviderLimits};
+use crate::sandbox_worktree_notices::SandboxWorktreeNotices;
 use crate::skills_watch;
 use crate::{hooks, mcp};
 

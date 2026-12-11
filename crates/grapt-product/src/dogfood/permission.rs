@@ -547,7 +547,7 @@ fn configured_agent_allows(agent: &AgentId, action: &str) -> bool {
     super::selection::FIXTURE_AGENT_IDS.contains(&agent.as_str()) && action == "write"
 }
 
-pub(super) fn permission_owner(principal: &SealedPrincipal) -> PermissionOwner<'_> {
+pub(crate) fn permission_owner(principal: &SealedPrincipal) -> PermissionOwner<'_> {
     PermissionOwner {
         subject: principal.principal().receipt().subject().as_str(),
         client: principal.principal().client(),

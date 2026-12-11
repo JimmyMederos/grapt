@@ -394,7 +394,7 @@ impl LiveLocation {
                 .map_err(|error| refusal(error.to_string()))?,
         )
         .with_web_search(
-            crate::dogfood::web_search::read(
+            crate::web_search::read(
                 &self.service_root,
                 Path::new(admitted.record.placement.directory()),
             )

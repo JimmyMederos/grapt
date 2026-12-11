@@ -18,7 +18,7 @@ use crate::dogfood::execution_types::{
 };
 
 #[derive(Debug, thiserror::Error)]
-pub(in crate::dogfood) enum SpawnCustodyError {
+pub(crate) enum SpawnCustodyError {
     #[error("the spawn owner has shut down")]
     Shutdown,
     #[error("spawn cleanup capacity is unavailable; retry after another spawn ends")]
@@ -43,7 +43,7 @@ impl From<SpawnCustodyError> for String {
 
 /// Bounds unsettled spawns and joins them after shutdown has drained the
 /// prompt tasks that hold their tool-side handles.
-pub(in crate::dogfood) struct SpawnCustody {
+pub(crate) struct SpawnCustody {
     tasks: Mutex<Option<JoinSet<Result<(), SpawnSettlementError>>>>,
     closing: watch::Sender<bool>,
 }
@@ -107,13 +107,13 @@ enum Disposition {
 }
 
 /// Signal the service-owned spawn if the tool is dropped before handoff.
-pub(in crate::dogfood) struct SettleOnDrop {
+pub(crate) struct SettleOnDrop {
     decision: Option<oneshot::Sender<Disposition>>,
     operation: Option<SubagentOperationId>,
 }
 
 impl SettleOnDrop {
-    pub(in crate::dogfood) async fn begin(
+    pub(crate) async fn begin(
         application: Arc<ServerApplication>,
         parent: SessionId,
         options: ChildOptions,
@@ -158,11 +158,11 @@ impl SettleOnDrop {
         Ok((handle, options))
     }
 
-    pub(in crate::dogfood) fn admitted(&mut self, operation: SubagentOperationId) {
+    pub(crate) fn admitted(&mut self, operation: SubagentOperationId) {
         self.operation = Some(operation);
     }
 
-    pub(in crate::dogfood) async fn fail(
+    pub(crate) async fn fail(
         mut self,
         terminal: SubagentTerminal,
     ) -> Result<(), SpawnCustodyError> {
@@ -181,7 +181,7 @@ impl SettleOnDrop {
             .map_err(SpawnCustodyError::SettlementClosed)??)
     }
 
-    pub(in crate::dogfood) fn release(mut self) {
+    pub(crate) fn release(mut self) {
         self.send(Disposition::HandedOff);
     }
 

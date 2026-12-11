@@ -17,8 +17,8 @@ pub(super) enum ToolCatalogError {
 
 pub(super) fn offered(published: &PublishedTools) -> Result<Vec<ToolDefinition>, ToolCatalogError> {
     let mut tools = Vec::new();
-    if let Some(execute) = crate::dogfood::tools::composition_definition(published)
-        .map_err(ToolCatalogError::Composition)?
+    if let Some(execute) =
+        crate::tools::composition_definition(published).map_err(ToolCatalogError::Composition)?
     {
         tools.push(execute);
     }

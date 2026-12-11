@@ -11,7 +11,7 @@ use grapt_types::{
 use super::{child_routing, AdmittedChild, ChildRouting, ServerApplication};
 
 #[derive(Debug, thiserror::Error)]
-pub(in crate::dogfood) enum ChildAdmissionError {
+pub(crate) enum ChildAdmissionError {
     #[error("child options already have a prepared worktree")]
     WorktreeAlreadyPrepared,
     #[error("{0}")]
@@ -66,14 +66,14 @@ impl From<ChildAdmissionError> for String {
 
 /// Options for the shared admission seam. Placement defaults to the parent.
 #[derive(Debug)]
-pub(in crate::dogfood) struct ChildOptions {
+pub(crate) struct ChildOptions {
     mode: SubagentMode,
     history_before_call: Option<ToolCallId>,
     worktree: Option<super::placement::PreparedWorktree>,
 }
 
 impl ChildOptions {
-    pub(in crate::dogfood) const fn new(mode: SubagentMode) -> Self {
+    pub(crate) const fn new(mode: SubagentMode) -> Self {
         Self {
             mode,
             worktree: None,
@@ -81,7 +81,7 @@ impl ChildOptions {
         }
     }
 
-    pub(in crate::dogfood) fn with_history_before(mut self, call: ToolCallId) -> Self {
+    pub(crate) fn with_history_before(mut self, call: ToolCallId) -> Self {
         self.history_before_call = Some(call);
         self
     }
@@ -122,7 +122,7 @@ impl ChildOptions {
 
 /// Create the child before recording an operation that refers to it.
 /// A later admission failure leaves an inert, visible Session for inspection.
-pub(in crate::dogfood) fn admit_with_options(
+pub(crate) fn admit_with_options(
     application: &ServerApplication,
     parent: &SessionId,
     agent: &AgentId,

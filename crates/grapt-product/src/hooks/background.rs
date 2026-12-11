@@ -10,8 +10,8 @@ use grapt_types::{InterruptionSource, SessionId};
 use tokio::sync::{watch, Semaphore};
 use tokio::task::JoinHandle;
 
-use crate::dogfood::process_control::{ShellOwners, ShellRunError};
-use crate::dogfood::shell_environment::Environment;
+use crate::process_control::{ShellOwners, ShellRunError};
+use crate::shell_environment::Environment;
 
 use super::config::{Event, HookCommand};
 use super::{

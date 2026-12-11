@@ -187,7 +187,7 @@ pub(super) fn sources(
     )
 }
 
-pub(super) fn sources_via_gateway(
+pub(crate) fn sources_via_gateway(
     gateway: &grapt_session::inbox::InboxGateway,
     session: &SessionId,
     service: &Path,
@@ -269,7 +269,7 @@ pub(crate) fn key_for_revision(
 }
 
 /// Refuse a previously planned route before it receives replacement custody.
-pub(super) fn validate_registry_key<S: grapt_session::inbox::ExposedStore>(
+pub(crate) fn validate_registry_key<S: grapt_session::inbox::ExposedStore>(
     inbox: &grapt_session::inbox::Inbox<S>,
     session: &SessionId,
     key: &str,
@@ -277,7 +277,7 @@ pub(super) fn validate_registry_key<S: grapt_session::inbox::ExposedStore>(
     validate_registry_key_on(inbox, session, key)
 }
 
-pub(super) fn validate_registry_key_on<S: grapt_session::inbox::ExposedStore>(
+pub(crate) fn validate_registry_key_on<S: grapt_session::inbox::ExposedStore>(
     inbox: &grapt_session::inbox::Inbox<S>,
     session: &SessionId,
     key: &str,

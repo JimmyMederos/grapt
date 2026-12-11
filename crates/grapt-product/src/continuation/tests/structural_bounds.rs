@@ -452,12 +452,12 @@ async fn near_cap_mcp_output_with_hook_note_survives_history_and_replay() -> Res
     );
     let hook_note = format!("HOOK_MARKER_{}", "h".repeat(1012));
 
-    let annotated_success = crate::dogfood::tools::annotate_success_output(
+    let annotated_success = crate::tools::annotate_success_output(
         raw_success.as_bytes().to_vec(),
         std::slice::from_ref(&hook_note),
         false,
     )?;
-    let annotated_refusal = crate::dogfood::tools::annotate_failure_detail(
+    let annotated_refusal = crate::tools::annotate_failure_detail(
         raw_refusal.clone(),
         std::slice::from_ref(&hook_note),
     );
@@ -547,7 +547,7 @@ async fn json_expanding_mcp_output_with_hook_note_fits_cap_and_reads_via_history
     assert_eq!(quote_heavy.len(), 1_000_003);
     let note = "ok".to_owned();
 
-    let annotated_expanding = crate::dogfood::tools::annotate_success_output(
+    let annotated_expanding = crate::tools::annotate_success_output(
         expanding_json.as_bytes().to_vec(),
         std::slice::from_ref(&note),
         false,
@@ -559,7 +559,7 @@ async fn json_expanding_mcp_output_with_hook_note_fits_cap_and_reads_via_history
     );
     assert!(annotated_expanding.starts_with(expanding_json.as_bytes()));
 
-    let annotated_quotes = crate::dogfood::tools::annotate_success_output(
+    let annotated_quotes = crate::tools::annotate_success_output(
         quote_heavy.as_bytes().to_vec(),
         std::slice::from_ref(&note),
         false,

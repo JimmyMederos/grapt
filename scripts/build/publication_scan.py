@@ -313,12 +313,12 @@ WINDOWS_PATH_EXAMPLES = {
         'c:\\work', 'c:\\work /mnt/work',
     },
     "crates/grapt-product/src/dogfood/rewind_selection_tests.rs": {'e:/rewind-selection'},
-    "crates/grapt-product/src/dogfood/tools/coding/checkpoints/origin.rs": {'c:/origin-root'},
-    "crates/grapt-product/src/dogfood/tools/coding/tests/windows_paths.rs": {'c:/'},
-    "crates/grapt-product/src/dogfood/tools/terminal/windows_process.rs": {
+    "crates/grapt-product/src/tools/coding/checkpoints/origin.rs": {'c:/origin-root'},
+    "crates/grapt-product/src/tools/coding/tests/windows_paths.rs": {'c:/'},
+    "crates/grapt-product/src/tools/terminal/windows_process.rs": {
         'c:\\trailing \\shell.exe', 'c:\\trailing.\\shell.exe', 'c:\\windows\\powershell.exe',
     },
-    "crates/grapt-product/src/dogfood/tools/tests.rs": {'e:/projects/fixture'},
+    "crates/grapt-product/src/tools/tests.rs": {'e:/projects/fixture'},
     "crates/grapt-product/src/tools_local/search.rs": {'c:/x'},
     "crates/grapt-product/src/tools_local/terminal/shim_protocol.rs": {
         'c:\\program files\\powershell\\7\\pwsh.exe', 'c:\\windows\\system32\\cmd.exe',

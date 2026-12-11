@@ -164,7 +164,7 @@ impl Definition {
     }
 }
 
-pub(super) fn valid_name(name: &str) -> bool {
+pub(crate) fn valid_name(name: &str) -> bool {
     if let Some((plugin, role)) = name.split_once(':') {
         name.len() <= 512
             && grapt_plugin::claude::Name::new(plugin).is_ok()

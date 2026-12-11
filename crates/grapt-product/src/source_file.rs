@@ -51,7 +51,7 @@ impl OpenedResource {
 /// `O_NONBLOCK`, which std does not name: 0o4000 on the supported Linux
 /// targets, 0x4 on the Apple and BSD systems.
 #[cfg(any(target_os = "linux", target_os = "android"))]
-pub(super) const NONBLOCK: i32 = 0o4000;
+pub(crate) const NONBLOCK: i32 = 0o4000;
 #[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
 pub(super) const NONBLOCK: i32 = 0x0004;
 

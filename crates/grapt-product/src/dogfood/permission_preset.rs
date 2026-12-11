@@ -9,7 +9,7 @@
 mod config;
 mod execution;
 
-pub(super) use super::authority_path::resolve as resolved_path;
+pub(crate) use super::authority_path::resolve as resolved_path;
 pub(crate) use config::validate_agent_scopes;
 
 use std::path::Path;
@@ -22,7 +22,7 @@ use crate::catalog_config::{user_owned, CatalogEnvironment, CatalogSources};
 const KEY: &str = "permission_preset";
 
 #[derive(Debug, Clone)]
-pub(super) struct ResolvedPolicy {
+pub(crate) struct ResolvedPolicy {
     pub preset: Preset,
     pub mode: grapt_types::SessionMode,
     owner_paths: std::collections::BTreeSet<String>,
@@ -59,7 +59,7 @@ const MAX_PARENT_DEPTH: usize = 64;
 const MAX_AUTHORITY_PATHS: usize = 512;
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum EffectivePolicyError {
+pub(crate) enum EffectivePolicyError {
     #[error("{0}")]
     Configuration(String),
     #[error("{0}")]
@@ -280,7 +280,7 @@ fn parse(name: &str, source: &str) -> Result<Preset, String> {
 
 /// What a tool call is told when its permission cannot be started: a
 /// preset's denial in its own words, or why the request failed.
-pub(super) fn refusal(error: grapt_permission::PermissionHttpError, preset: Preset) -> String {
+pub(crate) fn refusal(error: grapt_permission::PermissionHttpError, preset: Preset) -> String {
     match error {
         grapt_permission::PermissionHttpError::Denied { layer: "plan", .. } => {
             grapt_permission::session_mode::REFUSAL.to_owned()
@@ -345,7 +345,7 @@ impl ResolvedPolicy {
     /// Each ancestor is evaluated under its own ordered rules before its
     /// decision becomes a floor for this request; flattening would lose grants
     /// within that ancestor or let a child override its restrictions.
-    pub(super) fn layers(
+    pub(crate) fn layers(
         &self,
         allowed: Option<&str>,
         checks: &[grapt_permission::PermissionConsequence],
@@ -355,7 +355,7 @@ impl ResolvedPolicy {
 
     /// A terminal's command comes from its prepared target, never from a
     /// footer inferred from caller-controlled resource text.
-    pub(super) fn terminal_layers(
+    pub(crate) fn terminal_layers(
         &self,
         checks: &[grapt_permission::PermissionConsequence],
         command: &str,
@@ -437,12 +437,12 @@ impl ResolvedPolicy {
 
     /// Read-only and planning built-in agents cannot mutate or delete project
     /// memory even under `bypass`.
-    pub(super) fn denies_memory_write(&self) -> bool {
+    pub(crate) fn denies_memory_write(&self) -> bool {
         self.memory_read_only
     }
 
     /// Definition tool lists only narrow the Session and every descendant.
-    pub(super) fn permits_agent_tool(&self, tool: &str) -> bool {
+    pub(crate) fn permits_agent_tool(&self, tool: &str) -> bool {
         self.agent_tools.iter().all(|tools| tools.contains(tool))
     }
 
@@ -507,7 +507,7 @@ fn withheld_under(tool: &str, layers: &[Layer]) -> bool {
 /// `tools::prepare_effect` names them. Any other tool (MCP, plugin) is
 /// decided under its own name.
 fn tool_actions(tool: &str) -> Vec<&str> {
-    use super::tools::{APPLY_PATCH_TOOL, EDIT_TOOL, PATCH_TOOL, WRITE_TOOL};
+    use crate::tools::{APPLY_PATCH_TOOL, EDIT_TOOL, PATCH_TOOL, WRITE_TOOL};
     match tool {
         "exec_command" => vec!["shell"],
         "request_sandbox_access" => vec![grapt_permission::SANDBOX_WRITE_ACTION, "shell"],
@@ -517,7 +517,7 @@ fn tool_actions(tool: &str) -> Vec<&str> {
         WRITE_TOOL => vec!["fs.create", "fs.overwrite"],
         PATCH_TOOL => vec!["fs.create", "fs.modify", "fs.delete", "fs.move"],
         "web_fetch" => vec!["webfetch"],
-        super::tools::MEMORY_TOOL => vec!["memory.read", "memory.write"],
+        crate::tools::MEMORY_TOOL => vec!["memory.read", "memory.write"],
         APPLY_PATCH_TOOL => vec![
             "fs.create",
             "fs.modify",
@@ -531,10 +531,10 @@ fn tool_actions(tool: &str) -> Vec<&str> {
 
 #[cfg(test)]
 mod withholding_tests {
-    use super::super::tools::{
+    use super::*;
+    use crate::tools::{
         APPLY_PATCH_TOOL, EDIT_TOOL, PATCH_TOOL, READ_TOOL, SHELL_TOOL, WRITE_TOOL,
     };
-    use super::*;
 
     fn stack(preset: Preset) -> Vec<Layer> {
         vec![Layer::owner(), Layer::preset(preset)]

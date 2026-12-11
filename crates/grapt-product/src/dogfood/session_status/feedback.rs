@@ -22,10 +22,7 @@ impl Drop for CompactingGuard {
     }
 }
 impl RetryFeedback {
-    pub(in crate::dogfood) fn attach_input_waits(
-        &self,
-        waits: Arc<crate::dogfood::human_input::Waits>,
-    ) {
+    pub(crate) fn attach_input_waits(&self, waits: Arc<crate::dogfood::human_input::Waits>) {
         self.active
             .attach_input_waits(&self.session, &self.execution, waits);
     }

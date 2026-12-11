@@ -14,7 +14,7 @@ use grapt_types::{DeterministicAuthorities, SessionId};
 use std::sync::Arc;
 
 #[derive(Debug, thiserror::Error)]
-pub(in crate::dogfood) enum InboxAccessError<E: std::error::Error> {
+pub(crate) enum InboxAccessError<E: std::error::Error> {
     #[error("{0}")]
     Gateway(#[source] GatewayError),
     #[error("{0}")]

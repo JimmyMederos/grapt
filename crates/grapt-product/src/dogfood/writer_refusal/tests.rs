@@ -221,10 +221,10 @@ async fn history_reads_answer_while_the_writer_is_held() -> TestResult {
     let page = tokio::time::timeout(
         std::time::Duration::from_secs(30),
         tokio::task::spawn_blocking(move || {
-            crate::dogfood::tools::read_history::read(
+            crate::tools::read_history::read(
                 &app,
                 &session,
-                crate::dogfood::tools::read_history::Request::List { cursor: None },
+                crate::tools::read_history::Request::List { cursor: None },
             )
         }),
     )

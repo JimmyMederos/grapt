@@ -99,7 +99,7 @@ fn public(fixture: &Fixture) -> Result<serde_json::Value, String> {
 async fn typed_codemode_causes_survive_public_history_and_model_reopen_without_secrets(
 ) -> Result<(), String> {
     let secret = "PRIVATE_SCHEMA_TOKEN秘密".repeat(200);
-    let cause = crate::dogfood::tools::codemode_failure::capture(
+    let cause = crate::tools::codemode_failure::capture(
         codemode::GuestFailure::GuestError,
         Some(codemode::HostFailure::InvalidArguments),
         Some(&secret),
@@ -142,7 +142,7 @@ async fn typed_codemode_causes_survive_public_history_and_model_reopen_without_s
 
 #[tokio::test]
 async fn foreign_codemode_lookalikes_keep_the_generic_public_failure() -> Result<(), String> {
-    let cause = crate::dogfood::tools::codemode_failure::capture(
+    let cause = crate::tools::codemode_failure::capture(
         codemode::GuestFailure::GuestError,
         Some(codemode::HostFailure::AuthorityUnavailable),
         Some("PRIVATE"),
@@ -163,7 +163,7 @@ async fn foreign_codemode_lookalikes_keep_the_generic_public_failure() -> Result
 #[tokio::test]
 async fn codemode_failure_budget_charges_exact_framing_with_and_without_artifacts(
 ) -> Result<(), String> {
-    let capture = crate::dogfood::tools::codemode_failure::capture(
+    let capture = crate::tools::codemode_failure::capture(
         codemode::GuestFailure::GuestError,
         Some(codemode::HostFailure::InvalidArguments),
         Some("PRIVATE"),
@@ -183,7 +183,7 @@ async fn codemode_failure_budget_charges_exact_framing_with_and_without_artifact
                 max_rows: MAX_CONTINUATION_ROWS,
             };
             let calls = stored_calls_for(inbox.store(), &session, &artifacts, window, None, None)?;
-            let cause = crate::dogfood::tools::codemode_failure::public(
+            let cause = crate::tools::codemode_failure::public(
                 grapt_types::ToolFailureReason::EffectFailed,
                 detail.as_deref().unwrap_or(""),
             )
@@ -222,7 +222,7 @@ async fn codemode_failure_budget_charges_exact_framing_with_and_without_artifact
 
 #[tokio::test]
 async fn a_corrupt_codemode_cause_keeps_the_generic_failure() -> Result<(), String> {
-    let cause = crate::dogfood::tools::codemode_failure::capture(
+    let cause = crate::tools::codemode_failure::capture(
         codemode::GuestFailure::GuestError,
         Some(codemode::HostFailure::InvalidArguments),
         Some("PRIVATE"),

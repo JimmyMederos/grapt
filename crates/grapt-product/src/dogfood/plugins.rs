@@ -29,7 +29,6 @@ use super::{
     SessionSeed,
 };
 use crate::catalog_config::{CatalogEnvironment, CatalogSources};
-use crate::catalogs;
 use crate::mcp::{PublishedTools, WithheldTool};
 pub(crate) use crate::plugins::authority::{PluginCallScope, SESSION_CALL_OPERATIONS};
 use host::ProductPluginHost;
@@ -155,7 +154,7 @@ pub(crate) fn catalog_draft(
 }
 
 /// Plugin tool names reserved for product-internal host effects.
-pub(crate) const RESERVED_TOOL_NAMES: &[&str] = &[super::tools::INTEGRATION_COMMAND_TOOL];
+pub(crate) const RESERVED_TOOL_NAMES: &[&str] = &[crate::tools::INTEGRATION_COMMAND_TOOL];
 
 #[derive(Debug)]
 pub(crate) struct PluginRuntime {
@@ -545,7 +544,7 @@ impl PluginRuntime {
                     server: format!("plugin:{}", registration.plugin_id),
                     name: tool.name.clone(),
                 };
-                if super::tools::BUILTIN_TOOL_NAMES.contains(&tool.name.as_str())
+                if crate::tools::BUILTIN_TOOL_NAMES.contains(&tool.name.as_str())
                     || RESERVED_TOOL_NAMES.contains(&tool.name.as_str())
                 {
                     published.shadowed.push(withheld);

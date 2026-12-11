@@ -71,10 +71,10 @@ impl ProductPlan {
     ) -> Vec<grapt_provider::ToolDefinition> {
         use crate::instructions::BuiltinEpoch;
         if self.ephemeral {
-            return super::super::tools::ephemeral_definitions(self.family);
+            return crate::tools::ephemeral_definitions(self.family);
         }
         let epoch = instructions.map_or(&BuiltinEpoch::Current, |prepared| &prepared.tools.epoch);
-        super::super::tools::offered_definitions(self.family, epoch.retires_tools())
+        crate::tools::offered_definitions(self.family, epoch.retires_tools())
     }
 
     fn prepare_coding_request(

@@ -68,7 +68,7 @@ fn a_qualified_tool_name_matches_the_oracles_rule_in_both_halves() {
 /// Qualified names that collide with the real built-in catalog are withheld.
 #[test]
 fn a_qualified_name_that_shadows_a_builtin_is_withheld() {
-    let builtins = crate::dogfood::tools::BUILTIN_TOOL_NAMES;
+    let builtins = crate::tools::BUILTIN_TOOL_NAMES;
     let qualified = qualified_tool_name("read", "lines");
     assert_eq!(qualified, "read_lines");
     assert!(shadows_builtin(&qualified, builtins));

@@ -487,7 +487,7 @@ fn seed_foreign(
 #[tokio::test]
 async fn model_history_recovers_public_chunks_and_refuses_foreign_coordinates() -> Result<(), String>
 {
-    use crate::dogfood::tools::read_history::{read, Request};
+    use crate::tools::read_history::{read, Request};
     let (fixture, app, _driver) = long_session("model-history").await?;
     let first: serde_json::Value = serde_json::from_slice(
         &read(&app, &fixture.session, Request::List { cursor: None })

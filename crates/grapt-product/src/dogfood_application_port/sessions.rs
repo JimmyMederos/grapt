@@ -21,9 +21,8 @@ use grapt_types::{MessageId, SessionId, SessionLaunch};
 use crate::dogfood::read_projection::off_worker;
 use crate::dogfood::support::{active_read_failure, invalid};
 use crate::dogfood::writer_refusal::WriterRefusal;
-use crate::dogfood::{
-    context, history, list, sandbox_worktree_config, selection, session_title, ServerApplication,
-};
+use crate::dogfood::{context, history, list, selection, session_title, ServerApplication};
+use crate::sandbox_worktree_config;
 
 pub(super) fn session_rename(
     application: &ServerApplication,

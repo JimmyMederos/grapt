@@ -71,7 +71,7 @@ pub(crate) enum RelativePathError {
 
 /// Name a target below the workspace in its own spelling. Windows aliases
 /// may use different drive or share prefixes, so compare directory identities.
-pub(super) fn relative_checked<'a>(
+pub(crate) fn relative_checked<'a>(
     root: &Path,
     target: &'a Path,
 ) -> Result<&'a Path, RelativePathError> {
