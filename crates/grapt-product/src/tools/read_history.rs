@@ -120,7 +120,7 @@ fn respond(
     let result = match request {
         Request::List { cursor } => {
             let query = serde_json::from_value(serde_json::json!({"limit":"16", "cursor":cursor}))?;
-            let page = crate::dogfood::history::messages_get(
+            let page = crate::history::messages_get(
                 read,
                 session,
                 query,
@@ -137,7 +137,7 @@ fn respond(
             serde_json::json!({"messages":messages, "next_cursor":page["cursor"]["next"]})
         }
         Request::Message { id, offset } => {
-            let message = crate::dogfood::history::message_get(read, session, &id)
+            let message = crate::history::message_get(read, session, &id)
                 .map_err(ReadHistoryError::Message)?;
             let bytes = grapt_api::wire::encode_page(&message, limits)?;
             let text = std::str::from_utf8(&bytes)?;

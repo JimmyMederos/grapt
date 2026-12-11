@@ -673,13 +673,12 @@ async fn a_stored_call_with_unparseable_arguments_keeps_its_durable_outcome() ->
             &call,
         )?;
         assert_eq!(projection.input, serde_json::json!({}), "{arguments:?}");
-        let state: serde_json::Value =
-            serde_json::from_str(&crate::dogfood::history_json::tool_state_json(
-                &projection,
-                fixture.artifacts()?,
-                step_terminal,
-            )?)
-            .map_err(|error| error.to_string())?;
+        let state: serde_json::Value = serde_json::from_str(&crate::history_json::tool_state_json(
+            &projection,
+            fixture.artifacts()?,
+            step_terminal,
+        )?)
+        .map_err(|error| error.to_string())?;
         assert_eq!(state["status"], status, "{arguments:?}: {state}");
         assert_eq!(
             state["metadata"]["inputError"]

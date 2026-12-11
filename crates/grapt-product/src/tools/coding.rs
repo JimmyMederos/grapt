@@ -363,7 +363,7 @@ fn compile_search(args: &GrepArguments) -> Result<regex::Regex, CodingError> {
 /// Coding tools use the session's placement directory.
 fn outside_workspace(root: &Path) -> String {
     let root = root.to_string_lossy();
-    let root = crate::dogfood::path_display::failure_text(&root);
+    let root = crate::path_display::failure_text(&root);
     format!(
         "coding path is outside the workspace rooted at {root}. To root coding tools elsewhere, \
          run `grapt run --new` from a directory that contains the path, or open the project \
@@ -381,7 +381,7 @@ pub(in crate::tools) enum RelativePathError {
     OutsideWorkspace(PathBuf),
     #[cfg(windows)]
     #[error("{0}")]
-    WorkspaceIdentity(#[source] crate::dogfood::authority_path::RelativePathError),
+    WorkspaceIdentity(#[source] crate::authority_path::RelativePathError),
     #[error("coding path is not UTF-8")]
     NotUtf8,
     #[error("coding path must stay within the workspace")]
@@ -399,9 +399,7 @@ fn relative_path<'a>(root: &Path, requested: &'a str) -> Result<&'a Path, Relati
         return Err(RelativePathError::BoundOrTraversal);
     }
     let path = if path.is_absolute() {
-        use crate::dogfood::authority_path::{
-            relative_checked, RelativePathError as AuthorityPathError,
-        };
+        use crate::authority_path::{relative_checked, RelativePathError as AuthorityPathError};
         relative_checked(root, path).map_err(|source| match source {
             AuthorityPathError::Outside => RelativePathError::OutsideWorkspace(root.to_owned()),
             #[cfg(windows)]

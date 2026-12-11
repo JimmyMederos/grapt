@@ -80,9 +80,9 @@ def node_execution_guard() -> dict:
     is guarded: at EXECUTION time only. The activation boundary it lacks is
     the counterexample's point."""
     runtime = (ROOT / "crates/grapt-plugin/src/supervisor/runtime.rs").read_text(encoding="utf-8")
-    materialize = (ROOT / "crates/grapt-product/src/dogfood/plugins/materialize.rs").read_text(encoding="utf-8")
+    materialize = (ROOT / "crates/grapt-product/src/plugin_runtime/materialize.rs").read_text(encoding="utf-8")
     return {
-        "path": "crates/grapt-product/src/dogfood/plugins/materialize.rs -> crates/grapt-plugin/src/supervisor/runtime.rs",
+        "path": "crates/grapt-product/src/plugin_runtime/materialize.rs -> crates/grapt-plugin/src/supervisor/runtime.rs",
         "execution_guarded": "read_verified checks sha256 against the pin before spawn; version is checked against the pin",
         "activation_gap": "no archive digest verification at activation, no same-version re-cut refusal, no identity-write rollback, no identity record the product owns and re-verifies against the CURRENT pin",
         "runtime_manifest_schema": "grapt.plugin-runtime.v1",

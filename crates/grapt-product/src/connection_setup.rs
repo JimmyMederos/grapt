@@ -257,10 +257,9 @@ impl IntegrationApplicationPort for ConnectionSetup {
     ) -> ApplicationFuture<LocationInfoDto, InvalidRequestErrorDto> {
         let root = self.root.clone();
         Box::pin(async move {
-            let location =
-                crate::dogfood::locations::resolve_default(&root.to_string_lossy(), &query)
-                    .await
-                    .map_err(invalid)?;
+            let location = crate::locations::resolve_default(&root.to_string_lossy(), &query)
+                .await
+                .map_err(invalid)?;
             decode(location.wire()).map_err(invalid)
         })
     }
@@ -274,10 +273,9 @@ impl IntegrationApplicationPort for ConnectionSetup {
         }
         let root = self.root.clone();
         Box::pin(async move {
-            let location =
-                crate::dogfood::locations::resolve_default(&root.to_string_lossy(), &query)
-                    .await
-                    .map_err(invalid)?;
+            let location = crate::locations::resolve_default(&root.to_string_lossy(), &query)
+                .await
+                .map_err(invalid)?;
             let records = Store::read_snapshot(&root)
                 .map_err(invalid)?
                 .ok_or_else(|| invalid("setup connection metadata is missing"))?;

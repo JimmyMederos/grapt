@@ -3,7 +3,7 @@
 pub(super) const ATTEMPT_RECEIPT_BYTES: u32 = 2_048;
 
 #[derive(Debug, thiserror::Error)]
-pub(in crate::dogfood) enum ExecutionRefusal {
+pub(crate) enum ExecutionRefusal {
     #[error("live provider composition refused: {0}")]
     Compose(String),
     #[error("live provider composition refused: {0}")]

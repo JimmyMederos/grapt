@@ -90,8 +90,7 @@ fn public(fixture: &Fixture) -> Result<serde_json::Value, String> {
         &fixture.session,
         &ToolCallId::new("call_codemode_failure").ok_or("call")?,
     )?;
-    let raw =
-        crate::dogfood::history_json::tool_state_json(&projection, fixture.artifacts()?, true)?;
+    let raw = crate::history_json::tool_state_json(&projection, fixture.artifacts()?, true)?;
     serde_json::from_str(&raw).map_err(|error| error.to_string())
 }
 

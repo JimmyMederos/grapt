@@ -1,8 +1,8 @@
 use super::*;
-use crate::dogfood::plugins::{CallbackCheckError, PluginRuntimeError};
+use crate::plugin_runtime::{CallbackCheckError, PluginRuntimeError};
 
 pub(super) struct ContextHook {
-    pub(super) plugins: Arc<super::super::plugins::PluginRuntime>,
+    pub(super) plugins: Arc<crate::plugin_runtime::PluginRuntime>,
     pub(super) generation: Arc<grapt_plugin::PluginGeneration>,
     pub(super) session: grapt_types::SessionId,
     pub(super) agent: grapt_types::AgentId,
@@ -69,12 +69,12 @@ pub(super) fn apply_session_context_hook(
         "tools":project_tools(tools)?,
     });
     let authority = grapt_plugin::CallAuthority::Scoped {
-        scope: Arc::new(super::super::plugins::PluginCallScope {
+        scope: Arc::new(crate::plugin_runtime::PluginCallScope {
             principal: hook.principal.clone(),
             session: hook.session.clone(),
             agent: hook.agent.clone(),
             message: None,
-            operations: super::super::plugins::SESSION_CALL_OPERATIONS,
+            operations: crate::plugin_runtime::SESSION_CALL_OPERATIONS,
         }),
         call: format!("session-context:{}", hook.session.as_str()),
     };
@@ -94,7 +94,7 @@ pub(super) fn apply_session_context_hook(
             (&hook.generation, "session", "hook.context"),
             value,
             authority,
-            (super::super::plugins::OnCallbackFailure::Skip, &mut skipped),
+            (crate::plugin_runtime::OnCallbackFailure::Skip, &mut skipped),
             &|value| {
                 project(value).map(drop).map_err(|error| match error {
                     ContextHookError::Encode(source) => CallbackCheckError::Json(source),

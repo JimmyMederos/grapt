@@ -6,10 +6,11 @@ use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 
 use super::{
-    locations, session_catalog,
+    session_catalog,
     wire_dto::{decode, invalid},
     ServerApplication,
 };
+use crate::locations;
 use crate::{
     catalog_mcp,
     catalogs::{commands_with_source, skill_source_warnings, skill_sources, strip_source},

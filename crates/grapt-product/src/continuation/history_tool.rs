@@ -660,7 +660,7 @@ fn resolve_budgeted_error(
     };
     let detail = detail
         .filter(|text| !text.is_empty())
-        .map(|text| crate::dogfood::path_display::failure_text(&text).into_owned());
+        .map(|text| crate::path_display::failure_text(&text).into_owned());
     let charge = recent::TOOL_ERROR_LABEL
         .len()
         .checked_add(error.len())
@@ -792,7 +792,7 @@ fn assemble_raw_outputs(
             None => text,
         };
         let text = if error.is_some() {
-            crate::dogfood::path_display::failure_text(&text).into_owned()
+            crate::path_display::failure_text(&text).into_owned()
         } else {
             text
         };

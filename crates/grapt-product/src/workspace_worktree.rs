@@ -11,7 +11,8 @@ use serde_json::json;
 
 use crate::dogfood::support::{bounded_message, decode, invalid, static_dto};
 use crate::dogfood::wake_custody::WorkspaceIdleReservation;
-use crate::dogfood::{locations, saved_location, ServerApplication};
+use crate::dogfood::ServerApplication;
+use crate::{locations, saved_location};
 
 pub(crate) fn response(
     application: ServerApplication,

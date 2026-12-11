@@ -231,7 +231,7 @@ struct ProviderStack {
 /// What composing the location leaves for the runtime wiring that follows.
 struct Composed {
     location: Arc<LiveLocation>,
-    continuity: Arc<crate::dogfood::continuity_attention::ContinuityAttention>,
+    continuity: Arc<crate::continuity_attention::ContinuityAttention>,
     gateway: InboxGateway,
     status: Arc<crate::dogfood::session_status::SessionStatusEmitter>,
     wake_slots: Arc<WakeSlots>,
@@ -328,7 +328,7 @@ impl Owners<'_> {
             published: PublishedSnapshots::default(),
             calibrations: crate::continuation::admission::SessionCalibrations::default(),
             compaction_recovery: crate::continuation::compaction_recovery::Registry::default(),
-            locations: crate::dogfood::locations::SessionLocations::default(),
+            locations: crate::locations::SessionLocations::default(),
             mcp,
             plugins,
             session_capabilities,
@@ -353,8 +353,8 @@ impl Owners<'_> {
         hub: &Arc<DogfoodEventHub>,
         gateway: &InboxGateway,
         session_capabilities: &Mutex<crate::dogfood::session_capabilities::SessionCapabilities>,
-    ) -> Arc<crate::dogfood::continuity_attention::ContinuityAttention> {
-        let continuity = crate::dogfood::continuity_attention::ContinuityAttention::new(
+    ) -> Arc<crate::continuity_attention::ContinuityAttention> {
+        let continuity = crate::continuity_attention::ContinuityAttention::new(
             Arc::clone(ids) as Arc<dyn grapt_types::IdAuthority + Send + Sync>,
             Arc::clone(clock) as Arc<dyn grapt_types::ClockAuthority + Send + Sync>,
             Arc::clone(hub),
@@ -492,7 +492,7 @@ impl Owners<'_> {
         self,
         location: &LiveLocation,
         status: Arc<crate::dogfood::session_status::SessionStatusEmitter>,
-        continuity: Arc<crate::dogfood::continuity_attention::ContinuityAttention>,
+        continuity: Arc<crate::continuity_attention::ContinuityAttention>,
     ) {
         let active = Arc::clone(&location.active);
         if self.ephemeral {

@@ -323,7 +323,7 @@ fn read_capacity_expired_application_projection_releases_the_blocking_worker() -
             let target = crate::dogfood::production::tests::projection_target()?;
             let (app, _driver) = crate::dogfood::test_provider::open(
                 &fixture._scratch.0, store, &target, crate::dogfood::event_hub()?,
-                crate::dogfood::plugins::PluginRuntime::empty(),
+                crate::plugin_runtime::PluginRuntime::empty(),
             ).map_err(|error| error.to_string())?;
             let pool = app
                 .on_writer(|inbox| inbox.store().read_pool().map_err(|error| error.to_string()))??

@@ -49,7 +49,7 @@ impl<'a, 's> ApplicationRead<'a, 's> {
         }
     }
 
-    pub(super) fn verify_session_carry_for_read(
+    pub(crate) fn verify_session_carry_for_read(
         &self,
         session: &grapt_types::SessionId,
     ) -> Result<(), String> {
@@ -76,7 +76,7 @@ impl<'a, 's> ApplicationRead<'a, 's> {
         )
     }
 
-    pub(super) fn get_record(
+    pub(crate) fn get_record(
         &self,
         session: &grapt_types::SessionId,
     ) -> Result<grapt_session::SessionRecord, String> {

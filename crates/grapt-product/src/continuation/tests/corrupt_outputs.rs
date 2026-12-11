@@ -106,7 +106,7 @@ async fn corrupt_outputs_and_receipts_degrade_in_history_and_the_next_request() 
             projection.error.is_some(),
             "{tool}: corrupt output not failed"
         );
-        crate::dogfood::history_json::tool_state_json(&projection, fixture.artifacts()?, true)?;
+        crate::history_json::tool_state_json(&projection, fixture.artifacts()?, true)?;
         {
             // The recent window reads under a byte budget through its own path.
             let session = fixture.session.clone();
@@ -268,7 +268,7 @@ async fn a_call_with_only_an_unreadable_terminal_fetches_its_notice() -> Result<
         );
         // The batched page projects the call exactly as its own read does.
         let state = |projection: &ToolProjection| {
-            crate::dogfood::history_json::tool_state_json(projection, fixture.artifacts()?, true)
+            crate::history_json::tool_state_json(projection, fixture.artifacts()?, true)
         };
         let own = writer_tool_projection(inbox, fixture.artifacts()?, session, &call)?;
         let (batch_artifacts, batch_session, batch_call) =
@@ -369,7 +369,7 @@ async fn a_malformed_image_receipt_degrades_to_a_failed_output() -> Result<(), S
         let artifacts = fixture.artifacts()?;
         let projection =
             writer_tool_projection(fixture.inbox()?, artifacts, &fixture.session, &call)?;
-        let state = crate::dogfood::history_json::tool_state_json(&projection, artifacts, true)?;
+        let state = crate::history_json::tool_state_json(&projection, artifacts, true)?;
         assert!(state.contains("unavailable or corrupt"), "{state}");
         let input = fixture
             .continuation(fixture.input.clone())?

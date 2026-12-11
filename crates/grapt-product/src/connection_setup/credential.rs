@@ -47,7 +47,7 @@ impl ConnectionSetup {
             let permit = Arc::clone(&owner.operations)
                 .try_acquire_owned()
                 .map_err(|_| invalid("connections are being changed; retry shortly"))?;
-            crate::dogfood::locations::resolve_default(&owner.root.to_string_lossy(), &query)
+            crate::locations::resolve_default(&owner.root.to_string_lossy(), &query)
                 .await
                 .map_err(invalid)?;
             tokio::task::spawn_blocking(move || {

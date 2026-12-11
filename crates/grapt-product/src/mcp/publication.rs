@@ -89,7 +89,7 @@ pub(crate) fn tool_definitions_from_bound(
     // when a caller names no built-ins: the dispatcher answers them first.
     let reserved = builtins
         .iter()
-        .chain(crate::dogfood::plugins::RESERVED_TOOL_NAMES)
+        .chain(crate::plugin_runtime::RESERVED_TOOL_NAMES)
         .copied()
         .collect::<Vec<_>>();
     grapt_mcp::host::publication::tool_definitions_from(

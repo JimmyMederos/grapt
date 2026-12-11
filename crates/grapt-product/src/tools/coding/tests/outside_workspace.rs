@@ -23,7 +23,7 @@ fn an_outside_path_refusal_names_the_root_and_its_routes() -> Result<(), String>
     assert!(
         refused.contains(&format!(
             "coding path is outside the workspace rooted at {}",
-            crate::dogfood::path_display::failure_text(&root.to_string_lossy())
+            crate::path_display::failure_text(&root.to_string_lossy())
         )),
         "{refused}"
     );

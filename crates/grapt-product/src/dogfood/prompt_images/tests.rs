@@ -93,7 +93,7 @@ async fn inline_images_cross_authenticated_ingress_without_widening_ordinary_req
         EventStore::open_in_memory()?,
         &crate::dogfood::production::tests::projection_target()?,
         crate::dogfood::event_hub()?,
-        crate::dogfood::plugins::PluginRuntime::empty(),
+        crate::plugin_runtime::PluginRuntime::empty(),
     )?;
     let seed = grapt_session::SessionSeed::new(
         grapt_types::ProjectId::new("prj_image_ingress").ok_or("project")?,

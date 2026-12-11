@@ -70,7 +70,7 @@ struct Dispatch {
     ephemeral: bool,
     checkpoint_root: Option<PathBuf>,
     mcp: Arc<crate::mcp::McpRegistry>,
-    plugins: Arc<crate::dogfood::plugins::PluginRuntime>,
+    plugins: Arc<crate::plugin_runtime::PluginRuntime>,
     plugin_generation: Option<Arc<grapt_plugin::PluginGeneration>>,
     session_capabilities: Arc<Mutex<crate::dogfood::session_capabilities::SessionCapabilities>>,
     location: String,
@@ -377,7 +377,7 @@ impl Dispatch {
         generation: &grapt_plugin::PluginGeneration,
         call: &ToolCallId,
         event: serde_json::Value,
-    ) -> Result<Option<serde_json::Value>, crate::dogfood::plugins::PluginRuntimeError> {
+    ) -> Result<Option<serde_json::Value>, crate::plugin_runtime::PluginRuntimeError> {
         self.plugins
             .apply_callbacks(
                 (generation, "tool", "hook.execute.after"),
@@ -389,7 +389,7 @@ impl Dispatch {
                     &self.message,
                     call,
                 ),
-                crate::dogfood::plugins::OnCallbackFailure::Skip,
+                crate::plugin_runtime::OnCallbackFailure::Skip,
             )
             .await
     }
@@ -541,12 +541,12 @@ pub(super) fn hook_authority(
     call: &ToolCallId,
 ) -> grapt_plugin::CallAuthority {
     grapt_plugin::CallAuthority::Scoped {
-        scope: Arc::new(crate::dogfood::plugins::PluginCallScope {
+        scope: Arc::new(crate::plugin_runtime::PluginCallScope {
             principal: principal.clone(),
             session: session.clone(),
             agent: agent.clone(),
             message: Some(message.clone()),
-            operations: crate::dogfood::plugins::SESSION_CALL_OPERATIONS,
+            operations: crate::plugin_runtime::SESSION_CALL_OPERATIONS,
         }),
         call: call.as_str().to_owned(),
     }
@@ -563,7 +563,7 @@ struct PluginToolContext<'a> {
 /// Cancels one plugin call if its future is dropped before it settles, so an
 /// interrupted or abandoned tool call cannot keep running in the bridge.
 struct PluginCallGuard {
-    plugins: Arc<crate::dogfood::plugins::PluginRuntime>,
+    plugins: Arc<crate::plugin_runtime::PluginRuntime>,
     generation: grapt_plugin::PluginGenerationId,
     plugin: String,
     call: String,
@@ -591,7 +591,7 @@ impl Drop for PluginCallGuard {
 }
 
 async fn run_plugin_tool(
-    plugins: &Arc<crate::dogfood::plugins::PluginRuntime>,
+    plugins: &Arc<crate::plugin_runtime::PluginRuntime>,
     route: grapt_plugin::PluginToolRoute,
     arguments: serde_json::Value,
     context: PluginToolContext<'_>,
@@ -612,12 +612,12 @@ async fn run_plugin_tool(
             "messageID": context.message.as_str(),
             "callID": context.call.as_str(),
         }),
-        crate::dogfood::plugins::PluginCallScope {
+        crate::plugin_runtime::PluginCallScope {
             principal: context.principal.clone(),
             session: context.session.clone(),
             agent: context.agent.clone(),
             message: Some(context.message.clone()),
-            operations: crate::dogfood::plugins::SESSION_CALL_OPERATIONS,
+            operations: crate::plugin_runtime::SESSION_CALL_OPERATIONS,
         },
         context.call.as_str().to_owned(),
     );
@@ -698,7 +698,7 @@ mod lifecycle_output_tests {
         use std::error::Error as _;
 
         let error = grapt_plugin::PluginError::Invocation("fixture refused".into());
-        let runtime = crate::dogfood::plugins::PluginRuntimeError::from(error);
+        let runtime = crate::plugin_runtime::PluginRuntimeError::from(error);
         let Err(failure) = annotate_result(
             Err(mcp_call::EffectFailure::from(runtime)),
             &["policy context".into()],

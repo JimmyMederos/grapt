@@ -129,7 +129,7 @@ impl SessionStatusEmitter {
     /// Record every Session still active at restart as disconnected, each
     /// after `first` succeeds for it. Skipped Sessions are logged and left as
     /// found.
-    pub(super) fn recover(
+    pub(crate) fn recover(
         store: &mut grapt_store::EventStore,
         clock: &SystemClock,
         ids: &OsRandomIds,

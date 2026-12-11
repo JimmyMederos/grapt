@@ -58,7 +58,7 @@
       "acceptance": "J02",
       "kind": "counterexample",
       "carrier": {
-        "path": "crates/grapt-product/src/dogfood/history.rs",
+        "path": "crates/grapt-product/src/history.rs",
         "test": "retained_message_order_and_bidirectional_cursors_preserve_the_timeline"
       },
       "claim": "A well-formed cursor naming no message in the Session refuses instead of returning an empty page."

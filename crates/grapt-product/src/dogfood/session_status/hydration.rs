@@ -5,7 +5,7 @@ use std::sync::Arc;
 pub(in crate::dogfood) fn install_hydration(
     active: Arc<LiveActiveExecutions>,
     status: Arc<super::SessionStatusEmitter>,
-    continuity: Arc<crate::dogfood::continuity_attention::ContinuityAttention>,
+    continuity: Arc<crate::continuity_attention::ContinuityAttention>,
     hub: &DogfoodEventHub,
 ) {
     install_status_hydration(active, status, Some(continuity), hub);
@@ -22,7 +22,7 @@ pub(in crate::dogfood) fn install_volatile_hydration(
 fn install_status_hydration(
     active: Arc<LiveActiveExecutions>,
     status: Arc<super::SessionStatusEmitter>,
-    continuity: Option<Arc<crate::dogfood::continuity_attention::ContinuityAttention>>,
+    continuity: Option<Arc<crate::continuity_attention::ContinuityAttention>>,
     hub: &DogfoodEventHub,
 ) {
     hub.install_status_hydrator(Box::new(move || {

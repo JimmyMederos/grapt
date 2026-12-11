@@ -1,8 +1,8 @@
 //! Exact-principal external continuity before a provider request is admitted.
-use crate::dogfood::continuity_packet as packet;
+use crate::continuity_packet as packet;
 #[cfg(test)]
-use crate::dogfood::continuity_principal::verify;
-use crate::dogfood::continuity_principal::{bounded_string, Principal};
+use crate::continuity_principal::verify;
+use crate::continuity_principal::{bounded_string, Principal};
 use crate::dogfood::session_capability_store::SessionCapabilityStore;
 use crate::mcp::{LaunchIdentity, McpRegistry, PublishedTools};
 use grapt_api::wire::ContinuityAttentionInfo;
@@ -163,7 +163,7 @@ impl ResumeContext {
         }
         self.input = Some(degraded_item(failure));
         self.prepared = true;
-        if let Some(level) = crate::dogfood::continuity_attention::degraded(failure) {
+        if let Some(level) = crate::continuity_attention::degraded(failure) {
             self.attend(level).await;
         }
     }

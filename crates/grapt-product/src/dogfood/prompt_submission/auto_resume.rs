@@ -5,7 +5,7 @@ use crate::dogfood::read_projection;
 use grapt_api::SealedPrincipal;
 use grapt_store::{gateway::GatewayError, EventStore};
 
-use crate::dogfood::startup_recovery::auto_resume::{
+use crate::startup_recovery::auto_resume::{
     self as recovery, PendingRow, ResumeError, ResumeState, StoredRow, SyntheticProgress,
     AUTO_RESUME_PAGE_SIZE, MAX_AUTO_RESUME_ATTEMPTS,
 };
@@ -208,13 +208,15 @@ fn settle_drive_outcome(
     let retired = on_writer(application, move |inbox| {
         recovery::upsert_row(
             inbox.store_mut(),
-            &settled.session,
-            settled.turn_origin_seq,
-            &settled.interrupted_execution_id,
-            attempt,
-            state,
-            Some(&reason_text),
-            now_ms,
+            recovery::ResumeRowUpsert {
+                session: &settled.session,
+                turn_origin_seq: settled.turn_origin_seq,
+                interrupted_execution_id: &settled.interrupted_execution_id,
+                attempts: attempt,
+                state,
+                reason: Some(&reason_text),
+                updated_at: now_ms,
+            },
         )
     });
     let retired = match retired {
@@ -370,13 +372,15 @@ fn claim_next_attempt(
     if current.attempts >= MAX_AUTO_RESUME_ATTEMPTS {
         recovery::upsert_row(
             store,
-            session,
-            current.turn_origin_seq,
-            &current.interrupted_execution_id,
-            current.attempts,
-            ResumeState::Stopped,
-            Some("max_auto_resume_attempts_exceeded"),
-            now_ms,
+            recovery::ResumeRowUpsert {
+                session,
+                turn_origin_seq: current.turn_origin_seq,
+                interrupted_execution_id: &current.interrupted_execution_id,
+                attempts: current.attempts,
+                state: ResumeState::Stopped,
+                reason: Some("max_auto_resume_attempts_exceeded"),
+                updated_at: now_ms,
+            },
         )?;
         recovery::record_cap_status(store, &application.clock, &application.ids, session)?;
         return Ok(ClaimOutcome::Skip);
@@ -385,13 +389,15 @@ fn claim_next_attempt(
     let msg_id = recovery::synthetic_message_id(session, current.turn_origin_seq, next_attempt)?;
     recovery::upsert_row_with_input(
         store,
-        session,
-        current.turn_origin_seq,
-        &current.interrupted_execution_id,
-        next_attempt,
-        ResumeState::Running,
-        None,
-        now_ms,
+        recovery::ResumeRowUpsert {
+            session,
+            turn_origin_seq: current.turn_origin_seq,
+            interrupted_execution_id: &current.interrupted_execution_id,
+            attempts: next_attempt,
+            state: ResumeState::Running,
+            reason: None,
+            updated_at: now_ms,
+        },
         Some(&msg_id),
     )?;
     Ok(ClaimOutcome::Launch {
@@ -423,13 +429,15 @@ fn claim_row(
         };
         let retired = recovery::upsert_row(
             store,
-            &row.session,
-            current.turn_origin_seq,
-            &current.interrupted_execution_id,
-            current.attempts,
-            next_state,
-            Some(reason),
-            now_ms,
+            recovery::ResumeRowUpsert {
+                session: &row.session,
+                turn_origin_seq: current.turn_origin_seq,
+                interrupted_execution_id: &current.interrupted_execution_id,
+                attempts: current.attempts,
+                state: next_state,
+                reason: Some(reason),
+                updated_at: now_ms,
+            },
         )?;
         if retired > 0 {
             application.hub.invalidate_session_because(
@@ -456,26 +464,30 @@ fn claim_row(
                 SyntheticProgress::Started => {
                     recovery::upsert_row(
                         store,
-                        &row.session,
-                        current.turn_origin_seq,
-                        &current.interrupted_execution_id,
-                        current.attempts,
-                        ResumeState::Completed,
-                        Some("already_started"),
-                        now_ms,
+                        recovery::ResumeRowUpsert {
+                            session: &row.session,
+                            turn_origin_seq: current.turn_origin_seq,
+                            interrupted_execution_id: &current.interrupted_execution_id,
+                            attempts: current.attempts,
+                            state: ResumeState::Completed,
+                            reason: Some("already_started"),
+                            updated_at: now_ms,
+                        },
                     )?;
                     Ok(ClaimOutcome::Skip)
                 }
                 SyntheticProgress::NotPromoted => {
                     recovery::upsert_row_with_input(
                         store,
-                        &row.session,
-                        current.turn_origin_seq,
-                        &current.interrupted_execution_id,
-                        current.attempts,
-                        ResumeState::Running,
-                        None,
-                        now_ms,
+                        recovery::ResumeRowUpsert {
+                            session: &row.session,
+                            turn_origin_seq: current.turn_origin_seq,
+                            interrupted_execution_id: &current.interrupted_execution_id,
+                            attempts: current.attempts,
+                            state: ResumeState::Running,
+                            reason: None,
+                            updated_at: now_ms,
+                        },
                         Some(&msg_id),
                     )?;
                     Ok(ClaimOutcome::Launch {

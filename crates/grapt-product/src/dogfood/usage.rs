@@ -65,12 +65,12 @@ impl ReconciledUsage {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct CompleteUsage {
-    pub(super) input: u64,
-    pub(super) output: u64,
-    pub(super) reasoning: u64,
-    pub(super) cache_read: u64,
-    pub(super) cache_write: u64,
+pub(crate) struct CompleteUsage {
+    pub(crate) input: u64,
+    pub(crate) output: u64,
+    pub(crate) reasoning: u64,
+    pub(crate) cache_read: u64,
+    pub(crate) cache_write: u64,
 }
 
 impl CompleteUsage {
@@ -296,7 +296,7 @@ pub(super) fn observed_usage_dto(
 
 /// Project accounting independently of durable message content. An observation
 /// outside the public count bound remains unknown rather than hiding the row.
-pub(super) fn history_usage(
+pub(crate) fn history_usage(
     observations: &[RecordedAttemptUsage],
 ) -> Result<(Option<CompleteUsage>, String), String> {
     let Ok(observed) = observed_usage_dto(observations) else {

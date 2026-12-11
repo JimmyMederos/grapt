@@ -15,7 +15,7 @@ async fn edit_fork_and_stop_routes_answer_while_every_reader_is_held() -> TestRe
         store,
         &crate::dogfood::production::tests::projection_target()?,
         crate::dogfood::event_hub()?,
-        crate::dogfood::plugins::PluginRuntime::empty(),
+        crate::plugin_runtime::PluginRuntime::empty(),
     )?;
     let session = app.create_session_record(&grapt_session::SessionSeed::new(
         app.catalog_snapshot().project.clone(),
@@ -68,7 +68,7 @@ async fn edit_and_stop_dispatch_yield_before_touching_the_writer() -> TestResult
         store,
         &crate::dogfood::production::tests::projection_target()?,
         crate::dogfood::event_hub()?,
-        crate::dogfood::plugins::PluginRuntime::empty(),
+        crate::plugin_runtime::PluginRuntime::empty(),
     )?;
     let session = app.create_session_record(&grapt_session::SessionSeed::new(
         app.catalog_snapshot().project.clone(),
@@ -169,7 +169,7 @@ async fn a_fork_behind_another_writers_lock_answers_503_and_copies_nothing() -> 
         store,
         &crate::dogfood::production::tests::projection_target()?,
         crate::dogfood::event_hub()?,
-        crate::dogfood::plugins::PluginRuntime::empty(),
+        crate::plugin_runtime::PluginRuntime::empty(),
     )?;
     let session = app.create_session_record(&grapt_session::SessionSeed::new(
         app.catalog_snapshot().project.clone(),
@@ -258,7 +258,7 @@ async fn a_forced_shutdown_keeps_the_stop_fence_until_its_hold_commits() -> Test
         store,
         &crate::dogfood::production::tests::projection_target()?,
         crate::dogfood::event_hub()?,
-        crate::dogfood::plugins::PluginRuntime::empty(),
+        crate::plugin_runtime::PluginRuntime::empty(),
     )?;
     let session = app.create_session_record(&grapt_session::SessionSeed::new(
         app.catalog_snapshot().project.clone(),

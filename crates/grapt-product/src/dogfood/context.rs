@@ -23,7 +23,7 @@ impl ServerApplication {
         self.inbox_gateway()
     }
 
-    pub(super) fn control_record(
+    pub(crate) fn control_record(
         &self,
         session: &SessionId,
     ) -> Result<grapt_session::SessionRecord, SessionLookupApplicationError> {
@@ -220,7 +220,7 @@ fn commit_capability(
     request: &SessionCapabilityPutDto,
     binding: Option<(grapt_session::config_binding::ConfigBinding, String)>,
 ) -> Result<
-    Option<std::sync::Arc<super::continuity_attention::ContinuityAttention>>,
+    Option<std::sync::Arc<crate::continuity_attention::ContinuityAttention>>,
     SessionLookupApplicationError,
 > {
     // Mail writers use the same writer-before-custody order.

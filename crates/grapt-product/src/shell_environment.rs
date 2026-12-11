@@ -31,7 +31,7 @@ pub(crate) enum EnvironmentError {
     #[error("shell environment glob could not be compiled")]
     GlobCompilation(#[source] regex::Error),
     #[error("{0}")]
-    WorkspacePath(#[from] crate::dogfood::authority_path::RelativePathError),
+    WorkspacePath(#[from] crate::authority_path::RelativePathError),
     #[error("{0} executable must be absolute or a PATH name")]
     InvalidExecutableName(String),
     #[error("{0} PATH is unavailable; configure an absolute executable")]

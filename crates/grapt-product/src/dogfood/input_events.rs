@@ -183,7 +183,7 @@ fn permission_asked_data(value: &serde_json::Value) -> Result<serde_json::Value,
     if let Some(source) = coordinates.source {
         data["source"] = source;
     }
-    super::permission::include_preview(&mut data);
+    crate::permission::include_preview(&mut data);
     Ok(data)
 }
 

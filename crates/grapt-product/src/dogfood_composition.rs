@@ -69,11 +69,11 @@ pub(crate) fn open_production_application(
     (
         Arc<ServerApplication>,
         crate::dogfood::prompt_driver::PromptDriver,
-        Arc<crate::dogfood::plugins::PluginRuntime>,
+        Arc<crate::plugin_runtime::PluginRuntime>,
     ),
     ProductRefusal,
 > {
-    let plugins = crate::dogfood::plugins::PluginRuntime::compose(service_root);
+    let plugins = crate::plugin_runtime::PluginRuntime::compose(service_root);
     let (application, driver) = crate::dogfood::assembly::open(
         service_root,
         store,

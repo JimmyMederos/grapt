@@ -275,7 +275,7 @@ mod tests {
     use std::error::Error;
 
     use super::*;
-    use crate::dogfood::permission_preset::EffectivePolicyError;
+    use crate::permission_preset::EffectivePolicyError;
 
     #[test]
     fn policy_ancestor_cause_survives_the_execution_port() -> Result<(), Box<dyn Error>> {

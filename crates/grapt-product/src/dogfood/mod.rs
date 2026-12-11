@@ -1,6 +1,5 @@
 pub(crate) mod application_read;
 pub(crate) mod assembly;
-pub(crate) mod authority_path;
 mod backend_result;
 mod background_child;
 mod capture;
@@ -8,66 +7,42 @@ mod carry;
 pub(crate) mod command_catalog_route;
 mod compact_route;
 pub(crate) mod context;
-mod context_trim_notice;
-pub(crate) mod continuity_attention;
-pub(crate) mod continuity_packet;
-pub(crate) mod continuity_principal;
-mod execution;
-mod execution_port;
+pub(crate) mod context_trim_notice;
+pub(crate) mod execution;
+pub(crate) mod execution_port;
 mod execution_started;
 pub(crate) mod execution_types;
 pub(crate) mod followup;
 mod fork_route;
-pub(crate) mod form;
-pub(crate) mod form_catalog;
-mod generation_patch;
-pub(crate) mod global_form;
-pub(crate) mod global_form_events;
-pub(crate) mod history;
-mod history_compaction;
-pub(crate) mod history_coordinates;
-pub(crate) mod history_json;
-pub(crate) mod history_notices;
-pub(crate) mod hook_import;
+pub(crate) mod generation_patch;
 pub(crate) mod host_control;
 pub(crate) mod host_registration;
 mod host_resume;
 pub(crate) mod human_input;
 pub(crate) mod input_events;
-mod input_metadata;
+pub(crate) mod input_metadata;
 mod interrupt_pending;
 mod launch_mode;
 pub(crate) mod legacy_names;
 pub(crate) mod lifecycle;
 pub(crate) mod list;
 mod list_metadata;
-pub(crate) mod locations;
 pub(crate) mod mcp_auth_route;
-pub(crate) mod mcp_config;
-pub(crate) mod mcp_content;
-mod metadata_bound;
+pub(crate) mod metadata_bound;
 pub(crate) mod orphaned_effects;
-pub(crate) mod path_display;
 mod pending_list;
-pub(crate) mod permission;
-pub(crate) mod permission_preset;
-mod permission_view;
-#[cfg(feature = "loopback-provider-testkit")]
-mod permission_view_fault;
-pub(crate) mod plugins;
 pub(crate) mod production;
 pub(crate) mod projects;
 pub(crate) mod prompt_driver;
 mod prompt_extensions;
 mod prompt_images;
 mod prompt_submission;
-mod public_content;
-mod public_terminal;
+pub(crate) mod public_content;
+pub(crate) mod public_terminal;
 pub(crate) mod read_projection;
 mod read_refusal;
 mod reconcile_route;
 mod rewind_route;
-pub(crate) mod saved_location;
 mod schemas;
 pub(crate) mod selection;
 pub(crate) mod session_capabilities;
@@ -84,7 +59,6 @@ mod shell_route;
 mod side_route;
 #[cfg(feature = "loopback-provider-testkit")]
 mod startup_fixture;
-mod startup_recovery;
 mod step_events;
 pub(crate) mod stream_diagnostics;
 pub(crate) mod subagent;
@@ -127,8 +101,8 @@ pub(crate) fn open_production_providers_for_test(
 #[cfg(test)]
 pub(crate) mod test_readers;
 mod undo_route;
-mod usage;
-mod wake_admission;
+pub(crate) mod usage;
+pub(crate) mod wake_admission;
 pub(crate) mod wake_custody;
 pub(crate) mod wire_dto;
 pub(crate) mod writer_observation;
@@ -151,7 +125,9 @@ use grapt_api::DogfoodEventHub;
 use grapt_permission::{PermissionHttpState, ToolPermissionAuthority};
 use grapt_runtime::SessionPorts;
 use grapt_session::inbox::{Inbox, InboxGateway, InboxGatewayOwner};
-use grapt_session::{AssistantMessage, SessionSeed};
+use grapt_session::AssistantMessage;
+#[cfg(test)]
+use grapt_session::SessionSeed;
 use grapt_store::artifact::{ArtifactStore, ReadBudget};
 use grapt_store::{AggregateId, OsRandomIds, SystemClock, WriteError};
 #[cfg(test)]
@@ -164,7 +140,7 @@ use self::execution_port::ExecutionPort;
 use self::public_content::PUBLIC_CONTENT_BYTES;
 use self::usage::CompleteUsage;
 pub(crate) use self::wire_dto::decode;
-use self::wire_dto::{invalid, not_found, ready, static_dto, unknown};
+use self::wire_dto::{invalid, not_found};
 pub(crate) use crate::connections;
 pub(crate) use crate::providers::catalog as provider_catalog;
 pub(crate) use crate::providers::catalog::CatalogProjection;
@@ -235,15 +211,15 @@ pub struct ServerApplication {
     pub(crate) providers: crate::providers::generation::Publication,
     pub(crate) skills_watch: Arc<crate::skills_watch::Watch>,
     pub(crate) executor: Arc<dyn ExecutionPort>,
-    permissions: Arc<Mutex<PermissionHttpState>>,
-    permission_view: Arc<permission_view::PermissionView>,
-    tool_permissions: Arc<ToolPermissionAuthority>,
+    pub(crate) permissions: Arc<Mutex<PermissionHttpState>>,
+    pub(crate) permission_view: Arc<crate::permission_view::PermissionView>,
+    pub(crate) tool_permissions: Arc<ToolPermissionAuthority>,
     session_capabilities: Arc<Mutex<session_capabilities::SessionCapabilities>>,
     /// Configured MCP servers, started at most once and then HELD. It is on
     /// the application rather than on a request so a status poll reports a
     /// live session instead of forking a process per call.
     pub(crate) mcp: Arc<crate::mcp::McpRegistry>,
-    pub(crate) plugins: Arc<plugins::PluginRuntime>,
+    pub(crate) plugins: Arc<crate::plugin_runtime::PluginRuntime>,
     /// This process's subagent runtime generation, taken once at composition.
     /// It separates the operations this runtime owns from those a dead one
     /// left behind; see [`subagent::adopt_runtime`].
@@ -349,7 +325,7 @@ impl ServerApplication {
         Arc::clone(&self.providers.snapshot().catalog)
     }
 
-    pub(crate) fn plugins_runtime(&self) -> Arc<plugins::PluginRuntime> {
+    pub(crate) fn plugins_runtime(&self) -> Arc<crate::plugin_runtime::PluginRuntime> {
         Arc::clone(&self.plugins)
     }
 
@@ -485,7 +461,10 @@ impl ServerApplication {
         .map_err(String::from)?
     }
 
-    fn read_artifact(&self, reference: &grapt_types::ArtifactRef) -> Result<String, String> {
+    pub(crate) fn read_artifact(
+        &self,
+        reference: &grapt_types::ArtifactRef,
+    ) -> Result<String, String> {
         let budget = ReadBudget::new(ARTIFACT_READ_BYTES)
             .ok_or_else(|| "artifact read budget is zero".to_owned())?;
         let mut offset = 0u64;

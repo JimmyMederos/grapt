@@ -1,7 +1,7 @@
 //! Session and child lifecycle callbacks follow their owned execution.
 use super::plugin::HookError;
 use super::*;
-use crate::dogfood::permission_preset::{effective, EffectivePolicyError};
+use crate::permission_preset::{effective, EffectivePolicyError};
 use grapt_session::notice::LifecycleHookScope;
 
 impl LiveExecutor {

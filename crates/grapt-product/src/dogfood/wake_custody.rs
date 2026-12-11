@@ -377,7 +377,7 @@ impl StopReceipt {
     }
 }
 
-pub(in crate::dogfood) struct WakeCompletion {
+pub(crate) struct WakeCompletion {
     _slot: Arc<Slot>,
     /// Shares the reservation's permit cell, so the permit lives until the
     /// last holder ends, including retained child and native settlement.
@@ -629,10 +629,7 @@ impl WakeSlots {
         ))
     }
 
-    pub(in crate::dogfood) fn reserve(
-        &self,
-        session: &SessionId,
-    ) -> Result<WakeReservation, WakeError> {
+    pub(crate) fn reserve(&self, session: &SessionId) -> Result<WakeReservation, WakeError> {
         let slot = self
             .slot(SlotKey::Session(session.clone()))
             .ok_or(WakeError::SessionCapacity)?;
@@ -909,7 +906,7 @@ impl WakeReservation {
     /// Retain admission for nested helpers without acquiring execution's mutex.
     /// The helper itself is running work, so it takes the running allowance for
     /// its own lifetime and keeps a rewind out.
-    pub(in crate::dogfood) async fn run_activity<T, E: From<WakeError>>(
+    pub(crate) async fn run_activity<T, E: From<WakeError>>(
         mut self,
         future: impl std::future::Future<Output = Result<T, E>>,
     ) -> Result<T, E> {
@@ -949,7 +946,7 @@ impl WakeReservation {
     }
 
     /// The outer service-owned task retains this receipt through child/native settlement.
-    pub(in crate::dogfood) fn completion(&self) -> WakeCompletion {
+    pub(crate) fn completion(&self) -> WakeCompletion {
         WakeCompletion {
             _slot: Arc::clone(&self.slot),
             _capacity: Arc::clone(&self.capacity),

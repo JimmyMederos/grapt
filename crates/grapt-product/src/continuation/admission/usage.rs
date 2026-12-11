@@ -66,7 +66,7 @@ pub(crate) fn confirmed_usage_in<S: grapt_session::inbox::ExposedStore>(
         .usage_for_attempt(session, attempt)
         .map_err(ConfirmedUsageError::UnreadableHistory)
         .map(|(observations, omissions)| {
-            crate::dogfood::history_notices::log_omissions(session, &omissions);
+            crate::history_notices::log_omissions(session, &omissions);
             observations
         })?;
     let usage = grapt_types::usage::reconcile_recorded_usage(&observations)

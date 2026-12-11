@@ -1,5 +1,5 @@
 //! Bounded, deterministic capture. Missing roots are normal; unreadable inputs fail.
-use crate::dogfood::authority_path::linked;
+use crate::authority_path::linked;
 use std::fs::{self, File, OpenOptions};
 use std::io::Read;
 use std::path::{Path, PathBuf};

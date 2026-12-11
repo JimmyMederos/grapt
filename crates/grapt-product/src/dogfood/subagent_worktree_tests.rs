@@ -53,7 +53,7 @@ async fn prepared_worktrees_preserve_parent_edits_nested_cwd_and_child_lineage()
         grapt_store::EventStore::open_in_memory()?,
         &target()?,
         crate::dogfood::event_hub()?,
-        crate::dogfood::plugins::PluginRuntime::empty(),
+        crate::plugin_runtime::PluginRuntime::empty(),
     )?;
     let source = root.0.join("nested");
     let parent = a_parent(&app, source.to_str().ok_or("fixture path encoding")?)?;
@@ -98,7 +98,7 @@ async fn a_prepared_checkout_cannot_be_admitted_for_another_parent() -> TestResu
         grapt_store::EventStore::open_in_memory()?,
         &target()?,
         crate::dogfood::event_hub()?,
-        crate::dogfood::plugins::PluginRuntime::empty(),
+        crate::plugin_runtime::PluginRuntime::empty(),
     )?;
     let directory = root.0.to_str().ok_or("fixture path encoding")?;
     let parent = a_parent(&app, directory)?;
@@ -134,7 +134,7 @@ async fn unborn_repository_and_blocked_destination_refuse_without_admission() ->
         grapt_store::EventStore::open_in_memory()?,
         &target()?,
         crate::dogfood::event_hub()?,
-        crate::dogfood::plugins::PluginRuntime::empty(),
+        crate::plugin_runtime::PluginRuntime::empty(),
     )?;
     let parent = a_parent(&app, root.0.to_str().ok_or("fixture path encoding")?)?;
     let count = || -> Result<i64, Box<dyn std::error::Error>> {
@@ -179,7 +179,7 @@ async fn dropped_spawn(
         grapt_store::EventStore::open_in_memory()?,
         &target()?,
         crate::dogfood::event_hub()?,
-        crate::dogfood::plugins::PluginRuntime::empty(),
+        crate::plugin_runtime::PluginRuntime::empty(),
     )?;
     let parent = a_parent(&app, root.0.to_str().ok_or("fixture path encoding")?)?;
     let agent = AgentId::new("agt_live_headless1").ok_or("agent")?;
@@ -261,7 +261,7 @@ async fn cancelling_spawn_during_real_git_creation_removes_the_registration_at_s
         grapt_store::EventStore::open_in_memory()?,
         &target()?,
         crate::dogfood::event_hub()?,
-        crate::dogfood::plugins::PluginRuntime::empty(),
+        crate::plugin_runtime::PluginRuntime::empty(),
     )?;
     let parent = a_parent(&app, root.0.to_str().ok_or("fixture path encoding")?)?;
     let registered = async {
@@ -330,7 +330,7 @@ async fn sqlite_refusal_preserves_spawn_custody_until_atomic_settlement() -> Tes
         grapt_store::EventStore::open_in_memory()?,
         &target()?,
         crate::dogfood::event_hub()?,
-        crate::dogfood::plugins::PluginRuntime::empty(),
+        crate::plugin_runtime::PluginRuntime::empty(),
     )?;
     let parent = a_parent(&app, root.0.to_str().ok_or("fixture path encoding")?)?;
     let agent = AgentId::new("agt_live_headless1").ok_or("agent")?;

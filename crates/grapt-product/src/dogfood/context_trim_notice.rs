@@ -7,7 +7,7 @@ use grapt_session::notice::ContextEstimate;
 use grapt_store::{OsRandomIds, SystemClock};
 use grapt_types::{DeterministicAuthorities, ExecutionId, SessionId};
 
-pub(in crate::dogfood) const LABEL: &str = "Context trimmed: older complete exchanges were omitted from this request because automatic compaction could not reduce the context enough. Current instructions, authorization and the latest user prompt are retained; your durable history is intact.";
+pub(crate) const LABEL: &str = "Context trimmed: older complete exchanges were omitted from this request because automatic compaction could not reduce the context enough. Current instructions, authorization and the latest user prompt are retained; your durable history is intact.";
 
 pub(in crate::dogfood) struct TrimFeedback {
     gateway: InboxGateway,

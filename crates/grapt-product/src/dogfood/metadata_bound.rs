@@ -7,10 +7,10 @@
 use serde_json::{json, Value};
 
 /// The marker key both sides use, so a reader handles one vocabulary.
-pub(super) const DROPPED: &str = "metadataDropped";
+pub(crate) const DROPPED: &str = "metadataDropped";
 
 /// Metadata this row can carry. A projection that fits stays exact.
-pub(super) fn bounded(mut metadata: Value) -> Value {
+pub(crate) fn bounded(mut metadata: Value) -> Value {
     if fits(&metadata) {
         return metadata;
     }

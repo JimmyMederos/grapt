@@ -74,7 +74,7 @@ fn viewed_pixels_replay_after_the_source_is_deleted_without_public_base64() -> R
     .map_err(|error| error.to_string())?;
     for permission in [projection.permission_tool.clone(), None] {
         projection.permission_tool = permission;
-        let public = crate::dogfood::history_json::tool_state_json(&projection, &artifacts, true)?;
+        let public = crate::history_json::tool_state_json(&projection, &artifacts, true)?;
         assert!(public.contains("Viewed 7x5"));
         assert!(!public.contains(images.items()[0].encoded()));
     }
@@ -97,12 +97,12 @@ fn viewed_pixels_replay_after_the_source_is_deleted_without_public_base64() -> R
     };
     for permission in [legacy.permission_tool.clone(), None] {
         legacy.permission_tool = permission;
-        let public = crate::dogfood::history_json::tool_state_json(&legacy, &artifacts, true)?;
+        let public = crate::history_json::tool_state_json(&legacy, &artifacts, true)?;
         assert!(public.contains("Legacy MCP result"));
         legacy.error = Some("Tool failed".into());
         legacy.output = "Tool failed\nLEGACY_PRIVATE".into();
         legacy.failure_reason = Some(ToolFailureReason::EffectFailed);
-        let hidden = crate::dogfood::history_json::tool_state_json(&legacy, &artifacts, true)?;
+        let hidden = crate::history_json::tool_state_json(&legacy, &artifacts, true)?;
         assert!(!hidden.contains("LEGACY_PRIVATE"));
         legacy.error = None;
         legacy.output = "Legacy MCP result".into();
@@ -114,9 +114,7 @@ fn viewed_pixels_replay_after_the_source_is_deleted_without_public_base64() -> R
         output.replace("secode-image-v1", "secode-image-v2"), // grapt-rename: keep
     ] {
         projection.output = corrupt;
-        assert!(
-            crate::dogfood::history_json::tool_state_json(&projection, &artifacts, true).is_err()
-        );
+        assert!(crate::history_json::tool_state_json(&projection, &artifacts, true).is_err());
     }
     // An explicit read action establishes native provenance for public detail.
     projection.permission_tool = Some(grapt_provider::ToolName::new("read").ok_or("read action")?);
@@ -126,7 +124,7 @@ fn viewed_pixels_replay_after_the_source_is_deleted_without_public_base64() -> R
         failure_reason: Some(ToolFailureReason::EffectFailed),
         ..projection
     };
-    let failed = crate::dogfood::history_json::tool_state_json(&failed, &artifacts, true)?;
+    let failed = crate::history_json::tool_state_json(&failed, &artifacts, true)?;
     assert!(failed.contains("invalid or unsupported image data"));
 
     Ok(())

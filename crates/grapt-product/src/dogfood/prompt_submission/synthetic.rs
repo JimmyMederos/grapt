@@ -11,7 +11,7 @@ impl ServerApplication {
         clippy::too_many_arguments,
         reason = "typed synthetic admission coordinates"
     )]
-    pub(in crate::dogfood) async fn submit_synthetic(
+    pub(crate) async fn submit_synthetic(
         &self,
         principal: SealedPrincipal,
         session: SessionId,

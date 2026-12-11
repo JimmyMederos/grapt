@@ -368,7 +368,7 @@ struct ProjectToolExecutor {
     root: PathBuf,
     target: Mutex<Option<EffectTarget>>,
     mcp: Arc<crate::mcp::McpRegistry>,
-    plugins: Arc<crate::dogfood::plugins::PluginRuntime>,
+    plugins: Arc<crate::plugin_runtime::PluginRuntime>,
     plugin_generation: Option<Arc<grapt_plugin::PluginGeneration>>,
     session_capabilities: Arc<Mutex<crate::dogfood::session_capabilities::SessionCapabilities>>,
     location: String,
@@ -445,7 +445,7 @@ pub(crate) struct PermissionToolRunner {
     /// must resolve to the SAME route the model was shown.
     published: Arc<crate::mcp::PublishedTools>,
     mcp: Arc<crate::mcp::McpRegistry>,
-    plugins: Arc<crate::dogfood::plugins::PluginRuntime>,
+    plugins: Arc<crate::plugin_runtime::PluginRuntime>,
     plugin_generation: Option<Arc<grapt_plugin::PluginGeneration>>,
     session_capabilities: Arc<Mutex<crate::dogfood::session_capabilities::SessionCapabilities>>,
     location: String,
@@ -453,7 +453,7 @@ pub(crate) struct PermissionToolRunner {
     /// execution owner.
     child_seam: crate::dogfood::subagent::ChildSeam,
     /// The trust level this Session's calls are decided under.
-    policy: crate::dogfood::permission_preset::ResolvedPolicy,
+    policy: crate::permission_preset::ResolvedPolicy,
     /// Calls currently awaiting human approval that have NOT yet been dispatched
     /// to an effect handler. Cleared immediately inside `consume_and_run` before
     /// `governed.run_effect` begins, so a provider-aborted pending approval is
@@ -516,7 +516,7 @@ fn permission_start_failure(
     };
     PermissionStartFailure {
         reason,
-        detail: crate::dogfood::permission_preset::refusal(error, preset),
+        detail: crate::permission_preset::refusal(error, preset),
     }
 }
 
@@ -548,7 +548,7 @@ impl PermissionToolRunner {
         let pending = crate::dogfood::read_projection::blocking(|| {
             self.gateway.exclusive_blocking(move |inbox| {
                 let mut permissions = lock(&runner.permissions);
-                let owner = crate::dogfood::permission::permission_owner(&runner.principal);
+                let owner = crate::permission::permission_owner(&runner.principal);
                 let pending = runner
                     .hub
                     .with_permission_approval(
@@ -654,7 +654,7 @@ impl PendingDecision {
         let now = self.clock.now().as_millis();
         let cancelled = crate::dogfood::read_projection::blocking(|| {
             self.gateway.exclusive_blocking(move |inbox| {
-                let owner = crate::dogfood::permission::permission_owner(&principal);
+                let owner = crate::permission::permission_owner(&principal);
                 let committed = lock(&permissions)
                     .cancel_tool_because(
                         inbox.store_mut(),
@@ -727,7 +727,7 @@ fn prepare_effect_with_plugins(
     tool: &str,
     input: &BoundedToolInput,
     published: &crate::mcp::PublishedTools,
-    plugins: &crate::dogfood::plugins::PluginRuntime,
+    plugins: &crate::plugin_runtime::PluginRuntime,
     plugin_generation: Option<&grapt_plugin::PluginGeneration>,
     credential_environment: &[String],
 ) -> Result<PreparedEffect, PreparationError> {
@@ -759,7 +759,7 @@ fn prepare_effect_inner(
     tool: &str,
     input: &BoundedToolInput,
     published: &crate::mcp::PublishedTools,
-    plugins: Option<&crate::dogfood::plugins::PluginRuntime>,
+    plugins: Option<&crate::plugin_runtime::PluginRuntime>,
     plugin_generation: Option<&grapt_plugin::PluginGeneration>,
     credential_environment: &[String],
 ) -> Result<PreparedEffect, PreparationError> {
@@ -782,7 +782,7 @@ fn prepare_effect_inner(
         // not publish, and it is refused rather than guessed at.
         if let (Some(plugins), Some(generation)) = (plugins, plugin_generation) {
             if let Some(route) =
-                crate::dogfood::plugins::PluginRuntime::route(generation, published, tool)
+                crate::plugin_runtime::PluginRuntime::route(generation, published, tool)
             {
                 return prepare_plugin_effect(root, tool, route, input, plugins)
                     .map_err(PreparationError::Existing);
@@ -793,7 +793,7 @@ fn prepare_effect_inner(
                 .map_err(PreparationError::Existing);
         }
     }
-    let service = plugins.map_or(root, crate::dogfood::plugins::PluginRuntime::service_root);
+    let service = plugins.map_or(root, crate::plugin_runtime::PluginRuntime::service_root);
     match tool {
         web::FETCH_TOOL => web::prepare(root, input).map_err(PreparationError::native),
         agents::LIST_AGENTS_TOOL => {
@@ -875,7 +875,7 @@ fn prepare_plugin_effect(
     tool: &str,
     route: grapt_plugin::PluginToolRoute,
     input: &BoundedToolInput,
-    plugins: &crate::dogfood::plugins::PluginRuntime,
+    plugins: &crate::plugin_runtime::PluginRuntime,
 ) -> Result<PreparedEffect, String> {
     let arguments: serde_json::Value = serde_json::from_slice(input.as_bytes())
         .map_err(|error| format!("plugin tool arguments are not JSON: {error}"))?;

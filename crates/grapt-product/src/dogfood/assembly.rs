@@ -18,15 +18,16 @@ use super::{
     carry,
     execution::{LiveDependencies, LiveExecutor},
     execution_types::ATTEMPT_RECEIPT_BYTES,
-    launch_mode, lifecycle, permission_view, plugins, prompt_driver,
+    launch_mode, lifecycle, prompt_driver,
     provider_catalog::CatalogProjection,
-    schemas, session_capabilities, session_status, startup_recovery, subagent, wake_custody,
-    MetricsBound, ServerApplication, ServerRefusal,
+    schemas, session_capabilities, session_status, subagent, wake_custody, MetricsBound,
+    ServerApplication, ServerRefusal,
 };
+use crate::plugin_runtime as plugins;
 use crate::providers::{endpoint::LiveEndpoint, limits::ProductionProviderLimits};
 use crate::sandbox_worktree_notices::SandboxWorktreeNotices;
 use crate::skills_watch;
-use crate::{hooks, mcp};
+use crate::{hooks, mcp, permission_view, startup_recovery};
 
 pub(crate) enum Mode {
     Persistent { external_host: bool },

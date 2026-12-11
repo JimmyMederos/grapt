@@ -26,7 +26,7 @@ pub(super) enum EphemeralError {
     #[error("{0}")]
     McpConfig(String),
     #[error("{0}")]
-    PluginConfig(#[source] crate::dogfood::plugins::PluginRuntimeError),
+    PluginConfig(#[source] crate::plugin_runtime::PluginRuntimeError),
     #[error("{0}")]
     Hooks(#[from] super::plugin::HookError),
 }
@@ -99,7 +99,7 @@ impl LiveLocation {
         if !mcp.declared.is_empty() || !mcp.blocked.is_empty() || !mcp.codemode_servers.is_empty() {
             return Err(EphemeralError::Mcp);
         }
-        let plugins = crate::dogfood::plugins::resolve_sources(&sources)
+        let plugins = crate::plugin_runtime::resolve_sources(&sources)
             .map_err(EphemeralError::PluginConfig)?;
         if !plugins.active.is_empty()
             || !plugins.blocked.is_empty()

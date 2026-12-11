@@ -143,7 +143,7 @@ fn a_project_plugin_beside_a_service_root_stays_blocked() -> Result<(), String> 
     write(&root.join("grapt.json"), r#"{"plugins":["./plugin.js"]}"#)?;
     let resolved =
         CatalogSources::read(&service, CatalogEnvironment::isolated(&root)).and_then(|sources| {
-            crate::dogfood::plugins::resolve_sources(&sources).map_err(|error| error.to_string())
+            crate::plugin_runtime::resolve_sources(&sources).map_err(|error| error.to_string())
         });
     let _ = std::fs::remove_dir_all(&root);
     let resolved = resolved?;
@@ -182,12 +182,12 @@ fn a_project_plugin_is_listed_as_blocked_once() -> Result<(), String> {
     )?;
     let resolved =
         CatalogSources::read(&project, CatalogEnvironment::isolated(&root)).and_then(|sources| {
-            crate::dogfood::plugins::resolve_sources(&sources).map_err(|error| error.to_string())
+            crate::plugin_runtime::resolve_sources(&sources).map_err(|error| error.to_string())
         });
     let _ = std::fs::remove_dir_all(&root);
     let resolved = resolved?;
     assert_eq!(resolved.active.len(), 1, "{resolved:?}");
-    let listed = crate::dogfood::plugins::project_blocked(&resolved, &[])
+    let listed = crate::plugin_runtime::project_blocked(&resolved, &[])
         .map_err(|error| error.to_string())?;
     assert_eq!(listed.len(), 1, "{listed:?}");
     assert!(
@@ -196,7 +196,7 @@ fn a_project_plugin_is_listed_as_blocked_once() -> Result<(), String> {
             .is_some_and(|source| Path::new(source).starts_with(&project)),
         "{listed:?}"
     );
-    assert!(crate::dogfood::plugins::project_blocked(&resolved, &listed)
+    assert!(crate::plugin_runtime::project_blocked(&resolved, &listed)
         .map_err(|error| error.to_string())?
         .is_empty());
     Ok(())

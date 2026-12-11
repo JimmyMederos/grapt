@@ -7,7 +7,8 @@ use grapt_api::wire::{
 };
 
 use crate::connection_setup::route as connections_route;
-use crate::dogfood::{mcp_auth_route, mcp_config, mcp_content, ServerApplication};
+use crate::dogfood::{mcp_auth_route, ServerApplication};
+use crate::{mcp_config, mcp_content};
 
 pub(super) fn integration_list(
     application: &ServerApplication,

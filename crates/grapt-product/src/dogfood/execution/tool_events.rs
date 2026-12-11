@@ -141,7 +141,7 @@ impl LiveSink {
         if !projection.settled {
             return Err(ToolPublicationError::Uncommitted);
         }
-        let raw = crate::dogfood::history_json::tool_state_json(&projection, &self.artifacts, true)
+        let raw = crate::history_json::tool_state_json(&projection, &self.artifacts, true)
             .map_err(ToolPublicationError::Read)?;
         let session = wire_session(&self.session)?;
         let message = wire_message(message)?;

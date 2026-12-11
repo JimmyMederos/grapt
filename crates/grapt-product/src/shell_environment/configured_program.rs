@@ -135,7 +135,7 @@ pub(super) fn search_path(
 
 // Reuse native directory-identity checks so Windows aliases cannot change authority.
 fn workspace_owned(root: &Path, path: &Path) -> Result<bool, EnvironmentError> {
-    use crate::dogfood::authority_path::{relative_checked, RelativePathError};
+    use crate::authority_path::{relative_checked, RelativePathError};
     match relative_checked(root, path) {
         Ok(_) => Ok(true),
         Err(RelativePathError::Outside) => Ok(false),

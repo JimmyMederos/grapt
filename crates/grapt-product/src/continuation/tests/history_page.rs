@@ -5,8 +5,8 @@
 //! ascending history, checked here against one full page.
 
 use super::*;
-use crate::dogfood::history::MessagePage;
-use crate::dogfood::history_json::RENDERED_ROWS;
+use crate::history::MessagePage;
+use crate::history_json::RENDERED_ROWS;
 use serde_json::json;
 
 #[path = "history_read_isolation.rs"]
@@ -62,7 +62,7 @@ async fn long_session(
         store,
         &target,
         crate::dogfood::event_hub()?,
-        crate::dogfood::plugins::PluginRuntime::empty(),
+        crate::plugin_runtime::PluginRuntime::empty(),
     )
     .map_err(|error| error.to_string())?;
     promote_test_input(
@@ -156,7 +156,7 @@ fn page(
     let (raw, rendered) = app.read_blocking(
         move |read| {
             RENDERED_ROWS.with(|rows| rows.set(0));
-            let raw = crate::dogfood::history::History::from_read(*read)
+            let raw = crate::history::History::from_read(*read)
                 .history_json(&session, &page, grapt_api::wire::MessageListView::Durable)
                 .map_err(|error| format!("{error:?}"))?;
             Ok((raw, RENDERED_ROWS.with(std::cell::Cell::get)))

@@ -26,10 +26,10 @@ use serde_json::{json, Value};
 
 use super::{
     application_read::ApplicationRead,
-    history, permission,
     wire_dto::{decode, not_found, ready, unknown},
     ServerApplication,
 };
+use crate::{history, permission};
 
 /// The window a client installs on attach: the newest page, newest first.
 const WINDOW: &str = r#"{"limit":"200","order":"desc"}"#;

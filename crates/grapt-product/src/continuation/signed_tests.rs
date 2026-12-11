@@ -466,7 +466,7 @@ async fn pc_public_hydration_never_reads_or_displays_private_replay_artifacts() 
         store,
         &target,
         hub,
-        crate::dogfood::plugins::PluginRuntime::empty(),
+        crate::plugin_runtime::PluginRuntime::empty(),
     )
     .map_err(|error| error.to_string())?;
     let artifacts = FilesystemArtifactStore::open(

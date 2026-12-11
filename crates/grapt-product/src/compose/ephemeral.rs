@@ -55,7 +55,7 @@ pub(super) fn run_with(
         .map_err(|error| ProductRefusal::Compose(error.to_string()))?;
     let store = prepare_volatile_store()?;
     let hub = crate::dogfood::event_hub().map_err(ProductRefusal::Compose)?;
-    let plugins = crate::dogfood::plugins::PluginRuntime::compose_ephemeral(root);
+    let plugins = crate::plugin_runtime::PluginRuntime::compose_ephemeral(root);
     let (application, driver) = crate::dogfood::assembly::open(
         root,
         store,

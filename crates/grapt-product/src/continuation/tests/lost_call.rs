@@ -141,13 +141,12 @@ async fn an_unsettled_call_says_whether_its_effect_can_have_happened() -> Result
             &call,
         )?;
         assert_eq!(projection.never_ran, never_ran, "{asked} {reply:?}");
-        let state: serde_json::Value =
-            serde_json::from_str(&crate::dogfood::history_json::tool_state_json(
-                &projection,
-                fixture.artifacts()?,
-                true,
-            )?)
-            .map_err(|error| error.to_string())?;
+        let state: serde_json::Value = serde_json::from_str(&crate::history_json::tool_state_json(
+            &projection,
+            fixture.artifacts()?,
+            true,
+        )?)
+        .map_err(|error| error.to_string())?;
         assert_eq!(state["status"], "error", "{state}");
         assert_eq!(state["error"]["type"], "ToolOutcomeUnavailable", "{state}");
         let message = state["error"]["message"].as_str().unwrap_or_default();
