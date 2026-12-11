@@ -109,31 +109,49 @@ impl Sending {
 
     /// Records the outcome of `text`; returns it when this queue sent it and
     /// the service refused it, so the caller can give it back.
-    /// `accepted` names the Session that accepted it; none when refused.
     pub(crate) fn settle(
         &mut self,
         text: &str,
-        accepted: Option<&SessionWireId>,
+        settlement: &crate::backend::SubmissionSettlement,
     ) -> Option<Waiting> {
         if self.in_flight.as_ref().map(|(sent, _)| sent.as_str()) != Some(text) {
             return None;
         }
         let sent = self.in_flight.take();
         self.revision = self.revision.wrapping_add(1);
-        if let Some(made) = accepted {
-            // A prompt typed while no Session was known, as in a new
-            // directory or a resync, was accepted in this Session: text
-            // queued behind it while none was known belongs here too, never
-            // to whatever Session is shown by the time this is heard.
-            if matches!(sent, Some((_, None))) {
-                for entry in self.waiting.iter_mut().filter(|e| e.session.is_none()) {
-                    entry.session = Some(made.clone());
+        match settlement {
+            crate::backend::SubmissionSettlement::Accepted(made) => {
+                // A prompt typed while no Session was known, as in a new
+                // directory or a resync, was accepted in this Session: text
+                // queued behind it while none was known belongs here too, never
+                // to whatever Session is shown by the time this is heard.
+                if matches!(sent, Some((_, None))) {
+                    for entry in self.waiting.iter_mut().filter(|e| e.session.is_none()) {
+                        entry.session = Some(made.clone());
+                    }
                 }
+                None
             }
-            return None;
+            crate::backend::SubmissionSettlement::Refused(bound) => {
+                self.held = true;
+                sent.map(|(text, session)| {
+                    // When a first prompt created and bound a Session before
+                    // delivery failed, bind it (and any unbound prompts typed
+                    // behind it) to that Session so Enter can retry it there
+                    // while switching to another Session still holds it safely.
+                    let session = match (session, bound) {
+                        (None, Some(made)) => {
+                            for entry in self.waiting.iter_mut().filter(|e| e.session.is_none()) {
+                                entry.session = Some(made.clone());
+                            }
+                            Some(made.clone())
+                        }
+                        (existing, _) => existing,
+                    };
+                    Waiting { session, text }
+                })
+            }
         }
-        self.held = true;
-        sent.map(|(text, session)| Waiting { session, text })
     }
 
     /// Puts refused text back at the head of the queue, held, still bound to
@@ -213,18 +231,52 @@ mod tests {
     #[test]
     fn unbound_text_follows_the_session_that_accepted_or_waits_unbound(
     ) -> Result<(), Box<dyn std::error::Error>> {
+        use crate::backend::SubmissionSettlement;
         let made = grapt_client::wire::session_id("ses_made")?;
-        for accepted in [Some(&made), None] {
+        for settlement in [
+            SubmissionSettlement::Accepted(made),
+            SubmissionSettlement::Refused(None),
+        ] {
             let mut sending = super::Sending::default();
             sending.start("makes the session".into());
             sending.queue("typed meanwhile".into())?;
             sending.observe(Some(grapt_client::wire::session_id("ses_other")?));
-            if let Some(refused) = sending.settle("makes the session", accepted) {
+            if let Some(refused) = sending.settle("makes the session", &settlement) {
                 sending.requeue(refused);
             }
             assert!(!sending.resume() && sending.next().is_none());
-            assert_eq!(sending.held_unbound(), accepted.is_none());
+            assert_eq!(sending.held_unbound(), !settlement.is_accepted());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn first_prompt_refused_after_creating_session_binds_to_it_for_immediate_retry(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use crate::backend::SubmissionSettlement;
+        let made = grapt_client::wire::session_id("ses_made")?;
+        let other = grapt_client::wire::session_id("ses_other")?;
+        let mut sending = super::Sending::default();
+        sending.start("Hi".into());
+        sending.queue("follow-up".into())?;
+        // Draft creation selected the new Session before delivery failed.
+        sending.observe(Some(made.clone()));
+        let refused = sending
+            .settle("Hi", &SubmissionSettlement::Refused(Some(made.clone())))
+            .ok_or("expected refused entry")?;
+        sending.requeue(refused);
+        assert!(!sending.held_unbound());
+        assert!(!sending.held_elsewhere());
+        // Switching away still protects the other Session.
+        sending.observe(Some(other));
+        assert!(sending.held_elsewhere());
+        assert!(!sending.resume());
+        // Returning to the Session it created lets Enter resend immediately.
+        sending.observe(Some(made));
+        assert!(!sending.held_elsewhere());
+        assert!(sending.resume());
+        assert_eq!(sending.next().as_deref(), Some("Hi"));
+        assert_eq!(sending.next().as_deref(), Some("follow-up"));
         Ok(())
     }
 }

@@ -58,11 +58,19 @@ impl Delivery {
         client.selected() == Some(&self.session) && client.selection_stamp() == self.stamp
     }
 
-    /// The draft text a refusal hands back, and whether a human wrote it.
+    /// The draft text a refusal hands back, bound to the Session this
+    /// delivery targeted, and whether a human wrote it.
     pub(super) fn refused(self) -> (CommandId, super::Submitted) {
         let human = !self.startup;
         let text = self.command.map_or(self.prompt, |done| done.text);
-        (self.origin, (text, None, human))
+        (
+            self.origin,
+            (
+                text,
+                super::SubmissionSettlement::Refused(Some(self.session)),
+                human,
+            ),
+        )
     }
 }
 

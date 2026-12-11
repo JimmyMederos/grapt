@@ -188,3 +188,109 @@ fn ctrl_c_on_a_busy_screen_cancels_then_quits() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn providers_screen_renders_prominent_search_bar_and_resets_on_backspace_and_ctrl_u() -> TestResult
+{
+    use ratatui::{backend::TestBackend, layout::Rect, Terminal};
+
+    let (mut connect, _incoming, outgoing) = controller();
+    outgoing.send(Reply::Catalog(providers()?, false))?;
+    assert_eq!(connect.poll(), (true, false));
+
+    let palette = crate::transcript::palette::Palette::new(false);
+    let draw_text = |connect: &mut Connect| -> Result<(String, ratatui::buffer::Buffer), Box<dyn std::error::Error>> {
+        let mut terminal = Terminal::new(TestBackend::new(80, 18))?;
+        terminal.draw(|frame| connect.draw(frame, Rect::new(0, 0, 80, 18), palette))?;
+        let buffer = terminal.backend().buffer().clone();
+        let mut text = String::new();
+        for y in 0..buffer.area.height {
+            for x in 0..buffer.area.width {
+                text.push_str(buffer[(x, y)].symbol());
+            }
+            text.push('\n');
+        }
+        Ok((text, buffer))
+    };
+
+    let (initial, buffer) = draw_text(&mut connect)?;
+    assert!(
+        initial.contains("Search (2)"),
+        "missing search count:\n{initial}"
+    );
+    assert!(
+        initial.contains("Type to filter providers"),
+        "missing search placeholder:\n{initial}"
+    );
+    assert!(
+        initial.contains("Type to search"),
+        "missing search footer hint:\n{initial}"
+    );
+    // Provider rows inside the modal sit cleanly on `palette.panel` rather than
+    // painting darker `palette.background` strips behind text.
+    let mut found_row = false;
+    for y in 4..buffer.area.height {
+        let line: String = (0..buffer.area.width)
+            .map(|x| buffer[(x, y)].symbol())
+            .collect();
+        if let Some(col) = line.find("OpenAI") {
+            let cell = &buffer[(u16::try_from(col)?, y)];
+            assert_eq!(
+                cell.bg, palette.panel,
+                "option text must use panel background"
+            );
+            found_row = true;
+            break;
+        }
+    }
+    assert!(found_row, "OpenAI row not rendered:\n{initial}");
+
+    // Filtering narrows results, updates match count, and offers Ctrl+U clear.
+    connect.paste("open");
+    let (filtered, _) = draw_text(&mut connect)?;
+    assert!(
+        filtered.contains("Search (1 of 2)"),
+        "missing filtered count:\n{filtered}"
+    );
+    assert!(
+        filtered.contains("Ctrl+U clear"),
+        "missing Ctrl+U hint:\n{filtered}"
+    );
+    assert!(filtered.contains("OpenAI") && !filtered.contains("Anthropic"));
+
+    // No-match state gives a clear recovery hint.
+    connect.paste("zzz");
+    let (empty, _) = draw_text(&mut connect)?;
+    assert!(
+        empty.contains("No providers match \"openzzz\""),
+        "missing empty-filter hint:\n{empty}"
+    );
+
+    // Ctrl+U clears the filter and restores all providers.
+    connect.key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+    let (cleared, _) = draw_text(&mut connect)?;
+    assert!(
+        cleared.contains("Search (2)"),
+        "Ctrl+U did not restore all providers:\n{cleared}"
+    );
+    assert!(cleared.contains("OpenAI") && cleared.contains("Anthropic"));
+
+    // A long query trims from the left so the tail being typed and cursor stay visible.
+    let long = format!("{}tail-end", "x".repeat(90));
+    connect.paste(&long);
+    let (long_view, _) = draw_text(&mut connect)?;
+    assert!(
+        long_view.contains("tail-end█"),
+        "long search query dropped its typed tail or cursor:
+{long_view}"
+    );
+    connect.key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+
+    // Moving down then pressing Backspace resets selection to the top.
+    connect.paste("a");
+    press(&mut connect, KeyCode::Down);
+    assert_eq!(connect.pane.as_ref().ok_or("pane")?.selected, 1);
+    press(&mut connect, KeyCode::Backspace);
+    assert_eq!(connect.pane.as_ref().ok_or("pane")?.selected, 0);
+    Ok(())
+}

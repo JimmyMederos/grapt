@@ -415,6 +415,21 @@ impl Connect {
         }
         (changed, refresh)
     }
+    fn provider_usable(provider: &IntegrationInfoDto) -> bool {
+        !provider.connections().get().as_slice().is_empty()
+            || provider.methods().get().as_slice().iter().any(|method| {
+                matches!(method, IntegrationMethodDto::Key(_))
+                    || matches!(method, IntegrationMethodDto::OAuth(_) if provider.id().get().as_str() != "anthropic")
+            })
+    }
+
+    fn usable_count(&self) -> usize {
+        self.providers
+            .iter()
+            .filter(|provider| Self::provider_usable(provider))
+            .count()
+    }
+
     fn entries(&self) -> Vec<usize> {
         let query = self
             .pane
@@ -425,13 +440,11 @@ impl Connect {
             .iter()
             .enumerate()
             .filter_map(|(i, p)| {
-                let usable = !p.connections().get().as_slice().is_empty() || p.methods().get().as_slice().iter().any(|method| {
-                    matches!(method, IntegrationMethodDto::Key(_)) || matches!(method, IntegrationMethodDto::OAuth(_) if p.id().get().as_str() != "anthropic")
-                });
-                (usable && format!("{} {}", p.name().get().as_str(), p.id().get().as_str())
-                    .to_lowercase()
-                    .contains(&query))
-                    .then_some(i)
+                (Self::provider_usable(p)
+                    && format!("{} {}", p.name().get().as_str(), p.id().get().as_str())
+                        .to_lowercase()
+                        .contains(&query))
+                .then_some(i)
             })
             .collect()
     }

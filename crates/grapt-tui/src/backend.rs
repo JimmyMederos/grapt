@@ -25,7 +25,7 @@ pub use interrupt::StopError;
 pub use publish::{heartbeat, CommandId, Handoff, Link, QuitError, QuitReply, LAG_AFTER};
 mod view;
 pub use driver::DriverError;
-pub use view::{Failure, Outcome, Settled, Submitted, Update};
+pub use view::{Failure, Outcome, Settled, SubmissionSettlement, Submitted, Update};
 mod activity;
 mod sessions;
 #[cfg(test)]

@@ -106,16 +106,29 @@ pub struct Settled {
     pub outcome: Outcome,
 }
 
-/// A submission's text, the Session that accepted it (none when refused),
-/// and whether a human typed it.
-pub type Submitted = (String, Option<SessionWireId>, bool);
+/// How a prompt submission settled: accepted in a Session, or refused while
+/// optionally naming the Session already created and bound for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SubmissionSettlement {
+    Accepted(SessionWireId),
+    Refused(Option<SessionWireId>),
+}
+
+impl SubmissionSettlement {
+    pub fn is_accepted(&self) -> bool {
+        matches!(self, Self::Accepted(_))
+    }
+}
+
+/// A submission's text, how it settled, and whether a human typed it.
+pub type Submitted = (String, SubmissionSettlement, bool);
 
 #[derive(Debug)]
 pub enum Outcome {
     Followup(crate::followups::Custody),
     Image(crate::images::Settlement),
     /// The parts of a [`Submitted`].
-    Submission(String, Option<SessionWireId>, bool),
+    Submission(String, SubmissionSettlement, bool),
     Command(Box<commands::Completion>),
     Model(bool),
     Form(crate::forms::Reply),

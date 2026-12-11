@@ -580,19 +580,37 @@ impl Driver<'_> {
             self.publish = true;
         }
         let next_connection = self.client.connection_status();
+        let replacing = self.client.stream_replacing();
         if next_connection != self.connection_status {
             self.connection_status = next_connection;
             self.publish = true;
-            self.status = match self.connection_status {
-                // A startup still loading keeps saying so until it resolves.
-                grapt_client::client::ConnectionStatus::Live
-                    if self.startup == crate::launch::Readiness::Loading =>
-                {
-                    setup::loading_status(self.config.session.is_some()).into()
+            match self.connection_status {
+                grapt_client::client::ConnectionStatus::Live => {
+                    // Only clear the reconnect notice we raised; never erase a
+                    // real refusal or error banner when the stream returns.
+                    if self.status == "Service reconnecting; draft kept" {
+                        self.status = if self.startup == crate::launch::Readiness::Loading {
+                            setup::loading_status(self.config.session.is_some()).into()
+                        } else if self.submissions.preparing() {
+                            first_prompt::SUBMITTING.into()
+                        } else {
+                            "Connected".into()
+                        };
+                    }
                 }
-                grapt_client::client::ConnectionStatus::Live => "Connected".into(),
-                _ => "Service reconnecting; draft kept".into(),
-            };
+                _ if !replacing => {
+                    self.status = "Service reconnecting; draft kept".into();
+                }
+                _ => {}
+            }
+        } else if next_connection != grapt_client::client::ConnectionStatus::Live
+            && !replacing
+            && (self.status == "Connected" || self.status == first_prompt::SUBMITTING)
+        {
+            // A session-switch swap failed after suppressing the initial flip:
+            // surface the reconnect notice now without overwriting real errors.
+            self.status = "Service reconnecting; draft kept".into();
+            self.publish = true;
         }
     }
 

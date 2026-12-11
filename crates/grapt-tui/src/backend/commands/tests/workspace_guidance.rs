@@ -38,7 +38,10 @@ fn enter(
         ui.command_update(done);
     }
     if let Some((text, accepted, human)) = submissions.outcome.take().map(|(_, outcome)| outcome) {
-        assert!(accepted.is_some() && human, "edited task was not accepted");
+        assert!(
+            accepted.is_accepted() && human,
+            "edited task was not accepted"
+        );
         ui.pending = None;
         ui.submission_accepted(&text);
     }

@@ -4,7 +4,7 @@
 use super::{
     commands,
     delivery::{Delivered, Delivery, Draft, Drafted, Retry},
-    Command, CommandId,
+    Command, CommandId, SubmissionSettlement,
 };
 use crate::images::Settlement;
 use grapt_client::{wire::SessionWireId, Client, ClientError, Connection};
@@ -87,7 +87,13 @@ impl Submissions {
     /// command that sends no prompt still plans and runs ahead of it.
     /// A held human submission is settled refused, so its draft returns to
     /// the composer; the notice says why.
-    fn held_back(&mut self, text: &str, startup: bool, image: (bool, CommandId)) -> Option<String> {
+    fn held_back<C: Connection>(
+        &mut self,
+        client: &Client<C>,
+        text: &str,
+        startup: bool,
+        image: (bool, CommandId),
+    ) -> Option<String> {
         let staged_only = self.staged_content && self.prepared.is_none() && self.ready.is_none();
         if !self.preparing() || (!startup && staged_only && !commands::submits_prompt(text)) {
             return None;
@@ -97,8 +103,10 @@ impl Submissions {
         }
         Some(if self.staged_content {
             "MCP content is still being submitted; draft kept".into()
-        } else {
+        } else if matches!(client.launch_preset_ready(), Ok(false)) {
             "Preparing launch permissions; draft kept".into()
+        } else {
+            SUBMITTING.into()
         })
     }
 
@@ -145,15 +153,11 @@ impl Submissions {
         origin: CommandId,
     ) -> Dispatch {
         let mut dispatched = Dispatch::new("Preparing launch permissions; draft kept");
-        if let Some(notice) = self.held_back(&text, startup, (image, origin)) {
+        if let Some(notice) = self.held_back(client, &text, startup, (image, origin)) {
             dispatched.notice = notice;
             return dispatched;
         }
-        if self.operator.is_some()
-            && (text.trim() == "/mcps"
-                || grapt_client::composer_commands::argument(&text, "/mcp").is_some()
-                || grapt_client::composer_commands::argument(&text, "/worktree").is_some())
-        {
+        if self.operator_busy(&text) {
             dispatched.notice = "An operator command is still completing; draft kept.".into();
             self.refuse(origin, (text, !startup), image);
             return dispatched;
@@ -216,15 +220,7 @@ impl Submissions {
                     if !operator_pending
                         && (client.operator_request_pending() || client.mcp_catalog_pending())
                     {
-                        // The request owns its later completion; release the
-                        // composer now so commands and Session changes stay live.
-                        self.outcome = Some((origin, (done.text.clone(), None, false)));
-                        self.operator = Some(OperatorCommand {
-                            done,
-                            location: client.form_location(),
-                            catalog: client.mcp_catalog_pending(),
-                            origin,
-                        });
+                        self.stage_operator(client, origin, done, client.mcp_catalog_pending());
                     } else {
                         self.command = Some((origin, done));
                     }
@@ -267,6 +263,10 @@ impl Submissions {
                 self.hold(client, draft);
                 "Preparing launch permissions; draft kept".into()
             }
+            Ok(()) if client.stream_replacing() => {
+                self.hold(client, draft);
+                SUBMITTING.into()
+            }
             Ok(()) => self.finish(client, draft),
         }
     }
@@ -274,12 +274,44 @@ impl Submissions {
     /// A prompt that will not be sent, and its image, settled for the
     /// command that sent it.
     fn refuse(&mut self, origin: CommandId, (text, human): (String, bool), image: bool) {
-        self.outcome = Some((origin, (text, None, human)));
+        self.outcome = Some((origin, (text, SubmissionSettlement::Refused(None), human)));
         self.reject_image(image, origin);
     }
 
     /// Settle `origin`'s images rejected; a prompt without images leaves
     /// any receipt still waiting for collection in place.
+    fn stage_operator<C: Connection>(
+        &mut self,
+        client: &Client<C>,
+        origin: CommandId,
+        done: commands::Completion,
+        catalog: bool,
+    ) {
+        // The request owns its later completion; release the composer now so
+        // commands and Session changes stay live.
+        self.outcome = Some((
+            origin,
+            (
+                done.text.clone(),
+                SubmissionSettlement::Refused(None),
+                false,
+            ),
+        ));
+        self.operator = Some(OperatorCommand {
+            done,
+            location: client.form_location(),
+            catalog,
+            origin,
+        });
+    }
+
+    fn operator_busy(&self, text: &str) -> bool {
+        self.operator.is_some()
+            && (text.trim() == "/mcps"
+                || grapt_client::composer_commands::argument(text, "/mcp").is_some()
+                || grapt_client::composer_commands::argument(text, "/worktree").is_some())
+    }
+
     fn reject_image(&mut self, image: bool, origin: CommandId) {
         if image {
             self.image_result = Some((origin, Settlement::Rejected));
@@ -306,7 +338,9 @@ impl Submissions {
             return Some(notice);
         }
         let held = self.prepared.as_ref()?;
-        if held.current(client) && matches!(client.launch_preset_ready(), Ok(false)) {
+        if held.current(client)
+            && (matches!(client.launch_preset_ready(), Ok(false)) || client.stream_replacing())
+        {
             return None;
         }
         let held = self.prepared.take()?;
@@ -470,7 +504,14 @@ impl Submissions {
         }
         if client.mcp_content_pending() {
             // The request owns its later completion; release the composer.
-            self.outcome = Some((origin, (done.text.clone(), None, false)));
+            self.outcome = Some((
+                origin,
+                (
+                    done.text.clone(),
+                    SubmissionSettlement::Refused(None),
+                    false,
+                ),
+            ));
             let notice = done.notice.clone();
             self.operator = Some(OperatorCommand {
                 done,
@@ -607,7 +648,10 @@ impl Submissions {
     fn refuse_draft(&mut self, draft: Draft) {
         self.reject_image(draft.image, draft.origin);
         let text = draft.command.map_or(draft.prompt, |done| done.text);
-        self.outcome = Some((draft.origin, (text, None, !draft.startup)));
+        self.outcome = Some((
+            draft.origin,
+            (text, SubmissionSettlement::Refused(None), !draft.startup),
+        ));
     }
 
     /// A held or ready prompt that will not be sent, settled for the
@@ -675,10 +719,14 @@ impl Submissions {
             }
             self.command = Some((origin, done));
         } else {
-            // The Session that accepted it, which owns what was queued behind
-            // it, whatever is selected by the time the UI hears of it.
-            let accepted = result.is_ok().then_some(session);
-            self.outcome = Some((origin, (prompt, accepted, !startup)));
+            // The Session that accepted it (or was created and bound for it
+            // before delivery failed), which owns what was queued behind it.
+            let settlement = if result.is_ok() {
+                SubmissionSettlement::Accepted(session)
+            } else {
+                SubmissionSettlement::Refused(Some(session))
+            };
+            self.outcome = Some((origin, (prompt, settlement, !startup)));
         }
         (notice, started)
     }
@@ -786,7 +834,11 @@ impl Submissions {
         self.retry_result(session.as_ref(), result.is_ok());
         let result = match result {
             Ok(clear) => {
-                self.outcome = Some((origin, (text, session.clone().filter(|_| clear), clear)));
+                let settlement = match session.clone() {
+                    Some(session) if clear => SubmissionSettlement::Accepted(session),
+                    other => SubmissionSettlement::Refused(other),
+                };
+                self.outcome = Some((origin, (text, settlement, clear)));
                 if clear {
                     Ok(())
                 } else {
@@ -794,7 +846,7 @@ impl Submissions {
                 }
             }
             Err(error) => {
-                self.outcome = Some((origin, (text, None, true)));
+                self.outcome = Some((origin, (text, SubmissionSettlement::Refused(session), true)));
                 Err(error)
             }
         };
@@ -815,7 +867,7 @@ pub(super) fn started_on<C: Connection, T>(
     landed.then(|| session.clone())
 }
 
-const SUBMITTING: &str = "Submitting; draft kept until confirmed";
+pub(super) const SUBMITTING: &str = "Submitting; draft kept until confirmed";
 
 pub(super) fn ready<C: Connection>(client: &Client<C>, startup: crate::launch::Readiness) -> bool {
     startup.can_submit()
