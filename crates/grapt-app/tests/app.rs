@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+type RunOut = TestResult<(ExitStatus, String, String)>;
 const APP: &str = env!("CARGO_BIN_EXE_grapt");
 const POLL: Duration = Duration::from_millis(50);
 const HOSTED: &str = "service lifetime=embedded-owned-unlimited";
@@ -31,71 +32,71 @@ struct Scratch(PathBuf);
 impl Scratch {
     fn new() -> TestResult<Self> {
         let n = SCRATCH.fetch_add(1, Ordering::SeqCst);
-        let name = format!("grapt-app-{}-{n}", std::process::id());
-        let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("grapt-app-{}-{n}", std::process::id()));
         fs::create_dir_all(root.join("home"))?;
         Ok(Self(root))
     }
 
     fn command(&self, program: &Path) -> Command {
-        let mut cmd = Command::new(program);
-        let home = self.0.join("home");
+        let (mut cmd, home) = (Command::new(program), self.0.join("home"));
         for name in "HOME XDG_CONFIG_HOME APPDATA LOCALAPPDATA USERPROFILE".split(' ') {
             cmd.env(name, &home);
         }
-        for (name, _) in std::env::vars_os() {
-            if grapt_service::launcher_environment::is_launcher_identity(&name) {
-                cmd.env_remove(name);
-            }
-        }
+        grapt_service::launcher_environment::scrub(&mut cmd);
         cmd.current_dir(&self.0).stdin(Stdio::null());
         cmd
     }
 
-    fn run(&self, args: &[&str]) -> TestResult<(ExitStatus, String, String)> {
-        let mut cmd = self.command(Path::new(APP));
-        cmd.args(args);
+    fn run_with(&self, bin: &Path, args: &[&str], env: &[(&str, &str)]) -> RunOut {
+        let mut cmd = self.command(bin);
+        cmd.envs(env.iter().copied()).args(args);
         self.finish(cmd)
     }
 
-    fn run_bin(&self, name: &str, args: &[&str]) -> TestResult<(ExitStatus, String, String)> {
-        let mut cmd = self.command(&self.link(name)?);
-        cmd.args(args);
-        self.finish(cmd)
+    fn run(&self, args: &[&str]) -> RunOut {
+        self.run_with(Path::new(APP), args, &[])
     }
 
-    fn finish(&self, mut cmd: Command) -> TestResult<(ExitStatus, String, String)> {
+    fn run_bin(&self, name: &str, args: &[&str]) -> RunOut {
+        self.run_with(&self.link(name)?, args, &[])
+    }
+
+    fn finish(&self, mut cmd: Command) -> RunOut {
         let n = SCRATCH.fetch_add(1, Ordering::SeqCst);
-        let out = self.0.join(format!("out-{n}"));
-        let err = self.0.join(format!("err-{n}"));
+        let (out, err) = (self.0.join(format!("o-{n}")), self.0.join(format!("e-{n}")));
         cmd.stdout(File::create(&out)?).stderr(File::create(&err)?);
         let st = bounded(cmd.spawn()?)?;
         Ok((st, fs::read_to_string(out)?, fs::read_to_string(err)?))
     }
 
     fn link(&self, name: &str) -> TestResult<PathBuf> {
-        let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
-        let link = self.0.join(file);
-        if !link.exists() && fs::hard_link(APP, &link).is_err() {
+        let link = self
+            .0
+            .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        if !link.exists() {
             fs::copy(APP, &link)?;
         }
         Ok(link)
     }
 
     fn profile(&self) -> TestResult<PathBuf> {
-        let profile = self.0.join("profile");
-        let args = ["init-profile", "--service", text(&profile)?];
-        let (st, out, err) = self.run_bin("grapt-server", &args)?;
-        assert!(st.success(), "init-profile failed: {out}{err}");
-        Ok(profile)
+        let p = self.0.join("profile");
+        let a = ["init-profile", "--service", text(&p)?];
+        let (st, o, e) = self.run_bin("grapt-server", &a)?;
+        assert!(st.success(), "init-profile failed: {o}{e}");
+        Ok(p)
     }
 
-    fn refused_terminal(&self, profile: &Path) -> TestResult<(ExitStatus, String, String)> {
-        fs::write(profile.join("tui.json"), "not settings")?;
+    fn refused_terminal(&self, p: &Path, env: &[(&str, &str)]) -> TestResult<(String, String)> {
+        fs::write(p.join("tui.json"), "not settings")?;
         let repo = self.0.join("repository");
-        fs::create_dir(&repo)?;
-        let args = ["code", "--profile", text(profile)?, text(&repo)?];
-        self.run_bin("grapt", &args)
+        fs::create_dir_all(&repo)?;
+        let args = ["code", "--profile", text(p)?, text(&repo)?];
+        let (st, out, err) = self.run_with(&self.link("grapt")?, &args, env)?;
+        assert_eq!(st.code(), Some(1), "{out}{err}");
+        expect_in(&err, "Invalid native TUI settings");
+        Ok((out, err))
     }
 }
 
@@ -129,18 +130,26 @@ fn expect_in(haystack: &str, needle: &str) {
     assert!(haystack.contains(needle), "no {needle:?} in: {haystack}");
 }
 
-fn embedded_run<'a>(service: &'a str, rest: &[&'a str]) -> Vec<&'a str> {
-    let mut args = vec!["run", "--embedded", "--service", service, "--product", APP];
+fn is_hosted(p: &Path) -> TestResult<bool> {
+    Ok(fs::read_to_string(p.join("logs/server.log"))?.contains(HOSTED))
+}
+
+fn embedded<'a>(verb: &'a str, service: &'a str, rest: &[&'a str]) -> Vec<&'a str> {
+    let mut args = vec![verb, "--embedded", "--service", service, "--product", APP];
     args.extend_from_slice(rest);
     args
+}
+
+fn embedded_run<'a>(service: &'a str, rest: &[&'a str]) -> Vec<&'a str> {
+    embedded("run", service, rest)
 }
 
 #[test]
 fn helpers_and_serve_run_before_the_command_line() -> TestResult {
     let s = Scratch::new()?;
     let (st, out, _) = s.run(&["--external-host-capabilities"])?;
-    assert!(st.success());
-    expect_in(&out, "\"external_host\":true");
+    let ok = st.success() && out.contains("\"external_host\":true");
+    assert!(ok, "{out}");
     let mut clip = s.command(Path::new(APP));
     clip.arg("--clipboard-read-image").env_remove("DISPLAY");
     clip.env_remove("WAYLAND_DISPLAY");
@@ -148,8 +157,7 @@ fn helpers_and_serve_run_before_the_command_line() -> TestResult {
     let ok = matches!(st.code(), Some(0 | 1)) && !err.contains("grapt:");
     assert!(ok, "{st}: {err}");
     let (st, out, err) = s.run(&["serve-service"])?;
-    assert!(!st.success(), "{out}{err}");
-    expect_in(&(out + &err), "grapt.product.launch.v1");
+    assert!(!st.success() && (out + &err).contains("grapt.product.launch.v1"));
     let (st, out, err) = s.run(&["serve", "--help"])?;
     let ok = st.success() && out.contains("serve --service <root> --port 0");
     assert!(ok, "{out}{err}");
@@ -169,8 +177,7 @@ fn init_profile_help_and_staging_cleanup() -> TestResult {
     let dup = !st.success() && p.join("database.sqlite3").is_file();
     assert!(dup, "{out}{err}");
     for e in fs::read_dir(&s.0)? {
-        let n = e?.file_name().to_string_lossy().into_owned();
-        assert!(!n.starts_with(".grapt-init-"), "{n}");
+        assert!(!e?.file_name().to_string_lossy().starts_with(".grapt-init-"));
     }
     Ok(())
 }
@@ -180,10 +187,8 @@ fn cold_and_volatile_runs_are_served_in_process() -> TestResult {
     let s = Scratch::new()?;
     let p = s.profile()?;
     let (st, _, err) = s.run(&embedded_run(text(&p)?, &["hello"]))?;
-    assert_eq!(st.code(), Some(2), "{err}");
-    let log = fs::read_to_string(p.join("logs/server.log"))?;
-    let ok = err.contains(NO_PROVIDER) && log.contains(HOSTED);
-    assert!(ok, "{err}{log}");
+    let ok = st.code() == Some(2) && err.contains(NO_PROVIDER) && is_hosted(&p)?;
+    assert!(ok, "{err}");
     let prov = provider_profile(&s.0.join("provider"))?;
     let before = listing(&prov)?;
     let (st, out, err) = s.run(&embedded_run(text(&prov)?, &["--ephemeral", "hello"]))?;
@@ -199,16 +204,9 @@ fn hosted_service_serves_client_terminal_and_heartbeat() -> TestResult {
     let s = Scratch::new()?;
     let p = s.profile()?;
     let mut acp = s.command(Path::new(APP));
-    acp.args([
-        "acp",
-        "--embedded",
-        "--service",
-        text(&p)?,
-        "--product",
-        APP,
-    ]);
-    acp.stdin(Stdio::piped())
-        .stdout(File::create(s.0.join("acp-out"))?);
+    acp.args(embedded("acp", text(&p)?, &[]))
+        .stdin(Stdio::piped());
+    acp.stdout(File::create(s.0.join("acp-out"))?);
     acp.stderr(File::create(s.0.join("acp-err"))?);
     let mut owner = acp.spawn()?;
     let ready = p.join("serve-ready.json");
@@ -216,17 +214,15 @@ fn hosted_service_serves_client_terminal_and_heartbeat() -> TestResult {
         let val: serde_json::Value = serde_json::from_str(&raw)?;
         assert_eq!(val["pid"].as_u64(), Some(u64::from(owner.id())));
         let (st, _, err) = s.run(&["run", "--service", text(&p)?, "hello"])?;
-        assert_eq!(st.code(), Some(2), "{err}");
-        expect_in(&err, NO_PROVIDER);
-        let (st, out, err) = s.refused_terminal(&p)?;
-        assert_eq!(st.code(), Some(1), "{err}");
+        assert!(st.code() == Some(2) && err.contains(NO_PROVIDER), "{err}");
+        let (out, err) = s.refused_terminal(&p, &[])?;
         expect_in(&(out + &err), "Opening repository");
-        expect_in(&err, "Invalid native TUI settings");
         runtime()?.block_on(async {
             let d = grapt_cli::ServiceDiscovery::try_new(&p, env!("CARGO_PKG_VERSION"))?;
             let (svc, lim) = (d.discover().await?, grapt_cli::CliLimits::production());
-            let cli = grapt_cli::ApiClient::from_discovered(&svc, lim)?;
-            let mut ev = cli.events().await?;
+            let mut ev = grapt_cli::ApiClient::from_discovered(&svc, lim)?
+                .events()
+                .await?;
             assert_eq!(ev.next().await?.kind(), "server.connected");
             let end = tokio::time::Instant::now() + Duration::from_secs(18);
             while let Ok(next) = tokio::time::timeout_at(end, ev.next()).await {
@@ -250,19 +246,13 @@ fn a_registration_without_its_ready_receipt_does_not_block_the_terminal() -> Tes
     let s = Scratch::new()?;
     let p = s.profile()?;
     let conf = fs::read_to_string(p.join("service.conf"))?;
-    let val = |k| {
-        conf.lines()
-            .find_map(|l| l.strip_prefix(k)?.strip_prefix('='))
-            .ok_or(k)
-    };
-    let (slot, env) = (val("slot")?, val("environment")?);
+    let val = |k| conf.lines().find_map(|l| l.strip_prefix(k)).ok_or(k);
+    let (slot, env) = (val("slot=")?, val("environment=")?);
     let (pid, ver) = (std::process::id(), env!("CARGO_PKG_VERSION"));
     let reg = format!("secode-service/registration/1\nslot={slot}\ninstance=crashed-owner\nenvironment={env}\ngeneration=1\npid={pid}\nendpoint=http://127.0.0.1:9\nversion={ver}\nregistered_at=1\n");
     fs::write(p.join("registration"), reg)?;
-    let (st, _, err) = s.refused_terminal(&p)?;
+    let (_, err) = s.refused_terminal(&p, &[])?;
     assert!(!err.contains("ready receipt is absent"), "{err}");
-    expect_in(&err, "Invalid native TUI settings");
-    assert_eq!(st.code(), Some(1), "{err}");
     Ok(())
 }
 
@@ -273,33 +263,77 @@ fn terminal_setup_tui_and_connection_commands_use_one_executable() -> TestResult
     fs::create_dir(&acc)?;
     let (p, a, r) = (text(&prof)?, text(&acc)?, text(&s.0)?);
     let (st, out, err) = s.run_bin("grapt", &["code", "--profile", p, "--setup", a, r])?;
-    assert_eq!(st.code(), Some(2), "{out}{err}");
-    let ok = err.contains("account input") && err.contains("is missing") && !prof.exists();
-    assert!(ok, "{err}");
+    let ok = st.code() == Some(2) && err.contains("account input") && err.contains("is missing");
+    assert!(ok && !prof.exists(), "{out}{err}");
     fs::create_dir(&prof)?;
     let mut args = vec!["tui", "--service", p];
     args.extend(["--session", "ses_000000000001", "--prompt", ""]);
     let (st, out, err) = s.run_bin("grapt", &args)?;
-    assert_eq!(st.code(), Some(1), "{out}{err}");
-    expect_in(&err, "startup prompt must be nonempty");
+    let ok = st.code() == Some(1) && err.contains("startup prompt must be nonempty");
+    assert!(ok, "{out}{err}");
     fs::remove_dir_all(&prof)?;
     let p2 = s.profile()?;
     fs::remove_file(p2.join("database.sqlite3"))?;
     let (_, out, err) = s.run_bin("grapt", &["auth", "status", "--profile", text(&p2)?])?;
     expect_in(&(out + &err), "No providers connected");
-    let log = fs::read_to_string(p2.join("logs/server.log"))?;
-    assert!(!log.contains(HOSTED), "hosted full service: {log}");
-    let has_db = p2.join("database.sqlite3").exists();
-    assert!(!has_db, "created Session store");
+    assert!(!is_hosted(&p2)? && !p2.join("database.sqlite3").exists());
+    Ok(())
+}
+
+#[test]
+fn launcher_env_falls_back_to_scrubbed_child_service_and_terminal() -> TestResult {
+    let raw = include_str!("app/launcher_env_replies.json");
+    let fx: BTreeMap<String, provider_wire::WireReply> = serde_json::from_str(raw)?;
+    let call = fx[if cfg!(windows) { "windows" } else { "unix" }].clone();
+    let (rt, s) = (runtime()?, Scratch::new()?);
+    let ep = rt.block_on(provider_wire::Endpoint::bind([call], fx["done"].clone()))?;
+    let a = ("STATEENGINE_OWNER_HUMAN_ID", "human_test");
+    let b = ("SECODE_STATEENGINE_ROOT", "/tmp/fake");
+    let env = [a, b, ("SECODE_SESSION_ID", "ses_test")];
+    let run = |args: &[&str]| s.run_with(Path::new(APP), args, &env);
+    let dir = wire_profile(&s.0.join("wire"), &ep.base, None, true)?;
+    let (d, repo, mut cmd) = (text(&dir)?, s.0.join("repo"), s.command(Path::new(APP)));
+    fs::create_dir(&repo)?;
+    let bypass = ["--dangerously-bypass-permissions", "--jsonl", "check env"];
+    cmd.current_dir(&repo).envs(env);
+    cmd.args(embedded_run(d, &bypass));
+    let (st, o, e) = s.finish(cmd)?;
+    let ok = st.success() && o.contains("scrubbed-ok") && !is_hosted(&dir)?;
+    assert!(ok, "{o}{e}");
+    let body = ep.requests.try_iter().nth(1).ok_or("tool")?.1;
+    let items = body["input"].as_array().ok_or("in")?;
+    let fco = |i: &&serde_json::Value| i["type"] == "function_call_output";
+    let item = items.iter().find(fco).ok_or("fco")?;
+    let o = item["output"].as_str().ok_or("out")?;
+    let bad = ["human_test", "/tmp/fake", "ses_test", "LEAK"];
+    let ok = o.contains("ENV_OK=::") && !bad.iter().any(|n| o.contains(n));
+    assert!(ok, "{o}");
+    let (st, o, e) = run(&embedded_run(d, &["--ephemeral", "hi"]))?;
+    let ok = st.success() && o.contains("scrubbed-ok") && !e.contains(HOSTED);
+    assert!(ok, "{o}{e}");
+    let prof = s.profile()?;
+    let p = text(&prof)?;
+    let (st, o, e) = run(&["serve", "--service", p, "--port", "0"])?;
+    let ok = !st.success() && e.contains("service startup refused");
+    assert!(ok, "{o}{e}");
+    let (o, e) = s.refused_terminal(&prof, &env)?;
+    expect_in(&(o + &e), "Opening repository");
+    assert!(!prof.join("serve-ready.json").exists() && !is_hosted(&prof)?);
+    assert!(run(&embedded("acp", p, &[]))?.0.success() && !prof.join("serve-ready.json").exists());
+    assert!(serde_json::from_str::<serde_json::Value>(&run(&["doctor", "--json"])?.1).is_ok());
+    assert!(run(&["memory", "list", "--service", p])?.0.success());
+    let (_, o, e) = run(&["auth", "status", "--profile", p])?;
+    expect_in(&(o + &e), "No providers connected");
     Ok(())
 }
 
 fn provider_profile(root: &Path) -> TestResult<PathBuf> {
     fs::create_dir(root)?;
-    let st = Command::new("git")
+    let mut git = Command::new("git");
+    assert!(git
         .args(["init", "--quiet", text(root)?])
-        .status()?;
-    assert!(st.success(), "git init failed");
+        .status()?
+        .success());
     let raw = include_str!("app/provider_profile.json");
     for (k, v) in serde_json::from_str::<BTreeMap<String, String>>(raw)? {
         fs::write(root.join(k), v)?;

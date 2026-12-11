@@ -66,8 +66,10 @@ impl CliHost for AppHost {
         &'a self,
         start: &'a TerminalStart,
     ) -> Option<HostFuture<'a, Result<Box<dyn HostedTerminal>, HostFailure>>> {
+        if grapt_service::launcher_environment::require_unbound().is_err() {
+            return None;
+        }
         Some(Box::pin(async move {
-            unbound()?;
             self.log.install(Destination::Profile(&start.profile))?;
             let root = start.profile.clone();
             let approval = start.approval.clone();
@@ -136,6 +138,9 @@ impl CliHost for AppHost {
         &'a self,
         start: &'a ServiceStart,
     ) -> Option<HostFuture<'a, Result<ApiClient, HostFailure>>> {
+        if grapt_service::launcher_environment::require_unbound().is_err() {
+            return None;
+        }
         if start
             .product
             .as_deref()
@@ -161,7 +166,6 @@ impl CliHost for AppHost {
             _ => return None,
         };
         Some(Box::pin(async move {
-            unbound()?;
             self.log.install(destination)?;
             let ticket = self
                 .hosts
@@ -180,13 +184,4 @@ fn this_executable(product: &Path) -> bool {
         .ok()
         .and_then(|current| canonical(&current))
         .is_some_and(|current| canonical(product).as_ref() == Some(&current))
-}
-
-/// A host in this process shares its environment, which it cannot scrub as
-/// it would a child's, so it refuses a launcher's inherited identity.
-fn unbound() -> Result<(), HostFailure> {
-    grapt_service::launcher_environment::require_unbound().map_err(|_| HostFailure {
-        class: ExitClass::Refused,
-        message: "embedded service refused: this process inherited a StateEngine identity or session capability; remove the launcher identity variables, or start a separate service with `grapt service start` and attach to it".to_owned(),
-    })
 }
