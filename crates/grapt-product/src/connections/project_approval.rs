@@ -88,7 +88,7 @@ impl Approvals {
         let mut selected = std::collections::BTreeMap::new();
         let mut decisions = std::collections::BTreeMap::new();
         for document in &sources.documents {
-            if !crate::dogfood::catalog_config::user_owned(document.origin) {
+            if !crate::catalog_config::user_owned(document.origin) {
                 continue;
             }
             let Some(approvals) = document.value.get("mcpProjectApprovals") else {

@@ -6,11 +6,13 @@ use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 
 use super::{
-    catalog_mcp,
-    catalogs::{commands_with_source, skill_source_warnings, skill_sources, strip_source},
     locations, session_catalog,
     wire_dto::{decode, invalid},
     ServerApplication,
+};
+use crate::{
+    catalog_mcp,
+    catalogs::{commands_with_source, skill_source_warnings, skill_sources, strip_source},
 };
 
 pub(crate) fn response<T: DeserializeOwned + Send + 'static>(
@@ -35,7 +37,7 @@ pub(crate) fn response<T: DeserializeOwned + Send + 'static>(
         let directory = location.directory.clone();
         let watch_warning = tokio::task::spawn_blocking(move || watch.track(&directory, roots))
             .await
-            .map_err(super::skills_watch::WatchError::Task)
+            .map_err(crate::skills_watch::WatchError::Task)
             .and_then(|result| result)
             .err()
             .map(|error| {

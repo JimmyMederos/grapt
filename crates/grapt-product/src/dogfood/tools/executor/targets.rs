@@ -481,7 +481,7 @@ impl Dispatch {
         cursor: Option<u64>,
         offset: Option<u64>,
     ) -> Result<Vec<u8>, mcp_call::EffectFailure> {
-        crate::dogfood::continuation::history_snapshot(
+        crate::continuation::history_snapshot(
             &self.gateway,
             Arc::clone(&self.artifact_store),
             self.parent.clone(),

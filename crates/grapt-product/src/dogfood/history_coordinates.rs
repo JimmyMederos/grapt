@@ -29,7 +29,7 @@ pub(super) struct Cursor {
 }
 
 /// Resume older history directly from a trusted compaction recovery anchor.
-pub(super) fn older_cursor(message: &MessageId) -> Result<String, RecoveryCursorError> {
+pub(crate) fn older_cursor(message: &MessageId) -> Result<String, RecoveryCursorError> {
     let id =
         WireId::parse(message.as_str().to_owned()).ok_or(RecoveryCursorError::InvalidIdentity)?;
     serde_json::to_vec(&Cursor {
@@ -42,7 +42,7 @@ pub(super) fn older_cursor(message: &MessageId) -> Result<String, RecoveryCursor
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum RecoveryCursorError {
+pub(crate) enum RecoveryCursorError {
     #[error("invalid recovery identity")]
     InvalidIdentity,
     #[error("{0}")]
@@ -146,7 +146,7 @@ pub(super) fn unique_sequence(
 }
 
 /// A bounded identity probe into visible durable history, without reading payloads.
-pub(super) fn recovery_point<S: grapt_session::inbox::ExposedStore>(
+pub(crate) fn recovery_point<S: grapt_session::inbox::ExposedStore>(
     inbox: &grapt_session::inbox::Inbox<S>,
     session: &SessionId,
     before: grapt_types::EventSeq,
@@ -183,7 +183,7 @@ pub(super) fn recovery_point<S: grapt_session::inbox::ExposedStore>(
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum RecoveryPointError {
+pub(crate) enum RecoveryPointError {
     #[error("{0}")]
     VisibilityUnreadable(#[from] grapt_store::history_visibility::VisibilityError),
     #[error("{0}")]

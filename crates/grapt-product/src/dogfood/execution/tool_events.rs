@@ -1,7 +1,7 @@
 //! Retained tool rows derive from committed parent input and terminal facts.
 use super::inbox_access::InboxAccessError;
 use super::*;
-use crate::dogfood::continuation::progress::ProgressError;
+use crate::continuation::progress::ProgressError;
 use grapt_api::wire::{ToolCalledData, ToolFailedData, ToolInputStartedData, ToolSuccessData};
 use grapt_session::CommittedPosition;
 use grapt_store::event_publication::PublicationReadError;
@@ -47,7 +47,7 @@ pub(super) enum ToolPublicationError {
     #[error("{0}")]
     Read(String),
     #[error("{0}")]
-    History(#[from] crate::dogfood::continuation::ToolHistoryError),
+    History(#[from] crate::continuation::ToolHistoryError),
 }
 
 use grapt_types::ToolCallId;
@@ -167,19 +167,14 @@ impl LiveSink {
     fn project_tool(
         &self,
         call: &ToolCallId,
-    ) -> Result<crate::dogfood::continuation::ToolProjection, ToolPublicationError> {
+    ) -> Result<crate::continuation::ToolProjection, ToolPublicationError> {
         let gateway = self.access.gateway();
         let artifacts = self.artifacts.clone();
         let session = self.session.clone();
         let call = call.clone();
         crate::dogfood::read_projection::blocking(|| {
             gateway.exclusive_blocking(move |inbox| {
-                crate::dogfood::continuation::project_tool(
-                    inbox.store(),
-                    &artifacts,
-                    &session,
-                    &call,
-                )
+                crate::continuation::project_tool(inbox.store(), &artifacts, &session, &call)
             })
         })?
         .map_err(ToolPublicationError::History)

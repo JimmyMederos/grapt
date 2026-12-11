@@ -1,5 +1,5 @@
 //! Real configured argv regressions for lifecycle planning, without provider I/O.
-use crate::dogfood::catalog_config::CatalogDocument;
+use crate::catalog_config::CatalogDocument;
 use crate::dogfood::shell_environment::Environment;
 use crate::hooks::config::HookSettings;
 use crate::hooks::{plan::LifecyclePlan, Event, HookRuntime};
@@ -68,7 +68,7 @@ impl Fixture {
             "hooks": {"SessionStart":["start"], "UserPromptSubmit":["prompt"]}
         });
         let bytes = serde_json::to_vec(&value).map_err(|error| error.to_string())?;
-        let value = grapt_config::decode(&bytes, crate::dogfood::catalog_config::bounds()?)
+        let value = grapt_config::decode(&bytes, crate::catalog_config::bounds()?)
             .map_err(|error| error.to_string())?
             .into_value();
         let settings = HookSettings::from_sources(&[CatalogDocument {
@@ -318,7 +318,7 @@ type Warned = (
 /// in a fresh Session.
 fn warning_runtime(fixture: &Fixture, value: &serde_json::Value) -> Result<Warned, String> {
     let bytes = serde_json::to_vec(value).map_err(|error| error.to_string())?;
-    let value = grapt_config::decode(&bytes, crate::dogfood::catalog_config::bounds()?)
+    let value = grapt_config::decode(&bytes, crate::catalog_config::bounds()?)
         .map_err(|error| error.to_string())?
         .into_value();
     let settings = HookSettings::from_sources(&[CatalogDocument {

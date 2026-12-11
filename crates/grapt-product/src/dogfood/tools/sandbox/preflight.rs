@@ -1,6 +1,6 @@
 //! Read-only policy inspection before creating a service or Session.
-use super::super::super::catalog_config::CatalogEnvironment;
 use super::*;
+use crate::catalog_config::CatalogEnvironment;
 
 const SCHEMA: &str = "grapt.sandbox-policy.v1";
 const CAPABILITIES: [&str; 1] = ["git_metadata_read_only/v1"];

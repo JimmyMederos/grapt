@@ -1,6 +1,7 @@
 //! Platform-owned target selection and read-only generation policy.
 use super::{thinking, OutputLimitError, ProductPlan, ProductTargetAuthority};
 use crate::providers::generation::PlatformTargets;
+use crate::target_authority::TargetError;
 use grapt_provider::ProtocolFamily;
 use grapt_types::ResolvedModelTarget;
 use std::sync::Arc;
@@ -63,46 +64,6 @@ fn effort_policy(
             .default_variant()
             .and_then(|value| grapt_provider::ReasoningEffort::parse(value.as_str())),
     }
-}
-
-#[derive(Debug, thiserror::Error)]
-pub(in crate::dogfood) enum TargetError {
-    #[error("{0}")]
-    Issue(#[from] grapt_platform::ConfigPublicationError),
-    #[error("selected provider identity is invalid")]
-    ProviderId,
-    #[error("selected provider has no matching connection authority")]
-    Connection,
-    #[error("selected model identity is invalid")]
-    ModelId,
-    #[error("selected variant identity is invalid")]
-    VariantId,
-    #[error("{}", missing_context(.provider.as_str(), .model.as_str()))]
-    Context {
-        provider: grapt_types::ProviderId,
-        model: grapt_types::ModelId,
-    },
-    #[cfg(test)]
-    #[error("{0}")]
-    Fixture(String),
-}
-
-fn missing_context(provider: &str, model: &str) -> String {
-    if provider == "custom" || grapt_connections::catalog::endpoint_provider(provider).is_some() {
-        // An endpoint reports a model's window only while that model is
-        // loaded; connecting it by name loads it and reads the window again.
-        let base = if provider == "custom" {
-            " --base-url <url>"
-        } else {
-            ""
-        };
-        return format!(
-            "the server reported no context window for {provider}/{model} when it was connected; connect it by name with grapt login {provider}{base} --model {model}, adding --context-window <tokens> if the server still reports none"
-        );
-    }
-    format!(
-        "model inventory is missing a positive context limit for {provider}/{model}; provide model-catalog.json metadata or an account-models.json row with max_model_len before starting the provider"
-    )
 }
 
 struct SelectedTargets {

@@ -9,12 +9,12 @@ use base64::Engine as _;
 use grapt_provider::{CodexToolText, ImageDetail, ImageMedia, InputImage, InputImages};
 use serde::Serialize;
 
-pub(in crate::dogfood) const TOOL: &str = "view_image";
+pub(crate) const TOOL: &str = "view_image";
 
 /// Older auto-approved MCP calls can share this name without a permission
 /// question. Recognize our captured representation before decoding it; this
 /// marker does not grant authority or make a failure detail public.
-pub(in crate::dogfood) fn has_receipt(output: &str) -> bool {
+pub(crate) fn has_receipt(output: &str) -> bool {
     output.starts_with("{\"kind\":\"secode-image-")
 }
 pub(super) const DESCRIPTION: &str = "View workspace PNG/JPEG/GIF/WebP (GIF first frame) with read permission. high (default) ≤ 2048px; original ≤ 4096px/700 KiB, falling back to high without model support. Source ≤ 16 MiB/32 MP.";
@@ -113,7 +113,7 @@ pub(super) fn run(
 }
 
 /// Explicitly supplied user bytes reuse preparation and the immutable receipt format.
-pub(in crate::dogfood) fn prepare_input(bytes: Vec<u8>) -> Result<Vec<u8>, ImageReplayError> {
+pub(crate) fn prepare_input(bytes: Vec<u8>) -> Result<Vec<u8>, ImageReplayError> {
     let image = prepare_image::prepare(bytes, Detail::High)?;
     serde_json::to_vec(&Receipt {
         kind: "secode-image-v1".into(),
@@ -127,7 +127,7 @@ pub(in crate::dogfood) fn prepare_input(bytes: Vec<u8>) -> Result<Vec<u8>, Image
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(in crate::dogfood) enum ImageReplayError {
+pub(crate) enum ImageReplayError {
     #[error("image target changed after authorization")]
     TargetChangedBeforeRead,
     #[error("image target changed during reading")]
@@ -178,9 +178,7 @@ impl From<ImageReplayError> for String {
 }
 
 /// Rebuild pixels from the successful committed output, never the source path.
-pub(in crate::dogfood) fn replay(
-    output: &str,
-) -> Result<(CodexToolText, InputImages), ImageReplayError> {
+pub(crate) fn replay(output: &str) -> Result<(CodexToolText, InputImages), ImageReplayError> {
     if output.len() > FILE_EFFECT_MAX_BYTES as usize {
         return Err(ImageReplayError::ReceiptBound);
     }

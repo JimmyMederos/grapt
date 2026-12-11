@@ -3,7 +3,7 @@
 //! Decoder errors map to a fixed public
 //! refusal. Copyright 2025 OpenAI. Apache-2.0; see licenses/openai-codex/
 //! Modified by Grapt: durable provenance, bounded causes and no receipt bytes.
-use crate::dogfood::continuation::ToolProjection;
+use crate::continuation::ToolProjection;
 
 pub(super) fn detail(projection: &ToolProjection, cause: &str) -> Option<&'static str> {
     use grapt_types::ToolFailureReason as Failure;

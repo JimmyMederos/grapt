@@ -461,7 +461,7 @@ fn target_output_is_sensitive(target: &EffectTarget, machine_output: bool) -> bo
 }
 
 #[cfg(test)]
-pub(in crate::dogfood) fn annotate_success_output(
+pub(crate) fn annotate_success_output(
     output: Vec<u8>,
     annotations: &[String],
     preserve_output: bool,
@@ -470,10 +470,7 @@ pub(in crate::dogfood) fn annotate_success_output(
 }
 
 #[cfg(test)]
-pub(in crate::dogfood) fn annotate_failure_detail(
-    detail: String,
-    annotations: &[String],
-) -> String {
+pub(crate) fn annotate_failure_detail(detail: String, annotations: &[String]) -> String {
     match annotate_result(
         Err(mcp_call::EffectFailure::from(detail)),
         annotations,

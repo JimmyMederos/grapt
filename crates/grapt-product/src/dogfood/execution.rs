@@ -31,11 +31,11 @@ use grapt_runtime::SessionPorts;
 use grapt_types::{DeterministicAuthorities, ToolCallId, ToolTerminalOutcome};
 
 use super::context_trim_notice::TrimFeedback;
-use super::continuation::DurableContinuation;
 use super::execution_types::ExecutionRefusal;
 use super::production::ProductPlan;
 use super::tools::{PermissionToolRunner, ToolRunnerContext, ToolRunnerServices};
 use super::usage::costed_usage_dto;
+use crate::continuation::DurableContinuation;
 use crate::providers::generation::PlatformTargets;
 use crate::providers::limits::ProductionProviderLimits;
 use durable_history::DurableHistory;
@@ -194,8 +194,8 @@ struct LiveLocation {
     published: PublishedSnapshots,
     /// Each Session's latest confirmed-usage calibration, outliving the
     /// execution that observed it.
-    calibrations: super::continuation::admission::SessionCalibrations,
-    compaction_recovery: super::continuation::compaction_recovery::Registry,
+    calibrations: crate::continuation::admission::SessionCalibrations,
+    compaction_recovery: crate::continuation::compaction_recovery::Registry,
     locations: super::locations::SessionLocations,
     /// The same registry the executor snapshotted from, so a call reaches the
     /// connection the catalog was read from rather than a second copy of it.
@@ -217,7 +217,7 @@ impl LocationRuntime for LiveLocation {
         use location::PreparationError;
         let read = || -> Result<Option<NonZeroU32>, PreparationError> {
             let record = self.access.record_blocking(session)?;
-            let agents = super::agent_definitions::Catalog::read(
+            let agents = crate::agent_definitions::Catalog::read(
                 &self.service_root,
                 Path::new(record.placement.directory()),
             )
@@ -257,8 +257,8 @@ impl LocationRuntime for LiveLocation {
 struct Preflight {
     providers: Arc<LiveProviders>,
     record: grapt_session::SessionRecord,
-    compaction: super::compaction_config::CompactionSettings,
-    targets: Arc<dyn super::production::ProductTargetAuthority>,
+    compaction: crate::compaction_config::CompactionSettings,
+    targets: Arc<dyn crate::target_authority::ProductTargetAuthority>,
     issued: ResolvedModelTarget,
     tool_root: PathBuf,
     policy: super::permission_preset::ResolvedPolicy,

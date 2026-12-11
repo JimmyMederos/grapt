@@ -10,7 +10,7 @@ const MAX_ID: usize = 512;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(in crate::dogfood) struct Origin {
+pub(crate) struct Origin {
     started_ms: i64,
     host: String,
 }
@@ -40,7 +40,7 @@ impl Origin {
 }
 
 #[derive(Debug, Clone)]
-pub(in crate::dogfood) struct Record {
+pub(crate) struct Record {
     pub operation: OperationId,
     pub call: ToolCallId,
     origin: Origin,
@@ -49,7 +49,7 @@ pub(in crate::dogfood) struct Record {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(in crate::dogfood) enum DecodeError {
+pub(crate) enum DecodeError {
     #[error("terminal recovery origin is corrupt")]
     Origin(#[source] serde_json::Error),
     #[error("terminal recovery host exceeds its bound or contains controls")]
@@ -69,10 +69,7 @@ pub(in crate::dogfood) enum DecodeError {
 impl Record {
     /// Only the native terminal owner may interpret this marker. Its caller
     /// must verify native tool provenance before passing untrusted output.
-    pub(in crate::dogfood) fn decode(
-        call: &ToolCallId,
-        output: &str,
-    ) -> Result<Option<Self>, DecodeError> {
+    pub(crate) fn decode(call: &ToolCallId, output: &str) -> Result<Option<Self>, DecodeError> {
         let Ok(value) = serde_json::from_str::<serde_json::Value>(output) else {
             return Ok(None);
         };
@@ -117,11 +114,11 @@ impl Record {
         }))
     }
 
-    pub(in crate::dogfood) fn pending(&self) -> bool {
+    pub(crate) fn pending(&self) -> bool {
         !self.done
     }
 
-    pub(in crate::dogfood) fn notice(&self) -> String {
+    pub(crate) fn notice(&self) -> String {
         let encoded = serde_json::json!({"call": self.call.as_str()}).to_string();
         let result = if encoded.len() <= MAX_ID {
             format!("history({encoded})")

@@ -102,3 +102,63 @@ fn await_stdin_eof() -> StdinEnd {
         }
     }
 }
+
+/// Only testkit builds read `GRAPT_TEST_CATALOG_ROOT`. A normal server always
+/// walks through the filesystem root, regardless of Git's ambient discovery ceilings.
+pub(crate) fn catalog_ceiling(
+    service_root: &std::path::Path,
+) -> Result<Option<std::path::PathBuf>, String> {
+    #[cfg(feature = "loopback-provider-testkit")]
+    {
+        let Some(raw) = std::env::var_os("GRAPT_TEST_CATALOG_ROOT") else {
+            return Ok(None);
+        };
+        let path = std::path::PathBuf::from(raw);
+        if !path.is_absolute() || path.as_os_str().len() > 4096 {
+            return Err("catalog fixture root must be a bounded absolute path".into());
+        }
+        let root = std::fs::canonicalize(path).map_err(|error| {
+            format!(
+                "catalog fixture root cannot be resolved: {:?}",
+                error.kind()
+            )
+        })?;
+        let service = std::fs::canonicalize(service_root).map_err(|error| {
+            format!(
+                "catalog fixture service cannot be resolved: {:?}",
+                error.kind()
+            )
+        })?;
+        if !service.starts_with(&root) {
+            return Err("catalog fixture root does not contain the service".into());
+        }
+        Ok(Some(root))
+    }
+    #[cfg(not(feature = "loopback-provider-testkit"))]
+    {
+        let _ = service_root;
+        Ok(None)
+    }
+}
+
+/// Resolve the isolation boundary in the source's own spelling. An aliased
+/// root must not erase a `.grapt` component that itself aliases a plain dir.
+pub(crate) fn catalog_ceiling_spelling<'a>(
+    path: &'a std::path::Path,
+    root: &std::path::Path,
+    max_ancestors: usize,
+) -> Result<&'a std::path::Path, String> {
+    let mut relative = path;
+    for ancestor in path.ancestors().skip(1).take(max_ancestors) {
+        let canonical = std::fs::canonicalize(ancestor)
+            .map_err(|error| format!("fixture spelling cannot be resolved: {:?}", error.kind()))?;
+        if canonical == root {
+            // Keep the outermost matching spelling, including `.grapt/..`
+            // components between equivalent spellings of the same boundary.
+            relative = path
+                .strip_prefix(ancestor)
+                .map_err(|_| "fixture spelling has no source suffix")?;
+        }
+    }
+    Ok(relative)
+}

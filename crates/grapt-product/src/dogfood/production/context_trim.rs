@@ -1,6 +1,6 @@
 //! Bounded degraded requests, dropping only complete historical exchanges.
-use super::super::continuation::admission;
 use super::*;
+use crate::continuation::admission;
 
 impl ProductPlan {
     pub(super) fn trim_context(
@@ -50,7 +50,7 @@ impl ProductPlan {
             return Ok(false);
         }
         let after = if before > limit {
-            let trimmed = crate::dogfood::context_projection::trim(
+            let trimmed = crate::context_projection::trim(
                 request,
                 boundary.history_start,
                 boundary.protected_from,

@@ -1,7 +1,7 @@
 //! Builtin failure diagnostics: redact before bounding and keep the cause first.
 use super::*;
 
-pub(in crate::dogfood) const MAX_BYTES: usize = 2048;
+pub(crate) const MAX_BYTES: usize = 2048;
 const CAUSE_BYTES: usize = 640;
 const STDERR_BYTES: usize = 1024;
 
@@ -147,7 +147,7 @@ fn encoded_slice(text: &str, budget: usize, from_end: bool) -> &str {
     }
 }
 
-pub(in crate::dogfood) fn public_detail<'a>(
+pub(crate) fn public_detail<'a>(
     tool: &str,
     action: Option<&str>,
     local: bool,

@@ -5,7 +5,7 @@ use super::{
     config, configured_program, insert, Environment, Policy, MAX_BYTES, MAX_ENTRIES,
     MAX_VALUE_BYTES,
 };
-use crate::dogfood::catalog_config::{CatalogDocument, CatalogEnvironment, CatalogSources};
+use crate::catalog_config::{CatalogDocument, CatalogEnvironment, CatalogSources};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::Path;
@@ -107,7 +107,7 @@ mod tests {
     fn source(origin: grapt_plugin::PluginOrigin, value: Value) -> Result<CatalogDocument, String> {
         let value = grapt_config::decode(
             &serde_json::to_vec(&value).map_err(|e| e.to_string())?,
-            crate::dogfood::catalog_config::bounds()?,
+            crate::catalog_config::bounds()?,
         )
         .map_err(|e| e.to_string())?
         .into_value();

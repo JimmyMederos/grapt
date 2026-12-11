@@ -7,21 +7,7 @@
 use grapt_platform::{AnthropicThinkingMode, ConnectedModel};
 use grapt_provider::{MaxOutputTokens, ThinkingConfig};
 
-#[derive(Debug, thiserror::Error)]
-pub(in crate::dogfood) enum OutputLimitError {
-    #[error("selected model catalog row is unavailable")]
-    MissingModel,
-    #[error("selected model output limit is unavailable")]
-    MissingLimit,
-    #[error("selected model output limit is invalid")]
-    InvalidLimit,
-    #[error("selected model output limit must be positive")]
-    ZeroLimit,
-    #[error("requested output budget must be positive")]
-    ZeroBudget,
-    #[error("selected model output limit cannot fit the minimum thinking budget")]
-    ThinkingBudget,
-}
+use crate::target_authority::OutputLimitError;
 
 pub(super) fn configuration(row: Option<&ConnectedModel>) -> Option<ThinkingConfig> {
     Some(match row?.anthropic_thinking()? {

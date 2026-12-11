@@ -17,10 +17,11 @@ use grapt_types::SessionId;
 use serde_json::json;
 
 use super::{
-    context, continuation, execution, read_projection,
+    context, execution, read_projection,
     wire_dto::{conflict, decode, invalid, unknown},
     ServerApplication,
 };
+use crate::continuation;
 
 impl ServerApplication {
     pub(crate) fn reconcile(

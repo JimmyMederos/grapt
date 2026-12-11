@@ -1,6 +1,6 @@
 //! Captured plugin declarations enter the ordinary user-owned hook planner.
 use super::*;
-use crate::dogfood::catalog_config::CatalogDocument;
+use crate::catalog_config::CatalogDocument;
 use components::ComponentError;
 use grapt_plugin::claude::HookSource;
 use std::collections::BTreeSet;
@@ -104,7 +104,7 @@ pub(crate) fn load(
                 .map_err(CatalogError::HookEncode)?;
             let value = grapt_config::decode(
                 &bytes,
-                crate::dogfood::catalog_config::bounds().map_err(CatalogError::Bounds)?,
+                crate::catalog_config::bounds().map_err(CatalogError::Bounds)?,
             )
             .map_err(CatalogError::HookBounds)?
             .into_value();

@@ -18,17 +18,13 @@ struct Cause {
     mcp: Option<super::mcp_failure::Diagnostic>,
 }
 
-pub(in crate::dogfood) fn owns(
-    tool: &str,
-    execution: ToolExecution,
-    permission: Option<&str>,
-) -> bool {
+pub(crate) fn owns(tool: &str, execution: ToolExecution, permission: Option<&str>) -> bool {
     tool == super::EXECUTE_TOOL
         && execution == ToolExecution::Local
         && permission.is_none_or(|tool| tool == super::EXECUTE_TOOL)
 }
 
-pub(in crate::dogfood) fn capture(
+pub(crate) fn capture(
     reason: GuestFailure,
     nested_failure: Option<HostFailure>,
     detail: Option<&str>,
@@ -48,7 +44,7 @@ pub(in crate::dogfood) fn capture(
     }
 }
 
-pub(in crate::dogfood) fn public(reason: ToolFailureReason, detail: &str) -> Option<String> {
+pub(crate) fn public(reason: ToolFailureReason, detail: &str) -> Option<String> {
     let category = category(reason, detail)?;
     let cause = detail
         .strip_prefix(PREFIX)

@@ -10,7 +10,7 @@ impl LiveLocation {
         &self,
         session: &SessionId,
         target: &ResolvedModelTarget,
-        diagnosis: &crate::dogfood::continuation::admission::DiagnosisSlot,
+        diagnosis: &crate::continuation::admission::DiagnosisSlot,
     ) {
         self.calibrations.restore(session, target, || {
             let session = session.clone();
@@ -31,7 +31,7 @@ impl LiveLocation {
         self.calibrations.fold_last(session, |attempt| {
             let (owner, attempt) = (session.clone(), attempt.clone());
             let usage = self.access.read_blocking(move |inbox| {
-                crate::dogfood::continuation::admission::confirmed_usage_in(
+                crate::continuation::admission::confirmed_usage_in(
                     inbox, &owner, &attempt,
                 )
             });

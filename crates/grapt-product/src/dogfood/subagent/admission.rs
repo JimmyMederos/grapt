@@ -229,11 +229,9 @@ fn admission_routing(
     directory: &str,
     service_root: &std::path::Path,
 ) -> Result<ChildRouting, ChildAdmissionError> {
-    let agents = crate::dogfood::agent_definitions::Catalog::read(
-        service_root,
-        std::path::Path::new(directory),
-    )
-    .map_err(ChildAdmissionError::AgentDefinition)?;
+    let agents =
+        crate::agent_definitions::Catalog::read(service_root, std::path::Path::new(directory))
+            .map_err(ChildAdmissionError::AgentDefinition)?;
     let definition_model = agents
         .selected_for(agent.as_str(), true)
         .map_err(ChildAdmissionError::AgentDefinition)?
@@ -241,7 +239,7 @@ fn admission_routing(
         .transpose()
         .map_err(ChildAdmissionError::AgentDefinition)?
         .flatten();
-    let parent_agents = crate::dogfood::agent_definitions::Catalog::read(
+    let parent_agents = crate::agent_definitions::Catalog::read(
         service_root,
         std::path::Path::new(record.placement.directory()),
     )

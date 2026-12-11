@@ -51,11 +51,11 @@ fn viewed_pixels_replay_after_the_source_is_deleted_without_public_base64() -> R
         super::super::image::replay(output).map_err(|error| error.to_string())?;
     assert_eq!(description.as_str(), "Viewed 7x5 image/png image.");
     assert_eq!(images.items()[0].dimensions(), (7, 5));
-    let mut projection = crate::dogfood::continuation::ToolProjection {
+    let mut projection = crate::continuation::ToolProjection {
         execution: grapt_types::ToolExecution::Local,
         name: "view_image".into(),
         permission_tool: Some(grapt_provider::ToolName::new("read").ok_or("permission tool")?),
-        image_read: Some(crate::dogfood::continuation::LocalImageRead::Permission),
+        image_read: Some(crate::continuation::LocalImageRead::Permission),
         input: serde_json::json!({"path":"image.png"}),
         input_invalid: None,
         output: output.into(),
@@ -78,7 +78,7 @@ fn viewed_pixels_replay_after_the_source_is_deleted_without_public_base64() -> R
         assert!(public.contains("Viewed 7x5"));
         assert!(!public.contains(images.items()[0].encoded()));
     }
-    let mut legacy = crate::dogfood::continuation::ToolProjection {
+    let mut legacy = crate::continuation::ToolProjection {
         execution: grapt_types::ToolExecution::Local,
         image_read: None,
         permission_tool: Some(
@@ -120,7 +120,7 @@ fn viewed_pixels_replay_after_the_source_is_deleted_without_public_base64() -> R
     }
     // An explicit read action establishes native provenance for public detail.
     projection.permission_tool = Some(grapt_provider::ToolName::new("read").ok_or("read action")?);
-    let failed = crate::dogfood::continuation::ToolProjection {
+    let failed = crate::continuation::ToolProjection {
         error: Some("Tool failed".into()),
         output: "Tool failed\ninvalid or unsupported image data".into(),
         failure_reason: Some(ToolFailureReason::EffectFailed),

@@ -14,11 +14,12 @@ use grapt_types::{CheckpointOperationId, SessionId};
 use serde_json::json;
 
 use super::{
-    context, continuation, execution, read_projection,
+    context, execution, read_projection,
     tools::coding::checkpoints::{self, Direction},
     wire_dto::{conflict, decode, invalid, unknown},
     ServerApplication,
 };
+use crate::continuation;
 
 #[cfg(test)]
 #[path = "route_capacity_tests.rs"]

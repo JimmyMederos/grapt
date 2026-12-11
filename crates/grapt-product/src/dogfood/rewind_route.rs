@@ -12,10 +12,11 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 
 use super::{
-    context, continuation, read_projection,
+    context, read_projection,
     wire_dto::{conflict, decode, invalid, unknown},
     ServerApplication,
 };
+use crate::continuation;
 
 fn lookup(application: &ServerApplication, session: &SessionId) -> Result<(), Error> {
     context::require_session(application, session).map_err(|error| match error {

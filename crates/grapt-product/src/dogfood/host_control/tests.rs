@@ -30,7 +30,7 @@ async fn keyed_host_acceptance_is_readable_while_every_wal_reader_is_held(
         "host readback fixture",
     )?)?;
     let input: MessageId = "msg_host_readback".parse()?;
-    crate::dogfood::continuation::promote_test_input(
+    crate::continuation::promote_test_input(
         &app.inbox_gateway(),
         &session,
         &input,

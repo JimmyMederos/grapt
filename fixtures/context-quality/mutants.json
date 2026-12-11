@@ -79,7 +79,7 @@
    "test": "cq_suffix_is_charged_at_twice_the_confirmed_ratio_and_never_above_bytes",
    "edits": [
     {
-     "path": "crates/grapt-product/src/dogfood/continuation/admission.rs",
+     "path": "crates/grapt-product/src/continuation/admission.rs",
      "before": "|scaled| scaled.min(estimated))",
      "after": "|scaled| scaled)"
     }
@@ -96,7 +96,7 @@
    "test": "cq_calibration_follows_its_session_and_target_into_the_next_execution",
    "edits": [
     {
-     "path": "crates/grapt-product/src/dogfood/continuation/admission.rs",
+     "path": "crates/grapt-product/src/continuation/admission.rs",
      "before": "            .filter(|calibration| calibration.target.matches(target))\n",
      "after": ""
     }
@@ -113,7 +113,7 @@
    "test": "cq_implausible_or_absent_usage_leaves_the_byte_bound",
    "edits": [
     {
-     "path": "crates/grapt-product/src/dogfood/continuation/admission.rs",
+     "path": "crates/grapt-product/src/continuation/admission.rs",
      "before": "let plausible = confirmed > 0\n            &&",
      "after": "let plausible = true\n            ||"
     }
@@ -130,7 +130,7 @@
    "test": "cq_output_reserve_is_the_bound_the_request_actually_asks_for",
    "edits": [
     {
-     "path": "crates/grapt-product/src/dogfood/continuation/admission.rs",
+     "path": "crates/grapt-product/src/continuation/admission.rs",
      "before": "ProviderRequest::AnthropicMessages(request) => request.max_tokens.value(),",
      "after": "ProviderRequest::AnthropicMessages(_) => OUTPUT_RESERVE,"
     }
@@ -148,7 +148,7 @@
    "test": "cq_confirmed_usage_calibrates_admission_so_fitting_reads_are_not_compacted",
    "edits": [
     {
-     "path": "crates/grapt-product/src/dogfood/continuation/admission.rs",
+     "path": "crates/grapt-product/src/continuation/admission.rs",
      "before": ".map_or(Ok(suffix), |calibration| calibration.charge(suffix))?;",
      "after": ".map_or(Ok(suffix), |_| Ok(suffix))?;"
     }
@@ -166,7 +166,7 @@
    "test": "cq_confirmed_usage_calibrates_admission_so_fitting_reads_are_not_compacted",
    "edits": [
     {
-     "path": "crates/grapt-product/src/dogfood/continuation/admission.rs",
+     "path": "crates/grapt-product/src/continuation/admission.rs",
      "before": "            calibration: sessions.get(&session),\n",
      "after": "            calibration: None,\n"
     }
@@ -184,7 +184,7 @@
    "test": "cq_repository_task_keeps_user_words_and_effects_across_compactions_and_restart",
    "edits": [
     {
-     "path": "crates/grapt-product/src/dogfood/continuation/retained_facts.rs",
+     "path": "crates/grapt-product/src/continuation/retained_facts.rs",
      "before": "    user_inputs(inbox, session, current, until, &mut facts)?;\n",
      "after": ""
     }
@@ -202,7 +202,7 @@
    "test": "cq_repository_task_keeps_user_words_and_effects_across_compactions_and_restart",
    "edits": [
     {
-     "path": "crates/grapt-product/src/dogfood/continuation/retained_facts.rs",
+     "path": "crates/grapt-product/src/continuation/retained_facts.rs",
      "before": "    tool_ledger(inbox.store(), artifacts, session, until, &mut facts)?;\n",
      "after": ""
     }
@@ -220,7 +220,7 @@
    "test": "cq_identical_reread_after_compaction_stops_as_no_progress",
    "edits": [
     {
-     "path": "crates/grapt-product/src/dogfood/continuation/compaction.rs",
+     "path": "crates/grapt-product/src/continuation/compaction.rs",
      "before": "        if context.trigger != CompactionTrigger::UserRequested {",
      "after": "        if false && context.trigger != CompactionTrigger::UserRequested {"
     }
@@ -237,7 +237,7 @@
    "test": "an_interrupt_after_publication_does_not_disown_the_published_descriptor",
    "edits": [
     {
-     "path": "crates/grapt-product/src/dogfood/continuation/compaction.rs",
+     "path": "crates/grapt-product/src/continuation/compaction.rs",
      "before": "        (Err(_), Some(by)) => Err(by),",
      "after": "        (Err(_), Some(_)) => Ok(Ok(())),"
     }

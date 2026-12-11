@@ -2,7 +2,7 @@
 use super::LiveActiveExecutions;
 use grapt_api::DogfoodEventHub;
 use std::sync::Arc;
-pub(crate) fn install_hydration(
+pub(in crate::dogfood) fn install_hydration(
     active: Arc<LiveActiveExecutions>,
     status: Arc<super::SessionStatusEmitter>,
     continuity: Arc<crate::dogfood::continuity_attention::ContinuityAttention>,
@@ -11,7 +11,7 @@ pub(crate) fn install_hydration(
     install_status_hydration(active, status, Some(continuity), hub);
 }
 
-pub(crate) fn install_volatile_hydration(
+pub(in crate::dogfood) fn install_volatile_hydration(
     active: Arc<LiveActiveExecutions>,
     status: Arc<super::SessionStatusEmitter>,
     hub: &DogfoodEventHub,

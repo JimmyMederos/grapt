@@ -12,7 +12,7 @@ pub(crate) mod snapshot;
 #[cfg(test)]
 mod tests;
 
-use crate::dogfood::catalog_config::{CatalogEnvironment, CatalogSources};
+use crate::catalog_config::{CatalogEnvironment, CatalogSources};
 use grapt_plugin::claude::{Manifest, Marketplace, Name, PluginId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -92,13 +92,13 @@ pub(crate) fn loaded(sources: &CatalogSources) -> Result<Vec<Loaded>, CatalogErr
         let Some(value) = document.value.get("claudePlugins") else {
             continue;
         };
-        if !crate::dogfood::catalog_config::user_owned(document.origin) {
+        if !crate::catalog_config::user_owned(document.origin) {
             return Err(CatalogError::InstallOrigin(document.refusal(
                 "Claude plugin installs require user-owned configuration",
             )));
         }
         for (key, record) in registry(Some(
-            &crate::dogfood::catalog_config::config_json(value.value())
+            &crate::catalog_config::config_json(value.value())
                 .map_err(CatalogError::Configuration)?,
         ))?
         .installed
@@ -146,8 +146,7 @@ pub(crate) fn loaded(sources: &CatalogSources) -> Result<Vec<Loaded>, CatalogErr
 }
 fn read_market(root: &Path) -> Result<(Marketplace, String), CatalogError> {
     let relative = Path::new(".claude-plugin/marketplace.json");
-    let opened =
-        crate::dogfood::source_file::open_contained(root, relative).map_err(SnapshotError::Io)?;
+    let opened = crate::source_file::open_contained(root, relative).map_err(SnapshotError::Io)?;
     let metadata = opened.file.metadata().map_err(SnapshotError::Io)?;
     snapshot::unlinked(&metadata)?;
     if !metadata.is_file() || !opened.inside(root).map_err(SnapshotError::Io)? {

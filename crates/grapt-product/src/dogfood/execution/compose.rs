@@ -326,9 +326,8 @@ impl Owners<'_> {
                 clock,
             )),
             published: PublishedSnapshots::default(),
-            calibrations: crate::dogfood::continuation::admission::SessionCalibrations::default(),
-            compaction_recovery:
-                crate::dogfood::continuation::compaction_recovery::Registry::default(),
+            calibrations: crate::continuation::admission::SessionCalibrations::default(),
+            compaction_recovery: crate::continuation::compaction_recovery::Registry::default(),
             locations: crate::dogfood::locations::SessionLocations::default(),
             mcp,
             plugins,

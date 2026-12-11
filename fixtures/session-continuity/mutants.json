@@ -7,7 +7,7 @@
       "law": "J01: an interrupt that arrives after a compaction descriptor is published cannot disown the durable compaction.",
       "edits": [
         {
-          "path": "crates/grapt-product/src/dogfood/continuation/compaction.rs",
+          "path": "crates/grapt-product/src/continuation/compaction.rs",
           "before": "        (Ok(()), _) => Ok(Ok(())),\n        (Err(_), Some(by)) => Err(by),",
           "after": "        (_, Some(by)) => Err(by),\n        (Ok(()), None) => Ok(Ok(())),"
         }
@@ -24,7 +24,7 @@
         "-j",
         "2",
         "--",
-        "dogfood::continuation::compaction::settle_tests::an_interrupt_after_publication_does_not_disown_the_published_descriptor",
+        "continuation::compaction::settle_tests::an_interrupt_after_publication_does_not_disown_the_published_descriptor",
         "--exact",
         "--nocapture"
       ],
@@ -37,12 +37,12 @@
       "law": "J01: every request rebuilt after compaction re-reads the applicable current instructions.",
       "edits": [
         {
-          "path": "crates/grapt-product/src/dogfood/instructions.rs",
+          "path": "crates/grapt-product/src/instructions.rs",
           "before": "        let event: EventId = format!(\"evt_{}\", self.ids.mint().as_str())\n            .parse()\n            .map_err(|error| format!(\"instruction event identity: {error}\"))?;",
           "after": "        let stale = InstructionService::current(inbox.store(), &self.session)\n            .ok()\n            .flatten()\n            .is_some();\n        let event: EventId = format!(\"evt_{}\", self.ids.mint().as_str())\n            .parse()\n            .map_err(|error| format!(\"instruction event identity: {error}\"))?;"
         },
         {
-          "path": "crates/grapt-product/src/dogfood/instructions.rs",
+          "path": "crates/grapt-product/src/instructions.rs",
           "before": "                    ambient.source,\n",
           "after": "                    if stale {\n                        SourceObservation::Unavailable {\n                            key: key(\"core/instructions\")?,\n                        }\n                    } else {\n                        ambient.source\n                    },\n"
         }
@@ -110,7 +110,7 @@
       "law": "J01: a committed compaction is announced live after its durable commit.",
       "edits": [
         {
-          "path": "crates/grapt-product/src/dogfood/continuation/compaction.rs",
+          "path": "crates/grapt-product/src/continuation/compaction.rs",
           "before": "                if self.hub.publish(&notice).is_err() {",
           "after": "                if true {"
         }

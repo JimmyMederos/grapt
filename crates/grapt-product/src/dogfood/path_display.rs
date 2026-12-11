@@ -4,7 +4,7 @@
 //! persisted tool results stay intact.
 use std::borrow::Cow;
 
-pub(super) fn failure_text(text: &str) -> Cow<'_, str> {
+pub(crate) fn failure_text(text: &str) -> Cow<'_, str> {
     if !text.contains(r"\\?\") {
         return Cow::Borrowed(text);
     }

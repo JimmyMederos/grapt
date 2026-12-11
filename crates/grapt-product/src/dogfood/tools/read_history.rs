@@ -32,7 +32,7 @@ impl ToolArguments for Arguments {
 }
 
 #[derive(Debug, Clone)]
-pub(in crate::dogfood) enum Request {
+pub(crate) enum Request {
     List { cursor: Option<String> },
     Message { id: MessageId, offset: usize },
 }
@@ -94,7 +94,7 @@ pub(super) fn run(
     read(&app, session, request)
 }
 
-pub(in crate::dogfood) fn read(
+pub(crate) fn read(
     app: &crate::dogfood::ServerApplication,
     session: &SessionId,
     request: Request,
@@ -156,7 +156,7 @@ fn respond(
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(in crate::dogfood) enum ReadHistoryError {
+pub(crate) enum ReadHistoryError {
     #[error("read_history message and cursor are mutually exclusive")]
     MessageAndCursor,
     #[error("invalid history message identity")]

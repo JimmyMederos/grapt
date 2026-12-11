@@ -2,7 +2,7 @@
 use std::path::Path;
 
 /// A filesystem alias cannot stand in for a literal authority path.
-pub(super) fn linked(metadata: &std::fs::Metadata) -> bool {
+pub(crate) fn linked(metadata: &std::fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -16,7 +16,7 @@ pub(super) fn linked(metadata: &std::fs::Metadata) -> bool {
 
 /// Resolve absent authority files against their nearest readable ancestor as
 /// well: creating an absent launch config must not raise trust unseen.
-pub(super) fn resolve(path: &Path) -> Result<String, String> {
+pub(crate) fn resolve(path: &Path) -> Result<String, String> {
     let mut current = if path.is_absolute() {
         path.to_path_buf()
     } else {
@@ -104,7 +104,7 @@ pub(super) fn relative_checked<'a>(
 
 /// The native regression measures a real short basename, without changing volume policy.
 #[cfg(all(windows, test))]
-pub(super) fn short_alias(target: &Path) -> Result<Option<std::path::PathBuf>, String> {
+pub(crate) fn short_alias(target: &Path) -> Result<Option<std::path::PathBuf>, String> {
     let text = target.to_str().ok_or("short-name target is not UTF-8")?;
     let ordinary = text.strip_prefix(r"\\?\").unwrap_or(text);
     let command = format!("for %I in (\"{ordinary}\") do @echo %~sI");

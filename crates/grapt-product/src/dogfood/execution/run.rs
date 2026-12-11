@@ -587,9 +587,9 @@ impl LiveExecutor {
         location: &crate::dogfood::locations::ResolvedLocation,
         agent: &str,
         session: &SessionId,
-    ) -> Result<crate::dogfood::instructions::InstructionRoots, ExecutionRefusal> {
+    ) -> Result<crate::instructions::InstructionRoots, ExecutionRefusal> {
         let gateway = self.location.access.gateway();
-        crate::dogfood::instructions::InstructionRoots::discover_for_session(
+        crate::instructions::InstructionRoots::discover_for_session(
             location,
             &self.plugins,
             agent,

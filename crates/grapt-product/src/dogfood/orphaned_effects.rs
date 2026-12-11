@@ -5,9 +5,9 @@ use grapt_types::{SessionId, ToolCallId};
 
 /// What a Session blocked by an orphaned nested start tells its user: the run
 /// that was lost, and the way out.
-pub(in crate::dogfood) const ORPHANED_REFUSAL: &str = "an earlier tool run was lost before its result was recorded; run /reconcile to record it as unknown and continue";
+pub(crate) const ORPHANED_REFUSAL: &str = "an earlier tool run was lost before its result was recorded; run /reconcile to record it as unknown and continue";
 
-pub(in crate::dogfood) fn require_resolved_effects(
+pub(crate) fn require_resolved_effects(
     store: &EventStore,
     session: &SessionId,
 ) -> Result<(), String> {
@@ -20,7 +20,7 @@ pub(in crate::dogfood) fn require_resolved_effects(
 
 /// Why a Session's lost tool runs could not be listed.
 #[derive(Debug, thiserror::Error)]
-pub(in crate::dogfood) enum OrphanScan {
+pub(crate) enum OrphanScan {
     /// The history could not be read just now; a later read may succeed.
     #[error("{0}")]
     Unreadable(#[source] rusqlite::Error),
@@ -39,7 +39,7 @@ impl From<OrphanScan> for String {
 /// Nested starts with no terminal, oldest first: what process loss left
 /// running. An unknown outcome is a terminal; it settles admission, not the
 /// effect, so the model sees its notice and undo keeps its own preconditions.
-pub(in crate::dogfood) fn orphaned_nested(
+pub(crate) fn orphaned_nested(
     store: &EventStore,
     session: &SessionId,
 ) -> Result<Vec<(grapt_types::PhysicalAttemptId, ToolCallId)>, OrphanScan> {

@@ -77,9 +77,6 @@
       "clippy::too_many_arguments": 2,
       "missing_debug_implementations": 1
     },
-    "crates/grapt-product/src/dogfood/continuation/compaction.rs": {
-      "clippy::too_many_arguments": 1
-    },
     "crates/grapt-product/src/dogfood/execution.rs": {
       "missing_debug_implementations": 1
     },

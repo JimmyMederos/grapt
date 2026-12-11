@@ -12,12 +12,12 @@
 //! reaches exactly that skill's directory and nothing beside it.
 
 use super::*;
-use crate::dogfood::source_file::open_contained;
+use crate::source_file::open_contained;
 #[cfg(all(test, unix))]
-use crate::dogfood::source_file::NONBLOCK;
+use crate::source_file::NONBLOCK;
 mod discovery;
 mod recovery;
-pub(in crate::dogfood) use recovery::public_detail as public_missing_detail;
+pub(crate) use recovery::public_detail as public_missing_detail;
 
 pub(super) const SKILL_TOOL: &str = "skill";
 pub(super) const SKILL_DESCRIPTION: &str = "Skills: query searches; {} lists eight/page, cursor continues. Exact id loads instructions; arguments fills plugin skill placeholders; file loads a relative resource. Discovery forbids id/file; unused=null.";
@@ -126,7 +126,7 @@ pub(super) async fn run(
             arguments,
         } => run_skill(plugins, root, &id, file.as_deref(), &arguments).await,
         Request::Discover { query, cursor } => {
-            let catalog = super::super::catalogs::current_skills(plugins, root).await?;
+            let catalog = crate::catalogs::current_skills(plugins, root).await?;
             discovery::page_with_warnings(
                 &catalog.entries,
                 query.as_deref(),
@@ -255,7 +255,7 @@ pub(super) async fn run_skill(
     arguments: &str,
 ) -> Result<Vec<u8>, String> {
     let unable = |reason: &str| format!("Unable to load skill {id}: {reason}");
-    let catalog = super::super::catalogs::current_skills(plugins, root)
+    let catalog = crate::catalogs::current_skills(plugins, root)
         .await
         .map_err(|error| unable(&error))?;
     let skills = &catalog.entries;

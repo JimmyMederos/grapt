@@ -7,7 +7,7 @@ const SUGGESTIONS: usize = 3;
 const ID_CHARS: usize = 96;
 
 pub(super) fn missing(skills: &[Value], requested: &str) -> String {
-    let mut ids: Vec<_> = crate::dogfood::catalogs::offered(skills)
+    let mut ids: Vec<_> = crate::catalogs::offered(skills)
         .into_iter()
         .map(|skill| skill.id)
         .filter(|id| valid_id(id))
@@ -29,7 +29,7 @@ pub(super) fn missing(skills: &[Value], requested: &str) -> String {
     )
 }
 
-pub(in crate::dogfood) fn public_detail(detail: &str) -> Option<&str> {
+pub(crate) fn public_detail(detail: &str) -> Option<&str> {
     let ids = detail.strip_prefix(PREFIX)?.strip_suffix(NEXT)?;
     (ids == "(none)" || (ids.split(", ").count() <= SUGGESTIONS && ids.split(", ").all(valid_id)))
         .then_some(detail)

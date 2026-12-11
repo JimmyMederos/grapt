@@ -1,7 +1,7 @@
 //! Shape a prepared coding input into the request its protocol family sends.
 use super::*;
 
-use crate::dogfood::continuation::admission::OUTPUT_RESERVE;
+use crate::continuation::admission::OUTPUT_RESERVE;
 
 /// A fully prepared input and the choices its wire request carries.
 pub(super) struct Shaped<'a> {
@@ -9,7 +9,7 @@ pub(super) struct Shaped<'a> {
     pub(super) input: Vec<grapt_provider::CodexInputItem>,
     pub(super) tools: Vec<grapt_provider::ToolDefinition>,
     pub(super) web_search: Option<grapt_provider::WebSearchSpec>,
-    pub(super) instructions: Option<&'a crate::dogfood::instructions::PreparedInstructions>,
+    pub(super) instructions: Option<&'a crate::instructions::PreparedInstructions>,
     pub(super) epochs: bool,
 }
 
@@ -145,7 +145,7 @@ impl ProductPlan {
         model: grapt_types::ModelRef,
         messages: Vec<grapt_provider::CodexInputItem>,
         tools: Vec<grapt_provider::ToolDefinition>,
-        instructions: Option<&crate::dogfood::instructions::PreparedInstructions>,
+        instructions: Option<&crate::instructions::PreparedInstructions>,
         epochs: bool,
     ) -> Result<grapt_provider::AnthropicMessagesRequest, PlanRefusal> {
         let max_tokens = self.targets.anthropic_max_tokens().map_err(refusal)?;
