@@ -2335,7 +2335,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/session_status/active.rs",
-   "line": 407,
+   "line": 395,
    "function": "lock_preparing",
    "guard": "self.preparing",
    "kind": "std-lock",
@@ -2352,7 +2352,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/session_status/active.rs",
-   "line": 414,
+   "line": 402,
    "function": "lock",
    "guard": "self.sessions",
    "kind": "std-lock",

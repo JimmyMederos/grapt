@@ -1231,6 +1231,7 @@ mod tests {
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         use std::sync::Arc;
         use std::time::Duration;
+        use tokio::time::Instant;
 
         let slots = Arc::new(WakeSlots::default());
         let first: SessionId = "ses_cancel_waiters_lock_a".parse()?;
@@ -1238,38 +1239,49 @@ mod tests {
         let reservation = slots.reserve(&first)?;
         let cancellation = reservation.cancellation();
         let read_guard = cancellation.borrow();
-        let (started_tx, started_rx) = std::sync::mpsc::channel();
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         let slots_for_cancel = Arc::clone(&slots);
         let first_for_cancel = first.clone();
         let canceller = std::thread::spawn(move || {
-            let _ = started_tx.send(());
             slots_for_cancel.cancel_waiters(&first_for_cancel);
             let _ = done_tx.send(());
         });
-        started_rx.recv_timeout(Duration::from_secs(1))?;
-        // Wait briefly so cancel_waiters blocks on the held watch read guard;
-        // catalog and Slot::state must remain unblocked for other sessions and drops.
-        std::thread::sleep(Duration::from_millis(25));
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while Arc::strong_count(&reservation._cancel) < 2 {
+            assert!(
+                Instant::now() < deadline,
+                "cancel_waiters did not upgrade waiter sender within 1s"
+            );
+            std::thread::yield_now();
+        }
         let (probe_tx, probe_rx) = std::sync::mpsc::channel();
         let slots_for_probe = Arc::clone(&slots);
-        std::thread::spawn(move || {
+        let prober = std::thread::spawn(move || {
             let _ = probe_tx.send(slots_for_probe.reserve(&other).is_ok());
         });
         assert!(
-            probe_rx.recv_timeout(Duration::from_secs(1))?,
+            probe_rx
+                .recv_timeout(Duration::from_secs(1))
+                .is_ok_and(|ok| ok),
             "cancel_waiters held the global WakeSlots catalog lock while blocked on watch write"
         );
-        // Dropping `reservation` takes Slot::state; must not deadlock while watch read is held.
         let (drop_tx, drop_rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
+        let dropper = std::thread::spawn(move || {
             drop(reservation);
             let _ = drop_tx.send(());
         });
-        drop_rx.recv_timeout(Duration::from_secs(1))?;
+        assert!(
+            drop_rx.recv_timeout(Duration::from_secs(1)).is_ok(),
+            "cancel_waiters held Slot::state while blocked on watch write"
+        );
         drop(read_guard);
-        done_rx.recv_timeout(Duration::from_secs(1))?;
+        assert!(
+            done_rx.recv_timeout(Duration::from_secs(1)).is_ok(),
+            "cancel_waiters did not complete after watch read guard dropped"
+        );
         assert!(*cancellation.borrow());
+        prober.join().map_err(|_| "prober thread panicked")?;
+        dropper.join().map_err(|_| "dropper thread panicked")?;
         canceller.join().map_err(|_| "canceller thread panicked")?;
         Ok(())
     }
