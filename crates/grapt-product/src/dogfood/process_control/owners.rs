@@ -10,8 +10,8 @@ use tokio::sync::{oneshot, watch};
 use super::control::{lock, CleanupResult, ShellCleanup, ShellCleanupError, ShellControl};
 use tokio::task::JoinHandle;
 
-pub(in crate::dogfood) const GLOBAL_RESOURCES: usize = 64;
-pub(in crate::dogfood) const SESSION_RESOURCES: usize = 8;
+pub(crate) const GLOBAL_RESOURCES: usize = 64;
+pub(crate) const SESSION_RESOURCES: usize = 8;
 
 // Reap/census (4s), sandbox settlement (4s), output drain (2s), scheduling slack.
 const SHELL_STOP_BOUND: Duration = Duration::from_secs(12);
@@ -33,7 +33,7 @@ struct Registered {
 }
 
 #[derive(Default)]
-pub(in crate::dogfood) struct ShellOwners {
+pub(crate) struct ShellOwners {
     registered: Mutex<Registered>,
 }
 
@@ -46,7 +46,7 @@ impl std::fmt::Debug for ShellOwners {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(in crate::dogfood) enum ShellRunError<E> {
+pub(crate) enum ShellRunError<E> {
     #[error(
         "command resource limit reached; stop an existing command before retrying; no command ran"
     )]
@@ -72,7 +72,7 @@ pub(in crate::dogfood) enum ShellRunError<E> {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(in crate::dogfood) enum OwnerFailure {
+pub(crate) enum OwnerFailure {
     #[error("command owner ended without a cleanup receipt; cleanup is unconfirmed")]
     NoReceipt(#[source] watch::error::RecvError),
     #[error("command cleanup did not settle within the stop bound")]
@@ -87,7 +87,7 @@ pub(in crate::dogfood) enum OwnerFailure {
 
 #[derive(Debug, thiserror::Error)]
 #[error("one-shot command cleanup incomplete: {first}{}", additional_failures(.rest))]
-pub(in crate::dogfood) struct ShellStopError {
+pub(crate) struct ShellStopError {
     #[source]
     first: OwnerFailure,
     rest: Vec<OwnerFailure>,
@@ -170,7 +170,7 @@ impl Drop for Caller {
 }
 
 impl ShellOwners {
-    pub(in crate::dogfood) fn cancel_session(&self, session: &SessionId) {
+    pub(crate) fn cancel_session(&self, session: &SessionId) {
         for ((owner_session, _), owner) in &lock(&self.registered).entries {
             if owner_session == session {
                 owner.cancel(InterruptionSource::ManagedShutdown);
@@ -178,7 +178,7 @@ impl ShellOwners {
         }
     }
 
-    pub(in crate::dogfood) async fn stop(&self, session: &SessionId) -> Result<(), ShellStopError> {
+    pub(crate) async fn stop(&self, session: &SessionId) -> Result<(), ShellStopError> {
         let owners: Vec<_> = lock(&self.registered)
             .entries
             .iter()
@@ -210,7 +210,7 @@ impl ShellOwners {
         Ok(())
     }
 
-    pub(in crate::dogfood) async fn run_helper_owned<T, E, F, Fut>(
+    pub(crate) async fn run_helper_owned<T, E, F, Fut>(
         &self,
         session: SessionId,
         work: F,
@@ -224,7 +224,7 @@ impl ShellOwners {
         self.run(session, None, None, None, work).await
     }
 
-    pub(in crate::dogfood) async fn run_helper_cancellable<T, E, F, Fut>(
+    pub(crate) async fn run_helper_cancellable<T, E, F, Fut>(
         &self,
         session: SessionId,
         cancellation: ToolCancellation,
@@ -240,7 +240,7 @@ impl ShellOwners {
             .await
     }
 
-    pub(in crate::dogfood) async fn run<T, E, F, Fut>(
+    pub(crate) async fn run<T, E, F, Fut>(
         &self,
         session: SessionId,
         call: Option<ToolCallId>,

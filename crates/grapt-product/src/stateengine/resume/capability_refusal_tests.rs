@@ -78,17 +78,15 @@ async fn refused_refresh(
         .lock()
         .map_err(|_| "custody")?
         .put(session.clone(), "SCC_CAPABILITY")?;
-    let registry = Arc::new(crate::dogfood::mcp::registry(Arc::new(
-        grapt_store::SystemClock,
-    ))?);
+    let registry = Arc::new(crate::mcp::registry(Arc::new(grapt_store::SystemClock))?);
     let (client, peer) = tokio::io::duplex(8192);
     let peer = tokio::spawn(refuse(peer, wire, code));
     let directory = "/capability-fixture";
-    let declaration = crate::dogfood::mcp::Declaration::Local {
+    let declaration = crate::mcp::Declaration::Local {
         command: vec!["fixture".into()],
         cwd: directory.into(),
         environment: BTreeMap::new(),
-        timeouts: crate::dogfood::mcp::McpTimeouts::default(),
+        timeouts: crate::mcp::McpTimeouts::default(),
     };
     registry
         .install_live_for_test(
@@ -103,7 +101,7 @@ async fn refused_refresh(
     let published = Arc::new(
         registry
             .with_status(directory, &declarations, |entries| {
-                crate::dogfood::mcp::tool_definitions(entries, &[])
+                crate::mcp::tool_definitions(entries, &[])
             })
             .await,
     );

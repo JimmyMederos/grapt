@@ -172,10 +172,10 @@ impl ProjectToolExecutor {
 }
 
 pub(super) async fn run(
-    producer: super::super::elicitation::FormProducer,
+    producer: crate::mcp::elicitation::FormProducer,
     owner: Owner,
     args: Arguments,
-    hooks: Option<&super::super::hooks::HookRuntime>,
+    hooks: Option<&crate::hooks::HookRuntime>,
     call: &ToolCallId,
 ) -> Result<Vec<u8>, QuestionError> {
     let Owner {
@@ -242,7 +242,7 @@ pub(super) async fn run(
 }
 
 struct LiveQuestion {
-    producer: super::super::elicitation::FormProducer,
+    producer: crate::mcp::elicitation::FormProducer,
     session: SessionId,
     id: FormId,
     pending: bool,
@@ -254,7 +254,7 @@ impl LiveQuestion {
             .map_err(QuestionError::EventId)
     }
     fn create(
-        producer: super::super::elicitation::FormProducer,
+        producer: crate::mcp::elicitation::FormProducer,
         session: &SessionId,
         args: &Arguments,
         call: &ToolCallId,
@@ -478,7 +478,7 @@ mod reader_tests {
             root.path().to_str().ok_or("fixture path")?.to_owned(),
             "question fixture",
         )?)?;
-        let producer = crate::dogfood::elicitation::FormProducer {
+        let producer = crate::mcp::elicitation::FormProducer {
             gateway: app.inbox_gateway(),
             hub: Arc::clone(&app.hub),
             ids: Arc::clone(&app.ids),

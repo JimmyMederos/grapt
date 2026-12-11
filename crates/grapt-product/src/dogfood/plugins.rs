@@ -1,14 +1,12 @@
 //! Composition boundary for authority-bound external plugin generations.
 
-mod authority;
-mod callback_chain;
 mod command;
 mod generate;
 mod host;
 mod integration;
 mod materialize;
 mod websearch;
-pub(crate) use callback_chain::{CallbackCheckError, OnCallbackFailure};
+pub(crate) use crate::plugins::callback_chain::{CallbackCheckError, OnCallbackFailure};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -27,12 +25,12 @@ use serde_json::{json, Value};
 use grapt_api::wire::ApplicationPort as _;
 
 use super::catalog_config::{CatalogEnvironment, CatalogSources};
-use super::mcp::{PublishedTools, WithheldTool};
 use super::{
     catalogs, model_inventory, selection, DeterministicAuthorities, ServerApplication,
     SessionPorts, SessionSeed,
 };
-pub(crate) use authority::{PluginCallScope, SESSION_CALL_OPERATIONS};
+use crate::mcp::{PublishedTools, WithheldTool};
+pub(crate) use crate::plugins::authority::{PluginCallScope, SESSION_CALL_OPERATIONS};
 use host::ProductPluginHost;
 use materialize::{materialize_commands, materialize_integrations, materialize_websearch, runtime};
 
@@ -700,7 +698,7 @@ impl PluginRuntime {
             return Ok(None);
         }
         let supervisor = self.supervisor()?;
-        Ok(callback_chain::run(
+        Ok(crate::plugins::callback_chain::run(
             callbacks,
             (domain, name),
             value,
@@ -763,7 +761,7 @@ pub(crate) enum PluginRuntimeError {
     #[error("{0}")]
     BridgeRuntime(#[from] materialize::BridgeRuntimeError),
     #[error("{0}")]
-    Callback(#[from] callback_chain::CallbackError),
+    Callback(#[from] crate::plugins::callback_chain::CallbackError),
     #[error("plugin provenance: {0}")]
     Provenance(#[source] serde_json::Error),
     #[error("plugin tool schema: {0}")]
@@ -781,7 +779,7 @@ pub(crate) enum PluginRuntimeError {
     #[error("{0}")]
     Configuration(String),
     #[error("{0}")]
-    CommandCatalog(#[source] super::claude_plugins::CatalogError),
+    CommandCatalog(#[source] crate::plugins::claude::CatalogError),
     #[error("provider inventory is malformed")]
     ProviderInventory,
     #[error("model inventory is malformed")]

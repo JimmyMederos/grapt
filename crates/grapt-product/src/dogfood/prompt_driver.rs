@@ -50,7 +50,7 @@ pub(crate) enum PromptDriverError {
     #[error("{0}")]
     LanguageServers(#[source] super::tools::LanguageServerShutdownError),
     #[error("{0}")]
-    SessionEnd(#[source] super::hooks::session_end::SessionEndError),
+    SessionEnd(#[source] crate::hooks::session_end::SessionEndError),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -70,7 +70,7 @@ struct Job {
 }
 
 #[derive(Clone)]
-pub(super) struct PromptMailbox {
+pub(crate) struct PromptMailbox {
     sender: mpsc::Sender<Job>,
     capacity: Arc<Semaphore>,
     controls: Arc<Semaphore>,
@@ -87,8 +87,8 @@ pub(super) struct Reservation {
 pub(crate) struct PromptDriver {
     shutdown_notice: Option<Shutdown>,
     skills: Option<Arc<super::skills_watch::Drive>>,
-    session_ends: Option<Arc<super::hooks::session_end::SessionEnds>>,
-    mcp: Option<Arc<super::mcp::McpRegistry>>,
+    session_ends: Option<Arc<crate::hooks::session_end::SessionEnds>>,
+    mcp: Option<Arc<crate::mcp::McpRegistry>>,
     terminals: Option<Arc<super::tools::TerminalRegistry>>,
     /// The writer that builds the mailbox scan indexes once, after readiness.
     scan_indexes: Option<Box<grapt_session::inbox::InboxGateway>>,
@@ -123,7 +123,7 @@ fn build_scan_indexes(gateway: &grapt_session::inbox::InboxGateway) {
 }
 
 impl PromptMailbox {
-    pub(super) fn new() -> (Self, PromptDriver) {
+    pub(crate) fn new() -> (Self, PromptDriver) {
         let (sender, receiver) =
             mpsc::channel(2 * crate::dogfood::wake_custody::MAX_ACTIVE_EXECUTIONS);
         let capacity = Arc::new(Semaphore::new(
@@ -265,7 +265,7 @@ impl PromptDriver {
         self.terminals = Some(terminals);
     }
 
-    pub(super) fn attach_mcp(&mut self, mcp: Arc<super::mcp::McpRegistry>) {
+    pub(super) fn attach_mcp(&mut self, mcp: Arc<crate::mcp::McpRegistry>) {
         self.mcp = Some(mcp);
     }
     pub(super) fn attach_scan_indexes(&mut self, gateway: grapt_session::inbox::InboxGateway) {
@@ -302,9 +302,9 @@ impl PromptDriver {
     pub(super) fn attach_shutdown_notice(&mut self, notice: Shutdown) {
         self.shutdown_notice = Some(notice);
     }
-    pub(super) fn attach_session_ends(
+    pub(crate) fn attach_session_ends(
         &mut self,
-        ends: Arc<super::hooks::session_end::SessionEnds>,
+        ends: Arc<crate::hooks::session_end::SessionEnds>,
     ) {
         self.session_ends = Some(ends);
     }

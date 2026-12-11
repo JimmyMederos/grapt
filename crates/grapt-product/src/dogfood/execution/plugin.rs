@@ -110,13 +110,10 @@ impl LiveLocation {
     pub(super) fn load_hooks(
         &self,
         workspace: &Path,
-    ) -> Result<crate::dogfood::hooks::HookRuntime, HookError> {
+    ) -> Result<crate::hooks::HookRuntime, HookError> {
         if self.ephemeral {
-            return crate::dogfood::hooks::HookRuntime::load_ephemeral(
-                workspace,
-                &self.service_root,
-            )
-            .map_err(|error| HookError::Load(error.to_string()));
+            return crate::hooks::HookRuntime::load_ephemeral(workspace, &self.service_root)
+                .map_err(|error| HookError::Load(error.to_string()));
         }
         let credentials: Vec<String> = self
             .provider_snapshot()?
@@ -125,7 +122,7 @@ impl LiveLocation {
             .credential_environment_names()
             .map(str::to_owned)
             .collect();
-        crate::dogfood::hooks::HookRuntime::load(workspace, &self.service_root, &credentials)
+        crate::hooks::HookRuntime::load(workspace, &self.service_root, &credentials)
             .map(|hooks| {
                 hooks
                     .with_process_owner(self.terminals.shell_owners())
@@ -156,9 +153,9 @@ impl LiveExecutor {
         &self,
         root: &Path,
         input: &MessageId,
-    ) -> Result<Arc<crate::dogfood::hooks::HookRuntime>, HookError> {
+    ) -> Result<Arc<crate::hooks::HookRuntime>, HookError> {
         Ok(Arc::new(self.location.load_hooks(root)?.with_notices(
-            super::super::hooks::NoticeContext {
+            crate::hooks::NoticeContext {
                 gateway: self.location.access.gateway(),
                 ids: Arc::clone(&self.ids),
                 clock: Arc::clone(&self.clock),

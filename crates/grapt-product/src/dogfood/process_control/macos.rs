@@ -7,7 +7,7 @@ const MAX_CENSUS_BYTES: usize = 1024 * 1024;
 const MAX_CENSUS_ROWS: usize = 32_768;
 
 #[derive(Debug, thiserror::Error)]
-pub(in crate::dogfood) enum MacCensusError {
+pub(crate) enum MacCensusError {
     #[error("terminal group census exceeds 1 MiB")]
     TooManyBytes,
     #[error("terminal group census is not UTF-8")]
@@ -165,7 +165,7 @@ fn cleanup(
 }
 
 #[cfg(target_os = "macos")]
-pub(in crate::dogfood) fn cancel(group: i32) -> Result<(), MacCensusError> {
+pub(crate) fn cancel(group: i32) -> Result<(), MacCensusError> {
     cleanup(
         group,
         |group| {
@@ -257,7 +257,7 @@ fn census() -> Result<Vec<u8>, MacCensusError> {
 
 /// Observe exit without releasing the leader's identity before the final census.
 #[cfg(target_os = "macos")]
-pub(in crate::dogfood) async fn root_exited(child: &tokio::process::Child) -> std::io::Result<()> {
+pub(crate) async fn root_exited(child: &tokio::process::Child) -> std::io::Result<()> {
     use rustix::process::{waitid, Pid, WaitId, WaitIdOptions};
     let pid = child
         .id()
@@ -288,7 +288,7 @@ pub(in crate::dogfood) async fn root_exited(child: &tokio::process::Child) -> st
 
 /// The caller keeps the owned group leader unreaped until this census completes.
 #[cfg(target_os = "macos")]
-pub(in crate::dogfood) async fn group_running(
+pub(crate) async fn group_running(
     group: u32,
     deadline: tokio::time::Instant,
 ) -> Result<bool, MacCensusError> {

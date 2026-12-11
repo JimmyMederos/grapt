@@ -3,8 +3,8 @@ use crate::dogfood::continuity_packet as packet;
 #[cfg(test)]
 use crate::dogfood::continuity_principal::verify;
 use crate::dogfood::continuity_principal::{bounded_string, Principal};
-use crate::dogfood::mcp::{LaunchIdentity, McpRegistry, PublishedTools};
 use crate::dogfood::session_capability_store::SessionCapabilityStore;
+use crate::mcp::{LaunchIdentity, McpRegistry, PublishedTools};
 use grapt_api::wire::ContinuityAttentionInfo;
 use grapt_provider::{CodexInputItem, InputMessage, MessageRole};
 use grapt_session::inbox::{Inbox, InboxGateway};
@@ -455,30 +455,27 @@ impl ResumeContext {
             .map(|value| Secret::new(value.to_owned()))
             .collect();
         private.push(Secret::new(capability.expose().clone()));
-        let outcome = crate::dogfood::connection_mcp_port::call_continuity(
-            &self.mcp,
-            crate::dogfood::connection_mcp_port::ContinuityMcpCall {
+        let call = crate::mcp::ToolCall {
+            target: crate::mcp::CallTarget {
                 location: &self.location,
                 server: &route.server,
                 tool: &route.tool,
                 approved: &route.launch,
-                call_id: &call,
-                arguments: args,
-                deadline: CONTINUITY_CALL_BUDGET,
-                metadata: Some(json!({"stateengine.session-capability-v1":capability.expose()})),
             },
-        )
-        .await
-        .map_err(|error| {
+            call_id: &call,
+            arguments: args,
+            deadline: CONTINUITY_CALL_BUDGET,
+            attempt: None,
+            metadata: Some(json!({"stateengine.session-capability-v1":capability.expose()})),
+        };
+        let outcome = self.mcp.call_with(call, None).await.map_err(|error| {
             diagnostic::report_call(&self.session, tool, &error, &private);
             match error {
-                crate::dogfood::mcp::McpCallRefusal::TimedOut => E::TimedOut {
+                crate::mcp::McpCallRefusal::TimedOut => E::TimedOut {
                     seconds: CONTINUITY_CALL_BUDGET.as_secs(),
                 },
                 // The native host refuses the capability before the tool.
-                crate::dogfood::mcp::McpCallRefusal::Protocol(detail)
-                    if reply::refused_call(&detail) =>
-                {
+                crate::mcp::McpCallRefusal::Protocol(detail) if reply::refused_call(&detail) => {
                     E::Capability
                 }
                 _ => E::Transport,

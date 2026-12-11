@@ -11,19 +11,17 @@ use yaml_rust2::Yaml;
 
 use super::catalog_config::{config_json, CatalogEnvironment, CatalogSources};
 use super::catalog_markdown;
-use super::claude_plugins::CatalogError;
 use super::legacy_names::{LEGACY_SKILL_AUTOINVOKE, LEGACY_SKILL_SLASH};
 use super::support::{decode, invalid};
 use super::{locations, CatalogProjection};
+use crate::plugins::claude::CatalogError;
 
 #[cfg(test)]
 #[path = "catalog_tests.rs"]
 mod tests;
 
 /// Validate a candidate user configuration before making its prompt sources active.
-pub(in crate::dogfood) fn validate_prompt_catalog(
-    sources: &CatalogSources,
-) -> Result<(), CatalogError> {
+pub(crate) fn validate_prompt_catalog(sources: &CatalogSources) -> Result<(), CatalogError> {
     let _ = commands(sources, &sources.directory.to_string_lossy())?;
     let _ = skills(sources, &sources.directory)?;
     Ok(())
@@ -311,7 +309,7 @@ fn skill_sources_with_installs(
             }
         }
     }
-    let (embedded, installed_roots) = super::claude_plugins::skills(sources)?;
+    let (embedded, installed_roots) = crate::plugins::claude::skills(sources)?;
     values.extend(embedded);
     if values.len() > 512 {
         return Err("skill source census exceeds 512 directories"

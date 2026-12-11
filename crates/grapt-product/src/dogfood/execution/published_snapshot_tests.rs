@@ -12,8 +12,8 @@ fn session(raw: &str) -> SessionId {
     }
 }
 
-fn catalog(name: &str) -> Arc<super::super::mcp::PublishedTools> {
-    Arc::new(super::super::mcp::PublishedTools {
+fn catalog(name: &str) -> Arc<crate::mcp::PublishedTools> {
+    Arc::new(crate::mcp::PublishedTools {
         definitions: vec![grapt_provider::ToolDefinition {
             input_format: grapt_provider::ToolInputFormat::Json,
             name: name.to_owned(),
@@ -24,7 +24,7 @@ fn catalog(name: &str) -> Arc<super::super::mcp::PublishedTools> {
     })
 }
 
-fn names(published: &super::super::mcp::PublishedTools) -> Vec<&str> {
+fn names(published: &crate::mcp::PublishedTools) -> Vec<&str> {
     published
         .definitions
         .iter()
@@ -68,7 +68,7 @@ fn a_failed_snapshot_empties_only_its_own_session() {
     snapshots.set(&a, catalog("alpha_tool"));
     // B's configuration could not be read: empty, which is the honest
     // answer for B and must say nothing about A.
-    snapshots.set(&b, Arc::new(super::super::mcp::PublishedTools::default()));
+    snapshots.set(&b, Arc::new(crate::mcp::PublishedTools::default()));
 
     assert_eq!(names(&snapshots.get(&a)), vec!["alpha_tool"]);
     assert!(snapshots.get(&b).definitions.is_empty());

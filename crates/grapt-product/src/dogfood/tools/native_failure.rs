@@ -24,7 +24,7 @@ fn format_protected(
     tool: &str,
     preparation: bool,
     raw: &str,
-    protection: Result<crate::dogfood::mcp::stderr_tail::Tail, &'static str>,
+    protection: Result<crate::mcp::stderr_tail::Tail, &'static str>,
 ) -> String {
     if !builtin(tool) {
         return raw.to_owned();
@@ -52,7 +52,7 @@ fn diagnostic(
     tool: &str,
     preparation: bool,
     raw: &str,
-    protection: &Result<crate::dogfood::mcp::stderr_tail::Tail, &'static str>,
+    protection: &Result<crate::mcp::stderr_tail::Tail, &'static str>,
     envelope: Option<serde_json::Value>,
 ) -> String {
     let class = if preparation {
@@ -226,10 +226,8 @@ fn tail(text: &str, bytes: usize) -> &str {
     &text[start..]
 }
 
-fn protection(
-    credentials: &[String],
-) -> Result<crate::dogfood::mcp::stderr_tail::Tail, &'static str> {
-    let mut protection = crate::dogfood::mcp::stderr_tail::Tail::default();
+fn protection(credentials: &[String]) -> Result<crate::mcp::stderr_tail::Tail, &'static str> {
+    let mut protection = crate::mcp::stderr_tail::Tail::default();
     let mut bytes = 0usize;
     for (index, (name, value)) in std::env::vars_os().enumerate() {
         bytes = bytes.saturating_add(name.len()).saturating_add(value.len());
@@ -250,7 +248,7 @@ fn protection(
 }
 
 pub(super) struct Stderr {
-    protection: Result<crate::dogfood::mcp::stderr_tail::Tail, &'static str>,
+    protection: Result<crate::mcp::stderr_tail::Tail, &'static str>,
     observed: usize,
 }
 
@@ -296,16 +294,13 @@ pub(super) fn sanitise(text: &str, private: &[&str]) -> String {
     redact_with(text, &protection, true)
 }
 
-fn redact(
-    text: &str,
-    protection: &Result<crate::dogfood::mcp::stderr_tail::Tail, &'static str>,
-) -> String {
+fn redact(text: &str, protection: &Result<crate::mcp::stderr_tail::Tail, &'static str>) -> String {
     redact_with(text, protection, false)
 }
 
 fn redact_with(
     text: &str,
-    protection: &Result<crate::dogfood::mcp::stderr_tail::Tail, &'static str>,
+    protection: &Result<crate::mcp::stderr_tail::Tail, &'static str>,
     prefix: bool,
 ) -> String {
     let protection = match protection {
@@ -340,7 +335,7 @@ mod tests {
     #[test]
     fn stderr_stream_redacts_before_eviction_and_keeps_the_actual_end() {
         let secret = format!("private-{}-end", "S".repeat(6000));
-        let mut private = crate::dogfood::mcp::stderr_tail::Tail::default();
+        let mut private = crate::mcp::stderr_tail::Tail::default();
         private.protect(&secret);
         let mut stderr = Stderr {
             protection: Ok(private),
@@ -356,7 +351,7 @@ mod tests {
         assert!(!text.contains("SSSS") && !text.contains("private-"));
         assert!(text.len() < 4200);
         let mut labelled = Stderr {
-            protection: Ok(crate::dogfood::mcp::stderr_tail::Tail::default()),
+            protection: Ok(crate::mcp::stderr_tail::Tail::default()),
             observed: 0,
         };
         labelled.push(b"api_key=");
@@ -372,7 +367,7 @@ mod tests {
             tool,
             false,
             raw,
-            Ok(crate::dogfood::mcp::stderr_tail::Tail::default()),
+            Ok(crate::mcp::stderr_tail::Tail::default()),
         )
     }
 

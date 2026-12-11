@@ -163,7 +163,7 @@ pub(super) struct ProductPlan {
     /// What this execution's configured MCP servers publish, snapshotted once
     /// before planning began. Held rather than re-read so every attempt in one
     /// execution offers the model the same catalog.
-    published: Arc<super::mcp::PublishedTools>,
+    published: Arc<crate::mcp::PublishedTools>,
     context: PlanContext,
     text_only: bool,
     initial_step: StepNumber,
@@ -183,7 +183,7 @@ pub(super) struct ProductPlan {
     /// the newest window the read bounds serve; what lies before is omitted.
     window_floor: Option<grapt_types::EventSeq>,
     context_hook: Option<ContextHook>,
-    lifecycle: Option<super::hooks::plan::LifecyclePlan>,
+    lifecycle: Option<crate::hooks::plan::LifecyclePlan>,
     /// The Session's `compaction` config: threshold on/off and headroom.
     compaction: super::compaction_config::CompactionSettings,
     /// This execution's Codex sticky-routing token, shared by its requests.
@@ -343,7 +343,7 @@ impl ProductPlan {
         cache_affinity: impl Into<CacheAffinity>,
         first_target: Option<ResolvedModelTarget>,
         targets: Arc<dyn ProductTargetAuthority>,
-        published: Arc<super::mcp::PublishedTools>,
+        published: Arc<crate::mcp::PublishedTools>,
         continuation: DurableContinuation,
         initial_step: StepNumber,
     ) -> Self {
@@ -394,7 +394,7 @@ impl ProductPlan {
         prompt_cache_key: PromptCacheKey,
         first_target: ResolvedModelTarget,
         targets: Arc<dyn ProductTargetAuthority>,
-        published: Arc<super::mcp::PublishedTools>,
+        published: Arc<crate::mcp::PublishedTools>,
         context: Vec<grapt_provider::CodexInputItem>,
         initial_step: StepNumber,
     ) -> Self {
@@ -502,10 +502,10 @@ impl ProductPlan {
 
     pub(super) fn with_lifecycle(
         mut self,
-        runtime: Arc<super::hooks::HookRuntime>,
+        runtime: Arc<crate::hooks::HookRuntime>,
         session: grapt_types::SessionId,
     ) -> Self {
-        self.lifecycle = Some(super::hooks::plan::LifecyclePlan::new(runtime, session));
+        self.lifecycle = Some(crate::hooks::plan::LifecyclePlan::new(runtime, session));
         self
     }
 

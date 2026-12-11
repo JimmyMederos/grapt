@@ -3,7 +3,7 @@ use super::Environment;
 use super::EnvironmentError;
 use std::path::{Path, PathBuf};
 
-pub(in crate::dogfood) fn resolve(
+pub(crate) fn resolve(
     program: &str,
     root: &Path,
     environment: &Environment,
@@ -27,7 +27,7 @@ pub(in crate::dogfood) fn resolve(
     resolve_installed(program, root, path, label)
 }
 
-pub(in crate::dogfood) fn resolve_installed(
+pub(crate) fn resolve_installed(
     program: &Path,
     root: &Path,
     path: &std::ffi::OsStr,

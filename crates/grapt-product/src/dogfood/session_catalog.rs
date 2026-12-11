@@ -13,7 +13,7 @@ pub(crate) struct Selection {
     pub location: locations::ResolvedLocation,
     pub sources: CatalogSources,
     pub registry_key: String,
-    pub roots_revision: crate::dogfood::mcp::roots::Revision,
+    pub roots_revision: crate::mcp::roots::Revision,
     pub session: Option<SessionId>,
     revision: Option<u64>,
 }

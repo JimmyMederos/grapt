@@ -92,15 +92,6 @@
     "crates/grapt-product/src/dogfood/followup.rs": {
       "clippy::too_many_arguments": 1
     },
-    "crates/grapt-product/src/dogfood/mcp.rs": {
-      "clippy::too_many_arguments": 1
-    },
-    "crates/grapt-product/src/dogfood/mcp/call.rs": {
-      "clippy::too_many_arguments": 1
-    },
-    "crates/grapt-product/src/dogfood/plugins/authority.rs": {
-      "missing_debug_implementations": 1
-    },
     "crates/grapt-product/src/dogfood/production.rs": {
       "clippy::too_many_arguments": 2
     },

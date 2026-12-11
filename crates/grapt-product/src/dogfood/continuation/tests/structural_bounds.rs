@@ -42,7 +42,7 @@ fn plan_with_window(
             .map_err(|error| error.to_string())?,
         Some(first),
         targets,
-        Arc::new(crate::dogfood::mcp::PublishedTools::default()),
+        Arc::new(crate::mcp::PublishedTools::default()),
         fixture.continuation(fixture.input.clone())?,
         StepNumber::new(1).ok_or("step")?,
     ))
@@ -718,7 +718,7 @@ async fn a_trimmed_retry_past_the_read_bounds_plans_instead_of_compacting() -> R
             .map_err(|error| error.to_string())?,
         Some(first),
         targets,
-        Arc::new(crate::dogfood::mcp::PublishedTools::default()),
+        Arc::new(crate::mcp::PublishedTools::default()),
         fixture
             .continuation(next)?
             .with_compaction_recovery(registry),

@@ -199,7 +199,7 @@ MAX_FRAGMENTS = 40
 # The name the MODEL is shown, which is NOT the name the MCP server publishes.
 #
 # I had these confused, and the product says so plainly:
-# `crates/grapt-product/src/dogfood/mcp/publication.rs` mints the published name
+# `crates/grapt-product/src/mcp/publication.rs` mints the published name
 # as `{namespace(server)}_{tool}` and notes the frozen oracle does the same at
 # `packages/core/src/tool/mcp.ts:20-21` — and that the SAME qualified name is the
 # permission ACTION, so the name a model is shown, the name a user approves and

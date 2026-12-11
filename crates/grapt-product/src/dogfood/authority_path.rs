@@ -55,7 +55,7 @@ pub(super) fn resolve(path: &Path) -> Result<String, String> {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum RelativePathError {
+pub(crate) enum RelativePathError {
     #[error("configured command path is outside the workspace")]
     Outside,
     #[cfg(windows)]

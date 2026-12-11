@@ -282,7 +282,7 @@ impl IntegrationApplicationPort for ConnectionSetup {
                 .map_err(invalid)?
                 .ok_or_else(|| invalid("setup connection metadata is missing"))?;
             let data =
-                crate::dogfood::integration_catalog_port::rows(&records, None).map_err(invalid)?;
+                crate::plugins::integration_catalog::rows(&records, None).map_err(invalid)?;
             decode(serde_json::json!({"location":location.wire(),"data":data})).map_err(invalid)
         })
     }

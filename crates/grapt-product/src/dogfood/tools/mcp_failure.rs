@@ -86,7 +86,7 @@ impl Diagnostic {
 
 pub(super) fn routed(
     detail: &str,
-    route: &crate::dogfood::mcp::McpRoute,
+    route: &crate::mcp::McpRoute,
     private: Option<&[String]>,
 ) -> String {
     let Some((header, raw)) = detail.split_once('\n').filter(|_| nested(detail).is_some()) else {
@@ -99,7 +99,7 @@ pub(super) fn routed(
         .map(String::as_str)
         .collect();
     private.extend(route.launch.arguments.iter().map(String::as_str));
-    use crate::dogfood::mcp::Declaration;
+    use crate::mcp::Declaration;
     match route.launch.declaration.as_ref() {
         Declaration::Local { environment, .. } => {
             private.extend(environment.values().map(String::as_str))

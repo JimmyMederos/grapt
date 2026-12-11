@@ -9,7 +9,7 @@ impl LiveExecutor {
         &self,
         session: &SessionId,
         execution: &ExecutionId,
-    ) -> Result<Option<Arc<crate::dogfood::hooks::HookRuntime>>, HookError> {
+    ) -> Result<Option<Arc<crate::hooks::HookRuntime>>, HookError> {
         if !self.location.access.is_child(session).await? {
             return Ok(None);
         }
@@ -22,10 +22,10 @@ impl LiveExecutor {
         &self,
         session: &SessionId,
         scope: LifecycleHookScope,
-    ) -> Result<Option<crate::dogfood::hooks::HookRuntime>, HookError> {
+    ) -> Result<Option<crate::hooks::HookRuntime>, HookError> {
         let record = self.location.access.record(session).await?;
         let location = Arc::clone(&self.location);
-        let notices = crate::dogfood::hooks::NoticeContext {
+        let notices = crate::hooks::NoticeContext {
             gateway: location.access.gateway(),
             ids: Arc::clone(&self.ids),
             clock: Arc::clone(&self.clock),

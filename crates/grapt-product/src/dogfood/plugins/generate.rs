@@ -6,9 +6,9 @@ use grapt_plugin::{CallAuthority, PluginHostContext};
 use grapt_provider::{CodexInputItem, InputMessage, MessageRole};
 use serde_json::{json, Value};
 
-use super::authority::Authorized;
 use super::ProductPluginHost;
 use crate::dogfood::{execution_types::TransientContext, generation_patch::check_generation_patch};
+use crate::plugins::authority::Authorized;
 
 const MAX_PROMPT_BYTES: usize = 1024 * 1024;
 const MAX_CONTEXT_ITEMS: usize = 512;
@@ -169,7 +169,7 @@ fn generation_context(
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum GenerateError {
     #[error("{0}")]
-    Authority(#[from] super::authority::AuthorityError),
+    Authority(#[from] crate::plugins::authority::AuthorityError),
     #[error("{0}")]
     Runtime(#[from] super::PluginRuntimeError),
     #[error("{0}")]

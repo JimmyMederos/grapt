@@ -89,7 +89,7 @@ pub(super) const PLAN_TOOL: &str = "update_plan";
 pub(super) const EXECUTE_TOOL: &str = "execute";
 
 pub(super) fn composition_definition(
-    published: &super::mcp::PublishedTools,
+    published: &crate::mcp::PublishedTools,
 ) -> Result<Option<ToolDefinition>, String> {
     codemode::definition(published).map_err(|error| error.to_string())
 }
@@ -341,7 +341,7 @@ use target::{EffectTarget, PreparedEffect};
 struct ToolRunOptions {
     machine_output: bool,
     plugin_hooks: bool,
-    hook: super::hooks::HookResult,
+    hook: crate::hooks::HookResult,
     observation: Option<Arc<shadow::Dispatch>>,
     /// A caller's stop signal for the effect; `None` for runs that stop only
     /// when their future is dropped.
@@ -358,7 +358,7 @@ struct ProjectToolExecutor {
     credential_environment: Vec<String>,
     machine_output: bool,
     ephemeral: bool,
-    hooks: Option<Arc<super::hooks::HookRuntime>>,
+    hooks: Option<Arc<crate::hooks::HookRuntime>>,
     checkpoint_root: Option<PathBuf>,
     workers: Arc<codemode::Workers>,
     terminals: Arc<terminal::TerminalRegistry>,
@@ -368,12 +368,12 @@ struct ProjectToolExecutor {
     sandbox_worktree_notices: SandboxWorktreeNotices,
     root: PathBuf,
     target: Mutex<Option<EffectTarget>>,
-    mcp: Arc<super::mcp::McpRegistry>,
+    mcp: Arc<crate::mcp::McpRegistry>,
     plugins: Arc<super::plugins::PluginRuntime>,
     plugin_generation: Option<Arc<grapt_plugin::PluginGeneration>>,
     session_capabilities: Arc<Mutex<super::session_capabilities::SessionCapabilities>>,
     location: String,
-    forms: super::elicitation::FormProducer,
+    forms: crate::mcp::elicitation::FormProducer,
     approvals: grapt_api::ApprovalWatch,
     decision_waits: Arc<super::human_input::Waits>,
     state_feedback: Option<super::session_status::RetryFeedback>,
@@ -419,7 +419,7 @@ pub(super) struct PermissionToolRunner {
     shadow: Arc<shadow::Ledger>,
     approval_location: grapt_types::LocationRef,
     ephemeral: bool,
-    hooks: Option<Arc<super::hooks::HookRuntime>>,
+    hooks: Option<Arc<crate::hooks::HookRuntime>>,
     checkpoint_root: Option<PathBuf>,
     edits: Arc<runner::EditQueue>,
     workers: Arc<codemode::Workers>,
@@ -444,8 +444,8 @@ pub(super) struct PermissionToolRunner {
     /// The catalog this execution planned against, and the registry that holds
     /// the connections it names. Both are needed at execution because a call
     /// must resolve to the SAME route the model was shown.
-    published: Arc<super::mcp::PublishedTools>,
-    mcp: Arc<super::mcp::McpRegistry>,
+    published: Arc<crate::mcp::PublishedTools>,
+    mcp: Arc<crate::mcp::McpRegistry>,
     plugins: Arc<super::plugins::PluginRuntime>,
     plugin_generation: Option<Arc<grapt_plugin::PluginGeneration>>,
     session_capabilities: Arc<Mutex<super::session_capabilities::SessionCapabilities>>,
@@ -702,11 +702,11 @@ fn prepare_effect(
     root: &Path,
     tool: &str,
     input: &BoundedToolInput,
-    routes: &std::collections::BTreeMap<String, super::mcp::McpRoute>,
+    routes: &std::collections::BTreeMap<String, crate::mcp::McpRoute>,
 ) -> Result<PreparedEffect, String> {
-    let published = super::mcp::PublishedTools {
+    let published = crate::mcp::PublishedTools {
         routes: routes.clone(),
-        ..super::mcp::PublishedTools::default()
+        ..crate::mcp::PublishedTools::default()
     };
     prepare_effect_inner(root, tool, input, &published, None, None, &[])
         .map_err(|error| error.to_string())
@@ -716,7 +716,7 @@ fn prepare_effect_with_plugins(
     root: &Path,
     tool: &str,
     input: &BoundedToolInput,
-    published: &super::mcp::PublishedTools,
+    published: &crate::mcp::PublishedTools,
     plugins: &super::plugins::PluginRuntime,
     plugin_generation: Option<&grapt_plugin::PluginGeneration>,
     credential_environment: &[String],
@@ -748,7 +748,7 @@ fn prepare_effect_inner(
     root: &Path,
     tool: &str,
     input: &BoundedToolInput,
-    published: &super::mcp::PublishedTools,
+    published: &crate::mcp::PublishedTools,
     plugins: Option<&super::plugins::PluginRuntime>,
     plugin_generation: Option<&grapt_plugin::PluginGeneration>,
     credential_environment: &[String],
@@ -914,7 +914,7 @@ fn prepare_plugin_effect(
 fn prepare_mcp_effect(
     root: &Path,
     qualified: &str,
-    route: &super::mcp::McpRoute,
+    route: &crate::mcp::McpRoute,
     input: &BoundedToolInput,
 ) -> Result<PreparedEffect, String> {
     let arguments: serde_json::Value = serde_json::from_slice(input.as_bytes())

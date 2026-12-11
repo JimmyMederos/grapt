@@ -5,15 +5,15 @@ use std::time::Duration;
 use crate::tools_local::terminal::STOP_SETTLE_BOUND;
 use grapt_runtime::ToolCancellation;
 
-pub(in crate::dogfood) struct ShellControl {
-    pub(in crate::dogfood) observed_ms: Option<u64>,
-    pub(in crate::dogfood) cancellation: ToolCancellation,
-    pub(in crate::dogfood) cleanup: ShellCleanup,
+pub(crate) struct ShellControl {
+    pub(crate) observed_ms: Option<u64>,
+    pub(crate) cancellation: ToolCancellation,
+    pub(crate) cleanup: ShellCleanup,
 }
 
 #[cfg(target_os = "linux")]
 #[derive(Debug, thiserror::Error)]
-pub(in crate::dogfood) enum SandboxSettleError {
+pub(crate) enum SandboxSettleError {
     #[error("sandbox target cleanup task: {0}")]
     Join(#[source] tokio::task::JoinError),
     #[error("sandbox target cleanup did not finish within the settle bound")]
@@ -24,7 +24,7 @@ pub(in crate::dogfood) enum SandboxSettleError {
 
 #[cfg(target_os = "linux")]
 #[derive(Debug, thiserror::Error)]
-pub(in crate::dogfood) enum LinuxCensusError {
+pub(crate) enum LinuxCensusError {
     #[error("terminal process-group census capacity deadline exceeded")]
     CapacityDeadline(#[source] tokio::time::error::Elapsed),
     #[error("terminal process-group census capacity is unavailable")]
@@ -108,7 +108,7 @@ pub(in crate::dogfood) enum LinuxCensusError {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(in crate::dogfood) enum ShellCleanupError {
+pub(crate) enum ShellCleanupError {
     #[error("shell cleanup has not settled")]
     Unsettled,
     #[error("failed launch group termination failed: {0}")]
@@ -203,11 +203,11 @@ pub(in crate::dogfood) enum ShellCleanupError {
     HelperDescendantTimeout,
 }
 
-pub(in crate::dogfood) type CleanupResult = Result<(), Arc<ShellCleanupError>>;
+pub(crate) type CleanupResult = Result<(), Arc<ShellCleanupError>>;
 
 /// Separate process settlement from the command's success or cancellation.
 #[derive(Clone)]
-pub(in crate::dogfood) struct ShellCleanup(Arc<Mutex<Option<CleanupResult>>>);
+pub(crate) struct ShellCleanup(Arc<Mutex<Option<CleanupResult>>>);
 
 impl Default for ShellCleanup {
     fn default() -> Self {
@@ -216,25 +216,25 @@ impl Default for ShellCleanup {
 }
 
 impl ShellCleanup {
-    pub(in crate::dogfood) fn started(&self) {
+    pub(crate) fn started(&self) {
         *lock(&self.0) = None;
     }
 
-    pub(in crate::dogfood) fn settled(&self, result: CleanupResult) {
+    pub(crate) fn settled(&self, result: CleanupResult) {
         *lock(&self.0) = Some(result);
     }
 
-    pub(in crate::dogfood) fn pending(&self) -> bool {
+    pub(crate) fn pending(&self) -> bool {
         lock(&self.0).is_none()
     }
 
-    pub(in crate::dogfood) fn result(&self) -> CleanupResult {
+    pub(crate) fn result(&self) -> CleanupResult {
         lock(&self.0)
             .clone()
             .unwrap_or_else(|| Err(Arc::new(ShellCleanupError::Unsettled)))
     }
 
-    pub(in crate::dogfood) async fn failed_spawn(
+    pub(crate) async fn failed_spawn(
         &self,
         group: &processkit::ProcessGroup,
         error: &processkit::Error,

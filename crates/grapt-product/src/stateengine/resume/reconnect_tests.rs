@@ -252,9 +252,7 @@ impl Fixture {
             session,
             inbox: crate::dogfood::test_gateway::TestGateway::start(store)?,
             custody: Arc::new(Mutex::new(custody)),
-            registry: Arc::new(crate::dogfood::mcp::registry(Arc::new(
-                grapt_store::SystemClock,
-            ))?),
+            registry: Arc::new(crate::mcp::registry(Arc::new(grapt_store::SystemClock))?),
             calls: Arc::new(Mutex::new(Vec::new())),
             peers: Vec::new(),
         })
@@ -264,11 +262,11 @@ impl Fixture {
         let (client, stream) = tokio::io::duplex(8192);
         self.peers
             .push(tokio::spawn(peer(stream, mode, self.calls.clone())));
-        let declaration = crate::dogfood::mcp::Declaration::Local {
+        let declaration = crate::mcp::Declaration::Local {
             command: vec!["fixture".into()],
             cwd: LOCATION.into(),
             environment: BTreeMap::new(),
-            timeouts: crate::dogfood::mcp::McpTimeouts::default(),
+            timeouts: crate::mcp::McpTimeouts::default(),
         };
         self.registry
             .install_live_for_test(
@@ -283,7 +281,7 @@ impl Fixture {
         let published = self
             .registry
             .with_status(LOCATION, &declarations, |entries| {
-                crate::dogfood::mcp::tool_definitions(entries, &[])
+                crate::mcp::tool_definitions(entries, &[])
             })
             .await;
         ResumeContext::new(

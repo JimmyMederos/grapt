@@ -9,7 +9,7 @@ use serde_json::Value;
 use std::path::Path;
 
 #[cfg(test)]
-pub(super) mod tests;
+pub(crate) mod tests;
 
 pub(super) fn identity<S: grapt_session::inbox::ExposedStore>(
     inbox: &grapt_session::inbox::Inbox<S>,
@@ -256,7 +256,7 @@ pub(super) fn registry_key(
     Ok(key_for_revision(session, directory, revision))
 }
 
-pub(super) fn key_for_revision(
+pub(crate) fn key_for_revision(
     session: &SessionId,
     directory: &str,
     revision: Option<u64>,

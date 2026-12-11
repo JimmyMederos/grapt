@@ -14,9 +14,9 @@ use grapt_plugin::{CallAuthority, PluginGenerationId, PluginHostContext};
 use grapt_types::{ClockAuthority as _, IdAuthority as _, Secret};
 use serde_json::{json, Value};
 
-use super::authority::Authorized;
 use super::{IntegrationMethod, ProductPluginHost};
 use crate::dogfood::ServerApplication;
+use crate::plugins::authority::Authorized;
 
 const MAX_ATTEMPTS: usize = 32;
 const ATTEMPT_LIFETIME_MS: i64 = 10 * 60 * 1_000;
@@ -802,7 +802,7 @@ pub(super) enum CommandOperation {
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum IntegrationError {
     #[error("{0}")]
-    Authority(#[from] super::authority::AuthorityError),
+    Authority(#[from] crate::plugins::authority::AuthorityError),
     #[error("{0}")]
     Application(#[from] super::host::ApplicationUnavailable),
     #[error("{0}")]

@@ -116,7 +116,7 @@ pub(super) async fn approver(
     open_approver(ready(application), query).await
 }
 
-pub(in crate::dogfood) async fn form_approver(
+pub(crate) async fn form_approver(
     hub: &Arc<grapt_api::DogfoodEventHub>,
 ) -> Result<(grapt_api::RunningApiHost, TcpStream), Box<dyn std::error::Error>> {
     open_approver(

@@ -39,7 +39,7 @@ impl Drop for Scratch {
 
 /// No MCP routes: these witnesses cover the built-in tools, whose behaviour
 /// must not change because a configured server exists.
-fn no_routes() -> std::collections::BTreeMap<String, crate::dogfood::mcp::McpRoute> {
+fn no_routes() -> std::collections::BTreeMap<String, crate::mcp::McpRoute> {
     std::collections::BTreeMap::new()
 }
 
@@ -485,7 +485,7 @@ async fn shell_preserves_quoted_program_and_spaced_arguments_after_authorization
     Ok(())
 }
 
-fn mcp_route(server: &str, tool: &str, command: &[&str]) -> crate::dogfood::mcp::McpRoute {
+fn mcp_route(server: &str, tool: &str, command: &[&str]) -> crate::mcp::McpRoute {
     mcp_route_at(server, tool, command, 1)
 }
 
@@ -494,7 +494,7 @@ fn mcp_route_at(
     tool: &str,
     command: &[&str],
     incarnation: u64,
-) -> crate::dogfood::mcp::McpRoute {
+) -> crate::mcp::McpRoute {
     let (program, arguments) = match command.split_first() {
         Some((program, rest)) => (
             (*program).to_owned(),
@@ -502,7 +502,7 @@ fn mcp_route_at(
         ),
         None => (String::new(), Vec::new()),
     };
-    crate::dogfood::mcp::McpRoute {
+    crate::mcp::McpRoute {
         description: None,
         output_schema: None,
         server: server.to_owned(),
@@ -510,12 +510,12 @@ fn mcp_route_at(
             Some(name) => name,
             None => panic!("{tool:?} must be a usable tool name"),
         },
-        launch: crate::dogfood::mcp::LaunchIdentity {
-            declaration: std::sync::Arc::new(crate::dogfood::mcp::Declaration::Local {
+        launch: crate::mcp::LaunchIdentity {
+            declaration: std::sync::Arc::new(crate::mcp::Declaration::Local {
                 command: command.iter().map(|part| (*part).to_owned()).collect(),
                 cwd: "E:/projects/fixture".to_owned(),
                 environment: std::collections::BTreeMap::new(),
-                timeouts: crate::dogfood::mcp::McpTimeouts::default(),
+                timeouts: crate::mcp::McpTimeouts::default(),
             }),
             program,
             cwd: "E:/projects/fixture".to_owned(),
@@ -527,8 +527,8 @@ fn mcp_route_at(
 
 fn routes_with(
     name: &str,
-    route: crate::dogfood::mcp::McpRoute,
-) -> std::collections::BTreeMap<String, crate::dogfood::mcp::McpRoute> {
+    route: crate::mcp::McpRoute,
+) -> std::collections::BTreeMap<String, crate::mcp::McpRoute> {
     let mut routes = std::collections::BTreeMap::new();
     routes.insert(name.to_owned(), route);
     routes

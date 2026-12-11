@@ -11,7 +11,7 @@ use std::ffi::OsString;
 use std::path::Path;
 
 impl Environment {
-    pub(in crate::dogfood) fn for_hooks(
+    pub(crate) fn for_hooks(
         service: &Path,
         workspace: &Path,
         credentials: &[String],
@@ -28,7 +28,7 @@ impl Environment {
         Self::configured_from_sources(parent, documents, credentials, windows, &BTreeMap::new())
     }
 
-    pub(in crate::dogfood) fn for_configured_command(
+    pub(crate) fn for_configured_command(
         service: &Path,
         workspace: &Path,
         credentials: &[String],

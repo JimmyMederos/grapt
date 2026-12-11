@@ -57,8 +57,7 @@ pub(in crate::dogfood) fn parse(
                     .iter()
                     .filter(|native| {
                         *native == &name
-                            || crate::dogfood::hooks::claude_tool_aliases(native)
-                                .contains(&name.as_str())
+                            || crate::hooks::claude_tool_aliases(native).contains(&name.as_str())
                     })
                     .cloned()
                     .collect();

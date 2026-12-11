@@ -7,22 +7,19 @@ use tokio::sync::{oneshot, Semaphore, SemaphorePermit, TryAcquireError};
 use tokio::time::Instant;
 
 use super::control::lock;
-pub(in crate::dogfood) use super::control::LinuxCensusError;
+pub(crate) use super::control::LinuxCensusError;
 
 const MAX_CENSUS_ENTRIES: usize = 65_536;
 const MAX_STAT_BYTES: u64 = 8192;
 static CENSUS_SLOTS: Semaphore = Semaphore::const_new(4);
 
-pub(in crate::dogfood) struct Observation {
+pub(crate) struct Observation {
     result: oneshot::Receiver<Result<bool, LinuxCensusError>>,
     signals: Arc<Mutex<bool>>,
 }
 
 impl Observation {
-    pub(in crate::dogfood) fn poll(
-        &mut self,
-        deadline: Instant,
-    ) -> Result<Option<bool>, LinuxCensusError> {
+    pub(crate) fn poll(&mut self, deadline: Instant) -> Result<Option<bool>, LinuxCensusError> {
         match self.result.try_recv() {
             Ok(result) => result.map(Some),
             Err(oneshot::error::TryRecvError::Empty) => {
@@ -48,10 +45,7 @@ impl Drop for Observation {
 /// job-control groups in that session too. Never include a shared host session.
 /// The caller keeps the leader unreaped until the observation completes or is
 /// dropped; dropping it revokes the worker's signal permission before reaping.
-pub(in crate::dogfood) async fn group_running(
-    group: u32,
-    deadline: Instant,
-) -> Result<bool, LinuxCensusError> {
+pub(crate) async fn group_running(group: u32, deadline: Instant) -> Result<bool, LinuxCensusError> {
     let permit = tokio::time::timeout_at(deadline, CENSUS_SLOTS.acquire())
         .await
         .map_err(LinuxCensusError::CapacityDeadline)?
@@ -65,7 +59,7 @@ pub(in crate::dogfood) async fn group_running(
 
 /// The synchronous terminal control only polls a bounded result channel. It
 /// neither scans procfs under its mutex nor queues blocking tasks without a slot.
-pub(in crate::dogfood) fn start(
+pub(crate) fn start(
     group: u32,
     deadline: Instant,
 ) -> Result<Option<Observation>, LinuxCensusError> {

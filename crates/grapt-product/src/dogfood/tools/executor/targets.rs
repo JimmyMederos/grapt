@@ -413,7 +413,7 @@ impl Dispatch {
 
     async fn mcp(
         &self,
-        route: &crate::dogfood::mcp::McpRoute,
+        route: &crate::mcp::McpRoute,
         arguments: serde_json::Value,
         call: &CallInput,
     ) -> Result<Vec<u8>, mcp_call::EffectFailure> {

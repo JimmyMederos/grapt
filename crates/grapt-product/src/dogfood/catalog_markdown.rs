@@ -14,7 +14,7 @@ const MAX_FRONTMATTER_BYTES: usize = 32 * 1024;
 const MAX_SCAN_ENTRIES: usize = 2048;
 const MAX_SCAN_DEPTH: usize = 16;
 
-pub(super) struct Markdown {
+pub(crate) struct Markdown {
     pub metadata: Yaml,
     pub content: String,
 }
@@ -195,7 +195,7 @@ fn regular(file: File) -> Result<File, String> {
     }
 }
 
-pub(super) fn parse(text: &str) -> Result<Markdown, ParseError> {
+pub(crate) fn parse(text: &str) -> Result<Markdown, ParseError> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut lines = text.split_inclusive('\n');
     let first = lines.next().unwrap_or("");

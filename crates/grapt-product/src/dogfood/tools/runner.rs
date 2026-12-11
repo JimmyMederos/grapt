@@ -2,7 +2,8 @@ use super::*;
 use std::{collections::BTreeMap, sync::Weak};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-use crate::dogfood::{hooks, mcp, permission_preset, plugins, session_capabilities, subagent};
+use crate::dogfood::{permission_preset, plugins, session_capabilities, subagent};
+use crate::{hooks, mcp};
 
 /// Coordinates and policy admitted for this execution's tool calls.
 pub(in crate::dogfood) struct ToolRunnerContext {
@@ -371,7 +372,7 @@ impl PermissionToolRunner {
             let run = ToolRunOptions {
                 machine_output: options.machine_output,
                 plugin_hooks: options.plugin_hooks,
-                hook: super::super::hooks::HookResult::default(),
+                hook: crate::hooks::HookResult::default(),
                 observation: observation.clone(),
                 cancellation: options.cancellation,
                 typed_input: matches!(options.origin, shadow::Origin::User),
@@ -451,7 +452,7 @@ impl PermissionToolRunner {
                     ToolRunOptions {
                         machine_output: matches!(origin, shadow::Origin::Nested),
                         plugin_hooks: true,
-                        hook: super::super::hooks::HookResult::default(),
+                        hook: crate::hooks::HookResult::default(),
                         observation: observation.clone(),
                         cancellation: None,
                         typed_input: false,
@@ -773,7 +774,7 @@ impl PermissionToolRunner {
         if let Some(hooks) = &self.hooks {
             let decision = async {
                 if !self.needs_permission_hook(&plan, &prepared).await? {
-                    return Ok(super::super::hooks::HookResult::default());
+                    return Ok(crate::hooks::HookResult::default());
                 }
                 let value = serde_json::from_slice(input.as_bytes())
                     .map_err(|_| "permission hook input is invalid JSON")?;
@@ -784,7 +785,7 @@ impl PermissionToolRunner {
                     .map(|route| format!("mcp__{}__{}", route.server, route.tool.as_str()));
                 hooks
                     .fire_tool(
-                        super::super::hooks::Event::PermissionRequest,
+                        crate::hooks::Event::PermissionRequest,
                         &self.session,
                         (&tool, &call),
                         &value,
@@ -853,7 +854,7 @@ impl PermissionToolRunner {
             agent: self.agent.clone(),
             tool,
             principal: self.principal.clone(),
-            forms: super::super::elicitation::FormProducer {
+            forms: crate::mcp::elicitation::FormProducer {
                 gateway: self.gateway.clone(),
                 ids: Arc::clone(&self.ids),
                 clock: Arc::clone(&self.clock),
@@ -1044,13 +1045,13 @@ fn msys_refusal_receipt(target: &EffectTarget) -> Option<sandbox::Receipt> {
 
 /// Fire the waiting-for-input hook, when hooks are configured.
 async fn announce_wait(
-    hooks: Option<Arc<crate::dogfood::hooks::HookRuntime>>,
+    hooks: Option<Arc<crate::hooks::HookRuntime>>,
     session: &SessionId,
-) -> Result<(), crate::dogfood::hooks::HookDispatchError> {
+) -> Result<(), crate::hooks::HookDispatchError> {
     match hooks {
         Some(hooks) => hooks
             .dispatch(
-                crate::dogfood::hooks::Event::WaitingForInput,
+                crate::hooks::Event::WaitingForInput,
                 session,
                 None,
                 None,

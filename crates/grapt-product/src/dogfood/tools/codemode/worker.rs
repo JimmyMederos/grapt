@@ -403,7 +403,7 @@ pub(in crate::dogfood::tools) async fn run(
         Err(reason) => return Err(failure(reason, "CodeMode worker could not start")),
     };
     let result = async {
-        let startup = crate::dogfood::mcp::nested_startup::NestedStartups::default();
+        let startup = crate::mcp::nested_startup::NestedStartups::default();
         let clock = grapt_mcp::client::HumanWait::default();
         let deadline = clock.deadline(Duration::from_secs(30))?;
         let running = deadline.timeout(exchange(
@@ -500,7 +500,7 @@ async fn exchange(
     ids: &OsRandomIds,
     store: &Arc<FilesystemArtifactStore>,
     jobs: &Jobs,
-    startup: &crate::dogfood::mcp::nested_startup::NestedStartups,
+    startup: &crate::mcp::nested_startup::NestedStartups,
     pipes: (&mut ChildStdin, &mut ChildStdout),
 ) -> Result<GuestResult, ToolFailureReason> {
     let (input, output) = pipes;
@@ -543,7 +543,7 @@ async fn exchange_calls(
     ids: &OsRandomIds,
     store: &Arc<FilesystemArtifactStore>,
     jobs: &Jobs,
-    startup: &crate::dogfood::mcp::nested_startup::NestedStartups,
+    startup: &crate::mcp::nested_startup::NestedStartups,
     pipes: (tokio::sync::mpsc::Sender<HostReply>, &mut ChildStdout),
 ) -> Result<GuestResult, ToolFailureReason> {
     let (replies, output) = pipes;

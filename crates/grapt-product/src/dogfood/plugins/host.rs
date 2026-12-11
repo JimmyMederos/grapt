@@ -1,5 +1,5 @@
-use super::authority::{authorize, Authorized};
 use super::*;
+use crate::plugins::authority::{authorize, Authorized};
 use integration::{CommandOperation, CredentialOperation, OauthOperation};
 use websearch::Operation as WebsearchOperation;
 
@@ -417,7 +417,7 @@ impl ProductPluginHost {
     fn integration_list(&self, application: &super::ServerApplication) -> Result<Value, HostError> {
         let query = Self::query()?;
         self.handle
-            .block_on(crate::dogfood::integration_catalog::response(
+            .block_on(crate::plugins::integration_catalog::response(
                 &application.catalog_snapshot(),
                 &query,
             ))
@@ -619,7 +619,7 @@ fn owns(
 #[derive(Debug, thiserror::Error)]
 pub(super) enum HostError {
     #[error("{0}")]
-    Authority(#[from] super::authority::AuthorityError),
+    Authority(#[from] crate::plugins::authority::AuthorityError),
     #[error("{0}")]
     SessionSeed(#[from] grapt_session::SessionCreateError),
     #[error("{0}")]

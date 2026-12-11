@@ -1,5 +1,5 @@
-use super::super::hooks::Event;
 use super::*;
+use crate::hooks::Event;
 
 mod targets;
 
@@ -69,12 +69,12 @@ struct Dispatch {
     root: PathBuf,
     ephemeral: bool,
     checkpoint_root: Option<PathBuf>,
-    mcp: Arc<crate::dogfood::mcp::McpRegistry>,
+    mcp: Arc<crate::mcp::McpRegistry>,
     plugins: Arc<crate::dogfood::plugins::PluginRuntime>,
     plugin_generation: Option<Arc<grapt_plugin::PluginGeneration>>,
     session_capabilities: Arc<Mutex<crate::dogfood::session_capabilities::SessionCapabilities>>,
     location: String,
-    forms: crate::dogfood::elicitation::FormProducer,
+    forms: crate::mcp::elicitation::FormProducer,
     child: crate::dogfood::subagent::ChildSeam,
     parent: SessionId,
     message: MessageId,
@@ -83,7 +83,7 @@ struct Dispatch {
     principal: SealedPrincipal,
     attempt: Option<grapt_types::PhysicalAttemptId>,
     machine_output: bool,
-    hooks: Option<Arc<crate::dogfood::hooks::HookRuntime>>,
+    hooks: Option<Arc<crate::hooks::HookRuntime>>,
     pre_annotations: Vec<String>,
     workers: Arc<codemode::Workers>,
     terminals: Arc<terminal::TerminalRegistry>,
@@ -726,17 +726,17 @@ mod lifecycle_output_tests {
     ) -> Result<(), String> {
         use grapt_store::artifact::{ArtifactKind, ArtifactStore, CaptureBound, Sensitivity};
 
-        let route = crate::dogfood::mcp::McpRoute {
+        let route = crate::mcp::McpRoute {
             server: "demo".to_owned(),
             tool: grapt_mcp::McpToolName::new("search").ok_or("tool name")?,
             description: Some("demo search".to_owned()),
             output_schema: None,
-            launch: crate::dogfood::mcp::LaunchIdentity {
+            launch: crate::mcp::LaunchIdentity {
                 program: "demo-mcp".to_owned(),
                 cwd: ".".to_owned(),
                 arguments: Vec::new(),
                 incarnation: 1,
-                declaration: Arc::new(crate::dogfood::mcp::Declaration::Disabled),
+                declaration: Arc::new(crate::mcp::Declaration::Disabled),
             },
         };
         let target = EffectTarget::Mcp {

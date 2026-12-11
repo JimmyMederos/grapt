@@ -566,7 +566,7 @@
     {
       "id": "DUB-PG01",
       "tree": "rust",
-      "source": "crates/grapt-product/src/dogfood/mcp.rs",
+      "source": "crates/grapt-product/src/mcp.rs",
       "edits": [
         {
           "anchor": "        if complete {",
@@ -579,13 +579,13 @@
         "-p",
         "grapt-product",
         "--lib",
-        "dogfood::mcp::tests::pagination",
+        "mcp::tests::pagination",
         "--no-fail-fast",
         "-j",
         "2"
       ],
       "cwd": ".",
-      "failure_pattern": "test\\ dogfood::mcp::tests::pagination::discovery_follows_cursor_and_registers_the_second_page_tool\\ \\.\\.\\.\\ FAILED"
+      "failure_pattern": "test\\ mcp::tests::pagination::discovery_follows_cursor_and_registers_the_second_page_tool\\ \\.\\.\\.\\ FAILED"
     },
     {
       "id": "DUB-CG01",
@@ -631,7 +631,7 @@
     {
       "id": "DUB-PG02",
       "tree": "rust",
-      "source": "crates/grapt-product/src/dogfood/mcp.rs",
+      "source": "crates/grapt-product/src/mcp.rs",
       "edits": [
         {
           "anchor": ".exchange(request, catalog_remaining(cataloguing.elapsed()))",
@@ -650,7 +650,7 @@
         "2"
       ],
       "cwd": ".",
-      "failure_pattern": "test dogfood::mcp::tests::pagination::discovery_pages_share_one_catalog_deadline ... FAILED"
+      "failure_pattern": "test mcp::tests::pagination::discovery_pages_share_one_catalog_deadline ... FAILED"
     },
     {
       "id": "DUB-SR01",

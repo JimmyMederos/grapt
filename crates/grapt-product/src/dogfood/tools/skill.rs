@@ -309,7 +309,7 @@ pub(super) async fn run_skill(
         .into_bytes());
     }
     let activated =
-        super::super::claude_plugins::activate_skill(plugins.service_root(), root, id, arguments)
+        crate::plugins::claude::activate_skill(plugins.service_root(), root, id, arguments)
             .map_err(|error| error.to_string())?;
     if activated.is_none() && !arguments.is_empty() {
         return Err(unable(

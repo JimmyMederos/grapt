@@ -295,20 +295,20 @@ WINDOWS_PATH_EXAMPLES = {
         'e:/project', 'e:\\project',
     },
     "crates/grapt-product/src/dogfood/history_json/recovery_tests.rs": {'c:\\work'},
-    "crates/grapt-product/src/dogfood/mcp/resolution_tests.rs": {'c:/windows/system32/cmd.exe'},
-    "crates/grapt-product/src/dogfood/mcp/tests/bounds.rs": {
+    "crates/grapt-product/src/mcp/resolution_tests.rs": {'c:/windows/system32/cmd.exe'},
+    "crates/grapt-product/src/mcp/tests/bounds.rs": {
         'e:/projects/alpha', 'e:/projects/beta', 'e:/projects/fast', 'e:/projects/new',
         'e:/projects/one', 'e:/projects/p0', 'e:/projects/p1', 'e:/projects/p{index',
         'e:/projects/slow', 'e:/projects/two',
     },
-    "crates/grapt-product/src/dogfood/mcp/tests/fixtures.rs": {'e:/projects/fixture'},
-    "crates/grapt-product/src/dogfood/mcp/tests/liveness.rs": {
+    "crates/grapt-product/src/mcp/tests/fixtures.rs": {'e:/projects/fixture'},
+    "crates/grapt-product/src/mcp/tests/liveness.rs": {
         'e:/projects/fast', 'e:/projects/slow',
     },
-    "crates/grapt-product/src/dogfood/mcp/tests/registry.rs": {
+    "crates/grapt-product/src/mcp/tests/registry.rs": {
         'e:/projects/evict-{ordinal', 'e:/projects/one', 'e:/projects/runtime',
     },
-    "crates/grapt-product/src/dogfood/mcp/tests/retirement.rs": {'e:/projects/one'},
+    "crates/grapt-product/src/mcp/tests/retirement.rs": {'e:/projects/one'},
     "crates/grapt-product/src/dogfood/path_display.rs": {
         'c:\\work', 'c:\\work /mnt/work',
     },

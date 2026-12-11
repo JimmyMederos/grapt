@@ -5,6 +5,7 @@ mod claude;
 pub(in crate::dogfood) mod claude_plugin;
 mod configured;
 mod files;
+pub(crate) mod installed;
 #[cfg(test)]
 mod tests;
 
@@ -21,7 +22,7 @@ pub(super) const PLAN_AGENT: &str = "plan";
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
-pub(super) enum Mode {
+pub(crate) enum Mode {
     Primary,
     Subagent,
     #[default]
@@ -96,7 +97,7 @@ pub(super) fn provider_model(model: &str) -> Option<(String, String)> {
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct Definition {
+pub(crate) struct Definition {
     pub name: String,
     pub description: String,
     pub developer_instructions: String,
@@ -244,7 +245,7 @@ fn truncate_chars(text: &str, max: usize) -> &str {
 }
 
 #[derive(Debug)]
-pub(super) struct Catalog {
+pub(crate) struct Catalog {
     pub definitions: BTreeMap<String, Definition>,
     /// Directories are protected too: adding a higher-priority file can change policy.
     pub roots: Vec<PathBuf>,
@@ -274,12 +275,12 @@ impl Catalog {
         Self::from_sources_typed(sources).map_err(|error| error.to_string())
     }
 
-    pub(in crate::dogfood) fn from_sources_typed(
+    pub(crate) fn from_sources_typed(
         sources: &CatalogSources,
-    ) -> Result<Self, super::claude_plugins::CatalogError> {
+    ) -> Result<Self, crate::plugins::claude::CatalogError> {
         super::permission_preset::validate_agent_scopes(&sources.documents)?;
         let aliases = claude::model_aliases(sources)?;
-        let plugins = super::claude_plugins::agents::load(sources, &aliases)?;
+        let plugins = installed::load(sources, &aliases)?;
         let mut capture = files::Capture::default();
         let mut catalog = Self::base(claude::roots(sources)?, &aliases, plugins, &mut capture)?;
         configured::load(&mut catalog, sources, &mut capture)?;
@@ -290,7 +291,7 @@ impl Catalog {
     fn base(
         claude_roots: Vec<PathBuf>,
         aliases: &BTreeMap<String, String>,
-        plugins: Vec<super::claude_plugins::agents::Layer>,
+        plugins: Vec<installed::Layer>,
         capture: &mut files::Capture,
     ) -> Result<Self, String> {
         let mut definitions: BTreeMap<String, Definition> = BTreeMap::new();

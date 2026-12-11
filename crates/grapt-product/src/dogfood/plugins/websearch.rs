@@ -3,8 +3,8 @@
 
 use grapt_types::{ClockAuthority as _, IdAuthority as _};
 
-use super::authority::Authorized;
 use super::*;
+use crate::plugins::authority::Authorized;
 
 const MAX_QUERY_BYTES: usize = 16 * 1024;
 
@@ -181,7 +181,7 @@ pub(super) enum Operation {
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum WebsearchError {
     #[error("{0}")]
-    Authority(#[from] super::authority::AuthorityError),
+    Authority(#[from] crate::plugins::authority::AuthorityError),
     #[error("{0}")]
     Runtime(#[from] PluginRuntimeError),
     #[error("{0}")]
