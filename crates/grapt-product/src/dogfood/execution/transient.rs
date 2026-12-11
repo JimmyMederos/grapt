@@ -16,9 +16,9 @@ use super::{LiveExecutor, ProductPlan, MAX_TRANSIENT_GENERATION_BYTES};
 use crate::dogfood::execution_types::TransientContext;
 use crate::dogfood::generation_patch::apply_generation_context_patch;
 use crate::dogfood::locations::ResolvedLocation;
-use crate::dogfood::production::ProductTargetAuthority;
 use crate::instructions::{EffectiveInstructions, InstructionRoots};
 use crate::mcp::PublishedTools;
+use crate::target_authority::ProductTargetAuthority;
 
 const IDLE_BUDGET: Duration = Duration::from_secs(60);
 const TOTAL_BUDGET: Duration = Duration::from_secs(180);
@@ -34,7 +34,7 @@ pub(in crate::dogfood) enum TransientGenerationError {
     #[error("{0}")]
     Provider(#[from] super::location::NoProvider),
     #[error("{0}")]
-    Target(#[from] crate::dogfood::production::TargetError),
+    Target(#[from] crate::target_authority::TargetError),
     #[error("selected provider opener absent")]
     NoOpener,
     #[error("transient Step identity is invalid")]

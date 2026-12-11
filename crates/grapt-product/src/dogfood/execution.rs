@@ -258,7 +258,7 @@ struct Preflight {
     providers: Arc<LiveProviders>,
     record: grapt_session::SessionRecord,
     compaction: crate::compaction_config::CompactionSettings,
-    targets: Arc<dyn super::production::ProductTargetAuthority>,
+    targets: Arc<dyn crate::target_authority::ProductTargetAuthority>,
     issued: ResolvedModelTarget,
     tool_root: PathBuf,
     policy: super::permission_preset::ResolvedPolicy,

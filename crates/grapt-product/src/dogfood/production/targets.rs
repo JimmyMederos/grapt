@@ -1,7 +1,7 @@
 //! Platform-owned target selection and read-only generation policy.
 use super::{thinking, OutputLimitError, ProductPlan, ProductTargetAuthority};
 use crate::providers::generation::PlatformTargets;
-pub(crate) use crate::target_authority::TargetError;
+use crate::target_authority::TargetError;
 use grapt_provider::ProtocolFamily;
 use grapt_types::ResolvedModelTarget;
 use std::sync::Arc;

@@ -1,5 +1,5 @@
 use super::*;
-use crate::dogfood::production::TargetError;
+use crate::target_authority::TargetError;
 
 use super::inbox_access::InboxAccessError;
 

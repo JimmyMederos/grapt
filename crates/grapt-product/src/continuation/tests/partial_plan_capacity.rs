@@ -1,6 +1,7 @@
 //! Reader contention after target selection must not spend another target.
 use super::*;
-use crate::dogfood::production::{ProductPlan, ProductTargetAuthority};
+use crate::dogfood::production::ProductPlan;
+use crate::target_authority::ProductTargetAuthority;
 use grapt_runtime::provider_source::PlanRefusalCause;
 use grapt_runtime::{AttemptPlan, HistoryGeneration};
 use grapt_store::read_pool::{ReadLease, ReadPool, READ_CAPACITY};
@@ -20,7 +21,7 @@ impl ProductTargetAuthority for SaturateAfterSelection {
         self.inner.protocol_family()
     }
 
-    fn issue(&self) -> Result<ResolvedModelTarget, crate::dogfood::production::TargetError> {
+    fn issue(&self) -> Result<ResolvedModelTarget, crate::target_authority::TargetError> {
         self.issued.fetch_add(1, Ordering::SeqCst);
         self.inner.issue()
     }

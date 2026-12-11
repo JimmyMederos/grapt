@@ -31,7 +31,7 @@ pub(super) const NOT_SINGLE_ITEM: &str = "compaction-response-not-single-item";
 /// The most a provider compaction's items may serialize to together.
 const MAX_COMPACTION_TOTAL_BYTES: usize = 256 * 1024;
 
-/// What a committed descriptor stands on.
+/// Inputs for committing one validated compaction descriptor.
 struct CommitInput<'a> {
     id: CompactionId,
     step: grapt_types::StepNumber,
@@ -42,6 +42,7 @@ struct CommitInput<'a> {
     server: Option<retained::ServerOutcome>,
 }
 
+/// What a committed descriptor stands on.
 enum CommittedSummary<'a> {
     /// Grapt's own summary text.
     Text(&'a str),

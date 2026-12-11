@@ -13,7 +13,7 @@ struct Admitted {
     providers: Arc<LiveProviders>,
     record: grapt_session::SessionRecord,
     compaction: crate::compaction_config::CompactionSettings,
-    targets: Arc<dyn crate::dogfood::production::ProductTargetAuthority>,
+    targets: Arc<dyn crate::target_authority::ProductTargetAuthority>,
     tool_root: PathBuf,
     policy: crate::dogfood::permission_preset::ResolvedPolicy,
     principal: PromptPrincipal,

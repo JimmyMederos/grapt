@@ -34,9 +34,5 @@ impl State {
 }
 
 pub(super) fn append(input: &mut Vec<CodexInputItem>) {
-    input.push(item());
-}
-
-pub(crate) fn item() -> CodexInputItem {
-    crate::continuation::output_recovery::cue_item()
+    input.push(crate::continuation::output_recovery::cue_item());
 }

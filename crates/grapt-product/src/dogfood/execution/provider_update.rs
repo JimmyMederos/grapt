@@ -8,7 +8,7 @@ pub(in crate::dogfood) enum ProviderGenerationError {
     #[error("{0}")]
     Catalog(String),
     #[error("{0}")]
-    Context(#[from] crate::dogfood::production::TargetError),
+    Context(#[from] crate::target_authority::TargetError),
     #[error("{0}")]
     Open(#[from] ExecutionRefusal),
 }

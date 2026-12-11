@@ -173,30 +173,30 @@
     },
     {
       "id": "NMC21",
-      "path": "crates/grapt-product/src/dogfood/continuation/mail.rs",
+      "path": "crates/grapt-product/src/continuation/mail.rs",
       "before": "AND seq<?6",
       "after": "AND (?6 IS NOT NULL)",
-      "witness": "dogfood::continuation::tests::mail::mail_capture_honors_context_window_and_later_user_ceiling",
+      "witness": "continuation::tests::mail::mail_capture_honors_context_window_and_later_user_ceiling",
       "law": "Later user mail never enters an earlier input's canonical window",
       "crate": "grapt-product",
       "target": "lib"
     },
     {
       "id": "NMC22",
-      "path": "crates/grapt-product/src/dogfood/continuation.rs",
+      "path": "crates/grapt-product/src/continuation.rs",
       "before": "mail::rows(inbox.store(), &self.session, from, until, ceiling)? {",
       "after": "mail::rows(inbox.store(), &self.session, from, until, ceiling)?.into_iter().take(0) {",
-      "witness": "dogfood::continuation::tests::mail::captured_mail_replays_after_tool_results_with_stable_prior_input",
+      "witness": "continuation::tests::mail::captured_mail_replays_after_tool_results_with_stable_prior_input",
       "law": "Captured mail must replay once at its real event sequence after tool results",
       "crate": "grapt-product",
       "target": "lib"
     },
     {
       "id": "NMC23",
-      "path": "crates/grapt-product/src/dogfood/continuation/mail.rs",
+      "path": "crates/grapt-product/src/continuation/mail.rs",
       "before": ".map_err(|e| format!(\"captured mail history is unreadable: {e}\"))?;",
       "after": ".unwrap_or_default();",
-      "witness": "dogfood::continuation::tests::mail::corrupt_captured_body_refuses_continuation_without_silent_omission",
+      "witness": "continuation::tests::mail::corrupt_captured_body_refuses_continuation_without_silent_omission",
       "law": "Missing canonical bodies refuse continuation rather than silently disappearing",
       "crate": "grapt-product",
       "target": "lib"

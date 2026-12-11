@@ -34,7 +34,7 @@ impl LiveExecutor {
         &self,
         session: &SessionId,
         target: &ResolvedModelTarget,
-        targets: &Arc<dyn super::super::production::ProductTargetAuthority>,
+        targets: &Arc<dyn crate::target_authority::ProductTargetAuthority>,
     ) -> Result<Vec<grapt_provider::CodexInputItem>, SideContextError> {
         if self.active_executions().iter().any(|(id, _)| id == session) {
             return Err(SideContextError::Active);

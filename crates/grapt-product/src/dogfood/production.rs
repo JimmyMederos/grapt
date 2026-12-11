@@ -22,8 +22,8 @@ use crate::cache_scope::CacheAffinity;
 use crate::continuation::DurableContinuation;
 
 mod targets;
-pub(crate) use crate::target_authority::{
-    tool_visibilities, tool_visibility, OutputLimitError, ProductTargetAuthority, TargetError,
+use crate::target_authority::{
+    tool_visibilities, tool_visibility, OutputLimitError, ProductTargetAuthority,
 };
 mod thinking;
 mod tool_catalog;

@@ -7,7 +7,7 @@
 use grapt_platform::{AnthropicThinkingMode, ConnectedModel};
 use grapt_provider::{MaxOutputTokens, ThinkingConfig};
 
-pub(crate) use crate::target_authority::OutputLimitError;
+use crate::target_authority::OutputLimitError;
 
 pub(super) fn configuration(row: Option<&ConnectedModel>) -> Option<ThinkingConfig> {
     Some(match row?.anthropic_thinking()? {

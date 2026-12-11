@@ -104,7 +104,7 @@ pub(super) fn relative_checked<'a>(
 
 /// The native regression measures a real short basename, without changing volume policy.
 #[cfg(all(windows, test))]
-pub(super) fn short_alias(target: &Path) -> Result<Option<std::path::PathBuf>, String> {
+pub(crate) fn short_alias(target: &Path) -> Result<Option<std::path::PathBuf>, String> {
     let text = target.to_str().ok_or("short-name target is not UTF-8")?;
     let ordinary = text.strip_prefix(r"\\?\").unwrap_or(text);
     let command = format!("for %I in (\"{ordinary}\") do @echo %~sI");
