@@ -1,5 +1,6 @@
 //! The service owns the prompt driver before and after first connection.
-use crate::dogfood::{lifecycle::StopReason, prompt_driver::PromptDriver};
+use crate::dogfood::lifecycle::StopReason;
+use crate::prompt_driver::PromptDriver;
 use crate::stateengine_seat::{WakeTarget, WakeWith};
 
 pub(crate) enum ServiceDriver {

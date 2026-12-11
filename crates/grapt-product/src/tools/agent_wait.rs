@@ -39,7 +39,7 @@ pub(super) fn prepare(
 }
 
 pub(crate) async fn run(
-    seam: &crate::dogfood::subagent::ChildSeam,
+    seam: &crate::subagent::ChildSeam,
     parent: &SessionId,
     timeout_ms: u64,
     cancellation: &ToolCancellation,

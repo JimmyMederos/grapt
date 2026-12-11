@@ -33,13 +33,13 @@ use self::store::{
     has_pending_approval_or_form, has_unresolved_or_quarantined_attempt, interrupted_turn,
     is_child_session, latest_human_input_seq,
 };
-pub(in crate::dogfood) use self::store::{
+pub(crate) use self::store::{
     list_runnable_after, load_row, synthetic_input_progress, synthetic_message_id, upsert_row,
     upsert_row_with_input, PendingRow, ResumeState, StoredRow, SyntheticProgress,
 };
 
 #[derive(Debug, thiserror::Error)]
-pub(in crate::dogfood) enum ResumeError {
+pub(crate) enum ResumeError {
     #[error("pending_resume schema failed: {0}")]
     ResumeSchema(#[source] rusqlite::Error),
     #[error("inbox schema setup failed: {0}")]
@@ -338,7 +338,7 @@ fn ineligible_reason(
 /// Atomic pre-admission guard run in the same writer job as `admit_synthetic`,
 /// right before it, preventing a race with a concurrent user prompt or
 /// newly-active execution.
-pub(in crate::dogfood) fn verify_before_admission(
+pub(crate) fn verify_before_admission(
     conn: &rusqlite::Connection,
     session: &SessionId,
     turn_origin_seq: u64,
@@ -367,7 +367,7 @@ pub(in crate::dogfood) fn verify_before_admission(
 /// Custody-tied: only settles when the completing execution's owned `input`
 /// matches the active resume attempt (or a newer human input that superseded
 /// `turn_origin_seq`), never for an unrelated or unowned wake.
-pub(in crate::dogfood) fn settle_for_execution_within(
+pub(crate) fn settle_for_execution_within(
     tx: &GovernedTransaction<'_>,
     writer: grapt_store::FencedWriter,
     session: &SessionId,
@@ -424,7 +424,7 @@ pub(in crate::dogfood) fn settle_for_execution_within(
 
 /// Record a durable `Disconnected` status notice explaining that automatic
 /// resume stopped due to the retry cap.
-pub(in crate::dogfood) fn record_cap_status(
+pub(crate) fn record_cap_status(
     store: &mut EventStore,
     clock: &SystemClock,
     ids: &OsRandomIds,

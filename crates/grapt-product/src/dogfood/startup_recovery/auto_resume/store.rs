@@ -9,7 +9,7 @@ use rusqlite::OptionalExtension;
 use super::ResumeError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::dogfood) enum ResumeState {
+pub(crate) enum ResumeState {
     Pending,
     Running,
     Completed,
@@ -38,20 +38,20 @@ impl ResumeState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::dogfood) struct PendingRow {
-    pub(in crate::dogfood) session: SessionId,
-    pub(in crate::dogfood) turn_origin_seq: u64,
-    pub(in crate::dogfood) interrupted_execution_id: String,
-    pub(in crate::dogfood) attempts: u32,
+pub(crate) struct PendingRow {
+    pub(crate) session: SessionId,
+    pub(crate) turn_origin_seq: u64,
+    pub(crate) interrupted_execution_id: String,
+    pub(crate) attempts: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::dogfood) struct StoredRow {
-    pub(in crate::dogfood) turn_origin_seq: u64,
-    pub(in crate::dogfood) interrupted_execution_id: String,
-    pub(in crate::dogfood) attempts: u32,
-    pub(in crate::dogfood) state: ResumeState,
-    pub(in crate::dogfood) reason: Option<String>,
+pub(crate) struct StoredRow {
+    pub(crate) turn_origin_seq: u64,
+    pub(crate) interrupted_execution_id: String,
+    pub(crate) attempts: u32,
+    pub(crate) state: ResumeState,
+    pub(crate) reason: Option<String>,
 }
 
 pub(super) fn ensure_schema_within(tx: &GovernedTransaction<'_>) -> Result<(), ResumeError> {
@@ -131,7 +131,7 @@ pub(super) fn collect_pre_recovery_form_sessions(
     Ok(sessions)
 }
 
-pub(in crate::dogfood) fn load_row(
+pub(crate) fn load_row(
     conn: &rusqlite::Connection,
     session: &SessionId,
 ) -> Result<Option<StoredRow>, ResumeError> {
@@ -170,7 +170,7 @@ pub(in crate::dogfood) fn load_row(
 }
 
 #[allow(clippy::too_many_arguments, reason = "pending_resume row columns")]
-pub(in crate::dogfood) fn upsert_row(
+pub(crate) fn upsert_row(
     store: &mut EventStore,
     session: &SessionId,
     turn_origin_seq: u64,
@@ -283,7 +283,7 @@ pub(super) fn is_newer_human_input_within(
 }
 
 #[allow(clippy::too_many_arguments, reason = "pending_resume row columns")]
-pub(in crate::dogfood) fn upsert_row_with_input(
+pub(crate) fn upsert_row_with_input(
     store: &mut EventStore,
     session: &SessionId,
     turn_origin_seq: u64,
@@ -333,7 +333,7 @@ pub(in crate::dogfood) fn upsert_row_with_input(
     result
 }
 
-pub(in crate::dogfood) fn list_runnable_after(
+pub(crate) fn list_runnable_after(
     conn: &rusqlite::Connection,
     after: &str,
     limit: usize,
@@ -698,7 +698,7 @@ pub(super) fn has_active_or_lost_subagent_child(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::dogfood) enum SyntheticProgress {
+pub(crate) enum SyntheticProgress {
     NotPromoted,
     PromotedNotStarted,
     Started,
@@ -711,7 +711,7 @@ pub(in crate::dogfood) enum SyntheticProgress {
 /// an execution actually started for this exact synthetic input. A crash
 /// between promotion and execution start returns `PromotedNotStarted` so
 /// restart can recover without stranding or falsely marking it `Completed`.
-pub(in crate::dogfood) fn synthetic_input_progress(
+pub(crate) fn synthetic_input_progress(
     conn: &rusqlite::Connection,
     session: &SessionId,
     input: &MessageId,
@@ -764,7 +764,7 @@ pub(in crate::dogfood) fn synthetic_input_progress(
 
 /// Collision-free database-wide deterministic `MessageId` derived via SHA-256
 /// over `(session_id, turn_origin_seq, attempt)`.
-pub(in crate::dogfood) fn synthetic_message_id(
+pub(crate) fn synthetic_message_id(
     session: &SessionId,
     turn_origin_seq: u64,
     attempt: u32,

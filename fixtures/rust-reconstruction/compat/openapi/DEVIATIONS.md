@@ -26,7 +26,7 @@ under which condition. A deviation not listed here is a defect.
   (`grapt-cli` ACP and events, `grapt-tui`) reads `ended.text`.
 - **Durable truth:** unchanged. The `session.content.appended` fact and its artifact keep the
   full text; nothing new is persisted, so a revert needs no migration.
-- **Where:** `crates/grapt-product/src/dogfood/execution/block_events.rs` (`ended_elided`),
+- **Where:** `crates/grapt-product/src/execution/block_events.rs` (`ended_elided`),
   `live_sink.rs` (`publish_capture`), `crates/grapt-api/src/wire/events.rs`
   (`SliceEndedData::elided`).
 

@@ -64,7 +64,7 @@ fn current<S: grapt_session::inbox::ExposedStore>(
     Ok(binding)
 }
 
-pub(super) fn revision<S: grapt_session::inbox::ExposedStore>(
+pub(crate) fn revision<S: grapt_session::inbox::ExposedStore>(
     inbox: &grapt_session::inbox::Inbox<S>,
     session: &SessionId,
 ) -> Result<Option<u64>, String> {
@@ -73,7 +73,7 @@ pub(super) fn revision<S: grapt_session::inbox::ExposedStore>(
 
 /// Compare and publish in one writer turn, which a rebind's commit also
 /// takes, so no rebind lands between the comparison and the publication.
-pub(super) async fn publish_current(
+pub(crate) async fn publish_current(
     gateway: &grapt_session::inbox::InboxGateway,
     session: &SessionId,
     expected: Option<u64>,
@@ -93,7 +93,7 @@ pub(super) async fn publish_current(
 }
 
 /// The actual opened bytes, not a path check followed by a second catalog read.
-pub(super) fn document(
+pub(crate) fn document(
     binding: &ConfigBinding,
     session: &SessionId,
     directory: &Path,
@@ -207,7 +207,7 @@ pub(crate) fn sources_via_gateway(
     )
 }
 
-pub(super) fn current_via_writer(
+pub(crate) fn current_via_writer(
     gateway: &grapt_session::inbox::InboxGateway,
     session: &SessionId,
 ) -> Result<Option<Selection>, String> {
@@ -217,7 +217,7 @@ pub(super) fn current_via_writer(
         .map_err(|error| error.to_string())?
 }
 
-pub(super) fn sources_with(
+pub(crate) fn sources_with(
     mut current_binding: impl FnMut() -> Result<Option<Selection>, String>,
     session: &SessionId,
     service: &Path,
@@ -243,7 +243,7 @@ pub(super) fn sources_with(
 
 /// The key `session`'s MCP connections are held under, at the config
 /// revision the writer records now.
-pub(super) fn registry_key(
+pub(crate) fn registry_key(
     gateway: &grapt_session::inbox::InboxGateway,
     session: &SessionId,
     directory: &str,

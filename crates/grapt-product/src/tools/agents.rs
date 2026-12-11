@@ -59,7 +59,7 @@ pub(super) fn prepare_list(
 }
 
 pub(super) async fn run_list(
-    seam: &crate::dogfood::subagent::ChildSeam,
+    seam: &crate::subagent::ChildSeam,
     parent: &SessionId,
     after: Option<&SubagentOperationId>,
     cancellation: &ToolCancellation,
@@ -101,7 +101,7 @@ fn list_on(
                 "status": child.status,
                 "mode": child.mode.as_str(),
                 "queued_followups": queued,
-                "latest_followup": latest.as_ref().map(crate::dogfood::followup::receipt_json),
+                "latest_followup": latest.as_ref().map(crate::followup::receipt_json),
             }))
         })
         .collect::<Result<Vec<_>, AgentListError>>()?;

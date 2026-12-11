@@ -5,7 +5,7 @@
 #[cfg(all(not(windows), test))]
 use super::supervise_shell;
 use super::{lock, mcp_call, path_text, sandbox, shell_environment, EffectTarget, PreparedEffect};
-use crate::dogfood::execution_types::TerminalStopError;
+use crate::execution_types::TerminalStopError;
 use crate::process_control::{ShellOwners, GLOBAL_RESOURCES, SESSION_RESOURCES};
 use crate::tools_local::terminal::state::{CleanupState, PipeState, ShellTerminal};
 use grapt_runtime::BoundedToolInput;

@@ -1,26 +1,19 @@
 pub(crate) mod application_read;
 pub(crate) mod assembly;
 pub(crate) mod authority_path;
-mod backend_result;
-mod background_child;
-mod capture;
+pub(crate) mod backend_result;
 mod carry;
 pub(crate) mod command_catalog_route;
 mod compact_route;
 pub(crate) mod context;
-mod context_trim_notice;
+pub(crate) mod context_trim_notice;
 pub(crate) mod continuity_attention;
 pub(crate) mod continuity_packet;
 pub(crate) mod continuity_principal;
-mod execution;
-mod execution_port;
-mod execution_started;
-pub(crate) mod execution_types;
-pub(crate) mod followup;
 mod fork_route;
 pub(crate) mod form;
 pub(crate) mod form_catalog;
-mod generation_patch;
+pub(crate) mod generation_patch;
 pub(crate) mod global_form;
 pub(crate) mod global_form_events;
 pub(crate) mod history;
@@ -35,7 +28,6 @@ mod host_resume;
 pub(crate) mod human_input;
 pub(crate) mod input_events;
 mod input_metadata;
-mod interrupt_pending;
 mod launch_mode;
 pub(crate) mod legacy_names;
 pub(crate) mod lifecycle;
@@ -55,12 +47,7 @@ mod permission_view;
 #[cfg(feature = "loopback-provider-testkit")]
 mod permission_view_fault;
 pub(crate) mod plugins;
-pub(crate) mod production;
 pub(crate) mod projects;
-pub(crate) mod prompt_driver;
-mod prompt_extensions;
-mod prompt_images;
-mod prompt_submission;
 mod public_content;
 mod public_terminal;
 pub(crate) mod read_projection;
@@ -78,21 +65,17 @@ mod session_cost;
 mod session_create;
 mod session_info;
 mod session_snapshot;
-pub(crate) mod session_status;
 pub(crate) mod session_title;
 mod shell_route;
 mod side_route;
 #[cfg(feature = "loopback-provider-testkit")]
 mod startup_fixture;
-mod startup_recovery;
-mod step_events;
-pub(crate) mod stream_diagnostics;
-pub(crate) mod subagent;
+pub(crate) mod startup_recovery;
 pub(crate) mod synthetic_input;
 #[cfg(test)]
 pub(crate) mod test_provider;
 #[cfg(test)]
-pub(crate) use self::session_status::SessionStatusEmitter;
+pub(crate) use crate::session_status::SessionStatusEmitter;
 #[cfg(test)]
 pub(crate) fn open_production_providers_for_test(
     targets: &grapt_platform::ProviderTargetAuthority,
@@ -110,26 +93,26 @@ pub(crate) fn open_production_providers_for_test(
     ),
     String,
 > {
-    self::execution::providers::open(
-        targets,
+    crate::execution::providers::open(
+        &crate::execution::providers::Opening {
+            targets,
+            endpoint: &crate::providers::endpoint::LiveEndpoint::Production(
+                grapt_provider::EndpointConfig::new(),
+            ),
+            limits,
+            dispatch,
+            error_text: grapt_provider::ProviderErrorText::disabled(),
+            clock: std::sync::Arc::new(grapt_store::SystemClock),
+            ephemeral: false,
+        },
         credential,
         secondary,
-        &crate::providers::endpoint::LiveEndpoint::Production(
-            grapt_provider::EndpointConfig::new(),
-        ),
-        limits,
-        dispatch,
-        grapt_provider::ProviderErrorText::disabled(),
-        std::sync::Arc::new(grapt_store::SystemClock),
     )
     .map_err(|error| error.to_string())
 }
 #[cfg(test)]
 pub(crate) mod test_readers;
-mod undo_route;
-mod usage;
-mod wake_admission;
-pub(crate) mod wake_custody;
+pub(crate) mod undo_route;
 pub(crate) mod wire_dto;
 pub(crate) mod writer_observation;
 pub(crate) mod writer_refusal;
@@ -147,7 +130,7 @@ use grapt_api::wire::{
     InvalidRequestErrorDto, ServerConnectedEvent, SessionLookupApplicationError,
     SessionResponseDto, SseLimits, WireId,
 };
-use grapt_api::DogfoodEventHub;
+pub(crate) use grapt_api::DogfoodEventHub;
 use grapt_permission::{PermissionHttpState, ToolPermissionAuthority};
 use grapt_runtime::SessionPorts;
 use grapt_session::inbox::{Inbox, InboxGateway, InboxGatewayOwner};
@@ -160,20 +143,20 @@ use grapt_types::{DeterministicAuthorities, EventId, ExecutionId, IdAuthority, S
 use serde_json::{json, Value};
 pub(crate) use writer_refusal::WriterRefusal;
 
-use self::execution_port::ExecutionPort;
-use self::public_content::PUBLIC_CONTENT_BYTES;
-use self::usage::CompleteUsage;
+pub(crate) use self::public_content::PUBLIC_CONTENT_BYTES;
 pub(crate) use self::wire_dto::decode;
 use self::wire_dto::{invalid, not_found, ready, static_dto, unknown};
 pub(crate) use crate::connections;
+use crate::execution_port::ExecutionPort;
 pub(crate) use crate::providers::catalog as provider_catalog;
 pub(crate) use crate::providers::catalog::CatalogProjection;
 pub(crate) use crate::providers::endpoint::LiveEndpoint;
 pub(crate) use crate::providers::model_inventory;
 pub(crate) use crate::stateengine::resume as stateengine_resume;
+use crate::usage::CompleteUsage;
 
 /// Durable/runtime capture ceiling: one bounded provider block may be 1 MiB.
-const ARTIFACT_READ_BYTES: u64 = grapt_runtime::MAX_BLOCK_CAPTURE_BYTES;
+pub(crate) const ARTIFACT_READ_BYTES: u64 = grapt_runtime::MAX_BLOCK_CAPTURE_BYTES;
 /// Artifact key of the live production execution backend.
 pub(crate) const PRODUCTION_ARTIFACT_KEY: &[u8] = b"secode-live-headless1-artifacts-v1";
 
@@ -219,9 +202,9 @@ pub struct ServerApplication {
     _test_provider: Arc<std::sync::OnceLock<test_provider::Server>>,
     external_host: bool,
     service_root: PathBuf,
-    pub(crate) wake_slots: Arc<wake_custody::WakeSlots>,
+    pub(crate) wake_slots: Arc<crate::wake_custody::WakeSlots>,
     verified_carries: Arc<carry::VerifiedSessions>,
-    prompt_mailbox: prompt_driver::PromptMailbox,
+    pub(crate) prompt_mailbox: crate::prompt_driver::PromptMailbox,
     pub(crate) agent_activity: tokio::sync::watch::Sender<()>,
     pub(crate) writer_observations: writer_observation::WriterObservations,
     pub(crate) hub: Arc<DogfoodEventHub>,
@@ -246,15 +229,15 @@ pub struct ServerApplication {
     pub(crate) plugins: Arc<plugins::PluginRuntime>,
     /// This process's subagent runtime generation, taken once at composition.
     /// It separates the operations this runtime owns from those a dead one
-    /// left behind; see [`subagent::adopt_runtime`].
-    runtime_generation: grapt_types::RuntimeGeneration,
+    /// left behind; see [`crate::subagent::adopt_runtime`].
+    pub(crate) runtime_generation: grapt_types::RuntimeGeneration,
     /// Bounds of the lifetime metrics read behind every Session row.
     metrics_bound: MetricsBound,
     /// The launch modes this process has observed, so the close-grace deadline
     /// loop can honour a headless launch without a store read; see
     /// [`launch_mode::Launches`]. Shared across clones: every clone of one
     /// application answers the stop question from the same observations.
-    launches: std::sync::Arc<launch_mode::Launches>,
+    pub(crate) launches: std::sync::Arc<launch_mode::Launches>,
 }
 
 /// A Session row's lifetime metrics take the accounting read's producer-day
@@ -289,7 +272,7 @@ impl ServerApplication {
             .ok_or_else(|| "execution identity was invalid".to_owned())
     }
 
-    fn mint_execution_id(&self) -> Option<ExecutionId> {
+    pub(crate) fn mint_execution_id(&self) -> Option<ExecutionId> {
         ExecutionId::new(format!("exe_{}", self.ids.mint().as_str()))
     }
 
@@ -328,7 +311,7 @@ impl ServerApplication {
             .map_err(|_| "event identity was invalid".to_owned())
     }
 
-    fn mint_event_checked(&self) -> Result<EventId, grapt_types::IdError> {
+    pub(crate) fn mint_event_checked(&self) -> Result<EventId, grapt_types::IdError> {
         format!("evt_{}", self.ids.mint().as_str()).parse()
     }
 

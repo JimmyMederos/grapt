@@ -158,7 +158,7 @@ fn read_capacity_invalid_instruction_epoch_stays_terminal() -> Result<(), String
 
 struct ProjectionPlan {
     continuation: DurableContinuation,
-    inner: crate::dogfood::production::ProductPlan,
+    inner: crate::production::ProductPlan,
     waiting: Arc<tokio::sync::Notify>,
     coordinates: Arc<Mutex<Vec<(StepNumber, u32, HistoryGeneration)>>>,
 }
@@ -320,7 +320,7 @@ fn read_capacity_expired_application_projection_releases_the_blocking_worker() -
             fixture.close();
             let store = EventStore::open(&fixture.database, "expired-reader-worker")
                 .map_err(|error| error.to_string())?;
-            let target = crate::dogfood::production::tests::projection_target()?;
+            let target = crate::production::tests::projection_target()?;
             let (app, _driver) = crate::dogfood::test_provider::open(
                 &fixture._scratch.0, store, &target, crate::dogfood::event_hub()?,
                 crate::dogfood::plugins::PluginRuntime::empty(),

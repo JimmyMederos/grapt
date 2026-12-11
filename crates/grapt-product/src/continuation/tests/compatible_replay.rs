@@ -3,7 +3,7 @@ use super::*;
 use grapt_provider::{BlockOrdinal, CompatibleReasoningReplay, ProtocolFamily};
 use grapt_store::event::session_message::AssistantSelection;
 fn target() -> Result<grapt_types::ResolvedModelTarget, String> {
-    crate::dogfood::production::tests::projection_target()
+    crate::production::tests::projection_target()
 }
 async fn record(
     fixture: &Fixture,

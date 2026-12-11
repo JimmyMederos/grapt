@@ -26,7 +26,7 @@ fn git(directory: &Path, args: &[&str]) -> TestResult {
 /// Fields drop in order: the application stops before its directory is removed.
 struct Fixture {
     application: std::sync::Arc<ServerApplication>,
-    _driver: crate::dogfood::prompt_driver::PromptDriver,
+    _driver: crate::prompt_driver::PromptDriver,
     session: grapt_types::SessionId,
     query: ProjectCurrentLocationQueryDto,
     repo: PathBuf,
@@ -50,7 +50,7 @@ fn fixture() -> Result<Fixture, Box<dyn std::error::Error>> {
     let (application, driver) = crate::dogfood::test_provider::open(
         &service,
         grapt_store::EventStore::open_in_memory()?,
-        &crate::dogfood::production::tests::projection_target()?,
+        &crate::production::tests::projection_target()?,
         crate::dogfood::event_hub()?,
         crate::dogfood::plugins::PluginRuntime::empty(),
     )?;

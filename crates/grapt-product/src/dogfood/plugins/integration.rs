@@ -808,7 +808,7 @@ pub(crate) enum IntegrationError {
     #[error("{0}")]
     Runtime(#[from] super::PluginRuntimeError),
     #[error("{0}")]
-    Wake(#[from] crate::dogfood::wake_custody::WakeError),
+    Wake(#[from] crate::wake_custody::WakeError),
     #[error("{0}")]
     Callback(#[from] grapt_plugin::PluginError),
     #[error("OAuth inputs could not be encoded")]
@@ -828,7 +828,7 @@ pub(crate) enum IntegrationError {
         source: Box<dyn std::error::Error + Send + Sync>,
     },
     #[error("{0}")]
-    CommandExecution(#[source] crate::dogfood::execution_port::ExecutionPortError),
+    CommandExecution(#[source] crate::execution_port::ExecutionPortError),
     #[error("integration attempt expiry overflowed")]
     ExpiryOverflow,
     #[error("integration attempt requires a bounded integrationID")]

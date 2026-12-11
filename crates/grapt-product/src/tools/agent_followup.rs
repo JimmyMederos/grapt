@@ -49,7 +49,7 @@ pub(super) fn prepare(
 }
 
 pub(super) fn run(
-    seam: &crate::dogfood::subagent::ChildSeam,
+    seam: &crate::subagent::ChildSeam,
     sender: &SessionId,
     target: &SessionId,
     principal: &SealedPrincipal,
@@ -61,10 +61,10 @@ pub(super) fn run(
         .ok_or(FollowupError::SeamUnbound)?
         .upgrade()
         .ok_or(FollowupError::ApplicationGone)?;
-    crate::dogfood::followup::submit(&application, sender, target, principal, call, text)
+    crate::followup::submit(&application, sender, target, principal, call, text)
 }
 
-use crate::dogfood::followup::{FollowupError, SubmissionError};
+use crate::followup::{FollowupError, SubmissionError};
 
 impl From<SubmissionError> for mcp_call::EffectFailure {
     fn from(failure: SubmissionError) -> Self {

@@ -17,10 +17,10 @@ use grapt_types::{
 
 use super::{
     context,
-    execution::{user_shell_stopped, UserShell, UserShellError},
     wire_dto::{conflict, invalid, unknown},
     ServerApplication,
 };
+use crate::execution::{user_shell_stopped, UserShell, UserShellError};
 
 /// How long a stopped command may take to be killed and reaped. A stop
 /// waits at most 15 s for this Session's permits, which this run holds until

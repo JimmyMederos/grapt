@@ -2,7 +2,8 @@ use super::*;
 use std::{collections::BTreeMap, sync::Weak};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-use crate::dogfood::{permission_preset, plugins, session_capabilities, subagent};
+use crate::dogfood::{permission_preset, plugins, session_capabilities};
+use crate::subagent;
 use crate::{hooks, mcp};
 
 /// Coordinates and policy admitted for this execution's tool calls.
@@ -246,7 +247,7 @@ impl PermissionToolRunner {
 
     pub(crate) fn with_status_feedback(
         mut self,
-        feedback: crate::dogfood::session_status::RetryFeedback,
+        feedback: crate::session_status::RetryFeedback,
     ) -> Self {
         feedback.attach_input_waits(Arc::clone(&self.decision_waits));
         self.state_feedback = Some(feedback);

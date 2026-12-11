@@ -186,7 +186,7 @@ mod tests {
 
     #[test]
     fn a_calibration_one_process_wrote_seeds_the_next_only_on_its_target() -> Result<(), String> {
-        let target = crate::dogfood::production::tests::projection_target()?;
+        let target = crate::production::tests::projection_target()?;
         let session: SessionId = "ses_calibration_restart"
             .parse()
             .map_err(|error: grapt_types::IdError| error.to_string())?;
@@ -231,7 +231,7 @@ mod tests {
 
     #[test]
     fn a_single_measured_call_still_leaves_a_restart_seed() -> Result<(), String> {
-        let target = crate::dogfood::production::tests::projection_target()?;
+        let target = crate::production::tests::projection_target()?;
         let session: SessionId = "ses_calibration_single"
             .parse()
             .map_err(|error: grapt_types::IdError| error.to_string())?;

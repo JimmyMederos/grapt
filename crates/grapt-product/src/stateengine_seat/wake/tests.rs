@@ -30,7 +30,7 @@ struct Fixture {
     unbound: SessionId,
     stop: Option<tokio::sync::oneshot::Sender<()>>,
     /// A driver held open but never run, so scheduled wakes wait in it.
-    idle: Option<crate::dogfood::prompt_driver::PromptDriver>,
+    idle: Option<crate::prompt_driver::PromptDriver>,
 }
 
 impl Fixture {
@@ -40,7 +40,7 @@ impl Fixture {
         let (app, mut driver) = crate::dogfood::test_provider::open(
             root.path(),
             store,
-            &crate::dogfood::production::tests::projection_target()?,
+            &crate::production::tests::projection_target()?,
             crate::dogfood::event_hub()?,
             crate::dogfood::plugins::PluginRuntime::empty(),
         )?;
@@ -164,7 +164,7 @@ fn identify(app: &ServerApplication, session: &SessionId, agent: &str) -> TestRe
 /// its seat was handed once it did.
 async fn connect(
     app: &Arc<ServerApplication>,
-    mut driver: crate::dogfood::prompt_driver::PromptDriver,
+    mut driver: crate::prompt_driver::PromptDriver,
     principal: SealedPrincipal,
     stopped: tokio::sync::oneshot::Receiver<()>,
 ) -> TestResult<super::super::WakeWith> {
@@ -244,7 +244,7 @@ async fn notices_during_one_turn_hold_one_prompt_slot_and_one_pending_wake() -> 
     while let Some(reservation) = fixture.app.reserve_prompt_slot() {
         free.push(reservation);
     }
-    let all = crate::dogfood::wake_custody::MAX_ACTIVE_EXECUTIONS;
+    let all = crate::wake_custody::MAX_ACTIVE_EXECUTIONS;
     assert_eq!(free.len(), all - 1);
     Ok(())
 }

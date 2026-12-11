@@ -91,8 +91,9 @@ impl SessionEnds {
 mod tests {
     use super::*;
     use crate::catalog_config::{bounds, CatalogDocument};
-    use crate::dogfood::{lifecycle::StopReason, prompt_driver::PromptMailbox};
+    use crate::dogfood::lifecycle::StopReason;
     use crate::hooks::{Environment, HookSettings, NoticeContext};
+    use crate::prompt_driver::PromptMailbox;
     use grapt_session::{inbox::InboxGatewayOwner, notice::LifecycleHookScope};
     use grapt_store::{AggregateId, EventStore, OsRandomIds, SystemClock, WriteError};
     use std::error::Error;

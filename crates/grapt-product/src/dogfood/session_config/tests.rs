@@ -1,5 +1,6 @@
 use super::*;
-use crate::dogfood::{production::tests::projection_target, ServerApplication};
+use crate::dogfood::ServerApplication;
+use crate::production::tests::projection_target;
 use grapt_types::{ClockAuthority, InstructionKey, ProjectId};
 use serde_json::json;
 use std::{
@@ -59,12 +60,7 @@ impl Root {
         std::fs::rename(temporary, &path)?;
         Ok(path)
     }
-    fn open(
-        &self,
-    ) -> TestResult<(
-        Arc<ServerApplication>,
-        crate::dogfood::prompt_driver::PromptDriver,
-    )> {
+    fn open(&self) -> TestResult<(Arc<ServerApplication>, crate::prompt_driver::PromptDriver)> {
         Ok(crate::dogfood::test_provider::open(
             &self.path.join("service"),
             grapt_store::EventStore::open(&self.path.join("service/events.db"), "session-config")?,

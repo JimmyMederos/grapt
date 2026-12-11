@@ -19,7 +19,7 @@ impl ServerComposition {
         application: Arc<dyn ApplicationPort>,
         capture: Arc<dyn CaptureApplicationPort>,
         hub: Arc<DogfoodEventHub>,
-        driver: Option<crate::dogfood::prompt_driver::PromptDriver>,
+        driver: Option<crate::prompt_driver::PromptDriver>,
     ) -> Self {
         Self {
             ports: Arc::new(grapt_api::wire::ApplicationSlot::ready(

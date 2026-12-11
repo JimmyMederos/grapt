@@ -1,6 +1,6 @@
 //! Reader contention after target selection must not spend another target.
 use super::*;
-use crate::dogfood::production::ProductPlan;
+use crate::production::ProductPlan;
 use crate::target_authority::ProductTargetAuthority;
 use grapt_runtime::provider_source::PlanRefusalCause;
 use grapt_runtime::{AttemptPlan, HistoryGeneration};
@@ -62,7 +62,7 @@ fn partial_plan_reader_contention_recovers_without_reissuing_its_initial_target(
         .ok_or("file reader pool absent")?;
     let family = grapt_provider::ProtocolFamily::ChatGptCodex;
     let targets = Arc::new(SaturateAfterSelection {
-        inner: crate::dogfood::production::tests::projection_targets(family)?,
+        inner: crate::production::tests::projection_targets(family)?,
         pool,
         held: Mutex::new(Vec::new()),
         armed: AtomicBool::new(true),
@@ -72,12 +72,14 @@ fn partial_plan_reader_contention_recovers_without_reissuing_its_initial_target(
     let step = StepNumber::new(1).ok_or("step")?;
     let generation = HistoryGeneration::new(1);
     let mut plan = ProductPlan::new(
-        family,
+        crate::production::PlanRoute {
+            family,
+            first_target: Some(first),
+            targets: targets.clone(),
+        },
         "inspect".into(),
         grapt_provider::PromptCacheKey::for_session(&fixture.session)
             .map_err(|error| error.to_string())?,
-        Some(first),
-        targets.clone(),
         Arc::new(crate::mcp::PublishedTools::default()),
         fixture.continuation(fixture.input.clone())?,
         step,

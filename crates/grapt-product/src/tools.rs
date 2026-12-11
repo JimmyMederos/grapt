@@ -375,11 +375,11 @@ struct ProjectToolExecutor {
     forms: crate::mcp::elicitation::FormProducer,
     approvals: grapt_api::ApprovalWatch,
     decision_waits: Arc<crate::dogfood::human_input::Waits>,
-    state_feedback: Option<crate::dogfood::session_status::RetryFeedback>,
+    state_feedback: Option<crate::session_status::RetryFeedback>,
     /// Everything a subagent call needs: the route back to the one execution
     /// owner, and the parent coordinates the child inherits its lineage and
     /// authority from.
-    child_seam: crate::dogfood::subagent::ChildSeam,
+    child_seam: crate::subagent::ChildSeam,
     parent: SessionId,
     message: MessageId,
     agent: AgentId,
@@ -439,7 +439,7 @@ pub(crate) struct PermissionToolRunner {
     artifacts: Arc<FilesystemArtifactStore>,
     hub: Arc<DogfoodEventHub>,
     decision_waits: Arc<crate::dogfood::human_input::Waits>,
-    state_feedback: Option<crate::dogfood::session_status::RetryFeedback>,
+    state_feedback: Option<crate::session_status::RetryFeedback>,
     /// The catalog this execution planned against, and the registry that holds
     /// the connections it names. Both are needed at execution because a call
     /// must resolve to the SAME route the model was shown.
@@ -451,7 +451,7 @@ pub(crate) struct PermissionToolRunner {
     location: String,
     /// The route a subagent tool call uses to run its child through the one
     /// execution owner.
-    child_seam: crate::dogfood::subagent::ChildSeam,
+    child_seam: crate::subagent::ChildSeam,
     /// The trust level this Session's calls are decided under.
     policy: crate::dogfood::permission_preset::ResolvedPolicy,
     /// Calls currently awaiting human approval that have NOT yet been dispatched

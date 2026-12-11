@@ -13,7 +13,7 @@ async fn edit_fork_and_stop_routes_answer_while_every_reader_is_held() -> TestRe
     let (app, _driver) = crate::dogfood::test_provider::open(
         root.path(),
         store,
-        &crate::dogfood::production::tests::projection_target()?,
+        &crate::production::tests::projection_target()?,
         crate::dogfood::event_hub()?,
         crate::dogfood::plugins::PluginRuntime::empty(),
     )?;
@@ -66,7 +66,7 @@ async fn edit_and_stop_dispatch_yield_before_touching_the_writer() -> TestResult
     let (app, _driver) = crate::dogfood::test_provider::open(
         root.path(),
         store,
-        &crate::dogfood::production::tests::projection_target()?,
+        &crate::production::tests::projection_target()?,
         crate::dogfood::event_hub()?,
         crate::dogfood::plugins::PluginRuntime::empty(),
     )?;
@@ -118,7 +118,7 @@ async fn edit_and_stop_dispatch_yield_before_touching_the_writer() -> TestResult
 }
 
 /// A principal issued by the product's own host authentication.
-pub(in crate::dogfood) fn host_principal(
+pub(crate) fn host_principal(
     root: &std::path::Path,
     app: &ServerApplication,
 ) -> Result<SealedPrincipal, Box<dyn std::error::Error>> {
@@ -167,7 +167,7 @@ async fn a_fork_behind_another_writers_lock_answers_503_and_copies_nothing() -> 
     let (app, _driver) = crate::dogfood::test_provider::open(
         root.path(),
         store,
-        &crate::dogfood::production::tests::projection_target()?,
+        &crate::production::tests::projection_target()?,
         crate::dogfood::event_hub()?,
         crate::dogfood::plugins::PluginRuntime::empty(),
     )?;
@@ -256,7 +256,7 @@ async fn a_forced_shutdown_keeps_the_stop_fence_until_its_hold_commits() -> Test
     let (app, mut driver) = crate::dogfood::test_provider::open(
         root.path(),
         store,
-        &crate::dogfood::production::tests::projection_target()?,
+        &crate::production::tests::projection_target()?,
         crate::dogfood::event_hub()?,
         crate::dogfood::plugins::PluginRuntime::empty(),
     )?;

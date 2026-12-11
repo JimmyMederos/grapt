@@ -15,18 +15,19 @@ pub(super) fn product_plan(
     fixture: &Fixture,
     input: MessageId,
     prompt: &str,
-) -> Result<crate::dogfood::production::ProductPlan, String> {
-    let targets = crate::dogfood::production::tests::projection_targets(
-        grapt_provider::ProtocolFamily::ChatGptCodex,
-    )?;
+) -> Result<crate::production::ProductPlan, String> {
+    let targets =
+        crate::production::tests::projection_targets(grapt_provider::ProtocolFamily::ChatGptCodex)?;
     let first = targets.issue().map_err(|error| error.to_string())?;
-    Ok(crate::dogfood::production::ProductPlan::new(
-        grapt_provider::ProtocolFamily::ChatGptCodex,
+    Ok(crate::production::ProductPlan::new(
+        crate::production::PlanRoute {
+            family: grapt_provider::ProtocolFamily::ChatGptCodex,
+            first_target: Some(first),
+            targets,
+        },
         prompt.to_owned(),
         grapt_provider::PromptCacheKey::for_session(&fixture.session)
             .map_err(|error| error.to_string())?,
-        Some(first),
-        targets,
         Arc::new(crate::mcp::PublishedTools::default()),
         fixture.continuation(input)?,
         StepNumber::new(1).ok_or("step")?,
@@ -34,7 +35,7 @@ pub(super) fn product_plan(
 }
 
 pub(super) fn assert_structural_refusal(
-    plan: &mut crate::dogfood::production::ProductPlan,
+    plan: &mut crate::production::ProductPlan,
 ) -> Result<(), String> {
     let refusal = plan
         .plan(
@@ -53,7 +54,7 @@ pub(super) fn assert_structural_refusal(
 }
 
 pub(super) fn assert_plan_recovers(
-    plan: &mut crate::dogfood::production::ProductPlan,
+    plan: &mut crate::production::ProductPlan,
 ) -> Result<(), String> {
     plan.plan(
         StepNumber::new(1).ok_or("step")?,

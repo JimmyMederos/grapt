@@ -217,13 +217,16 @@ impl ProductPluginHost {
         };
         Ok(self.handle.block_on(application.submit_synthetic(
             scope.principal.clone(),
-            scope.session.clone(),
-            input,
-            text,
-            description,
-            metadata,
-            delivery,
-            resume,
+            crate::dogfood::synthetic_input::Synthetic {
+                session: scope.session.clone(),
+                input,
+                text,
+                description,
+                metadata,
+                delivery,
+                resume,
+                admission: crate::dogfood::synthetic_input::SyntheticAdmission::Ordinary,
+            },
         ))?)
     }
 
@@ -647,7 +650,7 @@ pub(super) enum HostError {
     #[error("{0}")]
     Selection(String),
     #[error("{0}")]
-    Interrupt(#[source] crate::dogfood::session_status::ActiveExecutionError),
+    Interrupt(#[source] crate::session_status::ActiveExecutionError),
     #[error("Agent not found: {0}")]
     AgentMissing(String),
     #[error("Provider not found: {0}")]

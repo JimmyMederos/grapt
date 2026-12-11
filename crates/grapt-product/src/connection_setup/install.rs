@@ -77,10 +77,7 @@ pub(super) enum KeySource {
 
 pub(super) enum Prepared {
     Pending,
-    First(
-        Arc<ServerApplication>,
-        crate::dogfood::prompt_driver::PromptDriver,
-    ),
+    First(Arc<ServerApplication>, crate::prompt_driver::PromptDriver),
     Update(
         Arc<ServerApplication>,
         crate::providers::generation::Generation,

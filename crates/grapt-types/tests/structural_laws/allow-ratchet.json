@@ -77,35 +77,8 @@
       "clippy::too_many_arguments": 2,
       "missing_debug_implementations": 1
     },
-    "crates/grapt-product/src/dogfood/execution.rs": {
-      "missing_debug_implementations": 1
-    },
-    "crates/grapt-product/src/dogfood/execution/providers.rs": {
-      "clippy::too_many_arguments": 3
-    },
-    "crates/grapt-product/src/dogfood/execution_port.rs": {
-      "missing_debug_implementations": 1
-    },
-    "crates/grapt-product/src/dogfood/followup.rs": {
-      "clippy::too_many_arguments": 1
-    },
-    "crates/grapt-product/src/dogfood/production.rs": {
-      "clippy::too_many_arguments": 2
-    },
-    "crates/grapt-product/src/dogfood/prompt_submission.rs": {
-      "clippy::too_many_arguments": 3
-    },
-    "crates/grapt-product/src/dogfood/prompt_submission/auto_resume.rs": {
-      "clippy::too_many_arguments": 1
-    },
-    "crates/grapt-product/src/dogfood/prompt_submission/synthetic.rs": {
-      "clippy::too_many_arguments": 1
-    },
     "crates/grapt-product/src/dogfood/startup_recovery/auto_resume/store.rs": {
       "clippy::too_many_arguments": 3
-    },
-    "crates/grapt-product/src/dogfood/subagent.rs": {
-      "clippy::too_many_arguments": 1
     },
     "crates/grapt-product/src/dogfood_composition.rs": {
       "clippy::too_many_arguments": 2

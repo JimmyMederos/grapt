@@ -1119,7 +1119,7 @@ fn planned_catalog_request(
     definitions: Vec<grapt_provider::ToolDefinition>,
     refresh_failed: bool,
 ) -> Result<grapt_provider::ChatGptCodexRequest, Box<dyn std::error::Error>> {
-    use crate::dogfood::production::{tests::projection_targets, ProductPlan};
+    use crate::production::{tests::projection_targets, ProductPlan};
     use grapt_provider::{ProtocolFamily, ProviderRequest};
     use grapt_runtime::{AttemptPlan, HistoryGeneration};
     let targets = projection_targets(ProtocolFamily::ChatGptCodex)?;
@@ -1162,11 +1162,13 @@ fn planned_catalog_request(
     }
     let published = Arc::new(published);
     let mut plan = ProductPlan::transient(
-        ProtocolFamily::ChatGptCodex,
+        crate::production::PlanRoute {
+            family: ProtocolFamily::ChatGptCodex,
+            first_target: Some(targets.issue()?),
+            targets,
+        },
         "hello".into(),
         grapt_provider::PromptCacheKey::for_session(&fixture.effective.session)?,
-        targets.issue()?,
-        targets,
         published,
         Vec::new(),
         step,

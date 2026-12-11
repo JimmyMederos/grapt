@@ -128,7 +128,7 @@ mod tests {
         let (app, _driver) = crate::dogfood::test_provider::open(
             root.path(),
             store,
-            &crate::dogfood::production::tests::projection_target()?,
+            &crate::production::tests::projection_target()?,
             crate::dogfood::event_hub()?,
             crate::dogfood::plugins::PluginRuntime::empty(),
         )?;

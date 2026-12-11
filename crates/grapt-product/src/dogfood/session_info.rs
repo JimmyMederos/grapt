@@ -1,8 +1,9 @@
 //! Session information projection, separate from application composition.
 use super::application_read::ApplicationRead;
 use super::read_projection::ReadProjectionError;
-use super::usage::{aggregate_usage, CompleteUsage};
-use super::{session_cost, usage::usage_float, ServerApplication, SessionMetrics};
+use super::{session_cost, ServerApplication, SessionMetrics};
+use crate::usage::usage_float;
+use crate::usage::{aggregate_usage, CompleteUsage};
 use grapt_types::SessionId;
 use serde_json::{json, Value};
 

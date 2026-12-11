@@ -23,7 +23,7 @@ impl ServerApplication {
         self.inbox_gateway()
     }
 
-    pub(super) fn control_record(
+    pub(crate) fn control_record(
         &self,
         session: &SessionId,
     ) -> Result<grapt_session::SessionRecord, SessionLookupApplicationError> {

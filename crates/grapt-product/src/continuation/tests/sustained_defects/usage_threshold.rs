@@ -8,17 +8,18 @@ fn threshold_plan(
     limit: Option<u64>,
     auto: bool,
     slot: &admission::DiagnosisSlot,
-) -> Result<crate::dogfood::production::ProductPlan, String> {
-    let targets =
-        crate::dogfood::production::tests::projection_targets_with_window(family, 1_000_000)?;
+) -> Result<crate::production::ProductPlan, String> {
+    let targets = crate::production::tests::projection_targets_with_window(family, 1_000_000)?;
     let first_target = targets.issue().map_err(|error| error.to_string())?;
-    Ok(crate::dogfood::production::ProductPlan::new(
-        family,
+    Ok(crate::production::ProductPlan::new(
+        crate::production::PlanRoute {
+            family,
+            first_target: Some(first_target),
+            targets,
+        },
         "use the tool".into(),
         grapt_provider::PromptCacheKey::for_session(&fixture.session)
             .map_err(|error| error.to_string())?,
-        Some(first_target),
-        targets,
         Arc::new(crate::mcp::PublishedTools::default()),
         fixture.continuation(fixture.input.clone())?,
         StepNumber::new(1).ok_or("step")?,
@@ -34,7 +35,7 @@ fn threshold_plan(
 
 /// Plan the next attempt at `step` under history `generation`.
 fn plan_step(
-    plan: &mut crate::dogfood::production::ProductPlan,
+    plan: &mut crate::production::ProductPlan,
     step: u32,
     generation: u64,
 ) -> Result<grapt_runtime::PlannedAttempt, String> {

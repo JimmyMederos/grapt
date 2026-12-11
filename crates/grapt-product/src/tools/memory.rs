@@ -226,7 +226,7 @@ fn validate_request(args: Arguments) -> Result<(Request, &'static str, String), 
 pub(super) async fn run(
     service_root: PathBuf,
     workspace_root: PathBuf,
-    seam: crate::dogfood::subagent::ChildSeam,
+    seam: crate::subagent::ChildSeam,
     session: SessionId,
     request: Request,
 ) -> Result<Vec<u8>, MemoryToolError> {
@@ -240,7 +240,7 @@ pub(super) async fn run(
 fn run_blocking(
     service_root: &Path,
     workspace_root: &Path,
-    seam: &crate::dogfood::subagent::ChildSeam,
+    seam: &crate::subagent::ChildSeam,
     session: &SessionId,
     request: Request,
 ) -> Result<Vec<u8>, MemoryToolError> {
@@ -287,7 +287,7 @@ fn run_blocking(
 fn run_search(
     store: &MemoryStore,
     workspace_root: &Path,
-    seam: &crate::dogfood::subagent::ChildSeam,
+    seam: &crate::subagent::ChildSeam,
     session: &SessionId,
     query: String,
 ) -> Result<serde_json::Value, MemoryToolError> {

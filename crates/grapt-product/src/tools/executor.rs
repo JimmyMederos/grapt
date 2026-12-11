@@ -75,7 +75,7 @@ struct Dispatch {
     session_capabilities: Arc<Mutex<crate::dogfood::session_capabilities::SessionCapabilities>>,
     location: String,
     forms: crate::mcp::elicitation::FormProducer,
-    child: crate::dogfood::subagent::ChildSeam,
+    child: crate::subagent::ChildSeam,
     parent: SessionId,
     message: MessageId,
     agent: AgentId,

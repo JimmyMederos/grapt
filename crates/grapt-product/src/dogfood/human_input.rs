@@ -41,7 +41,7 @@ impl Waits {
         self.total.subscribe()
     }
 
-    pub(in crate::dogfood) fn pending(&self) -> Option<Kind> {
+    pub(crate) fn pending(&self) -> Option<Kind> {
         let counts = self.lock();
         if counts.questions > 0 {
             Some(Kind::Question)

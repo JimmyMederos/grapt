@@ -236,19 +236,22 @@ impl ServerApplication {
         }
         self.agent_activity.send_replace(());
         if let Some(fence) = fence {
-            let accepted = self
-                .schedule_admitted(
-                    principal,
-                    session.clone(),
-                    input.clone(),
-                    sequence,
+            let accepted = crate::prompt_submission::schedule_admitted(
+                self,
+                principal,
+                crate::prompt_submission::AdmittedExecution {
+                    session: session.clone(),
+                    input: input.clone(),
+                    seq: sequence,
                     agent,
                     reservation,
-                    Some(wake),
-                    None,
-                    Some(fence),
-                )
-                .map_err(refusal)?;
+                    wake: Some(wake),
+                    child_execution: None,
+                    native_wake: Some(fence),
+                    ended: None,
+                },
+            )
+            .map_err(refusal)?;
             accepted
                 .await
                 .map_err(|_| refusal("notice custody is unconfirmed; read back its original key"))?

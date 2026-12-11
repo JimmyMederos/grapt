@@ -222,7 +222,7 @@ class ExactInventoryTest(unittest.TestCase):
                 "cargo", "test", "-p", "grapt-product",
                 "--features", "loopback-provider-testkit",
                 "--lib",
-                "dogfood::execution::interrupt_truth_tests::coordinator_noop_and_error_never_leak_interrupted_terminal_truth",
+                "execution::interrupt_truth_tests::coordinator_noop_and_error_never_leak_interrupted_terminal_truth",
                 "--no-fail-fast",
             ],
         )
@@ -287,7 +287,7 @@ class ExactInventoryTest(unittest.TestCase):
             [
                 "cargo", "test", "-p", "grapt-product",
                 "--lib",
-                "dogfood::usage::tests::live_usage_projection_withholds_absence_preserves_reported_values_and_refuses_ceiling",
+                "usage::tests::live_usage_projection_withholds_absence_preserves_reported_values_and_refuses_ceiling",
                 "--no-fail-fast",
             ],
         )
@@ -306,7 +306,7 @@ class ExactInventoryTest(unittest.TestCase):
             [
                 "cargo", "test", "-p", "grapt-product",
                 "--lib",
-                "dogfood::usage::tests::bounded_carrier_and_aggregation_refuse_crossing_the_exact_numeric_ceiling",
+                "usage::tests::bounded_carrier_and_aggregation_refuse_crossing_the_exact_numeric_ceiling",
                 "--no-fail-fast",
             ],
         )

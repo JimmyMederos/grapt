@@ -1,6 +1,6 @@
 //! Dispatching the `subagent` tool: admit a child, run it, settle the operation.
 //!
-//! Named for the ACT rather than for the tool, because `dogfood::subagent` — the
+//! Named for the ACT rather than for the tool, because `subagent` — the
 //! durable domain this dispatches into — already owns that name, and a module
 //! called `tools::subagent` would shadow it for every path written inside here.
 //!
@@ -57,7 +57,7 @@ pub(super) fn prepare_subagent(
 /// tool that returned text without settling would leave a durable operation
 /// running forever with nothing to reconcile it against.
 pub(super) async fn run_subagent(
-    seam: &crate::dogfood::subagent::ChildSeam,
+    seam: &crate::subagent::ChildSeam,
     parent: &SessionId,
     agent: &AgentId,
     principal: &SealedPrincipal,
@@ -75,9 +75,8 @@ pub(super) async fn run_subagent(
         .upgrade()
         .ok_or(DelegationError::ApplicationGone)?;
 
-    let admitted =
-        crate::dogfood::subagent::admit(&application, parent, agent, task, Some(call.clone()))
-            .map_err(DelegationError::Admission)?;
+    let admitted = crate::subagent::admit(&application, parent, agent, task, Some(call.clone()))
+        .map_err(DelegationError::Admission)?;
 
     // THE OPERATION IS SETTLED EVEN IF THIS CALL NEVER RETURNS.
     //
@@ -103,7 +102,7 @@ pub(super) async fn run_subagent(
         armed: std::cell::Cell::new(true),
     };
 
-    let outcome = crate::dogfood::subagent::run_child(
+    let outcome = crate::subagent::run_child(
         &application,
         principal.clone(),
         parent,
@@ -127,9 +126,9 @@ pub(super) async fn run_subagent(
     // verification fails, the operation settles Failed with that reason rather
     // than being reported completed on the strength of text nothing durable
     // holds.
-    use crate::dogfood::subagent::ChildOutcome;
+    use crate::subagent::ChildOutcome;
     let terminal = match &outcome {
-        ChildOutcome::Answered(answer) => crate::dogfood::subagent::completed(&application, answer)
+        ChildOutcome::Answered(answer) => crate::subagent::completed(&application, answer)
             .unwrap_or_else(|error| grapt_session::subagent::SubagentTerminal::Failed {
                 error: error.to_string(),
             }),
@@ -139,7 +138,7 @@ pub(super) async fn run_subagent(
         terminal,
         grapt_session::subagent::SubagentTerminal::Completed { .. }
     );
-    crate::dogfood::subagent::settle(&application, &admitted.operation, &terminal)
+    crate::subagent::settle(&application, &admitted.operation, &terminal)
         .map_err(DelegationError::Settlement)?;
     settlement.disarm();
 
@@ -167,9 +166,9 @@ pub(super) async fn run_subagent(
 /// broken one, which is the difference between "somebody stopped this" and
 /// "this does not work".
 fn unfinished_terminal(
-    outcome: &crate::dogfood::subagent::ChildOutcome,
+    outcome: &crate::subagent::ChildOutcome,
 ) -> grapt_session::subagent::SubagentTerminal {
-    use crate::dogfood::subagent::ChildOutcome;
+    use crate::subagent::ChildOutcome;
     match outcome {
         // A budget expiry is a cancellation this process performed, not a
         // failure of the child's own: it was stopped, and `Interrupted` is the
@@ -227,8 +226,7 @@ impl Drop for SettleOnDrop<'_> {
         let terminal = grapt_session::subagent::SubagentTerminal::Cancelled(
             grapt_session::subagent::SubagentCancelReason::Interrupted,
         );
-        let _settled =
-            crate::dogfood::subagent::settle(self.application, self.operation, &terminal);
+        let _settled = crate::subagent::settle(self.application, self.operation, &terminal);
     }
 }
 
@@ -245,9 +243,9 @@ pub(super) enum DelegationError {
     #[error("{0}")]
     Input(#[from] ToolInputError),
     #[error("{0}")]
-    Admission(#[source] crate::dogfood::subagent::ChildAdmissionError),
+    Admission(#[source] crate::subagent::ChildAdmissionError),
     #[error("{0}")]
-    Settlement(#[source] crate::dogfood::execution_types::SpawnSettlementWriteError),
+    Settlement(#[source] crate::execution_types::SpawnSettlementWriteError),
     #[error("{0}")]
     ChildUnfinished(String),
 }
@@ -255,7 +253,7 @@ pub(super) enum DelegationError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dogfood::subagent::ChildOutcome;
+    use crate::subagent::ChildOutcome;
 
     #[test]
     fn a_cancelled_child_is_recorded_as_cancelled_and_not_as_a_failure() {

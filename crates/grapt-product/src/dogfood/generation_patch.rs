@@ -10,7 +10,7 @@ pub(in crate::dogfood) fn check_generation_patch(patch: &serde_json::Value) -> R
     Ok(())
 }
 
-pub(super) fn apply_generation_context_patch(
+pub(crate) fn apply_generation_context_patch(
     patch: &serde_json::Value,
     context: &mut Vec<grapt_provider::CodexInputItem>,
     definitions: &mut Vec<grapt_provider::ToolDefinition>,
