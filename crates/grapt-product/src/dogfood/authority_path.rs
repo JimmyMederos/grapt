@@ -2,7 +2,7 @@
 use std::path::Path;
 
 /// A filesystem alias cannot stand in for a literal authority path.
-pub(super) fn linked(metadata: &std::fs::Metadata) -> bool {
+pub(crate) fn linked(metadata: &std::fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;

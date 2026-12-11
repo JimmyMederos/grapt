@@ -1,5 +1,5 @@
 use super::*;
-use crate::dogfood::production::TargetError;
+use crate::target_authority::TargetError;
 
 use super::inbox_access::InboxAccessError;
 
@@ -116,12 +116,12 @@ impl LiveLocation {
             )
             .map_err(PreparationError::SessionConfig)?;
         }
-        let compaction = super::super::compaction_config::CompactionSettings::read(
+        let compaction = crate::compaction_config::CompactionSettings::read(
             &self.service_root,
             Path::new(record.placement.directory()),
         )
         .map_err(PreparationError::Compaction)?;
-        let agents = super::super::agent_definitions::Catalog::read(
+        let agents = crate::agent_definitions::Catalog::read(
             &self.service_root,
             Path::new(record.placement.directory()),
         )

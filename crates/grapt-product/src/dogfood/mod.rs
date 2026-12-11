@@ -1,24 +1,14 @@
-pub(crate) mod agent_definitions;
 pub(crate) mod application_read;
 pub(crate) mod assembly;
 pub(crate) mod authority_path;
 mod backend_result;
 mod background_child;
-mod cache_scope;
 mod capture;
 mod carry;
-pub(crate) mod catalog_config;
-pub(crate) mod catalog_markdown;
-pub(crate) mod catalog_mcp;
-mod catalog_origin;
-pub(crate) mod catalogs;
 pub(crate) mod command_catalog_route;
 mod compact_route;
-mod compaction_config;
 pub(crate) mod context;
-mod context_projection;
 mod context_trim_notice;
-pub(crate) mod continuation;
 pub(crate) mod continuity_attention;
 pub(crate) mod continuity_packet;
 pub(crate) mod continuity_principal;
@@ -35,9 +25,9 @@ pub(crate) mod global_form;
 pub(crate) mod global_form_events;
 pub(crate) mod history;
 mod history_compaction;
-mod history_coordinates;
+pub(crate) mod history_coordinates;
 pub(crate) mod history_json;
-mod history_notices;
+pub(crate) mod history_notices;
 pub(crate) mod hook_import;
 pub(crate) mod host_control;
 pub(crate) mod host_registration;
@@ -45,7 +35,6 @@ mod host_resume;
 pub(crate) mod human_input;
 pub(crate) mod input_events;
 mod input_metadata;
-pub(crate) mod instructions;
 mod interrupt_pending;
 mod launch_mode;
 pub(crate) mod legacy_names;
@@ -93,9 +82,6 @@ pub(crate) mod session_status;
 pub(crate) mod session_title;
 mod shell_route;
 mod side_route;
-mod skills_watch;
-mod source_cache;
-pub(crate) mod source_file;
 #[cfg(feature = "loopback-provider-testkit")]
 mod startup_fixture;
 mod startup_recovery;
@@ -247,7 +233,7 @@ pub struct ServerApplication {
     pub(crate) ids: Arc<OsRandomIds>,
     pub(crate) clock: Arc<SystemClock>,
     pub(crate) providers: crate::providers::generation::Publication,
-    skills_watch: Arc<skills_watch::Watch>,
+    pub(crate) skills_watch: Arc<crate::skills_watch::Watch>,
     pub(crate) executor: Arc<dyn ExecutionPort>,
     permissions: Arc<Mutex<PermissionHttpState>>,
     permission_view: Arc<permission_view::PermissionView>,
@@ -351,7 +337,7 @@ impl ServerApplication {
     }
 
     /// Run `work` on the writer thread and wait for it, off async workers.
-    fn on_writer<R: Send + 'static>(
+    pub(crate) fn on_writer<R: Send + 'static>(
         &self,
         work: impl FnOnce(&mut grapt_session::inbox::LentInbox<'_>) -> R + Send + 'static,
     ) -> Result<R, WriterRefusal> {
@@ -481,7 +467,10 @@ impl ServerApplication {
             })
     }
 
-    fn message_history(&self, session: &SessionId) -> Result<Vec<AssistantMessage>, String> {
+    pub(crate) fn message_history(
+        &self,
+        session: &SessionId,
+    ) -> Result<Vec<AssistantMessage>, String> {
         let (clock, ids, session) = (
             Arc::clone(&self.clock),
             Arc::clone(&self.ids),

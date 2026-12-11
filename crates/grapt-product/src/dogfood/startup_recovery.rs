@@ -45,7 +45,7 @@ pub(super) enum StartupRecoveryError {
 #[derive(Debug, thiserror::Error)]
 enum LostToolRunsError {
     #[error("its lost tool runs could not be read: {0}")]
-    Unreadable(#[source] super::continuation::OrphanScan),
+    Unreadable(#[source] crate::continuation::OrphanScan),
     #[error("its lost tool runs could not be recorded: {0}")]
     Reconcile(#[from] grapt_runtime::NestedReconcileError),
 }
@@ -115,16 +115,16 @@ fn settle_lost_tool_runs(
     ids: &dyn EventIds,
     clock: &dyn Clock,
 ) -> Result<(), LostToolRunsError> {
-    let orphans = match super::continuation::orphaned_nested(store, session) {
+    let orphans = match crate::continuation::orphaned_nested(store, session) {
         Ok(orphans) => orphans,
-        Err(super::continuation::OrphanScan::Unsettleable(reason)) => {
+        Err(crate::continuation::OrphanScan::Unsettleable(reason)) => {
             crate::server_log::warn(format_args!(
                 "startup warning reason=lost-tool-runs-unsettleable detail=session {session}: \
                  {reason}; neither restart nor /reconcile can record them"
             ));
             return Ok(());
         }
-        Err(error @ super::continuation::OrphanScan::Unreadable(_)) => {
+        Err(error @ crate::continuation::OrphanScan::Unreadable(_)) => {
             return Err(LostToolRunsError::Unreadable(error));
         }
     };

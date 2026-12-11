@@ -1,7 +1,5 @@
 //! Opt-in formatter declarations. Repository documents can only disable them.
-use crate::dogfood::catalog_config::{
-    user_owned, CatalogDocument, CatalogEnvironment, CatalogSources,
-};
+use crate::catalog_config::{user_owned, CatalogDocument, CatalogEnvironment, CatalogSources};
 use grapt_config::ConfigValue;
 use std::collections::BTreeMap;
 use std::path::Path;

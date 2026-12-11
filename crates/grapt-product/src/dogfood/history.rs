@@ -300,10 +300,10 @@ impl RowRenderer<'_, '_, '_> {
                 })
                 .collect::<Vec<_>>();
             let projections = if targets.is_empty() {
-                super::continuation::ToolProjections::new()
+                crate::continuation::ToolProjections::new()
             } else {
                 let inbox = self.application.inbox();
-                super::continuation::ToolProjection::read_batches_from(
+                crate::continuation::ToolProjection::read_batches_from(
                     inbox.store(),
                     self.application.app().executor.artifacts(),
                     self.session,
@@ -335,7 +335,7 @@ impl RowRenderer<'_, '_, '_> {
         recent: Option<
             &std::collections::HashMap<String, super::history_compaction::ReportedCompaction>,
         >,
-        projections: &super::continuation::ToolProjections,
+        projections: &crate::continuation::ToolProjections,
     ) -> Result<String, String> {
         match &row.source {
             RowSource::Rendered(raw) => Ok(raw.clone()),

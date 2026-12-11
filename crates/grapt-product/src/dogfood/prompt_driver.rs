@@ -86,7 +86,7 @@ pub(super) struct Reservation {
 
 pub(crate) struct PromptDriver {
     shutdown_notice: Option<Shutdown>,
-    skills: Option<Arc<super::skills_watch::Drive>>,
+    skills: Option<Arc<crate::skills_watch::Drive>>,
     session_ends: Option<Arc<crate::hooks::session_end::SessionEnds>>,
     mcp: Option<Arc<crate::mcp::McpRegistry>>,
     terminals: Option<Arc<crate::tools::TerminalRegistry>>,
@@ -296,7 +296,7 @@ impl PromptDriver {
     ) {
         self.close_grace = Some(CloseGraceDrive::new(windows, stop));
     }
-    pub(super) fn attach_skills(&mut self, drive: Arc<super::skills_watch::Drive>) {
+    pub(crate) fn attach_skills(&mut self, drive: Arc<crate::skills_watch::Drive>) {
         self.skills = Some(drive);
     }
     pub(super) fn attach_shutdown_notice(&mut self, notice: Shutdown) {

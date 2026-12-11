@@ -88,7 +88,7 @@ pub(super) fn prepare(
         agent_type: args
             .agent_type
             .map(|name| {
-                if !crate::dogfood::agent_definitions::valid_name(name.as_str()) {
+                if !crate::agent_definitions::valid_name(name.as_str()) {
                     return Err(AgentSpawnError::AgentTypeName);
                 }
                 AgentId::new(name.into_inner()).ok_or(AgentSpawnError::InvalidAgentType)

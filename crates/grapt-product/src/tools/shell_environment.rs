@@ -13,7 +13,7 @@ use super::{
     shell_program, terminal, EffectTarget, PreparationError, PreparedEffect, ShellArguments,
     SHELL_TOOL,
 };
-use crate::dogfood::catalog_config::{CatalogEnvironment, CatalogSources};
+use crate::catalog_config::{CatalogEnvironment, CatalogSources};
 pub(super) use crate::shell_environment::secret_name;
 use crate::shell_environment::Environment as FilteredEnvironment;
 

@@ -57,7 +57,7 @@ pub(super) fn run_read(
     let mut rendered =
         read_window::page(&target, &args.path, offset, limit, FILE_EFFECT_MAX_BYTES)?;
     if offset == 1 {
-        let scoped = crate::dogfood::instructions::scoped_for_read(root, &target);
+        let scoped = crate::instructions::scoped_for_read(root, &target);
         rendered.push_str(&scoped.render_text());
     }
     Ok(rendered.into_bytes())

@@ -268,7 +268,7 @@ pub(crate) fn inspect(
             require_instruction_read(read, &session)?;
             let current =
                 InstructionService::current(read.inbox().store(), &session).map_err(refused)?;
-            super::instructions::warn_skipped(&current.skipped);
+            crate::instructions::warn_skipped(&current.skipped);
             let captured = current.values.is_some();
             let mut ambient = String::new();
             let mut keys = Vec::new();

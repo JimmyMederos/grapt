@@ -430,7 +430,7 @@ mod prefix_tests {
             super::CONFIG_REFUSED,
         ] {
             assert!(
-                prefix.len() <= super::super::super::catalog_config::NOTICE_PREFIX_BYTES,
+                prefix.len() <= crate::catalog_config::NOTICE_PREFIX_BYTES,
                 "{prefix:?}"
             );
         }

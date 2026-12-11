@@ -22,7 +22,7 @@ pub(crate) enum UserShellError {
     #[error("shell call identity is invalid")]
     CallId,
     #[error("{0}")]
-    Artifact(#[source] crate::dogfood::continuation::ArtifactReadError),
+    Artifact(#[source] crate::continuation::ArtifactReadError),
     #[error("{0}")]
     Output(#[source] crate::tools::sandbox::CommandTextError),
     /// Permission, plan mode, the sandbox or the effect refused; nothing ran.
@@ -133,7 +133,7 @@ impl LiveExecutor {
     }
 
     fn text(&self, output: &grapt_types::ToolTerminalArtifact) -> Result<String, UserShellError> {
-        crate::dogfood::continuation::read_artifact_text(
+        crate::continuation::read_artifact_text(
             &self.location.tool_artifacts,
             output.reference(),
             output.disposition(),

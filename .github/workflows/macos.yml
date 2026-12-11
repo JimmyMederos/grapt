@@ -109,15 +109,15 @@ jobs:
         run: |
           set -euo pipefail
           log="$RUNNER_TEMP/macos-results/skills-watch.log"
-          module=$(git ls-tree --name-only HEAD -- crates/grapt-product/src/dogfood/skills_watch.rs)
+          module=$(git ls-tree --name-only HEAD -- crates/grapt-product/src/skills_watch.rs)
           if [[ -z "$module" ]]; then
-            printf '%s\n' '::notice::Skills watcher module is absent from this ref; watcher validation was not run.' | tee "$log"
-            exit 0
+            printf '%s\n' '::error::Skills watcher module is absent from this ref; watcher validation cannot be skipped.' | tee "$log"
+            exit 1
           fi
-          cargo test --locked -p grapt-product --lib dogfood::skills_watch::tests:: -- --nocapture 2>&1 | tee "$log"
+          cargo test --locked -p grapt-product --lib skills_watch::tests:: -- --nocapture 2>&1 | tee "$log"
           grep -Eq '^test result: ok\. [1-9][0-9]* passed; 0 failed; 0 ignored;' "$log"
-          grep -Fq 'dogfood::skills_watch::tests::new_edited_and_recreated_skill_folders_invalidate_their_location' "$log"
-          grep -Fq 'dogfood::skills_watch::tests::directories_created_during_registration_remain_watched_after_setup' "$log"
+          grep -Fq 'skills_watch::tests::new_edited_and_recreated_skill_folders_invalidate_their_location' "$log"
+          grep -Fq 'skills_watch::tests::directories_created_during_registration_remain_watched_after_setup' "$log"
       - name: Test plugin supervision
         if: ${{ !cancelled() }}
         run: |

@@ -164,7 +164,7 @@ pub(super) fn record_config_notices(
     location: &LiveLocation,
     session: &SessionId,
     execution: &ExecutionId,
-    compaction: &crate::dogfood::compaction_config::CompactionSettings,
+    compaction: &crate::compaction_config::CompactionSettings,
 ) {
     let ignored: Vec<_> = compaction
         .ignored()
@@ -276,7 +276,7 @@ impl LiveExecutor {
             // The coordinator carries the Step's detail after its own
             // "step N failed: <reason>: " label.
             grapt_types::ContextFailure::CompactionNoProgress
-                if reason.contains(crate::dogfood::continuation::REFUSED_SUMMARY) =>
+                if reason.contains(crate::continuation::REFUSED_SUMMARY) =>
             {
                 (false, "on an unusable summary")
             }

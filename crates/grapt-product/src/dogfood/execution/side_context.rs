@@ -14,7 +14,7 @@ pub(in crate::dogfood) enum SideContextError {
     #[error("{0}")]
     Head(#[from] InboxAccessError<SessionQueryError>),
     #[error("{0}")]
-    Context(#[from] crate::dogfood::continuation::context_error::ContextError),
+    Context(#[from] crate::continuation::context_error::ContextError),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -34,7 +34,7 @@ impl LiveExecutor {
         &self,
         session: &SessionId,
         target: &ResolvedModelTarget,
-        targets: &Arc<dyn super::super::production::ProductTargetAuthority>,
+        targets: &Arc<dyn crate::target_authority::ProductTargetAuthority>,
     ) -> Result<Vec<grapt_provider::CodexInputItem>, SideContextError> {
         if self.active_executions().iter().any(|(id, _)| id == session) {
             return Err(SideContextError::Active);
@@ -49,9 +49,8 @@ impl LiveExecutor {
                 .into_iter()
                 .last()
                 .ok_or(SideContextReadError::Empty)?;
-            let instructions =
-                crate::dogfood::instructions::snapshot(inbox, session, include_session)
-                    .map_err(SideContextReadError::Instructions)?;
+            let instructions = crate::instructions::snapshot(inbox, session, include_session)
+                .map_err(SideContextReadError::Instructions)?;
             if instructions.is_empty() {
                 return Err(SideContextReadError::Empty);
             }

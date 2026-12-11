@@ -40,7 +40,7 @@ impl RetryFeedback {
         CompactingGuard(self.clone())
     }
 
-    pub(crate) fn new(
+    pub(in crate::dogfood) fn new(
         active: Arc<LiveActiveExecutions>,
         session: SessionId,
         execution: ExecutionId,

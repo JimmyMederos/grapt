@@ -3,7 +3,7 @@
 // Copyright 2025 OpenAI. Modified by Grapt; see licenses/openai-codex/.
 use super::{Declaration, McpRegistry};
 mod authority;
-use crate::dogfood::catalog_config::{user_owned, CatalogDocument, CatalogSources};
+use crate::catalog_config::{user_owned, CatalogDocument, CatalogSources};
 pub(super) use authority::Authority;
 pub(crate) use authority::{EditGuard, Revision};
 use grapt_mcp::host::RootsError;

@@ -242,7 +242,7 @@ fn a_dispatched_call_exports_its_cache_read_share() -> Result<(), String> {
         terminal_observed: true,
     };
     // The same producer and exporter the dispatch drain uses.
-    let calibrations = crate::dogfood::continuation::admission::SessionCalibrations::default();
+    let calibrations = crate::continuation::admission::SessionCalibrations::default();
     calibrations.observe_request(&sample, 0);
     let metadata = calibrations.request_observation(&session, &sample.attempt);
     let exported = cache::record(Some(&session), metadata.as_ref());

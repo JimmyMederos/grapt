@@ -14,10 +14,11 @@ use grapt_types::{CheckpointOperationId, SessionId};
 use serde_json::json;
 
 use super::{
-    context, continuation, execution, read_projection,
+    context, execution, read_projection,
     wire_dto::{conflict, decode, invalid, unknown},
     ServerApplication,
 };
+use crate::continuation;
 use crate::tools::coding::checkpoints::{self, Direction};
 
 #[cfg(test)]

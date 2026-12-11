@@ -8,7 +8,7 @@ use grapt_types::SessionId;
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 
-use crate::dogfood::catalog_config::CatalogDocument;
+use crate::catalog_config::CatalogDocument;
 
 mod agent;
 mod config;

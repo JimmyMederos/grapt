@@ -21,9 +21,7 @@ use grapt_config::ConfigValue;
 #[path = "inline.rs"]
 mod inline;
 
-use crate::dogfood::catalog_config::{
-    user_owned, CatalogDocument, CatalogEnvironment, CatalogSources,
-};
+use crate::catalog_config::{user_owned, CatalogDocument, CatalogEnvironment, CatalogSources};
 
 const MAX_HOOKS_PER_EVENT: usize = 16;
 const MAX_COMMANDS: usize = MAX_HOOKS_PER_EVENT * Event::ALL.len();

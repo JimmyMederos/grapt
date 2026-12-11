@@ -2,9 +2,8 @@
 mod approval;
 pub(crate) use approval::preview;
 
-use crate::dogfood::{
-    catalog_config::CatalogEnvironment, session_catalog, support::invalid, ServerApplication,
-};
+use crate::catalog_config::CatalogEnvironment;
+use crate::dogfood::{session_catalog, support::invalid, ServerApplication};
 use crate::mcp::config::{edit, file};
 use grapt_api::wire::{
     ApplicationFuture, InvalidRequestErrorDto, McpConfigurationRequestDto, NoContent,
@@ -120,7 +119,7 @@ fn validate(
     environment: CatalogEnvironment,
     location: &str,
 ) -> Result<(), String> {
-    use crate::dogfood::catalog_config::{bounds, CatalogDocument, CatalogSources};
+    use crate::catalog_config::{bounds, CatalogDocument, CatalogSources};
     let value = grapt_config::decode(bytes, bounds()?)
         .map_err(|error| error.to_string())?
         .into_value();

@@ -251,9 +251,7 @@ fn install_preserves_yaml_decoder_sources() -> Result<(), Box<dyn std::error::Er
             .ok_or("component cause is absent")?;
         let markdown = component
             .source()
-            .and_then(|source| {
-                source.downcast_ref::<crate::dogfood::catalog_markdown::ParseError>()
-            })
+            .and_then(|source| source.downcast_ref::<crate::catalog_markdown::ParseError>())
             .ok_or("Markdown cause is absent")?;
         assert!(markdown
             .source()
@@ -547,7 +545,7 @@ fn assert_embedded_credentials_refused(
 #[test]
 fn installed_agents_keep_namespace_tool_ceilings_and_declared_selection(
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    use crate::dogfood::agent_definitions::Catalog;
+    use crate::agent_definitions::Catalog;
     let fixture = Fixture::new()?;
     write(
         &fixture.environment.config.join("grapt.jsonc"),

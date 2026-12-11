@@ -24,11 +24,11 @@ use serde_json::{json, Value};
 
 use grapt_api::wire::ApplicationPort as _;
 
-use super::catalog_config::{CatalogEnvironment, CatalogSources};
 use super::{
-    catalogs, model_inventory, selection, DeterministicAuthorities, ServerApplication,
-    SessionPorts, SessionSeed,
+    model_inventory, selection, DeterministicAuthorities, ServerApplication, SessionPorts,
+    SessionSeed,
 };
+use crate::catalog_config::{CatalogEnvironment, CatalogSources};
 use crate::mcp::{PublishedTools, WithheldTool};
 pub(crate) use crate::plugins::authority::{PluginCallScope, SESSION_CALL_OPERATIONS};
 use host::ProductPluginHost;
@@ -36,7 +36,7 @@ use materialize::{materialize_commands, materialize_integrations, materialize_we
 
 /// The plugin declarations one source set resolves to, each under its
 /// document's origin.
-pub(in crate::dogfood) fn resolve_sources(
+pub(crate) fn resolve_sources(
     sources: &CatalogSources,
 ) -> Result<grapt_plugin::ResolvedDeclarations, PluginRuntimeError> {
     let documents = sources
@@ -47,7 +47,7 @@ pub(in crate::dogfood) fn resolve_sources(
                 directory: document.directory.clone(),
                 source: document.source.clone(),
                 origin: document.origin,
-                value: super::catalog_config::config_json(&document.value)
+                value: crate::catalog_config::config_json(&document.value)
                     .map_err(PluginRuntimeError::Configuration)?,
             })
         })
@@ -64,7 +64,7 @@ pub(crate) fn project_blocked(
     resolved
         .blocked
         .iter()
-        .filter(|entry| !super::catalog_config::user_owned(entry.origin))
+        .filter(|entry| !crate::catalog_config::user_owned(entry.origin))
         .map(|entry| serde_json::to_value(entry).map_err(PluginRuntimeError::Provenance))
         .filter(|entry| entry.as_ref().map_or(true, |entry| !listed.contains(entry)))
         .collect()
@@ -256,7 +256,7 @@ impl PluginRuntime {
         })
     }
 
-    pub(in crate::dogfood) fn is_ephemeral_runtime(&self) -> bool {
+    pub(crate) fn is_ephemeral_runtime(&self) -> bool {
         self.ephemeral
     }
 
@@ -459,7 +459,7 @@ impl PluginRuntime {
             integrations: materialize_integrations(candidate)?,
             commands: materialize_commands(
                 candidate,
-                super::catalogs::command_draft(&application.catalog_snapshot())
+                crate::catalogs::command_draft(&application.catalog_snapshot())
                     .map_err(PluginRuntimeError::CommandCatalog)?,
             )?,
         })

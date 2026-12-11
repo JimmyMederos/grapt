@@ -139,7 +139,7 @@ fn read_contained(
     path: &Path,
     named: &fs::Metadata,
 ) -> Result<CapturedFile, SnapshotError> {
-    let opened = crate::dogfood::source_file::open_contained(root, relative)?;
+    let opened = crate::source_file::open_contained(root, relative)?;
     let metadata = opened.file.metadata()?;
     unlinked(&metadata)?;
     if !metadata.is_file() || !opened.inside(root)? {

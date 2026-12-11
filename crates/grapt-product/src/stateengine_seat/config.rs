@@ -1,7 +1,7 @@
 //! The seat a user names in their own configuration. Only the user's own
 //! documents are read, and one that turns out to belong to a repository is
 //! refused: the seat speaks with the owner's authority.
-use crate::dogfood::catalog_config::{refusal_text, user_documents, user_owned, CatalogDocument};
+use crate::catalog_config::{refusal_text, user_documents, user_owned, CatalogDocument};
 use grapt_config::ConfigValue;
 use grapt_stateengine_ipc::{AgentId, AgentSelector, ProjectId};
 use std::path::{Path, PathBuf};

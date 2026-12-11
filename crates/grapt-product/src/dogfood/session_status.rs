@@ -30,10 +30,10 @@ pub(crate) use feedback::RetryFeedback;
 mod lifecycle;
 mod owner;
 mod read;
-pub(crate) use hydration::{install_hydration, install_volatile_hydration};
+pub(super) use hydration::{install_hydration, install_volatile_hydration};
 pub(crate) use lifecycle::project as lifecycle_event;
 pub(crate) use owner::ConfirmationError;
-pub(crate) use read::fields as state_fields;
+pub(super) use read::fields as state_fields;
 mod retry;
 pub(crate) use journal::{wire as state_wire, Presentation, StatusError};
 

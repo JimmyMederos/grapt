@@ -42,8 +42,7 @@ impl Emitter {
     }
     fn emit_kind(&self, location: &str, resource: bool) {
         let Some(event) = (|| {
-            let scope =
-                BoundedString::try_new(crate::dogfood::catalog_mcp::scope(location)).ok()?;
+            let scope = BoundedString::try_new(crate::catalog_mcp::scope(location)).ok()?;
             let id = WireId::<EventId>::parse(format!("evt_{}", self.ids.mint().as_str()))?;
             let created = FiniteF64::try_new(self.clock.now().as_millis() as f64).ok()?;
             let event = LiveEvent::new(id, created, McpCatalogChangedData { scope });

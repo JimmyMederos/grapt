@@ -10,13 +10,13 @@ mod config;
 mod execution;
 
 pub(crate) use super::authority_path::resolve as resolved_path;
-pub(super) use config::validate_agent_scopes;
+pub(crate) use config::validate_agent_scopes;
 
 use std::path::Path;
 
 use grapt_permission::preset::{Compose, Effect, Layer, LayerName, Preset, Rule, DEFAULT_PRESET};
 
-use super::catalog_config::{user_owned, CatalogEnvironment, CatalogSources};
+use crate::catalog_config::{user_owned, CatalogEnvironment, CatalogSources};
 
 /// The configuration key that names a preset.
 const KEY: &str = "permission_preset";
@@ -198,7 +198,7 @@ fn resolve(
             .map_err(|error| error.to_string())?
         {
             let named = parse(&name, "service.conf")?;
-            let origin = super::catalog_config::source_origin(
+            let origin = crate::catalog_config::source_origin(
                 &service_root.join("service.conf"),
                 grapt_plugin::PluginOrigin::UserGlobal,
                 Path::new(record.placement.directory()),
@@ -224,7 +224,7 @@ fn resolve(
         &sources.documents,
         record.agent.as_deref().unwrap_or("default"),
     )?;
-    let agents = super::agent_definitions::Catalog::from_sources(&sources)?;
+    let agents = crate::agent_definitions::Catalog::from_sources(&sources)?;
     let mut agent_tools: Vec<_> = agents
         .selected(record.agent.as_deref().unwrap_or("default"))?
         .and_then(|agent| agent.tools.clone())
@@ -232,7 +232,7 @@ fn resolve(
         .collect();
     let selected_agent = record.agent.as_deref().unwrap_or("default");
     let read_only_agent = matches!(selected_agent, "explorer" | "reviewer");
-    let plan_agent = selected_agent == super::agent_definitions::PLAN_AGENT;
+    let plan_agent = selected_agent == crate::agent_definitions::PLAN_AGENT;
     if read_only_agent {
         configured.push(config::ConfiguredLayer::read_only_memory());
     }
@@ -245,7 +245,7 @@ fn resolve(
                 .ok_or("plan directory is not UTF-8")?
                 .to_owned(),
         ));
-        agent_tools.push(super::agent_definitions::planning_tools());
+        agent_tools.push(crate::agent_definitions::planning_tools());
     }
     let agent_roots = agents
         .roots

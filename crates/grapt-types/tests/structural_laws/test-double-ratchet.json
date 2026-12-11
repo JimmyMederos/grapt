@@ -85,13 +85,6 @@
     "crates/grapt-product/src/checkpoint_fixture/git.rs": {
       "named fixture": 1
     },
-    "crates/grapt-product/src/dogfood/catalog_config.rs": {
-      "inline fn fixture_root": 1
-    },
-    "crates/grapt-product/src/dogfood/catalog_origin.rs": {
-      "inline fn fixture_ceiling": 1,
-      "inline fn fixture_spelling": 1
-    },
     "crates/grapt-product/src/dogfood/execution/compose.rs": {
       "inline const FIXTURE_POLICY_VERSION": 1
     },

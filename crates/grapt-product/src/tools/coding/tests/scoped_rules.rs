@@ -126,7 +126,7 @@ fn file_reads_attach_only_matching_rules_in_stable_scope_order(
 #[test]
 fn instruction_acquisition_substitutions_cannot_redirect_or_block_file_reads(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use crate::dogfood::instructions::source::testing::install;
+    use crate::instructions::source::testing::install;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
     #[cfg(unix)]
@@ -235,7 +235,7 @@ fn fifo_watchdog(
                 Err(RecvTimeoutError::Timeout)
             ) && std::fs::OpenOptions::new()
                 .write(true)
-                .custom_flags(crate::dogfood::source_file::NONBLOCK)
+                .custom_flags(crate::source_file::NONBLOCK)
                 .open(target)
                 .is_ok()
         }),
@@ -253,8 +253,8 @@ struct Substitution {
 }
 
 impl Substitution {
-    fn apply(&self, phase: crate::dogfood::instructions::source::testing::Phase) {
-        use crate::dogfood::instructions::source::testing::Phase;
+    fn apply(&self, phase: crate::instructions::source::testing::Phase) {
+        use crate::instructions::source::testing::Phase;
         use std::io::Write as _;
         let Self {
             case,

@@ -1,6 +1,6 @@
 //! Prepared shell isolation. Configuration selects policy; only the native
 //! child reports what actually enforced it. MSYS degradation needs its own grant.
-use crate::dogfood::catalog_config::{user_owned, CatalogSources};
+use crate::catalog_config::{user_owned, CatalogSources};
 use grapt_types::RealizedEnforcement;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -62,7 +62,7 @@ pub(crate) fn windows_enabled(root: &Path, service: &Path) -> Result<bool, Enabl
     if !cfg!(windows) {
         return Ok(false);
     }
-    let environment = crate::dogfood::catalog_config::CatalogEnvironment::read(service)
+    let environment = crate::catalog_config::CatalogEnvironment::read(service)
         .map_err(EnablementError::Catalog)?;
     let sources = CatalogSources::read(root, environment).map_err(EnablementError::Catalog)?;
     Ok(Plan::read(root, &sources)?.is_some())

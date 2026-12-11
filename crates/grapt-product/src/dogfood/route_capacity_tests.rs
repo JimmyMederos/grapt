@@ -23,12 +23,7 @@ async fn edit_fork_and_stop_routes_answer_while_every_reader_is_held() -> TestRe
         "route capacity fixture",
     )?)?;
     let prompt: grapt_types::MessageId = "msg_route_prompt".parse()?;
-    crate::dogfood::continuation::promote_test_input(
-        &app.inbox_gateway(),
-        &session,
-        &prompt,
-        "first",
-    )?;
+    crate::continuation::promote_test_input(&app.inbox_gateway(), &session, &prompt, "first")?;
     let wire = || WireId::parse(session.as_str().to_owned()).ok_or("session wire id");
     let held = HeldReaders::new(pool)?;
 

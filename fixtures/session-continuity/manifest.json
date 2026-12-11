@@ -28,7 +28,7 @@
       "acceptance": "J01",
       "kind": "counterexample",
       "carrier": {
-        "path": "crates/grapt-product/src/dogfood/continuation/compaction.rs",
+        "path": "crates/grapt-product/src/continuation/compaction.rs",
         "test": "an_interrupt_after_publication_does_not_disown_the_published_descriptor"
       },
       "claim": "An interrupt observed after the descriptor commits cannot report the durable compaction as interrupted; an unpublished one is the interruption."

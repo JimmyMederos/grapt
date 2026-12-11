@@ -61,7 +61,7 @@ static OMITTED_ROWS_SEEN: std::sync::Mutex<std::collections::BTreeSet<OmittedKey
 /// again must not repeat it. The line carries the sequence, the kind and the
 /// class, which is what a writer needs to find the producer; the decoder's own
 /// text rides along as the detail and never reaches a user-facing surface.
-pub(super) fn log_omissions(
+pub(crate) fn log_omissions(
     session: &SessionId,
     omissions: &[grapt_session::HistoryOmission],
 ) -> usize {

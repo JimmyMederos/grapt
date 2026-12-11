@@ -46,7 +46,7 @@ async fn reader_saturation_during_open_chain_does_not_skip_the_promoted_input(
     let runtime = &executor.location;
     let agent = AgentId::new("default").ok_or("agent")?;
     let location = runtime.resolved(&session).await?;
-    let roots = crate::dogfood::instructions::InstructionRoots::discover(
+    let roots = crate::instructions::InstructionRoots::discover(
         &location,
         &runtime.plugins,
         agent.as_str(),
@@ -73,12 +73,7 @@ async fn reader_saturation_during_open_chain_does_not_skip_the_promoted_input(
             ),
         )
         .map_err(ExecutionRefusal::reason)?;
-    crate::dogfood::continuation::promote_test_input(
-        &app.inbox_gateway(),
-        &session,
-        &input,
-        "continue",
-    )?;
+    crate::continuation::promote_test_input(&app.inbox_gateway(), &session, &input, "continue")?;
     let (promoted_session, promoted_input) = (session.clone(), input.clone());
     let cursor = app
         .on_writer(move |inbox| inbox.promoted_cursor(&promoted_session, &promoted_input))??

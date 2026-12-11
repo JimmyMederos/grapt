@@ -93,7 +93,7 @@ impl LiveActiveExecutions {
         }
     }
 
-    pub(in crate::dogfood) fn attach_input_waits(
+    pub(crate) fn attach_input_waits(
         &self,
         session: &SessionId,
         execution: &ExecutionId,

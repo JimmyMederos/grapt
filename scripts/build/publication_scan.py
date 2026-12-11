@@ -284,11 +284,11 @@ WINDOWS_PATH_EXAMPLES = {
         'c:/disposable/restore-complete', 'c:/disposable/restore-provider-refusal',
         'c:/disposable/wrong-authority',
     },
-    "crates/grapt-product/src/dogfood/catalog_tests.rs": {'e:/catalog-cache'},
+    "crates/grapt-product/src/catalogs/tests.rs": {'e:/catalog-cache'},
     "crates/grapt-product/src/dogfood/committed_projection_tests.rs": {
         'e:/inputs', 'e:/projection', 'e:/selection',
     },
-    "crates/grapt-product/src/dogfood/continuation/history_tool/skill_failure_tests.rs": {
+    "crates/grapt-product/src/continuation/history_tool/skill_failure_tests.rs": {
         'c:\\work', 'c:\\work\\nstderr tail: not applicable\\nnext: use shell/ssh for other trees.',
     },
     "crates/grapt-product/src/dogfood/execution/publication.rs": {

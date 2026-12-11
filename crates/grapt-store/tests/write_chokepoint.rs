@@ -663,7 +663,7 @@ fn product_autocommit_additions_are_bound_to_their_named_fixtures() {
     assert!(checkpoint_witness.contains("assert_commits(&root, \"restart\", 1)"));
     assert!(checkpoint_witness.contains("catch_unwind(|| assert_commits(&root, \"restart\", 0))"));
     let session_form = root.join("src/dogfood/form_tests.rs");
-    let readers = root.join("src/dogfood/continuation/tests/history_read_isolation.rs");
+    let readers = root.join("src/continuation/tests/history_read_isolation.rs");
     for path in rust_sources(&root) {
         let expected = if path == rewind || path == observer || path == session_form {
             1
@@ -685,9 +685,9 @@ fn product_autocommit_additions_are_bound_to_their_named_fixtures() {
 
 #[test]
 fn history_reader_transactions_belong_only_to_disposable_writer_hold_fixtures() {
-    let root = workspace_crates().join("grapt-product/src/dogfood");
+    let root = workspace_crates().join("grapt-product/src");
     let owner = normalized_source(&read(&root.join("continuation.rs")));
-    assert!(owner.contains("#[cfg(test)]\npub(in crate::dogfood) mod tests;"));
+    assert!(owner.contains("#[cfg(test)]\npub(crate) mod tests;"));
     let parent = normalized_source(&read(&root.join("continuation/tests/history_page.rs")));
     assert!(parent.contains("#[path = \"history_read_isolation.rs\"]\nmod read_isolation;"));
     let source = read(&root.join("continuation/tests/history_read_isolation.rs"));
@@ -990,7 +990,7 @@ fn the_scan_reaches_the_crates_it_claims_to() {
 #[test]
 fn fixture_rows_are_bound_to_named_counterexample_fixtures() {
     let crates = workspace_crates();
-    let root = crates.join("grapt-product/src/dogfood/continuation/tests");
+    let root = crates.join("grapt-product/src/continuation/tests");
     let expected = [
         ("recent.rs", 4),
         ("recent_bounds.rs", 2),

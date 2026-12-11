@@ -704,8 +704,8 @@
       "package": "grapt-product",
       "features": [],
       "test_target": "lib",
-      "test": "dogfood::continuation::tests::reopened_history_retains_prior_exchange_as_context_for_new_input",
-      "file": "crates/grapt-product/src/dogfood/continuation.rs",
+      "test": "continuation::tests::reopened_history_retains_prior_exchange_as_context_for_new_input",
+      "file": "crates/grapt-product/src/continuation.rs",
       "old": "if input == self.input {\n                current_exchanges += 1;\n            }",
       "new": "if true {\n                current_exchanges += 1;\n            }",
       "red": "continued Step accepted missing tool evidence"
@@ -1391,8 +1391,8 @@
       "features": [],
       "test_target": "lib",
       "id": "DDR01",
-      "test": "dogfood::continuation::tests::new_input_after_failed_tool_preserves_uncertainty_without_replay",
-      "file": "crates/grapt-product/src/dogfood/continuation.rs",
+      "test": "continuation::tests::new_input_after_failed_tool_preserves_uncertainty_without_replay",
+      "file": "crates/grapt-product/src/continuation.rs",
       "old": "if *input == self.input || !failed_before_input {",
       "new": "if true {",
       "red": "no durable terminal output"
@@ -1402,8 +1402,8 @@
       "features": [],
       "test_target": "lib",
       "id": "DDR02",
-      "test": "dogfood::continuation::tests::new_input_cannot_hide_an_unsettled_tool_step",
-      "file": "crates/grapt-product/src/dogfood/continuation.rs",
+      "test": "continuation::tests::new_input_cannot_hide_an_unsettled_tool_step",
+      "file": "crates/grapt-product/src/continuation.rs",
       "old": "if *input == self.input || !failed_before_input {",
       "new": "if *input == self.input {",
       "red": "an unsettled tool Step was hidden"
@@ -1413,15 +1413,15 @@
       "features": [],
       "test_target": "lib",
       "id": "DDR03",
-      "test": "dogfood::continuation::tests::new_input_after_failed_tool_preserves_uncertainty_without_replay",
+      "test": "continuation::tests::new_input_after_failed_tool_preserves_uncertainty_without_replay",
       "edits": [
         {
-          "file": "crates/grapt-product/src/dogfood/continuation.rs",
+          "file": "crates/grapt-product/src/continuation.rs",
           "old": "if *input == self.input || !failed_before_input {",
           "new": "if !failed_before_input {"
         },
         {
-          "file": "crates/grapt-product/src/dogfood/continuation.rs",
+          "file": "crates/grapt-product/src/continuation.rs",
           "old": "position.seq > call.seq && position.seq < users[current].seq",
           "new": "position.seq > call.seq && position.seq < ceiling"
         }

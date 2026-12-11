@@ -1,7 +1,7 @@
 //! Session-owned MCP configuration. No capability or process environment is persisted.
 //! Refresh snapshots.
 // Copyright 2025 OpenAI. Modified by Grapt; see licenses/openai-codex/.
-use super::catalog_config::{self, CatalogDocument, CatalogEnvironment, CatalogSources};
+use crate::catalog_config::{self, CatalogDocument, CatalogEnvironment, CatalogSources};
 use grapt_session::config_binding::{self, ConfigBinding, Selection};
 use grapt_session::instruction::InstructionService;
 use grapt_types::SessionId;
@@ -108,7 +108,7 @@ pub(super) fn document(
     }
     let origin = grapt_plugin::PluginOrigin::LaunchExplicit;
     let check_origin = || {
-        let origin = super::catalog_origin::source_origin(path, origin, directory, service)?;
+        let origin = crate::catalog_origin::source_origin(path, origin, directory, service)?;
         if !catalog_config::user_owned(origin) {
             return Err(
                 "Session config must be outside repositories and .grapt ancestry".to_owned(),
@@ -149,7 +149,7 @@ pub(super) fn document(
     let value = grapt_config::decode(&bytes, catalog_config::bounds()?)
         .map_err(|_| "Session config JSON is invalid")?
         .into_value();
-    let json = super::catalog_config::config_json(&value)?;
+    let json = crate::catalog_config::config_json(&value)?;
     let environment = &json["mcp"]["stateengine"]["environment"];
     if environment["STATEENGINE_PROJECT_ID"].as_str() != Some(binding.project.as_str())
         || environment["STATEENGINE_AGENT_ID"].as_str() != Some(binding.agent.as_str())

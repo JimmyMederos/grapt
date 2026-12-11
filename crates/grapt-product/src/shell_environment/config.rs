@@ -4,7 +4,7 @@
 //! separate types, so repository values cannot reach a command's environment.
 use super::EnvironmentError;
 use super::{core_name, insert, secret_name, CatalogDocument, ConfigValue, Inherit, Policy};
-use crate::dogfood::catalog_config::user_owned;
+use crate::catalog_config::user_owned;
 
 const MAX_PATTERNS: usize = 64;
 const MAX_PATTERN_BYTES: usize = 256;

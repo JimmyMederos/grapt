@@ -3,7 +3,7 @@ use super::*;
 fn rules(raw: &str) -> Result<Vec<PrefixRule>, String> {
     let document = grapt_config::decode(
         format!("{{\"execpolicy\":{raw}}}").as_bytes(),
-        crate::dogfood::catalog_config::bounds()?,
+        crate::catalog_config::bounds()?,
     )
     .map_err(|error| error.to_string())?
     .into_value();

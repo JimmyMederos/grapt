@@ -13,11 +13,11 @@ use grapt_api::wire::SessionMessageCompactionCompletedDto;
 use grapt_types::{CaptureDisposition, CompactionSummary, CompactionTrigger, SessionId};
 use serde_json::json;
 
-use super::continuation::recent::MAX_RECENT_ID_BYTES;
+use crate::continuation::recent::MAX_RECENT_ID_BYTES;
 
 pub(super) struct ReportedCompaction {
     recent: serde_json::Value,
-    estimates: Option<super::continuation::recent::TokenEstimates>,
+    estimates: Option<crate::continuation::recent::TokenEstimates>,
 }
 
 /// Summary text is bounded like the retained context that reads it back.
@@ -130,16 +130,16 @@ pub(super) fn compaction_json(
             if artifact.length() > MAX_PUBLIC_SUMMARY_BYTES {
                 return Err("compaction summary exceeds its public bound".to_owned());
             }
-            let text = super::continuation::read_artifact_text(
+            let text = crate::continuation::read_artifact_text(
                 application.app().executor.artifacts(),
                 artifact,
                 CaptureDisposition::Complete,
                 "compaction summary",
             )
             .map_err(|error| error.to_string())?;
-            super::continuation::se_summary_notice(text.as_str())
+            crate::continuation::se_summary_notice(text.as_str())
         }
-        CompactionSummary::ProviderBound { .. } => super::continuation::provider_compaction_notice(
+        CompactionSummary::ProviderBound { .. } => crate::continuation::provider_compaction_notice(
             application.app().executor.artifacts(),
             &descriptor,
         )
@@ -203,7 +203,7 @@ const fn trigger_name(trigger: CompactionTrigger) -> &'static str {
 /// A page retains only its selected lineage values and one replay position.
 /// Later descriptors are read only when the next candidate reaches them.
 pub(super) struct PageRecent {
-    cursor: super::continuation::recent::ChainCursor,
+    cursor: crate::continuation::recent::ChainCursor,
     selected: Vec<u64>,
     values: std::collections::HashMap<String, ReportedCompaction>,
 }
@@ -211,7 +211,7 @@ pub(super) struct PageRecent {
 impl PageRecent {
     pub(super) fn new(selected: impl Iterator<Item = u64>) -> Self {
         Self {
-            cursor: super::continuation::recent::ChainCursor::new(),
+            cursor: crate::continuation::recent::ChainCursor::new(),
             selected: selected.collect(),
             values: std::collections::HashMap::new(),
         }

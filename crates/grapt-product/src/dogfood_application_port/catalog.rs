@@ -15,9 +15,10 @@ use grapt_api::wire::{
 use serde::Serialize;
 use serde_json::{json, Value};
 
+use crate::catalogs;
 use crate::dogfood::support::{decode, invalid};
 use crate::dogfood::{
-    catalogs, command_catalog_route, form_catalog, hook_import, locations, plugins, saved_location,
+    command_catalog_route, form_catalog, hook_import, locations, plugins, saved_location,
     selection, ServerApplication,
 };
 use crate::{workspace_diff, workspace_worktree};

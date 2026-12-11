@@ -28,7 +28,7 @@ fn session_state(
     crate::dogfood::session_status::state_wire(snapshot).map_err(ReadError::Encoding)
 }
 
-pub(crate) fn fields(
+pub(in crate::dogfood) fn fields(
     active: &LiveActiveExecutions,
     connection: &rusqlite::Connection,
     session: &SessionId,

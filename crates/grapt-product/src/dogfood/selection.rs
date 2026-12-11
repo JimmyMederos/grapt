@@ -39,7 +39,7 @@ pub(crate) fn validate_agent(
     child: bool,
 ) -> Result<(), String> {
     if !composed_agent_ids().any(|id| id == agent) {
-        super::agent_definitions::Catalog::read(service, directory)?.selected_for(agent, child)?;
+        crate::agent_definitions::Catalog::read(service, directory)?.selected_for(agent, child)?;
     }
     Ok(())
 }
@@ -346,7 +346,7 @@ pub(crate) fn agent_inventory(
         "permissions": [],
     })];
     agents.extend(fixture_agents(catalog));
-    agents.extend(super::agent_definitions::Catalog::read(service, directory)?.inventory()?);
+    agents.extend(crate::agent_definitions::Catalog::read(service, directory)?.inventory()?);
     // Custom definitions may sort before the general-purpose agent.
     agents.sort_by_key(|agent| agent["id"] != "default");
     Ok(Value::Array(agents))

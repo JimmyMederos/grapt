@@ -2,7 +2,7 @@
 use grapt_config::{ConfigValue, Spanned};
 use serde_json::Value;
 
-use crate::dogfood::catalog_config::{bounds, DOCUMENT_BYTES};
+use crate::catalog_config::{bounds, DOCUMENT_BYTES};
 
 pub(crate) fn approval(
     bytes: &[u8],

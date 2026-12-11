@@ -302,7 +302,7 @@ fn contained_request(
 }
 
 fn shell_denials() -> Result<(), String> {
-    use crate::dogfood::catalog_config::{CatalogEnvironment, CatalogSources};
+    use crate::catalog_config::{CatalogEnvironment, CatalogSources};
     use grapt_sandbox::{ContainedShellSpawner, Mxc};
     let fixture = Scratch::new()?;
     let project = fixture.0.join("project");

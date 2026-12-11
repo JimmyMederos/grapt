@@ -62,7 +62,7 @@ pub(crate) enum PluginEffectError {
     #[error("{0}")]
     Policy(#[source] crate::dogfood::permission_preset::EffectivePolicyError),
     #[error("{0}")]
-    Artifact(#[source] crate::dogfood::continuation::ArtifactReadError),
+    Artifact(#[source] crate::continuation::ArtifactReadError),
     #[error("{0}")]
     Output(#[source] crate::tools::sandbox::CommandTextError),
     #[error("shell interpolation failed: {reason:?}: {detail}")]
@@ -217,7 +217,7 @@ impl LiveExecutor {
         {
             ToolTerminalOutcome::Completed {
                 output: Some(output),
-            } => crate::dogfood::continuation::read_artifact_text(
+            } => crate::continuation::read_artifact_text(
                 &self.location.tool_artifacts,
                 output.reference(),
                 output.disposition(),
@@ -233,7 +233,7 @@ impl LiveExecutor {
                 let detail = detail
                     .as_ref()
                     .map(|output| {
-                        crate::dogfood::continuation::read_artifact_text(
+                        crate::continuation::read_artifact_text(
                             &self.location.tool_artifacts,
                             output.reference(),
                             output.disposition(),
@@ -308,7 +308,7 @@ impl LiveExecutor {
         {
             ToolTerminalOutcome::Completed {
                 output: Some(output),
-            } => crate::dogfood::continuation::read_artifact_text(
+            } => crate::continuation::read_artifact_text(
                 &self.location.tool_artifacts,
                 output.reference(),
                 output.disposition(),

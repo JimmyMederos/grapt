@@ -23,7 +23,7 @@ pub(super) struct PromptPrincipal {
     pub(super) principal: SealedPrincipal,
     pub(super) agent: AgentId,
     pub(super) workspace: std::path::PathBuf,
-    pub(super) instruction_roots: super::super::instructions::InstructionRoots,
+    pub(super) instruction_roots: crate::instructions::InstructionRoots,
     /// The MCP sources this turn's refresh found unusable, held until the
     /// chain opens after the promotion, so its notice follows the user's
     /// message in history.
@@ -41,7 +41,7 @@ impl PromptPrincipals {
         session: SessionId,
         principal: SealedPrincipal,
         agent: AgentId,
-        instruction_roots: super::super::instructions::InstructionRoots,
+        instruction_roots: crate::instructions::InstructionRoots,
         startup: (
             crate::dogfood::execution_started::Started,
             ExecutionId,

@@ -160,10 +160,9 @@ async fn call_binding(
         let metadata = crate::dogfood::session_capabilities::call_metadata(
             inbox, &custody, &session, &server,
         )?;
-        let progress =
-            crate::dogfood::continuation::progress::owner(inbox.store(), &session, &call)
-                .ok()
-                .flatten();
+        let progress = crate::continuation::progress::owner(inbox.store(), &session, &call)
+            .ok()
+            .flatten();
         Ok(CallBinding {
             metadata,
             placement,

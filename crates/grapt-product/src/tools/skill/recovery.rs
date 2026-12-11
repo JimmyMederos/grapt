@@ -7,7 +7,7 @@ const SUGGESTIONS: usize = 3;
 const ID_CHARS: usize = 96;
 
 pub(super) fn missing(skills: &[Value], requested: &str) -> String {
-    let mut ids: Vec<_> = crate::dogfood::catalogs::offered(skills)
+    let mut ids: Vec<_> = crate::catalogs::offered(skills)
         .into_iter()
         .map(|skill| skill.id)
         .filter(|id| valid_id(id))

@@ -4,11 +4,11 @@ use serde_json::{json, Value};
 
 use super::{
     application_read::ApplicationRead,
-    continuation,
     public_content::{public_content, PUBLIC_CONTENT_BYTES},
     public_terminal::{public_terminal, terminal_fragments},
     usage, ServerApplication,
 };
+use crate::continuation;
 use crate::tools;
 
 mod image_failure;
@@ -17,7 +17,7 @@ mod image_failure;
 thread_local! {
     /// History rows rendered from durable state on this thread: what a page
     /// read cost, for the paging witnesses.
-    pub(super) static RENDERED_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static RENDERED_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Count one history row rendered from durable state.
@@ -27,7 +27,7 @@ pub(super) fn rendered_row() {
 }
 
 impl ServerApplication {
-    pub(super) fn assistant_json(
+    pub(crate) fn assistant_json(
         &self,
         session: &SessionId,
         message: &AssistantMessage,
@@ -526,7 +526,7 @@ mod metadata_bound_tests {
     use serde_json::{json, Value};
 
     use super::tool_state_json;
-    use crate::dogfood::continuation;
+    use crate::continuation;
     use crate::tools;
 
     fn artifact_store(

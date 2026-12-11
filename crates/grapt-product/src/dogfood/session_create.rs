@@ -22,11 +22,11 @@ use grapt_types::SessionId;
 use serde_json::{json, Value};
 
 use super::{
-    catalog_config::CatalogEnvironment,
     locations, selection,
     wire_dto::{decode, invalid},
     ServerApplication,
 };
+use crate::catalog_config::CatalogEnvironment;
 use crate::tools::sandbox::private_paths;
 
 /// Everything a validated create request needs, plus what it asked to record.
@@ -109,7 +109,7 @@ fn launch_workspace(service: &Path) -> Result<String, String> {
             format!("service working directory is unavailable: {error}. Supply location.directory")
         })?;
     let environment = CatalogEnvironment::read(service)?;
-    let directory = match environment.fixture_root() {
+    let directory = match environment.isolation_ceiling() {
         Some(root) if !directory.starts_with(root) => root,
         Some(_) | None => &directory,
     };
