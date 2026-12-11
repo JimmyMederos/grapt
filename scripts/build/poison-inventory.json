@@ -3092,7 +3092,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/wake_custody.rs",
-   "line": 787,
+   "line": 788,
    "function": "cancel_waiters",
    "guard": "self.0",
    "kind": "std-lock",
@@ -3109,7 +3109,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/wake_custody.rs",
-   "line": 795,
+   "line": 800,
    "function": "cancel_waiters",
    "guard": "slot.state",
    "kind": "std-lock",
@@ -3126,7 +3126,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/wake_custody.rs",
-   "line": 897,
+   "line": 905,
    "function": "lock_capacity_cell",
    "guard": "capacity",
    "kind": "std-lock",
