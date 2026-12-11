@@ -351,7 +351,7 @@ async fn serve_jobs(
             let cancelled = async {
                 tokio::select! {
                     () = job.reply.closed() => {}
-                    _ = stop.wait_for(Option::is_some) => {}
+                    _ = async { drop(stop.wait_for(Option::is_some).await); } => {}
                 }
             };
             tokio::pin!(cancelled);
@@ -383,7 +383,7 @@ async fn next_job(
     loop {
         let next = tokio::select! {
             biased;
-            _ = stop.wait_for(Option::is_some) => return Ok(None),
+            _ = async { drop(stop.wait_for(Option::is_some).await); } => return Ok(None),
             job = jobs.recv() => return Ok(job),
             message = tokio::time::timeout_at(idle, connection.receive_idle()) => message,
         };

@@ -157,7 +157,8 @@ impl LiveExecutor {
         // gap and asynchronous preflight, before an active signal exists.
         let entered = tokio::select! {
             biased;
-            _ = wake_cancelled.wait_for(|stopped| *stopped) =>
+            // Drop the watch::Ref read guard before select! drops `entered` (and its WakeCompletion -> OwnerLife::drop).
+            _ = async { drop(wake_cancelled.wait_for(|stopped| *stopped).await); } =>
                 crate::dogfood::wake_custody::WakeReservation::cancelled_result(restarting).map(|_| None).map_err(ExecutionRefusal::run_source),
             result = entered => result,
         };
@@ -304,7 +305,7 @@ impl LiveExecutor {
             Ok(Some(hooks)) => {
                 let started = tokio::select! {
                     biased;
-                    _ = cancelled.wait_for(|interrupted| *interrupted) => Ok(Vec::new()),
+                    _ = async { drop(cancelled.wait_for(|interrupted| *interrupted).await); } => Ok(Vec::new()),
                     result = hooks.fire(crate::hooks::Event::SubagentStart, session, None) => result,
                 };
                 let started =
@@ -329,7 +330,7 @@ impl LiveExecutor {
         if child_started.is_ok() {
             tokio::select! {
                 biased;
-                _ = cancelled.wait_for(|interrupted| *interrupted) => {}
+                _ = async { drop(cancelled.wait_for(|interrupted| *interrupted).await); } => {}
                 refreshed = self.refresh_published_tools(session) => unavailable = refreshed,
             }
         }
