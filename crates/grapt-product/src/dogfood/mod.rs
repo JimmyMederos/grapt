@@ -1,5 +1,4 @@
 mod agent_definitions;
-mod agent_mail;
 mod application_read;
 pub(crate) mod assembly;
 mod authority_path;
@@ -8,7 +7,7 @@ mod background_child;
 mod cache_scope;
 mod capture;
 mod carry;
-mod catalog_config;
+pub(crate) mod catalog_config;
 mod catalog_markdown;
 mod catalog_mcp;
 mod catalog_origin;
@@ -17,16 +16,14 @@ pub(crate) mod claude_plugins;
 pub(crate) mod command_catalog_route;
 mod compact_route;
 mod compaction_config;
-pub(crate) mod connection_setup;
-pub(crate) mod connections;
-pub(crate) mod connections_route;
+pub(crate) mod connection_mcp_port;
 pub(crate) mod context;
 mod context_projection;
 mod context_trim_notice;
 mod continuation;
-mod continuity_attention;
-mod continuity_packet;
-mod continuity_principal;
+pub(crate) mod continuity_attention;
+pub(crate) mod continuity_packet;
+pub(crate) mod continuity_principal;
 mod elicitation;
 #[cfg(test)]
 mod elicitation_registry_tests;
@@ -34,7 +31,6 @@ mod execution;
 mod execution_port;
 mod execution_started;
 mod execution_types;
-pub(crate) mod first_use;
 mod followup;
 mod fork_route;
 pub(crate) mod form;
@@ -49,17 +45,18 @@ mod history_json;
 mod history_notices;
 pub(crate) mod hook_import;
 mod hooks;
-mod host_control;
-mod host_registration;
+pub(crate) mod host_control;
+pub(crate) mod host_registration;
 mod host_resume;
 mod human_input;
-mod input_events;
+pub(crate) mod input_events;
 mod input_metadata;
 mod instructions;
-mod integration_catalog;
+pub(crate) mod integration_catalog;
+pub(crate) mod integration_catalog_port;
 mod interrupt_pending;
 mod launch_mode;
-mod legacy_names;
+pub(crate) mod legacy_names;
 pub(crate) mod lifecycle;
 pub(crate) mod list;
 mod list_metadata;
@@ -69,8 +66,6 @@ pub(crate) mod mcp_auth_route;
 pub(crate) mod mcp_config;
 pub(crate) mod mcp_content;
 mod metadata_bound;
-mod model_inventory;
-mod native_notice_fence;
 mod orphaned_effects;
 mod path_display;
 mod pending_list;
@@ -87,12 +82,6 @@ pub(crate) mod prompt_driver;
 mod prompt_extensions;
 mod prompt_images;
 mod prompt_submission;
-pub(crate) mod provider_capacity;
-mod provider_catalog;
-pub(crate) mod provider_endpoint;
-mod provider_errors;
-mod provider_generation;
-mod provider_limits;
 mod public_content;
 mod public_terminal;
 pub(crate) mod read_projection;
@@ -105,8 +94,8 @@ pub(crate) mod saved_location;
 mod schemas;
 pub(crate) mod selection;
 mod session_capabilities;
-mod session_capability_store;
-mod session_catalog;
+pub(crate) mod session_capability_store;
+pub(crate) mod session_catalog;
 mod session_config;
 mod session_cost;
 mod session_create;
@@ -123,22 +112,53 @@ mod source_file;
 #[cfg(feature = "loopback-provider-testkit")]
 mod startup_fixture;
 mod startup_recovery;
-mod stateengine_resume;
-pub(crate) mod stateengine_seat;
 mod step_events;
 pub(crate) mod stream_diagnostics;
 mod subagent;
-mod synthetic_input;
+pub(crate) mod synthetic_input;
 #[cfg(test)]
-mod test_provider;
+pub(crate) mod test_provider;
+#[cfg(test)]
+pub(crate) use self::session_status::SessionStatusEmitter;
+#[cfg(test)]
+pub(crate) fn open_production_providers_for_test(
+    targets: &grapt_platform::ProviderTargetAuthority,
+    credential: grapt_platform::CredentialAuthority,
+    secondary: Vec<(grapt_types::ProviderId, grapt_platform::CredentialAuthority)>,
+    limits: crate::providers::limits::ProductionProviderLimits,
+    dispatch: grapt_provider::DispatchObserver,
+) -> Result<
+    (
+        grapt_types::ResolvedModelTarget,
+        std::collections::BTreeMap<
+            grapt_types::ProviderId,
+            std::sync::Arc<grapt_provider::AttemptOpener>,
+        >,
+    ),
+    String,
+> {
+    self::execution::providers::open(
+        targets,
+        credential,
+        secondary,
+        &crate::providers::endpoint::LiveEndpoint::Production(
+            grapt_provider::EndpointConfig::new(),
+        ),
+        limits,
+        dispatch,
+        grapt_provider::ProviderErrorText::disabled(),
+        std::sync::Arc::new(grapt_store::SystemClock),
+    )
+    .map_err(|error| error.to_string())
+}
 #[cfg(test)]
 mod test_readers;
 pub(crate) mod tool_entry;
-mod tools;
+pub(crate) mod tools;
 mod undo_route;
 mod usage;
 mod wake_admission;
-mod wake_custody;
+pub(crate) mod wake_custody;
 pub(crate) mod wire_dto;
 mod writer_observation;
 pub(crate) mod writer_refusal;
@@ -173,11 +193,16 @@ use serde_json::{json, Value};
 use writer_refusal::WriterRefusal;
 
 use self::execution_port::ExecutionPort;
-use self::provider_catalog::CatalogProjection;
-pub(crate) use self::provider_endpoint::LiveEndpoint;
 use self::public_content::PUBLIC_CONTENT_BYTES;
 use self::usage::CompleteUsage;
-use self::wire_dto::{decode, invalid, not_found, ready, static_dto, unknown};
+pub(crate) use self::wire_dto::decode;
+use self::wire_dto::{invalid, not_found, ready, static_dto, unknown};
+pub(crate) use crate::connections;
+pub(crate) use crate::providers::catalog as provider_catalog;
+pub(crate) use crate::providers::catalog::CatalogProjection;
+pub(crate) use crate::providers::endpoint::LiveEndpoint;
+pub(crate) use crate::providers::model_inventory;
+pub(crate) use crate::stateengine::resume as stateengine_resume;
 
 /// Durable/runtime capture ceiling: one bounded provider block may be 1 MiB.
 const ARTIFACT_READ_BYTES: u64 = grapt_runtime::MAX_BLOCK_CAPTURE_BYTES;
@@ -239,7 +264,7 @@ pub struct ServerApplication {
     sandbox_worktree_notices: sandbox_worktree_notices::SandboxWorktreeNotices,
     ids: Arc<OsRandomIds>,
     clock: Arc<SystemClock>,
-    providers: provider_generation::Publication,
+    pub(crate) providers: crate::providers::generation::Publication,
     skills_watch: Arc<skills_watch::Watch>,
     executor: Arc<dyn ExecutionPort>,
     permissions: Arc<Mutex<PermissionHttpState>>,
@@ -249,8 +274,8 @@ pub struct ServerApplication {
     /// Configured MCP servers, started at most once and then HELD. It is on
     /// the application rather than on a request so a status poll reports a
     /// live session instead of forking a process per call.
-    mcp: Arc<mcp::McpRegistry>,
-    plugins: Arc<plugins::PluginRuntime>,
+    pub(crate) mcp: Arc<mcp::McpRegistry>,
+    pub(crate) plugins: Arc<plugins::PluginRuntime>,
     /// This process's subagent runtime generation, taken once at composition.
     /// It separates the operations this runtime owns from those a dead one
     /// left behind; see [`subagent::adopt_runtime`].
@@ -300,7 +325,37 @@ impl ServerApplication {
         ExecutionId::new(format!("exe_{}", self.ids.mint().as_str()))
     }
 
-    fn mint_event(&self) -> Result<EventId, String> {
+    pub(crate) fn prepare_provider_generation(
+        &self,
+        inputs: grapt_platform::PreparedProviderInputs,
+        endpoint: &crate::providers::endpoint::LiveEndpoint,
+        limits: crate::providers::limits::ProductionProviderLimits,
+    ) -> Result<crate::providers::generation::Generation, String> {
+        self.executor
+            .prepare_provider_generation(inputs, endpoint, limits)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reserve_prompt_slot(&self) -> Option<Box<dyn std::any::Any + Send>> {
+        self.prompt_mailbox
+            .reserve()
+            .ok()
+            .map(|reservation| Box::new(reservation) as Box<dyn std::any::Any + Send>)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reserve_wake_slot_for_workspace(
+        &self,
+        session: &SessionId,
+        workspace: &Path,
+    ) -> Result<Box<dyn std::any::Any + Send>, String> {
+        self.wake_slots
+            .reserve_for_workspace(session, workspace)
+            .map(|reservation| Box::new(reservation) as Box<dyn std::any::Any + Send>)
+            .map_err(|error| error.to_string())
+    }
+
+    pub(crate) fn mint_event(&self) -> Result<EventId, String> {
         self.mint_event_checked()
             .map_err(|_| "event identity was invalid".to_owned())
     }

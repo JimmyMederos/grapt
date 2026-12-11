@@ -81,8 +81,8 @@ fn composition_preserves_the_sqlite_cause_of_a_recovery_refusal() -> TestResult 
         targets,
         credential,
         secondary,
-        crate::dogfood::provider_endpoint::provider_endpoint()?,
-        crate::dogfood::provider_limits::ProductionProviderLimits {
+        crate::providers::endpoint::provider_endpoint()?,
+        crate::providers::limits::ProductionProviderLimits {
             connect: Duration::from_secs(1),
             response_head: Duration::from_secs(1),
             active_attempts: capacity,

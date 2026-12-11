@@ -14,7 +14,6 @@ pub(super) fn provider_limits(
         response_head: std::time::Duration::from_millis(config.provider_response_head_ms),
         active_attempts: std::num::NonZeroUsize::new(config.provider_active_attempts)
             .ok_or_else(|| ProductRefusal::Input("provider_active_attempts is zero".into()))?,
-        child_attempts: crate::dogfood::provider_capacity::global(root)
-            .map_err(ProductRefusal::Input)?,
+        child_attempts: crate::providers::capacity::global(root).map_err(ProductRefusal::Input)?,
     })
 }

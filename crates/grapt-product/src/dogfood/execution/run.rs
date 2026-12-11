@@ -9,7 +9,7 @@ pub(in crate::dogfood) struct ExecutionStartup {
     pub(in crate::dogfood) shutdown: tokio::sync::watch::Receiver<bool>,
     pub(in crate::dogfood) input: MessageId,
     pub(in crate::dogfood) external_notice:
-        Option<crate::dogfood::native_notice_fence::ExternalNoticeFence>,
+        Option<crate::stateengine::native_notice_fence::ExternalNoticeFence>,
     pub(in crate::dogfood) inherited_spend: Option<grapt_runtime::SpendBudget>,
 }
 
@@ -20,7 +20,7 @@ struct EnterRun<'a> {
     wake_completion: Option<crate::dogfood::wake_custody::WakeCompletion>,
     shutdown: tokio::sync::watch::Receiver<bool>,
     input: &'a MessageId,
-    external_notice: Option<crate::dogfood::native_notice_fence::ExternalNoticeFence>,
+    external_notice: Option<crate::stateengine::native_notice_fence::ExternalNoticeFence>,
     inherited_spend: Option<grapt_runtime::SpendBudget>,
     observed_start: &'a Arc<std::sync::atomic::AtomicBool>,
 }

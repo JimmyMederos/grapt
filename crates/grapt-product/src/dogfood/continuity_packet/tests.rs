@@ -9,13 +9,13 @@ use std::sync::Arc;
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
-pub(in crate::dogfood) struct Fixture {
+pub(crate) struct Fixture {
     directory: PathBuf,
-    pub(in crate::dogfood) path: PathBuf,
+    pub(crate) path: PathBuf,
 }
 
 impl Fixture {
-    pub(in crate::dogfood) fn new(bytes: &[u8]) -> std::io::Result<Self> {
+    pub(crate) fn new(bytes: &[u8]) -> std::io::Result<Self> {
         let directory = std::env::temp_dir().join(format!(
             "grapt-launch-packet-{}-{}",
             std::process::id(),
@@ -27,7 +27,7 @@ impl Fixture {
         Ok(Self { directory, path })
     }
 
-    pub(in crate::dogfood) fn pointer(&self, bytes: &[u8]) -> Value {
+    pub(crate) fn pointer(&self, bytes: &[u8]) -> Value {
         let sha256: String = ring::digest::digest(&ring::digest::SHA256, bytes)
             .as_ref()
             .iter()

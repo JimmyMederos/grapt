@@ -11,7 +11,7 @@ use grapt_types::SessionId;
 #[cfg(test)]
 mod tests;
 
-pub(super) fn publish_promoted<S: ExposedStore>(
+pub(crate) fn publish_promoted<S: ExposedStore>(
     inbox: &Inbox<S>,
     hub: &DogfoodEventHub,
     session: &SessionId,
@@ -26,7 +26,7 @@ pub(super) fn publish_promoted<S: ExposedStore>(
     }
 }
 
-pub(super) fn publish_id<S: ExposedStore>(
+pub(crate) fn publish_id<S: ExposedStore>(
     inbox: &Inbox<S>,
     hub: &DogfoodEventHub,
     session: &SessionId,
@@ -50,7 +50,7 @@ pub(super) fn publish_id<S: ExposedStore>(
     }
 }
 
-pub(super) fn publish<S: ExposedStore>(
+pub(crate) fn publish<S: ExposedStore>(
     inbox: &Inbox<S>,
     hub: &DogfoodEventHub,
     session: &SessionId,
@@ -70,7 +70,7 @@ pub(super) fn publish<S: ExposedStore>(
     }
 }
 
-pub(super) fn project<S: ExposedStore>(
+pub(crate) fn project<S: ExposedStore>(
     inbox: &Inbox<S>,
     session: &SessionId,
     seq: u64,
@@ -208,7 +208,7 @@ fn permission_replied_data(value: &serde_json::Value) -> Result<serde_json::Valu
     Ok(serde_json::json!({"sessionID":owner.as_str(),"requestID":request.as_str(),"reply":reply}))
 }
 
-pub(super) fn admitted_data(
+pub(crate) fn admitted_data(
     value: serde_json::Value,
 ) -> Result<grapt_api::wire::InputAdmittedData, String> {
     use grapt_api::wire::{InputAdmittedData, InputAdmittedMessageDto};

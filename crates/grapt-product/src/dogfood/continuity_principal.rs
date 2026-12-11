@@ -3,7 +3,7 @@ use grapt_session::execution::ContinuityFailure as E;
 use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Principal(PrincipalKind);
+pub(crate) struct Principal(PrincipalKind);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum PrincipalKind {
@@ -16,19 +16,19 @@ enum PrincipalKind {
 struct EngineSession(String);
 
 impl Principal {
-    pub(super) fn from_fingerprint(value: &str) -> Self {
+    pub(crate) fn from_fingerprint(value: &str) -> Self {
         Self(PrincipalKind::NodeFingerprint(value.to_owned()))
     }
 
-    pub(super) fn matches_fingerprint(&self, expected: &str) -> bool {
+    pub(crate) fn matches_fingerprint(&self, expected: &str) -> bool {
         matches!(&self.0, PrincipalKind::NodeFingerprint(actual) if actual == expected)
     }
 
-    pub(super) fn is_rust(&self) -> bool {
+    pub(crate) fn is_rust(&self) -> bool {
         matches!(self.0, PrincipalKind::RustSession(_))
     }
 
-    pub(super) fn read(value: &Value, project: &str, agent: &str) -> Result<Self, E> {
+    pub(crate) fn read(value: &Value, project: &str, agent: &str) -> Result<Self, E> {
         match value.get("schema_version").and_then(Value::as_u64) {
             Some(2) => {
                 verify(value, project, agent, None)?;
@@ -61,14 +61,14 @@ impl Principal {
     }
 }
 
-pub(super) fn bounded_string<'a>(value: &'a Value, key: &str, bound: usize) -> Result<&'a str, E> {
+pub(crate) fn bounded_string<'a>(value: &'a Value, key: &str, bound: usize) -> Result<&'a str, E> {
     value
         .get(key)
         .and_then(Value::as_str)
         .filter(|text| !text.is_empty() && text.len() <= bound)
         .ok_or(E::Contract)
 }
-pub(super) fn verify(
+pub(crate) fn verify(
     value: &Value,
     project: &str,
     agent: &str,

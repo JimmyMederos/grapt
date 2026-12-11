@@ -16,7 +16,7 @@ pub(in crate::dogfood) enum ProviderGenerationError {
 impl LiveExecutor {
     pub(in crate::dogfood) fn provider_publication(
         &self,
-    ) -> super::provider_generation::Publication {
+    ) -> crate::providers::generation::Publication {
         self.location.providers.clone()
     }
 
@@ -25,7 +25,7 @@ impl LiveExecutor {
         inputs: grapt_platform::PreparedProviderInputs,
         endpoint: &LiveEndpoint,
         limits: ProductionProviderLimits,
-    ) -> Result<super::provider_generation::Generation, ProviderGenerationError> {
+    ) -> Result<crate::providers::generation::Generation, ProviderGenerationError> {
         let parts = inputs.into_components()?;
         let catalog = super::super::CatalogProjection::production(
             &self.location.service_root,
@@ -45,7 +45,7 @@ impl LiveExecutor {
             self.error_text.clone(),
             Arc::clone(&self.clock) as Arc<dyn ClockAuthority + Send + Sync>,
         )?;
-        Ok(super::provider_generation::Generation {
+        Ok(crate::providers::generation::Generation {
             catalog,
             live: Some(Arc::new(LiveProviders {
                 configured_provider: first.provider().clone(),

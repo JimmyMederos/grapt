@@ -19,7 +19,7 @@ struct Acknowledgement {
     acknowledged_ts: String,
 }
 
-pub(super) fn verify(
+pub(crate) fn verify(
     packet: &Verified,
     reply: &Value,
     project: &str,

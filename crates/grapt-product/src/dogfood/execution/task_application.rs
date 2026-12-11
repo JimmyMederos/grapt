@@ -35,7 +35,7 @@ pub(super) struct TaskDrain {
     /// The input this execution was started for.
     trigger: Option<MessageId>,
     promoted: bool,
-    external_notice: Option<super::super::native_notice_fence::ExternalNoticeFence>,
+    external_notice: Option<crate::stateengine::native_notice_fence::ExternalNoticeFence>,
 }
 
 impl SessionApplication for LiveApplication {

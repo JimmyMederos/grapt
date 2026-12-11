@@ -336,9 +336,9 @@ impl DurableContinuation {
         step: grapt_types::StepNumber,
     ) -> Result<
         Option<grapt_session::inbox::operation_mail::OperationMailBatch>,
-        super::agent_mail::AgentMailError,
+        crate::stateengine::agent_mail::AgentMailError,
     > {
-        super::agent_mail::prepare(&self.gateway, &self.session, step)
+        crate::stateengine::agent_mail::prepare(&self.gateway, &self.session, step)
     }
 
     #[cfg(test)]

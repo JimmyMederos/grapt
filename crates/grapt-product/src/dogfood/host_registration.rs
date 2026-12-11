@@ -10,11 +10,11 @@ use serde_json::json;
 
 use super::wire_dto::{conflict, decode};
 
-pub(super) fn refusal(reason: impl ToString) -> SessionPromptApplicationError {
+pub(crate) fn refusal(reason: impl ToString) -> SessionPromptApplicationError {
     SessionPromptApplicationError::Conflict(conflict(reason))
 }
 
-pub(super) fn service_identity(
+pub(crate) fn service_identity(
     service_root: &Path,
     ids: &OsRandomIds,
 ) -> Result<HostServiceIdentityDto, SessionPromptApplicationError> {

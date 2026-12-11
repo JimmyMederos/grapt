@@ -1,13 +1,13 @@
 //! Identity-only launcher boots bind the first resume principal, not an ACK.
 use super::E;
 
-pub(super) struct Identity {
+pub(crate) struct Identity {
     agent: String,
     project: String,
     fingerprint: String,
 }
 impl Identity {
-    pub(super) fn parse(text: &str) -> Result<Self, E> {
+    pub(crate) fn parse(text: &str) -> Result<Self, E> {
         let mut lines = text.lines();
         let agent = identity_line(lines.next(), "agent_id: ")?;
         let project = identity_line(lines.next(), "project_id: ")?;
@@ -32,7 +32,7 @@ impl Identity {
             fingerprint: fingerprint.to_owned(),
         })
     }
-    pub(super) fn fingerprint(&self, project: &str, agent: &str) -> Result<&str, E> {
+    pub(crate) fn fingerprint(&self, project: &str, agent: &str) -> Result<&str, E> {
         if self.project != project || self.agent != agent {
             return Err(E::Principal);
         }

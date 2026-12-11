@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 /// Degraded Sessions held at once; one per capability Session at most.
-pub(super) const HELD: usize = 128;
+pub(crate) const HELD: usize = 128;
 
 impl std::fmt::Debug for ContinuityAttention {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -25,7 +25,7 @@ impl std::fmt::Debug for ContinuityAttention {
 
 /// Only degraded Sessions are held: a healthy or never-bound Session needs no
 /// offer, and reads as unknown until a frame says otherwise.
-pub(in crate::dogfood) struct ContinuityAttention {
+pub(crate) struct ContinuityAttention {
     levels: Mutex<BTreeMap<SessionId, (ContinuityAttentionInfo, LocationRef)>>,
     ids: Arc<dyn IdAuthority + Send + Sync>,
     clock: Arc<dyn ClockAuthority + Send + Sync>,
@@ -33,7 +33,7 @@ pub(in crate::dogfood) struct ContinuityAttention {
 }
 
 impl ContinuityAttention {
-    pub(in crate::dogfood) fn new(
+    pub(crate) fn new(
         ids: Arc<dyn IdAuthority + Send + Sync>,
         clock: Arc<dyn ClockAuthority + Send + Sync>,
         hub: Arc<DogfoodEventHub>,
@@ -51,7 +51,7 @@ impl ContinuityAttention {
     /// that was degraded. The map is updated before the publish, outside the
     /// hub lock, so two concurrent executions of one Session could publish out
     /// of order; hydration always reads the map, and the next change heals it.
-    pub(in crate::dogfood) fn set(
+    pub(crate) fn set(
         &self,
         session: &SessionId,
         location: &LocationRef,
@@ -77,7 +77,7 @@ impl ContinuityAttention {
 
     /// A capability was put: a Session waiting for one is no longer degraded.
     /// Any other outage stands until a refresh says otherwise.
-    pub(in crate::dogfood) fn clear(&self, session: &SessionId) {
+    pub(crate) fn clear(&self, session: &SessionId) {
         let rebind = ContinuityAttentionInfo::Degraded {
             reason: ContinuityDegradedReason::Capability,
         };
@@ -107,7 +107,7 @@ impl ContinuityAttention {
     /// The degraded Sessions' levels, for a new or reconnecting subscriber;
     /// the hub keeps only those in the subscriber's locations. A Session with
     /// no frame reads as unknown, never as healthy.
-    pub(in crate::dogfood) fn hydrate(&self) -> Vec<DogfoodEvent> {
+    pub(crate) fn hydrate(&self) -> Vec<DogfoodEvent> {
         let Ok(levels) = self.levels.lock() else {
             return Vec::new();
         };
@@ -138,7 +138,7 @@ impl ContinuityAttention {
 
 /// The level an outage degrades continuity to; None for a failure that
 /// refuses the turn instead.
-pub(super) fn degraded(failure: E) -> Option<ContinuityAttentionInfo> {
+pub(crate) fn degraded(failure: E) -> Option<ContinuityAttentionInfo> {
     let reason = match failure {
         E::Transport => ContinuityDegradedReason::Transport,
         E::Capability => ContinuityDegradedReason::Capability,
