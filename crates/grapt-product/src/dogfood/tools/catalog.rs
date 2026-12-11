@@ -1,7 +1,7 @@
 use grapt_provider::ToolDefinition;
 
 /// Names reserved by the built-in catalog against configured tool shadowing.
-pub(in super::super) const BUILTIN_TOOL_NAMES: &[&str] = &[
+pub(crate) const BUILTIN_TOOL_NAMES: &[&str] = &[
     super::READ_TOOL,
     super::EDIT_TOOL,
     super::SHELL_TOOL,

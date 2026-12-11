@@ -271,7 +271,7 @@ impl PromptDriver {
     pub(super) fn attach_scan_indexes(&mut self, gateway: grapt_session::inbox::InboxGateway) {
         self.scan_indexes = Some(Box::new(gateway));
     }
-    pub(super) fn attach_auto_resume_app(&mut self, application: Arc<super::ServerApplication>) {
+    pub(crate) fn attach_auto_resume_app(&mut self, application: Arc<super::ServerApplication>) {
         self.auto_resume_app = Some(application);
     }
     /// The application and service principal a StateEngine seat wakes

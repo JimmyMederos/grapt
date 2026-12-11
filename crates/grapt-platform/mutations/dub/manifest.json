@@ -98,8 +98,8 @@
       "law": "The retained provider listing is the connected set, not the public catalog.",
       "package": "grapt-product",
       "test_target": "__bins__",
-      "test": "dogfood::model_inventory::tests::only_configured_providers_are_reported_connected",
-      "file": "crates/grapt-product/src/dogfood/model_inventory.rs",
+      "test": "providers::model_inventory::tests::only_configured_providers_are_reported_connected",
+      "file": "crates/grapt-product/src/providers/model_inventory.rs",
       "old": "        Some(inventory) => Value::Array(inventory.connected().iter().filter_map(|provider| {",
       "new": "        Some(inventory) => Value::Array(inventory.providers().keys().filter_map(|provider| { // MUTATED: DUB09",
       "red": "the provider listing must be the connected set, not the public catalog"
@@ -109,8 +109,8 @@
       "law": "A selection is accepted only on a whole connected (provider, model, variant) coordinate.",
       "package": "grapt-product",
       "test_target": "__bins__",
-      "test": "dogfood::model_inventory::tests::selection_is_accepted_only_on_a_whole_connected_coordinate",
-      "file": "crates/grapt-product/src/dogfood/model_inventory.rs",
+      "test": "providers::model_inventory::tests::selection_is_accepted_only_on_a_whole_connected_coordinate",
+      "file": "crates/grapt-product/src/providers/model_inventory.rs",
       "old": "            row.provider().as_str() == provider\n                && Some(row.id().as_str()) == id",
       "new": "            true // MUTATED: DUB10\n                && Some(row.id().as_str()) == id",
       "red": "a model was accepted under a provider that cannot issue it"

@@ -93,7 +93,7 @@ fn observe(
     parent: &SessionId,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Option<&'static str>, MailObservationError> {
-    match crate::dogfood::agent_mail::reconcile_on(inbox.store_mut(), parent, cancelled)? {
+    match crate::stateengine::agent_mail::reconcile_on(inbox.store_mut(), parent, cancelled)? {
         Some(true) => return Ok(Some("Wait completed.")),
         None => return Ok(None),
         Some(false) => {}
@@ -123,7 +123,7 @@ pub(in crate::dogfood) enum AgentWaitError {
 #[derive(Debug, thiserror::Error)]
 pub(in crate::dogfood) enum MailObservationError {
     #[error("{0}")]
-    Reconcile(#[from] crate::dogfood::agent_mail::AgentMailError),
+    Reconcile(#[from] crate::stateengine::agent_mail::AgentMailError),
     #[error("{0}")]
     PendingInput(#[from] grapt_session::inbox::InboxError),
 }

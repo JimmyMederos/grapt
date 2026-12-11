@@ -29,7 +29,7 @@ pub(in crate::dogfood) use targets::TargetError;
 pub(in crate::dogfood) use thinking::OutputLimitError;
 mod thinking;
 mod tool_catalog;
-pub(crate) use super::provider_limits::ProductionProviderLimits;
+pub(crate) use crate::providers::limits::ProductionProviderLimits;
 
 mod context_hook;
 mod image_input;
@@ -888,6 +888,6 @@ fn compatible_prompt_cache(model: &grapt_types::ModelRef) -> grapt_provider::Com
 
 #[cfg(test)]
 #[path = "production/tests.rs"]
-pub(super) mod tests;
+pub(crate) mod tests;
 
 pub(in crate::dogfood) mod output_continuation;

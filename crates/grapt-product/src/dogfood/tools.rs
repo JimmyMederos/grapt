@@ -23,7 +23,7 @@ mod selection;
 pub(in crate::dogfood) mod shadow;
 pub(in crate::dogfood) mod shell_environment;
 pub(super) use call_input::context_call;
-pub(super) use catalog::BUILTIN_TOOL_NAMES;
+pub(crate) use catalog::BUILTIN_TOOL_NAMES;
 #[cfg(test)]
 use catalog::{
     tool_definition, EDIT_DESCRIPTION, HISTORY_DESCRIPTION, READ_DESCRIPTION, SHELL_DESCRIPTION,

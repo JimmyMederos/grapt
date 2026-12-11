@@ -114,8 +114,10 @@ fn dispatch_profile_independent(args: &[String]) -> Option<i32> {
         return Some(code);
     }
     if args == ["check-models"] {
-        use dogfood::first_use::ModelCheckError;
-        let code = match dogfood::first_use::check_chatgpt_models(&mut io::stdin().lock()) {
+        use crate::connection_setup::first_use::ModelCheckError;
+        let code = match crate::connection_setup::first_use::check_chatgpt_models(
+            &mut io::stdin().lock(),
+        ) {
             Ok(()) => 0,
             Err(
                 ModelCheckError::Read(_)
@@ -190,7 +192,7 @@ fn dispatch_command(command: Command) -> i32 {
             ),
         },
         Command::InitEmptyProfile { service_root } => {
-            match dogfood::first_use::initialize_empty_profile(&service_root) {
+            match crate::connection_setup::first_use::initialize_empty_profile(&service_root) {
                 Ok(receipt) => {
                     println!("{receipt}");
                     0
@@ -201,7 +203,7 @@ fn dispatch_command(command: Command) -> i32 {
         Command::InitProfile {
             service_root,
             source,
-        } => match dogfood::first_use::initialize_profile(&service_root, &source) {
+        } => match crate::connection_setup::first_use::initialize_profile(&service_root, &source) {
             Ok(receipt) => {
                 println!("{receipt}");
                 0

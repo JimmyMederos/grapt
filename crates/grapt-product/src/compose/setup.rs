@@ -14,7 +14,7 @@ pub(super) fn initialize_if_absent(root: &Path) -> Result<(), ProductRefusal> {
     match std::fs::symlink_metadata(root) {
         Ok(_) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            crate::dogfood::first_use::initialize_empty_profile(root)
+            crate::connection_setup::first_use::initialize_empty_profile(root)
                 .map(|_| ())
                 .map_err(|error| ProductRefusal::Input(error.into()))
         }
@@ -58,14 +58,14 @@ fn run_owned(
     crate::dogfood::stream_diagnostics::install(&hub, root);
     let limits = endpoint::provider_limits(root, &config)?;
     let (owner, receiver) = if administration {
-        crate::dogfood::connection_setup::ConnectionSetup::administration(
+        crate::connection_setup::ConnectionSetup::administration(
             root,
             Arc::clone(&hub),
             limits,
             matches!(host_mode, HostMode::External),
         )
     } else {
-        crate::dogfood::connection_setup::ConnectionSetup::pending(
+        crate::connection_setup::ConnectionSetup::pending(
             root,
             Arc::clone(&hub),
             limits,

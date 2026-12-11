@@ -124,6 +124,11 @@ impl ServerApplication {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn hold_after_stop_for_test(&self, session: &SessionId) -> Result<(), String> {
+        self.hold_after_stop(session)
+            .map_err(|error| error.to_string())
+    }
     fn stop_known(
         &self,
         principal: SealedPrincipal,

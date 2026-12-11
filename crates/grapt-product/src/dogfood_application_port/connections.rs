@@ -6,9 +6,8 @@ use grapt_api::wire::{
     ProjectCurrentLocationQueryDto,
 };
 
-use crate::dogfood::{
-    connections_route, mcp_auth_route, mcp_config, mcp_content, ServerApplication,
-};
+use crate::connection_setup::route as connections_route;
+use crate::dogfood::{mcp_auth_route, mcp_config, mcp_content, ServerApplication};
 
 pub(super) fn integration_list(
     application: &ServerApplication,

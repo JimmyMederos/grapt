@@ -20,12 +20,11 @@ use super::{
     execution_types::ATTEMPT_RECEIPT_BYTES,
     hooks, launch_mode, lifecycle, mcp, permission_view, plugins, prompt_driver,
     provider_catalog::CatalogProjection,
-    provider_endpoint::LiveEndpoint,
-    provider_limits::ProductionProviderLimits,
     sandbox_worktree_notices::SandboxWorktreeNotices,
     schemas, session_capabilities, session_status, skills_watch, startup_recovery, subagent,
     wake_custody, MetricsBound, ServerApplication, ServerRefusal,
 };
+use crate::providers::{endpoint::LiveEndpoint, limits::ProductionProviderLimits};
 
 pub(crate) enum Mode {
     Persistent { external_host: bool },

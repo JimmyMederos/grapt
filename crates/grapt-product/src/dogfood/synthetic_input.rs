@@ -7,32 +7,31 @@ use grapt_types::{DeliveryMode, MessageId, SessionId};
 use serde_json::Value;
 
 /// Settles once a scheduled execution has started, or failed to.
-pub(in crate::dogfood) type Started =
-    tokio::sync::oneshot::Receiver<Result<Option<String>, String>>;
+pub(crate) type Started = tokio::sync::oneshot::Receiver<Result<Option<String>, String>>;
 
 /// The execution scheduled for a synthetic input.
-pub(in crate::dogfood) struct Scheduled {
-    pub(in crate::dogfood) started: Started,
+pub(crate) struct Scheduled {
+    pub(crate) started: Started,
     /// Closes once that execution's own task has finished or was dropped,
     /// whatever it did; never waits on another execution.
-    pub(in crate::dogfood) ended: tokio::sync::oneshot::Receiver<()>,
+    pub(crate) ended: tokio::sync::oneshot::Receiver<()>,
 }
 
 /// One synthetic input for a Session.
-pub(in crate::dogfood) struct Synthetic {
-    pub(in crate::dogfood) session: SessionId,
-    pub(in crate::dogfood) input: MessageId,
-    pub(in crate::dogfood) text: String,
-    pub(in crate::dogfood) description: Option<String>,
-    pub(in crate::dogfood) metadata: Option<Value>,
-    pub(in crate::dogfood) delivery: DeliveryMode,
-    pub(in crate::dogfood) resume: bool,
-    pub(in crate::dogfood) admission: SyntheticAdmission,
+pub(crate) struct Synthetic {
+    pub(crate) session: SessionId,
+    pub(crate) input: MessageId,
+    pub(crate) text: String,
+    pub(crate) description: Option<String>,
+    pub(crate) metadata: Option<Value>,
+    pub(crate) delivery: DeliveryMode,
+    pub(crate) resume: bool,
+    pub(crate) admission: SyntheticAdmission,
 }
 
 /// How a synthetic input is admitted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::dogfood) enum SyntheticAdmission {
+pub(crate) enum SyntheticAdmission {
     Ordinary,
     /// A StateEngine seat's mail wake, marked by [`grapt_session::inbox::SEAT_MAIL_WAKE`]:
     /// a stop holding the Session refuses it, a mail wake still pending there
@@ -41,7 +40,7 @@ pub(in crate::dogfood) enum SyntheticAdmission {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(in crate::dogfood) enum SyntheticSubmitError {
+pub(crate) enum SyntheticSubmitError {
     #[error("{0}")]
     Admission(#[from] SyntheticRefusal),
     #[error("execution owner closed before accepting custody")]
@@ -52,7 +51,7 @@ pub(in crate::dogfood) enum SyntheticSubmitError {
 
 /// Why a synthetic input was not admitted or scheduled.
 #[derive(Debug, thiserror::Error)]
-pub(in crate::dogfood) enum SyntheticRefusal {
+pub(crate) enum SyntheticRefusal {
     /// The Session cannot take this input: it is absent, or refuses it.
     #[error("{0}")]
     Session(String),
@@ -66,7 +65,7 @@ pub(in crate::dogfood) enum SyntheticRefusal {
 }
 
 impl SyntheticRefusal {
-    pub(in crate::dogfood) fn lookup(error: SessionLookupApplicationError) -> Self {
+    pub(crate) fn lookup(error: SessionLookupApplicationError) -> Self {
         match error {
             SessionLookupApplicationError::Unavailable => {
                 Self::Unavailable("the Session store is unavailable".into())
@@ -75,7 +74,7 @@ impl SyntheticRefusal {
         }
     }
 
-    pub(in crate::dogfood) fn inbox(error: InboxError) -> Self {
+    pub(crate) fn inbox(error: InboxError) -> Self {
         match error {
             InboxError::NativeWakeHeld => Self::Held,
             InboxError::Conflict { .. }

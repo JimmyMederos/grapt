@@ -10,15 +10,13 @@ use std::io::Read;
 use std::path::Path;
 
 /// The user's own documents, profile first; `None` without a catalog home.
-pub(in crate::dogfood) fn user_documents(
-    service_root: &Path,
-) -> Result<Option<Vec<CatalogDocument>>, String> {
+pub(crate) fn user_documents(service_root: &Path) -> Result<Option<Vec<CatalogDocument>>, String> {
     CatalogEnvironment::configured(service_root)?
         .map(|environment| documents_in(&environment))
         .transpose()
 }
 
-pub(in crate::dogfood) fn documents_in(
+pub(crate) fn documents_in(
     environment: &CatalogEnvironment,
 ) -> Result<Vec<CatalogDocument>, String> {
     let mut documents = Vec::new();

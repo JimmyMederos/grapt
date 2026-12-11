@@ -15,10 +15,10 @@ use crate::dogfood::{
     },
     execution_port::{ExecutionPort, ExecutionPortError, ExecutionRequest},
     execution_types::{ProcessStopError, RunningWriteGrant, StopReason, TransientContext},
-    provider_endpoint::LiveEndpoint,
-    provider_generation::Generation,
-    provider_limits::ProductionProviderLimits,
     session_status::ActiveExecutionError,
+};
+use crate::providers::{
+    endpoint::LiveEndpoint, generation::Generation, limits::ProductionProviderLimits,
 };
 
 impl ExecutionPort for LiveExecutor {

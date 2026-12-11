@@ -9,7 +9,7 @@ use grapt_api::wire::ProjectCurrentLocationQueryDto;
 use grapt_types::SessionId;
 use std::path::Path;
 
-pub(in crate::dogfood) struct Selection {
+pub(crate) struct Selection {
     pub location: locations::ResolvedLocation,
     pub sources: CatalogSources,
     pub registry_key: String,
@@ -40,7 +40,7 @@ impl Selection {
     }
 }
 
-pub(in crate::dogfood) async fn select(
+pub(crate) async fn select(
     application: &ServerApplication,
     query: &ProjectCurrentLocationQueryDto,
 ) -> Result<Selection, String> {
