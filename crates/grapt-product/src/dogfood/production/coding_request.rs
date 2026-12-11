@@ -67,9 +67,9 @@ impl ProductPlan {
     /// now, and any other keeps the epoch its refreshed records name.
     fn builtin_definitions(
         &self,
-        instructions: Option<&crate::dogfood::instructions::PreparedInstructions>,
+        instructions: Option<&crate::instructions::PreparedInstructions>,
     ) -> Vec<grapt_provider::ToolDefinition> {
-        use crate::dogfood::instructions::BuiltinEpoch;
+        use crate::instructions::BuiltinEpoch;
         if self.ephemeral {
             return super::super::tools::ephemeral_definitions(self.family);
         }
@@ -151,7 +151,7 @@ impl ProductPlan {
         )
         .map_err(|detail| PlanRefusal::new(detail.to_string(), None))?;
         #[cfg(test)]
-        super::super::continuation::tests::response_groups::assert_coding_final_turn(&input);
+        crate::continuation::tests::response_groups::assert_coding_final_turn(&input);
         let mut request = self.provider_request(provider_request::Shaped {
             target,
             input,
@@ -173,7 +173,7 @@ impl ProductPlan {
         &mut self,
         mut history: Vec<grapt_provider::CodexInputItem>,
         protected_from: usize,
-        instructions: Option<&crate::dogfood::instructions::PreparedInstructions>,
+        instructions: Option<&crate::instructions::PreparedInstructions>,
         epochs: bool,
         legacy: bool,
     ) -> Result<(Vec<grapt_provider::CodexInputItem>, RequestBoundary), PlanRefusal> {
@@ -260,7 +260,7 @@ impl ProductPlan {
     fn refresh_instructions(
         &self,
         offered: &[grapt_provider::ToolDefinition],
-    ) -> Result<Option<crate::dogfood::instructions::PreparedInstructions>, PlanRefusal> {
+    ) -> Result<Option<crate::instructions::PreparedInstructions>, PlanRefusal> {
         let mcp_guidance = tool_catalog::guidance(&self.published, self.policy.as_ref())
             .map_err(|detail| PlanRefusal::new(detail.to_string(), None))?;
         self.instructions
@@ -285,7 +285,7 @@ impl ProductPlan {
     /// every tool the Session's permissions deny outright.
     fn session_tools(
         &self,
-        instructions: Option<&crate::dogfood::instructions::PreparedInstructions>,
+        instructions: Option<&crate::instructions::PreparedInstructions>,
         offered: &[grapt_provider::ToolDefinition],
     ) -> Vec<grapt_provider::ToolDefinition> {
         let mut tools = self.builtin_definitions(instructions);
@@ -320,7 +320,7 @@ impl ProductPlan {
     /// validates every schema it is shown.
     fn request_tools(
         &self,
-        instructions: Option<&crate::dogfood::instructions::PreparedInstructions>,
+        instructions: Option<&crate::instructions::PreparedInstructions>,
         offered: &[grapt_provider::ToolDefinition],
         excluded: &mut Vec<(String, &'static str)>,
     ) -> Vec<grapt_provider::ToolDefinition> {
@@ -378,7 +378,7 @@ impl ProductPlan {
     /// The durable policy prefix, with instruction deltas projected separately.
     fn instruction_prefix(
         &self,
-        instructions: Option<&crate::dogfood::instructions::PreparedInstructions>,
+        instructions: Option<&crate::instructions::PreparedInstructions>,
         epochs: bool,
     ) -> Vec<grapt_provider::CodexInputItem> {
         instructions
@@ -422,7 +422,7 @@ impl ProductPlan {
         &self,
         step: StepNumber,
         target: &ResolvedModelTarget,
-        instructions: Option<&crate::dogfood::instructions::PreparedInstructions>,
+        instructions: Option<&crate::instructions::PreparedInstructions>,
         epochs: &mut bool,
         native_epoch_candidate: bool,
     ) -> Result<PlannedHistory, PlanRefusal> {
@@ -545,10 +545,10 @@ fn structural_window(
     trigger: grapt_types::CompactionTrigger,
     estimate: u64,
     budget: u64,
-) -> crate::dogfood::continuation::admission::AdmissionDiagnosis {
-    crate::dogfood::continuation::admission::AdmissionDiagnosis {
+) -> crate::continuation::admission::AdmissionDiagnosis {
+    crate::continuation::admission::AdmissionDiagnosis {
         trigger,
-        estimate_basis: crate::dogfood::continuation::admission::EstimateBasis::StructuralWindow,
+        estimate_basis: crate::continuation::admission::EstimateBasis::StructuralWindow,
         estimate,
         budget,
     }
@@ -598,7 +598,7 @@ fn tool_authority(
 }
 
 fn record_tool_exclusions(
-    instructions: &super::super::instructions::EffectiveInstructions,
+    instructions: &crate::instructions::EffectiveInstructions,
     excluded: Vec<grapt_session::notice::ExcludedTool>,
 ) {
     let ids = instructions.ids.clone();

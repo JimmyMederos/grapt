@@ -8,6 +8,7 @@ use grapt_types::{
 };
 
 use super::*;
+use grapt_provider::ToolName;
 
 pub(crate) fn projection_target() -> Result<ResolvedModelTarget, String> {
     targets(ProtocolFamily::AnthropicMessages)?
@@ -15,14 +16,14 @@ pub(crate) fn projection_target() -> Result<ResolvedModelTarget, String> {
         .map_err(|error| error.to_string())
 }
 
-pub(in crate::dogfood) fn projection_targets(
+pub(crate) fn projection_targets(
     family: ProtocolFamily,
 ) -> Result<Arc<dyn ProductTargetAuthority>, String> {
     Ok(targets(family)?)
 }
 
 /// The projection targets with the model window `tokens`.
-pub(in crate::dogfood) fn projection_targets_with_window(
+pub(crate) fn projection_targets_with_window(
     family: ProtocolFamily,
     tokens: u64,
 ) -> Result<Arc<dyn ProductTargetAuthority>, String> {
@@ -145,7 +146,7 @@ fn compacts_at_raw_ceiling(label: &str, earlier: &[&str]) -> Result<bool, String
     let planned = plan
         .plan(step, 1, HistoryGeneration::new(1))
         .map_err(|error| error.detail)?;
-    let raw = super::super::continuation::admission::estimate(&planned.request)
+    let raw = crate::continuation::admission::estimate(&planned.request)
         .map_err(|error| format!("estimate failed: {error:?}"))?;
     plan.compaction.model_auto_compact_token_limit = Some(raw);
     match plan.context_admission(&planned) {
@@ -175,7 +176,7 @@ fn swr_c5_h1_description_bytes_drive_exact_product_admission_boundary() -> Resul
     let first = concrete.issue().map_err(|error| error.to_string())?;
     let step = StepNumber::new(1).ok_or("step")?;
     let (continuation, _scratch) = DurableContinuation::empty_for_test("swr-diagnosis")?;
-    let diagnosis = super::super::continuation::admission::DiagnosisSlot::default();
+    let diagnosis = crate::continuation::admission::DiagnosisSlot::default();
     let mut published = crate::mcp::PublishedTools::default();
     published.definitions.push(grapt_provider::ToolDefinition {
         input_format: grapt_provider::ToolInputFormat::Json,
@@ -206,7 +207,7 @@ fn swr_c5_h1_description_bytes_drive_exact_product_admission_boundary() -> Resul
         .ok_or("actual admission estimate was not retained")?;
     assert_eq!(
         recorded.estimate_basis,
-        super::super::continuation::admission::EstimateBasis::Estimated
+        crate::continuation::admission::EstimateBasis::Estimated
     );
     assert!(recorded.estimate > 0);
     assert_eq!(recorded.budget, 128_000);
@@ -224,7 +225,7 @@ fn swr_c5_h1_description_bytes_drive_exact_product_admission_boundary() -> Resul
         .find(|tool| tool.name == "described_tool")
         .ok_or("described tool missing")?
         .description = None;
-    let omitted = super::super::continuation::admission::estimate(&omitted)
+    let omitted = crate::continuation::admission::estimate(&omitted)
         .map_err(|error| format!("omitted estimate failed: {error:?}"))?;
     assert_eq!(
         recorded.estimate.checked_sub(omitted),
@@ -395,7 +396,7 @@ fn assert_anthropic_reserve(
     attempt: &grapt_runtime::PlannedAttempt,
     target: &CountingTargets,
 ) {
-    use crate::dogfood::continuation::admission::output_reserve;
+    use crate::continuation::admission::output_reserve;
     let reserve = u64::from(output_reserve(&attempt.request, u64::MAX));
     assert_eq!(reserve, 32_000);
     assert_eq!(plan.context_admission(attempt), Ok(None));
@@ -485,13 +486,13 @@ fn calibrated_threshold_plan(
 ) -> Result<
     (
         ProductPlan,
-        super::super::continuation::admission::Calibration,
-        super::super::continuation::TestContinuationScratch,
+        crate::continuation::admission::Calibration,
+        crate::continuation::TestContinuationScratch,
     ),
     String,
 > {
-    use super::super::compaction_config::CompactionSettings;
-    use super::super::continuation::admission::{estimate, Accounting, SessionCalibrations};
+    use crate::compaction_config::CompactionSettings;
+    use crate::continuation::admission::{estimate, Accounting, SessionCalibrations};
     let target = concrete.issue().map_err(|error| error.to_string())?;
     let owner: grapt_types::SessionId = format!("ses_{}", label.replace('-', "_"))
         .parse()
@@ -535,7 +536,7 @@ fn calibrated_threshold_plan(
 /// The smallest window in which `count` input tokens fit beside `request`'s
 /// reserve, which itself depends on the window.
 fn smallest_fitting_window(request: &ProviderRequest, count: u64) -> u64 {
-    use super::super::continuation::admission::{fits, output_reserve};
+    use crate::continuation::admission::{fits, output_reserve};
     (count..)
         .find(|window| fits(count, output_reserve(request, *window), *window))
         .unwrap_or(u64::MAX)
@@ -544,10 +545,10 @@ fn smallest_fitting_window(request: &ProviderRequest, count: u64) -> u64 {
 /// The planned request with its judged size, packing charge and reserve.
 fn judged_threshold_request(
     plan: &mut ProductPlan,
-    calibration: &super::super::continuation::admission::Calibration,
+    calibration: &crate::continuation::admission::Calibration,
     step: StepNumber,
 ) -> Result<(grapt_runtime::PlannedAttempt, u64, u64, u64), String> {
-    use super::super::continuation::admission::{estimate, output_reserve};
+    use crate::continuation::admission::{estimate, output_reserve};
     let planned = plan
         .plan(step, 1, HistoryGeneration::new(1))
         .map_err(|error| error.detail)?;

@@ -1,5 +1,5 @@
 use super::*;
-use crate::dogfood::catalog_config::{bounds, CatalogDocument};
+use crate::catalog_config::{bounds, CatalogDocument};
 use grapt_plugin::PluginOrigin;
 
 pub(super) fn document(raw: &str, origin: PluginOrigin) -> Result<CatalogDocument, String> {
@@ -40,7 +40,7 @@ fn planning_edits_only_markdown_documents_in_the_literal_plan_directory() -> Res
     let mut policy = policy(&[], "plan")?;
     policy
         .agent_tools
-        .push(crate::dogfood::agent_definitions::planning_tools());
+        .push(crate::agent_definitions::planning_tools());
     policy.configured.push(config::ConfiguredLayer::planning(
         "/repo/weird?*/plans".into(),
     ));

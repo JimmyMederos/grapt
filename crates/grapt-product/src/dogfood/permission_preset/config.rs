@@ -1,6 +1,6 @@
 //! Ordered user rules and repository narrowing over existing permission inputs.
 use super::*;
-use crate::dogfood::catalog_config::CatalogDocument;
+use crate::catalog_config::CatalogDocument;
 use grapt_config::ConfigValue;
 
 pub(super) const MAX_RULES: usize = 1024;
@@ -72,9 +72,7 @@ impl ConfiguredLayer {
 }
 
 /// The singular key configures authority rules, never role definitions.
-pub(in crate::dogfood) fn validate_agent_scopes(
-    documents: &[CatalogDocument],
-) -> Result<(), String> {
+pub(crate) fn validate_agent_scopes(documents: &[CatalogDocument]) -> Result<(), String> {
     for document in documents {
         let Some(legacy) = document.value.get("agent") else {
             continue;

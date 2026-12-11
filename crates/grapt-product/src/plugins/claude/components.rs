@@ -1,6 +1,6 @@
 //! Interpret only the accepted prompt capability set from captured package bytes.
 use super::*;
-use crate::dogfood::catalog_markdown;
+use crate::catalog_markdown;
 use crate::dogfood::legacy_names::{LEGACY_SKILL_AUTOINVOKE, LEGACY_SKILL_SLASH};
 use grapt_plugin::claude::CommandSource;
 use serde_json::json;
@@ -33,7 +33,7 @@ pub(super) fn validate(snapshot: &Snapshot, entry: &Value) -> Result<Manifest, C
     let _ = super::hooks::documents(snapshot, &manifest)?;
     let _ = skill_prompts(snapshot, &manifest)?;
     let _ = command_prompts(snapshot, &manifest)?;
-    crate::dogfood::agent_definitions::installed::validate(snapshot, &manifest)?;
+    crate::agent_definitions::installed::validate(snapshot, &manifest)?;
     Ok(manifest)
 }
 fn markdown(snapshot: &Snapshot, path: &str, name: String) -> Result<Prompt, ComponentError> {
@@ -76,7 +76,7 @@ fn prompt(
         }
     }
     validate_body(&body)?;
-    let field = |name| crate::dogfood::catalogs::yaml_field(&metadata, name);
+    let field = |name| crate::catalogs::yaml_field(&metadata, name);
     let text = |name| {
         field(name)
             .map(|v| v.as_str().ok_or(ComponentError::FrontmatterText))

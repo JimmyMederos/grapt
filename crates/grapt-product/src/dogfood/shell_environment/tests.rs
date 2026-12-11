@@ -6,7 +6,7 @@ fn policy(raws: &[&str]) -> Result<Policy, Box<dyn std::error::Error>> {
     let documents = raws
         .iter()
         .map(|raw| {
-            grapt_config::decode(raw.as_bytes(), crate::dogfood::catalog_config::bounds()?)
+            grapt_config::decode(raw.as_bytes(), crate::catalog_config::bounds()?)
                 .map(|value| value.into_value())
                 .map_err(|error| error.to_string())
         })

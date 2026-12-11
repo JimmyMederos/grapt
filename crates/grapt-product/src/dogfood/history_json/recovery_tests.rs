@@ -3,7 +3,8 @@ use grapt_store::artifact::ArtifactStore;
 use serde_json::{json, Value};
 
 use super::{eligible_public_failure_detail, tool_state_json};
-use crate::dogfood::{continuation, tools};
+use crate::continuation;
+use crate::dogfood::tools;
 
 fn projection(
     name: &str,

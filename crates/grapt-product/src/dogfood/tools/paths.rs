@@ -36,9 +36,9 @@ const PROTECTED: [&str; 8] = [
     PROJECT_DIRECTORIES[1],
     ".stateengine",
     ".codex",
-    crate::dogfood::instructions::INSTRUCTION_FILES[0],
-    crate::dogfood::instructions::INSTRUCTION_FILES[1],
-    crate::dogfood::instructions::INSTRUCTION_FILES[2],
+    crate::instructions::INSTRUCTION_FILES[0],
+    crate::instructions::INSTRUCTION_FILES[1],
+    crate::instructions::INSTRUCTION_FILES[2],
 ];
 
 pub(super) fn protected_paths(root: &Path) -> Vec<PathIdentity> {
@@ -62,14 +62,14 @@ pub(super) fn instruction_path(relative: &Path) -> bool {
         .file_name()
         .and_then(|name| name.to_str())
         .is_some_and(|name| {
-            crate::dogfood::instructions::INSTRUCTION_FILES
+            crate::instructions::INSTRUCTION_FILES
                 .iter()
                 .any(|protected| name.eq_ignore_ascii_case(protected))
         })
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(in crate::dogfood) enum ResolveError {
+pub(crate) enum ResolveError {
     #[error("{0}")]
     InvalidSpelling(#[from] SpellingError),
     #[error("tool path escapes the project root")]
@@ -136,7 +136,7 @@ pub(super) fn resolve_existing_typed(
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(in crate::dogfood) enum SpellingError {
+pub(crate) enum SpellingError {
     #[cfg(windows)]
     #[error("tool path is not UTF-8")]
     NotUtf8,

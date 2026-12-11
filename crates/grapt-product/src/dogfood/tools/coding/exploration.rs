@@ -25,9 +25,9 @@ pub(super) fn read_lines(
     let mut output = source_pages::page(root, path, start_line, start_column, line_count)?;
     // Scoped instructions ride on the read that opens a file, not on every page.
     if start_line == 1 && start_column == 1 {
-        let scoped = crate::dogfood::instructions::scoped_for_read(root, path);
+        let scoped = crate::instructions::scoped_for_read(root, path);
         if !scoped.is_empty() {
-            output["scopedPrecedence"] = crate::dogfood::instructions::SCOPED_PRECEDENCE.into();
+            output["scopedPrecedence"] = crate::instructions::SCOPED_PRECEDENCE.into();
             if let Some(incomplete) = scoped.incomplete() {
                 output["scopedIncomplete"] = incomplete.into();
             }

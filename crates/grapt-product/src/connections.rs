@@ -4,10 +4,10 @@
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
-use crate::dogfood::catalog_config::config_json;
+use crate::catalog_config::config_json;
 #[cfg(test)]
-use crate::dogfood::catalog_config::CatalogEnvironment;
-use crate::dogfood::catalog_config::CatalogSources;
+use crate::catalog_config::CatalogEnvironment;
+use crate::catalog_config::CatalogSources;
 use crate::mcp::McpTimeouts;
 pub(crate) use grapt_mcp::host::declaration::runtime_declaration;
 
@@ -21,7 +21,7 @@ pub(crate) enum ConfigScope {
 }
 
 fn scope_of(origin: grapt_plugin::PluginOrigin) -> ConfigScope {
-    if crate::dogfood::catalog_config::user_owned(origin) {
+    if crate::catalog_config::user_owned(origin) {
         ConfigScope::User
     } else {
         ConfigScope::Project
@@ -59,7 +59,7 @@ type RawDeclarations = BTreeMap<
 /// Read one document's `mcp` node into `declarations`, layering its global
 /// timeouts over `global`.
 fn read_document(
-    document: &crate::dogfood::catalog_config::CatalogDocument,
+    document: &crate::catalog_config::CatalogDocument,
     index: usize,
     declarations: &mut RawDeclarations,
     global: &mut McpTimeouts,
@@ -210,7 +210,7 @@ impl Admitted {
         // Validated like any other, then not started when a project
         // declared it: a malformed one still refuses.
         if !matches!(declaration, crate::mcp::Declaration::Disabled)
-            && !crate::dogfood::catalog_config::user_owned(origin)
+            && !crate::catalog_config::user_owned(origin)
             && !approved
         {
             self.codemode_servers.remove(&name);
@@ -247,7 +247,7 @@ impl McpSnapshot {
         let approvals = project_approval::Approvals::read(sources, location)?;
         let mut project_servers = BTreeMap::new();
         for (name, (mut fields, origin, index)) in declarations {
-            let approved = if !crate::dogfood::catalog_config::user_owned(origin) {
+            let approved = if !crate::catalog_config::user_owned(origin) {
                 let mut preview = project_approval::preview(
                     location,
                     &sources.documents[index].source,

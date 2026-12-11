@@ -15,9 +15,9 @@ use grapt_types::{
 use super::{LiveExecutor, ProductPlan, MAX_TRANSIENT_GENERATION_BYTES};
 use crate::dogfood::execution_types::TransientContext;
 use crate::dogfood::generation_patch::apply_generation_context_patch;
-use crate::dogfood::instructions::{EffectiveInstructions, InstructionRoots};
 use crate::dogfood::locations::ResolvedLocation;
 use crate::dogfood::production::ProductTargetAuthority;
+use crate::instructions::{EffectiveInstructions, InstructionRoots};
 use crate::mcp::PublishedTools;
 
 const IDLE_BUDGET: Duration = Duration::from_secs(60);
@@ -40,7 +40,7 @@ pub(in crate::dogfood) enum TransientGenerationError {
     #[error("transient Step identity is invalid")]
     StepId,
     #[error("{0}")]
-    Cache(#[from] crate::dogfood::cache_scope::CacheAffinityError),
+    Cache(#[from] crate::cache_scope::CacheAffinityError),
     #[error("{0}")]
     Location(String),
     #[error("{0}")]
@@ -127,7 +127,7 @@ impl LiveExecutor {
             .get(first_target.provider())
             .ok_or(TransientGenerationError::NoOpener)?;
         let step = StepNumber::new(1).ok_or(TransientGenerationError::StepId)?;
-        let cache = crate::dogfood::cache_scope::session_affinity(
+        let cache = crate::cache_scope::session_affinity(
             &self.location.service_root,
             &self.location.access.gateway(),
             &session,

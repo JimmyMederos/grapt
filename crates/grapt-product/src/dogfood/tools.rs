@@ -4,7 +4,7 @@ mod approval_preview;
 pub(super) mod ask;
 mod call_input;
 mod catalog;
-pub(in crate::dogfood) mod codemode_failure;
+pub(crate) mod codemode_failure;
 mod decision_wait;
 mod failure_detail;
 mod formatting;
@@ -13,16 +13,16 @@ mod hook_decision;
 mod mcp_call;
 mod mcp_failure;
 mod mcp_recovery;
-pub(in crate::dogfood) mod native_failure;
+pub(crate) mod native_failure;
 mod paths;
 mod permission_hooks;
 mod plan;
-pub(in crate::dogfood) mod sandbox;
+pub(crate) mod sandbox;
 mod schema;
 mod selection;
 pub(in crate::dogfood) mod shadow;
 pub(in crate::dogfood) mod shell_environment;
-pub(super) use call_input::context_call;
+pub(crate) use call_input::context_call;
 pub(crate) use catalog::BUILTIN_TOOL_NAMES;
 #[cfg(test)]
 use catalog::{
@@ -35,8 +35,8 @@ use failure_detail::{captured_failure, failed_with_detail};
 pub(super) use history::HistoryArguments;
 use mcp_call::run_mcp;
 use paths::{filesystem_capability, protected_paths, resolve_existing_typed as resolve_existing};
-pub(super) use selection::{ephemeral_definitions, offered_definitions};
-pub(super) use skill::public_missing_detail as public_missing_skill_detail;
+pub(crate) use selection::{ephemeral_definitions, offered_definitions};
+pub(crate) use skill::public_missing_detail as public_missing_skill_detail;
 pub(super) use terminal::exec_description;
 
 use std::path::{Path, PathBuf};
@@ -69,16 +69,16 @@ use grapt_types::{
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer};
 
-pub(super) const READ_TOOL: &str = "read";
-pub(super) const EDIT_TOOL: &str = "edit";
-pub(super) const WRITE_TOOL: &str = "write";
+pub(crate) const READ_TOOL: &str = "read";
+pub(crate) const EDIT_TOOL: &str = "edit";
+pub(crate) const WRITE_TOOL: &str = "write";
 pub(super) const GLOB_TOOL: &str = "glob";
 pub(super) const GREP_TOOL: &str = "grep";
 pub(super) const READ_LINES_TOOL: &str = "read_lines";
 pub(super) const LIST_TOOL: &str = "list";
 pub(super) const PATCH_TOOL: &str = "patch";
 pub(super) const APPLY_PATCH_TOOL: &str = "apply_patch";
-pub(super) const SHELL_TOOL: &str = "shell";
+pub(crate) const SHELL_TOOL: &str = "shell";
 /// Product-internal effect a plugin integration command method runs through.
 /// It is never published to a model and a plugin tool cannot claim the name.
 pub(super) const INTEGRATION_COMMAND_TOOL: &str = grapt_permission::INTEGRATION_COMMAND_ACTION;
@@ -291,13 +291,13 @@ mod diagnostics;
 use description::ToolDescription;
 pub(crate) use diagnostics::ShutdownError as LanguageServerShutdownError;
 pub(in crate::dogfood) mod coding;
-pub(super) mod image;
+pub(crate) mod image;
 mod terminal;
 pub(super) use codemode::WorkerRegistry;
-pub(super) use terminal::recovery as terminal_recovery;
+pub(crate) use terminal::recovery as terminal_recovery;
 #[cfg(windows)]
 pub(crate) use terminal::shim_main;
-pub(super) use terminal::TerminalRegistry;
+pub(crate) use terminal::TerminalRegistry;
 
 tool_arguments! {
     pub(super) struct ReadArguments => READ_TOOL {
@@ -691,7 +691,7 @@ impl Drop for PendingDecision {
 mod ephemeral;
 mod executor;
 #[cfg(test)]
-pub(in crate::dogfood) use executor::{annotate_failure_detail, annotate_success_output};
+pub(crate) use executor::{annotate_failure_detail, annotate_success_output};
 mod runner;
 #[cfg(test)]
 use runner::settle_authorized_effect;
@@ -986,7 +986,7 @@ mod call_repair;
 mod delegation;
 mod effects;
 mod memory;
-pub(in crate::dogfood) mod read_history;
+pub(crate) mod read_history;
 mod skill;
 mod web;
 use crate::tools_local::read_window;
@@ -1001,7 +1001,7 @@ mod sustained_tests;
 
 #[derive(Debug, thiserror::Error)]
 #[error("tool input is invalid: {0}")]
-pub(in crate::dogfood) struct ToolInputError(#[from] serde_json::Error);
+pub(crate) struct ToolInputError(#[from] serde_json::Error);
 
 fn decode_tool_input<T: for<'de> Deserialize<'de>>(
     input: &BoundedToolInput,

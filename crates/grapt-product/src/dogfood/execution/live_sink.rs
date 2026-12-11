@@ -1,7 +1,7 @@
 //! Publish committed stream content through the bounded live hub.
 use super::tool_events::ToolPublicationError;
 use super::*;
-use crate::dogfood::continuation::progress::{self, ProgressError};
+use crate::continuation::progress::{self, ProgressError};
 
 /// What a refusal for size alone says: the public content, or the frame
 /// that would carry it, outgrew its bound. Every frame already queued is

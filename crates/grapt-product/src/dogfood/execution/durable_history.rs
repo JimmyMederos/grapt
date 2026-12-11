@@ -11,7 +11,7 @@ pub(super) struct DurableHistory {
     pub(super) gateway: InboxGateway,
     pub(super) session: SessionId,
     pub(super) generation: HistoryGeneration,
-    pub(super) compactor: super::super::continuation::ProductCompactor,
+    pub(super) compactor: crate::continuation::ProductCompactor,
 }
 
 impl HistorySource for DurableHistory {

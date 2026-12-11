@@ -6,7 +6,7 @@
 
 use grapt_provider::{ProtocolFamily, ToolDefinition};
 
-pub(in crate::dogfood) fn offered_definitions(
+pub(crate) fn offered_definitions(
     family: ProtocolFamily,
     retire_legacy: bool,
 ) -> Vec<ToolDefinition> {
@@ -33,7 +33,7 @@ pub(in crate::dogfood) fn offered_definitions(
 }
 
 /// An ephemeral Session always starts now, so it takes the current epoch.
-pub(in crate::dogfood) fn ephemeral_definitions(family: ProtocolFamily) -> Vec<ToolDefinition> {
+pub(crate) fn ephemeral_definitions(family: ProtocolFamily) -> Vec<ToolDefinition> {
     let mut tools = offered_definitions(family, true);
     tools.retain(|tool| super::ephemeral::ensure_supported(&tool.name).is_ok());
     tools

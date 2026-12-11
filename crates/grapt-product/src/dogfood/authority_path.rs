@@ -2,7 +2,7 @@
 use std::path::Path;
 
 /// A filesystem alias cannot stand in for a literal authority path.
-pub(super) fn linked(metadata: &std::fs::Metadata) -> bool {
+pub(crate) fn linked(metadata: &std::fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -16,7 +16,7 @@ pub(super) fn linked(metadata: &std::fs::Metadata) -> bool {
 
 /// Resolve absent authority files against their nearest readable ancestor as
 /// well: creating an absent launch config must not raise trust unseen.
-pub(super) fn resolve(path: &Path) -> Result<String, String> {
+pub(crate) fn resolve(path: &Path) -> Result<String, String> {
     let mut current = if path.is_absolute() {
         path.to_path_buf()
     } else {

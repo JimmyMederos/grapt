@@ -1,6 +1,6 @@
 //! Prepared shell isolation. Configuration selects policy; only the native
 //! child reports what actually enforced it. MSYS degradation needs its own grant.
-use super::super::catalog_config::{user_owned, CatalogSources};
+use crate::catalog_config::{user_owned, CatalogSources};
 use grapt_types::RealizedEnforcement;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -65,7 +65,7 @@ pub(in crate::dogfood) fn windows_enabled(
     if !cfg!(windows) {
         return Ok(false);
     }
-    let environment = super::super::catalog_config::CatalogEnvironment::read(service)
+    let environment = crate::catalog_config::CatalogEnvironment::read(service)
         .map_err(EnablementError::Catalog)?;
     let sources = CatalogSources::read(root, environment).map_err(EnablementError::Catalog)?;
     Ok(Plan::read(root, &sources)?.is_some())
@@ -364,7 +364,7 @@ pub(in crate::dogfood) enum CommandTextError {
     NoOutput,
 }
 
-pub(in crate::dogfood) fn receipt(raw: &str) -> Option<serde_json::Value> {
+pub(crate) fn receipt(raw: &str) -> Option<serde_json::Value> {
     let value: serde_json::Value = serde_json::from_str(raw).ok()?;
     let enforcement = value.get("enforcement")?;
     match enforcement.get("kind")?.as_str()? {

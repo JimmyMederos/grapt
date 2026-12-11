@@ -12,21 +12,19 @@ use std::sync::Arc;
 
 use grapt_provider::{
     ChatGptCodexRequest, PhysicalAttemptAuthoritySnapshot, PromptCacheKey, ProtocolFamily,
-    ProviderRequest, ToolChoice, ToolName, ToolVisibility,
+    ProviderRequest, ToolChoice,
 };
 use grapt_runtime::provider_source::{ContextAdmissionRefusal, PlanRefusalCause};
 use grapt_runtime::{HistoryGeneration, PlanRefusal, PlannedAttempt};
-use grapt_types::{
-    CapabilityId, EffectClass, EgressAuthority, FilesystemAuthority, RealizedEnforcement,
-    ResolvedCapability, ResolvedModelTarget, StepNumber,
-};
+use grapt_types::{ResolvedModelTarget, StepNumber};
 
-use super::cache_scope::CacheAffinity;
-use super::continuation::DurableContinuation;
+use crate::cache_scope::CacheAffinity;
+use crate::continuation::DurableContinuation;
 
 mod targets;
-pub(in crate::dogfood) use targets::TargetError;
-pub(in crate::dogfood) use thinking::OutputLimitError;
+pub(crate) use crate::target_authority::{
+    tool_visibilities, tool_visibility, OutputLimitError, ProductTargetAuthority, TargetError,
+};
 mod thinking;
 mod tool_catalog;
 pub(crate) use crate::providers::limits::ProductionProviderLimits;
@@ -40,117 +38,7 @@ enum PlanContext {
     Transient(Vec<grapt_provider::CodexInputItem>),
 }
 
-/// The platform-owned issuer is adapted to this consumer port. It remains the
-/// sole authority able to mint a fresh linear target for every attempt.
-pub(in crate::dogfood) trait ProductTargetAuthority:
-    Send + Sync + 'static
-{
-    fn protocol_family(&self) -> ProtocolFamily;
-    fn issue(&self) -> Result<ResolvedModelTarget, TargetError>;
-    fn fallback_target(
-        &self,
-        _target: &grapt_provider::fallback::FallbackTarget,
-    ) -> Result<Arc<dyn ProductTargetAuthority>, TargetError> {
-        Err(TargetError::Connection)
-    }
-    fn context_tokens(&self) -> Option<u64> {
-        None
-    }
-    fn effort_policy(&self) -> grapt_provider::EffortPolicy {
-        Default::default()
-    }
-    /// The selected model's total output ceiling, including thinking tokens.
-    fn anthropic_max_tokens(&self) -> Result<grapt_provider::MaxOutputTokens, OutputLimitError> {
-        Err(OutputLimitError::MissingLimit)
-    }
-    /// A requested output budget, capped by the selected model's reported ceiling.
-    fn output_bound(
-        &self,
-        requested: u32,
-    ) -> Result<grapt_provider::MaxOutputTokens, OutputLimitError> {
-        grapt_provider::MaxOutputTokens::new(requested).ok_or(OutputLimitError::ZeroBudget)
-    }
-    fn anthropic_thinking(&self) -> Option<grapt_provider::ThinkingConfig> {
-        None
-    }
-    fn request_encoding(&self) -> grapt_provider::RequestEncoding {
-        Default::default()
-    }
-    fn image_input_supported(&self) -> bool {
-        false
-    }
-    fn original_image_detail_supported(&self) -> bool {
-        false
-    }
-    /// Required reasoning metadata declared by the compatible integration.
-    fn compatible_reasoning_replay(&self) -> grapt_provider::CompatibleReasoningReplay {
-        Default::default()
-    }
-    /// Whether a self-hosted compatible server bounds output itself, so the
-    /// request carries no `max_tokens`.
-    fn compatible_output_is_server_bounded(&self) -> bool {
-        false
-    }
-    /// Whether the selected model's account catalog marks it Responses Lite.
-    /// The reasoning the selected model's account catalog asks for.
-    fn codex_reasoning(&self) -> grapt_provider::CodexReasoning {
-        grapt_provider::CodexReasoning::default()
-    }
-}
-
-#[derive(Debug, thiserror::Error)]
-#[error("product tool definition has an invalid name")]
-pub(super) struct ToolVisibilityError;
-
-/// The visibility a coding attempt grants each tool it offers. A provider
-/// compaction call offers the same tools, so it grants the same.
-pub(super) fn tool_visibilities(
-    tools: &[grapt_provider::ToolDefinition],
-) -> Result<Vec<ToolVisibility>, ToolVisibilityError> {
-    tools
-        .iter()
-        .map(|definition| tool_visibility(&definition.name))
-        .collect()
-}
-
-/// The visibility a coding attempt grants provider-hosted web search, when
-/// its request offers it. A summary or provider compaction that extends that
-/// request offers the same search, so it grants the same; `None` when the
-/// request offers no hosted search.
-pub(super) fn hosted_visibility(
-    request: &ProviderRequest,
-) -> Option<Result<ToolVisibility, ToolVisibilityError>> {
-    let offered = match request {
-        ProviderRequest::OpenAiResponses(request) => request.web_search.is_some(),
-        ProviderRequest::ChatGptCodex(request) => request.web_search.is_some(),
-        ProviderRequest::OpenAiCompatible(_)
-        | ProviderRequest::AnthropicMessages(_)
-        | ProviderRequest::VertexAnthropic(_)
-        | ProviderRequest::GoogleGemini(_)
-        | ProviderRequest::VertexGemini(_)
-        | ProviderRequest::BedrockConverse(_)
-        | ProviderRequest::WatsonxChat(_)
-        | ProviderRequest::CohereChat(_) => false,
-    };
-    offered.then(|| tool_visibility("web_search"))
-}
-
-fn tool_visibility(name: &str) -> Result<ToolVisibility, ToolVisibilityError> {
-    let required = CapabilityId::derive(&ResolvedCapability::new(
-        EffectClass::ToolInvoke,
-        None,
-        FilesystemAuthority::default(),
-        EgressAuthority::default(),
-        RealizedEnforcement::HarnessOnly,
-    ));
-    Ok(ToolVisibility {
-        tool: ToolName::new(name.to_owned()).ok_or(ToolVisibilityError)?,
-        required,
-        visible: true,
-    })
-}
-
-pub(super) struct ProductPlan {
+pub(crate) struct ProductPlan {
     ephemeral: bool,
     retry_feedback: Option<super::session_status::RetryFeedback>,
     family: ProtocolFamily,
@@ -167,12 +55,12 @@ pub(super) struct ProductPlan {
     context: PlanContext,
     text_only: bool,
     initial_step: StepNumber,
-    instructions: Option<super::instructions::EffectiveInstructions>,
+    instructions: Option<crate::instructions::EffectiveInstructions>,
     instruction_notices: Option<Vec<grapt_provider::CodexInputItem>>,
     continuity_resume: Option<super::stateengine_resume::ResumeContext>,
     preparation_progress: tokio::sync::watch::Sender<grapt_runtime::step::ContextPreparationStage>,
-    accounting: super::continuation::admission::Accounting,
-    admission_diagnosis: super::continuation::admission::DiagnosisSlot,
+    accounting: crate::continuation::admission::Accounting,
+    admission_diagnosis: crate::continuation::admission::DiagnosisSlot,
     trim_feedback: Option<super::context_trim_notice::TrimFeedback>,
     trimmed_request: bool,
     /// How many items this request carries that compaction could remove:
@@ -185,7 +73,7 @@ pub(super) struct ProductPlan {
     context_hook: Option<ContextHook>,
     lifecycle: Option<crate::hooks::plan::LifecyclePlan>,
     /// The Session's `compaction` config: threshold on/off and headroom.
-    compaction: super::compaction_config::CompactionSettings,
+    compaction: crate::compaction_config::CompactionSettings,
     /// This execution's Codex sticky-routing token, shared by its requests.
     codex_turn: grapt_provider::CodexTurn,
     /// The Session's permission policy: a tool it withholds is never offered.
@@ -307,7 +195,7 @@ impl ProductPlan {
         Ok(context)
     }
 
-    pub(super) fn with_ephemeral(mut self, ephemeral: bool) -> Self {
+    pub(crate) fn with_ephemeral(mut self, ephemeral: bool) -> Self {
         self.ephemeral = ephemeral;
         self
     }
@@ -320,7 +208,7 @@ impl ProductPlan {
         self
     }
 
-    pub(super) fn with_retry_feedback(
+    pub(crate) fn with_retry_feedback(
         mut self,
         feedback: super::session_status::RetryFeedback,
     ) -> Self {
@@ -328,7 +216,7 @@ impl ProductPlan {
         self
     }
 
-    pub(super) fn with_codex_session(mut self, session: grapt_types::SessionId) -> Self {
+    pub(crate) fn with_codex_session(mut self, session: grapt_types::SessionId) -> Self {
         self.codex_turn = grapt_provider::CodexTurn::for_session(session);
         self
     }
@@ -337,7 +225,7 @@ impl ProductPlan {
         clippy::too_many_arguments,
         reason = "every argument is a distinct plan input with no natural grouping;                   bundling them into a struct would only move the same list"
     )]
-    pub(super) fn new(
+    pub(crate) fn new(
         family: ProtocolFamily,
         prompt: String,
         cache_affinity: impl Into<CacheAffinity>,
@@ -368,16 +256,16 @@ impl ProductPlan {
                 grapt_runtime::step::ContextPreparationStage::Context,
             )
             .0,
-            accounting: super::continuation::admission::Accounting::default(),
+            accounting: crate::continuation::admission::Accounting::default(),
             codex_turn: grapt_provider::CodexTurn::default(),
-            admission_diagnosis: super::continuation::admission::DiagnosisSlot::default(),
+            admission_diagnosis: crate::continuation::admission::DiagnosisSlot::default(),
             trim_feedback: None,
             trimmed_request: false,
             compactable_items: 0,
             window_floor: None,
             context_hook: None,
             lifecycle: None,
-            compaction: super::compaction_config::CompactionSettings::default(),
+            compaction: crate::compaction_config::CompactionSettings::default(),
             policy: None,
             shell_description: None,
             output_continuation: output_continuation::State::default(),
@@ -388,7 +276,7 @@ impl ProductPlan {
         clippy::too_many_arguments,
         reason = "the transient constructor mirrors the ordinary plan coordinates"
     )]
-    pub(super) fn transient(
+    pub(crate) fn transient(
         family: ProtocolFamily,
         prompt: String,
         prompt_cache_key: PromptCacheKey,
@@ -419,16 +307,16 @@ impl ProductPlan {
                 grapt_runtime::step::ContextPreparationStage::Context,
             )
             .0,
-            accounting: super::continuation::admission::Accounting::default(),
+            accounting: crate::continuation::admission::Accounting::default(),
             codex_turn: grapt_provider::CodexTurn::default(),
-            admission_diagnosis: super::continuation::admission::DiagnosisSlot::default(),
+            admission_diagnosis: crate::continuation::admission::DiagnosisSlot::default(),
             trim_feedback: None,
             trimmed_request: false,
             compactable_items: 0,
             window_floor: None,
             context_hook: None,
             lifecycle: None,
-            compaction: super::compaction_config::CompactionSettings::default(),
+            compaction: crate::compaction_config::CompactionSettings::default(),
             policy: None,
             shell_description: None,
             output_continuation: output_continuation::State::default(),
@@ -436,19 +324,19 @@ impl ProductPlan {
     }
 
     /// An ephemeral side question offers no effects, including built-in tools.
-    pub(super) fn text_only(mut self) -> Self {
+    pub(crate) fn text_only(mut self) -> Self {
         self.text_only = true;
         self
     }
 
-    pub(super) fn with_web_search(mut self, search: Option<grapt_provider::WebSearchSpec>) -> Self {
+    pub(crate) fn with_web_search(mut self, search: Option<grapt_provider::WebSearchSpec>) -> Self {
         self.web_search = search;
         self
     }
 
-    pub(super) fn with_admission_diagnosis(
+    pub(crate) fn with_admission_diagnosis(
         mut self,
-        diagnosis: super::continuation::admission::DiagnosisSlot,
+        diagnosis: crate::continuation::admission::DiagnosisSlot,
     ) -> Self {
         self.admission_diagnosis = diagnosis;
         self
@@ -459,31 +347,31 @@ impl ProductPlan {
         self
     }
 
-    pub(super) fn with_shell_description(mut self, description: String) -> Self {
+    pub(crate) fn with_shell_description(mut self, description: String) -> Self {
         self.shell_description = Some(description);
         self
     }
 
-    pub(super) fn with_compaction(
+    pub(crate) fn with_compaction(
         mut self,
-        compaction: super::compaction_config::CompactionSettings,
+        compaction: crate::compaction_config::CompactionSettings,
     ) -> Self {
         self.compaction = compaction;
         self
     }
 
     /// Carry this Session's confirmed-usage calibration across executions.
-    pub(super) fn with_session_calibration(
+    pub(crate) fn with_session_calibration(
         mut self,
-        sessions: super::continuation::admission::SessionCalibrations,
+        sessions: crate::continuation::admission::SessionCalibrations,
         session: grapt_types::SessionId,
     ) -> Self {
         self.accounting =
-            super::continuation::admission::Accounting::for_session(sessions, session);
+            crate::continuation::admission::Accounting::for_session(sessions, session);
         self
     }
 
-    pub(super) fn with_continuity_resume(
+    pub(crate) fn with_continuity_resume(
         mut self,
         resume: super::stateengine_resume::ResumeContext,
     ) -> Self {
@@ -492,15 +380,15 @@ impl ProductPlan {
         self
     }
 
-    pub(super) fn with_instructions(
+    pub(crate) fn with_instructions(
         mut self,
-        instructions: super::instructions::EffectiveInstructions,
+        instructions: crate::instructions::EffectiveInstructions,
     ) -> Self {
         self.instructions = Some(instructions);
         self
     }
 
-    pub(super) fn with_lifecycle(
+    pub(crate) fn with_lifecycle(
         mut self,
         runtime: Arc<crate::hooks::HookRuntime>,
         session: grapt_types::SessionId,
@@ -509,7 +397,7 @@ impl ProductPlan {
         self
     }
 
-    pub(super) fn with_context_hook(
+    pub(crate) fn with_context_hook(
         mut self,
         plugins: Arc<super::plugins::PluginRuntime>,
         generation: Arc<grapt_plugin::PluginGeneration>,
@@ -560,7 +448,7 @@ impl ProductPlan {
         planned: &PlannedAttempt,
         durable: DurableAdmission,
     ) -> Result<Option<grapt_types::CompactionTrigger>, ContextAdmissionRefusal> {
-        use crate::dogfood::continuation::admission;
+        use crate::continuation::admission;
         let budget = self
             .targets
             .context_tokens()
@@ -653,9 +541,9 @@ impl ProductPlan {
     fn judged_size(
         &self,
         request: &grapt_provider::ProviderRequest,
-        estimate: super::continuation::admission::Estimate,
+        estimate: crate::continuation::admission::Estimate,
     ) -> Result<u64, grapt_types::ContextFailure> {
-        use super::continuation::admission::{self, EstimateBasis};
+        use crate::continuation::admission::{self, EstimateBasis};
         if self.compactable_items != 0 {
             return Ok(estimate.tokens);
         }
@@ -674,8 +562,8 @@ impl ProductPlan {
 /// What context admission reads from the Session's durable history.
 struct DurableAdmission {
     confirmed: Result<
-        Option<super::continuation::admission::ConfirmedUsage>,
-        super::continuation::admission::ConfirmedUsageError,
+        Option<crate::continuation::admission::ConfirmedUsage>,
+        crate::continuation::admission::ConfirmedUsageError,
     >,
     /// Whether anything new since the last compaction could be compacted;
     /// its read failure counts only where admission asks.
@@ -683,7 +571,7 @@ struct DurableAdmission {
 }
 
 fn compactable_at(
-    continuation: &super::continuation::ContinuationRead<'_, '_>,
+    continuation: &crate::continuation::ContinuationRead<'_, '_>,
 ) -> Result<bool, grapt_types::ContextFailure> {
     Ok(continuation
         .compactable_since_compaction()
@@ -890,4 +778,4 @@ fn compatible_prompt_cache(model: &grapt_types::ModelRef) -> grapt_provider::Com
 #[path = "production/tests.rs"]
 pub(crate) mod tests;
 
-pub(in crate::dogfood) mod output_continuation;
+pub(crate) mod output_continuation;

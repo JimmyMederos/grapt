@@ -23,7 +23,7 @@ pub(super) fn page_with_warnings(
         .flat_map(str::split_whitespace)
         .map(str::to_lowercase)
         .collect();
-    let matching: Vec<_> = crate::dogfood::catalogs::offered(skills)
+    let matching: Vec<_> = crate::catalogs::offered(skills)
         .into_iter()
         .filter(|skill| {
             let text = format!("{} {} {}", skill.id, skill.name, skill.description).to_lowercase();

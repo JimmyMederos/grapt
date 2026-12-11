@@ -79,8 +79,7 @@ async fn reads_answer_and_timers_fire_while_every_reader_is_held() -> TestResult
         PhysicalAttemptId::new("pat_saturated").ok_or("attempt")?,
     );
     access.read_blocking(move |inbox| {
-        crate::dogfood::continuation::admission::confirmed_usage_in(inbox, &owner, &attempt)
-            .map(drop)
+        crate::continuation::admission::confirmed_usage_in(inbox, &owner, &attempt).map(drop)
     })?;
     let elapsed = timer.await?;
     assert!(

@@ -33,7 +33,7 @@ use crate::tools_local::terminal::output;
 mod process;
 #[cfg(windows)]
 pub(super) use process::{launch_path, shell_cwd, LaunchPathError};
-pub(in crate::dogfood) mod recovery;
+pub(crate) mod recovery;
 mod report;
 mod session_stop;
 mod shell_owners;
@@ -179,7 +179,7 @@ impl Entries {
     }
 }
 
-pub(in crate::dogfood) struct TerminalRegistry {
+pub(crate) struct TerminalRegistry {
     entries: Mutex<Entries>,
     capacity: Arc<Semaphore>,
     history: Option<Arc<observed::History>>,
@@ -451,11 +451,7 @@ impl TerminalRegistry {
         }
     }
 
-    pub(in crate::dogfood) fn contains(
-        &self,
-        session: &SessionId,
-        operation: &OperationId,
-    ) -> bool {
+    pub(crate) fn contains(&self, session: &SessionId, operation: &OperationId) -> bool {
         lock(&self.entries)
             .by_id
             .get(operation)

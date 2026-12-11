@@ -1,10 +1,8 @@
 //! Explicit hook import keeps the existing hook validator and config publisher.
 //! Source-event filtering applies to imported hooks.
 //! Copyright 2025 OpenAI. Apache-2.0 (licenses/openai-codex/).
-use super::{
-    catalog_config::{CatalogDocument, CatalogEnvironment},
-    ServerApplication,
-};
+use super::ServerApplication;
+use crate::catalog_config::{CatalogDocument, CatalogEnvironment};
 use crate::{hooks::HookSettings, mcp::config::file};
 use grapt_api::wire::{
     ApplicationFuture, HookImportRequestDto, HookImportResponseDto, InvalidRequestErrorDto,
@@ -106,13 +104,13 @@ pub(crate) fn check_origin(environment: &CatalogEnvironment, location: &str) -> 
         .ancestors()
         .find(|path| path.exists())
         .ok_or("hook import config parent is unavailable")?;
-    let origin = super::catalog_origin::source_origin(
+    let origin = crate::catalog_origin::source_origin(
         existing,
         grapt_plugin::PluginOrigin::UserGlobal,
         Path::new(location),
         environment.service_root(),
     )?;
-    if !super::catalog_config::user_owned(origin) {
+    if !crate::catalog_config::user_owned(origin) {
         return Err(
             "hook imports require user configuration outside the project and its repositories"
                 .into(),
@@ -122,7 +120,7 @@ pub(crate) fn check_origin(environment: &CatalogEnvironment, location: &str) -> 
 }
 
 fn validate(bytes: &[u8], path: &Path, environment: &CatalogEnvironment) -> Result<(), String> {
-    let value = grapt_config::decode(bytes, super::catalog_config::bounds()?)
+    let value = grapt_config::decode(bytes, crate::catalog_config::bounds()?)
         .map_err(|_| "hook import configuration is malformed")?
         .into_value();
     // This route is an authenticated operator's explicit configuration write,
@@ -154,7 +152,7 @@ fn edit(before: &[u8], hooks: Map<String, Value>) -> Result<Edited, String> {
     let mut imported = Vec::new();
     let mut skipped = Vec::new();
     for (event, groups) in hooks {
-        let document = grapt_config::decode(output.as_bytes(), super::catalog_config::bounds()?)
+        let document = grapt_config::decode(output.as_bytes(), crate::catalog_config::bounds()?)
             .map_err(|_| "user config is malformed")?;
         if document
             .value()
@@ -173,7 +171,7 @@ fn edit(before: &[u8], hooks: Map<String, Value>) -> Result<Edited, String> {
             &["hooks", &event],
             Some(&encoded),
         )?;
-        if output.len() > super::catalog_config::DOCUMENT_BYTES {
+        if output.len() > crate::catalog_config::DOCUMENT_BYTES {
             return Err("hook import exceeds the user config document bound".into());
         }
         imported.push(event);

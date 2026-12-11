@@ -1,24 +1,14 @@
-pub(crate) mod agent_definitions;
 mod application_read;
 pub(crate) mod assembly;
 pub(crate) mod authority_path;
 mod backend_result;
 mod background_child;
-mod cache_scope;
 mod capture;
 mod carry;
-pub(crate) mod catalog_config;
-pub(crate) mod catalog_markdown;
-pub(crate) mod catalog_mcp;
-mod catalog_origin;
-pub(crate) mod catalogs;
 pub(crate) mod command_catalog_route;
 mod compact_route;
-mod compaction_config;
 pub(crate) mod context;
-mod context_projection;
 mod context_trim_notice;
-mod continuation;
 pub(crate) mod continuity_attention;
 pub(crate) mod continuity_packet;
 pub(crate) mod continuity_principal;
@@ -35,9 +25,9 @@ pub(crate) mod global_form;
 pub(crate) mod global_form_events;
 pub(crate) mod history;
 mod history_compaction;
-mod history_coordinates;
-mod history_json;
-mod history_notices;
+pub(crate) mod history_coordinates;
+pub(crate) mod history_json;
+pub(crate) mod history_notices;
 pub(crate) mod hook_import;
 pub(crate) mod host_control;
 pub(crate) mod host_registration;
@@ -45,7 +35,6 @@ mod host_resume;
 mod human_input;
 pub(crate) mod input_events;
 mod input_metadata;
-mod instructions;
 mod interrupt_pending;
 mod launch_mode;
 pub(crate) mod legacy_names;
@@ -57,11 +46,11 @@ pub(crate) mod mcp_auth_route;
 pub(crate) mod mcp_config;
 pub(crate) mod mcp_content;
 mod metadata_bound;
-mod orphaned_effects;
-mod path_display;
+pub(crate) mod orphaned_effects;
+pub(crate) mod path_display;
 mod pending_list;
 pub(crate) mod permission;
-mod permission_preset;
+pub(crate) mod permission_preset;
 mod permission_view;
 #[cfg(feature = "loopback-provider-testkit")]
 mod permission_view_fault;
@@ -92,14 +81,11 @@ mod session_cost;
 mod session_create;
 mod session_info;
 mod session_snapshot;
-mod session_status;
+pub(crate) mod session_status;
 pub(crate) mod session_title;
 pub(crate) mod shell_environment;
 mod shell_route;
 mod side_route;
-mod skills_watch;
-mod source_cache;
-pub(crate) mod source_file;
 #[cfg(feature = "loopback-provider-testkit")]
 mod startup_fixture;
 mod startup_recovery;
@@ -247,16 +233,16 @@ pub struct ServerApplication {
     prompt_mailbox: prompt_driver::PromptMailbox,
     agent_activity: tokio::sync::watch::Sender<()>,
     writer_observations: writer_observation::WriterObservations,
-    hub: Arc<DogfoodEventHub>,
+    pub(crate) hub: Arc<DogfoodEventHub>,
     /// The one writer thread and its readers; shared so they outlive every
     /// clone of the application and stop once the last one drops.
     _gateway_owner: Arc<InboxGatewayOwner>,
     gateway: InboxGateway,
     sandbox_worktree_notices: sandbox_worktree_notices::SandboxWorktreeNotices,
-    ids: Arc<OsRandomIds>,
-    clock: Arc<SystemClock>,
+    pub(crate) ids: Arc<OsRandomIds>,
+    pub(crate) clock: Arc<SystemClock>,
     pub(crate) providers: crate::providers::generation::Publication,
-    skills_watch: Arc<skills_watch::Watch>,
+    pub(crate) skills_watch: Arc<crate::skills_watch::Watch>,
     executor: Arc<dyn ExecutionPort>,
     permissions: Arc<Mutex<PermissionHttpState>>,
     permission_view: Arc<permission_view::PermissionView>,
@@ -360,7 +346,7 @@ impl ServerApplication {
     }
 
     /// Run `work` on the writer thread and wait for it, off async workers.
-    fn on_writer<R: Send + 'static>(
+    pub(crate) fn on_writer<R: Send + 'static>(
         &self,
         work: impl FnOnce(&mut grapt_session::inbox::LentInbox<'_>) -> R + Send + 'static,
     ) -> Result<R, WriterRefusal> {
@@ -490,7 +476,10 @@ impl ServerApplication {
             })
     }
 
-    fn message_history(&self, session: &SessionId) -> Result<Vec<AssistantMessage>, String> {
+    pub(crate) fn message_history(
+        &self,
+        session: &SessionId,
+    ) -> Result<Vec<AssistantMessage>, String> {
         let (clock, ids, session) = (
             Arc::clone(&self.clock),
             Arc::clone(&self.ids),

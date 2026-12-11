@@ -118,7 +118,7 @@ fn validate_activation(
         .map_err(InstallError::Activation)?;
     let value = grapt_config::decode(
         output.as_bytes(),
-        crate::dogfood::catalog_config::bounds().map_err(InstallError::ConfigBounds)?,
+        crate::catalog_config::bounds().map_err(InstallError::ConfigBounds)?,
     )
     .map_err(InstallError::ProposedConfig)?
     .into_value();
@@ -129,15 +129,15 @@ fn validate_activation(
     } else {
         sources
             .documents
-            .push(crate::dogfood::catalog_config::CatalogDocument {
+            .push(crate::catalog_config::CatalogDocument {
                 directory: environment.config.clone(),
                 source: config_path.to_string_lossy().into_owned(),
                 origin: grapt_plugin::PluginOrigin::UserGlobal,
                 value,
             });
     }
-    crate::dogfood::catalogs::validate_prompt_catalog(&sources)?;
-    crate::dogfood::agent_definitions::Catalog::from_sources_typed(&sources)?;
+    crate::catalogs::validate_prompt_catalog(&sources)?;
+    crate::agent_definitions::Catalog::from_sources_typed(&sources)?;
     crate::hooks::HookSettings::from_catalog_typed(&sources)?;
     Ok(())
 }
@@ -154,14 +154,14 @@ pub(super) fn publish_with(
     crate::mcp::config::file::publish_typed(environment, move |before, config_path, environment| {
         let document = grapt_config::decode(
             before,
-            crate::dogfood::catalog_config::bounds().map_err(InstallError::ConfigBounds)?,
+            crate::catalog_config::bounds().map_err(InstallError::ConfigBounds)?,
         )
         .map_err(InstallError::ConfigDecode)?;
         let mut registry = registry(
             document
                 .value()
                 .get("claudePlugins")
-                .map(|v| crate::dogfood::catalog_config::config_json(v.value()))
+                .map(|v| crate::catalog_config::config_json(v.value()))
                 .transpose()
                 .map_err(InstallError::ConfigValue)?
                 .as_ref(),
@@ -194,12 +194,12 @@ pub(super) fn publish_with(
             Some(&encoded),
         )
         .map_err(InstallError::ConfigEdit)?;
-        if output.len() > crate::dogfood::catalog_config::DOCUMENT_BYTES {
+        if output.len() > crate::catalog_config::DOCUMENT_BYTES {
             return Err(InstallError::ConfigSize);
         }
         grapt_config::decode(
             output.as_bytes(),
-            crate::dogfood::catalog_config::bounds().map_err(InstallError::ConfigBounds)?,
+            crate::catalog_config::bounds().map_err(InstallError::ConfigBounds)?,
         )
         .map_err(InstallError::UpdatedConfig)?;
         if activating {
@@ -310,14 +310,14 @@ fn install(
 pub(super) fn decode_registry(before: &[u8]) -> Result<Registry, InstallError> {
     let document = grapt_config::decode(
         before,
-        crate::dogfood::catalog_config::bounds().map_err(InstallError::ConfigBounds)?,
+        crate::catalog_config::bounds().map_err(InstallError::ConfigBounds)?,
     )
     .map_err(InstallError::ConfigDecode)?;
     Ok(registry(
         document
             .value()
             .get("claudePlugins")
-            .map(|value| crate::dogfood::catalog_config::config_json(value.value()))
+            .map(|value| crate::catalog_config::config_json(value.value()))
             .transpose()
             .map_err(InstallError::ConfigValue)?
             .as_ref(),

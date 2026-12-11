@@ -262,7 +262,7 @@ PRODUCT = [("dogfood_headless", name, "Existing public Product journey assertion
     "a_second_terminal_attaches_in_process_without_a_terminal_binary",
     "terminal_setup_runs_this_executable_without_a_server_binary",
 ]]
-WATCHERS = [("grapt_product", "dogfood::skills_watch::tests::" + name, "Existing native watcher registration and invalidation assertions") for name in [
+WATCHERS = [("grapt_product", "skills_watch::tests::" + name, "Existing native watcher registration and invalidation assertions") for name in [
     "new_edited_and_recreated_skill_folders_invalidate_their_location",
     "directories_created_during_registration_remain_watched_after_setup",
 ]]

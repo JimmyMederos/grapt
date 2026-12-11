@@ -2,8 +2,8 @@
 //! before the Session's writer is elected, then the plan, compactor, tools and
 //! owner the chain runs with.
 use super::*;
-use crate::dogfood::cache_scope::{session_affinity, CacheAffinity};
-use crate::dogfood::continuation::admission::DiagnosisSlot;
+use crate::cache_scope::{session_affinity, CacheAffinity};
+use crate::continuation::admission::DiagnosisSlot;
 use crate::dogfood::session_status::RetryFeedback;
 use crate::hooks::HookRuntime;
 use grapt_runtime::ProviderCompactionCall;
@@ -12,7 +12,7 @@ use grapt_runtime::ProviderCompactionCall;
 struct Admitted {
     providers: Arc<LiveProviders>,
     record: grapt_session::SessionRecord,
-    compaction: crate::dogfood::compaction_config::CompactionSettings,
+    compaction: crate::compaction_config::CompactionSettings,
     targets: Arc<dyn crate::dogfood::production::ProductTargetAuthority>,
     tool_root: PathBuf,
     policy: crate::dogfood::permission_preset::ResolvedPolicy,
@@ -324,7 +324,7 @@ impl LiveLocation {
         diagnosis: &DiagnosisSlot,
     ) -> Result<DurableContinuation, LocationError> {
         let session = opening.session;
-        let background = crate::dogfood::continuation::background::notice_snapshot(
+        let background = crate::continuation::background::notice_snapshot(
             &opening.gateway,
             Arc::clone(&self.tool_artifacts),
             session.clone(),
@@ -379,7 +379,7 @@ impl LiveLocation {
             principal.execution.clone(),
         ))
         .with_codex_session(session.clone())
-        .with_instructions(crate::dogfood::instructions::EffectiveInstructions {
+        .with_instructions(crate::instructions::EffectiveInstructions {
             roots: principal.instruction_roots.clone(),
             gateway: gateway.clone(),
             session: session.clone(),
@@ -461,15 +461,15 @@ impl LiveLocation {
         call: ProviderCompactionCall,
         retry_feedback: &RetryFeedback,
         diagnosis: DiagnosisSlot,
-    ) -> crate::dogfood::continuation::ProductCompactor {
+    ) -> crate::continuation::ProductCompactor {
         let admitted = &opening.admitted;
         let compaction = admitted.compaction;
-        crate::dogfood::continuation::ProductCompactor::new(
+        crate::continuation::ProductCompactor::new(
             continuation,
             prompt,
             call,
             Arc::clone(&admitted.targets),
-            crate::dogfood::continuation::CompactionAuthorities {
+            crate::continuation::CompactionAuthorities {
                 ids: Arc::clone(&self.ids) as Arc<dyn IdAuthority + Send + Sync>,
                 clock: Arc::clone(&self.clock) as Arc<dyn ClockAuthority + Send + Sync>,
                 hub: Arc::clone(&self.hub),

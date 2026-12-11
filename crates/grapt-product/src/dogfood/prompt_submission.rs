@@ -18,9 +18,10 @@ use super::prompt_extensions::compose_prompt_extensions;
 use super::wake_admission::should_execute;
 use super::wire_dto::{conflict, decode, invalid, not_found, ready};
 use super::{
-    backend_result, background_child, continuation, input_events, prompt_driver, prompt_images,
+    backend_result, background_child, input_events, prompt_driver, prompt_images,
     sandbox_worktree_config, session_title, subagent, ServerApplication,
 };
+use crate::continuation;
 
 pub(in crate::dogfood) mod auto_resume;
 mod owned;

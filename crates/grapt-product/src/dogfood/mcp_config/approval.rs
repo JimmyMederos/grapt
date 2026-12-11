@@ -3,8 +3,8 @@ use super::{
     ApplicationFuture, Edit, InvalidRequestErrorDto, ProjectCurrentLocationQueryDto,
     ServerApplication,
 };
+use crate::catalog_config::CatalogSources;
 use crate::dogfood::{
-    catalog_config::CatalogSources,
     connections::{project_approval::ProjectServer, McpSnapshot},
     session_catalog,
     support::invalid,

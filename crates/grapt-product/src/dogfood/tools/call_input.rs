@@ -5,7 +5,7 @@
 use grapt_provider::{CodexInputItem, CodexToolText, ToolName};
 use grapt_types::ToolCallId;
 
-pub(in crate::dogfood) fn context_call(
+pub(crate) fn context_call(
     call: ToolCallId,
     tool: ToolName,
     arguments: CodexToolText,

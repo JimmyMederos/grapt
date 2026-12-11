@@ -3,8 +3,8 @@
 use super::*;
 use grapt_config::ConfigValue;
 
-use crate::dogfood::instructions::INSTRUCTION_FILES;
 use crate::dogfood::permission_preset::resolved_path;
+use crate::instructions::INSTRUCTION_FILES;
 
 /// Git control entries host Git reads as configuration, executable hooks or a
 /// pointer to another repository's. Each is protected whether or not it exists,
@@ -219,7 +219,7 @@ pub(super) fn read(
 
 /// The service state and credential directories are never workspace authority.
 pub(in crate::dogfood) fn private_paths(
-    environment: &crate::dogfood::catalog_config::CatalogEnvironment,
+    environment: &crate::catalog_config::CatalogEnvironment,
 ) -> Result<(PathBuf, Vec<PathBuf>), SandboxConfigError> {
     let [profile_slot, profile_target] = slot_and_target(environment.service_root())?;
     if profile_target.parent().is_none() {

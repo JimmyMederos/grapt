@@ -90,11 +90,8 @@ impl SessionEnds {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use crate::dogfood::{
-        catalog_config::{bounds, CatalogDocument},
-        lifecycle::StopReason,
-        prompt_driver::PromptMailbox,
-    };
+    use crate::catalog_config::{bounds, CatalogDocument};
+    use crate::dogfood::{lifecycle::StopReason, prompt_driver::PromptMailbox};
     use crate::hooks::{Environment, HookSettings, NoticeContext};
     use grapt_session::{inbox::InboxGatewayOwner, notice::LifecycleHookScope};
     use grapt_store::{AggregateId, EventStore, OsRandomIds, SystemClock, WriteError};
