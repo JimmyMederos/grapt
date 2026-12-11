@@ -1,0 +1,14 @@
+{
+  "unix": {
+    "status": 200,
+    "body": "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"id\":\"i1\",\"call_id\":\"c1\",\"name\":\"shell\"}}\n\ndata: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"i1\",\"delta\":\"{\\\"command\\\": \\\"printf 'ENV_OK=%s:%s\\\\\\\\n' \\\\\\\"${STATEENGINE_OWNER_HUMAN_ID:-}\\\\\\\" \\\\\\\"${SECODE_STATEENGINE_ROOT:-}\\\\\\\"\\\"}\"}\n\ndata: {\"type\":\"response.function_call_arguments.done\",\"item_id\":\"i1\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{}}\n\n"
+  },
+  "windows": {
+    "status": 200,
+    "body": "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"id\":\"i1\",\"call_id\":\"c1\",\"name\":\"shell\"}}\n\ndata: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"i1\",\"delta\":\"{\\\"command\\\": \\\"echo ENV_OK=%STATEENGINE_OWNER_HUMAN_ID%:%SECODE_STATEENGINE_ROOT%\\\"}\"}\n\ndata: {\"type\":\"response.function_call_arguments.done\",\"item_id\":\"i1\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{}}\n\n"
+  },
+  "done": {
+    "status": 200,
+    "body": "data: {\"type\":\"response.output_text.delta\",\"item_id\":\"a\",\"delta\":\"scrubbed-ok\"}\n\ndata: {\"type\":\"response.output_text.done\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{}}\n\n"
+  }
+}

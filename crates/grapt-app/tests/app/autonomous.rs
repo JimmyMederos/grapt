@@ -16,33 +16,17 @@ struct AutoFixture {
 fn file_attachments_and_schema_reach_the_provider() -> TestResult {
     let fx: AutoFixture = serde_json::from_str(include_str!("autonomous_replies.json"))?;
     let script = ["stop", "stop", "length", "length"].map(|n| fx.replies[n].clone());
-    let rt = runtime()?;
+    let (rt, s) = (runtime()?, Scratch::new()?);
     let ep = rt.block_on(Endpoint::bind(script, fx.replies["stop"].clone()))?;
-    let s = Scratch::new()?;
-    let p = wire_profile(
-        &s.0.join("profile"),
-        &ep.base,
-        Some("openai-compatible"),
-        false,
-    )?;
+    let p = wire_profile(&s.0.join("p"), &ep.base, Some("openai-compatible"), false)?;
     fs::write(s.0.join("sample.txt"), "first attachment: café\n")?;
     fs::write(s.0.join("other.txt"), "second attachment\n")?;
     fs::write(s.0.join("schema.json"), &fx.mismatch)?;
     let svc = text(&p)?;
-    let run = |prompt, flags: &[&str]| {
-        let mut rest = vec!["--ephemeral", prompt];
-        rest.extend_from_slice(flags);
-        s.run(&embedded_run(svc, &rest))
-    };
-    let ok_args = [
-        "--output-schema",
-        &fx.schema,
-        "--file",
-        "sample.txt",
-        "-f",
-        "other.txt",
-    ];
-    let (st, out, err) = run("Give the result.", &ok_args)?;
+    let run = |p, f: &[&str]| s.run(&embedded_run(svc, &[&["--ephemeral", p], f].concat()));
+    let mut ok = vec!["--output-schema", &fx.schema, "--file", "sample.txt"];
+    ok.extend(["-f", "other.txt"]);
+    let (st, out, err) = run("Give the result.", &ok)?;
     assert!(st.success(), "{err}");
     assert_eq!(serde_json::from_str::<Value>(&out)?, json!({"count":2}));
     for (flags, diag) in &fx.bad {

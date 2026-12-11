@@ -21,6 +21,8 @@ mod profile_trust;
 mod ready;
 mod secret_input;
 mod selection;
+#[cfg(test)]
+mod supervise_attached_tests;
 
 /// Share the established hidden terminal reader with the login operator.
 pub(crate) fn read_api_key(permits_empty: bool) -> Result<String, ApiKeyInputError> {
@@ -170,6 +172,9 @@ async fn run_with_binaries_inner(
             return Err(error);
         }
     };
+    if let Some(attached) = host.attached(arguments.clone()) {
+        return supervise_attached(child, attached).await;
+    }
     let ui = match Command::new(terminal)
         .args(arguments)
         .stdin(Stdio::inherit())
@@ -286,6 +291,39 @@ async fn spawn_product(
             )
         })
         .map_err(Into::into)
+}
+
+async fn supervise_attached(
+    mut child: Child,
+    attached: impl std::future::Future<Output = Result<u8, crate::HostFailure>>,
+) -> Result<u8, CommandFailure> {
+    let control = match control::retain(&mut child) {
+        Ok(control) => control,
+        Err(error) => {
+            force_reap(&mut child).await?;
+            return Err(error.into());
+        }
+    };
+    let status = attached.await;
+    drop(control);
+    match (status, drain(&mut child).await) {
+        (Ok(code), Ok(product_status)) => {
+            if !product_status.success() {
+                return Err(format!(
+                    "product drain failed ({product_status}); restart to reconcile durable history"
+                )
+                .into());
+            }
+            Ok(code)
+        }
+        (Ok(_), Err(cleanup)) => Err(cleanup.into()),
+        (Err(failure), Ok(_)) => Err(hosted::refusal(failure)),
+        (Err(failure), Err(cleanup)) => {
+            let refusal = hosted::refusal(failure);
+            let message = preserved_refusal_with_cleanup_error(&refusal.to_string(), &cleanup);
+            Err(refusal.with_message(message))
+        }
+    }
 }
 
 async fn supervise(mut child: Child, mut ui: Child) -> Result<u8, CommandFailure> {
