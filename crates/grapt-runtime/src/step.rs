@@ -424,12 +424,7 @@ pub enum InputContextError {
     Input(#[from] grapt_session::inbox::InboxError),
 }
 
-/// A context owner could not close the resources it owns.
-#[derive(Debug, thiserror::Error)]
-pub enum ContextCleanupError {
-    #[error("{0}")]
-    Owner(#[source] Box<dyn std::error::Error + Send + Sync>),
-}
+pub use crate::attempt_admission::ContextCleanupError;
 
 /// Compacts and reloads the projected history an attempt is built from.
 ///

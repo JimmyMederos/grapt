@@ -45,6 +45,13 @@ impl ContextPreparationStage {
     }
 }
 
+/// A context owner could not close the resources it owns.
+#[derive(Debug, thiserror::Error)]
+pub enum ContextCleanupError {
+    #[error("{0}")]
+    Owner(#[source] Box<dyn std::error::Error + Send + Sync>),
+}
+
 /// Closed pre-provider refusal. It is operational truth, not an effect result.
 ///
 /// The U2 variants below are the production provider source failing closed:
@@ -66,7 +73,7 @@ pub enum AttemptAdmissionRefusal {
     #[error("the attempt plan was refused: {detail}")]
     PlanRefused { detail: String },
     #[error("the attempt plan was refused: {0}")]
-    ContextCleanup(#[source] crate::SharedError<crate::step::ContextCleanupError>),
+    ContextCleanup(#[source] crate::SharedError<ContextCleanupError>),
     /// A required context boundary refused before reserving any provider attempt.
     #[error("required context preparation failed: {failure:?}")]
     ContextUnavailable {

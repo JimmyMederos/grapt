@@ -1,7 +1,7 @@
 use thiserror::Error;
 
 #[derive(Debug, Error)]
-pub enum McpImportError {
+pub(crate) enum McpImportError {
     #[error("{} exceeds the {limit}-byte import bound", path.display())]
     SourceTooLarge {
         path: std::path::PathBuf,

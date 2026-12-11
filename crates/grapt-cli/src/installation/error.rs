@@ -44,7 +44,7 @@ pub enum InstallationError {
     #[error("{0}")]
     Prefix(#[from] grapt_service::installation::PrefixError),
     #[error("{0}")]
-    TerminalArguments(#[from] crate::command::terminal::TerminalArgumentError),
+    TerminalArguments(#[from] crate::terminal_command::TerminalArgumentError),
     // Forward the injected I/O diagnostic verbatim for interruption tests.
     #[cfg(test)]
     #[error("{0}")]

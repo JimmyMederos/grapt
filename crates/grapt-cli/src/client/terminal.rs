@@ -140,7 +140,7 @@ async fn run_with_binaries_inner(
     let pid = match child.id() {
         Some(pid) => pid,
         None => {
-            force_reap(&mut child).await?;
+            force_reap(&mut child).await.map_err(cleanup_failure)?;
             return Err("product started without an observable process identity".into());
         }
     };
@@ -156,7 +156,7 @@ async fn run_with_binaries_inner(
     }) {
         Ok(health) => health,
         Err(error) => {
-            drain(&mut child).await?;
+            drain(&mut child).await.map_err(cleanup_failure)?;
             return Err(error.to_string().into());
         }
     };
@@ -168,7 +168,7 @@ async fn run_with_binaries_inner(
     {
         Ok(arguments) => arguments,
         Err(error) => {
-            drain(&mut child).await?;
+            drain(&mut child).await.map_err(cleanup_failure)?;
             return Err(error);
         }
     };
@@ -185,7 +185,7 @@ async fn run_with_binaries_inner(
     {
         Ok(ui) => ui,
         Err(error) => {
-            drain(&mut child).await?;
+            drain(&mut child).await.map_err(cleanup_failure)?;
             return Err(format!(
                 "terminal cannot start: {:?}; extract grapt-tui beside grapt",
                 error.kind()
@@ -198,13 +198,17 @@ async fn run_with_binaries_inner(
 
 async fn prepare_profile(command: &TerminalCommand, product: &Path) -> Result<(), CommandFailure> {
     if let Some(source) = &command.setup {
-        create_profile_parent(&command.profile)?;
-        initialize_profile(product, &command.profile, Some(source)).await?;
+        create_profile_parent(&command.profile).map_err(ProfileSetupError::into_command_failure)?;
+        initialize_profile(product, &command.profile, Some(source))
+            .await
+            .map_err(ProfileSetupError::into_command_failure)?;
     } else if std::fs::symlink_metadata(&command.profile)
         .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
         && first_run::interactive()
     {
-        first_run::create_profile(product, &command.profile).await?;
+        first_run::create_profile(product, &command.profile)
+            .await
+            .map_err(ProfileSetupError::into_command_failure)?;
     }
     match std::fs::symlink_metadata(&command.profile) {
         Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {}
@@ -353,7 +357,7 @@ async fn supervise_attached(
             }
             Ok(code)
         }
-        (Ok(_), Err(cleanup)) => Err(cleanup.into()),
+        (Ok(_), Err(cleanup)) => Err(cleanup.into_command_failure()),
         (Err(failure), Ok(product_status)) => {
             let refusal = hosted::refusal(failure);
             if !product_status.success() {
@@ -382,8 +386,8 @@ async fn supervise(mut child: Child, mut ui: Child) -> Result<u8, CommandFailure
         Err(error) => {
             let product_cleanup = force_reap(&mut child).await;
             let terminal_cleanup = finish_terminal(&mut ui).await;
-            product_cleanup?;
-            terminal_cleanup?;
+            product_cleanup.map_err(ChildCleanupError::into_command_failure)?;
+            terminal_cleanup.map_err(ChildCleanupError::into_command_failure)?;
             return Err(error.into());
         }
     };
@@ -399,7 +403,9 @@ async fn supervise(mut child: Child, mut ui: Child) -> Result<u8, CommandFailure
     };
     match end {
         End::Terminal(status) => {
-            let product_status = drain(&mut child).await?;
+            let product_status = drain(&mut child)
+                .await
+                .map_err(ChildCleanupError::into_command_failure)?;
             let status = status
                 .map_err(|error| format!("terminal exit is unreadable: {:?}", error.kind()))?;
             if !product_status.success() {
@@ -412,7 +418,9 @@ async fn supervise(mut child: Child, mut ui: Child) -> Result<u8, CommandFailure
         }
         End::Product(status) => {
             // Give the real TUI time to report loss and restore its terminal.
-            finish_terminal(&mut ui).await?;
+            finish_terminal(&mut ui)
+                .await
+                .map_err(ChildCleanupError::into_command_failure)?;
             let status = status
                 .map_err(|error| format!("product exit is unreadable: {:?}", error.kind()))?;
             Err(format!(
@@ -423,8 +431,8 @@ async fn supervise(mut child: Child, mut ui: Child) -> Result<u8, CommandFailure
         End::Cancel(signal) => {
             let product_cleanup = drain(&mut child).await;
             let terminal_cleanup = finish_terminal(&mut ui).await;
-            product_cleanup?;
-            terminal_cleanup?;
+            product_cleanup.map_err(ChildCleanupError::into_command_failure)?;
+            terminal_cleanup.map_err(ChildCleanupError::into_command_failure)?;
             signal.map_err(|error| format!("cancellation observer failed: {:?}", error.kind()))?;
             Ok(130)
         }
@@ -510,16 +518,20 @@ pub(crate) enum ChildCleanupError {
     Wait(#[source] std::io::Error),
 }
 
-impl From<ProfileSetupError> for CommandFailure {
-    fn from(error: ProfileSetupError) -> Self {
-        Self::caused_by(crate::ExitClass::Usage, error)
+impl ProfileSetupError {
+    fn into_command_failure(self) -> CommandFailure {
+        CommandFailure::caused_by(crate::ExitClass::Usage, self)
     }
 }
 
-impl From<ChildCleanupError> for CommandFailure {
-    fn from(error: ChildCleanupError) -> Self {
-        Self::caused_by(crate::ExitClass::Usage, error)
+impl ChildCleanupError {
+    pub(super) fn into_command_failure(self) -> CommandFailure {
+        CommandFailure::caused_by(crate::ExitClass::Usage, self)
     }
+}
+
+fn cleanup_failure(error: ChildCleanupError) -> CommandFailure {
+    error.into_command_failure()
 }
 
 /// Setup creates the profile itself, but the user configuration directory it
