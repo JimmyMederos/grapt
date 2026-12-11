@@ -15,7 +15,7 @@ struct Admitted {
     compaction: crate::compaction_config::CompactionSettings,
     targets: Arc<dyn crate::target_authority::ProductTargetAuthority>,
     tool_root: PathBuf,
-    policy: crate::dogfood::permission_preset::ResolvedPolicy,
+    policy: crate::permission_preset::ResolvedPolicy,
     principal: PromptPrincipal,
 }
 

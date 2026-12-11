@@ -42,7 +42,7 @@ impl Fixture {
             store,
             &crate::production::tests::projection_target()?,
             crate::dogfood::event_hub()?,
-            crate::dogfood::plugins::PluginRuntime::empty(),
+            crate::plugin_runtime::PluginRuntime::empty(),
         )?;
         let principal = crate::dogfood::host_control::tests::register_host(root.path(), &app)?;
         let session = |title: &str| -> TestResult<SessionId> {

@@ -580,7 +580,7 @@ pub(super) fn failed_start_refusal(
 impl LiveExecutor {
     async fn discover_roots(
         &self,
-        location: &crate::dogfood::locations::ResolvedLocation,
+        location: &crate::locations::ResolvedLocation,
         agent: &str,
         session: &SessionId,
     ) -> Result<crate::instructions::InstructionRoots, ExecutionRefusal> {

@@ -77,9 +77,6 @@
       "clippy::too_many_arguments": 2,
       "missing_debug_implementations": 1
     },
-    "crates/grapt-product/src/dogfood/startup_recovery/auto_resume/store.rs": {
-      "clippy::too_many_arguments": 3
-    },
     "crates/grapt-product/src/dogfood_composition.rs": {
       "clippy::too_many_arguments": 2
     },

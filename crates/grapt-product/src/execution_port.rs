@@ -9,7 +9,8 @@ use grapt_types::{
 use serde_json::{Map, Value};
 use tokio::sync::watch;
 
-use crate::dogfood::{backend_result::ExecutionFailure, permission_preset::EffectivePolicyError};
+use crate::dogfood::backend_result::ExecutionFailure;
+use crate::permission_preset::EffectivePolicyError;
 use crate::providers::{
     endpoint::LiveEndpoint, generation::Generation, limits::ProductionProviderLimits,
 };

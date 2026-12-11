@@ -409,31 +409,33 @@ impl LiveExecutor {
                 ),
             };
             let (owner, run, turn) = (session.clone(), execution.clone(), input.clone());
-            self.location.access.write_blocking(move |store, authorities| {
-                let now_ms = authorities.now().as_millis();
-                service_state::lifecycle::record_with(
-                    store,
-                    authorities,
-                    &owner,
-                    &run,
-                    change,
-                    |tx, writer| {
-                        if let Some(terminal_outcome) = outcome {
-                            crate::dogfood::startup_recovery::auto_resume::settle_for_execution_within(
-                                tx,
-                                writer,
-                                &owner,
-                                turn.as_ref(),
-                                terminal_outcome,
-                                now_ms,
-                            )
-                            .map_err(Into::into)
-                        } else {
-                            Ok(0)
-                        }
-                    },
-                )
-            })
+            self.location
+                .access
+                .write_blocking(move |store, authorities| {
+                    let now_ms = authorities.now().as_millis();
+                    service_state::lifecycle::record_with(
+                        store,
+                        authorities,
+                        &owner,
+                        &run,
+                        change,
+                        |tx, writer| {
+                            if let Some(terminal_outcome) = outcome {
+                                crate::startup_recovery::auto_resume::settle_for_execution_within(
+                                    tx,
+                                    writer,
+                                    &owner,
+                                    turn.as_ref(),
+                                    terminal_outcome,
+                                    now_ms,
+                                )
+                                .map_err(Into::into)
+                            } else {
+                                Ok(0)
+                            }
+                        },
+                    )
+                })
         };
         let (durable, retired_resume_inputs) = match committed {
             Ok((observation, retired)) => (Ok(observation), retired),

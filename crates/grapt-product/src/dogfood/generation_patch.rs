@@ -2,7 +2,7 @@
 
 /// Refuses a `session.generate` context patch that [`apply_generation_context_patch`]
 /// could not apply, so the callback chain can skip the callback that produced it.
-pub(in crate::dogfood) fn check_generation_patch(patch: &serde_json::Value) -> Result<(), String> {
+pub(crate) fn check_generation_patch(patch: &serde_json::Value) -> Result<(), String> {
     system_parts(patch)?;
     for (name, value) in tool_map(patch)? {
         patched_tool(name, value)?;

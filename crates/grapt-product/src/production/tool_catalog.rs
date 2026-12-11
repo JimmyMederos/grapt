@@ -55,7 +55,7 @@ pub(super) fn live(published: &PublishedTools) -> impl Iterator<Item = &ToolDefi
 
 pub(super) fn guidance(
     published: &PublishedTools,
-    policy: Option<&crate::dogfood::permission_preset::ResolvedPolicy>,
+    policy: Option<&crate::permission_preset::ResolvedPolicy>,
 ) -> Result<String, ToolCatalogError> {
     let servers: Vec<_> = published
         .instructions

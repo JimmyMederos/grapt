@@ -192,11 +192,11 @@ struct LiveLocation {
     /// execution that observed it.
     calibrations: crate::continuation::admission::SessionCalibrations,
     compaction_recovery: crate::continuation::compaction_recovery::Registry,
-    locations: crate::dogfood::locations::SessionLocations,
+    locations: crate::locations::SessionLocations,
     /// The same registry the executor snapshotted from, so a call reaches the
     /// connection the catalog was read from rather than a second copy of it.
     mcp: Arc<crate::mcp::McpRegistry>,
-    plugins: Arc<crate::dogfood::plugins::PluginRuntime>,
+    plugins: Arc<crate::plugin_runtime::PluginRuntime>,
     session_capabilities: Arc<Mutex<crate::dogfood::session_capabilities::SessionCapabilities>>,
     /// The route the subagent tool uses to run its child through the one
     /// execution owner.
@@ -257,7 +257,7 @@ struct Preflight {
     targets: Arc<dyn crate::target_authority::ProductTargetAuthority>,
     issued: ResolvedModelTarget,
     tool_root: PathBuf,
-    policy: crate::dogfood::permission_preset::ResolvedPolicy,
+    policy: crate::permission_preset::ResolvedPolicy,
 }
 
 use task_application::{LiveApplication, OneLocation};
@@ -277,7 +277,7 @@ pub struct LiveExecutor {
     active: Arc<LiveActiveExecutions>,
     wake_slots: Arc<wake_custody::WakeSlots>,
     mcp: Arc<crate::mcp::McpRegistry>,
-    plugins: Arc<crate::dogfood::plugins::PluginRuntime>,
+    plugins: Arc<crate::plugin_runtime::PluginRuntime>,
     published: PublishedSnapshots,
     dispatch_samples: Mutex<grapt_provider::DispatchSamples>,
     tail_samples: Mutex<timing::TailSamples>,
@@ -300,7 +300,7 @@ pub(crate) struct LiveDependencies {
     pub(crate) permissions: Arc<Mutex<PermissionHttpState>>,
     pub(crate) tool_permissions: Arc<ToolPermissionAuthority>,
     pub(crate) mcp: Arc<crate::mcp::McpRegistry>,
-    pub(crate) plugins: Arc<crate::dogfood::plugins::PluginRuntime>,
+    pub(crate) plugins: Arc<crate::plugin_runtime::PluginRuntime>,
     pub(crate) session_capabilities:
         Arc<Mutex<crate::dogfood::session_capabilities::SessionCapabilities>>,
     /// The late-bound route back to the application, for the subagent tool.

@@ -8,7 +8,7 @@ use grapt_session::instruction::InstructionService;
 use grapt_types::{LocationRef, Secret, SessionId};
 use serde_json::{json, Value};
 
-use super::continuity_attention::HELD;
+use crate::continuity_attention::HELD;
 
 const MAX_RESUME_SESSIONS: usize = 32;
 const MAX_RESUME_BYTES: usize = 1_048_576;
@@ -85,11 +85,11 @@ pub(crate) struct SessionCapabilityStore<ResumeProof> {
     pub(crate) producer_bindings: BTreeMap<SessionId, Arc<std::sync::atomic::AtomicBool>>,
     pub(crate) native_principals: BTreeMap<SessionId, grapt_api::SealedPrincipal>,
     /// A verified remote identity lives as long as the capability that earned it.
-    pub(crate) resume_principals: BTreeMap<SessionId, super::continuity_principal::Principal>,
+    pub(crate) resume_principals: BTreeMap<SessionId, crate::continuity_principal::Principal>,
     pub(crate) resumes: ResumeCache<ResumeProof>,
-    pub(crate) packets: super::continuity_packet::Cache,
+    pub(crate) packets: crate::continuity_packet::Cache,
     /// Where each Session's continuity level is published.
-    pub(crate) attention: Option<Arc<super::continuity_attention::ContinuityAttention>>,
+    pub(crate) attention: Option<Arc<crate::continuity_attention::ContinuityAttention>>,
     bytes: usize,
 }
 
@@ -162,7 +162,7 @@ impl<ResumeProof> SessionCapabilityStore<ResumeProof> {
 /// After a start, mark every Session that needs continuity but holds no
 /// capability as needing a rebind, so a window sees it before any turn.
 pub(crate) fn seed_rebind<ResumeProof>(
-    attention: &super::continuity_attention::ContinuityAttention,
+    attention: &crate::continuity_attention::ContinuityAttention,
     gateway: &grapt_session::inbox::InboxGateway,
     custody: &Mutex<SessionCapabilityStore<ResumeProof>>,
 ) {

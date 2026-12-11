@@ -18,7 +18,7 @@ async fn keyed_host_acceptance_is_readable_while_every_wal_reader_is_held(
         store,
         &crate::production::tests::projection_target()?,
         crate::dogfood::event_hub()?,
-        crate::dogfood::plugins::PluginRuntime::empty(),
+        crate::plugin_runtime::PluginRuntime::empty(),
         crate::dogfood::assembly::Mode::Persistent {
             external_host: true,
         },

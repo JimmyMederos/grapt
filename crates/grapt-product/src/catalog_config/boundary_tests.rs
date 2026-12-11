@@ -208,7 +208,7 @@ fn approved_profile_catalog_uses_captured_bytes_and_project_origin() -> Result<(
             .clone();
         install(&profile, &approval).map_err(|error| error.to_string())?;
         #[cfg(windows)]
-        let short = crate::dogfood::authority_path::short_alias(&path)?;
+        let short = crate::authority_path::short_alias(&path)?;
         let previously_absent = profile.join("grapt.json");
         std::fs::write(
             &previously_absent,

@@ -111,16 +111,16 @@ impl InstructionRoots {
     /// and reuses (SC-REL-11): no turn spawns Git to find them.
     #[cfg(test)]
     pub(super) async fn discover(
-        location: &crate::dogfood::locations::ResolvedLocation,
-        plugins: &Arc<crate::dogfood::plugins::PluginRuntime>,
+        location: &crate::locations::ResolvedLocation,
+        plugins: &Arc<crate::plugin_runtime::PluginRuntime>,
         agent: &str,
     ) -> Result<Self, String> {
         Self::discover_inner(location, plugins, agent, None).await
     }
 
     pub(super) async fn discover_for_session(
-        location: &crate::dogfood::locations::ResolvedLocation,
-        plugins: &Arc<crate::dogfood::plugins::PluginRuntime>,
+        location: &crate::locations::ResolvedLocation,
+        plugins: &Arc<crate::plugin_runtime::PluginRuntime>,
         agent: &str,
         gateway: &InboxGateway,
         session: &SessionId,
@@ -129,8 +129,8 @@ impl InstructionRoots {
     }
 
     async fn discover_inner(
-        location: &crate::dogfood::locations::ResolvedLocation,
-        plugins: &Arc<crate::dogfood::plugins::PluginRuntime>,
+        location: &crate::locations::ResolvedLocation,
+        plugins: &Arc<crate::plugin_runtime::PluginRuntime>,
         agent: &str,
         recorded: Option<(&InboxGateway, &SessionId)>,
     ) -> Result<Self, String> {
@@ -440,7 +440,7 @@ async fn project_memory_recorded(gateway: &InboxGateway, session: &SessionId) ->
 }
 
 async fn load_project_memory(
-    plugins: &Arc<crate::dogfood::plugins::PluginRuntime>,
+    plugins: &Arc<crate::plugin_runtime::PluginRuntime>,
     workspace_root: &Path,
 ) -> ProjectMemoryLoad {
     if plugins.is_ephemeral_runtime() || plugins.service_root().as_os_str().is_empty() {

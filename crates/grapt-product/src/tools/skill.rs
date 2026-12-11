@@ -115,7 +115,7 @@ pub(super) fn prepare(root: &Path, input: &BoundedToolInput) -> Result<PreparedE
 }
 
 pub(super) async fn run(
-    plugins: &Arc<crate::dogfood::plugins::PluginRuntime>,
+    plugins: &Arc<crate::plugin_runtime::PluginRuntime>,
     root: &Path,
     request: Request,
 ) -> Result<Vec<u8>, String> {
@@ -248,7 +248,7 @@ fn acquire_resource(
 }
 
 pub(super) async fn run_skill(
-    plugins: &Arc<crate::dogfood::plugins::PluginRuntime>,
+    plugins: &Arc<crate::plugin_runtime::PluginRuntime>,
     root: &Path,
     id: &str,
     file: Option<&str>,

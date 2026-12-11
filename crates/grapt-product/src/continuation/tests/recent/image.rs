@@ -153,8 +153,7 @@ async fn hosted_image_name_collision_remains_provider_data_in_all_history_views(
         &fixture.session,
         &call,
     )?;
-    let public =
-        crate::dogfood::history_json::tool_state_json(&projection, fixture.artifacts()?, true)?;
+    let public = crate::history_json::tool_state_json(&projection, fixture.artifacts()?, true)?;
     assert!(public.contains("HOSTED_RESULT"));
     commit_descriptor(
         &fixture,
@@ -194,7 +193,7 @@ async fn an_unpermitted_explicit_image_receipt_renders_its_description() -> Resu
     let call = ToolCallId::new("call_d2a_read").ok_or("call")?;
     let artifacts = fixture.artifacts()?;
     let projection = writer_tool_projection(fixture.inbox()?, artifacts, &fixture.session, &call)?;
-    let state = crate::dogfood::history_json::tool_state_json(&projection, artifacts, true)?;
+    let state = crate::history_json::tool_state_json(&projection, artifacts, true)?;
     assert!(!state.contains(&encoded), "{state}");
     assert!(!state.contains("unavailable or corrupt"), "{state}");
     Ok(())

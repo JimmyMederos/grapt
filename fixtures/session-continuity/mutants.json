@@ -76,7 +76,7 @@
       "law": "J01: every committed compaction descriptor is projected into public Session history.",
       "edits": [
         {
-          "path": "crates/grapt-product/src/dogfood/history.rs",
+          "path": "crates/grapt-product/src/history.rs",
           "before": "        rows.extend(self.compaction_rows(session, SESSION_PAGE_ROWS)?);\n",
           "after": ""
         }
@@ -144,7 +144,7 @@
       "law": "J02: a well-formed history cursor that names no message in the Session refuses instead of reading as the end of history.",
       "edits": [
         {
-          "path": "crates/grapt-product/src/dogfood/history.rs",
+          "path": "crates/grapt-product/src/history.rs",
           "before": "            let index = anchor.ok_or(PageRefusal::StaleCursor)?;",
           "after": "            let Some(index) = anchor else {\n                return Ok(\"{\\\"data\\\":[],\\\"cursor\\\":{}}\".to_owned());\n            };"
         }
@@ -161,7 +161,7 @@
         "-j",
         "2",
         "--",
-        "dogfood::history::tests::retained_message_order_and_bidirectional_cursors_preserve_the_timeline",
+        "history::tests::retained_message_order_and_bidirectional_cursors_preserve_the_timeline",
         "--exact",
         "--nocapture"
       ],

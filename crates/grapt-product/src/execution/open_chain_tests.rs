@@ -13,7 +13,7 @@ async fn reader_saturation_during_open_chain_does_not_skip_the_promoted_input(
         store,
         &crate::production::tests::projection_target()?,
         crate::dogfood::event_hub()?,
-        crate::dogfood::plugins::PluginRuntime::empty(),
+        crate::plugin_runtime::PluginRuntime::empty(),
     )?;
     let seed = grapt_session::SessionSeed::new(
         app.catalog_snapshot().project.clone(),

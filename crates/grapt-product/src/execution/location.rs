@@ -40,7 +40,7 @@ pub(super) enum PreparationError {
     #[error("{0}")]
     Agent(String),
     #[error("{0}")]
-    Policy(#[source] crate::dogfood::permission_preset::EffectivePolicyError),
+    Policy(#[source] crate::permission_preset::EffectivePolicyError),
 }
 
 /// The key a Session's MCP connections are held under.
@@ -81,7 +81,7 @@ impl LiveLocation {
     pub(super) async fn resolved(
         &self,
         session: &SessionId,
-    ) -> Result<Arc<crate::dogfood::locations::ResolvedLocation>, PreparationError> {
+    ) -> Result<Arc<crate::locations::ResolvedLocation>, PreparationError> {
         let directory = self
             .access
             .record(session)
@@ -144,13 +144,12 @@ impl LiveLocation {
         if !tool_root.is_dir() {
             return Err(PreparationError::NotDirectory);
         }
-        let policy =
-            crate::dogfood::permission_preset::effective(&self.service_root, &record, |id| {
-                self.access
-                    .record_blocking(id)
-                    .map_err(crate::dogfood::permission_preset::EffectivePolicyError::ancestor)
-            })
-            .map_err(PreparationError::Policy)?;
+        let policy = crate::permission_preset::effective(&self.service_root, &record, |id| {
+            self.access
+                .record_blocking(id)
+                .map_err(crate::permission_preset::EffectivePolicyError::ancestor)
+        })
+        .map_err(PreparationError::Policy)?;
         Ok(Preflight {
             providers,
             record,

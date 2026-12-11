@@ -21,7 +21,7 @@ pub(crate) enum ChildAdmissionError {
     #[error("{0:?}")]
     ParentLookup(grapt_api::wire::SessionLookupApplicationError),
     #[error("{0}")]
-    PermissionPolicy(#[source] crate::dogfood::permission_preset::EffectivePolicyError),
+    PermissionPolicy(#[source] crate::permission_preset::EffectivePolicyError),
     #[error("{0}")]
     AgentDefinition(String),
     #[error("{0}")]
@@ -145,10 +145,10 @@ pub(crate) fn admit_with_options(
     let directory = options.directory(parent, record.placement.directory())?;
     let provider_catalog = application.catalog_snapshot();
     let service_root = std::path::Path::new(&provider_catalog.directory);
-    let parent_policy = crate::dogfood::permission_preset::effective(service_root, &record, |id| {
+    let parent_policy = crate::permission_preset::effective(service_root, &record, |id| {
         application
             .control_record(id)
-            .map_err(crate::dogfood::permission_preset::EffectivePolicyError::AncestorLookup)
+            .map_err(crate::permission_preset::EffectivePolicyError::AncestorLookup)
     })
     .map_err(ChildAdmissionError::PermissionPolicy)?;
     let routing = admission_routing(application, parent, agent, &record, directory, service_root)?;

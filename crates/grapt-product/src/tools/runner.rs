@@ -2,7 +2,9 @@ use super::*;
 use std::{collections::BTreeMap, sync::Weak};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-use crate::dogfood::{permission_preset, plugins, session_capabilities};
+use crate::dogfood::session_capabilities;
+use crate::permission_preset;
+use crate::plugin_runtime as plugins;
 use crate::subagent;
 use crate::{hooks, mcp};
 
@@ -508,7 +510,7 @@ impl PermissionToolRunner {
                                 &runner.message,
                                 &call,
                             ),
-                            crate::dogfood::plugins::OnCallbackFailure::Refuse,
+                            crate::plugin_runtime::OnCallbackFailure::Refuse,
                         )
                         .await
                     {
@@ -1249,7 +1251,7 @@ impl PermissionToolRunner {
             || tool == EXECUTE_TOOL
             || self.published.routes.contains_key(tool)
             || self.plugin_generation.as_deref().is_some_and(|generation| {
-                crate::dogfood::plugins::PluginRuntime::route(generation, &self.published, tool)
+                crate::plugin_runtime::PluginRuntime::route(generation, &self.published, tool)
                     .is_some()
             })
     }

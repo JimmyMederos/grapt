@@ -414,7 +414,7 @@ pub(crate) enum ComponentError {
 pub(crate) fn skills(sources: &CatalogSources) -> Result<(Vec<Value>, Vec<PathBuf>), CatalogError> {
     let mut result = Vec::new();
     let mut roots = Vec::new();
-    let project = crate::dogfood::locations::repository_root(&sources.directory)
+    let project = crate::locations::repository_root(&sources.directory)
         .map_err(CatalogError::Project)?
         .unwrap_or(&sources.directory);
     for plugin in loaded(sources)? {
@@ -429,7 +429,7 @@ pub(crate) fn skills(sources: &CatalogSources) -> Result<(Vec<Value>, Vec<PathBu
 }
 pub(crate) fn commands(sources: &CatalogSources) -> Result<Vec<Value>, CatalogError> {
     let mut result = Vec::new();
-    let project = crate::dogfood::locations::repository_root(&sources.directory)
+    let project = crate::locations::repository_root(&sources.directory)
         .map_err(CatalogError::Project)?
         .unwrap_or(&sources.directory);
     for plugin in loaded(sources)? {
@@ -481,7 +481,7 @@ pub(super) fn activate_skill_from_sources(
     id: &str,
     arguments: &str,
 ) -> Result<Option<String>, CatalogError> {
-    let project = crate::dogfood::locations::repository_root(&sources.directory)
+    let project = crate::locations::repository_root(&sources.directory)
         .map_err(CatalogError::Project)?
         .unwrap_or(&sources.directory);
     for plugin in loaded(sources)? {

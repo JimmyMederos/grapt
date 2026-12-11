@@ -88,7 +88,7 @@ fn a_committed_manual_title_change_notifies_idle_catalog_readers_once() -> TestR
         grapt_store::EventStore::open_in_memory()?,
         &target()?,
         crate::dogfood::event_hub()?,
-        crate::dogfood::plugins::PluginRuntime::empty(),
+        crate::plugin_runtime::PluginRuntime::empty(),
     )?;
     let seed = SessionSeed::new(
         app.catalog_snapshot().project.clone(),
@@ -158,7 +158,7 @@ fn check_list_and_detail_metrics(persistent: bool) -> TestResult {
         store,
         &target()?,
         hub,
-        crate::dogfood::plugins::PluginRuntime::empty(),
+        crate::plugin_runtime::PluginRuntime::empty(),
     )?;
     let directory = root.0.to_str().ok_or("fixture path encoding")?;
     let mut sessions = Vec::new();
@@ -246,7 +246,7 @@ fn review_public_session_does_not_invent_reasoning_from_an_inclusive_stamp() -> 
             grapt_store::EventStore::open_in_memory()?,
             &target()?,
             crate::dogfood::event_hub()?,
-            crate::dogfood::plugins::PluginRuntime::empty(),
+            crate::plugin_runtime::PluginRuntime::empty(),
         )?;
         let seed = SessionSeed::new(
             app.catalog_snapshot().project.clone(),

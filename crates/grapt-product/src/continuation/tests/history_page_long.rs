@@ -42,9 +42,7 @@ fn message_json(
 ) -> Result<Option<String>, String> {
     let (session, message) = (session.clone(), message.clone());
     app.read_blocking(
-        move |read| {
-            crate::dogfood::history::History::from_read(*read).message_json(&session, &message)
-        },
+        move |read| crate::history::History::from_read(*read).message_json(&session, &message),
         std::convert::identity,
     )
 }

@@ -167,7 +167,7 @@
     {
       "id": "DGPR10",
       "law": "Session permission list refuses a missing session rather than returning an empty permission page",
-      "file": "crates/grapt-product/src/dogfood/permission.rs",
+      "file": "crates/grapt-product/src/permission.rs",
       "package": "grapt-product",
       "features": [
         "loopback-provider-testkit"
@@ -181,7 +181,7 @@
     {
       "id": "DGPR11",
       "law": "Session permission get refuses a missing session before looking up a request identity",
-      "file": "crates/grapt-product/src/dogfood/permission.rs",
+      "file": "crates/grapt-product/src/permission.rs",
       "package": "grapt-product",
       "features": [
         "loopback-provider-testkit"
@@ -195,7 +195,7 @@
     {
       "id": "DGPR12",
       "law": "Session permission reply refuses a missing session before minting or reconciling a decision",
-      "file": "crates/grapt-product/src/dogfood/permission.rs",
+      "file": "crates/grapt-product/src/permission.rs",
       "package": "grapt-product",
       "features": [
         "loopback-provider-testkit"
@@ -207,12 +207,12 @@
       "new": "    let record = application.get_record(&session).ok();\n    let id = request_id.into_inner();\n    let reply = match request.reply().get() {",
       "edits": [
         {
-          "file": "crates/grapt-product/src/dogfood/permission.rs",
+          "file": "crates/grapt-product/src/permission.rs",
           "old": "    let record = match application.get_record(&session) {\n        Ok(record) => record,\n        Err(_) => return ready(Err(session_not_found(&session))),\n    };\n    let id = request_id.into_inner();\n    let reply = match request.reply().get() {",
           "new": "    let record = application.get_record(&session).ok();\n    let id = request_id.into_inner();\n    let reply = match request.reply().get() {"
         },
         {
-          "file": "crates/grapt-product/src/dogfood/permission.rs",
+          "file": "crates/grapt-product/src/permission.rs",
           "old": "                reply,\n                project: Some(&record.project),",
           "new": "                reply,\n                project: record.as_ref().map(|record| &record.project),"
         }
@@ -221,7 +221,7 @@
     {
       "id": "DGPR13",
       "law": "The requested or session AgentId is evaluated against configured agent policy instead of being accepted and discarded",
-      "file": "crates/grapt-product/src/dogfood/permission.rs",
+      "file": "crates/grapt-product/src/permission.rs",
       "package": "grapt-product",
       "features": [
         "loopback-provider-testkit"

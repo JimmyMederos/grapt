@@ -66,7 +66,7 @@ impl Root {
             grapt_store::EventStore::open(&self.path.join("service/events.db"), "session-config")?,
             &projection_target()?,
             crate::dogfood::event_hub()?,
-            crate::dogfood::plugins::PluginRuntime::empty(),
+            crate::plugin_runtime::PluginRuntime::empty(),
         )?)
     }
 }

@@ -471,7 +471,7 @@ mod reader_tests {
             store,
             &crate::production::tests::projection_target()?,
             crate::dogfood::event_hub()?,
-            crate::dogfood::plugins::PluginRuntime::empty(),
+            crate::plugin_runtime::PluginRuntime::empty(),
         )?;
         let session = app.create_session_record(&grapt_session::SessionSeed::new(
             ProjectId::new("prj_question").ok_or("project")?,
@@ -493,12 +493,12 @@ mod reader_tests {
         let held = HeldReaders::new(pool)?;
         let mut live = LiveQuestion::create(producer, &session, &args, &call)?;
         assert!(matches!(
-            crate::dogfood::form::state(&app, session.clone(), live.id.clone()).await,
+            crate::form::state(&app, session.clone(), live.id.clone()).await,
             Err(grapt_api::wire::FormLookupApplicationError::Unavailable)
         ));
         let answer = json!({"choice":"first"});
         let request = crate::dogfood::decode(json!({"answer":answer}))?;
-        crate::dogfood::form::reply(&app, session, live.id.clone(), request)
+        crate::form::reply(&app, session, live.id.clone(), request)
             .map_err(|error| format!("question reply refused: {error:?}"))?;
         let state = tokio::time::timeout(Duration::from_secs(2), live.state()).await??;
         assert!(matches!(state, FormState::Answered(value) if value == answer));

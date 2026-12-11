@@ -93,7 +93,7 @@ pub(super) fn load(
     sources: &CatalogSources,
     aliases: &BTreeMap<String, String>,
 ) -> Result<Vec<Layer>, CatalogError> {
-    let project = crate::dogfood::locations::repository_root(&sources.directory)
+    let project = crate::locations::repository_root(&sources.directory)
         .map_err(CatalogError::Project)?
         .unwrap_or(&sources.directory);
     let mut layers = Vec::new();

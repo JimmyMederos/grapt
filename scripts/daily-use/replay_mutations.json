@@ -154,7 +154,7 @@
     {
       "id": "DUB-OU08",
       "tree": "rust",
-      "source": "crates/grapt-product/src/dogfood/history.rs",
+      "source": "crates/grapt-product/src/history.rs",
       "edits": [
         {
           "anchor": "value.get(\"id\").and_then(Value::as_str) == Some(message.as_str())",

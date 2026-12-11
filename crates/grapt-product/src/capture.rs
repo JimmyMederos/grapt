@@ -337,7 +337,7 @@ fn permission_asked(
     if let Some(source) = coordinates.source {
         data["source"] = source;
     }
-    crate::dogfood::permission::include_preview(&mut data);
+    crate::permission::include_preview(&mut data);
     Ok(Some(DogfoodEvent::PermissionAsked(
         envelope.wrap(decode_row(data, &event.id)?),
     )))

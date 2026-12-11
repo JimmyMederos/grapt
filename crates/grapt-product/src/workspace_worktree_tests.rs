@@ -52,7 +52,7 @@ fn fixture() -> Result<Fixture, Box<dyn std::error::Error>> {
         grapt_store::EventStore::open_in_memory()?,
         &crate::production::tests::projection_target()?,
         crate::dogfood::event_hub()?,
-        crate::dogfood::plugins::PluginRuntime::empty(),
+        crate::plugin_runtime::PluginRuntime::empty(),
     )?;
     let session = application.create_session_record(&grapt_session::SessionSeed::new(
         ProjectId::new("worktree-project").ok_or("project")?,

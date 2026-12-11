@@ -15,7 +15,7 @@ async fn waiting_tools_read_committed_state_while_wal_readers_are_held(
         store,
         &crate::production::tests::projection_target()?,
         crate::dogfood::event_hub()?,
-        crate::dogfood::plugins::PluginRuntime::empty(),
+        crate::plugin_runtime::PluginRuntime::empty(),
     )?;
     let child = app.create_session_record(&grapt_session::SessionSeed::new(
         ProjectId::new("prj_wait").ok_or("project")?,
@@ -71,7 +71,7 @@ async fn an_initial_child_preserves_context_capacity_before_its_first_step(
         grapt_store::EventStore::open(&root.path().join("child.sqlite3"), "child-fixture")?,
         &crate::production::tests::projection_target()?,
         crate::dogfood::event_hub()?,
-        crate::dogfood::plugins::PluginRuntime::empty(),
+        crate::plugin_runtime::PluginRuntime::empty(),
     )?;
     let child = app.create_session_record(&grapt_session::SessionSeed::new(
         app.catalog_snapshot().project.clone(),
@@ -123,7 +123,7 @@ async fn foreground_observation_stops_under_writer_pressure(
         grapt_store::EventStore::open_in_memory()?,
         &crate::production::tests::projection_target()?,
         crate::dogfood::event_hub()?,
-        crate::dogfood::plugins::PluginRuntime::empty(),
+        crate::plugin_runtime::PluginRuntime::empty(),
     )?;
     let child = app.create_session_record(&grapt_session::SessionSeed::new(
         app.catalog_snapshot().project.clone(),

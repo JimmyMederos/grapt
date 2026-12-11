@@ -30,7 +30,7 @@ impl Fixture {
             store,
             &target()?,
             crate::dogfood::event_hub()?,
-            crate::dogfood::plugins::PluginRuntime::empty(),
+            crate::plugin_runtime::PluginRuntime::empty(),
         )?;
         let directory = root.0.to_str().ok_or("fixture path encoding")?;
         let parent = a_parent(&app, directory)?;

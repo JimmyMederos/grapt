@@ -14,7 +14,8 @@ use serde_json::json;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 use crate::dogfood::support::{decode, invalid};
-use crate::dogfood::{locations, CatalogProjection};
+use crate::dogfood::CatalogProjection;
+use crate::locations;
 
 mod plan;
 pub(crate) use plan::inspect_git;

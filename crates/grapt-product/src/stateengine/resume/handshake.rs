@@ -8,8 +8,8 @@ use super::{
     append_context, needs_read_admitted, protocol, ready_admitted, reply, reply_reads,
     required_reads, Checkpoint, ContinuityUnavailable, ResumeContext, MAX_REPLY,
 };
-use crate::dogfood::continuity_packet::Verified;
-use crate::dogfood::continuity_principal::{bounded_string, Principal};
+use crate::continuity_packet::Verified;
+use crate::continuity_principal::{bounded_string, Principal};
 
 /// What one handshake is bound to.
 pub(super) struct Peer<'a> {

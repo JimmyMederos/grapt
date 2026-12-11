@@ -94,7 +94,7 @@ pub(super) fn documents(
 pub(crate) fn load(
     sources: &CatalogSources,
 ) -> Result<Vec<(CatalogDocument, Context)>, CatalogError> {
-    let project = crate::dogfood::locations::repository_root(&sources.directory)
+    let project = crate::locations::repository_root(&sources.directory)
         .map_err(CatalogError::Project)?
         .unwrap_or(&sources.directory);
     let mut result = Vec::new();

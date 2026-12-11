@@ -92,8 +92,7 @@ fn assert_public_projection(
         &fixture.session,
         &ToolCallId::new("call_msys_rejected").ok_or("call")?,
     )?;
-    let raw =
-        crate::dogfood::history_json::tool_state_json(&projection, fixture.artifacts()?, true)?;
+    let raw = crate::history_json::tool_state_json(&projection, fixture.artifacts()?, true)?;
     serde_json::from_str::<grapt_api::wire::SessionMessageToolStateErrorDto>(&raw)
         .map_err(|error| error.to_string())?;
     let public: serde_json::Value =

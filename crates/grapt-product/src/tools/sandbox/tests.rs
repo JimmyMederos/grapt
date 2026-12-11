@@ -278,7 +278,7 @@ fn default_policy_denies_ssh_and_protects_agents_md_and_git_controls() -> Result
             .ok_or("sandbox plan absent")?;
         let workspace_root = std::fs::canonicalize(&workspace).map_err(|e| e.to_string())?;
         let nested_root = std::fs::canonicalize(&nested).map_err(|e| e.to_string())?;
-        let expected_ssh = PathBuf::from(crate::dogfood::permission_preset::resolved_path(
+        let expected_ssh = PathBuf::from(crate::permission_preset::resolved_path(
             &root.join("home").join(".ssh"),
         )?);
         assert!(plan.denied.contains(&expected_ssh));
@@ -629,7 +629,7 @@ fn instruction_slots_targets_and_denied_ssh_enter_policy_and_fingerprint() -> Re
                 target.display()
             );
         }
-        let ssh = PathBuf::from(crate::dogfood::permission_preset::resolved_path(
+        let ssh = PathBuf::from(crate::permission_preset::resolved_path(
             &sources.environment.home.join(".ssh"),
         )?);
         assert!(plan.denied.contains(&ssh), "missing denied .ssh path");

@@ -191,9 +191,9 @@ fn refuse_plan(
     direction: Direction,
 ) -> Result<(), Error> {
     let catalog = application.catalog_snapshot();
-    let policy = super::permission_preset::effective(Path::new(&catalog.directory), record, |id| {
+    let policy = crate::permission_preset::effective(Path::new(&catalog.directory), record, |id| {
         context::session_record(application, id)
-            .map_err(super::permission_preset::EffectivePolicyError::AncestorLookup)
+            .map_err(crate::permission_preset::EffectivePolicyError::AncestorLookup)
     })
     .map_err(|error| Error::Conflict(conflict(error)))?;
     if policy.mode == grapt_types::SessionMode::Plan {

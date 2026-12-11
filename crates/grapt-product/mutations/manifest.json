@@ -327,7 +327,7 @@
       ],
       "test_target": "dogfood_headless",
       "test": "headless_real_process_closes_every_journey_law",
-      "file": "crates/grapt-product/src/dogfood/history_json.rs",
+      "file": "crates/grapt-product/src/history_json.rs",
       "old": "            .map(|committed| committed.created_ms)",
       "new": "            .map(|_| 0)",
       "red": "assistant message substituted zero for its durable creation time"
@@ -680,7 +680,7 @@
       "features": [],
       "test_target": "dogfood_journey",
       "test": "the_real_process_serves_the_whole_essential_journey_over_a_real_socket",
-      "file": "crates/grapt-product/src/dogfood/history_json.rs",
+      "file": "crates/grapt-product/src/history_json.rs",
       "old": "        let usage = reconciled_usage(&message.usage)?;\n        let usage = usage.complete_if_observed();",
       "new": "        let usage = reconciled_usage(&message.usage)?;\n        let usage = Some(usage.complete_if_observed()\n            .ok_or_else(|| \"assistant message has incomplete provider usage\".to_owned())?);",
       "reds": [
@@ -1359,7 +1359,7 @@
       ],
       "test_target": "dogfood_headless",
       "test": "live_headless_wire_failure_and_resurrection_witnesses",
-      "file": "crates/grapt-product/src/dogfood/history_json.rs",
+      "file": "crates/grapt-product/src/history_json.rs",
       "old": "                    .map(|at| at.as_millis())",
       "new": "                    .map(|_at| position.created_ms)",
       "red": "public completion reused a pre-opening reservation instead of settlement"
@@ -1455,8 +1455,8 @@
       "package": "grapt-product",
       "features": [],
       "test_target": "lib",
-      "test": "dogfood::history::tests::failure_message_roundtrips_through_public_message_page",
-      "file": "crates/grapt-product/src/dogfood/history.rs",
+      "test": "history::tests::failure_message_roundtrips_through_public_message_page",
+      "file": "crates/grapt-product/src/history.rs",
       "old": "serde_json::to_string(&message).map_err(|error| error.to_string())",
       "new": "serde_json::to_value(&message).map(|value| value.to_string()).map_err(|error| error.to_string())",
       "red": "failure history rejected by public DTO"

@@ -14,9 +14,9 @@ use grapt_types::{
 
 use super::{LiveExecutor, ProductPlan, MAX_TRANSIENT_GENERATION_BYTES};
 use crate::dogfood::generation_patch::apply_generation_context_patch;
-use crate::dogfood::locations::ResolvedLocation;
 use crate::execution_types::TransientContext;
 use crate::instructions::{EffectiveInstructions, InstructionRoots};
+use crate::locations::ResolvedLocation;
 use crate::mcp::PublishedTools;
 use crate::target_authority::ProductTargetAuthority;
 
@@ -30,7 +30,7 @@ pub(crate) enum TransientGenerationError {
     #[error("{0}")]
     Session(#[from] super::inbox_access::InboxAccessError<grapt_runtime::SessionPortError>),
     #[error("{0}")]
-    Policy(#[source] crate::dogfood::permission_preset::EffectivePolicyError),
+    Policy(#[source] crate::permission_preset::EffectivePolicyError),
     #[error("{0}")]
     Provider(#[from] super::location::NoProvider),
     #[error("{0}")]
@@ -102,17 +102,14 @@ impl LiveExecutor {
             self.refresh_published_tools(&session).await;
         }
         let record = self.location.access.record(&session).await?;
-        let policy = crate::dogfood::permission_preset::effective(
-            &self.location.service_root,
-            &record,
-            |id| {
+        let policy =
+            crate::permission_preset::effective(&self.location.service_root, &record, |id| {
                 self.location
                     .access
                     .record_blocking(id)
-                    .map_err(crate::dogfood::permission_preset::EffectivePolicyError::ancestor)
-            },
-        )
-        .map_err(TransientGenerationError::Policy)?;
+                    .map_err(crate::permission_preset::EffectivePolicyError::ancestor)
+            })
+            .map_err(TransientGenerationError::Policy)?;
         let providers = self.location.provider_snapshot()?;
         let selected = record.model.clone().unwrap_or_else(|| {
             serde_json::json!({

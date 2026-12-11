@@ -278,7 +278,7 @@ impl Catalog {
     pub(crate) fn from_sources_typed(
         sources: &CatalogSources,
     ) -> Result<Self, crate::plugins::claude::CatalogError> {
-        crate::dogfood::permission_preset::validate_agent_scopes(&sources.documents)?;
+        crate::permission_preset::validate_agent_scopes(&sources.documents)?;
         let aliases = claude::model_aliases(sources)?;
         let plugins = installed::load(sources, &aliases)?;
         let mut capture = files::Capture::default();

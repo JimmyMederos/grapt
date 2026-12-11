@@ -75,7 +75,7 @@ pub(super) fn source_origin_below(
     }
     let project = std::fs::canonicalize(directory)
         .map_err(|error| format!("project origin cannot be resolved: {:?}", error.kind()))?;
-    let service = crate::dogfood::authority_path::resolve(service_root)?;
+    let service = crate::authority_path::resolve(service_root)?;
     let project_key =
         grapt_types::path::comparison_key(project.to_str().ok_or("project origin is not UTF-8")?);
     // The spelling counts as much as the target: a link inside the project or

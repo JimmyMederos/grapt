@@ -28,7 +28,7 @@ fn fixture(file: bool) -> Result<Fixture, Box<dyn std::error::Error>> {
         store,
         &crate::production::tests::projection_target()?,
         crate::dogfood::event_hub()?,
-        crate::dogfood::plugins::PluginRuntime::empty(),
+        crate::plugin_runtime::PluginRuntime::empty(),
     )?;
     let session = app.create_session_record(&seed(&app, &root)?)?;
     Ok(Fixture {

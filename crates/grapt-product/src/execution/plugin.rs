@@ -18,7 +18,7 @@ pub(crate) enum HookError {
     #[error("{0}")]
     Child(#[from] InboxAccessError<grapt_session::subagent::service::SubagentError>),
     #[error("{0}")]
-    Policy(#[from] crate::dogfood::permission_preset::EffectivePolicyError),
+    Policy(#[from] crate::permission_preset::EffectivePolicyError),
     #[error("Session hook preparation failed: {0}")]
     Task(#[from] tokio::task::JoinError),
     #[error("Session hook directory is unreadable: {0}")]
@@ -60,7 +60,7 @@ pub(crate) enum PluginEffectError {
     #[error("integration command call identity is invalid")]
     IntegrationId,
     #[error("{0}")]
-    Policy(#[source] crate::dogfood::permission_preset::EffectivePolicyError),
+    Policy(#[source] crate::permission_preset::EffectivePolicyError),
     #[error("{0}")]
     Artifact(#[source] crate::continuation::ArtifactReadError),
     #[error("{0}")]
@@ -329,12 +329,12 @@ impl LiveExecutor {
     pub(super) fn plugin_policy(
         &self,
         record: &grapt_session::SessionRecord,
-    ) -> Result<crate::dogfood::permission_preset::ResolvedPolicy, PluginEffectError> {
-        crate::dogfood::permission_preset::effective(&self.location.service_root, record, |id| {
+    ) -> Result<crate::permission_preset::ResolvedPolicy, PluginEffectError> {
+        crate::permission_preset::effective(&self.location.service_root, record, |id| {
             self.location
                 .access
                 .record_blocking(id)
-                .map_err(crate::dogfood::permission_preset::EffectivePolicyError::ancestor)
+                .map_err(crate::permission_preset::EffectivePolicyError::ancestor)
         })
         .map_err(PluginEffectError::Policy)
     }

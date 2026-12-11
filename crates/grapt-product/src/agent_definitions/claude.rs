@@ -63,7 +63,7 @@ pub(super) fn model_aliases(sources: &CatalogSources) -> Result<BTreeMap<String,
 /// project's own directory.
 pub(super) fn roots(sources: &CatalogSources) -> Result<Vec<std::path::PathBuf>, String> {
     let mut roots = vec![sources.environment.home.join(".claude").join("agents")];
-    let resolve = crate::dogfood::authority_path::resolve;
+    let resolve = crate::authority_path::resolve;
     if sources.directory != sources.environment.config
         && resolve(&sources.directory)? != resolve(&sources.environment.home)?
     {
@@ -71,7 +71,7 @@ pub(super) fn roots(sources: &CatalogSources) -> Result<Vec<std::path::PathBuf>,
         let project = family.join("agents");
         for component in [&family, &project] {
             match std::fs::symlink_metadata(component) {
-                Ok(metadata) if crate::dogfood::authority_path::linked(&metadata) => {
+                Ok(metadata) if crate::authority_path::linked(&metadata) => {
                     return Err(format!(
                         "{}: linked agent directory in the project is not loaded; use a regular directory",
                         component.display()
@@ -257,7 +257,7 @@ pub(super) fn tool_names(value: &Yaml) -> Result<BTreeSet<String>, String> {
 
 fn known_tool_name(tool: &str) -> bool {
     crate::tools::BUILTIN_TOOL_NAMES.contains(&tool)
-        || crate::dogfood::plugins::RESERVED_TOOL_NAMES.contains(&tool)
+        || crate::plugin_runtime::RESERVED_TOOL_NAMES.contains(&tool)
 }
 
 /// The full name set a ceiling can be cut from: every tool this harness
@@ -265,7 +265,7 @@ fn known_tool_name(tool: &str) -> bool {
 pub(super) fn known_tool_names() -> BTreeSet<String> {
     crate::tools::BUILTIN_TOOL_NAMES
         .iter()
-        .chain(crate::dogfood::plugins::RESERVED_TOOL_NAMES.iter())
+        .chain(crate::plugin_runtime::RESERVED_TOOL_NAMES.iter())
         .map(|name| (*name).to_owned())
         .collect()
 }

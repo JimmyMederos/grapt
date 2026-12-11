@@ -77,7 +77,7 @@ pub(crate) struct ProductPlan {
     /// This execution's Codex sticky-routing token, shared by its requests.
     codex_turn: grapt_provider::CodexTurn,
     /// The Session's permission policy: a tool it withholds is never offered.
-    policy: Option<crate::dogfood::permission_preset::ResolvedPolicy>,
+    policy: Option<crate::permission_preset::ResolvedPolicy>,
     shell_description: Option<String>,
     output_continuation: output_continuation::State,
 }
@@ -348,10 +348,7 @@ impl ProductPlan {
         self
     }
 
-    pub(crate) fn with_policy(
-        mut self,
-        policy: crate::dogfood::permission_preset::ResolvedPolicy,
-    ) -> Self {
+    pub(crate) fn with_policy(mut self, policy: crate::permission_preset::ResolvedPolicy) -> Self {
         self.policy = Some(policy);
         self
     }
@@ -408,7 +405,7 @@ impl ProductPlan {
 
     pub(crate) fn with_context_hook(
         mut self,
-        plugins: Arc<crate::dogfood::plugins::PluginRuntime>,
+        plugins: Arc<crate::plugin_runtime::PluginRuntime>,
         generation: Arc<grapt_plugin::PluginGeneration>,
         session: grapt_types::SessionId,
         agent: grapt_types::AgentId,

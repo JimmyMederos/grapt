@@ -10,10 +10,11 @@ use grapt_types::{DeterministicAuthorities, SessionId, SessionMode};
 use serde_json::{json, Value};
 
 use super::{
-    input_events, model_inventory, permission_preset,
+    input_events, model_inventory,
     wire_dto::{decode, invalid, not_found},
     CatalogProjection, ServerApplication,
 };
+use crate::permission_preset;
 
 /// Composed identities accepted by explicit ID, not the default selection.
 pub(crate) const PRODUCTION_AGENT_IDS: &[&str] = &["agt_live_headless1"];
@@ -218,7 +219,7 @@ pub(crate) fn preset_get(
                 permission_preset::effective(read.app().plugins.service_root(), &selected, |id| {
                     SessionStore::over(read.inbox().store())
                         .record(id)
-                        .map_err(crate::dogfood::permission_preset::EffectivePolicyError::ancestor)
+                        .map_err(crate::permission_preset::EffectivePolicyError::ancestor)
                 })
                 .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))?;
             let selection = Selection::read(selected.preset.as_deref());

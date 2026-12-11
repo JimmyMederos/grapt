@@ -29,7 +29,7 @@ pub(crate) fn open(
     store: grapt_store::EventStore,
     target: &ResolvedModelTarget,
     hub: Arc<DogfoodEventHub>,
-    plugins: Arc<plugins::PluginRuntime>,
+    plugins: Arc<crate::plugin_runtime::PluginRuntime>,
 ) -> Result<(Arc<ServerApplication>, crate::prompt_driver::PromptDriver), ServerRefusal> {
     open_in_mode(
         root,
@@ -48,12 +48,12 @@ pub(crate) fn open_in_mode(
     store: grapt_store::EventStore,
     target: &ResolvedModelTarget,
     hub: Arc<DogfoodEventHub>,
-    plugins: Arc<plugins::PluginRuntime>,
+    plugins: Arc<crate::plugin_runtime::PluginRuntime>,
     mode: super::assembly::Mode,
 ) -> Result<(Arc<ServerApplication>, crate::prompt_driver::PromptDriver), ServerRefusal> {
     let failure = |error: String| ServerRefusal::Compose(error);
     let plugins = if plugins.service_root().as_os_str().is_empty() {
-        plugins::PluginRuntime::compose(root)
+        crate::plugin_runtime::PluginRuntime::compose(root)
     } else {
         plugins
     };

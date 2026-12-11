@@ -84,7 +84,7 @@ pub(crate) fn project_directory(directory: &Path) -> Option<PathBuf> {
     if !std::fs::metadata(directory).ok()?.is_dir() {
         return None;
     }
-    match super::locations::repository_root(directory).ok()? {
+    match crate::locations::repository_root(directory).ok()? {
         Some(root) => Some(root.to_path_buf()),
         None => std::fs::canonicalize(directory).ok(),
     }
@@ -130,7 +130,7 @@ mod tests {
             store,
             &crate::production::tests::projection_target()?,
             crate::dogfood::event_hub()?,
-            crate::dogfood::plugins::PluginRuntime::empty(),
+            crate::plugin_runtime::PluginRuntime::empty(),
         )?;
         let held = HeldReaders::new(pool)?;
         let busy = app.project_list().await;

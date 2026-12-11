@@ -15,10 +15,10 @@ use grapt_types::ClockAuthority;
 #[cfg(feature = "loopback-provider-testkit")]
 use super::startup_fixture;
 use super::{
-    carry, launch_mode, lifecycle, permission_view, plugins, provider_catalog::CatalogProjection,
-    schemas, session_capabilities, startup_recovery, MetricsBound, ServerApplication,
-    ServerRefusal,
+    carry, launch_mode, lifecycle, provider_catalog::CatalogProjection, schemas,
+    session_capabilities, MetricsBound, ServerApplication, ServerRefusal,
 };
+use crate::plugin_runtime as plugins;
 use crate::providers::{endpoint::LiveEndpoint, limits::ProductionProviderLimits};
 use crate::sandbox_worktree_notices::SandboxWorktreeNotices;
 use crate::skills_watch;
@@ -27,7 +27,7 @@ use crate::{
     execution_types::ATTEMPT_RECEIPT_BYTES,
     prompt_driver, session_status, subagent, wake_custody,
 };
-use crate::{hooks, mcp};
+use crate::{hooks, mcp, permission_view, startup_recovery};
 
 pub(crate) enum Mode {
     Persistent { external_host: bool },

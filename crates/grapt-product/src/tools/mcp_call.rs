@@ -1,5 +1,5 @@
 use super::*;
-use crate::dogfood::plugins::PluginRuntimeError;
+use crate::plugin_runtime::PluginRuntimeError;
 use grapt_tools::codemode;
 
 #[derive(Debug, thiserror::Error)]
