@@ -302,8 +302,8 @@ async fn the_observer_restates_before_deciding_waits_for_room_and_stops_idle() -
 
 #[test]
 fn every_busy_session_is_restated_so_the_seat_stays_busy_past_the_idle_cap() -> TestResult {
-    use crate::dogfood::SessionStatusEmitter;
-    let hub = crate::dogfood::event_hub()?;
+    use crate::session_status::SessionStatusEmitter;
+    let hub = crate::application::event_hub()?;
     let ids = Arc::new(grapt_store::OsRandomIds::seed()?);
     let emitter = Arc::new(SessionStatusEmitter::new(
         ids,

@@ -4,13 +4,13 @@ use serde_json::Value;
 
 fn bind_artifacts(
     fixture: &mut Fixture,
-    app: &Arc<crate::dogfood::ServerApplication>,
+    app: &Arc<crate::application::ServerApplication>,
 ) -> Result<(), String> {
     fixture.inbox = Some(FixtureGateway::over(app.inbox_gateway()));
     fixture.artifacts = Some(Arc::new(
         FilesystemArtifactStore::open(
             fixture._scratch.0.join("dogfood-artifacts"),
-            crate::dogfood::PRODUCTION_ARTIFACT_KEY.to_vec(),
+            crate::application::PRODUCTION_ARTIFACT_KEY.to_vec(),
             Box::new(FixedClock),
         )
         .map_err(|error| error.to_string())?,
@@ -36,7 +36,7 @@ fn compact(fixture: &Fixture, ordinal: u32) -> Result<(), String> {
 
 /// One message's public row, read as a single-message lookup is.
 fn message_json(
-    app: &crate::dogfood::ServerApplication,
+    app: &crate::application::ServerApplication,
     session: &SessionId,
     message: &MessageId,
 ) -> Result<Option<String>, String> {
@@ -48,7 +48,7 @@ fn message_json(
 }
 
 fn traverse(
-    app: &crate::dogfood::ServerApplication,
+    app: &crate::application::ServerApplication,
     session: &SessionId,
     order: &str,
 ) -> Result<Vec<Value>, String> {
@@ -79,7 +79,7 @@ fn traverse(
 
 /// Settle one failed execution for `ordinal` and record its repeated-context notice.
 fn record_failed_execution_with_notice(
-    app: &crate::dogfood::ServerApplication,
+    app: &crate::application::ServerApplication,
     session: &SessionId,
     ordinal: u32,
 ) -> Result<(), String> {
@@ -116,7 +116,7 @@ fn record_failed_execution_with_notice(
 
 /// Rewind the session to just before `before`, hiding it and everything after.
 fn rewind_before(
-    app: &crate::dogfood::ServerApplication,
+    app: &crate::application::ServerApplication,
     session: &SessionId,
     before: MessageId,
 ) -> Result<(), String> {

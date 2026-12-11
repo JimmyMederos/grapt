@@ -156,7 +156,7 @@ class ReviewedCompositionTests(unittest.TestCase):
                 self.assertFalse(Path(request['gate_log']).with_suffix('.log.receipt.json').exists())
 
     def test_accepted_base_test_edits_preserve_only_the_qualified_authored_patch(self):
-        path = 'crates/grapt-product/tests/dogfood_headless/file_undo.rs'
+        path = 'crates/grapt-product/tests/headless/file_undo.rs'
         with fixture() as (_, canonical, root, _, env, request):
             # Build a real Git history with separated hunks on the same test.
             # The owner stack is replayed unchanged onto the accepted base.

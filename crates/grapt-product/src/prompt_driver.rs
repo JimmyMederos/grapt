@@ -12,8 +12,8 @@ use close_grace::{CloseGraceDrive, CloseStop};
 
 type Work = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
 type Cancel = Arc<dyn Fn() + Send + Sync>;
-type Shutdown = Arc<dyn Fn(crate::dogfood::lifecycle::StopReason) + Send + Sync>;
-type Admission = Arc<Mutex<Option<crate::dogfood::lifecycle::StopReason>>>;
+type Shutdown = Arc<dyn Fn(crate::application::lifecycle::StopReason) + Send + Sync>;
+type Admission = Arc<Mutex<Option<crate::application::lifecycle::StopReason>>>;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum PromptAdmissionError {
@@ -93,7 +93,7 @@ pub(crate) struct PromptDriver {
     /// The writer that builds the mailbox scan indexes once, after readiness.
     scan_indexes: Option<Box<grapt_session::inbox::InboxGateway>>,
     /// Post-readiness automatic resume for crash-interrupted turns.
-    auto_resume_app: Option<Arc<crate::dogfood::ServerApplication>>,
+    auto_resume_app: Option<Arc<crate::application::ServerApplication>>,
     auto_resume_principal: Option<grapt_api::SealedPrincipal>,
     /// The hub whose window registry decides when a Session's last window is
     /// gone, and the stop applied when it is.
@@ -268,7 +268,7 @@ impl PromptDriver {
     }
     pub(crate) fn attach_auto_resume_app(
         &mut self,
-        application: Arc<crate::dogfood::ServerApplication>,
+        application: Arc<crate::application::ServerApplication>,
     ) {
         self.auto_resume_app = Some(application);
     }
@@ -277,7 +277,7 @@ impl PromptDriver {
     pub(crate) fn seat_wake(
         &self,
     ) -> Option<(
-        Arc<crate::dogfood::ServerApplication>,
+        Arc<crate::application::ServerApplication>,
         grapt_api::SealedPrincipal,
     )> {
         Some((
@@ -314,18 +314,18 @@ impl PromptDriver {
     pub(crate) async fn run_until(&mut self, stop: impl Future<Output = ()>) -> Result<(), String> {
         self.run_until_shutdown(async {
             stop.await;
-            crate::dogfood::lifecycle::StopReason::ServiceStopped
+            crate::application::lifecycle::StopReason::ServiceStopped
         })
         .await
         .map_err(|error| error.to_string())
     }
     pub(crate) async fn run_until_shutdown(
         &mut self,
-        stop: impl Future<Output = crate::dogfood::lifecycle::StopReason>,
+        stop: impl Future<Output = crate::application::lifecycle::StopReason>,
     ) -> Result<(), PromptDriverError> {
         tokio::pin!(stop);
         let auto_resume_task = self.start_after_readiness();
-        let mut stopping = crate::dogfood::lifecycle::StopReason::ServiceStopped;
+        let mut stopping = crate::application::lifecycle::StopReason::ServiceStopped;
         let skills = self.skills.clone();
         let skills_work = async {
             if let Some(skills) = skills {
@@ -449,7 +449,7 @@ impl PromptDriver {
     }
 
     /// Refuse new work, then cancel queued and running work with the reason.
-    fn close_admission(&mut self, stopping: crate::dogfood::lifecycle::StopReason) {
+    fn close_admission(&mut self, stopping: crate::application::lifecycle::StopReason) {
         self.capacity.close();
         {
             let mut admission = match self.admission.lock() {

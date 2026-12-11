@@ -45,20 +45,20 @@ fn project<S: ExposedStore>(
     let seq = u64::try_from(seq).map_err(|error| error.to_string())?;
     let reference =
         DurableEventRef::version_two(AggregateIdDto::try_new(form.as_str())?, seq.into());
-    let id = crate::dogfood::decode(json!(event.as_str()))?;
+    let id = crate::application::decode(json!(event.as_str()))?;
     let created = FiniteF64::try_new(created as f64)?;
     match kind.as_str() {
         "form.created.2" => Ok(DogfoodEvent::FormCreated(DurableEvent::new(
             id,
             created,
             reference,
-            crate::dogfood::decode(json!({"sessionID":"global","form":value["form"]}))?,
+            crate::application::decode(json!({"sessionID":"global","form":value["form"]}))?,
         ))),
         "form.replied.2" => Ok(DogfoodEvent::FormReplied(DurableEvent::new(
             id,
             created,
             reference,
-            crate::dogfood::decode(
+            crate::application::decode(
                 json!({"sessionID":"global","id":form.as_str(),"answer":value["answer"]}),
             )?,
         ))),
@@ -66,13 +66,13 @@ fn project<S: ExposedStore>(
             id,
             created,
             reference,
-            crate::dogfood::decode(json!({"sessionID":"global","id":form.as_str()}))?,
+            crate::application::decode(json!({"sessionID":"global","id":form.as_str()}))?,
         ))),
         "form.suspended.2" => Ok(DogfoodEvent::FormSuspended(DurableEvent::new(
             id,
             created,
             reference,
-            crate::dogfood::decode(
+            crate::application::decode(
                 json!({"sessionID":"global","formID":form.as_str(),"reason":value["reason"]}),
             )?,
         ))),

@@ -22,7 +22,7 @@ pub enum ProductRefusal {
     #[error("product composition refused: {0}")]
     PluginBinding(#[from] PluginBindingError),
     #[error("product composition refused: {0}")]
-    DogfoodComposition(#[source] Box<dyn std::error::Error + Send + Sync>),
+    ApplicationComposition(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error("listener bind refused: {0}")]
     Bind(String),
     #[error("authenticated self-probe refused: {0}")]
@@ -39,9 +39,9 @@ pub enum ProductRefusal {
 }
 
 impl ProductRefusal {
-    pub(crate) fn dogfood_composition(
+    pub(crate) fn application_composition(
         error: impl std::error::Error + Send + Sync + 'static,
     ) -> Self {
-        Self::DogfoodComposition(Box::new(error))
+        Self::ApplicationComposition(Box::new(error))
     }
 }

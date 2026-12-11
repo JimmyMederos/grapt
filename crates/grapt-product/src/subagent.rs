@@ -8,7 +8,7 @@ use std::sync::Arc;
 use grapt_session::subagent::{service as subagent_service, SubagentMode};
 use grapt_types::{AgentId, ClockAuthority, SessionId, SubagentOperationId, ToolCallId};
 
-use crate::dogfood::{
+use crate::application::{
     writer_observation::{Observation, ObservationLimit, Stop, WriterObservationError},
     ServerApplication,
 };
@@ -160,13 +160,13 @@ fn child_routing(
         .map_err(ChildAdmissionError::ReadModelSelection)?;
     let selection = match explicit {
         Some(model) => {
-            let model = crate::dogfood::selection::resolve_model(application, &model)
+            let model = crate::application::selection::resolve_model(application, &model)
                 .map_err(ChildAdmissionError::ExplicitModelSelection)?;
             Some(model)
         }
         None => definition_model
             .or(parent_model)
-            .map(|model| crate::dogfood::selection::resolve_model(application, model))
+            .map(|model| crate::application::selection::resolve_model(application, model))
             .transpose()
             .map_err(ChildAdmissionError::ModelSelection)?,
     };
@@ -356,7 +356,7 @@ pub(crate) fn completed(
     use grapt_store::artifact::{ArtifactKind, ArtifactStore, CaptureBound, Sensitivity};
 
     let store = application.executor.artifacts();
-    let bound = CaptureBound::new(crate::dogfood::ARTIFACT_READ_BYTES, 64 * 1_024)
+    let bound = CaptureBound::new(crate::application::ARTIFACT_READ_BYTES, 64 * 1_024)
         .ok_or(ChildOutputError::ZeroCaptureBound)?;
     let captured = store
         .capture(
@@ -448,7 +448,7 @@ async fn waited(
 ) -> Result<String, ChildOutcome> {
     use grapt_api::wire::WireId;
 
-    let request = crate::dogfood::support::decode(serde_json::json!({
+    let request = crate::application::support::decode(serde_json::json!({
         "text": prompt,
         "delivery": "steer",
         "resume": true,

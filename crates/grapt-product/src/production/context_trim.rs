@@ -54,7 +54,7 @@ impl ProductPlan {
                 request,
                 boundary.history_start,
                 boundary.protected_from,
-                crate::dogfood::context_trim_notice::LABEL,
+                crate::application::context_trim_notice::LABEL,
                 &encoding,
                 limit,
             )

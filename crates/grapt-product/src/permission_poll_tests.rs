@@ -175,11 +175,11 @@ fn spawn_staged_rename(
 #[test]
 fn permission_poll_finishes_before_a_staged_commit_releases_inbox() -> TestResult {
     let root = Root::new()?;
-    let (app, _driver) = crate::dogfood::test_provider::open(
+    let (app, _driver) = crate::application::test_provider::open(
         &root.0,
         grapt_store::EventStore::open(&root.0.join("database.sqlite3"), "permission-view")?,
         &target()?,
-        crate::dogfood::event_hub()?,
+        crate::application::event_hub()?,
         crate::plugin_runtime::PluginRuntime::empty(),
     )?;
     let project = ProjectId::new("prj_poll").ok_or("project")?;
@@ -236,11 +236,11 @@ async fn permission_settlement_works_while_reads_are_unavailable() -> TestResult
     let store =
         grapt_store::EventStore::open(&root.0.join("permissions.sqlite3"), "permission-fixture")?;
     let pool = store.read_pool()?.ok_or("permission reader pool missing")?;
-    let (app, _driver) = crate::dogfood::test_provider::open(
+    let (app, _driver) = crate::application::test_provider::open(
         &root.0,
         store,
         &target()?,
-        crate::dogfood::event_hub()?,
+        crate::application::event_hub()?,
         crate::plugin_runtime::PluginRuntime::empty(),
     )?;
     let session = app.create_session_record(&grapt_session::SessionSeed::new(
@@ -290,7 +290,7 @@ async fn permission_settlement_works_while_reads_are_unavailable() -> TestResult
     assert_eq!(seeded, PermissionCreateEffect::Ask);
     let session = WireId::parse(session.as_str().to_owned()).ok_or("session wire identity")?;
     let permission = WireId::parse(id.as_str().to_owned()).ok_or("permission wire identity")?;
-    let held = crate::dogfood::test_readers::HeldReaders::new(pool)?;
+    let held = crate::application::test_readers::HeldReaders::new(pool)?;
     let (inspected, saved) = tokio::join!(
         get(&app, principal.clone(), session.clone(), permission.clone()),
         saved(&app, None),

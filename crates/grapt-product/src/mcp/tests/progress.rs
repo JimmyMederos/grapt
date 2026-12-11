@@ -11,12 +11,12 @@ async fn active_call_progress_preserves_metadata_and_is_correlated_throttled_and
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut store = grapt_store::EventStore::open_in_memory()?;
     grapt_store::form::FormService::initialize(&mut store)?;
-    let inbox = crate::dogfood::test_gateway::TestGateway::start(store)?;
+    let inbox = crate::application::test_gateway::TestGateway::start(store)?;
     let producer = FormProducer {
         gateway: inbox.gateway(),
         ids: Arc::new(grapt_store::OsRandomIds::seed()?),
         clock: Arc::new(grapt_store::SystemClock),
-        hub: crate::dogfood::event_hub()?,
+        hub: crate::application::event_hub()?,
         hooks: None,
     };
     let events_before = inbox.on_writer(|inbox| {

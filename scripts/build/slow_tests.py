@@ -29,28 +29,28 @@ TESTS = {
     },
     'grapt-product': {
         'agent_control::a_second_forked_child_runs_one_task_after_a_completed_exchange':
-            'crates/grapt-product/tests/dogfood_headless/agent_control.rs',
+            'crates/grapt-product/tests/headless/agent_control.rs',
         'agent_control::an_anthropic_fork_reuses_the_parent_wire_prefix':
-            'crates/grapt-product/tests/dogfood_headless/agent_control.rs',
+            'crates/grapt-product/tests/headless/agent_control.rs',
         # The live question and restart journey exceeds the per-test gate budget.
         'ask_user::questions_answer_decline_disconnect_and_restart_without_replaying_a_wait':
-            'crates/grapt-product/tests/dogfood_headless/ask_user.rs',
+            'crates/grapt-product/tests/headless/ask_user.rs',
         'local_inventory::a_local_reasoning_stream_keeps_the_cli_alive':
-            'crates/grapt-product/tests/dogfood_headless/local_inventory.rs',
+            'crates/grapt-product/tests/headless/local_inventory.rs',
         'side_question::side_question_times_out_a_stalled_stream_and_releases_the_provider_slot':
-            'crates/grapt-product/tests/dogfood_headless/side_question.rs',
+            'crates/grapt-product/tests/headless/side_question.rs',
         # Large durable histories exceed the per-test runtime bound.
         'message_page_bytes::api01_large_tool_history_pages_by_encoded_bytes_without_losing_rows':
-            'crates/grapt-product/tests/dogfood_headless/message_page_bytes.rs',
+            'crates/grapt-product/tests/headless/message_page_bytes.rs',
         'declared_crossing::promoted_inputs_past_the_byte_bound_compact_reopen_and_continue':
-            'crates/grapt-product/tests/dogfood_headless/declared_crossing.rs',
+            'crates/grapt-product/tests/headless/declared_crossing.rs',
         # The measured test-class ruling, 2026-11-04.
         'cache_usage_benchmark::million_attempt_benchmark_executes_keyed_comparisons_for_exact_hit_and_miss_halves':
             'crates/grapt-product/tests/cache_usage_benchmark.rs',
         'sustained_allowance::structural::swr_j03_structural_call_bound_compacts_and_rebuilds_the_ordinary_request':
-            'crates/grapt-product/tests/dogfood_headless/sustained_allowance/structural.rs',
+            'crates/grapt-product/tests/headless/sustained_allowance/structural.rs',
         'sustained_allowance::structural::swr_j03_promoted_and_event_bounds_each_run_the_actual_compactor':
-            'crates/grapt-product/tests/dogfood_headless/sustained_allowance/structural.rs',
+            'crates/grapt-product/tests/headless/sustained_allowance/structural.rs',
         'continuation::tests::accumulation::completed_effects_do_not_limit_session_lifetime_or_target_history':
             'crates/grapt-product/src/continuation/tests/accumulation.rs',
         'continuation::tests::accumulation::pre_compaction_unresolved_effects_still_quarantine_after_restart':
@@ -80,23 +80,23 @@ TESTS = {
         'continuation::tests::sustained_defects::swr_c2_a_tight_cut_suffix_advances_through_another_compaction':
             'crates/grapt-product/src/continuation/tests/sustained_defects.rs',
         'terminal_compaction::provider_watchdog::rel14_long_write_stdin_poll_completes_without_killing_the_execution':
-            'crates/grapt-product/tests/dogfood_headless/terminal_compaction/provider_watchdog.rs',
+            'crates/grapt-product/tests/headless/terminal_compaction/provider_watchdog.rs',
         'provider_boundaries::metadata::sse_comment_pings_keep_a_65_second_stream_alive':
-            'crates/grapt-product/tests/dogfood_headless/provider_boundaries/metadata.rs',
+            'crates/grapt-product/tests/headless/provider_boundaries/metadata.rs',
         'provider_boundaries::metadata::anthropic_json_pings_keep_a_65_second_stream_alive':
-            'crates/grapt-product/tests/dogfood_headless/provider_boundaries/metadata.rs',
+            'crates/grapt-product/tests/headless/provider_boundaries/metadata.rs',
         # Provider journeys measured above the per-test time budget.
         'anthropic_thinking::native_claude_coding_uses_the_selected_models_supported_thinking_mode':
-            'crates/grapt-product/tests/dogfood_headless/anthropic_thinking.rs',
+            'crates/grapt-product/tests/headless/anthropic_thinking.rs',
         'provider_boundaries::metadata::additive_unknown_event_preserves_completion_across_routes':
-            'crates/grapt-product/tests/dogfood_headless/provider_boundaries/metadata.rs',
+            'crates/grapt-product/tests/headless/provider_boundaries/metadata.rs',
         'provider_boundaries::tools::partial_arguments_then_eof_never_admit_a_call':
-            'crates/grapt-product/tests/dogfood_headless/provider_boundaries/tools.rs',
+            'crates/grapt-product/tests/headless/provider_boundaries/tools.rs',
         'provider_boundaries::tools::tool_name_then_eof_never_admits_a_blank_call':
-            'crates/grapt-product/tests/dogfood_headless/provider_boundaries/tools.rs',
+            'crates/grapt-product/tests/headless/provider_boundaries/tools.rs',
         # A ten-minute busy seat: the TUI under streaming, gaps, stalls and restarts.
         'tui_busy_seat::a_busy_seat_soak_keeps_input_and_recovers_for_ten_minutes':
-            'crates/grapt-product/tests/dogfood_headless/tui_busy_seat.rs',
+            'crates/grapt-product/tests/headless/tui_busy_seat.rs',
         # Durable continuation histories measured above the 60-second per-test policy.
         'continuation::tests::background::unrelated_reads_keep_recovery_and_a_later_final_poll_removes_it':
             'crates/grapt-product/src/continuation/tests/background.rs',

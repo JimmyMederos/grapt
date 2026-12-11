@@ -16,10 +16,11 @@ use tokio::sync::watch;
 use super::execution_port::ExecutionRequest;
 use super::prompt_extensions::compose_prompt_extensions;
 use super::wake_admission::should_execute;
+use crate::application::{input_events, session_title, ServerApplication};
+use crate::backend_result;
 use crate::continuation;
-use crate::dogfood::wire_dto::{conflict, decode, invalid, not_found, ready};
-use crate::dogfood::{backend_result, input_events, session_title, ServerApplication};
 use crate::sandbox_worktree_config;
+use crate::wire_dto::{conflict, decode, invalid, not_found, ready};
 use crate::{background_child, prompt_driver, prompt_images, subagent};
 
 pub(crate) mod auto_resume;

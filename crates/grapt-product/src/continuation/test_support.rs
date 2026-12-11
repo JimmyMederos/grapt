@@ -8,7 +8,7 @@ pub(crate) fn on_test_writer<R: Send + 'static>(
     gateway: &InboxGateway,
     work: impl FnOnce(&mut grapt_session::inbox::LentInbox<'_>) -> R + Send + 'static,
 ) -> Result<R, String> {
-    crate::dogfood::read_projection::blocking(|| gateway.exclusive_blocking(work))
+    crate::application::read_projection::blocking(|| gateway.exclusive_blocking(work))
         .map_err(|error| error.to_string())
 }
 
@@ -67,7 +67,7 @@ impl grapt_types::ClockAuthority for TestClock {
 #[cfg(test)]
 pub(crate) struct TestContinuationScratch {
     root: std::path::PathBuf,
-    _gateway: crate::dogfood::test_gateway::TestGateway,
+    _gateway: crate::application::test_gateway::TestGateway,
 }
 
 #[cfg(test)]
@@ -142,7 +142,7 @@ impl DurableContinuation {
         store
             .elect_writer(&AggregateId::Session(session.clone()))
             .map_err(|error| error.to_string())?;
-        let fixture = crate::dogfood::test_gateway::TestGateway::start(store)?;
+        let fixture = crate::application::test_gateway::TestGateway::start(store)?;
         let gateway = fixture.gateway();
         let artifacts = Arc::new(
             FilesystemArtifactStore::open(

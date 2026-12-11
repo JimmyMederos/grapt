@@ -252,7 +252,7 @@ CREDENTIALS = [
     ("grapt_platform", "credential::connection_use::environment_tests::retained_environment_grant_ends_at_managed_disconnect_without_reading_the_value", "Compiled managed disconnect revokes retained platform authority"),
     ("grapt_platform", "profile_configuration::command_trust_tests::explicit_connection_changes_preserve_frozen_configuration_and_reject_unrelated_edits", "Compiled protected connection configuration remains pinned"),
 ]
-PRODUCT = [("dogfood_headless", name, "Existing public Product journey assertions") for name in [
+PRODUCT = [("headless", name, "Existing public Product journey assertions") for name in [
     "headless_real_process_closes_every_journey_law",
     "apply_patch::native_text_patch_edits_files_and_inspect_cannot_run_it",
     "prompt_cache::consecutive_requests_extend_the_previous_request_byte_for_byte",
@@ -411,7 +411,7 @@ def build(output, windows, *, credentials=False, case_manifest=None, build_targe
                  ("grapt-login", "grapt-connections", "grapt-platform")]
     elif windows:
         specs = [("grapt-login", "test", ["--lib"]), ("grapt-sandbox", "test", ["--lib"]),
-                 ("grapt-product", "test", ["--lib", "--test", "dogfood_headless",
+                 ("grapt-product", "test", ["--lib", "--test", "headless",
                                              "--features", "loopback-provider-testkit"]),
                  ("grapt-cli", "build", ["--bin", "grapt-cli", "--features", "loopback-testkit"]),
                  ("grapt-app", "test", ["--test", "app"])]

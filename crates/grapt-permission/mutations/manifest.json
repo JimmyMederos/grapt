@@ -147,7 +147,7 @@
       "features": [
         "loopback-provider-testkit"
       ],
-      "test_target": "dogfood_headless",
+      "test_target": "headless",
       "test": "permission_residuals::permission_http_closes_location_session_status_and_agent_policy_residuals",
       "red": "foreign location must not fall back to default",
       "old": "query::permission_list(raw_query)",
@@ -172,7 +172,7 @@
       "features": [
         "loopback-provider-testkit"
       ],
-      "test_target": "dogfood_headless",
+      "test_target": "headless",
       "test": "permission_residuals::permission_http_closes_location_session_status_and_agent_policy_residuals",
       "red": "permission list must distinguish a missing session from an empty list",
       "old": "    if application.get_record(&session).is_err() {\n        return ready(Err(session_not_found(&session)));\n    }\n    ready(list_for(application, &principal, Some(&session)))",
@@ -186,7 +186,7 @@
       "features": [
         "loopback-provider-testkit"
       ],
-      "test_target": "dogfood_headless",
+      "test_target": "headless",
       "test": "permission_residuals::permission_http_closes_location_session_status_and_agent_policy_residuals",
       "red": "permission get must distinguish a missing session from a missing request",
       "old": "    if application.get_record(&session).is_err() {\n        return ready(Err(session_not_found(&session)));\n    }\n    let id = request_id.into_inner();\n    let owner = permission_owner(&principal);",
@@ -200,7 +200,7 @@
       "features": [
         "loopback-provider-testkit"
       ],
-      "test_target": "dogfood_headless",
+      "test_target": "headless",
       "test": "permission_residuals::permission_http_closes_location_session_status_and_agent_policy_residuals",
       "red": "permission reply must distinguish a missing session before decision lookup",
       "old": "    let record = match application.get_record(&session) {\n        Ok(record) => record,\n        Err(_) => return ready(Err(session_not_found(&session))),\n    };\n    let id = request_id.into_inner();\n    let reply = match request.reply().get() {",
@@ -226,7 +226,7 @@
       "features": [
         "loopback-provider-testkit"
       ],
-      "test_target": "dogfood_headless",
+      "test_target": "headless",
       "test": "permission_residuals::permission_http_closes_location_session_status_and_agent_policy_residuals",
       "red": "configured agent policy must be evaluated rather than discarded",
       "old": "    let configured_allow = configured_agent_allows(&agent, action);",

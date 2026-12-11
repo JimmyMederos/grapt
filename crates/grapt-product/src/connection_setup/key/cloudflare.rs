@@ -31,7 +31,7 @@ pub(super) fn key_error(id: &str, error: grapt_login::key::KeyError) -> InvalidR
         grapt_login::key::KeyError::Unreachable => {
             invalid("Cloudflare is unavailable; check connectivity and retry Connect")
         }
-        _ => crate::dogfood::support::static_dto(serde_json::json!({
+        _ => crate::application::support::static_dto(serde_json::json!({
             "_tag": "InvalidRequestError",
             "kind": "integration_authorization",
             "message": "Cloudflare verification failed; check the account, gateway, token permissions and provider keys or credits, then retry Connect",

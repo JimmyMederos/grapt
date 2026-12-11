@@ -175,7 +175,7 @@ pub(in crate::compose) fn redact(error: ProductRefusal) -> ProductRefusal {
         }
         ProductRefusal::Compose(_)
         | ProductRefusal::PluginBinding(_)
-        | ProductRefusal::DogfoodComposition(_) => {
+        | ProductRefusal::ApplicationComposition(_) => {
             "product could not compose; repair the installation and configured provider".to_owned()
         }
         ProductRefusal::Bind(_) => {

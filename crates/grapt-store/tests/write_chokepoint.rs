@@ -631,8 +631,7 @@ fn permission_denial_fixture_owns_its_one_in_memory_schema_write() {
 #[test]
 fn product_autocommit_additions_are_bound_to_their_named_fixtures() {
     let root = workspace_crates().join("grapt-product");
-    let existing = root.join("src/dogfood/shells.rs");
-    let rewind = root.join("src/dogfood/rewind_selection_tests.rs");
+    let rewind = root.join("src/application/rewind_selection_tests.rs");
     let rewind_source = read(&rewind);
     let witness = named_test_body(
         &rewind_source,
@@ -641,7 +640,7 @@ fn product_autocommit_additions_are_bound_to_their_named_fixtures() {
     assert_eq!(autocommit_hits(witness), 1);
     assert!(witness.contains("UPDATE session_message SET type = 'future-user'"));
     assert!(rewind_source.contains("EventStore::open_in_memory()?"));
-    let observer = root.join("src/dogfood/startup_fixture.rs");
+    let observer = root.join("src/fixture_seam.rs");
     let observer_source = read(&observer);
     let observer_witness = named_test_body(
         &observer_source,
@@ -650,9 +649,9 @@ fn product_autocommit_additions_are_bound_to_their_named_fixtures() {
     assert_eq!(autocommit_hits(observer_witness), 1);
     assert!(observer_source.contains("#[cfg(test)]\nmod tests"));
     assert!(observer_witness.contains("PRAGMA wal_checkpoint(TRUNCATE)"));
-    assert!(observer_witness.contains("install("));
+    assert!(observer_witness.contains("install_commit_observer("));
     assert!(observer_witness.contains("assert_eq!(observed, b\"C\")"));
-    let checkpoint = root.join("tests/dogfood_headless/startup_sync.rs");
+    let checkpoint = root.join("tests/headless/startup_sync.rs");
     let checkpoint_source = read(&checkpoint);
     let checkpoint_witness = named_test_body(
         &checkpoint_source,
@@ -667,7 +666,7 @@ fn product_autocommit_additions_are_bound_to_their_named_fixtures() {
     for path in rust_sources(&root) {
         let expected = if path == rewind || path == observer || path == session_form {
             1
-        } else if path == existing || path == checkpoint {
+        } else if path == checkpoint {
             2
         } else if path == readers {
             4

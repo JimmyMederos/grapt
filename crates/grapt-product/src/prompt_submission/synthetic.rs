@@ -1,7 +1,7 @@
 //! Synthetic input: admitted on the Session's writer and, when it asks to
 //! resume, scheduled as an execution the Session starts at its next boundary.
 use super::*;
-use crate::dogfood::synthetic_input::{
+use crate::application::synthetic_input::{
     Scheduled, Synthetic, SyntheticAdmission, SyntheticRefusal, SyntheticSubmitError,
 };
 use grapt_session::inbox::{InboxError, SeatMailWake};

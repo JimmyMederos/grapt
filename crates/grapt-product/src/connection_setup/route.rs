@@ -8,12 +8,9 @@ use grapt_api::wire::{
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 
+use crate::application::{session_catalog, ServerApplication};
 use crate::connections::{runtime_declaration, McpSnapshot};
-use crate::dogfood::{
-    session_catalog,
-    wire_dto::{decode, invalid},
-    ServerApplication,
-};
+use crate::wire_dto::{decode, invalid};
 
 pub(crate) enum Kind {
     McpServers,

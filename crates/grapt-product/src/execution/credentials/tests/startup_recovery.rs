@@ -75,20 +75,22 @@ fn composition_preserves_the_sqlite_cause_of_a_recovery_refusal() -> TestResult 
     )?;
     tx.commit()?.discard();
     let capacity = std::num::NonZeroUsize::new(2).ok_or("provider capacity")?;
-    let error = crate::dogfood_composition::open_production_application(
+    let error = crate::application_composition::open_production_application(
         &profile.0,
         store,
-        targets,
-        credential,
-        secondary,
-        crate::providers::endpoint::provider_endpoint()?,
-        crate::providers::limits::ProductionProviderLimits {
-            connect: Duration::from_secs(1),
-            response_head: Duration::from_secs(1),
-            active_attempts: capacity,
-            child_attempts: capacity,
+        crate::assembly::ProviderWiring {
+            targets,
+            credential,
+            secondary_credentials: secondary,
+            endpoint: crate::providers::endpoint::provider_endpoint()?,
+            limits: crate::providers::limits::ProductionProviderLimits {
+                connect: Duration::from_secs(1),
+                response_head: Duration::from_secs(1),
+                active_attempts: capacity,
+                child_attempts: capacity,
+            },
         },
-        crate::dogfood::event_hub()?,
+        crate::application::event_hub()?,
         false,
     )
     .err()

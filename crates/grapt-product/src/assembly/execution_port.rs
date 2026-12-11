@@ -1,0 +1,299 @@
+//! Adapt the live executor to the application's execution interface.
+use grapt_api::SealedPrincipal;
+use grapt_platform::PreparedProviderInputs;
+use grapt_runtime::supervisor::BoxFuture;
+use grapt_store::artifact::FilesystemArtifactStore;
+use grapt_types::{
+    AgentId, ExecutionId, MessageId, ModelRef, OperationId, PhysicalAttemptId, ProjectId, SessionId,
+};
+use serde_json::{Map, Value};
+
+use crate::backend_result::ExecutionFailure;
+use crate::providers::{
+    endpoint::LiveEndpoint, generation::Generation, limits::ProductionProviderLimits,
+};
+use crate::{
+    execution::{
+        LiveExecutor, PluginEffectError, TransientGenerationError, UserShell, UserShellError,
+    },
+    execution_port::{ExecutionPort, ExecutionPortError, ExecutionRequest},
+    execution_types::{ProcessStopError, RunningWriteGrant, StopReason, TransientContext},
+    session_status::ActiveExecutionError,
+};
+
+impl ExecutionPort for LiveExecutor {
+    #[cfg(test)]
+    fn executor_for_test(&self) -> Option<&dyn std::any::Any> {
+        Some(self)
+    }
+
+    fn run(&self, request: ExecutionRequest) -> BoxFuture<'_, Result<(), ExecutionFailure>> {
+        Box::pin(async move {
+            let ExecutionRequest {
+                started,
+                wake,
+                wake_completion,
+                external_notice,
+                inherited_spend,
+                session,
+                input,
+                interrupted,
+                principal,
+                agent,
+                execution,
+            } = request;
+            LiveExecutor::run(
+                self,
+                session,
+                principal,
+                agent,
+                crate::execution::ExecutionStartup {
+                    execution,
+                    started,
+                    wake: wake.ok_or_else(|| {
+                        ExecutionFailure::Unpublished("production wake custody is absent".into())
+                    })?,
+                    wake_completion,
+                    shutdown: interrupted,
+                    input,
+                    external_notice,
+                    inherited_spend,
+                },
+            )
+            .await
+            .map(|_| ())
+            .map_err(ExecutionFailure::from)
+        })
+    }
+
+    fn active_spend_budget(&self, session: &SessionId) -> Option<grapt_runtime::SpendBudget> {
+        LiveExecutor::active_spend_budget(self, session)
+    }
+
+    fn waiting_for_input<'a>(
+        &'a self,
+        session: &'a SessionId,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            LiveExecutor::waiting_for_input(self, session)
+                .await
+                .map_err(|error| error.to_string())
+        })
+    }
+
+    fn close_terminals(&self, session: &SessionId) {
+        LiveExecutor::close_terminals(self, session);
+    }
+
+    fn cancel_processes(&self, session: &SessionId) {
+        LiveExecutor::cancel_processes(self, session);
+    }
+
+    fn stop_terminals<'a>(
+        &'a self,
+        session: &'a SessionId,
+    ) -> BoxFuture<'a, Result<(), ProcessStopError>> {
+        Box::pin(self.stop_processes(session))
+    }
+
+    fn artifacts(&self) -> &FilesystemArtifactStore {
+        LiveExecutor::artifacts(self)
+    }
+
+    fn session_target(&self, selected: Option<&Value>) -> Result<Option<ModelRef>, String> {
+        LiveExecutor::session_target(self, selected)
+            .map(|target| Some(target.model_ref().clone()))
+            .map_err(|error| error.to_string())
+    }
+
+    fn cache_request_metadata(
+        &self,
+        session: &SessionId,
+        attempt: &PhysicalAttemptId,
+    ) -> Option<Value> {
+        LiveExecutor::cache_request_metadata(self, session, attempt)
+    }
+
+    fn active_executions(&self) -> Vec<(SessionId, ExecutionId)> {
+        LiveExecutor::active_executions(self)
+    }
+
+    fn interrupt(
+        &self,
+        session: &SessionId,
+        execution: Option<&ExecutionId>,
+    ) -> Result<Option<ExecutionId>, ActiveExecutionError> {
+        self.interrupt_target(session, execution)
+    }
+
+    fn close<'a>(&'a self, session: &'a SessionId) -> BoxFuture<'a, Result<(), String>> {
+        // Closing the last window takes the same stop path as explicit stop.
+        // The application separately sets the durable hold on subsequent wakes.
+        Box::pin(async move {
+            LiveExecutor::interrupt(self, session, None)
+                .await
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        })
+    }
+
+    fn shutdown(
+        &self,
+        session: &SessionId,
+        execution: &ExecutionId,
+        reason: StopReason,
+    ) -> Result<(), String> {
+        LiveExecutor::shutdown(self, session, execution, reason).map_err(|error| error.to_string())
+    }
+
+    fn observe_abandoned(&self, session: &SessionId, execution: &ExecutionId) {
+        LiveExecutor::observe_abandoned(self, session, execution);
+    }
+
+    fn invalidate_config(&self, session: &SessionId) {
+        LiveExecutor::invalidate_config(self, session);
+    }
+
+    fn session_state_fields(
+        &self,
+        connection: &rusqlite::Connection,
+        session: &SessionId,
+    ) -> Map<String, Value> {
+        LiveExecutor::session_state_fields(self, connection, session)
+    }
+
+    fn active_state_row(
+        &self,
+        connection: &rusqlite::Connection,
+        session: &SessionId,
+        execution: &ExecutionId,
+    ) -> Value {
+        LiveExecutor::active_state_row(self, connection, session, execution)
+    }
+
+    fn transient_generate(
+        &self,
+        session: SessionId,
+        prompt: String,
+        source: TransientContext,
+    ) -> BoxFuture<'_, Result<String, ExecutionPortError>> {
+        Box::pin(async move {
+            LiveExecutor::transient_generate(self, session, prompt, source)
+                .await
+                .map_err(transient_port_error)
+        })
+    }
+
+    fn plugin_shell_interpolation(
+        &self,
+        session: SessionId,
+        message: MessageId,
+        agent: AgentId,
+        principal: SealedPrincipal,
+        command: String,
+    ) -> BoxFuture<'_, Result<String, ExecutionPortError>> {
+        Box::pin(async move {
+            LiveExecutor::plugin_shell_interpolation(
+                self, session, message, agent, principal, command,
+            )
+            .await
+            .map_err(plugin_port_error)
+        })
+    }
+
+    fn user_shell(
+        &self,
+        shell: UserShell,
+    ) -> BoxFuture<'_, Result<grapt_session::shell::ShellResult, UserShellError>> {
+        Box::pin(LiveExecutor::user_shell(self, shell))
+    }
+
+    fn plugin_integration_command(
+        &self,
+        session: SessionId,
+        message: MessageId,
+        agent: AgentId,
+        principal: SealedPrincipal,
+        argv: Vec<String>,
+    ) -> BoxFuture<'_, Result<String, ExecutionPortError>> {
+        Box::pin(async move {
+            LiveExecutor::plugin_integration_command(self, session, message, agent, principal, argv)
+                .await
+                .map_err(plugin_port_error)
+        })
+    }
+
+    fn running_write_grants(&self, session: &SessionId) -> Result<Vec<RunningWriteGrant>, String> {
+        self.terminals()
+            .running_write_grants(session)
+            .map_err(|error| error.to_string())
+    }
+
+    fn revoke_write_grant<'a>(
+        &'a self,
+        project: &'a ProjectId,
+        session: Option<&'a SessionId>,
+        resource: &'a str,
+        operation: Option<&'a OperationId>,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        let terminals = self.terminals();
+        Box::pin(async move {
+            terminals
+                .revoke_write_grant(project, session, resource, operation)
+                .await
+                .map_err(|error| error.to_string())
+        })
+    }
+
+    fn prepare_provider_generation(
+        &self,
+        inputs: PreparedProviderInputs,
+        endpoint: &LiveEndpoint,
+        limits: ProductionProviderLimits,
+    ) -> Result<Generation, String> {
+        LiveExecutor::prepare_provider_generation(self, inputs, endpoint, limits)
+            .map_err(|error| error.to_string())
+    }
+}
+
+fn transient_port_error(error: TransientGenerationError) -> ExecutionPortError {
+    match error {
+        TransientGenerationError::Policy(error) => ExecutionPortError::Policy(error),
+        error => ExecutionPortError::Execution(Box::new(error)),
+    }
+}
+
+fn plugin_port_error(error: PluginEffectError) -> ExecutionPortError {
+    match error {
+        PluginEffectError::Policy(error) => ExecutionPortError::Policy(error),
+        error => ExecutionPortError::Execution(Box::new(error)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::error::Error;
+
+    use super::*;
+    use crate::permission_preset::EffectivePolicyError;
+
+    #[test]
+    fn policy_ancestor_cause_survives_the_execution_port() -> Result<(), Box<dyn Error>> {
+        let ancestor = || EffectivePolicyError::ancestor(rusqlite::Error::InvalidQuery);
+        let errors = [
+            transient_port_error(TransientGenerationError::Policy(ancestor())),
+            plugin_port_error(PluginEffectError::Policy(ancestor())),
+        ];
+        for error in errors {
+            assert_eq!(error.to_string(), ancestor().to_string());
+            let source = error
+                .source()
+                .and_then(|source| source.downcast_ref::<EffectivePolicyError>())
+                .ok_or("missing effective policy cause")?;
+            assert!(source
+                .source()
+                .is_some_and(|cause| cause.is::<rusqlite::Error>()));
+        }
+        Ok(())
+    }
+}

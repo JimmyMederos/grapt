@@ -428,14 +428,16 @@ impl ConnectionSetup {
                 parts.into_components();
             crate::commit_executor::install(&mut event_store);
             let (application, driver, _plugins) =
-                crate::dogfood_composition::open_production_application(
+                crate::application_composition::open_production_application(
                     &self.root,
                     event_store,
-                    targets,
-                    credential,
-                    secondary,
-                    endpoint,
-                    self.limits,
+                    crate::assembly::ProviderWiring {
+                        targets,
+                        credential,
+                        secondary_credentials: secondary,
+                        endpoint,
+                        limits: self.limits,
+                    },
                     Arc::clone(&self.hub),
                     self.external_host,
                 )

@@ -604,7 +604,7 @@ fn record_tool_exclusions(
     let ids = instructions.ids.clone();
     let clock = instructions.clock.clone();
     let session = instructions.session.clone();
-    let recorded = crate::dogfood::read_projection::blocking(|| {
+    let recorded = crate::application::read_projection::blocking(|| {
         instructions.gateway.exclusive_blocking(move |inbox| {
             let authorities = grapt_types::DeterministicAuthorities::new(&*clock, &*ids);
             grapt_session::notice::record_tool_excluded(

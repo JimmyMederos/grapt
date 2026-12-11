@@ -1,5 +1,5 @@
 //! In-app setup owns connections before the first execution application exists.
-use crate::dogfood::{
+use crate::application::{
     support::{decode, invalid},
     ServerApplication,
 };
@@ -342,7 +342,7 @@ impl IntegrationApplicationPort for ConnectionSetup {
 }
 
 fn authorization_failed() -> InvalidRequestErrorDto {
-    crate::dogfood::support::static_dto(serde_json::json!({
+    crate::application::support::static_dto(serde_json::json!({
         "_tag":"InvalidRequestError", "kind":"integration_authorization", "message":"Authentication failed",
     }))
 }

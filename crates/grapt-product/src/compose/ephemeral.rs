@@ -54,24 +54,26 @@ pub(super) fn run_with(
         .build()
         .map_err(|error| ProductRefusal::Compose(error.to_string()))?;
     let store = prepare_volatile_store()?;
-    let hub = crate::dogfood::event_hub().map_err(ProductRefusal::Compose)?;
+    let hub = crate::application::event_hub().map_err(ProductRefusal::Compose)?;
     let plugins = crate::plugin_runtime::PluginRuntime::compose_ephemeral(root);
-    let (application, driver) = crate::dogfood::assembly::open(
+    let (application, driver) = crate::assembly::open(
         root,
         store,
-        targets,
-        credential,
-        secondary,
-        endpoint,
-        limits,
+        crate::assembly::ProviderWiring {
+            targets,
+            credential,
+            secondary_credentials: secondary,
+            endpoint,
+            limits,
+        },
         Arc::clone(&hub),
         Arc::clone(&plugins),
-        crate::dogfood::assembly::Mode::Ephemeral,
+        crate::assembly::Mode::Ephemeral,
     )
-    .map_err(ProductRefusal::dogfood_composition)?;
+    .map_err(ProductRefusal::application_composition)?;
     plugins.bind(&application)?;
     let mut driver = ServiceDriver::Ready(driver);
-    let dogfood =
+    let composition =
         ServerComposition::ready(application.clone(), application, Arc::clone(&hub), None);
     let ids = OsRandomIds::seed().map_err(|error| ProductRefusal::Compose(error.to_string()))?;
     let credential = Credential {
@@ -87,7 +89,7 @@ pub(super) fn run_with(
     runtime.block_on(async {
         let listener = bind_loopback().await?;
         let host_limits = crate::compose_host::configured_host_limits(&config)?;
-        let service = ephemeral_service(&host_limits, &credential, pid, &config, dogfood)?;
+        let service = ephemeral_service(&host_limits, &credential, pid, &config, composition)?;
         let local = control.is_embedded().then(|| service.clone());
         let host = PreparedApiHost::new(
             listener,

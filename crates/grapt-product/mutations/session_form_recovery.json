@@ -22,7 +22,7 @@
     },
     {
       "id": "SCFORMR03",
-      "file": "crates/grapt-product/src/dogfood/mod.rs",
+      "file": "crates/grapt-product/src/application/mod.rs",
       "old": "        match inbox.store().fencing_token(&aggregate) {\n            Ok(_) => Ok(()),",
       "new": "        match inbox.store().fencing_token(&aggregate) {\n            Ok(_) => inbox.store_mut().elect_writer(&aggregate).map(|_| ()).map_err(|error| error.to_string()),",
       "package": "grapt-product",

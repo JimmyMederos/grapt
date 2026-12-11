@@ -87,14 +87,14 @@ impl LiveLocation {
             return Err(EphemeralError::Seat);
         }
         let directory = record.placement.directory();
-        let sources = crate::dogfood::session_config::sources_via_gateway(
+        let sources = crate::application::session_config::sources_via_gateway(
             &gateway,
             session,
             &self.service_root,
             Path::new(directory),
         )
         .map_err(EphemeralError::Sources)?;
-        let mcp = crate::dogfood::connections::McpSnapshot::read(&sources, directory)
+        let mcp = crate::application::connections::McpSnapshot::read(&sources, directory)
             .map_err(EphemeralError::McpConfig)?;
         if !mcp.declared.is_empty() || !mcp.blocked.is_empty() || !mcp.codemode_servers.is_empty() {
             return Err(EphemeralError::Mcp);

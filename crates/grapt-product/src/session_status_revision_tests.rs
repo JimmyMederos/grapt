@@ -22,7 +22,7 @@ struct Fixture {
     emitter: Arc<SessionStatusEmitter>,
     active: Arc<LiveActiveExecutions>,
     hub: Arc<DogfoodEventHub>,
-    gateway: crate::dogfood::test_gateway::TestGateway,
+    gateway: crate::application::test_gateway::TestGateway,
     authorities: (Arc<SystemClock>, Arc<OsRandomIds>),
 }
 
@@ -39,7 +39,7 @@ fn fixture() -> Result<Fixture> {
         limits,
         ServerConnectedEvent::new(WireId::parse("evt_revision_fixture".into()).ok_or("event")?),
     )?);
-    let gateway = crate::dogfood::test_gateway::TestGateway::start(
+    let gateway = crate::application::test_gateway::TestGateway::start(
         grapt_store::EventStore::open_in_memory()?,
     )?;
     let directory = std::env::temp_dir();

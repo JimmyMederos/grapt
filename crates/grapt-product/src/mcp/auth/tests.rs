@@ -28,7 +28,7 @@ fn fixture(profile: &Profile) -> Result<Arc<AuthManager>, Box<dyn std::error::Er
     let store = grapt_store::EventStore::open_in_memory()?;
     Ok(AuthManager::new(
         &profile.0,
-        crate::dogfood::test_gateway::TestGateway::start(store)?.gateway(),
+        crate::application::test_gateway::TestGateway::start(store)?.gateway(),
         Arc::new(Clock),
     )?)
 }

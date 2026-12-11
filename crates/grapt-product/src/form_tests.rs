@@ -65,11 +65,11 @@ impl Drop for Root {
 }
 
 fn open(root: &Path) -> TestResult<Arc<ServerApplication>> {
-    let (application, _driver) = crate::dogfood::test_provider::open(
+    let (application, _driver) = crate::application::test_provider::open(
         root,
         grapt_store::EventStore::open(&root.join("database.sqlite3"), "session-form-recovery")?,
         &target()?,
-        crate::dogfood::event_hub()?,
+        crate::application::event_hub()?,
         crate::plugin_runtime::PluginRuntime::empty(),
     )?;
     Ok(application)

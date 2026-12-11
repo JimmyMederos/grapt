@@ -8,12 +8,9 @@ use grapt_api::SealedPrincipal;
 use grapt_types::{ClockAuthority, SessionId};
 use serde_json::Value;
 
-use crate::dogfood::{
-    read_projection,
-    wire_dto::{invalid, not_found, ready},
-    ServerApplication,
-};
+use crate::application::{read_projection, ServerApplication};
 use crate::wake_custody;
+use crate::wire_dto::{invalid, not_found, ready};
 
 #[derive(Debug, thiserror::Error)]
 enum StopRequestError {

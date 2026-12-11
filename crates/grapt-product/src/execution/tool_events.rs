@@ -172,7 +172,7 @@ impl LiveSink {
         let artifacts = self.artifacts.clone();
         let session = self.session.clone();
         let call = call.clone();
-        crate::dogfood::read_projection::blocking(|| {
+        crate::application::read_projection::blocking(|| {
             gateway.exclusive_blocking(move |inbox| {
                 crate::continuation::project_tool(inbox.store(), &artifacts, &session, &call)
             })

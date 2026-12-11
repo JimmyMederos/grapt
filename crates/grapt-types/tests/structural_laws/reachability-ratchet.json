@@ -34,9 +34,6 @@
     "crates/grapt-api/src/wire/events/mail_attention.rs": {
       "impl MailAttentionData::fn with_stale_since": 1
     },
-    "crates/grapt-api/src/wire/routes.rs": {
-      "fn register_dogfood_routes": 1
-    },
     "crates/grapt-cli/src/acp/transport.rs": {
       "fn _join_is_send": 1
     },

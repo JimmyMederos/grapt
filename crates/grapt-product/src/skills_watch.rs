@@ -426,7 +426,7 @@ impl Drive {
 }
 pub(super) fn attach(
     driver: &mut crate::prompt_driver::PromptDriver,
-    app: &crate::dogfood::ServerApplication,
+    app: &crate::application::ServerApplication,
 ) {
     driver.attach_skills(Arc::new(Drive {
         watch: app.skills_watch.clone(),

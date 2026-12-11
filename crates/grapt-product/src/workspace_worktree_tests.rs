@@ -47,11 +47,11 @@ fn fixture() -> Result<Fixture, Box<dyn std::error::Error>> {
     git(&repo, &["commit", "-qm", "initial"])?;
     let service = root.0.join("service");
     std::fs::create_dir(&service)?;
-    let (application, driver) = crate::dogfood::test_provider::open(
+    let (application, driver) = crate::application::test_provider::open(
         &service,
         grapt_store::EventStore::open_in_memory()?,
         &crate::production::tests::projection_target()?,
-        crate::dogfood::event_hub()?,
+        crate::application::event_hub()?,
         crate::plugin_runtime::PluginRuntime::empty(),
     )?;
     let session = application.create_session_record(&grapt_session::SessionSeed::new(

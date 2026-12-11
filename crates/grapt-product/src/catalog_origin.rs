@@ -58,7 +58,7 @@ pub(super) fn source_origin_below(
         path.components().any(|part| {
             part.as_os_str()
                 .to_str()
-                .is_some_and(crate::dogfood::legacy_names::is_project_directory)
+                .is_some_and(crate::legacy_names::is_project_directory)
         })
     };
     let physical = boundary

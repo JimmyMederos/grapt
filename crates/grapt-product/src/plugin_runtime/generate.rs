@@ -7,7 +7,7 @@ use grapt_provider::{CodexInputItem, InputMessage, MessageRole};
 use serde_json::{json, Value};
 
 use super::ProductPluginHost;
-use crate::dogfood::generation_patch::check_generation_patch;
+use crate::application::generation_patch::check_generation_patch;
 use crate::execution_types::TransientContext;
 use crate::plugins::authority::Authorized;
 
@@ -19,7 +19,7 @@ impl ProductPluginHost {
     pub(crate) fn session_generate(
         &self,
         context: &PluginHostContext,
-        application: &Arc<crate::dogfood::ServerApplication>,
+        application: &Arc<crate::application::ServerApplication>,
         authorized: &Authorized<'_>,
         payload: &Value,
     ) -> Result<Value, GenerateError> {
@@ -57,7 +57,7 @@ impl ProductPluginHost {
     fn generation_context_hooks(
         &self,
         context: &PluginHostContext,
-        application: &crate::dogfood::ServerApplication,
+        application: &crate::application::ServerApplication,
         authorized: &Authorized<'_>,
         session: &grapt_types::SessionId,
         prompt: &str,
@@ -113,7 +113,7 @@ impl ProductPluginHost {
 }
 
 fn generation_context(
-    application: &crate::dogfood::ServerApplication,
+    application: &crate::application::ServerApplication,
     session: &grapt_types::SessionId,
 ) -> Result<Vec<CodexInputItem>, GenerateError> {
     let mut context = Vec::new();

@@ -221,7 +221,7 @@ fn published_own_profile(path: &Path) -> bool {
     // Bounded regular-file read: a non-file or oversized configuration is
     // conservatively "not published", and the read never blocks or
     // over-acquires.
-    let spelling = crate::dogfood::legacy_names::config_resolution(path).spelling;
+    let spelling = crate::legacy_names::config_resolution(path).spelling;
     let Ok(config_bytes) = crate::connection_setup::first_use::read_bounded_regular_file(
         &path.join(spelling.config_jsonc()),
         "the published profile configuration",

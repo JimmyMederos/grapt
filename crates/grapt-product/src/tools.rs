@@ -370,11 +370,11 @@ struct ProjectToolExecutor {
     mcp: Arc<crate::mcp::McpRegistry>,
     plugins: Arc<crate::plugin_runtime::PluginRuntime>,
     plugin_generation: Option<Arc<grapt_plugin::PluginGeneration>>,
-    session_capabilities: Arc<Mutex<crate::dogfood::session_capabilities::SessionCapabilities>>,
+    session_capabilities: Arc<Mutex<crate::application::session_capabilities::SessionCapabilities>>,
     location: String,
     forms: crate::mcp::elicitation::FormProducer,
     approvals: grapt_api::ApprovalWatch,
-    decision_waits: Arc<crate::dogfood::human_input::Waits>,
+    decision_waits: Arc<crate::human_input::Waits>,
     state_feedback: Option<crate::session_status::RetryFeedback>,
     /// Everything a subagent call needs: the route back to the one execution
     /// owner, and the parent coordinates the child inherits its lineage and
@@ -438,7 +438,7 @@ pub(crate) struct PermissionToolRunner {
     clock: Arc<SystemClock>,
     artifacts: Arc<FilesystemArtifactStore>,
     hub: Arc<DogfoodEventHub>,
-    decision_waits: Arc<crate::dogfood::human_input::Waits>,
+    decision_waits: Arc<crate::human_input::Waits>,
     state_feedback: Option<crate::session_status::RetryFeedback>,
     /// The catalog this execution planned against, and the registry that holds
     /// the connections it names. Both are needed at execution because a call
@@ -447,7 +447,7 @@ pub(crate) struct PermissionToolRunner {
     mcp: Arc<crate::mcp::McpRegistry>,
     plugins: Arc<crate::plugin_runtime::PluginRuntime>,
     plugin_generation: Option<Arc<grapt_plugin::PluginGeneration>>,
-    session_capabilities: Arc<Mutex<crate::dogfood::session_capabilities::SessionCapabilities>>,
+    session_capabilities: Arc<Mutex<crate::application::session_capabilities::SessionCapabilities>>,
     location: String,
     /// The route a subagent tool call uses to run its child through the one
     /// execution owner.
@@ -545,7 +545,7 @@ impl PermissionToolRunner {
         let capability = prepared.capability.clone();
         let runner = self.clone();
         let request = permission.clone();
-        let pending = crate::dogfood::read_projection::blocking(|| {
+        let pending = crate::application::read_projection::blocking(|| {
             self.gateway.exclusive_blocking(move |inbox| {
                 let mut permissions = lock(&runner.permissions);
                 let owner = crate::permission::permission_owner(&runner.principal);
@@ -580,7 +580,7 @@ impl PermissionToolRunner {
                     )
                     .map_err(|error| error.to_string())?
                     .map_err(|error| permission_start_failure(error, runner.policy.preset))?;
-                crate::dogfood::input_events::publish_id(
+                crate::application::input_events::publish_id(
                     inbox,
                     &runner.hub,
                     &runner.session,
@@ -608,7 +608,7 @@ impl PermissionToolRunner {
             guard.wait = Some(
                 decision_wait::DecisionWait::begin(
                     &self.decision_waits,
-                    crate::dogfood::human_input::Kind::Permission,
+                    crate::human_input::Kind::Permission,
                 )
                 .map_err(|error| error.to_string())?
                 .with_feedback(self.state_feedback.clone()),
@@ -652,7 +652,7 @@ impl PendingDecision {
         let authority = Arc::clone(&self.authority);
         let hub = Arc::clone(&self.hub);
         let now = self.clock.now().as_millis();
-        let cancelled = crate::dogfood::read_projection::blocking(|| {
+        let cancelled = crate::application::read_projection::blocking(|| {
             self.gateway.exclusive_blocking(move |inbox| {
                 let owner = crate::permission::permission_owner(&principal);
                 let committed = lock(&permissions)
@@ -668,7 +668,7 @@ impl PendingDecision {
                     .map_err(|error| error.to_string())?;
                 if let Some(committed) = committed {
                     authority.cancel(committed);
-                    crate::dogfood::input_events::publish_id(inbox, &hub, &session, &event);
+                    crate::application::input_events::publish_id(inbox, &hub, &session, &event);
                     return Ok(true);
                 }
                 Ok::<_, String>(false)

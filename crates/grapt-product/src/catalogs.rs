@@ -9,11 +9,11 @@ use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 use yaml_rust2::Yaml;
 
+use crate::application::support::{decode, invalid};
+use crate::application::CatalogProjection;
 use crate::catalog_config::{config_json, CatalogEnvironment, CatalogSources};
 use crate::catalog_markdown;
-use crate::dogfood::legacy_names::{LEGACY_SKILL_AUTOINVOKE, LEGACY_SKILL_SLASH};
-use crate::dogfood::support::{decode, invalid};
-use crate::dogfood::CatalogProjection;
+use crate::legacy_names::{LEGACY_SKILL_AUTOINVOKE, LEGACY_SKILL_SLASH};
 use crate::locations;
 use crate::plugins::claude::CatalogError;
 

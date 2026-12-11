@@ -1,7 +1,7 @@
 //! Drive the interrupted turns startup recovery queued, and admit each one's
 //! synthetic resume prompt once nothing newer has superseded it.
 use super::*;
-use crate::dogfood::read_projection;
+use crate::application::read_projection;
 use grapt_api::SealedPrincipal;
 use grapt_store::{gateway::GatewayError, EventStore};
 
@@ -25,7 +25,7 @@ pub(crate) enum AutoResumeAdmission {
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum AutoResumeAdmissionError {
     #[error("{0}")]
-    Writer(#[from] crate::dogfood::writer_refusal::WriterRefusal),
+    Writer(#[from] crate::writer_refusal::WriterRefusal),
     #[error("session agent identity is invalid")]
     AgentIdentity,
     #[error("{0}")]

@@ -8,11 +8,8 @@ use grapt_api::wire::{ApplicationFuture, SessionLookupApplicationError};
 use grapt_types::SessionId;
 use serde_json::json;
 
-use crate::dogfood::{
-    context,
-    wire_dto::{decode, invalid},
-    ServerApplication,
-};
+use crate::application::{context, ServerApplication};
+use crate::wire_dto::{decode, invalid};
 use crate::{locations, sandbox_worktree_notices::SandboxWorktreeNotices, tools};
 
 pub(crate) const WARNING: &str = "Windows sandbox Git worktree config warning: extensions.worktreeConfig=true needs a config.worktree file, but it is missing. The sandbox will not create it and Git may fail with Permission denied. Create an empty config.worktree outside the sandbox yourself (find its path with git rev-parse --git-path config.worktree), or preview /sandbox worktree-config and explicitly consent with /sandbox worktree-config create confirm. The deny policy is unchanged.";

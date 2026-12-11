@@ -73,13 +73,6 @@
     "crates/grapt-plugin/src/supervisor/process.rs": {
       "dead_code": 3
     },
-    "crates/grapt-product/src/dogfood/assembly.rs": {
-      "clippy::too_many_arguments": 2,
-      "missing_debug_implementations": 1
-    },
-    "crates/grapt-product/src/dogfood_composition.rs": {
-      "clippy::too_many_arguments": 2
-    },
     "crates/grapt-provider/src/authority.rs": {
       "missing_debug_implementations": 1
     },

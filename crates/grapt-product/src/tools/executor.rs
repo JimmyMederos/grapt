@@ -72,7 +72,7 @@ struct Dispatch {
     mcp: Arc<crate::mcp::McpRegistry>,
     plugins: Arc<crate::plugin_runtime::PluginRuntime>,
     plugin_generation: Option<Arc<grapt_plugin::PluginGeneration>>,
-    session_capabilities: Arc<Mutex<crate::dogfood::session_capabilities::SessionCapabilities>>,
+    session_capabilities: Arc<Mutex<crate::application::session_capabilities::SessionCapabilities>>,
     location: String,
     forms: crate::mcp::elicitation::FormProducer,
     child: crate::subagent::ChildSeam,

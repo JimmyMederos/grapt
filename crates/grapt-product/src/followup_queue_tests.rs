@@ -255,10 +255,8 @@ fn followup_submission_keeps_the_store_authorization_cause() -> TestResult {
     use std::error::Error;
 
     let fixture = Fixture::new(SubagentMode::Background)?;
-    let principal = crate::dogfood::undo_route::route_capacity_tests::host_principal(
-        &fixture._root.0,
-        &fixture.app,
-    )?;
+    let principal =
+        crate::undo_route::route_capacity_tests::host_principal(&fixture._root.0, &fixture.app)?;
     let foreign = "ses_foreign".parse()?;
     let call = ToolCallId::new("call_foreign_followup").ok_or("call")?;
     let error = crate::followup::submit(

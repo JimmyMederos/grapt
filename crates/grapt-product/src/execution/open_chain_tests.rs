@@ -1,6 +1,6 @@
 //! Already-promoted input must attach to an execution even with no free reader.
 use super::*;
-use crate::dogfood::test_readers::HeldReaders;
+use crate::application::test_readers::HeldReaders;
 
 #[tokio::test]
 async fn reader_saturation_during_open_chain_does_not_skip_the_promoted_input(
@@ -8,11 +8,11 @@ async fn reader_saturation_during_open_chain_does_not_skip_the_promoted_input(
     let root = tempfile::tempdir()?;
     let store =
         grapt_store::EventStore::open(&root.path().join("events.sqlite3"), "chain-pressure")?;
-    let (app, _driver) = crate::dogfood::test_provider::open(
+    let (app, _driver) = crate::application::test_provider::open(
         root.path(),
         store,
         &crate::production::tests::projection_target()?,
-        crate::dogfood::event_hub()?,
+        crate::application::event_hub()?,
         crate::plugin_runtime::PluginRuntime::empty(),
     )?;
     let seed = grapt_session::SessionSeed::new(

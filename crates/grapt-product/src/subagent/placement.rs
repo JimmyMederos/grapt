@@ -9,7 +9,7 @@ use super::ServerApplication;
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum PlacementError {
     #[error("{0}")]
-    Record(#[from] crate::dogfood::read_projection::WriterSessionRecordError),
+    Record(#[from] crate::application::read_projection::WriterSessionRecordError),
     #[error("cannot create child worktree directory: {0}")]
     CreateDirectory(#[source] std::io::Error),
     #[error("cannot inspect child worktree directory: {0}")]

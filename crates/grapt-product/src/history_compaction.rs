@@ -8,7 +8,7 @@
 //! agrees with the live notice. The durable identity the descriptor joins
 //! (compaction, context window, epoch and trigger) is carried in `metadata`.
 
-use crate::dogfood::application_read::ReadInbox;
+use crate::application::application_read::ReadInbox;
 use grapt_api::wire::SessionMessageCompactionCompletedDto;
 use grapt_types::{CaptureDisposition, CompactionSummary, CompactionTrigger, SessionId};
 use serde_json::json;
@@ -37,7 +37,7 @@ pub(super) struct CommittedCompaction {
 
 /// One selected descriptor, independent of the number of prior compactions.
 pub(super) fn compaction_at(
-    application: &crate::dogfood::application_read::ApplicationRead<'_, '_>,
+    application: &crate::application::application_read::ApplicationRead<'_, '_>,
     session: &SessionId,
     sequence: u64,
 ) -> Result<Option<CommittedCompaction>, String> {
@@ -106,7 +106,7 @@ pub(super) fn compaction_at(
 
 /// One committed compaction as its public `compaction` row.
 pub(super) fn compaction_json(
-    application: &crate::dogfood::application_read::ApplicationRead<'_, '_>,
+    application: &crate::application::application_read::ApplicationRead<'_, '_>,
     session: &SessionId,
     committed: &CommittedCompaction,
     recent: &std::collections::HashMap<String, ReportedCompaction>,
@@ -180,7 +180,7 @@ pub(super) fn compaction_json(
     // serialization. Emit the row text in frozen field order:
     // the public decoder is tag-first, and a bare Value would
     // sort its keys and lose the tag.
-    let _message: SessionMessageCompactionCompletedDto = crate::dogfood::decode(row.clone())?;
+    let _message: SessionMessageCompactionCompletedDto = crate::application::decode(row.clone())?;
     let id = serde_json::to_string(&row["id"]).map_err(|error| error.to_string())?;
     let metadata = serde_json::to_string(&row["metadata"]).map_err(|error| error.to_string())?;
     let summary = serde_json::to_string(&row["summary"]).map_err(|error| error.to_string())?;
@@ -219,7 +219,7 @@ impl PageRecent {
 
     pub(super) fn through(
         &mut self,
-        application: &crate::dogfood::application_read::ApplicationRead<'_, '_>,
+        application: &crate::application::application_read::ApplicationRead<'_, '_>,
         session: &SessionId,
         through: u64,
     ) -> Result<&std::collections::HashMap<String, ReportedCompaction>, String> {

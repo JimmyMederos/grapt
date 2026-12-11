@@ -60,7 +60,7 @@ async fn allocation_resumes_after_both_terminal_versions() -> Result<(), Box<dyn
                 &mut [],
             )?;
             notices.discard();
-            let fixture = crate::dogfood::test_gateway::TestGateway::start(store)?;
+            let fixture = crate::application::test_gateway::TestGateway::start(store)?;
             assert_eq!(
                 next_step(&fixture.gateway(), &session).await?,
                 StepNumber::new(8).ok_or("Step8")?,

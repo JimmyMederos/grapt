@@ -1,5 +1,5 @@
 use super::*;
-use crate::dogfood::support::decode;
+use crate::application::support::decode;
 use grapt_session::SessionSeed;
 use grapt_types::*;
 use serde_json::json;
@@ -55,11 +55,11 @@ async fn check(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
     // A marker is sufficient for the filesystem boundary; Git cannot resolve
     // this deliberately invalid repository. The Session remains authoritative.
     std::fs::write(repo.join(".git"), b"not a usable Git repository")?;
-    let (app, _driver) = crate::dogfood::test_provider::open(
+    let (app, _driver) = crate::application::test_provider::open(
         root,
         grapt_store::EventStore::open_in_memory()?,
         &target()?,
-        crate::dogfood::event_hub()?,
+        crate::application::event_hub()?,
         crate::plugin_runtime::PluginRuntime::empty(),
     )?;
     let project = ProjectId::new("saved-project").ok_or("project")?;

@@ -267,7 +267,7 @@ fn context_trim_row(
         HistoryNoticeError::MissingContextTrimPrefix,
     )?;
     let raw = system_row(json!({
-        "type":"system", "id":id, "time":{"created":notice.position.created_ms}, "text":crate::dogfood::context_trim_notice::LABEL,
+        "type":"system", "id":id, "time":{"created":notice.position.created_ms}, "text":crate::application::context_trim_notice::LABEL,
         "metadata":{"contextTrimmed":true,"executionID":notice.execution.as_str(),"contextEstimate":notice.estimate.metadata(),
             "omittedBeforeSeq":notice.window_floor.map(grapt_types::EventSeq::value)}
     }))?;
@@ -471,10 +471,11 @@ mod tests {
             "time": {"created": 1},
             "text": 7,
         });
-        let legacy =
-            crate::dogfood::decode::<grapt_api::wire::SessionMessageSystemDto>(malformed.clone())
-                .err()
-                .ok_or("legacy decoder accepted a numeric notice body")?;
+        let legacy = crate::application::decode::<grapt_api::wire::SessionMessageSystemDto>(
+            malformed.clone(),
+        )
+        .err()
+        .ok_or("legacy decoder accepted a numeric notice body")?;
         let error = system_row(malformed)
             .err()
             .ok_or("numeric notice body was accepted")?;

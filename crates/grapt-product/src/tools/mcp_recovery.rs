@@ -12,7 +12,7 @@ pub(super) async fn readmit(
     service: Option<&Path>,
     budget: Duration,
 ) -> Result<Duration, crate::mcp::McpCallRefusal> {
-    use crate::dogfood::{connections::McpSnapshot, session_config};
+    use crate::application::{connections::McpSnapshot, session_config};
     use crate::mcp::McpCallRefusal as E;
     let changed = || E::ConnectionReplaced {
         approved: crate::mcp::describe_launch(&route.launch),

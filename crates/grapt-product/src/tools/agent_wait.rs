@@ -3,7 +3,7 @@
 // Modified by Grapt: durable result checks and bounded advisory activity.
 
 use super::*;
-use crate::dogfood::writer_observation::{
+use crate::application::writer_observation::{
     Observation, ObservationLimit, Stop, WriterObservationError,
 };
 

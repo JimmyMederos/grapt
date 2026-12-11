@@ -113,7 +113,7 @@ pub(crate) struct Definition {
 impl Definition {
     fn validate(&self) -> Result<(), String> {
         if !valid_name(&self.name)
-            || crate::dogfood::selection::composed_agent_ids().any(|id| id == self.name)
+            || crate::application::selection::composed_agent_ids().any(|id| id == self.name)
         {
             return Err("agent name must use a bounded role name or plugin:role and must not replace a composed identity".into());
         }
@@ -411,7 +411,7 @@ impl Catalog {
     }
 
     pub fn selected(&self, name: &str) -> Result<Option<&Definition>, String> {
-        if crate::dogfood::selection::composed_agent_ids().any(|id| id == name) {
+        if crate::application::selection::composed_agent_ids().any(|id| id == name) {
             return Ok(None);
         }
         match self.definitions.get(name) {

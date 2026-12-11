@@ -54,8 +54,8 @@ impl Contested {
 
     fn challenger(
         &self,
-    ) -> Result<crate::dogfood::test_gateway::TestGateway, Box<dyn std::error::Error>> {
-        Ok(crate::dogfood::test_gateway::TestGateway::start(
+    ) -> Result<crate::application::test_gateway::TestGateway, Box<dyn std::error::Error>> {
+        Ok(crate::application::test_gateway::TestGateway::start(
             grapt_store::EventStore::open(&self.path, "challenger")?,
         )?)
     }

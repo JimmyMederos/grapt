@@ -350,7 +350,7 @@ impl Owners<'_> {
         clock: &Arc<SystemClock>,
         hub: &Arc<DogfoodEventHub>,
         gateway: &InboxGateway,
-        session_capabilities: &Mutex<crate::dogfood::session_capabilities::SessionCapabilities>,
+        session_capabilities: &Mutex<crate::application::session_capabilities::SessionCapabilities>,
     ) -> Arc<crate::continuity_attention::ContinuityAttention> {
         let continuity = crate::continuity_attention::ContinuityAttention::new(
             Arc::clone(ids) as Arc<dyn grapt_types::IdAuthority + Send + Sync>,
@@ -361,7 +361,7 @@ impl Owners<'_> {
             custody.attention = Some(Arc::clone(&continuity));
         }
         if !self.ephemeral {
-            crate::dogfood::session_capability_store::seed_rebind(
+            crate::session_capability_store::seed_rebind(
                 &continuity,
                 gateway,
                 session_capabilities,
@@ -449,7 +449,7 @@ impl Owners<'_> {
     fn artifacts(self) -> Result<FilesystemArtifactStore, ExecutionRefusal> {
         if self.ephemeral {
             Ok(FilesystemArtifactStore::in_memory(
-                crate::dogfood::PRODUCTION_ARTIFACT_KEY.to_vec(),
+                crate::application::PRODUCTION_ARTIFACT_KEY.to_vec(),
                 Box::new(SystemClock),
             ))
         } else {

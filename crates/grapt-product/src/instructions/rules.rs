@@ -41,7 +41,7 @@ impl Discovery {
             return;
         }
         // The repository's project directory: `.grapt`, else a legacy one.
-        let rules = crate::dogfood::legacy_names::project_directory(directory).join("rules");
+        let rules = crate::legacy_names::project_directory(directory).join("rules");
         let paths = match self.paths(&rules) {
             Ok(paths) => paths,
             Err(error) => {

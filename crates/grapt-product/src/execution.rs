@@ -33,8 +33,8 @@ use grapt_types::{DeterministicAuthorities, ToolCallId, ToolTerminalOutcome};
 use super::execution_types::ExecutionRefusal;
 use super::production::ProductPlan;
 use super::usage::costed_usage_dto;
+use crate::application::context_trim_notice::TrimFeedback;
 use crate::continuation::DurableContinuation;
-use crate::dogfood::context_trim_notice::TrimFeedback;
 use crate::providers::generation::PlatformTargets;
 use crate::providers::limits::ProductionProviderLimits;
 use crate::tools::{PermissionToolRunner, ToolRunnerContext, ToolRunnerServices};
@@ -197,7 +197,7 @@ struct LiveLocation {
     /// connection the catalog was read from rather than a second copy of it.
     mcp: Arc<crate::mcp::McpRegistry>,
     plugins: Arc<crate::plugin_runtime::PluginRuntime>,
-    session_capabilities: Arc<Mutex<crate::dogfood::session_capabilities::SessionCapabilities>>,
+    session_capabilities: Arc<Mutex<crate::application::session_capabilities::SessionCapabilities>>,
     /// The route the subagent tool uses to run its child through the one
     /// execution owner.
     child_seam: super::subagent::ChildSeam,
@@ -290,7 +290,7 @@ pub struct LiveExecutor {
 mod published_snapshot_tests;
 
 pub(crate) struct LiveDependencies {
-    pub(crate) catalog: Arc<crate::dogfood::CatalogProjection>,
+    pub(crate) catalog: Arc<crate::application::CatalogProjection>,
     pub(crate) wake_slots: Arc<WakeSlots>,
     pub(crate) gateway: InboxGateway,
     pub(crate) status: Arc<super::session_status::SessionStatusEmitter>,
@@ -302,7 +302,7 @@ pub(crate) struct LiveDependencies {
     pub(crate) mcp: Arc<crate::mcp::McpRegistry>,
     pub(crate) plugins: Arc<crate::plugin_runtime::PluginRuntime>,
     pub(crate) session_capabilities:
-        Arc<Mutex<crate::dogfood::session_capabilities::SessionCapabilities>>,
+        Arc<Mutex<crate::application::session_capabilities::SessionCapabilities>>,
     /// The late-bound route back to the application, for the subagent tool.
     pub(crate) child_seam: super::subagent::ChildSeam,
 }

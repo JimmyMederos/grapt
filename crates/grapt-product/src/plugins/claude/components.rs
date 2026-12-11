@@ -1,7 +1,7 @@
 //! Interpret only the accepted prompt capability set from captured package bytes.
 use super::*;
 use crate::catalog_markdown;
-use crate::dogfood::legacy_names::{LEGACY_SKILL_AUTOINVOKE, LEGACY_SKILL_SLASH};
+use crate::legacy_names::{LEGACY_SKILL_AUTOINVOKE, LEGACY_SKILL_SLASH};
 use grapt_plugin::claude::CommandSource;
 use serde_json::json;
 use yaml_rust2::Yaml;

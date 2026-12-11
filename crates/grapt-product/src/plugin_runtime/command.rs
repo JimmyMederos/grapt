@@ -15,7 +15,7 @@ const MAX_SHELL_EXPANSIONS: usize = 16;
 impl ProductPluginHost {
     pub(crate) fn session_command(
         &self,
-        application: &Arc<crate::dogfood::ServerApplication>,
+        application: &Arc<crate::application::ServerApplication>,
         authorized: &Authorized<'_>,
         payload: &Value,
     ) -> Result<Value, CommandError> {
@@ -72,13 +72,13 @@ impl ProductPluginHost {
             });
             if let Some(agent) = selected_agent {
                 let request = serde_json::from_value(json!({"agent":agent}))?;
-                crate::dogfood::selection::agent(&application, session.clone(), request)
+                crate::application::selection::agent(&application, session.clone(), request)
                     .map_err(CommandError::Selection)?;
             }
             let selected_model = definition.model.or_else(|| payload.get("model").cloned());
             if let Some(model) = selected_model {
                 let request = serde_json::from_value(json!({"model":model}))?;
-                crate::dogfood::selection::model(&application, session.clone(), request)
+                crate::application::selection::model(&application, session.clone(), request)
                     .map_err(CommandError::Selection)?;
             }
             let mut request = json!({
@@ -228,7 +228,7 @@ fn expand_arguments(segments: Vec<Segment>, input: &str) -> Vec<Segment> {
 }
 
 async fn evaluate_shell(
-    application: &crate::dogfood::ServerApplication,
+    application: &crate::application::ServerApplication,
     session: grapt_types::SessionId,
     message: grapt_types::MessageId,
     principal: grapt_api::SealedPrincipal,
@@ -305,7 +305,7 @@ pub(crate) enum CommandError {
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ShellError {
     #[error("{0}")]
-    Writer(#[from] crate::dogfood::writer_refusal::WriterRefusal),
+    Writer(#[from] crate::writer_refusal::WriterRefusal),
     #[error("{0}")]
     Interpolation(#[source] crate::execution_port::ExecutionPortError),
     #[error("session agent identity is invalid")]

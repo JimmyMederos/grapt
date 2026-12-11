@@ -1,6 +1,6 @@
 use super::*;
+use crate::application::test_gateway::TestGateway;
 use crate::commit_fault;
-use crate::dogfood::test_gateway::TestGateway;
 use grapt_store::event::session_terminal::TerminalFact;
 use grapt_store::event::session_terminal::TerminalState;
 use grapt_types::DeterministicAuthorities;
@@ -173,7 +173,7 @@ fn fail_after(
     inbox: &InboxGateway,
     allowed: usize,
 ) -> Result<commit_fault::CommitFault, Box<dyn std::error::Error>> {
-    Ok(crate::dogfood::read_projection::blocking(|| {
+    Ok(crate::application::read_projection::blocking(|| {
         inbox.exclusive_blocking(move |inbox| {
             commit_fault::CommitFault::install(
                 inbox.store_mut(),

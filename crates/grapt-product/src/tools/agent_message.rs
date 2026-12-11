@@ -190,11 +190,11 @@ mod tests {
         let path = root.path().join("mail.sqlite3");
         let store = EventStore::open(&path, "mail-fixture")?;
         let mut competitor = EventStore::open_as(&path, "mail-fixture", store.owner())?;
-        let (app, _driver) = crate::dogfood::test_provider::open(
+        let (app, _driver) = crate::application::test_provider::open(
             root.path(),
             store,
             &crate::production::tests::projection_target()?,
-            crate::dogfood::event_hub()?,
+            crate::application::event_hub()?,
             crate::plugin_runtime::PluginRuntime::empty(),
         )?;
         let session = app.create_session_record(&grapt_session::SessionSeed::new(
@@ -256,7 +256,7 @@ mod tests {
     }
 
     fn seed_send_manifest(
-        app: &crate::dogfood::ServerApplication,
+        app: &crate::application::ServerApplication,
         session: SessionId,
         call: ToolCallId,
     ) -> Result<Arc<WriteAdmission>, Box<dyn std::error::Error>> {

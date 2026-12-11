@@ -3,12 +3,12 @@ use super::{
     ApplicationFuture, Edit, InvalidRequestErrorDto, ProjectCurrentLocationQueryDto,
     ServerApplication,
 };
-use crate::catalog_config::CatalogSources;
-use crate::dogfood::{
+use crate::application::{
     connections::{project_approval::ProjectServer, McpSnapshot},
     session_catalog,
     support::invalid,
 };
+use crate::catalog_config::CatalogSources;
 use grapt_api::wire::{BoundedString, McpApprovalPreviewDto};
 use grapt_types::Secret;
 

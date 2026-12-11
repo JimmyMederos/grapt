@@ -179,7 +179,7 @@
       "rust": "`grapt mcp add/remove <name> --service <profile>` persists declarations in user configuration through the authenticated product",
       "reason": "an explicit service owns the user configuration; stdio commands follow --, --env and --url are supported, and --global and --header are refused as unknown options",
       "evidence": [
-        "test:crates/grapt-product/tests/dogfood_headless/mcp_configuration.rs::mcp_user_configuration_edits_preserve_comments_and_refuse_invalid_or_busy_inputs"
+        "test:crates/grapt-product/tests/headless/mcp_configuration.rs::mcp_user_configuration_edits_preserve_comments_and_refuse_invalid_or_busy_inputs"
       ]
     },
     {
@@ -323,7 +323,7 @@
       "rust": "`grapt service status --service <root>`: the URL on one line, or `stopped`, exit 0",
       "evidence": [
         "test:crates/grapt-cli/tests/public_seams/compatibility/status.rs::service_status_prints_stopped_when_no_service_is_registered",
-        "test:crates/grapt-product/tests/dogfood_headless/cli_compatibility.rs::the_typescript_run_service_and_resume_forms_work_against_the_real_product"
+        "test:crates/grapt-product/tests/headless/cli_compatibility.rs::the_typescript_run_service_and_resume_forms_work_against_the_real_product"
       ],
       "reason": "the service root is explicit (--service) rather than read from global configuration"
     },
@@ -336,7 +336,7 @@
       "typescript": "`opencode service start`: ensure the service and print its URL (handlers/service/start.ts)",
       "rust": "`grapt service start --service <root> --product <binary>` prints the started service's URL; `grapt launch` is the same start rendered `launched <url>`. Both, and `--embedded`, spawn the product as `serve --service <root> --port 0`, the only form it serves (before this campaign they omitted `--port 0` and none could start the real product). On Windows the service owner is spawned with an explicit handle list, so a caller reading either command through a pipe returns as soon as the service is up",
       "evidence": [
-        "test:crates/grapt-product/tests/dogfood_headless/cli_compatibility.rs::the_typescript_run_service_and_resume_forms_work_against_the_real_product",
+        "test:crates/grapt-product/tests/headless/cli_compatibility.rs::the_typescript_run_service_and_resume_forms_work_against_the_real_product",
         "receipt:docs/cli-compatibility/receipts/windows/ccm-w4-product-listed-20260925T103424Z.json",
         "receipt:docs/cli-compatibility/receipts/windows/ccm-w5-ccm111-mutant-20260925T103445Z.json",
         "receipt:docs/cli-compatibility/receipts/windows/ccm-w6-product-b320feea-20260925T110303Z.json",
@@ -403,7 +403,7 @@
       "rust": "`grapt run [<connection>] <message...> [-- more]`, with the same joining; --prompt and --stdin remain",
       "evidence": [
         "test:crates/grapt-cli/tests/public_seams/compatibility.rs::run_takes_the_typescript_message_words_and_defaults_to_a_new_session",
-        "test:crates/grapt-product/tests/dogfood_headless/cli_compatibility.rs::the_typescript_run_service_and_resume_forms_work_against_the_real_product"
+        "test:crates/grapt-product/tests/headless/cli_compatibility.rs::the_typescript_run_service_and_resume_forms_work_against_the_real_product"
       ]
     },
     {
@@ -416,7 +416,7 @@
       "rust": "a run with no selector is `--new`",
       "evidence": [
         "test:crates/grapt-cli/tests/public_seams/compatibility.rs::run_takes_the_typescript_message_words_and_defaults_to_a_new_session",
-        "test:crates/grapt-product/tests/dogfood_headless/cli_compatibility.rs::the_typescript_run_service_and_resume_forms_work_against_the_real_product"
+        "test:crates/grapt-product/tests/headless/cli_compatibility.rs::the_typescript_run_service_and_resume_forms_work_against_the_real_product"
       ]
     },
     {
@@ -432,7 +432,7 @@
         "test:crates/grapt-cli/tests/public_seams/compatibility.rs::run_takes_the_typescript_resume_forms",
         "test:crates/grapt-cli/tests/public_seams/compatibility/resume_fork.rs::an_empty_resume_starts_a_new_session_and_never_forks",
         "test:crates/grapt-cli/tests/public_seams/compatibility/resume_fork.rs::an_empty_project_scoped_resume_starts_its_session_in_that_project",
-        "test:crates/grapt-product/tests/dogfood_headless/cli_compatibility.rs::the_typescript_run_service_and_resume_forms_work_against_the_real_product"
+        "test:crates/grapt-product/tests/headless/cli_compatibility.rs::the_typescript_run_service_and_resume_forms_work_against_the_real_product"
       ]
     },
     {
@@ -446,7 +446,7 @@
       "evidence": [
         "test:crates/grapt-cli/tests/public_seams/compatibility/resume_fork.rs::run_fork_forks_the_selected_session_and_prompts_the_child",
         "test:crates/grapt-cli/tests/public_seams/compatibility/resume_fork.rs::a_refused_fork_is_named_and_prompts_nothing",
-        "test:crates/grapt-product/tests/dogfood_headless/cli_compatibility.rs::run_fork_executes_in_a_child_and_leaves_the_parent_unchanged"
+        "test:crates/grapt-product/tests/headless/cli_compatibility.rs::run_fork_executes_in_a_child_and_leaves_the_parent_unchanged"
       ]
     },
     {
@@ -477,7 +477,7 @@
         "test:crates/grapt-cli/tests/public_seams/compatibility/render.rs::a_text_run_writes_only_its_own_answer_to_stdout",
         "test:crates/grapt-cli/tests/public_seams/compatibility/render.rs::a_text_run_reads_back_past_the_first_page_to_its_own_prompt",
         "test:crates/grapt-cli/tests/public_seams/long_turn.rs::a_long_text_turn_survives_stream_ends_and_renders_past_the_first_page",
-        "test:crates/grapt-product/tests/dogfood_headless/cli_compatibility.rs::the_typescript_run_service_and_resume_forms_work_against_the_real_product",
+        "test:crates/grapt-product/tests/headless/cli_compatibility.rs::the_typescript_run_service_and_resume_forms_work_against_the_real_product",
         "receipt:docs/cli-compatibility/receipts/windows/ccm-w1-seams-20260925T102427Z.json"
       ]
     },
@@ -564,7 +564,7 @@
       "rust": "refused by name; a private server is `--embedded --service <root> --product <binary>`, a server URL is `--remote` or `--service`",
       "evidence": [
         "test:crates/grapt-cli/tests/public_seams/compatibility.rs::every_typescript_surface_outside_the_contract_is_refused_by_name",
-        "test:crates/grapt-product/tests/dogfood_headless/cli_compatibility.rs::the_typescript_run_service_and_resume_forms_work_against_the_real_product"
+        "test:crates/grapt-product/tests/headless/cli_compatibility.rs::the_typescript_run_service_and_resume_forms_work_against_the_real_product"
       ],
       "refusal": [
         "--standalone",
@@ -607,8 +607,8 @@
       "typescript": "exit 0: success (index.ts)",
       "rust": "exit 0: success",
       "evidence": [
-        "test:crates/grapt-product/tests/dogfood_headless/cli_compatibility.rs::the_typescript_run_service_and_resume_forms_work_against_the_real_product",
-        "test:crates/grapt-product/tests/dogfood_headless/cli_continuity.rs::a_crashed_session_resumes_through_the_shipped_cli_and_refuses_named_mismatches"
+        "test:crates/grapt-product/tests/headless/cli_compatibility.rs::the_typescript_run_service_and_resume_forms_work_against_the_real_product",
+        "test:crates/grapt-product/tests/headless/cli_continuity.rs::a_crashed_session_resumes_through_the_shipped_cli_and_refuses_named_mismatches"
       ]
     },
     {
@@ -650,7 +650,7 @@
       "rust": "exit 2 usage, 10 discovery, 11 protocol, 12 remote, 71 child, 74 output",
       "evidence": [
         "test:crates/grapt-cli/tests/public_seams/compatibility.rs::the_binary_refuses_a_typescript_command_with_its_reason_and_exit_usage",
-        "test:crates/grapt-product/tests/dogfood_headless/cli_continuity.rs::a_crashed_session_resumes_through_the_shipped_cli_and_refuses_named_mismatches"
+        "test:crates/grapt-product/tests/headless/cli_continuity.rs::a_crashed_session_resumes_through_the_shipped_cli_and_refuses_named_mismatches"
       ],
       "reason": "a script can tell a refusal from a lost server from a broken pipe"
     },
@@ -689,7 +689,7 @@
       "typescript": "each rendered line ends with the platform EOL, `\\r\\n` on Windows (run/noninteractive.ts writeText: text + EOL)",
       "rust": "each line ends with `\\n` on every platform",
       "evidence": [
-        "test:crates/grapt-product/tests/dogfood_headless/cli_compatibility.rs::the_typescript_run_service_and_resume_forms_work_against_the_real_product",
+        "test:crates/grapt-product/tests/headless/cli_compatibility.rs::the_typescript_run_service_and_resume_forms_work_against_the_real_product",
         "receipt:docs/cli-compatibility/receipts/windows/ccm-w3-product-20260925T102803Z.json"
       ],
       "reason": "one byte-identical rendering across platforms; a Windows consumer reads `\\n` lines in PowerShell and cmd alike"

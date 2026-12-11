@@ -19,8 +19,8 @@ use grapt_types::{DeliveryMode, MessageId, SessionId};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-use crate::dogfood::synthetic_input::{Synthetic, SyntheticAdmission, SyntheticRefusal};
-use crate::dogfood::ServerApplication;
+use crate::application::synthetic_input::{Synthetic, SyntheticAdmission, SyntheticRefusal};
+use crate::application::ServerApplication;
 
 use super::mail::Notice;
 

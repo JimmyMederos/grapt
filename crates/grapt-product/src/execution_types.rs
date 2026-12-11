@@ -163,7 +163,7 @@ pub(crate) struct StatusInputs {
     pub retry: Option<grapt_api::wire::SessionStatusInfo>,
     pub phase: Option<grapt_api::wire::SessionStatusPhase>,
     pub available: bool,
-    pub human_input: Option<crate::dogfood::human_input::Kind>,
+    pub human_input: Option<crate::human_input::Kind>,
     pub preparing: bool,
     pub cancelled: bool,
     pub shutdown: Option<StopReason>,

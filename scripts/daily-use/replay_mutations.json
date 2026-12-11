@@ -127,7 +127,7 @@
     {
       "id": "DUB-OU07",
       "tree": "rust",
-      "source": "crates/grapt-product/src/dogfood/mod.rs",
+      "source": "crates/grapt-product/src/application/mod.rs",
       "edits": [
         {
           "anchor": "usage::observed_usage_dto(&message.usage)",
@@ -142,7 +142,7 @@
         "--features",
         "loopback-provider-testkit",
         "--test",
-        "dogfood_headless",
+        "headless",
         "selected_secondary_account_crosses_production_composition_and_restart",
         "--no-fail-fast",
         "-j",
@@ -169,7 +169,7 @@
         "--features",
         "loopback-provider-testkit",
         "--test",
-        "dogfood_headless",
+        "headless",
         "selected_secondary_account_crosses_production_composition_and_restart",
         "--no-fail-fast",
         "-j",
@@ -515,7 +515,7 @@
     {
       "id": "DUB-MS04",
       "tree": "rust",
-      "source": "crates/grapt-product/src/dogfood/selection.rs",
+      "source": "crates/grapt-product/src/application/selection.rs",
       "edits": [
         {
           "anchor": "    let seq = select_model_committed(\n        held.store_mut(),\n        &authorities,\n        &session,\n        &model,\n        &mut [&mut SessionListProjector],\n    )\n    .map_err(|error| failure(error, &session))?;\n    if let Some(seq) = seq {\n        input_events::publish(&held, &application.hub, &session, seq);\n    }\n",
@@ -530,7 +530,7 @@
         "--features",
         "loopback-provider-testkit",
         "--test",
-        "dogfood_headless",
+        "headless",
         "selected_secondary_account_crosses_production_composition_and_restart",
         "--no-fail-fast",
         "-j",
@@ -561,7 +561,7 @@
         "2"
       ],
       "cwd": ".",
-      "failure_pattern": "test\\ dogfood::committed_projection_tests::selection_projection_uses_committed_identity_and_noop_has_no_cursor\\ \\.\\.\\.\\ FAILED"
+      "failure_pattern": "test\\ application::committed_projection_tests::selection_projection_uses_committed_identity_and_noop_has_no_cursor\\ \\.\\.\\.\\ FAILED"
     },
     {
       "id": "DUB-PG01",

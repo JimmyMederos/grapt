@@ -9,11 +9,11 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 async fn an_aborted_driver_cannot_join_before_its_recovery_write_lands() -> TestResult {
     let root = tempfile::tempdir()?;
     let store = grapt_store::EventStore::open(&root.path().join("resume.sqlite3"), "resume")?;
-    let (app, _driver) = crate::dogfood::test_provider::open(
+    let (app, _driver) = crate::application::test_provider::open(
         root.path(),
         store,
         &crate::production::tests::projection_target()?,
-        crate::dogfood::event_hub()?,
+        crate::application::event_hub()?,
         crate::plugin_runtime::PluginRuntime::empty(),
     )?;
     let session = app.create_session_record(&grapt_session::SessionSeed::new(
@@ -71,11 +71,11 @@ impl grapt_store::commit_executor::CommitExecutor for PanicAfterCommit {
 async fn an_admission_whose_answer_is_lost_stays_unconfirmed() -> TestResult {
     let root = tempfile::tempdir()?;
     let store = grapt_store::EventStore::open(&root.path().join("lost.sqlite3"), "lost")?;
-    let (app, _driver) = crate::dogfood::test_provider::open(
+    let (app, _driver) = crate::application::test_provider::open(
         root.path(),
         store,
         &crate::production::tests::projection_target()?,
-        crate::dogfood::event_hub()?,
+        crate::application::event_hub()?,
         crate::plugin_runtime::PluginRuntime::empty(),
     )?;
     let session = app.create_session_record(&grapt_session::SessionSeed::new(
@@ -83,8 +83,7 @@ async fn an_admission_whose_answer_is_lost_stays_unconfirmed() -> TestResult {
         root.path().to_str().ok_or("workspace path")?.to_owned(),
         "lost admission fixture",
     )?)?;
-    let principal =
-        crate::dogfood::undo_route::route_capacity_tests::host_principal(root.path(), &app)?;
+    let principal = crate::undo_route::route_capacity_tests::host_principal(root.path(), &app)?;
     app.ensure_session_writer(&session)?;
     app.inbox_gateway().exclusive_blocking(|inbox| {
         inbox
@@ -122,11 +121,11 @@ async fn the_writer_preserves_sqlite_resume_scan_and_claim_errors() -> TestResul
 
     let root = tempfile::tempdir()?;
     let store = EventStore::open(&root.path().join("malformed-resume.sqlite3"), "resume")?;
-    let (app, _driver) = crate::dogfood::test_provider::open(
+    let (app, _driver) = crate::application::test_provider::open(
         root.path(),
         store,
         &crate::production::tests::projection_target()?,
-        crate::dogfood::event_hub()?,
+        crate::application::event_hub()?,
         crate::plugin_runtime::PluginRuntime::empty(),
     )?;
     app.inbox_gateway().exclusive_blocking(|inbox| {

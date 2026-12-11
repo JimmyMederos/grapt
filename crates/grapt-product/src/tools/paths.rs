@@ -6,7 +6,7 @@ use grapt_types::{
 };
 
 use super::path_text;
-use crate::dogfood::legacy_names::{is_project_directory, PROJECT_DIRECTORIES};
+use crate::legacy_names::{is_project_directory, PROJECT_DIRECTORIES};
 
 pub(super) fn filesystem_capability(
     class: EffectClass,

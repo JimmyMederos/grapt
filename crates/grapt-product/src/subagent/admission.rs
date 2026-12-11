@@ -197,7 +197,7 @@ pub(crate) fn admit_with_options(
             .map_err(ChildAdmissionError::PermissionCeiling)?;
             let model_seq = select_child_model(inbox, &authorities, &session, routing.selection)?;
             if let Some(seq) = model_seq {
-                crate::dogfood::input_events::publish(inbox, &app.hub, &session, seq);
+                crate::application::input_events::publish(inbox, &app.hub, &session, seq);
             }
             let (operation, subagent, effective_graph) = mint_admission_ids(&app)?;
             let admission = SubagentAdmission {

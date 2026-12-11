@@ -61,7 +61,7 @@ impl Journal {
             + Send
             + 'static,
     ) -> Result<R, StatusError> {
-        crate::dogfood::read_projection::blocking(|| self.gateway.exclusive_blocking(work))?
+        crate::application::read_projection::blocking(|| self.gateway.exclusive_blocking(work))?
     }
 
     /// Offer `snapshot` only while it is still the store's current status.
@@ -77,7 +77,7 @@ impl Journal {
         let (checked_tx, checked) = std::sync::mpsc::sync_channel(1);
         let (release, released) = std::sync::mpsc::sync_channel::<()>(1);
         let (gateway, session) = (self.gateway.clone(), session.clone());
-        crate::dogfood::read_projection::blocking(|| {
+        crate::application::read_projection::blocking(|| {
             std::thread::scope(|scope| {
                 let holder = scope.spawn(move || {
                     gateway.exclusive_blocking(move |inbox| {

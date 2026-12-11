@@ -1,5 +1,6 @@
 //! Test-owned lifecycle seams at existing boundaries, compiled only under the
-//! `handover-crash-fixture` feature beside `handover::crash_boundary`.
+//! `handover-crash-fixture` feature beside `handover::crash_boundary`, or the
+//! loopback testkit feature.
 //!
 //! A hold blocks at a serve boundary until EOF on the process's own stdin, then
 //! continues down the unchanged path. The pipe is created at spawn and belongs to
@@ -161,4 +162,100 @@ pub(crate) fn catalog_ceiling_spelling<'a>(
         }
     }
     Ok(relative)
+}
+
+/// Testkit-only startup commit observation, independent of journal and
+/// checkpoint state.
+#[cfg(feature = "loopback-provider-testkit")]
+pub(crate) fn observe_startup_commits(
+    root: &std::path::Path,
+    store: &mut grapt_store::EventStore,
+) -> Result<(), String> {
+    let Some(selected) = std::env::var_os("GRAPT_STARTUP_COMMIT_PROFILE") else {
+        return Ok(());
+    };
+    if std::fs::canonicalize(root).map_err(|e| e.to_string())?
+        != std::fs::canonicalize(std::path::Path::new(&selected)).map_err(|e| e.to_string())?
+    {
+        return Ok(());
+    }
+    let label =
+        std::env::var("GRAPT_STARTUP_COMMIT_RUN").map_err(|_| "startup commit run absent")?;
+    if !matches!(label.as_str(), "first" | "restart") {
+        return Err("invalid startup commit run".into());
+    }
+    install_commit_observer(store, &root.join(format!("startup-{label}.commits")))
+}
+
+#[cfg(feature = "loopback-provider-testkit")]
+fn install_commit_observer(
+    store: &mut grapt_store::EventStore,
+    marker: &std::path::Path,
+) -> Result<(), String> {
+    // The contract ends at readiness: work after it, such as the deferred
+    // scan index build, is not startup. A stale receipt would hide every commit.
+    let receipt = marker.with_file_name(crate::ready::READY_RECEIPT_FILE);
+    if receipt.exists() {
+        return Err("startup commit observation began after readiness".into());
+    }
+    use std::io::Write as _;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(marker)
+        .map_err(|e| format!("startup commit observation cannot be created: {e}"))?;
+    let mut count = 0usize;
+    store
+        .commit_hook(Some(move || {
+            if receipt.exists() {
+                return false;
+            }
+            // Fail the fixture's commit instead of losing evidence on exhaustion or I/O failure.
+            if count == 256 {
+                return true;
+            }
+            count += 1;
+            file.write_all(b"C").is_err()
+        }))
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(feature = "loopback-provider-testkit")]
+    use super::*;
+    #[cfg(feature = "loopback-provider-testkit")]
+    use grapt_store::EventStore;
+
+    #[cfg(feature = "loopback-provider-testkit")]
+    #[test]
+    fn a_checkpointed_wal_write_remains_visible_to_the_startup_commit_observer(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!("startup-commit-hook-{}", std::process::id()));
+        std::fs::create_dir(&root)?;
+        let database = root.join("store.sqlite3");
+        let marker = root.join("commits");
+        let mut store = EventStore::open(&database, "startup-commit-observer")?;
+        install_commit_observer(&mut store, &marker)?;
+        assert_eq!(std::fs::read(&marker)?.len(), 0);
+        store.elect_writer(&grapt_store::AggregateId::Session(
+            "ses_startup_commit".parse()?,
+        ))?;
+        store
+            .connection()
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
+        let mut wal = database.as_os_str().to_os_string();
+        wal.push("-wal");
+        assert_eq!(std::fs::metadata(wal)?.len(), 0);
+        let observed = std::fs::read(&marker)?;
+        assert_eq!(observed, b"C");
+        assert_ne!(
+            observed.len(),
+            0,
+            "a checkpointed startup write must fail the zero-commit contract"
+        );
+        drop(store);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
 }

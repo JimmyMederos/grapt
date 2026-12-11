@@ -32,7 +32,7 @@ fn launcher_mcp_config_under_another_repository_stays_blocked_until_relocated() 
             let mut environment = CatalogEnvironment::isolated(&root);
             environment.explicit = Some(path.clone());
             let sources = CatalogSources::read(&project, environment)?;
-            let snapshot = crate::dogfood::connections::McpSnapshot::read(
+            let snapshot = crate::application::connections::McpSnapshot::read(
                 &sources,
                 project.to_str().ok_or("fixture path is not UTF-8")?,
             )?;

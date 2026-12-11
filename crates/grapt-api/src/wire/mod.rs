@@ -154,8 +154,7 @@ pub use permission::*;
 pub use permission_preview::*;
 pub use query::{MAX_QUERY_BYTES, MAX_QUERY_PAIRS};
 pub use routes::{
-    register_dogfood_routes, register_ephemeral_dogfood_routes, DogfoodRouteRegistrationError,
-    DOGFOOD_NON_SSE_ROUTE_COUNT,
+    register_ephemeral_dogfood_routes, DogfoodRouteRegistrationError, DOGFOOD_NON_SSE_ROUTE_COUNT,
 };
 pub use session::*;
 pub use sse::{

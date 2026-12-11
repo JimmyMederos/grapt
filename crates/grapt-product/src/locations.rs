@@ -12,7 +12,7 @@ use grapt_types::{LocationRef, ProjectId};
 use serde_json::{json, Value};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
-use crate::dogfood::provider_catalog::CatalogProjection;
+use crate::application::provider_catalog::CatalogProjection;
 
 mod directory;
 mod program;
@@ -389,7 +389,7 @@ mod tests {
         discover, git, output, remote_identity, repository_root_below, resolve, CatalogProjection,
         ProjectId, MAX_ANCESTORS, MAX_DISCOVERY_BYTES, MAX_PATH_BYTES,
     };
-    use crate::dogfood::wire_dto::{decode, invalid};
+    use crate::wire_dto::{decode, invalid};
     use serde_json::json;
 
     fn catalog_response<T, Q, E>(

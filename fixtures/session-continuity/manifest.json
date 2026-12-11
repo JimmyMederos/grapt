@@ -18,7 +18,7 @@
       "acceptance": "J01",
       "kind": "positive",
       "carrier": {
-        "path": "crates/grapt-product/tests/dogfood_headless/compaction_continuity.rs",
+        "path": "crates/grapt-product/tests/headless/compaction_continuity.rs",
         "test": "successive_compactions_refresh_instructions_and_replay_exactly"
       },
       "claim": "Two successive production compactions with changed AGENTS.md refresh instructions, publish live and history rows with distinct windows and epoch+1, and replay byte-identically after restart."
@@ -38,7 +38,7 @@
       "acceptance": "J01",
       "kind": "counterexample",
       "carrier": {
-        "path": "crates/grapt-product/tests/dogfood_headless/sustained_allowance.rs",
+        "path": "crates/grapt-product/tests/headless/sustained_allowance.rs",
         "test": "swr_c02_no_progress_summary_is_refused_before_publication"
       },
       "claim": "A summary that does not reduce context is refused before publication and the previous descriptor stays in effect."
@@ -48,7 +48,7 @@
       "acceptance": "J02",
       "kind": "positive",
       "carrier": {
-        "path": "crates/grapt-product/tests/dogfood_headless/cli_continuity.rs",
+        "path": "crates/grapt-product/tests/headless/cli_continuity.rs",
         "test": "a_crashed_session_resumes_through_the_shipped_cli_and_refuses_named_mismatches"
       },
       "claim": "The shipped CLI creates and works a Session, the product is killed mid-attempt, and after restart attach --resume and a resumed run preserve identity with exactly one process-loss terminal."
@@ -68,7 +68,7 @@
       "acceptance": "J02",
       "kind": "counterexample",
       "carrier": {
-        "path": "crates/grapt-product/tests/dogfood_headless/cli_continuity.rs",
+        "path": "crates/grapt-product/tests/headless/cli_continuity.rs",
         "test": "a_crashed_session_resumes_through_the_shipped_cli_and_refuses_named_mismatches"
       },
       "claim": "Wrong project, wrong service root, stale cursor, a newer engine migration and a corrupt store each refuse actionably without mutating the store."
@@ -78,7 +78,7 @@
       "acceptance": "J03",
       "kind": "positive",
       "carrier": {
-        "path": "crates/grapt-product/tests/dogfood_headless/subagent_continuity.rs",
+        "path": "crates/grapt-product/tests/headless/subagent_continuity.rs",
         "test": "a_lost_child_settles_once_and_a_successor_child_delivers_to_the_same_parent"
       },
       "claim": "After a child is lost with its runtime, a successor child completes under the new generation and delivers to the same parent with lineage intact."
@@ -88,7 +88,7 @@
       "acceptance": "J03",
       "kind": "counterexample",
       "carrier": {
-        "path": "crates/grapt-product/tests/dogfood_headless/subagent_continuity.rs",
+        "path": "crates/grapt-product/tests/headless/subagent_continuity.rs",
         "test": "a_lost_child_settles_once_and_a_successor_child_delivers_to_the_same_parent"
       },
       "claim": "The lost child settles once as process loss, is never replayed, and its stale Session refuses late prompts so no escaped delivery settles the parent."
@@ -98,7 +98,7 @@
       "acceptance": "J03",
       "kind": "positive",
       "carrier": {
-        "path": "crates/grapt-product/tests/dogfood_headless/subagent_settlement.rs",
+        "path": "crates/grapt-product/tests/headless/subagent_settlement.rs",
         "test": "interrupting_a_parent_cancels_the_child_it_is_waiting_on"
       },
       "claim": "A scoped parent interrupt cancels its running child without recording an answer (landed witness consumed)."
@@ -108,7 +108,7 @@
       "acceptance": "J03",
       "kind": "positive",
       "carrier": {
-        "path": "crates/grapt-product/tests/dogfood_headless/plugin_tool.rs",
+        "path": "crates/grapt-product/tests/headless/plugin_tool.rs",
         "test": "interrupting_a_running_plugin_tool_aborts_it_in_the_bridge_and_settles_durably"
       },
       "claim": "A session interrupt reaches a running plugin tool and settles a cancelled durable terminal (landed witness consumed)."
@@ -138,7 +138,7 @@
       "acceptance": "J04",
       "kind": "positive",
       "carrier": {
-        "path": "crates/grapt-product/tests/dogfood_headless/continuity_journey.rs",
+        "path": "crates/grapt-product/tests/headless/continuity_journey.rs",
         "test": "create_work_compact_crash_resume_and_delegate_through_one_product_root"
       },
       "claim": "One disposable headless product root: CLI create, compaction, a subagent lost with the process, restart, CLI attach --resume and a resumed run whose successor child delivers."

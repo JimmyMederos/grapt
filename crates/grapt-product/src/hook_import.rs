@@ -1,8 +1,8 @@
 //! Explicit hook import keeps the existing hook validator and config publisher.
 //! Source-event filtering applies to imported hooks.
 //! Copyright 2025 OpenAI. Apache-2.0 (licenses/openai-codex/).
+use crate::application::ServerApplication;
 use crate::catalog_config::{CatalogDocument, CatalogEnvironment};
-use crate::dogfood::ServerApplication;
 use crate::{hooks::HookSettings, mcp::config::file};
 use grapt_api::wire::{
     ApplicationFuture, HookImportRequestDto, HookImportResponseDto, InvalidRequestErrorDto,
@@ -17,18 +17,18 @@ pub(crate) fn request(
     request: HookImportRequestDto,
 ) -> ApplicationFuture<HookImportResponseDto, InvalidRequestErrorDto> {
     Box::pin(async move {
-        let selection = crate::dogfood::session_catalog::select(&application, &query)
+        let selection = crate::application::session_catalog::select(&application, &query)
             .await
-            .map_err(crate::dogfood::support::invalid)?;
+            .map_err(crate::application::support::invalid)?;
         let hooks: Map<String, Value> =
             serde_json::from_str(request.hooks.as_str()).map_err(|_| {
-                crate::dogfood::support::invalid("import hooks must be a JSON event object")
+                crate::application::support::invalid("import hooks must be a JSON event object")
             })?;
         let mut existing = BTreeSet::new();
         for document in &selection.sources.documents {
             if let Some(events) = document.value.get("hooks") {
                 for (name, _) in events.value().as_object().ok_or_else(|| {
-                    crate::dogfood::support::invalid("existing hooks must be an object")
+                    crate::application::support::invalid("existing hooks must be an object")
                 })? {
                     existing.insert(name.value().as_str().to_owned());
                 }
@@ -36,16 +36,16 @@ pub(crate) fn request(
         }
         for event in hooks.keys() {
             crate::hooks::Event::parse(event).map_err(|_| {
-                crate::dogfood::support::invalid("source contains an unsupported hook event")
+                crate::application::support::invalid("source contains an unsupported hook event")
             })?;
         }
         let environment =
             CatalogEnvironment::read(Path::new(&application.catalog_snapshot().directory))
-                .map_err(crate::dogfood::support::invalid)?;
+                .map_err(crate::application::support::invalid)?;
         selection
             .validate_current(&application)
             .await
-            .map_err(crate::dogfood::support::invalid)?;
+            .map_err(crate::application::support::invalid)?;
         let location = selection.location.directory;
         tokio::task::spawn_blocking(move || {
             check_origin(&environment, &location)?;
@@ -54,7 +54,7 @@ pub(crate) fn request(
             validate(
                 &serde_json::to_vec(&serde_json::json!({"hooks":additions}))
                     .map_err(|_| "cannot encode hooks")?,
-                &crate::dogfood::legacy_names::config_jsonc(&environment.config),
+                &crate::legacy_names::config_jsonc(&environment.config),
                 &environment,
             )?;
             if !request.apply {
@@ -69,8 +69,8 @@ pub(crate) fn request(
             })
         })
         .await
-        .map_err(|_| crate::dogfood::support::invalid("hook import writer could not finish"))?
-        .map_err(crate::dogfood::support::invalid)
+        .map_err(|_| crate::application::support::invalid("hook import writer could not finish"))?
+        .map_err(crate::application::support::invalid)
     })
 }
 
@@ -93,7 +93,7 @@ fn partition(
 pub(crate) fn check_origin(environment: &CatalogEnvironment, location: &str) -> Result<(), String> {
     if environment.config.components().any(|part| {
         let part = part.as_os_str().to_string_lossy();
-        crate::dogfood::legacy_names::PROJECT_DIRECTORIES
+        crate::legacy_names::PROJECT_DIRECTORIES
             .iter()
             .any(|name| part.eq_ignore_ascii_case(name))
     }) {

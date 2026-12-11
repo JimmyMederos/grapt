@@ -1,5 +1,5 @@
 use super::*;
-use crate::dogfood::ServerApplication;
+use crate::application::ServerApplication;
 use crate::prompt_driver::PromptDriver;
 use grapt_session::SessionSeed;
 use grapt_types::{
@@ -103,11 +103,11 @@ fn a_parent(
 }
 
 fn open_fixture(root: &std::path::Path) -> TestResult<(Arc<ServerApplication>, PromptDriver)> {
-    Ok(crate::dogfood::test_provider::open(
+    Ok(crate::application::test_provider::open(
         root,
         grapt_store::EventStore::open_in_memory()?,
         &target()?,
-        crate::dogfood::event_hub()?,
+        crate::application::event_hub()?,
         crate::plugin_runtime::PluginRuntime::empty(),
     )?)
 }

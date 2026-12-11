@@ -1,7 +1,7 @@
 //! Native operator content reads use the same Session selection as MCP controls.
+use crate::application::{session_catalog, ServerApplication};
 use crate::connections;
-use crate::dogfood::wire_dto::{decode, invalid};
-use crate::dogfood::{session_catalog, ServerApplication};
+use crate::wire_dto::{decode, invalid};
 use grapt_api::wire::{
     ApplicationFuture, InvalidRequestErrorDto, McpContentRequestDto, McpContentResponseDto,
     McpResourcesResponseDto, ProjectCurrentLocationQueryDto,

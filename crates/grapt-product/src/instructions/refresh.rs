@@ -157,7 +157,7 @@ fn render_session_entries(
             .map_err(|_| "Session instruction entry is not valid JSON")?;
         if entry.key.as_str() == "stateengine-identity" {
             if value.get("scope").and_then(serde_json::Value::as_str) != Some("incognito") {
-                entry_text.push_str(crate::dogfood::stateengine_resume::BOUND_RESUME_GUIDANCE);
+                entry_text.push_str(crate::application::stateengine_resume::BOUND_RESUME_GUIDANCE);
                 entry_text.push('\n');
             }
             if let Some(value) = value.as_object_mut() {

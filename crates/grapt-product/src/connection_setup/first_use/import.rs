@@ -79,7 +79,7 @@ pub(crate) fn initialize(requested: &Path, source: &Path) -> Result<String, Prof
         same_file::Handle::from_path(source).map_err(ImportError::RetainSource)?;
     // A profile from before the rename is imported from its legacy file; the
     // NEW profile is always written under the current name.
-    let source_spelling = crate::dogfood::legacy_names::config_spelling(source);
+    let source_spelling = crate::legacy_names::config_spelling(source);
     let source_config = source.join(source_spelling.config_jsonc());
     let original = capture(&source_config, CONFIG_BYTES)?;
     let parsed = decode(&original)?;
@@ -139,7 +139,7 @@ pub(crate) fn initialize(requested: &Path, source: &Path) -> Result<String, Prof
         }
         if same_file::Handle::from_path(source).map_err(ImportError::SourceChanged)?
             != source_identity
-            || crate::dogfood::legacy_names::config_resolution(source).spelling != source_spelling
+            || crate::legacy_names::config_resolution(source).spelling != source_spelling
             || capture(&source_config, CONFIG_BYTES)? != original
         {
             return Err(ImportError::InputsChanged);

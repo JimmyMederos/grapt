@@ -1,7 +1,7 @@
 //! Bind journaled status observations to the registry's current execution.
 use super::{LiveActiveExecutions, StatusError};
-use crate::dogfood::human_input;
 use crate::execution_types::StatusInputs;
+use crate::human_input;
 use grapt_session::service_state::{Action, Change, Kind, Reason, Snapshot, State};
 use grapt_types::{ExecutionId, SessionId};
 
@@ -79,7 +79,7 @@ impl LiveActiveExecutions {
                 let state = match (released.cancelled, released.shutdown) {
                     (true, shutdown) => {
                         let (reason, message) = match shutdown {
-                            Some(crate::dogfood::lifecycle::StopReason::ServeWindowExpired) =>
+                            Some(crate::application::lifecycle::StopReason::ServeWindowExpired) =>
                                 (Reason::WindowClosed, "The serving window closed; the prompt and work so far are kept."),
                             Some(_) => (Reason::Shutdown, "The service stopped this execution; the prompt and work so far are kept."),
                             None => (Reason::User, "The execution was interrupted; the prompt and work so far are kept."),

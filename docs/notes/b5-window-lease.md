@@ -107,7 +107,7 @@ starts empty. Two things must then hold, and only the first is implemented here:
 
 ## What the evidence shows
 
-End-to-end journeys in `crates/grapt-product/tests/dogfood_headless/close_grace.rs`,
+End-to-end journeys in `crates/grapt-product/tests/headless/close_grace.rs`,
 each driving a real service, a real HTTP window and a scripted provider:
 
 - `closing_the_last_window_stops_the_turn_and_no_provider_call_follows`: a

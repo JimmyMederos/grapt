@@ -124,7 +124,7 @@ a trailing `compaction_trigger`, matching the current Responses V2 path.
 
 Witnesses: unit fold tests (`compaction_config_tests.rs`: defaults, later document
 wins, keep accepted and ignored, malformed values refused by name) and headless
-journeys (`dogfood_headless/compaction_config.rs`: default does not compact; a buffer
+journeys (`headless/compaction_config.rs`: default does not compact; a buffer
 moves the threshold; a summary still above the buffer commits and the execution
 continues without a second compaction; `auto: false`
 turns it off; `keep` loads and changes nothing).

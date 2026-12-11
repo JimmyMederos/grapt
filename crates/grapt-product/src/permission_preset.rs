@@ -146,10 +146,8 @@ fn owner_paths(
         .document_paths
         .into_iter()
         .chain([service_root.join("service.conf")])
-        .chain(crate::dogfood::legacy_names::every_config_file(
-            service_root,
-        ))
-        .chain(crate::dogfood::legacy_names::every_config_file(
+        .chain(crate::legacy_names::every_config_file(service_root))
+        .chain(crate::legacy_names::every_config_file(
             &sources.environment.config,
         ))
     {

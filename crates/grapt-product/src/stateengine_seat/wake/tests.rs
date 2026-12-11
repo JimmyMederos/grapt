@@ -3,7 +3,7 @@
 //! provider, which this fixture has none of, so a wake is observed where it
 //! lands: the input an execution takes, or the one left pending.
 use super::*;
-use crate::dogfood::wire_dto::decode;
+use crate::wire_dto::decode;
 use grapt_api::wire::InstructionEntryKeyDto;
 use std::time::Duration;
 
@@ -37,14 +37,14 @@ impl Fixture {
     async fn start(drive: Drive) -> TestResult<Self> {
         let root = tempfile::tempdir()?;
         let store = grapt_store::EventStore::open(&root.path().join("seat.sqlite3"), "seat-mail")?;
-        let (app, mut driver) = crate::dogfood::test_provider::open(
+        let (app, mut driver) = crate::application::test_provider::open(
             root.path(),
             store,
             &crate::production::tests::projection_target()?,
-            crate::dogfood::event_hub()?,
+            crate::application::event_hub()?,
             crate::plugin_runtime::PluginRuntime::empty(),
         )?;
-        let principal = crate::dogfood::host_control::tests::register_host(root.path(), &app)?;
+        let principal = crate::application::host_control::tests::register_host(root.path(), &app)?;
         let session = |title: &str| -> TestResult<SessionId> {
             Ok(app.create_session_record(&grapt_session::SessionSeed::new(
                 app.catalog_snapshot().project.clone(),
@@ -104,9 +104,11 @@ impl Fixture {
             )?)?;
         identify(&self.app, &gone, AGENT)?;
         let app = Arc::clone(&self.app);
-        tokio::task::spawn_blocking(move || crate::dogfood::context::delete_session(&app, gone))
-            .await?
-            .map_err(|error| format!("delete refused: {error:?}"))?;
+        tokio::task::spawn_blocking(move || {
+            crate::application::context::delete_session(&app, gone)
+        })
+        .await?
+        .map_err(|error| format!("delete refused: {error:?}"))?;
         Ok(())
     }
 
@@ -150,7 +152,7 @@ impl Fixture {
 
 /// Bind `session` to `agent` in the seat's project, as `session provision` does.
 fn identify(app: &ServerApplication, session: &SessionId, agent: &str) -> TestResult {
-    crate::dogfood::context::put(
+    crate::application::context::put(
         app,
         session.clone(),
         InstructionEntryKeyDto::parse("stateengine-identity".into()).ok_or("key")?,
@@ -179,7 +181,7 @@ async fn connect(
         service
             .run_until_shutdown(async {
                 let _ = stopped.await;
-                crate::dogfood::lifecycle::StopReason::ServiceStopped
+                crate::application::lifecycle::StopReason::ServiceStopped
             })
             .await
     }));

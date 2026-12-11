@@ -200,18 +200,6 @@ impl Endpoint {
     }
 }
 
-/// Registers the exact non-SSE Dogfood-0 route set.
-///
-/// `/api/health` remains owned by `product_health`; this function neither
-/// replaces nor wraps it. When no application owner is supplied, all thirteen
-/// routes remain present and answer with the typed unavailable vocabulary.
-pub fn register_dogfood_routes(
-    builder: &mut ApiRouterBuilder,
-    application: Arc<dyn ApplicationPort>,
-) -> Result<(), DogfoodRouteRegistrationError> {
-    register_selected(builder, application, Endpoint::ALL.iter().copied())
-}
-
 /// Foreground volatile runs expose only memory-owned session operations.
 /// Configuration, external-service login, provisioning and restore routes are
 /// deliberately absent rather than delegated to persistent product handlers.

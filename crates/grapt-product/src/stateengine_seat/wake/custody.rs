@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use grapt_types::SessionId;
 use tokio::sync::Notify;
 
-use crate::dogfood::ServerApplication;
+use crate::application::ServerApplication;
 use crate::stateengine_seat::mail::{newest, owe, Notice, Redrive};
 
 use super::WakeError;

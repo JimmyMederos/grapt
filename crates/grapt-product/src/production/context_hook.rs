@@ -89,7 +89,7 @@ pub(super) fn apply_session_context_hook(
         Ok((transformed, updated_tools(tools, value)?))
     };
     let mut skipped = Vec::new();
-    let applied = crate::dogfood::read_projection::blocking(|| {
+    let applied = crate::application::read_projection::blocking(|| {
         hook.plugins.apply_checked_callbacks_blocking(
             (&hook.generation, "session", "hook.context"),
             value,

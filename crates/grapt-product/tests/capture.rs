@@ -49,7 +49,7 @@ const PROVIDER_BODY_BYTES: usize = 2 * 1_024 * 1_024;
 const PROVIDER_REQUEST_BYTES: usize = 2 * 1_024 * 1_024;
 const BARRIER_ALLOWANCE: Duration = Duration::from_secs(30);
 
-// The fixture modules are shared with the dogfood_headless root, which uses
+// The fixture modules are shared with the headless root, which uses
 // every item; this journey uses a subset, so the remainder stays admitted.
 #[allow(dead_code)]
 #[path = "support/shipped_cli.rs"]
@@ -59,24 +59,24 @@ mod shipped_cli;
 mod catalog_boundary;
 
 #[allow(dead_code)]
-#[path = "dogfood_headless/terminal_coordination.rs"]
+#[path = "headless/terminal_coordination.rs"]
 mod terminal_coordination;
 
-#[path = "dogfood_headless/client_allowance.rs"]
+#[path = "headless/client_allowance.rs"]
 mod client_allowance;
 
 #[allow(dead_code)]
-#[path = "dogfood_headless/provider_fixture.rs"]
+#[path = "headless/provider_fixture.rs"]
 mod provider_fixture;
 use provider_fixture::*;
 
 #[allow(dead_code)]
-#[path = "dogfood_headless/provider_profile.rs"]
+#[path = "headless/provider_profile.rs"]
 mod provider_profile;
 use provider_profile::*;
 
 #[allow(dead_code)]
-#[path = "dogfood_headless/process_fixture.rs"]
+#[path = "headless/process_fixture.rs"]
 mod process_fixture;
 use process_fixture::{await_ready, spawn};
 

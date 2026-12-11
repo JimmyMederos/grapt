@@ -285,7 +285,7 @@ WINDOWS_PATH_EXAMPLES = {
         'c:/disposable/wrong-authority',
     },
     "crates/grapt-product/src/catalogs/tests.rs": {'e:/catalog-cache'},
-    "crates/grapt-product/src/dogfood/committed_projection_tests.rs": {
+    "crates/grapt-product/src/application/committed_projection_tests.rs": {
         'e:/inputs', 'e:/projection', 'e:/selection',
     },
     "crates/grapt-product/src/continuation/history_tool/skill_failure_tests.rs": {
@@ -312,7 +312,7 @@ WINDOWS_PATH_EXAMPLES = {
     "crates/grapt-product/src/path_display.rs": {
         'c:\\work', 'c:\\work /mnt/work',
     },
-    "crates/grapt-product/src/dogfood/rewind_selection_tests.rs": {'e:/rewind-selection'},
+    "crates/grapt-product/src/application/rewind_selection_tests.rs": {'e:/rewind-selection'},
     "crates/grapt-product/src/tools/coding/checkpoints/origin.rs": {'c:/origin-root'},
     "crates/grapt-product/src/tools/coding/tests/windows_paths.rs": {'c:/'},
     "crates/grapt-product/src/tools/terminal/windows_process.rs": {
@@ -323,11 +323,11 @@ WINDOWS_PATH_EXAMPLES = {
     "crates/grapt-product/src/tools_local/terminal/shim_protocol.rs": {
         'c:\\program files\\powershell\\7\\pwsh.exe', 'c:\\windows\\system32\\cmd.exe',
     },
-    "crates/grapt-product/tests/dogfood_headless/provider_error_text.rs": {
+    "crates/grapt-product/tests/headless/provider_error_text.rs": {
         'c:\\users\\private_profile\\project\\file',
     },
-    "crates/grapt-product/tests/dogfood_headless/provider_fixture.rs": {'c:\\temp'},
-    "crates/grapt-product/tests/dogfood_headless/tui_busy_seat.rs": {'s:\\n{'},
+    "crates/grapt-product/tests/headless/provider_fixture.rs": {'c:\\temp'},
+    "crates/grapt-product/tests/headless/tui_busy_seat.rs": {'s:\\n{'},
     "crates/grapt-provider/src/error_mask/secret_shapes.rs": {
         'c:\\users\\example\\…', 'c:\\users\\…',
     },

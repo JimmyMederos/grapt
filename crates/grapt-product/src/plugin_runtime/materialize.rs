@@ -1,5 +1,5 @@
 use super::*;
-use crate::dogfood::legacy_names;
+use crate::legacy_names;
 
 const MAX_PROVIDERS: usize = 32;
 const MAX_METHODS: usize = 64;

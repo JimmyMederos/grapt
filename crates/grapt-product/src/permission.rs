@@ -21,8 +21,8 @@ use grapt_types::{
 };
 use serde_json::{json, Value};
 
-use crate::dogfood::wire_dto::{decode, invalid, ready, static_dto, unknown};
-use crate::dogfood::ServerApplication;
+use crate::application::ServerApplication;
+use crate::wire_dto::{decode, invalid, ready, static_dto, unknown};
 
 pub(crate) fn saved(
     application: &ServerApplication,
@@ -174,7 +174,7 @@ fn create_now(
             created_ms,
         );
         if matches!(result, Ok(PermissionCreateEffect::Ask)) {
-            crate::dogfood::input_events::publish_id(inbox, &application.hub, &session, &event);
+            crate::application::input_events::publish_id(inbox, &application.hub, &session, &event);
         }
         result
     };
@@ -322,7 +322,7 @@ fn reply_now(
     match result {
         Ok(effect) => match effect.outcome() {
             CasOutcome::Applied => {
-                crate::dogfood::input_events::publish_id(
+                crate::application::input_events::publish_id(
                     inbox,
                     &application.hub,
                     session,
@@ -549,7 +549,7 @@ fn permission_agent(
 /// AgentId authority observable in tests. Shipped builds compose no fixture
 /// agent; real user rules come from the shared permission-preset resolver.
 fn configured_agent_allows(agent: &AgentId, action: &str) -> bool {
-    crate::dogfood::selection::FIXTURE_AGENT_IDS.contains(&agent.as_str()) && action == "write"
+    crate::application::selection::FIXTURE_AGENT_IDS.contains(&agent.as_str()) && action == "write"
 }
 
 pub(crate) fn permission_owner(principal: &SealedPrincipal) -> PermissionOwner<'_> {

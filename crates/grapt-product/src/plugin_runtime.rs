@@ -28,8 +28,8 @@ use grapt_runtime::SessionPorts;
 use grapt_session::SessionSeed;
 use grapt_types::DeterministicAuthorities;
 
+use crate::application::{model_inventory, selection, ServerApplication};
 use crate::catalog_config::{CatalogEnvironment, CatalogSources};
-use crate::dogfood::{model_inventory, selection, ServerApplication};
 use crate::mcp::{PublishedTools, WithheldTool};
 pub(crate) use crate::plugins::authority::{PluginCallScope, SESSION_CALL_OPERATIONS};
 use host::ProductPluginHost;
@@ -72,7 +72,7 @@ pub(crate) fn project_blocked(
 }
 
 pub(crate) fn list(
-    application: &crate::dogfood::ServerApplication,
+    application: &crate::application::ServerApplication,
     query: grapt_api::wire::ProjectCurrentLocationQueryDto,
 ) -> grapt_api::wire::ApplicationFuture<
     grapt_api::wire::PluginListResponseDto,
@@ -84,10 +84,10 @@ pub(crate) fn list(
         plugins
             .refresh()
             .await
-            .map_err(crate::dogfood::support::invalid)?;
+            .map_err(crate::application::support::invalid)?;
         let location = crate::locations::resolve(&catalog, &query)
             .await
-            .map_err(crate::dogfood::support::invalid)?;
+            .map_err(crate::application::support::invalid)?;
         let mut data = plugins
             .active()
             .into_iter()
@@ -105,7 +105,7 @@ pub(crate) fn list(
             .collect::<Vec<_>>();
         let project = plugins
             .blocked_at(std::path::Path::new(&location.directory))
-            .map_err(crate::dogfood::support::invalid)?;
+            .map_err(crate::application::support::invalid)?;
         data.extend(plugins.blocked().iter().chain(&project).map(|plugin| {
             json!({
                 "id": plugin["target"],
@@ -117,19 +117,19 @@ pub(crate) fn list(
                 "reason": plugin["reason"],
             })
         }));
-        crate::dogfood::support::decode(json!({"location": location.wire(), "data": data}))
-            .map_err(crate::dogfood::support::invalid)
+        crate::application::support::decode(json!({"location": location.wire(), "data": data}))
+            .map_err(crate::application::support::invalid)
     })
 }
 
 pub(crate) fn catalog_draft(
-    application: &crate::dogfood::ServerApplication,
+    application: &crate::application::ServerApplication,
 ) -> Result<Value, PluginRuntimeError> {
-    let providers = crate::dogfood::model_inventory::providers(&application.catalog_snapshot())
+    let providers = crate::application::model_inventory::providers(&application.catalog_snapshot())
         .as_array()
         .cloned()
         .ok_or(PluginRuntimeError::ProviderInventory)?;
-    let models = crate::dogfood::model_inventory::models(&application.catalog_snapshot())
+    let models = crate::application::model_inventory::models(&application.catalog_snapshot())
         .as_array()
         .cloned()
         .ok_or(PluginRuntimeError::ModelInventory)?;
@@ -145,7 +145,8 @@ pub(crate) fn catalog_draft(
             json!({"provider":provider,"models":owned})
         })
         .collect::<Vec<_>>();
-    let default = crate::dogfood::model_inventory::default_model(&application.catalog_snapshot());
+    let default =
+        crate::application::model_inventory::default_model(&application.catalog_snapshot());
     let selected = if default.is_null() {
         Value::Null
     } else {
@@ -166,7 +167,7 @@ pub(crate) struct PluginRuntime {
     ephemeral: bool,
     state: RwLock<PluginState>,
     refresh: Mutex<()>,
-    application: RwLock<Weak<crate::dogfood::ServerApplication>>,
+    application: RwLock<Weak<crate::application::ServerApplication>>,
 }
 
 #[derive(Debug, Default)]
@@ -276,7 +277,7 @@ impl PluginRuntime {
 
     pub(crate) fn bind(
         &self,
-        application: &Arc<crate::dogfood::ServerApplication>,
+        application: &Arc<crate::application::ServerApplication>,
     ) -> Result<(), crate::product_refusal::PluginBindingError> {
         let mut bound = self
             .application
@@ -435,7 +436,7 @@ impl PluginRuntime {
     /// reuses.
     fn start_supervisor(
         &self,
-        application: &Weak<crate::dogfood::ServerApplication>,
+        application: &Weak<crate::application::ServerApplication>,
         handle: tokio::runtime::Handle,
     ) -> Result<Arc<PluginSupervisor>, PluginRuntimeError> {
         let supervisor = Arc::new(
@@ -455,7 +456,7 @@ impl PluginRuntime {
 
     fn materialize(
         candidate: &CandidateGeneration,
-        application: &crate::dogfood::ServerApplication,
+        application: &crate::application::ServerApplication,
     ) -> Result<Materialized, PluginRuntimeError> {
         Ok(Materialized {
             skipped: candidate.skipped().to_vec(),

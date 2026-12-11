@@ -54,7 +54,7 @@ pub(super) fn commit_window(
     .map_err(|e| format!("{e:?}"))?;
     let event: grapt_types::EventId = format!("evt_scc_resume_window_{generation}").parse()?;
     let aggregate = grapt_store::AggregateId::Session(session.clone());
-    crate::dogfood::read_projection::blocking(|| {
+    crate::application::read_projection::blocking(|| {
         gateway.exclusive_blocking(
             move |inbox| -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 inbox.store_mut().elect_writer(&aggregate)?;
@@ -128,7 +128,7 @@ struct Wired {
     calls: Arc<AtomicUsize>,
     registry: Arc<McpRegistry>,
     peer: tokio::task::JoinHandle<Result<(), String>>,
-    _gateway: crate::dogfood::test_gateway::TestGateway,
+    _gateway: crate::application::test_gateway::TestGateway,
 }
 
 /// The real door notice a `shout-` mode's first answer carries.
@@ -177,7 +177,7 @@ async fn wire(
     let mut store = grapt_store::EventStore::open_in_memory()?;
     let session: SessionId = session.parse()?;
     bind_identity(&mut store, &session, mode)?;
-    let gateway_fixture = crate::dogfood::test_gateway::TestGateway::start(store)?;
+    let gateway_fixture = crate::application::test_gateway::TestGateway::start(store)?;
     let inbox = gateway_fixture.gateway();
     let custody = Arc::new(Mutex::new(SessionCapabilities::default()));
     custody

@@ -2,8 +2,8 @@
 mod approval;
 pub(crate) use approval::preview;
 
+use crate::application::{session_catalog, support::invalid, ServerApplication};
 use crate::catalog_config::CatalogEnvironment;
-use crate::dogfood::{session_catalog, support::invalid, ServerApplication};
 use crate::mcp::config::{edit, file};
 use grapt_api::wire::{
     ApplicationFuture, InvalidRequestErrorDto, McpConfigurationRequestDto, NoContent,

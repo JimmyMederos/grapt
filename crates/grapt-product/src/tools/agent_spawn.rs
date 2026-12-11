@@ -213,7 +213,7 @@ pub(super) enum AgentSpawnError {
     #[error("{0}")]
     Admission(#[source] crate::subagent::ChildAdmissionError),
     #[error("{0}")]
-    ChildRecord(#[source] crate::dogfood::WriterRefusal),
+    ChildRecord(#[source] crate::application::WriterRefusal),
     #[error("{0}")]
     ExecutionId(String),
     #[error("{0}")]

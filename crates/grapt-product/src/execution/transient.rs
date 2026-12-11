@@ -13,7 +13,7 @@ use grapt_types::{
 };
 
 use super::{LiveExecutor, ProductPlan, MAX_TRANSIENT_GENERATION_BYTES};
-use crate::dogfood::generation_patch::apply_generation_context_patch;
+use crate::application::generation_patch::apply_generation_context_patch;
 use crate::execution_types::TransientContext;
 use crate::instructions::{EffectiveInstructions, InstructionRoots};
 use crate::locations::ResolvedLocation;

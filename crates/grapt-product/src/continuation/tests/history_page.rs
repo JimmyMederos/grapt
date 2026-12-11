@@ -31,7 +31,7 @@ async fn long_session(
 ) -> Result<
     (
         Fixture,
-        Arc<crate::dogfood::ServerApplication>,
+        Arc<crate::application::ServerApplication>,
         crate::prompt_driver::PromptDriver,
     ),
     String,
@@ -57,11 +57,11 @@ async fn long_session(
         .elect_writer(&AggregateId::Session(fixture.session.clone()))
         .map_err(|error| error.to_string())?;
     let target = crate::production::tests::projection_target()?;
-    let (app, driver) = crate::dogfood::test_provider::open(
+    let (app, driver) = crate::application::test_provider::open(
         &fixture._scratch.0,
         store,
         &target,
-        crate::dogfood::event_hub()?,
+        crate::application::event_hub()?,
         crate::plugin_runtime::PluginRuntime::empty(),
     )
     .map_err(|error| error.to_string())?;
@@ -75,7 +75,7 @@ async fn long_session(
         text_step(&app, &fixture, step).await?;
     }
     // Admit this Session before tests inject page-local corruption.
-    crate::dogfood::context::session_record(&app, &fixture.session)
+    crate::application::context::session_record(&app, &fixture.session)
         .map_err(|error| format!("{error:?}"))?;
     Ok((fixture, app, driver))
 }
@@ -83,13 +83,13 @@ async fn long_session(
 /// Commit one assistant text Step, `answer {step}`, to the application's
 /// Session.
 async fn text_step(
-    app: &crate::dogfood::ServerApplication,
+    app: &crate::application::ServerApplication,
     fixture: &Fixture,
     step: u32,
 ) -> Result<(), String> {
     let artifacts = FilesystemArtifactStore::open(
         fixture._scratch.0.join("dogfood-artifacts"),
-        crate::dogfood::PRODUCTION_ARTIFACT_KEY.to_vec(),
+        crate::application::PRODUCTION_ARTIFACT_KEY.to_vec(),
         Box::new(FixedClock),
     )
     .map_err(|error| error.to_string())?;
@@ -145,11 +145,11 @@ async fn text_step(
 
 /// One page of the Session's history, and how many rows the read rendered.
 fn page(
-    app: &crate::dogfood::ServerApplication,
+    app: &crate::application::ServerApplication,
     session: &SessionId,
     query: serde_json::Value,
 ) -> Result<(serde_json::Value, usize), String> {
-    let query = crate::dogfood::decode(query)?;
+    let query = crate::application::decode(query)?;
     let page = MessagePage::parse(query).map_err(|error| format!("{error:?}"))?;
     let session = session.clone();
     // Rows are counted on the thread that renders them.
@@ -284,7 +284,7 @@ async fn a_later_unreadable_compaction_spares_earlier_pages() -> Result<(), Stri
     fixture.artifacts = Some(Arc::new(
         FilesystemArtifactStore::open(
             fixture._scratch.0.join("dogfood-artifacts"),
-            crate::dogfood::PRODUCTION_ARTIFACT_KEY.to_vec(),
+            crate::application::PRODUCTION_ARTIFACT_KEY.to_vec(),
             Box::new(FixedClock),
         )
         .map_err(|error| error.to_string())?,
@@ -374,7 +374,7 @@ async fn br_h_prefetched_tool_refusals_wait_for_their_selected_row() -> Result<(
     let (fixture, app, _driver) = long_session("history-batch-error-order").await?;
     let artifacts = FilesystemArtifactStore::open(
         fixture._scratch.0.join("dogfood-artifacts"),
-        crate::dogfood::PRODUCTION_ARTIFACT_KEY.to_vec(),
+        crate::application::PRODUCTION_ARTIFACT_KEY.to_vec(),
         Box::new(FixedClock),
     )
     .map_err(|error| error.to_string())?;
@@ -466,7 +466,7 @@ mod omissions;
 
 /// Another Session's private history, with its own elected writer.
 fn seed_foreign(
-    app: &crate::dogfood::ServerApplication,
+    app: &crate::application::ServerApplication,
     foreign: &SessionId,
     input: &MessageId,
 ) -> Result<(), String> {
@@ -589,7 +589,7 @@ async fn compaction_history_exposes_only_supplied_admission_token_estimates() ->
     fixture.artifacts = Some(Arc::new(
         FilesystemArtifactStore::open(
             fixture._scratch.0.join("dogfood-artifacts"),
-            crate::dogfood::PRODUCTION_ARTIFACT_KEY.to_vec(),
+            crate::application::PRODUCTION_ARTIFACT_KEY.to_vec(),
             Box::new(FixedClock),
         )
         .map_err(|error| error.to_string())?,

@@ -4,7 +4,7 @@ use grapt_store::artifact::{ArtifactKind, ArtifactStore, CaptureBound, Sensitivi
 use grapt_types::ArtifactRef;
 use serde_json::Value;
 
-use crate::dogfood::ServerApplication;
+use crate::application::ServerApplication;
 use crate::tools;
 
 pub(crate) fn capture(

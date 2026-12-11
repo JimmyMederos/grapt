@@ -127,7 +127,7 @@ async fn connect(root: &std::path::Path, custom: Value) -> TestResult {
         child_attempts: std::num::NonZeroUsize::new(1).ok_or("zero limit")?,
     };
     let (owner, _driver) =
-        ConnectionSetup::administration(root, crate::dogfood::event_hub()?, limits, false);
+        ConnectionSetup::administration(root, crate::application::event_hub()?, limits, false);
     let request: IntegrationKeyConnectRequestDto =
         serde_json::from_value(json!({"key":"", "custom":custom}))?;
     let query: ProjectCurrentLocationQueryDto =

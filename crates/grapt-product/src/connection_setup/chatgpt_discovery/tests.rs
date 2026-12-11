@@ -135,7 +135,7 @@ fn signed_in_profile(
         active_attempts: std::num::NonZeroUsize::new(1).ok_or("zero limit")?,
         child_attempts: std::num::NonZeroUsize::new(1).ok_or("zero limit")?,
     };
-    let hub = crate::dogfood::event_hub()?;
+    let hub = crate::application::event_hub()?;
     let (owner, _driver) = if activate {
         ConnectionSetup::pending(&profile.0, hub, limits, false)
     } else {
@@ -286,13 +286,13 @@ async fn a_selection_waits_for_the_refresh_and_admits_its_model_without_restarti
     };
     *owner.application.lock().map_err(|_| "application slot")? = Some(Arc::clone(&application));
     let selected = json!({"providerID":"chatgpt","id":"gpt-6.2-sol"});
-    assert!(crate::dogfood::selection::resolve_model(&application, &selected).is_err());
+    assert!(crate::application::selection::resolve_model(&application, &selected).is_err());
     // A selection made while the refresh is announced waits for its models.
     let announced = application.providers.begin_refresh();
     let waiting = {
         let (application, selected) = (Arc::clone(&application), selected.clone());
         tokio::spawn(async move {
-            crate::dogfood::selection::resolve_model_settled(&application, &selected).await
+            crate::application::selection::resolve_model_settled(&application, &selected).await
         })
     };
     let refused = owner
@@ -301,6 +301,6 @@ async fn a_selection_waits_for_the_refresh_and_admits_its_model_without_restarti
     assert_eq!(refused, Vec::<String>::new());
     drop(announced);
     waiting.await??;
-    crate::dogfood::selection::resolve_model(&application, &selected)?;
+    crate::application::selection::resolve_model(&application, &selected)?;
     Ok(())
 }

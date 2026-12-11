@@ -48,7 +48,7 @@ fn held(sink: &mut LiveSink, block: u32) -> TestResult {
 fn initialize(
     root: &Path,
     hub: Arc<DogfoodEventHub>,
-) -> TestResult<(LiveSink, crate::dogfood::test_gateway::TestGateway)> {
+) -> TestResult<(LiveSink, crate::application::test_gateway::TestGateway)> {
     let (mut sink, gateway) = sink(root, hub)?;
     sink.message = Some("msg_snapshot_blocks".parse()?);
     sink.attempt = Some(PhysicalAttemptId::new("pat_snapshot_blocks").ok_or("attempt")?);
@@ -66,7 +66,7 @@ fn has(blocks: &[ProvisionalText], kind: ProvisionalKind, ordinal: u64, text: &s
 #[test]
 fn every_held_reasoning_block_remains_until_its_own_durable_end_or_discard() -> TestResult {
     let root = tmp_guard::Dir::new("grapt-snapshot-held")?;
-    let hub = crate::dogfood::event_hub()?;
+    let hub = crate::application::event_hub()?;
     let (mut sink, _gateway) = initialize(&root, Arc::clone(&hub))?;
     for block in 0..16 {
         held(&mut sink, block)?;
@@ -120,7 +120,7 @@ fn every_held_reasoning_block_remains_until_its_own_durable_end_or_discard() -> 
 #[test]
 fn refusing_one_open_block_preserves_held_reasoning_and_the_healthy_other_kind() -> TestResult {
     let root = tmp_guard::Dir::new("grapt-snapshot-refusal")?;
-    let hub = crate::dogfood::event_hub()?;
+    let hub = crate::application::event_hub()?;
     let (mut sink, _gateway) = initialize(&root, Arc::clone(&hub))?;
     held(&mut sink, 0)?;
     held(&mut sink, 1)?;

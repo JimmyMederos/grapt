@@ -72,7 +72,7 @@ async fn refused_refresh(
         r#"{"scope":"project","project_id":"fixture","agent_id":"agt_fixture"}"#,
         1,
     )?;
-    let fixture = crate::dogfood::test_gateway::TestGateway::start(store)?;
+    let fixture = crate::application::test_gateway::TestGateway::start(store)?;
     let custody = Arc::new(Mutex::new(SessionCapabilities::default()));
     custody
         .lock()

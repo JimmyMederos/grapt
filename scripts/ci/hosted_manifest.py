@@ -79,12 +79,12 @@ def product_variants(plan):
 
 
 def companions(plan):
-    targets = {"product_root": ("product", "cli"), "dogfood_headless": ("product", "cli"),
+    targets = {"product_root": ("product", "cli"), "headless": ("product", "cli"),
                "integration": ("product",)}
     result = {}
     for variant in plan["variants"]:
         headless = (variant["package"], variant["kind"], variant["target"]) == (
-            "grapt-product", "test", "dogfood_headless")
+            "grapt-product", "test", "headless")
         if "companions" in variant and (not headless or variant["companions"] not in (
                 ["product"], ["product", "cli"])):
             raise ValueError("Only headless consumers may explicitly select server-only companions")
