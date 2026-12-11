@@ -362,8 +362,7 @@ impl McpSnapshot {
         &self,
         entries: &BTreeMap<String, crate::mcp::ServerEntry>,
     ) -> Result<Vec<Value>, String> {
-        let published =
-            crate::mcp::tool_definitions(entries, crate::dogfood::tools::BUILTIN_TOOL_NAMES);
+        let published = crate::mcp::tool_definitions(entries, crate::tools::BUILTIN_TOOL_NAMES);
         self.servers(entries)
             .into_iter()
             .map(|server| {

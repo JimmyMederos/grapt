@@ -5,7 +5,7 @@ use super::inbox_access::InboxAccessError;
 
 #[derive(Debug, thiserror::Error)]
 #[error("connect a provider before starting execution")]
-pub(in crate::dogfood) struct NoProvider;
+pub(crate) struct NoProvider;
 
 #[derive(Debug, thiserror::Error)]
 pub(in crate::dogfood) enum SessionTargetError {

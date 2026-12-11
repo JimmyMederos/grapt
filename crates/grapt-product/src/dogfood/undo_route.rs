@@ -15,10 +15,10 @@ use serde_json::json;
 
 use super::{
     context, continuation, execution, read_projection,
-    tools::coding::checkpoints::{self, Direction},
     wire_dto::{conflict, decode, invalid, unknown},
     ServerApplication,
 };
+use crate::tools::coding::checkpoints::{self, Direction};
 
 #[cfg(test)]
 #[path = "route_capacity_tests.rs"]
@@ -65,7 +65,7 @@ impl grapt_api::wire::SessionEditApplicationPort for ServerApplication {
     ) -> ApplicationFuture<SessionUndoPreviewResponseDto, Error> {
         let app = self.clone();
         off_worker(
-            move || app.preview_restore(session_id.into_inner(), Direction::Undo),
+            move || preview_restore(&app, session_id.into_inner(), Direction::Undo),
             |error| Error::Unknown(unknown(error)),
         )
     }
@@ -78,7 +78,13 @@ impl grapt_api::wire::SessionEditApplicationPort for ServerApplication {
         let app = self.clone();
         off_worker(
             move || {
-                app.commit_restore(principal, session_id.into_inner(), request, Direction::Undo)
+                commit_restore(
+                    &app,
+                    principal,
+                    session_id.into_inner(),
+                    request,
+                    Direction::Undo,
+                )
             },
             |error| Error::Unknown(unknown(error)),
         )
@@ -91,7 +97,7 @@ impl grapt_api::wire::SessionEditApplicationPort for ServerApplication {
     ) -> ApplicationFuture<SessionUndoPreviewResponseDto, Error> {
         let app = self.clone();
         off_worker(
-            move || app.preview_restore(session_id.into_inner(), Direction::Redo),
+            move || preview_restore(&app, session_id.into_inner(), Direction::Redo),
             |error| Error::Unknown(unknown(error)),
         )
     }
@@ -104,7 +110,13 @@ impl grapt_api::wire::SessionEditApplicationPort for ServerApplication {
         let app = self.clone();
         off_worker(
             move || {
-                app.commit_restore(principal, session_id.into_inner(), request, Direction::Redo)
+                commit_restore(
+                    &app,
+                    principal,
+                    session_id.into_inner(),
+                    request,
+                    Direction::Redo,
+                )
             },
             |error| Error::Unknown(unknown(error)),
         )
@@ -211,22 +223,25 @@ impl ServerApplication {
         )
         .map_err(|error| Error::Conflict(conflict(error)))
     }
+}
 
-    fn preview_restore(
-        &self,
-        session: SessionId,
-        direction: Direction,
-    ) -> Result<SessionUndoPreviewResponseDto, Error> {
-        let root = lookup(self, &session, direction)?;
-        let _idle = self
-            .wake_slots
-            .reserve_workspace_idle(&root)
-            .map_err(|error| Error::Conflict(conflict(error)))?;
-        let workspace = self.undo_workspace(&root)?;
-        let owner = session.clone();
-        // The undo preflight reads on the writer, never behind WAL readers.
-        let (workspace, selection) = read_projection::blocking(|| {
-            self.inbox_gateway().exclusive_blocking(move |inbox| {
+fn preview_restore(
+    application: &ServerApplication,
+    session: SessionId,
+    direction: Direction,
+) -> Result<SessionUndoPreviewResponseDto, Error> {
+    let root = lookup(application, &session, direction)?;
+    let _idle = application
+        .wake_slots
+        .reserve_workspace_idle(&root)
+        .map_err(|error| Error::Conflict(conflict(error)))?;
+    let workspace = application.undo_workspace(&root)?;
+    let owner = session.clone();
+    // The undo preflight reads on the writer, never behind WAL readers.
+    let (workspace, selection) = read_projection::blocking(|| {
+        application
+            .inbox_gateway()
+            .exclusive_blocking(move |inbox| {
                 continuation::require_resolved_effects(inbox.store(), &owner)
                     .map_err(|error| Error::Conflict(conflict(error)))?;
                 let selection = workspace
@@ -235,59 +250,61 @@ impl ServerApplication {
                 let shown = visible(inbox.store(), &owner, &selection.input)?;
                 Ok::<_, Error>((workspace, (selection, shown)))
             })
-        })
-        .map_err(writer_failure)??;
-        let (selection, shown) = selection;
-        let (target, consequences) = workspace
-            .preview_toward(&selection, direction)
-            .map_err(|error| Error::Conflict(conflict(error)))?;
-        let mut data = json!({
-            "sessionID":session.as_str(),"inputID":selection.input.as_str(),"target":target.as_str(),
-            "paths":selection.paths,"incompletePatches":selection.incomplete_patches,
-            "writes":consequences.writes(),"deletes":consequences.deletes(),"bytes":consequences.bytes(),
-        });
-        if !shown {
-            data["note"] = json!(match direction {
+    })
+    .map_err(writer_failure)??;
+    let (selection, shown) = selection;
+    let (target, consequences) = workspace
+        .preview_toward(&selection, direction)
+        .map_err(|error| Error::Conflict(conflict(error)))?;
+    let mut data = json!({
+        "sessionID":session.as_str(),"inputID":selection.input.as_str(),"target":target.as_str(),
+        "paths":selection.paths,"incompletePatches":selection.incomplete_patches,
+        "writes":consequences.writes(),"deletes":consequences.deletes(),"bytes":consequences.bytes(),
+    });
+    if !shown {
+        data["note"] = json!(match direction {
                 Direction::Undo => "These edits came from a prompt no longer in the visible conversation.",
                 Direction::Redo => "These edits came from a prompt that was rewound out of the visible conversation; re-applying puts them back without that prompt.",
             });
-        }
-        decode(json!({ "data": data })).map_err(|error| Error::Unknown(unknown(error)))
     }
+    decode(json!({ "data": data })).map_err(|error| Error::Unknown(unknown(error)))
+}
 
-    fn commit_restore(
-        &self,
-        principal: SealedPrincipal,
-        session: SessionId,
-        request: SessionUndoRequestDto,
-        direction: Direction,
-    ) -> Result<SessionUndoResponseDto, Error> {
-        let root = lookup(self, &session, direction)?;
-        let idle = self
-            .wake_slots
-            .reserve_workspace_idle(&root)
-            .map_err(|error| Error::Conflict(conflict(error)))?;
-        let _session_idle = self
-            .wake_slots
-            .reserve_idle(&session)
-            .map_err(|error| Error::Conflict(conflict(error)))?;
-        // The mode may have changed before the Session was reserved.
-        let record = context::session_record(self, &session).map_err(lookup_error)?;
-        refuse_plan(self, &record, direction)?;
-        let workspace = self.undo_workspace(&root)?;
-        let target = request.target().get().as_str();
-        let target = (target.len() <= 256)
-            .then(|| CheckpointOperationId::new(target))
-            .flatten()
-            .ok_or_else(|| {
-                Error::InvalidRequest(invalid(match direction {
-                    Direction::Undo => "file undo requires its reviewed target",
-                    Direction::Redo => "file redo requires its reviewed target",
-                }))
-            })?;
-        let (owner, input) = (session.clone(), request.input_id().get().as_inner().clone());
-        let (workspace, selection, approval) = read_projection::blocking(|| {
-            self.inbox_gateway().exclusive_blocking(move |inbox| {
+fn commit_restore(
+    application: &ServerApplication,
+    principal: SealedPrincipal,
+    session: SessionId,
+    request: SessionUndoRequestDto,
+    direction: Direction,
+) -> Result<SessionUndoResponseDto, Error> {
+    let root = lookup(application, &session, direction)?;
+    let idle = application
+        .wake_slots
+        .reserve_workspace_idle(&root)
+        .map_err(|error| Error::Conflict(conflict(error)))?;
+    let _session_idle = application
+        .wake_slots
+        .reserve_idle(&session)
+        .map_err(|error| Error::Conflict(conflict(error)))?;
+    // The mode may have changed before the Session was reserved.
+    let record = context::session_record(application, &session).map_err(lookup_error)?;
+    refuse_plan(application, &record, direction)?;
+    let workspace = application.undo_workspace(&root)?;
+    let target = request.target().get().as_str();
+    let target = (target.len() <= 256)
+        .then(|| CheckpointOperationId::new(target))
+        .flatten()
+        .ok_or_else(|| {
+            Error::InvalidRequest(invalid(match direction {
+                Direction::Undo => "file undo requires its reviewed target",
+                Direction::Redo => "file redo requires its reviewed target",
+            }))
+        })?;
+    let (owner, input) = (session.clone(), request.input_id().get().as_inner().clone());
+    let (workspace, selection, approval) = read_projection::blocking(|| {
+        application
+            .inbox_gateway()
+            .exclusive_blocking(move |inbox| {
                 let (selection, approval) = workspace
                     .approve(
                         inbox.store(),
@@ -299,15 +316,14 @@ impl ServerApplication {
                     .map_err(restore_error)?;
                 Ok::<_, Error>((workspace, selection, approval))
             })
-        })
-        .map_err(writer_failure)??;
-        let outcome = workspace
-            .restore_toward(&selection, &idle, &approval, direction)
-            .map_err(restore_error)?;
-        let (status, message) = settled(direction, outcome)?;
-        decode(json!({"data":{"sessionID":session.as_str(),"inputID":selection.input.as_str(),"target":approval.operation().as_str(),"status":status,"message":message}}))
+    })
+    .map_err(writer_failure)??;
+    let outcome = workspace
+        .restore_toward(&selection, &idle, &approval, direction)
+        .map_err(restore_error)?;
+    let (status, message) = settled(direction, outcome)?;
+    decode(json!({"data":{"sessionID":session.as_str(),"inputID":selection.input.as_str(),"target":approval.operation().as_str(),"status":status,"message":message}}))
             .map_err(|error| Error::Unknown(unknown(error)))
-    }
 }
 
 /// Whether `input` is still in the Session's visible conversation; a rewind

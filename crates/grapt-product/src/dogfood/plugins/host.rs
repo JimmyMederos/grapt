@@ -143,7 +143,7 @@ impl ProductPluginHost {
             .control_record(&created.session)
             .map_err(HostError::Lookup)?;
         self.handle
-            .block_on(super::super::sandbox_worktree_config::observe(
+            .block_on(crate::sandbox_worktree_config::observe(
                 application,
                 &created.session,
                 Path::new(record.placement.directory()),

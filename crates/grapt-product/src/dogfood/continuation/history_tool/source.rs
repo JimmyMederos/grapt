@@ -18,7 +18,7 @@ pub(in crate::dogfood) fn history(
     history_on(store, artifacts, session, call, cursor, offset)
 }
 
-pub(in crate::dogfood) async fn history_snapshot(
+pub(crate) async fn history_snapshot(
     gateway: &grapt_session::inbox::InboxGateway,
     artifacts: Arc<FilesystemArtifactStore>,
     session: SessionId,
@@ -288,7 +288,7 @@ fn list_terminal(outcome: &ToolTerminalOutcome) -> Result<(Outcome, u64), Histor
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(in crate::dogfood) enum HistoryPageError {
+pub(crate) enum HistoryPageError {
     #[error("{0}")]
     ReadFailed(#[from] crate::context::history::PageError<HistorySourceError>),
     #[error("{0}")]
@@ -303,7 +303,7 @@ impl From<HistoryPageError> for String {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(in crate::dogfood) enum HistorySourceError {
+pub(crate) enum HistorySourceError {
     #[error("{0}")]
     UnreadableVisibility(#[source] grapt_store::history_visibility::VisibilityError),
     #[error("history list query failed: {0}")]

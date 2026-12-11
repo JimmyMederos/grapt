@@ -1,7 +1,7 @@
 //! Bounded, own-Session recovery from the existing captured terminal results.
 //! No new durable writes, process probes, replay, or command authority.
 use super::*;
-use crate::dogfood::tools::{terminal_recovery::Record, TerminalRegistry};
+use crate::tools::{terminal_recovery::Record, TerminalRegistry};
 use grapt_store::gateway::GatewayError;
 
 const SCAN_RESULTS: usize = 64;
@@ -281,7 +281,7 @@ fn render(
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(in crate::dogfood) enum BackgroundRecoveryError {
+pub(crate) enum BackgroundRecoveryError {
     #[error("{0}")]
     GatewayFailed(#[source] grapt_store::gateway::GatewayError),
     #[error("{0}")]
@@ -315,7 +315,7 @@ pub(in crate::dogfood) enum BackgroundRecoveryError {
     #[error("{0}")]
     UnreadableToolHistory(#[from] super::history_tool::ToolHistoryError),
     #[error("{0}")]
-    MalformedRecoveryRecord(#[from] crate::dogfood::tools::terminal_recovery::DecodeError),
+    MalformedRecoveryRecord(#[from] crate::tools::terminal_recovery::DecodeError),
 }
 
 #[cfg(test)]

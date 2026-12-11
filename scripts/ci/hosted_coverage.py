@@ -22,10 +22,10 @@ import slow_tests
 MXC = {"tests::native_child_preserves_exit_and_refuses_protected_writes",
        "tests::native_network_off_refuses_the_same_reachable_direct_ip"}
 # These public-tool cases actually completed on both hosted Windows tokens.
-CODING = {"dogfood::tools::coding::tests::windows_paths::ordinary_dos_path_matches_canonical_workspace",
-          "dogfood::tools::coding::tests::windows_paths::equivalent_drive_and_unc_prefixes_keep_components",
-          "dogfood::tools::coding::tests::windows_paths::windows_prefix_aliases_do_not_expand_authority",
-          "dogfood::tools::coding::tests::profile_protection::profile_files_refuse_reads_and_writes_through_public_tool_inputs"}
+CODING = {"tools::coding::tests::windows_paths::ordinary_dos_path_matches_canonical_workspace",
+          "tools::coding::tests::windows_paths::equivalent_drive_and_unc_prefixes_keep_components",
+          "tools::coding::tests::windows_paths::windows_prefix_aliases_do_not_expand_authority",
+          "tools::coding::tests::profile_protection::profile_files_refuse_reads_and_writes_through_public_tool_inputs"}
 
 
 # Exact library cases qualified with the trusted protection and fixture imports.

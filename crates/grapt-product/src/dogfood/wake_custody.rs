@@ -16,7 +16,7 @@ const PER_SESSION: usize = 4;
 const DRAIN_BOUND: Duration = Duration::from_secs(15);
 
 #[derive(Debug, thiserror::Error)]
-pub(in crate::dogfood) enum WakeError {
+pub(crate) enum WakeError {
     #[error("{0}")]
     WorkspaceRoot(#[source] std::io::Error),
     #[cfg(windows)]
@@ -152,7 +152,7 @@ mod followup_wakes;
 pub(in crate::dogfood) use followup_wakes::FollowupWakeClaim;
 
 #[derive(Debug, Default)]
-pub(in crate::dogfood) struct WakeSlots(
+pub(crate) struct WakeSlots(
     Mutex<HashMap<SlotKey, Weak<Slot>>>,
     followup_wakes::FollowupWakes,
 );
@@ -267,7 +267,7 @@ struct StopFlight {
     resume_pending: bool,
 }
 
-pub(in crate::dogfood) struct WakeReservation {
+pub(crate) struct WakeReservation {
     session: SessionId,
     slot: Arc<Slot>,
     /// Taken only when this owner actually enters custody, never while it
@@ -487,14 +487,14 @@ impl Drop for StopReservation {
     }
 }
 
-pub(in crate::dogfood) struct WorkspaceIdleReservation {
+pub(crate) struct WorkspaceIdleReservation {
     root: PathBuf,
     _slot: Arc<Slot>,
     _capacity: OwnedSemaphorePermit,
 }
 
 impl WorkspaceIdleReservation {
-    pub(in crate::dogfood) fn matches(&self, root: &Path) -> bool {
+    pub(crate) fn matches(&self, root: &Path) -> bool {
         workspace_key(root).is_ok_and(|root| root == self.root)
     }
 }
@@ -679,7 +679,7 @@ impl WakeSlots {
         })
     }
 
-    pub(in crate::dogfood) fn reserve_for_workspace(
+    pub(crate) fn reserve_for_workspace(
         &self,
         session: &SessionId,
         root: &Path,
@@ -715,7 +715,7 @@ impl WakeSlots {
         Ok(())
     }
 
-    pub(in crate::dogfood) fn reserve_workspace_idle(
+    pub(crate) fn reserve_workspace_idle(
         &self,
         root: &Path,
     ) -> Result<WorkspaceIdleReservation, WakeError> {

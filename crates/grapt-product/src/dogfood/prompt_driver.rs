@@ -16,7 +16,7 @@ type Shutdown = Arc<dyn Fn(super::lifecycle::StopReason) + Send + Sync>;
 type Admission = Arc<Mutex<Option<super::lifecycle::StopReason>>>;
 
 #[derive(Debug, thiserror::Error)]
-pub(in crate::dogfood) enum PromptAdmissionError {
+pub(crate) enum PromptAdmissionError {
     #[error("prompt execution capacity is unavailable")]
     ExecutionCapacity(#[source] tokio::sync::TryAcquireError),
     #[error("prompt execution owner is unavailable")]
@@ -48,7 +48,7 @@ pub(crate) enum PromptDriverError {
     #[error("MCP resource unsubscribe cleanup exceeded five seconds")]
     McpClose(#[source] tokio::time::error::Elapsed),
     #[error("{0}")]
-    LanguageServers(#[source] super::tools::LanguageServerShutdownError),
+    LanguageServers(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error("{0}")]
     SessionEnd(#[source] crate::hooks::session_end::SessionEndError),
 }
@@ -89,7 +89,7 @@ pub(crate) struct PromptDriver {
     skills: Option<Arc<super::skills_watch::Drive>>,
     session_ends: Option<Arc<crate::hooks::session_end::SessionEnds>>,
     mcp: Option<Arc<crate::mcp::McpRegistry>>,
-    terminals: Option<Arc<super::tools::TerminalRegistry>>,
+    terminals: Option<Arc<crate::tools::TerminalRegistry>>,
     /// The writer that builds the mailbox scan indexes once, after readiness.
     scan_indexes: Option<Box<grapt_session::inbox::InboxGateway>>,
     /// Post-readiness automatic resume for crash-interrupted turns.
@@ -261,7 +261,7 @@ impl Reservation {
 }
 
 impl PromptDriver {
-    pub(super) fn attach_terminals(&mut self, terminals: Arc<super::tools::TerminalRegistry>) {
+    pub(super) fn attach_terminals(&mut self, terminals: Arc<crate::tools::TerminalRegistry>) {
         self.terminals = Some(terminals);
     }
 
@@ -496,7 +496,7 @@ impl PromptDriver {
     ) -> Result<(), PromptDriverError> {
         if let Some(terminals) = &self.terminals {
             if let Err(reason) = terminals.shutdown_language_servers().await {
-                result = Err(PromptDriverError::LanguageServers(reason));
+                result = Err(PromptDriverError::LanguageServers(Box::new(reason)));
             }
         }
         if let Some(mcp) = &self.mcp {

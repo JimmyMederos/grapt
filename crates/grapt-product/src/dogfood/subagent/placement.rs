@@ -7,7 +7,7 @@ use grapt_types::{IdAuthority, SessionId};
 use super::ServerApplication;
 
 #[derive(Debug, thiserror::Error)]
-pub(in crate::dogfood) enum PlacementError {
+pub(crate) enum PlacementError {
     #[error("{0}")]
     Record(#[from] crate::dogfood::read_projection::WriterSessionRecordError),
     #[error("cannot create child worktree directory: {0}")]

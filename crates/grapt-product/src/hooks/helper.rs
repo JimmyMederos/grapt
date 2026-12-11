@@ -4,7 +4,7 @@ use std::process::ExitStatus;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::dogfood::process_control::{ShellCleanupError, ShellControl};
+use crate::process_control::{ShellCleanupError, ShellControl};
 use grapt_runtime::ToolCancellation;
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::time::Instant;
@@ -229,7 +229,7 @@ async fn root_exited(child: &mut Child) -> Result<(), ExitObservationError> {
     }
     #[cfg(target_os = "macos")]
     {
-        crate::dogfood::process_control::macos::root_exited(child)
+        crate::process_control::macos::root_exited(child)
             .await
             .map_err(ExitObservationError::MacOsWait)
     }
@@ -261,23 +261,19 @@ async fn confirm(
                     .is_empty()
             }
             #[cfg(target_os = "linux")]
-            processkit::Mechanism::ProcessGroup => {
-                crate::dogfood::process_control::linux::group_running(
-                    leader.ok_or(ShellCleanupError::HelperLeaderMissing)?,
-                    deadline,
-                )
-                .await
-                .map_err(ShellCleanupError::LinuxCensus)?
-            }
+            processkit::Mechanism::ProcessGroup => crate::process_control::linux::group_running(
+                leader.ok_or(ShellCleanupError::HelperLeaderMissing)?,
+                deadline,
+            )
+            .await
+            .map_err(ShellCleanupError::LinuxCensus)?,
             #[cfg(target_os = "macos")]
-            processkit::Mechanism::ProcessGroup => {
-                crate::dogfood::process_control::macos::group_running(
-                    leader.ok_or(ShellCleanupError::HelperLeaderMissing)?,
-                    deadline,
-                )
-                .await
-                .map_err(ShellCleanupError::MacCensus)?
-            }
+            processkit::Mechanism::ProcessGroup => crate::process_control::macos::group_running(
+                leader.ok_or(ShellCleanupError::HelperLeaderMissing)?,
+                deadline,
+            )
+            .await
+            .map_err(ShellCleanupError::MacCensus)?,
             _ => {
                 let _ = leader;
                 return Err(ShellCleanupError::HelperWitnessMissing);

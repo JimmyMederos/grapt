@@ -715,8 +715,8 @@
       "package": "grapt-product",
       "features": [],
       "test_target": "lib",
-      "test": "dogfood::tools::tests::provider_projection_and_strict_rust_decode_agree",
-      "file": "crates/grapt-product/src/dogfood/tools.rs",
+      "test": "tools::tests::provider_projection_and_strict_rust_decode_agree",
+      "file": "crates/grapt-product/src/tools.rs",
       "old": "        optional limit: BoundedU64<1, FILE_EFFECT_MAX_BYTES>,",
       "new": "        optional limit: BoundedU64<0, { u64::MAX }>,",
       "red": "read arguments lost the positive bounded Rust type shared by decoding and schema projection"
@@ -796,8 +796,8 @@
       "package": "grapt-product",
       "features": [],
       "test_target": "lib",
-      "test": "dogfood::tools::tests::file_effects_are_exact_bounded_and_project_contained",
-      "file": "crates/grapt-product/src/dogfood/tools/paths.rs",
+      "test": "tools::tests::file_effects_are_exact_bounded_and_project_contained",
+      "file": "crates/grapt-product/src/tools/paths.rs",
       "old": "[\".git\", \".stateengine\", \".codex\", \"AGENTS.md\", \"CLAUDE.md\"].iter().any(|protected|",
       "new": "[\".stateengine\", \".codex\", \"AGENTS.md\", \"CLAUDE.md\"].iter().any(|protected|",
       "red": "a protected control path reached writable effect preparation"
@@ -807,19 +807,19 @@
       "package": "grapt-product",
       "features": [],
       "test_target": "lib",
-      "test": "dogfood::tools::tests::file_effects_are_exact_bounded_and_project_contained",
-      "file": "crates/grapt-product/src/dogfood/tools/effects.rs",
+      "test": "tools::tests::file_effects_are_exact_bounded_and_project_contained",
+      "file": "crates/grapt-product/src/tools/effects.rs",
       "old": "    if before.match_indices(args.old_text.as_str()).take(2).count() != 1 {",
       "new": "    if before.match_indices(args.old_text.as_str()).take(2).count() > 1 {",
       "red": "an edit with zero exact matches reached its terminal write",
       "edits": [
         {
-          "file": "crates/grapt-product/src/dogfood/tools/effects.rs",
+          "file": "crates/grapt-product/src/tools/effects.rs",
           "old": "    if before.match_indices(args.old_text.as_str()).take(2).count() != 1 {",
           "new": "    if before.match_indices(args.old_text.as_str()).take(2).count() > 1 {"
         },
         {
-          "file": "crates/grapt-product/src/dogfood/tools/effects.rs",
+          "file": "crates/grapt-product/src/tools/effects.rs",
           "old": "    let start = before\n        .find(old)\n        .ok_or(\"edit receipt lost its exact match\")?;",
           "new": "    let start = before.find(old).unwrap_or(0);"
         }
@@ -830,8 +830,8 @@
       "package": "grapt-product",
       "features": [],
       "test_target": "lib",
-      "test": "dogfood::tools::tests::shell_is_cwd_bound_timed_and_output_bounded",
-      "file": "crates/grapt-product/src/dogfood/tools/effects.rs",
+      "test": "tools::tests::shell_is_cwd_bound_timed_and_output_bounded",
+      "file": "crates/grapt-product/src/tools/effects.rs",
       "old": "    if status.success() {",
       "new": "    if true {",
       "red": "shell terminal was emitted before nonzero exit classification"
@@ -841,8 +841,8 @@
       "package": "grapt-product",
       "features": [],
       "test_target": "lib",
-      "test": "dogfood::tools::tests::provider_projection_and_strict_rust_decode_agree",
-      "file": "crates/grapt-product/src/dogfood/tools/catalog.rs",
+      "test": "tools::tests::provider_projection_and_strict_rust_decode_agree",
+      "file": "crates/grapt-product/src/tools/catalog.rs",
       "old": "pub(super) fn definitions() -> Vec<ToolDefinition> {\n    vec![\n        tool_definition::<ReadArguments>(READ_DESCRIPTION),",
       "new": "pub(super) fn definitions() -> Vec<ToolDefinition> {\n    vec![\n        tool_definition::<EditArguments>(READ_DESCRIPTION),",
       "red": "provider definitions must be projections of their Rust decoder contracts"
@@ -852,8 +852,8 @@
       "package": "grapt-product",
       "features": [],
       "test_target": "lib",
-      "test": "dogfood::tools::tests::provider_projection_and_strict_rust_decode_agree",
-      "file": "crates/grapt-product/src/dogfood/tools.rs",
+      "test": "tools::tests::provider_projection_and_strict_rust_decode_agree",
+      "file": "crates/grapt-product/src/tools.rs",
       "old": "                #[serde(default, deserialize_with = \"deserialize_present_non_null\")]\n                $visibility $optional_field: Option<$optional_type>,",
       "new": "                #[serde(default)]\n                $visibility $optional_field: Option<$optional_type>,",
       "red": "an optional tool argument accepted explicit null outside its non-null provider schema"
@@ -1275,7 +1275,7 @@
       ],
       "test_target": "dogfood_headless",
       "test": "interrupt_cancels_pending_tool_permission_and_restart_cannot_resurrect_it",
-      "file": "crates/grapt-product/src/dogfood/tools.rs",
+      "file": "crates/grapt-product/src/tools.rs",
       "old": "        if self.armed {",
       "new": "        if false && self.armed { // MUTATED: abandon durable pending permission on interrupt.",
       "red": "interrupt_cancels_pending_tool_permission_and_restart_cannot_resurrect_it ... FAILED"

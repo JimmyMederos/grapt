@@ -195,7 +195,7 @@ fn output_string(bytes: Vec<u8>, max_bytes: usize) -> Result<String, ArtifactRea
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(in crate::dogfood) enum ArtifactReadError {
+pub(crate) enum ArtifactReadError {
     #[error("{0}")]
     TextTooLarge(#[from] grapt_provider::CodexToolTextTooLarge),
     #[error("{label} artifact is truncated")]

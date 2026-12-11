@@ -47,7 +47,7 @@
       "super::super": 1
     },
     "crates/grapt-product/src/dogfood/agent_definitions/claude.rs": {
-      "super::super": 4
+      "super::super": 2
     },
     "crates/grapt-product/src/dogfood/agent_definitions/configured.rs": {
       "super::super": 3
@@ -85,9 +85,6 @@
     "crates/grapt-product/src/dogfood/execution/observations.rs": {
       "super::super": 1
     },
-    "crates/grapt-product/src/dogfood/execution/plugin.rs": {
-      "super::super": 4
-    },
     "crates/grapt-product/src/dogfood/execution/principals.rs": {
       "super::super": 2
     },
@@ -119,13 +116,13 @@
       "super::super": 3
     },
     "crates/grapt-product/src/dogfood/plugins/host.rs": {
-      "super::super": 2
+      "super::super": 1
     },
     "crates/grapt-product/src/dogfood/plugins/materialize.rs": {
       "super::super": 1
     },
     "crates/grapt-product/src/dogfood/production/coding_request.rs": {
-      "super::super": 4
+      "super::super": 2
     },
     "crates/grapt-product/src/dogfood/production/context_hook.rs": {
       "super::super": 4
@@ -135,75 +132,6 @@
     },
     "crates/grapt-product/src/dogfood/production/tool_catalog.rs": {
       "super::super": 1
-    },
-    "crates/grapt-product/src/dogfood/tools/codemode/worker.rs": {
-      "super::super": 3
-    },
-    "crates/grapt-product/src/dogfood/tools/coding/checkpoints.rs": {
-      "super::super": 8
-    },
-    "crates/grapt-product/src/dogfood/tools/coding/checkpoints/provider.rs": {
-      "super::super": 2
-    },
-    "crates/grapt-product/src/dogfood/tools/coding/file_effects.rs": {
-      "super::super": 1
-    },
-    "crates/grapt-product/src/dogfood/tools/coding/patch.rs": {
-      "super::super": 6
-    },
-    "crates/grapt-product/src/dogfood/tools/coding/patch/apply_patch.rs": {
-      "super::super": 1
-    },
-    "crates/grapt-product/src/dogfood/tools/coding/patch/apply_patch/filesystem.rs": {
-      "super::super": 2
-    },
-    "crates/grapt-product/src/dogfood/tools/executor.rs": {
-      "super::super": 6
-    },
-    "crates/grapt-product/src/dogfood/tools/runner.rs": {
-      "super::super": 1
-    },
-    "crates/grapt-product/src/dogfood/tools/sandbox.rs": {
-      "super::super": 2
-    },
-    "crates/grapt-product/src/dogfood/tools/sandbox/msys.rs": {
-      "super::super": 2
-    },
-    "crates/grapt-product/src/dogfood/tools/sandbox/posix.rs": {
-      "super::super": 2
-    },
-    "crates/grapt-product/src/dogfood/tools/sandbox/preflight.rs": {
-      "super::super": 1
-    },
-    "crates/grapt-product/src/dogfood/tools/sandbox/windows.rs": {
-      "super::super": 2
-    },
-    "crates/grapt-product/src/dogfood/tools/skill.rs": {
-      "super::super": 4
-    },
-    "crates/grapt-product/src/dogfood/tools/skill/arguments.rs": {
-      "super::super": 1
-    },
-    "crates/grapt-product/src/dogfood/tools/terminal/arguments.rs": {
-      "super::super": 1
-    },
-    "crates/grapt-product/src/dogfood/tools/terminal/command.rs": {
-      "super::super": 1
-    },
-    "crates/grapt-product/src/dogfood/tools/terminal/process.rs": {
-      "super::super": 4
-    },
-    "crates/grapt-product/src/dogfood/tools/terminal/report.rs": {
-      "super::super": 1
-    },
-    "crates/grapt-product/src/dogfood/tools/terminal/shell_path.rs": {
-      "super::super": 1
-    },
-    "crates/grapt-product/src/dogfood/tools/terminal/windows_process.rs": {
-      "super::super": 7
-    },
-    "crates/grapt-product/src/dogfood/tools/terminal/windows_shim.rs": {
-      "super::super": 2
     },
     "crates/grapt-product/src/session_cleanup/evidence/lifecycle.rs": {
       "super::super": 1

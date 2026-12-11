@@ -7,8 +7,9 @@ use super::{
     continuation,
     public_content::{public_content, PUBLIC_CONTENT_BYTES},
     public_terminal::{public_terminal, terminal_fragments},
-    tools, usage, ServerApplication,
+    usage, ServerApplication,
 };
+use crate::tools;
 
 mod image_failure;
 
@@ -230,7 +231,7 @@ fn native_image_receipt(projection: &continuation::ToolProjection) -> bool {
 const PUBLIC_FAILURE_DETAIL_BYTES: usize = 2 * 1024;
 
 /// One bounded public result view for live delivery and history hydration.
-pub(super) fn tool_state_json(
+pub(crate) fn tool_state_json(
     projection: &continuation::ToolProjection,
     artifacts: &grapt_store::artifact::FilesystemArtifactStore,
     step_terminal: bool,
@@ -525,7 +526,8 @@ mod metadata_bound_tests {
     use serde_json::{json, Value};
 
     use super::tool_state_json;
-    use crate::dogfood::{continuation, tools};
+    use crate::dogfood::continuation;
+    use crate::tools;
 
     fn artifact_store(
         name: &str,

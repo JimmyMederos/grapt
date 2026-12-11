@@ -184,7 +184,7 @@ async fn an_unpermitted_explicit_image_receipt_renders_its_description() -> Resu
     let receipt = format!(
         " {{\"data\":\"{encoded}\",\"kind\":\"secode-image-v1\",\"mime\":\"image/png\",\"width\":8,\"height\":6,\"detail\":\"original\"}}"
     );
-    let tool = crate::dogfood::tools::image::TOOL;
+    let tool = crate::tools::image::TOOL;
     fixture
         .record_exchange_output(true, false, false, tool, "read", receipt.as_bytes())
         .await?;

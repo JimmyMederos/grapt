@@ -37,7 +37,7 @@ async fn edit_fork_and_stop_routes_answer_while_every_reader_is_held() -> TestRe
     // Its acknowledgment never waits out a reader checkout.
     let fork_took = begun.elapsed();
     let rewind = app.preview_rewind(wire()?, decode(json!({"prompts": 1}))?);
-    let undo = app.preview_restore(session.clone(), Direction::Undo);
+    let undo = super::preview_restore(&app, session.clone(), Direction::Undo);
     let stopped = app.hold_after_stop(&session);
     drop(held);
 

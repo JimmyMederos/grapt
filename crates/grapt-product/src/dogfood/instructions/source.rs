@@ -155,12 +155,12 @@ fn finish_read(
 }
 
 #[cfg(test)]
-pub(in crate::dogfood) mod testing {
+pub(crate) mod testing {
     use std::cell::RefCell;
     use std::path::Path;
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub(in crate::dogfood) enum Phase {
+    pub(crate) enum Phase {
         Opening,
         Opened,
         Reading,
@@ -169,13 +169,13 @@ pub(in crate::dogfood) mod testing {
     thread_local! {
         static OBSERVER: RefCell<Option<Observer>> = const { RefCell::new(None) };
     }
-    pub(in crate::dogfood) struct Reset;
+    pub(crate) struct Reset;
     impl Drop for Reset {
         fn drop(&mut self) {
             OBSERVER.with(|slot| *slot.borrow_mut() = None);
         }
     }
-    pub(in crate::dogfood) fn install(observer: Observer) -> Reset {
+    pub(crate) fn install(observer: Observer) -> Reset {
         OBSERVER.with(|slot| *slot.borrow_mut() = Some(observer));
         Reset
     }

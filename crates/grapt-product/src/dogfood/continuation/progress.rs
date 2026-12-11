@@ -31,7 +31,7 @@ pub(in crate::dogfood) fn parent(
 }
 
 /// The visible model call owns both the row and its assistant message.
-pub(in crate::dogfood) fn owner(
+pub(crate) fn owner(
     store: &EventStore,
     session: &SessionId,
     call: &ToolCallId,
@@ -130,7 +130,7 @@ pub(in crate::dogfood) fn snapshot(
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(in crate::dogfood) enum ProgressError {
+pub(crate) enum ProgressError {
     #[error("{0}")]
     QueryFailed(#[from] grapt_store::session_event_queries::SessionQueryError),
     #[error("nested admission is not JSON")]

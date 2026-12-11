@@ -256,14 +256,14 @@ pub(super) fn tool_names(value: &Yaml) -> Result<BTreeSet<String>, String> {
 }
 
 fn known_tool_name(tool: &str) -> bool {
-    super::super::tools::BUILTIN_TOOL_NAMES.contains(&tool)
+    crate::tools::BUILTIN_TOOL_NAMES.contains(&tool)
         || super::super::plugins::RESERVED_TOOL_NAMES.contains(&tool)
 }
 
 /// The full name set a ceiling can be cut from: every tool this harness
 /// offers, built-in and reserved.
 pub(super) fn known_tool_names() -> BTreeSet<String> {
-    super::super::tools::BUILTIN_TOOL_NAMES
+    crate::tools::BUILTIN_TOOL_NAMES
         .iter()
         .chain(super::super::plugins::RESERVED_TOOL_NAMES.iter())
         .map(|name| (*name).to_owned())
@@ -273,7 +273,7 @@ pub(super) fn known_tool_names() -> BTreeSet<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dogfood::tools::WRITE_TOOL;
+    use crate::tools::WRITE_TOOL;
 
     #[test]
     fn model_aliases_inherit_by_default_and_honor_a_user_mapping() {

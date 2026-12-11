@@ -839,10 +839,8 @@ fn base_guidance_names_only_tools_the_catalog_offers() {
         grapt_provider::ProtocolFamily::AnthropicMessages,
         grapt_provider::ProtocolFamily::OpenAiCompatible,
     ] {
-        let offered = crate::dogfood::tools::offered_definitions(
-            family,
-            BuiltinEpoch::Current.retires_tools(),
-        );
+        let offered =
+            crate::tools::offered_definitions(family, BuiltinEpoch::Current.retires_tools());
         for name in ["glob", "grep", "list", "read", "shell", "edit", "write"] {
             assert!(BASE.contains(name), "base guidance no longer names {name}");
             assert!(

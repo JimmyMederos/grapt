@@ -1,6 +1,6 @@
 //! Tool call and result exchanges of the durable history.
 use super::*;
-use crate::dogfood::tools;
+use crate::tools;
 use grapt_session::AssistantMessage;
 
 /// The durable tool facts indexed by identity. Each lookup keeps its first

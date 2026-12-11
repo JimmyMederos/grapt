@@ -8,8 +8,8 @@ fn capture_user_png(fixture: &Fixture) -> Result<grapt_types::ArtifactRef, Strin
     ::image::DynamicImage::new_rgb8(8, 6)
         .write_to(&mut png, ::image::ImageFormat::Png)
         .map_err(|e| e.to_string())?;
-    let receipt = crate::dogfood::tools::image::prepare_input(png.into_inner())
-        .map_err(|error| error.to_string())?;
+    let receipt =
+        crate::tools::image::prepare_input(png.into_inner()).map_err(|error| error.to_string())?;
     let captured = fixture
         .artifacts()?
         .capture(

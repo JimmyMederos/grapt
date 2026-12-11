@@ -377,7 +377,7 @@ fn assert_patch_catalog(
     assert_eq!(tools.iter().filter(|tool| tool.name == offered).count(), 1);
     assert!(!tools.iter().any(|tool| tool.name == withheld));
     for (name, visible) in [(offered, true), (withheld, false)] {
-        assert!(crate::dogfood::tools::definitions()
+        assert!(crate::tools::definitions()
             .iter()
             .any(|tool| tool.name == name));
         let name = ToolName::new(name.to_owned()).ok_or("patch tool")?;

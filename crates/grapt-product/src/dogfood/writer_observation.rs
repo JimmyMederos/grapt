@@ -9,7 +9,7 @@ use std::sync::{
 use tokio::{sync::Semaphore, time::Instant};
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum WriterObservationError<E> {
+pub(crate) enum WriterObservationError<E> {
     #[error("{0}")]
     Admission(#[from] tokio::sync::AcquireError),
     #[error("inbox observation task failed: {0}")]
@@ -23,7 +23,7 @@ pub(super) enum WriterObservationError<E> {
 }
 
 #[derive(Clone)]
-pub(super) struct WriterObservations(Arc<Semaphore>);
+pub(crate) struct WriterObservations(Arc<Semaphore>);
 
 impl WriterObservations {
     pub(super) fn new() -> Self {
@@ -32,7 +32,7 @@ impl WriterObservations {
         Self(Arc::new(Semaphore::new(1)))
     }
 
-    pub(super) async fn observe<T: Send + 'static, E: Send + 'static>(
+    pub(crate) async fn observe<T: Send + 'static, E: Send + 'static>(
         &self,
         gateway: &InboxGateway,
         limit: &ObservationLimit,
@@ -101,24 +101,24 @@ impl Drop for Pending {
     }
 }
 
-pub(super) enum Observation<T> {
+pub(crate) enum Observation<T> {
     Ready(T),
     Stopped(Stop),
 }
 
-pub(super) enum Stop {
+pub(crate) enum Stop {
     Deadline,
     Cancelled(Option<InterruptionSource>),
 }
 
 #[derive(Clone)]
-pub(super) struct ObservationLimit {
+pub(crate) struct ObservationLimit {
     deadline: Instant,
     cancellation: ToolCancellation,
 }
 
 impl ObservationLimit {
-    pub(super) fn new(deadline: Instant, cancellation: &ToolCancellation) -> Self {
+    pub(crate) fn new(deadline: Instant, cancellation: &ToolCancellation) -> Self {
         Self {
             deadline,
             cancellation: cancellation.clone(),
@@ -133,7 +133,7 @@ impl ObservationLimit {
         }
     }
 
-    pub(super) async fn wait(&self) -> Stop {
+    pub(crate) async fn wait(&self) -> Stop {
         if let Some(stop) = self.reached() {
             return stop;
         }

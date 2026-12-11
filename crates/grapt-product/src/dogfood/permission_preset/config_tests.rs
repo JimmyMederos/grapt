@@ -45,7 +45,7 @@ fn planning_edits_only_markdown_documents_in_the_literal_plan_directory() -> Res
         "/repo/weird?*/plans".into(),
     ));
     assert!(policy.withholds("exec_command"));
-    assert!(!policy.withholds(crate::dogfood::tools::WRITE_TOOL));
+    assert!(!policy.withholds(crate::tools::WRITE_TOOL));
     for (action, expected) in [
         ("fs.create", Effect::Allow),
         ("fs.modify", Effect::Allow),

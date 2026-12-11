@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use crate::command::{parse, Command};
 use crate::receipt::{refuse, refuse_as, LaunchReceipt};
-use crate::{cleanup_command, compose, dogfood, handover, installation, retire_service, startup};
+use crate::{cleanup_command, compose, handover, installation, retire_service, startup};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -59,7 +59,7 @@ fn dispatch_profile_independent(args: &[String]) -> Option<i32> {
         return Some(0);
     }
     if args.first().is_some_and(|verb| verb == "sandbox-policy") {
-        let code = match dogfood::tool_entry::sandbox_policy_preflight(&args[1..]) {
+        let code = match crate::tool_entry::sandbox_policy_preflight(&args[1..]) {
             Ok(report) => {
                 println!("{report}");
                 0

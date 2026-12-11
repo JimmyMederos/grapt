@@ -1,5 +1,5 @@
 pub(crate) mod agent_definitions;
-mod application_read;
+pub(crate) mod application_read;
 pub(crate) mod assembly;
 pub(crate) mod authority_path;
 mod backend_result;
@@ -18,15 +18,15 @@ mod compaction_config;
 pub(crate) mod context;
 mod context_projection;
 mod context_trim_notice;
-mod continuation;
+pub(crate) mod continuation;
 pub(crate) mod continuity_attention;
 pub(crate) mod continuity_packet;
 pub(crate) mod continuity_principal;
 mod execution;
 mod execution_port;
 mod execution_started;
-mod execution_types;
-mod followup;
+pub(crate) mod execution_types;
+pub(crate) mod followup;
 mod fork_route;
 pub(crate) mod form;
 pub(crate) mod form_catalog;
@@ -36,16 +36,16 @@ pub(crate) mod global_form_events;
 pub(crate) mod history;
 mod history_compaction;
 mod history_coordinates;
-mod history_json;
+pub(crate) mod history_json;
 mod history_notices;
 pub(crate) mod hook_import;
 pub(crate) mod host_control;
 pub(crate) mod host_registration;
 mod host_resume;
-mod human_input;
+pub(crate) mod human_input;
 pub(crate) mod input_events;
 mod input_metadata;
-mod instructions;
+pub(crate) mod instructions;
 mod interrupt_pending;
 mod launch_mode;
 pub(crate) mod legacy_names;
@@ -57,16 +57,15 @@ pub(crate) mod mcp_auth_route;
 pub(crate) mod mcp_config;
 pub(crate) mod mcp_content;
 mod metadata_bound;
-mod orphaned_effects;
-mod path_display;
+pub(crate) mod orphaned_effects;
+pub(crate) mod path_display;
 mod pending_list;
 pub(crate) mod permission;
-mod permission_preset;
+pub(crate) mod permission_preset;
 mod permission_view;
 #[cfg(feature = "loopback-provider-testkit")]
 mod permission_view_fault;
 pub(crate) mod plugins;
-pub(crate) mod process_control;
 pub(crate) mod production;
 pub(crate) mod projects;
 pub(crate) mod prompt_driver;
@@ -79,12 +78,10 @@ pub(crate) mod read_projection;
 mod read_refusal;
 mod reconcile_route;
 mod rewind_route;
-pub(crate) mod sandbox_worktree_config;
-mod sandbox_worktree_notices;
 pub(crate) mod saved_location;
 mod schemas;
 pub(crate) mod selection;
-mod session_capabilities;
+pub(crate) mod session_capabilities;
 pub(crate) mod session_capability_store;
 pub(crate) mod session_catalog;
 pub(crate) mod session_config;
@@ -92,9 +89,8 @@ mod session_cost;
 mod session_create;
 mod session_info;
 mod session_snapshot;
-mod session_status;
+pub(crate) mod session_status;
 pub(crate) mod session_title;
-pub(crate) mod shell_environment;
 mod shell_route;
 mod side_route;
 mod skills_watch;
@@ -105,7 +101,7 @@ mod startup_fixture;
 mod startup_recovery;
 mod step_events;
 pub(crate) mod stream_diagnostics;
-mod subagent;
+pub(crate) mod subagent;
 pub(crate) mod synthetic_input;
 #[cfg(test)]
 pub(crate) mod test_provider;
@@ -144,20 +140,15 @@ pub(crate) fn open_production_providers_for_test(
 }
 #[cfg(test)]
 pub(crate) mod test_readers;
-pub(crate) mod tool_entry;
-pub(crate) mod tools;
 mod undo_route;
 mod usage;
 mod wake_admission;
 pub(crate) mod wake_custody;
 pub(crate) mod wire_dto;
-mod writer_observation;
+pub(crate) mod writer_observation;
 pub(crate) mod writer_refusal;
 // Existing route imports use this path for wire DTOs.
 pub(crate) use wire_dto as support;
-mod web_search;
-pub(crate) mod workspace_diff;
-pub(crate) mod workspace_worktree;
 
 #[cfg(test)]
 use std::path::Path;
@@ -181,7 +172,7 @@ use grapt_store::{AggregateId, OsRandomIds, SystemClock, WriteError};
 use grapt_types::ResolvedModelTarget;
 use grapt_types::{DeterministicAuthorities, EventId, ExecutionId, IdAuthority, SessionId};
 use serde_json::{json, Value};
-use writer_refusal::WriterRefusal;
+pub(crate) use writer_refusal::WriterRefusal;
 
 use self::execution_port::ExecutionPort;
 use self::public_content::PUBLIC_CONTENT_BYTES;
@@ -242,22 +233,22 @@ pub struct ServerApplication {
     _test_provider: Arc<std::sync::OnceLock<test_provider::Server>>,
     external_host: bool,
     service_root: PathBuf,
-    wake_slots: Arc<wake_custody::WakeSlots>,
+    pub(crate) wake_slots: Arc<wake_custody::WakeSlots>,
     verified_carries: Arc<carry::VerifiedSessions>,
     prompt_mailbox: prompt_driver::PromptMailbox,
-    agent_activity: tokio::sync::watch::Sender<()>,
-    writer_observations: writer_observation::WriterObservations,
-    hub: Arc<DogfoodEventHub>,
+    pub(crate) agent_activity: tokio::sync::watch::Sender<()>,
+    pub(crate) writer_observations: writer_observation::WriterObservations,
+    pub(crate) hub: Arc<DogfoodEventHub>,
     /// The one writer thread and its readers; shared so they outlive every
     /// clone of the application and stop once the last one drops.
     _gateway_owner: Arc<InboxGatewayOwner>,
     gateway: InboxGateway,
-    sandbox_worktree_notices: sandbox_worktree_notices::SandboxWorktreeNotices,
-    ids: Arc<OsRandomIds>,
-    clock: Arc<SystemClock>,
+    pub(crate) sandbox_worktree_notices: crate::sandbox_worktree_notices::SandboxWorktreeNotices,
+    pub(crate) ids: Arc<OsRandomIds>,
+    pub(crate) clock: Arc<SystemClock>,
     pub(crate) providers: crate::providers::generation::Publication,
     skills_watch: Arc<skills_watch::Watch>,
-    executor: Arc<dyn ExecutionPort>,
+    pub(crate) executor: Arc<dyn ExecutionPort>,
     permissions: Arc<Mutex<PermissionHttpState>>,
     permission_view: Arc<permission_view::PermissionView>,
     tool_permissions: Arc<ToolPermissionAuthority>,
@@ -447,7 +438,7 @@ impl ServerApplication {
         )
     }
 
-    fn ensure_session_writer(&self, session: &SessionId) -> Result<(), WriterRefusal> {
+    pub(crate) fn ensure_session_writer(&self, session: &SessionId) -> Result<(), WriterRefusal> {
         self.verify_session_carry(session)?;
         let aggregate = AggregateId::Session(session.clone());
         self.on_writer(move |inbox| match inbox.store().fencing_token(&aggregate) {

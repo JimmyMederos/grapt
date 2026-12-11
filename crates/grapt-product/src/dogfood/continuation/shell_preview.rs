@@ -15,7 +15,7 @@ pub(super) fn is_shell_tool(tool: &str) -> bool {
 }
 
 pub(super) fn is_previewed_tool(tool: &str) -> bool {
-    is_shell_tool(tool) || !crate::dogfood::tools::BUILTIN_TOOL_NAMES.contains(&tool)
+    is_shell_tool(tool) || !crate::tools::BUILTIN_TOOL_NAMES.contains(&tool)
 }
 
 pub(super) fn project(
@@ -34,7 +34,7 @@ pub(super) fn project_str(
     // Off-mode shell results retain the established plain model contract;
     // the immutable artifact still records HarnessOnly for history and UI.
     let receipt = (tool == "shell")
-        .then(|| crate::dogfood::tools::sandbox::receipt(raw))
+        .then(|| crate::tools::sandbox::receipt(raw))
         .flatten();
     let plain = receipt.as_ref().and_then(|receipt| {
         (receipt["enforcement"]["kind"] == "harness_only" && receipt["ran"] == true)
@@ -76,7 +76,7 @@ pub(super) fn project_str(
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(in crate::dogfood) enum ShellPreviewError {
+pub(crate) enum ShellPreviewError {
     #[error("{0}")]
     TextTooLarge(#[from] grapt_provider::CodexToolTextTooLarge),
 }

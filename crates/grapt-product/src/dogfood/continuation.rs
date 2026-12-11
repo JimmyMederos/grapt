@@ -15,7 +15,7 @@ use grapt_store::session_event_queries::{scoped_rows, scoped_terminals, Scope, S
 use grapt_store::write::EventStore;
 use grapt_types::{CaptureDisposition, MessageId, SessionId, ToolCallId, ToolTerminalOutcome};
 
-use super::tools::{EDIT_TOOL, READ_TOOL, SHELL_TOOL, WRITE_TOOL};
+use crate::tools::{EDIT_TOOL, READ_TOOL, SHELL_TOOL, WRITE_TOOL};
 
 pub(super) mod admission;
 mod artifact_reads;
@@ -33,7 +33,7 @@ mod queries;
 pub(super) use super::orphaned_effects::{orphaned_nested, require_resolved_effects, OrphanScan};
 use queries::effect_withheld;
 pub(in crate::dogfood) mod files;
-pub(in crate::dogfood) mod progress;
+pub(crate) mod progress;
 pub(in crate::dogfood) mod recent;
 mod recovery_reference;
 mod repetition;
@@ -60,7 +60,7 @@ use history_tool::history;
 use history_tool::stored_outputs;
 #[cfg(test)]
 use history_tool::tool_projection;
-pub(super) use history_tool::{history_snapshot, project_tool, ToolHistoryError};
+pub(crate) use history_tool::{history_snapshot, project_tool, ToolHistoryError};
 use history_tool::{stored_calls, stored_calls_for, stored_outputs_for, stored_outputs_projected};
 #[cfg(test)]
 pub(super) use test_support::promote_test_input;
@@ -95,7 +95,7 @@ struct StoredCall {
 
 /// Read provenance for public image causes, derived from durable identities.
 #[derive(Debug, Clone, Copy)]
-pub(super) enum LocalImageRead {
+pub(crate) enum LocalImageRead {
     Permission,
     ExplicitLocalIdentity,
 }
@@ -108,29 +108,29 @@ struct StoredOutput {
     error: Option<String>,
 }
 
-pub(super) type ToolProjections =
+pub(crate) type ToolProjections =
     HashMap<ToolCallId, Result<ToolProjection, history_tool::ToolHistoryError>>;
 
 #[derive(Debug)]
-pub(super) struct ToolProjection {
-    pub(super) execution: grapt_types::ToolExecution,
-    pub(super) name: String,
-    pub(super) permission_tool: Option<ToolName>,
-    pub(super) image_read: Option<LocalImageRead>,
-    pub(super) input: serde_json::Value,
+pub(crate) struct ToolProjection {
+    pub(crate) execution: grapt_types::ToolExecution,
+    pub(crate) name: String,
+    pub(crate) permission_tool: Option<ToolName>,
+    pub(crate) image_read: Option<LocalImageRead>,
+    pub(crate) input: serde_json::Value,
     /// Why the stored arguments could not be read as an object, if they
     /// could not. A diagnostic about the call, never its outcome: `error`
     /// stays the tool's own terminal error.
-    pub(super) input_invalid: Option<String>,
-    pub(super) output: String,
-    pub(super) error: Option<String>,
-    pub(super) failure_reason: Option<grapt_types::ToolFailureReason>,
-    pub(super) settled: bool,
+    pub(crate) input_invalid: Option<String>,
+    pub(crate) output: String,
+    pub(crate) error: Option<String>,
+    pub(crate) failure_reason: Option<grapt_types::ToolFailureReason>,
+    pub(crate) settled: bool,
     /// Unsettled, and provably never ran: its permission was asked and never
     /// granted (see `effect_withheld`).
-    pub(super) never_ran: bool,
-    pub(super) progress: Option<grapt_api::wire::ToolProgressMetadata>,
-    pub(super) files: Vec<files::FinalFile>,
+    pub(crate) never_ran: bool,
+    pub(crate) progress: Option<grapt_api::wire::ToolProgressMetadata>,
+    pub(crate) files: Vec<files::FinalFile>,
 }
 
 #[derive(Debug)]

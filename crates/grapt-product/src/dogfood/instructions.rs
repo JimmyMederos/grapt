@@ -59,7 +59,7 @@ macro_rules! precedence {
 const PRECEDENCE: &str = precedence!();
 /// Scoped files can reach a request with no ambient file at all, so they carry
 /// the same contract themselves.
-pub(super) const SCOPED_PRECEDENCE: &str = concat!(
+pub(crate) const SCOPED_PRECEDENCE: &str = concat!(
     precedence!(),
     " The scoped files below govern the file just read and are listed most specific first."
 );
@@ -102,7 +102,7 @@ impl AmbientObservation {
 
 mod imports;
 mod rules;
-pub(super) mod source;
+pub(crate) mod source;
 use refresh::InstructionRefresh;
 use source::{read_file, read_scoped_relative};
 
@@ -468,28 +468,28 @@ fn key(value: &str) -> Result<InstructionKey, String> {
 }
 
 /// One directory instruction file or matching Markdown rule for a file read.
-pub(super) struct ScopedInstruction {
+pub(crate) struct ScopedInstruction {
     /// Path relative to the Session directory, `/`-separated.
-    pub(super) path: String,
-    pub(super) content: Result<String, String>,
+    pub(crate) path: String,
+    pub(crate) content: Result<String, String>,
 }
 
 /// The scoped instructions for one read and whether their walk was complete.
 #[derive(Default)]
-pub(super) struct ScopedRead {
-    pub(super) instructions: Vec<ScopedInstruction>,
+pub(crate) struct ScopedRead {
+    pub(crate) instructions: Vec<ScopedInstruction>,
     /// The walk stopped at its bound short of the Session directory: the first
     /// directory, relative and `/`-separated, whose instructions were not checked.
     pub(super) unchecked: Option<String>,
 }
 
 impl ScopedRead {
-    pub(super) fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.instructions.is_empty() && self.unchecked.is_none()
     }
 
     /// An unchecked walk is not an absence of instructions; say so.
-    pub(super) fn incomplete(&self) -> Option<String> {
+    pub(crate) fn incomplete(&self) -> Option<String> {
         self.unchecked.as_ref().map(|directory| {
             format!(
                 "scoped instruction discovery stops after {MAX_FILES} descendant directories, so {directory} and the directories above it up to the session directory were not checked; read their instruction files and .grapt/rules directly before relying on this file's scope"
@@ -498,7 +498,7 @@ impl ScopedRead {
     }
 
     /// The `read` rendering: contract, files most specific first, then any bound.
-    pub(super) fn render_text(&self) -> String {
+    pub(crate) fn render_text(&self) -> String {
         if self.is_empty() {
             return String::new();
         }
@@ -530,7 +530,7 @@ impl ScopedRead {
 /// `unchecked` marker rather than a silently shortened scope.
 /// Matching `.grapt/rules/*.md` files use the same walk, plus the Session root;
 /// unlike its selected ambient instruction file, its rules are read-scoped.
-pub(super) fn scoped_for_read(root: &Path, file: &Path) -> ScopedRead {
+pub(crate) fn scoped_for_read(root: &Path, file: &Path) -> ScopedRead {
     let mut found = ScopedRead::default();
     let mut bytes = 0usize;
     let Some(parent) = file.parent() else {
@@ -613,7 +613,7 @@ fn contained(path: &Path, scope: &Path) -> Result<(), String> {
 
 /// Every instruction filename, in the order a directory selects them: CLAUDE.md
 /// is the final fallback. Write protection names all three.
-pub(super) const INSTRUCTION_FILES: [&str; 3] = ["AGENTS.override.md", "AGENTS.md", "CLAUDE.md"];
+pub(crate) const INSTRUCTION_FILES: [&str; 3] = ["AGENTS.override.md", "AGENTS.md", "CLAUDE.md"];
 
 /// Ordered filename candidates, with CLAUDE.md as the final fallback.
 /// A present but empty, unreadable or unresolved source still owns its scope.

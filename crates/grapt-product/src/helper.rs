@@ -5,8 +5,6 @@ use std::ffi::OsString;
 use std::io;
 
 use crate::compose;
-#[cfg(any(windows, target_os = "linux"))]
-use crate::dogfood;
 
 /// Run the helper that `args`, the arguments after the program name, name
 /// and return its exit status; `None` when they name none. Windows' terminal
@@ -19,7 +17,7 @@ pub fn dispatch_helper(args: &[OsString]) -> Option<i32> {
     // its shell's full status; its arguments need not be Unicode.
     #[cfg(windows)]
     {
-        if let Some(code) = dogfood::tool_entry::terminal_shim_main(args) {
+        if let Some(code) = crate::tool_entry::terminal_shim_main(args) {
             return Some(code);
         }
     }
@@ -35,7 +33,7 @@ pub fn dispatch_helper(args: &[OsString]) -> Option<i32> {
         if let Some(result) = grapt_sandbox::Bwrap::inner_main(&args) {
             return Some(sandbox_failed(result));
         }
-        if let Some(code) = dogfood::tool_entry::sandbox_helper_main(&args) {
+        if let Some(code) = crate::tool_entry::sandbox_helper_main(&args) {
             return Some(code);
         }
     }

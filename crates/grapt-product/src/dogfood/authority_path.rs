@@ -16,7 +16,7 @@ pub(super) fn linked(metadata: &std::fs::Metadata) -> bool {
 
 /// Resolve absent authority files against their nearest readable ancestor as
 /// well: creating an absent launch config must not raise trust unseen.
-pub(super) fn resolve(path: &Path) -> Result<String, String> {
+pub(crate) fn resolve(path: &Path) -> Result<String, String> {
     let mut current = if path.is_absolute() {
         path.to_path_buf()
     } else {
@@ -71,7 +71,7 @@ pub(crate) enum RelativePathError {
 
 /// Name a target below the workspace in its own spelling. Windows aliases
 /// may use different drive or share prefixes, so compare directory identities.
-pub(super) fn relative_checked<'a>(
+pub(crate) fn relative_checked<'a>(
     root: &Path,
     target: &'a Path,
 ) -> Result<&'a Path, RelativePathError> {
@@ -104,7 +104,7 @@ pub(super) fn relative_checked<'a>(
 
 /// The native regression measures a real short basename, without changing volume policy.
 #[cfg(all(windows, test))]
-pub(super) fn short_alias(target: &Path) -> Result<Option<std::path::PathBuf>, String> {
+pub(crate) fn short_alias(target: &Path) -> Result<Option<std::path::PathBuf>, String> {
     let text = target.to_str().ok_or("short-name target is not UTF-8")?;
     let ordinary = text.strip_prefix(r"\\?\").unwrap_or(text);
     let command = format!("for %I in (\"{ordinary}\") do @echo %~sI");

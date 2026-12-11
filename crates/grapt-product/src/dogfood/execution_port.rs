@@ -26,7 +26,7 @@ use crate::stateengine::native_notice_fence::ExternalNoticeFence;
     missing_debug_implementations,
     reason = "the execution request carries an opaque authenticated principal"
 )]
-pub(super) struct ExecutionRequest {
+pub(crate) struct ExecutionRequest {
     pub(super) started: Started,
     pub(super) wake: Option<WakeCustody>,
     pub(super) wake_completion: Option<WakeCompletion>,
@@ -41,14 +41,14 @@ pub(super) struct ExecutionRequest {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum ExecutionPortError {
+pub(crate) enum ExecutionPortError {
     #[error("{0}")]
     Policy(#[source] EffectivePolicyError),
     #[error("{0}")]
     Execution(#[source] Box<dyn std::error::Error + Send + Sync>),
 }
 
-pub(super) trait ExecutionPort: Send + Sync {
+pub(crate) trait ExecutionPort: Send + Sync {
     #[cfg(test)]
     fn executor_for_test(&self) -> Option<&dyn std::any::Any> {
         None

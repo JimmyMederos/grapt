@@ -95,7 +95,7 @@ impl<'a, 's> ApplicationRead<'a, 's> {
         Ok(record)
     }
 
-    pub(super) fn app(self) -> &'a ServerApplication {
+    pub(crate) fn app(self) -> &'a ServerApplication {
         self.application
     }
 

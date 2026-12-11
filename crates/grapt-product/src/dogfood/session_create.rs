@@ -24,10 +24,10 @@ use serde_json::{json, Value};
 use super::{
     catalog_config::CatalogEnvironment,
     locations, selection,
-    tools::sandbox::private_paths,
     wire_dto::{decode, invalid},
     ServerApplication,
 };
+use crate::tools::sandbox::private_paths;
 
 /// Everything a validated create request needs, plus what it asked to record.
 pub(crate) struct PreparedCreate {

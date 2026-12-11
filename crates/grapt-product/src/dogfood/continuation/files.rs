@@ -2,7 +2,7 @@
 use super::*;
 use grapt_types::{ArtifactDigest, ArtifactId, ArtifactRef};
 
-pub(in crate::dogfood) struct FinalFile {
+pub(crate) struct FinalFile {
     pub reference: ArtifactRef,
     pub mime: String,
 }
@@ -205,7 +205,7 @@ fn decode(value: &serde_json::Value) -> Result<FinalFile, AttachmentError> {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(in crate::dogfood) enum AttachmentError {
+pub(crate) enum AttachmentError {
     #[error("{0}")]
     QueryFailed(#[from] grapt_store::session_event_queries::SessionQueryError),
     #[error("{0}")]

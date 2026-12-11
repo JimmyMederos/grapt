@@ -110,12 +110,6 @@
     "crates/grapt-product/src/dogfood/subagent.rs": {
       "clippy::too_many_arguments": 1
     },
-    "crates/grapt-product/src/dogfood/tools/runner.rs": {
-      "clippy::too_many_arguments": 2
-    },
-    "crates/grapt-product/src/dogfood/tools/sandbox/scratch/windows.rs": {
-      "clippy::permissions_set_readonly_false": 1
-    },
     "crates/grapt-product/src/dogfood_composition.rs": {
       "clippy::too_many_arguments": 2
     },

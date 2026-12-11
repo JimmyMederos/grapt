@@ -309,7 +309,7 @@ fn declared_bytes_over<S: grapt_session::inbox::ExposedStore>(
     from: Option<grapt_types::EventSeq>,
     until: Option<grapt_types::EventSeq>,
 ) -> Result<Option<grapt_types::EventSeq>, StructuralReadError> {
-    let unpreviewed_builtins: Vec<&str> = crate::dogfood::tools::BUILTIN_TOOL_NAMES
+    let unpreviewed_builtins: Vec<&str> = crate::tools::BUILTIN_TOOL_NAMES
         .iter()
         .copied()
         .filter(|tool| !shell_preview::is_previewed_tool(tool))

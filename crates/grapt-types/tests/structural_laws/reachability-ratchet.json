@@ -584,10 +584,6 @@
       "fn describe": 1,
       "fn init": 1
     },
-    "crates/grapt-product/src/dogfood/tools/catalog.rs": {
-      "const SHELL_DESCRIPTION": 1,
-      "const SHELL_HOST_DESCRIPTION": 2
-    },
     "crates/grapt-product/src/main.rs": {
       "fn main": 1
     },
@@ -601,6 +597,10 @@
     },
     "crates/grapt-product/src/toolchain/pin.rs": {
       "impl PinTable::fn pin_count": 1
+    },
+    "crates/grapt-product/src/tools/catalog.rs": {
+      "const SHELL_DESCRIPTION": 1,
+      "const SHELL_HOST_DESCRIPTION": 2
     },
     "crates/grapt-provider/src/anthropic_web_search.rs": {
       "impl AnthropicWebSearchSpec::fn with_domains": 1

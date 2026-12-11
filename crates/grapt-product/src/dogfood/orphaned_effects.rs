@@ -7,7 +7,7 @@ use grapt_types::{SessionId, ToolCallId};
 /// that was lost, and the way out.
 pub(in crate::dogfood) const ORPHANED_REFUSAL: &str = "an earlier tool run was lost before its result was recorded; run /reconcile to record it as unknown and continue";
 
-pub(in crate::dogfood) fn require_resolved_effects(
+pub(crate) fn require_resolved_effects(
     store: &EventStore,
     session: &SessionId,
 ) -> Result<(), String> {

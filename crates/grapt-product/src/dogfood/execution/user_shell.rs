@@ -14,7 +14,7 @@ use super::{registry_location, LiveExecutor, ToolRunnerContext};
 
 /// Why a typed command did not run, or ran without a readable result.
 #[derive(Debug, thiserror::Error)]
-pub(in crate::dogfood) enum UserShellError {
+pub(crate) enum UserShellError {
     #[error("{0}")]
     Setup(#[from] PluginEffectError),
     #[error("{0}")]
@@ -24,7 +24,7 @@ pub(in crate::dogfood) enum UserShellError {
     #[error("{0}")]
     Artifact(#[source] crate::dogfood::continuation::ArtifactReadError),
     #[error("{0}")]
-    Output(#[source] crate::dogfood::tools::sandbox::CommandTextError),
+    Output(#[source] crate::tools::sandbox::CommandTextError),
     /// Permission, plan mode, the sandbox or the effect refused; nothing ran.
     #[error("{detail}")]
     Refused {
@@ -36,7 +36,7 @@ pub(in crate::dogfood) enum UserShellError {
 }
 
 /// What one typed command is: who runs it, where, and its stop signal.
-pub(in crate::dogfood) struct UserShell {
+pub(crate) struct UserShell {
     pub session: SessionId,
     pub message: MessageId,
     pub agent: AgentId,
@@ -116,7 +116,7 @@ impl LiveExecutor {
                 output: Some(output),
             } => {
                 let receipt = self.text(&output)?;
-                crate::dogfood::tools::sandbox::command_text(&receipt)
+                crate::tools::sandbox::command_text(&receipt)
                     .map(result)
                     .map_err(UserShellError::Output)
             }
@@ -150,7 +150,7 @@ impl LiveExecutor {
 /// the command ran can be a timeout or a stop; anything else is a refusal,
 /// and its detail is the diagnostic, never the JSON around it.
 fn failed(reason: ToolFailureReason, raw: Option<&str>) -> Result<ShellResult, UserShellError> {
-    let receipt = raw.and_then(crate::dogfood::tools::sandbox::receipt);
+    let receipt = raw.and_then(crate::tools::sandbox::receipt);
     let error = receipt
         .as_ref()
         .and_then(|value| value.get("error"))

@@ -318,9 +318,9 @@ impl Owners<'_> {
             principals: Arc::new(PromptPrincipals::default()),
             child_seam,
             tool_artifacts: artifacts,
-            codemode_workers: Arc::new(crate::dogfood::tools::WorkerRegistry::default()),
+            codemode_workers: Arc::new(crate::tools::WorkerRegistry::default()),
             shadow: Arc::new(self.shadow(&ids)),
-            terminals: Arc::new(crate::dogfood::tools::TerminalRegistry::with_history(
+            terminals: Arc::new(crate::tools::TerminalRegistry::with_history(
                 gateway.clone(),
                 ids,
                 clock,
@@ -471,11 +471,11 @@ impl Owners<'_> {
         }
     }
 
-    fn shadow(self, ids: &OsRandomIds) -> crate::dogfood::tools::shadow::Ledger {
+    fn shadow(self, ids: &OsRandomIds) -> crate::tools::shadow::Ledger {
         if self.ephemeral {
-            crate::dogfood::tools::shadow::Ledger::disabled()
+            crate::tools::shadow::Ledger::disabled()
         } else {
-            crate::dogfood::tools::shadow::Ledger::open(self.service_root, ids)
+            crate::tools::shadow::Ledger::open(self.service_root, ids)
         }
     }
 

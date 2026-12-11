@@ -1,8 +1,8 @@
 //! Real configured argv regressions for lifecycle planning, without provider I/O.
 use crate::dogfood::catalog_config::CatalogDocument;
-use crate::dogfood::shell_environment::Environment;
 use crate::hooks::config::HookSettings;
 use crate::hooks::{plan::LifecyclePlan, Event, HookRuntime};
+use crate::shell_environment::Environment;
 use grapt_types::IdAuthority;
 use grapt_types::SessionId;
 use serde_json::json;

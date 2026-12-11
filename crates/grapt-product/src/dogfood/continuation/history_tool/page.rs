@@ -143,7 +143,7 @@ fn read_pages(
 }
 
 #[derive(Debug, Clone)]
-pub(in crate::dogfood) enum BatchFault {
+pub(crate) enum BatchFault {
     Page(Arc<grapt_session::HistoryReadError>),
     Query(Arc<grapt_store::session_event_queries::SessionQueryError>),
     ReusedIdentities(Arc<ToolHistoryError>),

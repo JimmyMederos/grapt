@@ -147,7 +147,7 @@ mod tests {
             async_run: false,
         };
         assert!(shell("echo '${CLAUDE_PLUGIN_ROOT}'", &context).is_err());
-        let environment = crate::dogfood::shell_environment::Environment::parent()?;
+        let environment = crate::shell_environment::Environment::parent()?;
         let before: Vec<_> = environment
             .iter()
             .map(|(key, value)| (key.to_owned(), value.to_owned()))

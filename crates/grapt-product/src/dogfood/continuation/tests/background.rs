@@ -1,5 +1,5 @@
 use super::*;
-use crate::dogfood::tools::TerminalRegistry;
+use crate::tools::TerminalRegistry;
 
 /// The background recovery notice, read on `gateway`'s writer.
 fn notice(
