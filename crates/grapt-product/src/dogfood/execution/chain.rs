@@ -4,8 +4,8 @@
 use super::*;
 use crate::dogfood::cache_scope::{session_affinity, CacheAffinity};
 use crate::dogfood::continuation::admission::DiagnosisSlot;
-use crate::dogfood::hooks::HookRuntime;
 use crate::dogfood::session_status::RetryFeedback;
+use crate::hooks::HookRuntime;
 use grapt_runtime::ProviderCompactionCall;
 
 /// What the chain's preflight and admitted principal established.
@@ -208,7 +208,7 @@ impl LiveLocation {
         } else {
             self.load_hooks(&admitted.tool_root)
                 .map_err(|error| refusal(error.to_string()))?
-                .with_notices(crate::dogfood::hooks::NoticeContext {
+                .with_notices(crate::hooks::NoticeContext {
                     gateway: gateway.clone(),
                     ids: Arc::clone(&self.ids),
                     clock: Arc::clone(&self.clock),

@@ -6,8 +6,8 @@ use std::path::Path;
 use std::path::PathBuf;
 
 /// An open source, with whatever keeps its location honest until it is read.
-pub(super) struct OpenedResource {
-    pub(super) file: std::fs::File,
+pub(crate) struct OpenedResource {
+    pub(crate) file: std::fs::File,
     /// Windows: every directory from the volume root to the file, held open
     /// without delete sharing, so none of them can be renamed, removed or
     /// replaced while the file is checked and read.
@@ -19,7 +19,7 @@ pub(super) struct OpenedResource {
 
 impl OpenedResource {
     /// Whether the OPEN file lives inside `base`.
-    pub(super) fn inside(&self, base: &Path) -> std::io::Result<bool> {
+    pub(crate) fn inside(&self, base: &Path) -> std::io::Result<bool> {
         // Linux names the descriptor's file itself, wherever its path has moved.
         #[cfg(any(target_os = "linux", target_os = "android"))]
         {
@@ -57,7 +57,7 @@ pub(super) const NONBLOCK: i32 = 0x0004;
 
 /// `base` is the canonical authority anchor; `relative` has only normal components.
 #[cfg(not(windows))]
-pub(super) fn open_contained(base: &Path, relative: &Path) -> std::io::Result<OpenedResource> {
+pub(crate) fn open_contained(base: &Path, relative: &Path) -> std::io::Result<OpenedResource> {
     use std::os::unix::fs::OpenOptionsExt as _;
     let requested = base.join(relative);
     Ok(OpenedResource {
@@ -239,7 +239,7 @@ pub(super) fn open_contained_nofollow(
 }
 
 #[cfg(windows)]
-pub(super) fn open_contained(base: &Path, relative: &Path) -> std::io::Result<OpenedResource> {
+pub(crate) fn open_contained(base: &Path, relative: &Path) -> std::io::Result<OpenedResource> {
     use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt as _};
     // Share read and write but never delete: a held directory or file cannot be
     // renamed, removed or replaced until it is closed.

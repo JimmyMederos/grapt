@@ -17,7 +17,7 @@ impl PermissionToolRunner {
         &self,
         prepared: &PreparedEffect,
         input: &BoundedToolInput,
-        hook: super::super::hooks::PermissionDecision,
+        hook: crate::hooks::PermissionDecision,
     ) -> Result<PermissionPlan, PermissionStartFailure> {
         let msys = match &prepared.target {
             EffectTarget::Shell { environment, .. } => environment.msys_executables(),

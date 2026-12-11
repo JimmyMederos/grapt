@@ -26,9 +26,9 @@ pub(super) const LEGACY_TEST_HOME: &str = "SECODE_TEST_HOME"; // grapt-rename: k
 pub(super) const LEGACY_PLUGIN_RUNTIME_MANIFEST: &str = "SECODE_PLUGIN_RUNTIME_MANIFEST"; // grapt-rename: keep
 pub(super) const LEGACY_PLUGIN_NODE: &str = "SECODE_PLUGIN_NODE"; // grapt-rename: keep
 pub(super) const LEGACY_PLUGIN_BRIDGE: &str = "SECODE_PLUGIN_BRIDGE"; // grapt-rename: keep
-pub(super) const LEGACY_SKILL_SLASH: &str = "secode/slash"; // grapt-rename: keep
+pub(crate) const LEGACY_SKILL_SLASH: &str = "secode/slash"; // grapt-rename: keep
 /// The skill metadata key that keeps a skill from model invocation.
-pub(super) const LEGACY_SKILL_AUTOINVOKE: &str = "secode/autoinvoke"; // grapt-rename: keep
+pub(crate) const LEGACY_SKILL_AUTOINVOKE: &str = "secode/autoinvoke"; // grapt-rename: keep
 
 /// Both project directory names. Protection and search exclusion name both
 /// regardless of which one a repository uses.
@@ -157,7 +157,7 @@ pub(super) fn config_spelling(directory: &Path) -> Spelling {
 
 /// The two configuration documents `directory` is read and written through:
 /// JSON first, then JSONC.
-pub(super) fn config_files(directory: &Path) -> [PathBuf; 2] {
+pub(crate) fn config_files(directory: &Path) -> [PathBuf; 2] {
     let spelling = config_spelling(directory);
     [
         directory.join(spelling.config_json()),

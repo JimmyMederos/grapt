@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 
 use super::{
     connections::{runtime_declaration, McpSnapshot},
-    integration_catalog, session_catalog,
+    session_catalog,
     wire_dto::{decode, invalid},
     ServerApplication,
 };
@@ -29,7 +29,8 @@ pub(crate) fn integrations(
     let plugins = Arc::clone(&application.plugins);
     Box::pin(async move {
         let mut response =
-            integration_catalog::response(&application.catalog_snapshot(), &query).await?;
+            crate::plugins::integration_catalog::response(&application.catalog_snapshot(), &query)
+                .await?;
         let items = response["data"].as_array().cloned().unwrap_or_default();
         let methods = items
             .iter()

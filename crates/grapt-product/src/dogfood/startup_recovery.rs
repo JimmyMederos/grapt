@@ -26,7 +26,7 @@ use grapt_runtime::{recover_process_loss_attempts, Clock, EventIds};
 use grapt_store::{AttemptRecordCeiling, OsRandomIds, SystemClock};
 use grapt_types::SessionId;
 
-use super::elicitation;
+use crate::mcp::elicitation;
 
 pub(in crate::dogfood) mod auto_resume;
 
@@ -36,6 +36,8 @@ pub(super) enum StartupRecoveryError {
     Resume(#[from] auto_resume::ResumeError),
     #[error("{0}")]
     Attempts(#[from] grapt_runtime::ProcessLossRecoveryError),
+    #[error("{0}")]
+    Questions(#[from] super::tools::ask::QuestionError),
     #[error("{0}")]
     Forms(#[from] elicitation::RecoveryError),
 }
@@ -79,7 +81,8 @@ pub(super) fn recover(
         ));
     }
     let pre_recovery_forms = auto_resume::fence_pre_recovery_form_sessions(store, clock.as_ref())?;
-    let forms = elicitation::recover(store, ids.as_ref(), clock.as_ref())?;
+    let mut forms = super::tools::ask::recover(store, ids.as_ref(), clock.as_ref())?;
+    forms.extend(elicitation::recover(store, ids.as_ref(), clock.as_ref())?);
     for warning in &forms {
         crate::server_log::warn(format_args!(
             "startup warning reason=form-recovery-skipped detail={warning}"

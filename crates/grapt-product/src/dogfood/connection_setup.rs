@@ -274,7 +274,8 @@ impl IntegrationApplicationPort for ConnectionSetup {
             let records = Store::read_snapshot(&root)
                 .map_err(invalid)?
                 .ok_or_else(|| invalid("setup connection metadata is missing"))?;
-            let data = super::integration_catalog::rows(&records, None).map_err(invalid)?;
+            let data =
+                crate::plugins::integration_catalog::rows(&records, None).map_err(invalid)?;
             decode(serde_json::json!({"location":location.wire(),"data":data})).map_err(invalid)
         })
     }

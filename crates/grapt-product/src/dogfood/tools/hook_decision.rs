@@ -1,6 +1,6 @@
 //! Hook decisions enter the ordinary preparation and permission path once.
 use super::*;
-use crate::dogfood::hooks::{Event, PermissionDecision};
+use crate::hooks::{Event, PermissionDecision};
 use grapt_permission::preset::{Compose, Effect, Layer, LayerName, Rule};
 
 impl PermissionToolRunner {

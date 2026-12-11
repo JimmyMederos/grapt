@@ -8,7 +8,7 @@ use super::catalog_config::config_json;
 #[cfg(test)]
 use super::catalog_config::CatalogEnvironment;
 use super::catalog_config::CatalogSources;
-use super::mcp::McpTimeouts;
+use crate::mcp::McpTimeouts;
 pub(crate) use grapt_mcp::host::declaration::runtime_declaration;
 
 pub(crate) mod project_approval;
@@ -29,8 +29,8 @@ fn scope_of(origin: grapt_plugin::PluginOrigin) -> ConfigScope {
 }
 
 pub(crate) struct McpSnapshot {
-    pub(crate) roots: super::mcp::roots::Config,
-    pub(crate) declared: BTreeMap<String, super::mcp::Declaration>,
+    pub(crate) roots: crate::mcp::roots::Config,
+    pub(crate) declared: BTreeMap<String, crate::mcp::Declaration>,
     /// Document scope per declared name, filled lockstep with `declared`.
     pub(crate) scope: BTreeMap<String, ConfigScope>,
     pub(crate) codemode_servers: std::collections::BTreeSet<String>,
@@ -171,7 +171,7 @@ fn server_map<'c>(
 /// project-blocked state of each.
 #[derive(Default)]
 struct Admitted {
-    declared: BTreeMap<String, super::mcp::Declaration>,
+    declared: BTreeMap<String, crate::mcp::Declaration>,
     scope: BTreeMap<String, ConfigScope>,
     codemode_servers: std::collections::BTreeSet<String>,
     blocked: Vec<String>,
@@ -201,7 +201,7 @@ impl Admitted {
         if disabled {
             self.scope.insert(name.clone(), scope_of(origin));
             self.declared
-                .insert(name, super::mcp::Declaration::Disabled);
+                .insert(name, crate::mcp::Declaration::Disabled);
             return Ok(());
         }
         let declaration =
@@ -209,7 +209,7 @@ impl Admitted {
                 .map_err(|error| error.to_string())?;
         // Validated like any other, then not started when a project
         // declared it: a malformed one still refuses.
-        if !matches!(declaration, super::mcp::Declaration::Disabled)
+        if !matches!(declaration, crate::mcp::Declaration::Disabled)
             && !super::catalog_config::user_owned(origin)
             && !approved
         {
@@ -233,7 +233,7 @@ impl McpSnapshot {
         sources: &CatalogSources,
         location: &str,
     ) -> Result<Self, String> {
-        let roots = super::mcp::roots::Config::read(sources, location)
+        let roots = crate::mcp::roots::Config::read(sources, location)
             .map_err(|error| error.to_string())?;
         // Each declaration keeps the document that made it, so a refusal names
         // that document: the one a user must edit, not merely the first one
@@ -291,10 +291,10 @@ impl McpSnapshot {
 
     pub(crate) async fn prepare_roots(
         &self,
-        registry: &super::mcp::McpRegistry,
+        registry: &crate::mcp::McpRegistry,
         key: &str,
-        revision: super::mcp::roots::Revision,
-    ) -> Result<(), super::mcp::roots::RootAuthorityError> {
+        revision: crate::mcp::roots::Revision,
+    ) -> Result<(), crate::mcp::roots::RootAuthorityError> {
         registry
             .configure_roots(key, &self.roots, &self.declared, revision)
             .await
@@ -318,7 +318,7 @@ impl McpSnapshot {
                 json!({
                     "name": name,
                     "scope": scope,
-                    "disabled": matches!(declaration, super::mcp::Declaration::Disabled),
+                    "disabled": matches!(declaration, crate::mcp::Declaration::Disabled),
                 })
             })
             .collect()
@@ -334,7 +334,7 @@ impl McpSnapshot {
     /// operator unable to tell a slow server from a misconfigured one.
     pub(super) fn servers(
         &self,
-        entries: &BTreeMap<String, super::mcp::ServerEntry>,
+        entries: &BTreeMap<String, crate::mcp::ServerEntry>,
     ) -> Vec<Value> {
         // Keep the retained response closed. The separate native inspection
         // response carries tool names and omission reasons.
@@ -363,9 +363,9 @@ impl McpSnapshot {
 
     pub(super) fn inspection(
         &self,
-        entries: &BTreeMap<String, super::mcp::ServerEntry>,
+        entries: &BTreeMap<String, crate::mcp::ServerEntry>,
     ) -> Result<Vec<Value>, String> {
-        let published = super::mcp::tool_definitions(entries, super::tools::BUILTIN_TOOL_NAMES);
+        let published = crate::mcp::tool_definitions(entries, super::tools::BUILTIN_TOOL_NAMES);
         self.servers(entries)
             .into_iter()
             .map(|server| {
@@ -379,7 +379,7 @@ impl McpSnapshot {
     }
 }
 
-fn inspection_tools(server: &str, published: &super::mcp::PublishedTools) -> Vec<Value> {
+fn inspection_tools(server: &str, published: &crate::mcp::PublishedTools) -> Vec<Value> {
     let mut tools: Vec<Value> = published
         .routes
         .iter()
@@ -400,9 +400,9 @@ fn inspection_tools(server: &str, published: &super::mcp::PublishedTools) -> Vec
 /// Matched on the RECORDED originating server, never on the qualified name's
 /// prefix. `a_b_tool` starts with `a_` as well as `a_b_`, so prefix matching
 /// would tell a server named `a` about a tool that was never its own.
-fn omissions(server: &str, published: &super::mcp::PublishedTools) -> Vec<Value> {
+fn omissions(server: &str, published: &crate::mcp::PublishedTools) -> Vec<Value> {
     let mut rows = Vec::new();
-    let mut collect = |withheld: &[super::mcp::WithheldTool], reason: &str| {
+    let mut collect = |withheld: &[crate::mcp::WithheldTool], reason: &str| {
         for tool in withheld {
             if tool.server == server {
                 rows.push(json!({"tool": tool.name, "reason": reason}));

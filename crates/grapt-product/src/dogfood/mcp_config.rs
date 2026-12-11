@@ -1,12 +1,11 @@
 //! Persistent user configuration, separate from temporary ACP registrations.
 mod approval;
-pub(crate) mod edit;
-pub(crate) mod file;
 pub(crate) use approval::preview;
 
 use crate::dogfood::{
     catalog_config::CatalogEnvironment, session_catalog, support::invalid, ServerApplication,
 };
+use crate::mcp::config::{edit, file};
 use grapt_api::wire::{
     ApplicationFuture, InvalidRequestErrorDto, McpConfigurationRequestDto, NoContent,
     ProjectCurrentLocationQueryDto,
@@ -72,12 +71,44 @@ pub(crate) fn request(
             .map_err(invalid)?;
         tokio::task::spawn_blocking(move || {
             let _roots_edit = roots_edit;
-            file::update(environment, &selection.location.directory, &name, &edit)
+            update(environment, &selection.location.directory, &name, &edit)
         })
         .await
         .map_err(|_| invalid("MCP configuration writer could not finish"))?
         .map_err(invalid)?;
         Ok(NoContent)
+    })
+}
+
+fn update(
+    environment: CatalogEnvironment,
+    location: &str,
+    name: &str,
+    request: &Edit,
+) -> Result<(), String> {
+    file::publish(environment, move |bytes, path, environment| {
+        let output = match request {
+            Edit::Add(value) => edit::server(bytes, name, Some(value))?,
+            Edit::Remove => edit::server(bytes, name, None)?,
+            Edit::SetEnabled(enabled) => edit::enabled(bytes, name, *enabled)?,
+            Edit::ProjectApproval {
+                fingerprint,
+                enabled,
+            } => edit::approval(
+                bytes,
+                location,
+                name,
+                Some(&serde_json::json!({"fingerprint":fingerprint,"enabled":enabled})),
+            )?,
+            Edit::RevokeProjectApproval => edit::approval(
+                bytes,
+                location,
+                name,
+                Some(&serde_json::json!({"revoked":true})),
+            )?,
+        };
+        validate(&output, path, environment, location)?;
+        Ok((output, ()))
     })
 }
 

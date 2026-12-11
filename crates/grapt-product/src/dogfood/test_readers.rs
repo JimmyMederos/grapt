@@ -10,14 +10,14 @@ enum ReaderCommand {
 }
 
 /// Transactions stay on a synchronous worker throughout the async witness.
-pub(super) struct HeldReaders {
+pub(crate) struct HeldReaders {
     commands: mpsc::SyncSender<ReaderCommand>,
     replies: mpsc::Receiver<Result<usize, String>>,
     worker: Option<JoinHandle<()>>,
 }
 
 impl HeldReaders {
-    pub(super) fn new(pool: ReadPool) -> Result<Self, String> {
+    pub(crate) fn new(pool: ReadPool) -> Result<Self, String> {
         let (commands, receive) = mpsc::sync_channel(1);
         let (reply, replies) = mpsc::sync_channel(1);
         let worker = std::thread::spawn(move || {
@@ -67,7 +67,7 @@ impl HeldReaders {
             .map_err(|error| error.to_string())?
     }
 
-    pub(super) fn release_one(&self) -> Result<(), String> {
+    pub(crate) fn release_one(&self) -> Result<(), String> {
         self.commands
             .send(ReaderCommand::ReleaseOne)
             .map_err(|error| error.to_string())?;

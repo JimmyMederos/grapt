@@ -77,9 +77,7 @@ fn run_owned(
     let composition = ServerComposition {
         ports: owner.ports(),
         integrations: Some(owner),
-        installer: Some(Arc::new(crate::dogfood::claude_plugins::Installer::new(
-            root,
-        ))),
+        installer: Some(Arc::new(crate::plugins::claude::Installer::new(root))),
         hub,
         driver: Some(ServiceDriver::pending(receiver)),
     };

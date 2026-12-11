@@ -1,13 +1,8 @@
 //! The operator's authenticated MCP sign-in endpoint. It resolves the same
 //! user-owned declarations as tool publication; request bodies cannot supply
 //! an arbitrary endpoint, token, or credential-store location.
-use super::{
-    connections::McpSnapshot,
-    mcp::{auth::LoginState, Declaration},
-    session_catalog,
-    support::invalid,
-    ServerApplication,
-};
+use super::{connections::McpSnapshot, session_catalog, support::invalid, ServerApplication};
+use crate::mcp::{auth::LoginState, Declaration};
 use grapt_api::wire::{
     ApplicationFuture, InvalidRequestErrorDto, McpAuthRequestDto, McpAuthResponseDto, McpAuthState,
     ProjectCurrentLocationQueryDto, WireId,

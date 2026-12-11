@@ -37,7 +37,7 @@ pub(crate) fn production_dogfood_composition(
     let capture = Arc::clone(&application);
     let mut composition =
         ServerComposition::ready(application.clone(), capture, Arc::clone(&hub), Some(driver));
-    composition.installer = Some(Arc::new(crate::dogfood::claude_plugins::Installer::new(
+    composition.installer = Some(Arc::new(crate::plugins::claude::Installer::new(
         service_root,
     )));
     let integrations = crate::dogfood::connection_setup::ConnectionSetup::configured(

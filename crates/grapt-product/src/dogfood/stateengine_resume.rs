@@ -3,8 +3,8 @@ use super::continuity_packet as packet;
 #[cfg(test)]
 use super::continuity_principal::verify;
 use super::continuity_principal::{bounded_string, Principal};
-use super::mcp::{LaunchIdentity, McpRegistry, PublishedTools};
 use super::session_capability_store::SessionCapabilityStore;
+use crate::mcp::{LaunchIdentity, McpRegistry, PublishedTools};
 use grapt_api::wire::ContinuityAttentionInfo;
 use grapt_provider::{CodexInputItem, InputMessage, MessageRole};
 use grapt_session::inbox::{Inbox, InboxGateway};
@@ -22,7 +22,7 @@ mod reply;
 mod required_reads;
 mod route;
 
-pub(in crate::dogfood) const BOUND_RESUME_GUIDANCE: &str =
+pub(crate) const BOUND_RESUME_GUIDANCE: &str =
     "Resume this Session's bound StateEngine continuity with stateengine_resume({}). Identity is supplied by the Session; omit agent_id and project_id even when the schema lists them.";
 
 const MAX_CONTEXT: usize = 32_768;
@@ -458,26 +458,32 @@ impl ResumeContext {
         let outcome = self
             .mcp
             .call_with(
-                &self.location,
-                &route.server,
-                &route.tool,
-                &route.launch,
-                &call,
-                args,
-                CONTINUITY_CALL_BUDGET,
+                crate::mcp::ToolCall {
+                    target: crate::mcp::CallTarget {
+                        location: &self.location,
+                        server: &route.server,
+                        tool: &route.tool,
+                        approved: &route.launch,
+                    },
+                    call_id: &call,
+                    arguments: args,
+                    deadline: CONTINUITY_CALL_BUDGET,
+                    attempt: None,
+                    metadata: Some(
+                        json!({"stateengine.session-capability-v1":capability.expose()}),
+                    ),
+                },
                 None,
-                None,
-                Some(json!({"stateengine.session-capability-v1":capability.expose()})),
             )
             .await
             .map_err(|error| {
                 diagnostic::report_call(&self.session, tool, &error, &private);
                 match error {
-                    super::mcp::McpCallRefusal::TimedOut => E::TimedOut {
+                    crate::mcp::McpCallRefusal::TimedOut => E::TimedOut {
                         seconds: CONTINUITY_CALL_BUDGET.as_secs(),
                     },
                     // The native host refuses the capability before the tool.
-                    super::mcp::McpCallRefusal::Protocol(detail)
+                    crate::mcp::McpCallRefusal::Protocol(detail)
                         if reply::refused_call(&detail) =>
                     {
                         E::Capability

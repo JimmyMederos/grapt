@@ -6,8 +6,8 @@ use grapt_api::wire::ApplicationPort as _;
 use grapt_types::IdAuthority as _;
 use serde_json::{json, Value};
 
-use super::authority::Authorized;
 use super::ProductPluginHost;
+use crate::plugins::authority::Authorized;
 
 const MAX_ARGUMENT_BYTES: usize = 64 * 1_024;
 const MAX_SHELL_EXPANSIONS: usize = 16;
@@ -265,7 +265,7 @@ async fn evaluate_shell(
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum CommandError {
     #[error("{0}")]
-    Authority(#[from] super::authority::AuthorityError),
+    Authority(#[from] crate::plugins::authority::AuthorityError),
     #[error("{0}")]
     Runtime(#[from] super::PluginRuntimeError),
     #[error("{0}")]

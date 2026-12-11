@@ -1,19 +1,18 @@
-mod agent_definitions;
+pub(crate) mod agent_definitions;
 mod agent_mail;
 mod application_read;
 pub(crate) mod assembly;
-mod authority_path;
+pub(crate) mod authority_path;
 mod backend_result;
 mod background_child;
 mod cache_scope;
 mod capture;
 mod carry;
-mod catalog_config;
-mod catalog_markdown;
-mod catalog_mcp;
+pub(crate) mod catalog_config;
+pub(crate) mod catalog_markdown;
+pub(crate) mod catalog_mcp;
 mod catalog_origin;
 pub(crate) mod catalogs;
-pub(crate) mod claude_plugins;
 pub(crate) mod command_catalog_route;
 mod compact_route;
 mod compaction_config;
@@ -27,9 +26,6 @@ mod continuation;
 mod continuity_attention;
 mod continuity_packet;
 mod continuity_principal;
-mod elicitation;
-#[cfg(test)]
-mod elicitation_registry_tests;
 mod execution;
 mod execution_port;
 mod execution_started;
@@ -41,14 +37,13 @@ pub(crate) mod form;
 pub(crate) mod form_catalog;
 mod generation_patch;
 pub(crate) mod global_form;
-mod global_form_events;
+pub(crate) mod global_form_events;
 pub(crate) mod history;
 mod history_compaction;
 mod history_coordinates;
 mod history_json;
 mod history_notices;
 pub(crate) mod hook_import;
-mod hooks;
 mod host_control;
 mod host_registration;
 mod host_resume;
@@ -56,15 +51,13 @@ mod human_input;
 mod input_events;
 mod input_metadata;
 mod instructions;
-mod integration_catalog;
 mod interrupt_pending;
 mod launch_mode;
-mod legacy_names;
+pub(crate) mod legacy_names;
 pub(crate) mod lifecycle;
 pub(crate) mod list;
 mod list_metadata;
 pub(crate) mod locations;
-pub(crate) mod mcp;
 pub(crate) mod mcp_auth_route;
 pub(crate) mod mcp_config;
 pub(crate) mod mcp_content;
@@ -80,7 +73,7 @@ mod permission_view;
 #[cfg(feature = "loopback-provider-testkit")]
 mod permission_view_fault;
 pub(crate) mod plugins;
-mod process_control;
+pub(crate) mod process_control;
 pub(crate) mod production;
 pub(crate) mod projects;
 pub(crate) mod prompt_driver;
@@ -88,7 +81,7 @@ mod prompt_extensions;
 mod prompt_images;
 mod prompt_submission;
 pub(crate) mod provider_capacity;
-mod provider_catalog;
+pub(crate) mod provider_catalog;
 pub(crate) mod provider_endpoint;
 mod provider_errors;
 mod provider_generation;
@@ -105,25 +98,25 @@ pub(crate) mod saved_location;
 mod schemas;
 pub(crate) mod selection;
 mod session_capabilities;
-mod session_capability_store;
+pub(crate) mod session_capability_store;
 mod session_catalog;
-mod session_config;
+pub(crate) mod session_config;
 mod session_cost;
 mod session_create;
 mod session_info;
 mod session_snapshot;
 mod session_status;
 pub(crate) mod session_title;
-mod shell_environment;
+pub(crate) mod shell_environment;
 mod shell_route;
 mod side_route;
 mod skills_watch;
 mod source_cache;
-mod source_file;
+pub(crate) mod source_file;
 #[cfg(feature = "loopback-provider-testkit")]
 mod startup_fixture;
 mod startup_recovery;
-mod stateengine_resume;
+pub(crate) mod stateengine_resume;
 pub(crate) mod stateengine_seat;
 mod step_events;
 pub(crate) mod stream_diagnostics;
@@ -132,9 +125,9 @@ mod synthetic_input;
 #[cfg(test)]
 mod test_provider;
 #[cfg(test)]
-mod test_readers;
+pub(crate) mod test_readers;
 pub(crate) mod tool_entry;
-mod tools;
+pub(crate) mod tools;
 mod undo_route;
 mod usage;
 mod wake_admission;
@@ -249,7 +242,7 @@ pub struct ServerApplication {
     /// Configured MCP servers, started at most once and then HELD. It is on
     /// the application rather than on a request so a status poll reports a
     /// live session instead of forking a process per call.
-    mcp: Arc<mcp::McpRegistry>,
+    mcp: Arc<crate::mcp::McpRegistry>,
     plugins: Arc<plugins::PluginRuntime>,
     /// This process's subagent runtime generation, taken once at composition.
     /// It separates the operations this runtime owns from those a dead one

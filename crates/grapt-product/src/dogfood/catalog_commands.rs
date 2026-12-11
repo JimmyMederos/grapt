@@ -8,8 +8,8 @@ use super::{check_catalog, skill_sources, skills_from_sources, yaml_json};
 use crate::dogfood::{
     catalog_config::{config_json, CatalogSources, CommandSource},
     catalog_markdown,
-    claude_plugins::CatalogError,
 };
+use crate::plugins::claude::CatalogError;
 
 // Built-ins retain their meaning on every frontend, including commands R handles locally.
 const RESERVED: &[&str] = &[
@@ -166,7 +166,7 @@ pub(in crate::dogfood) fn commands_with_source(
         check_catalog(&entries)?;
     }
     skill_commands(sources, project, &mut entries)?;
-    for row in super::super::claude_plugins::commands(sources)? {
+    for row in crate::plugins::claude::commands(sources)? {
         let name = row["name"]
             .as_str()
             .ok_or_else(|| "plugin command has no name".to_owned())?

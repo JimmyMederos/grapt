@@ -170,7 +170,7 @@ type LiveAttempts = ProviderAttemptSource<ProductPlan>;
 struct LiveLocation {
     ephemeral: bool,
     active: Arc<LiveActiveExecutions>,
-    session_ends: Arc<super::hooks::session_end::SessionEnds>,
+    session_ends: Arc<crate::hooks::session_end::SessionEnds>,
     service_root: PathBuf,
     providers: provider_generation::Publication,
     access: InboxAccess,
@@ -199,7 +199,7 @@ struct LiveLocation {
     locations: super::locations::SessionLocations,
     /// The same registry the executor snapshotted from, so a call reaches the
     /// connection the catalog was read from rather than a second copy of it.
-    mcp: Arc<super::mcp::McpRegistry>,
+    mcp: Arc<crate::mcp::McpRegistry>,
     plugins: Arc<super::plugins::PluginRuntime>,
     session_capabilities: Arc<Mutex<super::session_capabilities::SessionCapabilities>>,
     /// The route the subagent tool uses to run its child through the one
@@ -280,7 +280,7 @@ pub struct LiveExecutor {
     principals: Arc<PromptPrincipals>,
     active: Arc<LiveActiveExecutions>,
     wake_slots: Arc<wake_custody::WakeSlots>,
-    mcp: Arc<super::mcp::McpRegistry>,
+    mcp: Arc<crate::mcp::McpRegistry>,
     plugins: Arc<super::plugins::PluginRuntime>,
     published: PublishedSnapshots,
     dispatch_samples: Mutex<grapt_provider::DispatchSamples>,
@@ -303,7 +303,7 @@ pub(super) struct LiveDependencies {
     pub(super) hub: Arc<DogfoodEventHub>,
     pub(super) permissions: Arc<Mutex<PermissionHttpState>>,
     pub(super) tool_permissions: Arc<ToolPermissionAuthority>,
-    pub(super) mcp: Arc<super::mcp::McpRegistry>,
+    pub(super) mcp: Arc<crate::mcp::McpRegistry>,
     pub(super) plugins: Arc<super::plugins::PluginRuntime>,
     pub(super) session_capabilities: Arc<Mutex<super::session_capabilities::SessionCapabilities>>,
     /// The late-bound route back to the application, for the subagent tool.
@@ -345,7 +345,7 @@ impl LiveExecutor {
         }
     }
 
-    pub(super) fn session_ends(&self) -> Arc<super::hooks::session_end::SessionEnds> {
+    pub(super) fn session_ends(&self) -> Arc<crate::hooks::session_end::SessionEnds> {
         Arc::clone(&self.location.session_ends)
     }
 

@@ -17,8 +17,8 @@ use crate::dogfood::execution_types::TransientContext;
 use crate::dogfood::generation_patch::apply_generation_context_patch;
 use crate::dogfood::instructions::{EffectiveInstructions, InstructionRoots};
 use crate::dogfood::locations::ResolvedLocation;
-use crate::dogfood::mcp::PublishedTools;
 use crate::dogfood::production::ProductTargetAuthority;
+use crate::mcp::PublishedTools;
 
 const IDLE_BUDGET: Duration = Duration::from_secs(60);
 const TOTAL_BUDGET: Duration = Duration::from_secs(180);

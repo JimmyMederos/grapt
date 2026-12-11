@@ -63,7 +63,7 @@ pub(in crate::dogfood) struct CompactionAuthorities {
 
 pub(in crate::dogfood) struct ProductCompactor {
     feedback: super::super::session_status::RetryFeedback,
-    hooks: Option<Arc<super::super::hooks::HookRuntime>>,
+    hooks: Option<Arc<crate::hooks::HookRuntime>>,
     continuation: DurableContinuation,
     prompt: String,
     call: ProviderCompactionCall,
@@ -156,10 +156,7 @@ impl ProductCompactor {
         self
     }
 
-    pub(in crate::dogfood) fn with_hooks(
-        mut self,
-        hooks: Arc<super::super::hooks::HookRuntime>,
-    ) -> Self {
+    pub(in crate::dogfood) fn with_hooks(mut self, hooks: Arc<crate::hooks::HookRuntime>) -> Self {
         self.hooks = Some(hooks);
         self
     }
@@ -169,7 +166,7 @@ impl ProductCompactor {
         &mut self,
         context: CompactionContext,
     ) -> Result<(), CompactionFailure> {
-        use super::super::hooks::Event;
+        use crate::hooks::Event;
         let _compacting = self.feedback.compacting();
         if let Some(hooks) = &self.hooks {
             hooks
@@ -181,7 +178,7 @@ impl ProductCompactor {
     }
 
     async fn post_compact(&self) {
-        use super::super::hooks::Event;
+        use crate::hooks::Event;
         if let Some(hooks) = &self.hooks {
             if let Err(reason) = hooks
                 .fire(Event::PostCompact, &self.continuation.session, None)

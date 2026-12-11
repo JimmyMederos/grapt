@@ -1,6 +1,6 @@
 //! Application boundary witness; network/retained witnesses remain separate.
 use super::*;
-use crate::dogfood::{elicitation::FormProducer, mcp::channel::ServerRequestHandler};
+use crate::mcp::{channel::ServerRequestHandler, elicitation::FormProducer};
 use grapt_types::*;
 use std::{path::PathBuf, sync::Arc, time::Duration};
 

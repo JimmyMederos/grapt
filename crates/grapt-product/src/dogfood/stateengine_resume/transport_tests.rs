@@ -184,7 +184,7 @@ async fn wire(
         .lock()
         .map_err(|_| "custody")?
         .put(session.clone(), "SCC_CAPABILITY")?;
-    let registry = Arc::new(crate::dogfood::mcp::registry(std::sync::Arc::new(
+    let registry = Arc::new(crate::mcp::registry(std::sync::Arc::new(
         grapt_store::SystemClock,
     ))?);
     let calls = Arc::new(AtomicUsize::new(0));
@@ -201,11 +201,11 @@ async fn wire(
             rebind: (mode == "rebind-during-io").then(|| (Arc::clone(&custody), session.clone())),
         },
     ));
-    let declaration = crate::dogfood::mcp::Declaration::Local {
+    let declaration = crate::mcp::Declaration::Local {
         command: vec!["fixture".into()],
         cwd: directory.into(),
         environment: BTreeMap::new(),
-        timeouts: crate::dogfood::mcp::McpTimeouts::default(),
+        timeouts: crate::mcp::McpTimeouts::default(),
     };
     registry
         .install_live_for_test(
@@ -220,7 +220,7 @@ async fn wire(
     let published = Arc::new(
         registry
             .with_status(directory, &declared, |entries| {
-                crate::dogfood::mcp::tool_definitions(entries, &[])
+                crate::mcp::tool_definitions(entries, &[])
             })
             .await,
     );

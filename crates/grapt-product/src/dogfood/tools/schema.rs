@@ -3,7 +3,7 @@
 pub(super) use crate::tools_local::schema::validate;
 
 pub(super) fn validate_published(
-    published: &crate::dogfood::mcp::PublishedTools,
+    published: &crate::mcp::PublishedTools,
     name: &str,
     input: &[u8],
 ) -> Result<(), &'static str> {
@@ -27,7 +27,7 @@ mod published_input {
     use super::*;
     #[test]
     fn a_plugin_without_an_mcp_route_uses_the_original_composite_schema() {
-        let mut published = crate::dogfood::mcp::PublishedTools::default();
+        let mut published = crate::mcp::PublishedTools::default();
         published.definitions.push(grapt_provider::ToolDefinition {
             input_format: grapt_provider::ToolInputFormat::Json,
             name: "plugin_lookup".into(), description: None,

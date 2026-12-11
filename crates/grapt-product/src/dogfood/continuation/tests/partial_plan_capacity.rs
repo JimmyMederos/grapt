@@ -77,7 +77,7 @@ fn partial_plan_reader_contention_recovers_without_reissuing_its_initial_target(
             .map_err(|error| error.to_string())?,
         Some(first),
         targets.clone(),
-        Arc::new(crate::dogfood::mcp::PublishedTools::default()),
+        Arc::new(crate::mcp::PublishedTools::default()),
         fixture.continuation(fixture.input.clone())?,
         step,
     );

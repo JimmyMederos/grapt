@@ -3,9 +3,9 @@
 //! Copyright 2025 OpenAI. Apache-2.0 (licenses/openai-codex/).
 use super::{
     catalog_config::{CatalogDocument, CatalogEnvironment},
-    hooks::HookSettings,
-    mcp_config, ServerApplication,
+    ServerApplication,
 };
+use crate::{hooks::HookSettings, mcp::config::file};
 use grapt_api::wire::{
     ApplicationFuture, HookImportRequestDto, HookImportResponseDto, InvalidRequestErrorDto,
     ProjectCurrentLocationQueryDto,
@@ -37,7 +37,7 @@ pub(crate) fn request(
             }
         }
         for event in hooks.keys() {
-            super::hooks::Event::parse(event).map_err(|_| {
+            crate::hooks::Event::parse(event).map_err(|_| {
                 super::support::invalid("source contains an unsupported hook event")
             })?;
         }
@@ -62,7 +62,7 @@ pub(crate) fn request(
             if !request.apply {
                 return response(additions.keys().cloned().collect(), skipped);
             }
-            mcp_config::file::publish(environment, |before, path, environment| {
+            file::publish(environment, |before, path, environment| {
                 check_origin(&environment, &location)?;
                 let mut edited = edit(before, additions)?;
                 edited.skipped.extend(skipped);
@@ -92,10 +92,7 @@ fn partition(
     (additions, skipped)
 }
 
-pub(in crate::dogfood) fn check_origin(
-    environment: &CatalogEnvironment,
-    location: &str,
-) -> Result<(), String> {
+pub(crate) fn check_origin(environment: &CatalogEnvironment, location: &str) -> Result<(), String> {
     if environment.config.components().any(|part| {
         let part = part.as_os_str().to_string_lossy();
         super::legacy_names::PROJECT_DIRECTORIES
@@ -170,7 +167,7 @@ fn edit(before: &[u8], hooks: Map<String, Value>) -> Result<Edited, String> {
         }
         let encoded =
             serde_json::to_string(&groups).map_err(|_| "hook groups cannot be encoded")?;
-        super::mcp_config::edit::change(
+        crate::mcp::config::edit::change(
             &mut output,
             &document,
             &["hooks", &event],

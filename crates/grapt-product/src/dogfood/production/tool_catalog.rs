@@ -1,6 +1,6 @@
 //! Model-visible MCP definitions, independent from live dispatch bindings.
 //! The Session instruction epoch retains this value; routes remain execution-owned.
-use super::super::mcp::PublishedTools;
+use crate::mcp::PublishedTools;
 use grapt_provider::ToolDefinition;
 
 #[derive(Debug, thiserror::Error)]

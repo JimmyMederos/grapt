@@ -6,7 +6,7 @@ pub(in crate::dogfood) use worker::WorkerRegistry;
 pub(super) use worker::{run, Workers};
 
 pub(super) fn prepare(
-    published: &super::super::mcp::PublishedTools,
+    published: &crate::mcp::PublishedTools,
     input: &BoundedToolInput,
     nested: Option<grapt_runtime::NestedTools>,
 ) -> Result<PreparedEffect, CodeModeError> {
@@ -75,7 +75,7 @@ pub(super) fn argument_schema() -> String {
 // Modified by Grapt: fixed CodeMode discovery shell instead of a native
 // Tool_search declaration.
 pub(super) fn definition(
-    published: &super::super::mcp::PublishedTools,
+    published: &crate::mcp::PublishedTools,
 ) -> Result<Option<ToolDefinition>, CodeModeError> {
     let request = catalog(published, String::new())?;
     if request.tools.is_empty() {
@@ -99,7 +99,7 @@ pub(super) fn definition(
 }
 
 fn catalog(
-    published: &super::super::mcp::PublishedTools,
+    published: &crate::mcp::PublishedTools,
     code: String,
 ) -> Result<ExecuteRequest, CodeModeError> {
     let mut tools = Vec::new();
@@ -255,16 +255,14 @@ mod tests {
 
     #[test]
     fn empty_catalog_offers_no_execute() -> Result<(), String> {
-        assert!(
-            definition(&super::super::super::mcp::PublishedTools::default())
-                .map_err(|error| error.to_string())?
-                .is_none()
-        );
+        assert!(definition(&crate::mcp::PublishedTools::default())
+            .map_err(|error| error.to_string())?
+            .is_none());
         Ok(())
     }
 
-    fn fixture() -> Result<crate::dogfood::mcp::PublishedTools, String> {
-        let mut published = crate::dogfood::mcp::PublishedTools::default();
+    fn fixture() -> Result<crate::mcp::PublishedTools, String> {
+        let mut published = crate::mcp::PublishedTools::default();
         published.codemode_servers.insert("fixture".into());
         published.definitions.push(ToolDefinition {
             input_format: grapt_provider::ToolInputFormat::Json,
@@ -274,15 +272,15 @@ mod tests {
         });
         published.routes.insert(
             "fixture_add".into(),
-            crate::dogfood::mcp::McpRoute {
+            crate::mcp::McpRoute {
                 description: Some("Add exact decimal operands".into()),
                 output_schema: Some(
                     r#"{"type":"object","properties":{"sum":{"type":"number"}}}"#.into(),
                 ),
                 server: "fixture".into(),
                 tool: grapt_mcp::McpToolName::new("add").ok_or("tool")?,
-                launch: crate::dogfood::mcp::LaunchIdentity {
-                    declaration: std::sync::Arc::new(crate::dogfood::mcp::Declaration::Disabled),
+                launch: crate::mcp::LaunchIdentity {
+                    declaration: std::sync::Arc::new(crate::mcp::Declaration::Disabled),
                     program: "fixture".into(),
                     arguments: Vec::new(),
                     cwd: "/fixture".into(),
@@ -377,13 +375,12 @@ mod tests {
     fn published_schema_limit_with_escaped_descriptions_fits_the_worker_frame(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let sample = fixture()?;
-        let mut published = super::super::super::mcp::PublishedTools::default();
+        let mut published = crate::mcp::PublishedTools::default();
         published.codemode_servers.insert("fixture".into());
         let description = "\0".repeat(512);
         let mut schema = serde_json::json!({"type":"object", "description":""});
-        let per_schema = super::super::super::mcp::MAX_PUBLISHED_SCHEMA_BYTES
-            / codemode::CATALOG_TOOLS
-            - description.len();
+        let per_schema =
+            crate::mcp::MAX_PUBLISHED_SCHEMA_BYTES / codemode::CATALOG_TOOLS - description.len();
         let padding = per_schema - schema.to_string().len();
         schema["description"] = serde_json::json!("x".repeat(padding));
         let mut carried = 0;
@@ -400,10 +397,7 @@ mod tests {
             route.output_schema = None;
             published.routes.insert(name, route);
         }
-        assert_eq!(
-            carried,
-            super::super::super::mcp::MAX_PUBLISHED_SCHEMA_BYTES
-        );
+        assert_eq!(carried, crate::mcp::MAX_PUBLISHED_SCHEMA_BYTES);
         let request = catalog(&published, "\0".repeat(codemode::SOURCE_BYTES))?;
         let mut bytes = Vec::new();
         codemode::write_frame(&mut bytes, &request)?;

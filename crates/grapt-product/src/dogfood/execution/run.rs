@@ -110,7 +110,7 @@ struct EnteredRun<'a> {
 struct SettledRun {
     result: Result<WakeOutcome, grapt_runtime::CoordinatorError>,
     recorded: Option<Result<grapt_session::execution::Observation, ExecutionRefusal>>,
-    child_hooks: Option<Arc<crate::dogfood::hooks::HookRuntime>>,
+    child_hooks: Option<Arc<crate::hooks::HookRuntime>>,
 }
 
 impl LiveExecutor {
@@ -305,7 +305,7 @@ impl LiveExecutor {
                 let started = tokio::select! {
                     biased;
                     _ = cancelled.wait_for(|interrupted| *interrupted) => Ok(Vec::new()),
-                    result = hooks.fire(crate::dogfood::hooks::Event::SubagentStart, session, None) => result,
+                    result = hooks.fire(crate::hooks::Event::SubagentStart, session, None) => result,
                 };
                 let started =
                     started
@@ -378,7 +378,7 @@ impl LiveExecutor {
         &self,
         run: &Execution<'_>,
         settlement: Settlement,
-        child_hooks: Option<Arc<crate::dogfood::hooks::HookRuntime>>,
+        child_hooks: Option<Arc<crate::hooks::HookRuntime>>,
     ) -> SettledRun {
         let Settlement {
             result,
@@ -415,7 +415,7 @@ impl LiveExecutor {
         settled: SettledRun,
     ) -> (
         Result<Option<WakeOutcome>, ExecutionRefusal>,
-        Option<Arc<crate::dogfood::hooks::HookRuntime>>,
+        Option<Arc<crate::hooks::HookRuntime>>,
     ) {
         let SettledRun {
             result,
@@ -476,7 +476,7 @@ impl LiveExecutor {
     async fn run_post_settlement(
         &self,
         session: &SessionId,
-        child_hooks: Option<Arc<crate::dogfood::hooks::HookRuntime>>,
+        child_hooks: Option<Arc<crate::hooks::HookRuntime>>,
     ) {
         // Advisory: the calibration write follows terminal settlement, never
         // altering or delaying active status or SSE publication.
@@ -485,7 +485,7 @@ impl LiveExecutor {
         // Its failure cannot turn an already completed child into a retry.
         if let Some(hooks) = child_hooks {
             if let Err(reason) = hooks
-                .fire(crate::dogfood::hooks::Event::SubagentStop, session, None)
+                .fire(crate::hooks::Event::SubagentStop, session, None)
                 .await
             {
                 crate::diagnostics::report(format!(

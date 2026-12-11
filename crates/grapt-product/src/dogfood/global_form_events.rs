@@ -7,7 +7,7 @@ use grapt_session::inbox::{ExposedStore, Inbox};
 use grapt_types::{EventId, FormId};
 use serde_json::{json, Value};
 
-pub(super) fn publish<S: ExposedStore>(
+pub(crate) fn publish<S: ExposedStore>(
     inbox: &Inbox<S>,
     hub: &DogfoodEventHub,
     form: &FormId,

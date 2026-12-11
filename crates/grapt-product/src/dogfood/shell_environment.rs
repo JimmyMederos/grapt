@@ -18,7 +18,7 @@ mod hooks;
 mod tests;
 
 #[derive(Debug, thiserror::Error)]
-pub(in crate::dogfood) enum EnvironmentError {
+pub(crate) enum EnvironmentError {
     #[cfg(windows)]
     #[error("SystemRoot is unavailable for the shell adapter")]
     MissingSystemRoot,
@@ -131,7 +131,7 @@ struct Policy {
 
 /// Values stay private and never enter Debug, approval metadata or diagnostics.
 #[derive(Clone, PartialEq, Eq)]
-pub(in crate::dogfood) struct Environment(BTreeMap<OsString, OsString>);
+pub(crate) struct Environment(BTreeMap<OsString, OsString>);
 
 impl std::fmt::Debug for Environment {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -147,7 +147,7 @@ const SEAT_SURFACE: &str = "secode"; // grapt-rename: keep
 
 impl Environment {
     /// Stamp runtime identity after user policy and launcher credentials are removed.
-    pub(super) fn with_session(mut self, session: &SessionId) -> Result<Self, EnvironmentError> {
+    pub(crate) fn with_session(mut self, session: &SessionId) -> Result<Self, EnvironmentError> {
         self.0.retain(|name, _| {
             !["CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID"]
                 .iter()
@@ -204,7 +204,7 @@ impl Environment {
 
     /// A command environment: the user's documents set and filter values; each
     /// repository document can only remove names.
-    pub(super) fn for_agent(
+    pub(crate) fn for_agent(
         parent: impl IntoIterator<Item = (OsString, OsString)>,
         documents: &[CatalogDocument],
         credentials: &[String],
@@ -245,7 +245,7 @@ impl Environment {
     }
 
     #[cfg(test)]
-    pub(super) fn parent() -> Result<Self, EnvironmentError> {
+    pub(crate) fn parent() -> Result<Self, EnvironmentError> {
         Self::filtered_parent(std::env::vars_os())
     }
 
@@ -292,14 +292,14 @@ impl Environment {
         Ok(Self(values))
     }
 
-    pub(in crate::dogfood) fn names(&self) -> Vec<String> {
+    pub(crate) fn names(&self) -> Vec<String> {
         self.0
             .keys()
             .filter_map(|k| k.to_str().map(str::to_owned))
             .collect()
     }
 
-    pub(in crate::dogfood) fn iter(&self) -> impl Iterator<Item = (&OsStr, &OsStr)> {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&OsStr, &OsStr)> {
         self.0.iter().map(|(k, v)| (k.as_os_str(), v.as_os_str()))
     }
 }
@@ -372,7 +372,7 @@ fn core_name(name: &str, windows: bool) -> bool {
 }
 
 #[cfg(windows)]
-pub(in crate::dogfood) fn allow_shell_environment(
+pub(crate) fn allow_shell_environment(
     command: &mut tokio::process::Command,
 ) -> Result<(), EnvironmentError> {
     let root = std::env::var_os("SystemRoot").ok_or(EnvironmentError::MissingSystemRoot)?;
@@ -381,7 +381,7 @@ pub(in crate::dogfood) fn allow_shell_environment(
 }
 
 #[cfg(not(windows))]
-pub(in crate::dogfood) fn allow_shell_environment(
+pub(crate) fn allow_shell_environment(
     _command: &mut tokio::process::Command,
 ) -> Result<(), EnvironmentError> {
     Ok(())

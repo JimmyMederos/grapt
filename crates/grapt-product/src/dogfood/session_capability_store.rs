@@ -78,12 +78,11 @@ impl<T> ResumeCache<T> {
 }
 
 #[derive(Debug)]
-pub(in crate::dogfood) struct SessionCapabilityStore<ResumeProof> {
+pub(crate) struct SessionCapabilityStore<ResumeProof> {
     pub(in crate::dogfood) values: BTreeMap<SessionId, Arc<Secret<String>>>,
     /// Resource ownership only, bounded by the same 128 capability Sessions.
     /// Replacing a binding invalidates even tokens held by an older refresh.
-    pub(in crate::dogfood) producer_bindings:
-        BTreeMap<SessionId, Arc<std::sync::atomic::AtomicBool>>,
+    pub(crate) producer_bindings: BTreeMap<SessionId, Arc<std::sync::atomic::AtomicBool>>,
     pub(in crate::dogfood) native_principals: BTreeMap<SessionId, grapt_api::SealedPrincipal>,
     /// A verified remote identity lives as long as the capability that earned it.
     pub(in crate::dogfood) resume_principals:
@@ -125,11 +124,7 @@ impl<ResumeProof> SessionCapabilityStore<ResumeProof> {
         }
         Ok(bytes)
     }
-    pub(in crate::dogfood) fn put(
-        &mut self,
-        session: SessionId,
-        capability: &str,
-    ) -> Result<(), String> {
+    pub(crate) fn put(&mut self, session: SessionId, capability: &str) -> Result<(), String> {
         let bytes = self.check_put(&session, capability)?;
         if let Some(previous) = self.producer_bindings.insert(
             session.clone(),

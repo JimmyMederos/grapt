@@ -58,7 +58,7 @@ pub(super) enum EffectTarget {
     /// A call on a configured MCP server, bound to the exact route it was
     /// published from rather than to the qualified name a model produced.
     Mcp {
-        route: super::super::mcp::McpRoute,
+        route: crate::mcp::McpRoute,
         arguments: serde_json::Value,
     },
     Plugin {

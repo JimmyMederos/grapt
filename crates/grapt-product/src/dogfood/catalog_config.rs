@@ -27,12 +27,12 @@ mod owned;
 pub(in crate::dogfood) use owned::documents_in;
 pub(in crate::dogfood) use owned::user_documents;
 const MAX_DOCUMENTS: usize = 256;
-pub(super) const DOCUMENT_BYTES: usize = 64 * 1024;
+pub(crate) const DOCUMENT_BYTES: usize = 64 * 1024;
 const TOTAL_BYTES: usize = 4 * 1024 * 1024;
 const PATH_BYTES: usize = 4096;
 
 #[derive(Clone)]
-pub(super) struct CatalogEnvironment {
+pub(crate) struct CatalogEnvironment {
     pub home: PathBuf,
     pub config: PathBuf,
     pub repositories: PathBuf,
@@ -53,7 +53,7 @@ const REPOS: &str = "repos";
 /// Configuration content given inline in the launch environment, and the
 /// variable that carried it.
 #[derive(Clone)]
-pub(super) struct InlineConfig {
+pub(crate) struct InlineConfig {
     text: String,
     variable: &'static str,
 }
@@ -73,7 +73,7 @@ impl From<&str> for InlineConfig {
 /// of 2026-10-07, project config is narrow-only). Every reader that must tell
 /// the two apart asks this.
 /// It is the plugin gate's own test, so the two cannot drift apart.
-pub(super) fn user_owned(origin: grapt_plugin::PluginOrigin) -> bool {
+pub(crate) fn user_owned(origin: grapt_plugin::PluginOrigin) -> bool {
     origin.permits_executable()
 }
 
@@ -82,12 +82,12 @@ impl CatalogEnvironment {
         self.explicit = None;
         self.inline = None;
     }
-    pub(super) fn service_root(&self) -> &Path {
+    pub(crate) fn service_root(&self) -> &Path {
         &self.service_root
     }
 
     #[cfg(test)]
-    pub(super) fn isolated(root: &Path) -> Self {
+    pub(crate) fn isolated(root: &Path) -> Self {
         Self {
             home: root.join("home"),
             config: root.join("config"),
@@ -111,7 +111,7 @@ impl CatalogEnvironment {
     }
 
     /// The process environment's sources, under the profile at `service_root`.
-    pub(super) fn read(service_root: &Path) -> Result<Self, String> {
+    pub(crate) fn read(service_root: &Path) -> Result<Self, String> {
         Self::configured(service_root)?
             .ok_or_else(|| "catalog home directory is not configured".to_owned())
     }
@@ -189,7 +189,7 @@ impl CatalogEnvironment {
     }
 }
 
-pub(super) struct CatalogDocument {
+pub(crate) struct CatalogDocument {
     pub directory: PathBuf,
     pub source: String,
     pub origin: grapt_plugin::PluginOrigin,
@@ -199,12 +199,12 @@ pub(super) struct CatalogDocument {
 impl CatalogDocument {
     /// `reason`, naming this document as every document refusal does:
     /// "<reason>: <directories>/<file>" ([`refusal_text`]).
-    pub(super) fn refusal(&self, reason: &str) -> String {
+    pub(crate) fn refusal(&self, reason: &str) -> String {
         refusal_text(reason, Path::new(&self.source))
     }
 }
 
-pub(super) struct CatalogSources {
+pub(crate) struct CatalogSources {
     pub directory: PathBuf,
     pub documents: Vec<CatalogDocument>,
     pub document_paths: Vec<PathBuf>,
@@ -213,7 +213,7 @@ pub(super) struct CatalogSources {
     pub environment: CatalogEnvironment,
 }
 
-pub(super) enum CommandSource {
+pub(crate) enum CommandSource {
     Document(usize),
     Directory(PathBuf),
 }
@@ -227,7 +227,7 @@ enum Input {
 }
 
 impl CatalogSources {
-    pub(super) fn read(directory: &Path, environment: CatalogEnvironment) -> Result<Self, String> {
+    pub(crate) fn read(directory: &Path, environment: CatalogEnvironment) -> Result<Self, String> {
         checked_path(directory)?;
         let ancestors = ancestors(directory, &environment)?;
         let mut directories = vec![environment.config.clone()];
@@ -641,7 +641,7 @@ fn decode(bytes: &[u8], bounds: ConfigBounds) -> Result<ConfigValue, String> {
     Ok(value)
 }
 
-pub(super) fn bounds() -> Result<ConfigBounds, String> {
+pub(crate) fn bounds() -> Result<ConfigBounds, String> {
     Ok(ConfigBounds::new(
         MaxDocumentBytes::try_new(DOCUMENT_BYTES).map_err(|error| error.to_string())?,
         MaxAncestorDepth::try_new(MAX_ANCESTORS).map_err(|error| error.to_string())?,

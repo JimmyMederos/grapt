@@ -4,17 +4,18 @@
 use super::*;
 
 pub(super) async fn readmit(
-    registry: &crate::dogfood::mcp::McpRegistry,
+    registry: &crate::mcp::McpRegistry,
     location: &str,
-    route: &crate::dogfood::mcp::McpRoute,
+    route: &crate::mcp::McpRoute,
     gateway: &InboxGateway,
     session: &SessionId,
     service: Option<&Path>,
     budget: Duration,
-) -> Result<Duration, crate::dogfood::mcp::McpCallRefusal> {
-    use crate::dogfood::{connections::McpSnapshot, mcp::McpCallRefusal as E, session_config};
+) -> Result<Duration, crate::mcp::McpCallRefusal> {
+    use crate::dogfood::{connections::McpSnapshot, session_config};
+    use crate::mcp::McpCallRefusal as E;
     let changed = || E::ConnectionReplaced {
-        approved: crate::dogfood::mcp::describe_launch(&route.launch),
+        approved: crate::mcp::describe_launch(&route.launch),
         current: "current Session MCP configuration is unavailable or changed".into(),
     };
     let started = tokio::time::Instant::now();

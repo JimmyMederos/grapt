@@ -94,7 +94,7 @@ impl LiveLocation {
         &self,
         runner: PermissionToolRunner,
         feedback: crate::dogfood::session_status::RetryFeedback,
-        hooks: Arc<crate::dogfood::hooks::HookRuntime>,
+        hooks: Arc<crate::hooks::HookRuntime>,
     ) -> PermissionToolRunner {
         let runner = runner
             .with_ephemeral(self.ephemeral)

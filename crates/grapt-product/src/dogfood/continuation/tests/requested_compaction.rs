@@ -21,7 +21,7 @@ fn plan_for(
             .map_err(|error| error.to_string())?,
         Some(first),
         targets,
-        Arc::new(crate::dogfood::mcp::PublishedTools::default()),
+        Arc::new(crate::mcp::PublishedTools::default()),
         fixture.continuation(input)?,
         StepNumber::new(1).ok_or("step")?,
     ))

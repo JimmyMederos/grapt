@@ -112,7 +112,7 @@ impl Stage {
         }
         let invoked_as =
             (!Path::new(&entry.command[0]).is_absolute()).then_some(entry.command[0].as_str());
-        let result = crate::dogfood::hooks::ConfiguredCommand {
+        let result = crate::hooks::ConfiguredCommand {
             argv: &argv,
             directory: root,
             environment: &environment,
@@ -121,7 +121,7 @@ impl Stage {
             plugin: None,
             invoked_as,
         }
-        .run(crate::dogfood::hooks::helper::Control {
+        .run(crate::hooks::helper::Control {
             owner: control,
             cancellation: Some(cancellation),
             deadline: (*deadline).min(tokio::time::Instant::now() + Duration::from_secs(10)),
@@ -190,7 +190,7 @@ pub(super) enum ProcessError {
     #[error("{0}")]
     ProcessOwner(#[source] Box<ShellRunError<ProcessError>>),
     #[error("{0}")]
-    Command(#[source] crate::dogfood::hooks::CommandError),
+    Command(#[source] crate::hooks::CommandError),
 }
 
 #[cfg(test)]
