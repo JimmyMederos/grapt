@@ -1,0 +1,60 @@
+//! Build a replacement before the sole provider publication changes.
+use super::*;
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ProviderGenerationError {
+    #[error("{0}")]
+    Components(#[from] grapt_platform::ConfigPublicationError),
+    #[error("{0}")]
+    Catalog(String),
+    #[error("{0}")]
+    Context(#[from] crate::target_authority::TargetError),
+    #[error("{0}")]
+    Open(#[from] ExecutionRefusal),
+}
+
+impl LiveExecutor {
+    pub(crate) fn provider_publication(&self) -> crate::providers::generation::Publication {
+        self.location.providers.clone()
+    }
+
+    pub(crate) fn prepare_provider_generation(
+        &self,
+        inputs: grapt_platform::PreparedProviderInputs,
+        endpoint: &LiveEndpoint,
+        limits: ProductionProviderLimits,
+    ) -> Result<crate::providers::generation::Generation, ProviderGenerationError> {
+        let parts = inputs.into_components()?;
+        let catalog = crate::dogfood::CatalogProjection::production(
+            &self.location.service_root,
+            &parts.targets,
+            &parts.credential,
+        )
+        .map_err(ProviderGenerationError::Catalog)?;
+        let targets = Arc::new(PlatformTargets(parts.targets));
+        targets.require_context()?;
+        let (first, openers) = providers::open(
+            &providers::Opening {
+                targets: &targets.0,
+                endpoint,
+                limits,
+                dispatch: self.dispatch.clone(),
+                error_text: self.error_text.clone(),
+                clock: Arc::clone(&self.clock) as Arc<dyn ClockAuthority + Send + Sync>,
+                ephemeral: false,
+            },
+            parts.credential,
+            parts.secondary_credentials,
+        )?;
+        Ok(crate::providers::generation::Generation {
+            catalog,
+            live: Some(Arc::new(LiveProviders {
+                configured_provider: first.provider().clone(),
+                configured_model: first.model().clone(),
+                targets,
+                first_target: Mutex::new(Some(first)),
+                openers,
+            })),
+        })
+    }
+}

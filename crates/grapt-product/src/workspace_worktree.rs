@@ -10,8 +10,8 @@ use grapt_schema::Required;
 use serde_json::json;
 
 use crate::dogfood::support::{bounded_message, decode, invalid, static_dto};
-use crate::dogfood::wake_custody::WorkspaceIdleReservation;
 use crate::dogfood::ServerApplication;
+use crate::wake_custody::WorkspaceIdleReservation;
 use crate::{locations, saved_location};
 
 pub(crate) fn response(

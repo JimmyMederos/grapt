@@ -11,7 +11,7 @@ struct Fixture {
     app: Arc<ServerApplication>,
     session: grapt_types::SessionId,
     root: tempfile::TempDir,
-    _driver: crate::dogfood::prompt_driver::PromptDriver,
+    _driver: crate::prompt_driver::PromptDriver,
 }
 
 /// An application over a file store with independent readers, or over a
@@ -26,7 +26,7 @@ fn fixture(file: bool) -> Result<Fixture, Box<dyn std::error::Error>> {
     let (app, driver) = crate::dogfood::test_provider::open(
         root.path(),
         store,
-        &crate::dogfood::production::tests::projection_target()?,
+        &crate::production::tests::projection_target()?,
         crate::dogfood::event_hub()?,
         crate::plugin_runtime::PluginRuntime::empty(),
     )?;

@@ -77,12 +77,12 @@ pub(crate) enum EffectivePolicyError {
 }
 
 impl EffectivePolicyError {
-    pub(super) fn ancestor(error: impl std::error::Error + Send + Sync + 'static) -> Self {
+    pub(crate) fn ancestor(error: impl std::error::Error + Send + Sync + 'static) -> Self {
         Self::Ancestor(Box::new(error))
     }
 }
 
-pub(super) fn effective(
+pub(crate) fn effective(
     service_root: &Path,
     record: &grapt_session::SessionRecord,
     mut parent_record: impl FnMut(
@@ -453,7 +453,7 @@ impl ResolvedPolicy {
     /// layers (the oracle's tool materialisation, `tool.ts`). A tool denied
     /// for only some of its actions or resources stays offered and is refused
     /// when a call names them.
-    pub(super) fn withholds(&self, tool: &str) -> bool {
+    pub(crate) fn withholds(&self, tool: &str) -> bool {
         if !self.permits_agent_tool(tool) {
             return true;
         }

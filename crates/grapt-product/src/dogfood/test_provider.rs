@@ -30,7 +30,7 @@ pub(crate) fn open(
     target: &ResolvedModelTarget,
     hub: Arc<DogfoodEventHub>,
     plugins: Arc<crate::plugin_runtime::PluginRuntime>,
-) -> Result<(Arc<ServerApplication>, prompt_driver::PromptDriver), ServerRefusal> {
+) -> Result<(Arc<ServerApplication>, crate::prompt_driver::PromptDriver), ServerRefusal> {
     open_in_mode(
         root,
         store,
@@ -50,7 +50,7 @@ pub(crate) fn open_in_mode(
     hub: Arc<DogfoodEventHub>,
     plugins: Arc<crate::plugin_runtime::PluginRuntime>,
     mode: super::assembly::Mode,
-) -> Result<(Arc<ServerApplication>, prompt_driver::PromptDriver), ServerRefusal> {
+) -> Result<(Arc<ServerApplication>, crate::prompt_driver::PromptDriver), ServerRefusal> {
     let failure = |error: String| ServerRefusal::Compose(error);
     let plugins = if plugins.service_root().as_os_str().is_empty() {
         crate::plugin_runtime::PluginRuntime::compose(root)

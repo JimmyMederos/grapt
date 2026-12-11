@@ -269,7 +269,7 @@ pub(crate) enum CommandError {
     #[error("{0}")]
     Runtime(#[from] super::PluginRuntimeError),
     #[error("{0}")]
-    Wake(#[from] crate::dogfood::wake_custody::WakeError),
+    Wake(#[from] crate::wake_custody::WakeError),
     #[error("{0}")]
     Json(#[from] serde_json::Error),
     #[error("session.command id is invalid")]
@@ -307,7 +307,7 @@ pub(crate) enum ShellError {
     #[error("{0}")]
     Writer(#[from] crate::dogfood::writer_refusal::WriterRefusal),
     #[error("{0}")]
-    Interpolation(#[source] crate::dogfood::execution_port::ExecutionPortError),
+    Interpolation(#[source] crate::execution_port::ExecutionPortError),
     #[error("session agent identity is invalid")]
     AgentId,
 }

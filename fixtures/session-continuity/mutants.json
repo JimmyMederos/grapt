@@ -318,7 +318,7 @@
       "law": "J03: a subagent child lost with its runtime settles once as process loss under the dead generation and is never replayed.",
       "edits": [
         {
-          "path": "crates/grapt-product/src/dogfood/subagent.rs",
+          "path": "crates/grapt-product/src/subagent.rs",
           "before": "    SubagentService::settle_dead_generation_on(held.store_mut(), generation, now_ms)\n        .map_err(|error| error.to_string())?;\n",
           "after": "    let _ = now_ms;\n"
         }
@@ -352,7 +352,7 @@
       "law": "J03: a stale child Session accepts no further prompt, so no late or escaped answer can settle its parent.",
       "edits": [
         {
-          "path": "crates/grapt-product/src/dogfood/subagent.rs",
+          "path": "crates/grapt-product/src/subagent.rs",
           "before": "        CasOutcome::AlreadyTerminal => Err(format!(",
           "after": "        CasOutcome::AlreadyTerminal if true => Ok(()),\n        CasOutcome::AlreadyTerminal => Err(format!("
         }

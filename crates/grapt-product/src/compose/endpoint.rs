@@ -8,8 +8,8 @@ use super::ProductRefusal;
 pub(super) fn provider_limits(
     root: &Path,
     config: &crate::input::ServiceConfig,
-) -> Result<crate::dogfood::production::ProductionProviderLimits, ProductRefusal> {
-    Ok(crate::dogfood::production::ProductionProviderLimits {
+) -> Result<crate::production::ProductionProviderLimits, ProductRefusal> {
+    Ok(crate::production::ProductionProviderLimits {
         connect: std::time::Duration::from_millis(config.provider_connect_ms),
         response_head: std::time::Duration::from_millis(config.provider_response_head_ms),
         active_attempts: std::num::NonZeroUsize::new(config.provider_active_attempts)

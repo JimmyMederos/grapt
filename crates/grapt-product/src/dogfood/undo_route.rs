@@ -14,16 +14,17 @@ use grapt_types::{CheckpointOperationId, SessionId};
 use serde_json::json;
 
 use super::{
-    context, execution, read_projection,
+    context, read_projection,
     wire_dto::{conflict, decode, invalid, unknown},
     ServerApplication,
 };
 use crate::continuation;
+use crate::execution;
 use crate::tools::coding::checkpoints::{self, Direction};
 
 #[cfg(test)]
 #[path = "route_capacity_tests.rs"]
-pub(in crate::dogfood) mod route_capacity_tests;
+pub(crate) mod route_capacity_tests;
 
 impl grapt_api::wire::SessionEditApplicationPort for ServerApplication {
     fn session_rewind_preview(

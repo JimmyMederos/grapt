@@ -66,14 +66,14 @@ struct ProviderCompaction {
 
 /// What a compaction mints, timestamps and announces with.
 pub(crate) struct CompactionAuthorities {
-    pub(crate) feedback: crate::dogfood::session_status::RetryFeedback,
+    pub(crate) feedback: crate::session_status::RetryFeedback,
     pub(crate) ids: Arc<dyn IdAuthority + Send + Sync>,
     pub(crate) clock: Arc<dyn ClockAuthority + Send + Sync>,
     pub(crate) hub: Arc<grapt_api::wire::DogfoodEventHub>,
 }
 
 pub(crate) struct ProductCompactor {
-    feedback: crate::dogfood::session_status::RetryFeedback,
+    feedback: crate::session_status::RetryFeedback,
     hooks: Option<Arc<crate::hooks::HookRuntime>>,
     continuation: DurableContinuation,
     prompt: String,

@@ -58,8 +58,8 @@ pub(super) fn recover(
     receipt_bytes: NonZeroU32,
 ) -> Result<(), StartupRecoveryError> {
     auto_resume::ensure_schema_if_missing(store)?;
-    let runtime_ids = crate::dogfood::execution::RuntimeEventIds(Arc::clone(ids));
-    let runtime_clock = crate::dogfood::execution::RuntimeClock(Arc::clone(clock));
+    let runtime_ids = crate::execution::RuntimeEventIds(Arc::clone(ids));
+    let runtime_clock = crate::execution::RuntimeClock(Arc::clone(clock));
     let mut attempt_first = |store: &mut grapt_store::EventStore, session: &SessionId| {
         settle_lost_tool_runs(service_root, store, session, &runtime_ids, &runtime_clock)
     };
@@ -99,12 +99,7 @@ pub(super) fn recover(
         )?;
         Ok(())
     };
-    crate::dogfood::session_status::SessionStatusEmitter::recover(
-        store,
-        clock,
-        ids,
-        &mut status_first,
-    );
+    crate::session_status::SessionStatusEmitter::recover(store, clock, ids, &mut status_first);
     Ok(())
 }
 
@@ -136,7 +131,7 @@ fn settle_lost_tool_runs(
     if orphans.is_empty() {
         return Ok(());
     }
-    let artifacts = match crate::dogfood::execution::artifacts::open_artifacts(service_root) {
+    let artifacts = match crate::execution::artifacts::open_artifacts(service_root) {
         Ok(store) => Some(store),
         Err(error) => {
             crate::server_log::warn(format_args!(

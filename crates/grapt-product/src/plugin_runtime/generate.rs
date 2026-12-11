@@ -7,7 +7,8 @@ use grapt_provider::{CodexInputItem, InputMessage, MessageRole};
 use serde_json::{json, Value};
 
 use super::ProductPluginHost;
-use crate::dogfood::{execution_types::TransientContext, generation_patch::check_generation_patch};
+use crate::dogfood::generation_patch::check_generation_patch;
+use crate::execution_types::TransientContext;
 use crate::plugins::authority::Authorized;
 
 const MAX_PROMPT_BYTES: usize = 1024 * 1024;
@@ -177,7 +178,7 @@ pub(crate) enum GenerateError {
     #[error("session.generate requires a nonempty prompt within {MAX_PROMPT_BYTES} bytes")]
     PromptBound,
     #[error("{0}")]
-    Generation(#[source] crate::dogfood::execution_port::ExecutionPortError),
+    Generation(#[source] crate::execution_port::ExecutionPortError),
     #[error("{0}")]
     History(String),
     #[error("plugin generation is no longer active")]

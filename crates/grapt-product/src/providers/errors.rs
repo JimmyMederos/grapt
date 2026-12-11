@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use crate::dogfood::stream_diagnostics::{FileSink, Recorder};
+use crate::stream_diagnostics::{FileSink, Recorder};
 
 /// The file, relative to the service root.
 pub(crate) const LOG: &str = "diagnostics/provider-errors.jsonl";

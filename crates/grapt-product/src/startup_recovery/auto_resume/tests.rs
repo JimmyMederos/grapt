@@ -899,7 +899,7 @@ fn retired_auto_resume_input_is_skipped_by_inbox_promotion(
             wake: grapt_session::inbox::WakeDisposition::Settled
         }
     );
-    assert!(!crate::dogfood::wake_admission::should_execute(&retried));
+    assert!(!crate::wake_admission::should_execute(&retried));
     assert_eq!(pending_rows(inbox.store().connection())?, 0);
     let human_id: grapt_types::MessageId = "msg_newer_human".parse().map_err(|e| format!("{e}"))?;
     let ev_human: EventId = format!("evt_{}", ids.mint().as_str())
@@ -1380,7 +1380,7 @@ fn promoted_and_retired_resume_retry_returns_settled_not_wake_advised(
             wake: grapt_session::inbox::WakeDisposition::Settled
         }
     );
-    assert!(!crate::dogfood::wake_admission::should_execute(&retried));
+    assert!(!crate::wake_admission::should_execute(&retried));
     Ok(())
 }
 

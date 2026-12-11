@@ -1,0 +1,334 @@
+//! Esc stops the current owner before already-admitted human input can restart.
+use std::path::Path;
+
+use grapt_api::wire::{
+    ApplicationFuture, InterruptRequestDto, NoContent, SessionLookupApplicationError, WireId,
+};
+use grapt_api::SealedPrincipal;
+use grapt_types::{ClockAuthority, SessionId};
+use serde_json::Value;
+
+use crate::dogfood::{
+    read_projection,
+    wire_dto::{invalid, not_found, ready},
+    ServerApplication,
+};
+use crate::wake_custody;
+
+#[derive(Debug, thiserror::Error)]
+enum StopRequestError {
+    #[error("{0}")]
+    Admission(#[from] super::prompt_driver::PromptAdmissionError),
+    #[error("{0}")]
+    Interrupt(#[source] crate::session_status::ActiveExecutionError),
+}
+
+impl ServerApplication {
+    /// What any stop owes after an execution has been interrupted.
+    ///
+    /// An interrupted execution is not a stopped Session. A native mail signal
+    /// that arrives next would find no live waiter to cancel and start the turn
+    /// again, so a stop is only complete once the durable hold records that
+    /// later wakes wait for an explicit resume. Cancelling the waiters drops the
+    /// reservations already made; the hold is what keeps a later signal from
+    /// promoting at all.
+    ///
+    /// Every stop goes through here — the explicit interrupt and the close
+    /// grace that follows a window leaving — so neither path can keep the other's
+    /// line. Only a user's explicit resume clears the hold.
+    ///
+    /// The waiters are cancelled again once the hold has committed: a wake
+    /// admitted while it was being written cannot outlive the stop either.
+    pub(crate) fn hold_after_stop(
+        &self,
+        session: &SessionId,
+    ) -> Result<(), wake_custody::WakeHoldError> {
+        self.wake_slots.cancel_waiters(session);
+        let held = self
+            .ensure_session_writer(session)
+            .map_err(wake_custody::WakeHoldError::Writer)
+            .and_then(|()| {
+                let (owner, created_ms) = (session.clone(), self.clock.now().as_millis());
+                // A stop records its hold on the writer, never behind WAL readers.
+                read_projection::blocking(|| {
+                    self.inbox_gateway().exclusive_blocking(move |inbox| {
+                        inbox.hold_native_mail_wakes(&owner, created_ms)
+                    })
+                })
+                .map_err(wake_custody::WakeHoldError::Gateway)?
+                .map(|_| ())
+                .map_err(wake_custody::WakeHoldError::Persist)
+            });
+        self.wake_slots.cancel_waiters(session);
+        held
+    }
+
+    /// The stop's hold, run on the calling task off the async worker: a
+    /// shutdown that aborts and joins that task cannot outlive the write, so
+    /// the fence the task owns is never released before the hold commits.
+    pub(crate) fn hold_on_this_task(
+        &self,
+        session: &SessionId,
+    ) -> Result<(), wake_custody::WakeHoldError> {
+        read_projection::blocking(|| self.hold_after_stop(session))
+    }
+
+    /// The complete stop the last window's close owes its Session.
+    ///
+    /// `ExecutionBackend::close` stops what is running and drops the waiters
+    /// that already exist. That alone does not keep the turn stopped: a native
+    /// mail signal arriving afterwards finds nothing to cancel, promotes, and
+    /// starts the turn again with no window present. So the close also records
+    /// the same durable hold an explicit stop does, and only a user's explicit
+    /// resume clears it.
+    pub(crate) async fn close_after_last_window(&self, session: &SessionId) {
+        // Recorded before the interrupt so no wake can slip between the two:
+        // one arriving after the hold sees it, and one already running is
+        // stopped by the close. A hold that could not be recorded is reported
+        // rather than dropped: the turn is still stopped, but the next mail
+        // signal may start it again.
+        if let Err(error) = self.hold_after_stop(session) {
+            crate::server_log::warn(format_args!(
+                "close grace warning reason=native-wake-hold-unrecorded detail={error}"
+            ));
+        }
+        // A stop that cannot address an execution has still ended the window's
+        // claim; the Session stays resumable either way, and the hold is what a
+        // later wake must respect.
+        if let Err(error) = self.executor.close(session).await {
+            crate::server_log::warn(format_args!(
+                "close grace warning reason=interrupt-unaddressed detail={error}"
+            ));
+        }
+    }
+
+    pub(crate) fn interrupt_with_pending(
+        &self,
+        principal: SealedPrincipal,
+        session_id: WireId<SessionId>,
+        request: InterruptRequestDto,
+    ) -> ApplicationFuture<NoContent, SessionLookupApplicationError> {
+        let session = session_id.into_inner();
+        let app = self.clone();
+        // The record read is blocking work: it runs off the async worker.
+        Box::pin(async move {
+            let (reader, target) = (app.clone(), session.clone());
+            let known = tokio::task::spawn_blocking(move || reader.get_record(&target).is_ok())
+                .await
+                .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))?;
+            if !known {
+                return Err(SessionLookupApplicationError::SessionNotFound(not_found(
+                    &session,
+                )));
+            }
+            app.stop_known(principal, session, request).await
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn hold_after_stop_for_test(&self, session: &SessionId) -> Result<(), String> {
+        self.hold_after_stop(session)
+            .map_err(|error| error.to_string())
+    }
+    fn stop_known(
+        &self,
+        principal: SealedPrincipal,
+        session: SessionId,
+        request: InterruptRequestDto,
+    ) -> ApplicationFuture<NoContent, SessionLookupApplicationError> {
+        let stop_processes = request
+            .stop_processes()
+            .as_present()
+            .copied()
+            .unwrap_or(false);
+        let resume = request
+            .resume_pending()
+            .as_present()
+            .copied()
+            .unwrap_or(false);
+        let execution = request
+            .execution_id()
+            .as_value()
+            .map(|wire| wire.as_inner());
+        // Repeated callers share the service-owned receipt without taking
+        // another control slot or signalling the execution a second time.
+        let (fence, control) =
+            match self
+                .wake_slots
+                .reserve_stop(&session, stop_processes, resume, execution, || {
+                    // Secure cleanup custody before cancellation becomes visible.
+                    let control = self.prompt_mailbox.reserve_control()?;
+                    let target = self
+                        .executor
+                        .interrupt(&session, execution)
+                        .map_err(StopRequestError::Interrupt)?;
+                    Ok::<_, StopRequestError>((target, control))
+                }) {
+                Ok(wake_custody::StopAdmission::Owner(fence, control)) => (fence, control),
+                Ok(wake_custody::StopAdmission::Joined(receipt)) => {
+                    return Box::pin(async move {
+                        receipt.wait().await.map_err(|reason| {
+                            SessionLookupApplicationError::InvalidRequest(invalid(reason))
+                        })?;
+                        Ok(NoContent)
+                    });
+                }
+                Err(reason) => {
+                    return ready(Err(SessionLookupApplicationError::InvalidRequest(invalid(
+                        reason,
+                    ))))
+                }
+            };
+        if stop_processes {
+            self.executor.cancel_processes(&session);
+        }
+        let app = self.clone();
+        let response = fence.receipt();
+        // The driver, not the HTTP request, owns the fence and all cleanup waits.
+        control.submit_control(Box::pin(async move {
+            app.settle_stop(principal, session, fence).await;
+        }));
+        Box::pin(async move {
+            response
+                .wait()
+                .await
+                .map(|()| NoContent)
+                .map_err(|reason| SessionLookupApplicationError::InvalidRequest(invalid(reason)))
+        })
+    }
+
+    async fn settle_stop(
+        &self,
+        principal: SealedPrincipal,
+        session: SessionId,
+        mut fence: wake_custody::StopReservation,
+    ) {
+        // The fence still holds admission, so no wake slips in first.
+        let held = self.hold_on_this_task(&session);
+        let mut failures = Vec::new();
+        let permit = match fence.drained().await {
+            Ok(permit) => Some(permit),
+            Err(error) => {
+                failures.push(wake_custody::StopFailure::Custody(error));
+                None
+            }
+        };
+        if let Err(reason) = held {
+            failures.push(wake_custody::StopFailure::Hold(reason));
+        }
+        if self
+            .executor
+            .active_executions()
+            .iter()
+            .any(|(active, _)| active == &session)
+        {
+            failures.push(wake_custody::StopFailure::ExecutionStillRunning);
+        }
+        drop(permit);
+        let mut processes_stopped = false;
+        let wake = loop {
+            if fence.processes_requested() && !processes_stopped {
+                self.executor.cancel_processes(&session);
+                if let Err(reason) = self.executor.stop_terminals(&session).await {
+                    failures.push(wake_custody::StopFailure::Processes(Box::new(reason)));
+                }
+                processes_stopped = true;
+            }
+            // The locked boundary includes a late cleanup or resume join
+            // or makes a subsequent stop target newly admitted work.
+            match fence
+                .release_admission(processes_stopped, failures.is_empty().then_some(&session))
+            {
+                Ok(wake_custody::StopRelease::ProcessesRequested) => continue,
+                Ok(wake_custody::StopRelease::Released(wake)) => break wake,
+                Err(reason) => {
+                    failures.push(wake_custody::StopFailure::Custody(reason));
+                    break None;
+                }
+            }
+        };
+        let result = if let Some(error) = wake_custody::StopIncomplete::from_failures(failures) {
+            Err(wake_custody::StopReceiptError::Incomplete(error))
+        } else if let Some(wake) = wake {
+            self.resume_interrupted_pending(principal, session, wake)
+                .await
+        } else {
+            Ok(())
+        };
+        // A disconnected client does not cancel the service-owned stop.
+        fence.finish(result);
+    }
+
+    async fn resume_interrupted_pending(
+        &self,
+        principal: SealedPrincipal,
+        session: SessionId,
+        wake: wake_custody::WakeReservation,
+    ) -> Result<(), wake_custody::StopReceiptError> {
+        use wake_custody::StopReceiptError;
+
+        let record = self
+            .get_record(&session)
+            .map_err(|error| StopReceiptError::ResumePending(error.to_string()))?;
+        let owner = session.clone();
+        // Resume after a stop reads on the writer, never behind WAL readers.
+        let pending = read_projection::on_inbox_writer(&self.inbox_gateway(), move |inbox| {
+            Ok(inbox.pending_inputs(&owner))
+        })
+        .await
+        .map_err(StopReceiptError::ResumePending)?
+        .map_err(StopReceiptError::PendingRead)?
+        .into_iter()
+        .find(|row| {
+            row.kind == grapt_session::inbox::PromotedInputKind::User
+                && row
+                    .metadata
+                    .as_ref()
+                    .and_then(|metadata| metadata.get("origin"))
+                    .and_then(Value::as_str)
+                    != Some("seat-startup")
+        });
+        let Some(pending) = pending else {
+            return Ok(());
+        };
+        let agent = grapt_types::AgentId::new(record.agent.unwrap_or_else(|| "default".into()))
+            .ok_or_else(|| {
+                StopReceiptError::ResumePending("session agent identity is invalid".into())
+            })?;
+        let resumed = (|| {
+            let reservation = self.prompt_mailbox.reserve()?;
+            let wake = self
+                .wake_slots
+                .bind_reservation(wake, Path::new(record.placement.directory()))?
+                .after_interrupt();
+            crate::prompt_submission::schedule_admitted(
+                self,
+                principal,
+                crate::prompt_submission::AdmittedExecution::waking(
+                    session,
+                    pending.input,
+                    pending.seq,
+                    agent,
+                    reservation,
+                    wake,
+                ),
+            )
+        })()
+        .map_err(|reason| {
+            StopReceiptError::ResumePending(format!(
+                "Session stopped; the message remains queued: {reason}"
+            ))
+        })?;
+        resumed
+            .await
+            .map_err(|_| {
+                StopReceiptError::ResumePending(
+                    "execution owner closed; the message remains queued".into(),
+                )
+            })?
+            .map_err(StopReceiptError::ResumePending)?
+            .map_or(Ok(()), |reason| {
+                Err(StopReceiptError::ResumePending(reason))
+            })
+    }
+}

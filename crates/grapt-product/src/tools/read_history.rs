@@ -83,7 +83,7 @@ pub(super) fn prepare(
 }
 
 pub(super) fn run(
-    seam: &crate::dogfood::subagent::ChildSeam,
+    seam: &crate::subagent::ChildSeam,
     session: &SessionId,
     request: Request,
 ) -> Result<Vec<u8>, ReadHistoryError> {

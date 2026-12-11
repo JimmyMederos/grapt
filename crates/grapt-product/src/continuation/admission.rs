@@ -971,7 +971,7 @@ mod tests {
     use grapt_provider::{InputMessage, MessageRole, PhysicalAttemptAuthoritySnapshot};
 
     fn request() -> Result<ProviderRequest, String> {
-        let target = crate::dogfood::production::tests::projection_target()?;
+        let target = crate::production::tests::projection_target()?;
         let mut builder = PhysicalAttemptAuthoritySnapshot::builder();
         builder.model(target).map_err(|error| error.to_string())?;
         let authority = builder.build().map_err(|error| error.to_string())?;
@@ -1026,7 +1026,7 @@ mod tests {
     /// the Anthropic API does, so admission charges it there too.
     #[test]
     fn the_uncached_system_suffix_is_charged_on_vertex_anthropic() -> Result<(), String> {
-        let target = crate::dogfood::production::tests::projection_target()?;
+        let target = crate::production::tests::projection_target()?;
         let model = target.model_ref();
         let suffix = "Session ID: ses_vertex_suffix ".repeat(64);
         let bound = grapt_provider::MaxOutputTokens::new(8192).ok_or("bound")?;
@@ -1092,8 +1092,8 @@ mod tests {
     fn a_switched_target_is_judged_at_the_last_measured_ratio_until_it_reports(
     ) -> Result<(), String> {
         let request = request()?;
-        let first = crate::dogfood::production::tests::projection_target()?;
-        let switched = crate::dogfood::production::tests::projection_target()?;
+        let first = crate::production::tests::projection_target()?;
+        let switched = crate::production::tests::projection_target()?;
         let raw = estimate(&request).map_err(|error| format!("{error:?}"))?;
         let mut accounting = Accounting::default();
         accounting
@@ -1118,7 +1118,7 @@ mod tests {
     #[test]
     fn cr_usage_discounts_only_the_exact_confirmed_prefix() -> Result<(), String> {
         let prior = request()?;
-        let target = crate::dogfood::production::tests::projection_target()?;
+        let target = crate::production::tests::projection_target()?;
         let raw = estimate(&prior).map_err(|error| format!("{error:?}"))?;
         assert_eq!(raw, 4320);
         let mut accounting = Accounting::default();
@@ -1153,7 +1153,7 @@ mod tests {
                 basis: EstimateBasis::Estimated,
             })
         );
-        let replacement = crate::dogfood::production::tests::projection_target()?;
+        let replacement = crate::production::tests::projection_target()?;
         assert_eq!(
             accounting.estimate(&next, &replacement, Some(99)),
             Ok(Estimate {

@@ -804,7 +804,7 @@ def main() -> int:
         #
         # This said `"tools": "none"` on the strength of the PROMPT being
         # tool-free. That is not what the field means and it was not true:
-        # `crates/grapt-product/src/dogfood/production.rs` builds every
+        # `crates/grapt-product/src/production.rs` builds every
         # attempt's tool list as `tools::definitions()` plus the execution's MCP
         # tools, with no branch, so the built-ins are always offered. A canary
         # cannot make a request tool-free by asking nicely in the prompt.

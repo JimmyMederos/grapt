@@ -10,7 +10,7 @@ use grapt_runtime::AttemptPlan;
 use grapt_types::CompactionId;
 
 fn plan_at(
-    plan: &mut crate::dogfood::production::ProductPlan,
+    plan: &mut crate::production::ProductPlan,
     step: u32,
 ) -> Result<Result<grapt_runtime::PlannedAttempt, grapt_runtime::PlanRefusal>, String> {
     Ok(plan.plan(
@@ -121,7 +121,7 @@ async fn answer(fixture: &Fixture, step: u32, text: &str) -> Result<(), String> 
 fn send_one(
     fixture: &Fixture,
     slot: &admission::DiagnosisSlot,
-) -> Result<crate::dogfood::production::ProductPlan, String> {
+) -> Result<crate::production::ProductPlan, String> {
     let mut plan = product_plan(fixture, fixture.input.clone(), "use the tool")?
         .with_admission_diagnosis(slot.clone());
     plan_at(&mut plan, 1)?.map_err(|refusal| refusal.detail)?;

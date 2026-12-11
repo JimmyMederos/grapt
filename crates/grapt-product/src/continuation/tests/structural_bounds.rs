@@ -29,19 +29,21 @@ async fn settle_to(fixture: &Fixture, total: usize, label: &str) -> Result<(), S
 fn plan_with_window(
     fixture: &Fixture,
     tokens: u64,
-) -> Result<crate::dogfood::production::ProductPlan, String> {
-    let targets = crate::dogfood::production::tests::projection_targets_with_window(
+) -> Result<crate::production::ProductPlan, String> {
+    let targets = crate::production::tests::projection_targets_with_window(
         grapt_provider::ProtocolFamily::ChatGptCodex,
         tokens,
     )?;
     let first = targets.issue().map_err(|error| error.to_string())?;
-    Ok(crate::dogfood::production::ProductPlan::new(
-        grapt_provider::ProtocolFamily::ChatGptCodex,
+    Ok(crate::production::ProductPlan::new(
+        crate::production::PlanRoute {
+            family: grapt_provider::ProtocolFamily::ChatGptCodex,
+            first_target: Some(first),
+            targets,
+        },
         "use the tool".to_owned(),
         grapt_provider::PromptCacheKey::for_session(&fixture.session)
             .map_err(|error| error.to_string())?,
-        Some(first),
-        targets,
         Arc::new(crate::mcp::PublishedTools::default()),
         fixture.continuation(fixture.input.clone())?,
         StepNumber::new(1).ok_or("step")?,
@@ -706,18 +708,20 @@ async fn a_trimmed_retry_past_the_read_bounds_plans_instead_of_compacting() -> R
     promote_test_input(fixture.inbox()?, &fixture.session, &next, "carry on")?;
     let registry = super::super::compaction_recovery::Registry::default();
     registry.did_not_fit(&fixture.session);
-    let targets = crate::dogfood::production::tests::projection_targets_with_window(
+    let targets = crate::production::tests::projection_targets_with_window(
         grapt_provider::ProtocolFamily::ChatGptCodex,
         1_000_000,
     )?;
     let first = targets.issue().map_err(|error| error.to_string())?;
-    let mut plan = crate::dogfood::production::ProductPlan::new(
-        grapt_provider::ProtocolFamily::ChatGptCodex,
+    let mut plan = crate::production::ProductPlan::new(
+        crate::production::PlanRoute {
+            family: grapt_provider::ProtocolFamily::ChatGptCodex,
+            first_target: Some(first),
+            targets,
+        },
         "carry on".to_owned(),
         grapt_provider::PromptCacheKey::for_session(&fixture.session)
             .map_err(|error| error.to_string())?,
-        Some(first),
-        targets,
         Arc::new(crate::mcp::PublishedTools::default()),
         fixture
             .continuation(next)?

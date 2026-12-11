@@ -291,7 +291,7 @@ WINDOWS_PATH_EXAMPLES = {
     "crates/grapt-product/src/continuation/history_tool/skill_failure_tests.rs": {
         'c:\\work', 'c:\\work\\nstderr tail: not applicable\\nnext: use shell/ssh for other trees.',
     },
-    "crates/grapt-product/src/dogfood/execution/publication.rs": {
+    "crates/grapt-product/src/execution/publication.rs": {
         'e:/project', 'e:\\project',
     },
     "crates/grapt-product/src/history_json/recovery_tests.rs": {'c:\\work'},

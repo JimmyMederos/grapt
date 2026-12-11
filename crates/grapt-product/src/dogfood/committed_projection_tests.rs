@@ -14,7 +14,7 @@ use grapt_types::{
     Timestamp,
 };
 
-use super::execution::PublicationLedger;
+use crate::execution::PublicationLedger;
 
 #[derive(Debug)]
 struct FixedClock;
@@ -123,7 +123,7 @@ fn step_opening_uses_its_committed_identity_and_rejects_missing_or_duplicate_ste
     let model: grapt_api::wire::ModelRefDto =
         super::decode(serde_json::json!({"providerID": "openai", "id": "gpt-5.6"}))?;
     let (identity, projected) =
-        super::step_events::opening(&inbox, &session, step, agent.clone(), model.clone())?;
+        crate::step_events::opening(&inbox, &session, step, agent.clone(), model.clone())?;
     assert_eq!(identity, assistant);
     let value = serde_json::to_value(projected)?;
     assert_eq!(value["type"], "session.step.started");
@@ -131,7 +131,7 @@ fn step_opening_uses_its_committed_identity_and_rejects_missing_or_duplicate_ste
     assert_eq!(value["created"], 12345.0);
     assert_eq!(value["durable"]["seq"], seq);
     assert_eq!(value["data"]["assistantMessageID"], assistant.as_str());
-    assert!(super::step_events::opening(
+    assert!(crate::step_events::opening(
         &inbox,
         &super::committed_projection_tests::session("ses_absent"),
         step,
@@ -139,7 +139,7 @@ fn step_opening_uses_its_committed_identity_and_rejects_missing_or_duplicate_ste
         model.clone()
     )
     .is_err());
-    assert!(super::step_events::opening(
+    assert!(crate::step_events::opening(
         &inbox,
         &session,
         StepNumber::new(2).ok_or("Step two")?,
@@ -161,7 +161,7 @@ fn step_opening_uses_its_committed_identity_and_rejects_missing_or_duplicate_ste
         &mut [],
     )?;
     tx.commit()?.discard();
-    assert!(super::step_events::opening(&inbox, &session, step, agent, model).is_err());
+    assert!(crate::step_events::opening(&inbox, &session, step, agent, model).is_err());
     Ok(())
 }
 

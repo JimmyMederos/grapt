@@ -6,21 +6,19 @@ use super::*;
 use grapt_runtime::AttemptPlan;
 use grapt_types::CompactionTrigger;
 
-fn plan_for(
-    fixture: &Fixture,
-    input: MessageId,
-) -> Result<crate::dogfood::production::ProductPlan, String> {
-    let targets = crate::dogfood::production::tests::projection_targets(
-        grapt_provider::ProtocolFamily::ChatGptCodex,
-    )?;
+fn plan_for(fixture: &Fixture, input: MessageId) -> Result<crate::production::ProductPlan, String> {
+    let targets =
+        crate::production::tests::projection_targets(grapt_provider::ProtocolFamily::ChatGptCodex)?;
     let first = targets.issue().map_err(|error| error.to_string())?;
-    Ok(crate::dogfood::production::ProductPlan::new(
-        grapt_provider::ProtocolFamily::ChatGptCodex,
+    Ok(crate::production::ProductPlan::new(
+        crate::production::PlanRoute {
+            family: grapt_provider::ProtocolFamily::ChatGptCodex,
+            first_target: Some(first),
+            targets,
+        },
         "do the work".to_owned(),
         grapt_provider::PromptCacheKey::for_session(&fixture.session)
             .map_err(|error| error.to_string())?,
-        Some(first),
-        targets,
         Arc::new(crate::mcp::PublishedTools::default()),
         fixture.continuation(input)?,
         StepNumber::new(1).ok_or("step")?,
@@ -28,7 +26,7 @@ fn plan_for(
 }
 
 fn requested(
-    plan: &mut crate::dogfood::production::ProductPlan,
+    plan: &mut crate::production::ProductPlan,
     step: u32,
     ordinal: u32,
 ) -> Result<bool, String> {

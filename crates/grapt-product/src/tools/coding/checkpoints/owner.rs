@@ -465,7 +465,7 @@ impl Workspace {
     pub fn restore_toward(
         &self,
         selection: &UndoSelection,
-        idle: &crate::dogfood::wake_custody::WorkspaceIdleReservation,
+        idle: &crate::wake_custody::WorkspaceIdleReservation,
         approval: &ApprovedUndo,
         direction: Direction,
     ) -> Result<RestoreApplyOutcome, RestoreFailure> {

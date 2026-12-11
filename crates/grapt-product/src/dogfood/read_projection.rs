@@ -332,7 +332,7 @@ impl ServerApplication {
 }
 
 impl ServerApplication {
-    pub(super) fn session_record_on_writer(
+    pub(crate) fn session_record_on_writer(
         &self,
         session: &grapt_types::SessionId,
     ) -> Result<grapt_session::SessionRecord, WriterSessionRecordError> {

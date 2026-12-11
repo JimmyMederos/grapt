@@ -46,24 +46,6 @@
     "crates/grapt-product/src/compose/terminal/feedback.rs": {
       "super::super": 1
     },
-    "crates/grapt-product/src/dogfood/execution/ephemeral.rs": {
-      "super::super": 1
-    },
-    "crates/grapt-product/src/dogfood/execution/live_sink.rs": {
-      "super::super": 2
-    },
-    "crates/grapt-product/src/dogfood/execution/location.rs": {
-      "super::super": 3
-    },
-    "crates/grapt-product/src/dogfood/execution/provider_update.rs": {
-      "super::super": 1
-    },
-    "crates/grapt-product/src/dogfood/execution/publication.rs": {
-      "super::super": 3
-    },
-    "crates/grapt-product/src/dogfood/execution/task_application.rs": {
-      "super::super": 1
-    },
     "crates/grapt-product/src/session_cleanup/evidence/lifecycle.rs": {
       "super::super": 1
     },

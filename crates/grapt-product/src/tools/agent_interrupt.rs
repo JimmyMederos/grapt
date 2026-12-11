@@ -45,7 +45,7 @@ pub(super) fn prepare(
 }
 
 pub(super) fn run(
-    seam: &crate::dogfood::subagent::ChildSeam,
+    seam: &crate::subagent::ChildSeam,
     parent: &SessionId,
     child: &SessionId,
 ) -> Result<Vec<u8>, AgentInterruptError> {
@@ -54,7 +54,7 @@ pub(super) fn run(
         .ok_or(AgentInterruptError::Unbound)?
         .upgrade()
         .ok_or(AgentInterruptError::ApplicationGone)?;
-    let context = crate::dogfood::subagent::interrupt_target_context(&application, parent, child)
+    let context = crate::subagent::interrupt_target_context(&application, parent, child)
         .map_err(AgentInterruptError::Context)?;
     application.agent_activity.send_replace(());
     let previous_status = match &context.status {
@@ -98,9 +98,9 @@ pub(super) enum AgentInterruptError {
     #[error("invalid child agent id: {0}")]
     InvalidChild(#[source] <SessionId as std::str::FromStr>::Err),
     #[error("{0}")]
-    Context(#[source] crate::dogfood::subagent::ChildControlError),
+    Context(#[source] crate::subagent::ChildControlError),
     #[error("{0}")]
-    Interrupt(#[source] crate::dogfood::session_status::ActiveExecutionError),
+    Interrupt(#[source] crate::session_status::ActiveExecutionError),
     #[error("{0}")]
     Json(#[from] serde_json::Error),
 }

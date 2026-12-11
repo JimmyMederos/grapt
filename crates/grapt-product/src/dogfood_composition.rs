@@ -16,13 +16,13 @@ pub(crate) fn production_dogfood_composition(
     credential: grapt_platform::CredentialAuthority,
     secondary_credentials: Vec<(grapt_types::ProviderId, grapt_platform::CredentialAuthority)>,
     endpoint: crate::dogfood::LiveEndpoint,
-    limits: crate::dogfood::production::ProductionProviderLimits,
+    limits: crate::production::ProductionProviderLimits,
     close_grace: std::time::Duration,
     host_mode: HostMode,
     runtime: &tokio::runtime::Handle,
 ) -> Result<ServerComposition, ProductRefusal> {
     let hub = crate::dogfood::event_hub_with_grace(close_grace).map_err(ProductRefusal::Compose)?;
-    crate::dogfood::stream_diagnostics::install(&hub, service_root);
+    crate::stream_diagnostics::install(&hub, service_root);
     let (application, driver, _plugins) = open_production_application(
         service_root,
         store,
@@ -62,13 +62,13 @@ pub(crate) fn open_production_application(
     credential: grapt_platform::CredentialAuthority,
     secondary_credentials: Vec<(grapt_types::ProviderId, grapt_platform::CredentialAuthority)>,
     endpoint: crate::dogfood::LiveEndpoint,
-    limits: crate::dogfood::production::ProductionProviderLimits,
+    limits: crate::production::ProductionProviderLimits,
     hub: Arc<grapt_api::DogfoodEventHub>,
     external_host: bool,
 ) -> Result<
     (
         Arc<ServerApplication>,
-        crate::dogfood::prompt_driver::PromptDriver,
+        crate::prompt_driver::PromptDriver,
         Arc<crate::plugin_runtime::PluginRuntime>,
     ),
     ProductRefusal,

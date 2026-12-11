@@ -245,7 +245,7 @@ mod tests {
     /// provider compaction item, which stands for the history before it.
     #[test]
     fn trim_omits_whole_exchanges_carrying_reasoning_replay() -> TestResult {
-        let model = crate::dogfood::production::tests::projection_target()?
+        let model = crate::production::tests::projection_target()?
             .model_ref()
             .clone();
         let binding = vec![0u8; 32];
@@ -279,7 +279,7 @@ mod tests {
     }
     #[test]
     fn trimmed_bedrock_wire_omits_reasoning_signed_for_the_old_prefix() -> TestResult {
-        let model = crate::dogfood::production::tests::projection_targets(
+        let model = crate::production::tests::projection_targets(
             grapt_provider::ProtocolFamily::BedrockConverse,
         )?
         .issue()?

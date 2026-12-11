@@ -36,7 +36,7 @@ async fn exchanges(fixture: &Fixture, steps: std::ops::RangeInclusive<u32>) -> R
 }
 
 fn plan_once(
-    plan: &mut crate::dogfood::production::ProductPlan,
+    plan: &mut crate::production::ProductPlan,
     generation: u64,
 ) -> Result<Result<(), grapt_runtime::PlanRefusal>, String> {
     Ok(plan

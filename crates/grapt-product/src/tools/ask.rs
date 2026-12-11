@@ -155,7 +155,7 @@ fn outcome(status: &str, message: &str) -> Value {
 
 pub(super) struct Owner {
     session: SessionId,
-    feedback: Option<crate::dogfood::session_status::RetryFeedback>,
+    feedback: Option<crate::session_status::RetryFeedback>,
     approvals: grapt_api::ApprovalWatch,
     waiting: Arc<crate::dogfood::human_input::Waits>,
 }
@@ -469,7 +469,7 @@ mod reader_tests {
         let (app, _driver) = crate::dogfood::test_provider::open(
             root.path(),
             store,
-            &crate::dogfood::production::tests::projection_target()?,
+            &crate::production::tests::projection_target()?,
             crate::dogfood::event_hub()?,
             crate::plugin_runtime::PluginRuntime::empty(),
         )?;

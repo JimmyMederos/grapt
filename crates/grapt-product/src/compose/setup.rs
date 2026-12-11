@@ -55,7 +55,7 @@ fn run_owned(
         .build()
         .map_err(|error| ProductRefusal::Compose(error.to_string()))?;
     let hub = crate::dogfood::event_hub().map_err(ProductRefusal::Compose)?;
-    crate::dogfood::stream_diagnostics::install(&hub, root);
+    crate::stream_diagnostics::install(&hub, root);
     let limits = endpoint::provider_limits(root, &config)?;
     let (owner, receiver) = if administration {
         crate::connection_setup::ConnectionSetup::administration(

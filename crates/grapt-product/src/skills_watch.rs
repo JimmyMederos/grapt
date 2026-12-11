@@ -425,7 +425,7 @@ impl Drive {
     }
 }
 pub(super) fn attach(
-    driver: &mut crate::dogfood::prompt_driver::PromptDriver,
+    driver: &mut crate::prompt_driver::PromptDriver,
     app: &crate::dogfood::ServerApplication,
 ) {
     driver.attach_skills(Arc::new(Drive {

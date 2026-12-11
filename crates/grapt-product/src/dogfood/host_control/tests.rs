@@ -16,7 +16,7 @@ async fn keyed_host_acceptance_is_readable_while_every_wal_reader_is_held(
     let (app, mut driver) = crate::dogfood::test_provider::open_in_mode(
         root.path(),
         store,
-        &crate::dogfood::production::tests::projection_target()?,
+        &crate::production::tests::projection_target()?,
         crate::dogfood::event_hub()?,
         crate::plugin_runtime::PluginRuntime::empty(),
         crate::dogfood::assembly::Mode::Persistent {

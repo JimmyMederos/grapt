@@ -32,7 +32,7 @@ async fn long_session(
     (
         Fixture,
         Arc<crate::dogfood::ServerApplication>,
-        crate::dogfood::prompt_driver::PromptDriver,
+        crate::prompt_driver::PromptDriver,
     ),
     String,
 > {
@@ -56,7 +56,7 @@ async fn long_session(
     store
         .elect_writer(&AggregateId::Session(fixture.session.clone()))
         .map_err(|error| error.to_string())?;
-    let target = crate::dogfood::production::tests::projection_target()?;
+    let target = crate::production::tests::projection_target()?;
     let (app, driver) = crate::dogfood::test_provider::open(
         &fixture._scratch.0,
         store,

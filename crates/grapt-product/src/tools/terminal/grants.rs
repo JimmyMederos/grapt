@@ -1,6 +1,6 @@
 //! Transient grant fencing and cancellation stay with the terminal owner.
 use super::*;
-use crate::dogfood::execution_types::RunningWriteGrant;
+use crate::execution_types::RunningWriteGrant;
 use grapt_types::ProjectId;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

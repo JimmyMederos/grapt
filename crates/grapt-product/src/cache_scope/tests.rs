@@ -5,7 +5,7 @@ fn fixture() -> Result<(PromptCacheKey, ProjectId, ResolvedModelTarget), String>
     let session: SessionId = "ses_scope".parse().map_err(|_| "session")?;
     let own = PromptCacheKey::for_session(&session).map_err(|error| error.to_string())?;
     let project = ProjectId::new("prj_scope".to_owned()).ok_or("project")?;
-    let target = crate::dogfood::production::tests::projection_target()?;
+    let target = crate::production::tests::projection_target()?;
     Ok((own, project, target))
 }
 

@@ -7,7 +7,7 @@ use grapt_provider::{CompactionTarget, ProtocolFamily};
 const ITEM: &str = "PC_PROVIDER_COMPACTED";
 
 fn target() -> Result<grapt_types::ResolvedModelTarget, String> {
-    crate::dogfood::production::tests::projection_target()
+    crate::production::tests::projection_target()
 }
 
 /// Commit `selected` as a provider-bound descriptor whose artifact is `text`.

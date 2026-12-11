@@ -1,5 +1,5 @@
 //! A published failure needs no fallback invalidation; its public text is unchanged.
-use super::execution_types::ExecutionRefusal;
+use crate::execution_types::ExecutionRefusal;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ExecutionFailure {
@@ -22,7 +22,7 @@ impl From<ExecutionRefusal> for ExecutionFailure {
 }
 
 impl ExecutionFailure {
-    pub(super) fn into_reason(self) -> String {
+    pub(crate) fn into_reason(self) -> String {
         self.to_string()
     }
 }

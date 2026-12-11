@@ -8,17 +8,17 @@ use grapt_types::{
 };
 use serde_json::{Map, Value};
 
-use crate::dogfood::{
-    backend_result::ExecutionFailure,
+use crate::dogfood::backend_result::ExecutionFailure;
+use crate::providers::{
+    endpoint::LiveEndpoint, generation::Generation, limits::ProductionProviderLimits,
+};
+use crate::{
     execution::{
         LiveExecutor, PluginEffectError, TransientGenerationError, UserShell, UserShellError,
     },
     execution_port::{ExecutionPort, ExecutionPortError, ExecutionRequest},
     execution_types::{ProcessStopError, RunningWriteGrant, StopReason, TransientContext},
     session_status::ActiveExecutionError,
-};
-use crate::providers::{
-    endpoint::LiveEndpoint, generation::Generation, limits::ProductionProviderLimits,
 };
 
 impl ExecutionPort for LiveExecutor {
@@ -47,7 +47,7 @@ impl ExecutionPort for LiveExecutor {
                 session,
                 principal,
                 agent,
-                crate::dogfood::execution::ExecutionStartup {
+                crate::execution::ExecutionStartup {
                     execution,
                     started,
                     wake: wake.ok_or_else(|| {

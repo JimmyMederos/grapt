@@ -2,10 +2,10 @@
 // Shutdown fencing/reporting.
 // Modified for the existing execution registry, managed cancellation and hub.
 //! The owning service names shutdown; provider cancellation never invents it.
-pub(crate) use super::execution_types::StopReason;
+pub(crate) use crate::execution_types::StopReason;
 use grapt_types::{ClockAuthority, IdAuthority};
 pub(super) fn attach_notice(
-    driver: &mut super::prompt_driver::PromptDriver,
+    driver: &mut crate::prompt_driver::PromptDriver,
     application: &super::ServerApplication,
 ) {
     let ids = application.ids.clone();
@@ -30,7 +30,7 @@ pub(super) fn attach_notice(
 /// the deadline loop, and a slow store there would stall every other Session's
 /// grace.
 pub(super) fn attach_close_grace(
-    driver: &mut super::prompt_driver::PromptDriver,
+    driver: &mut crate::prompt_driver::PromptDriver,
     application: &std::sync::Arc<super::ServerApplication>,
 ) {
     let weak = std::sync::Arc::downgrade(application);

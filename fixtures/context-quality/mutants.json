@@ -29,7 +29,7 @@
    "test": "pc_anthropic_selection_builds_a_bounded_tool_request",
    "edits": [
     {
-     "path": "crates/grapt-product/src/dogfood/production.rs",
+     "path": "crates/grapt-product/src/production.rs",
      "before": "prompt_cache: grapt_provider::AnthropicPromptCache::StablePrefix,",
      "after": "prompt_cache: grapt_provider::AnthropicPromptCache::Off,"
     }

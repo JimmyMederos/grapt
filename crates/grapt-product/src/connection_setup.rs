@@ -42,9 +42,7 @@ pub(crate) struct ConnectionSetup {
     ports: Arc<ApplicationSlot>,
     hub: Arc<DogfoodEventHub>,
     limits: crate::providers::limits::ProductionProviderLimits,
-    driver: Arc<
-        Mutex<Option<tokio::sync::oneshot::Sender<crate::dogfood::prompt_driver::PromptDriver>>>,
-    >,
+    driver: Arc<Mutex<Option<tokio::sync::oneshot::Sender<crate::prompt_driver::PromptDriver>>>>,
 }
 
 impl ConnectionSetup {
@@ -67,7 +65,7 @@ impl ConnectionSetup {
         external_host: bool,
     ) -> (
         Arc<Self>,
-        tokio::sync::oneshot::Receiver<crate::dogfood::prompt_driver::PromptDriver>,
+        tokio::sync::oneshot::Receiver<crate::prompt_driver::PromptDriver>,
     ) {
         Self::pending_with_activation(root, hub, limits, true, external_host)
     }
@@ -80,7 +78,7 @@ impl ConnectionSetup {
         external_host: bool,
     ) -> (
         Arc<Self>,
-        tokio::sync::oneshot::Receiver<crate::dogfood::prompt_driver::PromptDriver>,
+        tokio::sync::oneshot::Receiver<crate::prompt_driver::PromptDriver>,
     ) {
         Self::pending_with_activation(root, hub, limits, false, external_host)
     }
@@ -93,7 +91,7 @@ impl ConnectionSetup {
         external_host: bool,
     ) -> (
         Arc<Self>,
-        tokio::sync::oneshot::Receiver<crate::dogfood::prompt_driver::PromptDriver>,
+        tokio::sync::oneshot::Receiver<crate::prompt_driver::PromptDriver>,
     ) {
         let (sender, receiver) = tokio::sync::oneshot::channel();
         (

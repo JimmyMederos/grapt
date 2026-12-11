@@ -7,7 +7,7 @@
 //! Entry means the runtime reached the product runner; earlier structural or
 //! capacity refusals are not product permission attempts and are not inferred.
 use super::*;
-use crate::dogfood::stream_diagnostics::{FileSink, Recorder};
+use crate::stream_diagnostics::{FileSink, Recorder};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 pub(crate) const LOG: &str = "diagnostics/tool-dispatch-shadow.jsonl";

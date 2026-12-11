@@ -109,14 +109,14 @@ pub(super) fn prepare(
 }
 
 pub(super) async fn run(
-    seam: &crate::dogfood::subagent::ChildSeam,
+    seam: &crate::subagent::ChildSeam,
     parent: &SessionId,
     agent: &AgentId,
     principal: &SealedPrincipal,
     call: &ToolCallId,
     task: &SpawnTask,
 ) -> Result<Vec<u8>, AgentSpawnError> {
-    use crate::dogfood::subagent::{admit_with_options, ChildOptions, SettleOnDrop};
+    use crate::subagent::{admit_with_options, ChildOptions, SettleOnDrop};
     use grapt_api::wire::WireId;
 
     let application = seam
@@ -209,15 +209,15 @@ pub(super) enum AgentSpawnError {
     #[error("{0}")]
     Request(#[source] serde_json::Error),
     #[error("{0}")]
-    Custody(#[source] crate::dogfood::subagent::SpawnCustodyError),
+    Custody(#[source] crate::subagent::SpawnCustodyError),
     #[error("{0}")]
-    Admission(#[source] crate::dogfood::subagent::ChildAdmissionError),
+    Admission(#[source] crate::subagent::ChildAdmissionError),
     #[error("{0}")]
     ChildRecord(#[source] crate::dogfood::WriterRefusal),
     #[error("{0}")]
     ExecutionId(String),
     #[error("{0}")]
-    Settlement(#[source] crate::dogfood::subagent::SpawnCustodyError),
+    Settlement(#[source] crate::subagent::SpawnCustodyError),
     #[error("{0}")]
     Json(#[source] serde_json::Error),
     #[error("the background child could not start: {0:?}")]

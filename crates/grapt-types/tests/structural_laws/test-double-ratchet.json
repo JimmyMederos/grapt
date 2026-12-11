@@ -85,9 +85,6 @@
     "crates/grapt-product/src/checkpoint_fixture/git.rs": {
       "named fixture": 1
     },
-    "crates/grapt-product/src/dogfood/execution/compose.rs": {
-      "inline const FIXTURE_POLICY_VERSION": 1
-    },
     "crates/grapt-product/src/dogfood/mod.rs": {
       "inline mod startup_fixture": 1
     },
