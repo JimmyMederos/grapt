@@ -11,6 +11,8 @@ mod destination;
 mod error;
 pub(crate) use error::ImportError;
 pub use error::MigrationError;
+mod mcp_error;
+pub(crate) use mcp_error::McpImportError;
 mod files;
 mod graph;
 mod hooks;

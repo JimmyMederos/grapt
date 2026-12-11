@@ -19,7 +19,7 @@ pub(crate) enum ImportError {
     #[error("{0}")]
     Files(#[source] MigrationError),
     #[error("{0}")]
-    McpSource(#[source] crate::executor::import_source::McpImportError),
+    McpSource(#[source] super::McpImportError),
     #[error("{0}")]
     Discovery(#[from] DiscoveryError),
     #[error("{0}")]

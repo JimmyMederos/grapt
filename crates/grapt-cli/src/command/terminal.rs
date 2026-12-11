@@ -4,33 +4,12 @@ use grapt_types::profile_names::{choose, Spelling};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-pub use crate::terminal_command::{ProfileSource, ProfileTrustDecision, TerminalCommand};
+pub use crate::terminal_command::{
+    ProfileSource, ProfileTrustDecision, TerminalArgumentError, TerminalCommand,
+};
 
 pub const HELP: &str = "usage: grapt\n       grapt code [--profile <profile>] [--trust-profile | --revoke-profile-trust] [--setup <account-directory>] [--model <provider/model>] [--agent <id>] [--reasoning-effort <level>] [--session <id>] [--inspect | --author | --maintainer | --dangerously-bypass-permissions] [--] [repository]\n\nOpen the native terminal, reusing a running service or starting one for this window.\nThe repository defaults to the current directory. A repository .grapt profile requires a content-bound trust decision or\nexplicit --profile selection; otherwise use grapt/default in user configuration.\n--trust-profile remembers the selected configuration; --revoke-profile-trust\nrevokes it and exits. Profile trust grants no MCP or plugin process consent.\nOn first start, choose ChatGPT sign-in, an Anthropic API key or an OpenAI API key.
 --setup imports explicitly named account inputs into a NEW profile without a provider call.\nUse --model (-m) and --agent to start a new Session with explicit choices.\n--session reopens an existing Session of the profile with its saved choices.\nOtherwise choose an agent, then a model and effort for this directory; Ctrl-P resumes a session.\nMaintainer is the default: read-only inspection and workspace edits are allowed; shell, overwrite/move/delete and authority edits ask.\n--dangerously-bypass-permissions disables ALL permission checks, including configured\ndenials and authority-file protection; use it only for explicitly unattended work.\nA preset flag selects trust for each explicitly opened Session; strictest wins.\nIt persists on that Session and changes no profile or repository default.\nEsc interrupts work; /quit exits and drains the owned product.";
-
-#[derive(Debug, thiserror::Error)]
-pub enum TerminalArgumentError {
-    #[error("{0}")]
-    Ephemeral(#[source] crate::CommandError),
-    #[error("{0}\nRun `grapt code --help` for usage.")]
-    Usage(&'static str),
-    #[error("{0}\nRun `grapt code --help` for usage.")]
-    Selection(#[source] crate::CommandError),
-    #[error("invalid --session identity\nRun `grapt code --help` for usage.")]
-    Session(#[source] grapt_types::id::IdError),
-    #[error(
-        "repository profile {} is unreadable: {:?}; repair access or name a profile with --profile",
-        path.display(), source.kind()
-    )]
-    UnreadableProfile {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
-    #[error("no user configuration directory is known (set HOME, XDG_CONFIG_HOME or APPDATA); name one with --profile <profile>")]
-    MissingUserProfile,
-}
 
 impl TerminalCommand {
     /// `user_profile` is where a profile goes when none is named and the

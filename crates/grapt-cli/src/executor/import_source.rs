@@ -7,8 +7,7 @@
 //! source, never an absent one. Entries carry the writer payload inside the
 //! read result and nowhere else: no reader output carries an environment
 //! value, a header value or a full URL.
-mod error;
-pub use error::McpImportError;
+pub(crate) use crate::migration::McpImportError;
 
 use std::collections::BTreeSet;
 use std::io::Read;

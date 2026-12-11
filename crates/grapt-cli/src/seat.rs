@@ -46,9 +46,9 @@ enum SeatInputError {
     InvalidCapability,
 }
 
-impl From<SeatInputError> for CommandFailure {
-    fn from(source: SeatInputError) -> Self {
-        Self::caused_by(crate::ExitClass::Usage, source)
+impl SeatInputError {
+    fn into_command_failure(self) -> CommandFailure {
+        CommandFailure::caused_by(crate::ExitClass::Usage, self)
     }
 }
 
@@ -176,7 +176,11 @@ impl ProvisionCommand {
         let capability: SessionCapabilityPutDto =
             serde_json::from_value(binding).map_err(|_| "capability is invalid")?;
         let created = client
-            .create_seat(&self.create()?)
+            .create_seat(
+                &self
+                    .create()
+                    .map_err(SeatInputError::into_command_failure)?,
+            )
             .await
             .map_err(|error| CommandFailure::from(error).context("session create failed"))?;
         if created.data().get().id().get().as_inner() != &self.session {
@@ -207,10 +211,10 @@ impl ProvisionCommand {
 
 pub(crate) async fn execute(mut command: ProvisionCommand) -> u8 {
     let result = async {
-        command.config_path = config_selector()?;
+        command.config_path = config_selector().map_err(SeatInputError::into_command_failure)?;
         let client = crate::connect(ConnectionChoice::Discover { service_root: command.service_root.clone() }, CliLimits::production())
             .await.map_err(|(class, message)| CommandFailure::new(class, format!("service {} is unavailable: {message}; start the configured service before launching this seat", command.service_root.display())))?;
-        command.provision(&client, read_capability(tokio::io::stdin()).await?).await
+        command.provision(&client, read_capability(tokio::io::stdin()).await.map_err(SeatInputError::into_command_failure)?).await
     }.await;
     match result {
         Ok(()) => {

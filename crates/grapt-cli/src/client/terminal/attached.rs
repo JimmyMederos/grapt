@@ -69,7 +69,9 @@ pub(super) async fn run(
             Ok(if status.success() { 0 } else { 1 })
         }
         signal = tokio::signal::ctrl_c() => {
-            super::finish_terminal(&mut ui).await?;
+            super::finish_terminal(&mut ui)
+                .await
+                .map_err(super::ChildCleanupError::into_command_failure)?;
             signal.map_err(|error| format!("cancellation observer failed: {:?}", error.kind()))?;
             Ok(130)
         }
