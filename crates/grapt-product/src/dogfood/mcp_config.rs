@@ -137,5 +137,5 @@ fn validate(
         skill_directories: Vec::new(),
         environment,
     };
-    crate::dogfood::connections::McpSnapshot::read(&sources, location).map(|_| ())
+    crate::connections::McpSnapshot::read(&sources, location).map(|_| ())
 }

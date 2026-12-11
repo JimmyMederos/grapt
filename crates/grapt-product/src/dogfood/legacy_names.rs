@@ -13,33 +13,33 @@ use std::sync::{Mutex, OnceLock};
 use grapt_types::profile_names::{choose, Spelling};
 
 /// The explicit configuration document. StateEngine's launcher sets this name.
-pub(super) const LEGACY_CONFIG: &str = "SECODE_CONFIG"; // grapt-rename: keep
+pub(crate) const LEGACY_CONFIG: &str = "SECODE_CONFIG"; // grapt-rename: keep
 /// Inline configuration content.
-pub(super) const LEGACY_CONFIG_CONTENT: &str = "SECODE_CONFIG_CONTENT"; // grapt-rename: keep
+pub(crate) const LEGACY_CONFIG_CONTENT: &str = "SECODE_CONFIG_CONTENT"; // grapt-rename: keep
 /// The user configuration root override.
-pub(super) const LEGACY_CONFIG_DIR: &str = "SECODE_CONFIG_DIR"; // grapt-rename: keep
+pub(crate) const LEGACY_CONFIG_DIR: &str = "SECODE_CONFIG_DIR"; // grapt-rename: keep
 /// The skill metadata key that hides a skill from slash commands.
 /// The home override StateEngine's embedded journey still sets by its
 /// pre-rename name.
-pub(super) const LEGACY_TEST_HOME: &str = "SECODE_TEST_HOME"; // grapt-rename: keep
+pub(crate) const LEGACY_TEST_HOME: &str = "SECODE_TEST_HOME"; // grapt-rename: keep
 /// The plugin runtime overrides from before the product rename.
-pub(super) const LEGACY_PLUGIN_RUNTIME_MANIFEST: &str = "SECODE_PLUGIN_RUNTIME_MANIFEST"; // grapt-rename: keep
-pub(super) const LEGACY_PLUGIN_NODE: &str = "SECODE_PLUGIN_NODE"; // grapt-rename: keep
-pub(super) const LEGACY_PLUGIN_BRIDGE: &str = "SECODE_PLUGIN_BRIDGE"; // grapt-rename: keep
+pub(crate) const LEGACY_PLUGIN_RUNTIME_MANIFEST: &str = "SECODE_PLUGIN_RUNTIME_MANIFEST"; // grapt-rename: keep
+pub(crate) const LEGACY_PLUGIN_NODE: &str = "SECODE_PLUGIN_NODE"; // grapt-rename: keep
+pub(crate) const LEGACY_PLUGIN_BRIDGE: &str = "SECODE_PLUGIN_BRIDGE"; // grapt-rename: keep
 pub(crate) const LEGACY_SKILL_SLASH: &str = "secode/slash"; // grapt-rename: keep
 /// The skill metadata key that keeps a skill from model invocation.
 pub(crate) const LEGACY_SKILL_AUTOINVOKE: &str = "secode/autoinvoke"; // grapt-rename: keep
 
 /// Both project directory names. Protection and search exclusion name both
 /// regardless of which one a repository uses.
-pub(super) const PROJECT_DIRECTORIES: [&str; 2] = [
+pub(crate) const PROJECT_DIRECTORIES: [&str; 2] = [
     Spelling::Current.project_dir(),
     Spelling::Legacy.project_dir(),
 ];
 
 /// Whether `name` is either project directory name; case-insensitive where
 /// the platform's default filesystem is.
-pub(super) fn is_project_directory(name: &str) -> bool {
+pub(crate) fn is_project_directory(name: &str) -> bool {
     PROJECT_DIRECTORIES
         .iter()
         .any(|candidate| grapt_types::path::same_spelling(name, candidate))
@@ -47,7 +47,7 @@ pub(super) fn is_project_directory(name: &str) -> bool {
 
 /// The spelling chosen for one location, and the notices that choice owes.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Resolved {
+pub(crate) struct Resolved {
     pub spelling: Spelling,
     pub notices: Vec<String>,
 }
@@ -97,7 +97,7 @@ fn ignoring(legacy: &Path, current: &Path) -> String {
 /// Which configuration file names `directory` uses, without reporting it.
 /// An approved profile keeps the names it was approved under, so a file
 /// created after approval can never redirect its reads.
-pub(super) fn config_resolution(directory: &Path) -> Resolved {
+pub(crate) fn config_resolution(directory: &Path) -> Resolved {
     let names = |spelling: Spelling| [spelling.config_json(), spelling.config_jsonc()];
     let captured = |spelling: Spelling| {
         grapt_platform::profile_configuration::captured_identity(
@@ -149,7 +149,7 @@ pub(super) fn config_resolution(directory: &Path) -> Resolved {
 }
 
 /// Which configuration file names `directory` uses, reporting a legacy use.
-pub(super) fn config_spelling(directory: &Path) -> Spelling {
+pub(crate) fn config_spelling(directory: &Path) -> Spelling {
     let resolved = config_resolution(directory);
     report(resolved.notices);
     resolved.spelling
@@ -166,13 +166,13 @@ pub(crate) fn config_files(directory: &Path) -> [PathBuf; 2] {
 }
 
 /// The JSONC configuration document `directory` is read and written through.
-pub(super) fn config_jsonc(directory: &Path) -> PathBuf {
+pub(crate) fn config_jsonc(directory: &Path) -> PathBuf {
     directory.join(config_spelling(directory).config_jsonc())
 }
 
 /// Every configuration document name in `directory`, both spellings, for the
 /// sets that protect them whichever one is in use.
-pub(super) fn every_config_file(directory: &Path) -> [PathBuf; 4] {
+pub(crate) fn every_config_file(directory: &Path) -> [PathBuf; 4] {
     [
         directory.join(Spelling::Current.config_json()),
         directory.join(Spelling::Current.config_jsonc()),
@@ -184,7 +184,7 @@ pub(super) fn every_config_file(directory: &Path) -> [PathBuf; 4] {
 /// Which of the two directory names under `parent` to use, without reporting
 /// it. `name` gives each spelling's directory name; `below`, when given, is
 /// the entry inside it whose presence decides instead of the directory's own.
-pub(super) fn directory_resolution(
+pub(crate) fn directory_resolution(
     parent: &Path,
     name: fn(Spelling) -> &'static str,
     below: Option<&str>,
@@ -221,7 +221,7 @@ pub(super) fn directory_resolution(
 }
 
 /// `parent`'s directory of the chosen spelling, reporting a legacy use.
-pub(super) fn directory(
+pub(crate) fn directory(
     parent: &Path,
     name: fn(Spelling) -> &'static str,
     below: Option<&str>,
@@ -233,13 +233,13 @@ pub(super) fn directory(
 
 /// The project directory (`.grapt`, or a legacy one) of the repository
 /// directory `parent`.
-pub(super) fn project_directory(parent: &Path) -> PathBuf {
+pub(crate) fn project_directory(parent: &Path) -> PathBuf {
     directory(parent, Spelling::project_dir, None)
 }
 
 /// Read the variable `current`, else `legacy` when `current` is genuinely
 /// unset, reporting the legacy use. `read` is the caller's bounded reader.
-pub(super) fn environment(
+pub(crate) fn environment(
     current: &str,
     legacy: &str,
     read: impl Fn(&str) -> Result<Option<String>, String>,
@@ -250,7 +250,7 @@ pub(super) fn environment(
 }
 
 /// [`environment`] without reporting: the value and the notice it owes.
-pub(super) fn environment_resolution(
+pub(crate) fn environment_resolution(
     current: &str,
     legacy: &str,
     read: impl Fn(&str) -> Result<Option<String>, String>,
@@ -275,7 +275,7 @@ const MAX_NOTICES: usize = 256;
 /// Report each distinct notice once per process on the service's diagnostic
 /// stream. Catalog sources are re-read on every request, so a repeat is
 /// suppressed rather than logged again.
-pub(super) fn report(notices: impl IntoIterator<Item = String>) {
+pub(crate) fn report(notices: impl IntoIterator<Item = String>) {
     static REPORTED: OnceLock<Mutex<BTreeSet<String>>> = OnceLock::new();
     let reported = REPORTED.get_or_init(|| Mutex::new(BTreeSet::new()));
     let mut reported = match reported.lock() {

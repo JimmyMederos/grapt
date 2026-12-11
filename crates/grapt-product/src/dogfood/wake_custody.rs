@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 use tokio::sync::{watch, OwnedMutexGuard, OwnedSemaphorePermit, Semaphore};
 
-pub(super) const MAX_ACTIVE_EXECUTIONS: usize = 64;
+pub(crate) const MAX_ACTIVE_EXECUTIONS: usize = 64;
 
 const PER_SESSION: usize = 4;
 

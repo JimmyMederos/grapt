@@ -14,18 +14,18 @@ use grapt_config::{
 use grapt_types::profile_names::Spelling;
 use serde_json::Value;
 
-pub(super) const MAX_ANCESTORS: usize = 64;
+pub(crate) const MAX_ANCESTORS: usize = 64;
 
 #[cfg(test)]
 #[path = "catalog_boundary_tests.rs"]
 mod boundary_tests;
 #[cfg(test)]
 #[path = "../../tests/support/catalog_boundary.rs"]
-pub(super) mod fixture_diagnostics;
+pub(crate) mod fixture_diagnostics;
 mod owned;
 #[cfg(test)]
-pub(in crate::dogfood) use owned::documents_in;
-pub(in crate::dogfood) use owned::user_documents;
+pub(crate) use owned::documents_in;
+pub(crate) use owned::user_documents;
 const MAX_DOCUMENTS: usize = 256;
 pub(crate) const DOCUMENT_BYTES: usize = 64 * 1024;
 const TOTAL_BYTES: usize = 4 * 1024 * 1024;
@@ -78,7 +78,7 @@ pub(crate) fn user_owned(origin: grapt_plugin::PluginOrigin) -> bool {
 }
 
 impl CatalogEnvironment {
-    pub(super) fn clear_explicit(&mut self) {
+    pub(crate) fn clear_explicit(&mut self) {
         self.explicit = None;
         self.inline = None;
     }
@@ -103,7 +103,7 @@ impl CatalogEnvironment {
     /// the returned guard, so in-process tests never inherit host `~/.config` or
     /// `XDG_CONFIG_HOME` without mutating process-wide environment variables.
     #[cfg(test)]
-    pub(super) fn isolate_service(
+    pub(crate) fn isolate_service(
         service_root: &Path,
         root: &Path,
     ) -> test_isolation::IsolatedServiceGuard {
@@ -118,7 +118,7 @@ impl CatalogEnvironment {
 
     /// Startup can remain available without a catalog home; execution still
     /// requires it through `read`. Invalid configured sources remain errors.
-    pub(super) fn configured(service_root: &Path) -> Result<Option<Self>, String> {
+    pub(crate) fn configured(service_root: &Path) -> Result<Option<Self>, String> {
         #[cfg(test)]
         if let Some(environment) = test_isolation::environment(service_root) {
             return Ok(Some(environment));
@@ -177,7 +177,7 @@ impl CatalogEnvironment {
         Ok(Some(value))
     }
 
-    pub(super) fn fixture_root(&self) -> Option<&Path> {
+    pub(crate) fn fixture_root(&self) -> Option<&Path> {
         #[cfg(any(test, feature = "loopback-provider-testkit"))]
         {
             self.fixture_root.as_deref()
@@ -459,10 +459,10 @@ fn append_documents(
 
 /// The longest prefix a Session notice puts before a refusal ("they could
 /// not be refreshed: "); every notice caller's prefix fits it.
-pub(super) const NOTICE_PREFIX_BYTES: usize = 32;
+pub(crate) const NOTICE_PREFIX_BYTES: usize = 32;
 /// A refusal's whole text: with any notice prefix it stays inside the
 /// notice's 256-byte reason, so the notice never cuts it.
-pub(super) const REFUSAL_BYTES: usize =
+pub(crate) const REFUSAL_BYTES: usize =
     grapt_session::notice::MAX_NOTICE_TEXT_BYTES - NOTICE_PREFIX_BYTES;
 
 /// A document refusal, "<reason>: <directories>/<file>", within
@@ -471,7 +471,7 @@ pub(super) const REFUSAL_BYTES: usize =
 /// it (so always well above 40 bytes); the directories are elided from the
 /// middle, kept nearest-first, and give way first. No character is ever
 /// split.
-pub(super) fn refusal_text(reason: &str, path: &Path) -> String {
+pub(crate) fn refusal_text(reason: &str, path: &Path) -> String {
     let file = file_name_shown(
         &path
             .file_name()
@@ -676,14 +676,14 @@ pub(crate) fn config_json(value: &ConfigValue) -> Result<Value, String> {
 }
 
 #[cfg(test)]
-pub(super) mod test_isolation {
+pub(crate) mod test_isolation {
     use std::collections::HashMap;
     use std::path::{Path, PathBuf};
     use std::sync::{Mutex, OnceLock};
 
     static ISOLATED_SERVICES: OnceLock<Mutex<HashMap<PathBuf, PathBuf>>> = OnceLock::new();
 
-    pub(in crate::dogfood) struct IsolatedServiceGuard {
+    pub(crate) struct IsolatedServiceGuard {
         keys: Vec<PathBuf>,
     }
 
@@ -697,7 +697,7 @@ pub(super) mod test_isolation {
         }
     }
 
-    pub(super) fn register(service_root: &Path, root: &Path) -> IsolatedServiceGuard {
+    pub(crate) fn register(service_root: &Path, root: &Path) -> IsolatedServiceGuard {
         let mut keys = vec![service_root.to_path_buf()];
         if let Ok(canonical) = std::fs::canonicalize(service_root) {
             if canonical != service_root {
@@ -712,7 +712,7 @@ pub(super) mod test_isolation {
         IsolatedServiceGuard { keys }
     }
 
-    pub(super) fn environment(service_root: &Path) -> Option<super::CatalogEnvironment> {
+    pub(crate) fn environment(service_root: &Path) -> Option<super::CatalogEnvironment> {
         let map = ISOLATED_SERVICES.get()?.lock().ok()?;
         let root = map.get(service_root).cloned().or_else(|| {
             std::fs::canonicalize(service_root)

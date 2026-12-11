@@ -327,7 +327,7 @@ async fn bind(
 
 /// Where one call is addressed: a server by location and name, and the tool
 /// that connection published, under the approved launch.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub(crate) struct CallTarget<'a> {
     pub(crate) location: &'a str,
     pub(crate) server: &'a str,

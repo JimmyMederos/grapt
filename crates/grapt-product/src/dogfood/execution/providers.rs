@@ -351,7 +351,7 @@ impl LiveLocation {
                 }));
         }
         if record.parent.is_some() {
-            let limit = crate::dogfood::provider_capacity::effective(
+            let limit = crate::providers::capacity::effective(
                 &self.service_root,
                 Path::new(record.placement.directory()),
             )

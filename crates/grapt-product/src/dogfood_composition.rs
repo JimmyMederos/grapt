@@ -40,7 +40,7 @@ pub(crate) fn production_dogfood_composition(
     composition.installer = Some(Arc::new(crate::plugins::claude::Installer::new(
         service_root,
     )));
-    let integrations = crate::dogfood::connection_setup::ConnectionSetup::configured(
+    let integrations = crate::connection_setup::ConnectionSetup::configured(
         service_root,
         application,
         Arc::clone(&composition.ports),

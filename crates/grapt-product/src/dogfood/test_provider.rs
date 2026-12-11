@@ -1,13 +1,13 @@
 //! Application fixtures use the ordinary provider transport and execution owner.
-use super::provider_limits::ProductionProviderLimits;
 use super::*;
+use crate::providers::limits::ProductionProviderLimits;
 use std::time::Duration;
 #[path = "../../tests/support/provider_profile.rs"]
 mod provider_profile;
 #[path = "../../tests/support/scripted_provider.rs"]
 mod scripted_provider;
 /// Keeps the scripted provider transport serving for the application's life.
-pub(super) struct Server {
+pub(crate) struct Server {
     _transport: scripted_provider::Server,
 }
 
@@ -24,7 +24,7 @@ impl Server {
     }
 }
 
-pub(super) fn open(
+pub(crate) fn open(
     root: &Path,
     store: grapt_store::EventStore,
     target: &ResolvedModelTarget,
@@ -43,7 +43,7 @@ pub(super) fn open(
     )
 }
 
-pub(super) fn open_in_mode(
+pub(crate) fn open_in_mode(
     root: &Path,
     store: grapt_store::EventStore,
     target: &ResolvedModelTarget,

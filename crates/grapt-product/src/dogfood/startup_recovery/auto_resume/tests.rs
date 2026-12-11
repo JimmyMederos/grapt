@@ -651,7 +651,7 @@ fn global_null_form_does_not_abort_and_durable_fence_survives_second_crash(
     assert!(fenced.contains(&session));
     assert_eq!(fenced.len(), 1);
 
-    // Simulate elicitation::recover cancelling the form followed by a second crash
+    // Simulate ask::recover cancelling the form followed by a second crash
     // (empty in-memory pre_recovery_forms on the next restart).
     let tx = store
         .governed_transaction()

@@ -354,7 +354,7 @@ mod tests {
             text.push('\n');
             std::fs::write(path, text).unwrap_or_else(|error| panic!("{error}"));
         };
-        for schema in [SCHEMA, super::super::provider_errors::SCHEMA] {
+        for schema in [SCHEMA, crate::providers::errors::SCHEMA] {
             let root = std::env::temp_dir().join(format!(
                 "grapt-diag-cap-{}-{}",
                 std::process::id(),

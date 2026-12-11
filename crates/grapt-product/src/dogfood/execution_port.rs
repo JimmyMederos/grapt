@@ -13,14 +13,14 @@ use super::{
     backend_result::ExecutionFailure,
     execution_started::Started,
     execution_types::{ProcessStopError, RunningWriteGrant, StopReason, TransientContext},
-    native_notice_fence::ExternalNoticeFence,
     permission_preset::EffectivePolicyError,
-    provider_endpoint::LiveEndpoint,
-    provider_generation::Generation,
-    provider_limits::ProductionProviderLimits,
     session_status::ActiveExecutionError,
     wake_custody::{WakeCompletion, WakeCustody},
 };
+use crate::providers::{
+    endpoint::LiveEndpoint, generation::Generation, limits::ProductionProviderLimits,
+};
+use crate::stateengine::native_notice_fence::ExternalNoticeFence;
 
 #[allow(
     missing_debug_implementations,

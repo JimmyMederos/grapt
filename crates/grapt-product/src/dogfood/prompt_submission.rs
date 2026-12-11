@@ -421,7 +421,7 @@ impl ServerApplication {
         reservation: prompt_driver::Reservation,
         wake: Option<super::wake_custody::WakeReservation>,
         child_execution: Option<RequestedExecution>,
-        native_wake: Option<super::native_notice_fence::ExternalNoticeFence>,
+        native_wake: Option<crate::stateengine::native_notice_fence::ExternalNoticeFence>,
     ) -> Result<tokio::sync::oneshot::Receiver<Result<Option<String>, String>>, String> {
         let owned = (reservation, wake, child_execution, native_wake);
         self.schedule_admitted_with(principal, session, input, seq, agent, owned, None)
@@ -444,7 +444,7 @@ impl ServerApplication {
             prompt_driver::Reservation,
             Option<super::wake_custody::WakeReservation>,
             Option<RequestedExecution>,
-            Option<super::native_notice_fence::ExternalNoticeFence>,
+            Option<crate::stateengine::native_notice_fence::ExternalNoticeFence>,
         ),
         ended: Option<tokio::sync::oneshot::Sender<()>>,
     ) -> Result<tokio::sync::oneshot::Receiver<Result<Option<String>, String>>, String> {
@@ -563,7 +563,7 @@ impl ServerApplication {
 
     async fn acquire_wake_custody(
         &self,
-        native_wake: &Option<super::native_notice_fence::ExternalNoticeFence>,
+        native_wake: &Option<crate::stateengine::native_notice_fence::ExternalNoticeFence>,
         wake: Option<super::wake_custody::WakeReservation>,
         started: &super::execution_started::Started,
         receiver: watch::Receiver<bool>,

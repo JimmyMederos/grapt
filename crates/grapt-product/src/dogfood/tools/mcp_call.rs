@@ -303,9 +303,14 @@ impl ApprovedCall<'_> {
         self.mcp
             .call_with(
                 crate::mcp::ToolCall {
-                    target: crate::mcp::CallTarget { location: self.location, server: &self.route.server, tool: &self.route.tool, approved: // The connection this call was APPROVED against. A replacement is
-                // refused rather than substituted.
-                &self.route.launch },
+                    target: crate::mcp::CallTarget {
+                        location: self.location,
+                        server: &self.route.server,
+                        tool: &self.route.tool,
+                        // The connection this call was APPROVED against. A
+                        // replacement is refused rather than substituted.
+                        approved: &self.route.launch,
+                    },
                     call_id: self.call.as_str(),
                     arguments,
                     deadline,

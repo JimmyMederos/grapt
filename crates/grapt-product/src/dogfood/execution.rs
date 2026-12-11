@@ -34,10 +34,10 @@ use super::context_trim_notice::TrimFeedback;
 use super::continuation::DurableContinuation;
 use super::execution_types::ExecutionRefusal;
 use super::production::ProductPlan;
-use super::provider_generation::PlatformTargets;
-use super::provider_limits::ProductionProviderLimits;
 use super::tools::{PermissionToolRunner, ToolRunnerContext, ToolRunnerServices};
 use super::usage::costed_usage_dto;
+use crate::providers::generation::PlatformTargets;
+use crate::providers::limits::ProductionProviderLimits;
 use durable_history::DurableHistory;
 
 pub(super) mod artifacts;
@@ -103,8 +103,8 @@ fn coding_step_allowance() -> Option<grapt_runtime::StepAllowance> {
     None
 }
 
-use super::provider_endpoint::LiveEndpoint;
-use super::provider_generation::{self, LiveProviders};
+use crate::providers::endpoint::LiveEndpoint;
+use crate::providers::generation::{self as provider_generation, LiveProviders};
 mod provider_update;
 pub(super) mod providers;
 mod publication;
@@ -285,7 +285,7 @@ pub struct LiveExecutor {
     published: PublishedSnapshots,
     dispatch_samples: Mutex<grapt_provider::DispatchSamples>,
     tail_samples: Mutex<timing::TailSamples>,
-    provider_errors: super::provider_errors::ProviderErrors,
+    provider_errors: crate::providers::errors::ProviderErrors,
     location: Arc<LiveLocation>,
 }
 

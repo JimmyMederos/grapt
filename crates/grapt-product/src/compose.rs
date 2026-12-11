@@ -129,7 +129,7 @@ fn run_with_platform(
         targets,
         credential,
         secondary_credentials,
-        crate::dogfood::provider_endpoint::provider_endpoint().map_err(ProductRefusal::Compose)?,
+        crate::providers::endpoint::provider_endpoint().map_err(ProductRefusal::Compose)?,
         endpoint::provider_limits(service_root, &config)?,
         config.close_grace_ms.map_or(
             grapt_api::wire::DEFAULT_CLOSE_GRACE,
@@ -428,7 +428,7 @@ async fn finish_ready_host(
     .err();
     // The seat reports for a service that has been admitted and is ready.
     let seat = match (&shutdown_hub, &ready_refusal) {
-        (Some(hub), None) => crate::dogfood::stateengine_seat::install(
+        (Some(hub), None) => crate::stateengine_seat::install(
             hub,
             service_root,
             prompt_driver.as_mut().map(ServiceDriver::seat_wake),

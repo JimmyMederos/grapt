@@ -262,7 +262,21 @@ async fn seat04_multiple_failed_retries_do_not_hold_healthy_dispatch() -> TestRe
             _ => None,
         })
         .ok_or("healthy connection")?;
-    let outcome = fixture.registry.call_with(crate::mcp::ToolCall { target: crate::mcp::CallTarget { location: "fixture", server: "stateengine", tool: &McpToolName::new("stateengine_resume").ok_or("fixture tool")?, approved: &approved }, call_id: "call_healthy_while_retrying", arguments: serde_json::json!({"since":null,"byte_budget":16384}), deadline: Duration::from_secs(5), attempt: None, metadata: Some(serde_json::json!({"stateengine.session-capability-v1":"NATIVE_FIXTURE_CAPABILITY"})) }, None).await;
+    let meta = serde_json::json!({"stateengine.session-capability-v1":"NATIVE_FIXTURE_CAPABILITY"});
+    let call = crate::mcp::ToolCall {
+        target: crate::mcp::CallTarget {
+            location: "fixture",
+            server: "stateengine",
+            tool: &McpToolName::new("stateengine_resume").ok_or("fixture tool")?,
+            approved: &approved,
+        },
+        call_id: "call_healthy_while_retrying",
+        arguments: serde_json::json!({"since":null,"byte_budget":16384}),
+        deadline: Duration::from_secs(5),
+        attempt: None,
+        metadata: Some(meta),
+    };
+    let outcome = fixture.registry.call_with(call, None).await;
     assert!(
         outcome.is_ok_and(|outcome| !outcome.is_error()),
         "failed startups stalled the healthy server"
@@ -400,7 +414,21 @@ async fn seat04_whole_retry_round_bounds_ordinary_publication_and_releases_reser
             .load(Ordering::SeqCst),
         1
     );
-    let outcome = fixture.registry.call_with(crate::mcp::ToolCall { target: crate::mcp::CallTarget { location: "fixture", server: "stateengine", tool: &route.tool, approved: &route.launch }, call_id: "call_healthy_after_bounded_refresh", arguments: serde_json::json!({"since":null,"byte_budget":16384}), deadline: Duration::from_secs(5), attempt: None, metadata: Some(serde_json::json!({"stateengine.session-capability-v1":"NATIVE_FIXTURE_CAPABILITY"})) }, None).await;
+    let meta = serde_json::json!({"stateengine.session-capability-v1":"NATIVE_FIXTURE_CAPABILITY"});
+    let call = crate::mcp::ToolCall {
+        target: crate::mcp::CallTarget {
+            location: "fixture",
+            server: "stateengine",
+            tool: &route.tool,
+            approved: &route.launch,
+        },
+        call_id: "call_healthy_after_bounded_refresh",
+        arguments: serde_json::json!({"since":null,"byte_budget":16384}),
+        deadline: Duration::from_secs(5),
+        attempt: None,
+        metadata: Some(meta),
+    };
+    let outcome = fixture.registry.call_with(call, None).await;
     assert!(
         outcome.is_ok_and(|outcome| !outcome.is_error()),
         "healthy ordinary work did not progress after bounded preparation"

@@ -121,7 +121,7 @@ impl grapt_mcp::host::publication::PublicationPolicy for DescriptionPolicy {
             && server == "stateengine"
             && tool.name().as_str() == "stateengine_resume"
         {
-            Some(crate::dogfood::stateengine_resume::BOUND_RESUME_GUIDANCE.to_owned())
+            Some(crate::stateengine::resume::BOUND_RESUME_GUIDANCE.to_owned())
         } else {
             tool.description().map(str::to_owned)
         }

@@ -9,7 +9,7 @@ use grapt_types::{
 
 use super::*;
 
-pub(in crate::dogfood) fn projection_target() -> Result<ResolvedModelTarget, String> {
+pub(crate) fn projection_target() -> Result<ResolvedModelTarget, String> {
     targets(ProtocolFamily::AnthropicMessages)?
         .issue()
         .map_err(|error| error.to_string())

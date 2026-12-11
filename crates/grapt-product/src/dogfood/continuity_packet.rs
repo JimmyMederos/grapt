@@ -16,7 +16,7 @@ const MAX_RETAINED: usize = 1_048_576;
 
 #[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Pointer {
+pub(crate) struct Pointer {
     state: String,
     path: String,
     bytes: usize,
@@ -32,7 +32,7 @@ impl std::fmt::Debug for Pointer {
 }
 
 impl Pointer {
-    pub(super) fn parse(raw: &str) -> Result<Self, E> {
+    pub(crate) fn parse(raw: &str) -> Result<Self, E> {
         if raw.len() > MAX_POINTER {
             return Err(E::PacketInvalid);
         }
@@ -55,8 +55,8 @@ impl Pointer {
     }
 }
 
-pub(super) struct Verified {
-    pub(super) pointer: Pointer,
+pub(crate) struct Verified {
+    pub(crate) pointer: Pointer,
     boot: Boot,
     text: Secret<String>,
 }
@@ -74,13 +74,13 @@ impl std::fmt::Debug for Verified {
 }
 
 impl Verified {
-    pub(super) fn id(&self) -> Option<&str> {
+    pub(crate) fn id(&self) -> Option<&str> {
         match &self.boot {
             Boot::Packet(id) => Some(id),
             Boot::Identity(_) => None,
         }
     }
-    pub(super) fn identity_fingerprint(
+    pub(crate) fn identity_fingerprint(
         &self,
         project: &str,
         agent: &str,
@@ -90,11 +90,11 @@ impl Verified {
             Boot::Identity(identity) => identity.fingerprint(project, agent).map(Some),
         }
     }
-    pub(super) fn text(&self) -> &str {
+    pub(crate) fn text(&self) -> &str {
         self.text.expose()
     }
 
-    pub(super) fn require_acknowledgement(
+    pub(crate) fn require_acknowledgement(
         &self,
         reply: &Value,
         project: &str,
@@ -170,19 +170,19 @@ struct Entry {
 }
 
 #[derive(Debug, Default)]
-pub(in crate::dogfood) struct Cache {
+pub(crate) struct Cache {
     entries: BTreeMap<SessionId, Entry>,
     reserved: usize,
 }
 
 impl Cache {
-    pub(in crate::dogfood) fn remove(&mut self, session: &SessionId) {
+    pub(crate) fn remove(&mut self, session: &SessionId) {
         if let Some(old) = self.entries.remove(session) {
             self.reserved -= old.reserved;
         }
     }
 
-    pub(super) fn load(
+    pub(crate) fn load(
         &mut self,
         session: &SessionId,
         binding: &str,
@@ -232,7 +232,7 @@ impl Cache {
 }
 
 #[cfg(test)]
-pub(super) mod tests;
+pub(crate) mod tests;
 
 mod acknowledgement;
 mod identity;

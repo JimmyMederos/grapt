@@ -14,13 +14,13 @@ use serde_json::json;
 
 use super::{
     host_registration::{refusal, service_identity},
-    native_notice_fence::{AdmittedNotice, PreparedNotice},
     wire_dto::{decode, ready},
     ServerApplication,
 };
+use crate::stateengine::native_notice_fence::{AdmittedNotice, PreparedNotice};
 
 #[cfg(test)]
-pub(in crate::dogfood) mod tests;
+pub(crate) mod tests;
 
 impl grapt_api::wire::HostControlApplicationPort for ServerApplication {
     fn host_control(

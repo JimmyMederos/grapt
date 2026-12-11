@@ -16,7 +16,8 @@ pub(super) struct PromptPrincipal {
     pub(super) started: crate::dogfood::execution_started::Started,
     pub(super) execution: ExecutionId,
     pub(super) input: MessageId,
-    pub(super) external_notice: Option<super::super::native_notice_fence::ExternalNoticeFence>,
+    pub(super) external_notice:
+        Option<crate::stateengine::native_notice_fence::ExternalNoticeFence>,
     pub(super) spend_scope: grapt_runtime::SpendBudgetScope,
     pub(super) observed: Arc<std::sync::atomic::AtomicBool>,
     pub(super) principal: SealedPrincipal,
@@ -47,7 +48,7 @@ impl PromptPrincipals {
             Arc<std::sync::atomic::AtomicBool>,
             std::path::PathBuf,
             MessageId,
-            Option<super::super::native_notice_fence::ExternalNoticeFence>,
+            Option<crate::stateengine::native_notice_fence::ExternalNoticeFence>,
             Option<grapt_runtime::SpendBudget>,
         ),
     ) -> Result<PromptPrincipalCustody, ExecutionRefusal> {

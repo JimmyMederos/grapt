@@ -288,7 +288,7 @@ impl Owners<'_> {
             openers,
         } = self.providers(&targets.0, seed, &clock)?;
         let (timing, tail_samples) = self.timing(&clock, &gateway)?;
-        let providers = super::provider_generation::Publication::new(
+        let providers = crate::providers::generation::Publication::new(
             catalog,
             Some(Arc::new(LiveProviders {
                 configured_provider: first_target.provider().clone(),
@@ -479,11 +479,11 @@ impl Owners<'_> {
         }
     }
 
-    fn provider_errors(self) -> crate::dogfood::provider_errors::ProviderErrors {
+    fn provider_errors(self) -> crate::providers::errors::ProviderErrors {
         if self.ephemeral {
-            crate::dogfood::provider_errors::ProviderErrors::disabled()
+            crate::providers::errors::ProviderErrors::disabled()
         } else {
-            crate::dogfood::provider_errors::ProviderErrors::open(self.service_root)
+            crate::providers::errors::ProviderErrors::open(self.service_root)
         }
     }
 

@@ -172,7 +172,7 @@ pub(super) fn ensure_schema_if_missing(store: &mut EventStore) -> Result<(), Res
 }
 
 /// Durably fence sessions that have pending forms or interactive questions
-/// BEFORE `elicitation::recover` cancels them so even a second crash between
+/// BEFORE `ask::recover` cancels them so even a second crash between
 /// form cancellation and status recovery cannot erase the blocker. Performs
 /// zero writes when no pending session forms exist.
 pub(super) fn fence_pre_recovery_form_sessions(

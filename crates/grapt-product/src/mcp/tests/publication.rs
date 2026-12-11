@@ -362,7 +362,7 @@ fn bound_resume_guidance_replaces_unbound_advice_on_both_tool_surfaces() {
         &[],
         true,
     );
-    let expected = crate::dogfood::stateengine_resume::BOUND_RESUME_GUIDANCE;
+    let expected = crate::stateengine::resume::BOUND_RESUME_GUIDANCE;
     assert_eq!(
         published.definitions[0].description.as_deref(),
         Some(expected)

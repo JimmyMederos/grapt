@@ -1,6 +1,6 @@
 //! Platform-owned target selection and read-only generation policy.
 use super::{thinking, OutputLimitError, ProductPlan, ProductTargetAuthority};
-use crate::dogfood::provider_generation::PlatformTargets;
+use crate::providers::generation::PlatformTargets;
 use grapt_provider::ProtocolFamily;
 use grapt_types::ResolvedModelTarget;
 use std::sync::Arc;
@@ -241,7 +241,7 @@ impl ProductTargetAuthority for SelectedTargets {
 }
 
 impl PlatformTargets {
-    pub(crate) fn require_context(&self) -> Result<(), TargetError> {
+    pub(in crate::dogfood) fn require_context(&self) -> Result<(), TargetError> {
         if self.context_tokens().is_some() {
             return Ok(());
         }

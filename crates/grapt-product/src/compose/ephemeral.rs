@@ -47,7 +47,7 @@ pub(super) fn run_with(
         .map_err(|error| ProductRefusal::Input(error.to_string()))?;
     let config = read_config(&root.join("service.conf"), build.as_str())?;
     let endpoint =
-        crate::dogfood::provider_endpoint::provider_endpoint().map_err(ProductRefusal::Compose)?;
+        crate::providers::endpoint::provider_endpoint().map_err(ProductRefusal::Compose)?;
     let limits = super::endpoint::provider_limits(root, &config)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()

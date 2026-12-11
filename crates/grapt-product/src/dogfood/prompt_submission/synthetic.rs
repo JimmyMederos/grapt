@@ -45,7 +45,7 @@ impl ServerApplication {
     /// [`Self::submit_synthetic`] up to its scheduled execution, which a busy
     /// Session starts only at its next boundary. The receiver settles once
     /// the execution has started; `None` when nothing was scheduled.
-    pub(in crate::dogfood) async fn schedule_synthetic(
+    pub(crate) async fn schedule_synthetic(
         &self,
         principal: SealedPrincipal,
         synthetic: Synthetic,

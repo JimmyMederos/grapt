@@ -16,7 +16,7 @@ const MAX_RESUME_BYTES: usize = 1_048_576;
 /// Completed checkpoints ordered by publication. Eviction only forgets the
 /// local cursor, so the next refresh obtains a full resume.
 #[derive(Debug)]
-pub(in crate::dogfood) struct ResumeCache<T> {
+pub(crate) struct ResumeCache<T> {
     entries: VecDeque<(SessionId, Arc<T>, usize)>,
     bytes: usize,
 }
@@ -31,7 +31,7 @@ impl<T> Default for ResumeCache<T> {
 }
 
 impl<T> ResumeCache<T> {
-    pub(in crate::dogfood) fn get(&self, session: &SessionId) -> Option<&Arc<T>> {
+    pub(crate) fn get(&self, session: &SessionId) -> Option<&Arc<T>> {
         self.entries
             .iter()
             .find(|(owner, _, _)| owner == session)
@@ -39,7 +39,7 @@ impl<T> ResumeCache<T> {
     }
 
     #[cfg(test)]
-    pub(in crate::dogfood) fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
@@ -55,7 +55,7 @@ impl<T> ResumeCache<T> {
         }
     }
 
-    pub(in crate::dogfood) fn insert(
+    pub(crate) fn insert(
         &mut self,
         session: SessionId,
         value: T,
@@ -79,18 +79,17 @@ impl<T> ResumeCache<T> {
 
 #[derive(Debug)]
 pub(crate) struct SessionCapabilityStore<ResumeProof> {
-    pub(in crate::dogfood) values: BTreeMap<SessionId, Arc<Secret<String>>>,
+    pub(crate) values: BTreeMap<SessionId, Arc<Secret<String>>>,
     /// Resource ownership only, bounded by the same 128 capability Sessions.
     /// Replacing a binding invalidates even tokens held by an older refresh.
     pub(crate) producer_bindings: BTreeMap<SessionId, Arc<std::sync::atomic::AtomicBool>>,
-    pub(in crate::dogfood) native_principals: BTreeMap<SessionId, grapt_api::SealedPrincipal>,
+    pub(crate) native_principals: BTreeMap<SessionId, grapt_api::SealedPrincipal>,
     /// A verified remote identity lives as long as the capability that earned it.
-    pub(in crate::dogfood) resume_principals:
-        BTreeMap<SessionId, super::continuity_principal::Principal>,
-    pub(in crate::dogfood) resumes: ResumeCache<ResumeProof>,
-    pub(in crate::dogfood) packets: super::continuity_packet::Cache,
+    pub(crate) resume_principals: BTreeMap<SessionId, super::continuity_principal::Principal>,
+    pub(crate) resumes: ResumeCache<ResumeProof>,
+    pub(crate) packets: super::continuity_packet::Cache,
     /// Where each Session's continuity level is published.
-    pub(in crate::dogfood) attention: Option<Arc<super::continuity_attention::ContinuityAttention>>,
+    pub(crate) attention: Option<Arc<super::continuity_attention::ContinuityAttention>>,
     bytes: usize,
 }
 
@@ -110,7 +109,7 @@ impl<ResumeProof> Default for SessionCapabilityStore<ResumeProof> {
 }
 
 impl<ResumeProof> SessionCapabilityStore<ResumeProof> {
-    pub(super) fn check_put(&self, session: &SessionId, capability: &str) -> Result<usize, String> {
+    pub(crate) fn check_put(&self, session: &SessionId, capability: &str) -> Result<usize, String> {
         if capability.len() > 65_536 {
             return Err("StateEngine capability exceeds 64 KiB".to_owned());
         }
@@ -162,7 +161,7 @@ impl<ResumeProof> SessionCapabilityStore<ResumeProof> {
 
 /// After a start, mark every Session that needs continuity but holds no
 /// capability as needing a rebind, so a window sees it before any turn.
-pub(in crate::dogfood) fn seed_rebind<ResumeProof>(
+pub(crate) fn seed_rebind<ResumeProof>(
     attention: &super::continuity_attention::ContinuityAttention,
     gateway: &grapt_session::inbox::InboxGateway,
     custody: &Mutex<SessionCapabilityStore<ResumeProof>>,
@@ -221,7 +220,7 @@ pub(in crate::dogfood) fn seed_rebind<ResumeProof>(
 
 /// Only this product boundary knows the StateEngine metadata keys. An absent
 /// process capability for a durable binding is a rebind refusal.
-pub(in crate::dogfood) fn call_metadata<ResumeProof, S: grapt_session::inbox::ExposedStore>(
+pub(crate) fn call_metadata<ResumeProof, S: grapt_session::inbox::ExposedStore>(
     inbox: &grapt_session::inbox::Inbox<S>,
     custody: &SessionCapabilityStore<ResumeProof>,
     session: &SessionId,
