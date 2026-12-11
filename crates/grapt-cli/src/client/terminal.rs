@@ -300,12 +300,49 @@ async fn supervise_attached(
     let control = match control::retain(&mut child) {
         Ok(control) => control,
         Err(error) => {
-            force_reap(&mut child).await?;
+            if let Err(cleanup) = force_reap(&mut child).await {
+                return Err(preserved_refusal_with_cleanup_error(error, &cleanup).into());
+            }
             return Err(error.into());
         }
     };
     let status = attached.await;
+    // Observe premature product exit before dropping the control pipe sends EOF.
+    let early_exit = child.try_wait();
     drop(control);
+    match early_exit {
+        Ok(Some(product_status)) => {
+            let early = format!(
+                "product exited during coding ({product_status}); restart to resume durable history"
+            );
+            return match status {
+                Ok(_) => Err(early.into()),
+                Err(failure) => {
+                    let refusal = hosted::refusal(failure);
+                    let message =
+                        preserved_refusal_with_cleanup_error(&refusal.to_string(), &early);
+                    Err(refusal.with_message(message))
+                }
+            };
+        }
+        Err(wait_error) => {
+            let wait_msg = format!("product exit is unreadable: {:?}", wait_error.kind());
+            let detail = match force_reap(&mut child).await {
+                Ok(()) => wait_msg,
+                Err(cleanup) => preserved_refusal_with_cleanup_error(&wait_msg, &cleanup),
+            };
+            return match status {
+                Ok(_) => Err(detail.into()),
+                Err(failure) => {
+                    let refusal = hosted::refusal(failure);
+                    let message =
+                        preserved_refusal_with_cleanup_error(&refusal.to_string(), &detail);
+                    Err(refusal.with_message(message))
+                }
+            };
+        }
+        Ok(None) => {}
+    }
     match (status, drain(&mut child).await) {
         (Ok(code), Ok(product_status)) => {
             if !product_status.success() {
@@ -317,7 +354,18 @@ async fn supervise_attached(
             Ok(code)
         }
         (Ok(_), Err(cleanup)) => Err(cleanup.into()),
-        (Err(failure), Ok(_)) => Err(hosted::refusal(failure)),
+        (Err(failure), Ok(product_status)) => {
+            let refusal = hosted::refusal(failure);
+            if !product_status.success() {
+                let drain_msg = format!(
+                    "product drain failed ({product_status}); restart to reconcile durable history"
+                );
+                let message =
+                    preserved_refusal_with_cleanup_error(&refusal.to_string(), &drain_msg);
+                return Err(refusal.with_message(message));
+            }
+            Err(refusal)
+        }
         (Err(failure), Err(cleanup)) => {
             let refusal = hosted::refusal(failure);
             let message = preserved_refusal_with_cleanup_error(&refusal.to_string(), &cleanup);
@@ -498,6 +546,7 @@ async fn initialize_profile(
     source: Option<&Path>,
 ) -> Result<(), ProfileSetupError> {
     let mut command = Command::new(product);
+    grapt_service::launcher_environment::scrub(command.as_std_mut());
     command.arg("init-profile").arg("--service").arg(profile);
     if let Some(source) = source {
         command.arg("--from").arg(source);

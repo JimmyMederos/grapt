@@ -74,7 +74,7 @@ impl Scratch {
         let link = self
             .0
             .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
-        if !link.exists() && fs::hard_link(APP, &link).is_err() {
+        if !link.exists() {
             fs::copy(APP, &link)?;
         }
         Ok(link)
@@ -88,15 +88,11 @@ impl Scratch {
         Ok(p)
     }
 
-    fn refused_terminal(
-        &self,
-        profile: &Path,
-        env: &[(&str, &str)],
-    ) -> TestResult<(String, String)> {
-        fs::write(profile.join("tui.json"), "not settings")?;
+    fn refused_terminal(&self, p: &Path, env: &[(&str, &str)]) -> TestResult<(String, String)> {
+        fs::write(p.join("tui.json"), "not settings")?;
         let repo = self.0.join("repository");
         fs::create_dir_all(&repo)?;
-        let args = ["code", "--profile", text(profile)?, text(&repo)?];
+        let args = ["code", "--profile", text(p)?, text(&repo)?];
         let (st, out, err) = self.run_with(&self.link("grapt")?, &args, env)?;
         assert_eq!(st.code(), Some(1), "{out}{err}");
         expect_in(&err, "Invalid native TUI settings");
@@ -291,29 +287,37 @@ fn launcher_env_falls_back_to_scrubbed_child_service_and_terminal() -> TestResul
     let call = fx[if cfg!(windows) { "windows" } else { "unix" }].clone();
     let (rt, s) = (runtime()?, Scratch::new()?);
     let ep = rt.block_on(provider_wire::Endpoint::bind([call], fx["done"].clone()))?;
-    let e1 = ("STATEENGINE_OWNER_HUMAN_ID", "human_test");
-    let env = [e1, ("SECODE_STATEENGINE_ROOT", "/tmp/fake")];
-    let run = |a: &[&str]| s.run_with(Path::new(APP), a, &env);
+    let a = ("STATEENGINE_OWNER_HUMAN_ID", "human_test");
+    let b = ("SECODE_STATEENGINE_ROOT", "/tmp/fake");
+    let env = [a, b, ("SECODE_SESSION_ID", "ses_test")];
+    let run = |args: &[&str]| s.run_with(Path::new(APP), args, &env);
     let dir = wire_profile(&s.0.join("wire"), &ep.base, None, true)?;
-    let d = text(&dir)?;
-    let mut cmd = s.command(Path::new(APP));
+    let (d, repo, mut cmd) = (text(&dir)?, s.0.join("repo"), s.command(Path::new(APP)));
+    fs::create_dir(&repo)?;
     let bypass = ["--dangerously-bypass-permissions", "--jsonl", "check env"];
-    cmd.current_dir(&dir)
-        .envs(env)
-        .args(embedded_run(d, &bypass));
-    let (st, out, err) = s.finish(cmd)?;
-    let ok = st.success() && out.contains("scrubbed-ok") && !is_hosted(&dir)?;
-    assert!(ok, "{out}{err}");
-    let tool = ep.requests.try_iter().nth(1).ok_or("tool")?.1.to_string();
-    let clean = tool.contains("ENV_OK=") && !tool.contains("human_test");
-    assert!(clean && !tool.contains("/tmp/fake"), "{tool}");
-    let (st, out, err) = run(&embedded_run(d, &["--ephemeral", "hi"]))?;
-    let ok = st.success() && out.contains("scrubbed-ok") && !err.contains(HOSTED);
-    assert!(ok, "{out}{err}");
+    cmd.current_dir(&repo).envs(env);
+    cmd.args(embedded_run(d, &bypass));
+    let (st, o, e) = s.finish(cmd)?;
+    let ok = st.success() && o.contains("scrubbed-ok") && !is_hosted(&dir)?;
+    assert!(ok, "{o}{e}");
+    let body = ep.requests.try_iter().nth(1).ok_or("tool")?.1;
+    let items = body["input"].as_array().ok_or("in")?;
+    let fco = |i: &&serde_json::Value| i["type"] == "function_call_output";
+    let item = items.iter().find(fco).ok_or("fco")?;
+    let o = item["output"].as_str().ok_or("out")?;
+    let bad = ["human_test", "/tmp/fake", "ses_test", "LEAK"];
+    let ok = o.contains("ENV_OK=::") && !bad.iter().any(|n| o.contains(n));
+    assert!(ok, "{o}");
+    let (st, o, e) = run(&embedded_run(d, &["--ephemeral", "hi"]))?;
+    let ok = st.success() && o.contains("scrubbed-ok") && !e.contains(HOSTED);
+    assert!(ok, "{o}{e}");
     let prof = s.profile()?;
     let p = text(&prof)?;
-    let (out, err) = s.refused_terminal(&prof, &env)?;
-    expect_in(&(out + &err), "Opening repository");
+    let (st, o, e) = run(&["serve", "--service", p, "--port", "0"])?;
+    let ok = !st.success() && e.contains("service startup refused");
+    assert!(ok, "{o}{e}");
+    let (o, e) = s.refused_terminal(&prof, &env)?;
+    expect_in(&(o + &e), "Opening repository");
     assert!(!prof.join("serve-ready.json").exists() && !is_hosted(&prof)?);
     assert!(run(&embedded("acp", p, &[]))?.0.success() && !prof.join("serve-ready.json").exists());
     assert!(serde_json::from_str::<serde_json::Value>(&run(&["doctor", "--json"])?.1).is_ok());
