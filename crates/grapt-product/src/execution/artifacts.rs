@@ -15,7 +15,7 @@ pub(crate) fn open_checkpoint_artifacts(
 ) -> std::io::Result<FilesystemArtifactStore> {
     FilesystemArtifactStore::open(
         service_root.join("dogfood-artifacts"),
-        crate::dogfood::PRODUCTION_ARTIFACT_KEY.to_vec(),
+        crate::application::PRODUCTION_ARTIFACT_KEY.to_vec(),
         Box::new(SystemClock),
     )
 }

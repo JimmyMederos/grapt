@@ -95,7 +95,7 @@ jobs:
             index=$((index + 1))
             log="$RUNNER_TEMP/macos-results/headless-$index.log"
             echo "Headless journey $index: $suite"
-            if ! cargo test --locked -p grapt-product --features loopback-provider-testkit --test dogfood_headless "$suite" -- --exact 2>&1 | tee "$log"; then
+            if ! cargo test --locked -p grapt-product --features loopback-provider-testkit --test headless "$suite" -- --exact 2>&1 | tee "$log"; then
               failed=1
             fi
             if ! grep -Fq 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$log"; then

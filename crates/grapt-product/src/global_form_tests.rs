@@ -74,10 +74,10 @@ impl Drop for Root {
 async fn application_forms_validate_location_and_resume_the_originating_request() -> TestResult {
     let root = Root::new()?;
     let other = Root::new()?;
-    let hub = crate::dogfood::event_hub()?;
+    let hub = crate::application::event_hub()?;
     let store = grapt_store::EventStore::open(&root.0.join("forms.sqlite3"), "form-fixture")?;
     let pool = store.read_pool()?.ok_or("form reader pool missing")?;
-    let (app, _driver) = crate::dogfood::test_provider::open(
+    let (app, _driver) = crate::application::test_provider::open(
         &root.0,
         store,
         &target()?,
@@ -96,7 +96,8 @@ async fn application_forms_validate_location_and_resume_the_originating_request(
         decode(json!({"location":{"directory":directory}}))?;
     let wrong: ProjectCurrentLocationQueryDto =
         decode(json!({"location":{"directory":other.0.to_str().ok_or("other path encoding")?}}))?;
-    let _ui = crate::dogfood::session_config::tests::ingress::form_approver(&producer.hub).await?;
+    let _ui =
+        crate::application::session_config::tests::ingress::form_approver(&producer.hub).await?;
     for cancelled in [false, true] {
         let mut live = producer.connect(directory, "greeter")?;
         let request = grapt_mcp::incoming::server_request(grapt_mcp::McpBounds::conservative()?,
@@ -133,7 +134,7 @@ async fn application_forms_validate_location_and_resume_the_originating_request(
             .await,
             Err(FormReplyApplicationError::FormInvalidAnswer(_))
         ));
-        let held = crate::dogfood::test_readers::HeldReaders::new(pool.clone())?;
+        let held = crate::application::test_readers::HeldReaders::new(pool.clone())?;
         assert_reads_unavailable(&app, &id, &query).await;
         if cancelled {
             cancel(app.as_ref().clone(), id.clone(), query.clone())
@@ -200,8 +201,8 @@ async fn assert_reads_unavailable(
 async fn a_framing_call_reaches_the_durable_form_event_and_its_absence_is_absent() -> TestResult {
     use grapt_store::form::global::CallDispatch;
     let root = Root::new()?;
-    let hub = crate::dogfood::event_hub()?;
-    let (app, _driver) = crate::dogfood::test_provider::open(
+    let hub = crate::application::event_hub()?;
+    let (app, _driver) = crate::application::test_provider::open(
         &root.0,
         grapt_store::EventStore::open_in_memory()?,
         &target()?,
@@ -217,7 +218,8 @@ async fn a_framing_call_reaches_the_durable_form_event_and_its_absence_is_absent
     };
     let directory = root.0.to_str().ok_or("fixture path encoding")?;
 
-    let _ui = crate::dogfood::session_config::tests::ingress::form_approver(&producer.hub).await?;
+    let _ui =
+        crate::application::session_config::tests::ingress::form_approver(&producer.hub).await?;
     for dispatch in [
         Some(CallDispatch {
             call: grapt_types::ToolCallId::new("call_carried").ok_or("call")?,
@@ -277,11 +279,11 @@ async fn auth_composition_preserves_provider_startup_with_a_fresh_profile() -> T
     let root = Root::new()?;
     let profile = root.0.join("fresh-profile");
     assert!(!profile.exists());
-    let (app, driver) = crate::dogfood::test_provider::open(
+    let (app, driver) = crate::application::test_provider::open(
         &profile,
         grapt_store::EventStore::open_in_memory()?,
         &target()?,
-        crate::dogfood::event_hub()?,
+        crate::application::event_hub()?,
         crate::plugin_runtime::PluginRuntime::empty(),
     )?;
     assert!(profile.join("dogfood-artifacts").is_dir());
@@ -294,11 +296,11 @@ async fn auth_composition_preserves_provider_startup_with_a_fresh_profile() -> T
 #[tokio::test]
 async fn startup_form_list_and_lookup_preserve_the_same_reply_guard_input() -> TestResult {
     let root = Root::new()?;
-    let (app, _driver) = crate::dogfood::test_provider::open(
+    let (app, _driver) = crate::application::test_provider::open(
         &root.0,
         grapt_store::EventStore::open_in_memory()?,
         &target()?,
-        crate::dogfood::event_hub()?,
+        crate::application::event_hub()?,
         crate::plugin_runtime::PluginRuntime::empty(),
     )?;
     let directory = root.0.to_str().ok_or("fixture path encoding")?;

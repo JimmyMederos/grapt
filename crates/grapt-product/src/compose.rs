@@ -123,14 +123,17 @@ fn run_with_platform(
     let secondary_credentials = parts.take_secondary_credentials();
     let (mut store, targets, _build, credential, _first_contact) = parts.into_components();
     crate::commit_executor::install(&mut store);
-    let dogfood = crate::dogfood_composition::production_dogfood_composition(
+    let application = crate::application_composition::production_composition(
         service_root,
         store,
-        targets,
-        credential,
-        secondary_credentials,
-        crate::providers::endpoint::provider_endpoint().map_err(ProductRefusal::Compose)?,
-        endpoint::provider_limits(service_root, &config)?,
+        crate::assembly::ProviderWiring {
+            targets,
+            credential,
+            secondary_credentials,
+            endpoint: crate::providers::endpoint::provider_endpoint()
+                .map_err(ProductRefusal::Compose)?,
+            limits: endpoint::provider_limits(service_root, &config)?,
+        },
         config.close_grace_ms.map_or(
             grapt_api::wire::DEFAULT_CLOSE_GRACE,
             std::time::Duration::from_millis,
@@ -145,12 +148,12 @@ fn run_with_platform(
     protection
         .finish()
         .map_err(|error| ProductRefusal::Platform(error.to_string()))?;
-    runtime.block_on(run_ready_with_dogfood(
+    runtime.block_on(run_ready_with_application(
         service_root,
         config,
         credential,
         probe_secret,
-        dogfood,
+        application,
         handover,
         lifetime,
     ))
@@ -167,12 +170,12 @@ async fn run_ready(
     run_ready_on_listener(service_root, config, credential, probe_secret, listener).await
 }
 
-async fn run_ready_with_dogfood(
+async fn run_ready_with_application(
     service_root: &Path,
     config: ServiceConfig,
     credential: Credential,
     probe_secret: String,
-    dogfood: ServerComposition,
+    application: ServerComposition,
     handover: Admission,
     lifetime: Lifetime,
 ) -> Result<LaunchReceipt, ProductRefusal> {
@@ -183,7 +186,7 @@ async fn run_ready_with_dogfood(
         credential,
         probe_secret,
         listener,
-        Some(dogfood),
+        Some(application),
         (handover, lifetime),
     )
     .await
@@ -215,7 +218,7 @@ async fn run_ready_on_listener_inner(
     credential: Credential,
     probe_secret: String,
     listener: grapt_api::location::BoundListener,
-    mut dogfood: Option<ServerComposition>,
+    mut application: Option<ServerComposition>,
     (handover, mut lifetime): (Admission, Lifetime),
 ) -> Result<LaunchReceipt, ProductRefusal> {
     let pid = ProcessId::new(std::process::id())
@@ -236,13 +239,13 @@ async fn run_ready_on_listener_inner(
         "service version",
     )?;
     let limits = crate::compose_host::configured_host_limits(&config)?;
-    let mut prompt_driver = dogfood
+    let mut prompt_driver = application
         .as_mut()
         .and_then(|composition| composition.driver.take());
-    let shutdown_hub = dogfood
+    let shutdown_hub = application
         .as_ref()
         .map(|composition| Arc::clone(&composition.hub));
-    let service = product_service(&limits, &credential, pid, &config, dogfood)?;
+    let service = product_service(&limits, &credential, pid, &config, application)?;
     if let Some(driver) = prompt_driver.as_mut() {
         attach_auto_resume(driver, &service, &credential.username, &probe_secret);
     }

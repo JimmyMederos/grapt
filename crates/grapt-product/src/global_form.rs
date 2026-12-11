@@ -1,5 +1,5 @@
 //! Authenticated compatibility routes for location-scoped MCP forms.
-use crate::dogfood::{
+use crate::application::{
     support::{decode, invalid},
     ServerApplication,
 };

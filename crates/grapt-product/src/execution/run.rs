@@ -254,7 +254,7 @@ impl LiveExecutor {
         let workspace = custody
             .bind_workspace(&self.wake_slots, &checked.tool_root)
             .map_err(ExecutionRefusal::run_source)?;
-        let registry_key = crate::dogfood::session_config::registry_key(
+        let registry_key = crate::application::session_config::registry_key(
             &self.location.access.gateway(),
             session,
             checked.record.placement.directory(),
@@ -600,7 +600,7 @@ impl LiveExecutor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dogfood::backend_result::ExecutionFailure;
+    use crate::backend_result::ExecutionFailure;
     use crate::execution::plugin::HookError;
     use std::error::Error;
 

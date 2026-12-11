@@ -347,7 +347,7 @@ impl EffectiveInstructions {
             environment,
             agents: self.roots.agents.clone(),
         };
-        crate::dogfood::read_projection::blocking(|| {
+        crate::application::read_projection::blocking(|| {
             self.gateway
                 .exclusive_blocking(move |inbox| refresh.record(inbox.store_mut()))
         })
@@ -420,7 +420,7 @@ async fn project_memory_recorded(gateway: &InboxGateway, session: &SessionId) ->
     let gateway = gateway.clone();
     let session = session.clone();
     tokio::task::spawn_blocking(move || {
-        crate::dogfood::read_projection::blocking(|| {
+        crate::application::read_projection::blocking(|| {
             gateway.exclusive_blocking(move |inbox| {
                 InstructionService::recorded_value(inbox.store(), &session, &memory_key)
             })

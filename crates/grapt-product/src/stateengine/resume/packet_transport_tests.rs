@@ -50,7 +50,7 @@ impl Peer {
                 self.session.clone(),
                 InstructionKey::new("stateengine-packet").ok_or("key")?,
             );
-            crate::dogfood::read_projection::blocking(|| {
+            crate::application::read_projection::blocking(|| {
                 self.inbox.exclusive_blocking(move |inbox| {
                     InstructionService::put_entry(inbox.store_mut(), &session, &key, "{}", 2)
                         .map_err(|error| error.to_string())
@@ -144,7 +144,7 @@ struct Wired {
     fixture: packet::tests::Fixture,
     registry: Arc<crate::mcp::McpRegistry>,
     peer: tokio::task::JoinHandle<Result<(), String>>,
-    _gateway: crate::dogfood::test_gateway::TestGateway,
+    _gateway: crate::application::test_gateway::TestGateway,
 }
 
 async fn wire(mode: &'static str) -> TestResult<Wired> {
@@ -174,7 +174,7 @@ async fn wire(mode: &'static str) -> TestResult<Wired> {
             1,
         )?;
     }
-    let gateway_fixture = crate::dogfood::test_gateway::TestGateway::start(store)?;
+    let gateway_fixture = crate::application::test_gateway::TestGateway::start(store)?;
     let inbox = gateway_fixture.gateway();
     let custody = Arc::new(Mutex::new(SessionCapabilities::default()));
     custody

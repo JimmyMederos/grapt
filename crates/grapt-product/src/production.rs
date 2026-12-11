@@ -57,11 +57,11 @@ pub(crate) struct ProductPlan {
     initial_step: StepNumber,
     instructions: Option<crate::instructions::EffectiveInstructions>,
     instruction_notices: Option<Vec<grapt_provider::CodexInputItem>>,
-    continuity_resume: Option<crate::dogfood::stateengine_resume::ResumeContext>,
+    continuity_resume: Option<crate::application::stateengine_resume::ResumeContext>,
     preparation_progress: tokio::sync::watch::Sender<grapt_runtime::step::ContextPreparationStage>,
     accounting: crate::continuation::admission::Accounting,
     admission_diagnosis: crate::continuation::admission::DiagnosisSlot,
-    trim_feedback: Option<crate::dogfood::context_trim_notice::TrimFeedback>,
+    trim_feedback: Option<crate::application::context_trim_notice::TrimFeedback>,
     trimmed_request: bool,
     /// How many items this request carries that compaction could remove:
     /// earlier inputs before the current one, and model outputs, replays and
@@ -210,7 +210,7 @@ impl ProductPlan {
 
     pub(crate) fn with_trim_feedback(
         mut self,
-        feedback: crate::dogfood::context_trim_notice::TrimFeedback,
+        feedback: crate::application::context_trim_notice::TrimFeedback,
     ) -> Self {
         self.trim_feedback = Some(feedback);
         self
@@ -379,7 +379,7 @@ impl ProductPlan {
 
     pub(crate) fn with_continuity_resume(
         mut self,
-        resume: crate::dogfood::stateengine_resume::ResumeContext,
+        resume: crate::application::stateengine_resume::ResumeContext,
     ) -> Self {
         self.continuity_resume =
             Some(resume.with_preparation_progress(self.preparation_progress.clone()));

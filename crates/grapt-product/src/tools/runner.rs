@@ -2,7 +2,7 @@ use super::*;
 use std::{collections::BTreeMap, sync::Weak};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-use crate::dogfood::session_capabilities;
+use crate::application::session_capabilities;
 use crate::permission_preset;
 use crate::plugin_runtime as plugins;
 use crate::subagent;
@@ -205,7 +205,7 @@ impl PermissionToolRunner {
             clock,
             artifacts,
             hub,
-            decision_waits: Arc::new(crate::dogfood::human_input::Waits::default()),
+            decision_waits: Arc::new(crate::human_input::Waits::default()),
             state_feedback: None,
             published,
             mcp,

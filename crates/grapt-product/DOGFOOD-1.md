@@ -3,7 +3,7 @@
 Run the complete real-process witness from the workspace root:
 
 ```text
-cargo test -p grapt-product --features loopback-provider-testkit --test dogfood_headless -- --exact live_headless_wire_failure_and_resurrection_witnesses --nocapture
+cargo test -p grapt-product --features loopback-provider-testkit --test headless -- --exact live_headless_wire_failure_and_resurrection_witnesses --nocapture
 ```
 
 The witness launches the shipped `grapt-server serve` against a disposable

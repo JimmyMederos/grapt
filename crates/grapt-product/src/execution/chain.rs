@@ -247,7 +247,7 @@ impl LiveLocation {
             promotion.input.message().clone(),
         );
         let promoted = self.access.read_blocking(move |inbox| {
-            crate::dogfood::input_events::publish_promoted(inbox, &hub, &owner, &message);
+            crate::application::input_events::publish_promoted(inbox, &hub, &owner, &message);
             Ok::<(), std::convert::Infallible>(())
         });
         if let Err(error) = promoted {
@@ -313,7 +313,7 @@ impl LiveLocation {
             step: opening.step,
             agent: WireId::parse(principal.agent.as_str().to_owned())
                 .ok_or_else(|| refusal("executor agent identity is invalid".into()))?,
-            model: crate::dogfood::decode(live_model).map_err(refusal)?,
+            model: crate::application::decode(live_model).map_err(refusal)?,
             message: None,
         })
     }
@@ -419,11 +419,11 @@ impl LiveLocation {
         let refusal = |reason: String| self.refused(opening.session, reason);
         let (session, principal) = (opening.session, &opening.admitted.principal);
         let mut plan = plan
-            .with_continuity_resume(crate::dogfood::stateengine_resume::ResumeContext::new(
+            .with_continuity_resume(crate::application::stateengine_resume::ResumeContext::new(
                 (
                     session.clone(),
                     principal.agent.clone(),
-                    crate::dogfood::session_config::registry_key(
+                    crate::application::session_config::registry_key(
                         &opening.gateway,
                         session,
                         opening.admitted.record.placement.directory(),
@@ -528,7 +528,7 @@ impl LiveLocation {
     /// is a verbatim `\\?\` path, so it never matched and every
     /// approved call reported `NoSuchServer` for a connected server.
     fn tool_location(&self, opening: &Opening<'_>) -> Result<String, LocationError> {
-        crate::dogfood::session_config::registry_key(
+        crate::application::session_config::registry_key(
             &opening.gateway,
             opening.session,
             opening.admitted.record.placement.directory(),

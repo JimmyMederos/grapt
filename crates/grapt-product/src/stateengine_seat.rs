@@ -48,7 +48,7 @@ const AGENT_POLL: Duration = Duration::from_millis(250);
 
 /// What the seat wakes Sessions with: the service's application and the
 /// principal the service authenticated.
-pub(crate) type WakeWith = (Arc<crate::dogfood::ServerApplication>, SealedPrincipal);
+pub(crate) type WakeWith = (Arc<crate::application::ServerApplication>, SealedPrincipal);
 /// The seat's view of [`WakeWith`]: `None` while the service waits for its
 /// first provider connection, and closed if it never gets one.
 pub(crate) type WakeTarget = tokio::sync::watch::Receiver<Option<WakeWith>>;

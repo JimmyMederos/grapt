@@ -144,7 +144,7 @@ pub(crate) fn publish_typed<T, E>(
     lock.try_lock().map_err(PublishError::Lock)?;
     // Write where the catalog reads: a legacy user config stays legacy, and
     // a new one is created under the current name.
-    let [json_path, jsonc_path] = crate::dogfood::legacy_names::config_files(&root);
+    let [json_path, jsonc_path] = crate::legacy_names::config_files(&root);
     let json = read(&json_path)?;
     let jsonc = read(&jsonc_path)?;
     // Refuse ambiguity rather than remove a declaration only to reveal an older

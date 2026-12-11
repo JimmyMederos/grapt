@@ -13,8 +13,8 @@ mod provisional_snapshot;
 fn sink(
     root: &Path,
     hub: Arc<DogfoodEventHub>,
-) -> Result<(LiveSink, crate::dogfood::test_gateway::TestGateway), String> {
-    let gateway = crate::dogfood::test_gateway::TestGateway::start(
+) -> Result<(LiveSink, crate::application::test_gateway::TestGateway), String> {
+    let gateway = crate::application::test_gateway::TestGateway::start(
         grapt_store::EventStore::open_in_memory().map_err(|error| error.to_string())?,
     )?;
     let ids = Arc::new(OsRandomIds::seed().map_err(|error| error.to_string())?);
@@ -41,7 +41,9 @@ fn sink(
         attempt_ordinals: (0, 0),
         step: StepNumber::new(1).ok_or("step refused")?,
         agent: WireId::parse("agt_latch_witness".to_owned()).ok_or("agent refused")?,
-        model: crate::dogfood::decode(serde_json::json!({"providerID":"openai","id":"gpt-live"}))?,
+        model: crate::application::decode(
+            serde_json::json!({"providerID":"openai","id":"gpt-live"}),
+        )?,
         message: None,
     };
     Ok((sink, gateway))
@@ -57,7 +59,7 @@ fn invalidated(subscription: &grapt_api::wire::DogfoodEventSubscription) -> bool
 fn a_refused_block_invalidates_subscribers_once_not_per_delta() -> Result<(), String> {
     let root = std::env::temp_dir().join(format!("grapt-latch-{}", std::process::id()));
     std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
-    let hub = crate::dogfood::event_hub()?;
+    let hub = crate::application::event_hub()?;
     let (mut sink, _gateway) = sink(&root, Arc::clone(&hub))?;
     let first = hub.subscribe_host().map_err(|error| error.to_string())?;
     // No opened block: the delta is refused, as every delta was when the
@@ -92,7 +94,7 @@ fn a_refused_block_invalidates_subscribers_once_not_per_delta() -> Result<(), St
 fn sequential_refused_blocks_never_grow_the_latch_past_one_per_kind() -> Result<(), String> {
     let root = std::env::temp_dir().join(format!("grapt-latch-bound-{}", std::process::id()));
     std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
-    let hub = crate::dogfood::event_hub()?;
+    let hub = crate::application::event_hub()?;
     let (mut sink, _gateway) = sink(&root, hub)?;
     for block in 0..100 {
         sink.latched_delta(block, ContentKind::Text, "token ");
@@ -112,7 +114,7 @@ fn sequential_refused_blocks_never_grow_the_latch_past_one_per_kind() -> Result<
 fn a_bound_refusal_drains_queued_frames_before_ending_the_stream() -> Result<(), String> {
     let root = std::env::temp_dir().join(format!("grapt-drain-{}", std::process::id()));
     std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
-    let hub = crate::dogfood::event_hub()?;
+    let hub = crate::application::event_hub()?;
     let (sink, _gateway) = sink(&root, Arc::clone(&hub))?;
 
     let unread = hub.subscribe_host().map_err(|error| error.to_string())?;
@@ -194,14 +196,14 @@ fn an_at_bound_block_ends_with_an_elided_frame_and_the_stream_lives() -> Result<
         ),
     ];
     let texts = [
-        "a".repeat(crate::dogfood::PUBLIC_CONTENT_BYTES),
+        "a".repeat(crate::application::PUBLIC_CONTENT_BYTES),
         "\u{1}".repeat(50_000),
     ];
     for ((kind, block_kind, ended_type), text) in cases
         .iter()
         .flat_map(|case| texts.iter().map(move |text| (case.clone(), text.clone())))
     {
-        let hub = crate::dogfood::event_hub()?;
+        let hub = crate::application::event_hub()?;
         let (mut sink, _gateway) = sink(&root, Arc::clone(&hub))?;
         let subscriber = hub.subscribe_host().map_err(|error| error.to_string())?;
         let message: MessageId = "msg_elision_witness"
@@ -289,7 +291,7 @@ fn a_ceiling_sized_delta_of_worst_case_text_fits_one_live_event() -> Result<(), 
     use grapt_store::event::session_message::{ContentBlockKind, ContentBlockOpenedFact};
     let root = std::env::temp_dir().join(format!("grapt-coalesce-{}", std::process::id()));
     std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
-    let hub = crate::dogfood::event_hub()?;
+    let hub = crate::application::event_hub()?;
     let (mut sink, _gateway) = sink(&root, Arc::clone(&hub))?;
     let subscriber = hub.subscribe_host().map_err(|error| error.to_string())?;
     let message: MessageId = "msg_coalesce_witness"
@@ -348,7 +350,7 @@ async fn a_hosted_tool_publishes_its_committed_v2_opening_and_terminal(
     ));
     std::fs::create_dir(&path)?;
     let profile = Profile(path);
-    let hub = crate::dogfood::event_hub()?;
+    let hub = crate::application::event_hub()?;
     let (sink, _gateway) = sink(&profile.0, hub.clone())?;
     let publication = sink.publication.clone();
     let session = sink.session.clone();
@@ -435,7 +437,7 @@ fn a_retried_attempt_rewinds_its_public_ordinals_and_invalidates_once_seen() -> 
     let message: MessageId = "msg_retry_witness".parse().map_err(|_| "message refused")?;
     let attempt = PhysicalAttemptId::new("pat_retry_witness").ok_or("attempt refused")?;
     for published in [true, false] {
-        let hub = crate::dogfood::event_hub()?;
+        let hub = crate::application::event_hub()?;
         let (mut sink, _gateway) = sink(&root, Arc::clone(&hub))?;
         let subscriber = hub.subscribe_host().map_err(|error| error.to_string())?;
         // One finished text before this attempt: its ordinal stays taken.
@@ -494,7 +496,7 @@ fn held_reasoning_ends_on_its_deferred_capture_or_drops_with_its_attempt() -> Re
     let message: MessageId = "msg_held_witness".parse().map_err(|_| "message refused")?;
     let attempt = PhysicalAttemptId::new("pat_held_witness").ok_or("attempt refused")?;
     for discard in [false, true] {
-        let hub = crate::dogfood::event_hub()?;
+        let hub = crate::application::event_hub()?;
         let (mut sink, _gateway) = sink(&root, Arc::clone(&hub))?;
         let subscriber = hub.subscribe_host().map_err(|error| error.to_string())?;
         sink.message = Some(message.clone());

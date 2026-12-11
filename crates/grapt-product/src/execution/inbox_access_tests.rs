@@ -1,8 +1,8 @@
 //! Execution's reads never wait on the reader pool, and the continuity pair
 //! is read while the writer is held.
 use super::*;
-use crate::dogfood::test_gateway::TestGateway;
-use crate::dogfood::test_readers::HeldReaders;
+use crate::application::test_gateway::TestGateway;
+use crate::application::test_readers::HeldReaders;
 use std::time::Duration;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -72,7 +72,7 @@ async fn reads_answer_and_timers_fire_while_every_reader_is_held() -> TestResult
     let owner = session.clone();
     // The publication refresh's config revision and settlement's usage read.
     access.read_blocking(move |inbox| {
-        crate::dogfood::session_config::revision(inbox, &owner).map_err(std::io::Error::other)
+        crate::application::session_config::revision(inbox, &owner).map_err(std::io::Error::other)
     })?;
     let (owner, attempt) = (
         session.clone(),
@@ -103,7 +103,7 @@ async fn the_continuity_pair_is_read_while_the_writer_is_held() -> TestResult {
     let (clock, ids) = authorities;
     let access = InboxAccess::new(fixture.gateway(), clock, ids);
     let custody = Arc::new(Mutex::new(
-        crate::dogfood::session_capabilities::SessionCapabilities::default(),
+        crate::application::session_capabilities::SessionCapabilities::default(),
     ));
 
     // Hold the writer so the pair's read and a later binding queue in order.

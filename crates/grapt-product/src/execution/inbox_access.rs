@@ -5,7 +5,7 @@
 //! Reads run on the writer too, as they did under the shared lock: a
 //! saturated reader pool never stalls or refuses a turn, its settlement or
 //! its publication, and a read never waits on a reader checkout.
-use crate::dogfood::read_projection;
+use crate::application::read_projection;
 use grapt_session::inbox::{InboxGateway, LentInbox};
 use grapt_session::{SessionRecord, SessionStore};
 use grapt_store::gateway::GatewayError;

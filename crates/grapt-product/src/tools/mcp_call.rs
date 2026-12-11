@@ -123,7 +123,7 @@ pub(super) struct McpCallContext<'a> {
     pub service: Option<&'a Path>,
     pub session: &'a SessionId,
     pub tool: &'a str,
-    pub custody: &'a Arc<Mutex<crate::dogfood::session_capabilities::SessionCapabilities>>,
+    pub custody: &'a Arc<Mutex<crate::application::session_capabilities::SessionCapabilities>>,
     pub machine: Option<&'a BoundedArtifactWriter<FilesystemArtifactStore>>,
 }
 
@@ -137,7 +137,7 @@ struct CallBinding {
 /// A pooled reader can pin the previous binding before a capability rebind.
 async fn call_binding(
     gateway: &InboxGateway,
-    custody: &Arc<Mutex<crate::dogfood::session_capabilities::SessionCapabilities>>,
+    custody: &Arc<Mutex<crate::application::session_capabilities::SessionCapabilities>>,
     session: &SessionId,
     location: &str,
     server: &str,
@@ -148,8 +148,8 @@ async fn call_binding(
     let location = location.to_owned();
     let server = server.to_owned();
     let call = call.clone();
-    crate::dogfood::read_projection::on_inbox_writer(gateway, move |inbox| {
-        crate::dogfood::session_config::validate_registry_key_on(inbox, &session, &location)?;
+    crate::application::read_projection::on_inbox_writer(gateway, move |inbox| {
+        crate::application::session_config::validate_registry_key_on(inbox, &session, &location)?;
         let placement = grapt_session::SessionStore::over(inbox.store())
             .record(&session)
             .map_err(|_| "MCP Session placement is unavailable")?
@@ -157,7 +157,7 @@ async fn call_binding(
         let custody = custody
             .lock()
             .map_err(|_| "StateEngine capability lock poisoned")?;
-        let metadata = crate::dogfood::session_capabilities::call_metadata(
+        let metadata = crate::application::session_capabilities::call_metadata(
             inbox, &custody, &session, &server,
         )?;
         let progress = crate::continuation::progress::owner(inbox.store(), &session, &call)

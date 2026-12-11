@@ -25,7 +25,7 @@ impl LiveExecutor {
         limits: ProductionProviderLimits,
     ) -> Result<crate::providers::generation::Generation, ProviderGenerationError> {
         let parts = inputs.into_components()?;
-        let catalog = crate::dogfood::CatalogProjection::production(
+        let catalog = crate::application::CatalogProjection::production(
             &self.location.service_root,
             &parts.targets,
             &parts.credential,

@@ -55,7 +55,9 @@ const ALLOWED_USE_PREFIXES: &[&str] = &[
 ];
 
 const FORBIDDEN_PATH_TOKENS: &[&str] = &[
-    "crate::dogfood",
+    "crate::application",
+    "crate::application_port",
+    "crate::application_composition",
     "crate::compose",
     "crate::connection_setup",
     "crate::connections",
@@ -136,6 +138,27 @@ const FORBIDDEN_PATH_TOKENS: &[&str] = &[
     "crate::plugin_runtime",
     "crate::saved_location",
     "crate::startup_recovery",
+    "crate::assembly",
+    "crate::backend_result",
+    "crate::command_catalog_route",
+    "crate::compact_route",
+    "crate::fork_route",
+    "crate::host_registration",
+    "crate::host_resume",
+    "crate::human_input",
+    "crate::legacy_names",
+    "crate::mcp_auth_route",
+    "crate::public_terminal",
+    "crate::read_refusal",
+    "crate::reconcile_route",
+    "crate::rewind_route",
+    "crate::session_capability_store",
+    "crate::session_create",
+    "crate::session_snapshot",
+    "crate::shell_route",
+    "crate::undo_route",
+    "crate::wire_dto",
+    "crate::writer_refusal",
     "grapt_runtime",
     "grapt_provider",
     "grapt_store",
@@ -216,11 +239,14 @@ fn super_imports_cannot_escape_checkpoint_module_root() {
         2
     );
 
-    assert!(!is_allowed_use("super::dogfood::Thing;", 0));
-    assert!(!is_allowed_use("super::super::dogfood::Thing;", 1));
+    assert!(!is_allowed_use("super::application::Thing;", 0));
+    assert!(!is_allowed_use("super::super::application::Thing;", 1));
     assert!(is_allowed_use("super::types::Thing;", 1));
     assert!(is_allowed_use("super::super::model::Thing;", 2));
-    assert!(!is_allowed_use("super::super::super::dogfood::Thing;", 2));
+    assert!(!is_allowed_use(
+        "super::super::super::application::Thing;",
+        2
+    ));
 }
 
 fn checkpoint_module_depth(checkpoint_root: &Path, path: &Path) -> usize {

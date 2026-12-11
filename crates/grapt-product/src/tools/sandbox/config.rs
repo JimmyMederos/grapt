@@ -349,7 +349,7 @@ fn protected_roots(
     let protected_scratch_anchor =
         maybe_protect_unix_scratch_anchor(&mut protected, canonical_temp, writable_overlaps_temp)?;
     protected.extend(
-        crate::dogfood::legacy_names::PROJECT_DIRECTORIES
+        crate::legacy_names::PROJECT_DIRECTORIES
             .iter()
             .map(|name| root.join(name)),
     );
@@ -412,7 +412,7 @@ fn unread_config_spellings(sources: &CatalogSources) -> Vec<PathBuf> {
         .document_paths
         .iter()
         .filter_map(|path| path.parent())
-        .flat_map(crate::dogfood::legacy_names::every_config_file)
+        .flat_map(crate::legacy_names::every_config_file)
         .collect()
 }
 

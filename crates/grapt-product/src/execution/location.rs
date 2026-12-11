@@ -103,12 +103,12 @@ impl LiveLocation {
         let record = self.access.record_blocking(session)?;
         self.require_ephemeral_config(session, &record)?;
         let gateway = self.access.gateway();
-        let selected = crate::dogfood::read_projection::blocking(|| {
-            crate::dogfood::session_config::current_via_writer(&gateway, session)
+        let selected = crate::application::read_projection::blocking(|| {
+            crate::application::session_config::current_via_writer(&gateway, session)
         })
         .map_err(PreparationError::SessionConfig)?;
         if let Some(selected) = selected {
-            crate::dogfood::session_config::document(
+            crate::application::session_config::document(
                 &selected.binding,
                 session,
                 Path::new(record.placement.directory()),

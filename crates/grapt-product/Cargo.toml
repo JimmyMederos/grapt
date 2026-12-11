@@ -39,8 +39,8 @@ name = "capture"
 path = "tests/capture.rs"
 
 [[test]]
-name = "dogfood_headless"
-path = "tests/dogfood_headless.rs"
+name = "headless"
+path = "tests/headless.rs"
 
 # The readiness witness re-executes this exact test harness.
 [[test]]

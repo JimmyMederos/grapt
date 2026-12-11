@@ -130,10 +130,9 @@ impl Approvals {
                 let source = std::path::Path::new(&document.source);
                 // Only the spelling in use is ever read, so either spelling
                 // here is the file the MCP writer edits.
-                let writable =
-                    crate::dogfood::legacy_names::every_config_file(&sources.environment.config)
-                        .iter()
-                        .any(|path| source == path);
+                let writable = crate::legacy_names::every_config_file(&sources.environment.config)
+                    .iter()
+                    .any(|path| source == path);
                 if writable {
                     decisions.insert(name.clone(), approval);
                 } else {

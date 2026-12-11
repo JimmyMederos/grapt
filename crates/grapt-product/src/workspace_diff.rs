@@ -13,8 +13,8 @@ use grapt_api::wire::{
 use serde_json::json;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
-use crate::dogfood::support::{decode, invalid};
-use crate::dogfood::CatalogProjection;
+use crate::application::support::{decode, invalid};
+use crate::application::CatalogProjection;
 use crate::locations;
 
 mod plan;

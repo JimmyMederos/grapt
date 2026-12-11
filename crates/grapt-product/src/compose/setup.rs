@@ -8,7 +8,7 @@ use crate::receipt::LaunchReceipt;
 use crate::server_composition::{ServerComposition, ServiceDriver};
 use crate::startup::Admission;
 
-use super::{endpoint, renewal, run_ready_with_dogfood, run_with_platform, HostMode, Lifetime};
+use super::{endpoint, renewal, run_ready_with_application, run_with_platform, HostMode, Lifetime};
 
 pub(super) fn initialize_if_absent(root: &Path) -> Result<(), ProductRefusal> {
     match std::fs::symlink_metadata(root) {
@@ -54,7 +54,7 @@ fn run_owned(
         .enable_all()
         .build()
         .map_err(|error| ProductRefusal::Compose(error.to_string()))?;
-    let hub = crate::dogfood::event_hub().map_err(ProductRefusal::Compose)?;
+    let hub = crate::application::event_hub().map_err(ProductRefusal::Compose)?;
     crate::stream_diagnostics::install(&hub, root);
     let limits = endpoint::provider_limits(root, &config)?;
     let (owner, receiver) = if administration {
@@ -84,7 +84,7 @@ fn run_owned(
     protection
         .finish()
         .map_err(|error| ProductRefusal::Platform(error.to_string()))?;
-    runtime.block_on(run_ready_with_dogfood(
+    runtime.block_on(run_ready_with_application(
         root,
         config,
         credential,

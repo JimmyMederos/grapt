@@ -157,7 +157,7 @@ pub(super) struct Owner {
     session: SessionId,
     feedback: Option<crate::session_status::RetryFeedback>,
     approvals: grapt_api::ApprovalWatch,
-    waiting: Arc<crate::dogfood::human_input::Waits>,
+    waiting: Arc<crate::human_input::Waits>,
 }
 
 impl ProjectToolExecutor {
@@ -189,12 +189,11 @@ pub(super) async fn run(
     if !approvals.available()? {
         return encode(outcome("no_user_available", "No user available. Continue with a reasonable assumption or explain the blocker; do not ask again through this tool."));
     }
-    let mut live = crate::dogfood::read_projection::blocking(|| {
+    let mut live = crate::application::read_projection::blocking(|| {
         LiveQuestion::create(producer, session, &args, call)
     })?;
-    let _wait =
-        decision_wait::DecisionWait::begin(&waiting, crate::dogfood::human_input::Kind::Question)?
-            .with_feedback(feedback);
+    let _wait = decision_wait::DecisionWait::begin(&waiting, crate::human_input::Kind::Question)?
+        .with_feedback(feedback);
     // Share the Session observer used after ordinary durable form creation.
     if let Some(hooks) = hooks {
         if let Err(error) = hooks.waiting_for_input(session, Some((TOOL, call))).await {
@@ -297,7 +296,7 @@ impl LiveQuestion {
                 },
                 created,
             )?;
-            crate::dogfood::input_events::publish_id(inbox, &hub, &session, &event);
+            crate::application::input_events::publish_id(inbox, &hub, &session, &event);
             Ok::<_, QuestionError>(())
         })??;
         live.pending = true;
@@ -306,7 +305,7 @@ impl LiveQuestion {
     async fn state(&self) -> Result<FormState, QuestionError> {
         let session = self.session.clone();
         let form = self.id.clone();
-        crate::dogfood::read_projection::on_inbox_writer(&self.producer.gateway, move |inbox| {
+        crate::application::read_projection::on_inbox_writer(&self.producer.gateway, move |inbox| {
             form_by_id(inbox.store(), &session, &form)?
                 .map(|form| form.state)
                 .ok_or(QuestionError::Disappeared)
@@ -326,7 +325,7 @@ impl LiveQuestion {
         let result = self.producer.gateway.exclusive_blocking(move |inbox| {
             let outcome = FormService::cancel_on(inbox.store_mut(), &event, &form, created)?;
             if outcome == grapt_types::CasOutcome::Applied {
-                crate::dogfood::input_events::publish_id(inbox, &hub, &session, &event);
+                crate::application::input_events::publish_id(inbox, &hub, &session, &event);
                 return Ok(None);
             }
             form_by_id(inbox.store(), &session, &form)?
@@ -339,7 +338,7 @@ impl LiveQuestion {
 }
 impl Drop for LiveQuestion {
     fn drop(&mut self) {
-        if let Err(error) = crate::dogfood::read_projection::blocking(|| self.retire()) {
+        if let Err(error) = crate::application::read_projection::blocking(|| self.retire()) {
             self.producer
                 .hub
                 .invalidate_session_because(&self.session, "question retirement failed");
@@ -429,7 +428,7 @@ pub(crate) enum QuestionError {
     #[error("{0}")]
     Approval(#[from] grapt_api::SseError),
     #[error("{0}")]
-    Wait(#[from] crate::dogfood::human_input::WaitCountError),
+    Wait(#[from] crate::human_input::WaitCountError),
     #[error("question retirement task failed: {0}")]
     RetirementTask(#[source] tokio::task::JoinError),
     #[error("question event identity")]
@@ -447,7 +446,7 @@ pub(crate) enum QuestionError {
     #[error("{0}")]
     Gateway(#[from] grapt_store::gateway::GatewayError),
     #[error("{0}")]
-    Writer(#[from] crate::dogfood::read_projection::InboxDispatchError),
+    Writer(#[from] crate::application::read_projection::InboxDispatchError),
     #[error("{0}")]
     Recovery(#[from] LostQuestionError),
 }
@@ -455,7 +454,7 @@ pub(crate) enum QuestionError {
 #[cfg(test)]
 mod reader_tests {
     use super::*;
-    use crate::dogfood::test_readers::HeldReaders;
+    use crate::application::test_readers::HeldReaders;
 
     #[tokio::test]
     async fn question_observes_committed_answer_with_every_reader_held(
@@ -466,11 +465,11 @@ mod reader_tests {
             "question-fixture",
         )?;
         let pool = store.read_pool()?.ok_or("reader pool")?;
-        let (app, _driver) = crate::dogfood::test_provider::open(
+        let (app, _driver) = crate::application::test_provider::open(
             root.path(),
             store,
             &crate::production::tests::projection_target()?,
-            crate::dogfood::event_hub()?,
+            crate::application::event_hub()?,
             crate::plugin_runtime::PluginRuntime::empty(),
         )?;
         let session = app.create_session_record(&grapt_session::SessionSeed::new(
@@ -497,7 +496,7 @@ mod reader_tests {
             Err(grapt_api::wire::FormLookupApplicationError::Unavailable)
         ));
         let answer = json!({"choice":"first"});
-        let request = crate::dogfood::decode(json!({"answer":answer}))?;
+        let request = crate::application::decode(json!({"answer":answer}))?;
         crate::form::reply(&app, session, live.id.clone(), request)
             .map_err(|error| format!("question reply refused: {error:?}"))?;
         let state = tokio::time::timeout(Duration::from_secs(2), live.state()).await??;

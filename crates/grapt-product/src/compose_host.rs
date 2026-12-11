@@ -58,9 +58,9 @@ pub(crate) fn product_service(
     credential: &Credential,
     pid: ProcessId,
     config: &ServiceConfig,
-    dogfood: Option<ServerComposition>,
+    composition: Option<ServerComposition>,
 ) -> Result<AuthenticatedApiService, ProductRefusal> {
-    product_service_mode(limits, credential, pid, config, dogfood, false)
+    product_service_mode(limits, credential, pid, config, composition, false)
 }
 
 pub(crate) fn ephemeral_service(
@@ -68,9 +68,9 @@ pub(crate) fn ephemeral_service(
     credential: &Credential,
     pid: ProcessId,
     config: &ServiceConfig,
-    dogfood: ServerComposition,
+    composition: ServerComposition,
 ) -> Result<AuthenticatedApiService, ProductRefusal> {
-    product_service_mode(limits, credential, pid, config, Some(dogfood), true)
+    product_service_mode(limits, credential, pid, config, Some(composition), true)
 }
 
 fn product_service_mode(
@@ -78,7 +78,7 @@ fn product_service_mode(
     credential: &Credential,
     pid: ProcessId,
     config: &ServiceConfig,
-    dogfood: Option<ServerComposition>,
+    composition: Option<ServerComposition>,
     ephemeral: bool,
 ) -> Result<AuthenticatedApiService, ProductRefusal> {
     let clock = SystemClock;
@@ -105,11 +105,11 @@ fn product_service_mode(
     let boundary = Arc::new(SeatTrustBoundary::with_injected_basic_verifier(
         policy, directory, verifier,
     ));
-    let module_count = if let Some(dogfood) = &dogfood {
+    let module_count = if let Some(composition) = &composition {
         2 + DOGFOOD_NON_SSE_ROUTE_COUNT
-            + usize::from(!ephemeral && dogfood.installer.is_some())
+            + usize::from(!ephemeral && composition.installer.is_some())
             + 2
-            + if dogfood.integrations.is_some() {
+            + if composition.integrations.is_some() {
                 grapt_api::wire::INTEGRATION_ROUTE_COUNT - 1
             } else {
                 0
@@ -127,25 +127,25 @@ fn product_service_mode(
         config.instance.clone(),
     )
     .map_err(|error| ProductRefusal::Compose(error.to_string()))?;
-    match dogfood.as_ref() {
-        Some(dogfood) => register_product_health_with_reconciles(
+    match composition.as_ref() {
+        Some(composition) => register_product_health_with_reconciles(
             &mut builder,
             health,
-            Arc::clone(&dogfood.hub),
+            Arc::clone(&composition.hub),
             env!("CARGO_PKG_VERSION"),
         ),
         None => register_product_health(&mut builder, health, env!("CARGO_PKG_VERSION")),
     }
     .map_err(|error| ProductRefusal::Compose(error.to_string()))?;
-    if let Some(dogfood) = dogfood {
+    if let Some(composition) = composition {
         if !ephemeral {
-            if let Some(installer) = dogfood.installer {
+            if let Some(installer) = composition.installer {
                 grapt_api::wire::register_claude_plugin_route(&mut builder, installer)
                     .map_err(|error| ProductRefusal::Compose(error.to_string()))?;
             }
         }
         if ephemeral {
-            let application = dogfood.ports.application().ok_or_else(|| {
+            let application = composition.ports.application().ok_or_else(|| {
                 ProductRefusal::Compose("ephemeral application is unavailable".into())
             })?;
             grapt_api::register_ephemeral_dogfood_routes(&mut builder, application)
@@ -153,15 +153,15 @@ fn product_service_mode(
         } else {
             grapt_api::wire::register_pending_dogfood_routes(
                 &mut builder,
-                Arc::clone(&dogfood.ports),
-                dogfood.integrations,
+                Arc::clone(&composition.ports),
+                composition.integrations,
             )
             .map_err(|error| ProductRefusal::Compose(error.to_string()))?;
         }
-        let hub = dogfood.hub;
+        let hub = composition.hub;
         register_dogfood_event_route(&mut builder, Arc::clone(&hub))
             .map_err(|error| ProductRefusal::Compose(error.to_string()))?;
-        grapt_api::wire::register_pending_capture_event_route(&mut builder, hub, dogfood.ports)
+        grapt_api::wire::register_pending_capture_event_route(&mut builder, hub, composition.ports)
             .map_err(|error| ProductRefusal::Compose(error.to_string()))?;
     }
     Ok(AuthenticatedApiService::with_inline_image_prompts(

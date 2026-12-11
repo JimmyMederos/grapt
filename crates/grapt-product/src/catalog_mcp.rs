@@ -1,5 +1,5 @@
 //! Server prompt provenance is appended after the plugin/file command fold.
-use crate::dogfood::{connections, session_catalog, ServerApplication};
+use crate::application::{connections, session_catalog, ServerApplication};
 use crate::mcp::content::prompt_command_name;
 use grapt_mcp::content::CatalogKind;
 use serde_json::{json, Value};

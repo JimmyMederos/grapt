@@ -444,7 +444,7 @@ mod tests {
             active_attempts: std::num::NonZeroUsize::new(1).ok_or("zero limit")?,
             child_attempts: std::num::NonZeroUsize::new(3).ok_or("zero child limit")?,
         };
-        let (_first, openers) = crate::dogfood::open_production_providers_for_test(
+        let (_first, openers) = crate::application::open_production_providers_for_test(
             &targets, credential, secondary, limits, dispatch,
         )?;
         assert_eq!(openers.len(), 2);
@@ -640,7 +640,7 @@ mod tests {
         let (_scratch, mut catalog) = composed("default-effort");
         catalog.default_effort = Some(grapt_types::ModelVariantId::new("high").ok_or("effort")?);
         let selected = default_model(&catalog);
-        let dto: grapt_api::wire::ModelInfoDto = crate::dogfood::decode(selected.clone())?;
+        let dto: grapt_api::wire::ModelInfoDto = crate::application::decode(selected.clone())?;
         assert_eq!(
             serde_json::to_value(dto)?["settings"]["metadata"]["default_effort"],
             "high"
@@ -704,7 +704,7 @@ mod tests {
             // Context admission is independent of the retained output-limit spelling.
             assert_eq!(model.context(), Some(258400));
             let selected = default_model(&catalog);
-            let dto: grapt_api::wire::ModelInfoDto = crate::dogfood::decode(selected.clone())?;
+            let dto: grapt_api::wire::ModelInfoDto = crate::application::decode(selected.clone())?;
             let decoded = serde_json::to_value(dto)?;
             assert_eq!(decoded["limit"]["output"], capacity.unwrap_or(0));
             assert!(accepts(&catalog, &selected));
@@ -762,7 +762,7 @@ mod tests {
             vec!["shown", "direct", "legacy", "vendor-model-a"]
         );
         for row in projected.as_array().ok_or("missing picker rows")? {
-            let _: grapt_api::wire::ModelInfoDto = crate::dogfood::decode(row.clone())?;
+            let _: grapt_api::wire::ModelInfoDto = crate::application::decode(row.clone())?;
             assert!(accepts(&catalog, row));
         }
         for id in ["hidden", "future", "null", "numeric", "object"] {

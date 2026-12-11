@@ -2,7 +2,7 @@
 //! never parks the async runtime, and no reader lease spans a history walk.
 use super::read_isolation::{get, service};
 use super::{long_session, text_step};
-use crate::dogfood::ServerApplication;
+use crate::application::ServerApplication;
 use base64::Engine;
 use grapt_store::read_pool::{ReadLease, ReadPool, READ_CAPACITY};
 use std::net::SocketAddr;

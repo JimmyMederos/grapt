@@ -1,5 +1,7 @@
 use super::*;
-use crate::dogfood::{session_config::tests::ingress::form_approver, test_gateway::TestGateway};
+use crate::application::{
+    session_config::tests::ingress::form_approver, test_gateway::TestGateway,
+};
 use crate::mcp::channel::ServerRequestHandler;
 use grapt_store::form::global_catalog::GlobalFormRecord;
 use grapt_types::{CasOutcome, EventId, FormId};
@@ -142,7 +144,7 @@ fn producer_on(mut store: grapt_store::EventStore) -> Result<Fixture, Box<dyn st
         gateway: inbox.gateway(),
         ids: Arc::new(OsRandomIds::seed()?),
         clock: Arc::new(SystemClock),
-        hub: crate::dogfood::event_hub()?,
+        hub: crate::application::event_hub()?,
     };
     Ok(Fixture { producer, inbox })
 }

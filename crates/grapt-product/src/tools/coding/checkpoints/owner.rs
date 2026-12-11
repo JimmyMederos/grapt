@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use super::{attribution::UndoSelection, manifest, observer::Observer, provider};
+use crate::application::orphaned_effects::require_resolved_effects;
 use crate::checkpoint::{CheckpointProductError, WorkspaceCheckpointProduct};
-use crate::dogfood::orphaned_effects::require_resolved_effects;
 
 /// Which way a reviewed file restore goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

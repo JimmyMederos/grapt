@@ -6,7 +6,7 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 pub(super) fn service(
-    app: &Arc<crate::dogfood::ServerApplication>,
+    app: &Arc<crate::application::ServerApplication>,
 ) -> Result<grapt_api::AuthenticatedApiService, String> {
     let config = crate::input::ServiceConfig {
         slot: "read-isolation".into(),

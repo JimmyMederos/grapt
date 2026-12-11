@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use super::SessionStatusEmitter;
-use crate::dogfood::human_input::Waits;
 use crate::execution_types::StopReason;
+use crate::human_input::Waits;
 use grapt_types::{ExecutionId, SessionId};
 
 #[derive(Debug, Default)]

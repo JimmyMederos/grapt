@@ -173,10 +173,9 @@ async fn fixture_login(
 async fn setup_race(replacement: bool) -> TestResult {
     let profile = Profile::new()?;
     let database = profile.0.join("credentials.sqlite");
-    let gateway = crate::dogfood::test_gateway::TestGateway::start(grapt_store::EventStore::open(
-        &database,
-        env!("CARGO_PKG_VERSION"),
-    )?)?
+    let gateway = crate::application::test_gateway::TestGateway::start(
+        grapt_store::EventStore::open(&database, env!("CARGO_PKG_VERSION"))?,
+    )?
     .gateway();
     let manager = AuthManager::new(&profile.0, gateway, Arc::new(Clock))?;
     manager

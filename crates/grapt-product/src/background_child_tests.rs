@@ -1,6 +1,6 @@
 use super::*;
+use crate::backend_result::ExecutionFailure;
 use crate::background_child::BackgroundChild;
-use crate::dogfood::backend_result::ExecutionFailure;
 use grapt_session::subagent::{OperationStatus, SubagentCancelReason, SubagentTerminal};
 
 struct Fixture {
@@ -25,11 +25,11 @@ impl Fixture {
         store: grapt_store::EventStore,
         mode: SubagentMode,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        let (app, driver) = crate::dogfood::test_provider::open(
+        let (app, driver) = crate::application::test_provider::open(
             &root.0,
             store,
             &target()?,
-            crate::dogfood::event_hub()?,
+            crate::application::event_hub()?,
             crate::plugin_runtime::PluginRuntime::empty(),
         )?;
         let directory = root.0.to_str().ok_or("fixture path encoding")?;

@@ -3,8 +3,8 @@ use crate::continuity_packet as packet;
 #[cfg(test)]
 use crate::continuity_principal::verify;
 use crate::continuity_principal::{bounded_string, Principal};
-use crate::dogfood::session_capability_store::SessionCapabilityStore;
 use crate::mcp::{LaunchIdentity, McpRegistry, PublishedTools};
+use crate::session_capability_store::SessionCapabilityStore;
 use grapt_api::wire::ContinuityAttentionInfo;
 use grapt_provider::{CodexInputItem, InputMessage, MessageRole};
 use grapt_session::inbox::{Inbox, InboxGateway};

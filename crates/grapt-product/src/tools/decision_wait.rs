@@ -1,5 +1,5 @@
 //! One bounded human-input wait, shared by permissions and question forms.
-use crate::dogfood::human_input::{Kind, WaitCountError, Waits};
+use crate::human_input::{Kind, WaitCountError, Waits};
 use crate::session_status::RetryFeedback;
 use std::sync::Arc;
 

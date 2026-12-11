@@ -13,7 +13,7 @@ use grapt_session::notice::Unavailable;
 use grapt_types::SessionId;
 
 use super::{registry_location, LiveExecutor};
-use crate::dogfood::{connections, session_config};
+use crate::application::{connections, session_config};
 use crate::mcp;
 use crate::tools;
 
@@ -253,7 +253,7 @@ impl LiveExecutor {
         // The binding is read on the writer: a held reader pool must not
         // fail the turn's MCP refresh.
         let gateway = self.location.access.gateway();
-        let sources = crate::dogfood::read_projection::blocking(|| {
+        let sources = crate::application::read_projection::blocking(|| {
             session_config::sources_with(
                 || session_config::current_via_writer(&gateway, session),
                 session,
@@ -444,7 +444,7 @@ mod prefix_tests {
 /// `None` when the config moved since `revision` or either half is unreadable.
 pub(super) async fn continuity_pairing(
     access: &super::InboxAccess,
-    custody: Arc<std::sync::Mutex<crate::dogfood::session_capabilities::SessionCapabilities>>,
+    custody: Arc<std::sync::Mutex<crate::application::session_capabilities::SessionCapabilities>>,
     session: &SessionId,
     revision: Option<u64>,
 ) -> Option<(bool, Option<Arc<std::sync::atomic::AtomicBool>>)> {
@@ -456,7 +456,7 @@ pub(super) async fn continuity_pairing(
             {
                 return Ok(None);
             }
-            let Ok(required) = crate::dogfood::stateengine_resume::is_required(inbox, &session)
+            let Ok(required) = crate::application::stateengine_resume::is_required(inbox, &session)
             else {
                 return Ok(None);
             };

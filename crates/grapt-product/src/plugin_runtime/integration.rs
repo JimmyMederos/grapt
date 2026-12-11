@@ -15,7 +15,7 @@ use grapt_types::{ClockAuthority as _, IdAuthority as _, Secret};
 use serde_json::{json, Value};
 
 use super::{IntegrationMethod, ProductPluginHost};
-use crate::dogfood::ServerApplication;
+use crate::application::ServerApplication;
 use crate::plugins::authority::Authorized;
 
 const MAX_ATTEMPTS: usize = 32;

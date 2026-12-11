@@ -398,8 +398,7 @@ async fn location_churn_keeps_a_bound_producer_and_unsent_routes_recover_safely(
     let mut fixture = Fixture::new(false).await?;
     fixture.registry.retained_locations = 2;
     let session = "ses_retention_revision".parse::<grapt_types::SessionId>()?;
-    let mut custody =
-        crate::dogfood::session_capability_store::SessionCapabilityStore::<()>::default();
+    let mut custody = crate::session_capability_store::SessionCapabilityStore::<()>::default();
     let approved = fixture.approval().await;
     let declared = BTreeMap::from([(
         "stateengine".to_owned(),
@@ -477,7 +476,7 @@ async fn location_churn_keeps_a_bound_producer_and_unsent_routes_recover_safely(
     assert_eq!(fixture.count("calls")?, 2, "recovery replayed an exchange");
     custody.retire_producer(&session);
     fixture.visit("retired-session").await;
-    let last = crate::dogfood::session_config::key_for_revision(&session, "fixture", Some(8));
+    let last = crate::application::session_config::key_for_revision(&session, "fixture", Some(8));
     assert!(
         !fixture.registry.retains_location(&last).await,
         "retired binding retained its producer"
@@ -648,14 +647,17 @@ fn assert_sent_once(
 /// location stays held by its drain.
 async fn replace_revisions(
     fixture: &Fixture,
-    custody: &mut crate::dogfood::session_capability_store::SessionCapabilityStore<()>,
+    custody: &mut crate::session_capability_store::SessionCapabilityStore<()>,
     session: &grapt_types::SessionId,
     declared: &BTreeMap<String, Declaration>,
 ) -> TestResult {
     for revision in 1..=8 {
         custody.put(session.clone(), "private-fixture-binding")?;
-        let key =
-            crate::dogfood::session_config::key_for_revision(session, "fixture", Some(revision));
+        let key = crate::application::session_config::key_for_revision(
+            session,
+            "fixture",
+            Some(revision),
+        );
         let producer = custody
             .producer_bindings
             .get(session)
@@ -701,7 +703,7 @@ async fn assert_held_location_outlives_capacity(fixture: &Fixture) -> TestResult
 /// refresh carrying the superseded binding arrive last.
 async fn rebind_then_refresh_stale(
     fixture: &Fixture,
-    custody: &mut crate::dogfood::session_capability_store::SessionCapabilityStore<()>,
+    custody: &mut crate::session_capability_store::SessionCapabilityStore<()>,
     session: &grapt_types::SessionId,
     declared: &BTreeMap<String, Declaration>,
 ) -> TestResult {

@@ -210,7 +210,7 @@ async fn peer(
 
 struct Fixture {
     packet: packet::tests::Fixture,
-    inbox: crate::dogfood::test_gateway::TestGateway,
+    inbox: crate::application::test_gateway::TestGateway,
     custody: Arc<Mutex<SessionCapabilities>>,
     registry: Arc<McpRegistry>,
     session: SessionId,
@@ -250,7 +250,7 @@ impl Fixture {
         Ok(Self {
             packet,
             session,
-            inbox: crate::dogfood::test_gateway::TestGateway::start(store)?,
+            inbox: crate::application::test_gateway::TestGateway::start(store)?,
             custody: Arc::new(Mutex::new(custody)),
             registry: Arc::new(crate::mcp::registry(Arc::new(grapt_store::SystemClock))?),
             calls: Arc::new(Mutex::new(Vec::new())),

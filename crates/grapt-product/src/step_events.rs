@@ -49,15 +49,15 @@ pub(crate) fn opening<S: grapt_session::inbox::ExposedStore>(
         return Err("assistant opening names another Step".into());
     }
     let event = DogfoodEvent::StepStarted(DurableEvent::new(
-        crate::dogfood::decode(serde_json::json!(id))?,
+        crate::application::decode(serde_json::json!(id))?,
         FiniteF64::try_new(created as f64)?,
         DurableEventRef::new(
             AggregateIdDto::try_new(session.as_str())?,
             (seq as u64).into(),
         ),
         StepStartedData::new(
-            crate::dogfood::decode(serde_json::json!(session.as_str()))?,
-            crate::dogfood::decode(serde_json::json!(fact.message().as_str()))?,
+            crate::application::decode(serde_json::json!(session.as_str()))?,
+            crate::application::decode(serde_json::json!(fact.message().as_str()))?,
             agent,
             model,
         ),

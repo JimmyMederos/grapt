@@ -1,5 +1,5 @@
 //! Pending Session and global forms at a resolved location.
-use crate::dogfood::{
+use crate::application::{
     support::{decode, invalid},
     ServerApplication,
 };
@@ -18,7 +18,7 @@ pub(crate) fn list(
             .await
             .map_err(invalid)?;
         let selected = grapt_types::LocationRef::new(&location.directory, None).map_err(invalid)?;
-        let data = crate::dogfood::read_projection::on_inbox_writer(
+        let data = crate::application::read_projection::on_inbox_writer(
             &application.control_gateway(),
             move |inbox| forms_at(inbox.store(), &selected),
         )

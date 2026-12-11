@@ -6,7 +6,7 @@ use grapt_store::EventStore;
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use crate::dogfood::ServerApplication;
+use crate::application::ServerApplication;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -88,11 +88,11 @@ async fn inline_images_cross_authenticated_ingress_without_widening_ordinary_req
     let root =
         Root(std::env::temp_dir().join(format!("grapt-image-ingress-{}", std::process::id())));
     std::fs::create_dir(&root.0)?;
-    let (application, _driver) = crate::dogfood::test_provider::open(
+    let (application, _driver) = crate::application::test_provider::open(
         &root.0,
         EventStore::open_in_memory()?,
         &crate::production::tests::projection_target()?,
-        crate::dogfood::event_hub()?,
+        crate::application::event_hub()?,
         crate::plugin_runtime::PluginRuntime::empty(),
     )?;
     let seed = grapt_session::SessionSeed::new(

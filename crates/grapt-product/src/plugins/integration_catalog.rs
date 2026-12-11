@@ -5,11 +5,9 @@ use grapt_api::wire::{InvalidRequestErrorDto, ProjectCurrentLocationQueryDto};
 use grapt_connections::store::{Connections, Store};
 use serde_json::{json, Value};
 
-use crate::dogfood::{
-    provider_catalog::CatalogProjection,
-    wire_dto::{decode, invalid},
-};
+use crate::application::provider_catalog::CatalogProjection;
 use crate::locations;
+use crate::wire_dto::{decode, invalid};
 
 pub(crate) async fn response(
     catalog: &CatalogProjection,

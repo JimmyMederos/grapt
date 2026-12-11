@@ -832,7 +832,7 @@ def scope_of(site):
         return 'process-shared'
     if 'shared_inbox' in (site.get('function') or ''):
         return 'shared-hub'
-    if (site['file'] == 'crates/grapt-product/src/dogfood/mod.rs'
+    if (site['file'] == 'crates/grapt-product/src/application/mod.rs'
             and site['function'] == 'lock_inbox'):
         return 'shared-hub'
     return 'single-scope'
@@ -1417,7 +1417,7 @@ def finish_site(site, tree, lines, idx, f, tfiles):
     site['reason'] = reason
     site['note'] = ('Named in the design as the shared-inbox swallow; it is removed '
                     'in a later phase.'
-                    if (f == 'crates/grapt-product/src/dogfood/mod.rs'
+                    if (f == 'crates/grapt-product/src/application/mod.rs'
                         and site['function'] == 'lock_inbox') else '')
 
 

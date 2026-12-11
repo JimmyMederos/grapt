@@ -7,7 +7,11 @@ fn dogfood_routes_preserve_health_and_distinct_session_methods() {
         Err(error) => panic!("route bound failed: {error}"),
     };
     let mut builder = ApiRouterBuilder::new(max);
-    if let Err(error) = register_dogfood_routes(&mut builder, never_application()) {
+    if let Err(error) = register_selected(
+        &mut builder,
+        never_application(),
+        Endpoint::ALL.iter().copied(),
+    ) {
         panic!("Dogfood routes failed: {error}");
     }
     let routes = builder.seal().route_set();

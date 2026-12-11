@@ -211,7 +211,7 @@ class ExactInventoryTest(unittest.TestCase):
             [
                 "cargo", "test", "-p", "grapt-product",
                 "--features", "loopback-provider-testkit",
-                "--test", "dogfood_headless",
+                "--test", "headless",
                 "live_headless_wire_failure_and_resurrection_witnesses",
                 "--no-fail-fast",
             ],
@@ -267,7 +267,7 @@ class ExactInventoryTest(unittest.TestCase):
             [
                 "cargo", "test", "-p", "grapt-product",
                 "--features", "loopback-provider-testkit",
-                "--test", "dogfood_headless",
+                "--test", "headless",
                 "provider_request_reader_bounds_header_body_and_aggregate_without_coercing_length",
                 "--no-fail-fast",
             ],
@@ -277,7 +277,7 @@ class ExactInventoryTest(unittest.TestCase):
             [
                 "cargo", "test", "-p", "grapt-product",
                 "--features", "loopback-provider-testkit",
-                "--test", "dogfood_headless",
+                "--test", "headless",
                 "live_headless_wire_failure_and_resurrection_witnesses",
                 "--no-fail-fast",
             ],

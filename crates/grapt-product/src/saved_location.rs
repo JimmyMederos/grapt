@@ -3,7 +3,7 @@ use std::path::Path;
 
 use grapt_api::wire::ProjectCurrentLocationQueryDto;
 
-use crate::dogfood::{projects, ServerApplication};
+use crate::application::{projects, ServerApplication};
 use crate::locations::{self, ResolvedLocation, MAX_PATH_BYTES};
 
 pub(crate) async fn resolve_for(

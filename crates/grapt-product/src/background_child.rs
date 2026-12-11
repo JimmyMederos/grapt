@@ -1,6 +1,7 @@
 //! Background terminals belong to the existing service-owned prompt future.
 
-use crate::dogfood::{backend_result::ExecutionFailure, ServerApplication};
+use crate::application::ServerApplication;
+use crate::backend_result::ExecutionFailure;
 use crate::subagent;
 use grapt_session::subagent::{
     service as subagent_service, OperationStatus, SubagentCancelReason, SubagentMode,

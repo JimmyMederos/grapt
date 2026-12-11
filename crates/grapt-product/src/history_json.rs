@@ -2,13 +2,13 @@ use grapt_session::AssistantMessage;
 use grapt_types::SessionId;
 use serde_json::{json, Value};
 
-use crate::continuation;
-use crate::dogfood::{
+use crate::application::{
     application_read::ApplicationRead,
     public_content::{public_content, PUBLIC_CONTENT_BYTES},
-    public_terminal::{public_terminal, terminal_fragments},
     ServerApplication,
 };
+use crate::continuation;
+use crate::public_terminal::{public_terminal, terminal_fragments};
 use crate::tools;
 use crate::usage;
 
@@ -80,7 +80,7 @@ impl ApplicationRead<'_, '_> {
                     |_| json!({"status":"unavailable", "reason":"usage-unavailable"}),
                 ),
             );
-        let request_metadata = crate::dogfood::metadata_bound::bounded(request_metadata);
+        let request_metadata = crate::application::metadata_bound::bounded(request_metadata);
         let request_metadata = format!(",\"metadata\":{request_metadata}");
         let content = self.render_assistant_content(session, message, projections)?;
         let (finish, error) = public_terminal(&message.terminal);
@@ -361,7 +361,7 @@ fn public_metadata(
         metadata["toolCalls"] =
             serde_json::to_value(progress.calls()).map_err(|error| error.to_string())?;
     }
-    let metadata = crate::dogfood::metadata_bound::bounded(metadata);
+    let metadata = crate::application::metadata_bound::bounded(metadata);
     serde_json::to_string(&metadata).map_err(|error| error.to_string())
 }
 
@@ -588,7 +588,7 @@ mod metadata_bound_tests {
         let state: Value = serde_json::from_str(&state).map_err(|error| error.to_string())?;
         assert!(state["metadata"].get("files").is_none());
         assert_eq!(
-            state["metadata"][crate::dogfood::metadata_bound::DROPPED]["omitted"][0],
+            state["metadata"][crate::application::metadata_bound::DROPPED]["omitted"][0],
             "files"
         );
         assert_eq!(state["metadata"]["durableCapture"], "complete");
@@ -635,7 +635,7 @@ mod metadata_bound_tests {
         let state: Value = serde_json::from_str(&state).map_err(|error| error.to_string())?;
         assert!(state["metadata"].get("toolCalls").is_none());
         assert_eq!(
-            state["metadata"][crate::dogfood::metadata_bound::DROPPED]["omitted"][0],
+            state["metadata"][crate::application::metadata_bound::DROPPED]["omitted"][0],
             "toolCalls"
         );
         assert_eq!(state["status"], "completed");
@@ -671,7 +671,7 @@ mod metadata_bound_tests {
         serde_json::from_str::<grapt_api::wire::SessionMessageToolStateCompletedDto>(&state)
             .map_err(|error| format!("reader refused the bounded tool state: {error}"))?;
         let state: Value = serde_json::from_str(&state).map_err(|error| error.to_string())?;
-        let marker = &state["metadata"][crate::dogfood::metadata_bound::DROPPED];
+        let marker = &state["metadata"][crate::application::metadata_bound::DROPPED];
         assert!(marker["reason"].is_string(), "the marker says why");
         assert_eq!(marker["omitted"], json!([]));
         assert_eq!(state["status"], "completed");

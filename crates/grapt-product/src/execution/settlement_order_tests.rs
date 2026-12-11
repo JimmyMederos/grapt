@@ -15,12 +15,12 @@ use tokio::sync::watch;
 
 fn test_hub_and_active() -> Result<
     (
-        Arc<crate::dogfood::DogfoodEventHub>,
+        Arc<crate::application::DogfoodEventHub>,
         Arc<LiveActiveExecutions>,
     ),
     String,
 > {
-    let hub = crate::dogfood::event_hub()?;
+    let hub = crate::application::event_hub()?;
     let ids = Arc::new(OsRandomIds::seed().map_err(|error| error.to_string())?);
     let clock = Arc::new(SystemClock);
     let emitter = Arc::new(SessionStatusEmitter::new(ids, clock, Arc::clone(&hub)));

@@ -46,8 +46,8 @@ use grapt_types::{
 };
 use serde_json::Value;
 
-use crate::dogfood::support::decode;
-use crate::dogfood::{read_projection, ServerApplication};
+use crate::application::support::decode;
+use crate::application::{read_projection, ServerApplication};
 
 #[cfg(test)]
 #[path = "capture_agent_mail_tests.rs"]
@@ -148,7 +148,7 @@ fn map_event(
     let dogfood = match kind {
         "session.input.admitted.1" => Some(DogfoodEvent::InputAdmitted(
             envelope.wrap(
-                crate::dogfood::input_events::admitted_data(event.data)
+                crate::application::input_events::admitted_data(event.data)
                     .map_err(|detail| corrupt_row(&event.id, detail))?,
             ),
         )),

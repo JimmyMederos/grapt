@@ -516,7 +516,7 @@ async fn reconcile_settles_only_orphans_once_and_never_replaces_a_terminal() -> 
     fixture.on_writer(move |inbox| -> Result<(), String> {
         assert_eq!(
             require_resolved_effects(inbox.store(), &session),
-            Err(crate::dogfood::orphaned_effects::ORPHANED_REFUSAL.to_owned())
+            Err(crate::application::orphaned_effects::ORPHANED_REFUSAL.to_owned())
         );
         for _ in 0..2 {
             let orphans = orphaned_nested(inbox.store(), &session)?;

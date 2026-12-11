@@ -34,7 +34,7 @@ class HostedCases(unittest.TestCase):
             for target, change, with_cli, expected in [
                 ("integration", False, False, 0), ("integration", True, False, 1),
                 ("product_root", False, False, 1), ("product_root", False, True, 0),
-                ("dogfood_headless", False, False, 0), ("integration", "missing", False, 1),
+                ("headless", False, False, 0), ("integration", "missing", False, 1),
             ]:
                 with self.subTest(target=target, change=change, with_cli=with_cli):
                     marker.unlink(missing_ok=True)
@@ -45,7 +45,7 @@ class HostedCases(unittest.TestCase):
                     if with_cli:
                         companions.update(cli=str(cli), cli_sha256=module.hosted_manifest.file_digest(cli))
                     variant = dict(id="fixture", package="grapt-product", kind="test", target=target)
-                    if target == "dogfood_headless":
+                    if target == "headless":
                         variant["companions"] = ["product"]
                     if change == "missing":
                         server.unlink()

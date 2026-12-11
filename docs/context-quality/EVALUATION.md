@@ -20,7 +20,7 @@ must not repeat).
 
 ### Deterministic result (loopback, scripted model)
 
-`crates/grapt-product/tests/dogfood_headless/context_quality.rs`
+`crates/grapt-product/tests/headless/context_quality.rs`
 `cq_repository_task_keeps_user_words_and_effects_across_compactions_and_restart`
 runs the task through the ordinary product path. The script plays the model, so the
 result shows what the harness delivers to the model, not model quality:

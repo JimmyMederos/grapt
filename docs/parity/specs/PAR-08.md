@@ -122,7 +122,7 @@ extend the named test instead of adding duplicate variants or frame snapshots.
    cannot be treated as completed. No automatic replay occurs.
 
 The dependency's existing
-`crates/grapt-product/tests/dogfood_headless/user_shell.rs` cases must remain:
+`crates/grapt-product/tests/headless/user_shell.rs` cases must remain:
 `user_shell_uses_session_cwd_and_keeps_durable_receipts_without_provider_calls`
 asserts Session cwd/output/stderr/exit status, bounded large output, malformed
 input/deny refusal, no denied file creation, duplicate refusal across restart,

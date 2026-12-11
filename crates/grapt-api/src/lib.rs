@@ -79,8 +79,8 @@ pub use product_health::{
 };
 pub use wire::{
     decode_page, decode_request, encode_page, register_capture_event_route,
-    register_dogfood_event_route, register_dogfood_routes, register_ephemeral_dogfood_routes,
-    ApplicationFuture, ApplicationPort, ApplicationRequest, ApplicationUnavailable, ApprovalWatch,
+    register_dogfood_event_route, register_ephemeral_dogfood_routes, ApplicationFuture,
+    ApplicationPort, ApplicationRequest, ApplicationUnavailable, ApprovalWatch,
     CaptureApplicationPort, CapturePage, CapturePageError, CapturePageRow, CaptureStreamTerminal,
     CatalogApplicationError, DogfoodEvent, DogfoodEventHub, DogfoodEventSubscription,
     DogfoodRouteRegistrationError, DtoCodecError, InterruptRequestDto, MessageListQueryDto,

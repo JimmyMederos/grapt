@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 pub(super) use crate::catalog_origin::source_origin;
-use crate::dogfood::legacy_names;
+use crate::legacy_names;
 
 use grapt_config::{
     ConfigBounds, ConfigSourcePath, ConfigValue, MaxAncestorDepth, MaxDocumentBytes,

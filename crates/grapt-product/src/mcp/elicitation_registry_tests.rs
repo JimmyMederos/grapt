@@ -66,7 +66,7 @@ async fn server(stream: tokio::io::DuplexStream) -> Result<Option<Value>, String
 }
 
 struct CallFixture {
-    inbox: crate::dogfood::test_gateway::TestGateway,
+    inbox: crate::application::test_gateway::TestGateway,
     _ui: (grapt_api::RunningApiHost, tokio::net::TcpStream),
     registry: Arc<mcp::McpRegistry>,
     server: tokio::task::JoinHandle<Result<Option<Value>, String>>,
@@ -80,15 +80,16 @@ async fn start_call(
     call_timeout: Duration,
 ) -> Result<CallFixture, Box<dyn std::error::Error>> {
     FormService::initialize(&mut store)?;
-    let inbox = crate::dogfood::test_gateway::TestGateway::start(store)?;
+    let inbox = crate::application::test_gateway::TestGateway::start(store)?;
     let producer = FormProducer {
         hooks: None,
         gateway: inbox.gateway(),
         ids: Arc::new(grapt_store::OsRandomIds::seed()?),
         clock: Arc::new(grapt_store::SystemClock),
-        hub: crate::dogfood::event_hub()?,
+        hub: crate::application::event_hub()?,
     };
-    let _ui = crate::dogfood::session_config::tests::ingress::form_approver(&producer.hub).await?;
+    let _ui =
+        crate::application::session_config::tests::ingress::form_approver(&producer.hub).await?;
     let registry = Arc::new(mcp::registry(std::sync::Arc::new(
         grapt_store::SystemClock,
     ))?);
@@ -143,7 +144,7 @@ async fn start_call(
 }
 
 async fn pending_form(
-    inbox: &crate::dogfood::test_gateway::TestGateway,
+    inbox: &crate::application::test_gateway::TestGateway,
 ) -> Result<grapt_store::form::global_catalog::GlobalFormRecord, Box<dyn std::error::Error>> {
     Ok(tokio::time::timeout(Duration::from_secs(1), async {
         loop {
@@ -245,7 +246,7 @@ async fn registry_call_consumes_the_form_reply_once_and_retirement_cannot_resume
 #[tokio::test]
 async fn committed_elicitation_answer_reaches_the_caller_while_all_readers_are_held() -> TestResult
 {
-    use crate::dogfood::test_readers::HeldReaders;
+    use crate::application::test_readers::HeldReaders;
     use grapt_store::read_pool::READ_WAIT;
 
     let root = tempfile::tempdir()?;

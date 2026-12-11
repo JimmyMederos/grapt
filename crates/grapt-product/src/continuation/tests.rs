@@ -381,13 +381,13 @@ impl Fixture {
 /// A fixture over another owner's writer, such as an application's, holds
 /// only its handle.
 struct FixtureGateway {
-    _owner: Option<crate::dogfood::test_gateway::TestGateway>,
+    _owner: Option<crate::application::test_gateway::TestGateway>,
     gateway: InboxGateway,
 }
 
 impl FixtureGateway {
     fn start(store: EventStore) -> Result<Self, String> {
-        let owner = crate::dogfood::test_gateway::TestGateway::start(store)?;
+        let owner = crate::application::test_gateway::TestGateway::start(store)?;
         let gateway = owner.gateway();
         Ok(Self {
             _owner: Some(owner),

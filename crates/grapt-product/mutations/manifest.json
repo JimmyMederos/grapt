@@ -276,7 +276,7 @@
       "features": [
         "loopback-provider-testkit"
       ],
-      "test_target": "dogfood_headless",
+      "test_target": "headless",
       "test": "headless_real_process_closes_every_journey_law",
       "file": "crates/grapt-product/src/compose.rs",
       "old": "    let module_count = if dogfood.is_some() {\n        1 + DOGFOOD_NON_SSE_ROUTE_COUNT + 1\n    } else {\n        1\n    };",
@@ -299,7 +299,7 @@
       "features": [
         "loopback-provider-testkit"
       ],
-      "test_target": "dogfood_headless",
+      "test_target": "headless",
       "test": "headless_real_process_closes_every_journey_law",
       "file": "crates/grapt-product/src/dogfood/application_port.rs",
       "old": "            .get(\"id\")\n            .and_then(Value::as_str)",
@@ -312,7 +312,7 @@
       "features": [
         "loopback-provider-testkit"
       ],
-      "test_target": "dogfood_headless",
+      "test_target": "headless",
       "test": "headless_real_process_closes_every_journey_law",
       "file": "crates/grapt-product/src/dogfood/support.rs",
       "old": "    for field in [\"files\", \"agents\"] {",
@@ -325,7 +325,7 @@
       "features": [
         "loopback-provider-testkit"
       ],
-      "test_target": "dogfood_headless",
+      "test_target": "headless",
       "test": "headless_real_process_closes_every_journey_law",
       "file": "crates/grapt-product/src/history_json.rs",
       "old": "            .map(|committed| committed.created_ms)",
@@ -348,7 +348,7 @@
       "features": [
         "loopback-provider-testkit"
       ],
-      "test_target": "dogfood_headless",
+      "test_target": "headless",
       "test": "headless_real_process_closes_every_journey_law",
       "file": "crates/grapt-product/src/usage.rs",
       "old": "        output: usage.output().map(|field| field.count().value()),",
@@ -424,7 +424,7 @@
       "features": [
         "loopback-provider-testkit"
       ],
-      "test_target": "dogfood_headless",
+      "test_target": "headless",
       "test": "live_headless_wire_failure_and_resurrection_witnesses",
       "file": "crates/grapt-platform/src/credential.rs",
       "old": "            Secret::new(material),",
@@ -437,7 +437,7 @@
       "features": [
         "loopback-provider-testkit"
       ],
-      "test_target": "dogfood_headless",
+      "test_target": "headless",
       "test": "live_headless_wire_failure_and_resurrection_witnesses",
       "file": "crates/grapt-product/src/execution/helpers.rs",
       "old": "        .map(|input| input.text)",
@@ -450,7 +450,7 @@
       "features": [
         "loopback-provider-testkit"
       ],
-      "test_target": "dogfood_headless",
+      "test_target": "headless",
       "test": "live_headless_wire_failure_and_resurrection_witnesses",
       "file": "crates/grapt-product/src/execution/observations.rs",
       "old": "if self.hub.publish(&event).is_err() {",
@@ -502,7 +502,7 @@
       "features": [
         "loopback-provider-testkit"
       ],
-      "test_target": "dogfood_headless",
+      "test_target": "headless",
       "test": "output_advisory::committed_output_bounds_and_two_session_publication_are_advisory",
       "file": "crates/grapt-product/src/execution.rs",
       "old": "        let observed = if result.is_err() {",
@@ -516,7 +516,7 @@
         "loopback-provider-testkit"
       ],
       "test_target": "lib",
-      "test": "dogfood::committed_projection_tests::publication_refusal_custody_is_per_session",
+      "test": "application::committed_projection_tests::publication_refusal_custody_is_per_session",
       "file": "crates/grapt-product/src/execution.rs",
       "old": "            Ok(mut guard) => guard.remove(session),",
       "new": "            Ok(mut guard) => {\n                let first = guard.keys().next().cloned();\n                first.and_then(|held| guard.remove(&held))\n            },",
@@ -528,7 +528,7 @@
       "features": [
         "loopback-provider-testkit"
       ],
-      "test_target": "dogfood_headless",
+      "test_target": "headless",
       "test": "output_advisory::committed_output_bounds_and_two_session_publication_are_advisory",
       "file": "crates/grapt-product/src/dogfood/application_port.rs",
       "old": "        if !should_execute {\n            return ready(response);\n        }\n        if !self.executor.is_production() {",
@@ -542,7 +542,7 @@
         "loopback-provider-testkit"
       ],
       "test_target": "lib",
-      "test": "dogfood::committed_projection_tests::terminal_projection_stays_bound_to_n_when_input_n_plus_one_admits_before_serialization",
+      "test": "application::committed_projection_tests::terminal_projection_stays_bound_to_n_when_input_n_plus_one_admits_before_serialization",
       "file": "crates/grapt-session/src/history/fold/stored.rs",
       "old": "    Ok(history)\n",
       "new": "    // MUTATED: substitute the newest aggregate row for the typed terminal.\n    if let Some(position) = history.terminal_positions.values_mut().max_by_key(|held| held.seq) {\n        position.seq = rows.iter().filter_map(|(_, seq, _, _, _)| u64::try_from(*seq).ok()).max().unwrap_or(position.seq);\n    }\n    Ok(history)\n",
@@ -599,9 +599,9 @@
       "features": [
         "loopback-provider-testkit"
       ],
-      "test_target": "dogfood_headless",
+      "test_target": "headless",
       "test": "provider_request_reader_bounds_header_body_and_aggregate_without_coercing_length",
-      "file": "crates/grapt-product/tests/dogfood_headless.rs",
+      "file": "crates/grapt-product/tests/headless.rs",
       "old": "fn read_bounded_provider_request<R: Read>(\n    stream: &mut R,\n) -> Result<(String, String), ProviderRequestReadError> {\n    let mut bytes = Vec::with_capacity(4_096);\n    let mut chunk = [0u8; 4_096];\n    let mut body_end = None;\n    loop {\n        if let Some(end) = body_end {\n            if bytes.len() >= end {\n                let split = bytes\n                    .windows(4)\n                    .position(|window| window == b\"\\r\\n\\r\\n\")\n                    .ok_or(ProviderRequestReadError::EndedBeforeBody)?;\n                let body_start = split\n                    .checked_add(4)\n                    .ok_or(ProviderRequestReadError::AggregateLengthOverflow)?;\n                return Ok((\n                    String::from_utf8_lossy(&bytes[..split]).into_owned(),\n                    String::from_utf8_lossy(&bytes[body_start..end]).into_owned(),\n                ));\n            }\n        }\n\n        let allowance = body_end\n            .map(|end| end.saturating_sub(bytes.len()))\n            .unwrap_or(chunk.len())\n            .min(chunk.len());\n        if allowance == 0 {\n            return Err(ProviderRequestReadError::EndedBeforeBody);\n        }\n        let count = stream\n            .read(&mut chunk[..allowance])\n            .map_err(|error| ProviderRequestReadError::Read(error.to_string()))?;\n        if count == 0 {\n            return Err(ProviderRequestReadError::EndedBeforeBody);\n        }\n        let next = bytes\n            .len()\n            .checked_add(count)\n            .ok_or(ProviderRequestReadError::AggregateLengthOverflow)?;\n        if next > PROVIDER_REQUEST_BYTES {\n            return Err(ProviderRequestReadError::HeaderTooLarge);\n        }\n        bytes.extend_from_slice(&chunk[..count]);\n        if body_end.is_some() {\n            continue;\n        }\n        let Some(split) = bytes.windows(4).position(|window| window == b\"\\r\\n\\r\\n\") else {\n            if bytes.len() == PROVIDER_REQUEST_BYTES {\n                return Err(ProviderRequestReadError::HeaderTooLarge);\n            }\n            continue;\n        };\n        let head = String::from_utf8_lossy(&bytes[..split]).into_owned();\n        let raw_length = head.lines().find_map(|line| {\n            line.split_once(':').and_then(|(name, value)| {\n                name.trim()\n                    .eq_ignore_ascii_case(\"content-length\")\n                    .then(|| value.trim().to_owned())\n            })\n        });\n        let raw_length = raw_length.ok_or(ProviderRequestReadError::MissingContentLength)?;\n        let length = raw_length.parse::<usize>().map_err(|_| {\n            ProviderRequestReadError::InvalidContentLength {\n                value: raw_length.clone(),\n            }\n        })?;\n        if length > PROVIDER_REQUEST_BYTES {\n            return Err(ProviderRequestReadError::BodyTooLarge { declared: length });\n        }\n        let body_start = split\n            .checked_add(4)\n            .ok_or(ProviderRequestReadError::AggregateLengthOverflow)?;\n        let declared = body_start\n            .checked_add(length)\n            .ok_or(ProviderRequestReadError::AggregateLengthOverflow)?;\n        if declared > PROVIDER_REQUEST_BYTES {\n            return Err(ProviderRequestReadError::AggregateTooLarge { declared });\n        }\n        body_end = Some(declared);\n    }\n}",
       "new": "fn read_bounded_provider_request<R: Read>(\n    stream: &mut R,\n) -> Result<(String, String), ProviderRequestReadError> {\n    let mut bytes = Vec::new();\n    let mut chunk = [0u8; 4_096];\n    loop {\n        let count = stream\n            .read(&mut chunk)\n            .map_err(|error| ProviderRequestReadError::Read(error.to_string()))?;\n        if count == 0 {\n            break;\n        }\n        bytes.extend_from_slice(&chunk[..count]);\n        let Some(split) = bytes.windows(4).position(|window| window == b\"\\r\\n\\r\\n\") else {\n            continue;\n        };\n        let head = String::from_utf8_lossy(&bytes[..split]).into_owned();\n        let length = head\n            .lines()\n            .find_map(|line| {\n                line.to_ascii_lowercase()\n                    .strip_prefix(\"content-length: \")\n                    .and_then(|raw| raw.parse::<usize>().ok())\n            })\n            .unwrap_or(0);\n        if bytes.len() >= split + 4 + length {\n            return Ok((\n                head,\n                String::from_utf8_lossy(&bytes[split + 4..split + 4 + length]).into_owned(),\n            ));\n        }\n    }\n    Err(ProviderRequestReadError::EndedBeforeBody)\n}",
       "red": "provider request header exceeded the 65,536-byte bound"
@@ -612,7 +612,7 @@
       "features": [
         "loopback-provider-testkit"
       ],
-      "test_target": "dogfood_headless",
+      "test_target": "headless",
       "test": "live_headless_wire_failure_and_resurrection_witnesses",
       "file": "crates/grapt-product/src/execution/observations.rs",
       "old": "let durable = durable_ref(&observation.session, observation.position.seq)?;",
@@ -1273,7 +1273,7 @@
       "features": [
         "loopback-provider-testkit"
       ],
-      "test_target": "dogfood_headless",
+      "test_target": "headless",
       "test": "interrupt_cancels_pending_tool_permission_and_restart_cannot_resurrect_it",
       "file": "crates/grapt-product/src/tools.rs",
       "old": "        if self.armed {",
@@ -1308,7 +1308,7 @@
       "features": [
         "loopback-provider-testkit"
       ],
-      "test_target": "dogfood_headless",
+      "test_target": "headless",
       "test": "coding_chain_continues_past_two_tools_to_a_final_answer",
       "file": "crates/grapt-product/src/execution.rs",
       "old": "fn coding_step_allowance() -> Option<grapt_runtime::StepAllowance> {\n    None\n}",
@@ -1322,7 +1322,7 @@
       "features": [
         "loopback-provider-testkit"
       ],
-      "test_target": "dogfood_headless",
+      "test_target": "headless",
       "test": "live_headless_wire_failure_and_resurrection_witnesses",
       "file": "crates/grapt-product/src/execution/observations.rs",
       "old": "self.hub.reconcile();",
@@ -1357,7 +1357,7 @@
       "features": [
         "loopback-provider-testkit"
       ],
-      "test_target": "dogfood_headless",
+      "test_target": "headless",
       "test": "live_headless_wire_failure_and_resurrection_witnesses",
       "file": "crates/grapt-product/src/history_json.rs",
       "old": "                    .map(|at| at.as_millis())",

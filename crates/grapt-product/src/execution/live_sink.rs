@@ -196,7 +196,7 @@ impl LiveSink {
         // Refuse the entire oversize public frame. The committed capture keeps
         // its own truthful disposition; invalidation forces a fresh hydration.
         if text.len()
-            > crate::dogfood::PUBLIC_CONTENT_BYTES.saturating_sub(self.blocks[index].text.len())
+            > crate::application::PUBLIC_CONTENT_BYTES.saturating_sub(self.blocks[index].text.len())
         {
             return Err(ExecutionRefusal::Run(format!(
                 "{BOUND_REFUSAL}; hydration required"
@@ -440,7 +440,7 @@ impl CommittedFactSink for LiveSink {
                 if let Some(variant) = selection.variant() {
                     value["variant"] = serde_json::json!(variant.as_str());
                 }
-                match crate::dogfood::decode(value) {
+                match crate::application::decode(value) {
                     Ok(model) => model,
                     Err(error) => {
                         self.publication_refusal(ExecutionRefusal::Compose(error));

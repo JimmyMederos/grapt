@@ -267,7 +267,7 @@ fn drop_metadata_member(object: &mut serde_json::Map<String, Value>) -> usize {
         return 0;
     }
     *metadata = serde_json::json!({
-        crate::dogfood::metadata_bound::DROPPED: {
+        crate::application::metadata_bound::DROPPED: {
             "reason": "row exceeded the reader's metadata bound",
         },
     });

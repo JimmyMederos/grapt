@@ -111,7 +111,7 @@ where
     F: FnOnce(&mut LentInbox<'_>) -> Result<R, RequestError> + Send + 'static,
     R: Send + 'static,
 {
-    crate::dogfood::read_projection::blocking(|| gateway.exclusive_blocking(work))?
+    crate::application::read_projection::blocking(|| gateway.exclusive_blocking(work))?
 }
 
 impl FormProducer {

@@ -60,6 +60,10 @@
     "crates/grapt-permission/src/command_safety/lexer.rs": {
       "inline fn double_quoted": 1
     },
+    "crates/grapt-product/src/application/selection.rs": {
+      "inline const FIXTURE_AGENT_IDS": 2,
+      "inline fn fixture_agents": 2
+    },
     "crates/grapt-product/src/checkpoint_fixture.rs": {
       "inline const MAX_FIXTURE_BYTES": 1,
       "inline const MAX_FIXTURE_CHECKPOINTS": 1,
@@ -83,16 +87,6 @@
       "named fixture": 1
     },
     "crates/grapt-product/src/checkpoint_fixture/git.rs": {
-      "named fixture": 1
-    },
-    "crates/grapt-product/src/dogfood/mod.rs": {
-      "inline mod startup_fixture": 1
-    },
-    "crates/grapt-product/src/dogfood/selection.rs": {
-      "inline const FIXTURE_AGENT_IDS": 2,
-      "inline fn fixture_agents": 2
-    },
-    "crates/grapt-product/src/dogfood/startup_fixture.rs": {
       "named fixture": 1
     },
     "crates/grapt-product/src/fixture_seam.rs": {

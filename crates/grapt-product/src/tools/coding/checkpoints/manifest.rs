@@ -50,7 +50,7 @@ fn checked_path(root: Option<&Path>, relative: &Path) -> Result<PathBuf, FileUnd
             return Err(FileUndoError::PathEscapes);
         };
         if name.to_str().is_none_or(|name| {
-            crate::dogfood::legacy_names::PROJECT_DIRECTORIES
+            crate::legacy_names::PROJECT_DIRECTORIES
                 .iter()
                 .any(|project| name.eq_ignore_ascii_case(project))
                 || matches!(

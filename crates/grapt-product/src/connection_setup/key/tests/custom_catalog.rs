@@ -149,7 +149,7 @@ async fn connect(
         child_attempts: std::num::NonZeroUsize::new(1).ok_or("zero limit")?,
     };
     let (owner, _driver) =
-        ConnectionSetup::administration(root, crate::dogfood::event_hub()?, limits, false);
+        ConnectionSetup::administration(root, crate::application::event_hub()?, limits, false);
     let request: IntegrationKeyConnectRequestDto = serde_json::from_value(json!({
         "key":"fixture-key",
         "custom":{"endpoint":base,"model":MODEL,"context_window":500000}

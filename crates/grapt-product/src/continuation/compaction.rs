@@ -143,9 +143,9 @@ impl ProductCompactor {
         let hub = self.hub.clone();
         let session = self.continuation.session.clone();
         let input = input.clone();
-        if let Err(error) = crate::dogfood::read_projection::blocking(|| {
+        if let Err(error) = crate::application::read_projection::blocking(|| {
             self.continuation.gateway.exclusive_blocking(move |inbox| {
-                crate::dogfood::input_events::publish_promoted(inbox, &hub, &session, &input);
+                crate::application::input_events::publish_promoted(inbox, &hub, &session, &input);
             })
         }) {
             self.hub.invalidate_session_because(
@@ -645,7 +645,7 @@ impl ProductCompactor {
             text,
             hub: self.hub.clone(),
         };
-        crate::dogfood::read_projection::blocking(|| {
+        crate::application::read_projection::blocking(|| {
             self.continuation.gateway.exclusive_blocking(move |inbox| {
                 commit.record(inbox).map_err(CompactionCommitError::from)
             })
@@ -846,7 +846,7 @@ mod settle_tests {
         use std::sync::atomic::{AtomicBool, Ordering};
 
         let fixture =
-            crate::dogfood::test_gateway::TestGateway::start(EventStore::open_in_memory()?)?;
+            crate::application::test_gateway::TestGateway::start(EventStore::open_in_memory()?)?;
         let gateway = fixture.gateway();
         let entered = Arc::new(AtomicBool::new(false));
         let job_entered = Arc::clone(&entered);

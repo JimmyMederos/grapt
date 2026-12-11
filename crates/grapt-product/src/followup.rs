@@ -18,7 +18,7 @@ use serde_json::{json, Value};
 use tokio::sync::watch;
 
 use super::execution_port::ExecutionRequest;
-use crate::dogfood::{input_events, ServerApplication};
+use crate::application::{input_events, ServerApplication};
 use crate::{background_child, subagent, wake_custody};
 
 #[derive(Debug, thiserror::Error)]
@@ -32,13 +32,13 @@ pub(crate) enum FollowupError {
     #[error("{0}")]
     Store(#[from] subagent_service::SubagentError),
     #[error("{0}")]
-    SessionRead(#[from] crate::dogfood::read_projection::WriterSessionRecordError),
+    SessionRead(#[from] crate::application::read_projection::WriterSessionRecordError),
     #[error("{0}")]
     PromptAdmission(#[from] super::prompt_driver::PromptAdmissionError),
     #[error("{0}")]
     Wake(#[from] wake_custody::WakeError),
     #[error("{0}")]
-    Writer(#[from] crate::dogfood::writer_refusal::WriterRefusal),
+    Writer(#[from] crate::writer_refusal::WriterRefusal),
     #[error("{0}")]
     Settlement(#[from] super::execution_types::SpawnSettlementWriteError),
     #[error("{0}")]
@@ -130,7 +130,7 @@ fn on_writer<R: Send + 'static>(
         + 'static,
 ) -> Result<R, FollowupError> {
     let gateway = app.inbox_gateway();
-    crate::dogfood::read_projection::blocking(|| gateway.exclusive_blocking(work))
+    crate::application::read_projection::blocking(|| gateway.exclusive_blocking(work))
         .map_err(FollowupError::Gateway)?
 }
 
@@ -168,7 +168,7 @@ pub(crate) fn queue(
     let generation = app.runtime_generation;
     let queued = {
         let (gateway, message) = (app.inbox_gateway(), Arc::clone(message));
-        crate::dogfood::read_projection::blocking(|| {
+        crate::application::read_projection::blocking(|| {
             gateway.exclusive_blocking(move |inbox| {
                 subagent_service::queue_followup_on(
                     inbox.store_mut(),
@@ -404,7 +404,7 @@ impl OwnedRun {
     fn on_shutdown(
         self,
         cancel: watch::Sender<bool>,
-    ) -> Arc<dyn Fn(crate::dogfood::lifecycle::StopReason) + Send + Sync> {
+    ) -> Arc<dyn Fn(crate::application::lifecycle::StopReason) + Send + Sync> {
         Arc::new(move |reason| {
             let _settled = self
                 .app

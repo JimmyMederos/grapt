@@ -1,4 +1,4 @@
-use crate::dogfood::application_read::ApplicationRead;
+use crate::application::application_read::ApplicationRead;
 use crate::history_coordinates::{Cursor, Direction, Order};
 use base64::engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD};
 use base64::Engine;
@@ -8,7 +8,7 @@ use grapt_api::wire::{
 use grapt_types::{MessageId, SessionId};
 use serde_json::{json, Value};
 
-use crate::dogfood::ServerApplication;
+use crate::application::ServerApplication;
 mod index;
 mod omitted;
 mod page_bytes;
@@ -26,12 +26,9 @@ fn invalid_cursor() -> SessionMessagesApplicationError {
 }
 
 fn cursor_error(message: &str) -> SessionMessagesApplicationError {
-    match crate::dogfood::wire_dto::decode(json!({"_tag":"InvalidCursorError", "message": message}))
-    {
+    match crate::wire_dto::decode(json!({"_tag":"InvalidCursorError", "message": message})) {
         Ok(error) => SessionMessagesApplicationError::InvalidCursor(error),
-        Err(error) => {
-            SessionMessagesApplicationError::Unknown(crate::dogfood::wire_dto::unknown(error))
-        }
+        Err(error) => SessionMessagesApplicationError::Unknown(crate::wire_dto::unknown(error)),
     }
 }
 
@@ -62,12 +59,12 @@ impl PageRefusal {
                 "Cursor does not identify a message in this Session; restart from the first page",
             ),
             Self::RowBytes { id, bound } => {
-                SessionMessagesApplicationError::Unknown(crate::dogfood::wire_dto::unknown(
-                    format!("History row {id} exceeds the {bound}-byte encoded page bound"),
-                ))
+                SessionMessagesApplicationError::Unknown(crate::wire_dto::unknown(format!(
+                    "History row {id} exceeds the {bound}-byte encoded page bound"
+                )))
             }
             Self::Failed(error) => {
-                SessionMessagesApplicationError::Unknown(crate::dogfood::wire_dto::unknown(error))
+                SessionMessagesApplicationError::Unknown(crate::wire_dto::unknown(error))
             }
         }
     }
@@ -78,9 +75,7 @@ impl MessagePage {
         query: MessageListQueryDto,
     ) -> Result<Self, SessionMessagesApplicationError> {
         let input = serde_json::to_value(query).map_err(|error| {
-            SessionMessagesApplicationError::InvalidRequest(crate::dogfood::wire_dto::invalid(
-                error,
-            ))
+            SessionMessagesApplicationError::InvalidRequest(crate::wire_dto::invalid(error))
         })?;
         let limit = match input.get("limit").filter(|value| !value.is_null()) {
             Some(value) => value
@@ -88,11 +83,9 @@ impl MessagePage {
                 .and_then(|raw| raw.parse::<usize>().ok())
                 .filter(|limit| (1..=200).contains(limit))
                 .ok_or_else(|| {
-                    SessionMessagesApplicationError::InvalidRequest(
-                        crate::dogfood::wire_dto::invalid(
-                            "message limit must be an integer from 1 through 200",
-                        ),
-                    )
+                    SessionMessagesApplicationError::InvalidRequest(crate::wire_dto::invalid(
+                        "message limit must be an integer from 1 through 200",
+                    ))
                 })?,
             None => 50,
         };
@@ -429,14 +422,13 @@ fn failure_message(
     if let Some(kind) = grapt_types::money::UsdBudgetFailureKind::from_failure_name(&failure.name) {
         metadata["budgetOutcome"] = json!({"kind": kind.wire_name(), "message": message});
     }
-    let message: grapt_api::wire::SessionMessageSystemDto =
-        crate::dogfood::wire_dto::decode(json!({
-            "type": "system",
-            "id": id,
-            "metadata": metadata,
-            "time": {"created": created},
-            "text": text,
-        }))?;
+    let message: grapt_api::wire::SessionMessageSystemDto = crate::wire_dto::decode(json!({
+        "type": "system",
+        "id": id,
+        "metadata": metadata,
+        "time": {"created": created},
+        "text": text,
+    }))?;
     serde_json::to_string(&message).map_err(|error| error.to_string())
 }
 
@@ -515,7 +507,7 @@ fn shell_message(record: &grapt_session::shell::ShellRecord) -> Result<String, S
         }
     }
     let message: grapt_api::wire::SessionMessageShellDto =
-        crate::dogfood::wire_dto::decode(row).map_err(ShellRowError::Contract)?;
+        crate::wire_dto::decode(row).map_err(ShellRowError::Contract)?;
     Ok(serde_json::to_string(&message)?)
 }
 
@@ -527,15 +519,13 @@ fn shell_message(record: &grapt_session::shell::ShellRecord) -> Result<String, S
 /// system row carrying the durable coordinate, never as the user's or the
 /// model's words, and its metadata marks it as an unreadable item.
 fn unreadable_message_row(id: &str, seq: u64) -> Result<String, String> {
-    let message: grapt_api::wire::SessionMessageSystemDto = crate::dogfood::wire_dto::decode(
-        json!({
-            "type": "system",
-            "id": id,
-            "metadata": {"unreadableMessage": true, "seq": seq},
-            "time": {"created": 0},
-            "text": "This message could not be read from the Session store. The rest of the conversation is intact.",
-        }),
-    )?;
+    let message: grapt_api::wire::SessionMessageSystemDto = crate::wire_dto::decode(json!({
+        "type": "system",
+        "id": id,
+        "metadata": {"unreadableMessage": true, "seq": seq},
+        "time": {"created": 0},
+        "text": "This message could not be read from the Session store. The rest of the conversation is intact.",
+    }))?;
     serde_json::to_string(&message).map_err(|error| error.to_string())
 }
 
@@ -554,9 +544,7 @@ pub(crate) fn messages_get(
         });
     result.map_err(|error| {
         if application.get_record(session).is_err() {
-            SessionMessagesApplicationError::SessionNotFound(crate::dogfood::wire_dto::not_found(
-                session,
-            ))
+            SessionMessagesApplicationError::SessionNotFound(crate::wire_dto::not_found(session))
         } else {
             error.into_application()
         }
@@ -572,38 +560,38 @@ pub(crate) fn message_get(
     grapt_api::wire::SessionMessageApplicationError,
 > {
     use grapt_api::wire::{SessionLookupApplicationError, SessionMessageApplicationError as Error};
-    crate::dogfood::context::require_readable_session(application, session).map_err(|error| {
-        match error {
+    crate::application::context::require_readable_session(application, session).map_err(
+        |error| match error {
             SessionLookupApplicationError::InvalidRequest(error) => Error::InvalidRequest(error),
             SessionLookupApplicationError::SessionNotFound(error) => Error::SessionNotFound(error),
             SessionLookupApplicationError::Unavailable => Error::Unavailable,
-        }
-    })?;
+        },
+    )?;
     match History::from_read(*application)
         .message_json(session, message)
-        .map_err(|error| Error::Unknown(crate::dogfood::wire_dto::unknown(error)))?
+        .map_err(|error| Error::Unknown(crate::wire_dto::unknown(error)))?
     {
         Some(raw) => {
             let value: grapt_api::wire::SessionMessageResponseDto = serde_json::from_str(&raw)
-                .map_err(|error| Error::Unknown(crate::dogfood::wire_dto::unknown(error)))?;
+                .map_err(|error| Error::Unknown(crate::wire_dto::unknown(error)))?;
             let limits = grapt_api::wire::WireLimits::production()
-                .map_err(|error| Error::Unknown(crate::dogfood::wire_dto::unknown(error)))?;
+                .map_err(|error| Error::Unknown(crate::wire_dto::unknown(error)))?;
             match grapt_api::wire::encode_page(&value, limits) {
                 Ok(_) => Ok(value),
                 Err(grapt_api::wire::DtoCodecError::PageBytes) => {
-                    Err(Error::Unknown(crate::dogfood::wire_dto::unknown(format!(
+                    Err(Error::Unknown(crate::wire_dto::unknown(format!(
                         "History row {message} exceeds the {}-byte encoded page bound",
                         limits.receipt().page_bytes
                     ))))
                 }
-                Err(error) => Err(Error::Unknown(crate::dogfood::wire_dto::unknown(error))),
+                Err(error) => Err(Error::Unknown(crate::wire_dto::unknown(error))),
             }
         }
         None => {
-            let error = crate::dogfood::wire_dto::decode(json!({
+            let error = crate::wire_dto::decode(json!({
                 "_tag":"MessageNotFoundError", "sessionID":session.as_str(),
                 "messageID":message.as_str(), "message":format!("Message not found: {}",message.as_str()),
-            })).map_err(|error| Error::Unknown(crate::dogfood::wire_dto::unknown(error)))?;
+            })).map_err(|error| Error::Unknown(crate::wire_dto::unknown(error)))?;
             Err(Error::MessageNotFound(error))
         }
     }
@@ -783,7 +771,7 @@ impl<'a, 's> History<'a, 's> {
             grapt_session::inbox::PromotedInputKind::Synthetic => {
                 let metadata = promoted
                     .metadata
-                    .map(crate::dogfood::input_metadata::public_metadata)
+                    .map(crate::application::input_metadata::public_metadata)
                     .map(|value| serde_json::to_string(&value))
                     .transpose()
                     .map_err(|error| error.to_string())?
@@ -921,7 +909,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let page = |input| -> Result<Value, String> {
-            let query = crate::dogfood::wire_dto::decode(input)?;
+            let query = crate::wire_dto::decode(input)?;
             let page = MessagePage::parse(query).map_err(|error| format!("{error:?}"))?;
             let raw = page
                 .project(rows(), |rows| rows.iter().map(ready).collect())

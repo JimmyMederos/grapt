@@ -1,5 +1,5 @@
 use super::*;
-use crate::dogfood::test_gateway::TestGateway;
+use crate::application::test_gateway::TestGateway;
 use grapt_store::{AggregateId, EventStore};
 use grapt_types::{IdToken, Timestamp};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -218,7 +218,7 @@ fn scc_session_context_renders_strings_and_excludes_the_superseded_identity_pack
     assert!(rendered.contains("Session context writing:\nUse concise reports."));
     assert!(rendered.contains("Keep the coding task moving"));
     assert!(!rendered.contains("SCC_OLD_PACKET"));
-    assert!(rendered.contains(crate::dogfood::stateengine_resume::BOUND_RESUME_GUIDANCE));
+    assert!(rendered.contains(crate::application::stateengine_resume::BOUND_RESUME_GUIDANCE));
     Ok(())
 }
 

@@ -460,8 +460,8 @@ async fn pc_public_hydration_never_reads_or_displays_private_replay_artifacts() 
     let store =
         EventStore::open(&fixture.database, "pc-public").map_err(|error| error.to_string())?;
     let target = crate::production::tests::projection_target()?;
-    let hub = crate::dogfood::event_hub()?;
-    let (app, _driver) = crate::dogfood::test_provider::open(
+    let hub = crate::application::event_hub()?;
+    let (app, _driver) = crate::application::test_provider::open(
         &fixture._scratch.0,
         store,
         &target,
@@ -471,7 +471,7 @@ async fn pc_public_hydration_never_reads_or_displays_private_replay_artifacts() 
     .map_err(|error| error.to_string())?;
     let artifacts = FilesystemArtifactStore::open(
         fixture._scratch.0.join("dogfood-artifacts"),
-        crate::dogfood::PRODUCTION_ARTIFACT_KEY.to_vec(),
+        crate::application::PRODUCTION_ARTIFACT_KEY.to_vec(),
         Box::new(FixedClock),
     )
     .map_err(|error| error.to_string())?;

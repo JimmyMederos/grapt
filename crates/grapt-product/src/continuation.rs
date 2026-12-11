@@ -30,7 +30,7 @@ mod history_tool;
 mod mail;
 pub(crate) mod output_recovery;
 mod queries;
-pub(super) use crate::dogfood::orphaned_effects::{
+pub(super) use crate::application::orphaned_effects::{
     orphaned_nested, require_resolved_effects, OrphanScan,
 };
 use queries::effect_withheld;
@@ -278,7 +278,7 @@ impl DurableContinuation {
     ) -> Result<String, grapt_runtime::InputContextError> {
         let session = self.session.clone();
         let promoted_input = input.clone();
-        let promoted = crate::dogfood::read_projection::blocking(|| {
+        let promoted = crate::application::read_projection::blocking(|| {
             self.gateway
                 .exclusive_blocking(move |inbox| inbox.promoted_input(&session, &promoted_input))
         })??;
@@ -687,7 +687,7 @@ impl DurableContinuation {
         E: ReadFailure + Send + 'static,
     {
         let continuation = self.share();
-        crate::dogfood::read_projection::blocking(|| {
+        crate::application::read_projection::blocking(|| {
             self.snapshots
                 .as_ref()
                 .map_err(Clone::clone)?

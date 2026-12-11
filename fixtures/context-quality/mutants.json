@@ -142,7 +142,7 @@
    "crate": "grapt-product",
    "target": [
     "--test",
-    "dogfood_headless",
+    "headless",
     "--all-features"
    ],
    "test": "cq_confirmed_usage_calibrates_admission_so_fitting_reads_are_not_compacted",
@@ -160,7 +160,7 @@
    "crate": "grapt-product",
    "target": [
     "--test",
-    "dogfood_headless",
+    "headless",
     "--all-features"
    ],
    "test": "cq_confirmed_usage_calibrates_admission_so_fitting_reads_are_not_compacted",
@@ -178,7 +178,7 @@
    "crate": "grapt-product",
    "target": [
     "--test",
-    "dogfood_headless",
+    "headless",
     "--all-features"
    ],
    "test": "cq_repository_task_keeps_user_words_and_effects_across_compactions_and_restart",
@@ -196,7 +196,7 @@
    "crate": "grapt-product",
    "target": [
     "--test",
-    "dogfood_headless",
+    "headless",
     "--all-features"
    ],
    "test": "cq_repository_task_keeps_user_words_and_effects_across_compactions_and_restart",
@@ -214,7 +214,7 @@
    "crate": "grapt-product",
    "target": [
     "--test",
-    "dogfood_headless",
+    "headless",
     "--all-features"
    ],
    "test": "cq_identical_reread_after_compaction_stops_as_no_progress",

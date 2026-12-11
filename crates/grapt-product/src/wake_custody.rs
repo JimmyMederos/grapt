@@ -113,7 +113,7 @@ pub(crate) enum StopFailure {
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum WakeHoldError {
     #[error("{0}")]
-    Writer(#[source] crate::dogfood::writer_refusal::WriterRefusal),
+    Writer(#[source] crate::writer_refusal::WriterRefusal),
     #[error("{0}")]
     Gateway(#[source] grapt_store::gateway::GatewayError),
     #[error("{0}")]

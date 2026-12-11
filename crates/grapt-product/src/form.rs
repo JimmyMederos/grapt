@@ -16,11 +16,11 @@ use grapt_store::form::FormService;
 use grapt_types::{CasOutcome, ClockAuthority, FormId, IdAuthority, SessionId};
 use serde_json::{json, Value};
 
-use crate::dogfood::context;
-use crate::dogfood::support::{decode, invalid, static_dto};
-use crate::dogfood::wire_dto::unknown;
-use crate::dogfood::writer_refusal::WriterRefusal;
-use crate::dogfood::ServerApplication;
+use crate::application::context;
+use crate::application::support::{decode, invalid, static_dto};
+use crate::application::ServerApplication;
+use crate::wire_dto::unknown;
+use crate::writer_refusal::WriterRefusal;
 
 #[cfg(test)]
 #[path = "form_tests.rs"]
@@ -333,7 +333,7 @@ pub(crate) fn create(
                 created_ms,
             )
             .map_err(|error| FormCreateApplicationError::InvalidRequest(invalid(error)))?;
-            crate::dogfood::input_events::publish_id(held, &hub, &session, &event);
+            crate::application::input_events::publish_id(held, &hub, &session, &event);
             Ok(response)
         })
         .map_err(|error| {
@@ -413,7 +413,7 @@ pub(crate) fn reply(
                     .map_err(|error| FormReplyApplicationError::InvalidRequest(invalid(error)))?;
             match outcome {
                 CasOutcome::Applied => {
-                    crate::dogfood::input_events::publish_id(held, &hub, &session, &event);
+                    crate::application::input_events::publish_id(held, &hub, &session, &event);
                     Ok(NoContent)
                 }
                 CasOutcome::AlreadyTerminal => Err(FormReplyApplicationError::FormAlreadySettled(
@@ -462,7 +462,7 @@ pub(crate) fn cancel(
                 .map_err(|error| FormCancelApplicationError::InvalidRequest(invalid(error)))?;
             match outcome {
                 CasOutcome::Applied => {
-                    crate::dogfood::input_events::publish_id(held, &hub, &session, &event);
+                    crate::application::input_events::publish_id(held, &hub, &session, &event);
                     Ok(NoContent)
                 }
                 CasOutcome::AlreadyTerminal => Err(FormCancelApplicationError::FormAlreadySettled(

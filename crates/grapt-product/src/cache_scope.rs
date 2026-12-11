@@ -87,7 +87,7 @@ pub(super) fn session_affinity(
     let session = if scope == PromptCacheScope::Session {
         let session = session.clone();
         // The writer lane can read immutable ancestry while WAL readers are leased.
-        crate::dogfood::read_projection::blocking(|| {
+        crate::application::read_projection::blocking(|| {
             gateway.exclusive_blocking(move |inbox| {
                 grapt_session::SessionStore::over(inbox.store()).history_fork_origin(&session)
             })

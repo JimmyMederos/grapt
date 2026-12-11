@@ -310,7 +310,7 @@ fn shell(unix: String, windows: String) -> Result<Vec<String>, String> {
 
 type Warned = (
     HookRuntime,
-    crate::dogfood::test_gateway::TestGateway,
+    crate::application::test_gateway::TestGateway,
     grapt_types::SessionId,
 );
 
@@ -333,7 +333,7 @@ fn warning_runtime(fixture: &Fixture, value: &serde_json::Value) -> Result<Warne
     }])
     .map_err(|error| error.to_string())?;
     let store = grapt_store::EventStore::open_in_memory().map_err(|e| e.to_string())?;
-    let inbox = crate::dogfood::test_gateway::TestGateway::start(store)?;
+    let inbox = crate::application::test_gateway::TestGateway::start(store)?;
     let ids = Arc::new(grapt_store::OsRandomIds::seed().map_err(|_| "seed")?);
     let clock = Arc::new(grapt_store::SystemClock);
     let seed = grapt_session::SessionSeed::new(
@@ -468,7 +468,7 @@ fn process_alive(pid: u32) -> Result<bool, String> {
 }
 
 fn read_notices(
-    inbox: &crate::dogfood::test_gateway::TestGateway,
+    inbox: &crate::application::test_gateway::TestGateway,
     session: &SessionId,
 ) -> Result<Vec<grapt_session::notice::LifecycleHookNotice>, String> {
     let owner = session.clone();

@@ -239,7 +239,7 @@ mod tests {
         let root = tempfile::tempdir()?;
         let ids = Arc::new(grapt_store::OsRandomIds::seed()?);
         let clock = Arc::new(grapt_store::SystemClock);
-        let fixture = crate::dogfood::test_gateway::TestGateway::start(
+        let fixture = crate::application::test_gateway::TestGateway::start(
             grapt_store::EventStore::open_in_memory()?,
         )?;
         let seed = grapt_session::SessionSeed::new(

@@ -174,7 +174,12 @@ fn withdraw(
                 .map_err(failure)?;
             more = withdrawal == PermissionRuleWithdrawal::Pending;
             if withdrawal != PermissionRuleWithdrawal::Absent {
-                crate::dogfood::input_events::publish_id(inbox, &application.hub, session, &event);
+                crate::application::input_events::publish_id(
+                    inbox,
+                    &application.hub,
+                    session,
+                    &event,
+                );
             }
         }
         SandboxGrantScopeDto::Run => {}
@@ -203,7 +208,7 @@ fn withdraw(
             .map_err(failure)?
         {
             application.tool_permissions.cancel(cancelled);
-            crate::dogfood::input_events::publish_id(
+            crate::application::input_events::publish_id(
                 inbox,
                 &application.hub,
                 &held_session,

@@ -49,7 +49,7 @@ fn a_published_terminal_is_never_followed_by_an_active_execution() -> Result<(),
     );
     let active = LiveActiveExecutions::default();
     let _guard = active.register(session.clone(), execution.clone(), 4)?;
-    let hub = crate::dogfood::event_hub()?;
+    let hub = crate::application::event_hub()?;
     let subscriber = hub.subscribe_host().map_err(|error| error.to_string())?;
     // The connected frame precedes every event.
     let _connected = subscriber.next_frame().map_err(|error| error.to_string())?;
@@ -105,7 +105,7 @@ fn a_terminal_that_failed_to_append_leaves_the_execution_active() -> Result<(), 
     );
     let active = LiveActiveExecutions::default();
     let _guard = active.register(session.clone(), execution.clone(), 4)?;
-    let hub = crate::dogfood::event_hub()?;
+    let hub = crate::application::event_hub()?;
     assert!(announce(&active, &hub, &session, &execution, refused).is_err());
     assert_eq!(
         active.projected(vec![session.clone()]),

@@ -47,7 +47,7 @@
   },
   "evidence": [
     {
-      "path": "crates/grapt-product/tests/dogfood_headless.rs",
+      "path": "crates/grapt-product/tests/headless.rs",
       "test": "live_headless_wire_failure_and_resurrection_witnesses",
       "claim": "A shipped product process closes credential propagation, catalog-issued targeting, real provider parsing, reasoning/text/usage streaming, typed failures, restart replay and interrupt laws over authenticated HTTP."
     },

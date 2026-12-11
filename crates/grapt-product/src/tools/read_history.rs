@@ -95,7 +95,7 @@ pub(super) fn run(
 }
 
 pub(crate) fn read(
-    app: &crate::dogfood::ServerApplication,
+    app: &crate::application::ServerApplication,
     session: &SessionId,
     request: Request,
 ) -> Result<Vec<u8>, ReadHistoryError> {
@@ -109,7 +109,7 @@ pub(crate) fn read(
 }
 
 fn respond(
-    read: &crate::dogfood::application_read::ApplicationRead<'_, '_>,
+    read: &crate::application::application_read::ApplicationRead<'_, '_>,
     session: &SessionId,
     request: Request,
 ) -> Result<Vec<u8>, ReadHistoryError> {

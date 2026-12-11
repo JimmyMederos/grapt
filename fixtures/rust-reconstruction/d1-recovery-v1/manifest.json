@@ -32,7 +32,7 @@
   },
   "evidence": [
     {
-      "path": "crates/grapt-product/tests/dogfood_headless/process_loss.rs",
+      "path": "crates/grapt-product/tests/headless/process_loss.rs",
       "test": "request_sent_process_loss_recovers_on_restart_without_a_second_provider_call"
     },
     {

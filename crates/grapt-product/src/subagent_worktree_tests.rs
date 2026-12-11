@@ -48,11 +48,11 @@ async fn prepared_worktrees_preserve_parent_edits_nested_cwd_and_child_lineage()
     let root = Root::new()?;
     commit_source(&root.0)?;
     std::fs::write(root.0.join("nested/file.txt"), "parent edit")?;
-    let (app, _driver) = crate::dogfood::test_provider::open(
+    let (app, _driver) = crate::application::test_provider::open(
         &root.0,
         grapt_store::EventStore::open_in_memory()?,
         &target()?,
-        crate::dogfood::event_hub()?,
+        crate::application::event_hub()?,
         crate::plugin_runtime::PluginRuntime::empty(),
     )?;
     let source = root.0.join("nested");
@@ -93,11 +93,11 @@ async fn prepared_worktrees_preserve_parent_edits_nested_cwd_and_child_lineage()
 async fn a_prepared_checkout_cannot_be_admitted_for_another_parent() -> TestResult {
     let root = Root::new()?;
     commit_source(&root.0)?;
-    let (app, _driver) = crate::dogfood::test_provider::open(
+    let (app, _driver) = crate::application::test_provider::open(
         &root.0,
         grapt_store::EventStore::open_in_memory()?,
         &target()?,
-        crate::dogfood::event_hub()?,
+        crate::application::event_hub()?,
         crate::plugin_runtime::PluginRuntime::empty(),
     )?;
     let directory = root.0.to_str().ok_or("fixture path encoding")?;
@@ -129,11 +129,11 @@ async fn a_prepared_checkout_cannot_be_admitted_for_another_parent() -> TestResu
 #[tokio::test]
 async fn unborn_repository_and_blocked_destination_refuse_without_admission() -> TestResult {
     let root = Root::new()?;
-    let (app, _driver) = crate::dogfood::test_provider::open(
+    let (app, _driver) = crate::application::test_provider::open(
         &root.0,
         grapt_store::EventStore::open_in_memory()?,
         &target()?,
-        crate::dogfood::event_hub()?,
+        crate::application::event_hub()?,
         crate::plugin_runtime::PluginRuntime::empty(),
     )?;
     let parent = a_parent(&app, root.0.to_str().ok_or("fixture path encoding")?)?;
@@ -174,11 +174,11 @@ async fn dropped_spawn(
 ) -> Result<(grapt_session::subagent::OperationStatus, bool, i64), Box<dyn std::error::Error>> {
     let root = Root::new()?;
     commit_source(&root.0)?;
-    let (app, mut driver) = crate::dogfood::test_provider::open(
+    let (app, mut driver) = crate::application::test_provider::open(
         &root.0,
         grapt_store::EventStore::open_in_memory()?,
         &target()?,
-        crate::dogfood::event_hub()?,
+        crate::application::event_hub()?,
         crate::plugin_runtime::PluginRuntime::empty(),
     )?;
     let parent = a_parent(&app, root.0.to_str().ok_or("fixture path encoding")?)?;
@@ -256,11 +256,11 @@ async fn cancelling_spawn_during_real_git_creation_removes_the_registration_at_s
 ) -> TestResult {
     let root = Root::new()?;
     commit_source(&root.0)?;
-    let (app, mut driver) = crate::dogfood::test_provider::open(
+    let (app, mut driver) = crate::application::test_provider::open(
         &root.0,
         grapt_store::EventStore::open_in_memory()?,
         &target()?,
-        crate::dogfood::event_hub()?,
+        crate::application::event_hub()?,
         crate::plugin_runtime::PluginRuntime::empty(),
     )?;
     let parent = a_parent(&app, root.0.to_str().ok_or("fixture path encoding")?)?;
@@ -325,11 +325,11 @@ async fn sqlite_refusal_preserves_spawn_custody_until_atomic_settlement() -> Tes
     use grapt_session::subagent::{service as subagent_service, OperationStatus, SubagentTerminal};
 
     let root = Root::new()?;
-    let (app, mut driver) = crate::dogfood::test_provider::open(
+    let (app, mut driver) = crate::application::test_provider::open(
         &root.0,
         grapt_store::EventStore::open_in_memory()?,
         &target()?,
-        crate::dogfood::event_hub()?,
+        crate::application::event_hub()?,
         crate::plugin_runtime::PluginRuntime::empty(),
     )?;
     let parent = a_parent(&app, root.0.to_str().ok_or("fixture path encoding")?)?;

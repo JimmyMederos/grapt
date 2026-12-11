@@ -1,7 +1,7 @@
 //! Reader exhaustion must survive projections and the real attempt source.
 use super::sustained_defects::product_plan;
 use super::*;
-use crate::dogfood::test_readers::HeldReaders;
+use crate::application::test_readers::HeldReaders;
 use grapt_runtime::provider_source::{ContextAdmissionRefusal, PlanRefusalCause};
 use grapt_runtime::{AttemptPlan, HistoryGeneration, PlanRefusal};
 use grapt_store::read_pool::{ReadPool, READ_WAIT};
@@ -321,8 +321,8 @@ fn read_capacity_expired_application_projection_releases_the_blocking_worker() -
             let store = EventStore::open(&fixture.database, "expired-reader-worker")
                 .map_err(|error| error.to_string())?;
             let target = crate::production::tests::projection_target()?;
-            let (app, _driver) = crate::dogfood::test_provider::open(
-                &fixture._scratch.0, store, &target, crate::dogfood::event_hub()?,
+            let (app, _driver) = crate::application::test_provider::open(
+                &fixture._scratch.0, store, &target, crate::application::event_hub()?,
                 crate::plugin_runtime::PluginRuntime::empty(),
             ).map_err(|error| error.to_string())?;
             let pool = app

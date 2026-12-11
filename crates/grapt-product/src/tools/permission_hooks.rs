@@ -1,5 +1,5 @@
 use super::*;
-use crate::dogfood::read_projection::InboxDispatchError;
+use crate::application::read_projection::InboxDispatchError;
 use grapt_permission::preset::Layer;
 use grapt_permission::{PermissionConsequence, PermissionCreateEffect};
 
@@ -110,7 +110,7 @@ impl PermissionToolRunner {
         let consequences = plan.consequences.clone();
         let action = prepared.action.clone();
         let preview =
-            crate::dogfood::read_projection::on_inbox_writer(&self.gateway, move |inbox| {
+            crate::application::read_projection::on_inbox_writer(&self.gateway, move |inbox| {
                 Ok::<_, InboxDispatchError>(lock(&permissions).preview_tool(
                     inbox.store(),
                     &session,

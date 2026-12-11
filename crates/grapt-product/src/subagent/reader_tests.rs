@@ -1,5 +1,5 @@
 use super::*;
-use crate::dogfood::test_readers::HeldReaders;
+use crate::application::test_readers::HeldReaders;
 use grapt_session::execution::Change;
 use grapt_types::{DeterministicAuthorities, ProjectId};
 use std::{future::Future as _, time::Duration};
@@ -10,11 +10,11 @@ async fn waiting_tools_read_committed_state_while_wal_readers_are_held(
     let root = tempfile::tempdir()?;
     let store = grapt_store::EventStore::open(&root.path().join("wait.sqlite3"), "wait-fixture")?;
     let pool = store.read_pool()?.ok_or("reader pool")?;
-    let (app, _driver) = crate::dogfood::test_provider::open(
+    let (app, _driver) = crate::application::test_provider::open(
         root.path(),
         store,
         &crate::production::tests::projection_target()?,
-        crate::dogfood::event_hub()?,
+        crate::application::event_hub()?,
         crate::plugin_runtime::PluginRuntime::empty(),
     )?;
     let child = app.create_session_record(&grapt_session::SessionSeed::new(
@@ -66,11 +66,11 @@ async fn waiting_tools_read_committed_state_while_wal_readers_are_held(
 async fn an_initial_child_preserves_context_capacity_before_its_first_step(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let root = tempfile::tempdir()?;
-    let (app, _driver) = crate::dogfood::test_provider::open(
+    let (app, _driver) = crate::application::test_provider::open(
         root.path(),
         grapt_store::EventStore::open(&root.path().join("child.sqlite3"), "child-fixture")?,
         &crate::production::tests::projection_target()?,
-        crate::dogfood::event_hub()?,
+        crate::application::event_hub()?,
         crate::plugin_runtime::PluginRuntime::empty(),
     )?;
     let child = app.create_session_record(&grapt_session::SessionSeed::new(
@@ -118,11 +118,11 @@ async fn an_initial_child_preserves_context_capacity_before_its_first_step(
 async fn foreground_observation_stops_under_writer_pressure(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let root = tempfile::tempdir()?;
-    let (app, _driver) = crate::dogfood::test_provider::open(
+    let (app, _driver) = crate::application::test_provider::open(
         root.path(),
         grapt_store::EventStore::open_in_memory()?,
         &crate::production::tests::projection_target()?,
-        crate::dogfood::event_hub()?,
+        crate::application::event_hub()?,
         crate::plugin_runtime::PluginRuntime::empty(),
     )?;
     let child = app.create_session_record(&grapt_session::SessionSeed::new(

@@ -37,7 +37,7 @@ impl HistorySource for DurableHistory {
 
     fn reload(&mut self) -> Result<HistoryGeneration, CompactionError> {
         let session = self.session.clone();
-        let reloaded = crate::dogfood::read_projection::blocking(|| {
+        let reloaded = crate::application::read_projection::blocking(|| {
             self.gateway
                 .exclusive_blocking(move |inbox| head_generation(inbox.store(), &session))
         })

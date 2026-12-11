@@ -217,7 +217,7 @@ impl ProductPluginHost {
         };
         Ok(self.handle.block_on(application.submit_synthetic(
             scope.principal.clone(),
-            crate::dogfood::synthetic_input::Synthetic {
+            crate::application::synthetic_input::Synthetic {
                 session: scope.session.clone(),
                 input,
                 text,
@@ -225,7 +225,7 @@ impl ProductPluginHost {
                 metadata,
                 delivery,
                 resume,
-                admission: crate::dogfood::synthetic_input::SyntheticAdmission::Ordinary,
+                admission: crate::application::synthetic_input::SyntheticAdmission::Ordinary,
             },
         ))?)
     }
@@ -363,7 +363,7 @@ fn event_json(frame: &[u8]) -> Result<Value, HostError> {
 /// The host's read-only inventory answers.
 impl ProductPluginHost {
     fn agent_inventory(application: &super::ServerApplication) -> Result<Value, HostError> {
-        crate::dogfood::selection::agent_inventory(
+        crate::application::selection::agent_inventory(
             &application.catalog_snapshot(),
             application.plugins.service_root(),
             Path::new(&application.catalog_snapshot().directory),
@@ -496,7 +496,7 @@ impl ProductPluginHost {
             self.websearch(operation, &application, &authorized, &payload)
                 .map_err(HostError::Websearch)
         };
-        let project = |project: fn(&crate::dogfood::CatalogProjection) -> Value| {
+        let project = |project: fn(&crate::application::CatalogProjection) -> Value| {
             Ok(Self::located(
                 &application,
                 project(&application.catalog_snapshot()),
@@ -640,7 +640,7 @@ pub(super) enum HostError {
     #[error("minted synthetic id is invalid")]
     MintedSyntheticId(#[source] grapt_types::IdError),
     #[error("{0}")]
-    Synthetic(#[from] crate::dogfood::synthetic_input::SyntheticSubmitError),
+    Synthetic(#[from] crate::application::synthetic_input::SyntheticSubmitError),
     #[error("{0:?}")]
     Lookup(grapt_api::wire::SessionLookupApplicationError),
     #[error("{0:?}")]

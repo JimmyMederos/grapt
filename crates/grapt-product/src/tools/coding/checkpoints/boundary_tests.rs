@@ -28,7 +28,8 @@ async fn pu_oversized_receipt_coordinates_refuse_before_changing_files(
         vec![7; 32],
         Box::new(SystemClock),
     )?);
-    let fixture = crate::dogfood::test_gateway::TestGateway::start(EventStore::open_in_memory()?)?;
+    let fixture =
+        crate::application::test_gateway::TestGateway::start(EventStore::open_in_memory()?)?;
     let gateway = fixture.gateway();
     let session: SessionId = "ses_boundary".parse()?;
     let input: MessageId = "msg_boundary".parse()?;

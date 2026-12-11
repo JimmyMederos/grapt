@@ -24,7 +24,7 @@ fn file_backed(
         Some(credential(resource, LOGIN)?.encode()?),
     )?;
     let pool = store.read_pool()?.ok_or("file store has no read pool")?;
-    let gateway = crate::dogfood::test_gateway::TestGateway::start(store)?.gateway();
+    let gateway = crate::application::test_gateway::TestGateway::start(store)?.gateway();
     let manager = AuthManager::new(&profile.0, gateway, Arc::new(Clock))?;
     Ok((manager, pool))
 }

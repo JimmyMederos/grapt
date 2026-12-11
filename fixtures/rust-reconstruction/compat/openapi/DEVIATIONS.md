@@ -53,7 +53,7 @@ under which condition. A deviation not listed here is a defect.
   moves that point to a producer day; this deviation makes sure that a longer Session still has
   a row. No in-repo reader (`grapt-tui`, `grapt-cli`) reads `Session.Info.tokens`.
 - **Durable truth:** unchanged. Nothing new is persisted.
-- **Where:** `crates/grapt-product/src/dogfood/mod.rs` (`session_metrics`, `session_info`),
+- **Where:** `crates/grapt-product/src/application/mod.rs` (`session_metrics`, `session_info`),
   `crates/grapt-api/src/wire/vocabulary/session.rs` (`SessionInfoDtoMetrics`),
   `crates/grapt-session/src/history/store.rs` (`fold_bounded`, `newest_commit_ms`).
 

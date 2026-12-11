@@ -66,7 +66,7 @@ fn api01_exact_encoded_framing_cuts_before_the_next_row() -> Result<(), Box<dyn 
     let value: Value = serde_json::from_str(&raw)?;
     assert_eq!(value["data"].as_array().ok_or("data")?.len(), 2);
     assert_eq!(visited, 3, "only the first overflowing row may be rendered");
-    let next = MessagePage::parse(crate::dogfood::decode(
+    let next = MessagePage::parse(crate::application::decode(
         json!({"cursor":value["cursor"]["next"]}),
     )?)
     .map_err(|e| format!("{e:?}"))?;

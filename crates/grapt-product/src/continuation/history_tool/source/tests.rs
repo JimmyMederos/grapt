@@ -23,7 +23,7 @@ async fn history_tool_reports_busy_without_waiting_for_the_shared_writer(
         b"history-test".to_vec(),
         Box::new(SystemClock),
     )?;
-    let fixture = crate::dogfood::test_gateway::TestGateway::start(store)?;
+    let fixture = crate::application::test_gateway::TestGateway::start(store)?;
     let gateway = fixture.gateway();
     let holder = gateway.clone();
     let (lock_writer, lock_request) = mpsc::channel();

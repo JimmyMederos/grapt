@@ -25,9 +25,9 @@ impl grapt_api::wire::ClaudePluginApplicationPort for Installer {
         Box::pin(async move {
             let location = crate::locations::resolve_default(&root.to_string_lossy(), &query)
                 .await
-                .map_err(crate::dogfood::support::invalid)?;
+                .map_err(crate::application::support::invalid)?;
             let environment =
-                CatalogEnvironment::read(&root).map_err(crate::dogfood::support::invalid)?;
+                CatalogEnvironment::read(&root).map_err(crate::application::support::invalid)?;
             let directory = location.directory;
             let (environment, directory, request, plan) = tokio::task::spawn_blocking(move || {
                 let plan = remote::preflight(environment.clone(), &directory, &request)?;
@@ -35,13 +35,13 @@ impl grapt_api::wire::ClaudePluginApplicationPort for Installer {
             })
             .await
             .map_err(InstallError::PreflightTask)
-            .map_err(crate::dogfood::support::invalid)?
-            .map_err(crate::dogfood::support::invalid)?;
+            .map_err(crate::application::support::invalid)?
+            .map_err(crate::application::support::invalid)?;
             let prepared = match plan {
                 Some(plan) => Some(
                     plan.acquire()
                         .await
-                        .map_err(crate::dogfood::support::invalid)?,
+                        .map_err(crate::application::support::invalid)?,
                 ),
                 None => None,
             };
@@ -50,8 +50,8 @@ impl grapt_api::wire::ClaudePluginApplicationPort for Installer {
             })
             .await
             .map_err(InstallError::InstallTask)
-            .map_err(crate::dogfood::support::invalid)?
-            .map_err(crate::dogfood::support::invalid)
+            .map_err(crate::application::support::invalid)?
+            .map_err(crate::application::support::invalid)
         })
     }
 }
