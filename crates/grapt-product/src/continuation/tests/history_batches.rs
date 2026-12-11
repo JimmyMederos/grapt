@@ -50,12 +50,12 @@ fn compare(continuation: &DurableContinuation, targets: &[ToolCallId]) -> Result
                 assert_eq!(actual.never_ran, expected.never_ran);
                 for terminal in [false, true] {
                     assert_eq!(
-                        crate::dogfood::history_json::tool_state_json(
+                        crate::history_json::tool_state_json(
                             &actual,
                             &continuation.artifacts,
                             terminal
                         )?,
-                        crate::dogfood::history_json::tool_state_json(
+                        crate::history_json::tool_state_json(
                             &expected,
                             &continuation.artifacts,
                             terminal
@@ -132,7 +132,7 @@ async fn br_h_batch_keeps_outcome_arguments_withholding_capture_and_restart_trut
                 assert_eq!(projection.settled, settled);
                 assert_eq!(projection.never_ran, !settled && !failed);
                 if !settled {
-                    let state = crate::dogfood::history_json::tool_state_json(
+                    let state = crate::history_json::tool_state_json(
                         &projection,
                         &continuation.artifacts,
                         true,

@@ -107,7 +107,7 @@ fn open_fixture(root: &std::path::Path) -> TestResult<(Arc<ServerApplication>, P
         grapt_store::EventStore::open_in_memory()?,
         &target()?,
         crate::dogfood::event_hub()?,
-        crate::dogfood::plugins::PluginRuntime::empty(),
+        crate::plugin_runtime::PluginRuntime::empty(),
     )?)
 }
 
@@ -247,9 +247,9 @@ fn project_child_inherits_the_model_and_cannot_widen_ancestor_tools() -> TestRes
     let worker = AgentId::new("worker").ok_or("worker")?;
     let grandchild = admit(&app, &child.session, &worker, "nested task", None)?;
     let record = app.get_record(&grandchild.session)?;
-    let policy = crate::dogfood::permission_preset::effective(&root.0, &record, |id| {
+    let policy = crate::permission_preset::effective(&root.0, &record, |id| {
         app.get_record(id)
-            .map_err(crate::dogfood::permission_preset::EffectivePolicyError::ancestor)
+            .map_err(crate::permission_preset::EffectivePolicyError::ancestor)
     })?;
     assert!(policy.permits_agent_tool("read"));
     assert!(!policy.permits_agent_tool("exec_command"));
@@ -274,7 +274,7 @@ fn project_child_inherits_the_model_and_cannot_widen_ancestor_tools() -> TestRes
     let error = app
         .inbox_gateway()
         .exclusive_blocking(move |inbox| {
-            use crate::dogfood::permission_preset::{effective, EffectivePolicyError};
+            use crate::permission_preset::{effective, EffectivePolicyError};
             effective(&directory, &read, |id| {
                 grapt_session::SessionStore::over(inbox.store())
                     .record(id)

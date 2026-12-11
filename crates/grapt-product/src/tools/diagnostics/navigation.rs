@@ -92,7 +92,7 @@ pub(in crate::tools) fn prepare(
         _ => return Err(NavigationError::PositionArguments),
     };
     let path = paths::resolve_existing_typed(root, args.path.as_str(), false)?;
-    let relative = crate::dogfood::authority_path::relative_checked(root, &path)
+    let relative = crate::authority_path::relative_checked(root, &path)
         .map_err(NavigationError::WorkspaceRelative)?
         .to_path_buf();
     let workspace = Arc::new(WorkspaceRead::open(root).map_err(NavigationError::WorkspaceOpen)?);
@@ -252,7 +252,7 @@ pub(in crate::tools) enum NavigationError {
     #[error("{0}")]
     Resolve(#[from] paths::ResolveError),
     #[error("{0}")]
-    WorkspaceRelative(#[source] crate::dogfood::authority_path::RelativePathError),
+    WorkspaceRelative(#[source] crate::authority_path::RelativePathError),
     #[error("LSP workspace directory could not be opened")]
     WorkspaceOpen(#[source] std::io::Error),
     #[error("{0}")]

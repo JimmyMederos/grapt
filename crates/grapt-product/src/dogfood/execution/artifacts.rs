@@ -4,7 +4,7 @@ use grapt_store::artifact::FilesystemArtifactStore;
 use grapt_store::SystemClock;
 use std::path::Path;
 
-pub(in crate::dogfood) fn open_artifacts(
+pub(crate) fn open_artifacts(
     service_root: &Path,
 ) -> Result<FilesystemArtifactStore, ExecutionRefusal> {
     open_checkpoint_artifacts(service_root).map_err(ExecutionRefusal::compose_source)

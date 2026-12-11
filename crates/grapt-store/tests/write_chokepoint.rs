@@ -662,7 +662,7 @@ fn product_autocommit_additions_are_bound_to_their_named_fixtures() {
     assert!(checkpoint_witness.contains("PRAGMA wal_checkpoint(TRUNCATE)"));
     assert!(checkpoint_witness.contains("assert_commits(&root, \"restart\", 1)"));
     assert!(checkpoint_witness.contains("catch_unwind(|| assert_commits(&root, \"restart\", 0))"));
-    let session_form = root.join("src/dogfood/form_tests.rs");
+    let session_form = root.join("src/form_tests.rs");
     let readers = root.join("src/continuation/tests/history_read_isolation.rs");
     for path in rust_sources(&root) {
         let expected = if path == rewind || path == observer || path == session_form {
@@ -723,7 +723,7 @@ fn history_reader_transactions_belong_only_to_disposable_writer_hold_fixtures() 
 
 #[test]
 fn session_form_corruption_write_belongs_only_to_disposable_recovery_fixture() {
-    let root = workspace_crates().join("grapt-product/src/dogfood");
+    let root = workspace_crates().join("grapt-product/src");
     let source = read(&root.join("form_tests.rs"));
     let witness = named_test_body(
         &source,

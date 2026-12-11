@@ -116,7 +116,7 @@ pub(crate) fn commands_with_source(
                 let containment = if directory == &sources.environment.config {
                     None
                 } else {
-                    crate::dogfood::locations::repository_root(&sources.directory)?
+                    crate::locations::repository_root(&sources.directory)?
                         .filter(|root| directory.starts_with(root))
                         .or_else(|| directory.parent())
                 };

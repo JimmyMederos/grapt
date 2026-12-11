@@ -1,10 +1,10 @@
 use super::{
-    locations,
     prompt_extensions::compose_prompt_extensions,
     wake_admission::should_execute,
     wire_dto::{bounded_message, decode},
     CatalogProjection,
 };
+use crate::locations;
 use grapt_api::wire::ProjectCurrentLocationQueryDto;
 use grapt_session::inbox::{AdmitOutcome, WakeDisposition};
 use grapt_types::ProjectId;

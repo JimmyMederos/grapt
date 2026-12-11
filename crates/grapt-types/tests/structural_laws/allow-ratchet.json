@@ -101,9 +101,6 @@
     "crates/grapt-product/src/dogfood/prompt_submission/synthetic.rs": {
       "clippy::too_many_arguments": 1
     },
-    "crates/grapt-product/src/dogfood/startup_recovery/auto_resume/store.rs": {
-      "clippy::too_many_arguments": 3
-    },
     "crates/grapt-product/src/dogfood/subagent.rs": {
       "clippy::too_many_arguments": 1
     },

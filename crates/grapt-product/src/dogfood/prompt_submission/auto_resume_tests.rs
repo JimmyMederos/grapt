@@ -14,7 +14,7 @@ async fn an_aborted_driver_cannot_join_before_its_recovery_write_lands() -> Test
         store,
         &crate::dogfood::production::tests::projection_target()?,
         crate::dogfood::event_hub()?,
-        crate::dogfood::plugins::PluginRuntime::empty(),
+        crate::plugin_runtime::PluginRuntime::empty(),
     )?;
     let session = app.create_session_record(&grapt_session::SessionSeed::new(
         app.catalog_snapshot().project.clone(),
@@ -76,7 +76,7 @@ async fn an_admission_whose_answer_is_lost_stays_unconfirmed() -> TestResult {
         store,
         &crate::dogfood::production::tests::projection_target()?,
         crate::dogfood::event_hub()?,
-        crate::dogfood::plugins::PluginRuntime::empty(),
+        crate::plugin_runtime::PluginRuntime::empty(),
     )?;
     let session = app.create_session_record(&grapt_session::SessionSeed::new(
         app.catalog_snapshot().project.clone(),
@@ -125,7 +125,7 @@ async fn the_writer_preserves_sqlite_resume_scan_and_claim_errors() -> TestResul
         store,
         &crate::dogfood::production::tests::projection_target()?,
         crate::dogfood::event_hub()?,
-        crate::dogfood::plugins::PluginRuntime::empty(),
+        crate::plugin_runtime::PluginRuntime::empty(),
     )?;
     app.inbox_gateway().exclusive_blocking(|inbox| {
         let tx = inbox.store_mut().governed_transaction()?;

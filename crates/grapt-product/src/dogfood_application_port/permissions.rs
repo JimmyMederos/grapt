@@ -8,7 +8,8 @@ use grapt_api::wire::{
 use grapt_api::SealedPrincipal;
 use grapt_types::{PermissionId, ProjectId, SessionId};
 
-use crate::dogfood::{permission, ServerApplication};
+use crate::dogfood::ServerApplication;
+use crate::permission;
 
 pub(super) fn sandbox_grant_list(
     application: &ServerApplication,

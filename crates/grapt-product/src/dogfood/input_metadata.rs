@@ -1,7 +1,7 @@
 //! Public input views summarize oversized native provenance; durable input stays exact.
 use serde_json::{json, Value};
 
-pub(super) fn public_metadata(mut value: Value) -> Value {
+pub(crate) fn public_metadata(mut value: Value) -> Value {
     if value.get("native_mail_wake").and_then(Value::as_u64) != Some(1)
         || serde_json::from_value::<grapt_api::wire::OpenObject>(value.clone()).is_ok()
     {

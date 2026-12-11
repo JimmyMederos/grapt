@@ -40,7 +40,7 @@ use crate::providers::limits::ProductionProviderLimits;
 use crate::tools::{PermissionToolRunner, ToolRunnerContext, ToolRunnerServices};
 use durable_history::DurableHistory;
 
-pub(super) mod artifacts;
+pub(crate) mod artifacts;
 use artifacts::open_artifacts;
 mod authorities;
 mod block_events;
@@ -83,7 +83,7 @@ mod workspace_custody_tests;
 pub(super) use artifacts::open_checkpoint_artifacts;
 use wake_custody::WakeCustody;
 
-pub(super) use self::authorities::{RuntimeClock, RuntimeEventIds};
+pub(crate) use self::authorities::{RuntimeClock, RuntimeEventIds};
 use self::location::{registry_location, SessionTargetError};
 use self::principals::{PromptPrincipal, PromptPrincipals};
 pub(super) use self::{
@@ -196,11 +196,11 @@ struct LiveLocation {
     /// execution that observed it.
     calibrations: crate::continuation::admission::SessionCalibrations,
     compaction_recovery: crate::continuation::compaction_recovery::Registry,
-    locations: super::locations::SessionLocations,
+    locations: crate::locations::SessionLocations,
     /// The same registry the executor snapshotted from, so a call reaches the
     /// connection the catalog was read from rather than a second copy of it.
     mcp: Arc<crate::mcp::McpRegistry>,
-    plugins: Arc<super::plugins::PluginRuntime>,
+    plugins: Arc<crate::plugin_runtime::PluginRuntime>,
     session_capabilities: Arc<Mutex<super::session_capabilities::SessionCapabilities>>,
     /// The route the subagent tool uses to run its child through the one
     /// execution owner.
@@ -261,7 +261,7 @@ struct Preflight {
     targets: Arc<dyn crate::target_authority::ProductTargetAuthority>,
     issued: ResolvedModelTarget,
     tool_root: PathBuf,
-    policy: super::permission_preset::ResolvedPolicy,
+    policy: crate::permission_preset::ResolvedPolicy,
 }
 
 use task_application::{LiveApplication, OneLocation};
@@ -281,7 +281,7 @@ pub struct LiveExecutor {
     active: Arc<LiveActiveExecutions>,
     wake_slots: Arc<wake_custody::WakeSlots>,
     mcp: Arc<crate::mcp::McpRegistry>,
-    plugins: Arc<super::plugins::PluginRuntime>,
+    plugins: Arc<crate::plugin_runtime::PluginRuntime>,
     published: PublishedSnapshots,
     dispatch_samples: Mutex<grapt_provider::DispatchSamples>,
     tail_samples: Mutex<timing::TailSamples>,
@@ -293,7 +293,7 @@ pub struct LiveExecutor {
 #[path = "execution/published_snapshot_tests.rs"]
 mod published_snapshot_tests;
 
-pub(super) struct LiveDependencies {
+pub(crate) struct LiveDependencies {
     pub(super) catalog: Arc<super::CatalogProjection>,
     pub(super) wake_slots: Arc<WakeSlots>,
     pub(super) gateway: InboxGateway,
@@ -304,7 +304,7 @@ pub(super) struct LiveDependencies {
     pub(super) permissions: Arc<Mutex<PermissionHttpState>>,
     pub(super) tool_permissions: Arc<ToolPermissionAuthority>,
     pub(super) mcp: Arc<crate::mcp::McpRegistry>,
-    pub(super) plugins: Arc<super::plugins::PluginRuntime>,
+    pub(super) plugins: Arc<crate::plugin_runtime::PluginRuntime>,
     pub(super) session_capabilities: Arc<Mutex<super::session_capabilities::SessionCapabilities>>,
     /// The late-bound route back to the application, for the subagent tool.
     pub(super) child_seam: super::subagent::ChildSeam,

@@ -35,8 +35,7 @@ pub(super) fn preflight(
     directory: &str,
     request: &ClaudePluginRequestDto,
 ) -> Result<Option<Plan>, InstallError> {
-    crate::dogfood::hook_import::check_origin(&environment, directory)
-        .map_err(InstallError::Origin)?;
+    crate::hook_import::check_origin(&environment, directory).map_err(InstallError::Origin)?;
     crate::mcp::config::file::publish_typed(environment, |before, _, environment| {
         let registry = operation::decode_registry(before)?;
         let candidate = match request {

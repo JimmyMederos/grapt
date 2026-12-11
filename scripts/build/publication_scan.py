@@ -294,7 +294,7 @@ WINDOWS_PATH_EXAMPLES = {
     "crates/grapt-product/src/dogfood/execution/publication.rs": {
         'e:/project', 'e:\\project',
     },
-    "crates/grapt-product/src/dogfood/history_json/recovery_tests.rs": {'c:\\work'},
+    "crates/grapt-product/src/history_json/recovery_tests.rs": {'c:\\work'},
     "crates/grapt-product/src/mcp/resolution_tests.rs": {'c:/windows/system32/cmd.exe'},
     "crates/grapt-product/src/mcp/tests/bounds.rs": {
         'e:/projects/alpha', 'e:/projects/beta', 'e:/projects/fast', 'e:/projects/new',
@@ -309,7 +309,7 @@ WINDOWS_PATH_EXAMPLES = {
         'e:/projects/evict-{ordinal', 'e:/projects/one', 'e:/projects/runtime',
     },
     "crates/grapt-product/src/mcp/tests/retirement.rs": {'e:/projects/one'},
-    "crates/grapt-product/src/dogfood/path_display.rs": {
+    "crates/grapt-product/src/path_display.rs": {
         'c:\\work', 'c:\\work /mnt/work',
     },
     "crates/grapt-product/src/dogfood/rewind_selection_tests.rs": {'e:/rewind-selection'},

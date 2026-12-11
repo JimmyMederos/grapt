@@ -341,7 +341,7 @@ impl LiveForms {
                 inbox.store_mut().release_held_writer(&aggregate);
                 return Err(RequestError::Form(error));
             }
-            crate::dogfood::global_form_events::publish(inbox, &hub, &form, &event);
+            crate::global_form_events::publish(inbox, &hub, &form, &event);
             Ok(())
         })?;
         self.pending = Some(id.clone());
@@ -425,7 +425,7 @@ impl LiveForms {
                 created_ms,
             )?;
             if applied == grapt_types::CasOutcome::Applied {
-                crate::dogfood::global_form_events::publish(inbox, &hub, &id, &event);
+                crate::global_form_events::publish(inbox, &hub, &id, &event);
             }
             Ok(())
         })?;

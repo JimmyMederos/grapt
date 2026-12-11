@@ -1,0 +1,55 @@
+//! Pending Session and global forms at a resolved location.
+use crate::dogfood::{
+    support::{decode, invalid},
+    ServerApplication,
+};
+use crate::saved_location;
+use grapt_api::wire::{
+    ApplicationFuture, FormListResponseDto, InvalidRequestErrorDto, ProjectCurrentLocationQueryDto,
+};
+use serde_json::json;
+
+pub(crate) fn list(
+    application: ServerApplication,
+    query: ProjectCurrentLocationQueryDto,
+) -> ApplicationFuture<FormListResponseDto, InvalidRequestErrorDto> {
+    Box::pin(async move {
+        let location = saved_location::resolve_for(&application, &query)
+            .await
+            .map_err(invalid)?;
+        let selected = grapt_types::LocationRef::new(&location.directory, None).map_err(invalid)?;
+        let data = crate::dogfood::read_projection::on_inbox_writer(
+            &application.control_gateway(),
+            move |inbox| forms_at(inbox.store(), &selected),
+        )
+        .await
+        .map_err(invalid)?;
+        decode(json!({"location": location.wire(), "data": data})).map_err(invalid)
+    })
+}
+
+fn forms_at(
+    store: &grapt_store::EventStore,
+    selected: &grapt_types::LocationRef,
+) -> Result<Vec<serde_json::Value>, String> {
+    let mut data = Vec::new();
+    let sessions = grapt_session::SessionStore::over(store);
+    for form in
+        grapt_store::form::catalog::pending_forms(store).map_err(|error| error.to_string())?
+    {
+        let owner = sessions
+            .record(&form.session)
+            .map_err(|error| error.to_string())?;
+        if owner.placement.canonical_id() == selected.canonical_id() {
+            data.push(form.info);
+        }
+    }
+    for form in grapt_store::form::global_catalog::pending_global_forms(store)
+        .map_err(|error| error.to_string())?
+    {
+        if form.binding.location.canonical_id() == selected.canonical_id() {
+            data.push(crate::global_form::projected_info(form));
+        }
+    }
+    Ok(data)
+}

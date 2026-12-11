@@ -17,10 +17,9 @@ use serde_json::{json, Value};
 
 use crate::catalogs;
 use crate::dogfood::support::{decode, invalid};
-use crate::dogfood::{
-    command_catalog_route, form_catalog, hook_import, locations, plugins, saved_location,
-    selection, ServerApplication,
-};
+use crate::dogfood::{command_catalog_route, selection, ServerApplication};
+use crate::plugin_runtime as plugins;
+use crate::{form_catalog, hook_import, locations, saved_location};
 use crate::{workspace_diff, workspace_worktree};
 
 async fn resolve_transformed_catalog<Q: Serialize>(

@@ -65,7 +65,7 @@ fn forked_admission_preserves_the_permission_ceiling_mode_placement_and_requeste
         grapt_store::EventStore::open_in_memory()?,
         &target()?,
         crate::dogfood::event_hub()?,
-        crate::dogfood::plugins::PluginRuntime::empty(),
+        crate::plugin_runtime::PluginRuntime::empty(),
     )?;
     let directory = root.0.to_str().ok_or("path")?;
     let parent = a_parent(&app, directory)?;
@@ -129,7 +129,7 @@ fn a_history_source_must_match_the_admitting_tool_call_before_any_child_is_writt
         grapt_store::EventStore::open_in_memory()?,
         &target()?,
         crate::dogfood::event_hub()?,
-        crate::dogfood::plugins::PluginRuntime::empty(),
+        crate::plugin_runtime::PluginRuntime::empty(),
     )?;
     let parent = a_parent(&app, root.0.to_str().ok_or("path")?)?;
     let call = source_call(&app, &parent)?;
@@ -164,7 +164,7 @@ fn historical_operation_mail_does_not_become_a_child_receipt_or_wake() -> TestRe
         grapt_store::EventStore::open_in_memory()?,
         &target()?,
         crate::dogfood::event_hub()?,
-        crate::dogfood::plugins::PluginRuntime::empty(),
+        crate::plugin_runtime::PluginRuntime::empty(),
     )?;
     let parent = a_parent(&app, root.0.to_str().ok_or("path")?)?;
     present_historical_result(&app, &parent)?;
@@ -321,7 +321,7 @@ async fn history_fork_uses_the_prepared_detached_worktree() -> TestResult {
         grapt_store::EventStore::open_in_memory()?,
         &target()?,
         crate::dogfood::event_hub()?,
-        crate::dogfood::plugins::PluginRuntime::empty(),
+        crate::plugin_runtime::PluginRuntime::empty(),
     )?;
     let source = root.0.join("nested");
     let parent = a_parent(&app, source.to_str().ok_or("path")?)?;

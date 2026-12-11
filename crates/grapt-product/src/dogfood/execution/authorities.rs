@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(Debug)]
-pub(in crate::dogfood) struct RuntimeClock(pub(in crate::dogfood) Arc<SystemClock>);
+pub(crate) struct RuntimeClock(pub(crate) Arc<SystemClock>);
 
 impl Clock for RuntimeClock {
     fn now_ms(&self) -> i64 {
@@ -10,7 +10,7 @@ impl Clock for RuntimeClock {
 }
 
 #[derive(Debug)]
-pub(in crate::dogfood) struct RuntimeEventIds(pub(in crate::dogfood) Arc<OsRandomIds>);
+pub(crate) struct RuntimeEventIds(pub(crate) Arc<OsRandomIds>);
 
 impl EventIds for RuntimeEventIds {
     fn mint(&self) -> EventId {

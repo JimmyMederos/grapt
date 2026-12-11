@@ -23,10 +23,9 @@ impl grapt_api::wire::ClaudePluginApplicationPort for Installer {
     ) -> ApplicationFuture<ClaudePluginResponseDto, InvalidRequestErrorDto> {
         let root = self.root.clone();
         Box::pin(async move {
-            let location =
-                crate::dogfood::locations::resolve_default(&root.to_string_lossy(), &query)
-                    .await
-                    .map_err(crate::dogfood::support::invalid)?;
+            let location = crate::locations::resolve_default(&root.to_string_lossy(), &query)
+                .await
+                .map_err(crate::dogfood::support::invalid)?;
             let environment =
                 CatalogEnvironment::read(&root).map_err(crate::dogfood::support::invalid)?;
             let directory = location.directory;
@@ -148,8 +147,7 @@ pub(super) fn publish_with(
     request: ClaudePluginRequestDto,
     prepared: Option<remote::Prepared>,
 ) -> Result<ClaudePluginResponseDto, InstallError> {
-    crate::dogfood::hook_import::check_origin(&environment, directory)
-        .map_err(InstallError::Origin)?;
+    crate::hook_import::check_origin(&environment, directory).map_err(InstallError::Origin)?;
     let activating = matches!(&request, ClaudePluginRequestDto::Install { .. });
     crate::mcp::config::file::publish_typed(environment, move |before, config_path, environment| {
         let document = grapt_config::decode(

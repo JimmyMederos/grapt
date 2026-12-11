@@ -195,7 +195,7 @@ mod tests {
             store,
             &crate::dogfood::production::tests::projection_target()?,
             crate::dogfood::event_hub()?,
-            crate::dogfood::plugins::PluginRuntime::empty(),
+            crate::plugin_runtime::PluginRuntime::empty(),
         )?;
         let session = app.create_session_record(&grapt_session::SessionSeed::new(
             ProjectId::new("prj_mail").ok_or("project")?,

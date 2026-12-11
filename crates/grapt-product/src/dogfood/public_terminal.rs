@@ -6,7 +6,7 @@
 //! decision, the one place both fragments come from, and the unit
 //! witnesses that stand in for an application.
 
-use super::history;
+use crate::history;
 use grapt_session::StepTerminal;
 use grapt_types::ProviderCompletionDisposition;
 

@@ -68,7 +68,7 @@ fn unavailable() -> VcsBaseline {
 impl Observer {
     fn inspect(&self) -> Result<(WorktreeIdentity, VcsBaseline), ObserveError> {
         let root = identity(&self.root)?;
-        let Some(ancestor) = crate::dogfood::locations::repository_root_with_limit(&self.root, 64)
+        let Some(ancestor) = crate::locations::repository_root_with_limit(&self.root, 64)
             .map_err(ObserveError::RepositoryRoot)?
         else {
             return Ok((WorktreeIdentity::Plain { root }, VcsBaseline::NotVersioned));

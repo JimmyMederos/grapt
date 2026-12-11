@@ -466,7 +466,7 @@ impl ConnectionSetup {
                 .map_err(invalid)?
                 .ok_or_else(|| invalid("this integration has no supported API key method"))?;
             let inputs = KeyInputs::interpret(provider, id.as_str(), request)?;
-            crate::dogfood::locations::resolve_default(&owner.root.to_string_lossy(), &query)
+            crate::locations::resolve_default(&owner.root.to_string_lossy(), &query)
                 .await
                 .map_err(invalid)?;
             let permit = Arc::clone(&owner.operations)

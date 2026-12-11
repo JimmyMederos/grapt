@@ -84,7 +84,7 @@ pub(crate) enum ResolveError {
     OutsideWorkspace,
     #[cfg(windows)]
     #[error("{0}")]
-    RootIdentity(#[source] crate::dogfood::authority_path::RelativePathError),
+    RootIdentity(#[source] crate::authority_path::RelativePathError),
     #[error("tool path names protected control metadata")]
     ProtectedMetadata,
 }
@@ -108,7 +108,7 @@ pub(super) fn resolve_existing_typed(
             source,
         }
     })?;
-    use crate::dogfood::authority_path::{relative_checked, RelativePathError};
+    use crate::authority_path::{relative_checked, RelativePathError};
     let relative = relative_checked(root, &target).map_err(|error| match error {
         RelativePathError::Outside => ResolveError::OutsideWorkspace,
         #[cfg(windows)]

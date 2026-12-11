@@ -591,7 +591,7 @@ fn document_identity(path: &Path) -> Result<(bool, String), String> {
                 .ok_or("catalog identity is not UTF-8")?
                 .to_owned(),
         ),
-        None => (false, crate::dogfood::authority_path::resolve(path)?),
+        None => (false, crate::authority_path::resolve(path)?),
     };
     Ok((captured, grapt_types::path::comparison_key(&identity)))
 }

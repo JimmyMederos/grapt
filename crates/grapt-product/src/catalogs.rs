@@ -13,7 +13,8 @@ use crate::catalog_config::{config_json, CatalogEnvironment, CatalogSources};
 use crate::catalog_markdown;
 use crate::dogfood::legacy_names::{LEGACY_SKILL_AUTOINVOKE, LEGACY_SKILL_SLASH};
 use crate::dogfood::support::{decode, invalid};
-use crate::dogfood::{locations, CatalogProjection};
+use crate::dogfood::CatalogProjection;
+use crate::locations;
 use crate::plugins::claude::CatalogError;
 
 #[cfg(test)]
@@ -71,7 +72,7 @@ pub(crate) fn response<T: DeserializeOwned + Send + 'static>(
 
 pub(crate) fn transformed_response<T: DeserializeOwned + Send + 'static>(
     catalog: Arc<CatalogProjection>,
-    plugins: Arc<crate::dogfood::plugins::PluginRuntime>,
+    plugins: Arc<crate::plugin_runtime::PluginRuntime>,
     query: ProjectCurrentLocationQueryDto,
     kind: Kind,
 ) -> ApplicationFuture<T, InvalidRequestErrorDto> {
@@ -121,7 +122,7 @@ pub(crate) fn transformed_response<T: DeserializeOwned + Send + 'static>(
 /// The skill catalog for `directory`, after plugin transforms. The HTTP catalog,
 /// the model's skill guidance and the skill tool all read this one list.
 pub(crate) async fn current_skills(
-    plugins: &Arc<crate::dogfood::plugins::PluginRuntime>,
+    plugins: &Arc<crate::plugin_runtime::PluginRuntime>,
     directory: &Path,
 ) -> Result<SkillCatalog, String> {
     let sources =

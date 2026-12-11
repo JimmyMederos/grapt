@@ -3,8 +3,8 @@
 use super::*;
 use grapt_config::ConfigValue;
 
-use crate::dogfood::permission_preset::resolved_path;
 use crate::instructions::INSTRUCTION_FILES;
+use crate::permission_preset::resolved_path;
 
 /// Git control entries host Git reads as configuration, executable hooks or a
 /// pointer to another repository's. Each is protected whether or not it exists,

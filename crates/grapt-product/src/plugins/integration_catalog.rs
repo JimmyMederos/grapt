@@ -6,10 +6,10 @@ use grapt_connections::store::{Connections, Store};
 use serde_json::{json, Value};
 
 use crate::dogfood::{
-    locations,
     provider_catalog::CatalogProjection,
     wire_dto::{decode, invalid},
 };
+use crate::locations;
 
 pub(crate) async fn response(
     catalog: &CatalogProjection,

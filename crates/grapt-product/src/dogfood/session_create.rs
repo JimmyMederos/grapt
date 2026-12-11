@@ -22,11 +22,12 @@ use grapt_types::SessionId;
 use serde_json::{json, Value};
 
 use super::{
-    locations, selection,
+    selection,
     wire_dto::{decode, invalid},
     ServerApplication,
 };
 use crate::catalog_config::CatalogEnvironment;
+use crate::locations;
 use crate::tools::sandbox::private_paths;
 
 /// Everything a validated create request needs, plus what it asked to record.

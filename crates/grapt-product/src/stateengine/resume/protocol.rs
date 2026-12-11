@@ -1,6 +1,6 @@
 //! Versioned continuity identities and the authenticated context-read boundary.
 use super::ContinuityUnavailable as E;
-use crate::dogfood::continuity_principal::bounded_string;
+use crate::continuity_principal::bounded_string;
 use serde_json::Value;
 
 /// The Rust schema represents an optional Cursor as a local reference or a

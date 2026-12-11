@@ -13,12 +13,11 @@ pub(super) fn item<S: grapt_session::inbox::ExposedStore>(
     from: grapt_types::EventSeq,
     source_head: grapt_types::EventSeq,
 ) -> Result<CodexInputItem, RecoveryReferenceError> {
-    let (message, event) =
-        crate::dogfood::history_coordinates::recovery_point(inbox, session, from)
-            .map_err(RecoveryReferenceError::UnreadableAnchor)?;
+    let (message, event) = crate::history_coordinates::recovery_point(inbox, session, from)
+        .map_err(RecoveryReferenceError::UnreadableAnchor)?;
     let older = message
         .as_ref()
-        .map(crate::dogfood::history_coordinates::older_cursor)
+        .map(crate::history_coordinates::older_cursor)
         .transpose()
         .map_err(RecoveryReferenceError::CursorEncoding)?;
     let coordinates = serde_json::json!({
@@ -37,7 +36,7 @@ pub(super) fn item<S: grapt_session::inbox::ExposedStore>(
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum RecoveryReferenceError {
     #[error("{0}")]
-    UnreadableAnchor(#[source] crate::dogfood::history_coordinates::RecoveryPointError),
+    UnreadableAnchor(#[source] crate::history_coordinates::RecoveryPointError),
     #[error("{0}")]
-    CursorEncoding(#[source] crate::dogfood::history_coordinates::RecoveryCursorError),
+    CursorEncoding(#[source] crate::history_coordinates::RecoveryCursorError),
 }
