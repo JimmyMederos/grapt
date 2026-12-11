@@ -781,21 +781,29 @@ impl WakeSlots {
     }
 
     pub(in crate::dogfood) fn cancel_waiters(&self, session: &SessionId) {
-        let slots = self
-            .0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(slot) = slots
-            .get(&SlotKey::Session(session.clone()))
-            .and_then(Weak::upgrade)
-        {
+        let slot = {
+            let slots = self
+                .0
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            slots
+                .get(&SlotKey::Session(session.clone()))
+                .and_then(Weak::upgrade)
+        };
+        let Some(slot) = slot else {
+            return;
+        };
+        let waiters: Vec<_> = {
             let state = slot
                 .state
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            for waiter in state.waiters.iter().filter_map(Weak::upgrade) {
-                waiter.send_replace(true);
-            }
+            state.waiters.iter().filter_map(Weak::upgrade).collect()
+        };
+        // Never take a watch write lock under the catalog or Slot::state lock:
+        // a watch::Ref reader dropping an OwnerLife needs Slot::state.
+        for waiter in waiters {
+            waiter.send_replace(true);
         }
     }
 }
@@ -1215,6 +1223,54 @@ mod tests {
             "shutdown waited for custody instead of cancelling immediately"
         );
         drop(owner);
+        Ok(())
+    }
+
+    #[test]
+    fn cancel_waiters_does_not_hold_catalog_or_slot_locks_across_watch_notify(
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        let slots = Arc::new(WakeSlots::default());
+        let first: SessionId = "ses_cancel_waiters_lock_a".parse()?;
+        let other: SessionId = "ses_cancel_waiters_lock_b".parse()?;
+        let reservation = slots.reserve(&first)?;
+        let cancellation = reservation.cancellation();
+        let read_guard = cancellation.borrow();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let slots_for_cancel = Arc::clone(&slots);
+        let first_for_cancel = first.clone();
+        let canceller = std::thread::spawn(move || {
+            let _ = started_tx.send(());
+            slots_for_cancel.cancel_waiters(&first_for_cancel);
+            let _ = done_tx.send(());
+        });
+        started_rx.recv_timeout(Duration::from_secs(1))?;
+        // Wait briefly so cancel_waiters blocks on the held watch read guard;
+        // catalog and Slot::state must remain unblocked for other sessions and drops.
+        std::thread::sleep(Duration::from_millis(25));
+        let (probe_tx, probe_rx) = std::sync::mpsc::channel();
+        let slots_for_probe = Arc::clone(&slots);
+        std::thread::spawn(move || {
+            let _ = probe_tx.send(slots_for_probe.reserve(&other).is_ok());
+        });
+        assert!(
+            probe_rx.recv_timeout(Duration::from_secs(1))?,
+            "cancel_waiters held the global WakeSlots catalog lock while blocked on watch write"
+        );
+        // Dropping `reservation` takes Slot::state; must not deadlock while watch read is held.
+        let (drop_tx, drop_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            drop(reservation);
+            let _ = drop_tx.send(());
+        });
+        drop_rx.recv_timeout(Duration::from_secs(1))?;
+        drop(read_guard);
+        done_rx.recv_timeout(Duration::from_secs(1))?;
+        assert!(*cancellation.borrow());
+        canceller.join().map_err(|_| "canceller thread panicked")?;
         Ok(())
     }
 }

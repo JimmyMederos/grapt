@@ -253,12 +253,19 @@ impl LiveActiveExecutions {
     /// Interrupt a preparing Session; `false` when it is not preparing.
     /// After the hand-off the drain's own slot receives interrupts instead.
     pub(in crate::dogfood) fn cancel_preparing(&self, session: &SessionId) -> bool {
-        self.lock_preparing().get(session).is_some_and(|preparing| {
-            !preparing.handed_off && {
-                preparing.cancel.send_replace(true);
-                true
-            }
-        })
+        let cancel = {
+            let preparing = self.lock_preparing();
+            preparing
+                .get(session)
+                .filter(|entry| !entry.handed_off)
+                .map(|entry| entry.cancel.clone())
+        };
+        if let Some(cancel) = cancel {
+            cancel.send_replace(true);
+            true
+        } else {
+            false
+        }
     }
 
     /// Hand `session`'s preparation to the drain it now owns: whether it was
@@ -340,14 +347,19 @@ impl LiveActiveExecutions {
         session: &SessionId,
         expected: Option<&ExecutionId>,
     ) -> Result<Option<ExecutionId>, ActiveExecutionError> {
-        let active = self.lock();
-        let entry = active.get(session);
-        if expected.is_some_and(|expected| entry.map(|entry| &entry.execution) != Some(expected)) {
-            return Err(ActiveExecutionError::OwnerMissingOrChanged);
-        }
-        Ok(entry.map(|entry| {
-            entry.cancel.send_replace(true);
-            entry.execution.clone()
+        let target = {
+            let active = self.lock();
+            let entry = active.get(session);
+            if expected
+                .is_some_and(|expected| entry.map(|entry| &entry.execution) != Some(expected))
+            {
+                return Err(ActiveExecutionError::OwnerMissingOrChanged);
+            }
+            entry.map(|entry| (entry.cancel.clone(), entry.execution.clone()))
+        };
+        Ok(target.map(|(cancel, execution)| {
+            cancel.send_replace(true);
+            execution
         }))
     }
 
