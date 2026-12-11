@@ -103,11 +103,23 @@ impl Connect {
             KeyCode::PageDown if count > 0 => {
                 pane.selected = (pane.selected + pane.page).min(count - 1)
             }
+            KeyCode::Char('u')
+                if key.modifiers == KeyModifiers::CONTROL
+                    && matches!(pane.screen, Screen::Providers) =>
+            {
+                pane.input.clear();
+                pane.selected = 0;
+                pane.offset = 0;
+            }
             KeyCode::Backspace => {
                 if matches!(pane.screen, Screen::Key) {
                     pane.key_input().pop();
                 } else {
                     pane.input.pop();
+                    if matches!(pane.screen, Screen::Providers) {
+                        pane.selected = 0;
+                        pane.offset = 0;
+                    }
                 }
             }
             KeyCode::Char(ch)

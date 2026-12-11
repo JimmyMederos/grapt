@@ -67,6 +67,15 @@ pub trait Connection: Transport {
     /// this, and a later `resubscribe` re-sends the current name.
     fn watch_session(&mut self, _session: Option<grapt_types::SessionId>) {}
 
+    /// Whether a live event stream is mid-replacement for a watched-Session
+    /// change (from the moment `watch_session` drops the old stream until the
+    /// replacement installs or fails). Commands queued behind a new draft
+    /// Session wait for that brief swap rather than running on the closing
+    /// attachment.
+    fn stream_replacing(&self) -> bool {
+        false
+    }
+
     /// The open stream's binding, when one is open and this connection can
     /// resume one. The default serves connections that never resume.
     fn stream_binding(&self) -> Option<StreamBinding> {

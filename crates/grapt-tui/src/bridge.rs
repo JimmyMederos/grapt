@@ -97,6 +97,9 @@ pub struct Bridge {
     /// reader records the generation it started building under and the backend
     /// rejects a barrier from any other generation.
     generation: Arc<AtomicU64>,
+    /// Generation of a watched-Session stream swap still awaiting its
+    /// replacement barrier. Cleared on install, failure, disconnect, or retire.
+    session_swap: Option<u64>,
     stream_cancel: Option<Cancel>,
     /// The attachment's one state, written only here on the backend thread,
     /// in the order its frames, gaps and replacements are drained.
@@ -347,6 +350,7 @@ impl Bridge {
             too_old: None,
             session: Arc::new(std::sync::Mutex::new(WatchedSessions::default())),
             generation: Arc::new(AtomicU64::new(0)),
+            session_swap: None,
             stream_cancel: None,
             state: supervise::Connection::Live,
             fence: Arc::new(AtomicBool::new(true)),
@@ -535,12 +539,21 @@ impl Connection for Bridge {
             // The open stream still names the previous Session. Drop it so the
             // next subscribe registers the new one instead of leaving a stale
             // window on the service.
-            self.stream_cancel = None;
+            let closing = self.stream_cancel.take().is_some();
             // A replacement may be mid-handshake for the Session just left. Its
             // barrier is still ahead in the handoff and would install that lease
             // when it lands, so advance the generation: `poll_reconnect` refuses
             // any barrier built under an older one and asks the reader again.
-            self.generation.fetch_add(1, Ordering::AcqRel);
+            let next = self
+                .generation
+                .fetch_add(1, Ordering::AcqRel)
+                .wrapping_add(1);
+            // Only when an open stream was cancelled or a replacement is
+            // already in flight will the reader deliver a barrier for this
+            // watched-Session change.
+            self.session_swap =
+                (closing || self.replacement_requested || self.session_swap.is_some())
+                    .then_some(next);
             self.session_changed();
         }
     }
@@ -590,11 +603,17 @@ impl Connection for Bridge {
                 // again for the Session selected now.
                 Ok(Delivery::Stale) => {
                     self.observe(Event::Replacing);
-                    self.request_replacement()?;
+                    if let Err(error) = self.request_replacement() {
+                        self.session_swap = None;
+                        return Err(error);
+                    }
                     return Ok(None);
                 }
                 Err(mpsc::TryRecvError::Empty) => return Ok(None),
-                Err(mpsc::TryRecvError::Disconnected) => return Err(TransportError::NotConnected),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.session_swap = None;
+                    return Err(TransportError::NotConnected);
+                }
             }
         }
         let Some((result, generation)) = replacement else {
@@ -608,7 +627,10 @@ impl Connection for Bridge {
         // which closes the socket that never became the live stream.
         if generation != self.generation.load(Ordering::Acquire) {
             self.observe(Event::Replacing);
-            self.request_replacement()?;
+            if let Err(error) = self.request_replacement() {
+                self.session_swap = None;
+                return Err(error);
+            }
             self.replacement_requested = true;
             return Ok(None);
         }
@@ -622,6 +644,7 @@ impl Connection for Bridge {
             Err(refusal) => {
                 // No verified replacement: the service may have restarted as a
                 // different product, so the old attachment refuses commands too.
+                self.session_swap = None;
                 self.fence.store(false, Ordering::Release);
                 let reason = refusal.to_string();
                 // A service older than this client refuses every retry the
@@ -663,6 +686,9 @@ impl Connection for Bridge {
         // A verified replacement of the current generation is the only thing
         // that ends a retirement.
         self.retired = false;
+        if self.session_swap == Some(generation) {
+            self.session_swap = None;
+        }
         self.observe(Event::Attached);
         // Raises the permission and session refreshes, unless this build
         // carried the resume offer: then they wait for the first frame.
@@ -829,6 +855,7 @@ impl Connection for Bridge {
     fn retire_stream(&mut self) {
         // The retired attachment never reads live again. Any barrier built
         // before now is stale; a fresh verified replacement may install at once.
+        self.session_swap = None;
         self.retired = true;
         self.interruptions = self.interruptions.wrapping_add(1);
         self.generation.fetch_add(1, Ordering::AcqRel);
@@ -841,6 +868,7 @@ impl Connection for Bridge {
     fn refuse_stream(&mut self, missing: &'static str) {
         // Retired like a contract break, but terminally: no replacement is
         // requested now or later, because the same service refuses each one.
+        self.session_swap = None;
         self.too_old = Some(missing);
         self.retired = true;
         self.generation.fetch_add(1, Ordering::AcqRel);
@@ -849,6 +877,13 @@ impl Connection for Bridge {
         self.observe_fence();
         let reason = TransportError::ServerTooOld { missing }.to_string();
         self.observe(Event::Unverified { reason });
+    }
+    fn stream_replacing(&self) -> bool {
+        self.session_swap == Some(self.generation.load(Ordering::Acquire))
+            && !matches!(
+                self.state,
+                supervise::Connection::Disconnected { .. } | supervise::Connection::Refused { .. }
+            )
     }
     fn subscribed(&self) -> bool {
         // A replacement counts only once poll_reconnect installs it, and a

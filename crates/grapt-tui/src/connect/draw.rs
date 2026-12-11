@@ -1,16 +1,19 @@
 use super::*;
 use crate::transcript::markdown::literal;
 use ratatui::{
-    text::Line,
+    layout::{Constraint, Layout},
+    text::{Line, Span},
     widgets::{Block, Borders, Clear, Paragraph, Wrap},
 };
 
 pub(super) fn draw(connect: &mut Connect, frame: &mut Frame<'_>, area: Rect, palette: Palette) {
     let entries = connect.entries();
+    let total = connect.usable_count();
     let Some(pane) = &mut connect.pane else {
         return;
     };
     frame.render_widget(Clear, area);
+    let panel = palette.normal().bg(palette.panel);
     let title = pane
         .provider
         .as_ref()
@@ -19,55 +22,39 @@ pub(super) fn draw(connect: &mut Connect, frame: &mut Frame<'_>, area: Rect, pal
     let block = Block::default()
         .borders(Borders::ALL)
         .title(title)
-        .style(palette.normal().bg(palette.panel));
+        .style(panel);
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let footer = "↑↓ choose · Enter continue · Esc back/cancel";
+    let footer = match &pane.screen {
+        Screen::Providers if pane.input.is_empty() => {
+            "Type to search · ↑↓ choose · Enter continue · Esc back/cancel"
+        }
+        Screen::Providers => {
+            "Type to search · Ctrl+U clear · ↑↓ choose · Enter continue · Esc back/cancel"
+        }
+        _ => "↑↓ choose · Enter continue · Esc back/cancel",
+    };
     let mut lines = Vec::new();
     let mut options = Vec::new();
-    match &pane.screen {
-        Screen::Providers => {
-            draw_providers(pane, &connect.providers, entries, &mut lines, &mut options)
-        }
-        Screen::Choices => draw_choices(pane, &mut lines, &mut options),
-        Screen::Key => draw_key(pane, &mut lines),
-        Screen::Gateway(draft) => draft.draw(&mut lines),
-        Screen::Prompt { method, index, .. } => {
-            draw_prompt(pane, method, index, &mut lines, &mut options)
-        }
-        Screen::Attempt(attempt) => {
-            lines.push(Line::from(literal(attempt.instructions().get().as_str())));
-            lines.push(Line::from(""));
-            lines.push(
-                Line::from(grapt_client::cells::cut(
-                    &literal(attempt.url().get().as_str()),
-                    usize::from(inner.width),
-                ))
-                .style(palette.normal().fg(palette.accent)),
-            );
-            lines.push(Line::from(""));
-            lines.push(Line::from(
-                "Ctrl+O opens browser · Ctrl+Y copies link · Waiting for sign-in…",
-            ));
-            if *attempt.mode().get() == IntegrationOAuthMode::Code {
-                lines.push(Line::from(format!(
-                    "Authorization code: {}",
-                    "•".repeat(pane.input.chars().count().min(48))
-                )));
-                lines.push(Line::from("Paste the code, then Enter"));
-            }
-        }
-        Screen::Rename(_) => {
-            lines.push(Line::from("Connection label:"));
-            lines.push(Line::from(format!("› {}", literal(&pane.input))));
-        }
-        Screen::Remove(_) => {
-            lines.push(Line::from("Disconnect this saved credential?"));
-            lines.push(Line::from("Type disconnect and press Enter to confirm."));
-            lines.push(Line::from(format!("› {}", literal(&pane.input))));
-        }
-    }
-    let options_height = usize::from(inner.height.saturating_sub(5))
+    let body = if matches!(pane.screen, Screen::Providers) && inner.height >= 7 {
+        let chunks = Layout::vertical([Constraint::Length(3), Constraint::Min(1)]).split(inner);
+        draw_provider_search_bar(pane, entries.len(), total, frame, chunks[0], palette, panel);
+        draw_provider_options(pane, &connect.providers, entries, &mut lines, &mut options);
+        chunks[1]
+    } else {
+        draw_screen(
+            pane,
+            &connect.providers,
+            entries,
+            inner.width,
+            (palette, panel),
+            (&mut lines, &mut options),
+        );
+        inner
+    };
+    let reserved = 2 + usize::from(!pane.notice.is_empty());
+    let options_height = usize::from(body.height)
+        .saturating_sub(reserved)
         .saturating_sub(lines.len())
         .max(1);
     pane.page = options_height;
@@ -90,21 +77,133 @@ pub(super) fn draw(connect: &mut Connect, frame: &mut Frame<'_>, area: Rect, pal
             Line::from(format!(
                 "{}{}",
                 if index == pane.selected { "› " } else { "  " },
-                grapt_client::cells::cut(&option, usize::from(inner.width.saturating_sub(2)))
+                grapt_client::cells::cut(&option, usize::from(body.width.saturating_sub(2)))
             ))
             .style(if index == pane.selected {
-                palette.normal().fg(palette.accent)
+                panel.fg(palette.accent)
             } else {
-                palette.normal()
+                panel
             }),
         );
     }
     lines.push(Line::from(""));
     if !pane.notice.is_empty() {
-        lines.push(Line::from(literal(&pane.notice)).style(palette.normal().fg(palette.accent)));
+        lines.push(Line::from(literal(&pane.notice)).style(panel.fg(palette.accent)));
     }
-    lines.push(Line::from(footer).style(palette.normal().fg(palette.muted)));
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+    lines.push(Line::from(footer).style(panel.fg(palette.muted)));
+    frame.render_widget(
+        Paragraph::new(lines)
+            .style(panel)
+            .wrap(Wrap { trim: false }),
+        body,
+    );
+}
+
+fn draw_screen(
+    pane: &Pane,
+    providers: &[IntegrationInfoDto],
+    entries: Vec<usize>,
+    width: u16,
+    (palette, panel): (Palette, ratatui::style::Style),
+    (lines, options): (&mut Vec<Line<'static>>, &mut Vec<String>),
+) {
+    match &pane.screen {
+        Screen::Providers => {
+            draw_providers(pane, providers, entries, lines, options, palette, panel)
+        }
+        Screen::Choices => draw_choices(pane, lines, options),
+        Screen::Key => draw_key(pane, lines),
+        Screen::Gateway(draft) => draft.draw(lines),
+        Screen::Prompt { method, index, .. } => draw_prompt(pane, method, index, lines, options),
+        Screen::Attempt(attempt) => draw_attempt(pane, attempt, width, (palette, panel), lines),
+        Screen::Rename(_) => {
+            lines.push(Line::from("Connection label:"));
+            lines.push(Line::from(format!("› {}", literal(&pane.input))));
+        }
+        Screen::Remove(_) => {
+            lines.push(Line::from("Disconnect this saved credential?"));
+            lines.push(Line::from("Type disconnect and press Enter to confirm."));
+            lines.push(Line::from(format!("› {}", literal(&pane.input))));
+        }
+    }
+}
+
+fn draw_attempt(
+    pane: &Pane,
+    attempt: &IntegrationOAuthAttemptDto,
+    width: u16,
+    (palette, panel): (Palette, ratatui::style::Style),
+    lines: &mut Vec<Line<'static>>,
+) {
+    lines.push(Line::from(literal(attempt.instructions().get().as_str())));
+    lines.push(Line::from(""));
+    lines.push(
+        Line::from(grapt_client::cells::cut(
+            &literal(attempt.url().get().as_str()),
+            usize::from(width),
+        ))
+        .style(panel.fg(palette.accent)),
+    );
+    lines.push(Line::from(""));
+    lines.push(Line::from(
+        "Ctrl+O opens browser · Ctrl+Y copies link · Waiting for sign-in…",
+    ));
+    if *attempt.mode().get() == IntegrationOAuthMode::Code {
+        lines.push(Line::from(format!(
+            "Authorization code: {}",
+            "•".repeat(pane.input.chars().count().min(48))
+        )));
+        lines.push(Line::from("Paste the code, then Enter"));
+    }
+}
+
+fn draw_provider_search_bar(
+    pane: &Pane,
+    matched: usize,
+    total: usize,
+    frame: &mut Frame<'_>,
+    area: Rect,
+    palette: Palette,
+    panel: ratatui::style::Style,
+) {
+    let title = if pane.input.is_empty() {
+        if total > 0 {
+            format!(" Search ({total}) ")
+        } else {
+            " Search ".into()
+        }
+    } else {
+        format!(" Search ({matched} of {total}) ")
+    };
+    let input_bg = palette.normal();
+    let search_block = Block::default()
+        .borders(Borders::ALL)
+        .title(title)
+        .border_style(panel.fg(palette.accent))
+        .style(input_bg);
+    let inner_width = usize::from(search_block.inner(area).width);
+    let line = if pane.input.is_empty() {
+        Line::from(vec![
+            Span::styled("› ", input_bg.fg(palette.accent)),
+            Span::styled("█", input_bg.fg(palette.accent)),
+            Span::styled(
+                grapt_client::cells::cut(
+                    " Type to filter providers…",
+                    inner_width.saturating_sub(3),
+                ),
+                input_bg.fg(palette.muted),
+            ),
+        ])
+    } else {
+        let query = literal(&pane.input);
+        let visible = grapt_client::cells::tail(&query, inner_width.saturating_sub(3));
+        Line::from(vec![
+            Span::styled("› ", input_bg.fg(palette.accent)),
+            Span::styled(visible, input_bg),
+            Span::styled("█", input_bg.fg(palette.accent)),
+        ])
+    };
+    frame.render_widget(Paragraph::new(line).block(search_block), area);
 }
 
 fn draw_key(pane: &Pane, lines: &mut Vec<Line<'static>>) {
@@ -269,8 +368,33 @@ fn draw_providers(
     entries: Vec<usize>,
     lines: &mut Vec<Line<'static>>,
     options: &mut Vec<String>,
+    palette: Palette,
+    panel: ratatui::style::Style,
 ) {
-    lines.push(Line::from(format!("Search: {}", literal(&pane.input))));
+    let search = if pane.input.is_empty() {
+        Line::from(vec![
+            Span::styled("Search: ", panel.fg(palette.accent)),
+            Span::styled("█", panel.fg(palette.accent)),
+            Span::styled(" Type to filter providers…", panel.fg(palette.muted)),
+        ])
+    } else {
+        Line::from(vec![
+            Span::styled("Search: ", panel.fg(palette.accent)),
+            Span::styled(literal(&pane.input), panel),
+            Span::styled("█", panel.fg(palette.accent)),
+        ])
+    };
+    lines.push(search);
+    draw_provider_options(pane, providers, entries, lines, options);
+}
+
+fn draw_provider_options(
+    pane: &Pane,
+    providers: &[IntegrationInfoDto],
+    entries: Vec<usize>,
+    lines: &mut Vec<Line<'static>>,
+    options: &mut Vec<String>,
+) {
     for index in entries {
         let provider = &providers[index];
         let labels: Vec<_> = provider
@@ -295,9 +419,14 @@ fn draw_providers(
         ));
     }
     if options.is_empty() {
-        lines.push(Line::from(
-            "No providers found. Esc closes; Ctrl+A retries.",
-        ));
+        lines.push(Line::from(if pane.input.is_empty() {
+            "No providers found. Esc closes; Ctrl+A retries.".into()
+        } else {
+            format!(
+                "No providers match \"{}\". Backspace or Ctrl+U clears the filter.",
+                literal(&pane.input)
+            )
+        }));
     }
 }
 

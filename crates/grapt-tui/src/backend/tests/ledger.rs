@@ -48,11 +48,10 @@ fn settled(outcome: Outcome) -> Settled {
 
 /// A human submission the service accepted.
 fn accepted(text: &str) -> Outcome {
-    Outcome::Submission(
-        text.into(),
-        grapt_client::wire::session_id("ses_made").ok(),
-        true,
-    )
+    let settlement = grapt_client::wire::session_id("ses_made")
+        .map(crate::backend::SubmissionSettlement::Accepted)
+        .unwrap_or(crate::backend::SubmissionSettlement::Refused(None));
+    Outcome::Submission(text.into(), settlement, true)
 }
 
 #[test]
@@ -104,7 +103,9 @@ fn review_ledger_two_submissions_and_two_model_results_keep_both_ids() -> Result
     let texts: Vec<_> = outcomes
         .iter()
         .filter_map(|s| match &s.outcome {
-            Outcome::Submission(text, None, true) => Some(text.as_str()),
+            Outcome::Submission(text, crate::backend::SubmissionSettlement::Refused(_), true) => {
+                Some(text.as_str())
+            }
             _ => None,
         })
         .collect();
@@ -258,9 +259,10 @@ fn review_ledger_later_command_completion_retains_its_submit_identity() -> Resul
     let fixture = Fixture::ready()?;
     let id = fixture.command(Command::Submit("/mcps".into()))?;
     let outcomes = fixture.outcomes(2)?;
-    assert!(outcomes
-        .iter()
-        .any(|settled| matches!(settled.outcome, Outcome::Submission(_, None, false))));
+    assert!(outcomes.iter().any(|settled| matches!(
+        settled.outcome,
+        Outcome::Submission(_, crate::backend::SubmissionSettlement::Refused(_), false)
+    )));
     let completion = outcomes
         .iter()
         .find(|settled| matches!(settled.outcome, Outcome::Command(_)))
@@ -290,7 +292,14 @@ fn review_ledger_two_followup_custodies_and_later_submission_keep_order_and_orig
     }
     let (submission, _) = handoff.envelope(Command::Submit("later".into()));
     results.collect();
-    results.submissions.outcome = Some((submission, ("later".into(), None, true)));
+    results.submissions.outcome = Some((
+        submission,
+        (
+            "later".into(),
+            crate::backend::SubmissionSettlement::Refused(None),
+            true,
+        ),
+    ));
     results.collect();
     let outcomes = results.ledger.take();
     assert_eq!(
@@ -301,7 +310,7 @@ fn review_ledger_two_followup_custodies_and_later_submission_keep_order_and_orig
     assert!(matches!(outcomes[1].outcome, Outcome::Followup(_)));
     assert!(matches!(
         outcomes[2].outcome,
-        Outcome::Submission(_, None, true)
+        Outcome::Submission(_, crate::backend::SubmissionSettlement::Refused(_), true)
     ));
     assert!(results.ledger.take().is_empty());
     Ok(())
@@ -566,7 +575,11 @@ fn review_ledger_submission_and_completion_survive_the_pending_view_in_both_orde
         let submission = usize::from(!submission_first);
         let completion = usize::from(submission_first);
         assert!(
-            matches!(&outcomes[submission].outcome, Outcome::Submission(text, Some(_), true) if text == "human task"),
+            matches!(
+                &outcomes[submission].outcome,
+                Outcome::Submission(text, crate::backend::SubmissionSettlement::Accepted(_), true)
+                    if text == "human task"
+            ),
             "{outcomes:?}"
         );
         assert!(

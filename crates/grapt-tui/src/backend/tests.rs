@@ -4,6 +4,7 @@ use grapt_client::{wire::Spelled, Bounds, Client};
 mod boundary;
 mod boundary_fixture;
 mod command_lane;
+mod first_prompt_stream_swap;
 mod periodic;
 mod read_gate;
 mod startup;

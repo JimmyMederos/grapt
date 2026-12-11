@@ -192,7 +192,14 @@ impl Driver<'_> {
         // A command carries no images; the draft and its images are kept.
         if commands::is_shell(&prompt.text) {
             self.submissions.image_result = Some((id, crate::images::Settlement::Rejected));
-            self.submissions.outcome = Some((id, (prompt.text, None, true)));
+            self.submissions.outcome = Some((
+                id,
+                (
+                    prompt.text,
+                    crate::backend::SubmissionSettlement::Refused(None),
+                    true,
+                ),
+            ));
             self.record_command_result(Err(ClientError::InvalidInput(
                 "A !command cannot carry images; remove them, or start with !! to send the text as a message. Draft kept.",
             )));
@@ -200,7 +207,14 @@ impl Driver<'_> {
         }
         if !self.startup.can_submit() || self.stops.pending_for(self.client.selected()) {
             self.submissions.image_result = Some((id, crate::images::Settlement::Rejected));
-            self.submissions.outcome = Some((id, (prompt.text, None, true)));
+            self.submissions.outcome = Some((
+                id,
+                (
+                    prompt.text,
+                    crate::backend::SubmissionSettlement::Refused(None),
+                    true,
+                ),
+            ));
             let error = self.submission_refusal();
             self.record_command_result(Err(error));
             return;
@@ -212,14 +226,28 @@ impl Driver<'_> {
 
     fn submit_text(&mut self, id: CommandId, text: String, literal_startup: bool) {
         if !self.startup.can_submit() || self.stops.pending_for(self.client.selected()) {
-            self.submissions.outcome = Some((id, (text, None, !literal_startup)));
+            self.submissions.outcome = Some((
+                id,
+                (
+                    text,
+                    crate::backend::SubmissionSettlement::Refused(None),
+                    !literal_startup,
+                ),
+            ));
             let error = self.submission_refusal();
             self.record_command_result(Err(error));
             return;
         }
         if !literal_startup && commands::is_shell(&text) {
             if let Some(refusal) = self.shell_refusal() {
-                self.submissions.outcome = Some((id, (text, None, true)));
+                self.submissions.outcome = Some((
+                    id,
+                    (
+                        text,
+                        crate::backend::SubmissionSettlement::Refused(None),
+                        true,
+                    ),
+                ));
                 self.record_command_result(Err(refusal));
                 return;
             }
@@ -326,7 +354,14 @@ impl Driver<'_> {
             self.settle_submissions();
             return;
         };
-        self.submissions.outcome = Some((id, (text, None, true)));
+        self.submissions.outcome = Some((
+            id,
+            (
+                text,
+                crate::backend::SubmissionSettlement::Refused(None),
+                true,
+            ),
+        ));
         self.record_command_result(Err(refusal));
     }
 

@@ -364,3 +364,47 @@ fn a_refused_replacement_reaches_the_backend_with_its_typed_attach_error() -> Re
     assert!(matches!(cause, crate::service::AttachError::Record(_)));
     Ok(())
 }
+
+#[test]
+fn stream_replacing_tracks_only_watched_session_swaps_and_clears_on_reader_disconnect() -> Result {
+    let profile = Profile::new()?;
+    let peer = Peer::start("old")?;
+    profile.publish(&peer, false)?;
+    let mut bridge = opened(&profile)?;
+    assert!(!bridge.stream_replacing());
+
+    // A contract retirement is not a watched-session swap and must not hold
+    // prompts or suppress reconnect notices.
+    bridge.retire_stream();
+    assert!(!bridge.stream_replacing());
+    let mut result = None;
+    until(|| {
+        result = Some(bridge.poll_reconnect());
+        !matches!(result, Some(Ok(None)))
+    });
+    assert_eq!(result.ok_or("replacement missing")??, Some(true));
+    assert!(!bridge.stream_replacing());
+
+    // Rapid consecutive watched-session changes carry the pending swap forward
+    // until its replacement installs, and clear immediately if the reader dies.
+    bridge.watch_session(Some("ses_window_second".parse()?));
+    assert!(bridge.stream_replacing());
+    bridge.watch_session(Some("ses_window_third".parse()?));
+    assert!(bridge.stream_replacing());
+    closed(&mut bridge);
+    assert_eq!(reopen(&mut bridge)?, Some(true));
+    assert!(!bridge.stream_replacing());
+
+    bridge.watch_session(Some("ses_window_fourth".parse()?));
+    assert!(bridge.stream_replacing());
+    let (dead_tx, dead_rx) = mpsc::sync_channel(1);
+    drop(dead_tx);
+    bridge.frames = dead_rx;
+    bridge.replacement_requested = true;
+    assert!(matches!(
+        bridge.poll_reconnect(),
+        Err(TransportError::NotConnected)
+    ));
+    assert!(!bridge.stream_replacing());
+    Ok(())
+}

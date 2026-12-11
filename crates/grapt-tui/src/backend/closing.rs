@@ -43,12 +43,24 @@ pub(super) fn refuse(
             pages.dropped(id);
         }
         let outcome = match command {
-            Command::Submit(text) | Command::Retry(text) => Outcome::Submission(text, None, true),
-            Command::Checkpoint(rewind) => Outcome::Submission(rewind.text, None, true),
-            Command::StartupPrompt(text) => Outcome::Submission(text, None, false),
+            Command::Submit(text) | Command::Retry(text) => {
+                Outcome::Submission(text, super::SubmissionSettlement::Refused(None), true)
+            }
+            Command::Checkpoint(rewind) => Outcome::Submission(
+                rewind.text,
+                super::SubmissionSettlement::Refused(None),
+                true,
+            ),
+            Command::StartupPrompt(text) => {
+                Outcome::Submission(text, super::SubmissionSettlement::Refused(None), false)
+            }
             Command::SubmitImages(prompt) => {
                 ledger.settle(id, Outcome::Image(crate::images::Settlement::Rejected));
-                Outcome::Submission(prompt.text, None, true)
+                Outcome::Submission(
+                    prompt.text,
+                    super::SubmissionSettlement::Refused(None),
+                    true,
+                )
             }
             Command::Followup(_) => Outcome::Followup(crate::followups::Custody::Refused),
             Command::Form(request) => Outcome::Form(crate::forms::Reply {

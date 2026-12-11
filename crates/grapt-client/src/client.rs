@@ -917,6 +917,12 @@ impl<C: Connection> Client<C> {
         }
     }
 
+    /// Whether the event stream is currently being replaced after a
+    /// watched-Session change.
+    pub fn stream_replacing(&self) -> bool {
+        self.connection.stream_replacing()
+    }
+
     /// Borrow the peer, for witnesses that drive the far side.
     ///
     /// Named `peer_mut` rather than the obvious spelling because

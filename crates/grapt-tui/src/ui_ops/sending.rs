@@ -100,22 +100,22 @@ pub fn key(key: KeyEvent, ui: &mut Ui) -> bool {
 /// the screen changed.
 pub fn submission(
     ui: &mut Ui,
-    (text, accepted, human): crate::backend::Submitted,
+    (text, settlement, human): crate::backend::Submitted,
     current: bool,
 ) -> bool {
     ui.pending = None;
     // A refused checkpoint rewind never reopens anything to describe.
-    if accepted.is_none() {
+    if !settlement.is_accepted() {
         ui.checkpoint_next = None;
     }
-    let dirty = accepted.is_some()
+    let dirty = settlement.is_accepted()
         && human
         && if current {
             ui.submission_accepted(&text)
         } else {
             ui.recall.submitted(&text, &mut ui.composer)
         };
-    if let Some(refused) = ui.sending.settle(&text, accepted.as_ref()) {
+    if let Some(refused) = ui.sending.settle(&text, &settlement) {
         ui.sending.requeue(refused);
     }
     dirty
