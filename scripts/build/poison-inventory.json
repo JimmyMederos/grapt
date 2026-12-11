@@ -1673,7 +1673,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/interrupt_pending.rs",
-   "line": 116,
+   "line": 110,
    "function": "interrupt_with_pending",
    "guard": null,
    "kind": "unresolved",

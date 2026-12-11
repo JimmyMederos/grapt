@@ -38,12 +38,6 @@ impl ServerApplication {
     ///
     /// The waiters are cancelled again once the hold has committed: a wake
     /// admitted while it was being written cannot outlive the stop either.
-    #[cfg(test)]
-    pub(crate) fn hold_after_stop_for_test(&self, session: &SessionId) -> Result<(), String> {
-        self.hold_after_stop(session)
-            .map_err(|error| error.to_string())
-    }
-
     pub(in crate::dogfood) fn hold_after_stop(
         &self,
         session: &SessionId,
@@ -130,6 +124,11 @@ impl ServerApplication {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn hold_after_stop_for_test(&self, session: &SessionId) -> Result<(), String> {
+        self.hold_after_stop(session)
+            .map_err(|error| error.to_string())
+    }
     fn stop_known(
         &self,
         principal: SealedPrincipal,

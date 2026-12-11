@@ -52,7 +52,7 @@ mod human_input;
 pub(crate) mod input_events;
 mod input_metadata;
 mod instructions;
-pub(crate) mod integration_catalog;
+mod integration_catalog;
 pub(crate) mod integration_catalog_port;
 mod interrupt_pending;
 mod launch_mode;
