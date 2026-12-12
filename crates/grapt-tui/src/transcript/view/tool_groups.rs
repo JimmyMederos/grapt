@@ -36,6 +36,7 @@ fn bridge(cell: &Cell) -> bool {
         && !plan::is_plan(&cell.slice)
         && !agent::is_agent_card(&cell.slice)
         && !agent::is_hidden_agent_call(&cell.slice)
+        && !image_card::is_image_card(&cell.slice)
         && matches!(cell.slice.kind, SliceKind::Tool | SliceKind::Reasoning)
 }
 

@@ -27,6 +27,7 @@ pub(crate) fn paste(text: &str, ui: &mut Ui) -> bool {
                     | crate::ui::ActiveModal::Grants(_)
                     | crate::ui::ActiveModal::Agents(_)
                     | crate::ui::ActiveModal::Checkpoints(_)
+                    | crate::ui::ActiveModal::Shortcuts(_)
             )
         )
     {
@@ -64,8 +65,14 @@ pub(crate) fn paste(text: &str, ui: &mut Ui) -> bool {
 }
 
 pub(crate) fn insert_paste(text: &str, ui: &mut Ui) -> bool {
-    if draft(ui).len().saturating_add(text.len()) <= crate::transcript::prompt::MAX_DRAFT {
-        ui.composer.insert_str(text);
+    let current = draft(ui);
+    let expanded_len = ui.pastes.expanded_len(&current);
+    if expanded_len.saturating_add(text.len()) <= crate::transcript::prompt::MAX_DRAFT {
+        if let Some(chip) = ui.pastes.try_fold(text) {
+            ui.composer.insert_str(chip);
+        } else {
+            ui.composer.insert_str(text);
+        }
         ui.recall.edited();
         true
     } else {

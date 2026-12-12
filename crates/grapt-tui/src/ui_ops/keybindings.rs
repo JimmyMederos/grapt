@@ -14,9 +14,10 @@ pub fn context(ui: &Ui) -> Context {
             ActiveModal::Models(_) => Context::Models,
             ActiveModal::Sessions(picker) if picker.editing() => Context::Exclusive,
             ActiveModal::Sessions(_) => Context::Sessions,
-            ActiveModal::Command { .. } | ActiveModal::Usage(_) | ActiveModal::Agents(_) => {
-                Context::Overlay
-            }
+            ActiveModal::Command { .. }
+            | ActiveModal::Usage(_)
+            | ActiveModal::Agents(_)
+            | ActiveModal::Shortcuts(_) => Context::Overlay,
         };
     }
     if ui.forms.focused {

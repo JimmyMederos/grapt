@@ -222,6 +222,12 @@ fn modal_key(
         }
         return Ok(Some(false));
     }
+    if let Some(crate::ui::ActiveModal::Shortcuts(pane)) = &mut ui.modal {
+        if pane.key(key) {
+            ui.modal = None;
+        }
+        return Ok(Some(false));
+    }
     if matches!(ui.modal, Some(crate::ui::ActiveModal::Settings(_))) {
         crate::ui_ops::settings::key(key, ui);
         return Ok(Some(false));
@@ -485,6 +491,21 @@ fn composer_overlay_key(
     if switcher_first && crate::ui_ops::subagents::key(key, ui, backend) {
         return Some(Ok(false));
     }
+    if key.code == KeyCode::Char('o')
+        && key.modifiers == KeyModifiers::CONTROL
+        && !ui.recall.searching()
+        && !ui.mentions.visible()
+        && !ui.slash.visible()
+        && !ui.transcript.tools_focused()
+    {
+        if let Some(preview) = ui.pastes.preview_lines(&draft(ui)) {
+            ui.modal = Some(crate::ui::ActiveModal::Command {
+                pane: crate::command_pane::Pane::new(preview),
+                mcp: None,
+            });
+            return Some(Ok(false));
+        }
+    }
     if !ui.recall.searching()
         && !ui.mentions.visible()
         && !ui.slash.visible()
@@ -600,24 +621,7 @@ fn edit_or_navigate(
         // disclosure reachable in every state. When none are painted, `Shift+Tab`
         // cycles known safe presets without ever widening an unknown policy.
         KeyCode::BackTab if ui.pending.is_none() && ui.launch.readiness.can_submit() => {
-            let next = match crate::chrome::permission_mode_label(ui).as_deref() {
-                Some("inspect") => Some("author"),
-                Some("author") => Some("maintainer"),
-                Some("maintainer") => Some("inspect"),
-                Some("bypass") => Some("maintainer"),
-                _ => None,
-            };
-            match next {
-                Some(next) => {
-                    match send(backend, Command::Submit(format!("/permissions {next}"))) {
-                        Ok(()) => ui.status = format!("Switching permission mode to {next}…"),
-                        Err(error) => ui.status = error.to_string(),
-                    }
-                }
-                None => {
-                    ui.status = "Permission mode unavailable; open /permissions to inspect.".into();
-                }
-            }
+            cycle_permission_mode(ui, backend);
         }
         KeyCode::Esc if ui.running() => {
             let server_queued = ui.queued.total + ui.queued.steering_total > 0;
@@ -639,14 +643,27 @@ fn edit_or_navigate(
         KeyCode::Enter if !key.modifiers.contains(KeyModifiers::SHIFT) => {
             return send_or_run_draft(ui, backend);
         }
+        KeyCode::Backspace
+            if !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+        {
+            if !crate::paste_fold::backspace_chip(&mut ui.composer) {
+                ui.composer.input(key);
+            }
+            ui.pastes.prune(&draft(ui));
+            ui.recall.edited();
+        }
         _ => {
             let added = match key.code {
                 KeyCode::Char(ch) => ch.len_utf8(),
                 KeyCode::Enter => 1,
                 _ => 0,
             };
-            if draft(ui).len().saturating_add(added) <= MAX_DRAFT {
+            let current = draft(ui);
+            if ui.pastes.expanded_len(&current).saturating_add(added) <= MAX_DRAFT {
                 ui.composer.input(key);
+                ui.pastes.prune(&draft(ui));
                 ui.recall.edited();
             }
         }
@@ -654,8 +671,28 @@ fn edit_or_navigate(
     Ok(false)
 }
 
+fn cycle_permission_mode(ui: &mut Ui, backend: &Backend) {
+    let next = match crate::chrome::permission_mode_label(ui).as_deref() {
+        Some("inspect") => Some("author"),
+        Some("author") => Some("maintainer"),
+        Some("maintainer") => Some("inspect"),
+        Some("bypass") => Some("maintainer"),
+        _ => None,
+    };
+    match next {
+        Some(next) => match send(backend, Command::Submit(format!("/permissions {next}"))) {
+            Ok(()) => ui.status = format!("Switching permission mode to {next}…"),
+            Err(error) => ui.status = error.to_string(),
+        },
+        None => {
+            ui.status = "Permission mode unavailable; open /permissions to inspect.".into();
+        }
+    }
+}
+
 fn send_or_run_draft(ui: &mut Ui, backend: &Backend) -> Result<bool, SendError> {
-    let text = draft(ui);
+    let raw = draft(ui);
+    let text = ui.pastes.expand(&raw);
     if let Some(action) = crate::actions::slash(&text) {
         if let Some(reason) = ui.action_unavailable(action) {
             ui.status = reason.into();

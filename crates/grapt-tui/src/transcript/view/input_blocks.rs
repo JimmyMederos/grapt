@@ -36,12 +36,41 @@ pub(super) fn rows(kind: SliceKind, text: &str, width: u16, p: Palette) -> Vec<L
     if let Some(title) = title {
         body.push(Line::styled(title.to_owned(), p.normal().fg(p.muted)));
     }
-    body.extend(
-        text.split('\n')
-            .map(|line| Line::styled(markdown::literal(line), p.normal())),
-    );
-    let body = markdown::wrap(body, if width >= 4 { width - 2 } else { width });
-    body.into_iter().map(|line| rail(line, width, p)).collect()
+    let mut out = Vec::new();
+    let wrap_w = if width >= 4 { width - 2 } else { width };
+    for raw in text.split('\n') {
+        let trimmed = raw.trim();
+        if let Some(label) = trimmed
+            .strip_prefix("[Image:")
+            .and_then(|s| s.strip_suffix(']'))
+            .or_else(|| {
+                trimmed
+                    .strip_prefix("[Image ")
+                    .and_then(|s| s.strip_suffix(']'))
+            })
+        {
+            if !body.is_empty() {
+                let wrapped = markdown::wrap(std::mem::take(&mut body), wrap_w);
+                out.extend(wrapped.into_iter().map(|line| rail(line, width, p)));
+            }
+            let chip_bg = p.code_tint();
+            let clean = markdown::literal(label.trim());
+            let fit_label = cells::cut(&clean, usize::from(wrap_w.saturating_sub(6)));
+            out.push(Line::from(vec![
+                Span::styled("  ", p.normal()),
+                Span::styled(" ▣ ", p.normal().bg(chip_bg).fg(p.faint())),
+                Span::styled(fit_label, p.normal().bg(chip_bg).fg(p.text)),
+                Span::styled(" ", p.normal().bg(chip_bg)),
+            ]));
+            continue;
+        }
+        body.push(Line::styled(markdown::literal(raw), p.normal()));
+    }
+    if !body.is_empty() {
+        let wrapped = markdown::wrap(body, wrap_w);
+        out.extend(wrapped.into_iter().map(|line| rail(line, width, p)));
+    }
+    out
 }
 
 pub(super) fn notice(title: &str, width: u16, p: Palette) -> Line<'static> {

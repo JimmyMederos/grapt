@@ -17,6 +17,7 @@ pub struct Ui {
     pub preferences: crate::settings::Preferences,
     pub connect: crate::connect::Connect,
     pub images: crate::images::Images,
+    pub pastes: crate::paste_fold::PasteFold,
     pub views: crate::views::Views,
     pub queued: grapt_client::wire::QueuedInputPreview,
     pub followups: crate::followups::Queue,
@@ -182,6 +183,7 @@ impl Ui {
             preferences: Default::default(),
             connect: Default::default(),
             images: Default::default(),
+            pastes: Default::default(),
             views: Default::default(),
             queued: grapt_client::wire::QueuedInputPreview::default(),
             followups: Default::default(),
@@ -442,7 +444,9 @@ impl Ui {
     /// displaces it; the panes a result opens replace one another instead.
     fn user_working(&self) -> bool {
         match &self.modal {
-            Some(ActiveModal::Palette(_) | ActiveModal::Settings(_)) => true,
+            Some(
+                ActiveModal::Palette(_) | ActiveModal::Settings(_) | ActiveModal::Shortcuts(_),
+            ) => true,
             Some(ActiveModal::Sessions(picker)) => picker.editing() || !picker.query().is_empty(),
             Some(
                 ActiveModal::Grants(_)
@@ -618,6 +622,7 @@ impl Ui {
             self.mail_recovery = crate::mail_status::Recovery::default();
             self.activity = crate::activity::Activity::default();
             self.failed_draft = crate::recovery::FailedDraft::default();
+            self.pastes.clear();
             crate::mouse::cancel(self);
             self.selection.clear();
             self.clipboard.reset();
@@ -628,6 +633,7 @@ impl Ui {
                         | ActiveModal::Command { .. }
                         | ActiveModal::Grants(_)
                         | ActiveModal::Checkpoints(_)
+                        | ActiveModal::Shortcuts(_)
                 )
             ) {
                 self.modal = None;
@@ -1043,6 +1049,7 @@ impl Ui {
                 empty: draft(self).is_empty(),
                 agent: active_agent.as_deref(),
                 helper_of: helper_of.as_ref().map(|(h, l)| (h.as_str(), l.as_str())),
+                has_folded_paste: self.pastes.has_chips(&draft(self)),
                 running: self.running(),
                 bypass: self.bypass_permissions,
             },
@@ -1102,13 +1109,46 @@ impl Ui {
         } else {
             self.switcher.area = Rect::default();
         }
+        self.draw_active_modal(frame, area);
+        // A focused question paints only while no modal takes the screen;
+        // a modal open over it hides the form, exactly as the old priority
+        // order hid it.
+        if self.forms.focused && self.modal.is_none() {
+            if self.forms.input_band() {
+                self.forms.draw_ask(frame, self.composer_area, p);
+            } else {
+                self.forms.draw(frame, center(area, 94, 90), p);
+            }
+        }
+        self.connect.draw(frame, center_compact(area, 72, 22), p);
+        crate::chrome::draw_bypass(self, frame, self.footer_area);
+    }
+
+    fn draw_active_modal(&mut self, frame: &mut Frame<'_>, area: Rect) {
+        let p = self.palette;
         // At most one modal is open, so exactly this one paints; the keys
         // routed to it are the keys its variant handles below.
         if let Some(ActiveModal::Palette(picker)) = &self.modal {
             let rows = self.palette_entries(picker.query());
+            dim_buffer(frame.buffer_mut(), area);
             if let Some(ActiveModal::Palette(picker)) = &mut self.modal {
-                picker.draw(frame, center(area, 94, 85), &rows, &self.bindings, p);
+                picker.draw(
+                    frame,
+                    center_compact(area, 76, 22),
+                    &rows,
+                    &self.bindings,
+                    p,
+                );
             }
+        } else if let Some(ActiveModal::Shortcuts(pane)) = &self.modal {
+            let dim_region = Rect {
+                height: self
+                    .composer_area
+                    .y
+                    .saturating_sub(self.conversation_area.y),
+                ..self.conversation_area
+            };
+            pane.draw(frame, dim_region, self.composer_area, &self.bindings, p);
         } else if let Some(ActiveModal::Settings(picker)) = &self.modal {
             let mut values = self.preferences.values;
             values.light = self.palette.light;
@@ -1137,18 +1177,6 @@ impl Ui {
                 p,
             );
         }
-        // A focused question paints only while no modal takes the screen;
-        // a modal open over it hides the form, exactly as the old priority
-        // order hid it.
-        if self.forms.focused && self.modal.is_none() {
-            if self.forms.input_band() {
-                self.forms.draw_ask(frame, self.composer_area, p);
-            } else {
-                self.forms.draw(frame, center(area, 94, 90), p);
-            }
-        }
-        self.connect.draw(frame, center_compact(area, 72, 22), p);
-        crate::chrome::draw_bypass(self, frame, self.footer_area);
     }
 
     fn draw_footer(&self, frame: &mut Frame<'_>, area: Rect) {
@@ -1174,6 +1202,7 @@ fn short_elapsed(elapsed: std::time::Duration) -> String {
 /// open variant paints or takes keys.
 pub enum ActiveModal {
     Palette(crate::command_palette::Picker),
+    Shortcuts(crate::shortcuts::Pane),
     Settings(crate::settings::Picker),
     Grants(crate::grants::Pane),
     Usage(crate::usage::Pane),
@@ -1195,6 +1224,7 @@ impl ActiveModal {
         match self {
             Self::Sessions(picker) => picker.search_wait(now),
             Self::Palette(_)
+            | Self::Shortcuts(_)
             | Self::Settings(_)
             | Self::Grants(_)
             | Self::Usage(_)
@@ -1202,6 +1232,16 @@ impl ActiveModal {
             | Self::Agents(_)
             | Self::Checkpoints(_)
             | Self::Models(_) => None,
+        }
+    }
+}
+
+fn dim_buffer(buf: &mut ratatui::buffer::Buffer, area: Rect) {
+    for y in area.y..area.bottom() {
+        for x in area.x..area.right() {
+            if let Some(cell) = buf.cell_mut((x, y)) {
+                cell.set_style(cell.style().add_modifier(ratatui::style::Modifier::DIM));
+            }
         }
     }
 }

@@ -134,6 +134,7 @@ impl Presenter {
                             empty: crate::ui::draft(ui).is_empty(),
                             agent: active_agent.as_deref(),
                             helper_of: helper_of.as_ref().map(|(h, l)| (h.as_str(), l.as_str())),
+                            has_folded_paste: ui.pastes.has_chips(&crate::ui::draft(ui)),
                             running: ui.running(),
                             bypass: ui.bypass_permissions,
                         },

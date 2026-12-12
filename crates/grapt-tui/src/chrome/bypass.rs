@@ -78,21 +78,24 @@ fn is_home_directory(dir: &str, home_dir: Option<&str>) -> bool {
     normalize(dir) == normalize(home_str)
 }
 
-fn left_identity(ui: &Ui, max_width: usize) -> Vec<Span<'static>> {
+fn left_identity(ui: &Ui, max_width: usize, total_width: usize) -> Vec<Span<'static>> {
     let p = ui.palette;
     if max_width == 0 {
         return Vec::new();
     }
     let directory = ui.directory.as_deref().unwrap_or_default();
-    let project = (!directory.is_empty() && !is_home_directory(directory, ui.home_dir.as_deref()))
-        .then(|| {
-            directory
-                .rsplit(['/', '\\'])
-                .find(|part| !part.is_empty())
-                .map(|part| literal(part).replace('\n', " "))
-                .filter(|part| !part.trim().is_empty())
-        })
-        .flatten();
+    // Below 48 cols, drop the project name and keep the agent name.
+    let project = (total_width >= 48
+        && !directory.is_empty()
+        && !is_home_directory(directory, ui.home_dir.as_deref()))
+    .then(|| {
+        directory
+            .rsplit(['/', '\\'])
+            .find(|part| !part.is_empty())
+            .map(|part| literal(part).replace('\n', " "))
+            .filter(|part| !part.trim().is_empty())
+    })
+    .flatten();
     let agent = active_agent_name(ui);
     if let Some((helper, lead)) = crate::subagents::viewing_helper(&ui.agents, agent.as_deref()) {
         let mut spans = Vec::new();
@@ -146,7 +149,7 @@ fn left_identity(ui: &Ui, max_width: usize) -> Vec<Span<'static>> {
     }
 }
 
-fn right_status(ui: &Ui, max_width: usize) -> Vec<Span<'static>> {
+fn right_status(ui: &Ui, max_width: usize, total_width: usize) -> Vec<Span<'static>> {
     let p = ui.palette;
     if max_width == 0 {
         return Vec::new();
@@ -163,23 +166,6 @@ fn right_status(ui: &Ui, max_width: usize) -> Vec<Span<'static>> {
         used_w = cells::cells(&mode_fit);
         spans.push(Span::styled(mode_fit, mode_style));
     }
-    let mut model_part = String::new();
-    if let Some(model) = &ui.model {
-        let id = literal(model.id.spelled()).replace('\n', " ");
-        if used_w > 0 {
-            model_part.push_str(" · ");
-        }
-        model_part.push_str(&id);
-        let effort = model
-            .variant
-            .as_ref()
-            .or(model.default_effort.as_ref())
-            .map(|e| literal(e.spelled()).replace('\n', " "));
-        if let Some(effort) = effort {
-            model_part.push_str(" · ");
-            model_part.push_str(&effort);
-        }
-    }
     let ctx_pct = ui
         .agents
         .iter()
@@ -192,22 +178,47 @@ fn right_status(ui: &Ui, max_width: usize) -> Vec<Span<'static>> {
             (capacity > 0 && used > 0)
                 .then(|| (u128::from(used) * 100 / u128::from(capacity)).min(100))
         });
-    if !model_part.is_empty() {
-        let rem = max_width.saturating_sub(used_w);
-        if rem >= 4 {
-            let cut = fit(&model_part, rem);
+    let ctx_suffix = if total_width < 64 { "%" } else { "% context" };
+    let ctx_text = ctx_pct.map(|pct| {
+        if used_w > 0 {
+            format!(" · {pct}{ctx_suffix}")
+        } else {
+            format!("{pct}{ctx_suffix}")
+        }
+    });
+    let ctx_reserve = ctx_text.as_deref().map_or(0, cells::cells);
+
+    // Sheet 9 breakpoints: at 80+ show model + effort; below 80 drop effort, then drop model if tight.
+    if total_width >= 64 {
+        let mut model_part = String::new();
+        if let Some(model) = &ui.model {
+            let id = literal(model.id.spelled()).replace('\n', " ");
+            if used_w > 0 {
+                model_part.push_str(" · ");
+            }
+            model_part.push_str(&id);
+            if total_width >= 80 {
+                let effort = model
+                    .variant
+                    .as_ref()
+                    .or(model.default_effort.as_ref())
+                    .map(|e| literal(e.spelled()).replace('\n', " "));
+                if let Some(effort) = effort {
+                    model_part.push_str(" · ");
+                    model_part.push_str(&effort);
+                }
+            }
+        }
+        let avail = max_width.saturating_sub(used_w + ctx_reserve);
+        if !model_part.is_empty() && avail >= 6 {
+            let cut = fit(&model_part, avail);
             used_w += cells::cells(&cut);
             spans.push(Span::styled(cut, p.normal().fg(p.muted)));
         }
     }
-    if let Some(pct) = ctx_pct {
-        let ctx_text = if used_w > 0 {
-            format!(" · {pct}% context")
-        } else {
-            format!("{pct}% context")
-        };
+    if let (Some(pct), Some(ctx_text)) = (ctx_pct, ctx_text) {
         let rem = max_width.saturating_sub(used_w);
-        if rem >= 6 {
+        if rem >= 3 {
             let ctx_style = if pct > 85 {
                 p.normal().fg(p.amber())
             } else {
@@ -251,12 +262,13 @@ pub fn draw_footer(ui: &Ui, frame: &mut Frame<'_>, area: Rect) {
         } else {
             0
         });
-        let right = right_status(ui, avail);
+        let total_width = usize::from(area.width);
+        let right = right_status(ui, avail, total_width);
         let right_w: usize = right.iter().map(|s| cells::cells(s.content.as_ref())).sum();
         let mut line_spans: Vec<Span<'static>> = Vec::new();
         if avail > right_w + 3 {
             let left_max = avail.saturating_sub(right_w + 2);
-            let left = left_identity(ui, left_max);
+            let left = left_identity(ui, left_max, total_width);
             let left_w: usize = left.iter().map(|s| cells::cells(s.content.as_ref())).sum();
             line_spans.extend(left);
             let gap = avail.saturating_sub(left_w + right_w);
