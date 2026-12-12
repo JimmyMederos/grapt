@@ -441,3 +441,70 @@ fn ready_parser_validates_schema_fields_and_truncation() {
             if detail.contains("schema")
     ));
 }
+
+#[cfg(unix)]
+/// Query `se`, retrying only a spawn refused while another test thread's
+/// fork briefly held the freshly written script open (`ETXTBSY`).
+async fn run_query(
+    se: &Path,
+    arguments: &[&str],
+    allowance: Duration,
+) -> std::result::Result<serde_json::Value, QueryError> {
+    let mut result = query(se, arguments, allowance).await;
+    for _ in 0..20 {
+        if !matches!(result, Err(QueryError::Spawn(_))) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        result = query(se, arguments, allowance).await;
+    }
+    result
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn queries_decode_reports_and_refuse_failures_without_hanging() -> Result {
+    let root = ScratchDir::new("se-query")?;
+    let cases: [(
+        &str,
+        &str,
+        std::result::Result<serde_json::Value, QueryError>,
+    ); 4] = [
+        (
+            "ok",
+            r#"cat >/dev/null; echo '{"schema":"se.status/v1"}'"#,
+            Ok(serde_json::json!({"schema": "se.status/v1"})),
+        ),
+        (
+            "failed",
+            "echo 'no such project' >&2; exit 4",
+            Err(QueryError::Failed {
+                code: Some(4),
+                stderr: "no such project\n".to_owned(),
+            }),
+        ),
+        ("malformed", "echo 'not json'", Err(QueryError::Malformed)),
+        (
+            "flood",
+            "head -c 2000000 /dev/zero | tr '\\0' 'x'",
+            Err(QueryError::Unbounded),
+        ),
+    ];
+    for (name, body, expected) in cases {
+        let directory = root.join(name);
+        std::fs::create_dir(&directory)?;
+        let se = fake(&directory, body)?;
+        let result = run_query(&se, &["status", "--all", "--json"], Duration::from_secs(10)).await;
+        assert_eq!(result, expected, "{name}");
+        assert_eq!(calls(&directory)?, ["status --all --json"], "{name}");
+    }
+    let directory = root.join("slow");
+    std::fs::create_dir(&directory)?;
+    let se = fake(&directory, "sleep 30")?;
+    let result = run_query(&se, &["status", "--json"], Duration::from_millis(200)).await;
+    assert_eq!(
+        result,
+        Err(QueryError::TimedOut(Duration::from_millis(200)))
+    );
+    Ok(())
+}

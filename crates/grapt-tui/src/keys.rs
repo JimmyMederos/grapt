@@ -429,6 +429,23 @@ fn picker_key(
         }
         return Ok(Some(false));
     }
+    if let Some(crate::ui::ActiveModal::Projects(picker)) = &mut ui.modal {
+        match key.code {
+            KeyCode::Esc => ui.modal = None,
+            KeyCode::Enter => {
+                let choice = picker.choose(&ui.stateengine);
+                crate::ui_ops::projects::open(ui, backend, choice);
+            }
+            _ if !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                picker.key(key.code, &ui.stateengine)
+            }
+            _ => {}
+        }
+        return Ok(Some(false));
+    }
     if matches!(ui.modal, Some(crate::ui::ActiveModal::Sessions(_))) {
         return Ok(Some(crate::ui_ops::sessions::handle(key, ui, backend, now)));
     }

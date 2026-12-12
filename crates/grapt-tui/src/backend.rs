@@ -17,6 +17,7 @@ mod idle;
 mod import;
 mod interrupt;
 mod rows;
+pub(crate) mod stateengine;
 mod user_shell;
 #[cfg(test)]
 use idle::{wait, wake_delay};
@@ -74,6 +75,8 @@ pub enum Command {
     ChooseAgent(grapt_client::wire::AgentWireId),
     Model(grapt_client::wire::ModelRow),
     Browse(grapt_client::client::HistoryMove),
+    /// Refresh StateEngine or stop one of its seats, off-thread.
+    StateEngine(stateengine::StateEngineRequest),
 }
 
 #[derive(Debug)]

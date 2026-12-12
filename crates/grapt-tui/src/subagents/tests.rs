@@ -70,7 +70,7 @@ fn family_keeps_active_and_unseen_failures_but_hides_strip_once_all_finish(
     let now = tokio::time::Instant::now();
     switcher.observe(&rows, now);
     assert_eq!(
-        switcher.height(&rows, 40),
+        switcher.height(&rows, &[], 40),
         2,
         "Agent Strip is always 2 rows (rule + strip)"
     );
@@ -133,7 +133,7 @@ fn family_keeps_active_and_unseen_failures_but_hides_strip_once_all_finish(
     }
     switcher.observe(&changed, now);
     assert_eq!(
-        switcher.height(&changed, 40),
+        switcher.height(&changed, &[], 40),
         0,
         "Agent Strip hides on lead once all helpers finish"
     );
@@ -368,5 +368,179 @@ fn slate_marks_names_and_mentions_while_the_viewed_agent_stays_bold_text(
         assert_eq!(cell_style(&terminal, "helper0", top.clone()), bold_text);
         assert_eq!(cell_style(&terminal, "helper1", top.clone()), slate);
     }
+    Ok(())
+}
+
+fn seat(
+    id: &str,
+    name: &str,
+    provider: &str,
+    activity: crate::backend::stateengine::SeatActivity,
+) -> Seat {
+    Seat {
+        id: id.into(),
+        name: name.into(),
+        role: None,
+        provider: provider.into(),
+        model: Some(format!("{provider}-model")),
+        activity,
+    }
+}
+
+fn seated(ui: &mut crate::ui::Ui) {
+    use crate::backend::stateengine::{ProjectRow, SeatActivity, StateEngineSnapshot};
+    ui.stateengine = StateEngineSnapshot {
+        available: true,
+        projects: Vec::new(),
+        active_project: Some(ProjectRow {
+            id: "prj_app".into(),
+            name: "app".into(),
+            root: None,
+            agents_running: Some(2),
+            owner_unread: None,
+            errors: 0,
+        }),
+        seats: vec![
+            seat("ag_r", "reviewer", "claude", SeatActivity::Working),
+            seat("ag_b", "builder", "codex", SeatActivity::Idle),
+            seat("ag_old", "retired", "codex", SeatActivity::Stopped),
+            // The seat this interface runs as is already the local lead row.
+            seat("ag_p", "Prime", "grapt", SeatActivity::Working),
+            // Another Grapt seat is shown, whatever its name.
+            seat("ag_d", "default", "grapt", SeatActivity::Idle),
+        ],
+        own_seat: Some("ag_p".into()),
+    };
+}
+
+#[test]
+fn stateengine_seats_join_the_strip_and_popup_and_stop_off_thread(
+) -> Result<(), Box<dyn std::error::Error>> {
+    // Only the lead locally: seats alone bring up the strip.
+    let mut ui = crate::ui::Ui::new(false);
+    ui.agents = agents(0, "running")?;
+    seated(&mut ui);
+    let mut terminal = Terminal::new(TestBackend::new(110, 30))?;
+    terminal.draw(|frame| ui.draw(frame))?;
+    let strip = buffer_text(&terminal);
+    assert!(
+        strip.contains("reviewer ●") && strip.contains("builder ✓"),
+        "{strip}"
+    );
+    assert!(
+        !strip.contains("retired"),
+        "stopped seats stay off the strip"
+    );
+
+    let (backend, received, _) = crate::test_support::backend();
+    let alt_down = KeyEvent::new(KeyCode::Down, KeyModifiers::ALT);
+    assert!(key(alt_down, &mut ui, &backend));
+    terminal.draw(|frame| ui.draw(frame))?;
+    let popup = buffer_text(&terminal);
+    for text in [
+        "claude · claude-model",
+        "working",
+        "codex · codex-model",
+        "idle",
+        "retired",
+        "stopped",
+    ] {
+        assert!(popup.contains(text), "{text} missing from {popup}");
+    }
+    let shown: Vec<_> = crate::subagents::seats::shown(&ui.stateengine)
+        .into_iter()
+        .map(|seat| seat.id)
+        .collect();
+    assert_eq!(
+        shown,
+        ["ag_r", "ag_b", "ag_old", "ag_d"],
+        "only the own seat is hidden"
+    );
+    assert!(popup.contains("grapt · grapt-model"), "{popup}");
+
+    // Lead is row 0; the reviewer seat is row 1. Stopping takes two presses.
+    ui.switcher.focus_row(1, 1);
+    let x = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE);
+    assert!(key(x, &mut ui, &backend));
+    assert!(received.try_recv().is_err(), "one press only arms the stop");
+    assert!(ui.status.contains("Stop reviewer?"), "{}", ui.status);
+    terminal.draw(|frame| ui.draw(frame))?;
+    assert!(buffer_text(&terminal).contains("Stop reviewer? x again to confirm"));
+    assert!(key(x, &mut ui, &backend));
+    assert!(matches!(
+        received.try_recv()?,
+        Command::StateEngine(crate::backend::stateengine::StateEngineRequest::StopSeat { project_id, agent_id })
+            if project_id == "prj_app" && agent_id == "ag_r"
+    ));
+    // A stopped seat is not stopped again; Enter explains seat views.
+    ui.switcher.focus_row(1, 3);
+    assert!(key(x, &mut ui, &backend));
+    assert!(received.try_recv().is_err());
+    assert!(ui.status.contains("not running"));
+    assert!(key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut ui,
+        &backend
+    ));
+    assert!(ui.status.contains("codex seat"), "{}", ui.status);
+    Ok(())
+}
+
+#[test]
+fn a_refresh_never_moves_a_pending_stop_onto_another_seat() -> Result<(), Box<dyn std::error::Error>>
+{
+    use crate::backend::stateengine::{SeatActivity, StateEngineRequest};
+    let mut ui = crate::ui::Ui::new(false);
+    ui.agents = agents(0, "running")?;
+    seated(&mut ui);
+    let three = || {
+        ["a", "b", "c"]
+            .map(|n| {
+                seat(
+                    &format!("ag_{n}"),
+                    &format!("seat-{n}"),
+                    "codex",
+                    SeatActivity::Working,
+                )
+            })
+            .to_vec()
+    };
+    ui.stateengine.seats = three();
+    let (backend, received, _) = crate::test_support::backend();
+    let x = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE);
+    let esc = crate::test_support::esc();
+
+    // Focus B, arm it; a refresh drops A above it; the confirm stops B, not C.
+    ui.switcher.focus_row(1, 2);
+    assert!(key(x, &mut ui, &backend));
+    ui.stateengine.seats.remove(0);
+    assert!(key(x, &mut ui, &backend));
+    assert!(matches!(
+        received.try_recv()?,
+        Command::StateEngine(StateEngineRequest::StopSeat { agent_id, .. }) if agent_id == "ag_b"
+    ));
+
+    // Without arming first, the same refresh still keeps the focus on B.
+    ui.stateengine.seats = three();
+    // The frame drawn after a refresh shows the new list before any key.
+    let shown = crate::subagents::seats::shown(&ui.stateengine);
+    ui.switcher.sync_seats(1, &shown);
+    ui.switcher.focus_row(1, 2);
+    ui.stateengine.seats.remove(0);
+    assert!(key(x, &mut ui, &backend));
+    assert!(received.try_recv().is_err());
+    assert!(ui.status.contains("Stop seat-b?"), "{}", ui.status);
+
+    // The armed seat leaving cancels its stop: the next press only re-arms.
+    ui.stateengine.seats.retain(|seat| seat.id != "ag_b");
+    assert!(key(x, &mut ui, &backend));
+    assert!(received.try_recv().is_err());
+    assert!(!ui.status.contains("seat-b"), "{}", ui.status);
+
+    // Esc cancels an armed stop and keeps the pop-up open.
+    assert!(key(esc, &mut ui, &backend));
+    assert!(ui.switcher.focus.is_some() && ui.switcher.armed().is_none());
+    assert!(key(x, &mut ui, &backend));
+    assert!(received.try_recv().is_err());
     Ok(())
 }

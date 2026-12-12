@@ -5,6 +5,7 @@ pub mod followups;
 pub mod keybindings;
 pub mod launch;
 pub mod paste;
+pub mod projects;
 pub mod quit;
 pub mod sending;
 pub mod sessions;

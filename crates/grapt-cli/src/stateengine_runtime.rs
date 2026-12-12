@@ -546,5 +546,8 @@ impl Autostart {
     }
 }
 
+mod query;
+pub use query::{query, QueryError};
+
 #[cfg(test)]
 mod tests;
