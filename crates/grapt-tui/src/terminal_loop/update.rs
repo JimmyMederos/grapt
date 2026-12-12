@@ -79,6 +79,9 @@ impl TerminalLoop<'_> {
         self.dirty |= self.ui.git_branch_update(update.git_branch.take());
         self.dirty |= self
             .ui
+            .stateengine_update(std::mem::take(&mut update.stateengine));
+        self.dirty |= self
+            .ui
             .mentions
             .workspace(update.form_location.as_ref().map(|l| l.directory.as_str()));
         self.dirty |= self.ui.slash.catalog(std::mem::take(&mut update.slash));

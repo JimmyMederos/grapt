@@ -111,7 +111,8 @@ pub(super) fn refuse(
             | Command::Models
             | Command::RefreshModels
             | Command::Commands
-            | Command::Roster => continue,
+            | Command::Roster
+            | Command::StateEngine(_) => continue,
         };
         ledger.settle(id, outcome);
     }

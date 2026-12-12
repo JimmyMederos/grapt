@@ -108,7 +108,7 @@ fn saved_child_completion_retires_without_live_events_and_keeps_transcript_acces
     let mut switcher = crate::subagents::Switcher::default();
     switcher.observe(&rows, tokio::time::Instant::now());
     assert!(
-        switcher.height(&rows, 40) > 0,
+        switcher.height(&rows, &[], 40) > 0,
         "waiting and unseen failure stay reachable"
     );
     assert!(client.sessions().iter().any(|row| row.id == completed));

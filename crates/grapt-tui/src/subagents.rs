@@ -1,5 +1,6 @@
 //! Sheet 7 subagent views: single-row Agent Strip above the prompt box,
 //! `Alt+↓` All Agents pop-up with dimmed backdrop, and pinned helper header.
+use crate::backend::stateengine::Seat;
 use crate::ids::Agent;
 use crate::transcript::{markdown::literal, palette::Palette};
 use grapt_client::{
@@ -16,6 +17,8 @@ use ratatui::{
 };
 use std::{collections::HashMap, time::Duration};
 use tokio::time::Instant;
+
+pub mod seats;
 
 /// Longer families scroll through this many rows in the `Alt+↓` pop-up.
 const MAX_ROWS: usize = 8;
@@ -178,6 +181,8 @@ pub struct Switcher {
     /// The focus and viewed session last used to place the pop-up scroll window.
     placed: Option<(Option<usize>, Option<SessionWireId>)>,
     pub action: Option<Action>,
+    /// StateEngine seat rows the open pop-up lists after the local family.
+    seat_rows: usize,
 }
 
 impl Switcher {
@@ -204,9 +209,12 @@ impl Switcher {
 
     /// Single-row Agent Strip + top faint rule (2 rows) above the prompt box,
     /// shown only while helpers are active, an unseen failure exists, or viewing a helper.
-    pub fn height(&self, agents: &[Agent], viewport: u16) -> u16 {
+    pub fn height(&self, agents: &[Agent], seats: &[Seat], viewport: u16) -> u16 {
         if viewport < 10 {
             return 0;
+        }
+        if seats::live(seats).next().is_some() {
+            return 2;
         }
         let all = family(agents);
         if all.len() < 2 {
@@ -297,7 +305,7 @@ impl Switcher {
             return None;
         }
         let index = self.top + usize::from(row - self.area.y);
-        (index < self.visible.len()).then_some(index)
+        (index < self.visible.len() + self.seat_rows).then_some(index)
     }
 
     /// Hover follows the pointer over the `Alt+↓` pop-up; returns whether highlight changed.
@@ -329,6 +337,9 @@ impl Switcher {
             if let Some(agent) = family(agents).get(index) {
                 self.focus = None;
                 self.action = Some(Action::View(agent.row.id.clone()));
+            } else {
+                // A StateEngine seat: select it for its keys.
+                self.focus = Some(index);
             }
             return true;
         }
@@ -412,6 +423,7 @@ impl Switcher {
         buf: &mut Buffer,
         area: Rect,
         agents: &[Agent],
+        seats: &[Seat],
         lead_fallback: Option<&str>,
         p: Palette,
     ) {
@@ -422,7 +434,7 @@ impl Switcher {
         }
         Clear.render(area, buf);
         let all = family(agents);
-        if all.len() < 2 {
+        if all.len() < 2 && seats::live(seats).next().is_none() {
             return;
         }
         let width = usize::from(area.width);
@@ -455,7 +467,9 @@ impl Switcher {
         // Put currently viewed member first with pink `›`, then all other members in order.
         let current_idx = all.iter().position(|a| a.current).unwrap_or(0);
         let mut ordered = Vec::with_capacity(all.len());
-        ordered.push((current_idx, &all[current_idx]));
+        if let Some(current) = all.get(current_idx) {
+            ordered.push((current_idx, current));
+        }
         for (i, a) in all.iter().enumerate() {
             if i != current_idx {
                 ordered.push((i, a));
@@ -500,6 +514,7 @@ impl Switcher {
             self.strip_hits
                 .push((row_area.y, x0, x1, agent.row.id.clone()));
         }
+        col = seats::strip_items(&mut spans, col, left_budget, seats, p);
 
         if show_hint {
             let pad = width.saturating_sub(col + hint_w + 1);
@@ -521,14 +536,16 @@ impl Switcher {
         frame: &mut Frame<'_>,
         conversation: Rect,
         composer_area: Rect,
-        agents: &[Agent],
+        roster: Roster<'_>,
         lead_fallback: Option<&str>,
         p: Palette,
     ) {
+        let Roster { agents, seats } = roster;
         self.area = Rect::default();
         if self.focus.is_none() {
             return;
         }
+        self.seat_rows = seats.len();
         let members = family(agents);
         let visible: Vec<_> = members.iter().map(|agent| agent.row.id.clone()).collect();
         if self.visible != visible {
@@ -540,15 +557,17 @@ impl Switcher {
             self.placed = None;
             self.visible = visible;
         }
-        if members.len() < 2 || composer_area.width < 20 {
+        let rows = members.len() + seats.len();
+        if (members.len() < 2 && seats.is_empty()) || composer_area.width < 20 {
             self.focus = None;
             return;
         }
+        self.focus = self.focus.map(|focus| focus.min(rows.saturating_sub(1)));
 
         // Dim the conversation behind the pop-up (Sheet 7 Panel 2).
         dim_area(frame.buffer_mut(), conversation);
 
-        let list_rows = members.len().min(MAX_ROWS) as u16;
+        let list_rows = rows.min(MAX_ROWS) as u16;
         // Top border (1) + title (1) + list_rows + separator (1) + hint (1) + bottom border (1)
         let popup_h = (list_rows + 5).min(composer_area.y);
         if popup_h < 6 {
@@ -587,25 +606,22 @@ impl Switcher {
                 .max((anchor + 1).saturating_sub(rows_cap));
             self.placed = Some(key);
         }
-        self.top = self.top.min(members.len().saturating_sub(rows_cap));
+        self.top = self.top.min(rows.saturating_sub(rows_cap));
         self.area = list_area;
 
         let lead = lead_name(agents, lead_fallback);
-        let name_col = members
-            .iter()
-            .enumerate()
-            .map(|(i, a)| {
-                let n = if i == 0 { lead.clone() } else { helper_name(a) };
-                cells(&n)
-            })
-            .max()
-            .unwrap_or(6)
-            .clamp(6, 18);
+        let name_col = name_column(&members, seats, &lead);
 
-        for (offset, agent) in members.iter().skip(self.top).take(rows_cap).enumerate() {
+        for offset in 0..rows_cap.min(rows.saturating_sub(self.top)) {
             let index = self.top + offset;
             let line_area = Rect::new(list_area.x, list_area.y + offset as u16, list_area.width, 1);
             let selected = self.focus == Some(index) || self.hover == Some(index);
+            let Some(agent) = members.get(index) else {
+                if let Some(seat) = seats.get(index - members.len()) {
+                    seats::popup_row(frame.buffer_mut(), line_area, seat, name_col, selected, p);
+                }
+                continue;
+            };
             let name = if index == 0 {
                 lead.clone()
             } else {
@@ -714,6 +730,30 @@ impl Switcher {
             .style(bg)
             .render(area, buf);
     }
+}
+
+/// Everyone the `Alt+↓` pop-up lists: the local family, then StateEngine seats.
+pub struct Roster<'a> {
+    pub agents: &'a [Agent],
+    pub seats: &'a [Seat],
+}
+
+/// The name column's width: the longest shown name, within 6..=18 cells.
+fn name_column(members: &[Agent], seats: &[Seat], lead: &str) -> usize {
+    members
+        .iter()
+        .enumerate()
+        .map(|(i, a)| {
+            if i == 0 {
+                cells(lead)
+            } else {
+                cells(&helper_name(a))
+            }
+        })
+        .chain(seats.iter().map(|seat| cells(&seats::name(seat))))
+        .max()
+        .unwrap_or(6)
+        .clamp(6, 18)
 }
 
 struct PopupRow<'a> {

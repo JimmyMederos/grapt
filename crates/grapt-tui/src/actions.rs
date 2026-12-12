@@ -71,6 +71,13 @@ pub fn run(action: Action, ui: &mut Ui, backend: &Backend) -> Result<bool, SendE
             ui.clipboard.reset();
             ui.connect.open(ui.directory.as_deref());
         }
+        Action::Projects => {
+            send(
+                backend,
+                Command::StateEngine(crate::backend::stateengine::StateEngineRequest::Refresh),
+            )?;
+            ui.modal = Some(ui::ActiveModal::Projects(crate::projects::Picker::default()));
+        }
         Action::Sessions => {
             ui.modal = Some(ui::ActiveModal::Sessions(crate::sessions::Picker::new(
                 &ui.agents,

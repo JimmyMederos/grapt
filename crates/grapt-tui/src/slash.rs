@@ -57,6 +57,7 @@ pub(crate) const BUILTINS: &[(&str, &str)] = &[
     ("status", "Session status and usage"),
     ("model", "Choose model and effort"),
     ("agents", "Choose an offered agent"),
+    ("projects", "Open a StateEngine project"),
     ("effort", "Choose or inspect reasoning effort"),
     ("permissions", "Inspect or change session permissions"),
     (

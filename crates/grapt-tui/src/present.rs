@@ -114,7 +114,11 @@ impl Presenter {
                     )
                     .len()
                         + usize::from(ui.policy_banner().is_some()),
-                    ui.switcher.height(&ui.agents, frame.area().height),
+                    ui.switcher.height(
+                        &ui.agents,
+                        &crate::subagents::seats::shown(&ui.stateengine, &ui.agents),
+                        frame.area().height,
+                    ),
                     ui.activity.active(),
                     crate::chrome::footer_height(ui, frame.area().width),
                 );

@@ -15,6 +15,7 @@ pub struct Update {
     pub forms: Vec<grapt_client::wire::FormRow>,
     pub form_location: Option<grapt_client::wire::FormLocation>,
     pub git_branch: Option<String>,
+    pub stateengine: super::stateengine::StateEngineSnapshot,
     pub startup: crate::launch::Readiness,
     pub prompt_ready: bool,
     pub transcript: TranscriptUpdate,

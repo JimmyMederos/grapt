@@ -11,6 +11,7 @@ pub enum Action {
     SessionSlot(u8),
     Models,
     Agents,
+    Projects,
     Checkpoints,
     Usage,
     Theme,
@@ -45,6 +46,7 @@ impl Action {
             .unwrap_or("session_slot"),
             Self::Models => "models",
             Self::Agents => "agents",
+            Self::Projects => "projects",
             Self::Checkpoints => "checkpoints",
             Self::Usage => "usage",
             Self::Theme => "theme",
@@ -93,6 +95,13 @@ pub const SPECS: &[Spec] = &[
         CONTROL
     ),
     spec!(Sessions, "Switch session", Some("resume"), None, NONE),
+    spec!(
+        Projects,
+        "StateEngine projects",
+        Some("projects"),
+        None,
+        NONE
+    ),
     spec!(
         Settings,
         "Settings and preferences",
@@ -313,7 +322,8 @@ pub fn group(action: Action) -> &'static str {
         | Action::SessionSlot(_)
         | Action::Usage
         | Action::Questions
-        | Action::Checkpoints => "Session",
+        | Action::Checkpoints
+        | Action::Projects => "Session",
         Action::Models | Action::Agents => "Agent",
         Action::Connect => "Integrations",
         _ => "System",

@@ -39,6 +39,10 @@ pub(crate) fn paste(text: &str, ui: &mut Ui) -> bool {
         }
         return false;
     }
+    if let Some(crate::ui::ActiveModal::Projects(picker)) = &mut ui.modal {
+        picker.insert(text);
+        return false;
+    }
     if let Some(crate::ui::ActiveModal::Sessions(picker)) = &mut ui.modal {
         if !picker.insert(text, &ui.agents, &ui.session_pins) {
             ui.status = "Session search is too long".into();

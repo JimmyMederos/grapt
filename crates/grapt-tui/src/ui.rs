@@ -64,6 +64,8 @@ pub struct Ui {
     pub checkpoint_next: Option<&'static str>,
     pub directory: Option<String>,
     pub git_branch: Option<String>,
+    /// StateEngine's projects and the workspace project's seats.
+    pub stateengine: crate::backend::stateengine::StateEngineSnapshot,
     pub(crate) home_dir: Option<String>,
     pub repository_status: Option<String>,
     pub command_notice: Option<String>,
@@ -220,6 +222,7 @@ impl Ui {
             checkpoint_next: None,
             directory: None,
             git_branch: None,
+            stateengine: Default::default(),
             home_dir: std::env::var_os("HOME")
                 .or_else(|| std::env::var_os("USERPROFILE"))
                 .map(|value| value.to_string_lossy().into_owned())
@@ -456,6 +459,8 @@ impl Ui {
                 | ActiveModal::Models(_),
             )
             | None => false,
+            // A typed filter is the user's own work.
+            Some(ActiveModal::Projects(picker)) => picker.filtering(),
             // Its choice changes the conversation, so nothing displaces it.
             Some(ActiveModal::Checkpoints(_)) => true,
         }
@@ -588,6 +593,17 @@ impl Ui {
         }
         self.directory = directory.map(str::to_owned);
         self.git_branch = None;
+        true
+    }
+
+    pub fn stateengine_update(
+        &mut self,
+        snapshot: crate::backend::stateengine::StateEngineSnapshot,
+    ) -> bool {
+        if self.stateengine == snapshot {
+            return false;
+        }
+        self.stateengine = snapshot;
         true
     }
 
@@ -899,7 +915,10 @@ impl Ui {
         let recovery = crate::recovery::rows(self, usize::from(crate::chrome::inner(area).width));
         let policy = self.policy_banner();
         let policy_rows = usize::from(policy.is_some());
-        let switcher_rows = self.switcher.height(&self.agents, area.height);
+        let shown_seats = crate::subagents::seats::shown(&self.stateengine, &self.agents);
+        let switcher_rows = self
+            .switcher
+            .height(&self.agents, &shown_seats, area.height);
         let regions = crate::composer::layout(
             area,
             composer_rows.len() + self.images.len(),
@@ -1056,6 +1075,7 @@ impl Ui {
             frame.buffer_mut(),
             regions.strip,
             &self.agents,
+            &crate::subagents::seats::shown(&self.stateengine, &self.agents),
             active_agent.as_deref(),
             p,
         );
@@ -1125,7 +1145,10 @@ impl Ui {
                 frame,
                 dim_region,
                 self.composer_area,
-                &self.agents,
+                crate::subagents::Roster {
+                    agents: &self.agents,
+                    seats: &crate::subagents::seats::shown(&self.stateengine, &self.agents),
+                },
                 lead_fallback.as_deref(),
                 p,
             );
@@ -1189,6 +1212,9 @@ impl Ui {
             picker.draw(frame, center_compact(area, 78, 22), p);
         } else if let Some(ActiveModal::Models(picker)) = &mut self.modal {
             picker.draw(frame, center_compact(area, 76, 22), self.model.as_ref(), p);
+        } else if let Some(ActiveModal::Projects(picker)) = &mut self.modal {
+            dim_buffer(frame.buffer_mut(), area);
+            picker.draw(frame, center_compact(area, 84, 20), &self.stateengine, p);
         } else if let Some(ActiveModal::Sessions(picker)) = &mut self.modal {
             let (agents, pins) = (&self.agents, &self.session_pins);
             picker.draw(
@@ -1239,6 +1265,8 @@ pub enum ActiveModal {
     Checkpoints(crate::checkpoints::Picker),
     Models(crate::models::Picker),
     Sessions(crate::sessions::Picker),
+    /// StateEngine's registered projects, to open a session in one.
+    Projects(crate::projects::Picker),
 }
 
 impl ActiveModal {
@@ -1254,7 +1282,8 @@ impl ActiveModal {
             | Self::Command { .. }
             | Self::Agents(_)
             | Self::Checkpoints(_)
-            | Self::Models(_) => None,
+            | Self::Models(_)
+            | Self::Projects(_) => None,
         }
     }
 }

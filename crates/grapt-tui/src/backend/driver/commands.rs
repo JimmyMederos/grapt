@@ -137,6 +137,10 @@ impl Driver<'_> {
                 self.roster = Some(self.client.agents().to_vec());
                 Ok(())
             }
+            Command::StateEngine(request) => {
+                self.stateengine.request(request);
+                Ok(())
+            }
             Command::Model(_) if !self.startup.attached() => {
                 self.model_result = Some((id, false));
                 Err(grapt_client::ClientError::SelectionIncomplete)

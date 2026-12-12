@@ -44,6 +44,7 @@ mod pacing;
 mod paste_fold;
 mod permission;
 mod present;
+mod projects;
 mod quit;
 mod read_health;
 mod recall;
