@@ -554,13 +554,11 @@ fn mcp_server(value: &Value) -> Result<McpRegistration, RpcFault> {
     let config = match fields.get("type") {
         None => {
             exact_keys(fields, &["name", "command", "args", "env"])?;
-            let command = bounded_string(fields, "command", 32_768)?;
-            let args = string_pairs(fields, "args", false, 128)?;
-            let env = name_value_map(fields, "env")?;
-            let mut argv = Vec::with_capacity(args.len().saturating_add(1));
-            argv.push(Value::String(command.to_owned()));
-            argv.extend(args.into_iter().map(Value::String));
-            json!({"type":"local", "command":argv, "environment":env})
+            stdio(fields)?
+        }
+        Some(Value::String(kind)) if kind == "stdio" => {
+            exact_keys(fields, &["type", "name", "command", "args", "env"])?;
+            stdio(fields)?
         }
         Some(Value::String(kind)) if kind == "http" => {
             exact_keys(fields, &["type", "name", "url", "headers"])?;
@@ -585,8 +583,23 @@ fn mcp_server(value: &Value) -> Result<McpRegistration, RpcFault> {
     Ok(McpRegistration { name, config })
 }
 
+/// A stdio server: its command line and environment, run locally.
+fn stdio(fields: &Map<String, Value>) -> Result<Value, RpcFault> {
+    let command = bounded_string(fields, "command", 32_768)?;
+    let args = string_pairs(fields, "args", false, 128)?;
+    let env = name_value_map(fields, "env")?;
+    let mut argv = Vec::with_capacity(args.len().saturating_add(1));
+    argv.push(Value::String(command.to_owned()));
+    argv.extend(args.into_iter().map(Value::String));
+    Ok(json!({"type":"local", "command":argv, "environment":env}))
+}
+
+/// Refuse fields outside `allowed`; ACP's `_meta` extension is always allowed.
 fn exact_keys(fields: &Map<String, Value>, allowed: &[&str]) -> Result<(), RpcFault> {
-    if fields.keys().all(|key| allowed.contains(&key.as_str())) {
+    if fields
+        .keys()
+        .all(|key| key == "_meta" || allowed.contains(&key.as_str()))
+    {
         Ok(())
     } else {
         Err(RpcFault::invalid_params(
@@ -781,8 +794,34 @@ mod tests {
     }
 
     #[test]
+    fn typed_stdio_servers_and_meta_fields_are_accepted() {
+        let result = mcp_servers(
+            &json!({"mcpServers":[
+                {"type":"stdio", "name":"tools", "command":"runner", "args":["serve"],
+                 "env":[{"name":"TOKEN", "value":"private", "_meta":{}}], "_meta":{"trace":1}},
+                {"type":"http", "name":"docs", "url":"https://example.com/mcp",
+                 "headers":[{"name":"X", "value":"y", "_meta":{}}], "_meta":{}}
+            ]}),
+            true,
+        );
+        let Ok(servers) = result else {
+            panic!("ACP MCP declarations with _meta were refused: {result:?}");
+        };
+        assert_eq!(
+            servers[0].config,
+            json!({"type":"local", "command":["runner","serve"], "environment":{"TOKEN":"private"}})
+        );
+        assert_eq!(servers[1].config["headers"], json!({"X":"y"}));
+    }
+
+    #[test]
     fn unsupported_or_open_mcp_shapes_are_refused_before_remote_effects() {
         for value in [
+            json!({"mcpServers":[{"type":"websocket", "name":"odd", "url":"https://example.com"}]}),
+            json!({"mcpServers":[{"type":7, "name":"odd", "command":"runner", "args":[], "env":[]}]}),
+            json!({"mcpServers":[{"type":"stdio", "name":"local", "args":[], "env":[]}]}),
+            json!({"mcpServers":[{"type":"stdio", "name":"local", "command":"runner", "args":[], "env":[], "url":"https://example.com"}]}),
+            json!({"mcpServers":[{"type":"stdio", "name":"local", "command":"runner", "args":[], "env":[{"name":"A", "value":"b", "extra":1}]}]}),
             json!({"mcpServers":[{"type":"sse", "name":"legacy", "url":"https://example.com"}]}),
             json!({"mcpServers":[{"type":"http", "name":"open", "url":"https://example.com", "headers":[], "extra":true}]}),
             json!({"mcpServers":[{"name":"local", "command":"runner", "args":[], "env":[], "extra":true}]}),
