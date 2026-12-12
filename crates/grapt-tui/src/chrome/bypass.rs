@@ -97,7 +97,18 @@ fn left_identity(ui: &Ui, max_width: usize, total_width: usize) -> Vec<Span<'sta
     })
     .flatten();
     let agent = active_agent_name(ui);
-    if let Some((helper, lead)) = crate::subagents::viewing_helper(&ui.agents, agent.as_deref()) {
+    // A viewed StateEngine seat sits where a viewed helper would.
+    let viewed = ui
+        .seat_view
+        .as_ref()
+        .map(|view| {
+            (
+                view.name.clone(),
+                crate::subagents::lead_name(&ui.agents, agent.as_deref()),
+            )
+        })
+        .or_else(|| crate::subagents::viewing_helper(&ui.agents, agent.as_deref()));
+    if let Some((helper, lead)) = viewed {
         let mut spans = Vec::new();
         let mut used = 0usize;
         if let Some(proj) = project {

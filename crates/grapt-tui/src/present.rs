@@ -48,12 +48,15 @@ impl Presenter {
             ui.composer.cursor(),
             enabled,
         );
-        if input && self.repaint_composer(ui, frame) {
+        // A seat view repaints whole: the retained canvas holds the local
+        // transcript, which neither fast path below may show through it.
+        if input && ui.seat_view.is_none() && self.repaint_composer(ui, frame) {
             return;
         }
         // Any overlay, the grants pane among them, takes a full paint, so
         // the canvas never keeps one after it closes.
         let clean = !ui.input_owned()
+            && ui.seat_view.is_none()
             && !ui.mentions.visible()
             && !ui.slash.visible()
             && ui.switcher.focus.is_none();
@@ -138,6 +141,10 @@ impl Presenter {
                             empty: crate::ui::draft(ui).is_empty(),
                             agent: active_agent.as_deref(),
                             helper_of: helper_of.as_ref().map(|(h, l)| (h.as_str(), l.as_str())),
+                            seat: ui
+                                .seat_view
+                                .as_ref()
+                                .map(|view| (view.name.as_str(), view.provider.as_str())),
                             has_folded_paste: ui.pastes.has_chips(&crate::ui::draft(ui)),
                             running: ui.running(),
                             bypass: ui.bypass_permissions,

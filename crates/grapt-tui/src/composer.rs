@@ -29,6 +29,8 @@ pub struct Labels<'a> {
     pub agent: Option<&'a str>,
     /// When viewing a helper, `(helper, lead)` produces `Message <helper> (<lead> sees this too)`.
     pub helper_of: Option<(&'a str, &'a str)>,
+    /// When viewing a StateEngine seat, `(seat, harness)` produces `Message <seat> (<harness>)`.
+    pub seat: Option<(&'a str, &'a str)>,
     /// Whether the draft contains at least one folded paste chip (`ctrl+o preview`).
     pub has_folded_paste: bool,
     /// Whether a turn is actively running (shows right-aligned `enter to queue`).
@@ -54,6 +56,7 @@ pub fn paint(
         empty,
         agent,
         helper_of,
+        seat,
         has_folded_paste,
         running,
         bypass,
@@ -103,7 +106,9 @@ pub fn paint(
         if let Some(first) = composer_rows.first_mut() {
             let max = usize::from(inner.width.saturating_sub(3));
             if max > 0 {
-                let placeholder = if let Some((helper, lead)) = helper_of {
+                let placeholder = if let Some((seat, harness)) = seat {
+                    format!("Message {seat} ({harness})")
+                } else if let Some((helper, lead)) = helper_of {
                     format!("Message {helper} ({lead} sees this too)")
                 } else {
                     let target = agent

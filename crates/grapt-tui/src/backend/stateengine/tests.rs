@@ -114,10 +114,13 @@ fn fake(label: &str, healthy: bool) -> Result<(Fake, PathBuf, PathBuf)> {
     let root_text = workspace.to_str().ok_or("workspace path")?;
     std::fs::write(root.join("all.json"), all_projects(root_text).to_string())?;
     std::fs::write(root.join("seats.json"), project_seats().to_string())?;
+    std::fs::write(root.join("history.json"), history_page().to_string())?;
     let body = if healthy {
         r#"case "$1 $2" in
   "status --all") cat "$dir/all.json" ;;
   "status --project") cat "$dir/seats.json" ;;
+  "history --project") cat "$dir/history.json" ;;
+  "msg send") cat > "$dir/body"; echo '{}' ;;
   stop*) echo '{}' ;;
   *) exit 9 ;;
 esac"#
@@ -264,4 +267,119 @@ fn a_start_that_timed_out_keeps_its_command_for_later_reads() {
         usable(StateEngineRuntimeStatus::Disabled(DisabledBy::Variable)),
         None
     );
+}
+
+/// A `se history --newest --json` page as StateEngine prints it: newest first.
+fn history_page() -> serde_json::Value {
+    let event = |kind: &str, actor: serde_json::Value, payload: serde_json::Value| json!({"event_id": "ev", "kind": kind, "recorded_at": "t", "actor": actor, "payload": payload});
+    let seat = json!({"kind": "agent", "id": "ag_claude", "name": "reviewer"});
+    let owner = json!({"kind": "owner", "id": "hu_1", "name": "owner"});
+    let tool = |phase: &str, outcome: Option<&str>, name: &str| {
+        json!({"metadata": {"kind": "captured-tool", "captured_tool": {
+            "tool": {"Known": name}, "phase": phase, "outcome": outcome, "provider": "Claude"}}})
+    };
+    json!({"schema": "se.history-page/v1", "consistency": "live", "read_at": "c", "items": [
+        event("session.stopped", seat.clone(), json!({})),
+        event("session.turn", seat.clone(), json!({"body": {"text": "## Done\n\nAll **green**."}})),
+        event("transcript.event", seat.clone(), json!({"metadata": {"kind": "api-request"}})),
+        event("transcript.event", seat.clone(), tool("Completed", Some("Failed"), "Edit")),
+        event("transcript.event", seat.clone(), tool("Completed", Some("Succeeded"), "Bash")),
+        event("transcript.event", seat.clone(), json!({"metadata": {"kind": "data-flow-records"}})),
+        event("transcript.event", seat.clone(), tool("Called", None, "Bash")),
+        event("session.turn", seat.clone(), json!({"body": {}})),
+        event("message.sent", owner, json!({"body": {"text": "Please run the tests"}})),
+        event("session.started", seat, json!({})),
+        {"kind": "session.turn"}
+    ]})
+}
+
+#[test]
+fn history_reads_oldest_first_collapses_tool_calls_and_skips_capture_noise() {
+    let entries = history::entries(&history_page());
+    assert_eq!(
+        entries,
+        [
+            SeatEntry::System("Session started".into()),
+            SeatEntry::Message {
+                from: "owner".into(),
+                owner: true,
+                text: "Please run the tests".into()
+            },
+            SeatEntry::Tool {
+                name: "Bash".into(),
+                outcome: ToolOutcome::Succeeded
+            },
+            SeatEntry::Tool {
+                name: "Edit".into(),
+                outcome: ToolOutcome::Failed
+            },
+            SeatEntry::Turn {
+                role: Role::Assistant,
+                text: "## Done\n\nAll **green**.".into()
+            },
+            SeatEntry::System("Session stopped".into()),
+        ]
+    );
+    assert!(history::entries(&json!({"items": "garbage"})).is_empty());
+}
+
+#[test]
+fn a_viewed_seat_reads_its_history_and_messages_go_on_stdin() -> Result {
+    let (fake, se, workspace) = fake("view", true)?;
+    let (wake, woke) = std::sync::mpsc::sync_channel(1);
+    let mut bridge =
+        StateEngineBridge::with_locate(wake, Box::new(move |_| Some(se.clone())), None);
+    bridge.observe(workspace.to_str());
+    bridge.request(StateEngineRequest::ViewSeat {
+        project_id: "prj_app".into(),
+        agent_id: "ag_claude".into(),
+    });
+    let snapshot = settle(&mut bridge, &woke, |s| {
+        s.seat_view
+            .as_ref()
+            .is_some_and(|view| !view.entries.is_empty())
+    })?;
+    let view = snapshot.seat_view.ok_or("no seat view")?;
+    assert_eq!(view.seat.map(|seat| seat.name).as_deref(), Some("reviewer"));
+    assert_eq!(view.entries.len(), 6);
+    assert!(calls(&fake).contains(
+        &"history --project prj_app --agent ag_claude --newest --limit 40 --json".to_owned()
+    ));
+
+    let text = "--project evil\nship it \u{1F680}";
+    bridge.request(StateEngineRequest::SendSeatMessage {
+        project_id: "prj_app".into(),
+        agent_id: "ag_claude".into(),
+        text: text.into(),
+    });
+    // A hostile seat id never reaches `se`.
+    bridge.request(StateEngineRequest::SendSeatMessage {
+        project_id: "prj_app".into(),
+        agent_id: "--all".into(),
+        text: "x".into(),
+    });
+    let sent = settle(&mut bridge, &woke, |s| {
+        s.seat_view
+            .as_ref()
+            .is_some_and(|view| view.notice.is_some())
+    })?;
+    assert_eq!(
+        sent.seat_view.and_then(|view| view.notice),
+        Some(SendNotice::Sent)
+    );
+    assert_eq!(std::fs::read_to_string(fake.root.join("body"))?, text);
+    let log = calls(&fake);
+    assert!(
+        log.contains(&"msg send --project prj_app ag_claude - --json".to_owned()),
+        "{log:?}"
+    );
+    assert!(
+        !log.iter()
+            .any(|call| call.starts_with("msg") && call.contains("--all")),
+        "{log:?}"
+    );
+
+    bridge.request(StateEngineRequest::CloseSeatView);
+    settle(&mut bridge, &woke, |s| s.seat_view.is_none())?;
+    Ok(())
 }

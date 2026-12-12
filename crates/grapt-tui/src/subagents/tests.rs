@@ -410,6 +410,7 @@ fn seated(ui: &mut crate::ui::Ui) {
             seat("ag_d", "default", "grapt", SeatActivity::Idle),
         ],
         own_seat: Some("ag_p".into()),
+        seat_view: None,
     };
 }
 
@@ -482,7 +483,16 @@ fn stateengine_seats_join_the_strip_and_popup_and_stop_off_thread(
         &mut ui,
         &backend
     ));
-    assert!(ui.status.contains("codex seat"), "{}", ui.status);
+    // Enter opens the seat's own conversation (PR #128 replaces the old note).
+    assert!(matches!(
+        received.try_recv()?,
+        Command::StateEngine(crate::backend::stateengine::StateEngineRequest::ViewSeat { agent_id, .. })
+            if agent_id == "ag_old"
+    ));
+    assert_eq!(
+        ui.seat_view.as_ref().map(|view| view.agent_id.as_str()),
+        Some("ag_old")
+    );
     Ok(())
 }
 
@@ -542,5 +552,145 @@ fn a_refresh_never_moves_a_pending_stop_onto_another_seat() -> Result<(), Box<dy
     assert!(ui.switcher.focus.is_some() && ui.switcher.armed().is_none());
     assert!(key(x, &mut ui, &backend));
     assert!(received.try_recv().is_err());
+    Ok(())
+}
+
+/// Open the reviewer seat from `Alt+↓` and give it a read history.
+fn view_reviewer(
+    ui: &mut crate::ui::Ui,
+    backend: &crate::backend::Backend,
+    received: &crate::Commands,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::backend::stateengine::{
+        Role, SeatActivity, SeatEntry, SeatTranscript, StateEngineRequest, ToolOutcome,
+    };
+    ui.directory = Some("/code/stateengine".into());
+    ui.agents = agents(0, "running")?;
+    seated(ui);
+    assert!(key(
+        KeyEvent::new(KeyCode::Down, KeyModifiers::ALT),
+        ui,
+        backend
+    ));
+    ui.switcher.focus_row(1, 1);
+    assert!(key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        ui,
+        backend
+    ));
+    assert!(matches!(
+        received.try_recv()?,
+        Command::StateEngine(StateEngineRequest::ViewSeat { project_id, agent_id })
+            if project_id == "prj_app" && agent_id == "ag_r"
+    ));
+    assert!(ui.switcher.focus.is_none());
+    ui.stateengine.seat_view = Some(SeatTranscript {
+        project_id: "prj_app".into(),
+        agent_id: "ag_r".into(),
+        seat: Some(seat("ag_r", "reviewer", "claude", SeatActivity::Working)),
+        entries: vec![
+            SeatEntry::Message {
+                from: "owner".into(),
+                owner: true,
+                text: "Please review".into(),
+            },
+            SeatEntry::Tool {
+                name: "Bash".into(),
+                outcome: ToolOutcome::Succeeded,
+            },
+            SeatEntry::Turn {
+                role: Role::Assistant,
+                text: "## Findings\n\nAll **good**".into(),
+            },
+        ],
+        error: None,
+        notice: None,
+    });
+    Ok(())
+}
+
+#[test]
+fn a_seat_opens_natively_with_banner_breadcrumb_and_placeholder(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut ui = crate::ui::Ui::new(false);
+    let (backend, received, _) = crate::test_support::backend();
+    view_reviewer(&mut ui, &backend, &received)?;
+    let mut terminal = Terminal::new(TestBackend::new(110, 30))?;
+    terminal.draw(|frame| ui.draw(frame))?;
+    let screen = buffer_text(&terminal);
+    for text in [
+        "Viewing reviewer (claude)",
+        "esc back to Prime",
+        "▎ Please review",
+        "● Bash",
+        "Findings",
+        "All good",
+        "Message reviewer (claude)",
+        "stateengine · Prime › reviewer",
+        "› reviewer",
+    ] {
+        assert!(screen.contains(text), "{text} missing from {screen}");
+    }
+    let p = ui.palette;
+    let footer = ui.composer_area.bottom()..30;
+    assert_eq!(
+        cell_style(&terminal, "Prime › ", footer.clone()),
+        Some((p.slate(), false))
+    );
+    assert_eq!(
+        cell_style(&terminal, "reviewer", footer),
+        Some((p.text, true))
+    );
+    Ok(())
+}
+
+#[test]
+fn a_viewed_seat_takes_the_prompt_and_esc_returns_to_the_lead(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::backend::stateengine::StateEngineRequest;
+    let mut ui = crate::ui::Ui::new(false);
+    let (backend, received, _) = crate::test_support::backend();
+    view_reviewer(&mut ui, &backend, &received)?;
+    let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+
+    // A draft with a folded paste goes to the seat, expanded; nothing local.
+    let pasted = "line\n".repeat(40);
+    let chip = ui.pastes.try_fold(&pasted).ok_or("paste did not fold")?;
+    ui.composer.insert_str(format!("see {chip}"));
+    crate::keys::handle_key(enter, &mut ui, &backend)?;
+    let commands: Vec<_> = received.try_iter().collect();
+    let expected = format!("see {pasted}");
+    assert!(
+        matches!(
+            commands.as_slice(),
+            [Command::StateEngine(StateEngineRequest::SendSeatMessage { agent_id, text, .. })]
+                if agent_id == "ag_r" && *text == expected
+        ),
+        "{commands:?}"
+    );
+    assert!(crate::ui::draft(&ui).is_empty(), "the sent draft clears");
+
+    // Esc on an empty prompt returns to the lead and its own prompt.
+    crate::keys::handle_key(crate::test_support::esc(), &mut ui, &backend)?;
+    assert!(matches!(
+        received.try_recv()?,
+        Command::StateEngine(StateEngineRequest::CloseSeatView)
+    ));
+    assert!(ui.seat_view.is_none());
+    let mut terminal = Terminal::new(TestBackend::new(110, 30))?;
+    terminal.draw(|frame| ui.draw(frame))?;
+    let back = buffer_text(&terminal);
+    assert!(
+        !back.contains("Viewing reviewer") && !back.contains("Message reviewer"),
+        "{back}"
+    );
+    ui.composer.insert_str("hello");
+    crate::keys::handle_key(enter, &mut ui, &backend)?;
+    assert!(
+        !received
+            .try_iter()
+            .any(|command| matches!(command, Command::StateEngine(_))),
+        "local prompts no longer go to the seat"
+    );
     Ok(())
 }

@@ -547,7 +547,7 @@ impl Autostart {
 }
 
 mod query;
-pub use query::{query, QueryError};
+pub use query::{query, query_with_stdin, QueryError, INPUT_BYTES};
 
 #[cfg(test)]
 mod tests;

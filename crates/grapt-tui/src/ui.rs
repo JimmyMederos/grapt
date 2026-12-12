@@ -66,6 +66,8 @@ pub struct Ui {
     pub git_branch: Option<String>,
     /// StateEngine's projects and the workspace project's seats.
     pub stateengine: crate::backend::stateengine::StateEngineSnapshot,
+    /// The StateEngine seat shown in place of the local conversation.
+    pub seat_view: Option<crate::subagents::seat_view::SeatView>,
     pub(crate) home_dir: Option<String>,
     pub repository_status: Option<String>,
     pub command_notice: Option<String>,
@@ -223,6 +225,7 @@ impl Ui {
             directory: None,
             git_branch: None,
             stateengine: Default::default(),
+            seat_view: None,
             home_dir: std::env::var_os("HOME")
                 .or_else(|| std::env::var_os("USERPROFILE"))
                 .map(|value| value.to_string_lossy().into_owned())
@@ -980,6 +983,25 @@ impl Ui {
         queued
     }
 
+    /// The local transcript, or a viewed StateEngine seat's in its place.
+    fn paint_body(&mut self, frame: &mut Frame<'_>, transcript: Rect) {
+        if let Some(view) = &mut self.seat_view {
+            // The local transcript is hidden: nothing there takes clicks.
+            self.transcript_area = Rect::default();
+            view.paint(frame, transcript, &self.stateengine, self.palette);
+        } else {
+            self.paint_conversation_with_hero(frame, transcript, false, None);
+        }
+    }
+
+    /// The local transcript's scrollbar; a seat view scrolls by keys and wheel.
+    fn draw_body_scrollbar(&self, frame: &mut Frame<'_>) {
+        if self.seat_view.is_none() {
+            self.transcript
+                .draw_scrollbar(frame, self.scrollbar_area, self.palette);
+        }
+    }
+
     fn carve_helper_header(
         &mut self,
         buf: &mut ratatui::buffer::Buffer,
@@ -987,7 +1009,7 @@ impl Ui {
         viewing_helper: bool,
         active_agent: Option<&str>,
     ) -> Rect {
-        let header = if viewing_helper && conversation.height >= 2 {
+        let header = if (viewing_helper || self.seat_view.is_some()) && conversation.height >= 2 {
             let bar = Rect {
                 height: 1,
                 ..conversation
@@ -998,8 +1020,14 @@ impl Ui {
         } else {
             Rect::default()
         };
-        self.switcher
-            .draw_helper_header(buf, header, &self.agents, active_agent, self.palette);
+        if let Some(view) = &self.seat_view {
+            let lead = crate::subagents::lead_name(&self.agents, active_agent);
+            self.switcher
+                .draw_seat_header(buf, header, view, &lead, self.palette);
+        } else {
+            self.switcher
+                .draw_helper_header(buf, header, &self.agents, active_agent, self.palette);
+        }
         conversation
     }
 
@@ -1046,7 +1074,7 @@ impl Ui {
             ..conversation
         };
         self.transcript_viewport = transcript;
-        self.paint_conversation_with_hero(frame, transcript, false, None);
+        self.paint_body(frame, transcript);
         frame.render_widget(
             Paragraph::new(queued.join("\n")).style(p.normal().fg(p.muted)),
             Rect {
@@ -1061,8 +1089,7 @@ impl Ui {
             u16::from(conversation.width > 0),
             transcript.height,
         );
-        self.transcript
-            .draw_scrollbar(frame, self.scrollbar_area, p);
+        self.draw_body_scrollbar(frame);
         self.activity_area = regions.activity;
         crate::composer::status(
             frame,
@@ -1091,6 +1118,10 @@ impl Ui {
                 empty: draft(self).is_empty(),
                 agent: active_agent.as_deref(),
                 helper_of: helper_of.as_ref().map(|(h, l)| (h.as_str(), l.as_str())),
+                seat: self
+                    .seat_view
+                    .as_ref()
+                    .map(|view| (view.name.as_str(), view.provider.as_str())),
                 has_folded_paste: self.pastes.has_chips(&draft(self)),
                 running: self.running(),
                 bypass: self.bypass_permissions,

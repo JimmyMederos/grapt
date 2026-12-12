@@ -508,3 +508,50 @@ async fn queries_decode_reports_and_refuse_failures_without_hanging() -> Result 
     );
     Ok(())
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn message_text_goes_on_stdin_exactly_and_oversized_text_never_spawns() -> Result {
+    let root = ScratchDir::new("se-stdin")?;
+    let body = root.join("body");
+    let se = fake(
+        &root,
+        &format!("cat > '{}'; echo '{{\"ok\":true}}'", body.display()),
+    )?;
+    let text = "line one\n--project evil\n- \u{1F600}";
+    let mut result = query_with_stdin(
+        &se,
+        &["msg", "send", "-"],
+        text.as_bytes(),
+        Duration::from_secs(10),
+    )
+    .await;
+    for _ in 0..20 {
+        if !matches!(result, Err(QueryError::Spawn(_))) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        result = query_with_stdin(
+            &se,
+            &["msg", "send", "-"],
+            text.as_bytes(),
+            Duration::from_secs(10),
+        )
+        .await;
+    }
+    assert_eq!(result, Ok(serde_json::json!({"ok": true})));
+    assert_eq!(std::fs::read_to_string(&body)?, text);
+    assert_eq!(calls(&root)?, ["msg send -"]);
+
+    let oversized = vec![b'x'; INPUT_BYTES + 1];
+    let refused = query_with_stdin(
+        &se,
+        &["msg", "send", "-"],
+        &oversized,
+        Duration::from_secs(10),
+    )
+    .await;
+    assert_eq!(refused, Err(QueryError::InputTooLarge));
+    assert_eq!(calls(&root)?.len(), 1, "oversized text never reached se");
+    Ok(())
+}

@@ -18,6 +18,7 @@ use ratatui::{
 use std::{collections::HashMap, time::Duration};
 use tokio::time::Instant;
 
+pub mod seat_view;
 pub mod seats;
 
 /// Longer families scroll through this many rows in the `Alt+↓` pop-up.
@@ -187,6 +188,8 @@ pub struct Switcher {
     seat_focus: Option<String>,
     /// A seat stop pressed once, waiting for its confirming press.
     armed: Option<seats::ArmedStop>,
+    /// The StateEngine seat shown in place of the local conversation.
+    viewing_seat: Option<String>,
 }
 
 impl Switcher {
@@ -488,7 +491,7 @@ impl Switcher {
             } else {
                 helper_name(agent)
             };
-            let is_current = pos == 0;
+            let is_current = pos == 0 && self.viewing_seat.is_none(); // else a seat is
             let (glyph, glyph_color) = status_glyph(agent, p);
             let item_w = cells(&name) + 2;
             let sep_w = if pos == 0 { 0 } else { 3 };
@@ -518,7 +521,7 @@ impl Switcher {
             self.strip_hits
                 .push((row_area.y, x0, x1, agent.row.id.clone()));
         }
-        col = seats::strip_items(&mut spans, col, left_budget, seats, p);
+        col = self.strip_seats(&mut spans, col, left_budget, seats, p);
 
         if show_hint {
             let pad = width.saturating_sub(col + hint_w + 1);
