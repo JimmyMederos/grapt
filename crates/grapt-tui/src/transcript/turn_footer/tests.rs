@@ -68,12 +68,12 @@ fn ordered_public_reply_content_precedes_its_single_usage_footer(
         .ok_or("reply absent")?;
     let footer = text
         .iter()
-        .position(|row| row.contains("m1 · 12 in · 7 out"))
+        .position(|row| row.contains("12 in · 7 out"))
         .ok_or("usage absent")?;
     assert!(reply < footer);
     assert_eq!(
         text.iter()
-            .filter(|row| row.contains("m1 · 12 in · 7 out"))
+            .filter(|row| row.contains("12 in · 7 out"))
             .count(),
         1
     );
@@ -96,7 +96,7 @@ fn public_dto_to_transcript_retains_completion_and_usage() -> Result<(), Box<dyn
         info.outcome.as_ref(),
     )
     .ok_or("completion missing")?;
-    let expected = format!("  {local_time} · m1 · 7.5k in · 139 out · 94% cached · $0.0002");
+    let expected = format!("  {local_time} · 7.5k in · 139 out");
     for light in [false, true] {
         let palette = Palette::new(light);
         let mut transcript = Transcript::new();
@@ -112,7 +112,7 @@ fn public_dto_to_transcript_retains_completion_and_usage() -> Result<(), Box<dyn
                     .starts_with(&expected)
             })
             .ok_or("footer text missing from real transcript")?;
-        assert_eq!(buffer[(2, row)].fg, palette.faint());
+        assert_eq!(buffer[(2, row)].fg, palette.muted);
         assert_eq!(buffer[(2, row)].bg, palette.background);
         assert!(!buffer[(2, row)]
             .modifier
@@ -165,8 +165,12 @@ fn completion_span_shares_one_wrapping_footer_without_a_heading(
                     .collect::<String>()
             })
             .collect::<String>();
-        assert!(text.contains("Worked for 1m 2s · done 13:24 · m1"));
-        assert!(text.contains("$0.0002"));
+        assert!(text.contains("Worked for 1m 2s · done 13:24"));
+        // The model and cost are the reply's details, not its footer.
+        assert!(!text.contains("m1") && !text.contains("$0.0002"), "{text}");
+        if width >= 40 {
+            assert!(text.contains("94% cached"), "{text}");
+        }
         assert!(!text.contains("Grapt"));
         assert!(rows.iter().all(|line| line.width() <= usize::from(width)));
     }
@@ -351,12 +355,12 @@ fn reply_footer_stays_visible_between_distinct_folded_tool_runs(
         let tools: Vec<_> = text
             .iter()
             .enumerate()
-            .filter_map(|(index, row)| row.contains("Ran command").then_some(index))
+            .filter_map(|(index, row)| row.contains("Ran   command").then_some(index))
             .collect();
         let usage: Vec<_> = text
             .iter()
             .enumerate()
-            .filter_map(|(index, row)| row.contains("m1 · 12 in · 7 out").then_some(index))
+            .filter_map(|(index, row)| row.contains("12 in · 7 out").then_some(index))
             .collect();
         assert_eq!(tools.len(), 2);
         assert_eq!(usage.len(), 1);
@@ -442,7 +446,8 @@ fn audit_interrupted_footer_keeps_its_outcome_after_render_and_reconcile(
         footer(&view)?.outcome.as_ref(),
     )
     .ok_or("interrupted completion missing")?;
-    let expected = format!("{expected_time} · gpt-live");
+    // The model is the status line's; this reply's own is in its details.
+    let expected = expected_time.clone();
     let mut transcript = Transcript::new();
     transcript.update(true, 0, view.slices.clone());
     for light in [false, true] {
@@ -529,11 +534,241 @@ fn public_terminal_not_usage_selects_the_footer_label() -> Result<(), Box<dyn st
                 assert!(text.contains(&format!(" · {expected} ")), "{text}");
             }
             if known_usage {
-                assert!(text.contains("100 in · 7 out · 50% cached"), "{text}");
+                assert!(text.contains("100 in · 7 out"), "{text}");
+                assert!(text.trim_end().ends_with("50% cached"), "{text}");
             } else {
                 assert!(!text.contains("—") && !text.contains("API est."), "{text}");
             }
         }
     }
+    Ok(())
+}
+
+/// A completed reply on `model` with its own measured usage.
+fn reply_on(
+    index: usize,
+    model: &str,
+    usage: serde_json::Value,
+) -> Result<grapt_api::wire::SessionMessageInfoDto, Box<dyn std::error::Error>> {
+    let mut value = serde_json::to_value(assistant(
+        index,
+        Some(wire::DurableFinish::Stop),
+        1_000 * index as u64,
+        Some(1_000 * index as u64 + 500),
+    )?)?;
+    value["model"]["id"] = model.into();
+    value["observedUsage"] = usage;
+    Ok(grapt_api::wire::SessionMessageInfoDto::Assistant(Box::new(
+        serde_json::from_value(value)?,
+    )))
+}
+
+#[test]
+fn a_measured_zero_no_input_and_unreported_usage_never_read_alike(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let view = fold(vec![assistant(
+        1,
+        Some(wire::DurableFinish::Stop),
+        1,
+        Some(4),
+    )?])?;
+    let base = footer(&view)?.clone();
+    let shown = |info: &AssistantFooter| {
+        reply(info, 120, Palette::new(false))
+            .iter()
+            .map(ToString::to_string)
+            .collect::<String>()
+    };
+    let detail = |info: &AssistantFooter| details(info).join("\n");
+
+    let mut zero = base.clone();
+    (zero.input, zero.cache_read) = (Some(100), Some(0));
+    assert_eq!(
+        CacheShare::of(&zero),
+        CacheShare::Measured {
+            read: 0,
+            input: 100
+        }
+    );
+    assert!(
+        shown(&zero).trim_end().ends_with("0% cached"),
+        "{}",
+        shown(&zero)
+    );
+    assert!(detail(&zero).contains("0 of 100 input tokens read from cache · 0% cached"));
+
+    let mut empty = base.clone();
+    (empty.input, empty.cache_read) = (Some(0), Some(0));
+    assert_eq!(CacheShare::of(&empty), CacheShare::NoInput);
+    assert!(!shown(&empty).contains("cached"), "{}", shown(&empty));
+    assert!(detail(&empty).contains("no input tokens, so no cache share"));
+
+    for (input, read) in [(None, None), (Some(100), None), (Some(10), Some(11))] {
+        let mut missing = base.clone();
+        (missing.input, missing.cache_read) = (input, read);
+        assert_eq!(CacheShare::of(&missing), CacheShare::Unreported);
+        assert!(!shown(&missing).contains("cached"), "{}", shown(&missing));
+        assert!(!shown(&missing).contains("0%"));
+        assert!(detail(&missing).contains("Cache reads  not reported for this reply"));
+    }
+    let mut unknown = base.clone();
+    (unknown.input, unknown.output) = (None, None);
+    assert!(detail(&unknown).contains("Input        not reported"));
+    assert!(detail(&unknown).contains("Output       not reported"));
+
+    // A sliver is not rounded to a measured zero, nor nearly all to all.
+    for (read, expected) in [(1, "1%"), (999, "99%"), (1000, "100%"), (980, "98%")] {
+        let share = CacheShare::Measured { read, input: 1000 };
+        assert_eq!(share.percent().as_deref(), Some(expected));
+    }
+    Ok(())
+}
+
+/// Screen text of `ui` drawn at `width`×`height`.
+fn screen(
+    ui: &mut crate::ui::Ui,
+    width: u16,
+    height: u16,
+) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let mut terminal = Terminal::new(TestBackend::new(width, height))?;
+    terminal.draw(|frame| ui.draw(frame))?;
+    let buffer = terminal.backend().buffer();
+    Ok((0..height)
+        .map(|y| (0..width).map(|x| buffer[(x, y)].symbol()).collect())
+        .collect())
+}
+
+/// Click the cell at zero-based `(column, row)`.
+fn click(ui: &mut crate::ui::Ui, column: u16, row: u16) -> Result<(), Box<dyn std::error::Error>> {
+    for (kind, end) in [(0, 'M'), (0, 'm')] {
+        let report = format!("\x1b[<{kind};{};{}{end}", column + 1, row + 1);
+        let Some(crossterm::event::Event::Mouse(event)) = crate::mouse::decode(report.as_bytes())?
+        else {
+            return Err("expected a mouse report".into());
+        };
+        crate::mouse::handle(event, ui);
+    }
+    Ok(())
+}
+
+/// Where `needle` is painted, as `(column, row)` in cells.
+fn find(rows: &[String], needle: &str) -> Option<(u16, u16)> {
+    rows.iter().enumerate().find_map(|(y, row)| {
+        let at = row.find(needle)?;
+        Some((
+            u16::try_from(row[..at].width()).ok()?,
+            u16::try_from(y).ok()?,
+        ))
+    })
+}
+
+#[test]
+fn an_older_replys_cached_share_opens_that_replys_own_details(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let view = fold(vec![
+        wire::user_message("msg_000000000001", "First")?,
+        reply_on(
+            2,
+            "model-then",
+            json!({"inputTotal":1000,"cacheRead":980,"output":30}),
+        )?,
+        wire::user_message("msg_000000000003", "Second")?,
+        reply_on(
+            4,
+            "model-now",
+            json!({"inputTotal":200,"cacheRead":100,"output":9}),
+        )?,
+    ])?;
+    // Light and dark, a short window and a narrow one: the older reply's
+    // share opens its own model and counts, never the latest request's.
+    for (light, width, height) in [
+        (false, 100, 30),
+        (true, 100, 30),
+        (false, 100, 16),
+        (true, 44, 30),
+    ] {
+        let mut ui = crate::ui::Ui::new(light);
+        ui.transcript.update(true, 0, view.slices.clone());
+        let rows = screen(&mut ui, width, height)?;
+        let (column, row) = find(&rows, "98% cached").ok_or_else(|| rows.join("\n"))?;
+        assert!(find(&rows, "50% cached").is_some(), "{}", rows.join("\n"));
+        assert!(
+            !rows.join("\n").contains("model-then"),
+            "the model is not in the footer"
+        );
+        // The same row outside the share is not a target.
+        click(&mut ui, 2, row)?;
+        assert!(ui.modal.is_none(), "a footer's left side opened details");
+        click(&mut ui, column + 1, row)?;
+        assert!(
+            ui.modal.is_some(),
+            "the share did not open details at {width}x{height}"
+        );
+        let pane = screen(&mut ui, width, height)?.join("\n");
+        assert!(pane.contains("model-then"), "{pane}");
+        assert!(pane.contains("980 of 1000 input tokens"), "{pane}");
+        assert!(
+            !pane.contains("model-now") && !pane.contains("of 200"),
+            "{pane}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn keyboard_focus_reaches_each_share_and_a_resize_leaves_no_stale_target(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let view = fold(vec![
+        wire::user_message("msg_000000000001", "First")?,
+        reply_on(
+            2,
+            "model-then",
+            json!({"inputTotal":1000,"cacheRead":980,"output":30}),
+        )?,
+        wire::user_message("msg_000000000003", "Second")?,
+        reply_on(
+            4,
+            "model-now",
+            json!({"inputTotal":200,"cacheRead":100,"output":9}),
+        )?,
+    ])?;
+    let mut ui = crate::ui::Ui::new(false);
+    let (backend, _received, _) = crate::test_support::backend();
+    ui.transcript.update(true, 0, view.slices.clone());
+    screen(&mut ui, 100, 30)?;
+    let back = KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT);
+    let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+    // Shift+Tab starts at the newest target, then walks back to the older.
+    for (presses, model, other) in [
+        (1, "model-now", "model-then"),
+        (2, "model-then", "model-now"),
+    ] {
+        for _ in 0..presses {
+            crate::keys::handle_key(back, &mut ui, &backend)?;
+            screen(&mut ui, 100, 30)?;
+        }
+        crate::keys::handle_key(enter, &mut ui, &backend)?;
+        let pane = screen(&mut ui, 100, 30)?.join("\n");
+        assert!(pane.contains(model) && !pane.contains(other), "{pane}");
+        // Resizing with details open neither panics nor moves them.
+        for (width, height) in [(30, 8), (0, 0), (1, 1), (100, 30)] {
+            screen(&mut ui, width, height)?;
+        }
+        assert!(screen(&mut ui, 100, 30)?.join("\n").contains(model));
+        crate::keys::handle_key(crate::test_support::esc(), &mut ui, &backend)?;
+        assert!(ui.modal.is_none());
+        ui.transcript.clear_tool_focus();
+    }
+
+    // A click where a share was before a resize opens only what is there now.
+    let wide = screen(&mut ui, 100, 30)?;
+    let (column, row) = find(&wide, "98% cached").ok_or("share missing")?;
+    let narrow = screen(&mut ui, 40, 12)?;
+    click(&mut ui, column + 1, row)?;
+    let there = narrow
+        .get(usize::from(row))
+        .is_some_and(|line| line.contains("cached"));
+    assert_eq!(ui.modal.is_some(), there, "{}", narrow.join("\n"));
     Ok(())
 }

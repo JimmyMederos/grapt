@@ -117,10 +117,9 @@ pub fn paint(
                         .unwrap_or("grapt");
                     format!("Ask {target} anything")
                 };
-                first.spans.push(Span::styled(
-                    cut(&placeholder, max),
-                    p.normal().fg(p.faint()),
-                ));
+                first
+                    .spans
+                    .push(Span::styled(cut(&placeholder, max), p.normal().fg(p.muted)));
             }
         }
     }
@@ -182,7 +181,7 @@ fn paint_hint(
         let hint_w = cells(hint);
         if inner.height > 0 && last_width + hint_w + 2 <= usize::from(text_width) {
             frame.render_widget(
-                ratatui::widgets::Paragraph::new(hint).style(p.normal().fg(p.faint())),
+                ratatui::widgets::Paragraph::new(hint).style(p.normal().fg(p.muted)),
                 Rect {
                     x: inner.right().saturating_sub(hint_w as u16),
                     y: inner.y.saturating_add(last_idx as u16),
@@ -333,8 +332,23 @@ pub fn area(
     .composer
 }
 
+/// Below this many rows the window is short: secondary rows collapse first
+/// (the Agent Strip, then prompt growth), while the prompt, the active
+/// work row, pending decisions and the status line naming the current agent
+/// stay.
+pub const SHORT_HEIGHT: u16 = 20;
+
+/// How many draft rows the prompt grows to before it scrolls.
+fn prompt_rows(viewport: Rect) -> usize {
+    if viewport.height < SHORT_HEIGHT {
+        3
+    } else {
+        8
+    }
+}
+
 /// Full and immediate paints use the same banner, transcript, activity, Agent Strip,
-/// composer (growing up to 8 lines), and footer rows.
+/// composer (growing up to 8 lines, 3 in a short window), and footer rows.
 pub fn layout(
     viewport: Rect,
     rows: usize,
@@ -352,7 +366,9 @@ pub fn layout(
             Constraint::Min(1),
             Constraint::Length(u16::from(activity)),
             Constraint::Length(switcher_rows),
-            Constraint::Length(input_band_rows.unwrap_or((rows.clamp(1, 8) as u16) + 2)),
+            Constraint::Length(
+                input_band_rows.unwrap_or((rows.clamp(1, prompt_rows(viewport)) as u16) + 2),
+            ),
             Constraint::Length(footer_rows),
         ])
         .split(viewport);
@@ -405,7 +421,7 @@ pub fn status(
     ];
     if let Some((head, tail)) = body.split_once(" · ") {
         spans.push(Span::styled(format!(" {head}"), p.normal().fg(p.muted)));
-        spans.push(Span::styled(format!(" · {tail}"), p.normal().fg(p.faint())));
+        spans.push(Span::styled(format!(" · {tail}"), p.normal().fg(p.muted)));
     } else {
         spans.push(Span::styled(format!(" {body}"), p.normal().fg(p.muted)));
     }

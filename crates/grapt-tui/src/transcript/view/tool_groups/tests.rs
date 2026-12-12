@@ -162,7 +162,7 @@ fn mixed_calls_fold_to_one_dim_human_summary_and_keep_every_original_cell() -> R
     let lines = transcript.visible(120, 100, Palette::new(false));
     assert_eq!(lines.len(), 2);
     assert!(lines[0].to_string().contains(
-        "Ran 3 shell commands, read 2 files, searched 1 pattern, called stateengine 2 times"
+        "Ran   3 shell commands, read 2 files, searched 1 pattern, called stateengine 2 times"
     ));
     assert_eq!(lines[0].style.fg, Some(Palette::new(false).muted));
     assert_eq!(transcript.cells.len(), rows.len());
@@ -203,7 +203,7 @@ fn prose_and_prompts_end_groups_and_reconciliation_keeps_disclosure() -> Result 
     transcript.update(true, 0, rows.clone());
     let shown = visible(&mut transcript);
     assert!(
-        shown.contains("Ran 1 shell command, read 1 file")
+        shown.contains("Ran   1 shell command, read 1 file")
             && shown.contains("ASSISTANT_PROSE")
             && shown.contains("Called grep")
     );
@@ -253,7 +253,7 @@ fn child_completion_refreshes_the_group_error_and_stops_the_spinner() -> Result 
     assert_eq!(lines.len(), 3);
     assert!(lines[0]
         .to_string()
-        .contains("Ran 1 shell command, read 1 file"));
+        .contains("Ran   1 shell command, read 1 file"));
     assert_eq!(
         lines[1].to_string(),
         "  └ Called read failed: Permission denied"
@@ -290,7 +290,7 @@ fn folded_failure_names_the_action_from_the_coding_audit_frame() -> Result {
     let lines = transcript.visible(120, 100, Palette::new(false));
     assert_eq!(lines.len(), 3);
     assert!(lines[0].to_string().contains(
-        "Ran 2 shell commands, read 3 files, searched 1 pattern, listed 1 path, called 1 tool"
+        "Ran   2 shell commands, read 3 files, searched 1 pattern, listed 1 path, called 1 tool"
     ));
     assert_eq!(
         lines[1].to_string(),
@@ -376,7 +376,7 @@ fn hidden_reasoning_between_calls_does_not_split_the_group() -> Result {
         ],
     );
     let text = visible(&mut transcript);
-    assert!(text.contains("Ran 1 shell command, read 1 file"));
+    assert!(text.contains("Ran   1 shell command, read 1 file"));
     assert!(!text.contains("PRIVATE_REASONING"));
     assert_eq!(text.lines().filter(|line| line.contains('▸')).count(), 1);
     Ok(())

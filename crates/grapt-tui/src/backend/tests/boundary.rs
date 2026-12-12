@@ -106,7 +106,7 @@ fn transcript(stalled: bool) -> Result<String> {
         "{text}"
     );
     assert!(
-        text.contains("Ran command"),
+        text.contains("Ran   command"),
         "mixed tool row missing: {text}"
     );
     assert!(built > 0);

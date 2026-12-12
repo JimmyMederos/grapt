@@ -70,10 +70,10 @@ fn wait_and_write_fixture_frames_keep_their_single_and_group_wording() -> Result
             .map(|cell| cell.symbol())
             .collect::<String>();
         assert!(
-            frame.contains("Waited for Watch the build output · 1.5s"),
+            frame.contains("Waited for Watch the build output") && frame.contains("1.5s ▾"),
             "{frame}"
         );
-        assert!(frame.contains("Wrote to Watch the build · 1.5s"), "{frame}");
+        assert!(frame.contains("Wrote to Watch the build"), "{frame}");
         assert!(frame.contains("kept terminal output"));
         assert!(!frame.to_lowercase().contains("sent input"));
     }

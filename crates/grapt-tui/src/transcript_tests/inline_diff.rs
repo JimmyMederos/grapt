@@ -299,7 +299,9 @@ fn failed_edit_hides_green_diff_until_expanded_and_uses_no_pink_header() -> Resu
     let rows = frame_rows(terminal.backend().buffer());
     let joined = rows.join("\n");
     assert!(
-        joined.contains("● Edit src/app.rs  not applied"),
+        joined.lines().any(
+            |row| row.contains("● Edit  src/app.rs") && row.trim_end().ends_with("not applied")
+        ),
         "{joined}"
     );
     assert!(

@@ -65,8 +65,8 @@ fn long_silent_execution_splits_groups_and_keeps_only_the_new_tail_live() -> Res
     let text = visible(&mut transcript);
     assert_eq!(text.lines().count(), 9);
     assert_eq!(text.lines().filter(|line| line.is_empty()).count(), 3);
-    assert_eq!(text.matches("Ran 12 shell commands").count(), 2);
-    assert!(text.contains("Ran 3 shell commands"));
+    assert_eq!(text.matches("Ran   12 shell commands").count(), 2);
+    assert!(text.contains("Ran   3 shell commands"));
     assert!(!text.contains("Check step 23") && text.contains("Check step 24"));
     assert_eq!(measured(&mut transcript, 120), 9);
     transcript.toggle_group(12);

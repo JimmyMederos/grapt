@@ -24,44 +24,62 @@ pub(super) fn update_progress(old: &mut Cell, next: &Slice) -> bool {
     true
 }
 
-fn format_heading_line(
-    full: String,
-    failed: bool,
-    focused: bool,
+/// A heading's right side and argument. A finished call's result and time go
+/// right, with the time alone as the fallback; work still under way keeps its
+/// state beside the argument.
+fn sides(
+    slice: &Slice,
+    rest: &str,
+    elapsed: Option<String>,
     style: ratatui::style::Style,
-    palette: Palette,
-) -> Line<'static> {
-    let Some(rest) = full.strip_prefix("● ") else {
-        return Line::styled(full, style);
+) -> (Vec<Span<'static>>, Vec<Span<'static>>, String) {
+    let tool = slice.tool_summary.as_ref();
+    if slice.tool_phase == Some(ToolPhase::Completed) {
+        // A count of output lines says nothing about how the call went.
+        let result = tool
+            .map(|tool| tool.result.as_str())
+            .filter(|result| {
+                !result.ends_with(" output line") && !result.ends_with(" output lines")
+            })
+            .unwrap_or_default();
+        let text = match (result.is_empty(), &elapsed) {
+            (false, Some(elapsed)) => format!("{result} · {elapsed}"),
+            (false, None) => result.to_owned(),
+            (true, Some(elapsed)) => elapsed.clone(),
+            (true, None) => String::new(),
+        };
+        let outcome = (!text.is_empty()).then(|| Span::styled(text, style));
+        let fallback = elapsed.map(|elapsed| Span::styled(elapsed, style));
+        return (
+            outcome.into_iter().collect(),
+            fallback.into_iter().collect(),
+            rest.trim_start().to_owned(),
+        );
+    }
+    let progress = tool
+        .filter(|_| slice.tool_phase == Some(ToolPhase::Running))
+        .map(|tool| tool.result.as_str())
+        .filter(|message| !message.is_empty());
+    let status = match slice.tool_phase {
+        Some(ToolPhase::Streaming) => " · preparing",
+        Some(ToolPhase::Running) => " · running",
+        Some(ToolPhase::Error) => " · failed",
+        Some(ToolPhase::Completed) => "",
+        None => " · status unavailable",
     };
-    let mut bullet_style = palette
-        .normal()
-        .fg(if failed { palette.bad } else { palette.faint() });
-    if focused {
-        bullet_style = bullet_style.add_modifier(Modifier::UNDERLINED);
+    let mut argument = rest.to_owned();
+    if let Some(elapsed) = &elapsed {
+        argument.push_str(" · ");
+        argument.push_str(elapsed);
     }
-    if let Some((verb, tail)) = rest.split_once(' ') {
-        let mut verb_style = palette
-            .normal()
-            .fg(palette.text)
-            .add_modifier(Modifier::BOLD);
-        if focused {
-            verb_style = verb_style.add_modifier(Modifier::UNDERLINED);
+    match progress {
+        Some(message) => {
+            argument.push_str(" · ");
+            argument.push_str(message);
         }
-        Line::from(vec![
-            Span::styled("● ", bullet_style),
-            Span::styled(verb.to_owned(), verb_style),
-            Span::styled(
-                format!(" {tail}"),
-                if failed { style.fg(palette.bad) } else { style },
-            ),
-        ])
-    } else {
-        Line::from(vec![
-            Span::styled("● ", bullet_style),
-            Span::styled(rest.to_owned(), style),
-        ])
+        None => argument.push_str(status),
     }
+    (Vec::new(), Vec::new(), argument.trim_start().to_owned())
 }
 
 pub(super) fn summary(
@@ -77,19 +95,7 @@ pub(super) fn summary(
     let title = tool.map(|tool| tool.title.as_str()).unwrap_or("Tool");
     let elapsed = tool
         .and_then(|tool| tool.duration_ms)
-        .map(|ms| format!(" · {:.1}s", ms as f64 / 1000.0))
-        .unwrap_or_default();
-    let progress = tool
-        .filter(|_| slice.tool_phase == Some(ToolPhase::Running))
-        .map(|tool| tool.result.as_str())
-        .filter(|message| !message.is_empty());
-    let status = match slice.tool_phase {
-        Some(ToolPhase::Streaming) => " · preparing",
-        Some(ToolPhase::Running) => " · running",
-        Some(ToolPhase::Error) => " · failed",
-        Some(ToolPhase::Completed) => "",
-        None => " · status unavailable",
-    };
+        .map(|ms| format!("{:.1}s", ms as f64 / 1000.0));
     let mut style = if failed {
         palette
             .normal()
@@ -105,11 +111,30 @@ pub(super) fn summary(
     if focused {
         style = style.add_modifier(Modifier::UNDERLINED);
     }
-    let status = progress
-        .map(|message| format!(" · {message}"))
-        .unwrap_or_else(|| status.into());
-    let full = tool_groups::fit(&format!("● {title}{elapsed}{status} {disclosure}"), width);
-    let heading_line = format_heading_line(full, failed, focused, style, palette);
+    let (verb, rest) = tool_row::split_verb(title);
+    let (outcome, fallback, argument) = sides(slice, rest, elapsed, style);
+    let mut dot_style = palette
+        .normal()
+        .fg(if failed { palette.bad } else { palette.faint() });
+    let mut verb_style = palette
+        .normal()
+        .fg(palette.text)
+        .add_modifier(Modifier::BOLD);
+    if focused {
+        dot_style = dot_style.add_modifier(Modifier::UNDERLINED);
+        verb_style = verb_style.add_modifier(Modifier::UNDERLINED);
+    }
+    let heading_line = tool_row::ToolRow {
+        dot: Span::styled("● ", dot_style),
+        verb: Span::styled(verb.to_owned(), verb_style),
+        argument,
+        argument_style: if failed { style.fg(palette.bad) } else { style },
+        shorten: tool_row::Shorten::End,
+        outcome,
+        fallback,
+        trailer: Some(Span::styled(disclosure, style)),
+    }
+    .line(width);
     let mut rows = vec![heading_line];
     let dim = palette
         .normal()
@@ -263,7 +288,7 @@ mod tests {
             let rows = transcript.visible(120, 40, Palette::new(false));
             let line = rows[0].to_string();
             assert!(
-                line.contains("Run bounded command")
+                line.contains("Run   bounded command")
                     && !line.contains("se --help")
                     && !line.contains("F8")
             );
@@ -301,7 +326,7 @@ mod tests {
         );
         let text = rows.iter().map(ToString::to_string).collect::<String>();
         assert!(
-            text.contains("Run bounded command")
+            text.contains("Run  bounded command")
                 && text.contains("8.0s")
                 && !text.contains("completed")
         );
@@ -337,9 +362,12 @@ mod tests {
         ];
         metadata.omitted_lines = 110;
         let rows = summary(&slice, false, 80, Palette::new(false), false);
-        assert!(rows[0]
-            .to_string()
-            .contains("Inspect built-in shell help · 8.0s"));
+        let heading = rows[0].to_string();
+        assert!(heading.contains("Inspect built-in shell help"), "{heading}");
+        assert!(
+            heading.trim_end().ends_with("8.0s ▸"),
+            "time sits right: {heading}"
+        );
         assert_eq!(rows.len(), 1);
         assert!(!rows
             .iter()

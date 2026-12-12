@@ -38,6 +38,7 @@ mod raster;
 mod scrollbar;
 mod stalled;
 mod tool_groups;
+mod tool_row;
 mod tools;
 #[cfg(test)]
 mod visibility_tests;
@@ -127,6 +128,8 @@ pub struct Transcript {
     painted: Vec<PaintedRow>,
     painted_area: Option<Rect>,
     tool_focus: Option<disclosure::Focus>,
+    /// A reply whose cached share was chosen, for the UI to show its details.
+    opened_reply: Option<Box<grapt_client::wire::AssistantFooter>>,
     paint_epoch: u64,
     raster: raster::Raster,
     pending: VecDeque<usize>,
@@ -167,6 +170,7 @@ impl Transcript {
             painted: Vec::new(),
             painted_area: None,
             tool_focus: None,
+            opened_reply: None,
             paint_epoch: 0,
             raster: raster::Raster::default(),
             pending: VecDeque::new(),

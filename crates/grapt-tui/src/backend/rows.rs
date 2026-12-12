@@ -262,7 +262,7 @@ mod tests {
         let lines = transcript.visible(80, 20, crate::transcript::palette::Palette::new(false));
         assert!(lines
             .iter()
-            .any(|line| line.to_string().contains("Ran command")));
+            .any(|line| line.to_string().contains("Ran   command")));
         assert!(!lines
             .iter()
             .any(|line| line.to_string().contains("finished")));
