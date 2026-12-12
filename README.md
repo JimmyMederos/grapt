@@ -1,8 +1,18 @@
-# Grapt
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/grapt-logo-on-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/brand/grapt-logo-on-light.svg" />
+    <img alt="grapt" src="assets/brand/grapt-logo-on-dark.svg" width="320" />
+  </picture>
+</p>
 
-Grapt is a coding-agent harness with a native terminal, a headless CLI and an
-HTTP API. Agents work in a repository using provider accounts, tools and
-permission controls. Sessions retain their history so work can resume.
+<p align="center">
+  <strong>The systems-grade coding agent harness</strong>
+</p>
+
+Grapt is a systems-grade coding agent harness with a native terminal, a headless
+CLI, and an HTTP API. Agents work in a repository using provider accounts, tools,
+and permission controls. Sessions retain their history so work can resume.
 
 ## Start coding
 
