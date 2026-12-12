@@ -14,6 +14,8 @@ use grapt_session::{
 use grapt_types::{ClockAuthority, PhysicalAttemptId, SessionId};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
+use tokio::time::Instant;
 
 use super::support::{decode, invalid};
 
@@ -22,6 +24,9 @@ const DEFAULT_DAYS: i64 = 182;
 /// The most Sessions one read folds; the rest are reported as truncated.
 const MAX_SESSIONS: usize = 2048;
 const DAY_MS: i64 = 86_400_000;
+/// How long one read may fold before it reports the rest as truncated, so a
+/// large store never holds a reader, or the writer, for long.
+const FOLD_BUDGET: Duration = Duration::from_secs(1);
 /// Sessions listed per page, within the production page bound of 128.
 const PAGE_ROWS: usize = 100;
 /// The row that holds a day's models past its bound.
@@ -116,8 +121,10 @@ struct Fold {
 
 impl Fold {
     /// Count one physical attempt once, on the UTC day it completed. A
-    /// compaction call or a retry is its own attempt and its own call; an
-    /// attempt inherited by a fork is counted only where it ran.
+    /// compaction call or a retry is its own attempt and its own call. A fork
+    /// lists the attempts it inherited with the same day and model as its
+    /// parent; whichever Session is folded first (newest first, so usually the
+    /// fork) counts it, and `seen` keeps it to one call.
     fn attempt(&mut self, span: Span, attempt: &AccountingAttempt, usd: Option<f64>) {
         if !self.seen.insert(attempt.attempt.clone()) {
             return;
@@ -160,10 +167,11 @@ impl Fold {
     }
 
     /// Every day from the first recorded one to the end of the span that
-    /// recorded no call is a quiet day, but only when every Session was read:
-    /// a gap in what was read is no evidence of a quiet day.
+    /// recorded no call is a quiet day, but only when every Session was read
+    /// and every call dated: a gap in what was read, or a call that could
+    /// belong to any day, is no evidence of a quiet day.
     fn quiet_days(&mut self, span: Span) {
-        if self.unreadable > 0 || self.truncated {
+        if self.unreadable > 0 || self.truncated || self.undated > 0 {
             return;
         }
         let Some(first) = self.days.keys().next().copied() else {
@@ -172,6 +180,25 @@ impl Fold {
         for day in first..=span.last {
             self.days.entry(day).or_default();
         }
+    }
+
+    /// Fold each Session in turn until `spent` says the budget is gone; the
+    /// Sessions left are reported as truncated, never as quiet.
+    fn each<S>(
+        &mut self,
+        sessions: impl IntoIterator<Item = S>,
+        mut spent: impl FnMut() -> bool,
+        mut one: impl FnMut(&mut Self, S) -> Result<(), String>,
+    ) -> Result<(), String> {
+        for session in sessions {
+            if spent() {
+                self.truncated = true;
+                return Ok(());
+            }
+            self.sessions += 1;
+            one(self, session)?;
+        }
+        Ok(())
     }
 
     fn response(self, span: Span) -> Result<UsageDaysResponseDto, String> {
@@ -230,33 +257,38 @@ fn bounded(models: BTreeMap<String, Row>) -> Vec<(String, Row)> {
 }
 
 fn fold(read: &ApplicationRead<'_, '_>, span: Span) -> Result<UsageDaysResponseDto, String> {
+    let deadline = Instant::now() + FOLD_BUDGET;
     let mut fold = Fold::default();
     let (sessions, unlisted, truncated) = sessions(read)?;
     fold.unreadable += unlisted;
     fold.truncated = truncated;
     let start_ms = span.first.saturating_mul(DAY_MS);
-    for session in sessions {
-        fold.sessions += 1;
-        match last_event_ms(read, &session) {
-            Ok(Some(last)) if last >= start_ms => {}
-            Ok(_) => continue,
-            Err(_) => {
-                fold.unreadable += 1;
-                continue;
+    fold.each(
+        sessions,
+        || Instant::now() >= deadline,
+        |fold, session| {
+            match last_event_ms(read, &session) {
+                Ok(Some(last)) if last >= start_ms => {}
+                Ok(_) => return Ok(()),
+                Err(_) => {
+                    fold.unreadable += 1;
+                    return Ok(());
+                }
             }
-        }
-        let Ok(snapshot) = session_cost::accounting(read, &session) else {
-            fold.unreadable += 1;
-            continue;
-        };
-        if !snapshot.enumeration_complete {
-            fold.unreadable += 1;
-        }
-        for attempt in &snapshot.attempts {
-            let usd = session_cost::attempt_cost(read.app(), attempt)?;
-            fold.attempt(span, attempt, usd.map(|amount| amount.amount()));
-        }
-    }
+            let Ok(snapshot) = session_cost::accounting(read, &session) else {
+                fold.unreadable += 1;
+                return Ok(());
+            };
+            if !snapshot.enumeration_complete {
+                fold.unreadable += 1;
+            }
+            for attempt in &snapshot.attempts {
+                let usd = session_cost::attempt_cost(read.app(), attempt)?;
+                fold.attempt(span, attempt, usd.map(|amount| amount.amount()));
+            }
+            Ok(())
+        },
+    )?;
     fold.quiet_days(span);
     fold.response(span)
 }

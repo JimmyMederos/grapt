@@ -183,6 +183,68 @@ fn quiet_days_follow_the_first_record_only_when_every_session_was_read() -> Test
 }
 
 #[test]
+fn an_undated_call_withholds_quiet_days() -> TestResult {
+    let range = span(DAY, DAY + 3);
+    let mut fold = Fold::default();
+    fold.attempt(range, &Call::new("pat_dated", DAY).attempt()?, None);
+    let undated = Call {
+        day: None,
+        ..Call::new("pat_undated", DAY)
+    };
+    fold.attempt(range, &undated.attempt()?, None);
+    fold.quiet_days(range);
+    assert_eq!(fold.undated, 1);
+    assert_eq!(fold.days.keys().copied().collect::<Vec<_>>(), [DAY]);
+    Ok(())
+}
+
+#[test]
+fn a_spent_budget_stops_folding_and_reports_truncated() -> TestResult {
+    let range = span(DAY, DAY + 3);
+    let calls = (0..5)
+        .map(|n| Call::new(["pat_0", "pat_1", "pat_2", "pat_3", "pat_4"][n], DAY).attempt())
+        .collect::<Result<Vec<_>, _>>()?;
+    let run = |budget: usize| -> Result<Fold, String> {
+        let mut fold = Fold::default();
+        let mut checks = 0;
+        fold.each(
+            &calls,
+            || {
+                checks += 1;
+                checks > budget
+            },
+            |fold, call| {
+                fold.attempt(range, call, None);
+                Ok(())
+            },
+        )?;
+        fold.quiet_days(range);
+        Ok(fold)
+    };
+    let cut = run(2)?;
+    assert_eq!((cut.sessions, cut.truncated), (2, true));
+    assert_eq!(
+        cut.days
+            .get(&DAY)
+            .and_then(|day| day.get("provider/model-a"))
+            .map(|row| row.calls),
+        Some(2)
+    );
+    assert_eq!(
+        cut.days.keys().copied().collect::<Vec<_>>(),
+        [DAY],
+        "a cut-short read claims no quiet day"
+    );
+    let whole = run(usize::MAX)?;
+    assert_eq!((whole.sessions, whole.truncated), (5, false));
+    assert_eq!(
+        whole.days.keys().copied().collect::<Vec<_>>(),
+        [DAY, DAY + 1, DAY + 2, DAY + 3]
+    );
+    Ok(())
+}
+
+#[test]
 fn a_crowded_day_folds_extra_models_without_losing_a_call() -> TestResult {
     let mut models = BTreeMap::new();
     for index in 0..(MAX_USAGE_DAY_MODELS + 5) {
