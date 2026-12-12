@@ -329,3 +329,39 @@ fn an_interrupted_linux_fixed_launcher_refresh_recovers_only_known_requested_byt
     );
     Ok(())
 }
+
+#[test]
+fn interface_start_prefers_the_bundled_stateengine_then_a_sibling() -> Result {
+    use crate::stateengine_runtime::{resolve, BinarySource};
+    let located = |grapt: &Path| -> Result<Option<(PathBuf, BinarySource)>> {
+        Ok(resolve(grapt, None)
+            .map_err(|reason| reason.to_string())?
+            .map(|resolved| (resolved.binary.path, resolved.binary.source)))
+    };
+    let scratch = Scratch::new()?;
+    let source = fixture(&scratch.0, A)?;
+    bundled(&source, 1)?;
+    let prefix = scratch.0.join("installation");
+    std::fs::create_dir(&prefix)?;
+    std::fs::set_permissions(&prefix, std::fs::Permissions::from_mode(0o700))?;
+    let a = stage::install(&prefix, &Package::verify(&source)?)?;
+    transition::activate_verified(&prefix, &a)?;
+    // A regular sibling exists too; the attested payload still wins.
+    std::fs::write(a.root.join("se"), b"#!/bin/sh\n")?;
+    std::fs::set_permissions(a.root.join("se"), std::fs::Permissions::from_mode(0o700))?;
+    let grapt = a.root.join("grapt");
+    assert_eq!(
+        located(&grapt)?,
+        Some((a.root.join("stateengine/se"), BinarySource::Bundled))
+    );
+    // A build without StateEngine falls through to its sibling.
+    let b = stage::install(&prefix, &Package::verify(&fixture(&scratch.0, B)?)?)?;
+    transition::activate_verified(&prefix, &b)?;
+    std::fs::write(b.root.join("se"), b"#!/bin/sh\n")?;
+    std::fs::set_permissions(b.root.join("se"), std::fs::Permissions::from_mode(0o700))?;
+    assert_eq!(
+        located(&b.root.join("grapt"))?,
+        Some((b.root.join("se"), BinarySource::Sibling))
+    );
+    Ok(())
+}
