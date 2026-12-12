@@ -5,9 +5,9 @@
 use super::*;
 
 const SUMMARY_REQUEST: &str = "Output exactly the Markdown structure shown inside <template>";
-const READ_BYTES: usize = 36_000;
+const READ_BYTES: usize = 30_000;
 const READS: [(&str, &str); 2] = [("call_config_a", "a.txt"), ("call_config_b", "b.txt")];
-/// The context, in tokens, the 72 000 bytes the grouped reads return pass and
+/// The context, in tokens, the 60 000 bytes the grouped reads return pass and
 /// the first request (instructions and tool schemas) does not.
 const LIMIT: u64 = 30_000;
 

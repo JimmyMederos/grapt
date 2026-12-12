@@ -6,7 +6,7 @@
 use super::*;
 
 const SUMMARY_REQUEST: &str = "Output exactly the Markdown structure shown inside <template>";
-const READ_BYTES: usize = 36_000;
+const READ_BYTES: usize = 30_000;
 const READS: [(&str, &str); 2] = [("call_sc_a", "a.txt"), ("call_sc_b", "b.txt")];
 /// Three more rounds in the same turn, each compacting again: a long text a
 /// summary must carry (tool output it projects to a prefix), then reads of
