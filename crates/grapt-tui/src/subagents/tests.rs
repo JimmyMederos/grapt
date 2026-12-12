@@ -368,6 +368,9 @@ fn slate_marks_names_and_mentions_while_the_viewed_agent_stays_bold_text(
         assert_eq!(cell_style(&terminal, "helper0", top.clone()), bold_text);
         assert_eq!(cell_style(&terminal, "helper1", top.clone()), slate);
     }
+    Ok(())
+}
+
 fn seat(
     id: &str,
     name: &str,

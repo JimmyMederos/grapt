@@ -47,7 +47,7 @@ pub fn strip_items(
             break;
         }
         spans.push(Span::styled(" ".repeat(sep_w), p.normal()));
-        spans.push(Span::styled(name, p.normal().fg(p.muted)));
+        spans.push(Span::styled(name, p.normal().fg(p.slate())));
         spans.push(Span::styled(
             format!(" {glyph}"),
             p.normal().fg(glyph_color),
@@ -108,9 +108,9 @@ pub fn popup_row(
         Span::styled(
             name,
             if selected {
-                bg.fg(p.text).add_modifier(Modifier::BOLD)
+                bg.fg(p.slate()).add_modifier(Modifier::BOLD)
             } else {
-                bg.fg(p.text)
+                bg.fg(p.slate())
             },
         ),
         Span::styled(" ".repeat(pad), bg),
