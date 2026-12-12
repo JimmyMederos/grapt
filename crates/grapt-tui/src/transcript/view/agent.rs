@@ -164,7 +164,7 @@ pub(super) fn rows(slice: &Slice, width: u16, p: Palette) -> Vec<Line<'static>> 
     let name_budget = width.saturating_sub(used + tail_w).max(4);
     let name_fit = cut(&helper.name, name_budget.min(28));
     used += cells(&name_fit);
-    spans.push(Span::styled(name_fit, p.normal().fg(p.muted)));
+    spans.push(Span::styled(name_fit, p.normal().fg(p.slate())));
 
     if !helper.task.is_empty() {
         let task_budget = width.saturating_sub(used + tail_w + 2);
@@ -327,6 +327,35 @@ mod tests {
             progress: Vec::new(),
         })?;
         assert!(!is_hidden_agent_call(&wait_err));
+        Ok(())
+    }
+
+    #[test]
+    fn agent_step_names_the_helper_in_slate() -> Result<(), Box<dyn std::error::Error>> {
+        let running = slice_for(DurableTool {
+            duration_ms: Some(1_000),
+            id: tool_call_id("call_spawn_slate")?,
+            name: "spawn_agent".into(),
+            state: DurableToolState::Running {
+                input: serde_json::json!({"task_name": "reviewer", "message": "Review"})
+                    .to_string(),
+            },
+            progress: Vec::new(),
+        })?;
+        for (light, slate) in [
+            (false, ratatui::style::Color::Rgb(0xB9, 0xA1, 0xCF)),
+            (true, ratatui::style::Color::Rgb(0x7A, 0x5A, 0x8A)),
+        ] {
+            let p = Palette::new(light);
+            assert_eq!(p.slate(), slate);
+            let lines = rows(&running, 100, p);
+            let name = lines[0]
+                .spans
+                .iter()
+                .find(|span| span.content == "reviewer")
+                .ok_or("no helper name span")?;
+            assert_eq!(name.style.fg, Some(slate));
+        }
         Ok(())
     }
 }

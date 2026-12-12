@@ -24,7 +24,12 @@ pub struct Mentions {
     paths: Vec<PathBuf>,
     selected: usize,
     note: String,
+    /// The most recent file references inserted, so the composer can mark them.
+    inserted: Vec<String>,
 }
+
+/// How many inserted references the composer keeps marking.
+const MARKED: usize = 32;
 impl Mentions {
     pub fn start(&mut self, wake: SyncSender<()>) -> Result<(), std::io::Error> {
         self.worker = Some(Worker::start(wake)?);
@@ -42,6 +47,10 @@ impl Mentions {
     }
     pub fn visible(&self) -> bool {
         self.active.is_some()
+    }
+    /// File references this picker inserted, oldest first.
+    pub fn inserted(&self) -> &[String] {
+        &self.inserted
     }
     fn close(&mut self) {
         self.control.cancel();
@@ -162,7 +171,12 @@ impl Mentions {
                     &self.active,
                     self.paths.get(self.selected).and_then(|p| p.to_str()),
                 ) {
-                    token.insert(editor, path)?;
+                    let inserted = token.insert(editor, path)?;
+                    self.inserted.retain(|known| *known != inserted);
+                    if self.inserted.len() == MARKED {
+                        self.inserted.remove(0);
+                    }
+                    self.inserted.push(inserted);
                     self.close();
                 }
             }

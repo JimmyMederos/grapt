@@ -35,6 +35,8 @@ pub struct Labels<'a> {
     pub running: bool,
     /// Bypass mode turns both horizontal composer rules red.
     pub bypass: bool,
+    /// File references the picker inserted, marked like a typed `@query`.
+    pub mentions: &'a [String],
 }
 
 /// Paint the editor region completely, including stale characters and borders.
@@ -55,6 +57,7 @@ pub fn paint(
         has_folded_paste,
         running,
         bypass,
+        mentions,
     } = labels;
     use ratatui::{
         layout::Margin,
@@ -123,7 +126,7 @@ pub fn paint(
         .into_iter()
         .skip(top)
         .take(usize::from(inner.height))
-        .map(|line| style_paste_chips(line, p))
+        .map(|line| style_paste_chips(style_mentions(line, p, mentions), p))
         .collect();
     let last_idx = rendered_rows.len().saturating_sub(1);
     let last_width = rendered_rows.last().map_or(0, Line::width);
@@ -186,6 +189,81 @@ fn paint_hint(
     }
 }
 
+#[cfg(test)]
+mod slate_tests;
+
+/// Mark `@query` words and inserted file references in slate. Only plain
+/// draft text is marked; the cursor cell keeps its own style.
+fn style_mentions(line: Line<'static>, p: Palette, inserted: &[String]) -> Line<'static> {
+    let plain = p.normal();
+    let mut out = Vec::with_capacity(line.spans.len());
+    for span in line.spans {
+        let ranges = if span.style == plain {
+            mention_ranges(&span.content, inserted)
+        } else {
+            Vec::new()
+        };
+        if ranges.is_empty() {
+            out.push(span);
+            continue;
+        }
+        let text = span.content.as_ref();
+        let mut at = 0;
+        for (start, end) in ranges {
+            if start > at {
+                out.push(Span::styled(text[at..start].to_owned(), plain));
+            }
+            out.push(Span::styled(
+                text[start..end].to_owned(),
+                plain.fg(p.slate()),
+            ));
+            at = end;
+        }
+        if at < text.len() {
+            out.push(Span::styled(text[at..].to_owned(), plain));
+        }
+    }
+    Line::from(out).style(line.style)
+}
+
+/// Sorted, disjoint byte ranges of whitespace-bounded `@` words and inserted
+/// references within `text`.
+fn mention_ranges(text: &str, inserted: &[String]) -> Vec<(usize, usize)> {
+    let bounded_before = |at: usize| {
+        text[..at]
+            .chars()
+            .next_back()
+            .is_none_or(char::is_whitespace)
+    };
+    let bounded_after = |at: usize| text[at..].chars().next().is_none_or(char::is_whitespace);
+    let mut ranges = Vec::new();
+    for (start, _) in text.match_indices('@') {
+        if bounded_before(start) {
+            let end = text[start..]
+                .find(char::is_whitespace)
+                .map_or(text.len(), |offset| start + offset);
+            ranges.push((start, end));
+        }
+    }
+    for reference in inserted.iter().filter(|reference| !reference.is_empty()) {
+        for (start, _) in text.match_indices(reference.as_str()) {
+            let end = start + reference.len();
+            if bounded_before(start) && bounded_after(end) {
+                ranges.push((start, end));
+            }
+        }
+    }
+    ranges.sort_unstable();
+    let mut merged: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
+    for (start, end) in ranges {
+        match merged.last_mut() {
+            Some(last) if start <= last.1 => last.1 = last.1.max(end),
+            _ => merged.push((start, end)),
+        }
+    }
+    merged
+}
+
 /// Replace `⟦≡ pasted N lines #id⟧` tokens in composer lines with non-pink `code_tint` chips.
 fn style_paste_chips(line: Line<'static>, p: Palette) -> Line<'static> {
     use crate::paste_fold::{CHIP_CLOSE, CHIP_OPEN};
@@ -212,11 +290,9 @@ fn style_paste_chips(line: Line<'static>, p: Palette) -> Line<'static> {
                 if let Some(label) = crate::paste_fold::display_chip(raw) {
                     let chip_bg = p.code_tint();
                     let body = label.strip_prefix("≡ ").unwrap_or(&label);
-                    out.push(Span::styled(" ≡ ", p.normal().bg(chip_bg).fg(p.faint())));
-                    out.push(Span::styled(
-                        format!("{body} "),
-                        p.normal().bg(chip_bg).fg(p.text),
-                    ));
+                    let chip = p.normal().bg(chip_bg).fg(p.slate());
+                    out.push(Span::styled(" ≡ ", chip));
+                    out.push(Span::styled(format!("{body} "), chip));
                     rest = &after_open[end..];
                     continue;
                 }

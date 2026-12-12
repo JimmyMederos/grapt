@@ -137,6 +137,7 @@ impl Presenter {
                             has_folded_paste: ui.pastes.has_chips(&crate::ui::draft(ui)),
                             running: ui.running(),
                             bypass: ui.bypass_permissions,
+                            mentions: ui.mentions.inserted(),
                         },
                         &mut ui.images,
                     );

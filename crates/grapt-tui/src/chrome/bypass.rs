@@ -103,7 +103,7 @@ fn left_identity(ui: &Ui, max_width: usize, total_width: usize) -> Vec<Span<'sta
         if let Some(proj) = project {
             let proj_fit = fit(&proj, max_width.min(24));
             used += cells::cells(&proj_fit);
-            spans.push(Span::styled(proj_fit, p.normal().fg(p.muted)));
+            spans.push(Span::styled(proj_fit, p.normal().fg(p.slate())));
             if max_width.saturating_sub(used) > 5 {
                 spans.push(Span::styled(" · ", p.normal().fg(p.faint())));
                 used += 3;
@@ -113,7 +113,7 @@ fn left_identity(ui: &Ui, max_width: usize, total_width: usize) -> Vec<Span<'sta
         if rem > cells::cells(&helper) + 4 {
             let lead_fit = fit(&lead, rem.saturating_sub(cells::cells(&helper) + 3));
             used += cells::cells(&lead_fit) + 3;
-            spans.push(Span::styled(lead_fit, p.normal().fg(p.muted)));
+            spans.push(Span::styled(lead_fit, p.normal().fg(p.slate())));
             spans.push(Span::styled(" › ", p.normal().fg(p.faint())));
         }
         let helper_rem = max_width.saturating_sub(used);
@@ -129,7 +129,7 @@ fn left_identity(ui: &Ui, max_width: usize, total_width: usize) -> Vec<Span<'sta
         (Some(proj), Some(agent)) => {
             let proj_fit = fit(&proj, max_width);
             let proj_w = cells::cells(&proj_fit);
-            let mut spans = vec![Span::styled(proj_fit, p.normal().fg(p.muted))];
+            let mut spans = vec![Span::styled(proj_fit, p.normal().fg(p.slate()))];
             let rem = max_width.saturating_sub(proj_w + 3);
             if rem >= 2 {
                 spans.push(Span::styled(" · ", p.normal().fg(p.faint())));
@@ -140,7 +140,10 @@ fn left_identity(ui: &Ui, max_width: usize, total_width: usize) -> Vec<Span<'sta
             }
             spans
         }
-        (Some(proj), None) => vec![Span::styled(fit(&proj, max_width), p.normal().fg(p.muted))],
+        (Some(proj), None) => vec![Span::styled(
+            fit(&proj, max_width),
+            p.normal().fg(p.slate()),
+        )],
         (None, Some(agent)) => vec![Span::styled(
             fit(&agent, max_width),
             p.normal().fg(p.text).add_modifier(Modifier::BOLD),

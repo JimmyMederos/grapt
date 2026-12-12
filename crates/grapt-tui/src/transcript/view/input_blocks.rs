@@ -58,8 +58,8 @@ pub(super) fn rows(kind: SliceKind, text: &str, width: u16, p: Palette) -> Vec<L
             let fit_label = cells::cut(&clean, usize::from(wrap_w.saturating_sub(6)));
             out.push(Line::from(vec![
                 Span::styled("  ", p.normal()),
-                Span::styled(" ▣ ", p.normal().bg(chip_bg).fg(p.faint())),
-                Span::styled(fit_label, p.normal().bg(chip_bg).fg(p.text)),
+                Span::styled(" ▣ ", p.normal().bg(chip_bg).fg(p.slate())),
+                Span::styled(fit_label, p.normal().bg(chip_bg).fg(p.slate())),
                 Span::styled(" ", p.normal().bg(chip_bg)),
             ]));
             continue;

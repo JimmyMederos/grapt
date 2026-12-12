@@ -279,17 +279,14 @@ impl Images {
             let label = crate::transcript::markdown::literal(&image.label).replace('\n', " ");
             let max_label = usize::from(area.width.saturating_sub(8));
             let label_fit = grapt_client::cells::cut(&label, max_label);
+            let chip = palette.normal().bg(chip_bg).fg(palette.slate());
             let text_style = if focused {
-                palette
-                    .normal()
-                    .bg(chip_bg)
-                    .fg(palette.text)
-                    .add_modifier(Modifier::BOLD)
+                chip.add_modifier(Modifier::BOLD)
             } else {
-                palette.normal().bg(chip_bg).fg(palette.text)
+                chip
             };
             let line = Line::from(vec![
-                Span::styled(" ▣ ", palette.normal().bg(chip_bg).fg(palette.faint())),
+                Span::styled(" ▣ ", chip),
                 Span::styled(label_fit, text_style),
                 Span::styled(" ", palette.normal().bg(chip_bg)),
             ]);
