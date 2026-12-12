@@ -593,16 +593,29 @@ fn edit_or_navigate(
         KeyCode::PageUp => ui.navigation.scroll(20),
         KeyCode::PageDown => ui.navigation.scroll(-20),
         KeyCode::Esc if ui.views.loading() => {}
+        // Precedence: `Transcript::tool_key` (in `composer_overlay_key`) claims
+        // `BackTab` first whenever any focusable tool summary or diff is painted
+        // in the viewport (and no overlay is active), keeping keyboard-only tool
+        // disclosure reachable in every state. When none are painted, `Shift+Tab`
+        // cycles known safe presets without ever widening an unknown policy.
         KeyCode::BackTab if ui.pending.is_none() && ui.launch.readiness.can_submit() => {
             let next = match crate::chrome::permission_mode_label(ui).as_deref() {
-                Some("inspect") => "author",
-                Some("author") => "maintainer",
-                Some("maintainer") => "inspect",
-                _ => "maintainer",
+                Some("inspect") => Some("author"),
+                Some("author") => Some("maintainer"),
+                Some("maintainer") => Some("inspect"),
+                Some("bypass") => Some("maintainer"),
+                _ => None,
             };
-            match send(backend, Command::Submit(format!("/permissions {next}"))) {
-                Ok(()) => ui.status = format!("Switching permission mode to {next}…"),
-                Err(error) => ui.status = error.to_string(),
+            match next {
+                Some(next) => {
+                    match send(backend, Command::Submit(format!("/permissions {next}"))) {
+                        Ok(()) => ui.status = format!("Switching permission mode to {next}…"),
+                        Err(error) => ui.status = error.to_string(),
+                    }
+                }
+                None => {
+                    ui.status = "Permission mode unavailable; open /permissions to inspect.".into();
+                }
             }
         }
         KeyCode::Esc if ui.running() => {

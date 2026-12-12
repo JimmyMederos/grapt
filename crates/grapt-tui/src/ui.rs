@@ -580,7 +580,15 @@ impl Ui {
             return false;
         }
         self.directory = directory.map(str::to_owned);
-        self.git_branch = directory.and_then(resolve_git_branch);
+        self.git_branch = None;
+        true
+    }
+
+    pub fn git_branch_update(&mut self, branch: Option<String>) -> bool {
+        if self.git_branch == branch {
+            return false;
+        }
+        self.git_branch = branch;
         true
     }
 
@@ -1200,49 +1208,6 @@ impl Ui {
         }
         self.navigation.advance(&mut self.transcript)
     }
-}
-
-fn resolve_git_branch(directory: &str) -> Option<String> {
-    let mut current = std::path::Path::new(directory);
-    for _ in 0..16 {
-        let dot_git = current.join(".git");
-        let head_path = if dot_git.is_dir() {
-            Some(dot_git.join("HEAD"))
-        } else if dot_git.is_file() {
-            std::fs::read_to_string(&dot_git).ok().and_then(|content| {
-                content
-                    .lines()
-                    .next()
-                    .and_then(|line| line.trim().strip_prefix("gitdir:"))
-                    .map(str::trim)
-                    .filter(|raw| !raw.is_empty())
-                    .map(|raw| {
-                        let path = std::path::Path::new(raw);
-                        if path.is_absolute() {
-                            path.join("HEAD")
-                        } else {
-                            current.join(path).join("HEAD")
-                        }
-                    })
-            })
-        } else {
-            None
-        };
-        if let Some(head_path) = head_path {
-            let head = std::fs::read_to_string(head_path).ok()?;
-            let first = head.lines().next()?.trim();
-            if let Some(branch) = first.strip_prefix("ref: refs/heads/") {
-                let branch = branch.trim();
-                return (!branch.is_empty()).then(|| branch.to_owned());
-            }
-            if first.len() >= 7 && first.bytes().all(|b| b.is_ascii_hexdigit()) {
-                return Some(first[..7].to_owned());
-            }
-            return None;
-        }
-        current = current.parent()?;
-    }
-    None
 }
 
 #[cfg(test)]

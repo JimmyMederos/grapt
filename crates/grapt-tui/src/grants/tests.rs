@@ -217,3 +217,64 @@ fn permissions_modal_switches_modes_and_shift_tab_cycles_safe_presets(
     ));
     Ok(())
 }
+
+#[test]
+fn shift_tab_does_not_widen_unknown_policy_and_cycles_known_presets(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::{backend::Command, keys::handle_key, ui::Ui};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let (backend, receiver, _ready) = crate::test_support::backend();
+    let mut ui = Ui::new(false);
+    ui.launch.readiness = crate::launch::Readiness::Ready;
+    ui.prompt_ready = true;
+
+    // Unknown/unloaded policy must not guess or widen to maintainer.
+    ui.policy = None;
+    handle_key(
+        KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT),
+        &mut ui,
+        &backend,
+    )?;
+    assert!(
+        receiver.try_recv().is_err(),
+        "unknown policy must not submit /permissions"
+    );
+    assert!(ui.status.contains("/permissions"));
+
+    // Known presets cycle safely: inspect -> author -> maintainer -> inspect, bypass -> maintainer.
+    for (policy, bypass, expected) in [
+        (
+            "Preset: default | effective: inspect",
+            false,
+            "/permissions author",
+        ),
+        (
+            "Preset: default | effective: author",
+            false,
+            "/permissions maintainer",
+        ),
+        (
+            "Preset: default | effective: maintainer",
+            false,
+            "/permissions inspect",
+        ),
+        (
+            "Preset: default | effective: maintainer",
+            true,
+            "/permissions maintainer",
+        ),
+    ] {
+        ui.policy = Some(policy.into());
+        ui.bypass_permissions = bypass;
+        handle_key(
+            KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT),
+            &mut ui,
+            &backend,
+        )?;
+        assert!(matches!(
+            receiver.try_recv()?,
+            Command::Submit(cmd) if cmd == expected
+        ));
+    }
+    Ok(())
+}

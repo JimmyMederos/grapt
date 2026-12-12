@@ -76,6 +76,7 @@ impl TerminalLoop<'_> {
                 .as_ref()
                 .map(|location| location.directory.as_str()),
         );
+        self.dirty |= self.ui.git_branch_update(update.git_branch.take());
         self.dirty |= self
             .ui
             .mentions
