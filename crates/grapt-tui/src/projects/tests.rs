@@ -23,6 +23,7 @@ fn snapshot() -> StateEngineSnapshot {
         ],
         active_project: Some(app),
         seats: Vec::new(),
+        own_seat: None,
     }
 }
 

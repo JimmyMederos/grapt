@@ -116,7 +116,7 @@ impl Presenter {
                         + usize::from(ui.policy_banner().is_some()),
                     ui.switcher.height(
                         &ui.agents,
-                        &crate::subagents::seats::shown(&ui.stateengine, &ui.agents),
+                        &crate::subagents::seats::shown(&ui.stateengine),
                         frame.area().height,
                     ),
                     ui.activity.active(),

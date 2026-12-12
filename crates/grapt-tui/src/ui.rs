@@ -915,7 +915,7 @@ impl Ui {
         let recovery = crate::recovery::rows(self, usize::from(crate::chrome::inner(area).width));
         let policy = self.policy_banner();
         let policy_rows = usize::from(policy.is_some());
-        let shown_seats = crate::subagents::seats::shown(&self.stateengine, &self.agents);
+        let shown_seats = crate::subagents::seats::shown(&self.stateengine);
         let switcher_rows = self
             .switcher
             .height(&self.agents, &shown_seats, area.height);
@@ -1075,7 +1075,7 @@ impl Ui {
             frame.buffer_mut(),
             regions.strip,
             &self.agents,
-            &crate::subagents::seats::shown(&self.stateengine, &self.agents),
+            &crate::subagents::seats::shown(&self.stateengine),
             active_agent.as_deref(),
             p,
         );
@@ -1147,7 +1147,7 @@ impl Ui {
                 self.composer_area,
                 crate::subagents::Roster {
                     agents: &self.agents,
-                    seats: &crate::subagents::seats::shown(&self.stateengine, &self.agents),
+                    seats: &crate::subagents::seats::shown(&self.stateengine),
                 },
                 lead_fallback.as_deref(),
                 p,

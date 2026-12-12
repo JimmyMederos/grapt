@@ -181,8 +181,12 @@ pub struct Switcher {
     /// The focus and viewed session last used to place the pop-up scroll window.
     placed: Option<(Option<usize>, Option<SessionWireId>)>,
     pub action: Option<Action>,
-    /// StateEngine seat rows the open pop-up lists after the local family.
-    seat_rows: usize,
+    /// StateEngine seat ids the open pop-up lists after the local family.
+    seat_ids: Vec<String>,
+    /// The seat the pop-up focus is pinned to, so a refresh never moves it.
+    seat_focus: Option<String>,
+    /// A seat stop pressed once, waiting for its confirming press.
+    armed: Option<seats::ArmedStop>,
 }
 
 impl Switcher {
@@ -305,7 +309,7 @@ impl Switcher {
             return None;
         }
         let index = self.top + usize::from(row - self.area.y);
-        (index < self.visible.len() + self.seat_rows).then_some(index)
+        (index < self.visible.len() + self.seat_ids.len()).then_some(index)
     }
 
     /// Hover follows the pointer over the `Alt+↓` pop-up; returns whether highlight changed.
@@ -339,7 +343,7 @@ impl Switcher {
                 self.action = Some(Action::View(agent.row.id.clone()));
             } else {
                 // A StateEngine seat: select it for its keys.
-                self.focus = Some(index);
+                self.focus_row(self.visible.len(), index);
             }
             return true;
         }
@@ -545,18 +549,20 @@ impl Switcher {
         if self.focus.is_none() {
             return;
         }
-        self.seat_rows = seats.len();
         let members = family(agents);
         let visible: Vec<_> = members.iter().map(|agent| agent.row.id.clone()).collect();
         if self.visible != visible {
             let focused = self.focus.and_then(|index| self.visible.get(index));
-            self.focus = focused
-                .and_then(|id| visible.iter().position(|next| next == id))
-                .or_else(|| (!visible.is_empty()).then_some(0));
+            if self.seat_focus.is_none() {
+                self.focus = focused
+                    .and_then(|id| visible.iter().position(|next| next == id))
+                    .or_else(|| (!visible.is_empty()).then_some(0));
+            }
             self.hover = None;
             self.placed = None;
             self.visible = visible;
         }
+        self.sync_seats(members.len(), seats);
         let rows = members.len() + seats.len();
         if (members.len() < 2 && seats.is_empty()) || composer_area.width < 20 {
             self.focus = None;
@@ -591,7 +597,8 @@ impl Switcher {
             return;
         }
 
-        let list_area = draw_popup_chrome(frame, inner, running_helpers(agents), p);
+        let confirm = seats::confirm_hint(self.armed.as_ref(), seats);
+        let list_area = draw_popup_chrome(frame, inner, running_helpers(agents), confirm, p);
         let rows_cap = usize::from(list_area.height);
         let current = members.iter().position(|a| a.current);
         let anchor = self.focus.or(current).unwrap_or(0);
@@ -764,7 +771,13 @@ struct PopupRow<'a> {
     selected: bool,
 }
 
-fn draw_popup_chrome(frame: &mut Frame<'_>, inner: Rect, working_count: usize, p: Palette) -> Rect {
+fn draw_popup_chrome(
+    frame: &mut Frame<'_>,
+    inner: Rect,
+    working_count: usize,
+    confirm: Option<String>,
+    p: Palette,
+) -> Rect {
     let panel_style = p.normal().bg(p.panel);
     let title_area = Rect { height: 1, ..inner };
     let title_right = "esc close";
@@ -795,9 +808,9 @@ fn draw_popup_chrome(frame: &mut Frame<'_>, inner: Rect, working_count: usize, p
     } else {
         String::new()
     };
-    let left_hint = " ↑↓ choose · enter open · x stop helper";
+    let left_hint = confirm.unwrap_or_else(|| " ↑↓ choose · enter open · x stop helper".to_owned());
     let hw = usize::from(inner.width);
-    let left_fit = cut(left_hint, hw.saturating_sub(cells(&right_hint) + 1));
+    let left_fit = cut(&left_hint, hw.saturating_sub(cells(&right_hint) + 1));
     let hpad = hw.saturating_sub(cells(&left_fit) + cells(&right_hint));
     let hint_line = Line::from(vec![
         Span::styled(left_fit, panel_style.fg(p.faint())),

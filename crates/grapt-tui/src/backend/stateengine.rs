@@ -13,8 +13,12 @@ use std::{
 mod parse;
 pub(crate) use parse::{ProjectRow, Seat, SeatActivity};
 
-/// How long one `se` call may take.
+/// How long one `se` status read may take.
 const QUERY_ALLOWANCE: Duration = Duration::from_secs(5);
+/// How long `se stop` may take: a seat shuts down gracefully before it ends.
+const STOP_ALLOWANCE: Duration = Duration::from_secs(15);
+/// The seat identity StateEngine gives a process it launched.
+const OWN_SEAT_VARIABLE: &str = "STATEENGINE_AGENT_ID";
 /// How often a known workspace's seats are refreshed while the bridge idles.
 const REFRESH_EVERY: Duration = Duration::from_secs(10);
 
@@ -28,6 +32,8 @@ pub(crate) struct StateEngineSnapshot {
     pub active_project: Option<ProjectRow>,
     /// The active project's seats.
     pub seats: Vec<Seat>,
+    /// The seat this interface itself runs as, when StateEngine launched it.
+    pub own_seat: Option<String>,
 }
 
 /// Work the TUI asks of the bridge.
@@ -58,7 +64,9 @@ fn lock(shared: &Shared) -> MutexGuard<'_, State> {
 }
 
 /// Finds the `se` command to run; `None` while StateEngine is unavailable.
-type Locate = Box<dyn FnMut() -> Option<PathBuf> + Send>;
+/// It runs on the worker's one long-lived runtime, so work a host start
+/// leaves running (a timed-out start's cleanup) keeps that runtime.
+type Locate = Box<dyn FnMut(&tokio::runtime::Runtime) -> Option<PathBuf> + Send>;
 
 /// Single-worker StateEngine bridge owned by the backend driver.
 pub(super) struct StateEngineBridge {
@@ -67,21 +75,26 @@ pub(super) struct StateEngineBridge {
     locate: Option<Locate>,
     observed: Option<Option<String>>,
     current: StateEngineSnapshot,
+    own_seat: Option<String>,
 }
 
 impl StateEngineBridge {
     /// A bridge that runs the host Grapt shares with every other surface.
     pub(super) fn new(wake: SyncSender<()>) -> Self {
-        Self::with_locate(wake, Box::new(shared_host))
+        let own_seat = std::env::var(OWN_SEAT_VARIABLE)
+            .ok()
+            .filter(|id| parse::plain_id(id));
+        Self::with_locate(wake, Box::new(shared_host), own_seat)
     }
 
-    fn with_locate(wake: SyncSender<()>, locate: Locate) -> Self {
+    fn with_locate(wake: SyncSender<()>, locate: Locate, own_seat: Option<String>) -> Self {
         Self {
             wake,
             shared: None,
             locate: Some(locate),
             observed: None,
             current: StateEngineSnapshot::default(),
+            own_seat,
         }
     }
 
@@ -118,9 +131,12 @@ impl StateEngineBridge {
         let Some(shared) = &self.shared else {
             return false;
         };
-        let Some(answer) = lock(shared).answer.take() else {
+        let Some(mut answer) = lock(shared).answer.take() else {
             return false;
         };
+        if answer.available {
+            answer.own_seat.clone_from(&self.own_seat);
+        }
         if answer == self.current {
             return false;
         }
@@ -172,21 +188,35 @@ impl Drop for StateEngineBridge {
 }
 
 /// Production locate: ensure the shared host is up and run its `se`.
-fn shared_host() -> Option<PathBuf> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .ok()?;
-    match runtime.block_on(grapt_cli::stateengine_runtime::ensure_running()) {
-        grapt_cli::stateengine_runtime::StateEngineRuntimeStatus::Ready(ready) => {
-            Some(ready.binary.path)
+fn shared_host(runtime: &tokio::runtime::Runtime) -> Option<PathBuf> {
+    usable(runtime.block_on(grapt_cli::stateengine_runtime::ensure_running()))
+}
+
+/// The `se` worth querying after a start. A start that outlived its allowance
+/// may still bring the host up, so its command stays in use; later reads
+/// succeed once the host is ready.
+fn usable(status: grapt_cli::stateengine_runtime::StateEngineRuntimeStatus) -> Option<PathBuf> {
+    use grapt_cli::stateengine_runtime::{StateEngineRuntimeStatus, Unavailable};
+    match status {
+        StateEngineRuntimeStatus::Ready(ready) => Some(ready.binary.path),
+        StateEngineRuntimeStatus::Unavailable(Unavailable::TimedOut { binary }) => {
+            Some(binary.path)
         }
-        grapt_cli::stateengine_runtime::StateEngineRuntimeStatus::Unavailable(_)
-        | grapt_cli::stateengine_runtime::StateEngineRuntimeStatus::Disabled(_) => None,
+        StateEngineRuntimeStatus::Unavailable(
+            Unavailable::NotInstalled
+            | Unavailable::BundledUnresolved(_)
+            | Unavailable::Spawn { .. }
+            | Unavailable::Failed { .. }
+            | Unavailable::Unrecognized { .. },
+        )
+        | StateEngineRuntimeStatus::Disabled(_) => None,
     }
 }
 
 fn work(shared: &Shared, wake: &SyncSender<()>, mut locate: Locate) {
+    // One runtime for the worker's life: tasks a host start leaves behind
+    // (draining a timed-out start and holding its installation guard) keep
+    // running on it instead of dying with a throwaway runtime.
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -222,7 +252,7 @@ fn work(shared: &Shared, wake: &SyncSender<()>, mut locate: Locate) {
             (state.directory.clone(), std::mem::take(&mut state.stops))
         };
         if binary.is_none() {
-            binary = locate();
+            binary = locate(&runtime);
         }
         let snapshot = match &binary {
             Some(se) => runtime.block_on(async {
@@ -249,7 +279,7 @@ async fn stop(se: &Path, project: &str, agent: &str) {
         let _ = grapt_cli::stateengine_runtime::query(
             se,
             &["stop", agent, "--project", project, "--json"],
-            QUERY_ALLOWANCE,
+            STOP_ALLOWANCE,
         )
         .await;
     }
@@ -281,6 +311,7 @@ async fn refresh(se: &Path, directory: Option<&str>) -> StateEngineSnapshot {
         projects,
         active_project,
         seats,
+        own_seat: None,
     }
 }
 

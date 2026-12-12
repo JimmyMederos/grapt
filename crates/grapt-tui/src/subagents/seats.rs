@@ -1,7 +1,6 @@
 //! StateEngine seats of the workspace's project, shown beside Grapt's own
 //! agents in the strip and the `Alt+↓` pop-up.
 use crate::backend::stateengine::{Seat, SeatActivity, StateEngineSnapshot};
-use crate::ids::Agent;
 use crate::transcript::{markdown::literal, palette::Palette};
 use grapt_client::cells::{cells, cut};
 use ratatui::{
@@ -12,16 +11,94 @@ use ratatui::{
     widgets::{Paragraph, Widget},
 };
 
-/// The project's seats, without the Grapt seat that is this interface's own
-/// lead, which the local rows already show.
-pub fn shown(snapshot: &StateEngineSnapshot, agents: &[Agent]) -> Vec<Seat> {
-    let lead = super::lead_name(agents, None);
+/// The project's seats, except the one this interface itself runs as: the
+/// local rows already show it, and it never offers to stop itself. Seats are
+/// told apart by StateEngine id only; a shared display name proves nothing.
+pub fn shown(snapshot: &StateEngineSnapshot) -> Vec<Seat> {
     snapshot
         .seats
         .iter()
-        .filter(|seat| !(seat.provider == "grapt" && seat.name.eq_ignore_ascii_case(&lead)))
+        .filter(|seat| snapshot.own_seat.as_deref() != Some(seat.id.as_str()))
         .cloned()
         .collect()
+}
+
+/// A seat stop pressed once: the exact project and seat a second press stops.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArmedStop {
+    pub project_id: String,
+    pub seat_id: String,
+}
+
+impl super::Switcher {
+    /// Keep the pop-up focus on the seat it was on when StateEngine's list
+    /// changes underneath it: a refresh that adds, drops or reorders seats
+    /// never moves a key onto another seat. When the focused seat is gone the
+    /// focus stays in range and any armed stop is cancelled.
+    pub fn sync_seats(&mut self, family_len: usize, seats: &[Seat]) {
+        self.seat_ids = seats.iter().map(|seat| seat.id.clone()).collect();
+        let Some(focus) = self.focus else {
+            self.seat_focus = None;
+            self.armed = None;
+            return;
+        };
+        let pinned = self
+            .seat_focus
+            .as_ref()
+            .and_then(|id| self.seat_ids.iter().position(|next| next == id));
+        let rows = family_len + self.seat_ids.len();
+        match pinned {
+            Some(position) => self.focus = Some(family_len + position),
+            None => self.focus_row(family_len, focus.min(rows.saturating_sub(1))),
+        }
+    }
+
+    /// Move the pop-up focus to `index`, pinning the seat there if it is one.
+    /// Landing anywhere else cancels an armed stop.
+    pub fn focus_row(&mut self, family_len: usize, index: usize) {
+        self.focus = Some(index);
+        self.seat_focus = index
+            .checked_sub(family_len)
+            .and_then(|seat| self.seat_ids.get(seat))
+            .cloned();
+        if self
+            .armed
+            .as_ref()
+            .is_some_and(|armed| Some(&armed.seat_id) != self.seat_focus.as_ref())
+        {
+            self.armed = None;
+        }
+    }
+
+    pub fn armed(&self) -> Option<&ArmedStop> {
+        self.armed.as_ref()
+    }
+
+    pub fn arm(&mut self, stop: ArmedStop) {
+        self.armed = Some(stop);
+    }
+
+    /// Cancel an armed stop; `true` when one was armed.
+    pub fn disarm(&mut self) -> bool {
+        self.armed.take().is_some()
+    }
+
+    /// Close the pop-up, forgetting its pinned seat and any armed stop.
+    pub fn close(&mut self) {
+        self.focus = None;
+        self.seat_focus = None;
+        self.armed = None;
+    }
+}
+
+/// The pop-up's hint while a stop waits for its confirming press.
+pub fn confirm_hint(armed: Option<&ArmedStop>, seats: &[Seat]) -> Option<String> {
+    let armed = armed?;
+    let seat = seats.iter().find(|seat| seat.id == armed.seat_id)?;
+    Some(format!(
+        " Stop {}? x again to confirm · esc cancel",
+        name(seat)
+    ))
 }
 
 /// Seats worth a place on the strip: those holding a live session.

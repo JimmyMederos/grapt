@@ -163,7 +163,8 @@ fn calls(fake: &Fake) -> Vec<String> {
 fn the_bridge_finds_the_workspace_project_and_stops_exactly_the_chosen_seat() -> Result {
     let (fake, se, workspace) = fake("healthy", true)?;
     let (wake, woke) = std::sync::mpsc::sync_channel(1);
-    let mut bridge = StateEngineBridge::with_locate(wake, Box::new(move || Some(se.clone())));
+    let mut bridge =
+        StateEngineBridge::with_locate(wake, Box::new(move |_| Some(se.clone())), None);
     bridge.observe(workspace.join("src").to_str());
     let snapshot = settle(&mut bridge, &woke, |s| !s.seats.is_empty())?;
     assert!(snapshot.available);
@@ -206,7 +207,8 @@ fn the_bridge_finds_the_workspace_project_and_stops_exactly_the_chosen_seat() ->
 fn a_failing_or_absent_stateengine_leaves_an_empty_unavailable_snapshot() -> Result {
     let (fake, se, workspace) = fake("failing", false)?;
     let (wake, woke) = std::sync::mpsc::sync_channel(1);
-    let mut bridge = StateEngineBridge::with_locate(wake, Box::new(move || Some(se.clone())));
+    let mut bridge =
+        StateEngineBridge::with_locate(wake, Box::new(move |_| Some(se.clone())), None);
     bridge.observe(workspace.to_str());
     for _ in 0..40 {
         if !calls(&fake).is_empty() {
@@ -219,10 +221,47 @@ fn a_failing_or_absent_stateengine_leaves_an_empty_unavailable_snapshot() -> Res
     assert_eq!(bridge.current(), StateEngineSnapshot::default());
 
     let (wake, woke) = std::sync::mpsc::sync_channel(1);
-    let mut absent = StateEngineBridge::with_locate(wake, Box::new(|| None));
+    let mut absent = StateEngineBridge::with_locate(wake, Box::new(|_| None), None);
     absent.observe(Some("/nonexistent-se"));
     let _ = woke.recv_timeout(Duration::from_secs(5));
     absent.poll();
     assert_eq!(absent.current(), StateEngineSnapshot::default());
     Ok(())
+}
+
+#[test]
+fn a_start_that_timed_out_keeps_its_command_for_later_reads() {
+    use grapt_cli::stateengine_runtime::{
+        BinarySource, DisabledBy, ResolvedBinary, StateEngineRuntimeStatus, Unavailable,
+    };
+    let binary = ResolvedBinary {
+        path: PathBuf::from("/opt/se/bin/se"),
+        source: BinarySource::Path,
+    };
+    assert_eq!(
+        usable(StateEngineRuntimeStatus::Unavailable(
+            Unavailable::TimedOut {
+                binary: binary.clone()
+            }
+        )),
+        Some(binary.path.clone())
+    );
+    assert_eq!(
+        usable(StateEngineRuntimeStatus::Unavailable(
+            Unavailable::NotInstalled
+        )),
+        None
+    );
+    assert_eq!(
+        usable(StateEngineRuntimeStatus::Unavailable(Unavailable::Failed {
+            binary,
+            code: Some(1),
+            stderr: String::new(),
+        })),
+        None
+    );
+    assert_eq!(
+        usable(StateEngineRuntimeStatus::Disabled(DisabledBy::Variable)),
+        None
+    );
 }

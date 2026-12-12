@@ -404,9 +404,12 @@ fn seated(ui: &mut crate::ui::Ui) {
             seat("ag_r", "reviewer", "claude", SeatActivity::Working),
             seat("ag_b", "builder", "codex", SeatActivity::Idle),
             seat("ag_old", "retired", "codex", SeatActivity::Stopped),
-            // The interface's own lead is already a local row.
+            // The seat this interface runs as is already the local lead row.
             seat("ag_p", "Prime", "grapt", SeatActivity::Working),
+            // Another Grapt seat is shown, whatever its name.
+            seat("ag_d", "default", "grapt", SeatActivity::Idle),
         ],
+        own_seat: Some("ag_p".into()),
     };
 }
 
@@ -444,14 +447,25 @@ fn stateengine_seats_join_the_strip_and_popup_and_stop_off_thread(
     ] {
         assert!(popup.contains(text), "{text} missing from {popup}");
     }
-    assert!(
-        !popup.contains("grapt · grapt-model"),
-        "the local lead is not listed twice"
+    let shown: Vec<_> = crate::subagents::seats::shown(&ui.stateengine)
+        .into_iter()
+        .map(|seat| seat.id)
+        .collect();
+    assert_eq!(
+        shown,
+        ["ag_r", "ag_b", "ag_old", "ag_d"],
+        "only the own seat is hidden"
     );
+    assert!(popup.contains("grapt · grapt-model"), "{popup}");
 
-    // Lead is row 0; the reviewer seat is row 1.
-    ui.switcher.focus = Some(1);
+    // Lead is row 0; the reviewer seat is row 1. Stopping takes two presses.
+    ui.switcher.focus_row(1, 1);
     let x = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE);
+    assert!(key(x, &mut ui, &backend));
+    assert!(received.try_recv().is_err(), "one press only arms the stop");
+    assert!(ui.status.contains("Stop reviewer?"), "{}", ui.status);
+    terminal.draw(|frame| ui.draw(frame))?;
+    assert!(buffer_text(&terminal).contains("Stop reviewer? x again to confirm"));
     assert!(key(x, &mut ui, &backend));
     assert!(matches!(
         received.try_recv()?,
@@ -459,7 +473,7 @@ fn stateengine_seats_join_the_strip_and_popup_and_stop_off_thread(
             if project_id == "prj_app" && agent_id == "ag_r"
     ));
     // A stopped seat is not stopped again; Enter explains seat views.
-    ui.switcher.focus = Some(3);
+    ui.switcher.focus_row(1, 3);
     assert!(key(x, &mut ui, &backend));
     assert!(received.try_recv().is_err());
     assert!(ui.status.contains("not running"));
@@ -469,5 +483,64 @@ fn stateengine_seats_join_the_strip_and_popup_and_stop_off_thread(
         &backend
     ));
     assert!(ui.status.contains("codex seat"), "{}", ui.status);
+    Ok(())
+}
+
+#[test]
+fn a_refresh_never_moves_a_pending_stop_onto_another_seat() -> Result<(), Box<dyn std::error::Error>>
+{
+    use crate::backend::stateengine::{SeatActivity, StateEngineRequest};
+    let mut ui = crate::ui::Ui::new(false);
+    ui.agents = agents(0, "running")?;
+    seated(&mut ui);
+    let three = || {
+        ["a", "b", "c"]
+            .map(|n| {
+                seat(
+                    &format!("ag_{n}"),
+                    &format!("seat-{n}"),
+                    "codex",
+                    SeatActivity::Working,
+                )
+            })
+            .to_vec()
+    };
+    ui.stateengine.seats = three();
+    let (backend, received, _) = crate::test_support::backend();
+    let x = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE);
+    let esc = crate::test_support::esc();
+
+    // Focus B, arm it; a refresh drops A above it; the confirm stops B, not C.
+    ui.switcher.focus_row(1, 2);
+    assert!(key(x, &mut ui, &backend));
+    ui.stateengine.seats.remove(0);
+    assert!(key(x, &mut ui, &backend));
+    assert!(matches!(
+        received.try_recv()?,
+        Command::StateEngine(StateEngineRequest::StopSeat { agent_id, .. }) if agent_id == "ag_b"
+    ));
+
+    // Without arming first, the same refresh still keeps the focus on B.
+    ui.stateengine.seats = three();
+    // The frame drawn after a refresh shows the new list before any key.
+    let shown = crate::subagents::seats::shown(&ui.stateengine);
+    ui.switcher.sync_seats(1, &shown);
+    ui.switcher.focus_row(1, 2);
+    ui.stateengine.seats.remove(0);
+    assert!(key(x, &mut ui, &backend));
+    assert!(received.try_recv().is_err());
+    assert!(ui.status.contains("Stop seat-b?"), "{}", ui.status);
+
+    // The armed seat leaving cancels its stop: the next press only re-arms.
+    ui.stateengine.seats.retain(|seat| seat.id != "ag_b");
+    assert!(key(x, &mut ui, &backend));
+    assert!(received.try_recv().is_err());
+    assert!(!ui.status.contains("seat-b"), "{}", ui.status);
+
+    // Esc cancels an armed stop and keeps the pop-up open.
+    assert!(key(esc, &mut ui, &backend));
+    assert!(ui.switcher.focus.is_some() && ui.switcher.armed().is_none());
+    assert!(key(x, &mut ui, &backend));
+    assert!(received.try_recv().is_err());
     Ok(())
 }
