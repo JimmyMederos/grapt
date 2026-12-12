@@ -33,9 +33,6 @@ pub(crate) struct AcpService {
     peer: OnceCell<Peer>,
 }
 
-/// Grapt's one authentication method: `grapt login`, run by the client in a terminal.
-const LOGIN_METHOD: &str = "grapt-login";
-
 #[derive(Debug, Clone, Copy)]
 struct ClientCapabilities {
     write_text_file: bool,
@@ -195,20 +192,7 @@ impl AcpService {
                     "resume": {}
                 }
             },
-            "authMethods": [{
-                "id": LOGIN_METHOD,
-                "name": "Sign in with Grapt",
-                "description": "Connect a provider in the terminal with `grapt login`",
-                "type": "terminal",
-                "args": ["login"],
-                "_meta": {
-                    "terminal-auth": {
-                        "command": "grapt",
-                        "args": ["login"],
-                        "label": "Sign in with Grapt"
-                    }
-                }
-            }],
+            "authMethods": [],
             "agentInfo": {"name": "Grapt", "version": env!("CARGO_PKG_VERSION")}
         }))
     }
@@ -224,13 +208,8 @@ impl AcpService {
             .and_then(|value| value.get("methodId"))
             .and_then(Value::as_str)
             .unwrap_or_default();
-        if method == LOGIN_METHOD {
-            // The client ran `grapt login` in a terminal; the credentials it
-            // stored are read by the service when a turn needs a provider.
-            return Ok(json!({}));
-        }
         Err(RpcFault::invalid_params_with_data(
-            format!("unknown authentication method; Grapt offers {LOGIN_METHOD}"),
+            "no interactive authentication method is advertised",
             json!({"methodId": method}),
         ))
     }

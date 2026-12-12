@@ -73,7 +73,7 @@ async fn binary_acp_returns_initialize_while_stdin_remains_open() -> TestResult 
 }
 
 #[tokio::test]
-async fn binary_acp_accepts_a_traced_client_envelope_and_offers_terminal_login() -> TestResult {
+async fn binary_acp_accepts_a_traced_client_envelope() -> TestResult {
     let root = Scratch::new("acp-traced-initialize")?;
     let (mut child, server) = binary_acp(&root, vec![]).await?;
     let mut stdin = child.stdin.take().ok_or("binary stdin pipe absent")?;
@@ -87,8 +87,8 @@ async fn binary_acp_accepts_a_traced_client_envelope_and_offers_terminal_login()
         let refused = read_rpc_response(&mut stdout, 1).await?;
         assert_eq!(refused["error"]["code"], -32600, "{refused}");
 
-        // The envelope an Effect RPC client sends: trace context beside it
-        // and `_meta` inside its parameters.
+        // A traced JSON-RPC client: trace context beside the envelope and
+        // `_meta` inside its parameters.
         write_rpc(&mut stdin, serde_json::json!({
             "jsonrpc":"2.0", "id":2, "method":"initialize",
             "params":{
@@ -103,30 +103,16 @@ async fn binary_acp_accepts_a_traced_client_envelope_and_offers_terminal_login()
         })).await?;
         let initialized = read_rpc_response(&mut stdout, 2).await?;
         assert_eq!(initialized["result"]["protocolVersion"], 1, "{initialized}");
-        assert_eq!(
-            initialized["result"]["authMethods"],
-            serde_json::json!([{
-                "id": "grapt-login",
-                "name": "Sign in with Grapt",
-                "description": "Connect a provider in the terminal with `grapt login`",
-                "type": "terminal",
-                "args": ["login"],
-                "_meta": {"terminal-auth": {"command": "grapt", "args": ["login"], "label": "Sign in with Grapt"}}
-            }])
-        );
+        assert_eq!(initialized["result"]["authMethods"], serde_json::json!([]));
 
+        // Later traced requests are read too; none is an auth method.
         write_rpc(&mut stdin, serde_json::json!({
             "jsonrpc":"2.0", "id":3, "method":"authenticate",
-            "params":{"methodId":"grapt-login","_meta":{}}, "traceId":"t", "spanId":"s", "sampled":false
+            "params":{"methodId":"any","_meta":{}}, "traceId":"t", "spanId":"s", "sampled":false
         })).await?;
-        let signed_in = read_rpc_response(&mut stdout, 3).await?;
-        assert_eq!(signed_in["result"], serde_json::json!({}), "{signed_in}");
-        write_rpc(&mut stdin, serde_json::json!({
-            "jsonrpc":"2.0", "id":4, "method":"authenticate", "params":{"methodId":"api-key"}
-        })).await?;
-        let unknown = read_rpc_response(&mut stdout, 4).await?;
-        assert_eq!(unknown["error"]["code"], -32602, "{unknown}");
-        assert_eq!(unknown["error"]["data"]["methodId"], "api-key");
+        let refused = read_rpc_response(&mut stdout, 3).await?;
+        assert_eq!(refused["error"]["code"], -32602, "{refused}");
+        assert_eq!(refused["error"]["data"]["methodId"], "any");
         Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
     }).await??;
     drop(stdin);
