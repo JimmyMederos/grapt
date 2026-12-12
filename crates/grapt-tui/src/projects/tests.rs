@@ -25,6 +25,7 @@ fn snapshot() -> StateEngineSnapshot {
         seats: Vec::new(),
         own_seat: None,
         seat_view: None,
+        sent: Vec::new(),
     }
 }
 

@@ -233,6 +233,54 @@ fn a_failing_or_absent_stateengine_leaves_an_empty_unavailable_snapshot() -> Res
 }
 
 #[test]
+fn every_message_settles_once_even_without_stateengine_or_queue_room() -> Result {
+    let (wake, woke) = std::sync::mpsc::sync_channel(1);
+    // The first round is slow to find no `se`, so later messages pile up.
+    let mut bridge = StateEngineBridge::with_locate(
+        wake,
+        Box::new(|_| {
+            std::thread::sleep(Duration::from_millis(300));
+            None
+        }),
+        None,
+    );
+    let total = u64::try_from(SEND_QUEUE)? + 2;
+    for send_id in 0..total {
+        bridge.request(StateEngineRequest::SendSeatMessage {
+            send_id,
+            project_id: "prj_app".into(),
+            agent_id: "ag_claude".into(),
+            text: format!("message {send_id}"),
+        });
+    }
+    let snapshot = settle(&mut bridge, &woke, |s| s.sent.len() == SEND_QUEUE + 2)?;
+    let mut ids: Vec<u64> = snapshot
+        .sent
+        .iter()
+        .map(|outcome| outcome.send_id)
+        .collect();
+    ids.sort_unstable();
+    assert_eq!(
+        ids,
+        (0..total).collect::<Vec<_>>(),
+        "each settles exactly once"
+    );
+    let reason = |id: u64| {
+        snapshot
+            .sent
+            .iter()
+            .find(|outcome| outcome.send_id == id)
+            .and_then(|outcome| outcome.result.clone().err())
+    };
+    assert_eq!(reason(0).as_deref(), Some("StateEngine is not running"));
+    assert_eq!(
+        reason(total - 1).as_deref(),
+        Some("too many messages are still sending")
+    );
+    Ok(())
+}
+
+#[test]
 fn a_start_that_timed_out_keeps_its_command_for_later_reads() {
     use grapt_cli::stateengine_runtime::{
         BinarySource, DisabledBy, ResolvedBinary, StateEngineRuntimeStatus, Unavailable,
@@ -348,24 +396,31 @@ fn a_viewed_seat_reads_its_history_and_messages_go_on_stdin() -> Result {
 
     let text = "--project evil\nship it \u{1F680}";
     bridge.request(StateEngineRequest::SendSeatMessage {
+        send_id: 7,
         project_id: "prj_app".into(),
         agent_id: "ag_claude".into(),
         text: text.into(),
     });
-    // A hostile seat id never reaches `se`.
+    // A hostile seat id never reaches `se`, and its refusal says so.
     bridge.request(StateEngineRequest::SendSeatMessage {
+        send_id: 8,
         project_id: "prj_app".into(),
         agent_id: "--all".into(),
         text: "x".into(),
     });
-    let sent = settle(&mut bridge, &woke, |s| {
-        s.seat_view
-            .as_ref()
-            .is_some_and(|view| view.notice.is_some())
-    })?;
+    let sent = settle(&mut bridge, &woke, |s| s.sent.len() == 2)?;
     assert_eq!(
-        sent.seat_view.and_then(|view| view.notice),
-        Some(SendNotice::Sent)
+        sent.sent,
+        [
+            SendOutcome {
+                send_id: 7,
+                result: Ok(())
+            },
+            SendOutcome {
+                send_id: 8,
+                result: Err("the seat id is not one StateEngine issues".into())
+            },
+        ]
     );
     assert_eq!(std::fs::read_to_string(fake.root.join("body"))?, text);
     let log = calls(&fake);

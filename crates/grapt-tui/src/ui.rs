@@ -68,6 +68,8 @@ pub struct Ui {
     pub stateengine: crate::backend::stateengine::StateEngineSnapshot,
     /// The StateEngine seat shown in place of the local conversation.
     pub seat_view: Option<crate::subagents::seat_view::SeatView>,
+    /// Messages sent to seats whose outcome has not arrived.
+    pub seat_outbox: crate::subagents::seat_view::Outbox,
     pub(crate) home_dir: Option<String>,
     pub repository_status: Option<String>,
     pub command_notice: Option<String>,
@@ -226,6 +228,7 @@ impl Ui {
             git_branch: None,
             stateengine: Default::default(),
             seat_view: None,
+            seat_outbox: Default::default(),
             home_dir: std::env::var_os("HOME")
                 .or_else(|| std::env::var_os("USERPROFILE"))
                 .map(|value| value.to_string_lossy().into_owned())
@@ -607,6 +610,7 @@ impl Ui {
             return false;
         }
         self.stateengine = snapshot;
+        crate::subagents::seat_view::settle(self);
         true
     }
 

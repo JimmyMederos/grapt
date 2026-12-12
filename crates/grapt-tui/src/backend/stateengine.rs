@@ -5,6 +5,7 @@
 //! or protocol loop, through the shared host Grapt starts. A host that is
 //! disabled, absent or failing leaves an empty, unavailable snapshot.
 use std::{
+    collections::VecDeque,
     path::{Path, PathBuf},
     sync::{mpsc::SyncSender, Arc, Condvar, Mutex, MutexGuard, PoisonError},
     time::Duration,
@@ -29,6 +30,11 @@ const VIEW_EVERY: Duration = Duration::from_secs(3);
 const SEND_ALLOWANCE: Duration = Duration::from_secs(15);
 /// How many recent history events a seat view reads.
 const HISTORY_EVENTS: &str = "40";
+/// How many messages may wait to be sent; the TUI holds no more in flight.
+pub(crate) const SEND_QUEUE: usize = 8;
+/// How many recent send outcomes the snapshot carries, comfortably more than
+/// can be in flight, so the TUI sees each before it ages out.
+const RECENT_SENDS: usize = 4 * SEND_QUEUE;
 
 /// What the TUI shows of StateEngine.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -44,6 +50,8 @@ pub(crate) struct StateEngineSnapshot {
     pub own_seat: Option<String>,
     /// The seat the TUI is viewing, with its recent history.
     pub seat_view: Option<SeatTranscript>,
+    /// What became of the latest messages sent to seats, oldest first.
+    pub sent: Vec<SendOutcome>,
 }
 
 /// One seat's recent conversation, read from StateEngine's history.
@@ -56,14 +64,14 @@ pub(crate) struct SeatTranscript {
     pub entries: Vec<SeatEntry>,
     /// Why the latest history read failed; the entries are the last good read.
     pub error: Option<String>,
-    /// What became of the latest message sent to the seat.
-    pub notice: Option<SendNotice>,
 }
 
+/// The settled result of one [`StateEngineRequest::SendSeatMessage`].
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum SendNotice {
-    Sent,
-    Refused(String),
+pub(crate) struct SendOutcome {
+    pub send_id: u64,
+    /// `Err` names why StateEngine did not take the message.
+    pub result: Result<(), String>,
 }
 
 /// Work the TUI asks of the bridge.
@@ -84,7 +92,9 @@ pub(crate) enum StateEngineRequest {
     /// Stop following the viewed seat.
     CloseSeatView,
     /// Send `text` to a seat as a direct message, then re-read its history.
+    /// Every send settles as one [`SendOutcome`] carrying `send_id`.
     SendSeatMessage {
+        send_id: u64,
         project_id: String,
         agent_id: String,
         text: String,
@@ -93,6 +103,7 @@ pub(crate) enum StateEngineRequest {
 
 /// A message waiting for the worker to send it.
 struct Outgoing {
+    send_id: u64,
     project_id: String,
     agent_id: String,
     text: String,
@@ -106,6 +117,8 @@ struct State {
     /// The `(project, seat)` being viewed.
     viewing: Option<(String, String)>,
     sends: Vec<Outgoing>,
+    /// Send outcomes the bridge has not collected yet.
+    outcomes: Vec<SendOutcome>,
     answer: Option<StateEngineSnapshot>,
     closed: bool,
 }
@@ -129,6 +142,10 @@ pub(super) struct StateEngineBridge {
     observed: Option<Option<String>>,
     current: StateEngineSnapshot,
     own_seat: Option<String>,
+    /// Every send outcome collected, newest last, at most [`RECENT_SENDS`].
+    recent: VecDeque<SendOutcome>,
+    /// Outcomes settled since the last publish.
+    unpublished: bool,
 }
 
 impl StateEngineBridge {
@@ -148,6 +165,8 @@ impl StateEngineBridge {
             observed: None,
             current: StateEngineSnapshot::default(),
             own_seat,
+            recent: VecDeque::new(),
+            unpublished: false,
         }
     }
 
@@ -163,8 +182,17 @@ impl StateEngineBridge {
         });
     }
 
+    /// Queue `request`. A message that cannot be queued settles at once as
+    /// refused, so no send ever goes unanswered.
     pub(super) fn request(&mut self, request: StateEngineRequest) {
-        self.submit(|state| {
+        let send_id = match &request {
+            StateEngineRequest::SendSeatMessage { send_id, .. } => Some(*send_id),
+            StateEngineRequest::Refresh
+            | StateEngineRequest::StopSeat { .. }
+            | StateEngineRequest::ViewSeat { .. }
+            | StateEngineRequest::CloseSeatView => None,
+        };
+        let queued = self.submit(|state| {
             state.refresh = true;
             // A handful of stops or messages can wait; more is a stuck host.
             match request {
@@ -183,55 +211,89 @@ impl StateEngineBridge {
                 } => state.viewing = Some((project_id, agent_id)),
                 StateEngineRequest::CloseSeatView => state.viewing = None,
                 StateEngineRequest::SendSeatMessage {
+                    send_id,
                     project_id,
                     agent_id,
                     text,
                 } => {
-                    if state.sends.len() < 8 {
+                    if state.sends.len() < SEND_QUEUE {
                         state.sends.push(Outgoing {
+                            send_id,
                             project_id,
                             agent_id,
                             text,
+                        });
+                    } else {
+                        state.outcomes.push(SendOutcome {
+                            send_id,
+                            result: Err("too many messages are still sending".into()),
                         });
                     }
                 }
             }
         });
+        if let (Some(send_id), false) = (send_id, queued) {
+            self.settle(vec![SendOutcome {
+                send_id,
+                result: Err("the StateEngine bridge is not running".into()),
+            }]);
+        }
+    }
+
+    /// Record send outcomes in what the TUI is shown.
+    fn settle(&mut self, outcomes: Vec<SendOutcome>) {
+        if outcomes.is_empty() {
+            return;
+        }
+        self.unpublished = true;
+        for outcome in outcomes {
+            if self.recent.len() == RECENT_SENDS {
+                self.recent.pop_front();
+            }
+            self.recent.push_back(outcome);
+        }
+        self.current.sent = self.recent.iter().cloned().collect();
     }
 
     /// Collect a finished refresh; `true` when what the TUI shows changed.
     pub(super) fn poll(&mut self) -> bool {
         let Some(shared) = &self.shared else {
-            return false;
+            return std::mem::take(&mut self.unpublished);
         };
-        let Some(mut answer) = lock(shared).answer.take() else {
-            return false;
+        let (answer, outcomes) = {
+            let mut state = lock(shared);
+            (state.answer.take(), std::mem::take(&mut state.outcomes))
         };
-        if answer.available {
-            answer.own_seat.clone_from(&self.own_seat);
+        self.settle(outcomes);
+        let mut changed = std::mem::take(&mut self.unpublished);
+        if let Some(mut answer) = answer {
+            if answer.available {
+                answer.own_seat.clone_from(&self.own_seat);
+            }
+            answer.sent = std::mem::take(&mut self.current.sent);
+            changed |= answer != self.current;
+            self.current = answer;
         }
-        if answer == self.current {
-            return false;
-        }
-        self.current = answer;
-        true
+        changed
     }
 
     pub(super) fn current(&self) -> StateEngineSnapshot {
         self.current.clone()
     }
 
-    fn submit(&mut self, change: impl FnOnce(&mut State)) {
+    /// Apply `change` for the worker; `false` when no worker can take it.
+    fn submit(&mut self, change: impl FnOnce(&mut State)) -> bool {
         let Some(shared) = self.ensure_worker() else {
-            return;
+            return false;
         };
         let mut state = lock(&shared);
         if state.closed {
-            return;
+            return false;
         }
         change(&mut state);
         drop(state);
         shared.1.notify_one();
+        true
     }
 
     fn ensure_worker(&mut self) -> Option<Shared> {
@@ -348,36 +410,59 @@ fn work(shared: &Shared, wake: &SyncSender<()>, mut locate: Locate) {
         if binary.is_none() {
             binary = locate(&runtime);
         }
-        let snapshot = match &binary {
+        let (snapshot, outcomes) = match &binary {
             Some(se) => runtime.block_on(round(se, job, &mut view)),
-            None => StateEngineSnapshot {
-                seat_view: job.viewing.map(|(project_id, agent_id)| SeatTranscript {
-                    project_id,
-                    agent_id,
-                    error: Some("StateEngine is not running".into()),
-                    ..SeatTranscript::default()
-                }),
-                ..StateEngineSnapshot::default()
-            },
+            None => unavailable(job),
         };
         let mut state = lock(shared);
         if state.closed {
             return;
         }
+        state.outcomes.extend(outcomes);
         state.answer = Some(snapshot);
         drop(state);
         let _ = wake.try_send(());
     }
 }
 
+/// A round with no `se` to run: every queued message is refused by name.
+fn unavailable(job: Job) -> (StateEngineSnapshot, Vec<SendOutcome>) {
+    const REASON: &str = "StateEngine is not running";
+    let snapshot = StateEngineSnapshot {
+        seat_view: job.viewing.map(|(project_id, agent_id)| SeatTranscript {
+            project_id,
+            agent_id,
+            error: Some(REASON.into()),
+            ..SeatTranscript::default()
+        }),
+        ..StateEngineSnapshot::default()
+    };
+    let outcomes = job
+        .sends
+        .into_iter()
+        .map(|outgoing| SendOutcome {
+            send_id: outgoing.send_id,
+            result: Err(REASON.into()),
+        })
+        .collect();
+    (snapshot, outcomes)
+}
+
 /// Stops, then messages, then fresh status, then the viewed seat's history.
-async fn round(se: &Path, job: Job, view: &mut Option<SeatTranscript>) -> StateEngineSnapshot {
+async fn round(
+    se: &Path,
+    job: Job,
+    view: &mut Option<SeatTranscript>,
+) -> (StateEngineSnapshot, Vec<SendOutcome>) {
     for (project, agent) in &job.stops {
         stop(se, project, agent).await;
     }
-    let mut sent = Vec::with_capacity(job.sends.len());
+    let mut outcomes = Vec::with_capacity(job.sends.len());
     for outgoing in &job.sends {
-        sent.push((outgoing.agent_id.clone(), send(se, outgoing).await));
+        outcomes.push(SendOutcome {
+            send_id: outgoing.send_id,
+            result: send(se, outgoing).await,
+        });
     }
     let mut snapshot = refresh(se, job.directory.as_deref()).await;
     *view = match job.viewing {
@@ -385,17 +470,12 @@ async fn round(se: &Path, job: Job, view: &mut Option<SeatTranscript>) -> StateE
             let previous = view
                 .take()
                 .filter(|seen| seen.project_id == project_id && seen.agent_id == agent_id);
-            let mut next = read_seat(se, project_id, agent_id, previous, &snapshot.seats).await;
-            // The latest outcome of a message to this seat; others are not shown here.
-            if let Some((_, notice)) = sent.into_iter().rev().find(|(to, _)| *to == next.agent_id) {
-                next.notice = Some(notice);
-            }
-            Some(next)
+            Some(read_seat(se, project_id, agent_id, previous, &snapshot.seats).await)
         }
         None => None,
     };
     snapshot.seat_view = view.clone();
-    snapshot
+    (snapshot, outcomes)
 }
 
 /// Re-read a seat's history, keeping the last good entries when a read fails.
@@ -438,9 +518,9 @@ async fn read_seat(
 }
 
 /// Send one direct message on stdin, so its text never becomes an argument.
-async fn send(se: &Path, outgoing: &Outgoing) -> SendNotice {
+async fn send(se: &Path, outgoing: &Outgoing) -> Result<(), String> {
     if !(parse::plain_id(&outgoing.project_id) && parse::plain_id(&outgoing.agent_id)) {
-        return SendNotice::Refused("the seat id is not one StateEngine issues".into());
+        return Err("the seat id is not one StateEngine issues".into());
     }
     let arguments = [
         "msg",
@@ -459,8 +539,8 @@ async fn send(se: &Path, outgoing: &Outgoing) -> SendNotice {
     )
     .await
     {
-        Ok(_) => SendNotice::Sent,
-        Err(error) => SendNotice::Refused(error.to_string()),
+        Ok(_) => Ok(()),
+        Err(error) => Err(error.to_string()),
     }
 }
 
@@ -504,6 +584,7 @@ async fn refresh(se: &Path, directory: Option<&str>) -> StateEngineSnapshot {
         seats,
         own_seat: None,
         seat_view: None,
+        sent: Vec::new(),
     }
 }
 

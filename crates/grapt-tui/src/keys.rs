@@ -727,6 +727,9 @@ fn send_or_run_draft(ui: &mut Ui, backend: &Backend) -> Result<bool, SendError> 
             return Ok(false);
         }
     };
+    if crate::subagents::seat_view::refuse_command(ui, &text) {
+        return Ok(false);
+    }
     if let Some(action) = crate::actions::slash(&text) {
         if let Some(reason) = ui.action_unavailable(action) {
             ui.status = reason.into();

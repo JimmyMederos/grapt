@@ -411,6 +411,7 @@ fn seated(ui: &mut crate::ui::Ui) {
         ],
         own_seat: Some("ag_p".into()),
         seat_view: None,
+        sent: Vec::new(),
     };
 }
 
@@ -604,7 +605,6 @@ fn view_reviewer(
             },
         ],
         error: None,
-        notice: None,
     });
     Ok(())
 }
@@ -692,5 +692,164 @@ fn a_viewed_seat_takes_the_prompt_and_esc_returns_to_the_lead(
             .any(|command| matches!(command, Command::StateEngine(_))),
         "local prompts no longer go to the seat"
     );
+    Ok(())
+}
+
+/// Type `text` and press Enter; the `send_id` of the seat message it sent.
+fn send_to_seat(
+    text: &str,
+    ui: &mut crate::ui::Ui,
+    backend: &crate::backend::Backend,
+    received: &crate::Commands,
+) -> Result<Option<u64>, Box<dyn std::error::Error>> {
+    use crate::backend::stateengine::StateEngineRequest;
+    ui.composer.insert_str(text);
+    crate::keys::handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        ui,
+        backend,
+    )?;
+    Ok(received.try_iter().find_map(|command| match command {
+        Command::StateEngine(StateEngineRequest::SendSeatMessage { send_id, .. }) => Some(send_id),
+        _ => None,
+    }))
+}
+
+/// Deliver a bridge snapshot carrying `outcomes`, as a backend update does.
+fn settled(ui: &mut crate::ui::Ui, outcomes: Vec<(u64, Result<(), String>)>, newest: &str) {
+    use crate::backend::stateengine::{Role, SeatEntry, SendOutcome};
+    let mut snapshot = ui.stateengine.clone();
+    snapshot.sent = outcomes
+        .into_iter()
+        .map(|(send_id, result)| SendOutcome { send_id, result })
+        .collect();
+    if let Some(view) = snapshot.seat_view.as_mut() {
+        view.entries.push(SeatEntry::Turn {
+            role: Role::Assistant,
+            text: newest.into(),
+        });
+    }
+    ui.stateengine_update(snapshot);
+}
+
+#[test]
+fn a_refused_seat_message_is_reported_and_restored_after_leaving_the_seat(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut ui = crate::ui::Ui::new(false);
+    let (backend, received, _) = crate::test_support::backend();
+    view_reviewer(&mut ui, &backend, &received)?;
+    let first = send_to_seat("please rebase", &mut ui, &backend, &received)?.ok_or("not sent")?;
+    let second = send_to_seat("and retest", &mut ui, &backend, &received)?.ok_or("not sent")?;
+    assert_ne!(first, second, "each message has its own id");
+    assert!(crate::ui::draft(&ui).is_empty());
+
+    // Sent: the transcript says so until newer history arrives.
+    settled(&mut ui, vec![(first, Ok(()))], "Rebasing");
+    assert_eq!(ui.command_notice.as_deref(), Some("Sent to reviewer"));
+    let mut terminal = Terminal::new(TestBackend::new(110, 30))?;
+    terminal.draw(|frame| ui.draw(frame))?;
+    assert!(buffer_text(&terminal).contains("Sent to reviewer"));
+    settled(&mut ui, vec![(first, Ok(()))], "Rebased");
+    terminal.draw(|frame| ui.draw(frame))?;
+    assert!(
+        !buffer_text(&terminal).contains("Sent to reviewer"),
+        "a stale notice retires"
+    );
+
+    // Refused after Esc: still reported, and the words come back.
+    crate::keys::handle_key(crate::test_support::esc(), &mut ui, &backend)?;
+    assert!(ui.seat_view.is_none());
+    settled(
+        &mut ui,
+        vec![(first, Ok(())), (second, Err("host gone".into()))],
+        "",
+    );
+    assert_eq!(
+        ui.command_notice.as_deref(),
+        Some("Message to reviewer not sent: host gone (draft restored)")
+    );
+    assert_eq!(crate::ui::draft(&ui), "and retest");
+    // The same outcome in a later snapshot is not applied twice.
+    ui.composer.edit(|area| {
+        area.select_all();
+        area.cut();
+    });
+    ui.command_notice = None;
+    settled(&mut ui, vec![(second, Err("host gone".into()))], "");
+    assert!(crate::ui::draft(&ui).is_empty());
+    assert!(ui.command_notice.is_none());
+    Ok(())
+}
+
+#[test]
+fn a_refusal_never_overwrites_a_new_draft_and_a_full_outbox_keeps_the_draft(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::backend::stateengine::SEND_QUEUE;
+    let mut ui = crate::ui::Ui::new(false);
+    let (backend, received, _) = crate::test_support::backend();
+    view_reviewer(&mut ui, &backend, &received)?;
+    let mut ids = Vec::new();
+    for n in 0..SEND_QUEUE {
+        ids.push(send_to_seat(&format!("m{n}"), &mut ui, &backend, &received)?.ok_or("not sent")?);
+    }
+    assert_eq!(
+        send_to_seat("one more", &mut ui, &backend, &received)?,
+        None
+    );
+    assert_eq!(crate::ui::draft(&ui), "one more", "the draft stays");
+    assert!(
+        ui.status.contains("still sending; draft kept"),
+        "{}",
+        ui.status
+    );
+
+    settled(&mut ui, vec![(ids[0], Err("timed out".into()))], "");
+    assert_eq!(crate::ui::draft(&ui), "one more");
+    assert_eq!(
+        ui.command_notice.as_deref(),
+        Some("Message to reviewer not sent: timed out (the prompt holds new text, so it was not restored)")
+    );
+    // A settled message frees its place.
+    ui.composer.edit(|area| {
+        area.select_all();
+        area.cut();
+    });
+    assert!(send_to_seat("one more", &mut ui, &backend, &received)?.is_some());
+    Ok(())
+}
+
+#[test]
+fn slash_commands_wait_for_the_lead_and_a_session_switch_closes_the_seat(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::backend::stateengine::StateEngineRequest;
+    let mut ui = crate::ui::Ui::new(false);
+    let (backend, received, _) = crate::test_support::backend();
+    view_reviewer(&mut ui, &backend, &received)?;
+    for text in ["/new", "/clear", "  /nonsense words"] {
+        assert_eq!(send_to_seat(text, &mut ui, &backend, &received)?, None);
+        assert_eq!(crate::ui::draft(&ui), text, "the draft stays");
+        assert!(
+            ui.status
+                .starts_with("Press Esc to return to Prime before running /"),
+            "{}",
+            ui.status
+        );
+        assert!(received.try_recv().is_err(), "nothing ran for {text}");
+        assert!(ui.seat_view.is_some());
+        ui.composer.edit(|area| {
+            area.select_all();
+            area.cut();
+        });
+    }
+
+    // The local session changing under the view closes it.
+    ui.session_update(Some(grapt_client::wire::session_id("ses_other")?), false);
+    crate::subagents::seat_view::follow_session(&mut ui, &backend);
+    assert!(ui.seat_view.is_none());
+    assert!(ui.switcher.viewing_seat.is_none());
+    assert!(matches!(
+        received.try_recv()?,
+        Command::StateEngine(StateEngineRequest::CloseSeatView)
+    ));
     Ok(())
 }
