@@ -58,8 +58,7 @@ impl Presenter {
         let clean = !ui.input_owned()
             && ui.seat_view.is_none()
             && !ui.mentions.visible()
-            && !ui.slash.visible()
-            && ui.switcher.focus.is_none();
+            && !ui.slash.visible();
         if clean
             && self
                 .chrome
@@ -100,7 +99,6 @@ impl Presenter {
             && !ui.input_owned()
             && !ui.mentions.visible()
             && !ui.slash.visible()
-            && ui.switcher.focus.is_none()
         {
             if let Some(canvas) = &self.canvas {
                 let (rows, cursor) = crate::forms::editor::rows(
@@ -236,7 +234,7 @@ struct Chrome {
     empty_transcript: bool,
     zero_connections: bool,
     directory: Option<String>,
-    switcher: (Option<usize>, Option<usize>, usize, u64),
+    switcher: u64,
 }
 struct ExecutionChrome {
     running: bool,

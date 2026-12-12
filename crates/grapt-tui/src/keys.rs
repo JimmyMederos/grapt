@@ -200,6 +200,25 @@ pub(crate) fn palette_key(
     target
 }
 
+/// Route a key to the open usage hub; `true` when it owned the key.
+fn usage_key(key: event::KeyEvent, ui: &mut Ui) -> bool {
+    let Some(crate::ui::ActiveModal::Usage(mut pane)) = ui
+        .modal
+        .take_if(|modal| matches!(modal, crate::ui::ActiveModal::Usage(_)))
+    else {
+        return false;
+    };
+    match pane.key(key) {
+        crate::usage::Outcome::Close => return true,
+        crate::usage::Outcome::Kept => {}
+        crate::usage::Outcome::Config(key) => {
+            crate::ui_ops::settings::edit(key, &mut pane.config, ui);
+        }
+    }
+    ui.modal = Some(crate::ui::ActiveModal::Usage(pane));
+    true
+}
+
 fn modal_key(
     key: event::KeyEvent,
     action: Option<crate::actions::Action>,
@@ -270,18 +289,10 @@ fn modal_key(
         }
         return Ok(Some(false));
     }
-    if let Some(crate::ui::ActiveModal::Usage(mut pane)) = ui
-        .modal
-        .take_if(|modal| matches!(modal, crate::ui::ActiveModal::Usage(_)))
-    {
-        match pane.key(key) {
-            crate::usage::Outcome::Close => return Ok(Some(false)),
-            crate::usage::Outcome::Kept => {}
-            crate::usage::Outcome::Config(key) => {
-                crate::ui_ops::settings::edit(key, &mut pane.config, ui);
-            }
-        }
-        ui.modal = Some(crate::ui::ActiveModal::Usage(pane));
+    if let Some(outcome) = crate::ui_ops::crew::key(key, ui, backend) {
+        return Ok(Some(outcome));
+    }
+    if usage_key(key, ui) {
         return Ok(Some(false));
     }
     if let Some(crate::ui::ActiveModal::Command { pane, .. }) = &mut ui.modal {
@@ -506,11 +517,10 @@ fn composer_overlay_key(
     if ui.mentions_enabled() && ui.images.key(key, ui.composer.cursor() == (0, 0)) {
         return Some(Ok(false));
     }
-    // A focused switcher owns its keys. Unfocused, its Esc back to the main
+    // Alt+arrows reach the agents first. Its Esc back to the main
     // view waits until Vim has had Insert and pending-operator Esc.
     let vim = ui.preferences.values.input_mode == crate::settings::InputMode::Vim;
     let switcher_first = !vim
-        || ui.switcher.focus.is_some()
         || (matches!(key.code, KeyCode::Down | KeyCode::Left | KeyCode::Right)
             && key.modifiers.contains(KeyModifiers::ALT));
     if switcher_first && crate::ui_ops::subagents::key(key, ui, backend) {

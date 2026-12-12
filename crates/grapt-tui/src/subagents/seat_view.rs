@@ -226,7 +226,6 @@ pub fn open(ui: &mut Ui, backend: &Backend, seat: &Seat) {
         project_id: view.project_id.clone(),
         agent_id: view.agent_id.clone(),
     };
-    ui.switcher.close();
     match send(backend, Command::StateEngine(request)) {
         Ok(()) => {
             ui.switcher.viewing_seat = Some(view.agent_id.clone());

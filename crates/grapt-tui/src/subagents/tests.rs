@@ -141,8 +141,30 @@ fn family_keeps_active_and_unseen_failures_but_hides_strip_once_all_finish(
     Ok(())
 }
 
+fn press(code: KeyCode) -> KeyEvent {
+    KeyEvent::new(code, KeyModifiers::NONE)
+}
+
+/// Route one key through the interface's whole key path.
+fn route(
+    ui: &mut crate::ui::Ui,
+    backend: &crate::backend::Backend,
+    key: KeyEvent,
+) -> Result<(), Box<dyn std::error::Error>> {
+    crate::keys::handle_key(key, ui, backend)?;
+    Ok(())
+}
+
+/// The open Agents hub, if any.
+fn hub(ui: &crate::ui::Ui) -> Option<&crate::crew::Pane> {
+    match &ui.modal {
+        Some(crate::ui::ActiveModal::Crew(pane)) => Some(pane),
+        _ => None,
+    }
+}
+
 #[test]
-fn sheet7_agent_strip_sits_above_prompt_and_alt_down_opens_scrollable_popup(
+fn sheet7_agent_strip_sits_above_prompt_and_alt_down_opens_the_agents_hub(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut ui = crate::ui::Ui::new(false);
     ui.agents = agents(9, "running")?;
@@ -166,38 +188,42 @@ fn sheet7_agent_strip_sits_above_prompt_and_alt_down_opens_scrollable_popup(
     let strip_y = ui.switcher.all_agents_hit.y;
     assert!(strip_y > 0 && strip_y < ui.composer_area.y);
 
-    // Clicking `alt+↓ all agents` opens the All Agents pop-up above the prompt.
+    // Clicking `alt+↓ all agents` opens the Agents hub on All.
     assert!(ui
         .switcher
         .click(&ui.agents, ui.switcher.all_agents_hit.x, strip_y));
-    assert_eq!(ui.switcher.focus, Some(0));
-    terminal.draw(|frame| ui.draw(frame))?;
-    let popup_screen = buffer_text(&terminal);
-    assert!(popup_screen.contains("Agents"));
-    assert!(popup_screen.contains("you are here"));
-    assert!(popup_screen.contains("x stop helper"));
-    let area = ui.switcher.area;
-    assert!(area.bottom() <= ui.composer_area.y);
-
-    // Clicking row 1 selects helper0 and closes the pop-up.
-    assert!(ui.switcher.click(&ui.agents, area.x + 3, area.y + 1));
-    let first = session_id("ses_c0")?;
-    assert!(matches!(ui.switcher.action.take(), Some(Action::View(id)) if id == first));
-    assert_eq!(ui.switcher.focus, None);
-
-    // Reopen, scroll down to the end, and click last helper.
-    ui.switcher.focus = Some(0);
-    terminal.draw(|frame| ui.draw(frame))?;
-    let area = ui.switcher.area;
-    for _ in 0..5 {
-        assert!(ui.switcher.scroll(area.x, area.y, -3));
-    }
-    terminal.draw(|frame| ui.draw(frame))?;
-    assert!(ui
+    let action = ui
         .switcher
-        .click(&ui.agents, area.x, area.y + area.height - 1));
-    let last = session_id("ses_c8")?;
-    assert!(matches!(ui.switcher.action.take(), Some(Action::View(id)) if id == last));
+        .action
+        .take()
+        .ok_or("the click asks for the hub")?;
+    assert!(matches!(action, Action::Hub));
+    let (backend, received, _) = crate::test_support::backend();
+    crate::ui_ops::subagents::perform(&mut ui, &backend, action);
+    assert_eq!(
+        hub(&ui).map(|pane| pane.view()),
+        Some(crate::crew::View::All)
+    );
+    terminal.draw(|frame| ui.draw(frame))?;
+    let hub_screen = buffer_text(&terminal);
+    for text in ["All 9", "helper1", "helper8", "Messages go to Prime"] {
+        assert!(
+            hub_screen.contains(text),
+            "{text} missing from {hub_screen}"
+        );
+    }
+
+    // Running helpers list first; End reaches the finished helper0, and
+    // Enter twice opens its detail and then its conversation.
+    route(&mut ui, &backend, press(KeyCode::End))?;
+    route(&mut ui, &backend, press(KeyCode::Enter))?;
+    assert!(received.try_recv().is_err(), "the detail opens first");
+    route(&mut ui, &backend, press(KeyCode::Enter))?;
+    assert!(matches!(
+        received.try_recv()?,
+        Command::Select(request) if request.id == session_id("ses_c0")?
+    ));
+    assert!(hub(&ui).is_none(), "opening a conversation leaves the hub");
     Ok(())
 }
 
@@ -239,7 +265,7 @@ fn inside_helper_shows_header_breadcrumb_placeholder_and_escape_returns_to_lead(
 }
 
 #[test]
-fn alt_arrows_switch_siblings_and_x_in_popup_stops_running_helper(
+fn alt_arrows_switch_siblings_and_the_hub_stops_the_chosen_helper_after_confirming(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut ui = crate::ui::Ui::new(false);
     ui.agents = agents(2, "running")?;
@@ -258,25 +284,33 @@ fn alt_arrows_switch_siblings_and_x_in_popup_stops_running_helper(
         Command::Select(request) if request.id == session_id("ses_c1")?
     ));
 
-    assert!(key(
+    route(
+        &mut ui,
+        &backend,
         KeyEvent::new(KeyCode::Down, KeyModifiers::ALT),
-        &mut ui,
-        &backend
-    ));
-    assert_eq!(ui.switcher.focus, Some(2));
-    assert!(key(
-        KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE),
-        &mut ui,
-        &backend
-    ));
+    )?;
+    assert!(hub(&ui).is_some());
+    route(&mut ui, &backend, press(KeyCode::Down))?;
+    route(&mut ui, &backend, press(KeyCode::Char('x')))?;
+    assert!(received.try_recv().is_err(), "x only asks to confirm");
+    let prompt = hub(&ui)
+        .and_then(|pane| pane.confirm.as_ref())
+        .map(|confirm| confirm.prompt.clone());
+    assert_eq!(
+        prompt.as_deref(),
+        Some("Stop helper1 on this service? y stop · esc keep it")
+    );
+    route(&mut ui, &backend, press(KeyCode::Char('y')))?;
     assert!(matches!(
         received.try_recv()?,
         Command::InterruptSession(id) if id == session_id("ses_c1")?
     ));
 
-    // Esc inside pop-up closes it without changing viewed session.
-    assert!(key(crate::test_support::esc(), &mut ui, &backend));
-    assert_eq!(ui.switcher.focus, None);
+    // Esc steps back one level at a time and never changes the viewed session.
+    route(&mut ui, &backend, crate::test_support::esc())?;
+    assert!(hub(&ui).is_some());
+    route(&mut ui, &backend, crate::test_support::esc())?;
+    assert!(hub(&ui).is_none());
     assert!(received.try_recv().is_err());
     Ok(())
 }
@@ -351,22 +385,6 @@ fn slate_marks_names_and_mentions_while_the_viewed_agent_stays_bold_text(
             ),
             slate
         );
-
-        // Pop-up: the selected lead row keeps its marker and turns bold slate;
-        // the viewed helper stays bold text and other helpers are slate.
-        ui.switcher.focus = Some(0);
-        terminal.draw(|frame| ui.draw(frame))?;
-        let top = ui.switcher.area.y..ui.switcher.area.bottom();
-        assert_eq!(
-            cell_style(&terminal, "› ", top.clone()).map(|s| s.0),
-            Some(p.accent)
-        );
-        assert_eq!(
-            cell_style(&terminal, "Prime", top.clone()),
-            Some((p.slate(), true))
-        );
-        assert_eq!(cell_style(&terminal, "helper0", top.clone()), bold_text);
-        assert_eq!(cell_style(&terminal, "helper1", top.clone()), slate);
     }
     Ok(())
 }
@@ -416,8 +434,9 @@ fn seated(ui: &mut crate::ui::Ui) {
 }
 
 #[test]
-fn stateengine_seats_join_the_strip_and_popup_and_stop_off_thread(
+fn stateengine_seats_join_the_strip_and_hub_and_stop_off_thread(
 ) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::backend::stateengine::StateEngineRequest;
     // Only the lead locally: seats alone bring up the strip.
     let mut ui = crate::ui::Ui::new(false);
     ui.agents = agents(0, "running")?;
@@ -435,19 +454,23 @@ fn stateengine_seats_join_the_strip_and_popup_and_stop_off_thread(
     );
 
     let (backend, received, _) = crate::test_support::backend();
-    let alt_down = KeyEvent::new(KeyCode::Down, KeyModifiers::ALT);
-    assert!(key(alt_down, &mut ui, &backend));
+    route(
+        &mut ui,
+        &backend,
+        KeyEvent::new(KeyCode::Down, KeyModifiers::ALT),
+    )?;
     terminal.draw(|frame| ui.draw(frame))?;
-    let popup = buffer_text(&terminal);
+    let listed = buffer_text(&terminal);
     for text in [
-        "claude · claude-model",
-        "working",
-        "codex · codex-model",
-        "idle",
+        "reviewer",
+        "StateEngine seat · claude",
+        "builder",
+        "StateEngine seat · codex",
         "retired",
-        "stopped",
+        "default",
+        "StateEngine seat · grapt",
     ] {
-        assert!(popup.contains(text), "{text} missing from {popup}");
+        assert!(listed.contains(text), "{text} missing from {listed}");
     }
     let shown: Vec<_> = crate::subagents::seats::shown(&ui.stateengine)
         .into_iter()
@@ -458,42 +481,43 @@ fn stateengine_seats_join_the_strip_and_popup_and_stop_off_thread(
         ["ag_r", "ag_b", "ag_old", "ag_d"],
         "only the own seat is hidden"
     );
-    assert!(popup.contains("grapt · grapt-model"), "{popup}");
 
-    // Lead is row 0; the reviewer seat is row 1. Stopping takes two presses.
-    ui.switcher.focus_row(1, 1);
-    let x = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE);
-    assert!(key(x, &mut ui, &backend));
+    // The working reviewer lists first. Stopping it asks first, naming its host.
+    let x = press(KeyCode::Char('x'));
+    route(&mut ui, &backend, x)?;
     assert!(received.try_recv().is_err(), "one press only arms the stop");
-    assert!(ui.status.contains("Stop reviewer?"), "{}", ui.status);
     terminal.draw(|frame| ui.draw(frame))?;
-    assert!(buffer_text(&terminal).contains("Stop reviewer? x again to confirm"));
-    assert!(key(x, &mut ui, &backend));
+    let armed = buffer_text(&terminal);
+    assert!(
+        armed.contains("Stop reviewer on StateEngine seat · claude? y stop"),
+        "{armed}"
+    );
+    route(&mut ui, &backend, press(KeyCode::Char('y')))?;
     assert!(matches!(
         received.try_recv()?,
-        Command::StateEngine(crate::backend::stateengine::StateEngineRequest::StopSeat { project_id, agent_id })
+        Command::StateEngine(StateEngineRequest::StopSeat { project_id, agent_id })
             if project_id == "prj_app" && agent_id == "ag_r"
     ));
-    // A stopped seat is not stopped again; Enter explains seat views.
-    ui.switcher.focus_row(1, 3);
-    assert!(key(x, &mut ui, &backend));
+    // A stopped seat is not stopped again; its detail opens the seat itself.
+    route(&mut ui, &backend, press(KeyCode::End))?;
+    route(&mut ui, &backend, x)?;
     assert!(received.try_recv().is_err());
-    assert!(ui.status.contains("not running"));
-    assert!(key(
-        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
-        &mut ui,
-        &backend
-    ));
-    // Enter opens the seat's own conversation (PR #128 replaces the old note).
+    assert_eq!(
+        hub(&ui).and_then(|pane| pane.notice.clone()).as_deref(),
+        Some("retired is not running.")
+    );
+    route(&mut ui, &backend, press(KeyCode::Enter))?;
+    route(&mut ui, &backend, press(KeyCode::Enter))?;
     assert!(matches!(
         received.try_recv()?,
-        Command::StateEngine(crate::backend::stateengine::StateEngineRequest::ViewSeat { agent_id, .. })
+        Command::StateEngine(StateEngineRequest::ViewSeat { agent_id, .. })
             if agent_id == "ag_old"
     ));
     assert_eq!(
         ui.seat_view.as_ref().map(|view| view.agent_id.as_str()),
         Some("ag_old")
     );
+    assert!(hub(&ui).is_none());
     Ok(())
 }
 
@@ -518,41 +542,56 @@ fn a_refresh_never_moves_a_pending_stop_onto_another_seat() -> Result<(), Box<dy
     };
     ui.stateengine.seats = three();
     let (backend, received, _) = crate::test_support::backend();
-    let x = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE);
-    let esc = crate::test_support::esc();
+    let x = press(KeyCode::Char('x'));
+    let y = press(KeyCode::Char('y'));
+    let prompt = |ui: &crate::ui::Ui| {
+        hub(ui)
+            .and_then(|pane| pane.confirm.as_ref())
+            .map(|confirm| confirm.prompt.clone())
+            .unwrap_or_default()
+    };
+    route(
+        &mut ui,
+        &backend,
+        KeyEvent::new(KeyCode::Down, KeyModifiers::ALT),
+    )?;
 
-    // Focus B, arm it; a refresh drops A above it; the confirm stops B, not C.
-    ui.switcher.focus_row(1, 2);
-    assert!(key(x, &mut ui, &backend));
+    // Choose B, arm it; a refresh drops A above it; the confirm stops B, not C.
+    route(&mut ui, &backend, press(KeyCode::Down))?;
+    route(&mut ui, &backend, x)?;
     ui.stateengine.seats.remove(0);
-    assert!(key(x, &mut ui, &backend));
+    route(&mut ui, &backend, y)?;
     assert!(matches!(
         received.try_recv()?,
         Command::StateEngine(StateEngineRequest::StopSeat { agent_id, .. }) if agent_id == "ag_b"
     ));
 
-    // Without arming first, the same refresh still keeps the focus on B.
+    // Without arming first, the same refresh keeps the choice on B.
     ui.stateengine.seats = three();
-    // The frame drawn after a refresh shows the new list before any key.
-    let shown = crate::subagents::seats::shown(&ui.stateengine);
-    ui.switcher.sync_seats(1, &shown);
-    ui.switcher.focus_row(1, 2);
+    route(&mut ui, &backend, press(KeyCode::Home))?;
+    route(&mut ui, &backend, press(KeyCode::Down))?;
     ui.stateengine.seats.remove(0);
-    assert!(key(x, &mut ui, &backend));
+    route(&mut ui, &backend, x)?;
     assert!(received.try_recv().is_err());
-    assert!(ui.status.contains("Stop seat-b?"), "{}", ui.status);
+    assert!(prompt(&ui).contains("Stop seat-b"), "{}", prompt(&ui));
 
-    // The armed seat leaving cancels its stop: the next press only re-arms.
+    // Esc cancels an armed stop and keeps the hub open.
+    route(&mut ui, &backend, crate::test_support::esc())?;
+    assert!(hub(&ui).is_some_and(|pane| pane.confirm.is_none()));
+    assert!(received.try_recv().is_err());
+
+    // The armed seat leaving cancels its stop: the confirm sends nothing,
+    // and the next press arms its neighbour by name, never B.
+    route(&mut ui, &backend, x)?;
     ui.stateengine.seats.retain(|seat| seat.id != "ag_b");
-    assert!(key(x, &mut ui, &backend));
+    route(&mut ui, &backend, y)?;
     assert!(received.try_recv().is_err());
-    assert!(!ui.status.contains("seat-b"), "{}", ui.status);
-
-    // Esc cancels an armed stop and keeps the pop-up open.
-    assert!(key(esc, &mut ui, &backend));
-    assert!(ui.switcher.focus.is_some() && ui.switcher.armed().is_none());
-    assert!(key(x, &mut ui, &backend));
+    assert!(hub(&ui)
+        .and_then(|pane| pane.notice.as_deref())
+        .is_some_and(|notice| notice.contains("nothing was sent")));
+    route(&mut ui, &backend, x)?;
     assert!(received.try_recv().is_err());
+    assert!(prompt(&ui).contains("Stop seat-c"), "{}", prompt(&ui));
     Ok(())
 }
 
@@ -568,23 +607,15 @@ fn view_reviewer(
     ui.directory = Some("/code/stateengine".into());
     ui.agents = agents(0, "running")?;
     seated(ui);
-    assert!(key(
-        KeyEvent::new(KeyCode::Down, KeyModifiers::ALT),
-        ui,
-        backend
-    ));
-    ui.switcher.focus_row(1, 1);
-    assert!(key(
-        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
-        ui,
-        backend
-    ));
+    route(ui, backend, KeyEvent::new(KeyCode::Down, KeyModifiers::ALT))?;
+    route(ui, backend, press(KeyCode::Enter))?;
+    route(ui, backend, press(KeyCode::Enter))?;
     assert!(matches!(
         received.try_recv()?,
         Command::StateEngine(StateEngineRequest::ViewSeat { project_id, agent_id })
             if project_id == "prj_app" && agent_id == "ag_r"
     ));
-    assert!(ui.switcher.focus.is_none());
+    assert!(hub(ui).is_none());
     ui.stateengine.seat_view = Some(SeatTranscript {
         project_id: "prj_app".into(),
         agent_id: "ag_r".into(),

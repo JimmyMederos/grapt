@@ -23,6 +23,7 @@ pub(crate) fn paste(text: &str, ui: &mut Ui) -> bool {
             ui.modal,
             Some(
                 crate::ui::ActiveModal::Usage(_)
+                    | crate::ui::ActiveModal::Crew(_)
                     | crate::ui::ActiveModal::Command { .. }
                     | crate::ui::ActiveModal::Grants(_)
                     | crate::ui::ActiveModal::Agents(_)

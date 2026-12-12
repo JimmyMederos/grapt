@@ -127,7 +127,7 @@ pub fn handle(event: MouseEvent, ui: &mut crate::ui::Ui) -> bool {
         return true;
     }
     if event.kind == MouseEventKind::Moved {
-        return ui.switcher.hover(event.column, event.row);
+        return false;
     }
     let rows = match event.kind {
         MouseEventKind::ScrollUp => i64::from(ui.preferences.values.wheel_rows),
@@ -170,9 +170,6 @@ pub fn handle(event: MouseEvent, ui: &mut crate::ui::Ui) -> bool {
     };
     ui.selection.clear();
     cancel(ui);
-    if ui.switcher.scroll(event.column, event.row, rows) {
-        return true;
-    }
     ui.launch.cancel();
     match &mut ui.seat_view {
         Some(view) => view.scroll(rows),

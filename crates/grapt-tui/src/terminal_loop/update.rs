@@ -156,6 +156,10 @@ impl TerminalLoop<'_> {
 
     fn install_status(&mut self, update: &mut backend::Update) {
         self.dirty |= self.ui.permission_update(update.permission.take());
+        if self.ui.asks != update.asks {
+            self.ui.asks = std::mem::take(&mut update.asks);
+            self.dirty = true;
+        }
         self.dirty |= self.ui.policy != update.policy;
         self.ui.policy = update.policy.take();
         self.dirty |= self.ui.bypass_permissions != update.bypass_permissions;
