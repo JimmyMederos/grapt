@@ -614,28 +614,26 @@ impl Switcher {
             self.popup_row(
                 frame.buffer_mut(),
                 line_area,
-                agent,
-                index == 0,
-                &name,
-                name_col,
-                selected,
+                PopupRow {
+                    agent,
+                    is_lead: index == 0,
+                    name: &name,
+                    name_col,
+                    selected,
+                },
                 p,
             );
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn popup_row(
-        &self,
-        buf: &mut Buffer,
-        area: Rect,
-        agent: &Agent,
-        is_lead: bool,
-        name: &str,
-        name_col: usize,
-        selected: bool,
-        p: Palette,
-    ) {
+    fn popup_row(&self, buf: &mut Buffer, area: Rect, row: PopupRow<'_>, p: Palette) {
+        let PopupRow {
+            agent,
+            is_lead,
+            name,
+            name_col,
+            selected,
+        } = row;
         let bg = if selected {
             p.normal().bg(p.selection())
         } else {
@@ -712,6 +710,14 @@ impl Switcher {
             .style(bg)
             .render(area, buf);
     }
+}
+
+struct PopupRow<'a> {
+    agent: &'a Agent,
+    is_lead: bool,
+    name: &'a str,
+    name_col: usize,
+    selected: bool,
 }
 
 fn draw_popup_chrome(frame: &mut Frame<'_>, inner: Rect, working_count: usize, p: Palette) -> Rect {
