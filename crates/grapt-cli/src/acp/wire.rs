@@ -1,4 +1,6 @@
-//! Strict JSON-RPC envelopes and bounded reusable newline framing.
+//! JSON-RPC envelopes and bounded reusable newline framing. Envelopes are
+//! strict about their structure and lenient about extension fields a client
+//! adds beside it, such as trace context.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -171,8 +173,14 @@ impl Inbound {
                         RpcFault::invalid_request("method must be a non-empty string"),
                     )
                 })?;
-            reject_unknown(object, &["jsonrpc", "id", "method", "params"])
-                .map_err(|fault| (request_id(object), fault))?;
+            if object.contains_key("result") || object.contains_key("error") {
+                return Err((
+                    request_id(object),
+                    RpcFault::invalid_request(
+                        "a request or notification must not carry result or error",
+                    ),
+                ));
+            }
             let params = object.get("params").cloned().unwrap_or_else(|| json!({}));
             if !params.is_object() && !params.is_array() {
                 return Err((
@@ -200,8 +208,6 @@ impl Inbound {
             };
         }
 
-        reject_unknown(object, &["jsonrpc", "id", "result", "error"])
-            .map_err(|fault| (request_id(object), fault))?;
         let id = object
             .get("id")
             .cloned()
@@ -245,27 +251,8 @@ fn request_id(object: &serde_json::Map<String, Value>) -> Option<RpcId> {
     object.get("id").cloned().and_then(RpcId::from_value)
 }
 
-fn reject_unknown(
-    object: &serde_json::Map<String, Value>,
-    allowed: &[&str],
-) -> Result<(), RpcFault> {
-    let unknown: Vec<&str> = object
-        .keys()
-        .map(String::as_str)
-        .filter(|key| !allowed.contains(key))
-        .collect();
-    if unknown.is_empty() {
-        Ok(())
-    } else {
-        Err(RpcFault::invalid_request(format!(
-            "unknown JSON-RPC field: {}",
-            unknown.join(", ")
-        )))
-    }
-}
-
+/// A client's error object; fields beside these are extensions it may add.
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct WireFault {
     code: i64,
     message: String,
@@ -379,7 +366,7 @@ mod tests {
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     #[test]
-    fn json_rpc_ids_are_integral_and_request_fields_are_closed() {
+    fn json_rpc_ids_are_integral_and_envelopes_are_structurally_closed() {
         let Ok(request) =
             Inbound::decode(br#"{"jsonrpc":"2.0","id":7,"method":"initialize","params":{}}"#)
         else {
@@ -398,13 +385,57 @@ mod tests {
             fractional,
             Err((None, RpcFault { code: -32600, .. }))
         ));
-        let unknown = Inbound::decode(
-            br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{},"extra":true}"#,
+        // Trace context and `_meta` beside the envelope are extensions.
+        let traced = Inbound::decode(
+            br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"_meta":{}},"traceId":"4bf92f3577b34da6a3ce929d0e0e4736","spanId":"00f067aa0ba902b7","sampled":true,"headers":[],"_meta":{}}"#,
         );
-        assert!(matches!(
-            unknown,
-            Err((Some(RpcId::Signed(1)), RpcFault { code: -32600, .. }))
-        ));
+        assert!(
+            matches!(traced, Ok(Inbound::Request { id: RpcId::Signed(1), ref method, .. }) if method == "initialize"),
+            "{traced:?}"
+        );
+        let notice = Inbound::decode(
+            br#"{"jsonrpc":"2.0","method":"session/cancel","params":{},"traceId":"t","spanId":"s","sampled":false}"#,
+        );
+        assert!(
+            matches!(notice, Ok(Inbound::Notification { .. })),
+            "{notice:?}"
+        );
+        let answer = Inbound::decode(
+            br#"{"jsonrpc":"2.0","id":2,"result":{},"traceId":"t","spanId":"s","sampled":true}"#,
+        );
+        assert!(
+            matches!(answer, Ok(Inbound::Response { result: Ok(_), .. })),
+            "{answer:?}"
+        );
+        let fault = Inbound::decode(
+            br#"{"jsonrpc":"2.0","id":2,"error":{"code":-1,"message":"no","_meta":{}}}"#,
+        );
+        assert!(
+            matches!(fault, Ok(Inbound::Response { result: Err(_), .. })),
+            "{fault:?}"
+        );
+
+        // Contradictory structure is still refused.
+        for frame in [
+            &br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{},"result":{}}"#[..],
+            br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{},"error":{"code":1,"message":"x"}}"#,
+            br#"{"jsonrpc":"2.0","method":"session/cancel","params":{},"result":null}"#,
+            br#"{"jsonrpc":"2.0","id":2,"result":{},"error":{"code":1,"message":"x"}}"#,
+            br#"{"jsonrpc":"2.0","id":2,"traceId":"t"}"#,
+            br#"{"jsonrpc":"1.0","id":1,"method":"initialize","params":{}}"#,
+            br#"{"id":1,"method":"initialize","params":{}}"#,
+            br#"{"jsonrpc":"2.0","id":1,"method":"","params":{}}"#,
+            br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":"x"}"#,
+            br#"{"jsonrpc":"2.0","id":{},"method":"initialize","params":{}}"#,
+            br#"{"jsonrpc":"2.0","id":2,"error":{"message":"no code"}}"#,
+        ] {
+            let decoded = Inbound::decode(frame);
+            assert!(
+                matches!(decoded, Err((_, RpcFault { code: -32600 | -32602, .. }))),
+                "{} was accepted: {decoded:?}",
+                String::from_utf8_lossy(frame)
+            );
+        }
     }
 
     #[tokio::test]

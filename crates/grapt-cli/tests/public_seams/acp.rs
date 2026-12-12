@@ -73,6 +73,55 @@ async fn binary_acp_returns_initialize_while_stdin_remains_open() -> TestResult 
 }
 
 #[tokio::test]
+async fn binary_acp_accepts_a_traced_client_envelope() -> TestResult {
+    let root = Scratch::new("acp-traced-initialize")?;
+    let (mut child, server) = binary_acp(&root, vec![]).await?;
+    let mut stdin = child.stdin.take().ok_or("binary stdin pipe absent")?;
+    let mut stdout = BufReader::new(child.stdout.take().ok_or("binary stdout pipe absent")?);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        // A request whose envelope contradicts itself is still refused.
+        write_rpc(&mut stdin, serde_json::json!({
+            "jsonrpc":"2.0", "id":1, "method":"initialize", "result":{},
+            "params":{"protocolVersion":1,"clientCapabilities":{}}
+        })).await?;
+        let refused = read_rpc_response(&mut stdout, 1).await?;
+        assert_eq!(refused["error"]["code"], -32600, "{refused}");
+
+        // A traced JSON-RPC client: trace context beside the envelope and
+        // `_meta` inside its parameters.
+        write_rpc(&mut stdin, serde_json::json!({
+            "jsonrpc":"2.0", "id":2, "method":"initialize",
+            "params":{
+                "protocolVersion":1,
+                "clientCapabilities":{"fs":{"readTextFile":true,"writeTextFile":true},"terminal":true,"_meta":{}},
+                "clientInfo":{"name":"traced-client","version":"0.0.1"},
+                "_meta":{"client":"test"}
+            },
+            "traceId":"4bf92f3577b34da6a3ce929d0e0e4736",
+            "spanId":"00f067aa0ba902b7",
+            "sampled":true
+        })).await?;
+        let initialized = read_rpc_response(&mut stdout, 2).await?;
+        assert_eq!(initialized["result"]["protocolVersion"], 1, "{initialized}");
+        assert_eq!(initialized["result"]["authMethods"], serde_json::json!([]));
+
+        // Later traced requests are read too; none is an auth method.
+        write_rpc(&mut stdin, serde_json::json!({
+            "jsonrpc":"2.0", "id":3, "method":"authenticate",
+            "params":{"methodId":"any","_meta":{}}, "traceId":"t", "spanId":"s", "sampled":false
+        })).await?;
+        let refused = read_rpc_response(&mut stdout, 3).await?;
+        assert_eq!(refused["error"]["code"], -32602, "{refused}");
+        assert_eq!(refused["error"]["data"]["methodId"], "any");
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+    }).await??;
+    drop(stdin);
+    assert!(child.wait().await?.success());
+    assert_eq!(server.await??, ["GET /api/health"]);
+    Ok(())
+}
+
+#[tokio::test]
 async fn binary_acp_refuses_an_id_that_cannot_fit_a_response_and_keeps_serving() -> TestResult {
     let root = Scratch::new("acp-oversized-id")?;
     let (mut child, server) = binary_acp(&root, vec![]).await?;

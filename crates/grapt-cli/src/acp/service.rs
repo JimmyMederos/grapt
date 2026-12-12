@@ -130,8 +130,10 @@ impl AcpService {
     }
 
     fn initialize(&self, params: Value) -> Result<Value, RpcFault> {
+        // Optional fields a newer client adds (`_meta` and the like) are
+        // ignored; the ones Grapt reads are still checked.
         #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        #[serde(rename_all = "camelCase")]
         struct InitializeParams {
             protocol_version: u64,
             #[serde(default)]
