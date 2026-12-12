@@ -23,6 +23,8 @@ pub enum Phase {
     WaitingForProvider,
     /// Local preparation capacity is occupied; no provider attempt has opened.
     WaitingForCapacity,
+    /// Lead session is waiting on active child helper sessions.
+    WaitingForHelpers(usize),
 }
 
 #[derive(Default)]
@@ -81,10 +83,16 @@ impl Activity {
         self.started?;
         // A known phase names its cause; output switches the generic generation
         // phase to visible work without inventing a second cause.
+        let helpers_label;
         let state = match self.state {
             Phase::Compacting => "Compacting…",
             Phase::WaitingForProvider => "Waiting for provider slot",
             Phase::WaitingForCapacity => "Waiting for capacity",
+            Phase::WaitingForHelpers(1) => "Waiting for 1 helper",
+            Phase::WaitingForHelpers(n) => {
+                helpers_label = format!("Waiting for {n} helpers");
+                helpers_label.as_str()
+            }
             Phase::Thinking if self.tokens.is_some_and(|n| n > 0) => "Working",
             Phase::Thinking => "Thinking…",
         };
@@ -197,6 +205,22 @@ mod tests {
         assert_eq!(
             activity.label().as_deref(),
             Some("Thinking… · 1m 37s · esc to stop")
+        );
+    }
+
+    #[test]
+    fn waiting_for_helpers_formats_singular_and_plural() {
+        let now = Instant::now();
+        let mut activity = Activity::default();
+        activity.observe(true, None, Phase::WaitingForHelpers(1), now);
+        assert_eq!(
+            activity.label().as_deref(),
+            Some("Waiting for 1 helper · 0s · esc to stop")
+        );
+        activity.observe(true, None, Phase::WaitingForHelpers(2), now);
+        assert_eq!(
+            activity.label().as_deref(),
+            Some("Waiting for 2 helpers · 0s · esc to stop")
         );
     }
 }

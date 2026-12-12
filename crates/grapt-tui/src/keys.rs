@@ -480,7 +480,8 @@ fn composer_overlay_key(
     let vim = ui.preferences.values.input_mode == crate::settings::InputMode::Vim;
     let switcher_first = !vim
         || ui.switcher.focus.is_some()
-        || (key.code == KeyCode::Down && key.modifiers.contains(KeyModifiers::ALT));
+        || (matches!(key.code, KeyCode::Down | KeyCode::Left | KeyCode::Right)
+            && key.modifiers.contains(KeyModifiers::ALT));
     if switcher_first && crate::ui_ops::subagents::key(key, ui, backend) {
         return Some(Ok(false));
     }

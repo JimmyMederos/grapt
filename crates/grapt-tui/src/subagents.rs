@@ -1,7 +1,5 @@
-//! The persistent family switcher under the composer; event ownership stays in Backend.
-//! Behaviour follows Grapt's own frozen TS TUI `subagent-switcher.tsx` at
-//! 246f9db23a0471c7baf3778e70d55ad138fd3b90: marker, label, task, model, elapsed
-//! and ↓ context tokens per row. This is an independent Rust recreation; no code copied.
+//! Sheet 7 subagent views: single-row Agent Strip above the prompt box,
+//! `Alt+↓` All Agents pop-up with dimmed backdrop, and pinned helper header.
 use crate::ids::Agent;
 use crate::transcript::{markdown::literal, palette::Palette};
 use grapt_client::{
@@ -11,17 +9,18 @@ use grapt_client::{
 use ratatui::{
     buffer::Buffer,
     layout::{Position, Rect},
-    style::Modifier,
+    style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Clear, Paragraph, Widget},
+    widgets::{Block, Borders, Clear, Paragraph, Widget},
+    Frame,
 };
 use std::{collections::HashMap, time::Duration};
 use tokio::time::Instant;
 
-/// Longer families scroll through this many rows instead of dropping children.
-const MAX_ROWS: usize = 6;
+/// Longer families scroll through this many rows in the `Alt+↓` pop-up.
+const MAX_ROWS: usize = 8;
 
-/// The parent first, then its children in reported spawn order.
+/// The lead first, then its helpers in reported spawn order.
 pub fn family(agents: &[Agent]) -> Vec<Agent> {
     let Some(current) = agents.iter().find(|agent| agent.current) else {
         return Vec::new();
@@ -53,6 +52,104 @@ pub fn running(status: &str) -> bool {
     ) || waiting(status)
 }
 
+pub fn done(status: &str) -> bool {
+    matches!(status, "completed" | "succeeded")
+}
+
+pub fn failed(status: &str) -> bool {
+    matches!(status, "failed" | "interrupted")
+}
+
+/// Real name of the lead agent (never a hardcoded "main" label).
+pub fn lead_name(agents: &[Agent], fallback: Option<&str>) -> String {
+    let lead = family(agents).into_iter().next();
+    if let Some(lead) = lead {
+        if let Some(name) = lead
+            .display_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return literal(name).replace('\n', " ");
+        }
+        if let Some(name) = lead
+            .row
+            .detail
+            .agent
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"))
+        {
+            return literal(name).replace('\n', " ");
+        }
+    }
+    fallback
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"))
+        .map(|s| literal(s).replace('\n', " "))
+        .unwrap_or_else(|| "grapt".to_owned())
+}
+
+/// Short name of a helper session (drop generic "subagent" labels).
+pub fn helper_name(agent: &Agent) -> String {
+    if let Some(name) = agent
+        .display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return literal(name).replace('\n', " ");
+    }
+    let clean = literal(&agent.row.title).replace(['\n', '\t'], " ");
+    if let Some((first, _)) = clean.trim().split_once(' ') {
+        if !first.is_empty() {
+            return first.to_owned();
+        }
+    }
+    if !clean.trim().is_empty() {
+        return clean.trim().to_owned();
+    }
+    agent
+        .row
+        .detail
+        .agent
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| literal(s).replace('\n', " "))
+        .unwrap_or_else(|| "helper".to_owned())
+}
+
+/// One-line task description for a helper row.
+pub fn helper_task(agent: &Agent) -> String {
+    let clean = literal(&agent.row.title).replace(['\n', '\t'], " ");
+    let trimmed = clean.trim();
+    if let Some((_, rest)) = trimmed.split_once(' ') {
+        let rest = rest.trim();
+        if !rest.is_empty() {
+            return rest.to_owned();
+        }
+    }
+    String::new()
+}
+
+/// Returns `(helper_name, lead_name)` when the currently viewed session is a child helper.
+pub fn viewing_helper(agents: &[Agent], lead_fallback: Option<&str>) -> Option<(String, String)> {
+    let current = agents
+        .iter()
+        .find(|agent| agent.current && agent.row.parent.is_some())?;
+    Some((helper_name(current), lead_name(agents, lead_fallback)))
+}
+
+/// Number of actively running child helpers in the current family.
+pub fn running_helpers(agents: &[Agent]) -> usize {
+    let fam = family(agents);
+    let root = fam.first().map(|a| &a.row.id);
+    fam.iter()
+        .filter(|a| Some(&a.row.id) != root && running(&a.status))
+        .count()
+}
+
 pub enum Action {
     View(SessionWireId),
     Interrupt(SessionWireId),
@@ -68,16 +165,24 @@ pub struct Switcher {
     pub focus: Option<usize>,
     hover: Option<usize>,
     top: usize,
-    area: Rect,
+    /// Bounding rect of the active `Alt+↓` pop-up list rows (empty when closed).
+    pub area: Rect,
+    /// Bounding rect of the pinned `Viewing <helper>` back bar (empty on lead).
     back: Rect,
+    /// Clickable member spans on the single-row Agent Strip.
+    strip_hits: Vec<(u16, u16, u16, SessionWireId)>,
+    /// Clickable `alt+↓ all agents` region on the right of the Agent Strip.
+    all_agents_hit: Rect,
     visible: Vec<SessionWireId>,
     stamp: u64,
-    /// The focus and viewed session last used to place the window.
+    /// The focus and viewed session last used to place the pop-up scroll window.
     placed: Option<(Option<usize>, Option<SessionWireId>)>,
     pub action: Option<Action>,
 }
 
 impl Switcher {
+    /// Active family members (running/waiting/idle or unacknowledged failure),
+    /// matching lifecycle visibility rules so finished families auto-collapse.
     pub(crate) fn members(&self, agents: &[Agent]) -> Vec<Agent> {
         let members = family(agents);
         let root = members.first().map(|agent| agent.row.id.clone());
@@ -97,13 +202,23 @@ impl Switcher {
             .collect()
     }
 
-    /// Full and immediate paints reserve the same visible family rows.
+    /// Single-row Agent Strip + top faint rule (2 rows) above the prompt box,
+    /// shown only while helpers are active, an unseen failure exists, or viewing a helper.
     pub fn height(&self, agents: &[Agent], viewport: u16) -> u16 {
-        let members = self.members(agents).len();
-        if members < 2 {
+        if viewport < 10 {
             return 0;
         }
-        (members.min(MAX_ROWS) + 1).min(usize::from(viewport / 4)) as u16
+        let all = family(agents);
+        if all.len() < 2 {
+            return 0;
+        }
+        let active = self.members(agents).len() >= 2;
+        let in_child = all.iter().any(|a| a.current && a.row.parent.is_some());
+        if active || in_child {
+            2
+        } else {
+            0
+        }
     }
 
     /// Record when members were first seen running; returns whether paint state changed.
@@ -116,234 +231,564 @@ impl Switcher {
             .retain(|id, _| members.iter().any(|a| &a.row.id == id));
         self.viewed_failures
             .retain(|id, _| agents.iter().any(|a| &a.row.id == id));
+        let mut changed = self.started.len() != before;
         for agent in &members {
-            if running(&agent.status) {
-                self.viewed_failures.remove(&agent.row.id);
-                self.finished.remove(&agent.row.id);
-                self.started.entry(agent.row.id.clone()).or_insert(now);
-            } else if matches!(
-                agent.status.as_str(),
-                "completed" | "succeeded" | "failed" | "interrupted"
-            ) {
-                if agent.current && agent.status == "failed" {
-                    self.viewed_failures
-                        .insert(agent.row.id.clone(), agent.row.detail.updated_ms);
-                }
-                if let Some(start) = self.started.remove(&agent.row.id) {
-                    self.finished
-                        .insert(agent.row.id.clone(), now.saturating_duration_since(start));
+            if agent.current && agent.row.parent.is_some() && agent.status == "failed" {
+                let mark = agent.row.detail.updated_ms;
+                if self.viewed_failures.insert(agent.row.id.clone(), mark) != Some(mark) {
+                    changed = true;
                 }
             }
+            if running(&agent.status) {
+                self.finished.remove(&agent.row.id);
+                self.started.entry(agent.row.id.clone()).or_insert_with(|| {
+                    changed = true;
+                    now
+                });
+            } else if let Some(started) = self.started.remove(&agent.row.id) {
+                self.finished
+                    .insert(agent.row.id.clone(), now.saturating_duration_since(started));
+                changed = true;
+            }
         }
-        let count = self.members(agents).len();
-        if count < 2 {
-            self.focus = None;
+        self.now = (!self.started.is_empty()).then_some(now);
+        if changed {
+            self.stamp = self.stamp.wrapping_add(1);
         }
-        self.focus = self.focus.filter(|index| *index < count);
-        self.tick(now) || before != self.started.len()
+        changed
     }
 
-    pub fn tick(&mut self, now: Instant) -> bool {
-        self.now = Some(now);
-        let stamp = self
-            .started
-            .values()
-            .map(|start| now.saturating_duration_since(*start).as_secs())
-            .sum::<u64>()
-            + self.started.len() as u64;
-        std::mem::replace(&mut self.stamp, stamp) != stamp
-    }
-
-    /// Finished rows need no timer; unseen failures remain until explicitly viewed.
     pub fn ticking(&self) -> bool {
         !self.started.is_empty()
     }
 
-    /// Everything that changes switcher pixels besides the agent snapshot.
+    pub fn tick(&mut self, now: Instant) -> bool {
+        if self.started.is_empty() {
+            return false;
+        }
+        let previous = self.now.replace(now);
+        let changed = previous.is_none_or(|was| {
+            self.started.values().any(|start| {
+                now.saturating_duration_since(*start).as_secs()
+                    != was.saturating_duration_since(*start).as_secs()
+            })
+        });
+        if changed {
+            self.stamp = self.stamp.wrapping_add(1);
+        }
+        changed
+    }
+
     pub fn view(&self) -> (Option<usize>, Option<usize>, usize, u64) {
         (self.focus, self.hover, self.top, self.stamp)
     }
 
     fn elapsed(&self, id: &SessionWireId) -> Option<Duration> {
-        self.started
-            .get(id)
-            .and_then(|start| self.now.map(|now| now.saturating_duration_since(*start)))
-            .or_else(|| self.finished.get(id).copied())
+        if let Some(started) = self.started.get(id) {
+            return Some(self.now.map_or(Duration::ZERO, |now| {
+                now.saturating_duration_since(*started)
+            }));
+        }
+        self.finished.get(id).copied()
     }
 
-    fn hit(&self, column: u16, row: u16) -> Option<usize> {
-        let point = Position::new(column, row);
-        self.area
-            .contains(point)
-            .then(|| self.top + usize::from(row - self.area.y))
+    fn hit_popup(&self, column: u16, row: u16) -> Option<usize> {
+        if self.focus.is_none() || !self.area.contains(Position::new(column, row)) {
+            return None;
+        }
+        let index = self.top + usize::from(row - self.area.y);
+        (index < self.visible.len()).then_some(index)
     }
 
-    /// Hover follows the pointer; returns whether the highlighted row changed.
+    /// Hover follows the pointer over the `Alt+↓` pop-up; returns whether highlight changed.
     pub fn hover(&mut self, column: u16, row: u16) -> bool {
-        let hover = self.hit(column, row);
+        let hover = self.hit_popup(column, row);
         std::mem::replace(&mut self.hover, hover) != hover
     }
 
     pub fn scroll(&mut self, column: u16, row: u16, rows: i64) -> bool {
-        if self.hit(column, row).is_none() {
+        if self.hit_popup(column, row).is_none() {
             return false;
         }
         self.top = self.top.saturating_add_signed(-rows.signum() as isize);
         true
     }
 
-    /// A press on a row views that member; row 0 is always the parent.
+    /// Clicks handle the helper header (`esc back`), the `Alt+↓` pop-up rows,
+    /// and the single-row Agent Strip items / `alt+↓ all agents` trigger.
     pub fn click(&mut self, agents: &[Agent], column: u16, row: u16) -> bool {
-        if self.back.contains(Position::new(column, row)) {
+        let pos = Position::new(column, row);
+        if self.back.contains(pos) {
             if let Some(main) = family(agents).first() {
                 self.action = Some(Action::View(main.row.id.clone()));
                 self.focus = None;
             }
             return true;
         }
-        let Some(index) = self.hit(column, row) else {
-            return false;
-        };
-        if let Some(agent) = self.members(agents).get(index) {
-            self.focus = Some(index);
-            if let Some((focus, _)) = &mut self.placed {
-                *focus = self.focus;
+        if let Some(index) = self.hit_popup(column, row) {
+            if let Some(agent) = family(agents).get(index) {
+                self.focus = None;
+                self.action = Some(Action::View(agent.row.id.clone()));
             }
-            self.action = Some(Action::View(agent.row.id.clone()));
+            return true;
         }
-        true
+        if self.all_agents_hit.contains(pos) {
+            let all = family(agents);
+            if all.len() >= 2 {
+                self.focus = all.iter().position(|a| a.current).or(Some(0));
+                self.stamp = self.stamp.wrapping_add(1);
+            }
+            return true;
+        }
+        for (y, x0, x1, id) in &self.strip_hits {
+            if row == *y && column >= *x0 && column < *x1 {
+                self.focus = None;
+                self.action = Some(Action::View(id.clone()));
+                return true;
+            }
+        }
+        false
     }
 
-    pub fn draw(&mut self, buf: &mut Buffer, area: Rect, agents: &[Agent], p: Palette) {
+    /// Pinned 1-row panel-bg bar at the top of the transcript when inside a helper.
+    pub fn draw_helper_header(
+        &mut self,
+        buf: &mut Buffer,
+        area: Rect,
+        agents: &[Agent],
+        lead_fallback: Option<&str>,
+        p: Palette,
+    ) {
+        self.back = Rect::default();
+        if area.is_empty() {
+            return;
+        }
+        let Some((helper, lead)) = viewing_helper(agents, lead_fallback) else {
+            return;
+        };
+        self.back = area;
         Clear.render(area, buf);
-        let members = self.members(agents);
+        let bg = p.normal().bg(p.panel);
+        let right = format!("esc back to {lead} ");
+        let width = usize::from(area.width);
+        let right_w = cells(&right);
+        let left_budget = width.saturating_sub(right_w + 1);
+
+        let prefix = " Viewing ";
+        let suffix = format!(", a helper of {lead}");
+        let mut spans = Vec::new();
+        let mut used = 0usize;
+        if left_budget > cells(prefix) {
+            spans.push(Span::styled(prefix, bg.fg(p.muted)));
+            used += cells(prefix);
+            let name_fit = cut(&helper, left_budget.saturating_sub(used));
+            used += cells(&name_fit);
+            spans.push(Span::styled(
+                name_fit,
+                bg.fg(p.text).add_modifier(Modifier::BOLD),
+            ));
+            let rem = left_budget.saturating_sub(used);
+            if rem > 0 {
+                let suf_fit = cut(&suffix, rem);
+                used += cells(&suf_fit);
+                spans.push(Span::styled(suf_fit, bg.fg(p.muted)));
+            }
+        }
+        let pad = width.saturating_sub(used + right_w);
+        if pad > 0 {
+            spans.push(Span::styled(" ".repeat(pad), bg));
+        }
+        if width >= right_w {
+            spans.push(Span::styled(right, bg.fg(p.faint())));
+        }
+        Paragraph::new(Line::from(spans))
+            .style(bg)
+            .render(area, buf);
+    }
+
+    /// Single-row Agent Strip above the prompt box (row 0 = faint rule, row 1 = strip).
+    pub fn draw_strip(
+        &mut self,
+        buf: &mut Buffer,
+        area: Rect,
+        agents: &[Agent],
+        lead_fallback: Option<&str>,
+        p: Palette,
+    ) {
+        self.strip_hits.clear();
+        self.all_agents_hit = Rect::default();
+        if area.is_empty() {
+            return;
+        }
+        Clear.render(area, buf);
+        let all = family(agents);
+        if all.len() < 2 {
+            return;
+        }
+        let width = usize::from(area.width);
+        // Row 0: faint horizontal rule.
+        if area.height >= 2 {
+            let rule = "─".repeat(width);
+            Paragraph::new(rule)
+                .style(p.normal().fg(p.rule()))
+                .render(Rect { height: 1, ..area }, buf);
+        }
+        let row_area = if area.height >= 2 {
+            Rect {
+                y: area.y.saturating_add(1),
+                height: 1,
+                ..area
+            }
+        } else {
+            area
+        };
+        let lead = lead_name(agents, lead_fallback);
+        let hint = "alt+↓ all agents";
+        let hint_w = cells(hint);
+        let show_hint = width >= hint_w + 16;
+        let left_budget = if show_hint {
+            width.saturating_sub(hint_w + 3)
+        } else {
+            width.saturating_sub(1)
+        };
+
+        // Put currently viewed member first with pink `›`, then all other members in order.
+        let current_idx = all.iter().position(|a| a.current).unwrap_or(0);
+        let mut ordered = Vec::with_capacity(all.len());
+        ordered.push((current_idx, &all[current_idx]));
+        for (i, a) in all.iter().enumerate() {
+            if i != current_idx {
+                ordered.push((i, a));
+            }
+        }
+
+        let mut spans: Vec<Span<'static>> = vec![Span::styled(" ", p.normal())];
+        let mut col = 1usize;
+        for (pos, (orig_idx, agent)) in ordered.into_iter().enumerate() {
+            let name = if orig_idx == 0 {
+                lead.clone()
+            } else {
+                helper_name(agent)
+            };
+            let is_current = pos == 0;
+            let (glyph, glyph_color) = status_glyph(agent, p);
+            let item_w = cells(&name) + 2;
+            let sep_w = if pos == 0 { 0 } else { 3 };
+            if col + sep_w + item_w > left_budget {
+                break;
+            }
+            if sep_w > 0 {
+                spans.push(Span::styled("   ", p.normal()));
+                col += sep_w;
+            }
+            let x0 = row_area.x.saturating_add(col as u16);
+            if is_current {
+                spans.push(Span::styled("› ", p.normal().fg(p.accent)));
+                spans.push(Span::styled(
+                    name,
+                    p.normal().fg(p.text).add_modifier(Modifier::BOLD),
+                ));
+            } else {
+                spans.push(Span::styled(name, p.normal().fg(p.muted)));
+                spans.push(Span::styled(
+                    format!(" {glyph}"),
+                    p.normal().fg(glyph_color),
+                ));
+            }
+            col += item_w;
+            let x1 = row_area.x.saturating_add(col as u16);
+            self.strip_hits
+                .push((row_area.y, x0, x1, agent.row.id.clone()));
+        }
+
+        if show_hint {
+            let pad = width.saturating_sub(col + hint_w + 1);
+            if pad > 0 {
+                spans.push(Span::styled(" ".repeat(pad), p.normal()));
+            }
+            let hx = row_area.x.saturating_add((col + pad) as u16);
+            self.all_agents_hit = Rect::new(hx, row_area.y, hint_w as u16, 1);
+            spans.push(Span::styled(hint, p.normal().fg(p.faint())));
+        }
+        Paragraph::new(Line::from(spans))
+            .style(p.normal())
+            .render(row_area, buf);
+    }
+
+    /// `Alt+↓` All Agents pop-up anchored directly above the prompt box, dimming the conversation.
+    pub fn draw_popup(
+        &mut self,
+        frame: &mut Frame<'_>,
+        conversation: Rect,
+        composer_area: Rect,
+        agents: &[Agent],
+        lead_fallback: Option<&str>,
+        p: Palette,
+    ) {
+        self.area = Rect::default();
+        if self.focus.is_none() {
+            return;
+        }
+        let members = family(agents);
         let visible: Vec<_> = members.iter().map(|agent| agent.row.id.clone()).collect();
         if self.visible != visible {
             let focused = self.focus.and_then(|index| self.visible.get(index));
-            self.focus = focused.and_then(|id| visible.iter().position(|next| next == id));
+            self.focus = focused
+                .and_then(|id| visible.iter().position(|next| next == id))
+                .or_else(|| (!visible.is_empty()).then_some(0));
             self.hover = None;
             self.placed = None;
             self.visible = visible;
         }
-        if area.is_empty() {
-            self.area = area;
-            self.back = Rect::default();
+        if members.len() < 2 || composer_area.width < 20 {
+            self.focus = None;
             return;
         }
-        let child = agents
-            .iter()
-            .any(|agent| agent.current && agent.row.parent.is_some());
-        self.back = if child {
-            Rect { height: 1, ..area }
-        } else {
-            Rect::default()
-        };
-        let summary = if child {
-            format!(
-                "← main · {} agents",
-                grapt_client::format::count(members.len().saturating_sub(1) as u64)
-            )
-        } else {
-            format!(
-                "← {} agents",
-                grapt_client::format::count(members.len().saturating_sub(1) as u64)
-            )
-        };
-        Paragraph::new(summary)
-            .style(p.normal().fg(p.muted))
-            .render(Rect { height: 1, ..area }, buf);
-        let area = Rect {
-            y: area.y.saturating_add(1),
-            height: area.height.saturating_sub(1),
-            ..area
-        };
-        let rows = usize::from(area.height);
-        let current = members.iter().position(|agent| agent.current);
+
+        // Dim the conversation behind the pop-up (Sheet 7 Panel 2).
+        dim_area(frame.buffer_mut(), conversation);
+
+        let list_rows = members.len().min(MAX_ROWS) as u16;
+        // Top border (1) + title (1) + list_rows + separator (1) + hint (1) + bottom border (1)
+        let popup_h = (list_rows + 5).min(composer_area.y);
+        if popup_h < 6 {
+            return;
+        }
+        let popup = Rect::new(
+            composer_area.x.saturating_add(1),
+            composer_area.y.saturating_sub(popup_h),
+            composer_area.width.saturating_sub(2),
+            popup_h,
+        );
+        let panel_style = p.normal().bg(p.panel);
+        frame.render_widget(Clear, popup);
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(p.rule()).bg(p.panel))
+            .style(panel_style);
+        let inner = block.inner(popup);
+        frame.render_widget(block, popup);
+        if inner.width < 8 || inner.height < 4 {
+            return;
+        }
+
+        let list_area = draw_popup_chrome(frame, inner, running_helpers(agents), p);
+        let rows_cap = usize::from(list_area.height);
+        let current = members.iter().position(|a| a.current);
         let anchor = self.focus.or(current).unwrap_or(0);
-        // Reposition only when focus or the viewed session changes; the wheel owns the rest.
         let key = (
             self.focus,
             current.map(|index| members[index].row.id.clone()),
         );
         if self.placed.as_ref() != Some(&key) {
-            self.top = self.top.min(anchor).max((anchor + 1).saturating_sub(rows));
+            self.top = self
+                .top
+                .min(anchor)
+                .max((anchor + 1).saturating_sub(rows_cap));
             self.placed = Some(key);
         }
-        self.top = self.top.min(members.len().saturating_sub(rows));
-        self.area = area;
-        for (offset, agent) in members.iter().skip(self.top).take(rows).enumerate() {
+        self.top = self.top.min(members.len().saturating_sub(rows_cap));
+        self.area = list_area;
+
+        let lead = lead_name(agents, lead_fallback);
+        let name_col = members
+            .iter()
+            .enumerate()
+            .map(|(i, a)| {
+                let n = if i == 0 { lead.clone() } else { helper_name(a) };
+                cells(&n)
+            })
+            .max()
+            .unwrap_or(6)
+            .clamp(6, 18);
+
+        for (offset, agent) in members.iter().skip(self.top).take(rows_cap).enumerate() {
             let index = self.top + offset;
-            let line = Rect::new(area.x, area.y + offset as u16, area.width, 1);
-            let lit = agent.current || self.hover == Some(index) || self.focus == Some(index);
-            self.row(buf, line, agent, lit, p);
+            let line_area = Rect::new(list_area.x, list_area.y + offset as u16, list_area.width, 1);
+            let selected = self.focus == Some(index) || self.hover == Some(index);
+            let name = if index == 0 {
+                lead.clone()
+            } else {
+                helper_name(agent)
+            };
+            self.popup_row(
+                frame.buffer_mut(),
+                line_area,
+                agent,
+                index == 0,
+                &name,
+                name_col,
+                selected,
+                p,
+            );
         }
     }
 
-    fn row(&self, buf: &mut Buffer, area: Rect, agent: &Agent, lit: bool, p: Palette) {
-        let base = p.normal().bg(if lit { p.panel } else { p.background });
-        let busy = running(&agent.status);
-        let marker = if busy { "● " } else { "○ " };
-        let task = literal(&agent.row.title).replace(['\n', '_'], " ");
-        let (name, task) = if agent.row.parent.is_none() {
-            ("main", "")
+    #[allow(clippy::too_many_arguments)]
+    fn popup_row(
+        &self,
+        buf: &mut Buffer,
+        area: Rect,
+        agent: &Agent,
+        is_lead: bool,
+        name: &str,
+        name_col: usize,
+        selected: bool,
+        p: Palette,
+    ) {
+        let bg = if selected {
+            p.normal().bg(p.selection())
         } else {
-            task.split_once(' ').unwrap_or((&task, ""))
+            p.normal().bg(p.panel)
         };
-        let elapsed = self
-            .elapsed(&agent.row.id)
-            .map(clock)
-            .unwrap_or_else(|| "—".into());
-        let compact = grapt_client::format::count;
-        let context = match (
-            &agent.context.error,
-            agent.context.used,
-            agent.context.capacity,
-        ) {
-            (Some(error), _, _) => format!("ctx unavailable: {}", literal(error)),
-            (None, Some(used), Some(capacity)) => {
-                format!("{}/{} ctx", compact(used), compact(capacity))
-            }
-            (None, Some(used), None) => format!("{} ctx", compact(used)),
-            (None, None, Some(capacity)) => format!("—/{} ctx", compact(capacity)),
-            _ => "— ctx".into(),
+        let (glyph, glyph_color) = status_glyph(agent, p);
+        let elapsed = self.elapsed(&agent.row.id).map(clock);
+        let tokens = agent
+            .context
+            .used
+            .or(agent.row.detail.context_tokens)
+            .filter(|&n| n > 0)
+            .map(|n| format!("{} tokens", grapt_client::format::count(n)));
+        let right = match (elapsed, tokens) {
+            (Some(t), Some(tok)) => format!("{t} · {tok} "),
+            (Some(t), None) => format!("{t} "),
+            (None, Some(tok)) => format!("{tok} "),
+            (None, None) => String::new(),
         };
-        let right = format!("{elapsed} · {context}");
         let width = usize::from(area.width);
-        let right = cut(right.trim(), width / 2);
-        let left = width.saturating_sub(cells(&right) + 1);
-        let waiting = if waiting(&agent.status) {
-            " · waiting"
+        let right_fit = cut(&right, width / 3);
+        let right_w = cells(&right_fit);
+
+        let desc = if is_lead && agent.current {
+            "you are here".to_owned()
+        } else if is_lead {
+            String::new()
         } else {
-            ""
+            helper_task(agent)
         };
-        let text = cut(&format!("{name}  {task}{waiting}"), left.saturating_sub(2));
-        let pad = left.saturating_sub(2 + cells(&text));
-        Paragraph::new(Line::from(vec![
-            Span::styled(marker, base.fg(if busy { p.text } else { p.muted })),
-            Span::styled(
-                text,
-                if agent.current {
-                    base.add_modifier(Modifier::BOLD)
-                } else {
-                    base
-                },
-            ),
-            Span::styled(" ".repeat(pad + 1), base),
-            Span::styled(right, base.fg(p.muted)),
-        ]))
-        .style(base)
-        .render(area, buf);
+
+        let mut spans = Vec::new();
+        let mut used = 0usize;
+        if selected {
+            spans.push(Span::styled("› ", bg.fg(p.accent)));
+        } else {
+            spans.push(Span::styled("  ", bg));
+        }
+        used += 2;
+
+        spans.push(Span::styled(format!("{glyph} "), bg.fg(glyph_color)));
+        used += 2;
+
+        let name_fit = cut(name, name_col);
+        let name_pad = name_col.saturating_sub(cells(&name_fit)) + 2;
+        let name_style = if selected || is_lead {
+            bg.fg(p.text).add_modifier(Modifier::BOLD)
+        } else {
+            bg.fg(p.text)
+        };
+        spans.push(Span::styled(name_fit, name_style));
+        spans.push(Span::styled(" ".repeat(name_pad), bg));
+        used += name_col + 2;
+
+        let desc_budget = width.saturating_sub(used + right_w + 1);
+        if !desc.is_empty() && desc_budget > 0 {
+            let desc_fit = cut(&desc, desc_budget);
+            used += cells(&desc_fit);
+            let desc_style = if is_lead && agent.current {
+                bg.fg(p.muted)
+            } else {
+                bg.fg(p.faint())
+            };
+            spans.push(Span::styled(desc_fit, desc_style));
+        }
+        let pad = width.saturating_sub(used + right_w);
+        if pad > 0 {
+            spans.push(Span::styled(" ".repeat(pad), bg));
+        }
+        if !right_fit.is_empty() {
+            spans.push(Span::styled(right_fit, bg.fg(p.faint())));
+        }
+        Paragraph::new(Line::from(spans))
+            .style(bg)
+            .render(area, buf);
     }
 }
 
-fn clock(elapsed: Duration) -> String {
-    let seconds = elapsed.as_secs();
-    if seconds >= 3600 {
-        format!("{}h {}m", seconds / 3600, seconds % 3600 / 60)
-    } else if seconds >= 60 {
-        format!("{}m {}s", seconds / 60, seconds % 60)
+fn draw_popup_chrome(frame: &mut Frame<'_>, inner: Rect, working_count: usize, p: Palette) -> Rect {
+    let panel_style = p.normal().bg(p.panel);
+    let title_area = Rect { height: 1, ..inner };
+    let title_right = "esc close";
+    let tw = usize::from(title_area.width);
+    let tpad = tw.saturating_sub(1 + cells("Agents") + cells(title_right) + 1);
+    let title_line = Line::from(vec![
+        Span::styled(" ", panel_style),
+        Span::styled(
+            "Agents",
+            panel_style.fg(p.text).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(" ".repeat(tpad), panel_style),
+        Span::styled(title_right, panel_style.fg(p.faint())),
+    ]);
+    frame.render_widget(Paragraph::new(title_line).style(panel_style), title_area);
+
+    let rows_h = inner.height.saturating_sub(3);
+    let list_area = Rect::new(inner.x, inner.y.saturating_add(1), inner.width, rows_h);
+    let sep_y = list_area.bottom();
+    frame.render_widget(
+        Paragraph::new("─".repeat(usize::from(inner.width))).style(panel_style.fg(p.rule())),
+        Rect::new(inner.x, sep_y, inner.width, 1),
+    );
+
+    let hint_y = sep_y.saturating_add(1);
+    let right_hint = if working_count > 0 {
+        format!("{working_count} working ")
     } else {
-        format!("{seconds}s")
+        String::new()
+    };
+    let left_hint = " ↑↓ choose · enter open · x stop helper";
+    let hw = usize::from(inner.width);
+    let left_fit = cut(left_hint, hw.saturating_sub(cells(&right_hint) + 1));
+    let hpad = hw.saturating_sub(cells(&left_fit) + cells(&right_hint));
+    let hint_line = Line::from(vec![
+        Span::styled(left_fit, panel_style.fg(p.faint())),
+        Span::styled(" ".repeat(hpad), panel_style),
+        Span::styled(right_hint, panel_style.fg(p.muted)),
+    ]);
+    frame.render_widget(
+        Paragraph::new(hint_line).style(panel_style),
+        Rect::new(inner.x, hint_y, inner.width, 1),
+    );
+    list_area
+}
+
+fn status_glyph(agent: &Agent, p: Palette) -> (&'static str, Color) {
+    if running(&agent.status) {
+        ("●", p.accent)
+    } else if done(&agent.status) {
+        ("✓", p.good)
+    } else if failed(&agent.status) {
+        ("✗", p.bad)
+    } else {
+        ("●", p.faint())
+    }
+}
+
+fn dim_area(buf: &mut Buffer, area: Rect) {
+    for y in area.y..area.bottom() {
+        for x in area.x..area.right() {
+            if let Some(cell) = buf.cell_mut((x, y)) {
+                cell.set_style(cell.style().add_modifier(Modifier::DIM));
+            }
+        }
+    }
+}
+
+fn clock(duration: Duration) -> String {
+    let seconds = duration.as_secs();
+    match seconds {
+        n if n >= 3600 => format!("{}h {}m", n / 3600, n / 60 % 60),
+        n if n >= 60 => format!("{}m {}s", n / 60, n % 60),
+        n => format!("{n}s"),
     }
 }
 

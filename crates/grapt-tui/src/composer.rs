@@ -1,20 +1,32 @@
 //! The editor owns text/history. Presentation measures whole grapheme clusters,
 //! including when its scalar cursor falls within a joined emoji.
 use crate::transcript::palette::Palette;
-use ratatui::text::{Line, Span};
+use ratatui::{
+    layout::Rect,
+    text::{Line, Span},
+};
+
+/// Vertical layout regions shared by full frames and immediate repaints.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Regions {
+    pub banner: Rect,
+    pub transcript: Rect,
+    pub activity: Rect,
+    pub strip: Rect,
+    pub composer: Rect,
+    pub footer: Rect,
+}
 
 /// The labels painted around the draft.
 pub struct Labels<'a> {
-    /// The live activity row above the composer.
-    pub activity: Option<&'a str>,
-    /// Spinner phase for the two-tone pink `››` chevrons.
-    pub phase: usize,
     /// The Vim mode indicator on the composer's rule.
     pub mode: Option<&'static str>,
     /// Whether the draft is empty (shows the faint placeholder after cursor).
     pub empty: bool,
     /// Active agent name for the `Ask <agent> anything` placeholder.
     pub agent: Option<&'a str>,
+    /// When viewing a helper, `(helper, lead)` produces `Message <helper> (<lead> sees this too)`.
+    pub helper_of: Option<(&'a str, &'a str)>,
     /// Whether a turn is actively running (shows right-aligned `enter to queue`).
     pub running: bool,
     /// Bypass mode turns both horizontal composer rules red.
@@ -24,7 +36,7 @@ pub struct Labels<'a> {
 /// Paint the editor region completely, including stale characters and borders.
 pub fn paint(
     frame: &mut ratatui::Frame<'_>,
-    area: ratatui::layout::Rect,
+    area: Rect,
     mut composer_rows: Vec<Line<'static>>,
     cursor_row: usize,
     p: Palette,
@@ -32,26 +44,19 @@ pub fn paint(
     images: &mut crate::images::Images,
 ) {
     let Labels {
-        activity,
-        phase,
         mode,
         empty,
         agent,
+        helper_of,
         running,
         bypass,
     } = labels;
     use ratatui::{
-        layout::{Margin, Rect},
+        layout::Margin,
         style::{Modifier, Style},
         widgets::{Block, Borders, Clear, Paragraph},
     };
     frame.render_widget(Clear, area);
-    status(frame, area, activity, phase, p);
-    let area = Rect {
-        y: area.y.saturating_add(u16::from(activity.is_some())),
-        height: area.height.saturating_sub(u16::from(activity.is_some())),
-        ..area
-    };
     frame.render_widget(Block::default().style(p.normal()), area);
     let rule_color = if bypass { p.bad } else { p.rule() };
     let mut block = Block::default()
@@ -88,14 +93,18 @@ pub fn paint(
         if let Some(first) = composer_rows.first_mut() {
             let max = usize::from(inner.width.saturating_sub(3));
             if max > 0 {
-                let target = agent
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"))
-                    .unwrap_or("grapt");
-                let placeholder = format!("Ask {target} anything");
+                let placeholder = if let Some((helper, lead)) = helper_of {
+                    format!("Message {helper} ({lead} sees this too)")
+                } else {
+                    let target = agent
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"))
+                        .unwrap_or("grapt");
+                    format!("Ask {target} anything")
+                };
                 first.spans.push(Span::styled(
                     grapt_client::cells::cut(&placeholder, max),
-                    p.normal().fg(p.muted),
+                    p.normal().fg(p.faint()),
                 ));
             }
         }
@@ -121,7 +130,7 @@ pub fn paint(
     if show_queue && first_width + queue_hint.len() + 2 <= usize::from(text_width) {
         let hint_w = queue_hint.len() as u16;
         frame.render_widget(
-            Paragraph::new(queue_hint).style(p.normal().fg(p.muted)),
+            Paragraph::new(queue_hint).style(p.normal().fg(p.faint())),
             Rect {
                 x: inner.right().saturating_sub(hint_w),
                 y: inner.y,
@@ -133,13 +142,13 @@ pub fn paint(
 }
 
 pub fn area(
-    viewport: ratatui::layout::Rect,
+    viewport: Rect,
     rows: usize,
     recovery_rows: usize,
     switcher_rows: u16,
     activity: bool,
     footer_rows: u16,
-) -> ratatui::layout::Rect {
+) -> Rect {
     layout(
         viewport,
         rows,
@@ -148,39 +157,47 @@ pub fn area(
         activity,
         None,
         footer_rows,
-    )[2]
+    )
+    .composer
 }
 
-/// Full and immediate paints use the same top banner, composer, switcher and footer rows.
+/// Full and immediate paints use the same banner, transcript, activity, Agent Strip,
+/// composer, and footer rows (Sheet 7 order: activity -> Agent Strip -> prompt box -> footer).
 pub fn layout(
-    viewport: ratatui::layout::Rect,
+    viewport: Rect,
     rows: usize,
     recovery_rows: usize,
     switcher_rows: u16,
     activity: bool,
     input_band_rows: Option<u16>,
     footer_rows: u16,
-) -> [ratatui::layout::Rect; 5] {
+) -> Regions {
     use ratatui::layout::{Constraint, Direction, Layout};
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(recovery_rows as u16),
             Constraint::Min(1),
-            Constraint::Length(
-                input_band_rows.unwrap_or((rows.clamp(1, 5) as u16) + 2 + u16::from(activity)),
-            ),
+            Constraint::Length(u16::from(activity)),
             Constraint::Length(switcher_rows),
+            Constraint::Length(input_band_rows.unwrap_or((rows.clamp(1, 5) as u16) + 2)),
             Constraint::Length(footer_rows),
         ])
         .split(viewport);
-    [chunks[0], chunks[1], chunks[2], chunks[3], chunks[4]]
+    Regions {
+        banner: chunks[0],
+        transcript: chunks[1],
+        activity: chunks[2],
+        strip: chunks[3],
+        composer: chunks[4],
+        footer: chunks[5],
+    }
 }
 
 /// The live row repaints without revisiting history or the editable prompt.
 pub fn status(
     frame: &mut ratatui::Frame<'_>,
-    area: ratatui::layout::Rect,
+    area: Rect,
     label: Option<&str>,
     phase: usize,
     p: Palette,
@@ -188,7 +205,10 @@ pub fn status(
     let Some(label) = label else {
         return;
     };
-    let row = ratatui::layout::Rect {
+    if area.is_empty() {
+        return;
+    }
+    let row = Rect {
         height: area.height.min(1),
         ..area
     };
@@ -210,7 +230,7 @@ pub fn status(
     ];
     if let Some((head, tail)) = body.split_once(" · ") {
         spans.push(Span::styled(format!(" {head}"), p.normal().fg(p.muted)));
-        spans.push(Span::styled(format!(" · {tail}"), p.normal().fg(p.muted)));
+        spans.push(Span::styled(format!(" · {tail}"), p.normal().fg(p.faint())));
     } else {
         spans.push(Span::styled(format!(" {body}"), p.normal().fg(p.muted)));
     }

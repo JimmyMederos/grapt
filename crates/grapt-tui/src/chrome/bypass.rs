@@ -94,6 +94,34 @@ fn left_identity(ui: &Ui, max_width: usize) -> Vec<Span<'static>> {
         })
         .flatten();
     let agent = active_agent_name(ui);
+    if let Some((helper, lead)) = crate::subagents::viewing_helper(&ui.agents, agent.as_deref()) {
+        let mut spans = Vec::new();
+        let mut used = 0usize;
+        if let Some(proj) = project {
+            let proj_fit = fit(&proj, max_width.min(24));
+            used += cells::cells(&proj_fit);
+            spans.push(Span::styled(proj_fit, p.normal().fg(p.muted)));
+            if max_width.saturating_sub(used) > 5 {
+                spans.push(Span::styled(" · ", p.normal().fg(p.faint())));
+                used += 3;
+            }
+        }
+        let rem = max_width.saturating_sub(used);
+        if rem > cells::cells(&helper) + 4 {
+            let lead_fit = fit(&lead, rem.saturating_sub(cells::cells(&helper) + 3));
+            used += cells::cells(&lead_fit) + 3;
+            spans.push(Span::styled(lead_fit, p.normal().fg(p.muted)));
+            spans.push(Span::styled(" › ", p.normal().fg(p.faint())));
+        }
+        let helper_rem = max_width.saturating_sub(used);
+        if helper_rem > 0 {
+            spans.push(Span::styled(
+                fit(&helper, helper_rem),
+                p.normal().fg(p.text).add_modifier(Modifier::BOLD),
+            ));
+        }
+        return spans;
+    }
     match (project, agent) {
         (Some(proj), Some(agent)) => {
             let proj_fit = fit(&proj, max_width);
