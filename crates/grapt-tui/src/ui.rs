@@ -485,10 +485,9 @@ impl Ui {
         if done.consume || done.replacement.is_some() {
             // The user may have edited while the protocol worker was busy.
             // Reuse submission's exact-draft check before clearing or expanding.
-            self.recall.replace_if_unchanged(
+            self.replace_draft_if_unchanged(
                 &done.text,
                 done.replacement.as_deref().unwrap_or_default(),
-                &mut self.composer,
             );
         }
         let screen_owned = self.screen_owned();
@@ -622,7 +621,8 @@ impl Ui {
             self.mail_recovery = crate::mail_status::Recovery::default();
             self.activity = crate::activity::Activity::default();
             self.failed_draft = crate::recovery::FailedDraft::default();
-            self.pastes.clear();
+            let current_draft = self.composer.lines().join("\n");
+            self.pastes.prune(&current_draft);
             crate::mouse::cancel(self);
             self.selection.clear();
             self.clipboard.reset();
@@ -649,9 +649,31 @@ impl Ui {
         changed || activity_changed
     }
 
+    /// Single choke point expanding folded paste chips into outgoing prompt text.
+    /// Refuses orphaned/corrupted chip sentinels so raw tokens never reach the service.
+    pub fn outgoing_draft(&self) -> Result<String, &'static str> {
+        self.pastes.expand_checked(&draft(self))
+    }
+
+    /// Clear or replace the composer when its current (raw or expanded) text still
+    /// matches `expected`, pruning any retired paste entries.
+    pub fn replace_draft_if_unchanged(&mut self, expected: &str, replacement: &str) -> bool {
+        let pastes = &self.pastes;
+        let replaced = self.recall.replace_if_matches(
+            |raw| raw == expected || pastes.expand_checked(raw).ok().as_deref() == Some(expected),
+            replacement,
+            &mut self.composer,
+        );
+        if replaced {
+            let remaining = self.composer.lines().join("\n");
+            self.pastes.prune(&remaining);
+        }
+        replaced
+    }
+
     pub fn submission_accepted(&mut self, text: &str) -> bool {
         self.failed_draft.submitted(text);
-        self.recall.submitted(text, &mut self.composer)
+        self.replace_draft_if_unchanged(text, "")
     }
 
     pub fn restore_failed_input(&mut self) -> bool {

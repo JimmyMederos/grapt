@@ -67,11 +67,12 @@ pub(crate) fn paste(text: &str, ui: &mut Ui) -> bool {
 pub(crate) fn insert_paste(text: &str, ui: &mut Ui) -> bool {
     let current = draft(ui);
     let expanded_len = ui.pastes.expanded_len(&current);
-    if expanded_len.saturating_add(text.len()) <= crate::transcript::prompt::MAX_DRAFT {
-        if let Some(chip) = ui.pastes.try_fold(text) {
+    let clean = crate::paste_fold::strip_sentinels(text);
+    if expanded_len.saturating_add(clean.len()) <= crate::transcript::prompt::MAX_DRAFT {
+        if let Some(chip) = ui.pastes.try_fold(&clean) {
             ui.composer.insert_str(chip);
         } else {
-            ui.composer.insert_str(text);
+            ui.composer.insert_str(clean);
         }
         ui.recall.edited();
         true

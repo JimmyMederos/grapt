@@ -447,7 +447,7 @@ fn vim_key(key: event::KeyEvent, ui: &mut Ui) -> Option<bool> {
     {
         return None;
     }
-    let room = MAX_DRAFT.saturating_sub(draft(ui).len());
+    let room = MAX_DRAFT.saturating_sub(ui.pastes.expanded_len(&draft(ui)));
     match ui.vim.key(key, &mut ui.composer, room) {
         crate::vim::Outcome::Handled { edited } => {
             if edited {
@@ -493,6 +493,7 @@ fn composer_overlay_key(
     }
     if key.code == KeyCode::Char('o')
         && key.modifiers == KeyModifiers::CONTROL
+        && ui.launch.readiness.can_submit()
         && !ui.recall.searching()
         && !ui.mentions.visible()
         && !ui.slash.visible()
@@ -584,7 +585,13 @@ fn edit_or_navigate(
             if key.modifiers == KeyModifiers::ALT && ui.launch.readiness.attached() =>
         {
             if ui.pending.is_none() {
-                let text = draft(ui);
+                let text = match ui.outgoing_draft() {
+                    Ok(text) => text,
+                    Err(error) => {
+                        ui.status = error.into();
+                        return Ok(false);
+                    }
+                };
                 match send(backend, Command::Retry(text.clone())) {
                     Ok(()) => {
                         ui.pending = Some(text);
@@ -691,8 +698,13 @@ fn cycle_permission_mode(ui: &mut Ui, backend: &Backend) {
 }
 
 fn send_or_run_draft(ui: &mut Ui, backend: &Backend) -> Result<bool, SendError> {
-    let raw = draft(ui);
-    let text = ui.pastes.expand(&raw);
+    let text = match ui.outgoing_draft() {
+        Ok(text) => text,
+        Err(error) => {
+            ui.status = error.into();
+            return Ok(false);
+        }
+    };
     if let Some(action) = crate::actions::slash(&text) {
         if let Some(reason) = ui.action_unavailable(action) {
             ui.status = reason.into();

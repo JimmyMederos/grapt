@@ -60,8 +60,17 @@ impl Recall {
         replacement: &str,
         editor: &mut TextArea<'static>,
     ) -> bool {
+        self.replace_if_matches(|raw| raw == text, replacement, editor)
+    }
+
+    pub fn replace_if_matches<F: Fn(&str) -> bool>(
+        &mut self,
+        matches: F,
+        replacement: &str,
+        editor: &mut TextArea<'static>,
+    ) -> bool {
         if let Some(original) = &mut self.original {
-            if original.lines().join("\n") == text {
+            if matches(&original.lines().join("\n")) {
                 *original = empty();
                 original.insert_str(replacement);
                 if self.history.selected().is_none() {
@@ -71,7 +80,7 @@ impl Recall {
             }
             return false;
         }
-        if editor.lines().join("\n") != text {
+        if !matches(&editor.lines().join("\n")) {
             return false;
         }
         *editor = empty();

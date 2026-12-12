@@ -1,12 +1,17 @@
 //! Sheet 8 big-paste folding: pastes over 10 lines fold into a non-pink chip
-//! (`≡ pasted N lines`) while preserving full text on submit and Ctrl+O preview.
+//! (`≡ pasted N lines`) using Private-Use Area sentinels so user input cannot
+//! forge or recursively trigger expansion.
 use crate::editor::Editor;
 
 /// Pastes strictly over this many lines fold into a chip in the composer.
 pub const PASTE_FOLD_LINES: usize = 10;
 
-const CHIP_OPEN: char = '⟦';
-const CHIP_CLOSE: char = '⟧';
+/// Private-use sentinels delimiting folded paste chip tokens inside the composer.
+pub const CHIP_OPEN: char = '\u{E000}';
+pub const CHIP_CLOSE: char = '\u{E001}';
+
+pub const ORPHAN_CHIP_ERROR: &str =
+    "Folded paste chip is incomplete or stale; delete or re-paste it.";
 
 #[derive(Default)]
 pub struct PasteFold {
@@ -14,32 +19,68 @@ pub struct PasteFold {
     entries: Vec<(usize, usize, String)>,
 }
 
+/// Remove PUA chip sentinels from untrusted user/clipboard text so tokens cannot be forged.
+pub fn strip_sentinels(text: &str) -> String {
+    if !text.contains([CHIP_OPEN, CHIP_CLOSE]) {
+        return text.to_owned();
+    }
+    text.chars()
+        .filter(|&ch| ch != CHIP_OPEN && ch != CHIP_CLOSE)
+        .collect()
+}
+
 impl PasteFold {
     /// Fold pastes with more than [`PASTE_FOLD_LINES`] lines into a compact token.
     pub fn try_fold(&mut self, text: &str) -> Option<String> {
-        let lines = text.lines().count();
+        let clean = strip_sentinels(text);
+        let lines = clean.lines().count();
         if lines <= PASTE_FOLD_LINES {
             return None;
         }
         self.next_id = self.next_id.saturating_add(1);
         let id = self.next_id;
-        self.entries.push((id, lines, text.to_owned()));
+        self.entries.push((id, lines, clean));
         Some(token(id, lines))
     }
 
-    /// Expand every live paste chip token in `draft` back to its full pasted text.
-    pub fn expand(&self, draft: &str) -> String {
-        if self.entries.is_empty() || !draft.contains(CHIP_OPEN) {
-            return draft.to_owned();
+    /// Single-pass, non-recursive expansion of every folded paste chip in `draft`.
+    /// Returns `Err` if `draft` contains an orphaned, split, or unknown chip sentinel
+    /// so raw chip tokens never leak to the model or service.
+    pub fn expand_checked(&self, draft: &str) -> Result<String, &'static str> {
+        if !draft.contains([CHIP_OPEN, CHIP_CLOSE]) {
+            return Ok(draft.to_owned());
         }
-        let mut out = draft.to_owned();
-        for (id, lines, body) in &self.entries {
-            let tok = token(*id, *lines);
-            if out.contains(&tok) {
-                out = out.replace(&tok, body);
+        let mut out = String::with_capacity(draft.len());
+        let mut rest = draft;
+        while let Some(open) = rest.find(CHIP_OPEN) {
+            let prefix = &rest[..open];
+            if prefix.contains(CHIP_CLOSE) {
+                return Err(ORPHAN_CHIP_ERROR);
             }
+            out.push_str(prefix);
+            let after_open = &rest[open + CHIP_OPEN.len_utf8()..];
+            let Some(close) = after_open.find(CHIP_CLOSE) else {
+                return Err(ORPHAN_CHIP_ERROR);
+            };
+            let inside = &after_open[..close];
+            if inside.contains(CHIP_OPEN) {
+                return Err(ORPHAN_CHIP_ERROR);
+            }
+            let Some(id) = parse_token_id(inside) else {
+                return Err(ORPHAN_CHIP_ERROR);
+            };
+            let Some((_, _, body)) = self.entries.iter().find(|(eid, _, _)| *eid == id) else {
+                return Err(ORPHAN_CHIP_ERROR);
+            };
+            // Single-pass: body is appended literally and never re-scanned.
+            out.push_str(body);
+            rest = &after_open[close + CHIP_CLOSE.len_utf8()..];
         }
-        out
+        if rest.contains(CHIP_CLOSE) {
+            return Err(ORPHAN_CHIP_ERROR);
+        }
+        out.push_str(rest);
+        Ok(out)
     }
 
     /// Drop stored entries whose tokens are no longer in `draft`.
@@ -71,13 +112,9 @@ impl PasteFold {
         Some(out)
     }
 
-    pub fn clear(&mut self) {
-        self.entries.clear();
-    }
-
-    /// Total expanded byte length of `draft` + an incoming paste of `extra_len` bytes.
+    /// Expanded byte length of `draft` (for `MAX_DRAFT` admission checks).
     pub fn expanded_len(&self, draft: &str) -> usize {
-        self.expand(draft).len()
+        self.expand_checked(draft).map_or(draft.len(), |s| s.len())
     }
 }
 
@@ -85,7 +122,15 @@ fn token(id: usize, lines: usize) -> String {
     format!("{CHIP_OPEN}≡ pasted {lines} lines #{id}{CHIP_CLOSE}")
 }
 
-/// Parse a chip token slice (`⟦≡ pasted 120 lines #1⟧`) into display text (`≡ pasted 120 lines`).
+fn parse_token_id(inside: &str) -> Option<usize> {
+    let (label, id_part) = inside.rsplit_once(" #")?;
+    if !label.starts_with("≡ pasted ") || id_part.is_empty() {
+        return None;
+    }
+    id_part.parse::<usize>().ok()
+}
+
+/// Parse a chip token slice (`\u{E000}≡ pasted 120 lines #1\u{E001}`) into display text (`≡ pasted 120 lines`).
 pub fn display_chip(raw_token: &str) -> Option<String> {
     let inner = raw_token
         .strip_prefix(CHIP_OPEN)?
@@ -130,33 +175,98 @@ pub fn backspace_chip(editor: &mut Editor<'static>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{backend::Command, keys, ui::Ui};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    fn twelve_lines() -> String {
+        (1..=12)
+            .map(|i| format!("line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
 
     #[test]
-    fn folds_over_ten_lines_expands_on_submit_and_deletes_atomically() {
+    fn folds_over_ten_lines_expands_single_pass_and_rejects_orphans(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let mut fold = PasteFold::default();
         assert!(fold.try_fold("1\n2\n3\n4\n5\n6\n7\n8\n9\n10").is_none());
 
-        let big = (1..=12)
-            .map(|i| format!("line {i}"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let tok = fold.try_fold(&big).unwrap_or_default();
-        assert!(display_chip(&tok).as_deref() == Some("≡ pasted 12 lines"));
+        let big = twelve_lines();
+        let tok1 = fold.try_fold(&big).ok_or("expected fold")?;
+        assert_eq!(display_chip(&tok1).as_deref(), Some("≡ pasted 12 lines"));
 
-        let draft = format!("why does this fail? {tok} started today");
-        assert!(fold.has_chips(&draft));
-        assert_eq!(
-            fold.expand(&draft),
-            format!("why does this fail? {big} started today")
-        );
-        assert!(fold.preview_lines(&draft).is_some());
+        // P2-2: pasted body containing raw sentinels is stripped so no forged/recursive expansion occurs.
+        let forged_body = format!("{big}\n{tok1}");
+        let tok2 = fold.try_fold(&forged_body).ok_or("expected fold 2")?;
+        let expanded = fold.expand_checked(&tok2)?;
+        assert!(!expanded.contains(CHIP_OPEN) && !expanded.contains(CHIP_CLOSE));
 
+        // Orphaned or truncated sentinel returns Err rather than leaking raw token text.
+        assert!(fold
+            .expand_checked(&format!("broken {CHIP_OPEN}≡ pasted 12 lines"))
+            .is_err());
+        assert!(fold.expand_checked(&token(999, 12)).is_err());
+
+        // Atomic Backspace removal.
         let mut editor = Editor::new(Vec::new());
         editor.insert_str("hi ");
-        editor.insert_str(&tok);
+        editor.insert_str(&tok1);
         assert!(backspace_chip(&mut editor));
         assert_eq!(editor.lines().join("\n"), "hi ");
         fold.prune(&editor.lines().join("\n"));
         assert!(!fold.has_chips(&editor.lines().join("\n")));
+        Ok(())
+    }
+
+    #[test]
+    fn submission_accepted_clears_folded_chip_and_followup_expands_it(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let big = twelve_lines();
+        let mut ui = Ui::new(false);
+        ui.prompt_ready = true;
+        ui.composer.insert_str("why? ");
+        assert!(crate::ui_ops::paste::insert_paste(&big, &mut ui));
+        let sent = ui.outgoing_draft()?;
+        assert_eq!(sent, format!("why? {big}"));
+
+        // P1-1 regression witness: submission_accepted clears the folded chip in the composer.
+        assert!(ui.submission_accepted(&sent));
+        assert_eq!(
+            crate::ui::draft(&ui),
+            "",
+            "composer must be cleared after expanded folded paste is accepted"
+        );
+        assert!(!ui.pastes.has_chips(&crate::ui::draft(&ui)));
+
+        // P1-2 regression witness: Tab follow-up expands the folded paste and clears composer.
+        let ses = grapt_client::wire::session_id("ses_run")?;
+        ui.session_update(Some(ses.clone()), true);
+        ui.followups.observe(Some(ses), None, true, Some(true));
+        ui.composer.insert_str("followup: ");
+        assert!(crate::ui_ops::paste::insert_paste(&big, &mut ui));
+        assert!(crate::ui_ops::followups::key(
+            KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+            &mut ui,
+        ));
+        let queued = ui.followups.latest().ok_or("queued followup")?;
+        assert_eq!(queued.request.text, format!("followup: {big}"));
+        assert_eq!(crate::ui::draft(&ui), "");
+
+        // P1-2 regression witness: session switch preserves live paste entries for surviving draft.
+        assert!(crate::ui_ops::paste::insert_paste(&big, &mut ui));
+        ui.session_update(Some(grapt_client::wire::session_id("ses_other")?), false);
+        assert_eq!(ui.outgoing_draft()?, big);
+
+        // P2-3 regression witness: Ctrl+O in Paused startup runs StartupRead, not paste preview.
+        let (backend, rx, _) = crate::test_support::backend();
+        ui.launch.readiness = crate::launch::Readiness::Paused;
+        keys::handle_key(
+            KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL),
+            &mut ui,
+            &backend,
+        )?;
+        assert!(matches!(rx.try_recv()?, Command::StartupRead));
+        assert!(ui.modal.is_none());
+        Ok(())
     }
 }

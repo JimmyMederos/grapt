@@ -343,7 +343,14 @@ impl TerminalLoop<'_> {
     /// Start a requested editor, or take the terminal back from one that ended.
     fn hand_off_draft(&mut self) {
         if std::mem::take(&mut self.ui.editor_requested) {
-            let draft = keys::draft(&self.ui);
+            let draft = match self.ui.outgoing_draft() {
+                Ok(text) => text,
+                Err(error) => {
+                    self.ui.status = error.into();
+                    self.dirty = true;
+                    return;
+                }
+            };
             // The last frame lands before the terminal is released.
             let started = io::Write::flush(self.terminal.backend_mut())
                 .map_err(crate::external_editor::EditorError::Release)
@@ -385,6 +392,7 @@ impl TerminalLoop<'_> {
                 });
                 self.ui.vim.settle(&mut self.ui.composer);
                 self.ui.recall.edited();
+                self.ui.pastes.prune(&keys::draft(&self.ui));
                 self.ui.status = "Draft updated from the editor".into();
             }
             Err(error) => self.ui.status = error.to_string(),

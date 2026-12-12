@@ -188,25 +188,26 @@ fn paint_hint(
 
 /// Replace `⟦≡ pasted N lines #id⟧` tokens in composer lines with non-pink `code_tint` chips.
 fn style_paste_chips(line: Line<'static>, p: Palette) -> Line<'static> {
-    let has_open = line.spans.iter().any(|s| s.content.contains('⟦'));
+    use crate::paste_fold::{CHIP_CLOSE, CHIP_OPEN};
+    let has_open = line.spans.iter().any(|s| s.content.contains(CHIP_OPEN));
     if !has_open {
         return line;
     }
     let mut out: Vec<Span<'static>> = Vec::with_capacity(line.spans.len() + 4);
     for span in line.spans {
         let text = span.content.as_ref();
-        if !text.contains('⟦') {
+        if !text.contains(CHIP_OPEN) {
             out.push(span);
             continue;
         }
         let mut rest = text;
-        while let Some(open) = rest.find('⟦') {
+        while let Some(open) = rest.find(CHIP_OPEN) {
             if open > 0 {
                 out.push(Span::styled(rest[..open].to_owned(), span.style));
             }
             let after_open = &rest[open..];
-            if let Some(close_rel) = after_open.find('⟧') {
-                let end = close_rel + '⟧'.len_utf8();
+            if let Some(close_rel) = after_open.find(CHIP_CLOSE) {
+                let end = close_rel + CHIP_CLOSE.len_utf8();
                 let raw = &after_open[..end];
                 if let Some(label) = crate::paste_fold::display_chip(raw) {
                     let chip_bg = p.code_tint();
