@@ -147,7 +147,7 @@ impl SeatView {
             .as_ref()
             .filter(|notice| notice.after.as_ref() == transcript.entries.last())
         {
-            let colour = if notice.refused { p.bad } else { p.faint() };
+            let colour = if notice.refused { p.bad } else { p.muted };
             rows.push(Line::styled(notice.text.clone(), p.normal().fg(colour)));
         }
         rows
@@ -187,7 +187,7 @@ impl SeatView {
                     Span::styled(name, p.normal().fg(p.text).add_modifier(Modifier::BOLD)),
                 ])]
             }
-            SeatEntry::System(text) => vec![Line::styled(text.clone(), p.normal().fg(p.faint()))],
+            SeatEntry::System(text) => vec![Line::styled(text.clone(), p.normal().fg(p.muted))],
         }
     }
 
@@ -412,7 +412,7 @@ impl super::Switcher {
             Span::styled(" ".repeat(width.saturating_sub(used + cells(&right))), bg),
         ];
         if width >= used + cells(&right) {
-            spans.push(Span::styled(right, bg.fg(p.faint())));
+            spans.push(Span::styled(right, bg.fg(p.muted)));
         }
         Paragraph::new(Line::from(spans))
             .style(bg)

@@ -216,8 +216,10 @@ impl Switcher {
 
     /// Single-row Agent Strip + top faint rule (2 rows) above the prompt box,
     /// shown only while helpers are active, an unseen failure exists, or viewing a helper.
+    /// The strip's rows; it is secondary, so a short window collapses it
+    /// (`Alt+↓` and the status line still reach every agent).
     pub fn height(&self, agents: &[Agent], seats: &[Seat], viewport: u16) -> u16 {
-        if viewport < 10 {
+        if viewport < crate::composer::SHORT_HEIGHT {
             return 0;
         }
         if seats::live(seats).next().is_some() {
@@ -417,7 +419,7 @@ impl Switcher {
             spans.push(Span::styled(" ".repeat(pad), bg));
         }
         if width >= right_w {
-            spans.push(Span::styled(right, bg.fg(p.faint())));
+            spans.push(Span::styled(right, bg.fg(p.muted)));
         }
         Paragraph::new(Line::from(spans))
             .style(bg)
@@ -530,7 +532,7 @@ impl Switcher {
             }
             let hx = row_area.x.saturating_add((col + pad) as u16);
             self.all_agents_hit = Rect::new(hx, row_area.y, hint_w as u16, 1);
-            spans.push(Span::styled(hint, p.normal().fg(p.faint())));
+            spans.push(Span::styled(hint, p.normal().fg(p.muted)));
         }
         Paragraph::new(Line::from(spans))
             .style(p.normal())
@@ -722,19 +724,14 @@ impl Switcher {
         if !desc.is_empty() && desc_budget > 0 {
             let desc_fit = cut(&desc, desc_budget);
             used += cells(&desc_fit);
-            let desc_style = if is_lead && agent.current {
-                bg.fg(p.muted)
-            } else {
-                bg.fg(p.faint())
-            };
-            spans.push(Span::styled(desc_fit, desc_style));
+            spans.push(Span::styled(desc_fit, bg.fg(p.muted)));
         }
         let pad = width.saturating_sub(used + right_w);
         if pad > 0 {
             spans.push(Span::styled(" ".repeat(pad), bg));
         }
         if !right_fit.is_empty() {
-            spans.push(Span::styled(right_fit, bg.fg(p.faint())));
+            spans.push(Span::styled(right_fit, bg.fg(p.muted)));
         }
         Paragraph::new(Line::from(spans))
             .style(bg)
@@ -793,7 +790,7 @@ fn draw_popup_chrome(
             panel_style.fg(p.text).add_modifier(Modifier::BOLD),
         ),
         Span::styled(" ".repeat(tpad), panel_style),
-        Span::styled(title_right, panel_style.fg(p.faint())),
+        Span::styled(title_right, panel_style.fg(p.muted)),
     ]);
     frame.render_widget(Paragraph::new(title_line).style(panel_style), title_area);
 
@@ -816,7 +813,7 @@ fn draw_popup_chrome(
     let left_fit = cut(&left_hint, hw.saturating_sub(cells(&right_hint) + 1));
     let hpad = hw.saturating_sub(cells(&left_fit) + cells(&right_hint));
     let hint_line = Line::from(vec![
-        Span::styled(left_fit, panel_style.fg(p.faint())),
+        Span::styled(left_fit, panel_style.fg(p.muted)),
         Span::styled(" ".repeat(hpad), panel_style),
         Span::styled(right_hint, panel_style.fg(p.muted)),
     ]);

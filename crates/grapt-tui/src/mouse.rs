@@ -113,6 +113,7 @@ pub fn handle(event: MouseEvent, ui: &mut crate::ui::Ui) -> bool {
                     && !ui.slash.visible()
                 {
                     ui.transcript.click_tool(event.column, event.row);
+                    crate::ui_ops::reply_details::open(ui);
                 }
                 // Resolve against the painted disclosure before changing focus.
                 ui.transcript.clear_tool_focus();

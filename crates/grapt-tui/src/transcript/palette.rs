@@ -9,6 +9,8 @@ pub struct Palette {
     pub background: Color,
     pub panel: Color,
     pub text: Color,
+    /// Readable secondary text: controls, placeholders, hints, line numbers
+    /// and reply footers.
     pub muted: Color,
     pub accent: Color,
     pub good: Color,
@@ -34,7 +36,7 @@ impl Palette {
                 background: Color::Reset,
                 panel: Color::Rgb(0x14, 0x11, 0x16),
                 text: Color::Rgb(0xE8, 0xE3, 0xEA),
-                muted: Color::Rgb(0x8D, 0x85, 0x92),
+                muted: Color::Rgb(0xA3, 0x98, 0xA8),
                 accent: Color::Rgb(0xFF, 0x49, 0xAE),
                 good: Color::Rgb(0x7F, 0xD4, 0x9A),
                 bad: Color::Rgb(0xF0, 0x8A, 0x8A),
@@ -46,7 +48,8 @@ impl Palette {
         Style::default().fg(self.text).bg(self.background)
     }
 
-    /// Faint colour for rules, hints, placeholders, tool dots, and line numbers.
+    /// Faint colour for separators and decoration only: rules, borders,
+    /// rails, `·` separators and status dots. Text a user reads is `muted`.
     pub fn faint(self) -> Color {
         if self.light {
             Color::Rgb(0xB9, 0xB0, 0xBD)

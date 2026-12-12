@@ -853,3 +853,40 @@ fn slash_commands_wait_for_the_lead_and_a_session_switch_closes_the_seat(
     ));
     Ok(())
 }
+
+#[test]
+fn a_short_window_collapses_the_strip_first_and_keeps_the_prompt_and_agent(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut ui = crate::ui::Ui::new(false);
+    ui.agents = agents(2, "running")?;
+    ui.switcher.observe(&ui.agents, tokio::time::Instant::now());
+    ui.directory = Some("/code/app".into());
+    if let Some(lead) = ui.agents.iter_mut().find(|agent| agent.current) {
+        lead.display_name = Some("Prime".into());
+    }
+    // A long draft grows the prompt in a tall window and scrolls in a short one.
+    let draft: Vec<String> = (1..=10).map(|n| format!("draft line {n}")).collect();
+    ui.composer.insert_str(draft.join("\n"));
+    let draw = |ui: &mut crate::ui::Ui, height: u16| {
+        let mut terminal = Terminal::new(TestBackend::new(100, height))?;
+        terminal.draw(|frame| ui.draw(frame))?;
+        Ok::<_, Box<dyn std::error::Error>>(buffer_text(&terminal))
+    };
+    let tall = draw(&mut ui, 30)?;
+    assert!(tall.contains("alt+↓ all agents"), "{tall}");
+    let tall_prompt = ui.composer_area.height;
+
+    for height in [crate::composer::SHORT_HEIGHT - 1, 12, 10] {
+        let short = draw(&mut ui, height)?;
+        assert!(
+            !short.contains("alt+↓ all agents"),
+            "the strip collapses first: {short}"
+        );
+        assert!(ui.composer_area.height < tall_prompt);
+        assert!(ui.composer_area.height >= 3, "the prompt stays: {short}");
+        // The line being typed and the agent being addressed stay visible.
+        assert!(short.contains("draft line 10"), "{short}");
+        assert!(short.contains("Prime"), "{short}");
+    }
+    Ok(())
+}

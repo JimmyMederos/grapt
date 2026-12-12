@@ -255,7 +255,7 @@ impl Pane {
         if !self.snapshot.notice.trim().is_empty() {
             lines.push(Line::styled(
                 grapt_client::cells::cut(&literal(&self.snapshot.notice), width),
-                panel_bg.fg(p.faint()),
+                panel_bg.fg(p.muted),
             ));
         }
         lines.push(Line::default());
@@ -323,7 +323,7 @@ impl Pane {
             spans.push(Span::styled(
                 grapt_client::cells::cut(&desc, rem),
                 p.normal()
-                    .fg(if chosen { p.text } else { p.faint() })
+                    .fg(if chosen { p.text } else { p.muted })
                     .bg(row_bg),
             ));
         }
@@ -415,7 +415,7 @@ impl Pane {
         };
         frame.render_widget(
             Paragraph::new(grapt_client::cells::cut(hint, usize::from(inner.width)))
-                .style(panel_bg.fg(p.faint())),
+                .style(panel_bg.fg(p.muted)),
             Rect {
                 x: inner.x,
                 y: inner.bottom().saturating_sub(1),

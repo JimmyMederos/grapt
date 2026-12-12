@@ -80,7 +80,7 @@ pub(super) fn rows(slice: &Slice, width: u16, p: Palette) -> Vec<Line<'static>> 
     let name_w = cells(&name_fit);
     spans.push(Span::styled(name_fit, p.normal().fg(p.muted)));
     if used + name_w + meta_w <= width {
-        spans.push(Span::styled(meta, p.normal().fg(p.faint())));
+        spans.push(Span::styled(meta, p.normal().fg(p.muted)));
     }
     vec![Line::from(spans)]
 }

@@ -216,7 +216,7 @@ pub fn popup_row(
             },
         ),
         Span::styled(" ".repeat(pad), bg),
-        Span::styled(detail, bg.fg(p.faint())),
+        Span::styled(detail, bg.fg(p.muted)),
         Span::styled(" ".repeat(gap), bg),
         Span::styled(activity, bg.fg(p.muted)),
     ];

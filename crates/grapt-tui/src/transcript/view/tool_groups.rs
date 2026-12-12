@@ -212,10 +212,26 @@ impl Transcript {
         if self.tool_focus == Some(disclosure::Focus::Group(index)) {
             style = style.add_modifier(Modifier::UNDERLINED);
         }
-        let mut rows = vec![Line::styled(
-            fit(&format!("● {}{running} {disclosure}", group.label), width),
-            style,
-        )];
+        let (verb, rest) = tool_row::split_verb(&group.label);
+        let mut verb_style = style
+            .fg(palette.text)
+            .add_modifier(Modifier::BOLD)
+            .remove_modifier(Modifier::DIM);
+        if group.error.is_some() {
+            verb_style = verb_style.add_modifier(Modifier::DIM);
+        }
+        let mut rows = vec![tool_row::ToolRow {
+            dot: Span::styled("● ", style.fg(palette.faint())),
+            verb: Span::styled(verb.to_owned(), verb_style),
+            argument: format!("{rest}{running}"),
+            argument_style: style,
+            shorten: tool_row::Shorten::End,
+            outcome: Vec::new(),
+            fallback: Vec::new(),
+            trailer: Some(Span::styled(disclosure, style)),
+        }
+        .line(width)
+        .style(style)];
         if let Some(error) = &group.error {
             rows.push(Line::styled(
                 fit(&format!("  └ {error}"), width),

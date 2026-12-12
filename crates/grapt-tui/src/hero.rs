@@ -192,7 +192,7 @@ pub fn lines(ui: &Ui, area: Rect, p: Palette) -> Vec<Line<'static>> {
                 let dir_fit = short_dir(dir, max_w.saturating_sub(reserve));
                 return vec![
                     Span::styled(dir_fit, p.normal().fg(p.muted)),
-                    Span::styled(" on ", p.normal().fg(p.faint())),
+                    Span::styled(" on ", p.normal().fg(p.muted)),
                     Span::styled(branch.clone(), p.normal().fg(p.muted)),
                 ];
             }

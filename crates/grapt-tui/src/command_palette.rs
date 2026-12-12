@@ -199,7 +199,7 @@ impl Picker {
                 last_group = Some(row.group);
                 lines.push(Line::from(vec![
                     Span::styled(" ", panel_style),
-                    Span::styled(row.group, panel_style.fg(p.faint())),
+                    Span::styled(row.group, panel_style.fg(p.muted)),
                 ]));
                 if lines.len() >= usize::from(inner.height).saturating_sub(1) {
                     break;
@@ -231,7 +231,7 @@ fn palette_header(query: &str, w: usize, p: Palette) -> Vec<Line<'static>> {
         Span::styled(" ", panel),
         Span::styled("Palette", panel.fg(p.text).add_modifier(Modifier::BOLD)),
         Span::styled(" ".repeat(pad), panel),
-        Span::styled(right, panel.fg(p.faint())),
+        Span::styled(right, panel.fg(p.muted)),
     ]);
     let q = literal(query);
     let search = Line::from(vec![
@@ -274,7 +274,7 @@ fn palette_row(
         &title_clean,
         query_lower,
         if row.disabled.is_some() {
-            bg.fg(p.faint())
+            bg.fg(p.muted)
         } else if selected {
             bg.fg(p.text).add_modifier(Modifier::BOLD)
         } else {
@@ -293,14 +293,14 @@ fn palette_row(
         used += gap;
         let det_fit = cut(&detail_clean, w.saturating_sub(used + sc_w + 1));
         used += cells(&det_fit);
-        spans.push(Span::styled(det_fit, bg.fg(p.faint())));
+        spans.push(Span::styled(det_fit, bg.fg(p.muted)));
     }
     let pad = w.saturating_sub(used + sc_w);
     if pad > 0 {
         spans.push(Span::styled(" ".repeat(pad), bg));
     }
     if !shortcut.is_empty() {
-        spans.push(Span::styled(shortcut, bg.fg(p.faint())));
+        spans.push(Span::styled(shortcut, bg.fg(p.muted)));
     }
     Line::from(spans)
 }

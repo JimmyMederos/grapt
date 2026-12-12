@@ -7,6 +7,7 @@ pub mod launch;
 pub mod paste;
 pub mod projects;
 pub mod quit;
+pub mod reply_details;
 pub mod sending;
 pub mod sessions;
 pub mod settings;

@@ -11,7 +11,8 @@ impl Transcript {
             .footer
             .as_deref()
             .map_or_else(Vec::new, |footer| {
-                crate::transcript::turn_footer::reply(footer, width, palette)
+                let focused = self.tool_focus == Some(disclosure::Focus::Cached(index));
+                crate::transcript::turn_footer::painted(footer, width, palette, focused).0
             });
         let epochs = vec![self.paint_epoch; rows.len()];
         self.cells[index].height = Some((width, rows.len()));

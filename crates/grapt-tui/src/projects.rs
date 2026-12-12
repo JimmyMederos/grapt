@@ -205,7 +205,7 @@ fn project_item(
             ));
         }
         Some(_) => {}
-        None => badges.push(Span::styled("  status unknown", p.normal().fg(p.faint()))),
+        None => badges.push(Span::styled("  status unknown", p.normal().fg(p.muted))),
     }
     if row.owner_unread.is_some_and(|unread| unread > 0) {
         badges.push(Span::styled("  unread", p.normal().fg(p.accent)));

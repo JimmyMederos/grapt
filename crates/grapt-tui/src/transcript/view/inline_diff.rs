@@ -316,7 +316,7 @@ impl Diff {
                 };
                 rows.push(Line::styled(
                     tool_groups::fit(&text, width),
-                    palette.normal().fg(palette.faint()),
+                    palette.normal().fg(palette.muted),
                 ));
             }
             if i + 1 < self.files.len() {
@@ -340,7 +340,6 @@ fn format_diff_header(
     palette: Palette,
     focused: bool,
 ) -> Line<'static> {
-    let limit = usize::from(width);
     let mut dot_style = palette.normal().fg(if parsed.failed {
         palette.bad
     } else {
@@ -356,57 +355,41 @@ fn format_diff_header(
         verb_style = verb_style.add_modifier(Modifier::UNDERLINED);
         path_style = path_style.add_modifier(Modifier::UNDERLINED);
     }
-    let mut tail_spans: Vec<(String, ratatui::style::Style)> = Vec::new();
+    let mut outcome = Vec::new();
     if parsed.failed {
-        tail_spans.push(("  not applied".into(), palette.normal().fg(palette.bad)));
+        outcome.push(Span::styled(
+            "not applied",
+            palette.normal().fg(palette.bad),
+        ));
     } else {
         if let Some(added) = parsed.added {
-            tail_spans.push((format!("  +{added}"), palette.normal().fg(palette.good)));
+            outcome.push(Span::styled(
+                format!("+{added}"),
+                palette.normal().fg(palette.good),
+            ));
         }
         if let Some(removed) = parsed
             .removed
             .filter(|r| *r != "0" || parsed.verb == "Edit")
         {
-            let prefix = if tail_spans.is_empty() {
-                "  −"
-            } else {
-                " −"
-            };
-            tail_spans.push((
+            let prefix = if outcome.is_empty() { "−" } else { " −" };
+            outcome.push(Span::styled(
                 format!("{prefix}{removed}"),
                 palette.normal().fg(palette.bad),
             ));
         }
     }
-    let tail_w: usize = tail_spans.iter().map(|(t, _)| t.width()).sum();
-    let head_w = 2 + parsed.verb.width() + 1;
-    let path_budget = limit.saturating_sub(head_w + tail_w);
-    let mut spans = vec![
-        Span::styled("● ", dot_style),
-        Span::styled(parsed.verb.to_owned(), verb_style),
-    ];
-    if path_budget > 0 && !parsed.path.is_empty() {
-        spans.push(Span::styled(" ", path_style));
-        let path_fit = shorten_path_left(parsed.path, path_budget);
-        spans.push(Span::styled(path_fit, path_style));
+    tool_row::ToolRow {
+        dot: Span::styled("● ", dot_style),
+        verb: Span::styled(parsed.verb.to_owned(), verb_style),
+        argument: parsed.path.to_owned(),
+        argument_style: path_style,
+        shorten: tool_row::Shorten::Start,
+        outcome,
+        fallback: Vec::new(),
+        trailer: None,
     }
-    let used: usize = spans.iter().map(|s| s.content.width()).sum();
-    if used + tail_w <= limit {
-        for (text, style) in tail_spans {
-            spans.push(Span::styled(text, style));
-        }
-    }
-    Line::from(spans)
-}
-
-fn shorten_path_left(path: &str, max_width: usize) -> String {
-    if path.width() <= max_width {
-        return path.to_owned();
-    }
-    if max_width <= 1 {
-        return tool_groups::fit(path, max_width as u16);
-    }
-    format!("…{}", grapt_client::cells::tail(path, max_width - 1))
+    .line(width)
 }
 
 /// Split `{old} {new} {sign}{code}` into `(numbers_prefix, sign, code)`.
@@ -450,7 +433,7 @@ fn diff_line(
     let (background, default_fg) = match mark {
         Mark::Insert => (palette.diff_add_bg(), palette.text),
         Mark::Delete => (palette.diff_del_bg(), palette.text),
-        Mark::Gap | Mark::Plain => (palette.background, palette.faint()),
+        Mark::Gap | Mark::Plain => (palette.background, palette.muted),
         _ => (palette.background, palette.muted),
     };
     let rail = if total >= 4 { "  │ " } else { "" };
@@ -470,7 +453,7 @@ fn diff_line(
         used += cut.width();
         spans.push(Span::styled(
             cut,
-            palette.normal().fg(palette.faint()).bg(background),
+            palette.normal().fg(palette.muted).bg(background),
         ));
     }
     if let Some(sign_ch) = sign {

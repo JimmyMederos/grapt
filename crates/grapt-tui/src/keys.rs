@@ -529,6 +529,7 @@ fn composer_overlay_key(
         && !ui.slash.visible()
         && ui.transcript.tool_key(key)
     {
+        crate::ui_ops::reply_details::open(ui);
         return Some(Ok(false));
     }
     if ui.mentions_enabled() {

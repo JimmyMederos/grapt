@@ -948,7 +948,7 @@ impl Markdown {
         if !language.is_empty() {
             code_rows.push(Line::styled(
                 language.to_owned(),
-                palette.normal().fg(palette.faint()).bg(palette.panel),
+                palette.normal().fg(palette.muted).bg(palette.panel),
             ));
         }
         if !highlight || source.is_empty() {

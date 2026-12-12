@@ -126,7 +126,7 @@ fn title_line(w: usize, p: Palette) -> Line<'static> {
         Span::styled(" ", panel),
         Span::styled("Shortcuts", panel.fg(p.text).add_modifier(Modifier::BOLD)),
         Span::styled(" ".repeat(pad), panel),
-        Span::styled(right, panel.fg(p.faint())),
+        Span::styled(right, panel.fg(p.muted)),
     ])
 }
 

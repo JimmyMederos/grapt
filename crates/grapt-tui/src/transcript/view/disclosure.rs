@@ -12,6 +12,8 @@ pub enum Focus {
     Compaction(usize),
     Mail(usize),
     Diff(usize, usize),
+    /// A reply footer's cached share, which opens that reply's details.
+    Cached(usize),
 }
 impl Focus {
     pub(super) fn cell(self) -> usize {
@@ -20,7 +22,8 @@ impl Focus {
             | Self::Tool(index)
             | Self::Compaction(index)
             | Self::Mail(index)
-            | Self::Diff(index, _) => index,
+            | Self::Diff(index, _)
+            | Self::Cached(index) => index,
         }
     }
 }
@@ -40,7 +43,22 @@ impl Transcript {
             .then_some(area)
     }
 
+    /// The columns of a painted footer row's cached share, from its left.
+    fn cached_columns(&self, row: PaintedRow, width: u16) -> Option<std::ops::Range<u16>> {
+        let cell = self.cells.get(row.cell)?;
+        if cell.slice.kind != SliceKind::AssistantFooter {
+            return None;
+        }
+        let footer = cell.slice.footer.as_deref()?;
+        let (_, at) =
+            crate::transcript::turn_footer::painted(footer, width, Palette::new(false), false);
+        at.filter(|at| at.row == row.row).map(|at| at.columns)
+    }
+
     fn summary_row(&self, row: PaintedRow, width: u16) -> Option<Focus> {
+        if self.cached_columns(row, width).is_some() {
+            return Some(Focus::Cached(row.cell));
+        }
         let cell = self.cells.get(row.cell)?;
         if mail::envelope(&cell.slice).is_some() {
             return (row.row == 0).then_some(Focus::Mail(row.cell));
@@ -77,6 +95,14 @@ impl Transcript {
         let Some(target) = self.summary_row(painted, area.width) else {
             return false;
         };
+        // A footer row opens details only from its cached share itself.
+        if matches!(target, Focus::Cached(_))
+            && !self
+                .cached_columns(painted, area.width)
+                .is_some_and(|columns| columns.contains(&(column - area.x)))
+        {
+            return false;
+        }
         self.clear_tool_focus();
         self.toggle_disclosure(target);
         true
@@ -124,7 +150,18 @@ impl Transcript {
                 self.toggle_tool(index)
             }
             Focus::Diff(index, file) => self.toggle_diff(index, file),
+            Focus::Cached(index) => {
+                self.opened_reply = self
+                    .cells
+                    .get(index)
+                    .and_then(|cell| cell.slice.footer.clone());
+            }
         }
+    }
+
+    /// The reply whose cached share was just chosen, once.
+    pub fn take_opened_reply(&mut self) -> Option<Box<grapt_client::wire::AssistantFooter>> {
+        self.opened_reply.take()
     }
 
     fn focus_tool(&mut self, index: Option<Focus>) {

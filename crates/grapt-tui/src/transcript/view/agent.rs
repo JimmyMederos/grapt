@@ -140,10 +140,10 @@ pub(super) fn rows(slice: &Slice, width: u16, p: Palette) -> Vec<Line<'static>> 
     }
     let helper = parse_helper(slice);
     let (dot_color, status_text, status_color) = match slice.tool_phase {
-        Some(ToolPhase::Streaming | ToolPhase::Running) => (p.accent, "working", p.faint()),
-        Some(ToolPhase::Completed) => (p.good, "done", p.faint()),
+        Some(ToolPhase::Streaming | ToolPhase::Running) => (p.accent, "working", p.muted),
+        Some(ToolPhase::Completed) => (p.good, "done", p.muted),
         Some(ToolPhase::Error) => (p.bad, "failed", p.bad),
-        None => (p.faint(), "idle", p.faint()),
+        None => (p.faint(), "idle", p.muted),
     };
     let elapsed = slice
         .tool_summary
@@ -179,7 +179,7 @@ pub(super) fn rows(slice: &Slice, width: u16, p: Palette) -> Vec<Line<'static>> 
         spans.push(Span::styled(status_text, p.normal().fg(status_color)));
         if let Some(time) = tail.strip_prefix(&format!("  {status_text}")) {
             if !time.is_empty() {
-                spans.push(Span::styled(time.to_owned(), p.normal().fg(p.faint())));
+                spans.push(Span::styled(time.to_owned(), p.normal().fg(p.muted)));
             }
         }
     }
