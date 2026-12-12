@@ -1202,3 +1202,32 @@ fn mid_session_project_memory_error_emits_no_notice_once_recorded(
     );
     Ok(())
 }
+
+#[test]
+fn base_instructions_cover_grapt_and_stateengine_within_budget_and_preserve_legacy_reading() {
+    assert!(BASE.starts_with("You are Grapt"));
+    // Keep the base prompt in the ~1.5k-2.5k token sweet spot (chars/4 estimate).
+    assert!(
+        (4_000..=10_000).contains(&BASE.len()),
+        "unexpected BASE byte length: {}",
+        BASE.len()
+    );
+    for section in [
+        "Grapt interface and native surfaces:",
+        "update_plan",
+        "spawn_agent",
+        "StateEngine coordination:",
+        "Sandbox, permissions, and safety:",
+    ] {
+        assert!(BASE.contains(section), "missing section {section}");
+    }
+    let legacy = builtin_epoch::legacy_base();
+    assert!(
+        legacy.contains("read_lines reads source with line numbers."),
+        "legacy_base must still rewrite the reading sentence"
+    );
+    assert!(
+        !legacy.contains("read reads files with line numbers."),
+        "legacy_base must replace the current reading sentence"
+    );
+}
