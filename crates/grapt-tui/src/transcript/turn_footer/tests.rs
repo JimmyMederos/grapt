@@ -191,16 +191,33 @@ fn unknowns_are_not_zero_and_zero_input_has_no_cache_percentage(
     info.output = Some(0);
     info.cache_read = Some(0);
     info.estimated_usd = Some(0.0);
-    let text = grapt_client::view::assistant_footer::text(&info);
-    assert!(text.contains("input 0 · output 0 · cache — · API est. $0.000000"));
+    let text = details(&info).join("\n");
+    assert!(text.contains("Input        0 tokens"), "{text}");
+    assert!(text.contains("Output       0 tokens"), "{text}");
+    assert!(
+        text.contains("Cache reads  no input tokens, so no cache share"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Cost         $0.000000 USD estimated"),
+        "{text}"
+    );
     info.input = None;
     info.output = None;
     info.cache_read = None;
     info.estimated_usd = None;
-    assert!(grapt_client::view::assistant_footer::text(&info)
-        .ends_with("input — · output — · cache — · API est. —"));
+    let text = details(&info).join("\n");
+    assert!(text.contains("Input        not reported"), "{text}");
+    assert!(text.contains("Output       not reported"), "{text}");
+    assert!(
+        text.contains("Cache reads  not reported for this reply"),
+        "{text}"
+    );
+    assert!(text.contains("Cost         unavailable"), "{text}");
     info.estimated_usd = Some(0.0000001);
-    assert!(grapt_client::view::assistant_footer::text(&info).ends_with("API est. <$0.000001"));
+    assert!(details(&info)
+        .join("\n")
+        .contains("<$0.000001 USD estimated"));
     let missing = fold(vec![wire::assistant_message(
         "msg_000000000002",
         &[],
@@ -239,9 +256,10 @@ fn switching_history_preserves_each_reply_model_and_usage() -> Result<(), Box<dy
         .filter_map(|s| s.footer.as_deref())
         .collect();
     assert_eq!(footers.len(), 2);
-    assert!(grapt_client::view::assistant_footer::text(footers[0]).starts_with("p1/m1 ·"));
-    assert!(grapt_client::view::assistant_footer::text(footers[1])
-        .starts_with("different-provider/different-model ·"));
+    assert!(details(footers[0]).contains(&"Model        p1/m1".to_owned()));
+    assert!(
+        details(footers[1]).contains(&"Model        different-provider/different-model".to_owned())
+    );
     assert_eq!(footers[1].completed_ms, None);
     assert_ne!(footers[0].message, footers[1].message);
     Ok(())
@@ -311,8 +329,13 @@ fn unpaired_cache_reads_never_borrow_the_legacy_input_denominator(
             serde_json::from_value(value)?,
         ));
         let view = fold(vec![message])?;
-        let text = grapt_client::view::assistant_footer::text(footer(&view)?);
-        assert!(text.contains("input 100 · output 2 · cache —"), "{text}");
+        let text = details(footer(&view)?).join("\n");
+        assert!(text.contains("Input        100 tokens"), "{text}");
+        assert!(text.contains("Output       2 tokens"), "{text}");
+        assert!(
+            text.contains("Cache reads  not reported for this reply"),
+            "{text}"
+        );
     }
     Ok(())
 }
@@ -603,13 +626,24 @@ fn a_measured_zero_no_input_and_unreported_usage_never_read_alike(
     assert!(!shown(&empty).contains("cached"), "{}", shown(&empty));
     assert!(detail(&empty).contains("no input tokens, so no cache share"));
 
-    for (input, read) in [(None, None), (Some(100), None), (Some(10), Some(11))] {
+    for (input, read) in [(None, None), (Some(100), None), (None, Some(5))] {
         let mut missing = base.clone();
         (missing.input, missing.cache_read) = (input, read);
         assert_eq!(CacheShare::of(&missing), CacheShare::Unreported);
         assert!(!shown(&missing).contains("cached"), "{}", shown(&missing));
         assert!(!shown(&missing).contains("0%"));
         assert!(detail(&missing).contains("Cache reads  not reported for this reply"));
+    }
+    // More read than input is the provider's inconsistency, never a share.
+    for (input, read) in [(Some(10), Some(11)), (Some(0), Some(3))] {
+        let mut odd = base.clone();
+        (odd.input, odd.cache_read) = (input, read);
+        assert!(matches!(
+            CacheShare::of(&odd),
+            CacheShare::Inconsistent { .. }
+        ));
+        assert!(!shown(&odd).contains("cached"), "{}", shown(&odd));
+        assert!(detail(&odd).contains("provider reported more cached than total input"));
     }
     let mut unknown = base.clone();
     (unknown.input, unknown.output) = (None, None);
@@ -704,6 +738,13 @@ fn an_older_replys_cached_share_opens_that_replys_own_details(
             ui.modal.is_some(),
             "the share did not open details at {width}x{height}"
         );
+        // F4's Cache tab opens on that reply's own request.
+        assert!(matches!(
+            &ui.modal,
+            Some(crate::ui::ActiveModal::Usage(pane))
+                if pane.tab == crate::usage::Tab::Cache
+                    && pane.reply.as_ref().map(|id| id.spelled()) == Some("msg_000000000002")
+        ));
         let pane = screen(&mut ui, width, height)?.join("\n");
         assert!(pane.contains("model-then"), "{pane}");
         assert!(pane.contains("980 of 1000 input tokens"), "{pane}");

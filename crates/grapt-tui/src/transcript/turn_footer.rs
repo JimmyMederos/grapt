@@ -38,17 +38,27 @@ pub(crate) fn completion(footer: &AssistantFooter, palette: Palette) -> Option<S
 /// reported are three different facts; only the first is `0%`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CacheShare {
-    Measured { read: u64, input: u64 },
+    Measured {
+        read: u64,
+        input: u64,
+    },
     NoInput,
     Unreported,
+    /// The provider reported more cache reads than the input they were part
+    /// of: no share can be drawn from that.
+    Inconsistent {
+        read: u64,
+        input: u64,
+    },
 }
 
 impl CacheShare {
     pub(crate) fn of(footer: &AssistantFooter) -> Self {
         match (footer.input, footer.cache_read) {
+            (Some(input), Some(read)) if read > input => Self::Inconsistent { read, input },
             (Some(0), _) => Self::NoInput,
-            (Some(input), Some(read)) if read <= input => Self::Measured { read, input },
-            (Some(_) | None, _) => Self::Unreported,
+            (Some(input), Some(read)) => Self::Measured { read, input },
+            (None, _) | (Some(_), None) => Self::Unreported,
         }
     }
 
@@ -195,6 +205,9 @@ pub(crate) fn details(footer: &AssistantFooter) -> Vec<String> {
         ),
         CacheShare::NoInput => "no input tokens, so no cache share".into(),
         CacheShare::Unreported => "not reported for this reply".into(),
+        CacheShare::Inconsistent { read, input } => format!(
+            "provider reported more cached than total input ({read} cached of {input} input)"
+        ),
     };
     let cost = footer
         .estimated_usd

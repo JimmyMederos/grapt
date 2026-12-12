@@ -224,6 +224,27 @@ impl Transcript {
             .map(|cell| (cell.slice.text.as_str(), cell.slice.truncated_bytes == 0))
     }
 
+    /// Every loaded reply's footer, oldest first, each marked when a finished
+    /// compaction came between it and the reply before.
+    pub fn replies(&self) -> Vec<(bool, &grapt_client::wire::AssistantFooter)> {
+        let mut compacted = false;
+        let mut replies = Vec::new();
+        for cell in &self.cells {
+            if cell
+                .slice
+                .compaction
+                .as_ref()
+                .is_some_and(|c| c.phase == grapt_client::wire::CompactionPhase::Completed)
+            {
+                compacted = true;
+            }
+            if let Some(footer) = cell.slice.footer.as_deref() {
+                replies.push((std::mem::take(&mut compacted), footer));
+            }
+        }
+        replies
+    }
+
     pub fn set_wake(&self, wake: std::sync::mpsc::SyncSender<()>) {
         self.renderer.set_wake(wake);
     }

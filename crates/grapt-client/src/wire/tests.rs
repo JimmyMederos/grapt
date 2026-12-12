@@ -335,6 +335,7 @@ fn a_message_page_round_trips_through_the_real_codec() -> Result<(), Box<dyn std
                 cache_read: None,
                 estimated_usd: None,
                 usage_warning: None,
+                request_change: None,
             })),
             error: None,
         }

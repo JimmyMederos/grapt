@@ -270,10 +270,18 @@ fn modal_key(
         }
         return Ok(Some(false));
     }
-    if let Some(crate::ui::ActiveModal::Usage(pane)) = &mut ui.modal {
-        if pane.key(key.code) {
-            ui.modal = None;
+    if let Some(crate::ui::ActiveModal::Usage(mut pane)) = ui
+        .modal
+        .take_if(|modal| matches!(modal, crate::ui::ActiveModal::Usage(_)))
+    {
+        match pane.key(key) {
+            crate::usage::Outcome::Close => return Ok(Some(false)),
+            crate::usage::Outcome::Kept => {}
+            crate::usage::Outcome::Config(key) => {
+                crate::ui_ops::settings::edit(key, &mut pane.config, ui);
+            }
         }
+        ui.modal = Some(crate::ui::ActiveModal::Usage(pane));
         return Ok(Some(false));
     }
     if let Some(crate::ui::ActiveModal::Command { pane, .. }) = &mut ui.modal {

@@ -80,6 +80,9 @@ pub struct Ui {
     pub failed_execution: Option<grapt_client::wire::ExecutionWireId>,
     failed_draft: crate::failed_draft::FailedDraft,
     pub usage: grapt_client::view::status::Snapshot,
+    /// Usage recorded across sessions, by day and model, once a source for
+    /// it is connected; F4 shows that none is rather than guessing.
+    pub usage_history: Option<crate::usage::report::UsageHistory>,
     deferred_safety: Option<(String, Vec<String>)>,
     /// Safety details waiting for the screen to free up, oldest first.
     deferred_receipts: VecDeque<DeferredReceipt>,
@@ -240,6 +243,7 @@ impl Ui {
             failed_execution: None,
             failed_draft: crate::recovery::FailedDraft::default(),
             usage: grapt_client::view::status::Snapshot::default(),
+            usage_history: None,
             deferred_safety: None,
             deferred_receipts: VecDeque::new(),
             receipt_seq: 0,
@@ -1236,9 +1240,13 @@ impl Ui {
             picker.draw(frame, center(area, 80, 65), values, p);
         } else if let Some(ActiveModal::Grants(pane)) = &mut self.modal {
             pane.draw(frame, center(area, 94, 90), p);
-        } else if let Some(ActiveModal::Usage(pane)) = &mut self.modal {
-            let policy = self.policy.as_deref();
-            pane.draw(frame, center(area, 94, 90), &self.usage, policy, p);
+        } else if matches!(self.modal, Some(ActiveModal::Usage(_))) {
+            // The pane reads the whole interface, so it is drawn out of place.
+            if let Some(ActiveModal::Usage(mut pane)) = self.modal.take() {
+                let context = crate::usage::Context::of(self);
+                pane.draw(frame, center(area, 94, 90), &context, p);
+                self.modal = Some(ActiveModal::Usage(pane));
+            }
         } else if let Some(ActiveModal::Command { pane, .. }) = &mut self.modal {
             pane.draw(frame, center(area, 94, 90), p);
         } else if let Some(ActiveModal::Agents(picker)) = &mut self.modal {

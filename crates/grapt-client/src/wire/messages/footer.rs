@@ -23,6 +23,9 @@ pub struct AssistantFooter {
     pub cache_read: Option<u64>,
     pub estimated_usd: Option<f64>,
     pub usage_warning: Option<grapt_types::failure_diagnostic::UsageDiagnostic>,
+    /// How this request's body compared with the previous one, as Grapt
+    /// observed it locally. Separate from what the provider read from cache.
+    pub request_change: Option<crate::cache::RequestChange>,
 }
 
 pub(super) fn decode(
@@ -54,6 +57,7 @@ pub(super) fn decode(
         cache_read: cache.read.filter(|_| cache.input.is_some()),
         estimated_usd: cache.estimated_usd,
         usage_warning: cache.usage_warning,
+        request_change: cache.request_change,
     }
 }
 

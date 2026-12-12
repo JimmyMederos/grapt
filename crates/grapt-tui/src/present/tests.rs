@@ -75,10 +75,17 @@ fn usage_updates_stay_in_details_and_open_details_disable_input_shortcut(
         &before,
         "routine usage must stay in the details view"
     );
-    ui.modal = Some(crate::ui::ActiveModal::Usage(crate::usage::Pane::default()));
+    let mut pane = crate::usage::Pane::default();
+    // The live usage rows follow the session rows: End reaches them.
+    let _ = pane.key(crossterm::event::KeyEvent::new(
+        crossterm::event::KeyCode::End,
+        crossterm::event::KeyModifiers::NONE,
+    ));
+    ui.modal = Some(crate::ui::ActiveModal::Usage(pane));
     terminal.draw(|f| presenter.render(&mut ui, f, true))?;
     let text = crate::test_support::screen(&terminal);
-    assert!(text.contains("Usage · live session"));
+    // F4 opens on its Status tab, whose details carry the live usage rows.
+    assert!(text.contains("Status") && text.contains("Config"), "{text}");
     assert!(text.contains("Cache:"));
     let before = terminal.backend().buffer().clone();
     ui.usage = grapt_client::view::status::Snapshot::default();
@@ -329,7 +336,7 @@ fn the_modal_painted_is_the_one_keys_reach_and_closing_it_leaves_no_ghost(
     // One modal paints alone; Esc closes it and leaves no ghost of it.
     let rows: [(crate::ui::ActiveModal, &str); 3] = [
         (grants(), "GRANTS"),
-        (usage(), "live session"),
+        (usage(), "Stats   Config"),
         (
             crate::test_support::command(vec!["COMMAND PANE".into()]),
             "COMMAND PANE",

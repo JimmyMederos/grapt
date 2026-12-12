@@ -1,6 +1,5 @@
 //! Shared presentation helpers for protocol-backed terminal clients.
 
-pub mod assistant_footer;
 mod queued_input;
 pub use queued_input::lines as queued_input_lines;
 
