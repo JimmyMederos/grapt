@@ -91,6 +91,10 @@ impl TerminalLoop<'_> {
         self.dirty |= self
             .ui
             .session_update(update.selected.clone(), update.activity.running);
+        // A seat view belongs to the local session it was opened over.
+        let viewing = self.ui.seat_view.is_some();
+        crate::subagents::seat_view::follow_session(&mut self.ui, self.backend);
+        self.dirty |= viewing != self.ui.seat_view.is_some();
         self.ui.live_execution = update.activity.execution.clone();
         self.dirty |= self.ui.queued != update.queued;
         self.ui.queued = std::mem::take(&mut update.queued);

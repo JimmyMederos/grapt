@@ -636,8 +636,13 @@ fn edit_or_navigate(
             ui.navigation.jump(movement);
             history_request(ui, backend, movement);
         }
-        KeyCode::PageUp => ui.navigation.scroll(20),
-        KeyCode::PageDown => ui.navigation.scroll(-20),
+        KeyCode::PageUp | KeyCode::PageDown => {
+            let rows = if key.code == KeyCode::PageUp { 20 } else { -20 };
+            match &mut ui.seat_view {
+                Some(view) => view.scroll(rows),
+                None => ui.navigation.scroll(rows),
+            }
+        }
         KeyCode::Esc if ui.views.loading() => {}
         // Precedence: `Transcript::tool_key` (in `composer_overlay_key`) claims
         // `BackTab` first whenever any focusable tool summary or diff is painted
@@ -722,6 +727,9 @@ fn send_or_run_draft(ui: &mut Ui, backend: &Backend) -> Result<bool, SendError> 
             return Ok(false);
         }
     };
+    if crate::subagents::seat_view::refuse_command(ui, &text) {
+        return Ok(false);
+    }
     if let Some(action) = crate::actions::slash(&text) {
         if let Some(reason) = ui.action_unavailable(action) {
             ui.status = reason.into();
@@ -762,7 +770,14 @@ fn send_or_run_draft(ui: &mut Ui, backend: &Backend) -> Result<bool, SendError> 
         ui.status = "Usage: /attach <image path>".into();
         return Ok(false);
     }
-    if !ui.launch.readiness.can_submit() {
+    if ui.seat_view.is_some() {
+        // A viewed seat takes the message; the local session is untouched.
+        if ui.images.len() > 0 {
+            ui.status = "Images cannot be sent to a StateEngine seat; draft kept".into();
+        } else {
+            crate::subagents::seat_view::submit(ui, backend, &text);
+        }
+    } else if !ui.launch.readiness.can_submit() {
         ui.status = if ui.launch.readiness == crate::launch::Readiness::Paused {
             "Startup paused. Ctrl+O retry reads; draft kept".into()
         } else if ui.launch.readiness == crate::launch::Readiness::Unresolved {

@@ -6,7 +6,11 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 /// The one action path for keys and mouse clicks.
 pub fn perform(ui: &mut Ui, backend: &Backend, action: Action) {
     let result = match action {
-        Action::View(id) => crate::ui_ops::views::select_view(ui, backend, id),
+        Action::View(id) => {
+            // Choosing a local agent leaves a viewed seat for it.
+            crate::subagents::seat_view::close(ui, backend);
+            crate::ui_ops::views::select_view(ui, backend, id)
+        }
         Action::Interrupt(id) => send(backend, Command::InterruptSession(id)),
     };
     if let Err(error) = result {
@@ -91,6 +95,12 @@ pub fn key(key: KeyEvent, ui: &mut Ui, backend: &Backend) -> bool {
     }
 
     if key.code == KeyCode::Esc
+        && crate::ui::draft(ui).is_empty()
+        && crate::subagents::seat_view::close(ui, backend)
+    {
+        return true;
+    }
+    if key.code == KeyCode::Esc
         && all
             .iter()
             .any(|agent| agent.current && agent.row.parent.is_some())
@@ -123,13 +133,7 @@ fn seat_key(
         KeyCode::Down if plain => ui
             .switcher
             .focus_row(family_len, (index + 1).min(rows.saturating_sub(1))),
-        KeyCode::Enter => {
-            ui.switcher.disarm();
-            ui.status = format!(
-                "{} is a {} seat; its conversation view is not available here yet. Run se status for details",
-                seat.name, seat.provider
-            );
-        }
+        KeyCode::Enter => crate::subagents::seat_view::open(ui, backend, seat),
         KeyCode::Char('x') if plain => stop_seat(ui, backend, seat),
         KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
             stop_seat(ui, backend, seat)

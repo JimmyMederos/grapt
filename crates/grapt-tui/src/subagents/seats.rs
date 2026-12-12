@@ -70,6 +70,18 @@ impl super::Switcher {
         }
     }
 
+    /// Append the strip's seats after column `col`, the viewed one current.
+    pub fn strip_seats(
+        &self,
+        spans: &mut Vec<Span<'static>>,
+        col: usize,
+        budget: usize,
+        seats: &[Seat],
+        p: Palette,
+    ) -> usize {
+        strip_items(spans, col, budget, seats, self.viewing_seat.as_deref(), p)
+    }
+
     pub fn armed(&self) -> Option<&ArmedStop> {
         self.armed.as_ref()
     }
@@ -113,22 +125,35 @@ pub fn strip_items(
     mut col: usize,
     budget: usize,
     seats: &[Seat],
+    current: Option<&str>,
     p: Palette,
 ) -> usize {
-    for seat in live(seats) {
+    let shown = seats
+        .iter()
+        .filter(|seat| seat.activity.live() || current == Some(seat.id.as_str()));
+    for seat in shown {
         let name = name(seat);
-        let (glyph, glyph_color) = glyph(seat.activity, p);
         let sep_w = if col > 1 { 3 } else { 0 };
         let item_w = cells(&name) + 2;
         if col + sep_w + item_w > budget {
             break;
         }
         spans.push(Span::styled(" ".repeat(sep_w), p.normal()));
-        spans.push(Span::styled(name, p.normal().fg(p.slate())));
-        spans.push(Span::styled(
-            format!(" {glyph}"),
-            p.normal().fg(glyph_color),
-        ));
+        if current == Some(seat.id.as_str()) {
+            // The viewed seat reads as current: pink marker, bold name.
+            spans.push(Span::styled("› ", p.normal().fg(p.accent)));
+            spans.push(Span::styled(
+                name,
+                p.normal().fg(p.text).add_modifier(Modifier::BOLD),
+            ));
+        } else {
+            let (glyph, glyph_color) = glyph(seat.activity, p);
+            spans.push(Span::styled(name, p.normal().fg(p.slate())));
+            spans.push(Span::styled(
+                format!(" {glyph}"),
+                p.normal().fg(glyph_color),
+            ));
+        }
         col += sep_w + item_w;
     }
     col

@@ -173,7 +173,10 @@ pub fn handle(event: MouseEvent, ui: &mut crate::ui::Ui) -> bool {
         return true;
     }
     ui.launch.cancel();
-    ui.navigation.scroll(rows);
+    match &mut ui.seat_view {
+        Some(view) => view.scroll(rows),
+        None => ui.navigation.scroll(rows),
+    }
     true
 }
 

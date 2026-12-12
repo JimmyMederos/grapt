@@ -5,12 +5,15 @@
 //! or protocol loop, through the shared host Grapt starts. A host that is
 //! disabled, absent or failing leaves an empty, unavailable snapshot.
 use std::{
+    collections::VecDeque,
     path::{Path, PathBuf},
     sync::{mpsc::SyncSender, Arc, Condvar, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
 
+mod history;
 mod parse;
+pub(crate) use history::{Role, SeatEntry, ToolOutcome};
 pub(crate) use parse::{ProjectRow, Seat, SeatActivity};
 
 /// How long one `se` status read may take.
@@ -21,6 +24,17 @@ const STOP_ALLOWANCE: Duration = Duration::from_secs(15);
 const OWN_SEAT_VARIABLE: &str = "STATEENGINE_AGENT_ID";
 /// How often a known workspace's seats are refreshed while the bridge idles.
 const REFRESH_EVERY: Duration = Duration::from_secs(10);
+/// How often a seat being viewed is re-read.
+const VIEW_EVERY: Duration = Duration::from_secs(3);
+/// How long `se msg send` may take.
+const SEND_ALLOWANCE: Duration = Duration::from_secs(15);
+/// How many recent history events a seat view reads.
+const HISTORY_EVENTS: &str = "40";
+/// How many messages may wait to be sent; the TUI holds no more in flight.
+pub(crate) const SEND_QUEUE: usize = 8;
+/// How many recent send outcomes the snapshot carries, comfortably more than
+/// can be in flight, so the TUI sees each before it ages out.
+const RECENT_SENDS: usize = 4 * SEND_QUEUE;
 
 /// What the TUI shows of StateEngine.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -34,6 +48,30 @@ pub(crate) struct StateEngineSnapshot {
     pub seats: Vec<Seat>,
     /// The seat this interface itself runs as, when StateEngine launched it.
     pub own_seat: Option<String>,
+    /// The seat the TUI is viewing, with its recent history.
+    pub seat_view: Option<SeatTranscript>,
+    /// What became of the latest messages sent to seats, oldest first.
+    pub sent: Vec<SendOutcome>,
+}
+
+/// One seat's recent conversation, read from StateEngine's history.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SeatTranscript {
+    pub project_id: String,
+    pub agent_id: String,
+    /// The seat as the project status last listed it; absent until it does.
+    pub seat: Option<Seat>,
+    pub entries: Vec<SeatEntry>,
+    /// Why the latest history read failed; the entries are the last good read.
+    pub error: Option<String>,
+}
+
+/// The settled result of one [`StateEngineRequest::SendSeatMessage`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SendOutcome {
+    pub send_id: u64,
+    /// `Err` names why StateEngine did not take the message.
+    pub result: Result<(), String>,
 }
 
 /// Work the TUI asks of the bridge.
@@ -46,6 +84,29 @@ pub(crate) enum StateEngineRequest {
         project_id: String,
         agent_id: String,
     },
+    /// Read one seat's history now and keep it current while viewed.
+    ViewSeat {
+        project_id: String,
+        agent_id: String,
+    },
+    /// Stop following the viewed seat.
+    CloseSeatView,
+    /// Send `text` to a seat as a direct message, then re-read its history.
+    /// Every send settles as one [`SendOutcome`] carrying `send_id`.
+    SendSeatMessage {
+        send_id: u64,
+        project_id: String,
+        agent_id: String,
+        text: String,
+    },
+}
+
+/// A message waiting for the worker to send it.
+struct Outgoing {
+    send_id: u64,
+    project_id: String,
+    agent_id: String,
+    text: String,
 }
 
 #[derive(Default)]
@@ -53,6 +114,11 @@ struct State {
     directory: Option<String>,
     refresh: bool,
     stops: Vec<(String, String)>,
+    /// The `(project, seat)` being viewed.
+    viewing: Option<(String, String)>,
+    sends: Vec<Outgoing>,
+    /// Send outcomes the bridge has not collected yet.
+    outcomes: Vec<SendOutcome>,
     answer: Option<StateEngineSnapshot>,
     closed: bool,
 }
@@ -76,6 +142,10 @@ pub(super) struct StateEngineBridge {
     observed: Option<Option<String>>,
     current: StateEngineSnapshot,
     own_seat: Option<String>,
+    /// Every send outcome collected, newest last, at most [`RECENT_SENDS`].
+    recent: VecDeque<SendOutcome>,
+    /// Outcomes settled since the last publish.
+    unpublished: bool,
 }
 
 impl StateEngineBridge {
@@ -95,6 +165,8 @@ impl StateEngineBridge {
             observed: None,
             current: StateEngineSnapshot::default(),
             own_seat,
+            recent: VecDeque::new(),
+            unpublished: false,
         }
     }
 
@@ -110,55 +182,118 @@ impl StateEngineBridge {
         });
     }
 
+    /// Queue `request`. A message that cannot be queued settles at once as
+    /// refused, so no send ever goes unanswered.
     pub(super) fn request(&mut self, request: StateEngineRequest) {
-        self.submit(|state| {
+        let send_id = match &request {
+            StateEngineRequest::SendSeatMessage { send_id, .. } => Some(*send_id),
+            StateEngineRequest::Refresh
+            | StateEngineRequest::StopSeat { .. }
+            | StateEngineRequest::ViewSeat { .. }
+            | StateEngineRequest::CloseSeatView => None,
+        };
+        let queued = self.submit(|state| {
             state.refresh = true;
-            if let StateEngineRequest::StopSeat {
-                project_id,
-                agent_id,
-            } = request
-            {
-                // A handful of stops can wait; more is a stuck host.
-                if state.stops.len() < 16 {
-                    state.stops.push((project_id, agent_id));
+            // A handful of stops or messages can wait; more is a stuck host.
+            match request {
+                StateEngineRequest::Refresh => {}
+                StateEngineRequest::StopSeat {
+                    project_id,
+                    agent_id,
+                } => {
+                    if state.stops.len() < 16 {
+                        state.stops.push((project_id, agent_id));
+                    }
+                }
+                StateEngineRequest::ViewSeat {
+                    project_id,
+                    agent_id,
+                } => state.viewing = Some((project_id, agent_id)),
+                StateEngineRequest::CloseSeatView => state.viewing = None,
+                StateEngineRequest::SendSeatMessage {
+                    send_id,
+                    project_id,
+                    agent_id,
+                    text,
+                } => {
+                    if state.sends.len() < SEND_QUEUE {
+                        state.sends.push(Outgoing {
+                            send_id,
+                            project_id,
+                            agent_id,
+                            text,
+                        });
+                    } else {
+                        state.outcomes.push(SendOutcome {
+                            send_id,
+                            result: Err("too many messages are still sending".into()),
+                        });
+                    }
                 }
             }
         });
+        if let (Some(send_id), false) = (send_id, queued) {
+            self.settle(vec![SendOutcome {
+                send_id,
+                result: Err("the StateEngine bridge is not running".into()),
+            }]);
+        }
+    }
+
+    /// Record send outcomes in what the TUI is shown.
+    fn settle(&mut self, outcomes: Vec<SendOutcome>) {
+        if outcomes.is_empty() {
+            return;
+        }
+        self.unpublished = true;
+        for outcome in outcomes {
+            if self.recent.len() == RECENT_SENDS {
+                self.recent.pop_front();
+            }
+            self.recent.push_back(outcome);
+        }
+        self.current.sent = self.recent.iter().cloned().collect();
     }
 
     /// Collect a finished refresh; `true` when what the TUI shows changed.
     pub(super) fn poll(&mut self) -> bool {
         let Some(shared) = &self.shared else {
-            return false;
+            return std::mem::take(&mut self.unpublished);
         };
-        let Some(mut answer) = lock(shared).answer.take() else {
-            return false;
+        let (answer, outcomes) = {
+            let mut state = lock(shared);
+            (state.answer.take(), std::mem::take(&mut state.outcomes))
         };
-        if answer.available {
-            answer.own_seat.clone_from(&self.own_seat);
+        self.settle(outcomes);
+        let mut changed = std::mem::take(&mut self.unpublished);
+        if let Some(mut answer) = answer {
+            if answer.available {
+                answer.own_seat.clone_from(&self.own_seat);
+            }
+            answer.sent = std::mem::take(&mut self.current.sent);
+            changed |= answer != self.current;
+            self.current = answer;
         }
-        if answer == self.current {
-            return false;
-        }
-        self.current = answer;
-        true
+        changed
     }
 
     pub(super) fn current(&self) -> StateEngineSnapshot {
         self.current.clone()
     }
 
-    fn submit(&mut self, change: impl FnOnce(&mut State)) {
+    /// Apply `change` for the worker; `false` when no worker can take it.
+    fn submit(&mut self, change: impl FnOnce(&mut State)) -> bool {
         let Some(shared) = self.ensure_worker() else {
-            return;
+            return false;
         };
         let mut state = lock(&shared);
         if state.closed {
-            return;
+            return false;
         }
         change(&mut state);
         drop(state);
         shared.1.notify_one();
+        true
     }
 
     fn ensure_worker(&mut self) -> Option<Shared> {
@@ -213,6 +348,52 @@ fn usable(status: grapt_cli::stateengine_runtime::StateEngineRuntimeStatus) -> O
     }
 }
 
+/// One round of work the worker took from the bridge.
+struct Job {
+    directory: Option<String>,
+    stops: Vec<(String, String)>,
+    sends: Vec<Outgoing>,
+    viewing: Option<(String, String)>,
+}
+
+/// Wait for a request or the next periodic refresh; `None` once closed. A
+/// viewed seat is re-read more often than the idle project status.
+fn next_job(shared: &Shared) -> Option<Job> {
+    let mut state = lock(shared);
+    loop {
+        if state.closed {
+            return None;
+        }
+        if state.refresh || !state.stops.is_empty() || !state.sends.is_empty() {
+            break;
+        }
+        let every = if state.viewing.is_some() {
+            VIEW_EVERY
+        } else {
+            REFRESH_EVERY
+        };
+        if state.directory.is_some() || state.viewing.is_some() {
+            let (next, timeout) = shared
+                .1
+                .wait_timeout(state, every)
+                .unwrap_or_else(PoisonError::into_inner);
+            state = next;
+            if timeout.timed_out() {
+                break;
+            }
+        } else {
+            state = shared.1.wait(state).unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+    state.refresh = false;
+    Some(Job {
+        directory: state.directory.clone(),
+        stops: std::mem::take(&mut state.stops),
+        sends: std::mem::take(&mut state.sends),
+        viewing: state.viewing.clone(),
+    })
+}
+
 fn work(shared: &Shared, wake: &SyncSender<()>, mut locate: Locate) {
     // One runtime for the worker's life: tasks a host start leaves behind
     // (draining a timed-out start and holding its installation guard) keep
@@ -224,52 +405,142 @@ fn work(shared: &Shared, wake: &SyncSender<()>, mut locate: Locate) {
         return;
     };
     let mut binary = None;
-    loop {
-        let (directory, stops) = {
-            let mut state = lock(shared);
-            loop {
-                if state.closed {
-                    return;
-                }
-                if state.refresh || !state.stops.is_empty() {
-                    break;
-                }
-                let idle = state.directory.is_some();
-                if idle {
-                    let (next, timeout) = shared
-                        .1
-                        .wait_timeout(state, REFRESH_EVERY)
-                        .unwrap_or_else(PoisonError::into_inner);
-                    state = next;
-                    if timeout.timed_out() {
-                        break;
-                    }
-                } else {
-                    state = shared.1.wait(state).unwrap_or_else(PoisonError::into_inner);
-                }
-            }
-            state.refresh = false;
-            (state.directory.clone(), std::mem::take(&mut state.stops))
-        };
+    let mut view = None;
+    while let Some(job) = next_job(shared) {
         if binary.is_none() {
             binary = locate(&runtime);
         }
-        let snapshot = match &binary {
-            Some(se) => runtime.block_on(async {
-                for (project, agent) in &stops {
-                    stop(se, project, agent).await;
-                }
-                refresh(se, directory.as_deref()).await
-            }),
-            None => StateEngineSnapshot::default(),
+        let (snapshot, outcomes) = match &binary {
+            Some(se) => runtime.block_on(round(se, job, &mut view)),
+            None => unavailable(job),
         };
         let mut state = lock(shared);
         if state.closed {
             return;
         }
+        state.outcomes.extend(outcomes);
         state.answer = Some(snapshot);
         drop(state);
         let _ = wake.try_send(());
+    }
+}
+
+/// A round with no `se` to run: every queued message is refused by name.
+fn unavailable(job: Job) -> (StateEngineSnapshot, Vec<SendOutcome>) {
+    const REASON: &str = "StateEngine is not running";
+    let snapshot = StateEngineSnapshot {
+        seat_view: job.viewing.map(|(project_id, agent_id)| SeatTranscript {
+            project_id,
+            agent_id,
+            error: Some(REASON.into()),
+            ..SeatTranscript::default()
+        }),
+        ..StateEngineSnapshot::default()
+    };
+    let outcomes = job
+        .sends
+        .into_iter()
+        .map(|outgoing| SendOutcome {
+            send_id: outgoing.send_id,
+            result: Err(REASON.into()),
+        })
+        .collect();
+    (snapshot, outcomes)
+}
+
+/// Stops, then messages, then fresh status, then the viewed seat's history.
+async fn round(
+    se: &Path,
+    job: Job,
+    view: &mut Option<SeatTranscript>,
+) -> (StateEngineSnapshot, Vec<SendOutcome>) {
+    for (project, agent) in &job.stops {
+        stop(se, project, agent).await;
+    }
+    let mut outcomes = Vec::with_capacity(job.sends.len());
+    for outgoing in &job.sends {
+        outcomes.push(SendOutcome {
+            send_id: outgoing.send_id,
+            result: send(se, outgoing).await,
+        });
+    }
+    let mut snapshot = refresh(se, job.directory.as_deref()).await;
+    *view = match job.viewing {
+        Some((project_id, agent_id)) => {
+            let previous = view
+                .take()
+                .filter(|seen| seen.project_id == project_id && seen.agent_id == agent_id);
+            Some(read_seat(se, project_id, agent_id, previous, &snapshot.seats).await)
+        }
+        None => None,
+    };
+    snapshot.seat_view = view.clone();
+    (snapshot, outcomes)
+}
+
+/// Re-read a seat's history, keeping the last good entries when a read fails.
+async fn read_seat(
+    se: &Path,
+    project_id: String,
+    agent_id: String,
+    previous: Option<SeatTranscript>,
+    seats: &[Seat],
+) -> SeatTranscript {
+    let mut transcript = previous.unwrap_or_else(|| SeatTranscript {
+        project_id: project_id.clone(),
+        agent_id: agent_id.clone(),
+        ..SeatTranscript::default()
+    });
+    transcript.seat = seats.iter().find(|seat| seat.id == agent_id).cloned();
+    if !(parse::plain_id(&project_id) && parse::plain_id(&agent_id)) {
+        transcript.error = Some("StateEngine named this seat with an unusable id".into());
+        return transcript;
+    }
+    let arguments = [
+        "history",
+        "--project",
+        &project_id,
+        "--agent",
+        &agent_id,
+        "--newest",
+        "--limit",
+        HISTORY_EVENTS,
+        "--json",
+    ];
+    match grapt_cli::stateengine_runtime::query(se, &arguments, QUERY_ALLOWANCE).await {
+        Ok(page) => {
+            transcript.entries = history::entries(&page);
+            transcript.error = None;
+        }
+        Err(error) => transcript.error = Some(error.to_string()),
+    }
+    transcript
+}
+
+/// Send one direct message on stdin, so its text never becomes an argument.
+async fn send(se: &Path, outgoing: &Outgoing) -> Result<(), String> {
+    if !(parse::plain_id(&outgoing.project_id) && parse::plain_id(&outgoing.agent_id)) {
+        return Err("the seat id is not one StateEngine issues".into());
+    }
+    let arguments = [
+        "msg",
+        "send",
+        "--project",
+        &outgoing.project_id,
+        &outgoing.agent_id,
+        "-",
+        "--json",
+    ];
+    match grapt_cli::stateengine_runtime::query_with_stdin(
+        se,
+        &arguments,
+        outgoing.text.as_bytes(),
+        SEND_ALLOWANCE,
+    )
+    .await
+    {
+        Ok(_) => Ok(()),
+        Err(error) => Err(error.to_string()),
     }
 }
 
@@ -312,6 +583,8 @@ async fn refresh(se: &Path, directory: Option<&str>) -> StateEngineSnapshot {
         active_project,
         seats,
         own_seat: None,
+        seat_view: None,
+        sent: Vec::new(),
     }
 }
 
