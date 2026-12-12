@@ -697,6 +697,26 @@ impl Transcript {
         self.cells.is_empty()
     }
 
+    pub fn scrolled(&self) -> bool {
+        self.scroll > 0 || self.from_top
+    }
+
+    /// Total rendered rows up to `cap`, stopping as soon as the sum reaches
+    /// `cap` so large transcripts stay O(viewport).
+    pub fn content_rows_bounded(&mut self, width: u16, cap: usize) -> usize {
+        if self.cells.is_empty() || width == 0 || cap == 0 {
+            return 0;
+        }
+        let mut total = 0usize;
+        for index in 0..self.cells.len() {
+            total = total.saturating_add(self.height(index, width));
+            if total >= cap {
+                return cap;
+            }
+        }
+        total
+    }
+
     /// Full UI frames start with a cleared buffer; stream frames retain the canvas.
     pub fn paint(&mut self, frame: &mut Frame<'_>, area: Rect, palette: Palette) {
         self.paint_rows(frame, area, palette, false, None);

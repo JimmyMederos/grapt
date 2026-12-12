@@ -127,6 +127,9 @@ impl Presenter {
                             phase: ui.activity.phase(),
                             mode: ui.vim_label(),
                             empty: crate::ui::draft(ui).is_empty(),
+                            agent: crate::chrome::active_agent_name(ui).as_deref(),
+                            running: ui.running(),
+                            bypass: ui.bypass_permissions,
                         },
                         &mut ui.images,
                     );

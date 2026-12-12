@@ -250,11 +250,18 @@ fn providers_screen_renders_prominent_search_bar_and_resets_on_backspace_and_ctr
         if let Some(col) = line.find("OpenAI") {
             let cell = &buffer[(u16::try_from(col)?, y)];
             assert_eq!(
-                cell.bg, palette.panel,
-                "option text must use panel background"
+                cell.bg,
+                palette.selection(),
+                "selected option must use full-width selection background"
             );
             found_row = true;
-            break;
+        }
+        if let Some(col) = line.find("Anthropic") {
+            let cell = &buffer[(u16::try_from(col)?, y)];
+            assert_eq!(
+                cell.bg, palette.panel,
+                "unselected option must use panel background"
+            );
         }
     }
     assert!(found_row, "OpenAI row not rendered:\n{initial}");

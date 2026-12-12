@@ -5,7 +5,8 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use grapt_client::{Client, Connection};
 use ratatui::{
     layout::Rect,
-    text::Line,
+    style::Modifier,
+    text::{Line, Span},
     widgets::{Block, Clear, Paragraph},
     Frame,
 };
@@ -233,21 +234,60 @@ impl Completion {
             )));
         } else {
             let start = self.selected.saturating_sub(page.saturating_sub(1));
+            let query_len = self.query.as_deref().map_or(0, str::len);
+            let inner_w = usize::from(area.width.saturating_sub(u16::from(bordered) * 2));
             lines.extend(self.matches.iter().enumerate().skip(start).take(page).map(
                 |(i, (name, desc))| {
-                    Line::raw(crate::transcript::markdown::literal(&format!(
-                        " {} /{name}  {desc}",
-                        if i == self.selected { "›" } else { " " }
-                    )))
+                    let selected = i == self.selected;
+                    let bg = if selected {
+                        palette.selection()
+                    } else {
+                        palette.panel
+                    };
+                    let base = palette.normal().bg(bg);
+                    let clean_name = crate::transcript::markdown::literal(name);
+                    let clean_desc = crate::transcript::markdown::literal(desc);
+                    let split = query_len.min(clean_name.len());
+                    let (matched, rest) = if clean_name.is_char_boundary(split) {
+                        clean_name.split_at(split)
+                    } else {
+                        ("", clean_name.as_str())
+                    };
+                    let marker = if selected { " › " } else { "   " };
+                    let mut spans = vec![
+                        Span::styled(marker, base.fg(palette.accent)),
+                        Span::styled(
+                            format!("/{matched}"),
+                            base.fg(palette.text).add_modifier(Modifier::BOLD),
+                        ),
+                        Span::styled(
+                            rest.to_owned(),
+                            base.fg(if selected {
+                                palette.text
+                            } else {
+                                palette.muted
+                            }),
+                        ),
+                        Span::styled(format!("  {clean_desc}"), base.fg(palette.muted)),
+                    ];
+                    let used: usize = spans
+                        .iter()
+                        .map(|s| grapt_client::cells::cells(s.content.as_ref()))
+                        .sum();
+                    if inner_w > used {
+                        spans.push(Span::styled(" ".repeat(inner_w - used), base));
+                    }
+                    Line::from(spans)
                 },
             ));
         }
         frame.render_widget(Clear, area);
         frame.render_widget(
             Paragraph::new(lines)
-                .style(palette.normal().bg(palette.panel))
+                .style(palette.normal().bg(palette.panel).fg(palette.muted))
                 .block(if bordered {
                     Block::bordered()
+                        .border_style(palette.normal().bg(palette.panel).fg(palette.faint()))
                 } else {
                     Block::default()
                 }),

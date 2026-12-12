@@ -95,6 +95,7 @@ pub struct Ui {
     pub navigation: crate::navigation::Navigation,
     pub composer_area: Rect,
     pub transcript_area: Rect,
+    transcript_viewport: Rect,
     footer_area: Rect,
     pub(crate) scrollbar_area: Rect,
     pub(crate) scrollbar_grab: Option<crate::mouse::Grab>,
@@ -237,6 +238,7 @@ impl Ui {
             navigation: crate::navigation::Navigation::default(),
             composer_area: Rect::default(),
             transcript_area: Rect::default(),
+            transcript_viewport: Rect::default(),
             footer_area: Rect::default(),
             scrollbar_area: Rect::default(),
             scrollbar_grab: None,
@@ -751,18 +753,55 @@ impl Ui {
         Some(label)
     }
 
+    fn paint_conversation_with_hero(
+        &mut self,
+        frame: &mut Frame<'_>,
+        viewport: Rect,
+        retained: bool,
+        previous: Option<&ratatui::buffer::Buffer>,
+    ) {
+        let p = self.palette;
+        let hero_lines = crate::hero::lines(self, viewport, p);
+        let visible_hero = if !self.transcript.scrolled() && !hero_lines.is_empty() {
+            let hero_h = hero_lines.len();
+            let cap = usize::from(viewport.height).saturating_add(hero_h);
+            let content_h = self.transcript.content_rows_bounded(viewport.width, cap);
+            let overflow = (hero_h + content_h).saturating_sub(usize::from(viewport.height));
+            hero_h
+                .saturating_sub(overflow)
+                .min(usize::from(viewport.height))
+        } else {
+            0
+        };
+        let hero_rect = Rect {
+            height: visible_hero as u16,
+            ..viewport
+        };
+        let body_rect = Rect {
+            y: viewport.y.saturating_add(visible_hero as u16),
+            height: viewport.height.saturating_sub(visible_hero as u16),
+            ..viewport
+        };
+        self.transcript_area = body_rect;
+        if !self.selection.hold(frame.buffer_mut(), body_rect) {
+            if visible_hero > 0 {
+                let start = hero_lines.len() - visible_hero;
+                crate::hero::draw_slice(hero_lines[start..].to_vec(), frame, hero_rect, p);
+            }
+            if retained {
+                self.transcript.paint_changed(frame, body_rect, p, previous);
+            } else {
+                self.transcript.paint(frame, body_rect, p);
+            }
+        }
+    }
+
     pub fn draw_stream(
         &mut self,
         frame: &mut Frame<'_>,
         previous: Option<&ratatui::buffer::Buffer>,
     ) {
-        if !self
-            .selection
-            .hold(frame.buffer_mut(), self.transcript_area)
-        {
-            self.transcript
-                .paint_changed(frame, self.transcript_area, self.palette, previous);
-        }
+        self.paint_conversation_with_hero(frame, self.transcript_viewport, true, previous);
         self.transcript
             .draw_scrollbar(frame, self.scrollbar_area, self.palette);
         // The canvas still holds the previous label; a reserved row with no
@@ -905,13 +944,8 @@ impl Ui {
             height: conversation.height.saturating_sub(queued_height),
             ..conversation
         };
-        self.transcript_area = transcript;
-        if !self.selection.hold(frame.buffer_mut(), transcript) {
-            self.transcript.paint(frame, transcript, p);
-            if self.transcript.is_empty() {
-                crate::hero::draw(self, frame, transcript, p);
-            }
-        }
+        self.transcript_viewport = transcript;
+        self.paint_conversation_with_hero(frame, transcript, false, None);
         frame.render_widget(
             Paragraph::new(queued.join("\n")).style(p.normal().fg(p.muted)),
             Rect {
@@ -940,6 +974,9 @@ impl Ui {
                 phase: self.activity.phase(),
                 mode: self.vim_label(),
                 empty: draft(self).is_empty(),
+                agent: crate::chrome::active_agent_name(self).as_deref(),
+                running: self.running(),
+                bypass: self.bypass_permissions,
             },
             &mut self.images,
         );

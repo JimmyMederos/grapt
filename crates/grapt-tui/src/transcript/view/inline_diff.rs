@@ -2,7 +2,6 @@
 //! Diff gutters and theme fills for the retained transcript.
 //! Copyright 2025 OpenAI. Apache-2.0; see licenses/openai-codex/
 use super::*;
-use ratatui::style::Color;
 use std::ops::Range;
 
 mod contrast;
@@ -231,12 +230,10 @@ fn diff_line(
     mark: &Mark,
     highlight: Option<&Line<'static>>,
 ) -> Line<'static> {
-    let (background, foreground) = match (mark, palette.light) {
-        (Mark::Insert, true) => (Color::Rgb(185, 238, 201), palette.text),
-        (Mark::Insert, false) => (Color::Rgb(28, 78, 49), palette.text),
-        (Mark::Delete, true) => (Color::Rgb(255, 210, 210), palette.text),
-        (Mark::Delete, false) => (Color::Rgb(100, 40, 40), palette.text),
-        (Mark::Gap | Mark::Plain, _) => (palette.background, palette.muted),
+    let (background, foreground) = match mark {
+        Mark::Insert => (palette.diff_add_bg(), palette.text),
+        Mark::Delete => (palette.diff_del_bg(), palette.text),
+        Mark::Gap | Mark::Plain => (palette.background, palette.muted),
         _ => (palette.background, palette.text),
     };
     // Clip instead of wrapping: a single minified line must never

@@ -252,9 +252,9 @@ impl Picker {
         let rows = row_texts.iter().map(|text| roster_row(text, width));
         frame.render_stateful_widget(
             List::new(rows)
-                .style(palette.normal().bg(palette.panel))
+                .style(palette.normal().bg(palette.panel).fg(palette.muted))
                 .highlight_symbol("› ")
-                .highlight_style(palette.normal().fg(palette.accent).bg(palette.panel)),
+                .highlight_style(palette.normal().fg(palette.text).bg(palette.selection())),
             list_rect,
             &mut ListState::default().with_selected(Some(selected_pos)),
         );

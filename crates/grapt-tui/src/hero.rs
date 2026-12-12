@@ -163,9 +163,11 @@ fn model_line(ui: &Ui, p: Palette, max_width: usize) -> Vec<Span<'static>> {
     }
 }
 
-pub fn draw(ui: &Ui, frame: &mut Frame<'_>, area: Rect, p: Palette) {
+/// Build the opening hero lines so they sit at the top of the conversation and
+/// scroll off naturally row-by-row as messages fill the viewport.
+pub fn lines(ui: &Ui, area: Rect, p: Palette) -> Vec<Line<'static>> {
     if area.height < 5 || area.width < 20 {
-        return;
+        return Vec::new();
     }
     let wide = area.width >= 36;
     let info_width = usize::from(area.width).saturating_sub(if wide { 15 } else { 2 });
@@ -226,11 +228,22 @@ pub fn draw(ui: &Ui, frame: &mut Frame<'_>, area: Rect, p: Palette) {
             Span::styled(" commands   ", p.normal().fg(p.muted)),
             Span::styled("@", p.normal().fg(p.text)),
             Span::styled(" add files   ", p.normal().fg(p.muted)),
-            Span::styled("Ctrl+P", p.normal().fg(p.text)),
-            Span::styled(" commands", p.normal().fg(p.muted)),
+            Span::styled("shift+tab", p.normal().fg(p.text)),
+            Span::styled(" modes   ", p.normal().fg(p.muted)),
+            Span::styled("?", p.normal().fg(p.text)),
+            Span::styled(" shortcuts", p.normal().fg(p.muted)),
         ]));
+        lines.push(Line::default());
     }
 
+    lines
+}
+
+pub fn draw_slice(lines: Vec<Line<'static>>, frame: &mut Frame<'_>, area: Rect, p: Palette) {
+    if area.is_empty() || lines.is_empty() {
+        return;
+    }
+    frame.render_widget(ratatui::widgets::Clear, area);
     frame.render_widget(Paragraph::new(lines).style(p.normal()), area);
 }
 
@@ -325,6 +338,7 @@ mod tests {
         let mut ui = Ui::new(false);
         ui.status = "Connected".into();
         ui.directory = Some("/work/grapt".into());
+        ui.policy = Some("Preset: maintainer | effective: inspect".into());
         ui.model = Some(ModelRow {
             id: model_id("claude-opus-5-5")?,
             name: "Claude Opus 5.5".into(),
@@ -348,8 +362,19 @@ mod tests {
         );
         assert!(opening.contains("high"), "missing hero effort:\n{opening}");
         assert!(
-            opening.contains("auto"),
-            "missing pink mode label:\n{opening}"
+            opening.contains("inspect"),
+            "footer must show effective preset (inspect), not selected:\n{opening}"
+        );
+        assert!(
+            !opening.contains("maintainer") && !opening.contains("auto"),
+            "must not show narrowed-away selected preset or fabricate 'auto':\n{opening}"
+        );
+        // Unread effective policy must omit the mode chip rather than claiming the selected preset.
+        ui.policy = Some("Preset: maintainer selected | effective policy not read back".into());
+        let (unread, _) = render_screen(&mut ui, 80, 24)?;
+        assert!(
+            !unread.contains("maintainer"),
+            "unread effective policy must not claim selected preset:\n{unread}"
         );
 
         ui.transcript.update(
@@ -362,15 +387,94 @@ mod tests {
                 true,
             )],
         );
-        let (active, _) = render_screen(&mut ui, 80, 24)?;
+        // Short conversation: hero stays visible at the top and the message sits below it.
+        let (short_chat, _) = render_screen(&mut ui, 80, 24)?;
         assert!(
-            active.contains("fix the test"),
-            "missing user message:\n{active}"
+            short_chat.contains("fix the test"),
+            "missing user message:\n{short_chat}"
         );
         assert!(
-            !active.contains("Ask for a change"),
-            "hero must disappear once transcript is non-empty:\n{active}"
+            short_chat.contains("grapt v"),
+            "short first message must keep hero above it:\n{short_chat}"
         );
+        assert!(
+            short_chat.find("grapt v") < short_chat.find("fix the test"),
+            "hero must render above the first message:\n{short_chat}"
+        );
+        // Once the conversation grows taller than the viewport, the hero scrolls off the top.
+        let long_slices = (0..30)
+            .map(|i| crate::test_support::slice(SliceKind::Text, i, format!("line {i}"), true))
+            .collect();
+        ui.transcript.update(true, 0, long_slices);
+        let (long_chat, _) = render_screen(&mut ui, 80, 24)?;
+        assert!(
+            long_chat.contains("line 29"),
+            "missing latest message:\n{long_chat}"
+        );
+        assert!(
+            !long_chat.contains("grapt v"),
+            "hero must scroll away once transcript fills the viewport:\n{long_chat}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn bypass_mode_paints_red_composer_rules_and_high_context_turns_amber(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mut ui = Ui::new(false);
+        ui.status = "Connected".into();
+        ui.directory = Some("/code/stateengine".into());
+        ui.bypass_permissions = true;
+        ui.agents.push(crate::backend::Agent {
+            row: grapt_client::SessionSummary {
+                id: grapt_client::wire::session_id("ses_test")?,
+                title: "Prime".into(),
+                parent: None,
+                detail: Default::default(),
+            },
+            status: "running".into(),
+            current: true,
+            display_name: Some("Prime".into()),
+            context: crate::backend::Context {
+                used: Some(88_000),
+                capacity: Some(100_000),
+                error: None,
+            },
+        });
+        let (screen, buffer) = render_screen(&mut ui, 100, 24)?;
+        assert!(
+            screen.contains("Prime"),
+            "footer must show active agent name on bottom-left:\n{screen}"
+        );
+        assert!(
+            screen.contains("88% context"),
+            "footer must show context percentage:\n{screen}"
+        );
+        assert!(
+            screen.contains("enter to queue"),
+            "busy composer must show right-aligned enter to queue:\n{screen}"
+        );
+        assert!(
+            screen.contains("stateengine"),
+            "footer must show project name on bottom-left:\n{screen}"
+        );
+        assert!(
+            screen.contains("bypass"),
+            "bypass mode must show bypass label:\n{screen}"
+        );
+        // Composer top hairline rule turns red in bypass mode.
+        let rule_y = ui.composer_area.y;
+        assert_eq!(
+            buffer[(2, rule_y)].fg,
+            ui.palette.bad,
+            "composer rule must turn red in bypass mode"
+        );
+        // Light palette preserves exact spec tokens.
+        let light = crate::transcript::palette::Palette::new(true);
+        assert_eq!(light.background, Color::Reset);
+        assert_eq!(light.accent, Color::Rgb(0xE0, 0x15, 0x7F));
+        assert_eq!(light.selection(), Color::Rgb(0xDD, 0xD3, 0xE3));
+        assert_eq!(light.amber(), Color::Rgb(0x9A, 0x6B, 0x00));
         Ok(())
     }
 }

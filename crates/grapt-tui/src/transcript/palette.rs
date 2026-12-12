@@ -1,7 +1,8 @@
 use ratatui::style::{Color, Style};
 
-/// Grapt brand palette: terminal-native background with hot-pink reserved for
-/// user input, active work, and focus. Everything else stays crisp white/grey.
+/// Grapt brand palette (dark & light): terminal-native canvas with pink
+/// reserved for user input, active work, and focus; amber for self-healing
+/// notices / high context; red for failures and bypass mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Palette {
     pub light: bool,
@@ -20,23 +21,23 @@ impl Palette {
             Self {
                 light,
                 background: Color::Reset,
-                panel: Color::Rgb(236, 237, 242),
-                text: Color::Rgb(24, 24, 28),
-                muted: Color::Rgb(104, 108, 120),
-                accent: Color::Rgb(219, 24, 122),
-                good: Color::Rgb(21, 128, 61),
-                bad: Color::Rgb(185, 28, 28),
+                panel: Color::Rgb(0xEF, 0xEB, 0xF1),
+                text: Color::Rgb(0x22, 0x1C, 0x25),
+                muted: Color::Rgb(0x6E, 0x65, 0x73),
+                accent: Color::Rgb(0xE0, 0x15, 0x7F),
+                good: Color::Rgb(0x1F, 0x7A, 0x3F),
+                bad: Color::Rgb(0xB4, 0x2D, 0x2D),
             }
         } else {
             Self {
                 light,
                 background: Color::Reset,
-                panel: Color::Rgb(24, 24, 30),
-                text: Color::Rgb(236, 236, 240),
-                muted: Color::Rgb(126, 128, 138),
-                accent: Color::Rgb(255, 42, 148),
-                good: Color::Rgb(110, 231, 152),
-                bad: Color::Rgb(248, 113, 113),
+                panel: Color::Rgb(0x14, 0x11, 0x16),
+                text: Color::Rgb(0xE8, 0xE3, 0xEA),
+                muted: Color::Rgb(0x8D, 0x85, 0x92),
+                accent: Color::Rgb(0xFF, 0x49, 0xAE),
+                good: Color::Rgb(0x7F, 0xD4, 0x9A),
+                bad: Color::Rgb(0xF0, 0x8A, 0x8A),
             }
         }
     }
@@ -45,30 +46,62 @@ impl Palette {
         Style::default().fg(self.text).bg(self.background)
     }
 
+    /// Faint colour for rules, hints, placeholders, tool dots, and line numbers.
+    pub fn faint(self) -> Color {
+        if self.light {
+            Color::Rgb(0xB9, 0xB0, 0xBD)
+        } else {
+            Color::Rgb(0x4B, 0x44, 0x50)
+        }
+    }
+
     /// Subtle hairline rule colour for composer dividers and modal borders.
     pub fn rule(self) -> Color {
-        if self.light {
-            Color::Rgb(198, 200, 210)
-        } else {
-            Color::Rgb(54, 56, 66)
-        }
+        self.faint()
     }
 
-    /// Light pink highlight for the logo fold and animated `››` spinner.
+    /// Light pink for mode chip, second working chevron, and `@mention` text.
     pub fn accent_light(self) -> Color {
         if self.light {
-            Color::Rgb(240, 72, 158)
+            Color::Rgb(0xC2, 0x12, 0x6E)
         } else {
-            Color::Rgb(255, 137, 202)
+            Color::Rgb(0xFF, 0x8A, 0xCB)
         }
     }
 
-    /// Deep magenta shadow for the logo fold and animated `››` spinner.
-    pub fn accent_deep(self) -> Color {
+    /// Amber for self-healing notices and context above 85%.
+    pub fn amber(self) -> Color {
         if self.light {
-            Color::Rgb(176, 18, 98)
+            Color::Rgb(0x9A, 0x6B, 0x00)
         } else {
-            Color::Rgb(196, 23, 134)
+            Color::Rgb(0xE8, 0xBF, 0x6A)
+        }
+    }
+
+    /// Full-width background tint for the selected row in any list.
+    pub fn selection(self) -> Color {
+        if self.light {
+            Color::Rgb(0xDD, 0xD3, 0xE3)
+        } else {
+            Color::Rgb(0x2A, 0x22, 0x30)
+        }
+    }
+
+    /// Diff `+` added-line background tint.
+    pub fn diff_add_bg(self) -> Color {
+        if self.light {
+            Color::Rgb(0xDF, 0xF3, 0xE5)
+        } else {
+            Color::Rgb(0x15, 0x26, 0x1B)
+        }
+    }
+
+    /// Diff `-` removed-line background tint.
+    pub fn diff_del_bg(self) -> Color {
+        if self.light {
+            Color::Rgb(0xFB, 0xE3, 0xE3)
+        } else {
+            Color::Rgb(0x2A, 0x15, 0x17)
         }
     }
 }

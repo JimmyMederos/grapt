@@ -178,7 +178,7 @@ impl Mentions {
     ) {
         use ratatui::{
             layout::Rect,
-            text::Line,
+            text::{Line, Span},
             widgets::{Block, Borders, Clear, Paragraph},
         };
         if !self.visible() {
@@ -196,6 +196,7 @@ impl Mentions {
         };
         let count = usize::from(height.saturating_sub(3));
         let page = self.selected.saturating_sub(count.saturating_sub(1));
+        let inner_w = usize::from(area.width.saturating_sub(2));
         let mut lines: Vec<Line<'_>> = self
             .paths
             .iter()
@@ -203,23 +204,41 @@ impl Mentions {
             .skip(page)
             .take(count)
             .map(|(i, p)| {
-                Line::styled(
-                    format!(
-                        "{} {}",
-                        if i == self.selected { "›" } else { " " },
-                        p.to_string_lossy()
+                let selected = i == self.selected;
+                let bg = if selected {
+                    palette.selection()
+                } else {
+                    palette.panel
+                };
+                let base = palette.normal().bg(bg);
+                let path_str = crate::transcript::markdown::literal(&p.to_string_lossy());
+                let mut spans = vec![
+                    Span::styled(
+                        if selected { " › " } else { "   " },
+                        base.fg(palette.accent),
                     ),
-                    if i == self.selected {
-                        palette.normal().fg(palette.accent)
-                    } else {
-                        palette.normal()
-                    },
-                )
+                    Span::styled(
+                        path_str,
+                        base.fg(if selected {
+                            palette.text
+                        } else {
+                            palette.muted
+                        }),
+                    ),
+                ];
+                let used: usize = spans
+                    .iter()
+                    .map(|s| grapt_client::cells::cells(s.content.as_ref()))
+                    .sum();
+                if inner_w > used {
+                    spans.push(Span::styled(" ".repeat(inner_w - used), base));
+                }
+                Line::from(spans)
             })
             .collect();
         lines.push(Line::styled(
             crate::transcript::markdown::literal(&self.note),
-            palette.normal().fg(palette.muted),
+            palette.normal().bg(palette.panel).fg(palette.muted),
         ));
         frame.render_widget(Clear, area);
         frame.render_widget(
@@ -228,7 +247,11 @@ impl Mentions {
                 .block(
                     Block::default()
                         .borders(Borders::ALL)
-                        .title(" @ workspace files "),
+                        .border_style(palette.normal().bg(palette.panel).fg(palette.faint()))
+                        .title(Span::styled(
+                            " @ workspace files ",
+                            palette.normal().bg(palette.panel).fg(palette.muted),
+                        )),
                 ),
             area,
         );
