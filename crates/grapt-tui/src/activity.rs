@@ -88,19 +88,12 @@ impl Activity {
             Phase::Thinking if self.tokens.is_some_and(|n| n > 0) => "Working",
             Phase::Thinking => "Thinking…",
         };
-        let output = self
-            .tokens
-            .filter(|n| *n > 0)
-            .map_or_else(String::new, |n| {
-                let count = grapt_client::format::count(n as u64);
-                format!(" · ↓ ~{count} tokens")
-            });
         let elapsed = match self.seconds {
             n if n >= 3600 => format!("{}h {}m", n / 3600, n / 60 % 60),
             n if n >= 60 => format!("{}m {}s", n / 60, n % 60),
             n => format!("{n}s"),
         };
-        Some(format!("{state} · {elapsed}{output} · esc to stop"))
+        Some(format!("{state} · {elapsed} · esc to stop"))
     }
 }
 
@@ -128,7 +121,7 @@ mod tests {
         ));
         assert_eq!(
             activity.label().as_deref(),
-            Some("Working · 3s · ↓ ~25 tokens · esc to stop")
+            Some("Working · 3s · esc to stop")
         );
         let mut seen = [false; 4];
         for step in 0..8 {
@@ -167,7 +160,7 @@ mod tests {
         );
         assert_eq!(
             activity.label().as_deref(),
-            Some("Working · 2m 12s · ↓ ~1 tokens · esc to stop")
+            Some("Working · 2m 12s · esc to stop")
         );
         activity.observe(true, None, Phase::Thinking, now + Duration::from_secs(133));
         assert_eq!(

@@ -40,7 +40,7 @@ pub(crate) fn active_agent_name(ui: &Ui) -> Option<String> {
         .map(|name| literal(name).replace('\n', " "))
 }
 
-fn permission_mode_label(ui: &Ui) -> Option<String> {
+pub(crate) fn permission_mode_label(ui: &Ui) -> Option<String> {
     if ui.bypass_permissions {
         return Some("bypass".to_owned());
     }
@@ -55,8 +55,8 @@ fn permission_mode_label(ui: &Ui) -> Option<String> {
     (!effective.is_empty()).then(|| literal(effective).replace('\n', " ").to_lowercase())
 }
 
-fn is_home_directory(dir: &str) -> bool {
-    let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) else {
+fn is_home_directory(dir: &str, home_dir: Option<&str>) -> bool {
+    let Some(home_str) = home_dir.filter(|value| !value.is_empty()) else {
         return false;
     };
     let normalize = |raw: &str| {
@@ -75,8 +75,7 @@ fn is_home_directory(dir: &str) -> bool {
             trimmed.to_owned()
         }
     };
-    let home_str = home.to_string_lossy();
-    !home_str.is_empty() && normalize(dir) == normalize(&home_str)
+    normalize(dir) == normalize(home_str)
 }
 
 fn left_identity(ui: &Ui, max_width: usize) -> Vec<Span<'static>> {
@@ -85,7 +84,7 @@ fn left_identity(ui: &Ui, max_width: usize) -> Vec<Span<'static>> {
         return Vec::new();
     }
     let directory = ui.directory.as_deref().unwrap_or_default();
-    let project = (!directory.is_empty() && !is_home_directory(directory))
+    let project = (!directory.is_empty() && !is_home_directory(directory, ui.home_dir.as_deref()))
         .then(|| {
             directory
                 .rsplit(['/', '\\'])

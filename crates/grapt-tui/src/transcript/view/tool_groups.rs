@@ -32,7 +32,9 @@ pub(super) struct Group {
 }
 
 fn bridge(cell: &Cell) -> bool {
-    cell.diff.is_none() && matches!(cell.slice.kind, SliceKind::Tool | SliceKind::Reasoning)
+    cell.diff.is_none()
+        && !plan::is_plan(&cell.slice)
+        && matches!(cell.slice.kind, SliceKind::Tool | SliceKind::Reasoning)
 }
 
 impl ToolGroups {

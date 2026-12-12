@@ -111,7 +111,8 @@ impl Incremental {
                     if let Some(last) = rows.get(retained) {
                         let mut tail = last.clone();
                         for line in delta.split_terminator('\n') {
-                            tail.spans.push(ratatui::text::Span::raw(" "));
+                            tail.spans
+                                .push(ratatui::text::Span::styled(" ", palette.normal()));
                             tail.spans.push(ratatui::text::Span::styled(
                                 line.to_owned(),
                                 palette.normal(),
@@ -136,9 +137,10 @@ impl Incremental {
                 if let Some(delta) = fence.append(source) {
                     let retained = self.rendered_rows;
                     rows.truncate(retained);
-                    rows.extend(super::wrap(
+                    rows.extend(super::pad_code_rows(
                         crate::transcript::highlight::plain(delta, palette),
                         width,
+                        palette,
                     ));
                     self.rendered_rows = rows.len();
                     self.open_fence = Some(fence);

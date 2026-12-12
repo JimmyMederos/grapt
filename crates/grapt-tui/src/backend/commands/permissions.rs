@@ -63,16 +63,9 @@ pub(super) fn inspected<C: Connection>(client: &Client<C>, done: &mut Completion
 pub(super) fn selected<C: Connection>(client: &Client<C>, done: &mut Completion) {
     done.consume = true;
     done.effect = Effect::Applied;
-    done.view = Some(View::Text(vec![
-        "PERMISSIONS".into(),
-        client
-            .preset_line()
-            .unwrap_or_else(|| "Preset unavailable".into()),
-        "The server's effective policy governs subsequent work.".into(),
-        "/permissions inspect — read and search; deny mutations".into(),
-        "/permissions author — file changes; no command execution".into(),
-        "/permissions maintainer — read and workspace edits; ask for shell, overwrites and deletes"
-            .into(),
-        "/permissions bypass confirm — disable permission checks explicitly".into(),
-    ]));
+    let line = client
+        .preset_line()
+        .unwrap_or_else(|| "Preset unavailable".into());
+    done.notice = line.clone();
+    done.view = Some(View::Notice(line));
 }

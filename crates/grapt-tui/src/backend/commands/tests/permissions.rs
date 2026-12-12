@@ -62,10 +62,10 @@ fn only_explicit_bypass_confirmation_selects_and_displays_bypass() -> TestResult
     let mut client = fresh_draft()?;
     let done = run(&mut client, "/permissions bypass confirm")?;
     assert!(done.consume && client.selected().is_some());
-    let Some(View::Text(rows)) = done.view else {
-        return Err("bypass pane".into());
+    let Some(View::Notice(notice)) = done.view else {
+        return Err("bypass notice".into());
     };
-    assert!(rows.join("\n").contains("Bypass permissions on"));
+    assert!(notice.contains("Bypass permissions on"));
     assert_eq!(
         client
             .peer_mut()

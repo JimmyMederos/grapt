@@ -30,6 +30,7 @@ mod mail;
 mod notices;
 #[cfg(test)]
 mod observe;
+mod plan;
 mod prose;
 mod raster;
 mod scrollbar;
@@ -444,6 +445,7 @@ impl Transcript {
         if !valid {
             if self.compaction(index, width, palette)
                 || self.inline_diff(index, width, palette)
+                || self.plan_cell(index, width, palette)
                 || self.footer(index, width, palette)
                 || self.mail(index, width, palette)
                 || self.collapsed_automated(index, width, palette)
@@ -589,6 +591,16 @@ impl Transcript {
         }
         if let Some(diff) = &cell.diff {
             return diff.height();
+        }
+        if plan::is_plan(&cell.slice) {
+            if let Some((cached_width, height)) = cell.height {
+                if cached_width == width {
+                    return height;
+                }
+            }
+            let height = plan::rows(&cell.slice, width, Palette::new(false)).len();
+            self.cells[index].height = Some((width, height));
+            return height;
         }
         if mail::envelope(&cell.slice).is_some() {
             if let Some((cached_width, height)) = cell.height {

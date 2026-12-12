@@ -241,20 +241,80 @@ fn theme(light: bool) -> Result<ThemeSet, DumpError> {
     syntect::dumps::from_uncompressed_data(bytes).map_err(DumpError::from)
 }
 
-fn render(key: &Key, syntaxes: &SyntaxSet, themes: &ThemeSet) -> Vec<Line<'static>> {
+fn to_syntect(color: Color) -> syntect::highlighting::Color {
+    match color {
+        Color::Rgb(r, g, b) => syntect::highlighting::Color { r, g, b, a: 0xFF },
+        _ => syntect::highlighting::Color {
+            r: 0xE8,
+            g: 0xE3,
+            b: 0xEA,
+            a: 0xFF,
+        },
+    }
+}
+
+fn scope_item(
+    selectors: &str,
+    fg: Color,
+    italic: bool,
+) -> Option<syntect::highlighting::ThemeItem> {
+    let scope = selectors
+        .parse::<syntect::highlighting::ScopeSelectors>()
+        .ok()?;
+    Some(syntect::highlighting::ThemeItem {
+        scope,
+        style: syntect::highlighting::StyleModifier {
+            foreground: Some(to_syntect(fg)),
+            background: None,
+            font_style: if italic {
+                Some(syntect::highlighting::FontStyle::ITALIC)
+            } else {
+                None
+            },
+        },
+    })
+}
+
+fn grapt_theme(palette: Palette) -> syntect::highlighting::Theme {
+    let mut theme = syntect::highlighting::Theme::default();
+    theme.settings.foreground = Some(to_syntect(palette.text));
+    theme.settings.background = Some(to_syntect(palette.panel));
+    let rules = [
+        (
+            "comment, punctuation.definition.comment",
+            palette.code_comment(),
+            true,
+        ),
+        (
+            "string, punctuation.definition.string, markup.inserted",
+            palette.code_string(),
+            false,
+        ),
+        (
+            "constant.numeric, constant.language, constant.character, constant.other",
+            palette.code_number(),
+            false,
+        ),
+        (
+            "keyword, storage, storage.type, storage.modifier, support.type, entity.name.tag",
+            palette.code_keyword(),
+            false,
+        ),
+    ];
+    theme.scopes = rules
+        .into_iter()
+        .filter_map(|(sel, fg, italic)| scope_item(sel, fg, italic))
+        .collect();
+    theme
+}
+
+fn render(key: &Key, syntaxes: &SyntaxSet, _themes: &ThemeSet) -> Vec<Line<'static>> {
     let palette = Palette::new(key.light);
     let syntax = syntaxes
         .find_syntax_by_token(&key.language)
         .unwrap_or_else(|| syntaxes.find_syntax_plain_text());
-    let name = if key.light {
-        "InspiredGitHub"
-    } else {
-        "base16-ocean.dark"
-    };
-    let Some(theme) = themes.themes.get(name) else {
-        return plain(&key.source, palette);
-    };
-    let mut highlight = HighlightLines::new(syntax, theme);
+    let theme = grapt_theme(palette);
+    let mut highlight = HighlightLines::new(syntax, &theme);
     key.source
         .split_inclusive('\n')
         .map(|line| {
@@ -262,16 +322,21 @@ fn render(key: &Key, syntaxes: &SyntaxSet, themes: &ThemeSet) -> Vec<Line<'stati
                 Ok(parts) => parts
                     .into_iter()
                     .map(|(style, text)| {
-                        Span::styled(
-                            text.trim_end_matches('\n').to_owned(),
-                            Style::default()
-                                .fg(Color::Rgb(
-                                    style.foreground.r,
-                                    style.foreground.g,
-                                    style.foreground.b,
-                                ))
-                                .bg(palette.panel),
-                        )
+                        let mut ratatui_style = Style::default()
+                            .fg(Color::Rgb(
+                                style.foreground.r,
+                                style.foreground.g,
+                                style.foreground.b,
+                            ))
+                            .bg(palette.panel);
+                        if style
+                            .font_style
+                            .contains(syntect::highlighting::FontStyle::ITALIC)
+                        {
+                            ratatui_style =
+                                ratatui_style.add_modifier(ratatui::style::Modifier::ITALIC);
+                        }
+                        Span::styled(text.trim_end_matches('\n').to_owned(), ratatui_style)
                     })
                     .collect(),
                 Err(_) => vec![Span::styled(

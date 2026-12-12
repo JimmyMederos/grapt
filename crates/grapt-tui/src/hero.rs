@@ -176,10 +176,28 @@ pub fn lines(ui: &Ui, area: Rect, p: Palette) -> Vec<Line<'static>> {
 
     let version = concat!(" v", env!("CARGO_PKG_VERSION"));
     let dir = ui.directory.as_deref().unwrap_or("");
-    let location = if dir.is_empty() {
-        String::new()
-    } else {
-        short_dir(dir, info_width)
+    let branch = ui
+        .git_branch
+        .as_deref()
+        .map(|b| literal(b).replace('\n', " "))
+        .filter(|b| !b.is_empty());
+    let location_spans = |max_w: usize| -> Vec<Span<'static>> {
+        if dir.is_empty() {
+            return Vec::new();
+        }
+        if let Some(branch) = &branch {
+            let branch_w = cells::cells(branch);
+            let reserve = branch_w + 4;
+            if max_w > reserve + 6 {
+                let dir_fit = short_dir(dir, max_w.saturating_sub(reserve));
+                return vec![
+                    Span::styled(dir_fit, p.normal().fg(p.muted)),
+                    Span::styled(" on ", p.normal().fg(p.faint())),
+                    Span::styled(branch.clone(), p.normal().fg(p.muted)),
+                ];
+            }
+        }
+        vec![Span::styled(short_dir(dir, max_w), p.normal().fg(p.muted))]
     };
 
     if wide {
@@ -195,9 +213,7 @@ pub fn lines(ui: &Ui, area: Rect, p: Palette) -> Vec<Line<'static>> {
                     spans.push(Span::styled(version, p.normal().fg(p.muted)));
                 }
                 2 => spans.extend(model_line(ui, p, info_width)),
-                3 if !location.is_empty() => {
-                    spans.push(Span::styled(location.clone(), p.normal().fg(p.muted)));
-                }
+                3 => spans.extend(location_spans(info_width)),
                 _ => {}
             }
             lines.push(Line::from(spans));
@@ -211,8 +227,9 @@ pub fn lines(ui: &Ui, area: Rect, p: Palette) -> Vec<Line<'static>> {
             Span::styled(version, p.normal().fg(p.muted)),
         ]));
         lines.push(Line::from(model_line(ui, p, info_width)));
-        if !location.is_empty() {
-            lines.push(Line::styled(location, p.normal().fg(p.muted)));
+        let loc = location_spans(info_width);
+        if !loc.is_empty() {
+            lines.push(Line::from(loc));
         }
     }
 
@@ -223,14 +240,15 @@ pub fn lines(ui: &Ui, area: Rect, p: Palette) -> Vec<Line<'static>> {
             "  Ask for a change, a fix, or an explanation.",
             p.normal().fg(p.muted),
         ));
+        let key_style = p.normal().fg(p.text).add_modifier(Modifier::BOLD);
         lines.push(Line::from(vec![
-            Span::styled("  /", p.normal().fg(p.text)),
+            Span::styled("  /", key_style),
             Span::styled(" commands   ", p.normal().fg(p.muted)),
-            Span::styled("@", p.normal().fg(p.text)),
+            Span::styled("@", key_style),
             Span::styled(" add files   ", p.normal().fg(p.muted)),
-            Span::styled("shift+tab", p.normal().fg(p.text)),
-            Span::styled(" modes   ", p.normal().fg(p.muted)),
-            Span::styled("?", p.normal().fg(p.text)),
+            Span::styled("Ctrl+P", key_style),
+            Span::styled(" palette   ", p.normal().fg(p.muted)),
+            Span::styled("?", key_style),
             Span::styled(" shortcuts", p.normal().fg(p.muted)),
         ]));
         lines.push(Line::default());
@@ -302,8 +320,18 @@ mod tests {
             "missing placeholder:\n{screen}"
         );
         assert!(
+            screen.contains("Ctrl+P palette"),
+            "missing Ctrl+P palette help label:\n{screen}"
+        );
+        assert!(
             screen.contains("? shortcuts"),
             "missing minimal footer:\n{screen}"
+        );
+        ui.git_branch = Some("main".into());
+        let (with_branch, _) = render_screen(&mut ui, 80, 24)?;
+        assert!(
+            with_branch.contains("/work/grapt on main"),
+            "missing git branch in hero:\n{with_branch}"
         );
         assert!(
             !screen.contains("Service notice"),

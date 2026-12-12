@@ -62,6 +62,8 @@ pub struct Ui {
     /// settlement drops it.
     pub checkpoint_next: Option<&'static str>,
     pub directory: Option<String>,
+    pub git_branch: Option<String>,
+    pub(crate) home_dir: Option<String>,
     pub repository_status: Option<String>,
     pub command_notice: Option<String>,
     /// The notice describes a result in the Session it was shown for, so a
@@ -213,6 +215,11 @@ impl Ui {
             editor_requested: false,
             checkpoint_next: None,
             directory: None,
+            git_branch: None,
+            home_dir: std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .map(|value| value.to_string_lossy().into_owned())
+                .filter(|value| !value.is_empty()),
             repository_status: None,
             command_notice: None,
             session_notice: false,
@@ -573,6 +580,7 @@ impl Ui {
             return false;
         }
         self.directory = directory.map(str::to_owned);
+        self.git_branch = directory.and_then(resolve_git_branch);
         true
     }
 
@@ -1192,6 +1200,49 @@ impl Ui {
         }
         self.navigation.advance(&mut self.transcript)
     }
+}
+
+fn resolve_git_branch(directory: &str) -> Option<String> {
+    let mut current = std::path::Path::new(directory);
+    for _ in 0..16 {
+        let dot_git = current.join(".git");
+        let head_path = if dot_git.is_dir() {
+            Some(dot_git.join("HEAD"))
+        } else if dot_git.is_file() {
+            std::fs::read_to_string(&dot_git).ok().and_then(|content| {
+                content
+                    .lines()
+                    .next()
+                    .and_then(|line| line.trim().strip_prefix("gitdir:"))
+                    .map(str::trim)
+                    .filter(|raw| !raw.is_empty())
+                    .map(|raw| {
+                        let path = std::path::Path::new(raw);
+                        if path.is_absolute() {
+                            path.join("HEAD")
+                        } else {
+                            current.join(path).join("HEAD")
+                        }
+                    })
+            })
+        } else {
+            None
+        };
+        if let Some(head_path) = head_path {
+            let head = std::fs::read_to_string(head_path).ok()?;
+            let first = head.lines().next()?.trim();
+            if let Some(branch) = first.strip_prefix("ref: refs/heads/") {
+                let branch = branch.trim();
+                return (!branch.is_empty()).then(|| branch.to_owned());
+            }
+            if first.len() >= 7 && first.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Some(first[..7].to_owned());
+            }
+            return None;
+        }
+        current = current.parent()?;
+    }
+    None
 }
 
 #[cfg(test)]

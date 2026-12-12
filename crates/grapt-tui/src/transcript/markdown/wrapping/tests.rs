@@ -124,7 +124,10 @@ fn overlong_tokens_use_whole_graphemes_and_literal_paths_keep_their_breaks() {
     let renderer = Markdown::new();
     let code = "```text\nalpha beta gamma\n```";
     let rows = renderer.render(code, 8, Palette::new(false));
-    assert_eq!(strings(&rows), ["  text", "alpha be", "ta gamma"]);
+    assert_eq!(
+        strings(&rows),
+        [" text   ", " alpha  ", " beta g ", " amma   "]
+    );
     assert_eq!(renderer.height(code, 8), rows.len());
 }
 

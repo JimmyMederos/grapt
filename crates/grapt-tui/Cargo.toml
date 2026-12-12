@@ -32,6 +32,7 @@ ratatui-textarea = { workspace = true, features = ["crossterm"] }
 crossterm = { workspace = true, features = ["events", "bracketed-paste", "windows"] }
 unicode-segmentation = { workspace = true }
 unicode-width = { workspace = true }
+chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
 tokio = { workspace = true, features = ["time", "rt", "net", "sync", "macros", "signal"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }

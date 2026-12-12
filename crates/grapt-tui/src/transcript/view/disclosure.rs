@@ -179,7 +179,7 @@ impl Transcript {
 
         if key.code == KeyCode::BackTab || (self.tool_focus.is_some() && key.code == KeyCode::Tab) {
             let Some(area) = self.painted_area else {
-                return true;
+                return false;
             };
             let mut headers = Vec::new();
             for row in &self.painted {

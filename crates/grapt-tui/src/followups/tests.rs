@@ -187,7 +187,7 @@ fn stopped_or_backgrounded_followups_restore_images_without_overwriting_edits() 
     key(&mut ui, &backend, KeyCode::Up, KeyModifiers::ALT)?;
     assert_eq!(keys::draft(&ui), "image task");
     let restored = ui.images.submission(keys::draft(&ui))?;
-    assert_eq!(restored.files, vec![file]);
+    assert_eq!(restored.files, vec![file.clone()]);
     observe(
         &mut ui,
         "ses_a",
@@ -196,6 +196,7 @@ fn stopped_or_backgrounded_followups_restore_images_without_overwriting_edits() 
         true,
     )?;
     key(&mut ui, &backend, KeyCode::Tab, KeyModifiers::NONE)?;
+    // Single Esc while running interrupts and arms steering to the queued follow-up.
     key(&mut ui, &backend, KeyCode::Esc, KeyModifiers::NONE)?;
     assert!(matches!(
         received.try_recv()?,
@@ -205,6 +206,35 @@ fn stopped_or_backgrounded_followups_restore_images_without_overwriting_edits() 
         &mut ui,
         "ses_a",
         Some("msg_stopped"),
+        Outcome::Interrupted,
+        false,
+    )?;
+    assert!(advance(&mut ui, &backend));
+    let (steered_id, Command::Followup(steered)) = received.try_envelope()? else {
+        return Err("expected steered follow-up after Esc".into());
+    };
+    assert_eq!(steered.text, "image task");
+    assert_eq!(steered.files, vec![file.clone()]);
+    assert!(ui.followups.acknowledge(steered_id, Custody::Accepted));
+    // Re-queue and verify a second Esc pauses instead of steering so Alt+Up restores cleanly.
+    observe(
+        &mut ui,
+        "ses_a",
+        Some("msg_stopped"),
+        Outcome::Interrupted,
+        true,
+    )?;
+    ui.images.restore(vec![file])?;
+    ui.composer.insert_str("image task");
+    key(&mut ui, &backend, KeyCode::Tab, KeyModifiers::NONE)?;
+    key(&mut ui, &backend, KeyCode::Esc, KeyModifiers::NONE)?;
+    let _ = received.try_recv()?;
+    key(&mut ui, &backend, KeyCode::Esc, KeyModifiers::NONE)?;
+    let _ = received.try_recv()?;
+    observe(
+        &mut ui,
+        "ses_a",
+        Some("msg_stopped_2"),
         Outcome::Interrupted,
         false,
     )?;

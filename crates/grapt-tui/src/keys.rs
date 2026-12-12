@@ -239,10 +239,27 @@ fn modal_key(
     if let Some(crate::ui::ActiveModal::Grants(pane)) = &mut ui.modal {
         if key.code == KeyCode::Esc {
             ui.modal = None;
-        } else if let Some(request) = pane.key(key.code) {
-            if let Err(error) = send(backend, Command::RevokeGrant(request)) {
-                pane.retry();
-                ui.status = error.to_string();
+        } else if let Some(action) = pane.key(key.code) {
+            match action {
+                crate::grants::Action::Revoke(request) => {
+                    if let Err(error) = send(backend, Command::RevokeGrant(request)) {
+                        pane.retry();
+                        ui.status = error.to_string();
+                    }
+                }
+                crate::grants::Action::SelectMode(args) => {
+                    let cmd = format!("/permissions {args}");
+                    match send(backend, Command::Submit(cmd)) {
+                        Ok(()) => {
+                            ui.modal = None;
+                            ui.status = format!("Switching permission mode ({args})…");
+                        }
+                        Err(error) => {
+                            pane.retry();
+                            ui.status = error.to_string();
+                        }
+                    }
+                }
             }
         }
         return Ok(Some(false));
@@ -576,13 +593,28 @@ fn edit_or_navigate(
         KeyCode::PageUp => ui.navigation.scroll(20),
         KeyCode::PageDown => ui.navigation.scroll(-20),
         KeyCode::Esc if ui.views.loading() => {}
+        KeyCode::BackTab if ui.pending.is_none() && ui.launch.readiness.can_submit() => {
+            let next = match crate::chrome::permission_mode_label(ui).as_deref() {
+                Some("inspect") => "author",
+                Some("author") => "maintainer",
+                Some("maintainer") => "inspect",
+                _ => "maintainer",
+            };
+            match send(backend, Command::Submit(format!("/permissions {next}"))) {
+                Ok(()) => ui.status = format!("Switching permission mode to {next}…"),
+                Err(error) => ui.status = error.to_string(),
+            }
+        }
         KeyCode::Esc if ui.running() => {
-            ui.followups.pause();
+            let server_queued = ui.queued.total + ui.queued.steering_total > 0;
+            let local_steered = ui.followups.steer_on_interrupt();
             if let Err(error) = send(
                 backend,
                 Command::InterruptAndResume(ui.live_execution.clone()),
             ) {
                 ui.status = error.to_string();
+            } else if server_queued || local_steered {
+                ui.status = "Stopping current turn to steer to queued message…".into();
             }
         }
         KeyCode::Esc => {

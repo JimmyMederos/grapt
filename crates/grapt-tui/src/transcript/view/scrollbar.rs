@@ -73,14 +73,10 @@ impl Transcript {
             .viewport_content_length(visible);
         frame.render_stateful_widget(
             widget(area)
-                .begin_style(palette.normal().fg(palette.muted))
-                .end_style(palette.normal().fg(palette.muted))
-                .track_style(palette.normal().fg(palette.muted))
-                .thumb_style(palette.normal().fg(if self.away_from_tail() {
-                    palette.accent
-                } else {
-                    palette.muted
-                })),
+                .begin_style(palette.normal().fg(palette.faint()))
+                .end_style(palette.normal().fg(palette.faint()))
+                .track_style(palette.normal().fg(palette.faint()))
+                .thumb_style(palette.normal().fg(palette.muted)),
             area,
             &mut state,
         );

@@ -41,10 +41,7 @@ pub(super) fn rows(kind: SliceKind, text: &str, width: u16, p: Palette) -> Vec<L
             .map(|line| Line::styled(markdown::literal(line), p.normal())),
     );
     let body = markdown::wrap(body, if width >= 4 { width - 2 } else { width });
-    std::iter::once(Line::default())
-        .chain(body.into_iter().map(|line| rail(line, width, p)))
-        .chain(std::iter::once(Line::default()))
-        .collect()
+    body.into_iter().map(|line| rail(line, width, p)).collect()
 }
 
 pub(super) fn notice(title: &str, width: u16, p: Palette) -> Line<'static> {
