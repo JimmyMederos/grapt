@@ -144,7 +144,9 @@ impl AcpService {
 
         let request: InitializeParams = serde_json::from_value(params)
             .map_err(|_| RpcFault::invalid_params("invalid initialize parameters"))?;
-        if request.protocol_version != ACP_PROTOCOL_VERSION {
+        // ACP negotiates by having the client propose its latest protocol
+        // version and the agent reply with the highest version it speaks.
+        if request.protocol_version < ACP_PROTOCOL_VERSION {
             return Err(RpcFault::invalid_params("unsupported protocol version"));
         }
         if !request.client_capabilities.is_object() {

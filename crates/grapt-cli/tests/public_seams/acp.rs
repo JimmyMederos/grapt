@@ -87,12 +87,21 @@ async fn binary_acp_accepts_a_traced_client_envelope() -> TestResult {
         let refused = read_rpc_response(&mut stdout, 1).await?;
         assert_eq!(refused["error"]["code"], -32600, "{refused}");
 
-        // A traced JSON-RPC client: trace context beside the envelope and
-        // `_meta` inside its parameters.
+        // Version 0 is below what Grapt speaks and is refused before init binds.
+        write_rpc(&mut stdin, serde_json::json!({
+            "jsonrpc":"2.0", "id":10, "method":"initialize",
+            "params":{"protocolVersion":0,"clientCapabilities":{}}
+        })).await?;
+        let too_old = read_rpc_response(&mut stdout, 10).await?;
+        assert_eq!(too_old["error"]["code"], -32602, "{too_old}");
+
+        // A traced JSON-RPC client proposing a newer ACP version negotiates down
+        // to the version Grapt speaks, with trace context beside the envelope
+        // and `_meta` inside its parameters.
         write_rpc(&mut stdin, serde_json::json!({
             "jsonrpc":"2.0", "id":2, "method":"initialize",
             "params":{
-                "protocolVersion":1,
+                "protocolVersion":2,
                 "clientCapabilities":{"fs":{"readTextFile":true,"writeTextFile":true},"terminal":true,"_meta":{}},
                 "clientInfo":{"name":"traced-client","version":"0.0.1"},
                 "_meta":{"client":"test"}
