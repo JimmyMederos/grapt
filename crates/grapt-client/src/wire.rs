@@ -39,6 +39,8 @@ mod cache;
 mod integration;
 mod status;
 pub use status::decode_provider_account;
+mod usage_days;
+pub use usage_days::*;
 mod workspace_diff;
 pub use workspace_diff::*;
 mod worktree;

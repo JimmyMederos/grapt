@@ -112,6 +112,14 @@ impl ApplicationPort for ServerApplication {
         sessions::session_subagent_model_set(self, session_id, None)
     }
 
+    fn usage_days(
+        &self,
+        _principal: SealedPrincipal,
+        query: grapt_api::wire::UsageDaysQuery,
+    ) -> ApplicationFuture<grapt_api::wire::UsageDaysResponseDto, InvalidRequestErrorDto> {
+        crate::application::usage_days::read(self, query)
+    }
+
     fn sandbox_grant_list(
         &self,
         _principal: SealedPrincipal,

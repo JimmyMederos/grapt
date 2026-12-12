@@ -164,6 +164,7 @@ dogfood_endpoints! {
     SessionReconcile => Post "/api/session/{sessionID}/reconcile",
     PermissionList => Get "/api/permission/request",
     PermissionSavedList => Get "/api/permission/saved",
+    UsageDays => Get "/api/usage/days",
     SandboxGrantList => Get "/api/session/{sessionID}/sandbox-grants",
     SandboxGrantRevoke => Post "/api/session/{sessionID}/sandbox-grants/revoke",
     SessionPermissionCreate => Post "/api/session/{sessionID}/permission",

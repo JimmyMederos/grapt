@@ -71,6 +71,7 @@ impl TerminalLoop<'_> {
                 self.read_input()?
             };
             self.hand_off_draft();
+            self.dirty |= crate::usage::request_history(&mut self.ui, self.backend);
             self.refresh_after_input();
             if !self.echo_input(&observed, previously_dirty) {
                 continue;

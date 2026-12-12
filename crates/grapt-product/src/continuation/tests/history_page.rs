@@ -21,6 +21,9 @@ mod session_list_cursor;
 #[path = "history_internal_notice.rs"]
 mod internal_notice;
 
+#[path = "history_usage_days.rs"]
+mod usage_days;
+
 /// Assistant Steps after the prompt.
 const STEPS: u32 = 30;
 

@@ -390,6 +390,7 @@ pub struct Client<C: Connection> {
     mcp_read: Option<catalogs::McpRead>,
     status_account: Result<Option<String>, ClientError>,
     workspace_diff: Result<Option<crate::wire::WorkspaceDiff>, ClientError>,
+    usage_days: Option<Result<crate::wire::UsageDays, ClientError>>,
     /// Where a prompt's input id comes from ([`crate::input_ids`]).
     input_ids: Option<std::sync::Arc<dyn grapt_types::IdAuthority + Send + Sync>>,
     /// Unresolved submissions retain their original text and identity per session.
@@ -463,6 +464,7 @@ impl<C: Connection> Client<C> {
             mcp_read: None,
             status_account: Ok(None),
             workspace_diff: Ok(None),
+            usage_days: None,
             input_ids: crate::input_ids::ClientInputIds::seed().map(|ids| {
                 std::sync::Arc::new(ids)
                     as std::sync::Arc<dyn grapt_types::IdAuthority + Send + Sync>
@@ -984,6 +986,7 @@ mod undo;
 
 mod commands;
 mod sessions;
+mod usage_days;
 mod workspace_diff;
 
 mod offloop;

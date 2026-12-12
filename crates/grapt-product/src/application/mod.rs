@@ -28,6 +28,7 @@ mod side_route;
 pub(crate) mod synthetic_input;
 #[cfg(test)]
 pub(crate) mod test_provider;
+pub(crate) mod usage_days;
 #[cfg(test)]
 pub(crate) fn open_production_providers_for_test(
     targets: &grapt_platform::ProviderTargetAuthority,

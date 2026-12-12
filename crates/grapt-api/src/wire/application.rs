@@ -6,8 +6,8 @@ use std::pin::Pin;
 use crate::SealedPrincipal;
 
 mod outcome;
-use outcome::sandbox_worktree_config_unsupported;
 pub use outcome::*;
+use outcome::{sandbox_worktree_config_unsupported, usage_days_unsupported};
 
 use super::{
     AgentListResponseDto, CompactRequestDto, CompactResponseDto, InterruptRequestDto,
@@ -92,6 +92,7 @@ pub enum ApplicationRequest {
     FormRequestList(ProjectCurrentLocationQueryDto),
     QuestionRequestList(ProjectCurrentLocationQueryDto),
     ShellList(ProjectCurrentLocationQueryDto),
+    UsageDays(super::UsageDaysQuery),
     PermissionSavedList(Option<WireId<grapt_types::ProjectId>>),
     SandboxGrantList(WireId<grapt_types::SessionId>),
     SandboxGrantRevoke {
@@ -676,6 +677,16 @@ pub trait ApplicationPort:
         principal: SealedPrincipal,
         query: ProjectCurrentLocationQueryDto,
     ) -> ApplicationFuture<super::ShellListResponseDto, InvalidRequestErrorDto>;
+
+    /// Usage this device recorded, by UTC day and model. A host without a
+    /// durable Session store has none to read.
+    fn usage_days(
+        &self,
+        _principal: SealedPrincipal,
+        _query: super::UsageDaysQuery,
+    ) -> ApplicationFuture<super::UsageDaysResponseDto, InvalidRequestErrorDto> {
+        Box::pin(async { Err(usage_days_unsupported()) })
+    }
 
     fn form_request_list(
         &self,

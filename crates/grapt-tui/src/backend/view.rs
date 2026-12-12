@@ -53,6 +53,8 @@ pub struct Update {
     pub model: Option<grapt_client::wire::ModelRow>,
     pub models: Option<Vec<grapt_client::wire::ModelRow>>,
     pub roster: Option<Vec<grapt_client::wire::AgentRow>>,
+    /// A usage read that settled since the last view.
+    pub usage_history: Option<Result<crate::usage::report::UsageHistory, String>>,
     /// Every command result settled since the last view, in order.
     pub outcomes: Vec<Settled>,
 }

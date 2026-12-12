@@ -83,6 +83,8 @@ pub struct Ui {
     /// Usage recorded across sessions, by day and model, once a source for
     /// it is connected; F4 shows that none is rather than guessing.
     pub usage_history: Option<crate::usage::report::UsageHistory>,
+    /// Where the usage read for the open F4 hub stands.
+    pub usage_read: crate::usage::report::Reading,
     deferred_safety: Option<(String, Vec<String>)>,
     /// Safety details waiting for the screen to free up, oldest first.
     deferred_receipts: VecDeque<DeferredReceipt>,
@@ -244,6 +246,7 @@ impl Ui {
             failed_draft: crate::recovery::FailedDraft::default(),
             usage: grapt_client::view::status::Snapshot::default(),
             usage_history: None,
+            usage_read: Default::default(),
             deferred_safety: None,
             deferred_receipts: VecDeque::new(),
             receipt_seq: 0,

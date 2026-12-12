@@ -70,6 +70,17 @@ pub(crate) fn sandbox_worktree_config_unsupported() -> SessionLookupApplicationE
     ))
 }
 
+pub(crate) fn usage_days_unsupported() -> InvalidRequestErrorDto {
+    InvalidRequestErrorDto::new(
+        grapt_schema::Required::new(InvalidRequestErrorDtoTag::InvalidRequestError),
+        grapt_schema::Required::new(
+            DtoString::try_new("this host keeps no local usage history").unwrap_or_default(),
+        ),
+        grapt_schema::OptionalNullable::absent(),
+        grapt_schema::OptionalNullable::absent(),
+    )
+}
+
 #[derive(Debug)]
 pub enum SessionMessagesApplicationError {
     Unavailable,
