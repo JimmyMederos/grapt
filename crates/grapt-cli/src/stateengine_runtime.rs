@@ -21,8 +21,11 @@ pub const DISABLE_VARIABLE: &str = "GRAPT_DISABLE_STATEENGINE_AUTOSTART";
 pub const ENABLE_VARIABLE: &str = "GRAPT_STATEENGINE_AUTOSTART";
 
 const START_ALLOWANCE: Duration = Duration::from_secs(5);
-const STDOUT_BYTES: u64 = 64 * 1024;
-const STDERR_BYTES: u64 = 4 * 1024;
+/// How long to wait for stdout/stderr EOF after `se up` has already exited,
+/// in case a detached daemon inherited the pipes.
+const PIPE_GRACE: Duration = Duration::from_millis(200);
+const STDOUT_BYTES: usize = 64 * 1024;
+const STDERR_BYTES: usize = 4 * 1024;
 const READY_SCHEMA: &str = "se.runtime-start/v1";
 
 /// What starting the shared StateEngine host came to.
@@ -205,6 +208,8 @@ fn command_name() -> &'static str {
 
 /// A candidate found beside this binary, accepted only when it is a regular,
 /// singly linked file: no symlink, reparse point, or hard-link alias.
+/// Assumes `current_exe` lives in an install directory not shared with
+/// untrusted writers, so the path checked here is the one executed.
 fn sibling(current_exe: &Path) -> Option<PathBuf> {
     let candidate = current_exe.parent()?.join(command_name());
     let metadata = std::fs::symlink_metadata(&candidate).ok()?;
@@ -294,24 +299,59 @@ pub(crate) fn resolve(
     }))
 }
 
-/// Read at most `cap` bytes, then drain the rest so the writer never blocks.
-async fn bounded(reader: Option<impl AsyncRead + Unpin>, cap: u64) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    if let Some(mut reader) = reader {
-        if (&mut reader)
-            .take(cap)
-            .read_to_end(&mut bytes)
-            .await
-            .is_ok()
-        {
-            let _ = tokio::io::copy(&mut reader, &mut tokio::io::sink()).await;
-        }
-    }
-    bytes
+#[derive(Default)]
+struct BoundedCapture {
+    bytes: Vec<u8>,
+    truncated: bool,
 }
 
-/// Run `<se> up --json` once, bounded in time and output.
-async fn up(binary: ResolvedBinary, allowance: Duration) -> StateEngineRuntimeStatus {
+type SharedCapture = std::sync::Arc<std::sync::Mutex<BoundedCapture>>;
+
+/// Read at most `cap` bytes into `capture`, then drain the rest so the writer
+/// never blocks or hits `EPIPE` even if the start outlives its allowance.
+fn spawn_drain(
+    reader: Option<impl AsyncRead + Unpin + Send + 'static>,
+    cap: usize,
+) -> (SharedCapture, tokio::task::JoinHandle<()>) {
+    let capture = SharedCapture::default();
+    let sink = std::sync::Arc::clone(&capture);
+    let handle = tokio::spawn(async move {
+        let Some(mut reader) = reader else {
+            return;
+        };
+        let mut chunk = [0u8; 4096];
+        while let Ok(read) = reader.read(&mut chunk).await {
+            if read == 0 {
+                break;
+            }
+            if let Ok(mut guard) = sink.lock() {
+                if guard.bytes.len() < cap {
+                    let room = cap - guard.bytes.len();
+                    let take = read.min(room);
+                    guard.bytes.extend_from_slice(&chunk[..take]);
+                    if take < read || guard.bytes.len() >= cap {
+                        guard.truncated = true;
+                    }
+                } else {
+                    guard.truncated = true;
+                }
+            }
+        }
+    });
+    (capture, handle)
+}
+
+fn take_capture(capture: &SharedCapture) -> (Vec<u8>, bool) {
+    capture
+        .lock()
+        .map(|guard| (guard.bytes.clone(), guard.truncated))
+        .unwrap_or_default()
+}
+
+/// Run `<se> up --json` once, bounded in time and output. Holds `resolved`
+/// (including any bundled `PrefixGuard`) until `se up` exits.
+async fn up(resolved: Resolved, allowance: Duration) -> StateEngineRuntimeStatus {
+    let binary = resolved.binary.clone();
     let mut child = match tokio::process::Command::from(
         grapt_service::launcher_environment::command(&binary.path),
     )
@@ -329,21 +369,40 @@ async fn up(binary: ResolvedBinary, allowance: Duration) -> StateEngineRuntimeSt
             })
         }
     };
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let finished = tokio::time::timeout(allowance, async {
-        tokio::join!(
-            child.wait(),
-            bounded(stdout, STDOUT_BYTES),
-            bounded(stderr, STDERR_BYTES)
-        )
-    })
-    .await;
-    let Ok((status, stdout, stderr)) = finished else {
+    let (stdout_buf, mut stdout_task) = spawn_drain(child.stdout.take(), STDOUT_BYTES);
+    let (stderr_buf, mut stderr_task) = spawn_drain(child.stderr.take(), STDERR_BYTES);
+    let Ok(status) = tokio::time::timeout(allowance, child.wait()).await else {
         // `se up` hands the host off and exits; stopping it mid-start could
-        // strand the lock it holds. Leave it to finish on its own.
+        // strand the lock it holds. Keep draining its pipes and holding any
+        // bundled PrefixGuard until it exits so a late write never hits EPIPE
+        // and prune cannot retire the payload under a live process.
+        tokio::spawn(async move {
+            let _ = child.wait().await;
+            if tokio::time::timeout(PIPE_GRACE, async {
+                let _ = tokio::join!(&mut stdout_task, &mut stderr_task);
+            })
+            .await
+            .is_err()
+            {
+                stdout_task.abort();
+                stderr_task.abort();
+            }
+            drop(resolved);
+        });
         return StateEngineRuntimeStatus::Unavailable(Unavailable::TimedOut { binary });
     };
+    // Give readers a brief grace window to reach EOF; if a detached daemon
+    // inherited stdout/stderr, stop waiting and parse what `se up` wrote.
+    if tokio::time::timeout(PIPE_GRACE, async {
+        let _ = tokio::join!(&mut stdout_task, &mut stderr_task);
+    })
+    .await
+    .is_err()
+    {
+        stdout_task.abort();
+        stderr_task.abort();
+    }
+    drop(resolved);
     let status = match status {
         Ok(status) => status,
         Err(error) => {
@@ -353,6 +412,8 @@ async fn up(binary: ResolvedBinary, allowance: Duration) -> StateEngineRuntimeSt
             })
         }
     };
+    let (stdout, stdout_truncated) = take_capture(&stdout_buf);
+    let (stderr, _) = take_capture(&stderr_buf);
     if !status.success() {
         return StateEngineRuntimeStatus::Unavailable(Unavailable::Failed {
             binary,
@@ -360,17 +421,17 @@ async fn up(binary: ResolvedBinary, allowance: Duration) -> StateEngineRuntimeSt
             stderr: String::from_utf8_lossy(&stderr).into_owned(),
         });
     }
-    ready(binary, &stdout)
+    ready(binary, &stdout, stdout_truncated)
 }
 
-fn ready(binary: ResolvedBinary, stdout: &[u8]) -> StateEngineRuntimeStatus {
+fn ready(binary: ResolvedBinary, stdout: &[u8], truncated: bool) -> StateEngineRuntimeStatus {
     let unrecognized = |detail: &str| {
         StateEngineRuntimeStatus::Unavailable(Unavailable::Unrecognized {
             binary: binary.clone(),
             detail: detail.to_owned(),
         })
     };
-    if u64::try_from(stdout.len()).map_or(true, |length| length >= STDOUT_BYTES) {
+    if truncated || stdout.len() >= STDOUT_BYTES {
         return unrecognized("its report exceeds the output bound");
     }
     let Ok(value) = serde_json::from_slice::<serde_json::Value>(stdout) else {
@@ -442,9 +503,7 @@ async fn start_host(launch: Launch) -> StateEngineRuntimeStatus {
             ))
         }
     };
-    let status = up(resolved.binary.clone(), launch.allowance).await;
-    drop(resolved);
-    status
+    up(resolved, launch.allowance).await
 }
 
 /// Converge every caller sharing `cell` on one start.
@@ -487,5 +546,5 @@ impl Autostart {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests;

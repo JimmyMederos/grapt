@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::testfs::ScratchDir;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -10,6 +11,7 @@ type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 const RUNNING: &str = r#"{"schema":"se.runtime-start/v1","state":"running","process":{"pid":4242,"started_at":"t","exe":"se","machine_id":"m"},"generation":7,"endpoint":"fixture-endpoint"}"#;
 
 /// A fake `se` that records each invocation beside itself, then runs `body`.
+#[cfg(unix)]
 fn fake(directory: &Path, body: &str) -> Result<PathBuf> {
     let path = directory.join("se");
     let log = directory.join("calls.log");
@@ -21,6 +23,7 @@ fn fake(directory: &Path, body: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
+#[cfg(unix)]
 fn calls(directory: &Path) -> Result<Vec<String>> {
     match std::fs::read_to_string(directory.join("calls.log")) {
         Ok(text) => Ok(text.lines().map(str::to_owned).collect()),
@@ -36,10 +39,20 @@ fn path_binary(path: PathBuf) -> ResolvedBinary {
     }
 }
 
+#[cfg(unix)]
+fn unguarded(binary: ResolvedBinary) -> Resolved {
+    Resolved {
+        binary,
+        #[cfg(any(target_os = "linux", windows))]
+        _guard: None,
+    }
+}
+
 /// Run `se up`, retrying only a spawn refused because another test thread's
 /// fork briefly held the freshly written script open (`ETXTBSY`).
+#[cfg(unix)]
 async fn run_up(binary: &ResolvedBinary, allowance: Duration) -> StateEngineRuntimeStatus {
-    let mut status = up(binary.clone(), allowance).await;
+    let mut status = up(unguarded(binary.clone()), allowance).await;
     for _ in 0..20 {
         if !matches!(
             status,
@@ -48,11 +61,12 @@ async fn run_up(binary: &ResolvedBinary, allowance: Duration) -> StateEngineRunt
             break;
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
-        status = up(binary.clone(), allowance).await;
+        status = up(unguarded(binary.clone()), allowance).await;
     }
     status
 }
 
+#[cfg(unix)]
 fn launch(current_exe: &Path, search: Option<&Path>) -> Launch {
     Launch {
         disabled: None,
@@ -91,6 +105,7 @@ fn policy_disables_debug_builds_unless_opted_in_and_the_variable_always_wins() {
     assert_eq!(policy(both, true), Some(DisabledBy::Variable));
 }
 
+#[cfg(unix)]
 #[test]
 fn discovery_prefers_a_regular_sibling_then_path_and_refuses_linked_siblings() -> Result {
     let root = ScratchDir::new("se-discovery")?;
@@ -141,6 +156,7 @@ fn discovery_prefers_a_regular_sibling_then_path_and_refuses_linked_siblings() -
     Ok(())
 }
 
+#[cfg(unix)]
 #[test]
 fn path_search_skips_relative_and_non_executable_entries() -> Result {
     let root = ScratchDir::new("se-path")?;
@@ -156,6 +172,7 @@ fn path_search_skips_relative_and_non_executable_entries() -> Result {
     Ok(())
 }
 
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_running_report_is_ready_and_runs_up_json_with_closed_stdin() -> Result {
     let root = ScratchDir::new("se-ready")?;
@@ -177,8 +194,10 @@ async fn a_running_report_is_ready_and_runs_up_json_with_closed_stdin() -> Resul
 }
 
 /// Whether a refusal is the one a case expects.
+#[cfg(unix)]
 type Expected = fn(&Unavailable) -> bool;
 
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn failures_are_unavailable_with_a_helpful_notice() -> Result {
     let root = ScratchDir::new("se-failures")?;
@@ -231,14 +250,17 @@ async fn failures_are_unavailable_with_a_helpful_notice() -> Result {
     Ok(())
 }
 
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_slow_start_times_out_without_being_killed() -> Result {
     let root = ScratchDir::new("se-slow")?;
     let finished = root.join("finished");
+    // Print the JSON report before touching the marker so a dropped pipe
+    // (SIGPIPE/EPIPE) on timeout would kill the script before the marker lands.
     let se = fake(
         &root,
         &format!(
-            "sleep 1\ntouch '{}'\nprintf '%s' '{RUNNING}'",
+            "sleep 1\nprintf '%s' '{RUNNING}'\ntouch '{}'",
             finished.display()
         ),
     )?;
@@ -260,6 +282,7 @@ async fn a_slow_start_times_out_without_being_killed() -> Result {
     Err("the timed-out se up was stopped instead of left to finish".into())
 }
 
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn oversized_output_is_bounded_and_refused() -> Result {
     let root = ScratchDir::new("se-flood")?;
@@ -273,6 +296,7 @@ async fn oversized_output_is_bounded_and_refused() -> Result {
     Ok(())
 }
 
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn concurrent_callers_converge_on_one_se_up() -> Result {
     let root = ScratchDir::new("se-converge")?;
@@ -300,6 +324,7 @@ async fn concurrent_callers_converge_on_one_se_up() -> Result {
     Ok(())
 }
 
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn disabled_and_absent_never_spawn_and_stay_silent() -> Result {
     let root = ScratchDir::new("se-disabled")?;
@@ -344,4 +369,75 @@ fn this_test_build_never_starts_a_host_without_opting_in() {
     } else if std::env::var_os(ENABLE_VARIABLE).as_deref() != Some(OsStr::new("1")) {
         assert_eq!(launch.disabled, Some(DisabledBy::DevelopmentBuild));
     }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_detached_descendant_holding_stdio_does_not_time_out_a_ready_start() -> Result {
+    let root = ScratchDir::new("se-detached-stdio")?;
+    // Simulate a daemon forked by `se up` that keeps stdout/stderr open
+    // past the start allowance while `se up` itself prints the report and exits.
+    let se = fake(
+        &root,
+        &format!("printf '%s' '{RUNNING}'\n(sleep 3) &\nexit 0"),
+    )?;
+    let status = run_up(&path_binary(se.clone()), Duration::from_millis(1500)).await;
+    assert_eq!(
+        status,
+        StateEngineRuntimeStatus::Ready(ReadyRuntime {
+            binary: path_binary(se),
+            pid: 4242,
+            generation: 7,
+            endpoint: "fixture-endpoint".to_owned(),
+        })
+    );
+    Ok(())
+}
+
+#[test]
+fn cross_platform_sibling_accepts_single_link_and_refuses_hardlink() -> Result {
+    let root = ScratchDir::new("se-sibling-xplat")?;
+    let install = root.join("install");
+    let alias_dir = root.join("alias");
+    std::fs::create_dir(&install)?;
+    std::fs::create_dir(&alias_dir)?;
+    let grapt = install.join(if cfg!(windows) { "grapt.exe" } else { "grapt" });
+    std::fs::write(&grapt, b"grapt")?;
+    let se = install.join(command_name());
+    std::fs::write(&se, b"se")?;
+    #[cfg(unix)]
+    std::fs::set_permissions(&se, std::fs::Permissions::from_mode(0o700))?;
+
+    assert_eq!(
+        located(&grapt, None)?,
+        Some((se.clone(), BinarySource::Sibling))
+    );
+
+    // Hard-linking increases link count to 2 -> refused on both Unix and Windows.
+    std::fs::hard_link(&se, alias_dir.join(command_name()))?;
+    assert_eq!(located(&grapt, None)?, None);
+    Ok(())
+}
+
+#[test]
+fn ready_parser_validates_schema_fields_and_truncation() {
+    let bin = path_binary(PathBuf::from("/workspace/se"));
+    assert!(matches!(
+        ready(bin.clone(), RUNNING.as_bytes(), false),
+        StateEngineRuntimeStatus::Ready(ReadyRuntime {
+            pid: 4242,
+            generation: 7,
+            ..
+        })
+    ));
+    assert!(matches!(
+        ready(bin.clone(), RUNNING.as_bytes(), true),
+        StateEngineRuntimeStatus::Unavailable(Unavailable::Unrecognized { detail, .. })
+            if detail.contains("bound")
+    ));
+    assert!(matches!(
+        ready(bin, b"{}", false),
+        StateEngineRuntimeStatus::Unavailable(Unavailable::Unrecognized { detail, .. })
+            if detail.contains("schema")
+    ));
 }
