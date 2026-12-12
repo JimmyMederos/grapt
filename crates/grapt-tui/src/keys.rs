@@ -352,6 +352,9 @@ fn picker_key(
         if !picker.pending {
             match key.code {
                 KeyCode::Esc => ui.modal = None,
+                KeyCode::Char('u') if key.modifiers == KeyModifiers::CONTROL => {
+                    picker.clear_filter();
+                }
                 KeyCode::Enter => {
                     if let Some(agent) = picker.selected().cloned() {
                         match send(backend, Command::ChooseAgent(agent)) {
@@ -360,7 +363,13 @@ fn picker_key(
                         }
                     }
                 }
-                _ => picker.key(key.code),
+                _ if !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                {
+                    picker.key(key.code);
+                }
+                _ => {}
             }
         }
         return Ok(Some(false));

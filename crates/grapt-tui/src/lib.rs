@@ -26,6 +26,7 @@ mod followups;
 mod forms;
 mod gap_notice;
 mod grants;
+mod hero;
 mod ids;
 mod images;
 mod input_bytes;

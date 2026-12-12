@@ -33,6 +33,14 @@ fn fresh_profile_accepts_keys_in_the_dialog_and_existing_connections_skip_it() -
     ui.composer.insert_str("keep my draft");
     outgoing.send(Reply::Catalog(providers()?, false))?;
     assert_eq!(ui.connect.poll(), (true, false));
+    assert!(
+        !ui.connect.visible(),
+        "fresh profile must not force-open connect modal"
+    );
+    ui.connect.open(None);
+    let _ = incoming.try_recv();
+    outgoing.send(Reply::Catalog(providers()?, false))?;
+    assert_eq!(ui.connect.poll(), (true, false));
     assert!(ui.connect.visible());
     ui.connect.paste("Anthropic");
     press(&mut ui.connect, KeyCode::Enter);
@@ -87,6 +95,8 @@ fn fresh_profile_accepts_keys_in_the_dialog_and_existing_connections_skip_it() -
 #[test]
 fn escape_cancels_a_late_oauth_start_and_failed_cancellation_remains_visible() -> TestResult {
     let (mut connect, incoming, outgoing) = controller();
+    connect.open(None);
+    let _ = incoming.try_recv();
     outgoing.send(Reply::Catalog(providers()?, false))?;
     connect.poll();
     press(&mut connect, KeyCode::Enter);
@@ -126,6 +136,8 @@ fn aws_chain_retry_retains_the_explicit_profile_after_refusal() -> TestResult {
     let providers = serde_json::from_value(serde_json::json!([
         {"id":"amazon-bedrock", "name":"Bedrock", "methods":[{"type":"key"}], "connections":[]}
     ]))?;
+    connect.open(None);
+    let _ = incoming.try_recv();
     outgoing.send(Reply::Catalog(providers, false))?;
     connect.poll();
     press(&mut connect, KeyCode::Enter);
@@ -194,7 +206,9 @@ fn providers_screen_renders_prominent_search_bar_and_resets_on_backspace_and_ctr
 {
     use ratatui::{backend::TestBackend, layout::Rect, Terminal};
 
-    let (mut connect, _incoming, outgoing) = controller();
+    let (mut connect, incoming, outgoing) = controller();
+    connect.open(None);
+    let _ = incoming.try_recv();
     outgoing.send(Reply::Catalog(providers()?, false))?;
     assert_eq!(connect.poll(), (true, false));
 
@@ -292,5 +306,35 @@ fn providers_screen_renders_prominent_search_bar_and_resets_on_backspace_and_ctr
     assert_eq!(connect.pane.as_ref().ok_or("pane")?.selected, 1);
     press(&mut connect, KeyCode::Backspace);
     assert_eq!(connect.pane.as_ref().ok_or("pane")?.selected, 0);
+    Ok(())
+}
+
+#[test]
+fn hero_shows_connect_hint_only_after_catalog_confirms_zero_connections() -> TestResult {
+    use ratatui::{backend::TestBackend, Terminal};
+
+    let (connect, _incoming, outgoing) = controller();
+    let mut ui = crate::ui::Ui::new(false);
+    ui.connect = connect;
+    ui.status = "Connected; choose agent and model".into();
+    assert!(!ui.connect.zero_connections());
+
+    outgoing.send(Reply::Catalog(providers()?, false))?;
+    assert_eq!(ui.connect.poll(), (true, false));
+    assert!(ui.connect.zero_connections());
+
+    let mut terminal = Terminal::new(TestBackend::new(80, 24))?;
+    terminal.draw(|frame| ui.draw(frame))?;
+    let screen: String = terminal
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect();
+    assert!(
+        screen.contains("No provider") && screen.contains("/connect"),
+        "confirmed zero connections must show /connect hint:\n{screen}"
+    );
     Ok(())
 }

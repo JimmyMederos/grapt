@@ -124,7 +124,9 @@ impl Presenter {
                         ui.palette,
                         composer::Labels {
                             activity: ui.activity_label().as_deref(),
+                            phase: ui.activity.phase(),
                             mode: ui.vim_label(),
+                            empty: crate::ui::draft(ui).is_empty(),
                         },
                         &mut ui.images,
                     );
@@ -209,6 +211,9 @@ struct Chrome {
     loading: bool,
     execution: ExecutionChrome,
     browsing: bool,
+    empty_transcript: bool,
+    zero_connections: bool,
+    directory: Option<String>,
     switcher: (Option<usize>, Option<usize>, usize, u64),
 }
 struct ExecutionChrome {
@@ -249,6 +254,9 @@ impl Chrome {
                 active: ui.activity.active(),
             },
             browsing: ui.history.browsing,
+            empty_transcript: ui.transcript.is_empty(),
+            zero_connections: ui.connect.zero_connections(),
+            directory: ui.directory.clone(),
             switcher: ui.switcher.view(),
         }
     }
@@ -281,6 +289,9 @@ impl Chrome {
             && self.execution.running == ui.running()
             && self.execution.active == ui.activity.active()
             && self.browsing == ui.history.browsing
+            && self.empty_transcript == ui.transcript.is_empty()
+            && self.zero_connections == ui.connect.zero_connections()
+            && self.directory == ui.directory
             && self.switcher == ui.switcher.view()
     }
 }

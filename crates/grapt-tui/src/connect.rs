@@ -32,6 +32,7 @@ pub struct Connect {
     pane: Option<Pane>,
     providers: Vec<IntegrationInfoDto>,
     first: bool,
+    catalog_loaded: bool,
     busy: bool,
     cancellation: Cancellation,
     unconfirmed: Option<IntegrationOAuthAttemptDto>,
@@ -262,6 +263,15 @@ impl Connect {
     pub fn visible(&self) -> bool {
         self.pane.is_some()
     }
+
+    /// True once the provider catalog has loaded and confirmed zero active connections.
+    pub fn zero_connections(&self) -> bool {
+        self.catalog_loaded
+            && !self
+                .providers
+                .iter()
+                .any(|row| !row.connections().get().as_slice().is_empty())
+    }
     pub fn accepts_input(&self) -> bool {
         self.visible() && !self.busy
     }
@@ -362,11 +372,8 @@ impl Connect {
                             .cmp(&priority(b))
                             .then(a.name().get().as_str().cmp(b.name().get().as_str()))
                     });
-                    let fresh = self.first
-                        && !rows
-                            .iter()
-                            .any(|r| !r.connections().get().as_slice().is_empty());
                     self.first = false;
+                    self.catalog_loaded = true;
                     self.providers = rows;
                     refresh |= updated;
                     if updated {
@@ -376,11 +383,9 @@ impl Connect {
                     if self.cancellation.dismiss {
                         self.pane = None;
                         self.cancellation.dismiss = false;
-                    } else if updated || fresh {
+                    } else if updated {
                         let mut pane = Pane::new();
-                        if updated {
-                            pane.notice = "Connection saved. Esc closes connections.".into();
-                        }
+                        pane.notice = "Connection saved. Esc closes connections.".into();
                         self.pane = Some(pane);
                     } else if let Some(pane) = &mut self.pane {
                         pane.notice.clear();

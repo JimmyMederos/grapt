@@ -9,7 +9,10 @@ use grapt_client::{
 use ratatui::{
     layout::Rect,
     text::Line,
-    widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph},
+    widgets::{
+        Block, Borders, Clear, List, ListItem, ListState, Paragraph, Scrollbar,
+        ScrollbarOrientation, ScrollbarState,
+    },
     Frame,
 };
 
@@ -180,6 +183,7 @@ impl Picker {
         frame.render_widget(Clear, area);
         let block = Block::default()
             .borders(Borders::ALL)
+            .border_style(p.normal().bg(p.panel).fg(p.rule()))
             .title(if self.pending {
                 " Selecting model… "
             } else {
@@ -189,23 +193,32 @@ impl Picker {
             .style(p.normal().bg(p.panel));
         let inner = block.inner(area);
         frame.render_widget(block, area);
+        let search = format!("Search: {}", literal(&self.query));
         frame.render_widget(
-            Paragraph::new(format!("Search: {}", literal(&self.query)))
-                .style(p.normal().fg(p.muted)),
+            Paragraph::new(cells::tail(&search, usize::from(inner.width)))
+                .style(p.normal().bg(p.panel).fg(p.muted)),
             Rect {
                 height: inner.height.min(1),
                 ..inner
             },
         );
-        let list = Rect {
+        let list_full = Rect {
             y: inner.y.saturating_add(u16::from(inner.height > 0)),
             height: inner.height.saturating_sub(2),
             ..inner
         };
-        self.page = usize::from(list.height).max(1);
+        self.page = usize::from(list_full.height).max(1);
         let entries = self.entries();
+        let show_scroll = entries.len() > usize::from(list_full.height) && list_full.width > 3;
+        let list = Rect {
+            width: list_full.width.saturating_sub(u16::from(show_scroll)),
+            ..list_full
+        };
         let Some(rows) = self.rows.as_ref() else {
-            frame.render_widget(Paragraph::new("Loading offered models…"), list);
+            frame.render_widget(
+                Paragraph::new("Loading offered models…").style(p.normal().bg(p.panel).fg(p.muted)),
+                list,
+            );
             return;
         };
         if entries.is_empty() {
@@ -214,32 +227,19 @@ impl Picker {
                     "No models offered"
                 } else {
                     "No matching models"
-                }),
+                })
+                .style(p.normal().bg(p.panel).fg(p.muted)),
                 list,
             );
         } else {
-            let items = entries
+            let items: Vec<ListItem<'_>> = entries
                 .iter()
-                .map(|&index| {
-                    let row = &rows[index];
-                    ListItem::new(Line::from(format!(
-                        "{}{} · {} · {} · {}{}",
-                        if current.is_some_and(|current| same(row, current)) {
-                            "● "
-                        } else {
-                            "  "
-                        },
-                        name(row),
-                        literal(row.provider_id.spelled()),
-                        effort(row),
-                        tools(row),
-                        if row.enabled { "" } else { " · disabled" }
-                    )))
-                })
-                .collect::<Vec<_>>();
+                .map(|&index| model_list_item(&rows[index], current))
+                .collect();
+            let selected_pos = entries.iter().position(|&index| index == self.selected);
             let mut state = ListState::default()
                 .with_offset(self.offset)
-                .with_selected(entries.iter().position(|&index| index == self.selected));
+                .with_selected(selected_pos);
             frame.render_stateful_widget(
                 List::new(items)
                     .style(p.normal().bg(p.panel))
@@ -249,11 +249,25 @@ impl Picker {
                 &mut state,
             );
             self.offset = state.offset();
+            if show_scroll {
+                draw_models_scrollbar(
+                    frame,
+                    Rect {
+                        x: list_full.right().saturating_sub(1),
+                        width: 1,
+                        ..list_full
+                    },
+                    entries.len(),
+                    usize::from(list.height),
+                    selected_pos.unwrap_or(self.offset),
+                    p,
+                );
+            }
         }
         if inner.height > 1 {
             frame.render_widget(
                 Paragraph::new("↑↓ PgUp/PgDn · type to filter · Enter select · Esc close")
-                    .style(p.normal().fg(p.muted)),
+                    .style(p.normal().bg(p.panel).fg(p.muted)),
                 Rect {
                     y: inner.bottom().saturating_sub(1),
                     height: 1,
@@ -262,6 +276,44 @@ impl Picker {
             );
         }
     }
+}
+
+fn model_list_item<'a>(row: &ModelRow, current: Option<&ModelRow>) -> ListItem<'a> {
+    ListItem::new(Line::from(format!(
+        "{}{} · {} · {} · {}{}",
+        if current.is_some_and(|current| same(row, current)) {
+            "● "
+        } else {
+            "  "
+        },
+        name(row),
+        literal(row.provider_id.spelled()),
+        effort(row),
+        tools(row),
+        if row.enabled { "" } else { " · disabled" }
+    )))
+}
+
+fn draw_models_scrollbar(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    total: usize,
+    viewport: usize,
+    position: usize,
+    p: Palette,
+) {
+    let mut sb = ScrollbarState::new(total)
+        .viewport_content_length(viewport)
+        .position(position);
+    frame.render_stateful_widget(
+        Scrollbar::new(ScrollbarOrientation::VerticalRight)
+            .begin_symbol(None)
+            .end_symbol(None)
+            .track_style(p.normal().bg(p.panel).fg(p.rule()))
+            .thumb_style(p.normal().bg(p.panel).fg(p.muted)),
+        area,
+        &mut sb,
+    );
 }
 
 #[cfg(test)]

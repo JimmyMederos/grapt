@@ -291,7 +291,7 @@ impl Ui {
         let changed = self.model != model || rows.is_some() || result.is_some();
         self.model = model;
         if rows.is_some() && matches!(self.modal, Some(ActiveModal::Agents(_))) {
-            self.modal = Some(ActiveModal::Models(crate::models::Picker::default()));
+            self.modal = None;
         }
         if let Some(ActiveModal::Models(picker)) = &mut self.modal {
             if let Some(rows) = rows {
@@ -772,6 +772,7 @@ impl Ui {
             frame,
             self.composer_area,
             label.as_deref().or(self.activity.active().then_some("")),
+            self.activity.phase(),
             self.palette,
         );
         self.draw_footer(frame, self.footer_area);
@@ -785,13 +786,7 @@ impl Ui {
             && self.permission.is_none()
             && !self.agents.iter().any(|agent| agent.current)
         {
-            crate::chrome::header(
-                frame,
-                Rect::new(area.x, area.y, area.width, 1),
-                &self.title,
-                p,
-            );
-            self.connect.draw(frame, center(area, 90, 85), p);
+            self.connect.draw(frame, center_compact(area, 72, 22), p);
             crate::chrome::draw_bypass(
                 self,
                 frame,
@@ -832,34 +827,35 @@ impl Ui {
                     p.accent
                 })),
                 Rect {
-                    y: area.y.saturating_add(1),
-                    height: vertical[0].height.saturating_sub(1).min(1),
+                    y: area.y,
+                    height: vertical[0].height.min(1),
                     ..crate::chrome::inner(vertical[0])
                 },
             );
         }
-        frame.render_widget(
-            Paragraph::new(recovery.join("\n")).style(
-                p.normal()
-                    .fg(
-                        if self.command_notice.is_some()
-                            && self.feedback.is_none()
-                            && matches!(self.status.as_str(), "Connected" | "Connecting…")
-                        {
-                            p.accent
-                        } else {
-                            p.bad
-                        },
-                    )
-                    .bg(p.panel),
-            ),
-            Rect {
-                y: area.y.saturating_add(1 + policy_rows as u16),
-                height: vertical[0].height.saturating_sub(1 + policy_rows as u16),
-                ..crate::chrome::inner(vertical[0])
-            },
-        );
-        crate::chrome::header(frame, vertical[0], &self.title, p);
+        if !recovery.is_empty() {
+            frame.render_widget(
+                Paragraph::new(recovery.join("\n")).style(
+                    p.normal()
+                        .fg(
+                            if self.command_notice.is_some()
+                                && self.feedback.is_none()
+                                && matches!(self.status.as_str(), "Connected" | "Connecting…")
+                            {
+                                p.accent
+                            } else {
+                                p.bad
+                            },
+                        )
+                        .bg(p.panel),
+                ),
+                Rect {
+                    y: area.y.saturating_add(policy_rows as u16),
+                    height: vertical[0].height.saturating_sub(policy_rows as u16),
+                    ..crate::chrome::inner(vertical[0])
+                },
+            );
+        }
         let permission_area = self.draw_conversation(frame, vertical, (composer_rows, cursor_row));
         self.draw_overlays(frame, area, permission_area);
     }
@@ -912,6 +908,9 @@ impl Ui {
         self.transcript_area = transcript;
         if !self.selection.hold(frame.buffer_mut(), transcript) {
             self.transcript.paint(frame, transcript, p);
+            if self.transcript.is_empty() {
+                crate::hero::draw(self, frame, transcript, p);
+            }
         }
         frame.render_widget(
             Paragraph::new(queued.join("\n")).style(p.normal().fg(p.muted)),
@@ -938,7 +937,9 @@ impl Ui {
             p,
             crate::composer::Labels {
                 activity: self.activity_label().as_deref(),
+                phase: self.activity.phase(),
                 mode: self.vim_label(),
+                empty: draft(self).is_empty(),
             },
             &mut self.images,
         );
@@ -997,14 +998,21 @@ impl Ui {
         } else if let Some(ActiveModal::Command { pane, .. }) = &mut self.modal {
             pane.draw(frame, center(area, 94, 90), p);
         } else if let Some(ActiveModal::Agents(picker)) = &mut self.modal {
-            picker.draw(frame, center(area, 80, 80), p);
+            picker.draw(frame, center_compact(area, 66, 18), p);
         } else if let Some(ActiveModal::Checkpoints(picker)) = &mut self.modal {
-            picker.draw(frame, center(area, 90, 80), p);
+            picker.draw(frame, center_compact(area, 78, 22), p);
         } else if let Some(ActiveModal::Models(picker)) = &mut self.modal {
-            picker.draw(frame, center(area, 90, 80), self.model.as_ref(), p);
+            picker.draw(frame, center_compact(area, 76, 22), self.model.as_ref(), p);
         } else if let Some(ActiveModal::Sessions(picker)) = &mut self.modal {
             let (agents, pins) = (&self.agents, &self.session_pins);
-            picker.draw(frame, center(area, 80, 80), agents, pins, self.catalog, p);
+            picker.draw(
+                frame,
+                center_compact(area, 72, 20),
+                agents,
+                pins,
+                self.catalog,
+                p,
+            );
         }
         // A focused question paints only while no modal takes the screen;
         // a modal open over it hides the form, exactly as the old priority
@@ -1016,7 +1024,7 @@ impl Ui {
                 self.forms.draw(frame, center(area, 94, 90), p);
             }
         }
-        self.connect.draw(frame, center(area, 90, 85), p);
+        self.connect.draw(frame, center_compact(area, 72, 22), p);
         crate::chrome::draw_bypass(self, frame, self.footer_area);
     }
 
@@ -1081,6 +1089,21 @@ fn center(area: Rect, width: u16, height: u16) -> Rect {
     Rect {
         x: area.x + (area.width - w) / 2,
         y: area.y + (area.height - h) / 2,
+        width: w,
+        height: h,
+    }
+}
+
+fn center_compact(area: Rect, max_width: u16, max_height: u16) -> Rect {
+    let w = max_width
+        .min(area.width.saturating_sub(4))
+        .max(area.width.min(20));
+    let h = max_height
+        .min(area.height.saturating_sub(2))
+        .max(area.height.min(8));
+    Rect {
+        x: area.x + area.width.saturating_sub(w) / 2,
+        y: area.y + area.height.saturating_sub(h) / 2,
         width: w,
         height: h,
     }

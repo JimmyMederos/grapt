@@ -693,6 +693,10 @@ impl Transcript {
         body + heading + usize::from(separator) + usize::from(cell.slice.truncated_bytes > 0)
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.cells.is_empty()
+    }
+
     /// Full UI frames start with a cleared buffer; stream frames retain the canvas.
     pub fn paint(&mut self, frame: &mut Frame<'_>, area: Rect, palette: Palette) {
         self.paint_rows(frame, area, palette, false, None);

@@ -4,8 +4,8 @@
 use std::time::Duration;
 use tokio::time::Instant;
 
-// Text-only Braille frames stay monochrome and one terminal cell wide.
-const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+/// Four-phase chevron fold cadence (light/deep pink swaps across `››`).
+const PHASES: usize = 4;
 
 /// What the seat is doing while it runs.
 ///
@@ -62,7 +62,7 @@ impl Activity {
             .started
             .map_or(Duration::ZERO, |start| now.saturating_duration_since(start));
         let seconds = elapsed.as_secs();
-        let phase = ((elapsed.as_millis() / 100) % FRAMES.len() as u128) as usize;
+        let phase = ((elapsed.as_millis() / 180) % PHASES as u128) as usize;
         let changed = seconds != self.seconds || phase != self.phase;
         self.seconds = seconds;
         self.phase = phase;
@@ -71,6 +71,10 @@ impl Activity {
 
     pub fn active(&self) -> bool {
         self.started.is_some()
+    }
+
+    pub fn phase(&self) -> usize {
+        self.phase
     }
 
     pub fn label(&self) -> Option<String> {
@@ -96,8 +100,7 @@ impl Activity {
             n if n >= 60 => format!("{}m {}s", n / 60, n % 60),
             n => format!("{n}s"),
         };
-        let spinner = FRAMES[self.phase];
-        Some(format!("{spinner} {state} ({elapsed}{output})"))
+        Some(format!("{state} · {elapsed}{output} · esc to stop"))
     }
 }
 
@@ -109,12 +112,13 @@ mod tests {
         let now = Instant::now();
         let mut activity = Activity::default();
         assert!(activity.observe(true, None, Phase::Thinking, now));
-        assert!(activity
-            .label()
-            .is_some_and(|s| s.ends_with("Thinking… (0s)")));
-        let initial = activity.label();
-        assert!(activity.tick(now + Duration::from_millis(100)));
-        assert_ne!(initial, activity.label());
+        assert_eq!(
+            activity.label().as_deref(),
+            Some("Thinking… · 0s · esc to stop")
+        );
+        let initial_phase = activity.phase();
+        assert!(activity.tick(now + Duration::from_millis(180)));
+        assert_ne!(initial_phase, activity.phase());
         assert!(activity.tick(now + Duration::from_secs(3)));
         assert!(activity.observe(
             true,
@@ -122,27 +126,27 @@ mod tests {
             Phase::Thinking,
             now + Duration::from_secs(3)
         ));
-        assert!(activity
-            .label()
-            .is_some_and(|s| s.ends_with("Working (3s · ↓ ~25 tokens)")));
-        for phase in 0..20 {
-            activity.tick(now + Duration::from_millis(3000 + phase * 100));
-            assert!(
-                activity.label().is_some_and(|s| {
-                    matches!(s.chars().next(), Some('\u{2800}'..='\u{28ff}'))
-                        && s.split(' ')
-                            .next()
-                            .is_some_and(|glyph| unicode_width::UnicodeWidthStr::width(glyph) == 1)
-                }),
-                "spinner must stay within single-cell text-only Braille glyphs"
-            );
+        assert_eq!(
+            activity.label().as_deref(),
+            Some("Working · 3s · ↓ ~25 tokens · esc to stop")
+        );
+        let mut seen = [false; 4];
+        for step in 0..8 {
+            activity.tick(now + Duration::from_millis(3000 + step * 180));
+            seen[activity.phase() % 4] = true;
+            assert!(activity.label().is_some());
         }
+        assert!(
+            seen.iter().all(|&hit| hit),
+            "chevron cadence must cycle all 4 phases"
+        );
         assert!(activity.observe(false, None, Phase::Thinking, now + Duration::from_secs(4)));
         assert!(activity.label().is_none());
         activity.observe(true, Some(0), Phase::Thinking, now + Duration::from_secs(9));
-        assert!(activity
-            .label()
-            .is_some_and(|s| s.ends_with("Thinking… (0s)")));
+        assert_eq!(
+            activity.label().as_deref(),
+            Some("Thinking… · 0s · esc to stop")
+        );
     }
 
     #[test]
@@ -151,22 +155,25 @@ mod tests {
         let mut activity = Activity::default();
         activity.observe(true, Some(0), Phase::Thinking, now);
         activity.tick(now + Duration::from_secs(131));
-        assert!(activity
-            .label()
-            .is_some_and(|s| s.ends_with("Thinking… (2m 11s)")));
+        assert_eq!(
+            activity.label().as_deref(),
+            Some("Thinking… · 2m 11s · esc to stop")
+        );
         activity.observe(
             true,
             Some(1),
             Phase::Thinking,
             now + Duration::from_secs(132),
         );
-        assert!(activity
-            .label()
-            .is_some_and(|s| s.ends_with("Working (2m 12s · ↓ ~1 tokens)")));
+        assert_eq!(
+            activity.label().as_deref(),
+            Some("Working · 2m 12s · ↓ ~1 tokens · esc to stop")
+        );
         activity.observe(true, None, Phase::Thinking, now + Duration::from_secs(133));
-        assert!(activity
-            .label()
-            .is_some_and(|s| s.ends_with("Thinking… (2m 13s)")));
+        assert_eq!(
+            activity.label().as_deref(),
+            Some("Thinking… · 2m 13s · esc to stop")
+        );
     }
 
     #[test]
@@ -174,25 +181,29 @@ mod tests {
         let now = Instant::now();
         let mut activity = Activity::default();
         assert!(activity.observe(true, None, Phase::Compacting, now));
-        assert!(activity
-            .label()
-            .is_some_and(|s| s.ends_with("Compacting… (0s)")));
+        assert_eq!(
+            activity.label().as_deref(),
+            Some("Compacting… · 0s · esc to stop")
+        );
         activity.tick(now + Duration::from_secs(95));
-        assert!(activity
-            .label()
-            .is_some_and(|s| s.ends_with("Compacting… (1m 35s)")));
+        assert_eq!(
+            activity.label().as_deref(),
+            Some("Compacting… · 1m 35s · esc to stop")
+        );
         assert!(activity.observe(
             true,
             None,
             Phase::WaitingForProvider,
             now + Duration::from_secs(96)
         ));
-        assert!(activity
-            .label()
-            .is_some_and(|s| s.ends_with("Waiting for provider slot (1m 36s)")));
+        assert_eq!(
+            activity.label().as_deref(),
+            Some("Waiting for provider slot · 1m 36s · esc to stop")
+        );
         assert!(activity.observe(true, None, Phase::Thinking, now + Duration::from_secs(97)));
-        assert!(activity
-            .label()
-            .is_some_and(|s| s.ends_with("Thinking… (1m 37s)")));
+        assert_eq!(
+            activity.label().as_deref(),
+            Some("Thinking… · 1m 37s · esc to stop")
+        );
     }
 }

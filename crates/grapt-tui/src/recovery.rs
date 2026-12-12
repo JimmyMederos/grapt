@@ -10,7 +10,11 @@ use grapt_client::{cells, projection::feedback::Feedback};
 fn routine_status(status: &str) -> bool {
     matches!(
         status,
-        "Connected" | "Connecting…" | "Loading models…" | "Choose an agent and model"
+        "Connected"
+            | "Connecting…"
+            | "Loading models…"
+            | "Choose an agent and model"
+            | "Connected; choose agent and model"
     )
 }
 

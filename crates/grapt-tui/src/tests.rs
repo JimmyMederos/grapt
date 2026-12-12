@@ -262,7 +262,7 @@ fn fifty_thousand_messages_leave_the_composer_visible_at_both_geometries() -> Re
             .map(|cell| cell.symbol())
             .collect::<String>();
         assert!(text.contains("message 49999"));
-        assert!(text.contains("❯ xy"));
+        assert!(text.contains("> xy"));
         ui.transcript.top();
         let rows = ui.transcript.visible(width, height, ui.palette);
         assert!(rows

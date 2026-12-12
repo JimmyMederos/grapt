@@ -12,8 +12,12 @@ fn live_activity_is_visible_above_the_prompt_and_clears_at_completion() -> Resul
     for width in [40, 80, 120] {
         let mut terminal = Terminal::new(TestBackend::new(width, 24))?;
         terminal.draw(|frame| ui.draw(frame))?;
-        assert!(line(terminal.backend().buffer(), ui.composer_area.y)
-            .contains("Working (1m 43s · ↓ ~3.6k tokens)"));
+        let status = line(terminal.backend().buffer(), ui.composer_area.y);
+        assert!(status.contains("››"), "missing pink chevrons: {status}");
+        assert!(
+            status.contains("Working · 1m 43s · ↓ ~3.6k"),
+            "missing activity body: {status}"
+        );
         assert!(!footer(&ui, usize::from(width))[0].contains("Working"));
     }
     ui.activity
