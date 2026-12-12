@@ -48,9 +48,13 @@ pub fn draw(
     details: bool,
     palette: Palette,
 ) -> usize {
-    let style = palette.normal().bg(palette.panel);
+    let style = palette.normal();
     let block = Block::default()
         .borders(Borders::LEFT)
+        .border_set(ratatui::symbols::border::Set {
+            vertical_left: "▎",
+            ..ratatui::symbols::border::PLAIN
+        })
         .border_style(style.fg(palette.accent))
         .style(style);
     let mut inner = block.inner(panel);

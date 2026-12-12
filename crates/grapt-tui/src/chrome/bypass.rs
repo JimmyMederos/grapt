@@ -6,6 +6,7 @@ use crate::transcript::markdown::literal;
 use grapt_client::{preset::BYPASS_INDICATOR, wire::Spelled};
 use ratatui::{
     layout::Alignment,
+    style::Modifier,
     text::{Line, Span},
     widgets::{Clear, Paragraph},
 };
@@ -29,17 +30,92 @@ pub fn footer_height(ui: &Ui, width: u16) -> u16 {
     warning_rows.max(1) as u16 + u16::from(!state.is_empty())
 }
 
-fn mode_label(ui: &Ui) -> String {
+pub(crate) fn active_agent_name(ui: &Ui) -> Option<String> {
     let current = ui.agents.iter().find(|agent| agent.current);
     let seat = super::title(&ui.title);
-    let agent = seat
-        .strip_suffix(" · seat")
+    seat.strip_suffix(" · seat")
         .or_else(|| current.and_then(|agent| agent.display_name.as_deref()))
         .map(str::trim)
-        .filter(|name| !name.is_empty() && !name.eq_ignore_ascii_case("default"));
-    match agent {
-        Some(name) => literal(name).replace('\n', " "),
-        None => "auto".to_owned(),
+        .filter(|name| !name.is_empty())
+        .map(|name| literal(name).replace('\n', " "))
+}
+
+fn permission_mode_label(ui: &Ui) -> Option<String> {
+    if ui.bypass_permissions {
+        return Some("bypass".to_owned());
+    }
+    let policy = ui.policy.as_deref()?;
+    let effective = policy
+        .split(" | effective: ")
+        .nth(1)?
+        .split(" | ")
+        .next()?
+        .split_whitespace()
+        .next()?;
+    (!effective.is_empty()).then(|| literal(effective).replace('\n', " ").to_lowercase())
+}
+
+fn is_home_directory(dir: &str) -> bool {
+    let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) else {
+        return false;
+    };
+    let normalize = |raw: &str| {
+        let stripped = raw
+            .strip_prefix("//?/")
+            .or_else(|| raw.strip_prefix(r"\\?\"))
+            .unwrap_or(raw)
+            .replace('\\', "/");
+        let trimmed = stripped.trim_end_matches('/');
+        #[cfg(windows)]
+        {
+            trimmed.to_lowercase()
+        }
+        #[cfg(not(windows))]
+        {
+            trimmed.to_owned()
+        }
+    };
+    let home_str = home.to_string_lossy();
+    !home_str.is_empty() && normalize(dir) == normalize(&home_str)
+}
+
+fn left_identity(ui: &Ui, max_width: usize) -> Vec<Span<'static>> {
+    let p = ui.palette;
+    if max_width == 0 {
+        return Vec::new();
+    }
+    let directory = ui.directory.as_deref().unwrap_or_default();
+    let project = (!directory.is_empty() && !is_home_directory(directory))
+        .then(|| {
+            directory
+                .rsplit(['/', '\\'])
+                .find(|part| !part.is_empty())
+                .map(|part| literal(part).replace('\n', " "))
+                .filter(|part| !part.trim().is_empty())
+        })
+        .flatten();
+    let agent = active_agent_name(ui);
+    match (project, agent) {
+        (Some(proj), Some(agent)) => {
+            let proj_fit = fit(&proj, max_width);
+            let proj_w = cells::cells(&proj_fit);
+            let mut spans = vec![Span::styled(proj_fit, p.normal().fg(p.muted))];
+            let rem = max_width.saturating_sub(proj_w + 3);
+            if rem >= 2 {
+                spans.push(Span::styled(" · ", p.normal().fg(p.faint())));
+                spans.push(Span::styled(
+                    fit(&agent, rem),
+                    p.normal().fg(p.text).add_modifier(Modifier::BOLD),
+                ));
+            }
+            spans
+        }
+        (Some(proj), None) => vec![Span::styled(fit(&proj, max_width), p.normal().fg(p.muted))],
+        (None, Some(agent)) => vec![Span::styled(
+            fit(&agent, max_width),
+            p.normal().fg(p.text).add_modifier(Modifier::BOLD),
+        )],
+        (None, None) => Vec::new(),
     }
 }
 
@@ -48,39 +124,70 @@ fn right_status(ui: &Ui, max_width: usize) -> Vec<Span<'static>> {
     if max_width == 0 {
         return Vec::new();
     }
-    let mode = mode_label(ui);
-    let mut rest = String::new();
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut used_w = 0usize;
+    if let Some(mode) = permission_mode_label(ui) {
+        let mode_style = if ui.bypass_permissions {
+            p.normal().fg(p.bad).add_modifier(Modifier::BOLD)
+        } else {
+            p.normal().fg(p.accent_light())
+        };
+        let mode_fit = fit(&mode, max_width);
+        used_w = cells::cells(&mode_fit);
+        spans.push(Span::styled(mode_fit, mode_style));
+    }
+    let mut model_part = String::new();
     if let Some(model) = &ui.model {
         let id = literal(model.id.spelled()).replace('\n', " ");
-        rest.push_str(" · ");
-        rest.push_str(&id);
+        if used_w > 0 {
+            model_part.push_str(" · ");
+        }
+        model_part.push_str(&id);
         let effort = model
             .variant
             .as_ref()
             .or(model.default_effort.as_ref())
             .map(|e| literal(e.spelled()).replace('\n', " "));
         if let Some(effort) = effort {
-            rest.push_str(" · ");
-            rest.push_str(&effort);
+            model_part.push_str(" · ");
+            model_part.push_str(&effort);
         }
     }
-    let current = ui.agents.iter().find(|agent| agent.current);
-    if let Some(agent) = current {
-        if agent.context.error.is_none() {
-            if let Some((used, capacity)) = agent.context.used.zip(agent.context.capacity) {
-                if capacity > 0 && used > 0 {
-                    let pct = (u128::from(used) * 100 / u128::from(capacity)).min(100);
-                    rest.push_str(&format!(" · {pct}% context"));
-                }
+    let ctx_pct = ui
+        .agents
+        .iter()
+        .find(|agent| agent.current)
+        .and_then(|agent| {
+            if agent.context.error.is_some() {
+                return None;
             }
+            let (used, capacity) = agent.context.used.zip(agent.context.capacity)?;
+            (capacity > 0 && used > 0)
+                .then(|| (u128::from(used) * 100 / u128::from(capacity)).min(100))
+        });
+    if !model_part.is_empty() {
+        let rem = max_width.saturating_sub(used_w);
+        if rem >= 4 {
+            let cut = fit(&model_part, rem);
+            used_w += cells::cells(&cut);
+            spans.push(Span::styled(cut, p.normal().fg(p.muted)));
         }
     }
-    let mode_text = fit(&mode, max_width);
-    let mode_w = cells::cells(&mode_text);
-    let mut spans = vec![Span::styled(mode_text, p.normal().fg(p.accent))];
-    let rem = max_width.saturating_sub(mode_w);
-    if !rest.is_empty() && rem >= 4 {
-        spans.push(Span::styled(fit(&rest, rem), p.normal().fg(p.muted)));
+    if let Some(pct) = ctx_pct {
+        let ctx_text = if used_w > 0 {
+            format!(" · {pct}% context")
+        } else {
+            format!("{pct}% context")
+        };
+        let rem = max_width.saturating_sub(used_w);
+        if rem >= 6 {
+            let ctx_style = if pct > 85 {
+                p.normal().fg(p.amber())
+            } else {
+                p.normal().fg(p.muted)
+            };
+            spans.push(Span::styled(fit(&ctx_text, rem), ctx_style));
+        }
     }
     spans
 }
@@ -117,19 +224,14 @@ pub fn draw_footer(ui: &Ui, frame: &mut Frame<'_>, area: Rect) {
         } else {
             0
         });
-        let left_hint = if ui.running() {
-            "enter to queue · ? shortcuts"
-        } else {
-            "? shortcuts"
-        };
         let right = right_status(ui, avail);
         let right_w: usize = right.iter().map(|s| cells::cells(s.content.as_ref())).sum();
         let mut line_spans: Vec<Span<'static>> = Vec::new();
         if avail > right_w + 3 {
             let left_max = avail.saturating_sub(right_w + 2);
-            let left = fit(left_hint, left_max);
-            let left_w = cells::cells(&left);
-            line_spans.push(Span::styled(left, p.normal().fg(p.muted)));
+            let left = left_identity(ui, left_max);
+            let left_w: usize = left.iter().map(|s| cells::cells(s.content.as_ref())).sum();
+            line_spans.extend(left);
             let gap = avail.saturating_sub(left_w + right_w);
             if gap > 0 {
                 line_spans.push(Span::styled(" ".repeat(gap), p.normal()));

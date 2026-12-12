@@ -14,7 +14,7 @@ fn rail(line: Line<'static>, width: u16, p: Palette) -> Line<'static> {
     if width < 4 {
         return line;
     }
-    let mut spans = vec![Span::styled("│ ", p.normal().fg(p.accent))];
+    let mut spans = vec![Span::styled("▎ ", p.normal().fg(p.accent))];
     let style = line.style;
     spans.extend(line.spans.into_iter().map(|mut span| {
         span.style = style.patch(span.style);

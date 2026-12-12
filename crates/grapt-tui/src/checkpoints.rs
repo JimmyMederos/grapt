@@ -8,7 +8,8 @@ use crate::transcript::{markdown::literal, palette::Palette};
 use crossterm::event::KeyCode;
 use grapt_client::client::ShownPrompt;
 use ratatui::{
-    layout::Rect,
+    layout::{Alignment, Rect},
+    style::Modifier,
     text::Line,
     widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap},
     Frame,
@@ -152,13 +153,28 @@ impl Picker {
     pub fn draw(&mut self, frame: &mut Frame<'_>, area: Rect, palette: Palette) {
         frame.render_widget(Clear, area);
         let title = match self.stage {
-            Stage::List => " Checkpoints · Enter choose · Esc close ",
-            Stage::Choose => " Return to checkpoint · r f b · Esc back ",
-            Stage::Confirm(_) => " Confirm · Enter yes · Esc back ",
+            Stage::List => " Rewind to ",
+            Stage::Choose => " Return to checkpoint · r f b ",
+            Stage::Confirm(_) => " Confirm · Enter yes ",
         };
         let block = Block::default()
             .borders(Borders::ALL)
-            .title(title)
+            .border_style(palette.normal().bg(palette.panel).fg(palette.faint()))
+            .title(Line::styled(
+                title,
+                palette
+                    .normal()
+                    .bg(palette.panel)
+                    .fg(palette.text)
+                    .add_modifier(Modifier::BOLD),
+            ))
+            .title(
+                Line::styled(
+                    " esc close ",
+                    palette.normal().bg(palette.panel).fg(palette.muted),
+                )
+                .alignment(Alignment::Right),
+            )
             .style(palette.normal().bg(palette.panel));
         let inner = block.inner(area);
         frame.render_widget(block, area);
@@ -178,8 +194,9 @@ impl Picker {
                 });
                 frame.render_stateful_widget(
                     List::new(rows)
+                        .style(palette.normal().bg(palette.panel).fg(palette.muted))
                         .highlight_symbol("› ")
-                        .highlight_style(palette.normal().fg(palette.accent)),
+                        .highlight_style(palette.normal().fg(palette.text).bg(palette.selection())),
                     inner,
                     &mut ListState::default().with_selected(Some(self.selected)),
                 );

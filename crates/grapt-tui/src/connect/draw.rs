@@ -21,6 +21,7 @@ pub(super) fn draw(connect: &mut Connect, frame: &mut Frame<'_>, area: Rect, pal
         .unwrap_or_else(|| "Connect a provider".into());
     let block = Block::default()
         .borders(Borders::ALL)
+        .border_style(panel.fg(palette.faint()))
         .title(title)
         .style(panel);
     let inner = block.inner(area);
@@ -73,18 +74,12 @@ pub(super) fn draw(connect: &mut Connect, frame: &mut Frame<'_>, area: Rect, pal
         .skip(pane.offset)
         .take(options_height)
     {
-        lines.push(
-            Line::from(format!(
-                "{}{}",
-                if index == pane.selected { "› " } else { "  " },
-                grapt_client::cells::cut(&option, usize::from(body.width.saturating_sub(2)))
-            ))
-            .style(if index == pane.selected {
-                panel.fg(palette.accent)
-            } else {
-                panel
-            }),
-        );
+        lines.push(option_row(
+            &option,
+            index == pane.selected,
+            body.width,
+            palette,
+        ));
     }
     lines.push(Line::from(""));
     if !pane.notice.is_empty() {
@@ -480,4 +475,30 @@ fn draw_prompt(
             }
         }
     }
+}
+
+fn option_row(option: &str, selected: bool, width: u16, palette: Palette) -> Line<'static> {
+    let row_bg = if selected {
+        palette.selection()
+    } else {
+        palette.panel
+    };
+    let row_base = palette.normal().bg(row_bg);
+    let text = grapt_client::cells::cut(option, usize::from(width.saturating_sub(2)));
+    let pad = usize::from(width).saturating_sub(2 + grapt_client::cells::cells(&text));
+    Line::from(vec![
+        Span::styled(
+            if selected { "› " } else { "  " },
+            row_base.fg(palette.accent),
+        ),
+        Span::styled(
+            text,
+            row_base.fg(if selected {
+                palette.text
+            } else {
+                palette.muted
+            }),
+        ),
+        Span::styled(" ".repeat(pad), row_base),
+    ])
 }

@@ -7,8 +7,9 @@ use grapt_client::{
     wire::{ModelRow, Spelled},
 };
 use ratatui::{
-    layout::Rect,
-    text::Line,
+    layout::{Alignment, Rect},
+    style::Modifier,
+    text::{Line, Span},
     widgets::{
         Block, Borders, Clear, List, ListItem, ListState, Paragraph, Scrollbar,
         ScrollbarOrientation, ScrollbarState,
@@ -181,22 +182,25 @@ impl Picker {
         p: Palette,
     ) {
         frame.render_widget(Clear, area);
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_style(p.normal().bg(p.panel).fg(p.rule()))
-            .title(if self.pending {
-                " Selecting model… "
-            } else {
-                " Models and effort · Enter select · Esc close "
-            })
-            .title_bottom(" Ctrl+U clear filter ")
-            .style(p.normal().bg(p.panel));
+        let block = models_block(self.pending, p);
         let inner = block.inner(area);
         frame.render_widget(block, area);
-        let search = format!("Search: {}", literal(&self.query));
+        let query_str = literal(&self.query);
+        let search_line = Line::from(vec![
+            Span::styled(
+                " > ",
+                p.normal()
+                    .bg(p.panel)
+                    .fg(p.accent)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                cells::tail(&query_str, usize::from(inner.width.saturating_sub(3))),
+                p.normal().bg(p.panel).fg(p.text),
+            ),
+        ]);
         frame.render_widget(
-            Paragraph::new(cells::tail(&search, usize::from(inner.width)))
-                .style(p.normal().bg(p.panel).fg(p.muted)),
+            Paragraph::new(search_line).style(p.normal().bg(p.panel)),
             Rect {
                 height: inner.height.min(1),
                 ..inner
@@ -234,7 +238,7 @@ impl Picker {
         } else {
             let items: Vec<ListItem<'_>> = entries
                 .iter()
-                .map(|&index| model_list_item(&rows[index], current))
+                .map(|&index| model_list_item(&rows[index], current, p))
                 .collect();
             let selected_pos = entries.iter().position(|&index| index == self.selected);
             let mut state = ListState::default()
@@ -242,9 +246,9 @@ impl Picker {
                 .with_selected(selected_pos);
             frame.render_stateful_widget(
                 List::new(items)
-                    .style(p.normal().bg(p.panel))
+                    .style(p.normal().bg(p.panel).fg(p.muted))
                     .highlight_symbol("› ")
-                    .highlight_style(p.normal().fg(p.accent).bg(p.panel)),
+                    .highlight_style(p.normal().fg(p.text).bg(p.selection())),
                 list,
                 &mut state,
             );
@@ -278,20 +282,48 @@ impl Picker {
     }
 }
 
-fn model_list_item<'a>(row: &ModelRow, current: Option<&ModelRow>) -> ListItem<'a> {
-    ListItem::new(Line::from(format!(
-        "{}{} · {} · {} · {}{}",
-        if current.is_some_and(|current| same(row, current)) {
-            "● "
-        } else {
-            "  "
-        },
+fn models_block(pending: bool, p: Palette) -> Block<'static> {
+    Block::default()
+        .borders(Borders::ALL)
+        .border_style(p.normal().bg(p.panel).fg(p.faint()))
+        .title(Line::styled(
+            if pending {
+                " Selecting model… "
+            } else {
+                " Model "
+            },
+            p.normal()
+                .bg(p.panel)
+                .fg(p.text)
+                .add_modifier(Modifier::BOLD),
+        ))
+        .title(
+            Line::styled(" esc close ", p.normal().bg(p.panel).fg(p.muted))
+                .alignment(Alignment::Right),
+        )
+        .title_bottom(Line::styled(
+            " Ctrl+U clear filter ",
+            p.normal().bg(p.panel).fg(p.muted),
+        ))
+        .style(p.normal().bg(p.panel))
+}
+
+fn model_list_item<'a>(row: &ModelRow, current: Option<&ModelRow>, p: Palette) -> ListItem<'a> {
+    let is_current = current.is_some_and(|current| same(row, current));
+    let mut spans = vec![Span::raw(format!(
+        "{}  {} · {} · {}",
         name(row),
         literal(row.provider_id.spelled()),
         effort(row),
         tools(row),
-        if row.enabled { "" } else { " · disabled" }
-    )))
+    ))];
+    if is_current {
+        spans.push(Span::styled("  current", p.normal().fg(p.accent_light())));
+    }
+    if !row.enabled {
+        spans.push(Span::styled(" · disabled", p.normal().fg(p.muted)));
+    }
+    ListItem::new(Line::from(spans))
 }
 
 fn draw_models_scrollbar(

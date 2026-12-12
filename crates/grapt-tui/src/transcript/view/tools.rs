@@ -24,6 +24,46 @@ pub(super) fn update_progress(old: &mut Cell, next: &Slice) -> bool {
     true
 }
 
+fn format_heading_line(
+    full: String,
+    failed: bool,
+    focused: bool,
+    style: ratatui::style::Style,
+    palette: Palette,
+) -> Line<'static> {
+    let Some(rest) = full.strip_prefix("● ") else {
+        return Line::styled(full, style);
+    };
+    let mut bullet_style = palette
+        .normal()
+        .fg(if failed { palette.bad } else { palette.faint() });
+    if focused {
+        bullet_style = bullet_style.add_modifier(Modifier::UNDERLINED);
+    }
+    if let Some((verb, tail)) = rest.split_once(' ') {
+        let mut verb_style = palette
+            .normal()
+            .fg(palette.text)
+            .add_modifier(Modifier::BOLD);
+        if focused {
+            verb_style = verb_style.add_modifier(Modifier::UNDERLINED);
+        }
+        Line::from(vec![
+            Span::styled("● ", bullet_style),
+            Span::styled(verb.to_owned(), verb_style),
+            Span::styled(
+                format!(" {tail}"),
+                if failed { style.fg(palette.bad) } else { style },
+            ),
+        ])
+    } else {
+        Line::from(vec![
+            Span::styled("● ", bullet_style),
+            Span::styled(rest.to_owned(), style),
+        ])
+    }
+}
+
 pub(super) fn summary(
     slice: &Slice,
     expanded: bool,
@@ -68,34 +108,8 @@ pub(super) fn summary(
     let status = progress
         .map(|message| format!(" · {message}"))
         .unwrap_or_else(|| status.into());
-    let full = tool_groups::fit(&format!("• {title}{elapsed}{status} {disclosure}"), width);
-    let heading_line = if let Some(rest) = full.strip_prefix("• ") {
-        let mut bullet_style = palette.normal().fg(palette.muted);
-        if focused {
-            bullet_style = bullet_style.add_modifier(Modifier::UNDERLINED);
-        }
-        if let Some((verb, tail)) = rest.split_once(' ') {
-            let mut verb_style = palette
-                .normal()
-                .fg(if failed { palette.bad } else { palette.text })
-                .add_modifier(Modifier::BOLD);
-            if focused {
-                verb_style = verb_style.add_modifier(Modifier::UNDERLINED);
-            }
-            Line::from(vec![
-                Span::styled("• ", bullet_style),
-                Span::styled(verb.to_owned(), verb_style),
-                Span::styled(format!(" {tail}"), style),
-            ])
-        } else {
-            Line::from(vec![
-                Span::styled("• ", bullet_style),
-                Span::styled(rest.to_owned(), style),
-            ])
-        }
-    } else {
-        Line::styled(full, style)
-    };
+    let full = tool_groups::fit(&format!("● {title}{elapsed}{status} {disclosure}"), width);
+    let heading_line = format_heading_line(full, failed, focused, style, palette);
     let mut rows = vec![heading_line];
     let dim = palette
         .normal()
@@ -115,10 +129,11 @@ pub(super) fn summary(
         }
         if failed {
             if let Some(error) = &tool.error {
-                rows.push(Line::styled(
-                    tool_groups::fit(&format!("  └ {error}"), width),
-                    dim,
-                ));
+                let text = tool_groups::fit(error, width.saturating_sub(4));
+                rows.push(Line::from(vec![
+                    Span::styled("  │ ", palette.normal().fg(palette.faint())),
+                    Span::styled(text, palette.normal().fg(palette.bad)),
+                ]));
             }
         }
     }

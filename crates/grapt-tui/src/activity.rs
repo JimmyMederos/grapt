@@ -62,7 +62,7 @@ impl Activity {
             .started
             .map_or(Duration::ZERO, |start| now.saturating_duration_since(start));
         let seconds = elapsed.as_secs();
-        let phase = ((elapsed.as_millis() / 180) % PHASES as u128) as usize;
+        let phase = ((elapsed.as_millis() / 400) % PHASES as u128) as usize;
         let changed = seconds != self.seconds || phase != self.phase;
         self.seconds = seconds;
         self.phase = phase;
@@ -117,7 +117,7 @@ mod tests {
             Some("Thinking… · 0s · esc to stop")
         );
         let initial_phase = activity.phase();
-        assert!(activity.tick(now + Duration::from_millis(180)));
+        assert!(activity.tick(now + Duration::from_millis(400)));
         assert_ne!(initial_phase, activity.phase());
         assert!(activity.tick(now + Duration::from_secs(3)));
         assert!(activity.observe(
@@ -132,7 +132,7 @@ mod tests {
         );
         let mut seen = [false; 4];
         for step in 0..8 {
-            activity.tick(now + Duration::from_millis(3000 + step * 180));
+            activity.tick(now + Duration::from_millis(3000 + step * 400));
             seen[activity.phase() % 4] = true;
             assert!(activity.label().is_some());
         }

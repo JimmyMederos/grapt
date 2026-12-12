@@ -9,6 +9,7 @@ use ratatui::{
     Frame,
 };
 mod bypass;
+pub(crate) use bypass::active_agent_name;
 pub use bypass::{draw_bypass, draw_footer, footer_height};
 
 pub fn inner(area: Rect) -> Rect {

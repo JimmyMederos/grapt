@@ -51,7 +51,7 @@ impl Screen<'_> {
     /// Open the chooser and choose the second most recent prompt.
     fn choose_second(&self, command: &[u8]) {
         self.0.send(command);
-        self.shows("Checkpoints", 10);
+        self.shows("Rewind to", 10);
         self.0.send(b"\x1b[B\r");
         self.shows("Return to checkpoint", 10);
         self.0.send(b"r");
@@ -152,7 +152,7 @@ fn the_checkpoint_chooser_lists_cancels_cleanly_and_rewinds_on_confirmation() {
     let before = history(address, &session);
 
     tui.send(b"/rewind\r");
-    screen.shows("Checkpoints", 10);
+    screen.shows("Rewind to", 10);
     let listed = tui.screen();
     for row in [
         "#1",
@@ -165,14 +165,14 @@ fn the_checkpoint_chooser_lists_cancels_cleanly_and_rewinds_on_confirmation() {
     assert!(!listed.contains("#3"), "a !command was listed:\n{listed}");
     // Esc from the list, the choices and the confirmation runs nothing.
     tui.send(b"\x1b");
-    screen.hides("Checkpoints");
+    screen.hides("Rewind to");
     screen.choose_second(b"/checkpoints\r");
-    for back in ["Return to checkpoint", "Checkpoints"] {
+    for back in ["Return to checkpoint", "Rewind to"] {
         tui.send(b"\x1b");
         screen.shows(back, 10);
     }
     tui.send(b"\x1b");
-    screen.hides("Checkpoints");
+    screen.hides("Rewind to");
     assert_eq!(
         history(address, &session),
         before,
@@ -203,7 +203,7 @@ fn confirmed_rewinds(tui: &Terminal, address: SocketAddr, session: &str) {
     screen.shows("reply-three", 60);
     permission_residuals::wait_session_idle(address, session);
     tui.send(b"/checkpoints\r");
-    screen.shows("Checkpoints", 10);
+    screen.shows("Rewind to", 10);
     tui.send(b"\r");
     screen.shows("Return to checkpoint", 10);
     tui.send(b"b");
