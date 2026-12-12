@@ -53,7 +53,10 @@ impl Presenter {
         }
         // Any overlay, the grants pane among them, takes a full paint, so
         // the canvas never keeps one after it closes.
-        let clean = !ui.input_owned() && !ui.mentions.visible() && !ui.slash.visible();
+        let clean = !ui.input_owned()
+            && !ui.mentions.visible()
+            && !ui.slash.visible()
+            && ui.switcher.focus.is_none();
         if clean
             && self
                 .chrome
@@ -94,6 +97,7 @@ impl Presenter {
             && !ui.input_owned()
             && !ui.mentions.visible()
             && !ui.slash.visible()
+            && ui.switcher.focus.is_none()
         {
             if let Some(canvas) = &self.canvas {
                 let (rows, cursor) = crate::forms::editor::rows(
@@ -116,6 +120,9 @@ impl Presenter {
                 );
                 if canvas.area == frame.area() && area == self.composer {
                     copy_canvas(frame.buffer_mut(), canvas);
+                    let active_agent = crate::chrome::active_agent_name(ui);
+                    let helper_of =
+                        crate::subagents::viewing_helper(&ui.agents, active_agent.as_deref());
                     composer::paint(
                         frame,
                         area,
@@ -123,11 +130,10 @@ impl Presenter {
                         cursor,
                         ui.palette,
                         composer::Labels {
-                            activity: ui.activity_label().as_deref(),
-                            phase: ui.activity.phase(),
                             mode: ui.vim_label(),
                             empty: crate::ui::draft(ui).is_empty(),
-                            agent: crate::chrome::active_agent_name(ui).as_deref(),
+                            agent: active_agent.as_deref(),
+                            helper_of: helper_of.as_ref().map(|(h, l)| (h.as_str(), l.as_str())),
                             running: ui.running(),
                             bypass: ui.bypass_permissions,
                         },

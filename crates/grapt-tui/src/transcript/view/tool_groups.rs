@@ -34,6 +34,8 @@ pub(super) struct Group {
 fn bridge(cell: &Cell) -> bool {
     cell.diff.is_none()
         && !plan::is_plan(&cell.slice)
+        && !agent::is_agent_card(&cell.slice)
+        && !agent::is_hidden_agent_call(&cell.slice)
         && matches!(cell.slice.kind, SliceKind::Tool | SliceKind::Reasoning)
 }
 
@@ -164,6 +166,13 @@ impl ToolGroups {
 
 impl Transcript {
     pub(super) fn hidden_tool(&self, index: usize) -> bool {
+        if self
+            .cells
+            .get(index)
+            .is_some_and(|cell| !cell.expanded && agent::is_hidden_agent_call(&cell.slice))
+        {
+            return true;
+        }
         self.tool_groups
             .span(index)
             .is_some_and(|run| run.start != index && !self.tool_groups.runs[&run.start].expanded)

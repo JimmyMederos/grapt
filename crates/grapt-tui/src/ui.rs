@@ -95,6 +95,8 @@ pub struct Ui {
     permission_status: String,
     pub permission_page: usize,
     pub navigation: crate::navigation::Navigation,
+    pub activity_area: Rect,
+    conversation_area: Rect,
     pub composer_area: Rect,
     pub transcript_area: Rect,
     transcript_viewport: Rect,
@@ -243,6 +245,8 @@ impl Ui {
             permission_status: "Connecting…".into(),
             permission_page: 1,
             navigation: crate::navigation::Navigation::default(),
+            activity_area: Rect::default(),
+            conversation_area: Rect::default(),
             composer_area: Rect::default(),
             transcript_area: Rect::default(),
             transcript_viewport: Rect::default(),
@@ -709,6 +713,16 @@ impl Ui {
         if self.transcript.compacting() {
             return crate::activity::Phase::Compacting;
         }
+        let in_child = self
+            .agents
+            .iter()
+            .any(|agent| agent.current && agent.row.parent.is_some());
+        if !in_child {
+            let helpers = crate::subagents::running_helpers(&self.agents);
+            if helpers > 0 {
+                return crate::activity::Phase::WaitingForHelpers(helpers);
+            }
+        }
         crate::activity::Phase::Thinking
     }
 
@@ -753,18 +767,15 @@ impl Ui {
         //
         // Only newlines are neutralised: a tool title commonly carries a file
         // name, and rewriting its underscores would rename what the user sees.
-        if let Some((tool, elapsed)) = self.transcript.running_tool_elapsed() {
-            label.push_str(" · ");
-            label.push_str(&literal(tool).replace('\n', " "));
-            label.push_str(&format!(" ({})", short_elapsed(elapsed)));
-        }
-        if let Some(agent) = self
-            .agents
-            .iter()
-            .find(|a| a.current && a.row.parent.is_some())
-        {
-            label.push_str(" · ");
-            label.push_str(&literal(&agent.row.title).replace(['\n', '_'], " "));
+        if !matches!(
+            self.activity_phase(),
+            crate::activity::Phase::WaitingForHelpers(_)
+        ) {
+            if let Some((tool, elapsed)) = self.transcript.running_tool_elapsed() {
+                label.push_str(" · ");
+                label.push_str(&literal(tool).replace('\n', " "));
+                label.push_str(&format!(" ({})", short_elapsed(elapsed)));
+            }
         }
         Some(label)
     }
@@ -825,7 +836,7 @@ impl Ui {
         let label = self.activity_label();
         crate::composer::status(
             frame,
-            self.composer_area,
+            self.activity_area,
             label.as_deref().or(self.activity.active().then_some("")),
             self.activity.phase(),
             self.palette,
@@ -861,7 +872,7 @@ impl Ui {
         let policy = self.policy_banner();
         let policy_rows = usize::from(policy.is_some());
         let switcher_rows = self.switcher.height(&self.agents, area.height);
-        let vertical = crate::composer::layout(
+        let regions = crate::composer::layout(
             area,
             composer_rows.len() + self.images.len(),
             recovery.len() + policy_rows,
@@ -883,8 +894,8 @@ impl Ui {
                 })),
                 Rect {
                     y: area.y,
-                    height: vertical[0].height.min(1),
-                    ..crate::chrome::inner(vertical[0])
+                    height: regions.banner.height.min(1),
+                    ..crate::chrome::inner(regions.banner)
                 },
             );
         }
@@ -906,24 +917,62 @@ impl Ui {
                 ),
                 Rect {
                     y: area.y.saturating_add(policy_rows as u16),
-                    height: vertical[0].height.saturating_sub(policy_rows as u16),
-                    ..crate::chrome::inner(vertical[0])
+                    height: regions.banner.height.saturating_sub(policy_rows as u16),
+                    ..crate::chrome::inner(regions.banner)
                 },
             );
         }
-        let permission_area = self.draw_conversation(frame, vertical, (composer_rows, cursor_row));
+        let permission_area = self.draw_conversation(frame, regions, (composer_rows, cursor_row));
         self.draw_overlays(frame, area, permission_area);
+    }
+
+    fn queued_band_lines(&self, width: usize) -> Vec<String> {
+        let mut queued = grapt_client::view::queued_input_lines(&self.queued, width);
+        queued.extend(self.sending.lines(width));
+        queued.extend(self.followups.lines(width));
+        queued
+    }
+
+    fn carve_helper_header(
+        &mut self,
+        buf: &mut ratatui::buffer::Buffer,
+        mut conversation: Rect,
+        viewing_helper: bool,
+        active_agent: Option<&str>,
+    ) -> Rect {
+        let header = if viewing_helper && conversation.height >= 2 {
+            let bar = Rect {
+                height: 1,
+                ..conversation
+            };
+            conversation.y = conversation.y.saturating_add(1);
+            conversation.height = conversation.height.saturating_sub(1);
+            bar
+        } else {
+            Rect::default()
+        };
+        self.switcher
+            .draw_helper_header(buf, header, &self.agents, active_agent, self.palette);
+        conversation
     }
 
     fn draw_conversation(
         &mut self,
         frame: &mut Frame<'_>,
-        vertical: [Rect; 5],
+        regions: crate::composer::Regions,
         composer: (Vec<ratatui::text::Line<'static>>, usize),
     ) -> Option<Rect> {
         let p = self.palette;
         let (composer_rows, cursor_row) = composer;
-        let mut conversation = vertical[1];
+        let active_agent = crate::chrome::active_agent_name(self);
+        let helper_of = crate::subagents::viewing_helper(&self.agents, active_agent.as_deref());
+        self.conversation_area = regions.transcript;
+        let mut conversation = self.carve_helper_header(
+            frame.buffer_mut(),
+            regions.transcript,
+            helper_of.is_some(),
+            active_agent.as_deref(),
+        );
         let permission_area = self.permission.as_ref().map(|ask| {
             let width = conversation.width.saturating_sub(4);
             let height = crate::permission::height(
@@ -941,18 +990,7 @@ impl Ui {
                 height,
             )
         });
-        let mut queued = grapt_client::view::queued_input_lines(
-            &self.queued,
-            usize::from(conversation.width.saturating_sub(4)),
-        );
-        queued.extend(
-            self.sending
-                .lines(usize::from(conversation.width.saturating_sub(4))),
-        );
-        queued.extend(
-            self.followups
-                .lines(usize::from(conversation.width.saturating_sub(4))),
-        );
+        let queued = self.queued_band_lines(usize::from(conversation.width.saturating_sub(4)));
         let queued_height = (queued.len() as u16).min(conversation.height.saturating_sub(1));
         let transcript = Rect {
             x: conversation.x.saturating_add(2),
@@ -978,31 +1016,43 @@ impl Ui {
         );
         self.transcript
             .draw_scrollbar(frame, self.scrollbar_area, p);
-        self.composer_area = vertical[2];
+        self.activity_area = regions.activity;
+        crate::composer::status(
+            frame,
+            regions.activity,
+            self.activity_label().as_deref(),
+            self.activity.phase(),
+            p,
+        );
+        self.switcher.draw_strip(
+            frame.buffer_mut(),
+            regions.strip,
+            &self.agents,
+            active_agent.as_deref(),
+            p,
+        );
+        self.composer_area = regions.composer;
         crate::composer::paint(
             frame,
-            vertical[2],
+            regions.composer,
             composer_rows,
             cursor_row,
             p,
             crate::composer::Labels {
-                activity: self.activity_label().as_deref(),
-                phase: self.activity.phase(),
                 mode: self.vim_label(),
                 empty: draft(self).is_empty(),
-                agent: crate::chrome::active_agent_name(self).as_deref(),
+                agent: active_agent.as_deref(),
+                helper_of: helper_of.as_ref().map(|(h, l)| (h.as_str(), l.as_str())),
                 running: self.running(),
                 bypass: self.bypass_permissions,
             },
             &mut self.images,
         );
         if self.mentions_enabled() && !self.forms.input_band() {
-            self.mentions.draw(frame, vertical[2], p);
+            self.mentions.draw(frame, regions.composer, p);
         }
-        self.switcher
-            .draw(frame.buffer_mut(), vertical[3], &self.agents, p);
-        self.footer_area = vertical[4];
-        self.draw_footer(frame, vertical[4]);
+        self.footer_area = regions.footer;
+        self.draw_footer(frame, regions.footer);
         permission_area
     }
 
@@ -1031,6 +1081,26 @@ impl Ui {
         }
         if !self.forms.input_band() {
             self.slash.draw(frame, self.composer_area, p);
+        }
+        if self.switcher.focus.is_some() && self.modal.is_none() {
+            let lead_fallback = crate::chrome::active_agent_name(self);
+            let dim_region = Rect {
+                height: self
+                    .composer_area
+                    .y
+                    .saturating_sub(self.conversation_area.y),
+                ..self.conversation_area
+            };
+            self.switcher.draw_popup(
+                frame,
+                dim_region,
+                self.composer_area,
+                &self.agents,
+                lead_fallback.as_deref(),
+                p,
+            );
+        } else {
+            self.switcher.area = Rect::default();
         }
         // At most one modal is open, so exactly this one paints; the keys
         // routed to it are the keys its variant handles below.

@@ -1,22 +1,23 @@
 use super::*;
 use crate::{backend::Command, ui_ops::subagents::key};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use grapt_client::{wire::session_id, SessionSummary};
 use ratatui::{backend::TestBackend, Terminal};
 
 fn agents(children: usize, status: &str) -> Result<Vec<Agent>, Box<dyn std::error::Error>> {
     let parent = session_id("ses_main")?;
-    let member = |id: &str, parent: Option<SessionWireId>, created, current| {
+    let member = |id: &str, title: &str, parent: Option<SessionWireId>, created, current| {
         Ok::<_, Box<dyn std::error::Error>>(Agent {
             display_name: None,
             context: Default::default(),
             row: SessionSummary {
                 id: session_id(id)?,
-                title: format!("task of {id}"),
+                title: title.into(),
                 parent,
                 detail: grapt_client::wire::SessionDetail {
-                    agent: Some("explore".into()),
+                    agent: Some("Prime".into()),
                     model: Some("anthropic/claude#high".into()),
-                    context_tokens: Some(42),
+                    context_tokens: Some(4200),
                     created_ms: Some(created),
                     ..Default::default()
                 },
@@ -30,33 +31,51 @@ fn agents(children: usize, status: &str) -> Result<Vec<Agent>, Box<dyn std::erro
     for index in (0..children).rev() {
         rows.push(member(
             &format!("ses_c{index}"),
+            &format!("helper{index} Task for helper {index}"),
             Some(parent.clone()),
             index as u64,
             false,
         )?);
     }
-    rows.push(member("ses_main", None, 0, true)?);
+    rows.push(member("ses_main", "Lead conversation", None, 0, true)?);
     Ok(rows)
 }
 
+fn buffer_text(terminal: &Terminal<TestBackend>) -> String {
+    let buf = terminal.backend().buffer();
+    (0..buf.area.height)
+        .map(|y| {
+            (0..buf.area.width)
+                .map(|x| buf[(x, y)].symbol())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 #[test]
-fn family_keeps_active_and_unseen_failures_but_collapses_finished_children(
+fn family_keeps_active_and_unseen_failures_but_hides_strip_once_all_finish(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let rows = agents(9, "idle")?;
-    let ids: Vec<_> = family(&rows).iter().map(|a| a.row.title.clone()).collect();
+    let ids: Vec<_> = family(&rows).iter().map(|a| a.row.id.clone()).collect();
     assert_eq!(
         ids[..3],
-        ["task of ses_main", "task of ses_c0", "task of ses_c1"]
+        [
+            session_id("ses_main")?,
+            session_id("ses_c0")?,
+            session_id("ses_c1")?,
+        ]
     );
     let mut switcher = Switcher::default();
     let now = tokio::time::Instant::now();
     switcher.observe(&rows, now);
-    assert!(switcher.height(&rows, 40) <= MAX_ROWS as u16 + 1);
     assert_eq!(
-        switcher.members(&rows).len(),
-        10,
-        "idle alone does not prove completion"
+        switcher.height(&rows, 40),
+        2,
+        "Agent Strip is always 2 rows (rule + strip)"
     );
+    assert_eq!(switcher.members(&rows).len(), 10);
+
     let mut changed = agents(9, "completed")?;
     for (agent, status) in changed.iter_mut().zip([
         "running",
@@ -74,6 +93,7 @@ fn family_keeps_active_and_unseen_failures_but_collapses_finished_children(
     switcher.observe(&changed, now);
     assert_eq!(switcher.members(&changed).len(), 6);
     assert!(switcher.tick(now + Duration::from_secs(1)));
+
     for agent in &mut changed {
         agent.current = agent.status == "failed";
     }
@@ -112,36 +132,63 @@ fn family_keeps_active_and_unseen_failures_but_collapses_finished_children(
         agent.status = "completed".into();
     }
     switcher.observe(&changed, now);
-    assert_eq!(switcher.height(&changed, 40), 0);
-    assert!(!switcher.ticking());
     assert_eq!(
-        changed.len(),
-        10,
-        "saved sessions remain available outside the panel"
+        switcher.height(&changed, 40),
+        0,
+        "Agent Strip hides on lead once all helpers finish"
     );
+    assert!(!switcher.ticking());
     Ok(())
 }
 
 #[test]
-fn clicking_a_row_below_the_composer_views_that_session_and_long_families_scroll(
+fn sheet7_agent_strip_sits_above_prompt_and_alt_down_opens_scrollable_popup(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut ui = crate::ui::Ui::new(false);
     ui.agents = agents(9, "running")?;
+    ui.agents[8].status = "completed".into(); // helper0 done
     ui.switcher.observe(&ui.agents, tokio::time::Instant::now());
     let mut terminal = Terminal::new(TestBackend::new(100, 30))?;
     terminal.draw(|frame| ui.draw(frame))?;
+    let screen = buffer_text(&terminal);
+    assert!(screen.contains("› Prime"), "strip shows real lead name");
+    assert!(
+        screen.contains("helper0 ✓"),
+        "strip shows completed helper with green check"
+    );
+    assert!(screen.contains("alt+↓ all agents"));
+    assert!(
+        !screen.contains("← main"),
+        "legacy bottom panel label removed"
+    );
+
+    // Strip sits directly above the composer, not below it.
+    let strip_y = ui.switcher.all_agents_hit.y;
+    assert!(strip_y > 0 && strip_y < ui.composer_area.y);
+
+    // Clicking `alt+↓ all agents` opens the All Agents pop-up above the prompt.
+    assert!(ui
+        .switcher
+        .click(&ui.agents, ui.switcher.all_agents_hit.x, strip_y));
+    assert_eq!(ui.switcher.focus, Some(0));
+    terminal.draw(|frame| ui.draw(frame))?;
+    let popup_screen = buffer_text(&terminal);
+    assert!(popup_screen.contains("Agents"));
+    assert!(popup_screen.contains("you are here"));
+    assert!(popup_screen.contains("x stop helper"));
     let area = ui.switcher.area;
-    assert_eq!(area.width, 100);
-    assert!(area.y > ui.composer_area.y);
+    assert!(area.bottom() <= ui.composer_area.y);
+
+    // Clicking row 1 selects helper0 and closes the pop-up.
     assert!(ui.switcher.click(&ui.agents, area.x + 3, area.y + 1));
     let first = session_id("ses_c0")?;
     assert!(matches!(ui.switcher.action.take(), Some(Action::View(id)) if id == first));
-    assert_eq!(
-        ui.switcher.focus,
-        Some(1),
-        "a mouse selection must retain switcher key focus so Esc returns to main"
-    );
-    // The wheel scrolls to the end while main stays viewed, and repainting keeps it there.
+    assert_eq!(ui.switcher.focus, None);
+
+    // Reopen, scroll down to the end, and click last helper.
+    ui.switcher.focus = Some(0);
+    terminal.draw(|frame| ui.draw(frame))?;
+    let area = ui.switcher.area;
     for _ in 0..5 {
         assert!(ui.switcher.scroll(area.x, area.y, -3));
     }
@@ -151,53 +198,85 @@ fn clicking_a_row_below_the_composer_views_that_session_and_long_families_scroll
         .click(&ui.agents, area.x, area.y + area.height - 1));
     let last = session_id("ses_c8")?;
     assert!(matches!(ui.switcher.action.take(), Some(Action::View(id)) if id == last));
-    // Viewing a completed child must preserve the header's return-to-main click.
-    for agent in &mut ui.agents {
-        agent.current = agent.row.id == last;
-        if agent.current {
-            agent.status = "completed".into();
-        }
-    }
-    ui.switcher.observe(&ui.agents, tokio::time::Instant::now());
-    terminal.draw(|frame| ui.draw(frame))?;
-    let area = ui.switcher.area;
-    assert!(ui.switcher.click(&ui.agents, area.x, area.y - 1));
-    assert!(
-        matches!(ui.switcher.action.take(), Some(Action::View(id)) if id == session_id("ses_main")?)
-    );
     Ok(())
 }
 
 #[test]
-fn escape_from_a_child_without_switcher_focus_only_returns_to_main(
+fn inside_helper_shows_header_breadcrumb_placeholder_and_escape_returns_to_lead(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut ui = crate::ui::Ui::new(false);
-    ui.agents = agents(1, "running")?;
+    ui.directory = Some("/code/stateengine".into());
+    ui.agents = agents(2, "running")?;
     for agent in &mut ui.agents {
-        agent.current = agent.row.parent.is_some();
+        agent.current = agent.row.id == session_id("ses_c0")?;
     }
+    ui.switcher.observe(&ui.agents, tokio::time::Instant::now());
+    let mut terminal = Terminal::new(TestBackend::new(100, 24))?;
+    terminal.draw(|frame| ui.draw(frame))?;
+    let screen = buffer_text(&terminal);
+    assert!(screen.contains("Viewing helper0, a helper of Prime"));
+    assert!(screen.contains("esc back to Prime"));
+    assert!(screen.contains("Message helper0 (Prime sees this too)"));
+    assert!(screen.contains("stateengine · Prime › helper0"));
+
+    // Clicking the pinned header returns to lead.
+    assert!(ui.switcher.click(&ui.agents, 2, ui.switcher.back.y));
+    assert!(matches!(
+        ui.switcher.action.take(),
+        Some(Action::View(id)) if id == session_id("ses_main")?
+    ));
+
+    // Esc outside pop-up while inside a helper returns to lead.
     let (backend, received, _) = crate::test_support::backend();
     assert!(key(crate::test_support::esc(), &mut ui, &backend));
-    assert!(
-        matches!(received.try_recv()?, Command::Select(request) if request.id == session_id("ses_main")?)
-    );
+    assert!(matches!(
+        received.try_recv()?,
+        Command::Select(request) if request.id == session_id("ses_main")?
+    ));
     assert!(received.try_recv().is_err());
-    // The return target can itself be a child; a completed viewed child need not occupy the panel.
-    ui.agents = agents(1, "completed")?;
+
+    Ok(())
+}
+
+#[test]
+fn alt_arrows_switch_siblings_and_x_in_popup_stops_running_helper(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut ui = crate::ui::Ui::new(false);
+    ui.agents = agents(2, "running")?;
     for agent in &mut ui.agents {
-        agent.current = agent.row.parent.is_some();
-        if !agent.current {
-            agent.row.parent = Some(session_id("ses_outer")?);
-            agent.row.detail.created_ms = Some(100);
-        }
+        agent.current = agent.row.id == session_id("ses_c0")?;
     }
-    let now = tokio::time::Instant::now();
-    ui.switcher.observe(&ui.agents, now);
-    assert_eq!(ui.switcher.height(&ui.agents, 40), 0);
+    let (backend, received, _) = crate::test_support::backend();
+
+    assert!(key(
+        KeyEvent::new(KeyCode::Right, KeyModifiers::ALT),
+        &mut ui,
+        &backend
+    ));
+    assert!(matches!(
+        received.try_recv()?,
+        Command::Select(request) if request.id == session_id("ses_c1")?
+    ));
+
+    assert!(key(
+        KeyEvent::new(KeyCode::Down, KeyModifiers::ALT),
+        &mut ui,
+        &backend
+    ));
+    assert_eq!(ui.switcher.focus, Some(2));
+    assert!(key(
+        KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE),
+        &mut ui,
+        &backend
+    ));
+    assert!(matches!(
+        received.try_recv()?,
+        Command::InterruptSession(id) if id == session_id("ses_c1")?
+    ));
+
+    // Esc inside pop-up closes it without changing viewed session.
     assert!(key(crate::test_support::esc(), &mut ui, &backend));
-    assert!(
-        matches!(received.try_recv()?, Command::Select(request) if request.id == session_id("ses_main")?)
-    );
+    assert_eq!(ui.switcher.focus, None);
     assert!(received.try_recv().is_err());
     Ok(())
 }

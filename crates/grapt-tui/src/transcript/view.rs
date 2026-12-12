@@ -18,6 +18,7 @@ use ratatui::{
 };
 use std::collections::{BTreeSet, VecDeque};
 
+mod agent;
 mod anchor;
 mod automated;
 #[cfg(test)]
@@ -443,14 +444,7 @@ impl Transcript {
             cache.width == width && cache.theme == palette.light && cache.source_end == end
         });
         if !valid {
-            if self.compaction(index, width, palette)
-                || self.inline_diff(index, width, palette)
-                || self.plan_cell(index, width, palette)
-                || self.footer(index, width, palette)
-                || self.mail(index, width, palette)
-                || self.collapsed_automated(index, width, palette)
-                || self.collapsed_tool(index, width, palette)
-            {
+            if self.layout_special_cell(index, width, palette) {
                 return self.cells[index]
                     .cache
                     .as_ref()
@@ -534,6 +528,17 @@ impl Transcript {
         }
     }
 
+    fn layout_special_cell(&mut self, index: usize, width: u16, palette: Palette) -> bool {
+        self.compaction(index, width, palette)
+            || self.inline_diff(index, width, palette)
+            || self.plan_cell(index, width, palette)
+            || self.agent_cell(index, width, palette)
+            || self.footer(index, width, palette)
+            || self.mail(index, width, palette)
+            || self.collapsed_automated(index, width, palette)
+            || self.collapsed_tool(index, width, palette)
+    }
+
     fn layout_heading(&self, index: usize, width: u16, palette: Palette) -> Vec<Line<'static>> {
         let cell = &self.cells[index];
         let kind = cell.slice.kind;
@@ -599,6 +604,16 @@ impl Transcript {
                 }
             }
             let height = plan::rows(&cell.slice, width, Palette::new(false)).len();
+            self.cells[index].height = Some((width, height));
+            return height;
+        }
+        if agent::is_agent_card(&cell.slice) && !cell.expanded {
+            if let Some((cached_width, height)) = cell.height {
+                if cached_width == width {
+                    return height;
+                }
+            }
+            let height = agent::rows(&cell.slice, width, Palette::new(false)).len();
             self.cells[index].height = Some((width, height));
             return height;
         }
