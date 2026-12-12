@@ -102,6 +102,7 @@ pub fn run(action: Action, ui: &mut Ui, backend: &Backend) -> Result<bool, SendE
             ))
         }
         Action::Usage => ui.modal = Some(ui::ActiveModal::Usage(crate::usage::Pane::default())),
+        Action::Report(tab) => ui.modal = Some(ui::ActiveModal::Usage(crate::usage::Pane::at(tab))),
         Action::Theme => ui.palette = crate::transcript::palette::Palette::new(!ui.palette.light),
         Action::Questions => {
             let focused = !ui.forms.focused;

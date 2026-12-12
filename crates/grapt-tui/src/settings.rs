@@ -28,7 +28,7 @@ impl Setting {
             Self::Input => "Input mode",
         }
     }
-    fn description(self) -> &'static str {
+    pub(crate) fn description(self) -> &'static str {
         match self {
             Self::Theme => "Appearance · light or dark theme",
             Self::Notifications => "Attention · notify when unfocused or idle",
@@ -37,7 +37,7 @@ impl Setting {
             Self::Input => "Editing · standard keys or Vim modal keys (/vim)",
         }
     }
-    fn value(self, v: Values) -> String {
+    pub(crate) fn value(self, v: Values) -> String {
         match self {
             Self::Theme => if v.light { "Light" } else { "Dark" }.into(),
             Self::Notifications => on_off(v.notifications).into(),

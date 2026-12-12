@@ -26,7 +26,7 @@ fn fit(text: &str, width: usize) -> String {
     format!("{}…", cells::cut(text, width - 1))
 }
 
-fn title(text: &str) -> String {
+pub(crate) fn title(text: &str) -> String {
     let safe = literal(text).replace('\n', " ");
     if let Some((name, _)) = safe
         .strip_prefix("[seat-runner] You are ")

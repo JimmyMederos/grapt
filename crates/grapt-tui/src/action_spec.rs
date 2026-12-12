@@ -14,6 +14,8 @@ pub enum Action {
     Projects,
     Checkpoints,
     Usage,
+    /// F4 opened on one of its tabs.
+    Report(crate::usage::Tab),
     Theme,
     Questions,
     Help,
@@ -49,6 +51,13 @@ impl Action {
             Self::Projects => "projects",
             Self::Checkpoints => "checkpoints",
             Self::Usage => "usage",
+            Self::Report(tab) => match tab {
+                crate::usage::Tab::Status => "report_status",
+                crate::usage::Tab::Usage => "report_usage",
+                crate::usage::Tab::Cache => "report_cache",
+                crate::usage::Tab::Stats => "report_stats",
+                crate::usage::Tab::Config => "report_config",
+            },
             Self::Theme => "theme",
             Self::Questions => "questions",
             Self::Help => "help",
@@ -137,6 +146,34 @@ pub const SPECS: &[Spec] = &[
         Some(KeyCode::F(4)),
         NONE
     ),
+    Spec {
+        action: Action::Report(crate::usage::Tab::Usage),
+        title: "Estimated API cost and tokens",
+        slash: Some("usage"),
+        key: None,
+        modifiers: KeyModifiers::NONE,
+    },
+    Spec {
+        action: Action::Report(crate::usage::Tab::Cache),
+        title: "Inspect cache reads by request",
+        slash: Some("cache"),
+        key: None,
+        modifiers: KeyModifiers::NONE,
+    },
+    Spec {
+        action: Action::Report(crate::usage::Tab::Stats),
+        title: "Activity on this device",
+        slash: Some("stats"),
+        key: None,
+        modifiers: KeyModifiers::NONE,
+    },
+    Spec {
+        action: Action::Report(crate::usage::Tab::Config),
+        title: "Search preferences",
+        slash: Some("config"),
+        key: None,
+        modifiers: KeyModifiers::NONE,
+    },
     spec!(
         Theme,
         "Switch light/dark theme",
@@ -321,6 +358,7 @@ pub fn group(action: Action) -> &'static str {
         Action::Sessions
         | Action::SessionSlot(_)
         | Action::Usage
+        | Action::Report(_)
         | Action::Questions
         | Action::Checkpoints
         | Action::Projects => "Session",

@@ -15,7 +15,7 @@ pub enum RequestChange {
     Bound,
 }
 impl RequestChange {
-    pub(crate) fn description(self) -> String {
+    pub fn description(self) -> String {
         match self {
             Self::FirstObservation => "no previous comparison".to_owned(),
             Self::Target => "target changed".to_owned(),
