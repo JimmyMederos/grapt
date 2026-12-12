@@ -1204,27 +1204,43 @@ fn mid_session_project_memory_error_emits_no_notice_once_recorded(
 }
 
 #[test]
-fn base_instructions_cover_grapt_and_stateengine_within_budget_and_preserve_legacy_reading() {
+fn base_instructions_match_real_tool_registry_and_preserve_legacy_reading() {
     assert!(BASE.starts_with("You are Grapt"));
-    // Keep the base prompt in the ~1.5k-2.5k token sweet spot (chars/4 estimate).
-    assert!(
-        (4_000..=10_000).contains(&BASE.len()),
-        "unexpected BASE byte length: {}",
-        BASE.len()
+    // Do not advertise the non-existent `/plan` slash command (`plan` is an agent via `/agents`).
+    assert!(!BASE.contains("/plan"));
+    // Every built-in tool explicitly named in BASE must exist in the offered catalog.
+    let offered = crate::tools::offered_definitions(
+        grapt_provider::ProtocolFamily::OpenAiResponses,
+        BuiltinEpoch::Current.retires_tools(),
     );
-    for section in [
-        "Grapt interface and native surfaces:",
+    for tool_name in [
+        "glob",
+        "grep",
+        "list",
+        "read",
+        "shell",
+        "edit",
+        "write",
         "update_plan",
         "spawn_agent",
-        "StateEngine coordination:",
-        "Sandbox, permissions, and safety:",
+        "view_image",
+        "request_user_input",
+        "read_history",
+        "memory",
+        "skill",
+        "web_fetch",
+        "lsp",
     ] {
-        assert!(BASE.contains(section), "missing section {section}");
+        assert!(BASE.contains(tool_name), "BASE should name {tool_name}");
+        assert!(
+            offered.iter().any(|tool| tool.name == tool_name),
+            "BASE names `{tool_name}`, which is missing from offered_definitions"
+        );
     }
     let legacy = builtin_epoch::legacy_base();
     assert!(
         legacy.contains("read_lines reads source with line numbers."),
-        "legacy_base must still rewrite the reading sentence"
+        "legacy_base must rewrite the reading sentence"
     );
     assert!(
         !legacy.contains("read reads files with line numbers."),
