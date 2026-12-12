@@ -6,9 +6,10 @@ use crate::editor::Editor;
 /// Pastes strictly over this many lines fold into a chip in the composer.
 pub const PASTE_FOLD_LINES: usize = 10;
 
-/// Private-use sentinels delimiting folded paste chip tokens inside the composer.
-pub const CHIP_OPEN: char = '\u{E000}';
-pub const CHIP_CLOSE: char = '\u{E001}';
+/// Unicode internal noncharacter sentinels (U+FDD0..=U+FDEF are permanently
+/// reserved for application-internal use and never collide with Nerd Font PUA glyphs).
+pub const CHIP_OPEN: char = '\u{FDD0}';
+pub const CHIP_CLOSE: char = '\u{FDD1}';
 
 pub const ORPHAN_CHIP_ERROR: &str =
     "Folded paste chip is incomplete or stale; delete or re-paste it.";
@@ -267,6 +268,32 @@ mod tests {
         )?;
         assert!(matches!(rx.try_recv()?, Command::StartupRead));
         assert!(ui.modal.is_none());
+
+        // Non-current submission acceptance clears the folded chip too.
+        let mut ui_nc = Ui::new(false);
+        ui_nc.composer.insert_str("why? ");
+        assert!(crate::ui_ops::paste::insert_paste(&big, &mut ui_nc));
+        let sent_nc = ui_nc.outgoing_draft()?;
+        assert!(crate::ui_ops::sending::submission(
+            &mut ui_nc,
+            (
+                sent_nc,
+                crate::backend::SubmissionSettlement::Accepted(grapt_client::wire::session_id(
+                    "ses_nc"
+                )?),
+                true,
+            ),
+            false,
+        ));
+        assert_eq!(crate::ui::draft(&ui_nc), "");
+
+        // settle_sent_command clears the folded chip too.
+        let mut ui_cmd = Ui::new(false);
+        ui_cmd.composer.insert_str("cmd ");
+        assert!(crate::ui_ops::paste::insert_paste(&big, &mut ui_cmd));
+        let sent_cmd = ui_cmd.outgoing_draft()?;
+        assert!(ui_cmd.settle_sent_command(&sent_cmd));
+        assert_eq!(crate::ui::draft(&ui_cmd), "");
         Ok(())
     }
 }

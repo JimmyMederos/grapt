@@ -113,7 +113,7 @@ pub fn submission(
         && if current {
             ui.submission_accepted(&text)
         } else {
-            ui.recall.submitted(&text, &mut ui.composer)
+            ui.replace_draft_if_unchanged(&text, "")
         };
     if let Some(refused) = ui.sending.settle(&text, &settlement) {
         ui.sending.requeue(refused);

@@ -343,7 +343,7 @@ impl Ui {
     /// A newer submission or retry keeps its own pending marker.
     pub fn settle_sent_command(&mut self, text: &str) -> bool {
         self.pending.take_if(|pending| pending == text);
-        self.recall.submitted(text, &mut self.composer)
+        self.replace_draft_if_unchanged(text, "")
     }
 
     /// A result for a session no longer shown keeps only a safety notice.

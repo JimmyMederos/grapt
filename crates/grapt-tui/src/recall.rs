@@ -48,12 +48,14 @@ impl Recall {
         self.history.edited();
     }
 
+    #[cfg(test)]
     pub fn submitted(&mut self, text: &str, editor: &mut TextArea<'static>) -> bool {
         self.replace_if_unchanged(text, "", editor)
     }
 
     /// Complete an asynchronous command in the original draft, even while a
     /// history-search preview is visible. A concurrent edit keeps its snapshot.
+    #[cfg(test)]
     pub fn replace_if_unchanged(
         &mut self,
         text: &str,
