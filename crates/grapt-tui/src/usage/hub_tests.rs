@@ -50,6 +50,12 @@ fn assistant(index: usize, reply: &Recorded) -> Result<grapt_api::wire::SessionM
 /// The replies as a session's slices, with a finished compaction before
 /// the reply at `compacted_before`.
 fn history(replies: &[Recorded], compacted_before: Option<usize>) -> Result<Vec<Slice>> {
+    compacted(replies, compacted_before.as_slice())
+}
+
+/// The replies as a session's slices, with a finished compaction before
+/// each reply listed in `before`.
+fn compacted(replies: &[Recorded], before: &[usize]) -> Result<Vec<Slice>> {
     let rows = replies
         .iter()
         .enumerate()
@@ -65,10 +71,12 @@ fn history(replies: &[Recorded], compacted_before: Option<usize>) -> Result<Vec<
     for slice in view.slices {
         if slice.footer.is_some() {
             seen += 1;
-            if compacted_before == Some(seen - 1) {
-                let mut marker = crate::test_support::slice(SliceKind::System, 900, "", true);
+            if before.contains(&(seen - 1)) {
+                let mut marker =
+                    crate::test_support::slice(SliceKind::System, 900 + seen, "", true);
                 marker.compaction = Some(Box::new(wire::Compaction {
-                    id: wire::MessageWireId::parse("msg_000000000900".into()).ok_or("id")?,
+                    id: wire::MessageWireId::parse(format!("msg_{:012}", 900 + seen))
+                        .ok_or("id")?,
                     phase: wire::CompactionPhase::Completed,
                 }));
                 slices.push(marker);
@@ -162,7 +170,10 @@ fn recorded_history() -> Result<UsageHistory> {
         day(3)?,
         vec![row("p1/model-a", 2, 2, 0, 0, None, 0, 5, 0.002)],
     );
-    Ok(UsageHistory { days })
+    Ok(UsageHistory {
+        days,
+        ..UsageHistory::default()
+    })
 }
 
 #[test]
@@ -354,7 +365,13 @@ fn every_tab_is_reachable_by_key_and_closing_keeps_the_draft_and_scroll() -> Res
     press(&mut ui, &backend, KeyCode::F(4))?;
     assert_eq!(tab(&ui), Some(Tab::Status));
     for expected in [Tab::Usage, Tab::Cache, Tab::Stats, Tab::Config, Tab::Status] {
-        press(&mut ui, &backend, KeyCode::Right)?;
+        // Config keeps its arrows for changing a value; Tab leaves it.
+        let next = if tab(&ui) == Some(Tab::Config) {
+            KeyCode::Tab
+        } else {
+            KeyCode::Right
+        };
+        press(&mut ui, &backend, next)?;
         assert_eq!(tab(&ui), Some(expected));
         let text = draw(&mut ui, 100, 30)?;
         assert!(text.contains(expected.title()), "{text}");
@@ -499,11 +516,77 @@ fn config_searches_and_saves_real_preferences_and_named_tabs_open_directly() -> 
         !before
     );
     assert!(draw(&mut ui, 100, 30)?.contains("Copy on selection saved"));
+    // As in /settings, the arrows change the value and leave the tab alone.
+    for (key, value) in [(KeyCode::Left, before), (KeyCode::Right, !before)] {
+        press(&mut ui, &backend, key)?;
+        assert_eq!(tab(&ui), Some(Tab::Config));
+        let saved = crate::settings::Preferences::load(&profile.0)?.values;
+        assert_eq!(saved.copy_on_select, value, "{key:?}");
+    }
     // Esc clears the search first, then closes.
     press(&mut ui, &backend, KeyCode::Esc)?;
     assert_eq!(tab(&ui), Some(Tab::Config));
     assert!(draw(&mut ui, 100, 30)?.contains("Color mode"));
     press(&mut ui, &backend, KeyCode::Esc)?;
     assert!(ui.modal.is_none());
+    Ok(())
+}
+
+#[test]
+fn c_and_shift_c_step_through_every_compaction_and_a_gone_reply_is_named() -> Result {
+    let (backend, _commands, _) = crate::test_support::backend();
+    let mut ui = Ui::new(false);
+    let mut replies = mixed();
+    replies.extend(mixed().into_iter().take(2));
+    ui.transcript.update(true, 0, compacted(&replies, &[1, 4])?);
+    ui.modal = Some(ActiveModal::Usage(Pane::at(Tab::Cache)));
+    let request = |ui: &mut Ui| -> Result<String> {
+        let text = draw(ui, 100, 40)?;
+        Ok(text
+            .lines()
+            .find_map(|line| line.split_once("Request ").map(|(_, rest)| rest))
+            .map(|rest| {
+                rest.split_whitespace()
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned()
+            })
+            .unwrap_or_default())
+    };
+    assert_eq!(request(&mut ui)?, "6");
+    // `c` goes to the next request after a compaction, wrapping; `C` to the
+    // previous one, wrapping the other way.
+    for (key, expected) in [('c', "2"), ('c', "5"), ('c', "2"), ('C', "5"), ('C', "2")] {
+        press(&mut ui, &backend, KeyCode::Char(key))?;
+        assert_eq!(request(&mut ui)?, expected, "{key}");
+    }
+
+    // A pinned reply that is no longer loaded is said to be gone, and no
+    // other request's details stand in under it.
+    if let Some(ActiveModal::Usage(pane)) = &mut ui.modal {
+        pane.reply = Some(wire::MessageWireId::parse("msg_000000000777".into()).ok_or("id")?);
+    }
+    let text = draw(&mut ui, 100, 40)?;
+    assert!(text.contains("That reply is no longer loaded"), "{text}");
+    assert!(!text.contains("Request "), "{text}");
+    press(&mut ui, &backend, KeyCode::Char('c'))?;
+    assert_eq!(request(&mut ui)?, "2");
+    Ok(())
+}
+
+#[test]
+fn a_measured_zero_share_sits_below_any_cache_read() -> Result {
+    let mut ui = Ui::new(false);
+    let reply = |read| Recorded {
+        model: "model-a",
+        usage: Some((100, read, 5)),
+        usd: None,
+        day: 0,
+    };
+    ui.transcript
+        .update(true, 0, history(&[reply(0), reply(1), reply(0)], None)?);
+    ui.modal = Some(ActiveModal::Usage(Pane::at(Tab::Cache)));
+    let text = draw(&mut ui, 100, 40)?;
+    assert!(text.contains("▁▂▁"), "{text}");
     Ok(())
 }

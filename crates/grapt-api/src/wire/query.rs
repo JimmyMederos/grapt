@@ -22,6 +22,38 @@ pub(super) fn saved_permission_project(
     Ok(project)
 }
 
+/// The UTC days a usage read covers; either end may be left to the service.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UsageDaysQuery {
+    pub from: Option<String>,
+    pub to: Option<String>,
+}
+
+pub(super) fn usage_days(raw: Option<&str>) -> Result<UsageDaysQuery, QueryError> {
+    let mut pairs = QueryPairs::parse(raw)?;
+    let date = |value: Option<String>, field| {
+        value
+            .map(|value| {
+                let bytes = value.as_bytes();
+                let shaped = bytes.len() == 10
+                    && bytes.iter().enumerate().all(|(at, byte)| match at {
+                        4 | 7 => *byte == b'-',
+                        _ => byte.is_ascii_digit(),
+                    });
+                shaped
+                    .then_some(value)
+                    .ok_or(QueryError::InvalidValue { field })
+            })
+            .transpose()
+    };
+    let query = UsageDaysQuery {
+        from: date(pairs.take("from"), "from")?,
+        to: date(pairs.take("to"), "to")?,
+    };
+    pairs.finish()?;
+    Ok(query)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QueryError {
     TooLarge,

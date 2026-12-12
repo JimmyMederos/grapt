@@ -19,6 +19,7 @@ pub(super) struct Holders<'a> {
     pub(super) pages: &'a mut super::pages::Pages,
     pub(super) roster: &'a mut Option<Vec<AgentRow>>,
     pub(super) models: &'a mut Option<Vec<ModelRow>>,
+    pub(super) usage: &'a mut Option<Result<crate::usage::report::UsageHistory, String>>,
     pub(super) status: &'a mut String,
 }
 
@@ -110,6 +111,7 @@ pub(super) fn refuse(
             | Command::StartupRead
             | Command::Models
             | Command::RefreshModels
+            | Command::UsageDays
             | Command::Commands
             | Command::Roster
             | Command::StateEngine(_) => continue,

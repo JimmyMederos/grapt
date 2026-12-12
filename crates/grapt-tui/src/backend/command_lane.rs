@@ -57,6 +57,7 @@ fn runs_on_lane(command: &Command) -> bool {
             | Command::RevokeGrant(_)
             | Command::StartupRead
             | Command::RefreshModels
+            | Command::UsageDays
     )
 }
 
@@ -70,6 +71,7 @@ enum Job {
     },
     Browse(CommandId, HistoryMove),
     Agent,
+    Usage,
     Model(CommandId),
     Search(CommandId, String),
     Manage(CommandId, sessions::Manage),
@@ -205,6 +207,7 @@ struct Settled {
     selection: Option<CommandId>,
     roster: Option<Vec<AgentRow>>,
     models: Option<Vec<ModelRow>>,
+    usage: Option<Result<crate::usage::report::UsageHistory, String>>,
     status: Option<String>,
 }
 
@@ -299,6 +302,7 @@ impl Lane {
                 (Job::Browse(id, movement), client.prepare_browse(movement))
             }
             Command::ChooseAgent(agent) => (Job::Agent, client.prepare_agent(&agent)),
+            Command::UsageDays => (Job::Usage, client.prepare_usage_days().map(Accepted::Next)),
             Command::Model(model) => (Job::Model(id), client.prepare_model(&model)),
             Command::SessionSearch(query) => {
                 let call = client.prepare_session_search(&query).map(Accepted::Next);
@@ -536,6 +540,7 @@ impl Lane {
             pages,
             roster,
             models,
+            usage,
             status,
         } = holders;
         let mut publish = !settled.outcomes.is_empty()
@@ -555,6 +560,10 @@ impl Lane {
         }
         if settled.models.is_some() {
             *models = settled.models;
+            publish = true;
+        }
+        if settled.usage.is_some() {
+            *usage = settled.usage;
             publish = true;
         }
         if let Some(notice) = settled.status.or_else(|| self.notice.take()) {
@@ -701,6 +710,14 @@ impl Lane {
                     Err(_) => self.settled.roster = Some(client.agents().to_vec()),
                 }
                 self.status(client, &done);
+            }
+            Job::Usage => {
+                self.settled.usage = Some(match (done, client.usage_days()) {
+                    (Ok(_), Some(Ok(days))) => crate::usage::report::UsageHistory::from_wire(days),
+                    (Ok(_), Some(Err(error))) => Err(error.to_string()),
+                    (Err(error), _) => Err(error.to_string()),
+                    (Ok(_), None) => Err("the read settled without its days".into()),
+                });
             }
             Job::Model(id) => {
                 self.status(client, &done);

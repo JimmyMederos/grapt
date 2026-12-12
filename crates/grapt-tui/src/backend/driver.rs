@@ -175,6 +175,7 @@ pub(super) fn serve(
         shells: user_shell::Shells::default(),
         pages: pages::Pages::default(),
         models: None,
+        usage: None,
         catalog_needs: CatalogNeeds::default(),
         model_result: None,
         publish: true,
@@ -233,6 +234,8 @@ struct Driver<'a> {
     shells: user_shell::Shells,
     pages: pages::Pages,
     models: Option<Vec<ModelRow>>,
+    /// The last usage read, until a view carries it.
+    usage: Option<Result<crate::usage::report::UsageHistory, String>>,
     catalog_needs: CatalogNeeds,
     model_result: Option<(CommandId, bool)>,
     publish: bool,
@@ -452,6 +455,7 @@ impl Driver<'_> {
             pages: &mut self.pages,
             roster: &mut self.roster,
             models: &mut self.models,
+            usage: &mut self.usage,
             status: &mut self.status,
         });
         if self.lane.left_unselected() {

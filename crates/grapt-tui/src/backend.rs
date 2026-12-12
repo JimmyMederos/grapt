@@ -70,6 +70,8 @@ pub enum Command {
     Quit(QuitReply),
     Models,
     RefreshModels,
+    /// Read the usage this device recorded, by day, for the F4 hub.
+    UsageDays,
     Commands,
     Roster,
     ChooseAgent(grapt_client::wire::AgentWireId),

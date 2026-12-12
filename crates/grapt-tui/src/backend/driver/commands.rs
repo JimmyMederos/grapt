@@ -36,6 +36,7 @@ impl Driver<'_> {
             pages: &mut self.pages,
             roster: &mut self.roster,
             models: &mut self.models,
+            usage: &mut self.usage,
             status: &mut self.status,
         };
         let mut batch = self
@@ -100,15 +101,7 @@ impl Driver<'_> {
                 return;
             }
             Command::Select(request) => {
-                self.pages.clear();
-                self.startup = crate::launch::Readiness::Manual;
-                self.roster = None;
-                self.lane.open(
-                    (&mut self.client, &mut self.reads),
-                    &mut self.directory,
-                    id,
-                    &request.id,
-                );
+                self.select(id, &request);
                 return;
             }
             command @ (Command::Interrupt(_)
@@ -152,6 +145,7 @@ impl Driver<'_> {
             | Command::SessionSearch(_)
             | Command::ManageSession(_)
             | Command::Form(_)
+            | Command::UsageDays
             | Command::RevokeGrant(_)) => {
                 self.lane
                     .start((&mut self.client, &mut self.reads), id, command);
@@ -159,6 +153,19 @@ impl Driver<'_> {
             }
         };
         self.record_command_result(result);
+    }
+
+    /// Open a Session: its pages, startup and roster start over.
+    fn select(&mut self, id: CommandId, request: &crate::backend::Selection) {
+        self.pages.clear();
+        self.startup = crate::launch::Readiness::Manual;
+        self.roster = None;
+        self.lane.open(
+            (&mut self.client, &mut self.reads),
+            &mut self.directory,
+            id,
+            &request.id,
+        );
     }
 
     fn refresh_models(&mut self) -> Result<(), ClientError> {

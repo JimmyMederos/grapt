@@ -113,6 +113,7 @@ impl Driver<'_> {
             model: self.client.model().cloned(),
             models: self.models.take(),
             roster: self.roster.take(),
+            usage_history: self.usage.take(),
             outcomes: self.ledger.take(),
         }
     }

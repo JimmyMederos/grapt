@@ -82,6 +82,8 @@ mod routes;
 #[path = "vocabulary/shell.rs"]
 mod shell;
 mod sse;
+#[path = "vocabulary/usage.rs"]
+mod usage;
 mod prelude {
     pub(crate) use std::fmt;
 
@@ -143,6 +145,7 @@ pub use form::*;
 pub use limits::{WireLimitValues, WireLimits, WireLimitsError, WIRE_PRODUCTION_LIMITS};
 pub use operations::*;
 pub use shell::*;
+pub use usage::*;
 pub use utf16_text::{Utf16Text, Utf16TextPublic};
 /// The frozen permission list consumes the same closed `LocationQuery` shape
 /// as the other location-scoped catalog endpoints. The alias deliberately
@@ -152,7 +155,7 @@ pub use utf16_text::{Utf16Text, Utf16TextPublic};
 pub type PermissionLocationQueryDto = ProjectCurrentLocationQueryDto;
 pub use permission::*;
 pub use permission_preview::*;
-pub use query::{MAX_QUERY_BYTES, MAX_QUERY_PAIRS};
+pub use query::{UsageDaysQuery, MAX_QUERY_BYTES, MAX_QUERY_PAIRS};
 pub use routes::{
     register_ephemeral_dogfood_routes, DogfoodRouteRegistrationError, DOGFOOD_NON_SSE_ROUTE_COUNT,
 };

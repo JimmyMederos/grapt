@@ -94,10 +94,10 @@ pub struct Pane {
     page: usize,
     /// The reply the Cache tab shows; `None` follows the latest.
     pub(crate) reply: Option<MessageWireId>,
-    /// Replies the Cache tab last listed, oldest first, and the first after
-    /// a compaction, for moving between them.
+    /// Replies the Cache tab last listed, oldest first, and those that came
+    /// right after a compaction, for moving between them.
     listed: Vec<MessageWireId>,
-    resumed: Option<MessageWireId>,
+    resumed: Vec<MessageWireId>,
     /// The request the Cache tab last scrolled to, so choosing another
     /// brings it into view while scrolling by page stays the user's.
     scrolled_to: Option<Option<MessageWireId>>,
@@ -124,7 +124,7 @@ impl Pane {
             page: 1,
             reply: None,
             listed: Vec::new(),
-            resumed: None,
+            resumed: Vec::new(),
             scrolled_to: None,
             range: Range::Week,
             day: 0,
@@ -157,6 +157,11 @@ impl Pane {
                 self.config.cursor = 0;
             }
             KeyCode::Esc => return Outcome::Close,
+            // In Config the arrows change a value, as in /settings; Tab
+            // still moves between tabs.
+            KeyCode::Left | KeyCode::Right if self.tab == Tab::Config => {
+                return Outcome::Config(key)
+            }
             KeyCode::Left | KeyCode::BackTab => self.show(self.tab.step(false)),
             KeyCode::Right | KeyCode::Tab => self.show(self.tab.step(true)),
             KeyCode::Char(digit @ '1'..='5') if plain && self.tab != Tab::Config => {
@@ -200,12 +205,45 @@ impl Pane {
             (Tab::Cache, KeyCode::Up | KeyCode::Down | KeyCode::Home | KeyCode::End) => {
                 self.move_reply(code);
             }
-            (Tab::Cache, KeyCode::Char('c' | 'C')) if plain => {
-                if let Some(resumed) = &self.resumed {
-                    self.reply = Some(resumed.clone());
-                }
-            }
+            (Tab::Cache, KeyCode::Char(key @ ('c' | 'C'))) if plain => self.jump(key == 'c'),
             _ => {}
+        }
+    }
+
+    /// The next request after a compaction past the chosen one, or the
+    /// previous one before it, wrapping around the loaded history.
+    fn jump(&mut self, forward: bool) {
+        let at = self.chosen();
+        let place = |id: &MessageWireId| self.listed.iter().position(|listed| listed == id);
+        let mut marks: Vec<(usize, &MessageWireId)> = self
+            .resumed
+            .iter()
+            .filter_map(|id| place(id).map(|index| (index, id)))
+            .collect();
+        marks.sort_by_key(|(index, _)| *index);
+        let next = if forward {
+            marks
+                .iter()
+                .find(|(index, _)| at.is_none_or(|at| *index > at))
+                .or(marks.first())
+        } else {
+            marks
+                .iter()
+                .rev()
+                .find(|(index, _)| at.is_none_or(|at| *index < at))
+                .or(marks.last())
+        };
+        if let Some((_, id)) = next {
+            self.reply = Some((*id).clone());
+        }
+    }
+
+    /// Where the chosen request is listed: the latest when none is chosen,
+    /// and nowhere when the chosen one is no longer loaded.
+    fn chosen(&self) -> Option<usize> {
+        match &self.reply {
+            Some(reply) => self.listed.iter().position(|id| id == reply),
+            None => self.listed.len().checked_sub(1),
         }
     }
 
@@ -310,9 +348,9 @@ impl Pane {
             // The way out leads, so a narrow window keeps it.
             Tab::Status => "Esc/F4 close · ←→ tabs · u usage · c cache",
             Tab::Usage => "Esc/F4 close · ←→ tabs · ↑↓ day · r 7d/30d · c cache",
-            Tab::Cache => "Esc/F4 close · ←→ tabs · ↑↓ request · c after compaction",
+            Tab::Cache => "Esc/F4 close · ←→ tabs · ↑↓ request · c/C next/previous compaction",
             Tab::Stats => "Esc/F4 close · ←→ tabs · ↑↓ day · PgUp/PgDn week · i/o tokens",
-            Tab::Config => "Esc back · ←→ tabs · type to search · ↑↓ row · Enter change",
+            Tab::Config => "Esc back · Tab tabs · type to search · ↑↓ row · ←→/Enter change",
         }
     }
 }
@@ -324,9 +362,11 @@ pub struct Context<'a> {
     pub replies: Vec<report::Reply<'a>>,
     pub status: Vec<(&'static str, String)>,
     pub values: crate::settings::Values,
-    /// Usage across sessions by day and model; `None` until a source for it
-    /// is connected, which Usage and Stats say rather than guess.
+    /// Usage across sessions by day and model; `None` until a read answers,
+    /// which Usage and Stats say rather than guess.
     pub history: Option<&'a report::UsageHistory>,
+    /// Where that read stands.
+    pub reading: &'a report::Reading,
 }
 
 impl<'a> Context<'a> {
@@ -348,6 +388,44 @@ impl<'a> Context<'a> {
             status: tabs::status_rows(ui),
             values,
             history: ui.usage_history.as_ref(),
+            reading: &ui.usage_read,
+        }
+    }
+}
+
+/// Ask once for the recorded usage each time the hub opens, and forget the
+/// answer's standing once it closes, so the next opening reads afresh. True
+/// when what the hub shows changed.
+pub(crate) fn request_history(ui: &mut crate::ui::Ui, backend: &crate::backend::Backend) -> bool {
+    let open = matches!(ui.modal, Some(crate::ui::ActiveModal::Usage(_)));
+    match (&ui.usage_read, open) {
+        (report::Reading::Idle, true) => {
+            ui.usage_read = match crate::backend::send(backend, crate::backend::Command::UsageDays)
+            {
+                Ok(()) => report::Reading::Pending,
+                Err(error) => report::Reading::Failed(error.to_string()),
+            };
+            true
+        }
+        (report::Reading::Read | report::Reading::Failed(_), false) => {
+            ui.usage_read = report::Reading::Idle;
+            false
+        }
+        _ => false,
+    }
+}
+
+/// A usage read settled: its days replace the last ones, and a failure
+/// leaves no stale days behind to pass for current ones.
+pub(crate) fn read_settled(ui: &mut crate::ui::Ui, read: Result<report::UsageHistory, String>) {
+    match read {
+        Ok(history) => {
+            ui.usage_history = Some(history);
+            ui.usage_read = report::Reading::Read;
+        }
+        Err(reason) => {
+            ui.usage_history = None;
+            ui.usage_read = report::Reading::Failed(reason);
         }
     }
 }
@@ -355,5 +433,7 @@ impl<'a> Context<'a> {
 #[cfg(test)]
 pub(crate) mod tests;
 
+#[cfg(test)]
+mod history_tests;
 #[cfg(test)]
 mod hub_tests;

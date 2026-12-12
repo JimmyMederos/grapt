@@ -88,6 +88,10 @@ impl TerminalLoop<'_> {
         if let Some(roster) = update.roster.take() {
             self.dirty |= self.ui.roster_update(roster);
         }
+        if let Some(read) = update.usage_history.take() {
+            crate::usage::read_settled(&mut self.ui, read);
+            self.dirty = true;
+        }
         self.dirty |= self
             .ui
             .session_update(update.selected.clone(), update.activity.running);

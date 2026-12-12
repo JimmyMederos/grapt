@@ -192,6 +192,12 @@ fn workspace_extension(operation: &Operation) -> bool {
         assert_eq!(operation.operation_id(), "grapt.workspace.diff");
         return true;
     }
+    if *operation == Operation::UsageDays {
+        assert_eq!(operation.template(), "/api/usage/days");
+        assert_eq!(operation.method().as_str(), "GET");
+        assert!(!operation.needs_session());
+        return true;
+    }
     if matches!(
         operation,
         Operation::SandboxGrantList | Operation::SandboxGrantRevoke
@@ -385,6 +391,7 @@ const EVERY_NAMEABLE: &[Operation] = &[
     Operation::SessionPermissionReply,
     Operation::McpList,
     Operation::WorkspaceDiff,
+    Operation::UsageDays,
     Operation::WorkspaceWorktree,
     Operation::ClaudePlugin,
     Operation::McpInspect,
@@ -458,6 +465,7 @@ fn exhaustive(operation: Operation) {
         Operation::SessionPermissionGet => "",
         Operation::SessionPermissionReply => "",
         Operation::WorkspaceDiff
+        | Operation::UsageDays
         | Operation::McpContent
         | Operation::WorkspaceWorktree
         | Operation::ClaudePlugin

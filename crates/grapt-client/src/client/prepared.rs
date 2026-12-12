@@ -90,6 +90,8 @@ pub(super) enum Step {
     StatusAccount(Option<SessionWireId>, crate::wire::ProviderWireId),
     /// The diff read, and the Session selected when `/diff` began.
     WorkspaceDiff(Option<SessionWireId>),
+    /// The usage this device recorded, by day.
+    UsageDays,
     Context(SessionWireId),
     Export(Box<super::session_export::Reading>),
     Compact,

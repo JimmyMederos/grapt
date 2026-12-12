@@ -112,6 +112,7 @@ pub(super) async fn execute_application(
         | R::McpContent { .. }
         | R::McpResources(_) => d.mcp(request).await,
         R::ShellList(_)
+        | R::UsageDays(_)
         | R::QuestionRequestList(_)
         | R::FormRequestList(_)
         | R::ReferenceList(_)
@@ -573,6 +574,11 @@ async fn execute_catalog(
         ApplicationRequest::ShellList(query) => json_or(
             application.shell_list(principal, query).await,
             Endpoint::ShellList.success_status(),
+            bad_request,
+        ),
+        ApplicationRequest::UsageDays(query) => json_or(
+            application.usage_days(principal, query).await,
+            Endpoint::UsageDays.success_status(),
             bad_request,
         ),
         ApplicationRequest::QuestionRequestList(query) => json_or(

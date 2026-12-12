@@ -55,6 +55,7 @@ enum McpServerEndpoint {
 
 enum CatalogEndpoint {
     ShellList,
+    UsageDays,
     QuestionRequestList,
     FormRequestList,
     ReferenceList,
@@ -187,6 +188,7 @@ fn group_endpoint(endpoint: Endpoint) -> GroupedEndpoint {
         E::McpAuth => G::McpServer(Ms::Auth),
         E::McpContent => G::McpServer(Ms::Content),
         E::ShellList => G::Catalog(Cat::ShellList),
+        E::UsageDays => G::Catalog(Cat::UsageDays),
         E::QuestionRequestList => G::Catalog(Cat::QuestionRequestList),
         E::FormRequestList => G::Catalog(Cat::FormRequestList),
         E::ReferenceList => G::Catalog(Cat::ReferenceList),
@@ -466,6 +468,9 @@ fn decode_catalog(
     match endpoint {
         CatalogEndpoint::ShellList => {
             query::project_current(raw_query).map(ApplicationRequest::ShellList)
+        }
+        CatalogEndpoint::UsageDays => {
+            query::usage_days(raw_query).map(ApplicationRequest::UsageDays)
         }
         CatalogEndpoint::QuestionRequestList => {
             query::project_current(raw_query).map(ApplicationRequest::QuestionRequestList)

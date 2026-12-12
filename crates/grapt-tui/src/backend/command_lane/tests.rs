@@ -121,12 +121,14 @@ fn an_older_open_settling_after_a_quit_never_replaces_the_newer_selection() -> R
     let (mut ledger, mut selection) = (Default::default(), None);
     let (mut pages, mut roster) = (Pages::default(), None);
     let (mut models, mut status) = (None, String::new());
+    let mut usage = None;
     let holders = super::super::closing::Holders {
         ledger: &mut ledger,
         selection: &mut selection,
         pages: &mut pages,
         roster: &mut roster,
         models: &mut models,
+        usage: &mut usage,
         status: &mut status,
     };
     super::super::closing::refuse(vec![newer], &client, holders);
@@ -139,6 +141,7 @@ fn an_older_open_settling_after_a_quit_never_replaces_the_newer_selection() -> R
         pages: &mut pages,
         roster: &mut roster,
         models: &mut models,
+        usage: &mut usage,
         status: &mut status,
     });
     assert_eq!(selection, Some(newer_id));
@@ -157,12 +160,14 @@ fn a_discarded_history_move_and_agent_choice_are_settled() -> Result {
     let (mut ledger, mut selection) = (Default::default(), None);
     let (mut pages, mut roster) = (Pages::default(), None);
     let (mut models, mut status) = (None, String::new());
+    let mut usage = None;
     let holders = super::super::closing::Holders {
         ledger: &mut ledger,
         selection: &mut selection,
         pages: &mut pages,
         roster: &mut roster,
         models: &mut models,
+        usage: &mut usage,
         status: &mut status,
     };
     super::super::closing::refuse(vec![browse, choose], &client, holders);

@@ -1,5 +1,5 @@
 //! The rows of each F4 tab, from the context the pane was given.
-use super::report::{self, Calls, Day, Reply, Totals, UsageHistory};
+use super::report::{self, Calls, Day, Reading, Reply, Totals, UsageHistory};
 use super::{Context, Pane, ACTIVITY_DAYS};
 use crate::transcript::{markdown::literal, palette::Palette, turn_footer::CacheShare};
 use grapt_client::{
@@ -65,8 +65,28 @@ fn share(share: CacheShare) -> String {
     }
 }
 
-/// Shown until a usage history across sessions is connected.
+/// Shown when no usage across sessions is recorded, or none could be read.
 const NO_HISTORY: &str = "No multi-day usage history on this device yet.";
+
+/// The history to chart, or what to say instead: still reading, why the
+/// read failed, or that there is none.
+fn history<'a>(context: &Context<'a>, p: Palette) -> Result<&'a UsageHistory, Line<'static>> {
+    match (context.history, context.reading) {
+        (Some(history), _) if !history.days.is_empty() => Ok(history),
+        (None, Reading::Pending) => Err(muted("Reading usage history…", p).into()),
+        (None, Reading::Failed(reason)) => {
+            Err(muted(format!("Usage history unavailable: {reason}"), p).into())
+        }
+        _ => Err(muted(NO_HISTORY, p).into()),
+    }
+}
+
+/// UTC days, and what the read could not see.
+fn coverage(history: &UsageHistory, p: Palette) -> Line<'static> {
+    let mut words = vec!["UTC days".to_owned()];
+    words.extend(history.coverage.gaps());
+    muted(words.join(" · "), p).into()
+}
 
 fn label(date: chrono::NaiveDate) -> String {
     date.format("%a %b %-d").to_string()
@@ -237,9 +257,12 @@ pub(super) fn usage(
         vec![muted(if range == 7 { "[7d] 30d" } else { "7d [30d]" }, p)],
         width,
     )];
-    match context.history {
-        None => rows.push(muted(NO_HISTORY, p).into()),
-        Some(history) => rows.extend(days(history, pane, width, p)),
+    match history(context, p) {
+        Ok(history) => {
+            rows.extend(days(history, pane, width, p));
+            rows.push(coverage(history, p));
+        }
+        Err(note) => rows.push(note),
     }
     let totals = report::total(&context.replies);
     rows.push(Line::default());
@@ -421,17 +444,18 @@ fn footnotes(p: Palette, width: usize) -> Vec<Line<'static>> {
 pub(super) struct Listed {
     pub rows: Vec<Line<'static>>,
     pub listed: Vec<MessageWireId>,
-    pub resumed: Option<MessageWireId>,
+    pub resumed: Vec<MessageWireId>,
     pub request_row: usize,
 }
 
 pub(super) fn cache(pane: &Pane, context: &Context<'_>, width: usize, p: Palette) -> Listed {
     let replies = &context.replies;
     let listed: Vec<MessageWireId> = replies.iter().map(|r| r.footer.message.clone()).collect();
-    let resumed = replies
+    let resumed: Vec<MessageWireId> = replies
         .iter()
-        .find(|reply| reply.after_compaction)
-        .map(|reply| reply.footer.message.clone());
+        .filter(|reply| reply.after_compaction)
+        .map(|reply| reply.footer.message.clone())
+        .collect();
     let totals = report::total(replies);
     let mut rows = vec![
         split(
@@ -464,27 +488,41 @@ pub(super) fn cache(pane: &Pane, context: &Context<'_>, width: usize, p: Palette
             resumed,
         };
     };
-    let at = pane
+    // A pinned reply that is no longer loaded is said to be gone; a later
+    // request's details never stand in under its name.
+    let pinned = pane
         .reply
         .as_ref()
-        .and_then(|reply| listed.iter().position(|id| id == reply))
-        .unwrap_or(last);
+        .map(|reply| listed.iter().position(|id| id == reply));
+    let at = pinned.flatten().unwrap_or(last);
+    let gone = matches!(pinned, Some(None));
     rows.push(Line::default());
     rows.push(split(
         vec![bold("Share by request", p)],
-        if resumed.is_some() {
+        if !resumed.is_empty() {
             vec![
                 Span::styled("◆", p.normal().fg(p.amber())),
-                muted(" after compaction · c", p),
+                muted(" after compaction · c/C", p),
             ]
         } else {
             Vec::new()
         },
         width,
     ));
-    rows.extend(timeline(replies, at, width, p));
+    rows.extend(timeline(replies, (!gone).then_some(at), width, p));
     let request_row = rows.len();
-    rows.extend(request(replies[at], at, last, width, p));
+    if gone {
+        rows.push(Line::default());
+        rows.push(
+            muted(
+                "That reply is no longer loaded. ↑↓ choose a loaded request.",
+                p,
+            )
+            .into(),
+        );
+    } else {
+        rows.extend(request(replies[at], at, last, width, p));
+    }
     Listed {
         rows,
         listed,
@@ -494,30 +532,38 @@ pub(super) fn cache(pane: &Pane, context: &Context<'_>, width: usize, p: Palette
 }
 
 /// One column per reply: its measured share, `◆` after a compaction, and
-/// `·` where nothing was measured.
-fn timeline(replies: &[Reply<'_>], at: usize, width: usize, p: Palette) -> Vec<Line<'static>> {
+/// `·` where nothing was measured. Only a measured zero takes the lowest
+/// bar; any read at all shows above it. `at` is the chosen reply, if loaded.
+fn timeline(
+    replies: &[Reply<'_>],
+    at: Option<usize>,
+    width: usize,
+    p: Palette,
+) -> Vec<Line<'static>> {
     const LEVELS: [&str; 8] = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
     let room = width.max(1);
-    let start = (at + 1).saturating_sub(room);
+    let start = (at.unwrap_or(replies.len().saturating_sub(1)) + 1).saturating_sub(room);
     let mut bars = Vec::new();
     let mut marks = Vec::new();
     for (index, reply) in replies.iter().enumerate().skip(start).take(room) {
         let (glyph, colour) = match CacheShare::of(reply.footer) {
             _ if reply.after_compaction => ("◆", p.amber()),
+            CacheShare::Measured { read: 0, .. } => (LEVELS[0], p.slate()),
             CacheShare::Measured { read, input } => (
                 LEVELS[usize::try_from(read.saturating_mul(7) / input.max(1))
                     .unwrap_or(7)
-                    .min(7)],
+                    .clamp(1, 7)],
                 p.slate(),
             ),
             CacheShare::NoInput | CacheShare::Unreported | CacheShare::Inconsistent { .. } => {
                 ("·", p.muted)
             }
         };
-        let colour = if index == at { p.accent } else { colour };
+        let chosen = at == Some(index);
+        let colour = if chosen { p.accent } else { colour };
         bars.push(Span::styled(glyph, p.normal().fg(colour)));
         marks.push(Span::styled(
-            if index == at { "▲" } else { " " },
+            if chosen { "▲" } else { " " },
             p.normal().fg(p.accent),
         ));
     }
@@ -602,9 +648,12 @@ pub(super) fn stats(
         )],
         width,
     )];
-    let Some(history) = context.history else {
-        rows.push(muted(NO_HISTORY, p).into());
-        return rows;
+    let history = match history(context, p) {
+        Ok(history) => history,
+        Err(note) => {
+            rows.push(note);
+            return rows;
+        }
     };
     let span = history.range(ACTIVITY_DAYS);
     if span.is_empty() {
@@ -666,6 +715,7 @@ pub(super) fn stats(
             width,
         ));
     }
+    rows.push(coverage(history, p));
     rows
 }
 

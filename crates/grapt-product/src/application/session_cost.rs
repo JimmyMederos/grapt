@@ -2,7 +2,7 @@
 use super::{application_read::ApplicationRead, ServerApplication, SessionId};
 use crate::{cache_accounting::CostTruth, usage_accounting::pricing};
 use grapt_session::history::{
-    accounting::{AccountingError, AccountingSnapshot},
+    accounting::{AccountingAttempt, AccountingError, AccountingSnapshot},
     SessionHistoryStore,
 };
 use grapt_store::{read_pool::ReadPoolError, read_snapshot::ReadSnapshotError, EventStore};
@@ -88,49 +88,21 @@ fn estimate(
     application: &ServerApplication,
     snapshot: &AccountingSnapshot,
 ) -> Result<Map<String, Value>, String> {
-    let Some(inventory) = &application.catalog_snapshot().inventory else {
+    if application.catalog_snapshot().inventory.is_none() {
         return Ok(wire(None, "unavailable"));
-    };
+    }
     let mut total = MoneyUsd::ZERO;
     let mut priced = 0;
     let mut complete = snapshot.enumeration_complete && snapshot.operational_coverage_complete;
     for attempt in &snapshot.attempts {
-        let Some(selection) = &attempt.selection else {
-            complete = false;
-            continue;
-        };
-        // Catalog API rates cannot become subscription charges. Match the
-        // actual configured account, including non-default selected providers.
-        if application
-            .catalog_snapshot()
-            .protocols
-            .get(selection.provider())
-            .is_none_or(|family| *family == grapt_provider::ProtocolFamily::ChatGptCodex)
-            || !attempt.terminal_observed
-            || !pricing::final_usage(&attempt.usage)
-        {
-            complete = false;
-            continue;
-        }
-        let Some(model) = inventory.available().iter().find(|model| {
-            model.provider() == selection.provider() && model.id() == selection.model()
-        }) else {
-            complete = false;
-            continue;
-        };
-        match pricing::catalog_cost(
-            selection.provider().as_str(),
-            selection.model().as_str(),
-            model.metadata(),
-            &attempt.usage,
-        )? {
-            (CostTruth::Estimated { amount, .. }, _) => {
+        match attempt_cost(application, attempt)? {
+            Some(amount) => {
                 total = total
                     .checked_add(amount)
                     .map_err(|error| error.to_string())?;
                 priced += 1;
             }
-            _ => complete = false,
+            None => complete = false,
         }
     }
     Ok(if priced == 0 {
@@ -145,6 +117,49 @@ fn estimate(
             },
         )
     })
+}
+
+/// One attempt's catalog API estimate, or `None` when it cannot be priced:
+/// no catalog, no selection, a subscription account, no terminal usage, or
+/// a model the catalog does not price.
+pub(crate) fn attempt_cost(
+    application: &ServerApplication,
+    attempt: &AccountingAttempt,
+) -> Result<Option<MoneyUsd>, String> {
+    let catalog = application.catalog_snapshot();
+    let Some(inventory) = &catalog.inventory else {
+        return Ok(None);
+    };
+    let Some(selection) = &attempt.selection else {
+        return Ok(None);
+    };
+    // Catalog API rates cannot become subscription charges. Match the
+    // actual configured account, including non-default selected providers.
+    if catalog
+        .protocols
+        .get(selection.provider())
+        .is_none_or(|family| *family == grapt_provider::ProtocolFamily::ChatGptCodex)
+        || !attempt.terminal_observed
+        || !pricing::final_usage(&attempt.usage)
+    {
+        return Ok(None);
+    }
+    let Some(model) = inventory
+        .available()
+        .iter()
+        .find(|model| model.provider() == selection.provider() && model.id() == selection.model())
+    else {
+        return Ok(None);
+    };
+    match pricing::catalog_cost(
+        selection.provider().as_str(),
+        selection.model().as_str(),
+        model.metadata(),
+        &attempt.usage,
+    )? {
+        (CostTruth::Estimated { amount, .. }, _) => Ok(Some(amount)),
+        _ => Ok(None),
+    }
 }
 
 #[cfg(test)]

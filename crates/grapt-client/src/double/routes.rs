@@ -33,6 +33,7 @@ impl Transport for ContractDouble {
                 501,
                 b"the contract double has no sandbox filesystem",
             )),
+            Operation::UsageDays => Ok(refusal(501, b"the contract double keeps no usage history")),
             Operation::SandboxGrantList | Operation::SandboxGrantRevoke => Ok(refusal(
                 501,
                 b"the contract double has no contained commands or sandbox grants",

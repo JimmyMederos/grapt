@@ -104,6 +104,33 @@ use scan::Scan;
 const PAGE_ROWS: usize = 1024;
 
 impl SessionHistoryStore<'_> {
+    /// When the Session's newest durable event was recorded, read through the
+    /// sequence index without scanning its history. `None` when it has none.
+    pub fn last_event_ms(
+        source: &grapt_store::read_snapshot::ReadSnapshot<'_>,
+        session: &SessionId,
+    ) -> Result<Option<i64>, AccountingError> {
+        let mut statement = source
+            .prepare(
+                "SELECT created FROM event WHERE aggregate_family = 'session'
+                 AND aggregate_id = ?1 ORDER BY seq DESC LIMIT 1",
+            )
+            .map_err(AccountingError::Prepare)?;
+        let mut rows = statement
+            .query([session.as_str()])
+            .map_err(AccountingError::Query)?;
+        match rows.next().map_err(AccountingError::Read)? {
+            Some(row) => row
+                .get::<_, i64>(0)
+                .map(Some)
+                .map_err(|source| AccountingError::Column {
+                    column: UnreadableColumn::Time,
+                    source,
+                }),
+            None => Ok(None),
+        }
+    }
+
     /// The store-owned capability holds one read transaction across all keyset pages.
     /// No cursor escapes its snapshot; an interrupted read restarts from scratch.
     pub fn accounting_snapshot(

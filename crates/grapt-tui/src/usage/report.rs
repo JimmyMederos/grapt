@@ -143,6 +143,90 @@ pub struct ModelDay {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct UsageHistory {
     pub days: BTreeMap<NaiveDate, Vec<ModelDay>>,
+    /// What the read could not see, said beside its days.
+    pub coverage: Coverage,
+}
+
+/// The gaps in one usage read. Days are UTC calendar days.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Coverage {
+    /// Sessions the read looked at.
+    pub sessions: u64,
+    /// Sessions it could not read in full; no quiet day is claimed then.
+    pub unreadable: u64,
+    /// Calls with no recorded time, on no day.
+    pub undated: u64,
+    /// The read stopped at its Session bound.
+    pub truncated: bool,
+}
+
+impl Coverage {
+    /// Each gap, in words; empty when the read saw everything.
+    pub(crate) fn gaps(&self) -> Vec<String> {
+        let mut gaps = Vec::new();
+        if self.unreadable > 0 {
+            gaps.push(format!("{} sessions could not be read", self.unreadable));
+        }
+        if self.truncated {
+            gaps.push(format!(
+                "only the newest {} sessions were read",
+                self.sessions
+            ));
+        }
+        if self.undated > 0 {
+            gaps.push(format!("{} calls have no recorded time", self.undated));
+        }
+        gaps
+    }
+}
+
+/// Where the usage read for the open F4 hub stands.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Reading {
+    /// None asked for since the hub last opened.
+    #[default]
+    Idle,
+    Pending,
+    Read,
+    /// The service could not answer; the reason, as it said it.
+    Failed(String),
+}
+
+impl UsageHistory {
+    /// The days a read returned. A date the service could not spell is a
+    /// malformed answer, not a day to drop.
+    pub(crate) fn from_wire(wire: &grapt_client::wire::UsageDays) -> Result<Self, String> {
+        let mut days = BTreeMap::new();
+        for day in &wire.days {
+            let date = NaiveDate::parse_from_str(&day.date, "%Y-%m-%d")
+                .map_err(|_| format!("the service sent an unreadable day: {}", day.date))?;
+            let rows = day
+                .models
+                .iter()
+                .map(|row| ModelDay {
+                    model: row.model.clone(),
+                    calls: row.calls,
+                    priced: row.priced,
+                    missing_usage: row.missing_usage,
+                    cache_read: row.cache_read,
+                    cache_write: row.cache_write,
+                    other_input: row.other_input,
+                    output: row.output,
+                    estimated_usd: row.estimated_usd,
+                })
+                .collect();
+            days.insert(date, rows);
+        }
+        Ok(Self {
+            days,
+            coverage: Coverage {
+                sessions: wire.sessions,
+                unreadable: wire.unreadable,
+                undated: wire.undated,
+                truncated: wire.truncated,
+            },
+        })
+    }
 }
 
 /// Day × model rows, summed.

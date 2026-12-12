@@ -136,6 +136,8 @@ pub enum Operation {
     McpList,
     /// Native read-only backend workspace diff.
     WorkspaceDiff,
+    /// Native read-only usage this device recorded, by UTC day and model.
+    UsageDays,
     /// Native authenticated Git checkout management.
     WorkspaceWorktree,
     ClaudePlugin,
@@ -272,6 +274,7 @@ impl Operation {
         Operation::SessionPermissionReply,
         Operation::McpList,
         Operation::WorkspaceDiff,
+        Operation::UsageDays,
         Operation::WorkspaceWorktree,
         Operation::ClaudePlugin,
         Operation::McpInspect,
@@ -367,6 +370,7 @@ impl Operation {
             Operation::SessionPermissionReply => "v2.session.permission.reply",
             Operation::McpList => "v2.mcp.list",
             Operation::WorkspaceDiff => "grapt.workspace.diff",
+            Operation::UsageDays => "grapt.usage.days",
             Operation::WorkspaceWorktree => "grapt.workspace.worktree",
             Operation::ClaudePlugin => "grapt.plugin.claude",
 
@@ -466,6 +470,7 @@ impl Operation {
             }
             Operation::McpList => "/api/mcp",
             Operation::WorkspaceDiff => "/api/workspace/diff",
+            Operation::UsageDays => "/api/usage/days",
             Operation::WorkspaceWorktree => "/api/workspace/worktree",
             Operation::ClaudePlugin => "/api/plugin/claude",
 
@@ -528,6 +533,7 @@ impl Operation {
             | Operation::SessionPermissionGet
             | Operation::McpList
             | Operation::WorkspaceDiff
+            | Operation::UsageDays
             | Operation::McpInspect
             | Operation::McpApproval
             | Operation::SessionPresetGet
