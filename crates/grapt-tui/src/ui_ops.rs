@@ -1,6 +1,7 @@
 //! UI/Backend controller operations layered strictly above `ui` and `backend`.
 
 pub mod clipboard;
+pub mod crew;
 pub mod followups;
 pub mod keybindings;
 pub mod launch;

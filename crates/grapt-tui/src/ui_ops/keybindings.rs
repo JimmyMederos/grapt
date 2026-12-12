@@ -9,9 +9,11 @@ pub fn context(ui: &Ui) -> Context {
         return match modal {
             // The chooser owns every key: its letters pick and confirm.
             // The project filter takes every typed key.
-            ActiveModal::Settings(_) | ActiveModal::Checkpoints(_) | ActiveModal::Projects(_) => {
-                Context::Exclusive
-            }
+            // The Agents hub's search takes every typed key.
+            ActiveModal::Settings(_)
+            | ActiveModal::Checkpoints(_)
+            | ActiveModal::Projects(_)
+            | ActiveModal::Crew(_) => Context::Exclusive,
             ActiveModal::Palette(_) => Context::Palette,
             ActiveModal::Grants(_) => Context::Grants,
             ActiveModal::Models(_) => Context::Models,

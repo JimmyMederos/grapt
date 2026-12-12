@@ -19,6 +19,7 @@ mod composer;
 mod config;
 mod connect;
 mod console;
+mod crew;
 mod editor;
 mod external_editor;
 mod failed_draft;

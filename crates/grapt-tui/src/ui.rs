@@ -41,6 +41,8 @@ pub struct Ui {
     pub session_pins: crate::sessions::Pins,
     pub switcher: crate::subagents::Switcher,
     pub permission: Option<PermissionAsk>,
+    /// Every permission ask the client holds, across helpers.
+    pub asks: Vec<PermissionAsk>,
     pub permission_input: grapt_client::permission_input::PermissionInput,
     pub policy: Option<String>,
     pub bypass_permissions: bool,
@@ -216,6 +218,7 @@ impl Ui {
             session_pins: crate::sessions::Pins::default(),
             switcher: crate::subagents::Switcher::default(),
             permission: None,
+            asks: Vec::new(),
             permission_input: Default::default(),
             policy: None,
             bypass_permissions: false,
@@ -476,6 +479,8 @@ impl Ui {
             Some(ActiveModal::Projects(picker)) => picker.filtering(),
             // Its choice changes the conversation, so nothing displaces it.
             Some(ActiveModal::Checkpoints(_)) => true,
+            // A choice in progress names one helper; nothing displaces it.
+            Some(ActiveModal::Crew(_)) => true,
         }
     }
 
@@ -1174,29 +1179,6 @@ impl Ui {
         if !self.forms.input_band() {
             self.slash.draw(frame, self.composer_area, p);
         }
-        if self.switcher.focus.is_some() && self.modal.is_none() {
-            let lead_fallback = crate::chrome::active_agent_name(self);
-            let dim_region = Rect {
-                height: self
-                    .composer_area
-                    .y
-                    .saturating_sub(self.conversation_area.y),
-                ..self.conversation_area
-            };
-            self.switcher.draw_popup(
-                frame,
-                dim_region,
-                self.composer_area,
-                crate::subagents::Roster {
-                    agents: &self.agents,
-                    seats: &crate::subagents::seats::shown(&self.stateengine),
-                },
-                lead_fallback.as_deref(),
-                p,
-            );
-        } else {
-            self.switcher.area = Rect::default();
-        }
         self.draw_active_modal(frame, area);
         // A focused question paints only while no modal takes the screen;
         // a modal open over it hides the form, exactly as the old priority
@@ -1250,6 +1232,14 @@ impl Ui {
                 pane.draw(frame, center(area, 94, 90), &context, p);
                 self.modal = Some(ActiveModal::Usage(pane));
             }
+        } else if matches!(self.modal, Some(ActiveModal::Crew(_))) {
+            // The hub reads the live roster, so it is drawn out of place.
+            if let Some(ActiveModal::Crew(mut pane)) = self.modal.take() {
+                pane.refresh(crate::crew::roster::Roster::of(self));
+                let recipient = crate::crew::recipient(self);
+                pane.draw(frame, center(area, 94, 90), &recipient, p);
+                self.modal = Some(ActiveModal::Crew(pane));
+            }
         } else if let Some(ActiveModal::Command { pane, .. }) = &mut self.modal {
             pane.draw(frame, center(area, 94, 90), p);
         } else if let Some(ActiveModal::Agents(picker)) = &mut self.modal {
@@ -1301,6 +1291,8 @@ pub enum ActiveModal {
     Settings(crate::settings::Picker),
     Grants(crate::grants::Pane),
     Usage(crate::usage::Pane),
+    /// The Agents hub over local helpers and StateEngine seats.
+    Crew(Box<crate::crew::Pane>),
     Command {
         pane: crate::command_pane::Pane,
         /// `Some(verbose)` marks the rows as following MCP updates.
@@ -1325,6 +1317,7 @@ impl ActiveModal {
             | Self::Settings(_)
             | Self::Grants(_)
             | Self::Usage(_)
+            | Self::Crew(_)
             | Self::Command { .. }
             | Self::Agents(_)
             | Self::Checkpoints(_)

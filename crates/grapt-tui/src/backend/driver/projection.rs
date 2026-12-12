@@ -113,6 +113,7 @@ impl Driver<'_> {
             model: self.client.model().cloned(),
             models: self.models.take(),
             roster: self.roster.take(),
+            asks: self.client.permissions().to_vec(),
             usage_history: self.usage.take(),
             outcomes: self.ledger.take(),
         }

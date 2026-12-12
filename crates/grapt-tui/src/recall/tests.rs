@@ -255,7 +255,7 @@ fn modified_arrows_keep_family_switching_with_loaded_prompt_history(
     ];
     for (code, modifiers) in [
         (KeyCode::Down, KeyModifiers::ALT),
-        (KeyCode::Down, KeyModifiers::NONE),
+        (KeyCode::Enter, KeyModifiers::NONE),
         (KeyCode::Enter, KeyModifiers::NONE),
     ] {
         handle_key(KeyEvent::new(code, modifiers), &mut ui, &backend)?;

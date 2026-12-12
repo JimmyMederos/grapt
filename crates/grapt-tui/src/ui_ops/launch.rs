@@ -19,6 +19,7 @@ pub fn finish(ui: &mut Ui, backend: &Backend) -> bool {
                     | crate::ui::ActiveModal::Models(_)
                     | crate::ui::ActiveModal::Checkpoints(_)
                     | crate::ui::ActiveModal::Usage(_)
+                    | crate::ui::ActiveModal::Crew(_)
                     | crate::ui::ActiveModal::Command { .. }
             )
         )
