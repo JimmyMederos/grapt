@@ -1,8 +1,8 @@
 //! Which built-in tools a Session advertises, and the base guidance that names
-//! them. A Session keeps the epoch it began in for life, across compaction,
-//! moves, rewinds and forks, so its cached prompt prefix never shifts: a
-//! Session that began before the record existed keeps both the retired tools
-//! and the base guidance bytes it began with. Every epoch's calls are served.
+//! them. A Session keeps the tool epoch it began in for life, across compaction,
+//! moves, rewinds and forks: a Session that began before the record existed
+//! keeps the retired tools advertised and receives `legacy_base()` (rewriting
+//! `read` back to `read_lines` in the current `BASE`). Every epoch's calls are served.
 use grapt_session::instruction::{InstructionValue, RecordedValue, SourceObservation};
 use grapt_types::InstructionKey;
 

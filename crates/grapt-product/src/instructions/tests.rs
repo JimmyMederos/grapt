@@ -1202,3 +1202,48 @@ fn mid_session_project_memory_error_emits_no_notice_once_recorded(
     );
     Ok(())
 }
+
+#[test]
+fn base_instructions_match_real_tool_registry_and_preserve_legacy_reading() {
+    assert!(BASE.starts_with("You are Grapt"));
+    // Do not advertise the non-existent `/plan` slash command (`plan` is an agent via `/agents`).
+    assert!(!BASE.contains("/plan"));
+    // Every built-in tool explicitly named in BASE must exist in the offered catalog.
+    let offered = crate::tools::offered_definitions(
+        grapt_provider::ProtocolFamily::OpenAiResponses,
+        BuiltinEpoch::Current.retires_tools(),
+    );
+    for tool_name in [
+        "glob",
+        "grep",
+        "list",
+        "read",
+        "shell",
+        "edit",
+        "write",
+        "update_plan",
+        "spawn_agent",
+        "view_image",
+        "request_user_input",
+        "read_history",
+        "memory",
+        "skill",
+        "web_fetch",
+        "lsp",
+    ] {
+        assert!(BASE.contains(tool_name), "BASE should name {tool_name}");
+        assert!(
+            offered.iter().any(|tool| tool.name == tool_name),
+            "BASE names `{tool_name}`, which is missing from offered_definitions"
+        );
+    }
+    let legacy = builtin_epoch::legacy_base();
+    assert!(
+        legacy.contains("read_lines reads source with line numbers."),
+        "legacy_base must rewrite the reading sentence"
+    );
+    assert!(
+        !legacy.contains("read reads files with line numbers."),
+        "legacy_base must replace the current reading sentence"
+    );
+}

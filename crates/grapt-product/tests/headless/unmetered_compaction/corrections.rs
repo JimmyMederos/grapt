@@ -48,7 +48,7 @@ impl Journey {
         for turn in 0..TURNS {
             let patch = format!(
                 "Review coding patch {turn}:\n{}",
-                "pub fn example(value: u32) -> u32 { value.saturating_add(1) }\n".repeat(400)
+                "pub fn example(value: u32) -> u32 { value.saturating_add(1) }\n".repeat(500)
             );
             run_prompt(
                 address,
