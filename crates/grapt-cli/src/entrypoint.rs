@@ -300,7 +300,10 @@ async fn redirect_installed(raw: &[OsString]) -> Option<i32> {
 /// Session. The interface reports its own usage and refusals.
 async fn interface(arguments: &[String], host: &Host) -> u8 {
     let arguments = arguments.iter().map(std::ffi::OsString::from).collect();
-    match crate::client::terminal::interface(arguments, host).await {
+    let autostart = crate::stateengine_runtime::Autostart::begin();
+    let result = crate::client::terminal::interface(arguments, host).await;
+    autostart.finish().await;
+    match result {
         Ok(code) => code,
         Err(error) => {
             eprintln!("grapt: {error}");
@@ -327,7 +330,12 @@ async fn terminal(arguments: &[String], host: &Host) -> u8 {
     };
     let user_profile = crate::command::terminal::user_profile(|name| std::env::var_os(name));
     let result = match TerminalCommand::parse(arguments, current, user_profile) {
-        Ok(command) => crate::client::terminal::run(command, host).await,
+        Ok(command) => {
+            let autostart = crate::stateengine_runtime::Autostart::begin();
+            let result = crate::client::terminal::run(command, host).await;
+            autostart.finish().await;
+            result
+        }
         Err(error) => Err(crate::CommandFailure::caused_by(
             crate::ExitClass::Usage,
             error,

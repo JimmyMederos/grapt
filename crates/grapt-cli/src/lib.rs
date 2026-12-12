@@ -34,6 +34,7 @@ pub mod seat;
 mod selection;
 pub mod server_log;
 mod startup_stderr;
+pub mod stateengine_runtime;
 mod terminal_command;
 #[cfg(test)]
 mod testfs;

@@ -216,6 +216,8 @@ use windows_snapshot as snapshot;
 mod windows_stage_tests;
 
 #[cfg(any(target_os = "linux", windows))]
+pub use bundled::installed_stateengine;
+#[cfg(any(target_os = "linux", windows))]
 pub use bundled::run as bundled_stateengine;
 #[cfg(windows)]
 pub use user_path::worker as user_path_worker;

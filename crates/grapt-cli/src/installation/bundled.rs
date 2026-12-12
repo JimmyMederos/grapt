@@ -42,6 +42,24 @@ pub async fn run(arguments: &[OsString]) -> Result<i32, InstallationError> {
     }
 }
 
+/// The attested StateEngine entry of the installation running `binary`, with
+/// the shared guard that keeps prune from retiring it while it runs. `None`
+/// when the installation ships no StateEngine or has no release manifest.
+pub fn installed_stateengine(
+    binary: &Path,
+) -> Result<Option<(PathBuf, Option<PrefixGuard>)>, InstallationError> {
+    let (root, guard) = selected(binary)?;
+    let manifest = std::fs::symlink_metadata(root.join("release-manifest.json"));
+    if matches!(&manifest, Err(error) if error.kind() == std::io::ErrorKind::NotFound) {
+        return Ok(None);
+    }
+    match package::bundled_entry(&root) {
+        Ok(entry) => Ok(Some((entry, guard))),
+        Err(InstallationError::Package(PackageError::StateEngineNotIncluded)) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 fn fixed_prefix(binary: &Path) -> Result<Option<PathBuf>, InstallationError> {
     let name = if cfg!(windows) { "se.exe" } else { "se" };
     if binary.file_name().is_none_or(|actual| {
