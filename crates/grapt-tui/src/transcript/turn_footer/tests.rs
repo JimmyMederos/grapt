@@ -68,11 +68,13 @@ fn ordered_public_reply_content_precedes_its_single_usage_footer(
         .ok_or("reply absent")?;
     let footer = text
         .iter()
-        .position(|row| row.contains("p1/m1 · input 12 · output 7"))
+        .position(|row| row.contains("m1 · 12 in · 7 out"))
         .ok_or("usage absent")?;
     assert!(reply < footer);
     assert_eq!(
-        text.iter().filter(|row| row.contains("API est.")).count(),
+        text.iter()
+            .filter(|row| row.contains("m1 · 12 in · 7 out"))
+            .count(),
         1
     );
     Ok(())
@@ -88,9 +90,13 @@ fn public_dto_to_transcript_retains_completion_and_usage() -> Result<(), Box<dyn
     let info = footer(&view)?;
     assert_eq!(info.execution_started_ms, Some(1000));
     assert_eq!(info.completed_ms, Some(4000));
-    // Frozen AssistantFooter: provider/id fallback, middle dots, three spaces,
-    // text.subdued. TurnTokenUsage uses locale-grouped counts.
-    let expected = "   Worked for 3s · done 00:00 UTC · p1/m1 · input 7.5k · output 139 · cache 93.6% · API est. $0.000236";
+    let local_time = completion::summary(
+        info.execution_started_ms,
+        info.completed_ms,
+        info.outcome.as_ref(),
+    )
+    .ok_or("completion missing")?;
+    let expected = format!("  {local_time} · m1 · 7.5k in · 139 out · 94% cached · $0.0002");
     for light in [false, true] {
         let palette = Palette::new(light);
         let mut transcript = Transcript::new();
@@ -103,12 +109,12 @@ fn public_dto_to_transcript_retains_completion_and_usage() -> Result<(), Box<dyn
                 (0..110)
                     .map(|x| buffer[(x, *y)].symbol())
                     .collect::<String>()
-                    .starts_with(expected)
+                    .starts_with(&expected)
             })
             .ok_or("footer text missing from real transcript")?;
-        assert_eq!(buffer[(3, row)].fg, palette.muted);
-        assert_eq!(buffer[(3, row)].bg, palette.background);
-        assert!(!buffer[(3, row)]
+        assert_eq!(buffer[(2, row)].fg, palette.faint());
+        assert_eq!(buffer[(2, row)].bg, palette.background);
+        assert!(!buffer[(2, row)]
             .modifier
             .contains(ratatui::style::Modifier::BOLD));
         // Re-listing reconciles the same typed assistant, without duplicates.
@@ -119,7 +125,7 @@ fn public_dto_to_transcript_retains_completion_and_usage() -> Result<(), Box<dyn
                 (0..110)
                     .map(|x| actual.backend().buffer()[(x, *y)].symbol())
                     .collect::<String>()
-                    .contains("API est.")
+                    .contains("94% cached")
             })
             .count();
         assert_eq!(count, 1);
@@ -159,8 +165,8 @@ fn completion_span_shares_one_wrapping_footer_without_a_heading(
                     .collect::<String>()
             })
             .collect::<String>();
-        assert!(text.contains("Worked for 1m 2s · done 13:24 · p1/m1"));
-        assert!(text.contains("API est. $0.000236"));
+        assert!(text.contains("Worked for 1m 2s · done 13:24 · m1"));
+        assert!(text.contains("$0.0002"));
         assert!(!text.contains("Grapt"));
         assert!(rows.iter().all(|line| line.width() <= usize::from(width)));
     }
@@ -350,7 +356,7 @@ fn reply_footer_stays_visible_between_distinct_folded_tool_runs(
         let usage: Vec<_> = text
             .iter()
             .enumerate()
-            .filter_map(|(index, row)| row.contains("API est.").then_some(index))
+            .filter_map(|(index, row)| row.contains("m1 · 12 in · 7 out").then_some(index))
             .collect();
         assert_eq!(tools.len(), 2);
         assert_eq!(usage.len(), 1);
@@ -386,8 +392,8 @@ fn completion_uses_execution_time_in_the_single_wrapped_reply_footer(
                 .collect::<Vec<_>>()
                 .join("\n");
             assert_eq!(text.matches("Worked for 1m 5s").count(), 1, "{text}");
-            assert!(text.contains("done 00:01 UTC"), "{text}");
-            assert_eq!(text.matches("API est.").count(), 1, "{text}");
+            assert!(text.contains("AM") || text.contains("PM"), "{text}");
+            assert_eq!(text.matches("94% cached").count(), 1, "{text}");
             assert!(rows.iter().all(|row| row.width() <= usize::from(width)));
         }
     }
@@ -398,9 +404,13 @@ fn completion_uses_execution_time_in_the_single_wrapped_reply_footer(
         Some(75_000),
     )?])?;
     let unknown = footer(&view)?;
-    assert_eq!(
-        completion(unknown, Palette::new(false)).map(|span| span.content.into_owned()),
-        Some("done 00:01 UTC".into())
+    let unknown_text = completion(unknown, Palette::new(false))
+        .map(|span| span.content.into_owned())
+        .ok_or("completion missing")?;
+    assert!(
+        !unknown_text.contains("Worked for")
+            && (unknown_text.ends_with("AM") || unknown_text.ends_with("PM")),
+        "{unknown_text}"
     );
     let view = fold(vec![assistant(
         5,
@@ -426,9 +436,13 @@ fn audit_interrupted_footer_keeps_its_outcome_after_render_and_reconcile(
         footer(&view)?.outcome,
         Some(grapt_client::Outcome::Interrupted)
     );
-    let expected = include_str!("audit-interrupted-footer.txt")
-        .trim()
-        .replace(" · done ", " · interrupted ");
+    let expected_time = completion::summary(
+        footer(&view)?.execution_started_ms,
+        footer(&view)?.completed_ms,
+        footer(&view)?.outcome.as_ref(),
+    )
+    .ok_or("interrupted completion missing")?;
+    let expected = format!("{expected_time} · gpt-live");
     let mut transcript = Transcript::new();
     transcript.update(true, 0, view.slices.clone());
     for light in [false, true] {
@@ -505,12 +519,20 @@ fn public_terminal_not_usage_selects_the_footer_label() -> Result<(), Box<dyn st
             ])?;
             let rows = reply(footer(&view)?, 160, Palette::new(false));
             let text = rows.iter().map(ToString::to_string).collect::<String>();
-            assert!(text.contains(&format!("Worked for 1s · {expected} 21:48 UTC")));
-            assert!(text.contains(if known_usage {
-                "input 100 · output 7 · cache 50.0%"
+            assert!(text.contains("Worked for 1s · "), "{text}");
+            if expected == "done" {
+                assert!(
+                    !text.contains("failed") && !text.contains("interrupted"),
+                    "{text}"
+                );
             } else {
-                "input — · output — · cache —"
-            }));
+                assert!(text.contains(&format!(" · {expected} ")), "{text}");
+            }
+            if known_usage {
+                assert!(text.contains("100 in · 7 out · 50% cached"), "{text}");
+            } else {
+                assert!(!text.contains("—") && !text.contains("API est."), "{text}");
+            }
         }
     }
     Ok(())

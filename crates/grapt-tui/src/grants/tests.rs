@@ -137,3 +137,144 @@ fn native_permissions_keys_revoke_the_exact_resource_and_refuse_a_stale_session(
     );
     Ok(())
 }
+
+#[test]
+fn permissions_modal_switches_modes_and_shift_tab_cycles_safe_presets(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::{backend::Command, keys::handle_key, ui::Ui};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let (backend, receiver, _ready) = crate::test_support::backend();
+    let mut ui = Ui::new(false);
+    ui.launch.readiness = crate::launch::Readiness::Ready;
+    ui.prompt_ready = true;
+    ui.policy = Some("Preset: default | effective: inspect".into());
+    // Shift+Tab with no focusable tools cycles safe presets inspect -> author.
+    handle_key(
+        KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT),
+        &mut ui,
+        &backend,
+    )?;
+    assert!(matches!(
+        receiver.try_recv()?,
+        Command::Submit(cmd) if cmd == "/permissions author"
+    ));
+    // Open interactive /permissions modal with 0 grants: cursor starts on effective mode (inspect).
+    let snap = super::Snapshot {
+        session: grapt_client::wire::session_id("ses_perm_modal")?,
+        rows: Ok(Vec::new()),
+        policy: "Preset: default | effective: inspect".into(),
+        notice: String::new(),
+    };
+    ui.modal = Some(crate::ui::ActiveModal::Grants(super::Pane::new(snap)));
+    // Down once -> author, Enter -> submits /permissions author and closes modal.
+    handle_key(
+        KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+        &mut ui,
+        &backend,
+    )?;
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut ui,
+        &backend,
+    )?;
+    assert!(ui.modal.is_none());
+    assert!(matches!(
+        receiver.try_recv()?,
+        Command::Submit(cmd) if cmd == "/permissions author"
+    ));
+    // Bypass requires explicit second Enter confirmation.
+    let snap2 = super::Snapshot {
+        session: grapt_client::wire::session_id("ses_perm_modal")?,
+        rows: Ok(Vec::new()),
+        policy: "Preset: default | effective: maintainer".into(),
+        notice: String::new(),
+    };
+    ui.modal = Some(crate::ui::ActiveModal::Grants(super::Pane::new(snap2)));
+    handle_key(
+        KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+        &mut ui,
+        &backend,
+    )?;
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut ui,
+        &backend,
+    )?;
+    assert!(
+        ui.modal.is_some(),
+        "first Enter on bypass must ask confirmation"
+    );
+    assert!(receiver.try_recv().is_err());
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut ui,
+        &backend,
+    )?;
+    assert!(ui.modal.is_none());
+    assert!(matches!(
+        receiver.try_recv()?,
+        Command::Submit(cmd) if cmd == "/permissions bypass confirm"
+    ));
+    Ok(())
+}
+
+#[test]
+fn shift_tab_does_not_widen_unknown_policy_and_cycles_known_presets(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::{backend::Command, keys::handle_key, ui::Ui};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let (backend, receiver, _ready) = crate::test_support::backend();
+    let mut ui = Ui::new(false);
+    ui.launch.readiness = crate::launch::Readiness::Ready;
+    ui.prompt_ready = true;
+
+    // Unknown/unloaded policy must not guess or widen to maintainer.
+    ui.policy = None;
+    handle_key(
+        KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT),
+        &mut ui,
+        &backend,
+    )?;
+    assert!(
+        receiver.try_recv().is_err(),
+        "unknown policy must not submit /permissions"
+    );
+    assert!(ui.status.contains("/permissions"));
+
+    // Known presets cycle safely: inspect -> author -> maintainer -> inspect, bypass -> maintainer.
+    for (policy, bypass, expected) in [
+        (
+            "Preset: default | effective: inspect",
+            false,
+            "/permissions author",
+        ),
+        (
+            "Preset: default | effective: author",
+            false,
+            "/permissions maintainer",
+        ),
+        (
+            "Preset: default | effective: maintainer",
+            false,
+            "/permissions inspect",
+        ),
+        (
+            "Preset: default | effective: maintainer",
+            true,
+            "/permissions maintainer",
+        ),
+    ] {
+        ui.policy = Some(policy.into());
+        ui.bypass_permissions = bypass;
+        handle_key(
+            KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT),
+            &mut ui,
+            &backend,
+        )?;
+        assert!(matches!(
+            receiver.try_recv()?,
+            Command::Submit(cmd) if cmd == expected
+        ));
+    }
+    Ok(())
+}

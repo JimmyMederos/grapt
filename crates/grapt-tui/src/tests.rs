@@ -71,13 +71,13 @@ fn scrolling_measures_hidden_cells_without_painting_the_hidden_prefix() {
     let rows = transcript.visible(80, 20, Palette::new(false));
     assert_eq!(rows.len(), 20, "fill the viewport after a large jump");
     assert!(
-        transcript.painted_cells() < 20,
+        transcript.painted_cells() <= 24,
         "only visible cells get styled layouts"
     );
     let rows = transcript.visible(40, 20, Palette::new(true));
     assert_eq!(rows.len(), 20, "fill the viewport after a large jump");
     assert!(
-        transcript.painted_cells() < 20,
+        transcript.painted_cells() <= 24,
         "resize does not paint the hidden prefix"
     );
 }

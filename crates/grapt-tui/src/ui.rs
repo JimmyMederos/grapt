@@ -62,6 +62,8 @@ pub struct Ui {
     /// settlement drops it.
     pub checkpoint_next: Option<&'static str>,
     pub directory: Option<String>,
+    pub git_branch: Option<String>,
+    pub(crate) home_dir: Option<String>,
     pub repository_status: Option<String>,
     pub command_notice: Option<String>,
     /// The notice describes a result in the Session it was shown for, so a
@@ -213,6 +215,11 @@ impl Ui {
             editor_requested: false,
             checkpoint_next: None,
             directory: None,
+            git_branch: None,
+            home_dir: std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .map(|value| value.to_string_lossy().into_owned())
+                .filter(|value| !value.is_empty()),
             repository_status: None,
             command_notice: None,
             session_notice: false,
@@ -573,6 +580,15 @@ impl Ui {
             return false;
         }
         self.directory = directory.map(str::to_owned);
+        self.git_branch = None;
+        true
+    }
+
+    pub fn git_branch_update(&mut self, branch: Option<String>) -> bool {
+        if self.git_branch == branch {
+            return false;
+        }
+        self.git_branch = branch;
         true
     }
 

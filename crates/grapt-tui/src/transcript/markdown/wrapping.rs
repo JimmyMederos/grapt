@@ -94,6 +94,8 @@ fn prose_ranges(text: &str, width: usize) -> Vec<Range<usize>> {
     let mut used = 0;
     // Start/end of the latest whitespace run and width through its end.
     let mut space: Option<(usize, usize, usize)> = None;
+    // Break opportunity right after a path/URL separator (`/`, `?`, `&`).
+    let mut sep: Option<(usize, usize)> = None;
     for (offset, glyph) in text.grapheme_indices(true) {
         let end = offset + glyph.len();
         let cost = if glyph.width() > width {
@@ -107,6 +109,7 @@ fn prose_ranges(text: &str, width: usize) -> Vec<Range<usize>> {
                 .map_or(offset, |(first, _, _)| first);
             used += cost;
             space = Some((first, end, used));
+            sep = None;
             continue;
         }
         if used + cost > width && used > 0 {
@@ -114,14 +117,22 @@ fn prose_ranges(text: &str, width: usize) -> Vec<Range<usize>> {
                 rows.push(start..first);
                 start = end;
                 used -= through;
+            } else if let Some((break_at, through)) = sep.filter(|(at, _)| *at > start) {
+                rows.push(start..break_at);
+                start = break_at;
+                used -= through;
             } else {
                 rows.push(start..offset);
                 start = offset;
                 used = 0;
             }
             space = None;
+            sep = None;
         }
         used += cost;
+        if matches!(glyph, "/" | "?" | "&") && used < width {
+            sep = Some((end, used));
+        }
     }
     let end = space
         .filter(|(_, end, _)| *end == text.len())

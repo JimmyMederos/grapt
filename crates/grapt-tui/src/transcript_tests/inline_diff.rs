@@ -258,3 +258,76 @@ fn assert_diff_key_preserves_draft(ui: &mut Ui, terminal: &mut Terminal<TestBack
     terminal.draw(|f| ui.draw(f))?;
     Ok(())
 }
+
+#[test]
+fn failed_edit_hides_green_diff_until_expanded_and_uses_no_pink_header() -> Result {
+    let tool = DurableTool {
+        duration_ms: None,
+        id: tool_call_id("call_failed_edit")?,
+        name: "edit".into(),
+        state: DurableToolState::Error {
+            input: serde_json::json!({
+                "path": "src/app.rs",
+                "old_text": "fn old() {}",
+                "new_text": "fn new() {}"
+            })
+            .to_string(),
+            error: grapt_client::wire::DurableError {
+                kind: "tool".into(),
+                message: "The text to replace was not found.".into(),
+            },
+            output: None,
+        },
+        progress: Vec::new(),
+    };
+    let mut view = SessionView::new(&session_id("ses_000000000009")?);
+    view.apply_durable(
+        &DurableMessage::Assistant {
+            items: vec![MessageItem::Tool(tool)],
+            finish: None,
+            error: None,
+            usage: None,
+            cache: Box::default(),
+            footer: None,
+        },
+        Bounds::default(),
+    )?;
+    let mut ui = Ui::new(false);
+    ui.transcript.update(true, 0, view.slices);
+    let mut terminal = Terminal::new(TestBackend::new(100, 24))?;
+    terminal.draw(|f| ui.draw(f))?;
+    let rows = frame_rows(terminal.backend().buffer());
+    let joined = rows.join("\n");
+    assert!(
+        joined.contains("● Edit src/app.rs  not applied"),
+        "{joined}"
+    );
+    assert!(
+        joined.contains("The text to replace was not found."),
+        "{joined}"
+    );
+    assert!(
+        joined.contains("ctrl+o to see the attempted edit"),
+        "{joined}"
+    );
+    assert!(
+        !joined.contains("+fn new()"),
+        "collapsed failed edit must not show green diff: {joined}"
+    );
+    assert!(
+        !joined.contains("Update("),
+        "legacy pink Update(...) header must be gone: {joined}"
+    );
+    // Expanding with Ctrl+O reveals the attempted diff.
+    let (backend, _receiver, _ready) = crate::test_support::backend();
+    keys::handle_key(
+        KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL),
+        &mut ui,
+        &backend,
+    )?;
+    terminal.draw(|f| ui.draw(f))?;
+    let expanded = frame_rows(terminal.backend().buffer()).join("\n");
+    assert!(expanded.contains("+fn new()"), "{expanded}");
+    assert!(expanded.contains("ctrl+o to collapse"), "{expanded}");
+    Ok(())
+}

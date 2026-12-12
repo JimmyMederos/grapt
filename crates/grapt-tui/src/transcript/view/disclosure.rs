@@ -147,8 +147,11 @@ impl Transcript {
         self.tool_focus.is_some()
     }
 
-    /// Quiet accessibility path: BackTab focuses summaries; Enter/Space discloses.
-    /// Mouse activation never enters this keyboard focus mode.
+    /// Quiet accessibility path: BackTab focuses painted summaries before the
+    /// composer's permission-mode cycler runs; Enter/Space discloses. Returns
+    /// `false` when no focusable summary is painted so `Shift+Tab` can cycle
+    /// permission modes on tool-free screens. Mouse activation never enters this
+    /// keyboard focus mode.
     pub fn tool_key(&mut self, key: KeyEvent) -> bool {
         if key.code == KeyCode::Char('o')
             && key.modifiers == crossterm::event::KeyModifiers::CONTROL
@@ -179,7 +182,7 @@ impl Transcript {
 
         if key.code == KeyCode::BackTab || (self.tool_focus.is_some() && key.code == KeyCode::Tab) {
             let Some(area) = self.painted_area else {
-                return true;
+                return false;
             };
             let mut headers = Vec::new();
             for row in &self.painted {

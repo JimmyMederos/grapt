@@ -57,6 +57,7 @@ impl Driver<'_> {
                 .cloned()
                 .collect(),
             form_location: self.client.form_location(),
+            git_branch: self.git_branch.current(),
             startup: self.startup,
             prompt_ready: first_prompt::ready(&self.client, self.startup)
                 && !self.submissions.preparing(),

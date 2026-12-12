@@ -4,8 +4,8 @@ mod projection;
 mod startup;
 use super::{
     catalog::CatalogRefresh,
-    closing, command_lane, diff_labels, family, first_prompt, followups, forms, idle, import,
-    interrupt, pages, reads,
+    closing, command_lane, diff_labels, family, first_prompt, followups, forms, git_branch, idle,
+    import, interrupt, pages, reads,
     rows::RowSync,
     setup, user_shell,
     view::{Failure, Ledger},
@@ -135,6 +135,7 @@ pub(super) fn serve(
     let roster = setup::roster(&client);
     let form_poll = forms::Poll::new(Instant::now());
     let reads = reads::Reads::start(wake.clone()).map_err(DriverError::ReadWorker)?;
+    let git_branch = git_branch::BranchResolver::new(wake.clone());
     let published = Instant::now() - crate::FRAME_INTERVAL;
     let _ = wake.try_send(());
     Driver {
@@ -154,6 +155,7 @@ pub(super) fn serve(
         roster,
         status,
         reads,
+        git_branch,
         published,
         form_poll,
         ledger: Ledger::default(),
@@ -234,6 +236,7 @@ struct Driver<'a> {
     publish: bool,
     catalog: CatalogRefresh,
     reads: reads::Reads,
+    git_branch: git_branch::BranchResolver,
     lane: command_lane::Lane,
     family: family::Family,
     published: Instant,
@@ -253,6 +256,9 @@ impl Driver<'_> {
     fn run(mut self) -> Result<(), DriverError> {
         loop {
             self.publish |= self.followups.reconcile(&self.client);
+            let workspace_dir = self.client.form_location().map(|l| l.directory);
+            self.publish |= self.git_branch.observe(workspace_dir.as_deref());
+            self.publish |= self.git_branch.poll();
             self.collect_results();
             self.publish_update()?;
             self.pause()?;

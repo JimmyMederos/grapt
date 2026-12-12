@@ -48,12 +48,10 @@ fn overflow_scrollbar_thumb_tracks_top_middle_and_live_tail_with_existing_colors
             );
             assert!(thumb.iter().all(|y| *y > bar.y && *y < bar.bottom() - 1));
             previous = first;
-            let color = if top || scroll > 0 {
-                palette.accent
-            } else {
+            assert_eq!(
+                terminal.backend().buffer()[(bar.x, first)].fg,
                 palette.muted
-            };
-            assert_eq!(terminal.backend().buffer()[(bar.x, first)].fg, color);
+            );
         }
     }
     transcript.update(true, 0, vec![row("fits".into(), SliceKind::User, true)]);

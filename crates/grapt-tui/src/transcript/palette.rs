@@ -104,4 +104,49 @@ impl Palette {
             Color::Rgb(0x2A, 0x15, 0x17)
         }
     }
+
+    /// Background behind inline code (text stays normal text colour).
+    pub fn code_tint(self) -> Color {
+        if self.light {
+            Color::Rgb(0xE6, 0xDF, 0xE9)
+        } else {
+            Color::Rgb(0x23, 0x1D, 0x27)
+        }
+    }
+
+    /// Syntax colour for keywords and storage modifiers (never pink).
+    pub fn code_keyword(self) -> Color {
+        if self.light {
+            Color::Rgb(0x6B, 0x4F, 0xA8)
+        } else {
+            Color::Rgb(0xB9, 0xA3, 0xE3)
+        }
+    }
+
+    /// Syntax colour for string literals.
+    pub fn code_string(self) -> Color {
+        if self.light {
+            Color::Rgb(0x2E, 0x7A, 0x43)
+        } else {
+            Color::Rgb(0x9F, 0xD4, 0xA8)
+        }
+    }
+
+    /// Syntax colour for numbers and constants.
+    pub fn code_number(self) -> Color {
+        if self.light {
+            Color::Rgb(0x9A, 0x6B, 0x00)
+        } else {
+            Color::Rgb(0xE8, 0xBF, 0x6A)
+        }
+    }
+
+    /// Syntax colour for comments (paired with ITALIC).
+    pub fn code_comment(self) -> Color {
+        if self.light {
+            Color::Rgb(0x8E, 0x85, 0x92)
+        } else {
+            Color::Rgb(0x6A, 0x62, 0x70)
+        }
+    }
 }

@@ -12,6 +12,7 @@ mod first_prompt;
 mod followups;
 pub use family::{Context, Preview};
 mod forms;
+mod git_branch;
 mod idle;
 mod import;
 mod interrupt;

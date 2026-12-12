@@ -59,6 +59,7 @@ pub struct Queue {
     observed_running: Option<bool>,
     serial: u64,
     revision: u64,
+    steer_on_interrupt: bool,
 }
 
 impl Queue {
@@ -106,11 +107,13 @@ impl Queue {
         self.observed_running = observed_running;
         if connected && observed_running == Some(false) {
             if let Some((id, outcome)) = &self.completion {
+                let keep_for_steer = self.steer_on_interrupt && *outcome == Outcome::Interrupted;
                 for draft in &mut self.entries {
                     if Some(&draft.request.session) == self.selected.as_ref()
                         && draft.state == State::Ready
                         && draft.after.as_ref() != Some(id)
                         && *outcome != Outcome::Succeeded
+                        && !keep_for_steer
                     {
                         draft.state = State::Paused;
                         self.revision = self.revision.wrapping_add(1);
@@ -121,12 +124,28 @@ impl Queue {
     }
 
     pub fn pause(&mut self) {
+        self.steer_on_interrupt = false;
         for draft in &mut self.entries {
             if Some(&draft.request.session) == self.selected.as_ref() && draft.state == State::Ready
             {
                 draft.state = State::Paused;
                 self.revision = self.revision.wrapping_add(1);
             }
+        }
+    }
+
+    /// Arm a ready local follow-up to dispatch immediately once an Esc interrupt
+    /// settles; a second Esc while already armed pauses instead.
+    pub fn steer_on_interrupt(&mut self) -> bool {
+        let has_ready = self.entries.iter().any(|draft| {
+            Some(&draft.request.session) == self.selected.as_ref() && draft.state == State::Ready
+        });
+        if has_ready && !self.steer_on_interrupt {
+            self.steer_on_interrupt = true;
+            true
+        } else {
+            self.pause();
+            false
         }
     }
 
@@ -240,9 +259,15 @@ impl Queue {
         if self.observed_running != Some(false) {
             return None;
         }
-        let Some((completed, Outcome::Succeeded)) = &self.completion else {
+        let Some((completed, outcome)) = &self.completion else {
             return None;
         };
+        let can_release = *outcome == Outcome::Succeeded
+            || (self.steer_on_interrupt && *outcome == Outcome::Interrupted);
+        if !can_release {
+            return None;
+        }
+        self.steer_on_interrupt = false;
         let index = self
             .entries
             .iter()

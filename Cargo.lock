@@ -2055,6 +2055,7 @@ dependencies = [
  "arboard",
  "base64 0.22.1",
  "bytes",
+ "chrono",
  "clipboard-win",
  "crossterm",
  "crossterm_winapi",
