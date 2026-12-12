@@ -28,7 +28,7 @@ pub fn enter(ui: &mut Ui, backend: &Backend, text: String) {
         }
         match ui.sending.queue(text.clone()) {
             Ok(()) => {
-                ui.recall.replace_if_unchanged(&text, "", &mut ui.composer);
+                ui.replace_draft_if_unchanged(&text, "");
                 ui.status = if ui.sending.held {
                     "Queued behind a held draft; Enter on an empty draft sends them in order"
                 } else {
@@ -44,7 +44,7 @@ pub fn enter(ui: &mut Ui, backend: &Backend, text: String) {
         Ok(id) if prompt => {
             ui.navigation
                 .jumped(grapt_client::client::HistoryMove::Latest, id);
-            ui.recall.replace_if_unchanged(&text, "", &mut ui.composer);
+            ui.replace_draft_if_unchanged(&text, "");
             ui.sending.start(text.clone());
             ui.pending = Some(text);
             ui.status = "Submitting".into();
@@ -113,7 +113,7 @@ pub fn submission(
         && if current {
             ui.submission_accepted(&text)
         } else {
-            ui.recall.submitted(&text, &mut ui.composer)
+            ui.replace_draft_if_unchanged(&text, "")
         };
     if let Some(refused) = ui.sending.settle(&text, &settlement) {
         ui.sending.requeue(refused);

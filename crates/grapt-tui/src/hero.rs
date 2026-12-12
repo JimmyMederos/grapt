@@ -4,7 +4,7 @@
 //! so the first message scrolls it away naturally without a permanent header.
 use crate::transcript::{markdown::literal, palette::Palette};
 use crate::ui::Ui;
-use grapt_client::cells;
+use grapt_client::{cells, wire::Spelled};
 use ratatui::{
     layout::Rect,
     style::{Color, Modifier, Style},
@@ -169,7 +169,7 @@ pub fn lines(ui: &Ui, area: Rect, p: Palette) -> Vec<Line<'static>> {
     if area.height < 5 || area.width < 20 {
         return Vec::new();
     }
-    let wide = area.width >= 36;
+    let wide = area.width >= 48;
     let info_width = usize::from(area.width).saturating_sub(if wide { 15 } else { 2 });
     let mut lines: Vec<Line<'static>> = Vec::with_capacity(11);
     lines.push(Line::default());
@@ -219,28 +219,67 @@ pub fn lines(ui: &Ui, area: Rect, p: Palette) -> Vec<Line<'static>> {
             lines.push(Line::from(spans));
         }
     } else {
-        lines.push(Line::from(vec![
+        // Below 48 cols: hide the pixel logo and collapse into one info line `grapt v0.1.0 · <model>`.
+        let mut header = vec![
             Span::styled(
                 "grapt",
                 p.normal().fg(p.accent).add_modifier(Modifier::BOLD),
             ),
             Span::styled(version, p.normal().fg(p.muted)),
-        ]));
-        lines.push(Line::from(model_line(ui, p, info_width)));
-        let loc = location_spans(info_width);
-        if !loc.is_empty() {
-            lines.push(Line::from(loc));
+        ];
+        if let Some(model) = &ui.model {
+            let id = literal(model.id.spelled()).replace('\n', " ");
+            let used = 5 + version.len() + 3;
+            let rem = usize::from(area.width).saturating_sub(used);
+            if rem >= 4 {
+                header.push(Span::styled(" · ", p.normal().fg(p.faint())));
+                header.push(Span::styled(cells::cut(&id, rem), p.normal().fg(p.text)));
+            }
         }
+        lines.push(Line::from(header));
     }
 
     if area.height >= 10 {
+        append_help_lines(&mut lines, area.width, wide, p);
+    }
+
+    lines
+}
+
+fn append_help_lines(lines: &mut Vec<Line<'static>>, width: u16, wide: bool, p: Palette) {
+    lines.push(Line::default());
+    if wide {
         lines.push(Line::default());
-        lines.push(Line::default());
+    }
+    let key_style = p.normal().fg(p.text).add_modifier(Modifier::BOLD);
+    if width < 48 {
+        lines.push(Line::styled(
+            "Ask for a change, a fix, or",
+            p.normal().fg(p.muted),
+        ));
+        lines.push(Line::from(vec![
+            Span::styled("an explanation.  ", p.normal().fg(p.muted)),
+            Span::styled("?", key_style),
+            Span::styled(" shortcuts", p.normal().fg(p.muted)),
+        ]));
+    } else if width < 64 {
         lines.push(Line::styled(
             "  Ask for a change, a fix, or an explanation.",
             p.normal().fg(p.muted),
         ));
-        let key_style = p.normal().fg(p.text).add_modifier(Modifier::BOLD);
+        lines.push(Line::from(vec![
+            Span::styled("  /", key_style),
+            Span::styled(" commands   ", p.normal().fg(p.muted)),
+            Span::styled("@", key_style),
+            Span::styled(" files   ", p.normal().fg(p.muted)),
+            Span::styled("?", key_style),
+            Span::styled(" shortcuts", p.normal().fg(p.muted)),
+        ]));
+    } else {
+        lines.push(Line::styled(
+            "  Ask for a change, a fix, or an explanation.",
+            p.normal().fg(p.muted),
+        ));
         lines.push(Line::from(vec![
             Span::styled("  /", key_style),
             Span::styled(" commands   ", p.normal().fg(p.muted)),
@@ -251,10 +290,8 @@ pub fn lines(ui: &Ui, area: Rect, p: Palette) -> Vec<Line<'static>> {
             Span::styled("?", key_style),
             Span::styled(" shortcuts", p.normal().fg(p.muted)),
         ]));
-        lines.push(Line::default());
     }
-
-    lines
+    lines.push(Line::default());
 }
 
 pub fn draw_slice(lines: Vec<Line<'static>>, frame: &mut Frame<'_>, area: Rect, p: Palette) {

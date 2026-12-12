@@ -25,6 +25,7 @@ mod automated;
 mod bounds_tests;
 mod compaction;
 mod disclosure;
+mod image_card;
 mod inline_diff;
 mod input_blocks;
 mod mail;
@@ -533,6 +534,7 @@ impl Transcript {
             || self.inline_diff(index, width, palette)
             || self.plan_cell(index, width, palette)
             || self.agent_cell(index, width, palette)
+            || self.image_cell(index, width, palette)
             || self.footer(index, width, palette)
             || self.mail(index, width, palette)
             || self.collapsed_automated(index, width, palette)
@@ -579,6 +581,31 @@ impl Transcript {
         rows
     }
 
+    fn inline_card_height(&mut self, index: usize, width: u16) -> Option<usize> {
+        let cell = &self.cells[index];
+        let is_plan = plan::is_plan(&cell.slice);
+        let is_agent = !cell.expanded && agent::is_agent_card(&cell.slice);
+        let is_image = !cell.expanded && image_card::is_image_card(&cell.slice);
+        if !is_plan && !is_agent && !is_image {
+            return None;
+        }
+        if let Some((cached_width, height)) = cell.height {
+            if cached_width == width {
+                return Some(height);
+            }
+        }
+        let p = Palette::new(false);
+        let height = if is_plan {
+            plan::rows(&cell.slice, width, p).len()
+        } else if is_agent {
+            agent::rows(&cell.slice, width, p).len()
+        } else {
+            image_card::rows(&cell.slice, width, p).len()
+        };
+        self.cells[index].height = Some((width, height));
+        Some(height)
+    }
+
     fn height(&mut self, index: usize, width: u16) -> usize {
         if self.hidden_tool(index) {
             return 0;
@@ -597,26 +624,10 @@ impl Transcript {
         if let Some(diff) = &cell.diff {
             return diff.height();
         }
-        if plan::is_plan(&cell.slice) {
-            if let Some((cached_width, height)) = cell.height {
-                if cached_width == width {
-                    return height;
-                }
-            }
-            let height = plan::rows(&cell.slice, width, Palette::new(false)).len();
-            self.cells[index].height = Some((width, height));
+        if let Some(height) = self.inline_card_height(index, width) {
             return height;
         }
-        if agent::is_agent_card(&cell.slice) && !cell.expanded {
-            if let Some((cached_width, height)) = cell.height {
-                if cached_width == width {
-                    return height;
-                }
-            }
-            let height = agent::rows(&cell.slice, width, Palette::new(false)).len();
-            self.cells[index].height = Some((width, height));
-            return height;
-        }
+        let cell = &self.cells[index];
         if mail::envelope(&cell.slice).is_some() {
             if let Some((cached_width, height)) = cell.height {
                 if cached_width == width {

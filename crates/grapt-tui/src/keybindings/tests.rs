@@ -322,7 +322,7 @@ fn question_mark_opens_help_only_for_an_empty_ordinary_draft() -> crate::test_su
     let (backend, _, _) = backend();
     let mut ui = Ui::new(false);
     crate::keys::handle_at(event(KeyCode::Char('?')), &mut ui, &backend, Duration::ZERO)?;
-    assert!(matches!(ui.modal, Some(ActiveModal::Command { .. })));
+    assert!(matches!(ui.modal, Some(ActiveModal::Shortcuts(_))));
     crate::keys::handle_at(event(KeyCode::Esc), &mut ui, &backend, Duration::ZERO)?;
     ui.composer.insert_str("why");
     crate::keys::handle_at(event(KeyCode::Char('?')), &mut ui, &backend, Duration::ZERO)?;

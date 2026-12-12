@@ -1,8 +1,10 @@
 //! The editor owns text/history. Presentation measures whole grapheme clusters,
 //! including when its scalar cursor falls within a joined emoji.
 use crate::transcript::palette::Palette;
+use grapt_client::cells::{cells, cut};
 use ratatui::{
     layout::Rect,
+    style::{Modifier, Style},
     text::{Line, Span},
 };
 
@@ -27,6 +29,8 @@ pub struct Labels<'a> {
     pub agent: Option<&'a str>,
     /// When viewing a helper, `(helper, lead)` produces `Message <helper> (<lead> sees this too)`.
     pub helper_of: Option<(&'a str, &'a str)>,
+    /// Whether the draft contains at least one folded paste chip (`ctrl+o preview`).
+    pub has_folded_paste: bool,
     /// Whether a turn is actively running (shows right-aligned `enter to queue`).
     pub running: bool,
     /// Bypass mode turns both horizontal composer rules red.
@@ -48,12 +52,12 @@ pub fn paint(
         empty,
         agent,
         helper_of,
+        has_folded_paste,
         running,
         bypass,
     } = labels;
     use ratatui::{
         layout::Margin,
-        style::{Modifier, Style},
         widgets::{Block, Borders, Clear, Paragraph},
     };
     frame.render_widget(Clear, area);
@@ -68,7 +72,8 @@ pub fn paint(
     }
     let inner = block.inner(area).inner(Margin::new(1, 0));
     frame.render_widget(block, area);
-    let image_rows = (images.len() as u16).min(inner.height.saturating_sub(1));
+    let image_count = images.len();
+    let image_rows = (image_count as u16).min(inner.height.saturating_sub(1));
     images.paint(
         frame,
         Rect {
@@ -82,14 +87,16 @@ pub fn paint(
         height: inner.height.saturating_sub(image_rows),
         ..inner
     };
+    // Prompt `>` appears on the first line only; continuation lines align at col 2.
     frame.render_widget(
         Paragraph::new("> ").style(p.normal().fg(p.accent).add_modifier(Modifier::BOLD)),
         Rect {
             width: 2.min(inner.width),
+            height: 1.min(inner.height),
             ..inner
         },
     );
-    if empty && images.len() == 0 {
+    if empty && image_count == 0 {
         if let Some(first) = composer_rows.first_mut() {
             let max = usize::from(inner.width.saturating_sub(3));
             if max > 0 {
@@ -103,22 +110,23 @@ pub fn paint(
                     format!("Ask {target} anything")
                 };
                 first.spans.push(Span::styled(
-                    grapt_client::cells::cut(&placeholder, max),
+                    cut(&placeholder, max),
                     p.normal().fg(p.faint()),
                 ));
             }
         }
     }
+    let total_rows = composer_rows.len();
     let top = cursor_row.saturating_sub(usize::from(inner.height.saturating_sub(1)));
     let text_width = inner.width.saturating_sub(2);
-    let queue_hint = "enter to queue";
-    let show_queue = running && inner.height > 0 && text_width > (queue_hint.len() as u16 + 10);
     let rendered_rows: Vec<Line<'static>> = composer_rows
         .into_iter()
         .skip(top)
         .take(usize::from(inner.height))
+        .map(|line| style_paste_chips(line, p))
         .collect();
-    let first_width = rendered_rows.first().map_or(0, Line::width);
+    let last_idx = rendered_rows.len().saturating_sub(1);
+    let last_width = rendered_rows.last().map_or(0, Line::width);
     frame.render_widget(
         Paragraph::new(rendered_rows),
         Rect {
@@ -127,18 +135,101 @@ pub fn paint(
             ..inner
         },
     );
-    if show_queue && first_width + queue_hint.len() + 2 <= usize::from(text_width) {
-        let hint_w = queue_hint.len() as u16;
-        frame.render_widget(
-            Paragraph::new(queue_hint).style(p.normal().fg(p.faint())),
-            Rect {
-                x: inner.right().saturating_sub(hint_w),
-                y: inner.y,
-                width: hint_w,
-                height: 1,
-            },
-        );
+    paint_hint(
+        frame,
+        inner,
+        (last_idx, last_width, text_width),
+        (running, image_count, has_folded_paste, total_rows),
+        p,
+    );
+}
+
+fn paint_hint(
+    frame: &mut ratatui::Frame<'_>,
+    inner: Rect,
+    geometry: (usize, usize, u16),
+    flags: (bool, usize, bool, usize),
+    p: Palette,
+) {
+    let (last_idx, last_width, text_width) = geometry;
+    let (running, image_count, has_folded_paste, total_rows) = flags;
+    let hint_owned;
+    let hint = if running {
+        Some("enter to queue")
+    } else if image_count > 0 {
+        hint_owned = if image_count == 1 {
+            "1 image".to_owned()
+        } else {
+            format!("{image_count} images")
+        };
+        Some(hint_owned.as_str())
+    } else if has_folded_paste {
+        Some("ctrl+o preview")
+    } else if total_rows > 1 {
+        Some("enter send · shift+enter new line")
+    } else {
+        None
+    };
+    if let Some(hint) = hint {
+        let hint_w = cells(hint);
+        if inner.height > 0 && last_width + hint_w + 2 <= usize::from(text_width) {
+            frame.render_widget(
+                ratatui::widgets::Paragraph::new(hint).style(p.normal().fg(p.faint())),
+                Rect {
+                    x: inner.right().saturating_sub(hint_w as u16),
+                    y: inner.y.saturating_add(last_idx as u16),
+                    width: hint_w as u16,
+                    height: 1,
+                },
+            );
+        }
     }
+}
+
+/// Replace `⟦≡ pasted N lines #id⟧` tokens in composer lines with non-pink `code_tint` chips.
+fn style_paste_chips(line: Line<'static>, p: Palette) -> Line<'static> {
+    use crate::paste_fold::{CHIP_CLOSE, CHIP_OPEN};
+    let has_open = line.spans.iter().any(|s| s.content.contains(CHIP_OPEN));
+    if !has_open {
+        return line;
+    }
+    let mut out: Vec<Span<'static>> = Vec::with_capacity(line.spans.len() + 4);
+    for span in line.spans {
+        let text = span.content.as_ref();
+        if !text.contains(CHIP_OPEN) {
+            out.push(span);
+            continue;
+        }
+        let mut rest = text;
+        while let Some(open) = rest.find(CHIP_OPEN) {
+            if open > 0 {
+                out.push(Span::styled(rest[..open].to_owned(), span.style));
+            }
+            let after_open = &rest[open..];
+            if let Some(close_rel) = after_open.find(CHIP_CLOSE) {
+                let end = close_rel + CHIP_CLOSE.len_utf8();
+                let raw = &after_open[..end];
+                if let Some(label) = crate::paste_fold::display_chip(raw) {
+                    let chip_bg = p.code_tint();
+                    let body = label.strip_prefix("≡ ").unwrap_or(&label);
+                    out.push(Span::styled(" ≡ ", p.normal().bg(chip_bg).fg(p.faint())));
+                    out.push(Span::styled(
+                        format!("{body} "),
+                        p.normal().bg(chip_bg).fg(p.text),
+                    ));
+                    rest = &after_open[end..];
+                    continue;
+                }
+            }
+            out.push(Span::styled(after_open.to_owned(), span.style));
+            rest = "";
+            break;
+        }
+        if !rest.is_empty() {
+            out.push(Span::styled(rest.to_owned(), span.style));
+        }
+    }
+    Line::from(out)
 }
 
 pub fn area(
@@ -162,7 +253,7 @@ pub fn area(
 }
 
 /// Full and immediate paints use the same banner, transcript, activity, Agent Strip,
-/// composer, and footer rows (Sheet 7 order: activity -> Agent Strip -> prompt box -> footer).
+/// composer (growing up to 8 lines), and footer rows.
 pub fn layout(
     viewport: Rect,
     rows: usize,
@@ -180,7 +271,7 @@ pub fn layout(
             Constraint::Min(1),
             Constraint::Length(u16::from(activity)),
             Constraint::Length(switcher_rows),
-            Constraint::Length(input_band_rows.unwrap_or((rows.clamp(1, 5) as u16) + 2)),
+            Constraint::Length(input_band_rows.unwrap_or((rows.clamp(1, 8) as u16) + 2)),
             Constraint::Length(footer_rows),
         ])
         .split(viewport);
@@ -195,6 +286,7 @@ pub fn layout(
 }
 
 /// The live row repaints without revisiting history or the editable prompt.
+/// On narrow terminals, drops `esc to stop` -> `esc`, then drops elapsed time.
 pub fn status(
     frame: &mut ratatui::Frame<'_>,
     area: Rect,
@@ -222,7 +314,9 @@ pub fn status(
     } else {
         (p.accent_light(), p.accent)
     };
-    let body = grapt_client::cells::cut(label, usize::from(row.width.saturating_sub(5)));
+    let budget = usize::from(row.width.saturating_sub(5));
+    let adapted = fit_activity_label(label, budget);
+    let body = cut(&adapted, budget);
     let mut spans = vec![
         Span::styled(" ", p.normal()),
         Span::styled("›", p.normal().fg(left_pink)),
@@ -238,4 +332,27 @@ pub fn status(
         ratatui::widgets::Paragraph::new(Line::from(spans)).style(p.normal()),
         row,
     );
+}
+
+fn fit_activity_label(label: &str, budget: usize) -> String {
+    if cells(label) <= budget {
+        return label.to_owned();
+    }
+    // Step 1: shorten `esc to stop` -> `esc`.
+    if let Some(prefix) = label.strip_suffix(" · esc to stop") {
+        let short_esc = format!("{prefix} · esc");
+        if cells(&short_esc) <= budget {
+            return short_esc;
+        }
+        // Step 2: drop elapsed time segment before ` · esc`.
+        if let Some((head, _elapsed)) = prefix.rsplit_once(" · ") {
+            let head_esc = format!("{head} · esc");
+            if cells(&head_esc) <= budget {
+                return head_esc;
+            }
+            return head.to_owned();
+        }
+        return short_esc;
+    }
+    label.to_owned()
 }

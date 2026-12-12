@@ -237,10 +237,7 @@ fn delayed_results_keep_a_filtered_palette() -> TestResult {
     assert!(matches!(ui.modal, Some(ActiveModal::Palette(_))));
     assert_eq!(ui.command_notice.as_deref(), Some("MCP resource 503"));
     let text = drawn(&mut ui, 100, 30)?;
-    assert!(
-        text.contains("Search: dif"),
-        "the filter was clobbered: {text}"
-    );
+    assert!(text.contains("> dif"), "the filter was clobbered: {text}");
     // A confirmed effect is never dropped behind the palette: its receipt
     // waits, and surfaces when the user's modal closes.
     let rows = vec!["PRESET author".to_owned()];
@@ -304,7 +301,7 @@ fn prior_session_safety_waits_for_the_filtered_palette_to_close() -> TestResult 
     ui.session_update(Some(grapt_client::wire::session_id("ses_next")?), false);
     assert!(!ui.publish_command_result(None));
     assert!(!ui.settle_deferred_receipt());
-    assert!(drawn(&mut ui, 100, 30)?.contains("Search: dif"));
+    assert!(drawn(&mut ui, 100, 30)?.contains("> dif"));
     keys::handle_key(esc(), &mut ui, &backend)?;
     assert!(ui.settle_deferred_receipt());
     assert!(drawn(&mut ui, 100, 30)?.contains("A sent request may have created the file"));

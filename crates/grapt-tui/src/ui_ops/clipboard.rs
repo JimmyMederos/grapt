@@ -29,7 +29,7 @@ pub fn poll(worker: &mut Worker, ui: &mut Ui, now: Duration) -> bool {
         Content::Image(image, draft) => match ui.images.add(image) {
             Ok(()) => {
                 if let Some(draft) = draft {
-                    ui.recall.replace_if_unchanged(&draft, "", &mut ui.composer);
+                    ui.replace_draft_if_unchanged(&draft, "");
                 }
                 state.notice("Image attached; Up at start selects it", now);
             }

@@ -1,35 +1,35 @@
-// Copyright 2025 OpenAI. Licensed under Apache-2.0.
-// at bb64b894fd67158be0f874872e6d7bfe717e7368. Modified for existing native
-// actions, truthful availability and explicit command staging.
-use crate::action_spec::{self as actions, Action};
-use crate::transcript::{markdown::literal, palette::Palette};
+//! Sheet 8 centered `Ctrl+P` Palette: grouped real Grapt commands, pink `>` search,
+//! bold query-match highlights, right-aligned real shortcuts, and full-width selection.
+use crate::{
+    action_spec::{self as actions, Action},
+    transcript::{markdown::literal, palette::Palette},
+};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use grapt_client::cells::{cells, cut};
 use ratatui::{
     layout::Rect,
-    text::Line,
+    style::{Modifier, Style},
+    text::{Line, Span},
     widgets::{Block, Borders, Clear, Paragraph},
     Frame,
 };
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Target {
     Action(Action),
     Command(String),
 }
+
+#[derive(Clone, Debug)]
 pub struct Entry {
-    title: String,
-    detail: String,
-    target: Target,
-    disabled: Option<&'static str>,
+    pub group: &'static str,
+    pub title: String,
+    pub detail: String,
+    pub shortcut: Option<String>,
+    pub target: Target,
+    pub disabled: Option<&'static str>,
 }
-#[derive(Default)]
-pub struct Picker {
-    query: String,
-    cursor: usize,
-    page: usize,
-    offset: usize,
-}
-/// What the palette lists, read from the session by its owner.
+
 pub struct Sources<'a, C> {
     pub bindings: &'a crate::keybindings::Bindings,
     pub pins: &'a crate::sessions::Pins,
@@ -37,6 +37,15 @@ pub struct Sources<'a, C> {
     pub commands: C,
     pub unavailable: &'a dyn Fn(Action) -> Option<&'static str>,
 }
+
+#[derive(Default)]
+pub struct Picker {
+    query: String,
+    cursor: usize,
+    offset: usize,
+    page: usize,
+}
+
 pub fn entries<'a>(
     sources: Sources<'a, impl Iterator<Item = (&'a str, &'a str)>>,
     query: &str,
@@ -55,13 +64,10 @@ pub fn entries<'a>(
                 && !matches!(s.action, Action::SessionSlot(slot) if pins.slot(slot).is_none())
         })
         .map(|s| Entry {
+            group: actions::group(s.action),
             title: s.title.into(),
-            detail: format!(
-                "{} · {} {}",
-                actions::group(s.action),
-                bindings.label(s.action),
-                actions::names(s)
-            ),
+            detail: actions::names(s),
+            shortcut: bindings.shortcut(s.action).map(|k| k.to_lowercase()),
             target: Target::Action(s.action),
             disabled: unavailable(s.action),
         })
@@ -76,8 +82,10 @@ pub fn entries<'a>(
             continue;
         }
         rows.push(Entry {
+            group: "Commands",
             title: format!("/{name}"),
             detail: description.into(),
+            shortcut: None,
             target: Target::Command(format!("/{name} ")),
             disabled: has_draft.then_some("Keep or clear the current draft first"),
         });
@@ -88,15 +96,24 @@ pub fn entries<'a>(
     let query = query.trim().to_lowercase();
     rows.into_iter()
         .filter(|row| {
-            let text = format!("{} {}", row.title, row.detail).to_lowercase();
+            let text = format!(
+                "{} {} {} {}",
+                row.group,
+                row.title,
+                row.detail,
+                row.shortcut.as_deref().unwrap_or("")
+            )
+            .to_lowercase();
             query.split_whitespace().all(|word| text.contains(word))
         })
         .collect()
 }
+
 impl Picker {
     pub fn query(&self) -> &str {
         &self.query
     }
+
     pub fn paste(&mut self, text: &str) {
         if self.query.len().saturating_add(text.len()) <= 256 {
             self.query.extend(text.chars().filter(|c| !c.is_control()));
@@ -104,6 +121,7 @@ impl Picker {
             self.offset = 0;
         }
     }
+
     pub fn key(&mut self, key: KeyEvent, rows: &[Entry]) -> Option<Target> {
         self.cursor = self.cursor.min(rows.len().saturating_sub(1));
         match key.code {
@@ -138,62 +156,181 @@ impl Picker {
         }
         None
     }
+
     pub fn draw(
         &mut self,
         frame: &mut Frame<'_>,
         area: Rect,
         rows: &[Entry],
-        bindings: &crate::keybindings::Bindings,
+        _bindings: &crate::keybindings::Bindings,
         p: Palette,
     ) {
         self.cursor = self.cursor.min(rows.len().saturating_sub(1));
         frame.render_widget(Clear, area);
-        let close_hint = bindings
-            .shortcut(Action::Palette)
-            .map_or_else(|| "Esc closes".into(), |key| format!("{key} / Esc closes"));
+        let panel_style = p.normal().bg(p.panel);
         let block = Block::default()
             .borders(Borders::ALL)
-            .title(format!(" Commands · {close_hint} "))
-            .style(p.normal().bg(p.panel));
+            .border_style(Style::default().fg(p.rule()).bg(p.panel))
+            .style(panel_style);
         let inner = block.inner(area);
         frame.render_widget(block, area);
-        self.page = usize::from(inner.height).saturating_sub(5).max(1);
+        if inner.width < 10 || inner.height < 4 {
+            return;
+        }
+        let w = usize::from(inner.width);
+        let header_lines = palette_header(&self.query, w, p);
+        let list_cap = usize::from(inner.height).saturating_sub(4).max(1);
+        self.page = list_cap;
         if self.cursor < self.offset {
             self.offset = self.cursor;
         }
         if self.cursor >= self.offset + self.page {
             self.offset = self.cursor.saturating_add(1).saturating_sub(self.page);
         }
-        let mut lines = vec![Line::from(format!("Search: {}", literal(&self.query)))];
-        for (i, row) in rows.iter().enumerate().skip(self.offset).take(self.page) {
-            let label = format!(
-                "{}{}  {}",
-                if i == self.cursor { "› " } else { "  " },
-                row.title,
-                row.detail
-            );
-            let style = p
-                .normal()
-                .fg(if i == self.cursor { p.accent } else { p.text });
-            lines.push(Line::from(literal(&label)).style(style));
+
+        let mut lines = header_lines;
+        let query_lower = self.query.trim().to_lowercase();
+        let mut last_group: Option<&str> = None;
+        for (i, row) in rows.iter().enumerate().skip(self.offset) {
+            if lines.len() >= usize::from(inner.height).saturating_sub(1) {
+                break;
+            }
+            if last_group != Some(row.group) {
+                last_group = Some(row.group);
+                lines.push(Line::from(vec![
+                    Span::styled(" ", panel_style),
+                    Span::styled(row.group, panel_style.fg(p.faint())),
+                ]));
+                if lines.len() >= usize::from(inner.height).saturating_sub(1) {
+                    break;
+                }
+            }
+            lines.push(palette_row(row, i == self.cursor, &query_lower, w, p));
         }
         if rows.is_empty() {
-            lines.push(Line::from("No matching commands"));
+            lines.push(Line::from(vec![Span::styled(
+                "  No matching commands",
+                panel_style.fg(p.muted),
+            )]));
         }
         if let Some(reason) = rows.get(self.cursor).and_then(|r| r.disabled) {
-            lines.push(Line::from(reason).style(p.normal().fg(p.muted)));
+            lines.push(Line::from(vec![Span::styled(
+                format!("  {}", cut(reason, w.saturating_sub(2))),
+                panel_style.fg(p.muted),
+            )]));
         }
-        lines.push(Line::from(
-            "↑/↓ choose · Enter selects · commands insert into an empty draft",
-        ));
-        lines.push(Line::from(format!(
-            "/commands reloads workspace commands · {} help",
-            bindings
-                .shortcut(Action::Help)
-                .unwrap_or_else(|| "/help".into())
-        )));
-        frame.render_widget(Paragraph::new(lines), inner);
+        frame.render_widget(Paragraph::new(lines).style(panel_style), inner);
     }
 }
+
+fn palette_header(query: &str, w: usize, p: Palette) -> Vec<Line<'static>> {
+    let panel = p.normal().bg(p.panel);
+    let right = "esc close ";
+    let pad = w.saturating_sub(1 + cells("Palette") + cells(right));
+    let title = Line::from(vec![
+        Span::styled(" ", panel),
+        Span::styled("Palette", panel.fg(p.text).add_modifier(Modifier::BOLD)),
+        Span::styled(" ".repeat(pad), panel),
+        Span::styled(right, panel.fg(p.faint())),
+    ]);
+    let q = literal(query);
+    let search = Line::from(vec![
+        Span::styled(" > ", panel.fg(p.accent).add_modifier(Modifier::BOLD)),
+        Span::styled(cut(&q, w.saturating_sub(5)), panel.fg(p.text)),
+        Span::styled("█", panel.fg(p.accent)),
+    ]);
+    vec![title, search]
+}
+
+fn palette_row(
+    row: &Entry,
+    selected: bool,
+    query_lower: &str,
+    w: usize,
+    p: Palette,
+) -> Line<'static> {
+    let bg = if selected {
+        p.normal().bg(p.selection())
+    } else {
+        p.normal().bg(p.panel)
+    };
+    let shortcut = row
+        .shortcut
+        .as_deref()
+        .map(|k| format!("{k} "))
+        .unwrap_or_default();
+    let sc_w = cells(&shortcut);
+    let mut spans = vec![if selected {
+        Span::styled(" › ", bg.fg(p.accent))
+    } else {
+        Span::styled("   ", bg)
+    }];
+    let mut used = 3usize;
+
+    let title_budget = w.saturating_sub(used + sc_w + 2).min(24);
+    let title_clean = cut(&literal(&row.title), title_budget);
+    let title_w = cells(&title_clean);
+    spans.extend(highlight_match(
+        &title_clean,
+        query_lower,
+        if row.disabled.is_some() {
+            bg.fg(p.faint())
+        } else if selected {
+            bg.fg(p.text).add_modifier(Modifier::BOLD)
+        } else {
+            bg.fg(p.muted)
+        },
+        bg.fg(p.text).add_modifier(Modifier::BOLD),
+    ));
+    used += title_w;
+
+    let detail_clean = literal(&row.detail);
+    let detail_budget = w.saturating_sub(used + sc_w + 3);
+    if !detail_clean.is_empty() && detail_budget >= 4 {
+        let gap = 24usize.saturating_sub(title_w).clamp(2, 6);
+        let gap = gap.min(w.saturating_sub(used + sc_w + 1));
+        spans.push(Span::styled(" ".repeat(gap), bg));
+        used += gap;
+        let det_fit = cut(&detail_clean, w.saturating_sub(used + sc_w + 1));
+        used += cells(&det_fit);
+        spans.push(Span::styled(det_fit, bg.fg(p.faint())));
+    }
+    let pad = w.saturating_sub(used + sc_w);
+    if pad > 0 {
+        spans.push(Span::styled(" ".repeat(pad), bg));
+    }
+    if !shortcut.is_empty() {
+        spans.push(Span::styled(shortcut, bg.fg(p.faint())));
+    }
+    Line::from(spans)
+}
+
+fn highlight_match(
+    text: &str,
+    query_lower: &str,
+    base: Style,
+    matched: Style,
+) -> Vec<Span<'static>> {
+    if query_lower.is_empty() {
+        return vec![Span::styled(text.to_owned(), base)];
+    }
+    let lower = text.to_lowercase();
+    if let Some(pos) = lower.find(query_lower) {
+        let end = pos + query_lower.len();
+        if text.is_char_boundary(pos) && text.is_char_boundary(end) {
+            let mut out = Vec::new();
+            if pos > 0 {
+                out.push(Span::styled(text[..pos].to_owned(), base));
+            }
+            out.push(Span::styled(text[pos..end].to_owned(), matched));
+            if end < text.len() {
+                out.push(Span::styled(text[end..].to_owned(), base));
+            }
+            return out;
+        }
+    }
+    vec![Span::styled(text.to_owned(), base)]
+}
+
 #[cfg(test)]
 mod tests;

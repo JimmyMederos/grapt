@@ -9,7 +9,13 @@ pub fn key(key: KeyEvent, ui: &mut Ui) -> bool {
         if !ui.running() {
             return false;
         }
-        let text = ui::draft(ui);
+        let text = match ui.outgoing_draft() {
+            Ok(text) => text,
+            Err(error) => {
+                ui.status = error.into();
+                return true;
+            }
+        };
         if !ui.prompt_ready || ui.pending.is_some() || ui.views.loading() {
             ui.status = "Wait for the current submission; draft kept".into();
         } else if text.trim_start().starts_with('/') {
@@ -22,7 +28,7 @@ pub fn key(key: KeyEvent, ui: &mut Ui) -> bool {
                 Ok(prompt) => match ui.followups.enqueue(text.clone(), prompt.files) {
                     Ok(()) => {
                         ui.images.settle_local(Settlement::Accepted);
-                        ui.recall.replace_if_unchanged(&text, "", &mut ui.composer);
+                        ui.replace_draft_if_unchanged(&text, "");
                         ui.status = "Follow-up queued; current work continues".into();
                     }
                     Err(error) => {

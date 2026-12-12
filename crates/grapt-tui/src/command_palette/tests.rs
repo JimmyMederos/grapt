@@ -35,7 +35,7 @@ fn palette_and_help_use_real_keys_without_submitting_or_replacing_a_draft(
         &mut ui,
         &backend,
     )?;
-    assert!(matches!(ui.modal, Some(ActiveModal::Command { .. })));
+    assert!(matches!(ui.modal, Some(ActiveModal::Shortcuts(_))));
     assert!(
         commands.try_recv().is_err(),
         "UI help does not submit model work"

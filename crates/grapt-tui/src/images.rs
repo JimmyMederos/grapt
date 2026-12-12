@@ -30,7 +30,7 @@ pub fn prepared(
     name: String,
     image: grapt_image::PreparedImage,
 ) -> Result<Attachment, AttachmentError> {
-    let label = format!("{} · {}×{}", name, image.width, image.height);
+    let label = format!("{} {}×{}", name, image.width, image.height);
     let file = serde_json::from_value(serde_json::json!({"uri":image.data_url(),"name":name}))
         .map_err(AttachmentError::Encode)?;
     Ok(Attachment { file, label })
@@ -256,6 +256,10 @@ impl Images {
         area: Rect,
         palette: crate::transcript::palette::Palette,
     ) {
+        use ratatui::{
+            style::Modifier,
+            text::{Line, Span},
+        };
         self.area = Rect {
             height: area.height.min(self.items.len() as u16),
             ..area
@@ -266,22 +270,37 @@ impl Images {
             .take(usize::from(self.area.height))
             .enumerate()
         {
-            let label = crate::transcript::markdown::literal(&image.label).replace('\n', " ");
-            let line = format!("[Image {}] {}", index + 1, label);
-            let line = grapt_client::cells::cut(&line, usize::from(area.width.saturating_sub(3)));
-            let style = palette.normal().fg(if self.focus == Some(index) {
-                palette.accent
+            let focused = self.focus == Some(index);
+            let chip_bg = if focused {
+                palette.selection()
             } else {
-                palette.muted
-            });
+                palette.code_tint()
+            };
+            let label = crate::transcript::markdown::literal(&image.label).replace('\n', " ");
+            let max_label = usize::from(area.width.saturating_sub(8));
+            let label_fit = grapt_client::cells::cut(&label, max_label);
+            let text_style = if focused {
+                palette
+                    .normal()
+                    .bg(chip_bg)
+                    .fg(palette.text)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                palette.normal().bg(chip_bg).fg(palette.text)
+            };
+            let line = Line::from(vec![
+                Span::styled(" ▣ ", palette.normal().bg(chip_bg).fg(palette.faint())),
+                Span::styled(label_fit, text_style),
+                Span::styled(" ", palette.normal().bg(chip_bg)),
+            ]);
             let rect = Rect {
                 y: area.y + index as u16,
                 height: 1,
                 ..area
             };
-            frame.render_widget(Paragraph::new(line).style(style), rect);
+            frame.render_widget(Paragraph::new(line).style(palette.normal()), rect);
             frame.render_widget(
-                Paragraph::new("×").style(style),
+                Paragraph::new("×").style(palette.normal().fg(palette.muted)),
                 Rect {
                     x: area.right().saturating_sub(2),
                     width: 2.min(area.width),

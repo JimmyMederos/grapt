@@ -357,7 +357,7 @@ fn the_modal_painted_is_the_one_keys_reach_and_closing_it_leaves_no_ghost(
     assert!(matches!(ui.modal, Some(crate::ui::ActiveModal::Palette(_))));
     let painted = paint(&mut ui)?;
     assert!(
-        painted.contains("Search:") && !painted.contains("GRANTS"),
+        painted.contains("Palette") && !painted.contains("GRANTS"),
         "the replacement did not take the screen"
     );
     crate::keys::handle_key(esc, &mut ui, &backend)?;

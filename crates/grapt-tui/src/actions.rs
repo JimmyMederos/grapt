@@ -101,14 +101,7 @@ pub fn run(action: Action, ui: &mut Ui, backend: &Backend) -> Result<bool, SendE
             dismiss_views(ui);
             ui.forms.focused = focused;
         }
-        Action::Help => {
-            ui.modal = Some(ui::ActiveModal::Command {
-                pane: crate::command_pane::Pane::new(crate::backend::commands::help_lines_for(
-                    &ui.bindings,
-                )),
-                mcp: None,
-            })
-        }
+        Action::Help => ui.modal = Some(ui::ActiveModal::Shortcuts(crate::shortcuts::Pane)),
         Action::Editor => ui.editor_requested = true,
         Action::Vim => toggle_vim(ui),
         Action::Quit => return Ok(true),
