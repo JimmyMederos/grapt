@@ -334,7 +334,7 @@ impl EventRows {
                         .fg(self.palette.text)
                         .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
                     HeadingLevel::H2 => style.fg(self.palette.text).add_modifier(Modifier::BOLD),
-                    _ => style.fg(self.palette.muted).add_modifier(Modifier::BOLD),
+                    _ => style.fg(self.palette.slate()).add_modifier(Modifier::BOLD),
                 };
                 self.styles.push(heading_style);
             }

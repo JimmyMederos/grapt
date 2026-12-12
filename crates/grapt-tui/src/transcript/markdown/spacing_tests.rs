@@ -113,3 +113,26 @@ fn formatted_markdown_uses_no_pink_and_renders_tables_callouts_lists_and_paths()
         );
     }
 }
+
+#[test]
+fn minor_headings_are_bold_slate_and_major_headings_stay_text() {
+    use ratatui::style::Modifier;
+    for light in [false, true] {
+        let p = Palette::new(light);
+        let rows = Markdown::new().render("# One\n\n## Two\n\n### Three\n\n###### Six", 40, p);
+        let style = |text: &str| {
+            rows.iter()
+                .flat_map(|row| row.spans.iter())
+                .find(|span| span.content.contains(text))
+                .map(|span| span.style)
+        };
+        for minor in ["Three", "Six"] {
+            let style = style(minor);
+            assert_eq!(style.and_then(|s| s.fg), Some(p.slate()), "{minor}");
+            assert!(style.is_some_and(|s| s.add_modifier.contains(Modifier::BOLD)));
+        }
+        assert_eq!(style("One").and_then(|s| s.fg), Some(p.text));
+        assert!(style("One").is_some_and(|s| s.add_modifier.contains(Modifier::UNDERLINED)));
+        assert_eq!(style("Two").and_then(|s| s.fg), Some(p.text));
+    }
+}

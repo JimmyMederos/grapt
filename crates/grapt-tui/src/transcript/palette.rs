@@ -60,12 +60,24 @@ impl Palette {
         self.faint()
     }
 
-    /// Light pink for mode chip, second working chevron, and `@mention` text.
+    /// Light pink for the mode chip and the second working chevron.
     pub fn accent_light(self) -> Color {
         if self.light {
             Color::Rgb(0xC2, 0x12, 0x6E)
         } else {
             Color::Rgb(0xFF, 0x8A, 0xCB)
+        }
+    }
+
+    /// Lilac for names and things the user is adding: project and lead names,
+    /// helper names, `@mentions`, prompt chips, and minor headings. It stands
+    /// apart from muted secondary text without competing with pink, which
+    /// stays reserved for what waits on the user.
+    pub fn slate(self) -> Color {
+        if self.light {
+            Color::Rgb(0x7A, 0x5A, 0x8A)
+        } else {
+            Color::Rgb(0xB9, 0xA1, 0xCF)
         }
     }
 

@@ -280,3 +280,93 @@ fn alt_arrows_switch_siblings_and_x_in_popup_stops_running_helper(
     assert!(received.try_recv().is_err());
     Ok(())
 }
+
+/// The foreground and boldness of `needle`'s first cell on the first of
+/// `rows` that shows it.
+fn cell_style(
+    terminal: &Terminal<TestBackend>,
+    needle: &str,
+    rows: std::ops::Range<u16>,
+) -> Option<(ratatui::style::Color, bool)> {
+    let buf = terminal.backend().buffer();
+    rows.into_iter().find_map(|y| {
+        let row: Vec<&str> = (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect();
+        let text: String = row.concat();
+        let byte = text.find(needle)?;
+        let mut width = 0;
+        let x = row.iter().position(|cell| {
+            width += cell.len();
+            width > byte
+        })?;
+        let cell = &buf[(x as u16, y)];
+        Some((
+            cell.fg,
+            cell.modifier.contains(ratatui::style::Modifier::BOLD),
+        ))
+    })
+}
+
+#[test]
+fn slate_marks_names_and_mentions_while_the_viewed_agent_stays_bold_text(
+) -> Result<(), Box<dyn std::error::Error>> {
+    for light in [false, true] {
+        let mut ui = crate::ui::Ui::new(light);
+        let p = ui.palette;
+        ui.directory = Some("/code/stateengine".into());
+        ui.agents = agents(2, "running")?;
+        for agent in &mut ui.agents {
+            agent.current = agent.row.id == session_id("ses_c0")?;
+        }
+        ui.switcher.observe(&ui.agents, tokio::time::Instant::now());
+        ui.composer.insert_str("read @src now");
+        let mut terminal = Terminal::new(TestBackend::new(100, 24))?;
+        terminal.draw(|frame| ui.draw(frame))?;
+        let bold_text = Some((p.text, true));
+        let slate = Some((p.slate(), false));
+
+        // Footer: project and lead are slate; the viewed helper is bold text.
+        let footer = ui.composer_area.bottom()..24;
+        assert_eq!(
+            cell_style(&terminal, "stateengine · ", footer.clone()),
+            slate
+        );
+        assert_eq!(cell_style(&terminal, "Prime › ", footer.clone()), slate);
+        assert_eq!(cell_style(&terminal, "helper0", footer.clone()), bold_text);
+
+        // Strip: the viewed helper is bold text; every other name is slate.
+        let strip = ui.switcher.all_agents_hit.y..ui.switcher.all_agents_hit.y + 1;
+        assert_eq!(
+            cell_style(&terminal, "› helper0", strip.clone()).map(|s| s.0),
+            Some(p.accent)
+        );
+        assert_eq!(cell_style(&terminal, "helper0", strip.clone()), bold_text);
+        assert_eq!(cell_style(&terminal, "helper1", strip.clone()), slate);
+
+        // Composer: a typed `@query` is slate.
+        assert_eq!(
+            cell_style(
+                &terminal,
+                "@src",
+                ui.composer_area.y..ui.composer_area.bottom()
+            ),
+            slate
+        );
+
+        // Pop-up: the selected lead row keeps its marker and turns bold slate;
+        // the viewed helper stays bold text and other helpers are slate.
+        ui.switcher.focus = Some(0);
+        terminal.draw(|frame| ui.draw(frame))?;
+        let top = ui.switcher.area.y..ui.switcher.area.bottom();
+        assert_eq!(
+            cell_style(&terminal, "› ", top.clone()).map(|s| s.0),
+            Some(p.accent)
+        );
+        assert_eq!(
+            cell_style(&terminal, "Prime", top.clone()),
+            Some((p.slate(), true))
+        );
+        assert_eq!(cell_style(&terminal, "helper0", top.clone()), bold_text);
+        assert_eq!(cell_style(&terminal, "helper1", top.clone()), slate);
+    }
+    Ok(())
+}

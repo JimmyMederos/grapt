@@ -1074,6 +1074,7 @@ impl Ui {
                 has_folded_paste: self.pastes.has_chips(&draft(self)),
                 running: self.running(),
                 bypass: self.bypass_permissions,
+                mentions: self.mentions.inserted(),
             },
             &mut self.images,
         );

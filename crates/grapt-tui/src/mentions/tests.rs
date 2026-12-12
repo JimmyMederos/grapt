@@ -18,7 +18,7 @@ fn cursor_local_unicode_completion_preserves_other_mentions_and_undo() -> crate:
     text.move_cursor(CursorMove::Jump(1, 9));
     let token = Token::at(&text).ok_or("missing token")?;
     assert_eq!(token.query, "src");
-    token.insert(&mut text, "src/a b中.rs")?;
+    assert_eq!(token.insert(&mut text, "src/a b中.rs")?, "\"src/a b中.rs\"");
     assert_eq!(
         text.lines(),
         ["界 @old", "read \"src/a b中.rs\"  then @other"]
@@ -215,6 +215,8 @@ fn workspace_search_worker_returns_an_ignored_filtered_path_that_tab_inserts(
     assert!(picker.key(key(KeyCode::Tab), &mut text)?);
     assert_eq!(text.lines(), [expected]);
     assert!(!picker.visible());
+    // The composer marks the reference it inserted.
+    assert_eq!(picker.inserted(), ["src/main.rs"]);
     drop(picker);
     Ok(())
 }

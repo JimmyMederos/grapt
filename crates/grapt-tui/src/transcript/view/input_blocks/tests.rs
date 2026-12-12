@@ -96,3 +96,22 @@ fn ordinary_notices_are_literal_and_bounded_at_tiny_widths() {
         assert!(rows.iter().all(|line| line.width() <= usize::from(width)));
     }
 }
+
+#[test]
+fn sent_image_chips_are_slate_on_the_code_tint() {
+    for light in [false, true] {
+        let p = Palette::new(light);
+        let rows = rows(SliceKind::User, "look\n[Image: shot.png]", 40, p);
+        let chip = rows
+            .iter()
+            .find(|row| row.to_string().contains("▣ shot.png"))
+            .map(|row| row.spans.clone())
+            .unwrap_or_default();
+        let icon = chip.iter().find(|span| span.content.contains('▣'));
+        let label = chip.iter().find(|span| span.content == "shot.png");
+        for span in [icon, label] {
+            assert_eq!(span.map(|span| span.style.fg), Some(Some(p.slate())));
+            assert_eq!(span.map(|span| span.style.bg), Some(Some(p.code_tint())));
+        }
+    }
+}

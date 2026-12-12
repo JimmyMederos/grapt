@@ -489,7 +489,7 @@ impl Switcher {
                     p.normal().fg(p.text).add_modifier(Modifier::BOLD),
                 ));
             } else {
-                spans.push(Span::styled(name, p.normal().fg(p.muted)));
+                spans.push(Span::styled(name, p.normal().fg(p.slate())));
                 spans.push(Span::styled(
                     format!(" {glyph}"),
                     p.normal().fg(glyph_color),
@@ -679,10 +679,14 @@ impl Switcher {
 
         let name_fit = cut(name, name_col);
         let name_pad = name_col.saturating_sub(cells(&name_fit)) + 2;
-        let name_style = if selected || is_lead {
+        // The viewed agent is bold text; every other name is slate, bold
+        // while its row is selected.
+        let name_style = if agent.current {
             bg.fg(p.text).add_modifier(Modifier::BOLD)
+        } else if selected {
+            bg.fg(p.slate()).add_modifier(Modifier::BOLD)
         } else {
-            bg.fg(p.text)
+            bg.fg(p.slate())
         };
         spans.push(Span::styled(name_fit, name_style));
         spans.push(Span::styled(" ".repeat(name_pad), bg));

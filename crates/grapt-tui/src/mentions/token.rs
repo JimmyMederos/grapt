@@ -53,7 +53,12 @@ impl Token {
         })
     }
 
-    pub fn insert(&self, editor: &mut TextArea<'static>, path: &str) -> Result<(), InsertError> {
+    /// Replace the query with `path`, quoted when needed; returns the text inserted.
+    pub fn insert(
+        &self,
+        editor: &mut TextArea<'static>,
+        path: &str,
+    ) -> Result<String, InsertError> {
         if Self::at(editor).as_ref() != Some(self) {
             return Err(InsertError::QueryChanged);
         }
@@ -87,6 +92,6 @@ impl Token {
             area.move_cursor(CursorMove::Jump(self.row as u16, end as u16));
             area.insert_str(format!("{quoted} "));
         });
-        Ok(())
+        Ok(quoted)
     }
 }
