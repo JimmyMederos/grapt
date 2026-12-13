@@ -7,7 +7,7 @@ use std::fs::{self, File, OpenOptions};
 use std::hash::{Hash, Hasher};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -78,6 +78,66 @@ fn paths(root: &Path, target: &Path) -> (PathBuf, PathBuf) {
         root.join(format!("{name}.state")),
         root.join(format!("{name}.lease")),
     )
+}
+
+/// The name a protected path is mounted and recorded at: each symlinked
+/// component replaced by the directory it names, missing names kept as
+/// given. `on_link` sees each link before it is followed and may refuse it.
+pub(super) fn resolved(
+    path: &Path,
+    mut on_link: impl FnMut(&Path) -> Result<(), SandboxError>,
+) -> Result<PathBuf, SandboxError> {
+    if path.components().count() >= 128 {
+        return Err(SandboxError::Preparation(
+            "sandbox protected target exceeds 128 ancestors".into(),
+        ));
+    }
+    let mut result = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::RootDir => result.push("/"),
+            Component::Normal(name) => {
+                result.push(name);
+                match fs::symlink_metadata(&result) {
+                    Ok(metadata) if metadata.is_symlink() => {
+                        on_link(&result)?;
+                        result = fs::canonicalize(&result).map_err(|e| {
+                            SandboxError::Preparation(format!(
+                                "sandbox root {} is unavailable: {e}",
+                                result.display()
+                            ))
+                        })?;
+                    }
+                    Ok(_) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        return Err(SandboxError::Preparation(format!(
+                            "sandbox protected path unavailable: {error}"
+                        )))
+                    }
+                }
+            }
+            Component::CurDir => {}
+            Component::ParentDir if result != Path::new("/") => {
+                result.pop();
+            }
+            _ => {
+                return Err(SandboxError::Preparation(
+                    "sandbox path escapes its filesystem root".into(),
+                ))
+            }
+        }
+    }
+    Ok(result)
+}
+
+/// `target` under its resolved parent: the name setup recorded, without
+/// following a link at the name itself, which is never a placeholder.
+fn recorded_name(target: &Path) -> Result<PathBuf, SandboxError> {
+    match (target.parent(), target.file_name()) {
+        (Some(parent), Some(name)) => Ok(resolved(parent, |_| Ok(()))?.join(name)),
+        _ => resolved(target, |_| Ok(())),
+    }
 }
 
 fn open(path: &Path, create: bool) -> Result<File, std::io::Error> {
@@ -263,38 +323,6 @@ fn lock_shared(file: &File, deadline: Instant) -> Result<(), SandboxError> {
     }
 }
 
-/// Cleanup yields to a setup or another closer, which own the next step, but
-/// waits out a classifier's brief shared hold instead of stranding the target.
-fn lock_for_cleanup(file: &File) -> Result<(), SandboxError> {
-    let deadline = Instant::now() + SETUP_BOUND;
-    loop {
-        if try_exclusive(file)? {
-            return Ok(());
-        }
-        match file.try_lock_shared() {
-            Ok(()) => file.unlock().map_err(|error| {
-                SandboxError::Preparation(format!("sandbox target lock unavailable: {error}"))
-            })?,
-            Err(std::fs::TryLockError::WouldBlock) => {
-                return Err(SandboxError::Preparation(
-                    "sandbox target setup is busy".into(),
-                ))
-            }
-            Err(std::fs::TryLockError::Error(error)) => {
-                return Err(SandboxError::Preparation(format!(
-                    "sandbox target lock unavailable: {error}"
-                )))
-            }
-        }
-        if Instant::now() >= deadline {
-            return Err(SandboxError::Preparation(
-                "sandbox target setup is busy".into(),
-            ));
-        }
-        std::thread::sleep(LOCK_RETRY);
-    }
-}
-
 /// Classify `target` against this adapter's registry. Setup creates the
 /// state record before the directory and cleanup removes the directory
 /// before the record, both under the record's exclusive lock; a shared lock
@@ -306,6 +334,8 @@ pub(super) fn entry(target: &Path) -> Result<TargetEntry, SandboxError> {
     if let Some(entry) = without_registry(target)? {
         return Ok(entry);
     }
+    // Setup records the name beneath symlinked ancestors resolved.
+    let target = &recorded_name(target)?;
     let root = registry()?;
     let (state, _) = paths(&root, target);
     let deadline = Instant::now() + SETUP_BOUND;
@@ -511,7 +541,11 @@ impl Target {
         self.file
             .unlock()
             .map_err(|e| SandboxError::Preparation(e.to_string()))?;
-        lock_for_cleanup(&guard)?;
+        // Wait out a setup, a classifier or another closer instead of
+        // stranding the target: whoever holds the record never waits on a
+        // lease, and our lease is already released, so this cannot deadlock.
+        // A closer that met our lease gave up; the last closer must not.
+        lock_record(&guard, Some(Instant::now() + SETUP_BOUND))?;
         if !current(&guard, &self.state) {
             return Ok(());
         }
@@ -638,6 +672,10 @@ impl Drop for Target {
 pub(super) fn cleanup(paths: &[PathBuf]) -> Result<(), SandboxError> {
     let root = registry()?;
     for path in paths {
+        // Setup acquired each target at its resolved name. A link that no
+        // longer resolves reaches nothing setup made, so its literal
+        // ancestors are all that remain to sweep.
+        let path = resolved(path, |_| Ok(())).unwrap_or_else(|_| path.clone());
         for (depth, ancestor) in path.ancestors().enumerate() {
             if depth >= 128 {
                 return Err(SandboxError::Preparation(
@@ -839,6 +877,71 @@ mod tests {
         fs::remove_file(&target)?;
         fs::remove_dir(root.join("empty"))?;
         drop(lease);
+        fs::remove_dir_all(&root)?;
+        Ok(())
+    }
+
+    /// Setup records a placeholder at its resolved name. Classification and
+    /// the owner's sweep reached through a symlinked ancestor (a linked
+    /// workspace or home) must find the same record.
+    #[test]
+    fn a_placeholder_under_a_symlinked_ancestor_is_classified_and_swept(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = scratch("linked-ancestor")?;
+        let registry = registry()?;
+        let real = root.join("real");
+        fs::create_dir(&real)?;
+        let linked = root.join("linked");
+        std::os::unix::fs::symlink(&real, &linked)?;
+        for placeholder in [Placeholder::Directory, Placeholder::File(b"")] {
+            let target = Target::acquire(&registry, &real.join(".netrc"), Some(placeholder))?
+                .ok_or("placeholder lease")?;
+            if matches!(placeholder, Placeholder::Directory) {
+                assert_eq!(
+                    entry(&linked.join(".netrc"))?,
+                    TargetEntry::Placeholder,
+                    "a placeholder seen through a linked ancestor became a real entry"
+                );
+            }
+            // A killed helper never ran its destructor: its lease is free
+            // but the placeholder and record remain.
+            target.file.unlock()?;
+            std::mem::forget(target);
+            cleanup(&[linked.join(".netrc")])?;
+            assert!(
+                !real.join(".netrc").try_exists()?,
+                "the sweep through a linked ancestor stranded the placeholder"
+            );
+        }
+        fs::remove_dir_all(&root)?;
+        Ok(())
+    }
+
+    /// A closer that met another lease gives up while still holding the
+    /// record. The last closer must wait for that record, not fail and
+    /// strand the placeholder.
+    #[test]
+    fn the_last_closer_waits_out_a_departing_closer() -> Result<(), Box<dyn std::error::Error>> {
+        let root = scratch("closer-contention")?;
+        let registry = registry()?;
+        let target = root.join("grapt.jsonc");
+        let lease = Target::acquire(&registry, &target, Some(Placeholder::Directory))?
+            .ok_or("placeholder lease")?;
+        let (state, _) = paths(&registry, &target);
+        let departing = lock_current_state(&state, false, Some(Instant::now() + SETUP_BOUND))?
+            .ok_or("state lock")?;
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            drop(departing);
+        });
+        drop(lease);
+        release
+            .join()
+            .map_err(|_| SandboxError::Preparation("releaser panicked".into()))?;
+        assert!(
+            !target.try_exists()?,
+            "the last closer stranded its placeholder behind a departing closer"
+        );
         fs::remove_dir_all(&root)?;
         Ok(())
     }

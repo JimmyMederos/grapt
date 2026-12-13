@@ -100,6 +100,35 @@ fn unresolved_or_unreadable_git_pointers_refuse_required_protection(
         read().is_err(),
         "unreadable common-directory pointer was treated as absent"
     );
+    // A repository FIFO must refuse promptly, not wait for a writer.
+    #[cfg(unix)]
+    {
+        std::fs::remove_dir(workspace.join(".git/commondir"))?;
+        nix::unistd::mkfifo(
+            &workspace.join(".git/commondir"),
+            nix::sys::stat::Mode::S_IRWXU,
+        )?;
+        let (sent, planned) = std::sync::mpsc::channel();
+        let (workspace, root) = (workspace.clone(), root.clone());
+        // Owned, so a hung planner cannot hold this test open past its verdict.
+        std::thread::spawn(move || {
+            let planned = CatalogSources::read(&workspace, CatalogEnvironment::isolated(&root))
+                .map_err(|error| error.to_string())
+                .and_then(|sources| {
+                    Plan::read(&workspace, &sources)
+                        .map(|_| ())
+                        .map_err(|e| e.to_string())
+                });
+            sent.send(planned)
+        });
+        let outcome = planned
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .map_err(|_| "a common-directory FIFO hung the sandbox planner")?;
+        let error = outcome
+            .err()
+            .ok_or("a common-directory FIFO was accepted")?;
+        assert!(error.contains("not a regular file"), "{error}");
+    }
     std::fs::remove_dir_all(root)?;
     Ok(())
 }

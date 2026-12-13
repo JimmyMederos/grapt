@@ -9,7 +9,7 @@ use std::ffi::OsString;
 use std::fs::{self, File};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 const PRIVATE_TMP_BYTES: &str = "536870912"; // 512 MiB
 
@@ -33,48 +33,15 @@ pub(super) struct Mounts {
 }
 
 fn resolved_carveout(path: &Path, writable: &[PathBuf]) -> Result<PathBuf, SandboxError> {
-    if path.components().count() >= 128 {
-        return Err(SandboxError::Preparation(
-            "sandbox protected target exceeds 128 ancestors".into(),
-        ));
-    }
-    let mut result = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::RootDir => result.push("/"),
-            Component::Normal(name) => {
-                result.push(name);
-                match fs::symlink_metadata(&result) {
-                    Ok(metadata) if metadata.is_symlink() => {
-                        if writable.iter().any(|root| result.starts_with(root)) {
-                            return Err(SandboxError::Preparation(format!(
-                                "sandbox protected path crosses a writable symlink: {}; replace it with the file or directory it names",
-                                result.display()
-                            )));
-                        }
-                        result = canonical(&result)?;
-                    }
-                    Ok(_) => {}
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(error) => {
-                        return Err(SandboxError::Preparation(format!(
-                            "sandbox protected path unavailable: {error}"
-                        )))
-                    }
-                }
-            }
-            Component::CurDir => {}
-            Component::ParentDir if result != Path::new("/") => {
-                result.pop();
-            }
-            _ => {
-                return Err(SandboxError::Preparation(
-                    "sandbox path escapes its filesystem root".into(),
-                ))
-            }
+    targets::resolved(path, |link| {
+        if writable.iter().any(|root| link.starts_with(root)) {
+            return Err(SandboxError::Preparation(format!(
+                "sandbox protected path crosses a writable symlink: {}; replace it with the file or directory it names",
+                link.display()
+            )));
         }
-    }
-    Ok(result)
+        Ok(())
+    })
 }
 
 fn canonical(path: &Path) -> Result<PathBuf, SandboxError> {

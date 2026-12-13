@@ -441,6 +441,7 @@ fn user_agent_directory_links_load_and_project_links_refuse() -> TestResult {
     for relative in [
         "project/.claude",
         "project/.claude/agents",
+        "project/.grapt",
         "project/.grapt/agents",
         "project/.grapt/agents/nested",
     ] {

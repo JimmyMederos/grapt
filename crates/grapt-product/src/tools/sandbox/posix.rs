@@ -471,9 +471,15 @@ pub(in crate::tools) fn failed_cleanup(reason: &str, cleanup: &str) -> String {
     receipt.to_string()
 }
 
+/// Every path a contained command may hold a placeholder under: protected
+/// slots and denied credential stores alike.
+fn placeholder_paths(plan: &Plan) -> Vec<PathBuf> {
+    plan.protected.iter().chain(&plan.denied).cloned().collect()
+}
+
 pub(in crate::tools) async fn settle(plan: &Plan) -> Result<(), SandboxSettleError> {
     let deadline = tokio::time::Instant::now() + crate::tools::terminal::STOP_SETTLE_BOUND;
-    let paths = std::sync::Arc::new(plan.protected.clone());
+    let paths = std::sync::Arc::new(placeholder_paths(plan));
     loop {
         let protected = std::sync::Arc::clone(&paths);
         let mut task = tokio::task::spawn_blocking(move || {
@@ -519,6 +525,30 @@ pub(in crate::tools) fn command_line(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A killed helper strands denied credential-file placeholders as well
+    /// as protected ones; settling must sweep every one of them.
+    #[test]
+    fn settle_sweeps_denied_credential_placeholders() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::catalog_config::{CatalogEnvironment, CatalogSources};
+        let root = std::env::temp_dir().join(format!("grapt-settle-denied-{}", std::process::id()));
+        let workspace = root.join("workspace");
+        std::fs::create_dir_all(&workspace)?;
+        std::fs::create_dir_all(root.join("home"))?;
+        std::fs::create_dir_all(root.join("config"))?;
+        let sources = CatalogSources::read(&workspace, CatalogEnvironment::isolated(&root))?;
+        let plan = Plan::read(&workspace, &sources)?.ok_or("isolation should default on")?;
+        let swept = placeholder_paths(&plan);
+        assert!(!plan.credential_files.is_empty());
+        for (file, _) in &plan.credential_files {
+            assert!(swept.contains(file), "{} is never swept", file.display());
+        }
+        for path in plan.protected.iter().chain(&plan.denied) {
+            assert!(swept.contains(path), "{} is never swept", path.display());
+        }
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
     #[tokio::test]
     async fn unrelated_unix_peer_receives_no_policy_or_environment() -> Result<(), String> {
         let root = std::fs::canonicalize(std::env::temp_dir()).map_err(|e| e.to_string())?;
