@@ -33,3 +33,33 @@ fn a_bodyless_reply_ignores_the_framing_it_describes() -> Result<(), TransportEr
     assert_eq!(replied(NOT_MODIFIED)?, (304, Vec::new()));
     Ok(())
 }
+
+#[test]
+fn endless_interim_heads_are_refused_at_their_bound() {
+    let interim = b"HTTP/1.1 102 Processing\r\n\r\n";
+    let mut raw = interim.repeat(MAX_INTERIM_HEADS);
+    raw.extend_from_slice(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+    assert_eq!(replied(&raw).ok(), Some((200, b"ok".to_vec())));
+    // One interim head per delivery: the count holds across reads.
+    let mut reader = ReplyReader::new();
+    let refused = (0..=MAX_INTERIM_HEADS).find_map(|_| reader.push(interim).err());
+    assert_eq!(
+        refused,
+        Some(HttpError::TooManyInterimHeads.into_transport())
+    );
+}
+
+#[test]
+fn an_empty_transfer_encoding_cannot_hand_framing_to_content_length() {
+    for head in [
+        &b"HTTP/1.1 200 OK\r\nTransfer-Encoding:\r\nContent-Length: 2\r\n\r\nok"[..],
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: ,\r\nContent-Length: 2\r\n\r\nok",
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: \t\r\n\r\nok",
+    ] {
+        let shown = String::from_utf8_lossy(head);
+        assert!(
+            received(head).is_err() && replied(head).is_err(),
+            "{shown:?}"
+        );
+    }
+}

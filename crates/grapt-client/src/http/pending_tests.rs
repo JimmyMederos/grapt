@@ -65,11 +65,24 @@ fn over_tcp(
 }
 
 fn acquire(response: &'static [u8], bound: usize) -> Result<WireResponse, TransportError> {
+    acquire_as(response, bound, Method::Get)
+}
+
+fn acquire_as(
+    response: &'static [u8],
+    bound: usize,
+    method: Method,
+) -> Result<WireResponse, TransportError> {
     over_tcp(response, |address| {
         let stream = TcpStream::connect_timeout(&address, Duration::from_secs(1))
             .map_err(|e| TransportError::from_io("fixture connect", e))?;
-        let mut request =
-            PendingHttp::new(stream, b"GET / HTTP/1.1\r\n\r\n".to_vec(), bound, false)?;
+        let mut request = PendingHttp::new(
+            stream,
+            b"GET / HTTP/1.1\r\n\r\n".to_vec(),
+            bound,
+            false,
+            method,
+        )?;
         for _ in 0..200 {
             if let Some(response) = request.poll()? {
                 return Ok(response);
@@ -219,6 +232,7 @@ fn pending_request_deadline_and_debug_are_bounded_and_redacted() -> Result<(), S
         b"Authorization: Basic FIXTURE_SECRET\r\n\r\n".to_vec(),
         8,
         false,
+        Method::Get,
     )
     .map_err(|e| e.to_string())?;
     assert!(!format!("{request:?}").contains("FIXTURE_SECRET"));
@@ -234,4 +248,40 @@ fn interim_and_bodyless_heads_settle_as_their_final_reply() -> Result<(), Transp
     let unmodified = acquire(crate::http::head_tests::NOT_MODIFIED, 16)?;
     assert_eq!((unmodified.status, unmodified.body.len()), (304, 0));
     Ok(())
+}
+
+/// After sending, only a read may report a broken reply as transient; a
+/// mutation may have acted and keeps its after-send failure. A refusal whose
+/// head arrived is that status, whatever its body.
+#[test]
+fn a_broken_reply_after_sending_is_transient_only_for_a_read() {
+    const BROKEN: &[u8] = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n";
+    const REFUSED: &[u8] = b"HTTP/1.1 503 Unavailable\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n";
+    const EMPTY_CODING: &[u8] =
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding:\r\nContent-Length: 2\r\n\r\nok";
+    let interim = b"HTTP/1.1 102 Processing\r\n\r\n"
+        .repeat(MAX_INTERIM_HEADS + 1)
+        .leak();
+    for (reply, method, transient) in [
+        (BROKEN, Method::Post, false),
+        (BROKEN, Method::Get, true),
+        (EMPTY_CODING, Method::Post, false),
+        (&*interim, Method::Post, false),
+    ] {
+        let error = acquire_as(reply, 64, method).err();
+        assert!(
+            error.as_ref().is_some_and(
+                |error| error.is_transient() == transient && error.is_after_send() != transient
+            ),
+            "{method:?}: {error:?}"
+        );
+    }
+    for method in [Method::Get, Method::Post] {
+        let error = acquire_as(REFUSED, 64, method).err();
+        assert_eq!(
+            error,
+            Some(TransportError::Status { status: 503 }),
+            "{method:?}"
+        );
+    }
 }

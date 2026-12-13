@@ -195,6 +195,12 @@ impl HttpConnection {
         if let Some(frame) = self.buffered_frame()? {
             return Ok(StreamRead::Ready(frame));
         }
+        if self.stream.is_some() && self.stream_reply.ended() {
+            // The body's own framing ended it (`0\r\n\r\n`, or a declared
+            // length): nothing more belongs to this stream, whether or not
+            // the server ever closes the socket.
+            return self.closed().map(StreamRead::Ready);
+        }
         let Some(stream) = self.stream.as_mut() else {
             return Ok(StreamRead::Ready(FramePoll::Closed));
         };
@@ -213,9 +219,11 @@ impl HttpConnection {
                     self.reader = SseReader::new(self.bounds);
                     return Ok(StreamRead::Ready(FramePoll::Gap));
                 }
-                Ok(self
-                    .buffered_frame()?
-                    .map_or(StreamRead::Partial, StreamRead::Ready))
+                match self.buffered_frame()? {
+                    Some(frame) => Ok(StreamRead::Ready(frame)),
+                    None if self.stream_reply.ended() => self.closed().map(StreamRead::Ready),
+                    None => Ok(StreamRead::Partial),
+                }
             }
             Err(error)
                 if matches!(

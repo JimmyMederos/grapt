@@ -218,6 +218,11 @@ pub enum FramePoll {
 /// the terminating blank line, which is the cheapest denial there is.
 pub(crate) const MAX_HEAD_BYTES: usize = 16 * 1024;
 
+/// The most interim `1xx` heads read ahead of a final head. Each is held to
+/// [`MAX_HEAD_BYTES`]; this bounds how many, so a peer cannot stream interim
+/// heads forever without answering.
+pub(crate) const MAX_INTERIM_HEADS: usize = 8;
+
 /// Why the real transport failed.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum HttpError {
@@ -229,6 +234,10 @@ pub enum HttpError {
     HeadTooLarge,
     #[error("the response head was malformed: {reason}")]
     HeadMalformed { reason: String },
+    #[error(
+        "the reply sent more than {MAX_INTERIM_HEADS} interim 1xx heads before its final head"
+    )]
+    TooManyInterimHeads,
     #[error("an active startup allowance of zero would refuse every startup form")]
     InvalidStartupAllowance,
 }

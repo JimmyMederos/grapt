@@ -6,6 +6,28 @@ use std::sync::mpsc::sync_channel;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
+/// A connection to `address` that has opened its subscription.
+fn subscribed(address: std::net::SocketAddr) -> TestResult<HttpConnection> {
+    let credential = BasicCredential::new("test", "test")?;
+    let mut connection = HttpConnection::attach(address, credential, Bounds::PRODUCTION);
+    connection.resubscribe();
+    Ok(connection)
+}
+
+/// Read one request head, byte by byte so no body byte is consumed.
+fn read_request(stream: &mut std::net::TcpStream) -> TestResult {
+    let mut request = Vec::new();
+    while !request.ends_with(b"\r\n\r\n") {
+        if request.len() >= 8_192 {
+            return Err("the request head exceeded its fixture bound".into());
+        }
+        let mut byte = [0];
+        stream.read_exact(&mut byte)?;
+        request.push(byte[0]);
+    }
+    Ok(())
+}
+
 #[test]
 fn oversized_stream_reports_loss_and_retires_before_parsing_its_suffix() -> TestResult {
     for dedicated in [false, true] {
@@ -15,16 +37,7 @@ fn oversized_stream_reports_loss_and_retires_before_parsing_its_suffix() -> Test
             let (mut stream, _) = listener.accept()?;
             stream.set_read_timeout(Some(Duration::from_secs(5)))?;
             stream.set_write_timeout(Some(Duration::from_secs(5)))?;
-            let mut request = Vec::new();
-            for _ in 0..8_192 {
-                let mut byte = [0];
-                stream.read_exact(&mut byte)?;
-                request.push(byte[0]);
-                if request.ends_with(b"\r\n\r\n") {
-                    break;
-                }
-            }
-            assert!(request.ends_with(b"\r\n\r\n"));
+            read_request(&mut stream)?;
             let body = format!(
                 "data: {}\n\ndata: suffix must not become an event\n\n",
                 // Past the positioned bound this subscription reads with.
@@ -34,12 +47,7 @@ fn oversized_stream_reports_loss_and_retires_before_parsing_its_suffix() -> Test
             stream.write_all(body.as_bytes())?;
             Ok(())
         });
-        let mut connection = HttpConnection::attach(
-            address,
-            BasicCredential::new("test", "test")?,
-            Bounds::PRODUCTION,
-        );
-        connection.resubscribe();
+        let mut connection = subscribed(address)?;
         let result = (|| -> TestResult {
             for _ in 0..2_000 {
                 let frame = if dedicated {
@@ -72,31 +80,14 @@ fn idle_stream_yields_without_waiting_for_data_and_keeps_later_frames() -> TestR
     let server = std::thread::spawn(move || -> TestResult {
         let (mut stream, _) = listener.accept()?;
         stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-        let mut request = Vec::new();
-        for _ in 0..8_192 {
-            let mut byte = [0];
-            stream.read_exact(&mut byte)?;
-            request.push(byte[0]);
-            if request.ends_with(b"\r\n\r\n") {
-                break;
-            }
-        }
-        assert!(
-            request.ends_with(b"\r\n\r\n"),
-            "subscription request exceeded its bound"
-        );
+        read_request(&mut stream)?;
         stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n")?;
         released.recv_timeout(Duration::from_secs(5))?;
         stream.write_all(b"data: {\"type\":\"later\"}\n\n")?;
         Ok(())
     });
     let worker = std::thread::spawn(move || -> TestResult {
-        let mut connection = HttpConnection::attach(
-            address,
-            BasicCredential::new("test", "test")?,
-            Bounds::PRODUCTION,
-        );
-        connection.resubscribe();
+        let mut connection = subscribed(address)?;
         // A blocking subscription would now wait for the server rather than
         // reporting Idle. Read timeouts cannot make this test accidentally pass.
         connection
@@ -142,28 +133,14 @@ fn dedicated_reader_sleeps_then_yields_to_public_poll_and_wakes_on_close() -> Te
     let server = std::thread::spawn(move || -> TestResult {
         let (mut stream, _) = listener.accept()?;
         stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-        let mut request = Vec::new();
-        for _ in 0..8_192 {
-            let mut byte = [0];
-            stream.read_exact(&mut byte)?;
-            request.push(byte[0]);
-            if request.ends_with(b"\r\n\r\n") {
-                break;
-            }
-        }
-        assert!(request.ends_with(b"\r\n\r\n"));
+        read_request(&mut stream)?;
         stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n")?;
         send_frame.recv_timeout(Duration::from_secs(5))?;
         stream.write_all(b"data: later\n\n")?;
         close_stream.recv_timeout(Duration::from_secs(5))?;
         Ok(())
     });
-    let mut connection = HttpConnection::attach(
-        address,
-        BasicCredential::new("test", "test")?,
-        Bounds::PRODUCTION,
-    );
-    connection.resubscribe();
+    let mut connection = subscribed(address)?;
     let stream = connection.stream.as_ref().ok_or("subscription absent")?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     #[cfg(not(windows))]
@@ -246,27 +223,13 @@ fn dropping_cancellation_wakes_a_reader_blocked_on_a_quiet_stream() -> TestResul
     let server = std::thread::spawn(move || -> TestResult {
         let (mut stream, _) = listener.accept()?;
         stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-        let mut request = Vec::new();
-        for _ in 0..8_192 {
-            let mut byte = [0];
-            stream.read_exact(&mut byte)?;
-            request.push(byte[0]);
-            if request.ends_with(b"\r\n\r\n") {
-                break;
-            }
-        }
-        assert!(request.ends_with(b"\r\n\r\n"));
+        read_request(&mut stream)?;
         stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n")?;
         // The peer stays open and silent: only the cancellation may wake it.
         let _ = finished.recv_timeout(Duration::from_secs(10));
         Ok(())
     });
-    let mut connection = HttpConnection::attach(
-        address,
-        BasicCredential::new("test", "test")?,
-        Bounds::PRODUCTION,
-    );
-    connection.resubscribe();
+    let mut connection = subscribed(address)?;
     let cancel = connection
         .stream_cancellation()?
         .ok_or("subscription absent")?;
@@ -304,16 +267,7 @@ fn dedicated_reader_keeps_every_byte_across_long_quiet_periods() -> TestResult {
     let server = std::thread::spawn(move || -> TestResult {
         let (mut stream, _) = listener.accept()?;
         stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-        let mut request = Vec::new();
-        for _ in 0..8_192 {
-            let mut byte = [0];
-            stream.read_exact(&mut byte)?;
-            request.push(byte[0]);
-            if request.ends_with(b"\r\n\r\n") {
-                break;
-            }
-        }
-        assert!(request.ends_with(b"\r\n\r\n"));
+        read_request(&mut stream)?;
         stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n")?;
         // Each silence outlasts several of the reader's longest idle waits,
         // and the second one splits a frame.
@@ -325,12 +279,7 @@ fn dedicated_reader_keeps_every_byte_across_long_quiet_periods() -> TestResult {
         stream.read_to_end(&mut rest)?;
         Ok(())
     });
-    let mut connection = HttpConnection::attach(
-        address,
-        BasicCredential::new("test", "test")?,
-        Bounds::PRODUCTION,
-    );
-    connection.resubscribe();
+    let mut connection = subscribed(address)?;
     let first = connection.wait_frame();
     let second = connection.wait_frame();
     drop(connection);
@@ -349,12 +298,7 @@ fn a_later_subscribe_clears_an_old_refusal_and_retiring_closes_a_cancellable_soc
         let answer = |reply: &[u8]| -> TestResult<TcpStream> {
             let (mut stream, _) = listener.accept()?;
             stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-            let mut request = Vec::new();
-            while !request.ends_with(b"\r\n\r\n") && request.len() < 8_192 {
-                let mut byte = [0];
-                stream.read_exact(&mut byte)?;
-                request.push(byte[0]);
-            }
+            read_request(&mut stream)?;
             stream.write_all(reply)?;
             Ok(stream)
         };
@@ -367,12 +311,7 @@ fn a_later_subscribe_clears_an_old_refusal_and_retiring_closes_a_cancellable_soc
         open.set_read_timeout(Some(Duration::from_secs(2)))?;
         Ok(open.read(&mut [0; 16])?)
     });
-    let mut connection = HttpConnection::attach(
-        address,
-        BasicCredential::new("test", "test")?,
-        Bounds::PRODUCTION,
-    );
-    connection.resubscribe();
+    let mut connection = subscribed(address)?;
     connection.resubscribe();
     assert!(connection.subscribed());
     assert_eq!(
@@ -388,5 +327,61 @@ fn a_later_subscribe_clears_an_old_refusal_and_retiring_closes_a_cancellable_soc
         closed?, 0,
         "the retired connection reached the service as EOF"
     );
+    Ok(())
+}
+
+/// A chunked subscription ends at its own `0\r\n\r\n`, not at a FIN the
+/// server may never send: both readers report the frame, then the end.
+#[test]
+fn a_chunked_stream_ends_at_its_last_chunk_while_the_socket_stays_open() -> TestResult {
+    for dedicated in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let address = listener.local_addr()?;
+        let (release, released) = sync_channel::<()>(1);
+        let server = std::thread::spawn(move || -> TestResult {
+            let (mut stream, _) = listener.accept()?;
+            stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+            read_request(&mut stream)?;
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n12\r\ndata: {\"last\":1}\n\n\r\n0\r\n\r\n")?;
+            // Hold the socket open until the client has seen the end.
+            Ok(released.recv_timeout(Duration::from_secs(10))?)
+        });
+        let worker = std::thread::spawn(move || -> TestResult<(Vec<FramePoll>, bool)> {
+            let mut connection = subscribed(address)?;
+            let mut frames = Vec::new();
+            for _ in 0..2_000 {
+                let read = if dedicated {
+                    connection.wait_frame()
+                } else {
+                    connection.poll_frame()
+                };
+                match read? {
+                    FramePoll::Idle => std::thread::sleep(Duration::from_millis(1)),
+                    FramePoll::Closed => return Ok((frames, connection.subscribed())),
+                    other => frames.push(other),
+                }
+            }
+            Err("the ended stream never reported its end".into())
+        });
+        for _ in 0..1_000 {
+            if worker.is_finished() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let ended = worker.is_finished();
+        release.send(())?;
+        server.join().map_err(|_| "stream server panicked")??;
+        let (frames, subscribed) = worker.join().map_err(|_| "stream worker panicked")??;
+        assert!(
+            ended,
+            "a chunked stream waited for FIN (dedicated={dedicated})"
+        );
+        assert!(
+            matches!(frames.as_slice(), [FramePoll::Frame(data) | FramePoll::Positioned { data, .. }] if data == "{\"last\":1}"),
+            "{frames:?}"
+        );
+        assert!(!subscribed, "an ended stream stayed subscribed");
+    }
     Ok(())
 }

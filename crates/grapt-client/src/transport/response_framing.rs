@@ -20,4 +20,8 @@ pub enum ChunkError {
     SizeMismatch,
     #[error("malformed chunked body: chunk framing out of order")]
     OutOfOrder,
+    #[error("malformed chunked body: a chunk framing line ended in a bare LF, not CRLF")]
+    BareLineFeed,
+    #[error("malformed chunked body: the trailer exceeded its bound")]
+    TrailerTooLarge,
 }

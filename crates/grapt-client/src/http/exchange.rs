@@ -91,6 +91,8 @@ pub struct ReplyReader {
     /// Decoded body bytes not yet taken.
     body: Vec<u8>,
     bound: Option<usize>,
+    /// Interim `1xx` heads dropped ahead of the final head.
+    interim: usize,
 }
 
 impl ReplyReader {
@@ -133,7 +135,7 @@ impl ReplyReader {
             return self.decode(bytes);
         }
         self.head.extend_from_slice(bytes);
-        let Some(head) = final_head(&mut self.head)? else {
+        let Some(head) = final_head(&mut self.head, &mut self.interim)? else {
             return Ok(());
         };
         if !(100..=999).contains(&head.status) {
