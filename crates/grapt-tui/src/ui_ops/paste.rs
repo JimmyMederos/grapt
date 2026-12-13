@@ -1,15 +1,17 @@
 use crate::ui::{draft, Ui};
 
 pub(crate) fn paste(text: &str, ui: &mut Ui) -> bool {
+    // A permission ask or the connect screen draws over any modal, so a
+    // paste never reaches a search hidden beneath them.
     if ui.permissions.permission.is_none() && !ui.connect.visible() {
         if let Some(crate::ui::ActiveModal::Settings(picker)) = &mut ui.modal {
             picker.paste(text);
             return false;
         }
-    }
-    if let Some(crate::ui::ActiveModal::Palette(picker)) = &mut ui.modal {
-        picker.paste(text);
-        return false;
+        if let Some(crate::ui::ActiveModal::Palette(picker)) = &mut ui.modal {
+            picker.paste(text);
+            return false;
+        }
     }
     if ui.connect.visible() && ui.permissions.permission.is_none() {
         ui.connect.paste(text);

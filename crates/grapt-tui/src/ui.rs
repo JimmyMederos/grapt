@@ -287,6 +287,31 @@ impl Ui {
         }
     }
 
+    /// Whether the open modal is a picker the user opened to choose from.
+    /// A view the user asks for next replaces it, but a notice — a footer
+    /// line or a detail pane no one asked to open over it — never does.
+    fn choosing(&self) -> bool {
+        match &self.modal {
+            Some(
+                ActiveModal::Sessions(_)
+                | ActiveModal::Models(_)
+                | ActiveModal::Agents(_)
+                | ActiveModal::Grants(_),
+            ) => true,
+            Some(
+                ActiveModal::Palette(_)
+                | ActiveModal::Settings(_)
+                | ActiveModal::Shortcuts(_)
+                | ActiveModal::Usage(_)
+                | ActiveModal::Crew(_)
+                | ActiveModal::Command { .. }
+                | ActiveModal::Checkpoints(_)
+                | ActiveModal::Projects(_),
+            )
+            | None => false,
+        }
+    }
+
     fn screen_owned(&self) -> bool {
         self.user_working()
             || self.connect.visible()
@@ -317,6 +342,9 @@ impl Ui {
             );
         }
         let screen_owned = self.screen_owned();
+        // A detail pane also waits behind a picker the user is choosing in.
+        let defer =
+            screen_owned || (self.choosing() && matches!(done.view, Some(View::NoticeText { .. })));
         let had_view = done.view.is_some();
         match done.view {
             // A status-only notice is a footer line, never a modal: it
@@ -325,14 +353,14 @@ impl Ui {
             // MCP 503, stays immediately visible instead of waiting behind
             // an open help pane.
             Some(View::Notice(message)) => {
-                if !self.user_working() {
+                if !self.user_working() && !self.choosing() {
                     self.modal = None;
                 }
                 self.notices.edit().service(message);
             }
             // Safety details and confirmed effects wait for the screen to
             // free up. Other late views leave the user's overlay alone.
-            Some(_) if screen_owned => {
+            Some(_) if defer => {
                 let confirmed = done.keep_as_safety();
                 if let Some(View::NoticeText { notice, rows }) = done.view {
                     let confirmed = confirmed.then_some(done.session);
@@ -370,25 +398,26 @@ impl Ui {
             }
             None => {}
         }
-        if !screen_owned && had_view && done.effect != crate::backend::commands::Effect::None {
+        if !defer && had_view && done.effect != crate::backend::commands::Effect::None {
             // The user has seen a newer confirmed effect: every queued
             // receipt at or below it is stale and never resurfaces.
             self.notices.edit().seen_all();
         }
     }
 
-    /// A roster refresh opens the picker only when no other modal owns the
-    /// slot, and refreshes one already open in place. A delayed or
-    /// background roster — startup, a catalog refresh — never displaces a
-    /// modal the user opened.
+    /// A roster refresh opens the picker only when nothing owns input, and
+    /// refreshes one already open in place. A delayed or background roster
+    /// — startup, a catalog refresh — never displaces a modal the user
+    /// opened, nor a permission ask, the connect screen, a focused question
+    /// or the recall search.
     pub fn roster_update(&mut self, roster: Vec<grapt_client::wire::AgentRow>) -> bool {
         match self.modal {
-            None | Some(ActiveModal::Agents(_)) => {
-                self.modal = Some(ActiveModal::Agents(crate::agents::Picker::new(roster)));
-                true
-            }
-            Some(_) => false,
+            Some(ActiveModal::Agents(_)) => {}
+            None if !self.input_owned() => {}
+            None | Some(_) => return false,
         }
+        self.modal = Some(ActiveModal::Agents(crate::agents::Picker::new(roster)));
+        true
     }
 
     pub fn mcp_update(&mut self, summary: Vec<String>, detail: Vec<String>) -> bool {
