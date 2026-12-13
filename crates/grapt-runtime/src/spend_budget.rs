@@ -103,12 +103,12 @@ impl SpendBudget {
     pub(crate) fn attempt(
         &self,
         target: &ResolvedModelTarget,
-        request: &grapt_provider::ProviderRequest,
+        family: ProtocolFamily,
         opener: &grapt_provider::AttemptOpener,
     ) -> Result<ProviderCallSpend, UsdBudgetError> {
         self.check()?;
         let service_tier = opener.service_tier();
-        let price = match request.family() {
+        let price = match family {
             ProtocolFamily::ChatGptCodex => Err(UsdBudgetError::PricingUnavailable),
             ProtocolFamily::GoogleGemini
             | ProtocolFamily::CohereChat

@@ -18,6 +18,7 @@ fn test_plan_and_scratch(
         profile_scope: [0; 16],
         private_temp_parent: Some(canonical_parent),
         git_pointers: Vec::new(),
+        credential_files: Vec::new(),
         protected_scratch_anchor: None,
     };
     let mut policy = plan.policy();
@@ -117,6 +118,7 @@ fn write_search_only_0300_temp_parent_attaches_and_cleans_up() -> Result<(), Str
             profile_scope: [0; 16],
             private_temp_parent: Some(parent.clone()),
             git_pointers: Vec::new(),
+            credential_files: Vec::new(),
             protected_scratch_anchor: None,
         };
         let mut policy = plan.policy();

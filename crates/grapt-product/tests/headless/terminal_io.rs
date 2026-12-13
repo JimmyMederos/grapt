@@ -4,9 +4,11 @@ use super::*;
 #[cfg(target_os = "linux")]
 const CONTAINED_INTERRUPT_PROBE: &str = r#"set -e
 for path in ../service/database.sqlite3 ../service/credential-fixture ../account-fixture/.aws/credentials \
-    ../account-fixture/.netrc ../account-fixture/.git-credentials ../account-fixture/.cargo/credentials.toml; do
+    ../account-fixture/.netrc ../account-fixture/.git-credentials ../account-fixture/.cargo/credentials.toml \
+    ../account-fixture/.config/gh/hosts.yml; do
     if cat "$path" >/dev/null 2>&1; then exit 90; fi
 done
+if test -d ../account-fixture/.npmrc || test -e ../account-fixture/.docker; then exit 92; fi
 test -r CLAUDE.md
 if (printf changed > CLAUDE.md) 2>/dev/null; then exit 91; fi
 git diff --no-index -- CLAUDE.md workspace.txt > workspace.diff || test "$?" = 1
@@ -42,7 +44,24 @@ fn plant_host_credentials(home: &Path) -> std::io::Result<()> {
     fs::write(
         home.join(".cargo/credentials.toml"),
         "[registry]\ntoken = \"fake\"\n",
+    )?;
+    fs::create_dir_all(home.join(".config/gh"))?;
+    fs::write(
+        home.join(".config/gh/hosts.yml"),
+        "example.invalid:\n  oauth_token: fake\n",
     )
+}
+
+/// While a contained command runs under a writable home, an absent file
+/// store is held by a file, never a directory, and the absent `.docker`
+/// directory around one is not created on the host.
+#[cfg(target_os = "linux")]
+fn assert_absent_credential_stores_keep_their_shape(home: &Path) {
+    assert!(!home.join(".npmrc").is_dir(), "host .npmrc is a directory");
+    assert!(
+        !home.join(".docker").exists(),
+        "host .docker was created for an absent store"
+    );
 }
 
 #[cfg(target_os = "linux")]
@@ -131,6 +150,7 @@ fn contained_ctrl_c_preserves_the_command_handler_and_exit_status(
         wait_calls(&provider.calls, 2);
         permission_residuals::wait_session_idle(address, &session);
         assert_contained_command_started(&provider)?;
+        assert_absent_credential_stores_keep_their_shape(&home);
         assert_contained_command_interrupt_result(&provider, address, session)?;
         assert_eq!(
             fs::read_to_string(workspace.join("CLAUDE.md"))?,

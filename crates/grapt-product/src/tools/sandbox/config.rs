@@ -195,6 +195,7 @@ pub(super) fn read(
         git_metadata_read_only,
     )?;
     let (_profile, denied) = private_paths(&sources.environment)?;
+    let credential_files = credential_files(&sources.environment)?;
     #[cfg(unix)]
     let profile_scope = profile_scope(&_profile);
     let readable = readable_roots(&writable, &protected)?;
@@ -209,6 +210,7 @@ pub(super) fn read(
         protected,
         git_pointers,
         denied,
+        credential_files,
         network,
         #[cfg(unix)]
         profile_scope,
@@ -219,20 +221,22 @@ pub(super) fn read(
 
 /// Host credential stores under the home directory. Each is denied whether or
 /// not it exists: an absent one masks nothing outside a writable root, and
-/// inside one it cannot be created and then read.
-const HOME_CREDENTIALS: [&str; 12] = [
-    ".aws",
-    ".cargo/credentials",
-    ".cargo/credentials.toml",
-    ".config/gh/hosts.yml",
-    ".docker/config.json",
-    ".git-credentials",
-    ".gnupg",
-    ".kube",
-    ".netrc",
-    ".npmrc",
-    ".pypirc",
-    ".ssh",
+/// inside one it cannot be created and then read. A file-shaped store names
+/// the bytes that hold its place while absent, so host programs that read it
+/// keep parsing it; one whose directory is absent is not held at all.
+const HOME_CREDENTIALS: [(&str, Option<&[u8]>); 12] = [
+    (".aws", None),
+    (".cargo/credentials", Some(b"")),
+    (".cargo/credentials.toml", Some(b"")),
+    (".config/gh/hosts.yml", Some(b"")),
+    (".docker/config.json", Some(b"{}\n")),
+    (".git-credentials", Some(b"")),
+    (".gnupg", None),
+    (".kube", None),
+    (".netrc", Some(b"")),
+    (".npmrc", Some(b"")),
+    (".pypirc", Some(b"")),
+    (".ssh", None),
 ];
 
 /// The service state and credential stores are never workspace authority.
@@ -244,12 +248,29 @@ pub(crate) fn private_paths(
         return Err(SandboxConfigError::ServiceRootIsFilesystemRoot);
     }
     let mut denied = vec![profile_slot, profile_target.clone()];
-    for name in HOME_CREDENTIALS {
+    for (name, _) in HOME_CREDENTIALS {
         denied.extend(slot_and_target(&environment.home.join(name))?);
     }
     denied.sort();
     denied.dedup();
     Ok((profile_target, denied))
+}
+
+/// The denied credential files and the bytes that hold each absent one.
+fn credential_files(
+    environment: &crate::catalog_config::CatalogEnvironment,
+) -> Result<Vec<(PathBuf, Vec<u8>)>, SandboxConfigError> {
+    let mut files = Vec::new();
+    for (name, contents) in HOME_CREDENTIALS {
+        if let Some(contents) = contents {
+            for path in slot_and_target(&environment.home.join(name))? {
+                files.push((path, contents.to_vec()));
+            }
+        }
+    }
+    files.sort();
+    files.dedup();
+    Ok(files)
 }
 
 #[cfg(unix)]

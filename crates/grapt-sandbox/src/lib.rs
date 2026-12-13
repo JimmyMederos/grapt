@@ -91,10 +91,13 @@ impl ShellRequest {
         if self.policy.file_placeholders.len() > 128
             || self.policy.file_placeholders.iter().any(|placeholder| {
                 placeholder.contents.len() > 4096
-                    || !self.policy.protected_paths.contains(&placeholder.path)
+                    || !(self.policy.protected_paths.contains(&placeholder.path)
+                        || self.policy.denied_paths.contains(&placeholder.path))
             })
         {
-            return Err("sandbox file placeholders must be protected paths of at most 4096 bytes");
+            return Err(
+                "sandbox file placeholders must be protected or denied paths of at most 4096 bytes",
+            );
         }
         for path in &self.policy.writable_roots {
             let resolved =

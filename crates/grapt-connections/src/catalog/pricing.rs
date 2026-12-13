@@ -34,7 +34,8 @@ impl CatalogPrice {
     /// The rates `model` bills at the service tier its requests carry. A tier
     /// the catalog prices as its own mode uses that mode's rates; priority
     /// without one has no known price, while flex without one is billed at
-    /// most the standard rates.
+    /// most the standard rates. `auto` runs at the project's default tier,
+    /// which may be priority, so it is billed as priority.
     pub fn bundled(
         provider: &str,
         model: &str,
@@ -45,12 +46,15 @@ impl CatalogPrice {
             .and_then(|provider| provider.get("models"))
             .and_then(|models| models.get(model))
             .ok_or(CatalogPriceError::Missing)?;
-        let mode = service_tier
-            .filter(|tier| matches!(*tier, "priority" | "flex"))
-            .map(|tier| tier_mode_cost(model, tier));
+        let billed_tier = service_tier.and_then(|tier| match tier {
+            "priority" | "auto" => Some("priority"),
+            "flex" => Some("flex"),
+            _ => None,
+        });
+        let mode = billed_tier.map(|tier| tier_mode_cost(model, tier));
         let base = match mode {
             Some(Some(cost)) => Some(cost),
-            Some(None) if service_tier == Some("priority") => None,
+            Some(None) if billed_tier == Some("priority") => None,
             Some(None) | None => model.get("cost"),
         }
         .filter(|cost| cost.is_object())
@@ -95,7 +99,6 @@ fn rate(band: &Value, key: &str) -> Result<Option<f64>, CatalogPriceError> {
     }
 }
 
-/// Resolve a rate band without guessing when inclusive input is unavailable.
 /// The cost of the catalog mode whose requests name `tier`.
 fn tier_mode_cost<'a>(model: &'a Value, tier: &str) -> Option<&'a Value> {
     model
@@ -107,6 +110,7 @@ fn tier_mode_cost<'a>(model: &'a Value, tier: &str) -> Option<&'a Value> {
         .get("cost")
 }
 
+/// Resolve a rate band without guessing when inclusive input is unavailable.
 pub fn price_band(base: &Value, input: Option<u64>) -> Result<&Value, CatalogPriceError> {
     let Some(tiers) = base.get("tiers") else {
         return Ok(base);
@@ -162,12 +166,16 @@ mod tests {
         assert_eq!(at("gpt-5.4-mini", None)?, 5.25);
         assert_eq!(at("gpt-5.4-mini", Some("default"))?, 5.25);
         assert_eq!(at("gpt-5.4-mini", Some("priority"))?, 10.5);
-        // o3-mini has no priority mode: its priority bill is unknown, and
-        // flex is never billed above the standard rates.
-        assert!(matches!(
-            CatalogPrice::bundled("openai", "o3-mini", Some("priority")),
-            Err(CatalogPriceError::Missing)
-        ));
+        // auto may run at a priority project default, so it bills as priority.
+        assert_eq!(at("gpt-5.4-mini", Some("auto"))?, 10.5);
+        // o3-mini has no priority mode: its priority (and auto) bill is
+        // unknown, and flex is never billed above the standard rates.
+        for tier in ["priority", "auto"] {
+            assert!(matches!(
+                CatalogPrice::bundled("openai", "o3-mini", Some(tier)),
+                Err(CatalogPriceError::Missing)
+            ));
+        }
         assert_eq!(at("o3-mini", Some("flex"))?, at("o3-mini", None)?);
         Ok(())
     }

@@ -553,6 +553,7 @@ mod tests {
             network: false,
             private_temp_parent: None,
             git_pointers: Vec::new(),
+            credential_files: Vec::new(),
             protected_scratch_anchor: None,
         };
         let environment = crate::tools::shell_environment::Environment::parent()?;
