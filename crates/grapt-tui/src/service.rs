@@ -195,8 +195,8 @@ impl Connection for Box<dyn Commands> {
     fn refuse_stream(&mut self, missing: &'static str) {
         (**self).refuse_stream(missing);
     }
-    fn watch_session(&mut self, session: Option<grapt_types::SessionId>) {
-        (**self).watch_session(session);
+    fn watch_session(&mut self, session: Option<grapt_types::SessionId>) -> bool {
+        (**self).watch_session(session)
     }
     fn stream_binding(&self) -> Option<StreamBinding> {
         (**self).stream_binding()

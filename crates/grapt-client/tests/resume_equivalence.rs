@@ -104,8 +104,10 @@ impl Connection for Peer {
         self.frames.clear();
         self.open = false;
     }
-    fn watch_session(&mut self, session: Option<grapt_types::SessionId>) {
+    fn watch_session(&mut self, session: Option<grapt_types::SessionId>) -> bool {
+        // The name is recorded; the open stream is kept.
         self.watched = session;
+        false
     }
     fn stream_binding(&self) -> Option<StreamBinding> {
         self.open

@@ -10,8 +10,8 @@ impl Connection for HttpConnection {
     /// Without this override a `Client<HttpConnection>` reached the trait's
     /// default, which does nothing, so the Session the caller selected was
     /// never named on `/api/event` and the window held no lease at all.
-    fn watch_session(&mut self, session: Option<grapt_types::SessionId>) {
-        HttpConnection::watch_session(self, session);
+    fn watch_session(&mut self, session: Option<grapt_types::SessionId>) -> bool {
+        HttpConnection::watch_session(self, session)
     }
     fn stream_binding(&self) -> Option<crate::connection::StreamBinding> {
         self.open_binding()

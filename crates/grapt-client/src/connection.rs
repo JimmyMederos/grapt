@@ -64,8 +64,12 @@ pub trait Connection: Transport {
     }
     /// Name the Session this window is watching, so the service can tell when
     /// its last window is gone. A transport with no live attachment ignores
-    /// this, and a later `resubscribe` re-sends the current name.
-    fn watch_session(&mut self, _session: Option<grapt_types::SessionId>) {}
+    /// this, and a later `resubscribe` re-sends the current name. True when
+    /// the change dropped the open stream for an ordinary reconnect to
+    /// replace, which must then prove itself before the new Session is read.
+    fn watch_session(&mut self, _session: Option<grapt_types::SessionId>) -> bool {
+        false
+    }
 
     /// Whether a live event stream is mid-replacement for a watched-Session
     /// change (from the moment `watch_session` drops the old stream until the

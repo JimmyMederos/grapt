@@ -522,5 +522,64 @@ fn text_queued_while_the_selection_is_unknown_follows_the_session_that_accepted(
     Ok(())
 }
 
+/// The connects and snapshot reads logged after the last `mark`.
+fn since(service: &Mutex<Service>, mark: &str) -> Result<Vec<&'static str>> {
+    let log = with(service, |service| service.log.clone())?;
+    let at = log
+        .iter()
+        .rposition(|entry| *entry == mark)
+        .ok_or("unmarked")?;
+    Ok(log[at + 1..].to_vec())
+}
+
+/// The stream naming the Session switched to proves itself late.
+fn proving_late(double: ContractDouble) -> Service {
+    let mut service = Service::new(double);
+    service.slow_connect = Some((2, Duration::from_millis(500)));
+    service
+}
+
+#[test]
+fn a_switch_reads_the_new_session_only_after_its_stream_proves_itself() -> Result {
+    let (double, first, second) = seeded()?;
+    let wire = Wire::start(proving_late(double), &first)?;
+    wire.until(|update| update.prompt_ready && update.connection.connected)?;
+    wire.with(|service| service.log.push("switched"))?;
+    wire.command(Command::Select(Selection { id: second }))?;
+    wire.serving(|service| service.log.ends_with(&["snapshot"]) && service.subscriptions > 1)?;
+    assert_eq!(since(&wire.service, "switched")?, ["connected", "snapshot"]);
+    Ok(())
+}
+
+/// The same switch over a plain HTTP connection, whose stream is replaced
+/// only once the client next subscribes.
+#[test]
+fn an_http_switch_reads_the_new_session_only_after_its_stream_proves_itself() -> Result {
+    let (double, first, second) = seeded()?;
+    let (service, peer) = host(proving_late(double))?;
+    let credential = BasicCredential::new("fixture", SECRET)?;
+    let connection = HttpConnection::attach(peer.address, credential, Bounds::PRODUCTION);
+    let mut client = Client::new(connection, Bounds::PRODUCTION);
+    let pump_until = |client: &mut Client<HttpConnection>, mark: &str| -> Result {
+        let began = tokio::time::Instant::now();
+        while since(&service, mark)?.last() != Some(&"snapshot") {
+            if began.elapsed() > Duration::from_secs(10) {
+                return Err(format!("never read after {mark}").into());
+            }
+            client.pump()?;
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        Ok(())
+    };
+    with(&service, |held| held.log.push("started"))?;
+    client.select(&first)?;
+    pump_until(&mut client, "started")?;
+    with(&service, |held| held.log.push("switched"))?;
+    client.select(&second)?;
+    pump_until(&mut client, "switched")?;
+    assert_eq!(since(&service, "switched")?, ["connected", "snapshot"]);
+    Ok(())
+}
+
 #[path = "stream_recovery/revoked_answers.rs"]
 mod revoked_answers;

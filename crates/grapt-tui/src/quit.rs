@@ -20,8 +20,9 @@ pub struct Quit {
     local_exit: bool,
     closing: Option<Duration>,
     stopping: Option<(Duration, mpsc::Receiver<Result<(), QuitError>>)>,
-    /// A confirmed quit whose stop request never reached the service.
-    unsent: bool,
+    /// A confirmed quit whose stop was never sent, or failed: the user who
+    /// asked to leave is one Ctrl+C from the door.
+    unconfirmed: bool,
 }
 
 impl Quit {
@@ -30,8 +31,8 @@ impl Quit {
             Some("Stopping session before exit…")
         } else if self.stopping.is_some() {
             Some("Stopping session before exit… Ctrl+C exits now")
-        } else if self.unsent {
-            Some("Session stop not sent · Ctrl+C exits now")
+        } else if self.unconfirmed {
+            Some("Session stop not confirmed · Ctrl+C exits now")
         } else {
             self.armed.map(|_| HINT)
         }
@@ -43,14 +44,14 @@ impl Quit {
 
     pub fn disarm(&mut self) {
         self.armed = None;
-        self.unsent = false;
+        self.unconfirmed = false;
     }
 
     /// Whether the user may leave without the stop they asked for: one is
     /// still waiting, or it could not even be sent. Nothing may keep the user
     /// in a terminal they asked to leave.
     pub fn can_force(&self) -> bool {
-        self.closing.is_none() && (self.stopping.is_some() || self.unsent)
+        self.closing.is_none() && (self.stopping.is_some() || self.unconfirmed)
     }
 
     /// Leave now, reporting that the stop was not confirmed.
@@ -100,7 +101,7 @@ impl Quit {
             let (reply, result) = mpsc::sync_channel(1);
             if let Err(error) = send_quit(reply) {
                 self.disarm();
-                self.unsent = true;
+                self.unconfirmed = true;
                 return Err(error);
             }
             self.disarm();
@@ -145,6 +146,19 @@ impl Quit {
             Err(mpsc::TryRecvError::Disconnected) => Err(QuitError::ReplyLost),
         };
         self.stopping = None;
+        // However fast a stop failed (a dead service refuses in under a
+        // millisecond), the next Ctrl+C leaves instead of asking again. A
+        // running import is refused on purpose: leaving would cut it short.
+        self.unconfirmed = match &result {
+            Ok(()) | Err(QuitError::ImportRunning) => false,
+            Err(
+                QuitError::Stop(_)
+                | QuitError::EarlierStop(_)
+                | QuitError::Unconfirmed
+                | QuitError::TimedOut
+                | QuitError::ReplyLost,
+            ) => true,
+        };
         Some(result)
     }
 }

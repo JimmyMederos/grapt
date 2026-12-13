@@ -497,12 +497,14 @@ impl Connection for LocalConnection {
         self.reader = SseReader::new(self.bounds);
     }
 
-    fn watch_session(&mut self, session: Option<grapt_types::SessionId>) {
-        if self.watched.show(session) {
+    fn watch_session(&mut self, session: Option<grapt_types::SessionId>) -> bool {
+        let changed = self.watched.show(session);
+        if changed {
             // The open stream registered the Session being left; the next
             // subscribe registers the one shown now.
             self.close_stream();
         }
+        changed
     }
 
     fn stream_binding(&self) -> Option<StreamBinding> {
