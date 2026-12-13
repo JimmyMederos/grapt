@@ -406,6 +406,36 @@ fn corrupt_unreadable_and_foreign_storage_never_become_absent() -> io::Result<()
     Ok(())
 }
 
+#[test]
+fn profile_selection_reads_only_the_document_its_caller_validated() -> io::Result<()> {
+    use grapt_types::profile_names::Spelling;
+    let profile = Profile::new("selection")?;
+    let mut store = Store::open(&profile.0)?;
+    let records = store.migrate(&legacy("chatgpt-codex", None))?;
+    let choose = |model: &str| {
+        serde_json::json!({"default_model":{"providerID":records.connections[0].id.as_str(),"id":model}})
+            .to_string()
+    };
+    // Written after the caller's validated read: it never chooses the model.
+    std::fs::write(profile.0.join("grapt.jsonc"), choose("live-replacement"))?;
+    let validated = choose("validated");
+    let selected = selection::profile(
+        &records,
+        &profile.0,
+        Spelling::Current,
+        Some(validated.as_bytes()),
+    )?;
+    assert_eq!(
+        selected.map(|selected| selected.model.as_str().to_owned()),
+        Some("validated".to_owned())
+    );
+    assert_eq!(
+        selection::profile(&records, &profile.0, Spelling::Current, None)?,
+        records.default_model
+    );
+    Ok(())
+}
+
 #[path = "tests/oauth_install.rs"]
 mod oauth_install;
 

@@ -13,6 +13,7 @@
 //! event + projects the `form_request` row inside ONE immediate transaction
 //! via `append_within`.
 
+mod capacity;
 mod global;
 
 use crate::{
@@ -45,6 +46,8 @@ pub enum FormError {
     InvalidPresentation { id: FormId },
     #[error("event version 1 must exist")]
     Version,
+    #[error("form not created: {0}; answer or cancel an open form first")]
+    Capacity(&'static str),
 }
 
 impl FormError {
@@ -60,6 +63,7 @@ impl FormError {
             | Self::Corruption { .. }
             | Self::InvalidFields { .. }
             | Self::InvalidPresentation { .. }
+            | Self::Capacity(_)
             | Self::Version => false,
         }
     }
@@ -454,6 +458,7 @@ impl FormService {
         if let Some(metadata) = metadata {
             data["form"]["metadata"] = metadata.clone();
         }
+        capacity::admit(&tx, capacity::Listing::Session, &data)?;
         Self::append(
             &tx,
             &held,

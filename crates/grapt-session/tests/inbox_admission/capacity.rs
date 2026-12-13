@@ -64,6 +64,14 @@ fn prove_capacity(bytes: bool) -> TestResult {
         );
         submit(&mut inbox, count, "123456789012345678901234")?;
     }
+    // Every read shares admission's bounds: the public listing returns each
+    // admitted input, the largest included, rather than refusing the queue.
+    let listed = inbox.pending_inputs(&session)?;
+    assert_eq!(listed.len(), count + usize::from(bytes));
+    assert!(listed
+        .iter()
+        .take(count)
+        .all(|pending| pending.text == text));
     let mut mint = minter("pending_capacity");
     for index in 0..count + usize::from(bytes) {
         let promoted = inbox

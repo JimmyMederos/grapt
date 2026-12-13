@@ -6,6 +6,9 @@ const MAX_PENDING_ROWS: u32 = 128;
 const MAX_PENDING_ID_BYTES: i64 = 512;
 const MAX_PROMOTION_TEXT_BYTES: i64 = 8 * 1024 * 1024;
 const MAX_PROMOTION_BYTES: usize = 32 * 1024 * 1024;
+/// The synthetic admission ceilings, which every pending read shares.
+pub(super) const MAX_DESCRIPTION_BYTES: i64 = 4 * 1024;
+pub(super) const MAX_METADATA_BYTES: i64 = 64 * 1024;
 
 pub(super) fn check_admission_capacity(
     tx: &Transaction<'_>,
@@ -61,13 +64,15 @@ pub struct PendingInput {
 }
 
 impl Inbox {
-    /// Read the same bounded inventory while an existing owner holds its
-    /// transaction, for an atomic native followup claim.
+    /// The complete pending inventory, read under exactly the bounds
+    /// [`check_admission_capacity`] admits: every listing, followup claim and
+    /// promotion sees what admission accepted, so no admitted input can make a
+    /// later read refuse. Exceeding a bound refuses rather than truncates.
     pub fn pending_inputs_within(
         conn: &rusqlite::Connection,
         session: &SessionId,
     ) -> Result<Vec<PendingInput>, InboxError> {
-        Self::pending_inputs_bounded_within(conn, session, None, 262144, 1048576, 4 * 1024 * 1024)
+        Self::pending_inputs_bounded_within(conn, session, None)
     }
 
     /// Corroborate one pending input without reading the rest of the queue.
@@ -76,100 +81,85 @@ impl Inbox {
         session: &SessionId,
         input: &MessageId,
     ) -> Result<Option<PendingInput>, InboxError> {
-        Ok(Self::pending_inputs_bounded_within(
-            conn,
-            session,
-            Some(input),
-            MAX_PROMOTION_TEXT_BYTES,
-            MAX_ADMISSION_EVENT_BYTES,
-            MAX_PROMOTION_BYTES,
-        )?
-        .pop())
-    }
-
-    /// Promotion uses admission-sized reads, not the public listing's display
-    /// limit, so an admitted large prompt reaches typed context-capacity handling.
-    /// Keep the same canonical decoder and complete projection corroboration.
-    pub(super) fn pending_inputs_for_promotion_within(
-        conn: &rusqlite::Connection,
-        session: &SessionId,
-    ) -> Result<Vec<PendingInput>, InboxError> {
-        Self::pending_inputs_bounded_within(
-            conn,
-            session,
-            None,
-            MAX_PROMOTION_TEXT_BYTES,
-            MAX_ADMISSION_EVENT_BYTES,
-            MAX_PROMOTION_BYTES,
-        )
+        Ok(Self::pending_inputs_bounded_within(conn, session, Some(input))?.pop())
     }
 
     fn pending_inputs_bounded_within(
         conn: &rusqlite::Connection,
         session: &SessionId,
         input: Option<&MessageId>,
-        max_text_bytes: i64,
-        max_event_bytes: i64,
-        max_response_bytes: usize,
     ) -> Result<Vec<PendingInput>, InboxError> {
+        // Each column is withheld past its bound before it is allocated, and
+        // a withheld column refuses by name: never an absent value, never a
+        // driver type error.
         let mut query = conn.prepare(
             "SELECT CASE WHEN length(CAST(id AS BLOB)) <= ?4 THEN id END,
                     CASE WHEN length(CAST(text AS BLOB)) <= ?2 THEN text END,
                     CASE WHEN length(CAST(delivery AS BLOB)) <= 16 THEN delivery END,
                     admitted_seq,
                     CASE WHEN length(CAST(input_type AS BLOB)) <= 16 THEN input_type END,
-                    CASE WHEN description IS NULL OR length(CAST(description AS BLOB)) <= 4096 THEN description END,
-                    CASE WHEN metadata_json IS NULL OR length(CAST(metadata_json AS BLOB)) <= 65536 THEN metadata_json END
+                    description IS NOT NULL,
+                    CASE WHEN length(CAST(description AS BLOB)) <= ?6 THEN description END,
+                    metadata_json IS NOT NULL,
+                    CASE WHEN length(CAST(metadata_json AS BLOB)) <= ?7 THEN metadata_json END
              FROM session_pending WHERE session_id = ?1 AND input_type != 'compaction'
                 AND (?5 IS NULL OR id = ?5)
              ORDER BY admitted_seq, id LIMIT ?3",
         )?;
         let mut rows = query.query(rusqlite::params![
             session.as_str(),
-            max_text_bytes,
+            MAX_PROMOTION_TEXT_BYTES,
             MAX_PENDING_ROWS + 1,
             MAX_PENDING_ID_BYTES,
             input.map(MessageId::as_str),
+            MAX_DESCRIPTION_BYTES,
+            MAX_METADATA_BYTES,
         ])?;
+        let bounded = |value: Option<String>, bound: &'static str| {
+            value.ok_or(InboxError::PendingBound(bound))
+        };
+        let optional =
+            |present: bool, value: Option<String>, bound: &'static str| match (present, value) {
+                (false, _) => Ok(None),
+                (true, Some(value)) => Ok(Some(value)),
+                (true, None) => Err(InboxError::PendingBound(bound)),
+            };
         let mut result = Vec::new();
         let mut bytes = 0usize;
         while let Some(row) = rows.next()? {
             if result.len() == MAX_PENDING_ROWS as usize {
                 return Err(InboxError::PendingBound("128 rows"));
             }
-            let raw: String = row.get(0)?;
-            let input: MessageId = raw
+            let input: MessageId = bounded(row.get(0)?, "pending input id bytes")?
                 .parse()
                 .map_err(|_| InboxError::PendingBound("invalid input id"))?;
-            let text: String = row.get(1)?;
-            let raw_delivery: String = row.get(2)?;
-            let delivery = delivery_from_str(&raw_delivery)
+            let text = bounded(row.get(1)?, "pending input text bytes")?;
+            let delivery = delivery_from_str(&bounded(row.get(2)?, "invalid delivery")?)
                 .ok_or(InboxError::PendingBound("invalid delivery"))?;
             let stored_seq: i64 = row.get(3)?;
-            let raw_kind: String = row.get(4)?;
-            let kind = PromotedInputKind::from_str(&raw_kind)
+            let kind = PromotedInputKind::from_str(&bounded(row.get(4)?, "invalid input type")?)
                 .ok_or(InboxError::PendingBound("invalid input type"))?;
-            let description: Option<String> = row.get(5)?;
-            let raw_metadata: Option<String> = row.get(6)?;
-            let metadata = raw_metadata
+            let description = optional(row.get(5)?, row.get(6)?, "pending description bytes")?;
+            let metadata = optional(row.get(7)?, row.get(8)?, "pending metadata bytes")?
                 .map(|raw| serde_json::from_str(&raw))
                 .transpose()
                 .map_err(|_| InboxError::PendingBound("invalid metadata"))?;
             let seq = u64::try_from(stored_seq)
                 .map_err(|_| InboxError::PendingBound("negative admission sequence"))?;
             bytes += text.len() + input.as_str().len();
-            if bytes > max_response_bytes {
+            if bytes > MAX_PROMOTION_BYTES {
                 return Err(InboxError::PendingBound("pending response byte bound"));
             }
             // Sequence is the primary key: decode exactly the owner's event, with
             // a bounded allocation before inspecting its untrusted JSON.
-            let (created_ms, raw_event): (i64, String) = conn.query_row(
+            let (created_ms, raw_event): (i64, Option<String>) = conn.query_row(
                 "SELECT created, CASE WHEN length(CAST(data AS BLOB)) <= ?3 THEN data END
                  FROM event WHERE seq = ?1 AND aggregate_family = 'session'
                    AND aggregate_id = ?2 AND type = 'session.input.admitted.1'",
-                rusqlite::params![stored_seq, session.as_str(), max_event_bytes],
+                rusqlite::params![stored_seq, session.as_str(), MAX_ADMISSION_EVENT_BYTES],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )?;
+            let raw_event = bounded(raw_event, "encoded admission bytes")?;
             if created_ms < 0 {
                 return Err(InboxError::PendingBound("negative admission time"));
             }

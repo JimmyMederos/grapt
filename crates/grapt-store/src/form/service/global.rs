@@ -81,7 +81,7 @@ impl FormService {
 
     /// Check before electing a new global aggregate. Creation checks again in its transaction.
     pub fn check_global_capacity(store: &EventStore) -> Result<(), FormError> {
-        check_capacity(store.connection())
+        super::capacity::global_rows(store.connection())
     }
 
     /// The caller elects the form aggregate before asking. Append never elects.
@@ -103,8 +103,9 @@ impl FormService {
         }
         let held = store.held_writers();
         let tx = store.governed_transaction()?;
-        check_capacity(&tx)?;
+        super::capacity::global_rows(&tx)?;
         let data = json!({"formID":id.as_str(), "owner":binding.wire(), "form":info});
+        super::capacity::admit(&tx, super::capacity::Listing::Global, &data)?;
         Self::append_global(&tx, &held, id, event, "form.created", &data, created_ms)?;
         tx.commit()?.discard();
         Ok(())
@@ -135,17 +136,6 @@ impl FormService {
         )?;
         Ok(())
     }
-}
-
-fn check_capacity(connection: &rusqlite::Connection) -> Result<(), FormError> {
-    let pending: i64 = connection.query_row(
-        "SELECT COUNT(*) FROM (SELECT 1 FROM form_request WHERE status IN ('pending','suspended') LIMIT 128)",
-        [], |row| row.get(0),
-    )?;
-    if pending >= 128 {
-        return Err(FormError::Global("pending form bound reached".into()));
-    }
-    Ok(())
 }
 
 #[cfg(test)]

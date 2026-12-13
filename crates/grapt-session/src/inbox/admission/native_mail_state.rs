@@ -420,7 +420,7 @@ fn has_held_native_input(
     connection: &rusqlite::Connection,
     session: &SessionId,
 ) -> Result<bool, InboxError> {
-    for pending in Inbox::pending_inputs_for_promotion_within(connection, session)? {
+    for pending in Inbox::pending_inputs_within(connection, session)? {
         if pending.kind == PromotedInputKind::Synthetic
             && super::native_mail::native_wake_held(connection, session, &pending.input)?
             && native_wake_admission(connection, session, &pending)?.is_some()
