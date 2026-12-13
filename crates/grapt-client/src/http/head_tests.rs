@@ -36,25 +36,16 @@ fn a_bodyless_reply_ignores_the_framing_it_describes() -> Result<(), TransportEr
 
 #[test]
 fn endless_interim_heads_are_refused_at_their_bound() {
-    let mut raw = b"HTTP/1.1 100 Continue\r\n\r\n".repeat(MAX_INTERIM_HEADS);
+    let interim = b"HTTP/1.1 102 Processing\r\n\r\n";
+    let mut raw = interim.repeat(MAX_INTERIM_HEADS);
     raw.extend_from_slice(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
-    assert!(
-        replied(&raw).is_ok(),
-        "interim heads up to the bound are dropped"
-    );
+    assert_eq!(replied(&raw).ok(), Some((200, b"ok".to_vec())));
+    // One interim head per delivery: the count holds across reads.
     let mut reader = ReplyReader::new();
-    let mut refused = None;
-    for _ in 0..=MAX_INTERIM_HEADS {
-        // One interim head per delivery: the count holds across reads.
-        if let Err(error) = reader.push(b"HTTP/1.1 102 Processing\r\n\r\n") {
-            refused = Some(error);
-            break;
-        }
-    }
+    let refused = (0..=MAX_INTERIM_HEADS).find_map(|_| reader.push(interim).err());
     assert_eq!(
         refused,
-        Some(HttpError::TooManyInterimHeads.into_transport()),
-        "a peer streamed interim heads without ever answering"
+        Some(HttpError::TooManyInterimHeads.into_transport())
     );
 }
 
@@ -67,9 +58,8 @@ fn an_empty_transfer_encoding_cannot_hand_framing_to_content_length() {
     ] {
         let shown = String::from_utf8_lossy(head);
         assert!(
-            received(head).is_err(),
-            "blocking reader accepted {shown:?}"
+            received(head).is_err() && replied(head).is_err(),
+            "{shown:?}"
         );
-        assert!(replied(head).is_err(), "reply reader accepted {shown:?}");
     }
 }

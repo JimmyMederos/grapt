@@ -250,36 +250,28 @@ fn interim_and_bodyless_heads_settle_as_their_final_reply() -> Result<(), Transp
     Ok(())
 }
 
-/// A request that may have acted on the server keeps its after-send failure:
-/// only a read may be reported transient and sent again.
+/// After sending, only a read may report a broken reply as transient; a
+/// mutation may have acted and keeps its after-send failure. A refusal whose
+/// head arrived is that status, whatever its body.
 #[test]
-fn a_mutation_whose_reply_breaks_after_sending_is_never_reported_transient() {
-    let broken = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n";
-    let Err(error) = acquire_as(broken, 64, Method::Post) else {
-        panic!("a malformed chunk must fail");
-    };
-    assert!(error.is_after_send(), "{error:?}");
-    assert!(
-        !error.is_transient(),
-        "a sent mutation looked safe to retry: {error:?}"
-    );
-    let Err(error) = acquire_as(broken, 64, Method::Get) else {
-        panic!("a malformed chunk must fail");
-    };
-    assert!(error.is_transient(), "a read may be reissued: {error:?}");
-}
-
-/// A refusal whose head arrived is that status, even when its body is broken.
-#[test]
-fn a_refusal_with_a_broken_body_reports_its_status() {
+fn a_broken_reply_after_sending_is_transient_only_for_a_read() {
+    const BROKEN: &[u8] = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n";
+    const REFUSED: &[u8] = b"HTTP/1.1 503 Unavailable\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n";
+    for (reply, method, transient) in [(BROKEN, Method::Post, false), (BROKEN, Method::Get, true)] {
+        let error = acquire_as(reply, 64, method).err();
+        assert!(
+            error.as_ref().is_some_and(
+                |error| error.is_transient() == transient && error.is_after_send() != transient
+            ),
+            "{method:?}: {error:?}"
+        );
+    }
     for method in [Method::Get, Method::Post] {
-        let Err(error) = acquire_as(
-            b"HTTP/1.1 503 Service Unavailable\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n",
-            64,
-            method,
-        ) else {
-            panic!("a malformed chunk must fail");
-        };
-        assert_eq!(error, TransportError::Status { status: 503 }, "{method:?}");
+        let error = acquire_as(REFUSED, 64, method).err();
+        assert_eq!(
+            error,
+            Some(TransportError::Status { status: 503 }),
+            "{method:?}"
+        );
     }
 }

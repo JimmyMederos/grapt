@@ -175,25 +175,18 @@ mod tests {
             b"5\r\nhello\r\n0\r\nX: 1\n\r\n",
             b"5\r\nhello\r\n0\r\n\n",
         ] {
-            assert_eq!(
-                decode(&[wire]),
-                Err(ChunkError::BareLineFeed),
-                "{}",
-                String::from_utf8_lossy(wire)
-            );
+            let shown = String::from_utf8_lossy(wire);
+            assert_eq!(decode(&[wire]), Err(ChunkError::BareLineFeed), "{shown}");
         }
     }
 
     #[test]
     fn a_trailer_is_bounded_in_fields_as_well_as_line_length() -> Result<(), ChunkError> {
-        let field = b"X-T: 1\r\n";
-        let mut wire = b"0\r\n".to_vec();
-        wire.extend(field.repeat(MAX_TRAILER_LINES));
-        wire.extend_from_slice(b"\r\n");
-        assert_eq!(decode(&[&wire])?, (Vec::new(), true));
-        let mut endless = b"0\r\n".to_vec();
-        endless.extend(field.repeat(MAX_TRAILER_LINES + 1));
-        assert_eq!(decode(&[&endless]), Err(ChunkError::TrailerTooLarge));
+        let trailer =
+            |fields: usize| [&b"0\r\n"[..], &b"X-T: 1\r\n".repeat(fields), b"\r\n"].concat();
+        assert_eq!(decode(&[&trailer(MAX_TRAILER_LINES)])?, (Vec::new(), true));
+        let endless = decode(&[&trailer(MAX_TRAILER_LINES + 1)]);
+        assert_eq!(endless, Err(ChunkError::TrailerTooLarge));
         Ok(())
     }
 
