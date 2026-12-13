@@ -130,7 +130,7 @@ impl ExecutionPort for LiveExecutor {
         // Closing the last window takes the same stop path as explicit stop.
         // The application separately sets the durable hold on subsequent wakes.
         Box::pin(async move {
-            LiveExecutor::interrupt(self, session, None)
+            LiveExecutor::interrupt(self, session)
                 .await
                 .map(|_| ())
                 .map_err(|error| error.to_string())

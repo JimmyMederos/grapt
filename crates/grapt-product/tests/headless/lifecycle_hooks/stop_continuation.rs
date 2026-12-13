@@ -556,6 +556,20 @@ fn interrupting_a_session_stops_its_running_async_hook() -> Result<(), Box<dyn s
     );
 
     let stop = format!("/api/session/{session}/interrupt");
+    // A refused stale-execution interrupt leaves the Session's hooks alone.
+    let stale = request(address, "POST", &stop, r#"{"executionID":"exe_stale"}"#).0;
+    assert_eq!(stale, 400, "a stale execution identity was accepted");
+    thread::sleep(Duration::from_secs(1));
+    let transcript = json(
+        address,
+        "GET",
+        &format!("/api/session/{session}/message"),
+        "",
+    );
+    assert!(
+        !transcript.to_string().contains("cancelled by an interrupt"),
+        "a refused interrupt cancelled the async hook: {transcript}"
+    );
     assert_eq!(request(address, "POST", &stop, "{}").0, 204);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
     loop {

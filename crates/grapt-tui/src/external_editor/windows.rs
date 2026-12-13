@@ -33,6 +33,7 @@ impl Finished {
     pub(crate) fn resume_input(
         self,
         _notifier: &mut crate::notify::Notifier,
+        _access: &crate::console::Access,
     ) -> Result<String, EditorError> {
         match self {}
     }

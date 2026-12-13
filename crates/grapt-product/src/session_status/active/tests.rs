@@ -79,20 +79,20 @@ fn an_interrupt_for_a_settled_execution_is_a_no_op() {
         .unwrap_or_else(|error| panic!("{error}"));
     active.settle(&session(), &execution("exe_first"));
     assert!(active
-        .validate(&session(), Some(&execution("exe_first")))
+        .cancel_target(&session(), Some(&execution("exe_first")))
         .is_err());
     let _second = active
         .register(session(), execution("exe_second"), 4)
         .unwrap_or_else(|error| panic!("{error}"));
     assert!(
         active
-            .validate(&session(), Some(&execution("exe_first")))
+            .cancel_target(&session(), Some(&execution("exe_first")))
             .is_err(),
         "an interrupt for the settled execution would reach its successor"
     );
     assert!(active
-        .validate(&session(), Some(&execution("exe_second")))
-        .is_ok());
+        .cancel_target(&session(), Some(&execution("exe_second")))
+        .is_ok_and(|target| target == Some(execution("exe_second"))));
     assert_eq!(
         active.projected(vec![session()]),
         vec![(session(), execution("exe_second"))]

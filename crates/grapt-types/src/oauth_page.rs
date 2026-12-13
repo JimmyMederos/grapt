@@ -35,19 +35,23 @@ p.msg{margin:0;font-size:14px;line-height:1.55;color:var(--muted)}\
 .hint{margin:24px 0 0;padding-top:18px;border-top:1px solid var(--border);\
 font-size:12px;color:var(--muted)}";
 
-/// Percent-encode the static SVG favicon for an inline `data:` URI.
+/// The static SVG favicon as an inline `data:` URI.
 fn favicon_data_uri() -> String {
+    svg_data_uri(FAVICON_SVG.trim())
+}
+
+/// Percent-encode `svg` into a `data:` URI that is safe inside a
+/// double-quoted HTML attribute: only bytes that mean nothing to HTML or to
+/// the URI pass through, and every other byte, including each UTF-8 byte of
+/// a non-ASCII character, is encoded.
+fn svg_data_uri(svg: &str) -> String {
+    use std::fmt::Write as _;
     let mut out = String::from("data:image/svg+xml,");
-    for byte in FAVICON_SVG.trim().bytes() {
-        match byte {
-            b'#' => out.push_str("%23"),
-            b'"' => out.push_str("%27"),
-            b'<' => out.push_str("%3C"),
-            b'>' => out.push_str("%3E"),
-            b'%' => out.push_str("%25"),
-            b' ' => out.push_str("%20"),
-            b'\r' | b'\n' => {}
-            _ => out.push(char::from(byte)),
+    for byte in svg.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~!$'()*+,;=:/@?".contains(&byte) {
+            out.push(char::from(byte));
+        } else {
+            let _ = write!(out, "%{byte:02X}");
         }
     }
     out
@@ -118,4 +122,11 @@ X-Content-Type-Options: nosniff\r\n\r\n\
 {body}",
         body.len()
     )
+}
+
+#[cfg(test)]
+#[test]
+fn the_favicon_uri_keeps_every_byte_and_cannot_leave_its_attribute() {
+    let encoded = "data:image/svg+xml,%3Ca%20b=%22%23%22%20c='d'%3E%26%25%20%C3%A9%0A";
+    assert_eq!(svg_data_uri("<a b=\"#\" c='d'>&% \u{e9}\n"), encoded);
 }
