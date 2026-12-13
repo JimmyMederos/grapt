@@ -98,19 +98,13 @@ impl From<WriteError> for PermissionWriteError {
             | WriteError::MailboxConflict { .. }
             | WriteError::MailboxUndecodable { .. }
             | WriteError::MailboxNotAdmitted { .. }
-            | WriteError::MailboxSupersedesMissing { .. }
-            | WriteError::MailboxSupersedesCrossRecipient { .. }
+            | WriteError::MailboxSupersedes { .. }
             | WriteError::MailboxCorruptSequence { .. }
             | WriteError::MailboxSequenceExhausted { .. }
             | WriteError::MailboxPageLimitZero
             | WriteError::RemoteMailProgressBudget
-            | WriteError::RemoteMailbox { .. }
-            | WriteError::RemoteMailboxRecord(_)
-            | WriteError::OperationMail { .. }
-            | WriteError::RemoteMailPresentation(_)
-            | WriteError::RemoteMailProgressFact(_)
-            | WriteError::OperationMailCapture(_)
-            | WriteError::OperationMailSource(_)
+            | WriteError::MailRefusal { .. }
+            | WriteError::MailUndecodable { .. }
             | WriteError::OperationMailJson(_)
             | WriteError::ReceiptUndecodable { .. }
             | WriteError::ReceiptRecordMismatch { .. }

@@ -289,7 +289,7 @@ pub(in crate::persistence) fn prepare_mail_page_within(
         input.gaps.to_vec(),
         input.decode_failures.to_vec(),
     )
-    .map_err(WriteError::RemoteMailProgressFact)?;
+    .map_err(WriteError::remote_mail_undecodable)?;
     let data = fact.encode();
     bound_input(&data)?;
     if duplicate {

@@ -16,7 +16,7 @@ pub(super) fn protect(
     cutoff: i64,
 ) -> Result<(), EvidenceError> {
     let ceiling = AttemptRecordCeiling::new(
-        NonZeroU32::new(65536).ok_or(EvidenceError::InvalidReceiptBound)?,
+        NonZeroU32::new(65536).ok_or(EvidenceError::Invalid("receipt bound"))?,
     );
     // Every indexed coordinate and its canonical binary counterpart come from
     // the same row visit, under the same cumulative scan/byte budgets.
@@ -54,7 +54,7 @@ pub(super) fn protect(
             if reserved < 0 || record.terminal().created_ms() < 0
                 || sent.is_some_and(|sent| sent < reserved)
                 || settled.is_some_and(|settled| settled < reserved || sent.is_some_and(|sent| sent > settled)) {
-                return Err(EvidenceError::MalformedReceiptMarkerOrder);
+                return Err(EvidenceError::Malformed("receipt marker ordering"));
             }
             let proven = match kind {
                 Some(kind) => terminal_step(&kind, &required(data)?, receipt.session())? == Some(receipt.step()),
@@ -80,7 +80,7 @@ fn terminal_step(
         .get("sessionID")
         .is_some_and(|value| value.as_str() != Some(session.as_str()))
     {
-        return Err(EvidenceError::ReceiptTerminalIdentityMismatch);
+        return Err(EvidenceError::IdentityMismatch("receipt terminal payload"));
     }
     let step = match kind {
         "session.step.ended.2" => grapt_store::event::session_step_ended::decode(&data)

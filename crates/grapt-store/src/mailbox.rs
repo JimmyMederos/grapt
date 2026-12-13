@@ -545,20 +545,22 @@ pub(in crate::persistence) fn admit_within(
         // records the ordering as structure-carried and names the test that
         // asserts the invariant.
         let Some(target_row) = read_row(tx, target.as_str())? else {
-            return Err(WriteError::MailboxSupersedesMissing {
+            return Err(WriteError::MailboxSupersedes {
                 message: id.to_owned(),
                 target: target.as_str().to_owned(),
+                which: "does not exist",
             });
         };
         if target_row.record_bytes.starts_with(remote::TAG) {
-            return Err(WriteError::RemoteMailbox {
-                reason: "local mail cannot supersede scoped remote mail".into(),
-            });
+            return Err(WriteError::remote_mailbox(
+                "local mail cannot supersede scoped remote mail",
+            ));
         }
         if target_row.recipient != expected.as_str() {
-            return Err(WriteError::MailboxSupersedesCrossRecipient {
+            return Err(WriteError::MailboxSupersedes {
                 message: id.to_owned(),
                 target: target.as_str().to_owned(),
+                which: "belongs to another recipient",
             });
         }
     }
@@ -597,9 +599,9 @@ pub(in crate::persistence) fn record_source_acknowledged_within(
 ) -> Result<MailboxAcknowledged, WriteError> {
     let stored = require_admitted(tx, expected, id)?;
     if stored.record_bytes.starts_with(remote::TAG) {
-        return Err(WriteError::RemoteMailbox {
-            reason: "remote mail requires scoped delivery/consumption APIs".into(),
-        });
+        return Err(WriteError::remote_mailbox(
+            "remote mail requires scoped delivery/consumption APIs",
+        ));
     }
     let acknowledged: i64 = tx.query_row(
         "SELECT source_acknowledged FROM mailbox_message WHERE message_id = ?1",
@@ -631,9 +633,9 @@ pub(in crate::persistence) fn mark_consumed_within(
 ) -> Result<MailboxConsumed, WriteError> {
     let stored = require_admitted(tx, expected, id)?;
     if stored.record_bytes.starts_with(remote::TAG) {
-        return Err(WriteError::RemoteMailbox {
-            reason: "remote mail requires scoped delivery/consumption APIs".into(),
-        });
+        return Err(WriteError::remote_mailbox(
+            "remote mail requires scoped delivery/consumption APIs",
+        ));
     }
     let consumed: i64 = tx.query_row(
         "SELECT consumed FROM mailbox_message WHERE message_id = ?1",
@@ -705,9 +707,9 @@ pub(in crate::persistence) fn mark_consumed_unreadable_within(
 ) -> Result<MailboxConsumed, WriteError> {
     let stored = require_admitted_undecoded(tx, expected, message_id)?;
     if stored.record_bytes.starts_with(remote::TAG) {
-        return Err(WriteError::RemoteMailbox {
-            reason: "remote mail requires scoped delivery/consumption APIs".into(),
-        });
+        return Err(WriteError::remote_mailbox(
+            "remote mail requires scoped delivery/consumption APIs",
+        ));
     }
     let consumed: i64 = tx.query_row(
         "SELECT consumed FROM mailbox_message WHERE message_id = ?1",
@@ -821,9 +823,9 @@ pub(in crate::persistence) fn read_actionable(
             match decode_row(&stored) {
                 Ok((message, seq)) => {
                     if stored.record_bytes.starts_with(remote::TAG) {
-                        return Err(WriteError::RemoteMailbox {
-                            reason: "remote mail requires scoped presentation".into(),
-                        });
+                        return Err(WriteError::remote_mailbox(
+                            "remote mail requires scoped presentation",
+                        ));
                     }
                     if entries.len() == limit {
                         more = true;

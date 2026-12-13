@@ -91,7 +91,10 @@ fn local_correction_requires_an_admitted_target_and_withdraws_only_that_row() ->
         if reversed {
             assert!(matches!(
                 store.admit_mailbox_message(b.recipient(), &b),
-                Err(grapt_store::WriteError::MailboxSupersedesMissing { .. })
+                Err(grapt_store::WriteError::MailboxSupersedes {
+                    which: "does not exist",
+                    ..
+                })
             ));
         }
         let mut sequence = None;

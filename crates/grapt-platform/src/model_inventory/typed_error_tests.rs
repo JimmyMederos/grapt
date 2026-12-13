@@ -36,7 +36,10 @@ fn reasoning_refusals_keep_their_exact_diagnostics() {
         &json!({"supported_reasoning_levels": "nope"}),
         None,
     ));
-    assert!(matches!(error, InventoryError::ReasoningLevelsNotArray));
+    assert!(matches!(
+        error,
+        InventoryError::NotArray("model reasoning levels")
+    ));
     assert_eq!(error.to_string(), "model reasoning levels are not an array");
 
     let error = refusal(offered_variants(
@@ -45,7 +48,10 @@ fn reasoning_refusals_keep_their_exact_diagnostics() {
         &json!({"supported_reasoning_levels": [{"effort": "high"}, {"effort": "high"}]}),
         None,
     ));
-    assert!(matches!(error, InventoryError::RepeatedModelLevel));
+    assert!(matches!(
+        error,
+        InventoryError::Repeated("model reasoning level")
+    ));
     assert_eq!(error.to_string(), "model reasoning level is repeated");
 
     let error = refusal(offered_variants(
@@ -54,7 +60,10 @@ fn reasoning_refusals_keep_their_exact_diagnostics() {
         &json!({"supported_reasoning_levels": [{"effort": ""}]}),
         None,
     ));
-    assert!(matches!(error, InventoryError::EffortIdentityInvalid));
+    assert!(matches!(
+        error,
+        InventoryError::Invalid("reasoning effort identity")
+    ));
     assert_eq!(error.to_string(), "reasoning effort identity is invalid");
 }
 
@@ -71,7 +80,13 @@ fn reasoning_shape_refusals_keep_their_exact_diagnostics() -> Result<(), Box<dyn
             DiscoveryShape::Codex,
         )],
     ));
-    assert!(matches!(error, InventoryError::ReasoningLevelsAbsent));
+    assert!(matches!(
+        error,
+        InventoryError::HasNo {
+            what: "account model",
+            missing: "reasoning-level array"
+        }
+    ));
     assert_eq!(
         error.to_string(),
         "account model has no reasoning-level array"
@@ -85,7 +100,13 @@ fn anthropic_thinking_refusals_keep_their_exact_diagnostics() {
         "claude-opus-5-5",
         &json!({"capabilities": {"thinking": {"supported": "true"}}}),
     ));
-    assert!(matches!(error, InventoryError::ThinkingCapabilitiesInvalid));
+    assert!(matches!(
+        error,
+        InventoryError::HasInvalid {
+            what: "account model",
+            field: "thinking capabilities"
+        }
+    ));
     assert_eq!(
         error.to_string(),
         "account model has invalid thinking capabilities"
@@ -113,7 +134,13 @@ fn chatgpt_windows_keep_their_exact_diagnostics() {
         json!({"models": [{"slug": "gpt-future", "context_window": null,
             "supported_reasoning_levels": []}]}),
     ));
-    assert!(matches!(error, InventoryError::ChatGptWithoutStandard));
+    assert!(matches!(
+        error,
+        InventoryError::HasNo {
+            what: "ChatGPT model",
+            missing: "declared standard context window"
+        }
+    ));
     assert_eq!(
         error.to_string(),
         "ChatGPT model has no declared standard context window"
@@ -142,7 +169,8 @@ fn listed_limits_keep_their_exact_diagnostics() {
     ));
     assert!(matches!(
         error,
-        InventoryError::ListedLimitInvalid {
+        InventoryError::HasAnInvalid {
+            what: "a listed model",
             field: "provider max_model_len"
         }
     ));
@@ -159,7 +187,7 @@ fn listed_limits_keep_their_exact_diagnostics() {
         "models.dev-openai",
         "openai-responses",
     ));
-    assert!(matches!(error, InventoryError::LimitsNotObject));
+    assert!(matches!(error, InventoryError::NotObject("model limits")));
     assert_eq!(error.to_string(), "model limits is not an object");
 }
 
@@ -233,7 +261,13 @@ fn missing_context_windows_keep_their_exact_diagnostic() -> Result<(), Box<dyn s
             DiscoveryShape::Codex,
         )],
     ));
-    assert!(matches!(error, InventoryError::ContextWindowAbsent));
+    assert!(matches!(
+        error,
+        InventoryError::HasNo {
+            what: "account model",
+            missing: "positive context window"
+        }
+    ));
     assert_eq!(
         error.to_string(),
         "account model has no positive context window"
@@ -265,14 +299,20 @@ fn image_modalities_keep_their_exact_diagnostics() {
         &json!({"modalities": "unreadable"}),
         None,
     ));
-    assert!(matches!(error, InventoryError::ModalitiesNotObject));
+    assert!(matches!(
+        error,
+        InventoryError::NotObject("model modalities")
+    ));
     assert_eq!(error.to_string(), "model modalities is not an object");
 }
 
 #[test]
 fn discovery_names_keep_their_exact_diagnostics() {
     let error = refusal(discovery_name(""));
-    assert!(matches!(error, InventoryError::DiscoveryNameBound));
+    assert!(matches!(
+        error,
+        InventoryError::OutsideBound("account discovery file name")
+    ));
     assert_eq!(
         error.to_string(),
         "account discovery file name is outside its bound"
@@ -375,7 +415,7 @@ fn catalog_model_reads_keep_their_exact_diagnostics() -> Result<(), Box<dyn std:
 
     std::fs::create_dir(root.join("model-catalog.json"))?;
     let error = refusal(catalog_model(root, "openai", "any"));
-    assert!(matches!(error, InventoryError::PublicCatalogNotFile));
+    assert!(matches!(error, InventoryError::NotAFile { ref name } if name == "model-catalog.json"));
     assert_eq!(
         error.to_string(),
         "model-catalog.json is not a regular file"
@@ -411,7 +451,7 @@ fn an_unreadable_catalog_root_keeps_its_io_cause() -> Result<(), Box<dyn std::er
     let error = refusal(catalog_model(&file, "openai", "any"));
     assert!(matches!(
         error,
-        InventoryError::PublicCatalogUnreadable { .. }
+        InventoryError::Unreadable { ref name, .. } if name == "model-catalog.json"
     ));
     assert!(error
         .to_string()
@@ -428,13 +468,19 @@ fn io_wrapped_refusals_keep_their_filesystem_cause() {
     // Transparent forwarding would skip these wrappers past their own cause;
     // the explicit source keeps the io::Error itself reachable, and the
     // message stays byte-identical to the inner error's.
-    let error = InventoryError::ReadFailed(std::io::Error::other("witness read failure"));
+    let error = InventoryError::Io {
+        step: "read",
+        source: std::io::Error::other("witness read failure"),
+    };
     assert_eq!(error.to_string(), "witness read failure");
     assert!(
         Error::source(&error).is_some_and(|cause| cause.downcast_ref::<std::io::Error>().is_some())
     );
 
-    let error = InventoryError::MetadataUnreadable(std::io::Error::other("witness metadata"));
+    let error = InventoryError::Io {
+        step: "metadata",
+        source: std::io::Error::other("witness metadata"),
+    };
     assert_eq!(error.to_string(), "witness metadata");
     assert!(
         Error::source(&error).is_some_and(|cause| cause.downcast_ref::<std::io::Error>().is_some())

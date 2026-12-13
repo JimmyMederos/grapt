@@ -109,13 +109,19 @@ impl Tools {
                     .nested
                     .remove(&(fact.attempt().clone(), fact.call().clone()));
                 if !nested && !self.pending.remove(fact.call()) {
-                    return Err(EvidenceError::ToolTerminalWithoutAdmission);
+                    return Err(EvidenceError::HasNo {
+                        what: "tool terminal",
+                        owner: "matching pending admission",
+                    });
                 }
                 if !nested {
                     let message = self
                         .local
                         .get(fact.call())
-                        .ok_or(EvidenceError::ToolTerminalWithoutInput)?
+                        .ok_or(EvidenceError::Lacks {
+                            what: "tool terminal",
+                            field: "input identity",
+                        })?
                         .clone();
                     // Like the history owner, an otherwise unbound retry may
                     // bind through its tool terminal; an existing binding cannot
@@ -130,7 +136,7 @@ impl Tools {
                     } | ToolTerminalOutcome::ResultMissing
                 );
             }
-            _ => return Err(EvidenceError::UnsupportedToolLifecycle),
+            _ => return Err(EvidenceError::Unsupported("tool lifecycle")),
         }
         Ok(())
     }
@@ -142,7 +148,10 @@ impl Tools {
                 || !self.pending.contains(call)
                 || !self.content_calls.insert(call.clone())
             {
-                return Err(EvidenceError::ToolContentWithoutPendingInput);
+                return Err(EvidenceError::HasNo {
+                    what: "tool content",
+                    owner: "matching pending input identity",
+                });
             }
         }
         Ok(())

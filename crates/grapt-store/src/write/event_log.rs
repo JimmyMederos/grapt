@@ -522,19 +522,19 @@ impl EventStore {
         projectors: &mut [&mut dyn Projector],
     ) -> Result<Appended, WriteError> {
         if matches!(input.aggregate, AggregateId::Mail(_)) {
-            return Err(WriteError::RemoteMailbox {
-                reason: "mail progress must use the atomic page owner".into(),
-            });
+            return Err(WriteError::remote_mailbox(
+                "mail progress must use the atomic page owner",
+            ));
         }
         if input.kind_name == "session.mail.presented" {
-            return Err(WriteError::RemoteMailbox {
-                reason: "mail presentation must use the atomic capture owner".into(),
-            });
+            return Err(WriteError::remote_mailbox(
+                "mail presentation must use the atomic capture owner",
+            ));
         }
         if input.kind_name == "session.subagent-mail.presented" {
-            return Err(WriteError::OperationMail {
-                reason: "mail presentation must use the atomic capture owner".into(),
-            });
+            return Err(WriteError::agent_result_mail(
+                "mail presentation must use the atomic capture owner",
+            ));
         }
         Self::append_event_within(tx, input, projectors)
     }
@@ -738,24 +738,24 @@ fn validate_append_payload(input: &AppendInput<'_>) -> Result<(), WriteError> {
     }
     if input.kind_name == "session.mail.presented" {
         if input.version.value() != 1 {
-            return Err(WriteError::RemoteMailbox {
-                reason: "unsupported mail presentation version".into(),
-            });
+            return Err(WriteError::remote_mailbox(
+                "unsupported mail presentation version",
+            ));
         }
         crate::event::mail_presented::MailPresented::decode(input.data)
-            .map_err(WriteError::RemoteMailPresentation)?;
+            .map_err(WriteError::remote_mail_undecodable)?;
     }
     if matches!(input.aggregate, AggregateId::Mail(_)) {
         crate::mailbox::remote::progress::bound_input(input.data)?;
     }
     if input.kind_name == "session.subagent-mail.presented" {
         if input.version.value() != 1 {
-            return Err(WriteError::OperationMail {
-                reason: "unsupported operation mail version".into(),
-            });
+            return Err(WriteError::agent_result_mail(
+                "unsupported operation mail version",
+            ));
         }
         crate::event::operation_mail_presented::OperationMailPresented::decode(input.data)
-            .map_err(WriteError::OperationMailCapture)?;
+            .map_err(WriteError::agent_result_mail_undecodable)?;
     }
     Ok(())
 }

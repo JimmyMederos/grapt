@@ -178,14 +178,17 @@ pub enum WriteError {
     /// Local admission comes FIRST, and this refusal is that ordering.
     #[error("mailbox message {message} was never admitted here")]
     MailboxNotAdmitted { message: String },
-    /// An explicit supersedes edge naming a message that does not exist.
-    #[error("mailbox message {message} supersedes {target}, which does not exist")]
-    MailboxSupersedesMissing { message: String, target: String },
-    /// An explicit supersedes edge reaching into another seat's mailbox.
-    /// Suppression is a same-recipient relation; a cross-recipient edge would
-    /// let one seat silence another's mail.
-    #[error("mailbox message {message} supersedes {target}, which belongs to another recipient")]
-    MailboxSupersedesCrossRecipient { message: String, target: String },
+    /// An explicit supersedes edge naming a message that does not exist
+    /// (`which` = "does not exist") or reaching into another seat's mailbox
+    /// (`which` = "belongs to another recipient"). Suppression is a same-recipient
+    /// relation; a cross-recipient edge would let one seat silence another's
+    /// mail.
+    #[error("mailbox message {message} supersedes {target}, which {which}")]
+    MailboxSupersedes {
+        message: String,
+        target: String,
+        which: &'static str,
+    },
     /// A stored admission position that is not a position at all.
     #[error("mailbox recipient {recipient} holds a corrupt admission sequence {value}")]
     MailboxCorruptSequence { recipient: String, value: i64 },
@@ -201,22 +204,18 @@ pub enum WriteError {
     /// A complete progress fact needs a fresh recovery slice; no cursor moved.
     #[error("remote mail progress exceeds the remaining recovery slice budget")]
     RemoteMailProgressBudget,
-    #[error("remote mailbox refuses: {reason}")]
-    RemoteMailbox { reason: String },
-    #[error("remote mailbox refuses: {0}")]
-    RemoteMailboxRecord(#[source] crate::mailbox::MailboxRecordError),
-    #[error("agent result mail refuses: {reason}")]
-    OperationMail { reason: String },
-    #[error("remote mailbox refuses: {0}")]
-    RemoteMailPresentation(#[source] crate::event::mail_presented::MailPresentationError),
-    #[error("remote mailbox refuses: {0}")]
-    RemoteMailProgressFact(#[source] crate::event::mail_progress::MailProgressError),
-    #[error("agent result mail refuses: {0}")]
-    OperationMailCapture(
-        #[source] crate::event::operation_mail_presented::OperationMailDecodeError,
-    ),
-    #[error("agent result mail refuses: {0}")]
-    OperationMailSource(#[source] crate::event::agent_message::AgentMessageError),
+    /// A mail lane ([`Self::REMOTE_MAILBOX`] or [`Self::AGENT_RESULT_MAIL`])
+    /// refusing what it was offered, for the stated reason.
+    #[error("{lane} refuses: {reason}")]
+    MailRefusal { lane: &'static str, reason: String },
+    /// A mail lane refusing a record, fact or source that did not decode; the
+    /// typed decode failure stays reachable as the cause.
+    #[error("{lane} refuses: {cause}")]
+    MailUndecodable {
+        lane: &'static str,
+        #[source]
+        cause: Box<dyn std::error::Error + Send + Sync>,
+    },
     #[error("agent result mail refuses: operation mail source is not JSON")]
     OperationMailJson(#[source] serde_json::Error),
 
@@ -325,6 +324,43 @@ pub enum WriteError {
 }
 
 impl WriteError {
+    /// The scoped remote mailbox lane.
+    pub const REMOTE_MAILBOX: &'static str = "remote mailbox";
+    /// The agent result mail lane.
+    pub const AGENT_RESULT_MAIL: &'static str = "agent result mail";
+
+    pub(crate) fn remote_mailbox(reason: impl Into<String>) -> Self {
+        Self::MailRefusal {
+            lane: Self::REMOTE_MAILBOX,
+            reason: reason.into(),
+        }
+    }
+
+    pub(crate) fn agent_result_mail(reason: impl Into<String>) -> Self {
+        Self::MailRefusal {
+            lane: Self::AGENT_RESULT_MAIL,
+            reason: reason.into(),
+        }
+    }
+
+    pub(crate) fn remote_mail_undecodable(
+        cause: impl std::error::Error + Send + Sync + 'static,
+    ) -> Self {
+        Self::MailUndecodable {
+            lane: Self::REMOTE_MAILBOX,
+            cause: Box::new(cause),
+        }
+    }
+
+    pub(crate) fn agent_result_mail_undecodable(
+        cause: impl std::error::Error + Send + Sync + 'static,
+    ) -> Self {
+        Self::MailUndecodable {
+            lane: Self::AGENT_RESULT_MAIL,
+            cause: Box::new(cause),
+        }
+    }
+
     /// Whether the database itself failed (unreadable, read-only, missing its
     /// schema, out of space, locked) rather than one row or item it holds.
     /// A caller that may skip a bad item must still fail on these.
@@ -357,19 +393,13 @@ impl WriteError {
             | Self::MailboxConflict { .. }
             | Self::MailboxUndecodable { .. }
             | Self::MailboxNotAdmitted { .. }
-            | Self::MailboxSupersedesMissing { .. }
-            | Self::MailboxSupersedesCrossRecipient { .. }
+            | Self::MailboxSupersedes { .. }
             | Self::MailboxCorruptSequence { .. }
             | Self::MailboxSequenceExhausted { .. }
             | Self::MailboxPageLimitZero
             | Self::RemoteMailProgressBudget
-            | Self::RemoteMailbox { .. }
-            | Self::RemoteMailboxRecord(_)
-            | Self::OperationMail { .. }
-            | Self::RemoteMailPresentation(_)
-            | Self::RemoteMailProgressFact(_)
-            | Self::OperationMailCapture(_)
-            | Self::OperationMailSource(_)
+            | Self::MailRefusal { .. }
+            | Self::MailUndecodable { .. }
             | Self::OperationMailJson(_)
             | Self::ReceiptUndecodable { .. }
             | Self::ReceiptRecordMismatch { .. }

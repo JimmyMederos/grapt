@@ -57,13 +57,13 @@ impl WorkEvidence {
             .get("sessionID")
             .is_some_and(|value| value.as_str() != Some(session.as_str()))
         {
-            return Err(EvidenceError::WorkIdentityMismatch);
+            return Err(EvidenceError::IdentityMismatch("work payload"));
         }
         match kind {
             EventKind::SessionInputAdmittedV1 | EventKind::SessionInputPromotedV1 => {
                 let event = InboxEvent::decode(name, version, data)
                     .map_err(EvidenceError::decoded)?
-                    .ok_or(EvidenceError::MissingInboxFact)?;
+                    .ok_or(EvidenceError::Missing("inbox fact"))?;
                 // Agent/operation mail has a separate capture/ack lifecycle; the
                 // pending-input fold deliberately does not settle that lifecycle.
                 if !matches!(
@@ -84,7 +84,7 @@ impl WorkEvidence {
             | EventKind::PermissionCancelledV1 => {
                 let event = PermissionEvent::decode(name, version, data)
                     .map_err(EvidenceError::decoded)?
-                    .ok_or(EvidenceError::MissingPermissionFact)?;
+                    .ok_or(EvidenceError::Missing("permission fact"))?;
                 self.permissions.apply(event);
             }
             EventKind::FormCreatedV1
@@ -94,7 +94,7 @@ impl WorkEvidence {
                 self.form(
                     FormEvent::decode(name, version, data)
                         .map_err(EvidenceError::decoded)?
-                        .ok_or(EvidenceError::MissingFormFact)?,
+                        .ok_or(EvidenceError::Missing("form fact"))?,
                 )?;
             }
             EventKind::SessionAssistantMessageOpenedV1
@@ -137,7 +137,7 @@ impl WorkEvidence {
                     return Ok(false);
                 };
                 if status.session != session.as_str() || status.execution.is_empty() {
-                    return Err(EvidenceError::StatusIdentityMismatch);
+                    return Err(EvidenceError::IdentityMismatch("session status"));
                 }
                 self.status_active = status.state.active();
                 return Ok(true);
@@ -231,22 +231,25 @@ impl WorkEvidence {
         match event {
             FormEvent::Created { id, .. } => {
                 if self.forms.insert(id, BlockerState::Issued).is_some() {
-                    return Err(EvidenceError::DuplicateFormAdmission);
+                    return Err(EvidenceError::Duplicate("form admission"));
                 }
             }
             FormEvent::Suspended { form, reason, .. } => {
-                let state = self
-                    .forms
-                    .get_mut(&form)
-                    .ok_or(EvidenceError::FormSuspensionWithoutAdmission)?;
+                let state = self.forms.get_mut(&form).ok_or(EvidenceError::Without {
+                    what: "form suspension",
+                    predecessor: "admission",
+                })?;
                 if !matches!(state, BlockerState::Issued) {
-                    return Err(EvidenceError::FormSuspensionWithoutPendingForm);
+                    return Err(EvidenceError::Without {
+                        what: "form suspension",
+                        predecessor: "pending form",
+                    });
                 }
                 *state = BlockerState::Suspended(reason);
             }
             FormEvent::Answered { form, answer, .. } => {
                 let answer = FormAnswer::new(grapt_store::event::canonical_string(&answer))
-                    .ok_or(EvidenceError::InvalidFormAnswer)?;
+                    .ok_or(EvidenceError::Invalid("form answer"))?;
                 self.settle_form(form, BlockerState::Settled(answer))?;
             }
             FormEvent::Cancelled { form, .. } => {
@@ -261,12 +264,12 @@ impl WorkEvidence {
         form: FormId,
         terminal: FormBlockerState,
     ) -> Result<(), EvidenceError> {
-        let state = self
-            .forms
-            .get_mut(&form)
-            .ok_or(EvidenceError::FormTerminalWithoutAdmission)?;
+        let state = self.forms.get_mut(&form).ok_or(EvidenceError::Without {
+            what: "form terminal",
+            predecessor: "admission",
+        })?;
         if state.is_terminal() {
-            return Err(EvidenceError::DuplicateFormTerminal);
+            return Err(EvidenceError::Duplicate("form terminal"));
         }
         *state = terminal;
         Ok(())
@@ -284,7 +287,7 @@ fn validate_session_context(
         let bound: SessionId = binding
             .session
             .parse()
-            .map_err(EvidenceError::ConfigSessionId)?;
+            .map_err(EvidenceError::identity("config session"))?;
         if bound != *session {
             return Err(EvidenceError::ConfigBindingIdentityMismatch);
         }
@@ -292,13 +295,13 @@ fn validate_session_context(
         if data.as_object().is_none_or(|object| object.len() != 2)
             || data.get("sessionID").and_then(Value::as_str) != Some(session.as_str())
         {
-            return Err(EvidenceError::MalformedInstructionDelta);
+            return Err(EvidenceError::Malformed("instruction delta envelope"));
         }
         grapt_session::instruction::InstructionFold::default()
             .apply(
                 session.clone(),
                 data.get("delta")
-                    .ok_or(EvidenceError::MissingInstructionDelta)?,
+                    .ok_or(EvidenceError::Missing("instruction delta"))?,
             )
             .map_err(EvidenceError::decoded)?;
     }

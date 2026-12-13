@@ -8,9 +8,7 @@ use crate::{
 };
 
 fn refusal(reason: impl Into<String>) -> WriteError {
-    WriteError::OperationMail {
-        reason: reason.into(),
-    }
+    WriteError::agent_result_mail(reason)
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -58,8 +56,8 @@ impl EventStore {
                 "operation mail capture requires its v1 presentation",
             ));
         }
-        let capture =
-            OperationMailPresented::decode(input.data).map_err(WriteError::OperationMailCapture)?;
+        let capture = OperationMailPresented::decode(input.data)
+            .map_err(WriteError::agent_result_mail_undecodable)?;
         let AggregateId::Session(session) = &input.aggregate else {
             return Err(refusal("operation mail requires a Session"));
         };
@@ -95,7 +93,7 @@ impl EventStore {
             .and_then(serde_json::Value::as_str);
         if source_type == Some("agent-message") {
             crate::event::agent_message::AgentMessage::decode(&source)
-                .map_err(WriteError::OperationMailSource)?;
+                .map_err(WriteError::agent_result_mail_undecodable)?;
         }
         if source.get("sessionID").and_then(serde_json::Value::as_str) != Some(session.as_str())
             || source.get("inputID").and_then(serde_json::Value::as_str)

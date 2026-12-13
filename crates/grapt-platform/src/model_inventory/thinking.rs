@@ -19,14 +19,19 @@ pub(super) fn mode(id: &str, row: &Value) -> Result<Option<AnthropicThinkingMode
         .get("capabilities")
         .is_some_and(|value| !value.is_null() && !value.is_object())
     {
-        return Err(InventoryError::CapabilitiesInvalid);
+        return Err(InventoryError::HasInvalid {
+            what: "account model",
+            field: "capabilities",
+        });
     }
     let thinking = row.pointer("/capabilities/thinking");
     if let Some(thinking) = thinking.filter(|value| !value.is_null()) {
-        let supported = thinking
-            .get("supported")
-            .and_then(Value::as_bool)
-            .ok_or(InventoryError::ThinkingCapabilitiesInvalid)?;
+        let supported = thinking.get("supported").and_then(Value::as_bool).ok_or(
+            InventoryError::HasInvalid {
+                what: "account model",
+                field: "thinking capabilities",
+            },
+        )?;
         if !supported {
             return Ok(None);
         }

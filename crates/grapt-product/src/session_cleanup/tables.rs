@@ -90,11 +90,14 @@ pub(super) fn protect(
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
             {
-                return Err(EvidenceError::UnfamiliarSqlObject);
+                return Err(EvidenceError::Unfamiliar {
+                    what: "SQL object name",
+                    prevents: "evidence inspection",
+                });
             }
             tables.insert(name);
             if tables.len() > 128 {
-                return Err(EvidenceError::SchemaBudget);
+                return Err(EvidenceError::Budget("schema"));
             }
             Ok(())
         },
@@ -132,7 +135,12 @@ pub(super) fn protect(
         source.select(
             "SELECT 'orphan' FROM permission_http_request h WHERE NOT EXISTS(
             SELECT 1 FROM permission_request p WHERE p.id=h.id) LIMIT 1",
-            |[_]| Err(EvidenceError::HttpPermissionWithoutRequest),
+            |[_]| {
+                Err(EvidenceError::HasNo {
+                    what: "permission HTTP evidence",
+                    owner: "owning request",
+                })
+            },
         )?;
     }
     lineage(source, sessions, &tables)?;
@@ -159,7 +167,9 @@ pub(super) fn protect(
 }
 
 fn family(sessions: &mut Sessions, raw: String) -> Result<(), EvidenceError> {
-    let session: SessionId = raw.parse().map_err(EvidenceError::LineageId)?;
+    let session: SessionId = raw
+        .parse()
+        .map_err(EvidenceError::identity("lineage identity"))?;
     if let Some(state) = sessions.get_mut(&session) {
         state.retain(RetentionReason::Family);
     }
@@ -180,7 +190,12 @@ fn lineage(
         } else {
             "SELECT 'missing' FROM session_list_legacy_baseline LIMIT 1"
         };
-        source.select(query, |[_]| Err(EvidenceError::MissingLegacyLineage))?;
+        source.select(query, |[_]| {
+            Err(EvidenceError::Lacks {
+                what: "legacy baseline",
+                field: "its lineage source",
+            })
+        })?;
     }
     // Operation existence proves a child relation even after settlement. Do not
     // rely on the live session list or discard tombstoned descendants.
@@ -287,7 +302,7 @@ fn mailbox(source: &Source<'_>, sessions: &mut Sessions) -> Result<(), EvidenceE
         |[session, raw]| {
             let session: SessionId = required(session)?
                 .parse()
-                .map_err(EvidenceError::MailSessionId)?;
+                .map_err(EvidenceError::identity("mail session"))?;
             let value: Value =
                 serde_json::from_str(&required(raw)?).map_err(EvidenceError::MailBindingJson)?;
             if value.get("scope").and_then(Value::as_str) == Some("incognito") {
@@ -297,13 +312,19 @@ fn mailbox(source: &Source<'_>, sessions: &mut Sessions) -> Result<(), EvidenceE
                 .get("agent_id")
                 .and_then(Value::as_str)
                 .filter(|value| !value.is_empty())
-                .ok_or(EvidenceError::MissingMailRecipient)?;
+                .ok_or(EvidenceError::Lacks {
+                    what: "native mail binding",
+                    field: "recipient",
+                })?;
             if value
                 .get("project_id")
                 .and_then(Value::as_str)
                 .is_none_or(str::is_empty)
             {
-                return Err(EvidenceError::MissingMailProject);
+                return Err(EvidenceError::Lacks {
+                    what: "native mail binding",
+                    field: "project",
+                });
             }
             bindings
                 .entry(agent.to_owned())

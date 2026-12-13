@@ -480,7 +480,11 @@ fn a_supersedes_edge_must_name_an_existing_same_recipient_message() -> TestResul
         &gamma,
         &message_superseding("msg-1", "seat-gamma", "b", Some("msg-absent"))?,
     ) {
-        Err(WriteError::MailboxSupersedesMissing { message, target }) => {
+        Err(WriteError::MailboxSupersedes {
+            message,
+            target,
+            which: "does not exist",
+        }) => {
             assert_eq!(message, "msg-1");
             assert_eq!(target, "msg-absent");
         }
@@ -493,7 +497,11 @@ fn a_supersedes_edge_must_name_an_existing_same_recipient_message() -> TestResul
         &gamma,
         &message_superseding("msg-2", "seat-gamma", "b", Some("msg-d"))?,
     ) {
-        Err(WriteError::MailboxSupersedesCrossRecipient { message, target }) => {
+        Err(WriteError::MailboxSupersedes {
+            message,
+            target,
+            which: "belongs to another recipient",
+        }) => {
             assert_eq!(message, "msg-2");
             assert_eq!(target, "msg-d");
         }

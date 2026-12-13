@@ -52,7 +52,7 @@ impl<'a> Source<'a> {
     fn charge_statement(&self) -> Result<(), EvidenceError> {
         self.statements.set(self.statements.get() + 1);
         if self.statements.get() > 128 {
-            return Err(EvidenceError::StatementBudget);
+            return Err(EvidenceError::RemovalBudget("statement"));
         }
         Ok(())
     }
@@ -90,7 +90,7 @@ impl<'a> Source<'a> {
         while let Some(row) = rows.next()? {
             self.rows.set(self.rows.get() + 1);
             if self.rows.get() > MAX_ROWS {
-                return Err(EvidenceError::RowBudget);
+                return Err(EvidenceError::RemovalBudget("row"));
             }
             let mut cells = std::array::from_fn(|_| None);
             for (index, cell) in cells.iter_mut().enumerate() {
@@ -106,7 +106,7 @@ impl<'a> Source<'a> {
             self.bytes
                 .set(self.bytes.get() + record.as_ref().map_or(0, Vec::len));
             if self.bytes.get() > MAX_BYTES {
-                return Err(EvidenceError::ByteBudget);
+                return Err(EvidenceError::RemovalBudget("byte"));
             }
             visit(cells, record)?;
         }
@@ -123,7 +123,7 @@ impl<'a> Source<'a> {
             Reader::Snapshot(snapshot) => snapshot.prepare(&sql),
         }?;
         if statement.column_count() > 128 || statement.column_names().any(|name| name.len() > 128) {
-            return Err(EvidenceError::ColumnMetadataBudget);
+            return Err(EvidenceError::Budget("column metadata"));
         }
         Ok(statement.column_names().map(str::to_owned).collect())
     }
@@ -148,15 +148,16 @@ pub(super) fn scan(
         |[session, seq, created, kind, data, event]| {
             let session: SessionId = required(session)?
                 .parse()
-                .map_err(EvidenceError::SessionId)?;
+                .map_err(EvidenceError::identity("session"))?;
             let seq: u64 = required(seq)?
                 .parse()
-                .map_err(EvidenceError::EventSequence)?;
+                .map_err(EvidenceError::number("event sequence"))?;
             let created: i64 = required(created)?
                 .parse()
-                .map_err(EvidenceError::EventTimestamp)?;
-            let _: grapt_types::EventId =
-                required(event)?.parse().map_err(EvidenceError::EventId)?;
+                .map_err(EvidenceError::number("event timestamp"))?;
+            let _: grapt_types::EventId = required(event)?
+                .parse()
+                .map_err(EvidenceError::identity("event id"))?;
             sessions.entry(session.clone()).or_default().observe(
                 &session,
                 (seq, created),
@@ -165,7 +166,7 @@ pub(super) fn scan(
                 command.cutoff.as_millis(),
             )?;
             if sessions.len() > MAX_SESSIONS {
-                return Err(EvidenceError::SessionBudget);
+                return Err(EvidenceError::Budget("session"));
             }
             Ok(())
         },
@@ -177,10 +178,10 @@ pub(super) fn scan(
         |[session, seq]| {
             let session: SessionId = required(session)?
                 .parse()
-                .map_err(EvidenceError::CursorSessionId)?;
+                .map_err(EvidenceError::identity("cursor session"))?;
             let seq: u64 = required(seq)?
                 .parse()
-                .map_err(EvidenceError::CursorSequence)?;
+                .map_err(EvidenceError::number("cursor sequence"))?;
             if sessions.get(&session).and_then(|state| state.seq) != Some(seq) {
                 return Err(EvidenceError::CursorTailMismatch);
             }
@@ -189,7 +190,10 @@ pub(super) fn scan(
         },
     )?;
     if cursors.len() != sessions.len() {
-        return Err(EvidenceError::MissingCursor);
+        return Err(EvidenceError::HasNo {
+            what: "session event history",
+            owner: "matching cursor",
+        });
     }
     for state in sessions.values_mut() {
         state.finish()?;
@@ -238,7 +242,9 @@ pub(super) fn protect_session(
     sessions: &mut BTreeMap<SessionId, SessionEvidence>,
     raw: String,
 ) -> Result<(), EvidenceError> {
-    let session: SessionId = raw.parse().map_err(EvidenceError::OperationalSessionId)?;
+    let session: SessionId = raw
+        .parse()
+        .map_err(EvidenceError::identity("operational session"))?;
     let state = sessions
         .get_mut(&session)
         .ok_or(EvidenceError::OperationalSessionWithoutHistory)?;
