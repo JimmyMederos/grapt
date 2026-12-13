@@ -61,6 +61,7 @@ impl HttpConnection {
                 bound
             },
             subscription,
+            method,
         )
     }
 

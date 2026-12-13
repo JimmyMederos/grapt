@@ -11,6 +11,9 @@ pub(super) struct PendingHttp {
     written: usize,
     reply: ReplyReader,
     subscription: bool,
+    /// Whether the request is a read that may be sent again: only then may
+    /// a failure after sending be reported as transient.
+    reissuable: bool,
     reads: usize,
     pub(super) allowance: crate::allowance::Allowance,
 }
@@ -23,6 +26,7 @@ impl std::fmt::Debug for PendingHttp {
             .field("written", &self.written)
             .field("reads", &self.reads)
             .field("subscription", &self.subscription)
+            .field("reissuable", &self.reissuable)
             .finish_non_exhaustive()
     }
 }
@@ -33,6 +37,7 @@ impl PendingHttp {
         request: Vec<u8>,
         bound: usize,
         subscription: bool,
+        method: Method,
     ) -> Result<Self, TransportError> {
         stream
             .set_nonblocking(true)
@@ -47,6 +52,7 @@ impl PendingHttp {
                 ReplyReader::bounded(bound)
             },
             subscription,
+            reissuable: matches!(method, Method::Get),
             reads: 0,
             allowance: crate::allowance::Allowance::within(READ_TIMEOUT),
         })
@@ -101,16 +107,32 @@ impl PendingHttp {
             };
             self.reads += 1;
             if count == 0 {
-                self.reply.close().map_err(retry_body)?;
+                self.reply.close().map_err(|error| self.after_send(error))?;
                 return self.reply.take_response().map(Some).ok_or_else(|| {
                     TransportError::Unavailable {
                         reason: "response socket closed before completion".into(),
                     }
                 });
             }
-            self.reply.push(&chunk[..count]).map_err(retry_body)?;
+            self.reply
+                .push(&chunk[..count])
+                .map_err(|error| self.after_send(error))?;
         }
         Ok(None)
+    }
+
+    /// What a failure after sending means to the caller. A refusal whose
+    /// head arrived is that status, whatever its body; a read may be
+    /// reissued, so its truncated body is transient; anything else may have
+    /// acted on the server and stays after-send, never to be retried blind.
+    fn after_send(&self, error: TransportError) -> TransportError {
+        match self.reply.head() {
+            Some(head) if !(200..300).contains(&head.status) => TransportError::Status {
+                status: head.status,
+            },
+            _ if self.reissuable => retry_body(error),
+            _ => error,
+        }
     }
 }
 

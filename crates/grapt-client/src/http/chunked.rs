@@ -8,6 +8,9 @@ use super::ChunkError;
 
 /// The longest chunk-size line, extensions included, this decoder reads.
 const MAX_LINE_BYTES: usize = 1_024;
+/// The most trailer fields read after the last chunk. Each line is already
+/// bounded; this bounds how many, so a trailer cannot run forever.
+const MAX_TRAILER_LINES: usize = 64;
 
 #[derive(Debug)]
 enum State {
@@ -26,6 +29,8 @@ enum State {
 pub(super) struct Chunked {
     state: State,
     line: Vec<u8>,
+    /// Trailer fields read so far.
+    trailers: usize,
 }
 
 impl Chunked {
@@ -33,6 +38,7 @@ impl Chunked {
         Self {
             state: State::Size,
             line: Vec::new(),
+            trailers: 0,
         }
     }
 
@@ -66,7 +72,9 @@ impl Chunked {
                     self.extend_line(&rest[..end])?;
                     rest = &rest[end + 1..];
                     let line = core::mem::take(&mut self.line);
-                    let line = line.strip_suffix(b"\r").unwrap_or(&line);
+                    // Every framing line ends in CRLF: a bare LF is framing
+                    // another parser may split differently.
+                    let line = line.strip_suffix(b"\r").ok_or(ChunkError::BareLineFeed)?;
                     self.state = self.after_line(line)?;
                 }
             }
@@ -82,7 +90,7 @@ impl Chunked {
         Ok(())
     }
 
-    fn after_line(&self, line: &[u8]) -> Result<State, ChunkError> {
+    fn after_line(&mut self, line: &[u8]) -> Result<State, ChunkError> {
         match self.state {
             State::Size => {
                 // Hex digits only, then optional whitespace before any
@@ -108,7 +116,13 @@ impl Chunked {
             State::DataEnd if line.is_empty() => Ok(State::Size),
             State::DataEnd => Err(ChunkError::SizeMismatch),
             State::Trailer if line.is_empty() => Ok(State::Done),
-            State::Trailer => Ok(State::Trailer),
+            State::Trailer => {
+                self.trailers += 1;
+                if self.trailers > MAX_TRAILER_LINES {
+                    return Err(ChunkError::TrailerTooLarge);
+                }
+                Ok(State::Trailer)
+            }
             State::Data(_) | State::Done => Err(ChunkError::OutOfOrder),
         }
     }
@@ -150,6 +164,37 @@ mod tests {
         assert!(decode(&[b"zz\r\n"]).is_err());
         assert!(decode(&[b"2\r\nabc\r\n"]).is_err());
         assert!(decode(&[&[b'1'; MAX_LINE_BYTES + 1]]).is_err());
+    }
+
+    #[test]
+    fn every_framing_line_ends_in_crlf() {
+        for wire in [
+            &b"5\nhello\r\n0\r\n\r\n"[..],
+            b"5\r\nhello\n0\r\n\r\n",
+            b"5\r\nhello\r\n0\n\r\n",
+            b"5\r\nhello\r\n0\r\nX: 1\n\r\n",
+            b"5\r\nhello\r\n0\r\n\n",
+        ] {
+            assert_eq!(
+                decode(&[wire]),
+                Err(ChunkError::BareLineFeed),
+                "{}",
+                String::from_utf8_lossy(wire)
+            );
+        }
+    }
+
+    #[test]
+    fn a_trailer_is_bounded_in_fields_as_well_as_line_length() -> Result<(), ChunkError> {
+        let field = b"X-T: 1\r\n";
+        let mut wire = b"0\r\n".to_vec();
+        wire.extend(field.repeat(MAX_TRAILER_LINES));
+        wire.extend_from_slice(b"\r\n");
+        assert_eq!(decode(&[&wire])?, (Vec::new(), true));
+        let mut endless = b"0\r\n".to_vec();
+        endless.extend(field.repeat(MAX_TRAILER_LINES + 1));
+        assert_eq!(decode(&[&endless]), Err(ChunkError::TrailerTooLarge));
+        Ok(())
     }
 
     #[test]

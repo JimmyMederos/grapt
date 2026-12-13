@@ -65,11 +65,24 @@ fn over_tcp(
 }
 
 fn acquire(response: &'static [u8], bound: usize) -> Result<WireResponse, TransportError> {
+    acquire_as(response, bound, Method::Get)
+}
+
+fn acquire_as(
+    response: &'static [u8],
+    bound: usize,
+    method: Method,
+) -> Result<WireResponse, TransportError> {
     over_tcp(response, |address| {
         let stream = TcpStream::connect_timeout(&address, Duration::from_secs(1))
             .map_err(|e| TransportError::from_io("fixture connect", e))?;
-        let mut request =
-            PendingHttp::new(stream, b"GET / HTTP/1.1\r\n\r\n".to_vec(), bound, false)?;
+        let mut request = PendingHttp::new(
+            stream,
+            b"GET / HTTP/1.1\r\n\r\n".to_vec(),
+            bound,
+            false,
+            method,
+        )?;
         for _ in 0..200 {
             if let Some(response) = request.poll()? {
                 return Ok(response);
@@ -219,6 +232,7 @@ fn pending_request_deadline_and_debug_are_bounded_and_redacted() -> Result<(), S
         b"Authorization: Basic FIXTURE_SECRET\r\n\r\n".to_vec(),
         8,
         false,
+        Method::Get,
     )
     .map_err(|e| e.to_string())?;
     assert!(!format!("{request:?}").contains("FIXTURE_SECRET"));
@@ -234,4 +248,38 @@ fn interim_and_bodyless_heads_settle_as_their_final_reply() -> Result<(), Transp
     let unmodified = acquire(crate::http::head_tests::NOT_MODIFIED, 16)?;
     assert_eq!((unmodified.status, unmodified.body.len()), (304, 0));
     Ok(())
+}
+
+/// A request that may have acted on the server keeps its after-send failure:
+/// only a read may be reported transient and sent again.
+#[test]
+fn a_mutation_whose_reply_breaks_after_sending_is_never_reported_transient() {
+    let broken = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n";
+    let Err(error) = acquire_as(broken, 64, Method::Post) else {
+        panic!("a malformed chunk must fail");
+    };
+    assert!(error.is_after_send(), "{error:?}");
+    assert!(
+        !error.is_transient(),
+        "a sent mutation looked safe to retry: {error:?}"
+    );
+    let Err(error) = acquire_as(broken, 64, Method::Get) else {
+        panic!("a malformed chunk must fail");
+    };
+    assert!(error.is_transient(), "a read may be reissued: {error:?}");
+}
+
+/// A refusal whose head arrived is that status, even when its body is broken.
+#[test]
+fn a_refusal_with_a_broken_body_reports_its_status() {
+    for method in [Method::Get, Method::Post] {
+        let Err(error) = acquire_as(
+            b"HTTP/1.1 503 Service Unavailable\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n",
+            64,
+            method,
+        ) else {
+            panic!("a malformed chunk must fail");
+        };
+        assert_eq!(error, TransportError::Status { status: 503 }, "{method:?}");
+    }
 }

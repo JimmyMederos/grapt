@@ -17,6 +17,7 @@ use crate::contract::Method;
 use crate::outgoing::{self, READ_TIMEOUT};
 use crate::transport::{
     FramePoll, SseReader, Transport, TransportError, WireRequest, WireResponse, MAX_HEAD_BYTES,
+    MAX_INTERIM_HEADS,
 };
 
 /// Read-loop iteration budget.
@@ -653,8 +654,12 @@ fn bodyless(status: u16) -> bool {
 
 /// The final reply head in `buffer`, once it has arrived. An interim `1xx`
 /// head ahead of it answers nothing this client asked and is dropped; `101`
-/// is final. Every head is held to the head bound.
-fn final_head(buffer: &mut Vec<u8>) -> Result<Option<HeadRead>, TransportError> {
+/// is final. Every head is held to the head bound, and `interim` counts the
+/// dropped heads against [`MAX_INTERIM_HEADS`] across calls.
+fn final_head(
+    buffer: &mut Vec<u8>,
+    interim: &mut usize,
+) -> Result<Option<HeadRead>, TransportError> {
     loop {
         let Some(at) = find_terminator(buffer) else {
             if buffer.len() > MAX_HEAD_BYTES {
@@ -667,6 +672,10 @@ fn final_head(buffer: &mut Vec<u8>) -> Result<Option<HeadRead>, TransportError> 
         }
         let head = parse_head(buffer, at)?;
         if (100..200).contains(&head.status) && head.status != 101 {
+            *interim += 1;
+            if *interim > MAX_INTERIM_HEADS {
+                return Err(HttpError::TooManyInterimHeads.into_transport());
+            }
             buffer.drain(..at + 4);
             continue;
         }
@@ -691,6 +700,7 @@ fn parse_head(buffer: &[u8], at: usize) -> Result<HeadRead, TransportError> {
     let mut content_length = None;
     let mut content_type = None;
     let mut codings: Vec<String> = Vec::new();
+    let mut transfer_encoding = false;
     // A bodyless reply's framing fields are never this connection's.
     let framed = !bodyless(status);
     for line in lines {
@@ -703,6 +713,7 @@ fn parse_head(buffer: &[u8], at: usize) -> Result<HeadRead, TransportError> {
         } else if framed && name.eq_ignore_ascii_case("content-length") {
             content_length = Some(declared_length(value, content_length)?);
         } else if framed && name.eq_ignore_ascii_case("transfer-encoding") {
+            transfer_encoding = true;
             codings.extend(
                 value
                     .split(',')
@@ -710,6 +721,14 @@ fn parse_head(buffer: &[u8], at: usize) -> Result<HeadRead, TransportError> {
                     .filter(|coding| !coding.is_empty()),
             );
         }
+    }
+    if transfer_encoding && codings.is_empty() {
+        // A field with no coding still claims a transfer coding: another
+        // parser may honour it over Content-Length, so the end is in doubt.
+        return Err(HttpError::HeadMalformed {
+            reason: "an empty Transfer-Encoding".to_owned(),
+        }
+        .into_transport());
     }
     let chunked = transfer_chunked(&codings, content_length)?;
     Ok(HeadRead {

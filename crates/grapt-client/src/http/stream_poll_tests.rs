@@ -390,3 +390,73 @@ fn a_later_subscribe_clears_an_old_refusal_and_retiring_closes_a_cancellable_soc
     );
     Ok(())
 }
+
+/// A chunked subscription ends at its own `0\r\n\r\n`, not at a FIN the
+/// server may never send: both readers report the frame, then the end.
+#[test]
+fn a_chunked_stream_ends_at_its_last_chunk_while_the_socket_stays_open() -> TestResult {
+    for dedicated in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let address = listener.local_addr()?;
+        let (release, released) = sync_channel::<()>(1);
+        let server = std::thread::spawn(move || -> TestResult {
+            let (mut stream, _) = listener.accept()?;
+            stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+            let mut request = Vec::new();
+            for _ in 0..8_192 {
+                let mut byte = [0];
+                stream.read_exact(&mut byte)?;
+                request.push(byte[0]);
+                if request.ends_with(b"\r\n\r\n") {
+                    break;
+                }
+            }
+            stream.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n",
+            )?;
+            stream.write_all(b"12\r\ndata: {\"last\":1}\n\n\r\n0\r\n\r\n")?;
+            // Hold the socket open until the client has seen the end.
+            released.recv_timeout(Duration::from_secs(10))?;
+            Ok(())
+        });
+        let (seen, observed) = sync_channel(1);
+        let worker = std::thread::spawn(move || -> TestResult {
+            let mut connection = HttpConnection::attach(
+                address,
+                BasicCredential::new("test", "test")?,
+                Bounds::PRODUCTION,
+            );
+            connection.resubscribe();
+            let mut frames = Vec::new();
+            for _ in 0..2_000 {
+                let frame = if dedicated {
+                    connection.wait_frame()?
+                } else {
+                    connection.poll_frame()?
+                };
+                match frame {
+                    FramePoll::Idle => std::thread::sleep(Duration::from_millis(1)),
+                    FramePoll::Closed => {
+                        seen.send((frames, connection.subscribed()))?;
+                        return Ok(());
+                    }
+                    other => frames.push(other),
+                }
+            }
+            Err("the ended stream never reported its end".into())
+        });
+        let outcome = observed.recv_timeout(Duration::from_secs(5));
+        release.send(())?;
+        server.join().map_err(|_| "stream server panicked")??;
+        let (frames, subscribed) = outcome
+            .map_err(|_| format!("a chunked stream waited for FIN (dedicated={dedicated})"))?;
+        worker.join().map_err(|_| "stream worker panicked")??;
+        assert_eq!(frames.len(), 1, "{frames:?}");
+        assert!(
+            matches!(&frames[0], FramePoll::Frame(data) | FramePoll::Positioned { data, .. } if data == "{\"last\":1}"),
+            "{frames:?}"
+        );
+        assert!(!subscribed, "an ended stream stayed subscribed");
+    }
+    Ok(())
+}
