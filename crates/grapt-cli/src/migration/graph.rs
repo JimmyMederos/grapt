@@ -52,7 +52,7 @@ pub(super) fn normalized(path: &Path) -> Result<PathBuf, MigrationError> {
         match component {
             Component::ParentDir => {
                 if !result.pop() {
-                    return Err(MigrationError::InstructionImportEscapesRoot);
+                    return Err(MigrationError::Instruction("import escapes its root"));
                 }
             }
             Component::CurDir => {}
@@ -60,7 +60,7 @@ pub(super) fn normalized(path: &Path) -> Result<PathBuf, MigrationError> {
         }
     }
     if !result.is_absolute() {
-        return Err(MigrationError::RelativeInstructionPath);
+        return Err(MigrationError::Instruction("path must be absolute"));
     }
     Ok(result)
 }
@@ -70,11 +70,13 @@ pub(super) fn normalized(path: &Path) -> Result<PathBuf, MigrationError> {
 /// leave a directory that this import will create. No directories are created.
 fn resolved(path: &Path, planned: Option<&BTreeSet<PathBuf>>) -> Result<PathBuf, MigrationError> {
     if !path.is_absolute() || path.as_os_str().len() > 4096 {
-        return Err(MigrationError::InvalidInstructionPath);
+        return Err(MigrationError::Instruction(
+            "path must be absolute and at most 4096 bytes",
+        ));
     }
     let components: Vec<_> = path.components().collect();
     if components.len() > 256 {
-        return Err(MigrationError::InstructionPathExceedsComponents);
+        return Err(MigrationError::Instruction("path exceeds 256 components"));
     }
     let mut current = PathBuf::new();
     let mut virtual_depth = 0usize;
@@ -83,13 +85,16 @@ fn resolved(path: &Path, planned: Option<&BTreeSet<PathBuf>>) -> Result<PathBuf,
             Component::Prefix(prefix) => current.push(prefix.as_os_str()),
             Component::RootDir => {
                 current.push(component.as_os_str());
-                current = std::fs::canonicalize(&current)
-                    .map_err(MigrationError::InstructionFilesystemRootUnresolved)?;
+                current = std::fs::canonicalize(&current).map_err(MigrationError::io(
+                    "instruction filesystem root is unresolved",
+                ))?;
             }
             Component::CurDir => {}
             Component::ParentDir => {
                 if !current.pop() {
-                    return Err(MigrationError::InstructionImportEscapesFilesystemRoot);
+                    return Err(MigrationError::Instruction(
+                        "import escapes its filesystem root",
+                    ));
                 }
                 virtual_depth = virtual_depth.saturating_sub(1);
             }
@@ -101,10 +106,14 @@ fn resolved(path: &Path, planned: Option<&BTreeSet<PathBuf>>) -> Result<PathBuf,
                         Ok(canonical) => {
                             if more
                                 && !std::fs::metadata(&canonical)
-                                    .map_err(MigrationError::InstructionParentUnreadable)?
+                                    .map_err(MigrationError::io(
+                                        "instruction parent is unreadable",
+                                    ))?
                                     .is_dir()
                             {
-                                return Err(MigrationError::InstructionParentNotDirectory);
+                                return Err(MigrationError::Instruction(
+                                    "parent is not a directory",
+                                ));
                             }
                             current = canonical;
                             continue;
@@ -113,19 +122,24 @@ fn resolved(path: &Path, planned: Option<&BTreeSet<PathBuf>>) -> Result<PathBuf,
                             match std::fs::symlink_metadata(&current) {
                                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                                 _ => {
-                                    return Err(
-                                        MigrationError::UnresolvedExistingInstructionComponent,
-                                    )
+                                    return Err(MigrationError::Instruction(
+                                        "component exists but cannot be resolved",
+                                    ))
                                 }
                             }
                         }
                         Err(error) => {
-                            return Err(MigrationError::InstructionPathUnreadableUnresolved(error))
+                            return Err(MigrationError::Io {
+                                context: "instruction path is unreadable or unresolved",
+                                source: error,
+                            })
                         }
                     }
                 }
                 if more && planned.is_some_and(|directories| !directories.contains(&current)) {
-                    return Err(MigrationError::UnplannedInstructionDirectory);
+                    return Err(MigrationError::Instruction(
+                        "reference traverses a missing, unplanned directory",
+                    ));
                 }
                 virtual_depth += 1;
             }
@@ -149,7 +163,9 @@ pub(super) fn validate(
         for parent in path.ancestors().skip(1) {
             directories.insert(parent.to_path_buf());
             if directories.len() > 4096 {
-                return Err(MigrationError::InstructionPlanExceedsParentDirectories);
+                return Err(MigrationError::Instruction(
+                    "plan exceeds 4096 parent directories",
+                ));
             }
         }
     }
@@ -193,20 +209,26 @@ impl Graph<'_> {
                     }
                 })?;
                 if !resolved.starts_with(&self.scope) {
-                    return Err(MigrationError::InstructionImportEscapesNativeScope);
+                    return Err(MigrationError::Instruction(
+                        "import escapes its native scope",
+                    ));
                 }
-                let bytes =
-                    files::read(&resolved)?.ok_or(MigrationError::InstructionImportDisappeared)?;
+                let bytes = files::read(&resolved)?
+                    .ok_or(MigrationError::Instruction("import disappeared"))?;
                 (resolved, bytes)
             };
         if !resolved.starts_with(&self.scope) {
-            return Err(MigrationError::InstructionImportEscapesNativeScope);
+            return Err(MigrationError::Instruction(
+                "import escapes its native scope",
+            ));
         }
         if bytes.len() > 65_536 {
-            return Err(MigrationError::InstructionSourceTooLarge);
+            return Err(MigrationError::Instruction("source exceeds 64 KiB"));
         }
-        let text = String::from_utf8(bytes)
-            .map_err(|error| MigrationError::InstructionSourceNotUtf8(error.utf8_error()))?;
+        let text = String::from_utf8(bytes).map_err(|error| MigrationError::NotUtf8 {
+            what: "instruction source",
+            source: error.utf8_error(),
+        })?;
         Ok((resolved, text))
     }
     fn render(&mut self, path: &Path, text: &str) -> Result<String, MigrationError> {
@@ -215,20 +237,22 @@ impl Graph<'_> {
         for line in text.split_inclusive('\n') {
             if let Some(name) = fence.reference(line)? {
                 if self.active.len() >= 16 || self.files >= 64 {
-                    return Err(MigrationError::InstructionGraphFileLimitExceeded);
+                    return Err(MigrationError::Instruction(
+                        "graph exceeds 16 active files or 64 source occurrences",
+                    ));
                 }
                 let import = path
                     .parent()
-                    .ok_or(MigrationError::MissingInstructionSourceParent)?
+                    .ok_or(MigrationError::Instruction("source has no parent"))?
                     .join(name);
                 let (resolved, text) = self.read(&import)?;
                 if self.active.contains(&resolved) {
-                    return Err(MigrationError::InstructionImportsContainCycle);
+                    return Err(MigrationError::Instruction("imports contain a cycle"));
                 }
                 self.files += 1;
                 self.bytes = self.bytes.saturating_add(text.len());
                 if self.bytes > 1024 * 1024 {
-                    return Err(MigrationError::InstructionGraphInputTooLarge);
+                    return Err(MigrationError::Instruction("graph input exceeds 1 MiB"));
                 }
                 self.active.push(resolved.clone());
                 let expanded = self.render(&resolved, &text)?;
@@ -258,9 +282,9 @@ fn append(output: &mut String, text: &str) -> Result<(), MigrationError> {
 fn rule_body(text: &str) -> Result<&str, MigrationError> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut lines = text.split_inclusive('\n');
-    let first = lines.next().ok_or(MigrationError::RuleEmpty)?;
+    let first = lines.next().ok_or(MigrationError::Rule("is empty"))?;
     if first.trim_end_matches(['\r', '\n']) != "---" {
-        return Err(MigrationError::MissingScopedRuleFrontmatter);
+        return Err(MigrationError::ScopedRule("has no frontmatter"));
     }
     let mut offset = first.len();
     for line in lines {
@@ -269,5 +293,7 @@ fn rule_body(text: &str) -> Result<&str, MigrationError> {
             return Ok(&text[offset..]);
         }
     }
-    Err(MigrationError::MissingScopedRuleFrontmatterDelimiter)
+    Err(MigrationError::ScopedRule(
+        "frontmatter has no closing delimiter",
+    ))
 }

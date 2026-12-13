@@ -4,13 +4,6 @@
     "crates/grapt-api/src/wire/application.rs": {
       "enum ApplicationRequest": 86
     },
-    "crates/grapt-cli/src/installation/error.rs": {
-      "enum ActivationError": 67,
-      "enum PackageError": 103
-    },
-    "crates/grapt-cli/src/migration/error.rs": {
-      "enum MigrationError": 130
-    },
     "crates/grapt-client/src/contract/operations.rs": {
       "enum Operation": 86
     },

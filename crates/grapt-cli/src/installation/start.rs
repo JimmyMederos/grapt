@@ -21,7 +21,8 @@ pub fn prepare() -> Result<Start, InstallationError> {
         });
     };
     let guard = PrefixGuard::shared(&prefix)?;
-    let current = transition::pointer(&prefix)?.ok_or(ActivationError::MissingActiveVersion)?;
+    let current = transition::pointer(&prefix)?
+        .ok_or(ActivationError::Installation("has no active version"))?;
     // The active version's own inventory names its CLI, so a retained
     // pre-rename version stays startable after a revert.
     let bin = prefix.join("versions").join(current).join("bin");

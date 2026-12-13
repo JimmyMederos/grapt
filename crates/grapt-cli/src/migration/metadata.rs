@@ -22,10 +22,11 @@ fn mapping(text: &str) -> Result<Option<Yaml>, MigrationError> {
         }
         end += line.len();
         if end - start > 32 * 1024 {
-            return Err(MigrationError::RuleFrontmatterTooLarge);
+            return Err(MigrationError::Rule("frontmatter exceeds 32 KiB"));
         }
     }
-    let raw = &text[start..boundary.ok_or(MigrationError::MissingRuleFrontmatterDelimiter)?];
+    let raw = &text
+        [start..boundary.ok_or(MigrationError::Rule("frontmatter has no closing delimiter"))?];
     if raw.trim().is_empty() {
         return Ok(None);
     }
@@ -42,11 +43,15 @@ fn mapping(text: &str) -> Result<Option<Yaml>, MigrationError> {
                 ended = true;
                 break;
             }
-            Event::Alias(_) => return Err(MigrationError::UnsupportedRuleFrontmatterAlias),
+            Event::Alias(_) => {
+                return Err(MigrationError::Rule(
+                    "frontmatter aliases are not supported",
+                ))
+            }
             Event::MappingStart(_, _) | Event::SequenceStart(_, _) => {
                 depth += 1;
                 if depth > 16 {
-                    return Err(MigrationError::RuleFrontmatterExceedsDepth);
+                    return Err(MigrationError::Rule("frontmatter exceeds depth 16"));
                 }
             }
             Event::MappingEnd | Event::SequenceEnd => {
@@ -58,29 +63,33 @@ fn mapping(text: &str) -> Result<Option<Yaml>, MigrationError> {
         }
     }
     if !ended {
-        return Err(MigrationError::RuleFrontmatterExceedsParserEvents);
+        return Err(MigrationError::Rule(
+            "frontmatter exceeds 2048 parser events",
+        ));
     }
     let mut documents = YamlLoader::load_from_str(raw)
         .map_err(MigrationError::RuleFrontmatterMalformedRepeatsKey)?;
     if documents.len() != 1 {
-        return Err(MigrationError::ExpectedSingleRuleFrontmatterMapping);
+        return Err(MigrationError::Rule("frontmatter must contain one mapping"));
     }
     let metadata = documents
         .pop()
-        .ok_or(MigrationError::RuleFrontmatterMappingAbsent)?;
+        .ok_or(MigrationError::Rule("frontmatter mapping is absent"))?;
     if metadata.as_hash().is_none() {
-        return Err(MigrationError::ExpectedRuleFrontmatterMapping);
+        return Err(MigrationError::Rule("frontmatter must be a mapping"));
     }
     Ok(Some(metadata))
 }
 
 pub(super) fn agent_name(text: &str) -> Result<String, MigrationError> {
-    let metadata = mapping(text)?.ok_or(MigrationError::ClaudeAgentFrontmatterMissing)?;
+    let metadata = mapping(text)?.ok_or(MigrationError::Claude("agent frontmatter is missing"))?;
     let name = metadata["name"]
         .as_str()
-        .ok_or(MigrationError::ClaudeAgentNameMissing)?;
+        .ok_or(MigrationError::Claude("agent name is missing"))?;
     if name.is_empty() || name.len() > 128 || name.chars().any(char::is_control) {
-        return Err(MigrationError::InvalidClaudeAgentName);
+        return Err(MigrationError::Claude(
+            "agent name must be nonempty, bounded and contain no controls",
+        ));
     }
     Ok(name.to_owned())
 }
@@ -92,7 +101,7 @@ pub(super) fn scoped(text: &str) -> Result<bool, MigrationError> {
     let patterns = match (&metadata["paths"], &metadata["globs"]) {
         (Yaml::BadValue, Yaml::BadValue) => return Ok(false),
         (patterns, Yaml::BadValue) | (Yaml::BadValue, patterns) => patterns,
-        _ => return Err(MigrationError::ConflictingRulePathsAndGlobs),
+        _ => return Err(MigrationError::Rule("cannot declare both paths and globs")),
     };
     let patterns = match patterns {
         Yaml::String(pattern) => vec![pattern.as_str()],
@@ -101,10 +110,14 @@ pub(super) fn scoped(text: &str) -> Result<bool, MigrationError> {
             .map(|pattern| {
                 pattern
                     .as_str()
-                    .ok_or(MigrationError::RulePatternsNotStrings)
+                    .ok_or(MigrationError::Rule("patterns must be strings"))
             })
             .collect::<Result<Vec<_>, _>>()?,
-        _ => return Err(MigrationError::InvalidRulePaths),
+        _ => {
+            return Err(MigrationError::Rule(
+                "paths must be a string or nonempty string list",
+            ))
+        }
     };
     if patterns.is_empty()
         || patterns.len() > 64
@@ -116,7 +129,9 @@ pub(super) fn scoped(text: &str) -> Result<bool, MigrationError> {
                 || pattern.split('/').any(|part| part == "..")
         })
     {
-        return Err(MigrationError::InvalidRulePatterns);
+        return Err(MigrationError::Rule(
+            "patterns must be 1..64 relative forward-slash patterns, each at most 1024 bytes",
+        ));
     }
     for pattern in patterns {
         globset::GlobBuilder::new(pattern)

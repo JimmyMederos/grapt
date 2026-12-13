@@ -97,7 +97,9 @@ impl Reporter {
                         .row(&phase);
                     emit(&terminal_row(&row, true));
                 })
-                .map_err(super::ActivationError::InstallerProgressStart)?;
+                .map_err(super::ActivationError::io(
+                    "installer progress cannot start",
+                ))?;
             (Some(stop), Some(worker))
         } else {
             (None, None)

@@ -12,7 +12,7 @@ pub async fn run(arguments: &[OsString]) -> Result<i32, InstallationError> {
     {
         return Err(PackageError::BundledCommandTooLarge.into());
     }
-    let binary = std::env::current_exe().map_err(PackageError::LocateLauncher)?;
+    let binary = std::env::current_exe().map_err(PackageError::io("launcher cannot be located"))?;
     let (root, _guard) = selected(&binary)?;
     let entry = package::bundled_entry(&root)?;
     // Keep the selected physical entry leased until its process exits. The
@@ -29,14 +29,15 @@ pub async fn run(arguments: &[OsString]) -> Result<i32, InstallationError> {
             .args(arguments)
             .kill_on_drop(true)
             .spawn()
-            .map_err(PackageError::BundledStateEngineStart)?;
+            .map_err(PackageError::io("bundled StateEngine cannot start"))?;
     // Console interrupts reach the child directly in the inherited group.
     // Retain the guard while it handles the interrupt and exits.
     loop {
         tokio::select! {
             status = child.wait() => return status
                 .map(|status| status.code().unwrap_or(130))
-                .map_err(|error| InstallationError::Package(PackageError::BundledWait(error))),
+                .map_err(PackageError::io("bundled StateEngine wait failed"))
+                .map_err(InstallationError::Package),
             _ = interrupt.recv() => {}
         }
     }
@@ -86,7 +87,11 @@ fn fixed_prefix(binary: &Path) -> Result<Option<PathBuf>, InstallationError> {
             Ok(Some(prefix.to_path_buf()))
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(PackageError::BundledLauncherOwnershipUnreadable(error).into()),
+        Err(error) => Err(PackageError::Io {
+            op: "bundled launcher ownership is unreadable",
+            source: error,
+        }
+        .into()),
     }
 }
 

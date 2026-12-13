@@ -49,7 +49,7 @@ pub(super) fn read(path: &Path) -> Result<Option<Vec<u8>>, MigrationError> {
         })?;
     let metadata = file
         .metadata()
-        .map_err(MigrationError::InspectOpenedImportSource)?;
+        .map_err(MigrationError::io("cannot inspect opened import source"))?;
     if !metadata.is_file() || linked(&metadata) {
         return Err(MigrationError::NonregularSource(super::display(path)));
     }
@@ -70,7 +70,7 @@ impl Plan {
     pub(super) fn row(&mut self, row: String) -> Result<(), MigrationError> {
         self.entries += 1;
         if self.entries > ENTRIES {
-            return Err(MigrationError::ImportEntryLimitExceeded);
+            return Err(MigrationError::Import("exceeds 2048 entries"));
         }
         self.rows.push(row);
         Ok(())
@@ -78,11 +78,11 @@ impl Plan {
     pub(super) fn add(&mut self, target: PathBuf, bytes: Vec<u8>) -> Result<(), MigrationError> {
         let target = super::graph::normalized(&target)?;
         if target.as_os_str().len() > 4096 {
-            return Err(MigrationError::ImportDestinationExceedsBytes);
+            return Err(MigrationError::Import("destination exceeds 4096 bytes"));
         }
         self.bytes = self.bytes.saturating_add(bytes.len());
         if self.bytes > TOTAL_BYTES {
-            return Err(MigrationError::ImportTooLarge);
+            return Err(MigrationError::Import("exceeds 16 MiB"));
         }
         if self.writes.iter().any(|(path, _)| *path == target) {
             return Ok(());
@@ -107,14 +107,14 @@ impl Plan {
         for file in scan(source)? {
             let relative = file
                 .strip_prefix(source)
-                .map_err(MigrationError::SkillSourceEscapedRoot)?;
-            let bytes = read(&file)?.ok_or(MigrationError::SkillSourceDisappeared)?;
+                .map_err(MigrationError::escaped("skill source escaped its root"))?;
+            let bytes = read(&file)?.ok_or(MigrationError::Skill("source disappeared"))?;
             let destination = target.join(relative);
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
                 if fs::metadata(&file)
-                    .map_err(MigrationError::SkillSourceMetadataUnreadable)?
+                    .map_err(MigrationError::io("skill source metadata is unreadable"))?
                     .permissions()
                     .mode()
                     & 0o111
@@ -135,7 +135,9 @@ impl Plan {
     ) -> Result<(), MigrationError> {
         if self.writes.iter().any(|(target, _)| *target == path) {
             if self.instruction_roots.len() >= 66 {
-                return Err(MigrationError::InstructionRuleOrAmbientRootLimitExceeded);
+                return Err(MigrationError::Instruction(
+                    "import exceeds 64 rules and two ambient roots",
+                ));
             }
             self.instruction_roots.push((path, scope, body_only));
         }
@@ -156,8 +158,9 @@ impl Plan {
         if apply {
             // Reserve each skill root exclusively before writing any of its files.
             for directory in &self.directories {
-                let parent = super::destination::Parent::open(directory, true)
-                    .map_err(MigrationError::AcquireSkillDestinationParent)?;
+                let parent = super::destination::Parent::open(directory, true).map_err(
+                    MigrationError::io("cannot acquire skill destination parent"),
+                )?;
                 parent.create_directory().map_err(|source| {
                     MigrationError::SkillDestinationUnavailable {
                         path: super::display(directory),
@@ -182,7 +185,9 @@ impl Plan {
                 if self.executable.contains(path) {
                     use std::os::unix::fs::PermissionsExt;
                     file.set_permissions(fs::Permissions::from_mode(0o700))
-                        .map_err(MigrationError::RetainSkillExecutablePermission)?;
+                        .map_err(MigrationError::io(
+                            "cannot retain skill executable permission",
+                        ))?;
                 }
                 file.write_all(bytes)
                     .and_then(|()| file.sync_all())
@@ -230,8 +235,8 @@ pub(super) fn scan(root: &Path) -> Result<Vec<PathBuf>, MigrationError> {
     let mut files = Vec::new();
     let mut entries = 0;
     while let Some((path, depth)) = pending.pop() {
-        let metadata =
-            fs::symlink_metadata(&path).map_err(MigrationError::ImportSourceMetadataUnreadable)?;
+        let metadata = fs::symlink_metadata(&path)
+            .map_err(MigrationError::io("import source metadata is unreadable"))?;
         if linked(&metadata) {
             return Err(MigrationError::LinkedSourceRefused(super::display(&path)));
         }
@@ -240,16 +245,20 @@ pub(super) fn scan(root: &Path) -> Result<Vec<PathBuf>, MigrationError> {
             continue;
         }
         if !metadata.is_dir() || depth > 16 {
-            return Err(MigrationError::InvalidImportSourceTree);
+            return Err(MigrationError::Import(
+                "source is not a bounded regular tree",
+            ));
         }
-        for entry in fs::read_dir(path).map_err(MigrationError::ImportSourceDirectoryUnreadable)? {
+        for entry in fs::read_dir(path)
+            .map_err(MigrationError::io("import source directory is unreadable"))?
+        {
             entries += 1;
             if entries > ENTRIES {
-                return Err(MigrationError::ImportScanExceedsEntries);
+                return Err(MigrationError::Import("scan exceeds 2048 entries"));
             }
             pending.push((
                 entry
-                    .map_err(MigrationError::ImportDirectoryEntryUnreadable)?
+                    .map_err(MigrationError::io("import directory entry is unreadable"))?
                     .path(),
                 depth + 1,
             ));

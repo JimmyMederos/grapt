@@ -38,7 +38,11 @@ fn optional(path: &Path) -> Result<Option<Vec<u8>>, InstallationError> {
     match std::fs::symlink_metadata(path) {
         Ok(_) => io::read(path, RECORD_BYTES).map(Some),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(ActivationError::RecordUnreadable(error).into()),
+        Err(error) => Err(ActivationError::Io {
+            op: "installation record is unreadable",
+            source: error,
+        }
+        .into()),
     }
 }
 
@@ -48,18 +52,25 @@ pub(super) fn pointer(prefix: &Path) -> Result<Option<String>, InstallationError
     let path = prefix.join("current");
     match std::fs::symlink_metadata(&path) {
         Ok(metadata) if metadata.file_type().is_symlink() => {}
-        Ok(_) => return Err(ActivationError::InvalidCurrentVersionSymlink.into()),
+        Ok(_) => {
+            return Err(ActivationError::Installation("current must be a version symlink").into())
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(InstallationError::CurrentUnreadable(error)),
     }
-    let target = std::fs::read_link(path).map_err(ActivationError::CurrentRead)?;
+    let target = std::fs::read_link(path)
+        .map_err(ActivationError::io("installation current cannot be read"))?;
     let name = target
         .file_name()
         .and_then(|name| name.to_str())
         .filter(|name| package::commit(name))
-        .ok_or(ActivationError::CurrentNamesInvalidVersion)?;
+        .ok_or(ActivationError::Installation(
+            "current names an invalid version",
+        ))?;
     if target != Path::new("versions").join(name) {
-        return Err(ActivationError::CurrentOutsideVersionDirectory.into());
+        return Err(
+            ActivationError::Installation("current is outside its version directory").into(),
+        );
     }
     for path in [
         prefix.join("versions"),
@@ -91,7 +102,8 @@ fn recorded_state(prefix: &Path) -> Result<Option<State>, InstallationError> {
     let Some(bytes) = optional(&prefix.join("state.json"))? else {
         return Ok(None);
     };
-    let state: State = serde_json::from_slice(&bytes).map_err(ActivationError::StateMalformed)?;
+    let state: State =
+        serde_json::from_slice(&bytes).map_err(ActivationError::decode("installation state"))?;
     if !matches!(state.schema.as_str(), STATE_SCHEMA | GRAPT_STATE_SCHEMA)
         || !package::commit(&state.current)
         || state
@@ -99,7 +111,7 @@ fn recorded_state(prefix: &Path) -> Result<Option<State>, InstallationError> {
             .as_ref()
             .is_some_and(|previous| !package::commit(previous) || previous == &state.current)
     {
-        return Err(ActivationError::StateNamesInvalidVersion.into());
+        return Err(ActivationError::Installation("state names an invalid version").into());
     }
     Ok(Some(state))
 }
@@ -107,7 +119,9 @@ fn recorded_state(prefix: &Path) -> Result<Option<State>, InstallationError> {
 pub(super) fn state(prefix: &Path) -> Result<Option<State>, InstallationError> {
     let state = recorded_state(prefix)?;
     if pointer(prefix)?.as_ref() != state.as_ref().map(|state| &state.current) {
-        return Err(ActivationError::StateDisagreesCurrentVersion.into());
+        return Err(
+            ActivationError::Installation("state disagrees with its current version").into(),
+        );
     }
     Ok(state)
 }
@@ -121,7 +135,9 @@ fn verify_predecessor(prefix: &Path, intent: &Intent) -> Result<(), Installation
         }
     };
     if !agrees {
-        return Err(ActivationError::StateDisagreesIntentPredecessor.into());
+        return Err(
+            ActivationError::Installation("state disagrees with its intent predecessor").into(),
+        );
     }
     Ok(())
 }
@@ -144,12 +160,23 @@ fn history(prefix: &Path, intent: &Intent) -> Result<(), InstallationError> {
         {
             metadata.len()
         }
-        Ok(_) => return Err(ActivationError::InvalidHistoryFileMetadata.into()),
+        Ok(_) => {
+            return Err(ActivationError::Installation("history must be a regular file").into())
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
-        Err(error) => return Err(ActivationError::HistoryUnreadable(error).into()),
+        Err(error) => {
+            return Err(ActivationError::Io {
+                op: "installation history is unreadable",
+                source: error,
+            }
+            .into())
+        }
     };
     if before > HISTORY_BYTES.saturating_sub(bytes.len() as u64) {
-        return Err(ActivationError::HistoryFull.into());
+        return Err(ActivationError::Installation(
+            "history is full; archive history.jsonl before retrying",
+        )
+        .into());
     }
     io::directory(prefix)?;
     let mut file = std::fs::OpenOptions::new()
@@ -158,21 +185,24 @@ fn history(prefix: &Path, intent: &Intent) -> Result<(), InstallationError> {
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .mode(0o600)
         .open(path)
-        .map_err(ActivationError::OpenHistory)?;
-    let opened = file.metadata().map_err(ActivationError::IdentifyHistory)?;
-    let named = std::fs::symlink_metadata(prefix.join("history.jsonl"))
-        .map_err(ActivationError::IdentifyHistory)?;
+        .map_err(ActivationError::io("installation history cannot be opened"))?;
+    let opened = file.metadata().map_err(ActivationError::io(
+        "installation history cannot be identified",
+    ))?;
+    let named = std::fs::symlink_metadata(prefix.join("history.jsonl")).map_err(
+        ActivationError::io("installation history cannot be identified"),
+    )?;
     if !opened.is_file()
         || opened.nlink() != 1
         || named.file_type().is_symlink()
         || named.dev() != opened.dev()
         || named.ino() != opened.ino()
     {
-        return Err(ActivationError::InvalidHistoryFileMetadata.into());
+        return Err(ActivationError::Installation("history must be a regular file").into());
     }
     file.write_all(&bytes)
         .and_then(|()| file.sync_all())
-        .map_err(ActivationError::SyncHistory)?;
+        .map_err(ActivationError::io("installation history cannot be synced"))?;
     io::sync_directory(prefix)
 }
 
@@ -184,7 +214,11 @@ fn history_bytes(prefix: &Path) -> Result<Vec<u8>, InstallationError> {
     match std::fs::symlink_metadata(&path) {
         Ok(_) => io::read(&path, HISTORY_BYTES),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(error) => Err(ActivationError::HistoryUnreadable(error).into()),
+        Err(error) => Err(ActivationError::Io {
+            op: "installation history is unreadable",
+            source: error,
+        }
+        .into()),
     }
 }
 
@@ -192,7 +226,10 @@ fn history_bytes(prefix: &Path) -> Result<Vec<u8>, InstallationError> {
 fn history_capacity(prefix: &Path, extra: usize) -> Result<Vec<u8>, InstallationError> {
     let bytes = history_bytes(prefix)?;
     if bytes.len() as u64 > HISTORY_BYTES.saturating_sub(extra as u64) {
-        return Err(ActivationError::HistoryFull.into());
+        return Err(ActivationError::Installation(
+            "history is full; archive history.jsonl before retrying",
+        )
+        .into());
     }
     Ok(bytes)
 }
@@ -216,7 +253,8 @@ fn finish(prefix: &Path, intent: &Intent) -> Result<(), InstallationError> {
         })?,
     )?;
     history(prefix, intent)?;
-    std::fs::remove_file(prefix.join("transition.json")).map_err(ActivationError::RemoveIntent)?;
+    std::fs::remove_file(prefix.join("transition.json"))
+        .map_err(ActivationError::io("installation intent cannot be removed"))?;
     io::sync_directory(prefix)
 }
 
@@ -225,7 +263,7 @@ fn intent(prefix: &Path) -> Result<Option<Intent>, InstallationError> {
         return Ok(None);
     };
     let intent: Intent =
-        serde_json::from_slice(&bytes).map_err(ActivationError::IntentMalformed)?;
+        serde_json::from_slice(&bytes).map_err(ActivationError::decode("installation intent"))?;
     if intent.schema != INTENT_SCHEMA
         || !package::commit(&intent.to)
         || intent
@@ -233,7 +271,7 @@ fn intent(prefix: &Path) -> Result<Option<Intent>, InstallationError> {
             .as_ref()
             .is_some_and(|from| !package::commit(from) || from == &intent.to)
     {
-        return Err(ActivationError::IntentNamesInvalidTransition.into());
+        return Err(ActivationError::Installation("intent names an invalid transition").into());
     }
     Ok(Some(intent))
 }
@@ -246,15 +284,24 @@ pub(super) fn activations(prefix: &Path) -> Result<Vec<String>, InstallationErro
     let bytes = match std::fs::symlink_metadata(&path) {
         Ok(_) => io::read(&path, HISTORY_BYTES)?,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(ActivationError::HistoryUnreadable(error).into()),
+        Err(error) => {
+            return Err(ActivationError::Io {
+                op: "installation history is unreadable",
+                source: error,
+            }
+            .into())
+        }
     };
     let text = std::str::from_utf8(&bytes).map_err(ActivationError::HistoryNotUtf8)?;
     let mut activations = Vec::new();
     for line in text.lines() {
         if line.is_empty() || line.len() as u64 > RECORD_BYTES {
-            return Err(ActivationError::HistoryInvalidRecordBound.into());
+            return Err(
+                ActivationError::Installation("history has an invalid record bound").into(),
+            );
         }
-        let row: Intent = serde_json::from_str(line).map_err(ActivationError::HistoryMalformed)?;
+        let row: Intent =
+            serde_json::from_str(line).map_err(ActivationError::decode("installation history"))?;
         if row.schema != INTENT_SCHEMA
             || !package::commit(&row.to)
             || row
@@ -262,7 +309,9 @@ pub(super) fn activations(prefix: &Path) -> Result<Vec<String>, InstallationErro
                 .as_ref()
                 .is_some_and(|from| !package::commit(from) || from == &row.to)
         {
-            return Err(ActivationError::HistoryNamesInvalidActivation.into());
+            return Err(
+                ActivationError::Installation("history names an invalid activation").into(),
+            );
         }
         activations.push(row.to);
     }
@@ -284,7 +333,10 @@ pub(super) fn revert_predecessor(prefix: &Path) -> Result<Option<String>, Instal
         } else if active == intent.from {
             state(prefix)?
         } else {
-            return Err(ActivationError::CurrentIntentMismatch.into());
+            return Err(ActivationError::Installation(
+                "current disagrees with both sides of its intent",
+            )
+            .into());
         }
     } else {
         state(prefix)?
@@ -340,10 +392,13 @@ pub(super) fn recover_verified(
     } else if active == intent.from {
         state(prefix)?;
         std::fs::remove_file(prefix.join("transition.json"))
-            .map_err(ActivationError::RemoveIntent)?;
+            .map_err(ActivationError::io("installation intent cannot be removed"))?;
         io::sync_directory(prefix)?;
     } else {
-        return Err(ActivationError::CurrentIntentMismatch.into());
+        return Err(ActivationError::Installation(
+            "current disagrees with both sides of its intent",
+        )
+        .into());
     }
     Ok(())
 }
@@ -386,7 +441,7 @@ fn activate_verified_with(
 ) -> Result<(), InstallationError> {
     let to = verified.commit.as_str();
     if !package::commit(to) {
-        return Err(ActivationError::TargetIdentityInvalid.into());
+        return Err(ActivationError::Installation("target identity is invalid").into());
     }
     let current = state(prefix)?.map(|state| state.current);
     if current.as_deref() == Some(to) {
@@ -410,9 +465,20 @@ fn activate_verified_with(
                     && metadata.nlink() == 1
                     && metadata.len()
                         <= HISTORY_BYTES.saturating_sub(encoded(&intent)?.len() as u64 + 1) => {}
-            Ok(_) => return Err(ActivationError::HistoryNonregularOrFull.into()),
+            Ok(_) => {
+                return Err(ActivationError::Installation(
+                    "history is nonregular or full; archive history.jsonl before retrying",
+                )
+                .into())
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(ActivationError::HistoryUnreadable(error).into()),
+            Err(error) => {
+                return Err(ActivationError::Io {
+                    op: "installation history is unreadable",
+                    source: error,
+                }
+                .into())
+            }
         }
     }
     #[cfg(windows)]
@@ -433,7 +499,8 @@ fn activate_verified_with(
     )?;
     boundary(Boundary::State)?;
     history(prefix, &intent)?;
-    std::fs::remove_file(prefix.join("transition.json")).map_err(ActivationError::RemoveIntent)?;
+    std::fs::remove_file(prefix.join("transition.json"))
+        .map_err(ActivationError::io("installation intent cannot be removed"))?;
     io::sync_directory(prefix)
 }
 
@@ -442,15 +509,28 @@ fn switch_pointer(prefix: &Path, to: &str) -> Result<(), InstallationError> {
     let temporary = prefix.join("current.new");
     match std::fs::symlink_metadata(&temporary) {
         Ok(metadata) if metadata.file_type().is_symlink() => {
-            std::fs::remove_file(&temporary).map_err(ActivationError::RemovePointerTemporary)?;
+            std::fs::remove_file(&temporary).map_err(ActivationError::io(
+                "installation pointer temporary cannot be removed",
+            ))?;
         }
-        Ok(_) => return Err(ActivationError::InvalidPointerTemporarySymlink.into()),
+        Ok(_) => {
+            return Err(ActivationError::Installation("pointer temporary is not a symlink").into())
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(ActivationError::PointerTemporaryUnreadable(error).into()),
+        Err(error) => {
+            return Err(ActivationError::Io {
+                op: "installation pointer temporary is unreadable",
+                source: error,
+            }
+            .into())
+        }
     }
-    std::os::unix::fs::symlink(Path::new("versions").join(to), &temporary)
-        .map_err(ActivationError::CreatePointer)?;
-    std::fs::rename(temporary, prefix.join("current")).map_err(ActivationError::SwitchPointer)?;
+    std::os::unix::fs::symlink(Path::new("versions").join(to), &temporary).map_err(
+        ActivationError::io("installation pointer cannot be created"),
+    )?;
+    std::fs::rename(temporary, prefix.join("current")).map_err(ActivationError::io(
+        "installation pointer cannot be switched",
+    ))?;
     io::sync_directory(prefix)?;
     Ok(())
 }

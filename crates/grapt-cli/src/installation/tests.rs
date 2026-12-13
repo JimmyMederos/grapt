@@ -148,7 +148,7 @@ fn both_package_and_state_spellings_preserve_identity_checks() -> Result {
     ] {
         change_manifest(&package, |manifest| manifest["schema"] = json!(schema))?;
         assert_eq!(Package::verify(&package)?.commit, A);
-        assert!(super::package::prune_paths(&package, A)?.is_some());
+        assert!(super::prune_manifest::prune_paths(&package, A)?.is_some());
     }
     stage::install(&prefix, &Package::verify(&package)?)?;
     transition::activate(&prefix, A)?;
@@ -168,7 +168,7 @@ fn both_package_and_state_spellings_preserve_identity_checks() -> Result {
         manifest["schema"] = json!("grapt.release.package.v2");
     })?;
     assert!(Package::verify(&package).is_err());
-    assert!(super::package::prune_paths(&package, A).is_err());
+    assert!(super::prune_manifest::prune_paths(&package, A).is_err());
     Ok(())
 }
 

@@ -9,7 +9,7 @@ use grapt_service::installation::PrefixGuard;
 use super::{
     io,
     package::{self, Package},
-    prune_policy,
+    prune_manifest, prune_policy,
     prune_tree::{self, Tree},
     stage, transition,
 };
@@ -131,12 +131,11 @@ fn layout(version: &Version, inputs: &BTreeSet<PathBuf>) -> Result<(), Installat
 fn prepare(versions: &[Version]) -> Result<(), InstallationError> {
     for version in versions {
         if version.quarantine {
-            let paths = package::prune_paths(&version.path.join("bin"), &version.commit).map_err(
-                |reason| PruneError::Verify {
+            let paths = prune_manifest::prune_paths(&version.path.join("bin"), &version.commit)
+                .map_err(|reason| PruneError::Verify {
                     path: super::display_path(&version.path),
                     source: Box::new(reason),
-                },
-            )?;
+                })?;
             match paths {
                 Some(paths) => layout(version, &paths)?,
                 None => {

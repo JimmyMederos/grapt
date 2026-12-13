@@ -556,7 +556,7 @@
   },
   {
    "file": "crates/grapt-cli/src/installation/progress.rs",
-   "line": 122,
+   "line": 124,
    "function": "file",
    "guard": "self.state",
    "kind": "std-lock",
@@ -573,7 +573,7 @@
   },
   {
    "file": "crates/grapt-cli/src/installation/progress.rs",
-   "line": 133,
+   "line": 135,
    "function": "bytes",
    "guard": "self.state",
    "kind": "std-lock",
@@ -590,7 +590,7 @@
   },
   {
    "file": "crates/grapt-cli/src/installation/progress.rs",
-   "line": 281,
+   "line": 283,
    "function": "paths_and_rows_are_bounded_and_controls_are_visible",
    "guard": "reporter.state",
    "kind": "std-lock",
@@ -607,7 +607,7 @@
   },
   {
    "file": "crates/grapt-cli/src/installation/progress.rs",
-   "line": 323,
+   "line": 325,
    "function": "unicode_refresh_clears_a_full_ascii_row_without_stale_cells",
    "guard": "reporter.state",
    "kind": "std-lock",

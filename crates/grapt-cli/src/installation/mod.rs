@@ -26,6 +26,8 @@ mod package;
 mod pre_rename;
 #[cfg(any(target_os = "linux", windows))]
 mod progress;
+#[cfg(any(target_os = "linux", windows))]
+mod prune_manifest;
 #[cfg(target_os = "linux")]
 mod snapshot;
 #[cfg(any(target_os = "linux", windows))]
