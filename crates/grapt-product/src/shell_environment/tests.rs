@@ -6,9 +6,12 @@ fn policy(raws: &[&str]) -> Result<Policy, Box<dyn std::error::Error>> {
     let documents = raws
         .iter()
         .map(|raw| {
-            grapt_config::decode(raw.as_bytes(), crate::catalog_config::bounds()?)
-                .map(|value| value.into_value())
-                .map_err(|error| error.to_string())
+            grapt_config::decode(
+                raw.as_bytes(),
+                crate::catalog_config::bounds().map_err(|error| error.to_string())?,
+            )
+            .map(|value| value.into_value())
+            .map_err(|error| error.to_string())
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Policy::from_user_values(documents.iter())?)

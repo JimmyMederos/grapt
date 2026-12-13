@@ -179,7 +179,8 @@ impl InstructionRoots {
         agent: &str,
         recorded: Option<(&InboxGateway, &SessionId)>,
     ) -> Result<Self, String> {
-        let environment = crate::catalog_config::CatalogEnvironment::read(plugins.service_root())?;
+        let environment = crate::catalog_config::CatalogEnvironment::read(plugins.service_root())
+            .map_err(|error| error.to_string())?;
         let directory = PathBuf::from(&location.directory);
         let (skills, skill_warnings) =
             match crate::catalogs::current_skills(plugins, &directory).await {

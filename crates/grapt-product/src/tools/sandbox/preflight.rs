@@ -10,9 +10,8 @@ const CAPABILITIES: [&str; 1] = ["git_metadata_read_only/v1"];
 pub(crate) enum PreflightError {
     #[error("sandbox policy requires absolute service and workspace paths")]
     RelativePaths,
-    /// The catalog reader still reports text.
     #[error("{0}")]
-    Catalog(String),
+    Catalog(crate::catalog_config::CatalogError),
     #[error("{0}")]
     Config(#[from] SandboxConfigError),
     #[error("usage: sandbox-policy --capabilities | sandbox-policy --service <absolute-root> --directory <absolute-workspace>")]

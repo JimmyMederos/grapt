@@ -16,7 +16,7 @@ use std::path::Path;
 
 use grapt_permission::preset::{Compose, Effect, Layer, LayerName, Preset, Rule, DEFAULT_PRESET};
 
-use crate::catalog_config::{user_owned, CatalogEnvironment, CatalogSources};
+use crate::catalog_config::{user_owned, CatalogSources};
 
 /// The configuration key that names a preset.
 const KEY: &str = "permission_preset";
@@ -151,7 +151,7 @@ fn owner_paths(
             &sources.environment.config,
         ))
     {
-        owner_paths.insert(resolved_path(&path)?);
+        owner_paths.insert(resolved_path(&path).map_err(|error| error.to_string())?);
     }
     if owner_paths.len() > MAX_AUTHORITY_PATHS {
         return Err("permission authority source bound exceeded".to_owned());
@@ -163,10 +163,8 @@ fn resolve(
     service_root: &Path,
     record: &grapt_session::SessionRecord,
 ) -> Result<ResolvedPolicy, String> {
-    let sources = CatalogSources::read(
-        Path::new(record.placement.directory()),
-        CatalogEnvironment::read(service_root)?,
-    )?;
+    let sources = CatalogSources::discover(service_root, Path::new(record.placement.directory()))
+        .map_err(|error| error.to_string())?;
     let selection = grapt_permission::session_mode::Selection::read(record.preset.as_deref());
     let selected = selection
         .preset
@@ -203,7 +201,8 @@ fn resolve(
                 grapt_plugin::PluginOrigin::UserGlobal,
                 Path::new(record.placement.directory()),
                 service_root,
-            )?;
+            )
+            .map_err(|error| error.to_string())?;
             if user_owned(origin) {
                 preset = named;
             } else {
@@ -237,7 +236,8 @@ fn resolve(
         configured.push(config::ConfiguredLayer::read_only_memory());
     }
     if plan_agent {
-        let workspace = resolved_path(Path::new(record.placement.directory()))?;
+        let workspace = resolved_path(Path::new(record.placement.directory()))
+            .map_err(|error| error.to_string())?;
         let plans = Path::new(&workspace).join("plans");
         configured.push(config::ConfiguredLayer::planning(
             plans
@@ -251,7 +251,8 @@ fn resolve(
         .roots
         .iter()
         .map(|path| resolved_path(path))
-        .collect::<Result<_, _>>()?;
+        .collect::<Result<_, _>>()
+        .map_err(|error| error.to_string())?;
     let owner_paths = owner_paths(service_root, sources)?;
     Ok(ResolvedPolicy {
         preset,

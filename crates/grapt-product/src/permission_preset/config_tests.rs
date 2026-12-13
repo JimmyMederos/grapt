@@ -7,7 +7,7 @@ pub(super) fn document(raw: &str, origin: PluginOrigin) -> Result<CatalogDocumen
         directory: "/repo".into(),
         source: "/repo/policy.json".into(),
         origin,
-        value: grapt_config::decode(raw.as_bytes(), bounds()?)
+        value: grapt_config::decode(raw.as_bytes(), bounds().map_err(|error| error.to_string())?)
             .map_err(|error| error.to_string())?
             .into_value(),
     })

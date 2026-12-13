@@ -19,7 +19,8 @@ fn explicit_git_protection_narrows_layers_without_changing_false_or_default_auth
     let read = || {
         Plan::read(
             &workspace,
-            &CatalogSources::read(&workspace, CatalogEnvironment::isolated(&root))?,
+            &CatalogSources::read(&workspace, CatalogEnvironment::isolated(&root))
+                .map_err(|error| error.to_string())?,
         )
         .map_err(|e| e.to_string())
     };
@@ -80,7 +81,8 @@ fn unresolved_or_unreadable_git_pointers_refuse_required_protection(
     let read = || {
         Plan::read(
             &workspace,
-            &CatalogSources::read(&workspace, CatalogEnvironment::isolated(&root))?,
+            &CatalogSources::read(&workspace, CatalogEnvironment::isolated(&root))
+                .map_err(|error| error.to_string())?,
         )
         .map_err(|e| e.to_string())
     };

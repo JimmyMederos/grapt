@@ -18,6 +18,8 @@ pub(crate) const MAX_ANCESTORS: usize = 64;
 
 #[cfg(test)]
 mod boundary_tests;
+mod error;
+pub(crate) use error::CatalogError;
 #[cfg(test)]
 #[path = "../tests/support/catalog_boundary.rs"]
 pub(crate) mod fixture_diagnostics;
@@ -110,14 +112,13 @@ impl CatalogEnvironment {
     }
 
     /// The process environment's sources, under the profile at `service_root`.
-    pub(crate) fn read(service_root: &Path) -> Result<Self, String> {
-        Self::configured(service_root)?
-            .ok_or_else(|| "catalog home directory is not configured".to_owned())
+    pub(crate) fn read(service_root: &Path) -> Result<Self, CatalogError> {
+        Self::configured(service_root)?.ok_or(CatalogError::HomeUnset)
     }
 
     /// Startup can remain available without a catalog home; execution still
     /// requires it through `read`. Invalid configured sources remain errors.
-    pub(crate) fn configured(service_root: &Path) -> Result<Option<Self>, String> {
+    pub(crate) fn configured(service_root: &Path) -> Result<Option<Self>, CatalogError> {
         #[cfg(test)]
         if let Some(environment) = test_isolation::environment(service_root) {
             return Ok(Some(environment));
@@ -163,7 +164,7 @@ impl CatalogEnvironment {
             explicit: renamed("GRAPT_CONFIG", legacy_names::LEGACY_CONFIG)?.map(PathBuf::from),
             inline,
             #[cfg(any(test, feature = "loopback-provider-testkit"))]
-            isolation_ceiling: crate::fixture_seam::catalog_ceiling(service_root)?,
+            isolation_ceiling: crate::catalog_origin::catalog_ceiling(service_root)?,
         };
         for path in [
             &value.home,
@@ -226,7 +227,21 @@ enum Input {
 }
 
 impl CatalogSources {
-    pub(crate) fn read(directory: &Path, environment: CatalogEnvironment) -> Result<Self, String> {
+    /// The sources that apply in `directory` for the service rooted at `service`.
+    pub(crate) fn discover(
+        service: impl AsRef<Path>,
+        directory: impl AsRef<Path>,
+    ) -> Result<Self, CatalogError> {
+        Self::read(
+            directory.as_ref(),
+            CatalogEnvironment::read(service.as_ref())?,
+        )
+    }
+
+    pub(crate) fn read(
+        directory: &Path,
+        environment: CatalogEnvironment,
+    ) -> Result<Self, CatalogError> {
         checked_path(directory)?;
         let ancestors = ancestors(directory, &environment)?;
         let mut directories = vec![environment.config.clone()];
@@ -252,23 +267,19 @@ impl CatalogSources {
                 }
                 Input::Document { path, origin } => {
                     let source = path.to_string_lossy().into_owned();
-                    if !seen.insert(
-                        document_identity(&path).map_err(|reason| refusal_text(&reason, &path))?,
-                    ) {
+                    if !seen.insert(document_identity(&path).map_err(|e| e.in_document(&path))?) {
                         continue;
                     }
                     document_paths.push(path.clone());
                     // A refusal names its source after its reason, never its
                     // contents.
-                    let named = |error: String| refusal_text(&error, &path);
+                    let named = |error: CatalogError| error.in_document(&path);
                     let Some((size, value)) = read_document(&path, bounds).map_err(named)? else {
                         continue;
                     };
                     total += size;
                     if total > TOTAL_BYTES {
-                        return Err(
-                            "catalog configuration exceeds the four MiB aggregate bound".to_owned()
-                        );
+                        return Err(CatalogError::AggregateBound);
                     }
                     let origin = crate::catalog_origin::source_origin_below(
                         &path,
@@ -278,9 +289,7 @@ impl CatalogSources {
                         environment.isolation_ceiling(),
                     )
                     .map_err(named)?;
-                    let parent = path
-                        .parent()
-                        .ok_or_else(|| "catalog document has no parent".to_owned())?;
+                    let parent = path.parent().ok_or(CatalogError::NoParent)?;
                     command_sources.push(CommandSource::Document(documents.len()));
                     documents.push(CatalogDocument {
                         directory: parent.to_path_buf(),
@@ -293,7 +302,7 @@ impl CatalogSources {
         }
         if let Some(inline) = &environment.inline {
             if total + inline.text.len() > TOTAL_BYTES {
-                return Err("inline catalog configuration exceeds the aggregate bound".to_owned());
+                return Err(CatalogError::InlineAggregateBound);
             }
             command_sources.push(CommandSource::Document(documents.len()));
             documents.push(CatalogDocument {
@@ -301,7 +310,7 @@ impl CatalogSources {
                 source: inline.variable.to_owned(),
                 origin: grapt_plugin::PluginOrigin::LaunchExplicit,
                 value: decode(inline.text.as_bytes(), bounds)
-                    .map_err(|error| refusal_text(&error, Path::new(inline.variable)))?,
+                    .map_err(|error| error.in_document(inline.variable))?,
             });
         }
         let skill_directories = skill_directories(&environment, &ancestors, &directories)?;
@@ -318,19 +327,25 @@ impl CatalogSources {
 
 /// The directory and its ancestors, nearest first, stopping at a fixture
 /// root when one is configured.
-fn ancestors(directory: &Path, environment: &CatalogEnvironment) -> Result<Vec<PathBuf>, String> {
+fn ancestors(
+    directory: &Path,
+    environment: &CatalogEnvironment,
+) -> Result<Vec<PathBuf>, CatalogError> {
     let mut ancestors = Vec::new();
     for path in directory.ancestors() {
         if ancestors.len() == MAX_ANCESTORS {
-            return Err("catalog ancestor walk exceeds 64 directories".to_owned());
+            return Err(CatalogError::AncestorWalk);
         }
         ancestors.push(path.to_path_buf());
         if let Some(root) = environment.isolation_ceiling() {
-            let canonical = std::fs::canonicalize(path).map_err(|error| {
-                format!("fixture ancestor cannot be resolved: {:?}", error.kind())
-            })?;
-            let root = std::fs::canonicalize(root)
-                .map_err(|error| format!("fixture root cannot be resolved: {:?}", error.kind()))?;
+            let unresolved = |what| {
+                move |error: std::io::Error| CatalogError::Unresolved {
+                    what,
+                    kind: error.kind(),
+                }
+            };
+            let canonical = std::fs::canonicalize(path).map_err(unresolved("fixture ancestor"))?;
+            let root = std::fs::canonicalize(root).map_err(unresolved("fixture root"))?;
             if canonical == root {
                 break;
             }
@@ -346,7 +361,7 @@ fn census(
     environment: &CatalogEnvironment,
     ancestors: &[PathBuf],
     directories: &[PathBuf],
-) -> Result<Vec<Input>, String> {
+) -> Result<Vec<Input>, CatalogError> {
     let mut files = Vec::new();
     // The profile's own document first: every later one folds over it,
     // and when the service root is also a project ancestor it keeps this
@@ -389,7 +404,7 @@ fn census(
         .count()
         > MAX_DOCUMENTS
     {
-        return Err("catalog source census exceeds 256 documents".to_owned());
+        return Err(CatalogError::Census);
     }
     Ok(files)
 }
@@ -399,7 +414,7 @@ fn skill_directories(
     environment: &CatalogEnvironment,
     ancestors: &[PathBuf],
     directories: &[PathBuf],
-) -> Result<Vec<PathBuf>, String> {
+) -> Result<Vec<PathBuf>, CatalogError> {
     let families = [".claude", ".agents"];
     let mut skill_directories = Vec::new();
     skill_directories.extend(families.map(|family| environment.home.join(family).join("skills")));
@@ -425,19 +440,20 @@ fn skill_directories(
 }
 
 /// The variable `current`, else the pre-rename `legacy` one, both bounded.
-fn renamed(current: &str, legacy: &str) -> Result<Option<String>, String> {
+fn renamed(current: &str, legacy: &str) -> Result<Option<String>, CatalogError> {
     legacy_names::environment(current, legacy, environment)
 }
 
-fn environment(name: &str) -> Result<Option<String>, String> {
+fn environment(name: &str) -> Result<Option<String>, CatalogError> {
+    let name_owned = || name.to_owned();
     match std::env::var(name) {
         Ok(value) if value.len() > DOCUMENT_BYTES => {
-            Err(format!("catalog environment {name} exceeds its bound"))
+            Err(CatalogError::EnvironmentBound { name: name_owned() })
         }
         Ok(value) => Ok(Some(value)),
         Err(std::env::VarError::NotPresent) => Ok(None),
         Err(std::env::VarError::NotUnicode(_)) => {
-            Err(format!("catalog environment {name} is not UTF-8"))
+            Err(CatalogError::EnvironmentNotUtf8 { name: name_owned() })
         }
     }
 }
@@ -446,7 +462,7 @@ fn append_documents(
     files: &mut Vec<Input>,
     directory: &Path,
     origin: grapt_plugin::PluginOrigin,
-) -> Result<(), String> {
+) -> Result<(), CatalogError> {
     // Each directory is read under one spelling: the current names, else the
     // legacy ones when only those exist.
     for path in legacy_names::config_files(directory) {
@@ -573,22 +589,29 @@ fn cut_with_ellipsis(text: &str, budget: usize) -> String {
     format!("{}…", &text[..end])
 }
 
-fn checked_path(path: &Path) -> Result<ConfigSourcePath, String> {
-    let bound = MaxPathBytes::try_new(PATH_BYTES).map_err(|error| error.to_string())?;
-    ConfigSourcePath::new(path, bound).map_err(|error| error.to_string())
+fn checked_path(path: &Path) -> Result<ConfigSourcePath, CatalogError> {
+    let bound = MaxPathBytes::try_new(PATH_BYTES)?;
+    Ok(ConfigSourcePath::new(path, bound)?)
 }
 
 /// Captured documents keep their logical identity after replacement or removal.
 /// Only live documents follow the current filesystem for alias deduplication.
-fn document_identity(path: &Path) -> Result<(bool, String), String> {
-    let captured = grapt_platform::profile_configuration::captured_identity(path)
-        .map_err(|error| format!("approved catalog identity refused: {:?}", error.kind()))?;
+fn document_identity(path: &Path) -> Result<(bool, String), CatalogError> {
+    let captured =
+        grapt_platform::profile_configuration::captured_identity(path).map_err(|error| {
+            CatalogError::Approval {
+                what: "catalog identity",
+                kind: error.kind(),
+            }
+        })?;
     let (captured, identity) = match captured {
         Some(identity) => (
             true,
             identity
                 .to_str()
-                .ok_or("catalog identity is not UTF-8")?
+                .ok_or(CatalogError::NotUtf8 {
+                    what: "catalog identity",
+                })?
                 .to_owned(),
         ),
         None => (false, crate::authority_path::resolve(path)?),
@@ -599,14 +622,17 @@ fn document_identity(path: &Path) -> Result<(bool, String), String> {
 fn read_document(
     path: &Path,
     bounds: ConfigBounds,
-) -> Result<Option<(usize, ConfigValue)>, String> {
+) -> Result<Option<(usize, ConfigValue)>, CatalogError> {
     let source = checked_path(path)?;
     // Approval owns immutable bytes (including absence), not a mutable path's
     // metadata stamp. Only unbound documents may use the live source cache.
     use grapt_platform::profile_configuration::{frozen, FrozenRead};
-    match frozen(source.as_path(), bounds.document_bytes().value())
-        .map_err(|error| format!("approved catalog capture refused: {:?}", error.kind()))?
-    {
+    match frozen(source.as_path(), bounds.document_bytes().value()).map_err(|error| {
+        CatalogError::Approval {
+            what: "catalog capture",
+            kind: error.kind(),
+        }
+    })? {
         FrozenRead::Missing => return Ok(None),
         FrozenRead::Bytes(bytes) => {
             return decode(&bytes, bounds).map(|value| Some((bytes.len(), value)));
@@ -616,50 +642,49 @@ fn read_document(
     let value = crate::source_cache::document(source.as_path(), bounds).map_err(|reason| {
         // Preserve the catalog's actionable diagnostic without another stat on cache hits.
         if std::fs::metadata(source.as_path()).is_ok_and(|metadata| !metadata.is_file()) {
-            "catalog configuration is not a regular file".to_owned()
+            CatalogError::NotRegular
         } else {
-            reason.to_string()
+            CatalogError::Cache(reason)
         }
     })?;
     if value
         .as_ref()
         .is_some_and(|(_, value)| value.as_object().is_none())
     {
-        return Err("catalog configuration root is not an object".to_owned());
+        return Err(CatalogError::NotObject);
     }
     Ok(value)
 }
 
-fn decode(bytes: &[u8], bounds: ConfigBounds) -> Result<ConfigValue, String> {
-    let value = grapt_config::decode(bytes, bounds)
-        .map_err(|error| error.to_string())?
-        .into_value();
+fn decode(bytes: &[u8], bounds: ConfigBounds) -> Result<ConfigValue, CatalogError> {
+    let value = grapt_config::decode(bytes, bounds)?.into_value();
     if value.as_object().is_none() {
-        return Err("catalog configuration root is not an object".to_owned());
+        return Err(CatalogError::NotObject);
     }
     Ok(value)
 }
 
-pub(crate) fn bounds() -> Result<ConfigBounds, String> {
+pub(crate) fn bounds() -> Result<ConfigBounds, CatalogError> {
     Ok(ConfigBounds::new(
-        MaxDocumentBytes::try_new(DOCUMENT_BYTES).map_err(|error| error.to_string())?,
-        MaxAncestorDepth::try_new(MAX_ANCESTORS).map_err(|error| error.to_string())?,
-        MaxDocuments::try_new(MAX_DOCUMENTS).map_err(|error| error.to_string())?,
-        MaxValueDepth::try_new(16).map_err(|error| error.to_string())?,
-        MaxDocumentNodes::try_new(8192).map_err(|error| error.to_string())?,
+        MaxDocumentBytes::try_new(DOCUMENT_BYTES)?,
+        MaxAncestorDepth::try_new(MAX_ANCESTORS)?,
+        MaxDocuments::try_new(MAX_DOCUMENTS)?,
+        MaxValueDepth::try_new(16)?,
+        MaxDocumentNodes::try_new(8192)?,
     ))
 }
 
 #[cfg(test)]
 mod sources_tests;
 
-pub(crate) fn config_json(value: &ConfigValue) -> Result<Value, String> {
+pub(crate) fn config_json(value: &ConfigValue) -> Result<Value, CatalogError> {
     match value {
         ConfigValue::Null => Ok(Value::Null),
         ConfigValue::Bool(value) => Ok(Value::Bool(*value)),
         ConfigValue::String(value) => Ok(Value::String(value.clone())),
-        ConfigValue::Number(value) => serde_json::from_str(value.literal())
-            .map_err(|_| "catalog number is not JSON representable".to_owned()),
+        ConfigValue::Number(value) => {
+            serde_json::from_str(value.literal()).map_err(|_| CatalogError::Number)
+        }
         ConfigValue::Array(values) => values
             .iter()
             .map(|value| config_json(value.value()))
@@ -668,7 +693,7 @@ pub(crate) fn config_json(value: &ConfigValue) -> Result<Value, String> {
         ConfigValue::Object(entries) => entries
             .iter()
             .map(|(key, value)| Ok((key.value().as_str().to_owned(), config_json(value.value())?)))
-            .collect::<Result<serde_json::Map<_, _>, String>>()
+            .collect::<Result<serde_json::Map<_, _>, CatalogError>>()
             .map(Value::Object),
     }
 }

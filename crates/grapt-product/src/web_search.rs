@@ -1,6 +1,6 @@
 //! Native search is an explicit user-owned provider-network choice. Repository
 //! configuration can narrow that choice; it can never turn network access on.
-use crate::catalog_config::{user_owned, CatalogEnvironment, CatalogSources};
+use crate::catalog_config::{user_owned, CatalogSources};
 use grapt_provider::{WebSearchAccess, WebSearchSpec};
 use std::path::Path;
 
@@ -28,10 +28,7 @@ impl Mode {
     }
 }
 pub(crate) fn read(service_root: &Path, directory: &Path) -> Result<Option<WebSearchSpec>, String> {
-    resolve(&CatalogSources::read(
-        directory,
-        CatalogEnvironment::read(service_root)?,
-    )?)
+    resolve(&CatalogSources::discover(service_root, directory).map_err(|error| error.to_string())?)
 }
 fn resolve(sources: &CatalogSources) -> Result<Option<WebSearchSpec>, String> {
     let mut selected = Mode::Disabled;
@@ -56,6 +53,7 @@ fn resolve(sources: &CatalogSources) -> Result<Option<WebSearchSpec>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog_config::CatalogEnvironment;
     type TestResult = Result<(), Box<dyn std::error::Error>>;
     struct Scratch(std::path::PathBuf);
     impl Drop for Scratch {
@@ -75,6 +73,7 @@ mod tests {
         std::fs::create_dir_all(&repo)?;
         let read = || {
             CatalogSources::read(&repo, CatalogEnvironment::isolated(&root.0))
+                .map_err(|error| error.to_string())
                 .and_then(|sources| resolve(&sources))
         };
         std::fs::write(repo.join("grapt.json"), r#"{"web_search":"live"}"#)?;

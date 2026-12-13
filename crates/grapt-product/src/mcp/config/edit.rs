@@ -10,7 +10,8 @@ pub(crate) fn approval(
     name: &str,
     value: Option<&Value>,
 ) -> Result<Vec<u8>, String> {
-    let document = grapt_config::decode(bytes, bounds()?).map_err(|error| error.to_string())?;
+    let document = grapt_config::decode(bytes, bounds().map_err(|error| error.to_string())?)
+        .map_err(|error| error.to_string())?;
     let mut output =
         String::from_utf8(bytes.to_vec()).map_err(|_| "MCP configuration is not UTF-8")?;
     let encoded = value
@@ -26,8 +27,11 @@ pub(crate) fn approval(
     if output.len() > DOCUMENT_BYTES {
         return Err("MCP configuration exceeds its document bound".into());
     }
-    let updated =
-        grapt_config::decode(output.as_bytes(), bounds()?).map_err(|error| error.to_string())?;
+    let updated = grapt_config::decode(
+        output.as_bytes(),
+        bounds().map_err(|error| error.to_string())?,
+    )
+    .map_err(|error| error.to_string())?;
     if let Some(projects) = updated.value().get("mcpProjectApprovals") {
         let projects = projects
             .value()
@@ -48,7 +52,8 @@ pub(crate) fn approval(
 }
 
 pub(crate) fn enabled(bytes: &[u8], name: &str, enabled: bool) -> Result<Vec<u8>, String> {
-    let document = grapt_config::decode(bytes, bounds()?).map_err(|error| error.to_string())?;
+    let document = grapt_config::decode(bytes, bounds().map_err(|error| error.to_string())?)
+        .map_err(|error| error.to_string())?;
     let mcp = document
         .value()
         .get("mcp")
@@ -84,8 +89,11 @@ pub(crate) fn enabled(bytes: &[u8], name: &str, enabled: bool) -> Result<Vec<u8>
         Some(if enabled { "false" } else { "true" }),
     )?;
     if legacy {
-        let document = grapt_config::decode(output.as_bytes(), bounds()?)
-            .map_err(|error| error.to_string())?;
+        let document = grapt_config::decode(
+            output.as_bytes(),
+            bounds().map_err(|error| error.to_string())?,
+        )
+        .map_err(|error| error.to_string())?;
         path.pop();
         path.push("enabled");
         change(
@@ -106,7 +114,8 @@ pub(crate) fn server(
     name: &str,
     replacement: Option<&Value>,
 ) -> Result<Vec<u8>, String> {
-    let document = grapt_config::decode(bytes, bounds()?).map_err(|error| error.to_string())?;
+    let document = grapt_config::decode(bytes, bounds().map_err(|error| error.to_string())?)
+        .map_err(|error| error.to_string())?;
     let mcp = document.value().get("mcp");
     // Keep the legacy flat map readable; new documents use the documented shape.
     let flat = mcp.is_some_and(|value| {
@@ -127,8 +136,11 @@ pub(crate) fn server(
     if output.len() > DOCUMENT_BYTES {
         return Err("MCP configuration exceeds its document bound".into());
     }
-    let updated =
-        grapt_config::decode(output.as_bytes(), bounds()?).map_err(|error| error.to_string())?;
+    let updated = grapt_config::decode(
+        output.as_bytes(),
+        bounds().map_err(|error| error.to_string())?,
+    )
+    .map_err(|error| error.to_string())?;
     if let Some(mcp) = updated.value().get("mcp") {
         let servers = if flat {
             Some(mcp)

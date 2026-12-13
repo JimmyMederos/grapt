@@ -1,6 +1,6 @@
 //! Installed language-server declarations. Repository documents can only disable them.
 use crate::catalog_config::config_json;
-use crate::catalog_config::{user_owned, CatalogDocument, CatalogEnvironment, CatalogSources};
+use crate::catalog_config::{user_owned, CatalogDocument, CatalogSources};
 use grapt_config::ConfigValue;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -160,11 +160,7 @@ impl Default for Settings {
 
 impl Settings {
     pub(in crate::tools) fn load(root: &Path, service: &Path) -> Result<Self, SettingsError> {
-        let sources = CatalogSources::read(
-            root,
-            CatalogEnvironment::read(service).map_err(SettingsError::Catalog)?,
-        )
-        .map_err(SettingsError::Catalog)?;
+        let sources = CatalogSources::discover(service, root).map_err(SettingsError::Catalog)?;
         Self::from_sources(&sources.documents)
     }
 
@@ -367,7 +363,7 @@ pub(in crate::tools) enum ValidationError {
     #[error("lsp initialization exceeds 16 KiB")]
     InitializationBound,
     #[error("{0}")]
-    InitializationConversion(String),
+    InitializationConversion(crate::catalog_config::CatalogError),
     #[error("lsp initialization cannot be serialized")]
     InitializationEncoding(#[source] serde_json::Error),
 }
@@ -377,7 +373,7 @@ pub(in crate::tools) enum SettingsError {
     #[error("LSP configuration reader stopped")]
     ReadTask(#[source] tokio::task::JoinError),
     #[error("{0}")]
-    Catalog(String),
+    Catalog(crate::catalog_config::CatalogError),
     #[error("{message}")]
     Document {
         message: String,

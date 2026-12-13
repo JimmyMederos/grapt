@@ -108,7 +108,8 @@ pub(crate) fn document(
     }
     let origin = grapt_plugin::PluginOrigin::LaunchExplicit;
     let check_origin = || {
-        let origin = crate::catalog_origin::source_origin(path, origin, directory, service)?;
+        let origin = crate::catalog_origin::source_origin(path, origin, directory, service)
+            .map_err(|error| error.to_string())?;
         if !catalog_config::user_owned(origin) {
             return Err(
                 "Session config must be outside repositories and .grapt ancestry".to_owned(),
@@ -146,10 +147,13 @@ pub(crate) fn document(
             return Err("Session config is not owned by the service user".into());
         }
     }
-    let value = grapt_config::decode(&bytes, catalog_config::bounds()?)
-        .map_err(|_| "Session config JSON is invalid")?
-        .into_value();
-    let json = crate::catalog_config::config_json(&value)?;
+    let value = grapt_config::decode(
+        &bytes,
+        catalog_config::bounds().map_err(|error| error.to_string())?,
+    )
+    .map_err(|_| "Session config JSON is invalid")?
+    .into_value();
+    let json = crate::catalog_config::config_json(&value).map_err(|error| error.to_string())?;
     let environment = &json["mcp"]["stateengine"]["environment"];
     if environment["STATEENGINE_PROJECT_ID"].as_str() != Some(binding.project.as_str())
         || environment["STATEENGINE_AGENT_ID"].as_str() != Some(binding.agent.as_str())
@@ -224,12 +228,13 @@ pub(crate) fn sources_with(
     directory: &Path,
 ) -> Result<CatalogSources, String> {
     let binding = current_binding()?;
-    let mut environment = CatalogEnvironment::read(service)?;
+    let mut environment = CatalogEnvironment::read(service).map_err(|error| error.to_string())?;
     let Some(binding) = binding else {
-        return CatalogSources::read(directory, environment);
+        return CatalogSources::read(directory, environment).map_err(|error| error.to_string());
     };
     environment.clear_explicit();
-    let mut sources = CatalogSources::read(directory, environment)?;
+    let mut sources =
+        CatalogSources::read(directory, environment).map_err(|error| error.to_string())?;
     let document = document(&binding.binding, session, directory, service)?;
     if current_binding()?.as_ref() != Some(&binding) {
         return Err("Session config was rebound during publication".into());

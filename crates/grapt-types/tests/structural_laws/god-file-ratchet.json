@@ -65,7 +65,7 @@
       "production lines": 901
     },
     "crates/grapt-product/src/catalogs.rs": {
-      "production lines": 751
+      "production lines": 747
     },
     "crates/grapt-product/src/checkpoint_fixture.rs": {
       "production lines": 953

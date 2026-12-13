@@ -67,7 +67,7 @@ impl Fixture {
         });
         let value = grapt_config::decode(
             &serde_json::to_vec(&value).map_err(|error| error.to_string())?,
-            crate::catalog_config::bounds()?,
+            crate::catalog_config::bounds().map_err(|error| error.to_string())?,
         )
         .map_err(|error| error.to_string())?
         .into_value();

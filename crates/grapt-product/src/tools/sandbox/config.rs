@@ -29,9 +29,9 @@ pub(crate) enum SandboxConfigError {
         #[source]
         source: std::io::Error,
     },
-    /// The authority-path resolver still reports text.
+    /// An authority path that resolution refused.
     #[error("{0}")]
-    Resolve(String),
+    Resolve(crate::authority_path::AuthorityPathError),
     #[error("sandbox policy exceeds 128 paths")]
     PathBudget,
     #[error("sandbox cannot make a filesystem root writable")]

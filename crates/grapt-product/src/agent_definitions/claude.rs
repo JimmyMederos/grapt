@@ -65,7 +65,8 @@ pub(super) fn roots(sources: &CatalogSources) -> Result<Vec<std::path::PathBuf>,
     let mut roots = vec![sources.environment.home.join(".claude").join("agents")];
     let resolve = crate::authority_path::resolve;
     if sources.directory != sources.environment.config
-        && resolve(&sources.directory)? != resolve(&sources.environment.home)?
+        && resolve(&sources.directory).map_err(|error| error.to_string())?
+            != resolve(&sources.environment.home).map_err(|error| error.to_string())?
     {
         let family = sources.directory.join(".claude");
         let project = family.join("agents");

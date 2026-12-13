@@ -14,7 +14,7 @@ fn isolation_defaults_on_and_user_disable_turns_it_off() -> Result<(), String> {
         for path in [&workspace, &root.join("config")] {
             std::fs::create_dir(path).map_err(|e| e.to_string())?;
         }
-        let sources = || CatalogSources::read(&workspace, CatalogEnvironment::isolated(&root));
+        let sources = || isolated(&workspace, &root);
         let default_plan = Plan::read(&workspace, &sources()?)
             .map_err(|e| e.to_string())?
             .ok_or("sandbox did not default on")?;
@@ -92,9 +92,15 @@ struct Layout {
     workspace: PathBuf,
 }
 
+/// The sources a sandbox reads in `directory`, with the user profile under `root`.
+fn isolated(directory: &Path, root: &Path) -> Result<CatalogSources, String> {
+    CatalogSources::read(directory, CatalogEnvironment::isolated(root))
+        .map_err(|error| error.to_string())
+}
+
 impl Layout {
     fn sources(&self) -> Result<CatalogSources, String> {
-        CatalogSources::read(&self.workspace, CatalogEnvironment::isolated(&self.root))
+        isolated(&self.workspace, &self.root)
     }
 }
 
@@ -272,15 +278,16 @@ fn default_policy_denies_ssh_and_protects_agents_md_and_git_controls() -> Result
             serde_json::json!({"sandbox":{"enabled":true}}).to_string(),
         )
         .map_err(|e| e.to_string())?;
-        let sources = CatalogSources::read(&nested, CatalogEnvironment::isolated(&root))?;
+        let sources = isolated(&nested, &root)?;
         let plan = Plan::read(&nested, &sources)
             .map_err(|e| e.to_string())?
             .ok_or("sandbox plan absent")?;
         let workspace_root = std::fs::canonicalize(&workspace).map_err(|e| e.to_string())?;
         let nested_root = std::fs::canonicalize(&nested).map_err(|e| e.to_string())?;
-        let expected_ssh = PathBuf::from(crate::permission_preset::resolved_path(
-            &root.join("home").join(".ssh"),
-        )?);
+        let expected_ssh = PathBuf::from(
+            crate::permission_preset::resolved_path(&root.join("home").join(".ssh"))
+                .map_err(|error| error.to_string())?,
+        );
         assert!(plan.denied.contains(&expected_ssh));
         assert!(plan.policy().denied_paths.contains(&expected_ssh));
         assert!(plan.protected.contains(&workspace_root.join("AGENTS.md")));
@@ -385,7 +392,7 @@ fn workspace_under_temp_dir_never_exposes_ancestor_or_obstructs_sibling() -> Res
     for path in [&workspace, &sibling, &config] {
         std::fs::create_dir(path).map_err(|e| e.to_string())?;
     }
-    let sources_a = CatalogSources::read(&workspace, CatalogEnvironment::isolated(dir.path()))?;
+    let sources_a = isolated(&workspace, dir.path())?;
     let plan = Plan::read(&workspace, &sources_a)
         .map_err(|e| e.to_string())?
         .ok_or("sandbox plan absent")?;
@@ -405,7 +412,7 @@ fn workspace_under_temp_dir_never_exposes_ancestor_or_obstructs_sibling() -> Res
         plan.writable
     );
     // Sibling catalog discovery remains completely unobstructed.
-    let _sources_b = CatalogSources::read(&sibling, CatalogEnvironment::isolated(dir.path()))?;
+    let _sources_b = isolated(&sibling, dir.path())?;
     assert!(
         plan.private_temp_parent().is_some(),
         "planner must record private_temp_parent when ancestor temp_dir is omitted"
@@ -428,8 +435,7 @@ fn workspace_under_temp_dir_never_exposes_ancestor_or_obstructs_sibling() -> Res
             ),
         )
         .map_err(|e| e.to_string())?;
-        let sources_temp =
-            CatalogSources::read(&workspace, CatalogEnvironment::isolated(dir.path()))?;
+        let sources_temp = isolated(&workspace, dir.path())?;
         let temp_plan = Plan::read(&workspace, &sources_temp)
             .map_err(|e| e.to_string())?
             .ok_or("sandbox plan absent")?;
@@ -511,7 +517,7 @@ fn scoped_grant_preview_rejects_target_inside_unix_scratch_anchor() -> Result<()
     let nested_in_anchor = isolated_anchor.join("nested-grant-target");
     std::fs::create_dir(&nested_in_anchor).map_err(|e| e.to_string())?;
 
-    let sources = CatalogSources::read(&workspace, CatalogEnvironment::isolated(dir.path()))?;
+    let sources = isolated(&workspace, dir.path())?;
     let mut plan = Plan::read(&workspace, &sources)
         .map_err(|e| e.to_string())?
         .ok_or("sandbox plan absent")?;
@@ -602,7 +608,7 @@ fn instruction_slots_targets_and_denied_ssh_enter_policy_and_fingerprint() -> Re
             .map_err(|e| e.to_string())?;
         #[cfg(windows)]
         std::fs::write(subdir.join("AGENTS.md"), "rules").map_err(|e| e.to_string())?;
-        let sources = CatalogSources::read(&subdir, CatalogEnvironment::isolated(&root))?;
+        let sources = isolated(&subdir, &root)?;
         let plan = Plan::read(&subdir, &sources)
             .map_err(|e| e.to_string())?
             .ok_or("sandbox plan absent")?;
@@ -629,9 +635,10 @@ fn instruction_slots_targets_and_denied_ssh_enter_policy_and_fingerprint() -> Re
                 target.display()
             );
         }
-        let ssh = PathBuf::from(crate::permission_preset::resolved_path(
-            &sources.environment.home.join(".ssh"),
-        )?);
+        let ssh = PathBuf::from(
+            crate::permission_preset::resolved_path(&sources.environment.home.join(".ssh"))
+                .map_err(|error| error.to_string())?,
+        );
         assert!(plan.denied.contains(&ssh), "missing denied .ssh path");
         let ssh_id = grapt_types::PathIdentity::canonical(crate::tools::path_text(&ssh));
         assert!(

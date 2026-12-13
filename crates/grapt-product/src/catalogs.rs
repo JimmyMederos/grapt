@@ -11,7 +11,7 @@ use yaml_rust2::Yaml;
 
 use crate::application::support::{decode, invalid};
 use crate::application::CatalogProjection;
-use crate::catalog_config::{config_json, CatalogEnvironment, CatalogSources};
+use crate::catalog_config::{config_json, CatalogSources};
 use crate::catalog_markdown;
 use crate::legacy_names::{LEGACY_SKILL_AUTOINVOKE, LEGACY_SKILL_SLASH};
 use crate::locations;
@@ -42,11 +42,8 @@ pub(crate) fn response<T: DeserializeOwned + Send + 'static>(
         let location = locations::resolve(&catalog, &query)
             .await
             .map_err(invalid)?;
-        let sources = CatalogSources::read(
-            Path::new(&location.directory),
-            CatalogEnvironment::read(Path::new(&catalog.directory)).map_err(invalid)?,
-        )
-        .map_err(invalid)?;
+        let sources =
+            CatalogSources::discover(&catalog.directory, &location.directory).map_err(invalid)?;
         let mut warnings = Vec::new();
         let data = match kind {
             Kind::Commands => commands(&sources, &location.project_directory),
@@ -80,11 +77,8 @@ pub(crate) fn transformed_response<T: DeserializeOwned + Send + 'static>(
         let location = locations::resolve(&catalog, &query)
             .await
             .map_err(invalid)?;
-        let sources = CatalogSources::read(
-            Path::new(&location.directory),
-            CatalogEnvironment::read(Path::new(&catalog.directory)).map_err(invalid)?,
-        )
-        .map_err(invalid)?;
+        let sources =
+            CatalogSources::discover(&catalog.directory, &location.directory).map_err(invalid)?;
         let mut warnings = Vec::new();
         let data = match kind {
             Kind::Skills => {
@@ -125,8 +119,8 @@ pub(crate) async fn current_skills(
     plugins: &Arc<crate::plugin_runtime::PluginRuntime>,
     directory: &Path,
 ) -> Result<SkillCatalog, String> {
-    let sources =
-        CatalogSources::read(directory, CatalogEnvironment::read(plugins.service_root())?)?;
+    let sources = CatalogSources::discover(plugins.service_root(), directory)
+        .map_err(|error| error.to_string())?;
     let (source_values, installed_roots) =
         skill_sources_with_installs(&sources, directory).map_err(|error| error.to_string())?;
     let transformed = plugins
@@ -233,7 +227,7 @@ fn commands(sources: &CatalogSources, project: &str) -> Result<Vec<Value>, Catal
 }
 pub(crate) fn command_draft(catalog: &CatalogProjection) -> Result<Value, CatalogError> {
     let root = Path::new(&catalog.directory);
-    let sources = CatalogSources::read(root, CatalogEnvironment::read(root)?)?;
+    let sources = CatalogSources::discover(root, root)?;
     Ok(json!({"items":commands(&sources, &catalog.directory)?}))
 }
 
@@ -407,7 +401,9 @@ fn skills_from_sources(
         if !seen.insert(identity) {
             continue;
         }
-        for file in catalog_markdown::scan(&root, true, containment.as_deref())? {
+        for file in catalog_markdown::scan(&root, true, containment.as_deref())
+            .map_err(|error| error.to_string())?
+        {
             let (id, info) =
                 skill_from_file(&root, &file, containment.as_deref(), command_presentation)?;
             entries.insert(id, info);
@@ -428,7 +424,7 @@ fn skill_from_file(
     containment: Option<&Path>,
     command_presentation: bool,
 ) -> Result<(String, Value), String> {
-    let doc = catalog_markdown::read(file, containment)?;
+    let doc = catalog_markdown::read(file, containment).map_err(|error| error.to_string())?;
     let id = if file.parent() == Some(root) {
         file.file_stem()
     } else {
@@ -612,7 +608,7 @@ fn references(sources: &CatalogSources) -> Result<Vec<Value>, String> {
             {
                 return Err("configured reference name is invalid".to_owned());
             }
-            let entry = config_json(entry.value())?;
+            let entry = config_json(entry.value()).map_err(|error| error.to_string())?;
             let local = entry
                 .as_str()
                 .filter(|path| path.starts_with(['.', '/', '~']) || Path::new(path).is_absolute())

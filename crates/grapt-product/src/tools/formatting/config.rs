@@ -1,5 +1,5 @@
 //! Opt-in formatter declarations. Repository documents can only disable them.
-use crate::catalog_config::{user_owned, CatalogDocument, CatalogEnvironment, CatalogSources};
+use crate::catalog_config::{user_owned, CatalogDocument, CatalogSources};
 use grapt_config::ConfigValue;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -24,11 +24,7 @@ pub(super) struct Entry {
 pub(in crate::tools) struct Settings(pub(super) BTreeMap<Name, Entry>);
 impl Settings {
     pub(in crate::tools) fn load(root: &Path, service: &Path) -> Result<Self, SettingsError> {
-        let sources = CatalogSources::read(
-            root,
-            CatalogEnvironment::read(service).map_err(SettingsError::Catalog)?,
-        )
-        .map_err(SettingsError::Catalog)?;
+        let sources = CatalogSources::discover(service, root).map_err(SettingsError::Catalog)?;
         Self::from_sources(&sources.documents)
     }
 
@@ -255,7 +251,7 @@ pub(in crate::tools) enum ValidationError {
 #[derive(Debug, thiserror::Error)]
 pub(in crate::tools) enum SettingsError {
     #[error("{0}")]
-    Catalog(String),
+    Catalog(crate::catalog_config::CatalogError),
     #[error("{message}")]
     Document {
         message: String,

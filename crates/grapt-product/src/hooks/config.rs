@@ -37,7 +37,7 @@ pub(crate) use grapt_session::notice::LifecycleEvent as Event;
 pub(crate) enum HookSettingsError {
     /// The catalog source reader still reports text.
     #[error("{0}")]
-    Sources(String),
+    Sources(crate::catalog_config::CatalogError),
     #[error("{0}")]
     Plugins(#[from] crate::plugins::claude::CatalogError),
     #[error("{refusal}")]

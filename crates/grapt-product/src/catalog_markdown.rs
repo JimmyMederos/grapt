@@ -45,26 +45,57 @@ pub(crate) enum ParseError {
     RootMapping,
 }
 
+/// Why a catalog Markdown file or its containment refused to be read.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum MarkdownError {
+    #[error("catalog Markdown open failed: {0}")]
+    Open(#[source] std::io::Error),
+    #[cfg(target_os = "linux")]
+    #[error("catalog Markdown open failed: {0}")]
+    OpenBeneath(#[source] nix::errno::Errno),
+    #[error("catalog Markdown read failed: {0}")]
+    Read(#[source] std::io::Error),
+    #[error("catalog Markdown exceeds 256 KiB")]
+    Size,
+    #[error("catalog Markdown is not UTF-8")]
+    NotUtf8,
+    #[error(transparent)]
+    Parse(#[from] ParseError),
+    #[error("{}", escaped(.0))]
+    Escaped(PathBuf),
+    #[cfg(unix)]
+    #[error("catalog containment cannot be opened: {0}")]
+    Containment(#[source] nix::errno::Errno),
+    #[cfg(windows)]
+    #[error("catalog containment cannot be opened: {0}")]
+    Containment(#[source] std::io::Error),
+    #[error("catalog containment cannot be resolved: {0}")]
+    Unresolved(#[source] std::io::Error),
+    #[error("catalog entry probe failed: {0}")]
+    Probe(#[source] std::io::Error),
+    #[error("catalog entry is not a regular file")]
+    NotRegular,
+    #[error(transparent)]
+    Walk(#[from] CatalogWalkError),
+}
+
 /// Read one catalog Markdown file. With a `containment`, the file is opened
 /// so that the bytes read are bound to a location inside it, whatever links
 /// the path holds or gains between the scan and this read.
-pub(super) fn read(path: &Path, containment: Option<&Path>) -> Result<Markdown, String> {
+pub(super) fn read(path: &Path, containment: Option<&Path>) -> Result<Markdown, MarkdownError> {
     let file = match containment {
         Some(root) => open_contained(path, root)?,
-        None => {
-            File::open(path).map_err(|error| format!("catalog Markdown open failed: {error}"))?
-        }
+        None => File::open(path).map_err(MarkdownError::Open)?,
     };
     let mut bytes = Vec::new();
     file.take((MAX_FILE_BYTES + 1) as u64)
         .read_to_end(&mut bytes)
-        .map_err(|error| format!("catalog Markdown read failed: {error}"))?;
+        .map_err(MarkdownError::Read)?;
     if bytes.len() > MAX_FILE_BYTES {
-        return Err("catalog Markdown exceeds 256 KiB".to_owned());
+        return Err(MarkdownError::Size);
     }
-    let text =
-        std::str::from_utf8(&bytes).map_err(|_| "catalog Markdown is not UTF-8".to_owned())?;
-    parse(text).map_err(|error| error.to_string())
+    let text = std::str::from_utf8(&bytes).map_err(|_| MarkdownError::NotUtf8)?;
+    Ok(parse(text)?)
 }
 
 fn escaped(path: &Path) -> String {
@@ -75,14 +106,15 @@ fn escaped(path: &Path) -> String {
 }
 
 /// The path below the containment as plain names; anything else refuses.
-fn names(path: &Path, root: &Path) -> Result<Vec<std::ffi::OsString>, String> {
-    let relative = path.strip_prefix(root).map_err(|_| escaped(path))?;
+fn names(path: &Path, root: &Path) -> Result<Vec<std::ffi::OsString>, MarkdownError> {
+    let escaped = || MarkdownError::Escaped(path.to_path_buf());
+    let relative = path.strip_prefix(root).map_err(|_| escaped())?;
     relative
         .components()
         .filter(|part| !matches!(part, std::path::Component::CurDir))
         .map(|part| match part {
             std::path::Component::Normal(name) => Ok(name.to_os_string()),
-            _ => Err(escaped(path)),
+            _ => Err(escaped()),
         })
         .collect()
 }
@@ -90,31 +122,32 @@ fn names(path: &Path, root: &Path) -> Result<Vec<std::ffi::OsString>, String> {
 /// Linux resolves the whole path beneath the containment directory in the
 /// kernel, relative links included; absolute links and `..` escapes refuse.
 #[cfg(target_os = "linux")]
-fn open_contained(path: &Path, root: &Path) -> Result<File, String> {
+fn open_contained(path: &Path, root: &Path) -> Result<File, MarkdownError> {
     use nix::errno::Errno;
     use nix::fcntl::{open, openat2, OFlag, OpenHow, ResolveFlag};
     use nix::sys::stat::Mode;
-    let relative = path.strip_prefix(root).map_err(|_| escaped(path))?;
+    let escaped = || MarkdownError::Escaped(path.to_path_buf());
+    let relative = path.strip_prefix(root).map_err(|_| escaped())?;
     let directory = open(
         root,
         OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC,
         Mode::empty(),
     )
-    .map_err(|error| format!("catalog containment cannot be opened: {error}"))?;
+    .map_err(MarkdownError::Containment)?;
     let how = OpenHow::new()
         .flags(OFlag::O_RDONLY | OFlag::O_CLOEXEC | OFlag::O_NONBLOCK)
         .resolve(ResolveFlag::RESOLVE_BENEATH | ResolveFlag::RESOLVE_NO_MAGICLINKS);
     match openat2(&directory, relative, how) {
         Ok(file) => regular(File::from(file)),
-        Err(Errno::EXDEV | Errno::ELOOP) => Err(escaped(path)),
+        Err(Errno::EXDEV | Errno::ELOOP) => Err(escaped()),
         // Kernels before 5.6 have no openat2; walk the held handles instead.
         Err(Errno::ENOSYS) => walk_contained(path, root),
-        Err(error) => Err(format!("catalog Markdown open failed: {error}")),
+        Err(error) => Err(MarkdownError::OpenBeneath(error)),
     }
 }
 
 #[cfg(not(target_os = "linux"))]
-fn open_contained(path: &Path, root: &Path) -> Result<File, String> {
+fn open_contained(path: &Path, root: &Path) -> Result<File, MarkdownError> {
     walk_contained(path, root)
 }
 
@@ -122,14 +155,15 @@ fn open_contained(path: &Path, root: &Path) -> Result<File, String> {
 /// following a link: every byte read comes from inside the containment, and
 /// any link below it is refused rather than resolved.
 #[cfg(unix)]
-fn walk_contained(path: &Path, root: &Path) -> Result<File, String> {
+fn walk_contained(path: &Path, root: &Path) -> Result<File, MarkdownError> {
     use nix::fcntl::{open, openat, OFlag};
     use nix::sys::stat::Mode;
+    let escaped = || MarkdownError::Escaped(path.to_path_buf());
     let names = names(path, root)?;
-    let (last, directories) = names.split_last().ok_or_else(|| escaped(path))?;
+    let (last, directories) = names.split_last().ok_or_else(escaped)?;
     let base = OFlag::O_RDONLY | OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW;
-    let mut directory = open(root, base | OFlag::O_DIRECTORY, Mode::empty())
-        .map_err(|error| format!("catalog containment cannot be opened: {error}"))?;
+    let mut directory =
+        open(root, base | OFlag::O_DIRECTORY, Mode::empty()).map_err(MarkdownError::Containment)?;
     for name in directories {
         directory = openat(
             &directory,
@@ -137,7 +171,7 @@ fn walk_contained(path: &Path, root: &Path) -> Result<File, String> {
             base | OFlag::O_DIRECTORY,
             Mode::empty(),
         )
-        .map_err(|_| escaped(path))?;
+        .map_err(|_| escaped())?;
     }
     let file = openat(
         &directory,
@@ -145,20 +179,21 @@ fn walk_contained(path: &Path, root: &Path) -> Result<File, String> {
         base | OFlag::O_NONBLOCK,
         Mode::empty(),
     )
-    .map_err(|_| escaped(path))?;
+    .map_err(|_| escaped())?;
     regular(File::from(file))
 }
 
 #[cfg(windows)]
-fn walk_contained(path: &Path, root: &Path) -> Result<File, String> {
+fn walk_contained(path: &Path, root: &Path) -> Result<File, MarkdownError> {
+    let escaped = || MarkdownError::Escaped(path.to_path_buf());
     let names = names(path, root)?;
-    let (last, directories) = names.split_last().ok_or_else(|| escaped(path))?;
+    let (last, directories) = names.split_last().ok_or_else(escaped)?;
     let mut options = fs_at::OpenOptions::default();
     options.read(true).follow(false);
-    let not_link = |file: File| -> Result<File, String> {
-        let metadata = file.metadata().map_err(|_| escaped(path))?;
+    let not_link = |file: File| -> Result<File, MarkdownError> {
+        let metadata = file.metadata().map_err(|_| escaped())?;
         if metadata.file_type().is_symlink() {
-            Err(escaped(path))
+            Err(escaped())
         } else {
             Ok(file)
         }
@@ -169,29 +204,25 @@ fn walk_contained(path: &Path, root: &Path) -> Result<File, String> {
         0x0200_0000,
     )
     .open(root)
-    .map_err(|error| format!("catalog containment cannot be opened: {error}"))?;
+    .map_err(MarkdownError::Containment)?;
     for name in directories {
         directory = not_link(
             options
                 .open_dir_at(&directory, name)
-                .map_err(|_| escaped(path))?,
+                .map_err(|_| escaped())?,
         )?;
     }
     regular(not_link(
-        options
-            .open_at(&directory, last)
-            .map_err(|_| escaped(path))?,
+        options.open_at(&directory, last).map_err(|_| escaped())?,
     )?)
 }
 
-fn regular(file: File) -> Result<File, String> {
-    let metadata = file
-        .metadata()
-        .map_err(|error| format!("catalog entry probe failed: {error}"))?;
+fn regular(file: File) -> Result<File, MarkdownError> {
+    let metadata = file.metadata().map_err(MarkdownError::Probe)?;
     if metadata.is_file() {
         Ok(file)
     } else {
-        Err("catalog entry is not a regular file".to_owned())
+        Err(MarkdownError::NotRegular)
     }
 }
 
@@ -275,7 +306,7 @@ pub(super) fn scan(
     root: &Path,
     skills: bool,
     containment: Option<&Path>,
-) -> Result<Vec<PathBuf>, String> {
+) -> Result<Vec<PathBuf>, MarkdownError> {
     let containment = match containment.map(std::fs::canonicalize).transpose() {
         Ok(containment) => containment,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -283,13 +314,17 @@ pub(super) fn scan(
                 Err(missing) if missing.kind() == std::io::ErrorKind::NotFound => {
                     return Ok(Vec::new())
                 }
-                _ => return Err(format!("catalog containment cannot be resolved: {error}")),
+                _ => return Err(MarkdownError::Unresolved(error)),
             }
         }
-        Err(error) => return Err(format!("catalog containment cannot be resolved: {error}")),
+        Err(error) => return Err(MarkdownError::Unresolved(error)),
     };
-    scan_tree::<CatalogWalkError>(root, skills, containment.as_deref(), &mut |_| Ok(()))
-        .map_err(|error| error.to_string())
+    Ok(scan_tree::<CatalogWalkError>(
+        root,
+        skills,
+        containment.as_deref(),
+        &mut |_| Ok(()),
+    )?)
 }
 
 #[derive(Debug, thiserror::Error)]

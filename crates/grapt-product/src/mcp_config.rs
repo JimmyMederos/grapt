@@ -120,7 +120,7 @@ fn validate(
     location: &str,
 ) -> Result<(), String> {
     use crate::catalog_config::{bounds, CatalogDocument, CatalogSources};
-    let value = grapt_config::decode(bytes, bounds()?)
+    let value = grapt_config::decode(bytes, bounds().map_err(|error| error.to_string())?)
         .map_err(|error| error.to_string())?
         .into_value();
     let sources = CatalogSources {

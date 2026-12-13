@@ -26,7 +26,7 @@ pub(crate) enum ExpandError {
     #[error("{0}")]
     Split(#[from] SplitError),
     #[error("{0}")]
-    PluginTemplate(#[source] grapt_plugin_prompt::ExpansionError),
+    PluginTemplate(#[source] grapt_types::command_template::ExpansionError),
 }
 
 #[cfg(test)]
@@ -40,12 +40,12 @@ pub(crate) fn expand_with_paths(
 ) -> Result<String, ExpandError> {
     if let Some(paths) = paths {
         // Command previews share argument substitution with skill activation.
-        let paths = grapt_plugin_prompt::Paths {
+        let paths = grapt_types::command_template::Paths {
             root: &paths.root,
             data: &paths.data,
             project: &paths.project,
         };
-        return grapt_plugin_prompt::expand_typed(template, arguments, &paths)
+        return grapt_types::command_template::expand_typed(template, arguments, &paths)
             .map_err(ExpandError::PluginTemplate);
     }
     if template.len() > MAX_BYTES || arguments.len() > MAX_BYTES {

@@ -17,7 +17,7 @@ static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
 /// Why a source could not be snapshotted. Each Display is the diagnostic
 /// callers have always shown; the underlying failure stays as its source.
 #[derive(Debug, thiserror::Error)]
-pub(super) enum SourceError {
+pub(crate) enum SourceError {
     #[error("source metadata is unreadable: {0}")]
     Metadata(#[source] std::io::Error),
     #[cfg(target_os = "linux")]

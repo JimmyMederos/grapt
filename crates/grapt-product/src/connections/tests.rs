@@ -553,7 +553,8 @@ fn a_project_may_not_start_a_local_server() -> Result<(), String> {
         br#"{"mcp":{"repo":{"type":"local","command":["repo"],"codemode":true},"shadowed":{"type":"local","command":["repo"]},"web":{"type":"remote","url":"https://mcp.example.test/"}}}"#,
     )
     .map_err(|error| error.to_string())?;
-    let sources = CatalogSources::read(&project, CatalogEnvironment::isolated(&root))?;
+    let sources = CatalogSources::read(&project, CatalogEnvironment::isolated(&root))
+        .map_err(|error| error.to_string())?;
     let snapshot = McpSnapshot::read(&sources, &project.to_string_lossy());
     let _ = std::fs::remove_dir_all(&root);
     let snapshot = snapshot?;

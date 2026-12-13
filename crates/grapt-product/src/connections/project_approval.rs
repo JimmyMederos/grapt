@@ -94,8 +94,8 @@ impl Approvals {
             let Some(approvals) = document.value.get("mcpProjectApprovals") else {
                 continue;
             };
-            let values =
-                config_json(approvals.value()).map_err(|reason| document.refusal(&reason))?;
+            let values = config_json(approvals.value())
+                .map_err(|reason| document.refusal(&reason.to_string()))?;
             let projects = values
                 .as_object()
                 .ok_or_else(|| document.refusal("MCP project approvals must be an object"))?;

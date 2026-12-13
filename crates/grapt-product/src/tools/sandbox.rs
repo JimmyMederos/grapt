@@ -51,9 +51,8 @@ pub(super) fn unsupported_platform_refusal() -> String {
 /// Why sandbox enablement could not be read from configuration.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum EnablementError {
-    /// The catalog reader still reports text.
     #[error("{0}")]
-    Catalog(String),
+    Catalog(crate::catalog_config::CatalogError),
     #[error("{0}")]
     Config(#[from] SandboxConfigError),
 }

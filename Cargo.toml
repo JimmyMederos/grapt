@@ -9,7 +9,6 @@ members = [
     "crates/grapt-store",
     "crates/grapt-permission",
     "crates/grapt-plugin",
-    "crates/grapt-plugin-prompt",
     "crates/grapt-config",
     "crates/grapt-sandbox",
     "crates/grapt-session",

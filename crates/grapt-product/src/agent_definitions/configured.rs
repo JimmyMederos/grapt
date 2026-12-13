@@ -150,7 +150,8 @@ pub(super) fn load(
                         if name == "modelAliases" {
                             continue;
                         }
-                        let patch = crate::catalog_config::config_json(value.value())?;
+                        let patch = crate::catalog_config::config_json(value.value())
+                            .map_err(|error| error.to_string())?;
                         let definition = apply(name, patch, catalog.definitions.get(name))
                             .map_err(|reason| document.refusal(&reason))?;
                         layer.insert(name.to_owned(), (definition, Vec::new()));

@@ -4,13 +4,15 @@
 //! while it is still the file that was opened, so the authority found is the
 //! authority of the bytes read. A link, or a file inside a repository, is
 //! refused.
-use super::{decode, legacy_names, refusal_text, CatalogDocument, CatalogEnvironment};
+use super::{decode, legacy_names, CatalogDocument, CatalogEnvironment, CatalogError};
 use grapt_plugin::PluginOrigin;
 use std::io::Read;
 use std::path::Path;
 
 /// The user's own documents, profile first; `None` without a catalog home.
-pub(crate) fn user_documents(service_root: &Path) -> Result<Option<Vec<CatalogDocument>>, String> {
+pub(crate) fn user_documents(
+    service_root: &Path,
+) -> Result<Option<Vec<CatalogDocument>>, CatalogError> {
     CatalogEnvironment::configured(service_root)?
         .map(|environment| documents_in(&environment))
         .transpose()
@@ -18,11 +20,11 @@ pub(crate) fn user_documents(service_root: &Path) -> Result<Option<Vec<CatalogDo
 
 pub(crate) fn documents_in(
     environment: &CatalogEnvironment,
-) -> Result<Vec<CatalogDocument>, String> {
+) -> Result<Vec<CatalogDocument>, CatalogError> {
     let mut documents = Vec::new();
     for directory in [&environment.service_root, &environment.config] {
         for path in legacy_names::config_files(directory) {
-            let named = |reason: String| refusal_text(&reason, &path);
+            let named = |reason: CatalogError| reason.in_document(&path);
             if let Some(document) = read_bound(&path, environment).map_err(named)? {
                 documents.push(document);
             }
@@ -34,10 +36,13 @@ pub(crate) fn documents_in(
 fn read_bound(
     path: &Path,
     environment: &CatalogEnvironment,
-) -> Result<Option<CatalogDocument>, String> {
-    let kind = |error: std::io::Error| format!("configuration is unreadable: {:?}", error.kind());
+) -> Result<Option<CatalogDocument>, CatalogError> {
+    let kind = |error: std::io::Error| CatalogError::Unreadable {
+        what: "configuration",
+        kind: error.kind(),
+    };
     let (Some(directory), Some(name)) = (path.parent(), path.file_name()) else {
-        return Err("configuration has no directory".to_owned());
+        return Err(CatalogError::NoDirectory);
     };
     let directory = match std::fs::canonicalize(directory) {
         Ok(directory) => directory,
@@ -45,7 +50,7 @@ fn read_bound(
         Err(error) => return Err(kind(error)),
     };
     let resolved = directory.join(name);
-    let Some(file) = open_entry(&directory, name).map_err(|error| error.to_string())? else {
+    let Some(file) = open_entry(&directory, name).map_err(CatalogError::Open)? else {
         return Ok(None);
     };
     let opened = same_file::Handle::from_file(file.try_clone().map_err(kind)?).map_err(kind)?;
@@ -69,14 +74,14 @@ fn read_bound(
         origin = PluginOrigin::Project;
     }
     if same_file::Handle::from_path(&resolved).map_err(kind)? != opened {
-        return Err("configuration was replaced while it was read".to_owned());
+        return Err(CatalogError::Replaced);
     }
     let mut bytes = Vec::new();
     file.take(super::DOCUMENT_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(kind)?;
     if bytes.len() > super::DOCUMENT_BYTES {
-        return Err("configuration exceeds its 64 KiB bound".to_owned());
+        return Err(CatalogError::DocumentBound);
     }
     Ok(Some(CatalogDocument {
         directory,

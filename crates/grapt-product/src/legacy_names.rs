@@ -239,22 +239,22 @@ pub(crate) fn project_directory(parent: &Path) -> PathBuf {
 
 /// Read the variable `current`, else `legacy` when `current` is genuinely
 /// unset, reporting the legacy use. `read` is the caller's bounded reader.
-pub(crate) fn environment(
+pub(crate) fn environment<E>(
     current: &str,
     legacy: &str,
-    read: impl Fn(&str) -> Result<Option<String>, String>,
-) -> Result<Option<String>, String> {
+    read: impl Fn(&str) -> Result<Option<String>, E>,
+) -> Result<Option<String>, E> {
     let (value, notice) = environment_resolution(current, legacy, read)?;
     report(notice);
     Ok(value)
 }
 
 /// [`environment`] without reporting: the value and the notice it owes.
-pub(crate) fn environment_resolution(
+pub(crate) fn environment_resolution<E>(
     current: &str,
     legacy: &str,
-    read: impl Fn(&str) -> Result<Option<String>, String>,
-) -> Result<(Option<String>, Option<String>), String> {
+    read: impl Fn(&str) -> Result<Option<String>, E>,
+) -> Result<(Option<String>, Option<String>), E> {
     if let Some(value) = read(current)? {
         let notice = std::env::var_os(legacy).map(|_| {
             format!("ignoring legacy environment variable {legacy} because {current} is set")

@@ -353,13 +353,13 @@ pub(super) enum InstallError {
     #[error("{0}")]
     Publication(#[source] crate::mcp::config::file::PublishError),
     #[error("{0}")]
-    ConfigBounds(String),
+    ConfigBounds(crate::catalog_config::CatalogError),
     #[error("{0}")]
-    ConfigValue(String),
+    ConfigValue(crate::catalog_config::CatalogError),
     #[error("{0}")]
     ConfigEdit(String),
     #[error("{0}")]
-    Activation(String),
+    Activation(crate::catalog_config::CatalogError),
     #[error("remote marketplace requires acquisition before publication")]
     MarketplaceNeedsAcquisition,
     #[error("local marketplace source must be a directory")]
