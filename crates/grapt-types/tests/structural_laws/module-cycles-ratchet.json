@@ -520,6 +520,8 @@
       "tools::diagnostics -> tools::coding": 1,
       "tools::diagnostics -> tools::effects": 1,
       "tools::diagnostics -> tools::paths": 1,
+      "tools::diagnostics -> tools::sandbox": 1,
+      "tools::diagnostics -> tools::shell_environment": 1,
       "tools::diagnostics -> tools::target": 1,
       "tools::effects -> tools::coding": 1,
       "tools::effects -> tools::native_failure": 1,
