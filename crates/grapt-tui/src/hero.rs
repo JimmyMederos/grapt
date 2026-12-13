@@ -1,7 +1,7 @@
 //! Branded empty-session opening hero: the 5-row Stronger-gradient pixel `>`
 //! mark beside version, model/effort (or `/connect` hint), and location.
-//! Renders inside the transcript viewport only while the conversation is empty,
-//! so the first message scrolls it away naturally without a permanent header.
+//! It heads the conversation's scroll space at the start of a Session's
+//! history, so messages scroll it away naturally without a permanent header.
 use crate::transcript::{markdown::literal, palette::Palette};
 use crate::ui::Ui;
 use grapt_client::{cells, wire::Spelled};
@@ -538,10 +538,10 @@ mod tests {
         );
         // Light palette preserves exact spec tokens.
         let light = crate::transcript::palette::Palette::new(true);
-        assert_eq!(light.background, Color::Reset);
-        assert_eq!(light.accent, Color::Rgb(0xE0, 0x15, 0x7F));
-        assert_eq!(light.selection(), Color::Rgb(0xDD, 0xD3, 0xE3));
-        assert_eq!(light.amber(), Color::Rgb(0x9A, 0x6B, 0x00));
+        assert_eq!(light.background, Color::Rgb(0xFA, 0xF8, 0xFB));
+        assert_eq!(light.accent, Color::Rgb(0xB8, 0x0F, 0x66));
+        assert_eq!(light.selection(), Color::Rgb(0xE4, 0xDC, 0xE8));
+        assert_eq!(light.amber(), Color::Rgb(0x7A, 0x53, 0x00));
         Ok(())
     }
 }

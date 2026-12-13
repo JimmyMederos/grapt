@@ -109,7 +109,8 @@ fn assert_cold_paged_drag(page_before_release: bool) -> Result<(), String> {
         2_000,
         "cancel did not restore the captured page"
     );
-    ui.navigation.advance(&mut ui.transcript);
+    ui.navigation
+        .advance(&mut ui.transcript, Default::default());
     assert!(!ui.navigation.loading());
     terminal
         .draw(|frame| ui.draw(frame))
@@ -204,7 +205,10 @@ fn assert_drag_preserves_page(
             2_000,
             "page replacement moved the captured entries"
         );
-        assert!(ui.navigation.advance(&mut ui.transcript).is_none());
+        assert!(ui
+            .navigation
+            .advance(&mut ui.transcript, Default::default())
+            .is_none());
         assert!(ui.navigation.boundary(&mut ui.transcript).is_none());
     }
     Ok(())
@@ -233,7 +237,10 @@ fn assert_wheel_after_drag(
     mouse::handle(report(MouseEventKind::Up(MouseButton::Left), target), ui);
     let before = ui.transcript.window_first().ok_or("no reading anchor")?;
     ui.navigation.scroll(-1);
-    assert!(ui.navigation.advance(&mut ui.transcript).is_none());
+    assert!(ui
+        .navigation
+        .advance(&mut ui.transcript, Default::default())
+        .is_none());
     terminal
         .draw(|frame| ui.draw(frame))
         .map_err(|e| e.to_string())?;

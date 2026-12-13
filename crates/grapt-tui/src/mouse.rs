@@ -87,6 +87,14 @@ pub fn decode(bytes: &[u8]) -> Result<Option<Event>, ReportError> {
 
 /// Returns whether the report changed anything worth painting.
 pub fn handle(event: MouseEvent, ui: &mut crate::ui::Ui) -> bool {
+    // The sign-in link opens on a click, Ctrl held or not: capturing the
+    // mouse keeps the terminal from opening it.
+    if ui.connect.visible()
+        && event.kind == MouseEventKind::Down(MouseButton::Left)
+        && ui.connect.click(event.column, event.row)
+    {
+        return true;
+    }
     // Modal views and native Shift-selection own input before either pointer region.
     if ui.input_owned() || event.modifiers.contains(KeyModifiers::SHIFT) {
         cancel(ui);

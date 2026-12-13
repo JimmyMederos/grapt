@@ -61,6 +61,40 @@ fn editor_growth_and_resize_take_a_complete_frame() -> Result<(), Box<dyn std::e
 }
 
 #[test]
+fn a_light_frame_leaves_no_terminal_colour_and_dark_keeps_it(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let reset = |terminal: &Terminal<TestBackend>| {
+        let buffer = terminal.backend().buffer();
+        buffer
+            .content
+            .iter()
+            .filter(|cell| {
+                cell.bg == ratatui::style::Color::Reset || cell.fg == ratatui::style::Color::Reset
+            })
+            .count()
+    };
+    let mut terminal = Terminal::new(TestBackend::new(80, 24))?;
+    let mut ui = Ui::new(true);
+    let mut presenter = Presenter::default();
+    terminal.draw(|f| presenter.render(&mut ui, f, false))?;
+    assert_eq!(reset(&terminal), 0, "light canvas");
+    ui.input.composer.insert_str("typed");
+    terminal.draw(|f| presenter.render(&mut ui, f, true))?;
+    assert_eq!(reset(&terminal), 0, "light composer repaint");
+    ui.modal = Some(crate::ui::ActiveModal::Usage(crate::usage::Pane::default()));
+    terminal.draw(|f| presenter.render(&mut ui, f, false))?;
+    assert!(crate::test_support::screen(&terminal).contains("Config"));
+    assert_eq!(reset(&terminal), 0, "light F4 hub");
+    let mut dark = Ui::new(false);
+    terminal.draw(|f| Presenter::default().render(&mut dark, f, false))?;
+    assert_eq!(
+        terminal.backend().buffer()[(0, 0)].bg,
+        ratatui::style::Color::Reset
+    );
+    Ok(())
+}
+
+#[test]
 fn usage_updates_stay_in_details_and_open_details_disable_input_shortcut(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut terminal = Terminal::new(TestBackend::new(80, 24))?;

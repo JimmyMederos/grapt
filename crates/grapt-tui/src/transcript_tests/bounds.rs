@@ -39,7 +39,7 @@ fn repeated_wheel_past_each_end_keeps_a_full_viewport_and_reverses_immediately()
         // paints fewer and fewer rows before its empty-window fallback runs.
         for _ in 0..80 {
             navigation.scroll(if older { 3 } else { -3 });
-            navigation.advance(&mut transcript);
+            navigation.advance(&mut transcript, Default::default());
             let rows = visible(&mut transcript, 40, 10);
             assert_eq!(rows.len(), 10, "partial viewport while reaching an end");
             navigation.boundary(&mut transcript);
@@ -48,12 +48,14 @@ fn repeated_wheel_past_each_end_keeps_a_full_viewport_and_reverses_immediately()
         assert_ne!(edge, expected);
         for _ in 0..30 {
             navigation.scroll(if older { 3 } else { -3 });
-            assert!(navigation.advance(&mut transcript).is_none());
+            assert!(navigation
+                .advance(&mut transcript, Default::default())
+                .is_none());
             assert_eq!(visible(&mut transcript, 40, 10), edge);
             assert!(navigation.boundary(&mut transcript).is_none());
         }
         navigation.scroll(if older { -3 } else { 3 });
-        navigation.advance(&mut transcript);
+        navigation.advance(&mut transcript, Default::default());
         assert_ne!(
             visible(&mut transcript, 40, 10),
             edge,
@@ -69,7 +71,9 @@ fn a_neighbor_page_request_keeps_the_loaded_edge_full() {
     navigation.edges = (true, false);
     // More than the start of the first viewport, but less than the full page.
     navigation.scroll(59);
-    assert!(navigation.advance(&mut transcript).is_none());
+    assert!(navigation
+        .advance(&mut transcript, Default::default())
+        .is_none());
     assert_eq!(visible(&mut transcript, 40, 10).len(), 10);
     assert_eq!(
         navigation.boundary(&mut transcript),
@@ -77,7 +81,7 @@ fn a_neighbor_page_request_keeps_the_loaded_edge_full() {
     );
     let edge = visible(&mut transcript, 40, 10);
     navigation.scroll(90);
-    navigation.advance(&mut transcript);
+    navigation.advance(&mut transcript, Default::default());
     assert_eq!(visible(&mut transcript, 40, 10), edge);
 }
 
@@ -94,11 +98,11 @@ fn stale_drag_geometry_and_large_page_steps_share_the_viewport_bounds() {
     let mut navigation = Navigation::default();
     for _ in 0..30 {
         navigation.scroll(-20);
-        navigation.advance(&mut transcript);
+        navigation.advance(&mut transcript, Default::default());
         assert_eq!(visible(&mut transcript, 40, 10), tail);
     }
     navigation.scroll(20);
-    navigation.advance(&mut transcript);
+    navigation.advance(&mut transcript, Default::default());
     assert_ne!(visible(&mut transcript, 40, 10), tail);
     let handoff = crate::backend::Handoff::default();
     let id = || handoff.envelope(crate::backend::Command::Models).0;

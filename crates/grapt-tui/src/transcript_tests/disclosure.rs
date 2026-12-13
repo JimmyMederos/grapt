@@ -128,8 +128,9 @@ fn fragmented_clicks_cover_folded_summaries_and_preserve_composer_ownership() ->
 fn click_geometry_rejects_stale_and_non_tool_rows() -> Result {
     let mut ui = Ui::new(false);
     ui.input.composer.insert_str("KEEP_DRAFT");
-    let mut rows = (0..8).map(user).collect::<Result<Vec<_>>>()?;
-    rows.push(tool(8)?);
+    // Taller than the viewport, so its top edge moves rows.
+    let mut rows = (0..12).map(user).collect::<Result<Vec<_>>>()?;
+    rows.push(tool(12)?);
     ui.transcript.update(true, 0, rows);
     let mut terminal = Terminal::new(TestBackend::new(80, 24))?;
     terminal.draw(|f| ui.draw(f))?;
@@ -155,7 +156,7 @@ fn click_geometry_rejects_stale_and_non_tool_rows() -> Result {
     click(&mut ui, point.0, point.1)?;
     terminal.draw(|f| ui.draw(f))?;
     let point = marker(&terminal, true)?;
-    assert!(ui.transcript.cell_expanded(8));
+    assert!(ui.transcript.cell_expanded(12));
     ui.transcript.invalidate_hits();
     assert!(!ui.transcript.click_tool(point.0, point.1));
     assert_eq!(ui.input.composer.lines(), ["KEEP_DRAFT"]);

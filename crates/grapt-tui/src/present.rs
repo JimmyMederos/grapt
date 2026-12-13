@@ -48,6 +48,7 @@ impl Presenter {
         // A seat view repaints whole: the retained canvas holds the local
         // transcript, which neither fast path below may show through it.
         if input && ui.workspace.seat_view.is_none() && self.repaint_composer(ui, frame) {
+            ui.palette.ground(frame.buffer_mut());
             return;
         }
         // Any overlay, the grants pane among them, takes a full paint, so

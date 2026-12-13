@@ -653,7 +653,36 @@ impl Ui {
         if self.views.loading() {
             return None;
         }
-        self.navigation.advance(&mut self.transcript)
+        let fit = self.hero_fit(self.layout.transcript_viewport).1;
+        self.navigation.advance(&mut self.transcript, fit)
+    }
+
+    /// The hero's rows at `viewport` and how they fit with the transcript.
+    pub(crate) fn hero_fit(
+        &mut self,
+        viewport: ratatui::layout::Rect,
+    ) -> (
+        Vec<ratatui::text::Line<'static>>,
+        crate::navigation::hero::Fit,
+    ) {
+        let lines = crate::hero::lines(self, viewport, self.palette);
+        // From the tail the hero shows only once the transcript, scrolled
+        // by `scroll`, no longer fills the viewport: count that far.
+        let scroll = if self.transcript.from_top {
+            0
+        } else {
+            self.transcript.scroll
+        };
+        let cap = usize::from(viewport.height)
+            .saturating_add(lines.len())
+            .saturating_add(scroll);
+        let fit = crate::navigation::hero::Fit {
+            hero: lines.len(),
+            content: self.transcript.content_rows_bounded(viewport.width, cap),
+            viewport: usize::from(viewport.height),
+            start: !self.navigation.edges.0,
+        };
+        (lines, fit)
     }
 }
 
