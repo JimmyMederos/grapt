@@ -252,8 +252,8 @@ async fn drive_one(
     let claim = on_writer(application, move |inbox| {
         claim_row(&claimant, inbox.store_mut(), &claimed)
     });
-    let attempt = match claim {
-        Ok(ClaimOutcome::Launch { attempt }) => attempt,
+    let (attempt, budget) = match claim {
+        Ok(ClaimOutcome::Launch { attempt, budget }) => (attempt, budget),
         Ok(ClaimOutcome::Skip) => return,
         Err(error) => {
             crate::server_log::warn(format_args!(
@@ -278,13 +278,16 @@ async fn drive_one(
         "The server restarted while your previous turn was in progress (interrupted execution {}; resume attempt {attempt} of {MAX_AUTO_RESUME_ATTEMPTS}). Any tool runs lost during the restart have been settled in history. Inspect the session state and continue the user's task without repeating completed side effects.",
         row.interrupted_execution_id
     );
-    let metadata = json!({
+    let mut metadata = json!({
         "kind": "auto_resume",
         "turnOriginSeq": row.turn_origin_seq,
         "interruptedExecutionID": row.interrupted_execution_id,
         "attempt": attempt,
         "maxAttempts": MAX_AUTO_RESUME_ATTEMPTS,
     });
+    if let Some(budget) = budget {
+        metadata["maxBudgetUsd"] = json!(budget.amount().amount());
+    }
     let outcome = submit_auto_resume(
         application,
         principal.clone(),
@@ -355,16 +358,20 @@ fn on_writer<T: Send + 'static, E: std::error::Error + Send + 'static>(
 }
 
 enum ClaimOutcome {
-    Launch { attempt: u32 },
+    /// Launch resume `attempt`, under the USD limit the turn has left.
+    Launch {
+        attempt: u32,
+        budget: Option<grapt_types::UsdLimit>,
+    },
     Skip,
 }
 
 fn claim_next_attempt(
     application: &ServerApplication,
     store: &mut EventStore,
-    session: &SessionId,
-    current: &StoredRow,
+    (session, current): (&SessionId, &StoredRow),
     now_ms: i64,
+    budget: Option<grapt_types::UsdLimit>,
 ) -> Result<ClaimOutcome, ResumeError> {
     if current.attempts >= MAX_AUTO_RESUME_ATTEMPTS {
         recovery::upsert_row(
@@ -399,7 +406,43 @@ fn claim_next_attempt(
     )?;
     Ok(ClaimOutcome::Launch {
         attempt: next_attempt,
+        budget,
     })
+}
+
+/// The limit an automatic resume carries, or `None` once the row was stopped
+/// because the turn's spend is used up or cannot be read back.
+fn carried_budget(
+    application: &ServerApplication,
+    store: &mut EventStore,
+    (session, current): (&SessionId, &StoredRow),
+    now_ms: i64,
+) -> Result<Option<Option<grapt_types::UsdLimit>>, ResumeError> {
+    let refusal =
+        match super::resume_budget::carried(application, store, session, current.turn_origin_seq) {
+            Ok(budget) => return Ok(Some(budget)),
+            Err(refusal) => refusal,
+        };
+    recovery::upsert_row(
+        store,
+        recovery::ResumeRowUpsert {
+            session,
+            turn_origin_seq: current.turn_origin_seq,
+            interrupted_execution_id: &current.interrupted_execution_id,
+            attempts: current.attempts,
+            state: ResumeState::Stopped,
+            reason: Some(refusal.reason()),
+            updated_at: now_ms,
+        },
+    )?;
+    crate::server_log::warn(format_args!(
+        "session {session}: automatic resume stopped reason={} cause={refusal:?}",
+        refusal.reason()
+    ));
+    let notice = refusal.notice();
+    let (clock, ids) = (&application.clock, &application.ids);
+    recovery::record_stop_status(store, clock, ids, session, &notice)?;
+    Ok(None)
 }
 
 fn claim_row(
@@ -447,9 +490,15 @@ fn claim_row(
         }
         return Ok(ClaimOutcome::Skip);
     }
+    if matches!(current.state, ResumeState::Completed | ResumeState::Stopped) {
+        return Ok(ClaimOutcome::Skip);
+    }
+    let Some(budget) = carried_budget(application, store, (&row.session, &current), now_ms)? else {
+        return Ok(ClaimOutcome::Skip);
+    };
     match current.state {
         ResumeState::Pending => {
-            claim_next_attempt(application, store, &row.session, &current, now_ms)
+            claim_next_attempt(application, store, (&row.session, &current), now_ms, budget)
         }
         ResumeState::Running => {
             let msg_id = recovery::synthetic_message_id(
@@ -489,10 +538,11 @@ fn claim_row(
                     )?;
                     Ok(ClaimOutcome::Launch {
                         attempt: current.attempts,
+                        budget,
                     })
                 }
                 SyntheticProgress::PromotedNotStarted => {
-                    claim_next_attempt(application, store, &row.session, &current, now_ms)
+                    claim_next_attempt(application, store, (&row.session, &current), now_ms, budget)
                 }
             }
         }

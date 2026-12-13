@@ -438,6 +438,21 @@ pub(crate) fn record_cap_status(
     ids: &OsRandomIds,
     session: &SessionId,
 ) -> Result<(), ResumeError> {
+    let message = format!(
+        "Automatic resume stopped after reaching the retry limit ({MAX_AUTO_RESUME_ATTEMPTS}); work so far is kept. Send a follow-up prompt to continue."
+    );
+    record_stop_status(store, clock, ids, session, &message)
+}
+
+/// Record why automatic resume stopped as the session's status, with the
+/// follow-up that continues the turn.
+pub(crate) fn record_stop_status(
+    store: &mut EventStore,
+    clock: &SystemClock,
+    ids: &OsRandomIds,
+    session: &SessionId,
+    message: &str,
+) -> Result<(), ResumeError> {
     let snapshot = service_state::read(store.connection(), session)?;
     let Some(execution) = snapshot.execution else {
         return Ok(());
@@ -450,9 +465,6 @@ pub(crate) fn record_cap_status(
             .map_err(ResumeError::CapStatusElection)?;
     }
     let authorities = DeterministicAuthorities::new(clock, ids);
-    let message = format!(
-        "Automatic resume stopped after reaching the retry limit ({MAX_AUTO_RESUME_ATTEMPTS}); work so far is kept. Send a follow-up prompt to continue."
-    );
     let result = service_state::record(
         store,
         &authorities,
@@ -461,10 +473,15 @@ pub(crate) fn record_cap_status(
         State::described(
             Kind::Disconnected,
             Reason::ProcessLoss,
-            &message,
+            message,
             Some(Action::FollowUp),
         ),
-        Change::Recover,
+        // Once recovery has recorded the lost owner, this names why it stays stopped.
+        if snapshot.state.active() {
+            Change::Recover
+        } else {
+            Change::Restate
+        },
     );
     if !held {
         store.release_held_writer(&aggregate);

@@ -22,6 +22,7 @@ pub(crate) mod session_capabilities;
 pub(crate) mod session_catalog;
 pub(crate) mod session_config;
 mod session_cost;
+pub(crate) use session_cost::{attempt_cost, pooled_accounting};
 pub(crate) mod session_info;
 pub(crate) mod session_title;
 mod side_route;

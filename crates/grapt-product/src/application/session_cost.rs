@@ -40,6 +40,8 @@ pub(crate) fn project(
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum CostAccountingError {
+    #[error("the service has no read-only reader for accounting")]
+    NoReader,
     #[error("{0}")]
     Reader(#[from] ReadPoolError),
     #[error("{0}")]
@@ -61,19 +63,39 @@ pub(crate) fn accounting(
         // Accounting needs a read-only snapshot, which the writer is not. A
         // committed write's acknowledgment takes a reader only if one is free
         // now: it never waits on reader capacity, and its cost is then unknown.
-        let mut read = pool.checkout_within(|| std::time::Duration::ZERO)?;
-        let result = snapshot(read.store_mut(), session);
-        // A read that produced no value closes its reader instead of idling a
-        // connection that may no longer reach the database; only a completed
-        // read recycles. Same rule as the other read paths.
-        if result.is_err() {
-            read.discard();
-            return result;
-        }
-        read.finish()?;
-        return result;
+        let read = pool.checkout_within(|| std::time::Duration::ZERO)?;
+        return leased(read, session);
     }
     snapshot(application.inbox().store_mut(), session)
+}
+
+/// The accounting of `session` on a pooled reader, for a caller that holds
+/// the writer: the writer is never a read-only snapshot.
+pub(crate) fn pooled_accounting(
+    application: &ServerApplication,
+    session: &SessionId,
+) -> Result<AccountingSnapshot, CostAccountingError> {
+    let pool = application
+        .readers
+        .as_ref()
+        .ok_or(CostAccountingError::NoReader)?;
+    leased(pool.checkout()?, session)
+}
+
+fn leased(
+    mut read: grapt_store::read_pool::ReadLease,
+    session: &SessionId,
+) -> Result<AccountingSnapshot, CostAccountingError> {
+    let result = snapshot(read.store_mut(), session);
+    // A read that produced no value closes its reader instead of idling a
+    // connection that may no longer reach the database; only a completed
+    // read recycles. Same rule as the other read paths.
+    if result.is_err() {
+        read.discard();
+        return result;
+    }
+    read.finish()?;
+    result
 }
 
 fn snapshot(
