@@ -39,9 +39,26 @@ fn tool_call(call: &str, tool: &str, arguments: serde_json::Value) -> Script {
     ])
 }
 
+/// How the interrupted turn is set up.
+#[derive(Clone, Copy)]
+struct Turn {
+    /// Whether the configured catalog carries the model's cost.
+    priced: bool,
+    /// The prompt's `maxBudgetUsd`.
+    limit: f64,
+    /// Whether the turn first delegates to a subagent that bills one call.
+    delegates: bool,
+}
+
+const TURN: Turn = Turn {
+    priced: true,
+    limit: LIMIT,
+    delegates: false,
+};
+
 /// Route the service to a priced gpt-5.6 over the Responses family; the
 /// configured catalog carries its cost only when `priced`.
-fn priced_route(priced: bool) -> impl FnOnce(&Path) {
+fn priced_route(turn: Turn) -> impl FnOnce(&Path) {
     move |service: &Path| {
         provider_profile::configure_provider_route(service, "openai-responses")
             .unwrap_or_else(|error| panic!("provider route: {error}"));
@@ -52,7 +69,7 @@ fn priced_route(priced: bool) -> impl FnOnce(&Path) {
             fs::write(&path, text.replace("gpt-live", MODEL))
                 .unwrap_or_else(|error| panic!("fixture write: {error}"));
         }
-        if priced {
+        if turn.priced {
             let path = service.join("model-catalog.json");
             let mut catalog: serde_json::Value = serde_json::from_slice(
                 &fs::read(&path).unwrap_or_else(|error| panic!("catalog read: {error}")),
@@ -66,24 +83,43 @@ fn priced_route(priced: bool) -> impl FnOnce(&Path) {
     }
 }
 
-/// Prompt under [`LIMIT`], let the first billed call enter the held tool,
+/// Prompt under the turn's limit, let a billed call enter the held tool,
 /// then lose the server with the turn in flight and restart it.
 fn interrupted_under_budget(
     label: &str,
-    priced: bool,
+    turn: Turn,
 ) -> (Journey, process_fixture::ManagedChild, SocketAddr) {
-    let mut journey = start_configured(label, false, priced_route(priced), |workspace| {
+    let mut journey = start_configured(label, false, priced_route(turn), |workspace| {
         fs::write(workspace.join("notes.txt"), "resume fixture\n")
             .unwrap_or_else(|error| panic!("workspace file: {error}"));
-        vec![
-            tool_call("call_budget_hold", "held_hold", serde_json::json!({})),
+        let delegation = [
             tool_call(
-                "call_budget_read",
-                "read",
-                serde_json::json!({"path":"notes.txt"}),
+                "call_budget_delegate",
+                "subagent",
+                serde_json::json!({"task":"count the notes"}),
             ),
-            Script::SuccessText("must not run past the carried limit"),
-        ]
+            billed(vec![
+                serde_json::json!({"type":"response.output_text.delta","delta":"one note"}),
+                serde_json::json!({"type":"response.output_text.done"}),
+            ]),
+        ];
+        let delegation = if turn.delegates {
+            delegation.to_vec()
+        } else {
+            Vec::new()
+        };
+        delegation
+            .into_iter()
+            .chain([
+                tool_call("call_budget_hold", "held_hold", serde_json::json!({})),
+                tool_call(
+                    "call_budget_read",
+                    "read",
+                    serde_json::json!({"path":"notes.txt"}),
+                ),
+                Script::SuccessText("must not run past the carried limit"),
+            ])
+            .collect()
     });
     let (address, session) = (journey.address, journey.session.clone());
     let _approver = approval::Attachment::open(address, "*");
@@ -92,7 +128,7 @@ fn interrupted_under_budget(
         "POST",
         &format!("/api/session/{session}/prompt"),
         &serde_json::json!({"id":"msg_budget_turn","text":"continue the work",
-            "delivery":"queue","resume":true,"maxBudgetUsd":LIMIT})
+            "delivery":"queue","resume":true,"maxBudgetUsd":turn.limit})
         .to_string(),
     );
     let entered = journey.workspace.join(".held-entered1");
@@ -123,7 +159,7 @@ fn status_message(address: SocketAddr, session: &str) -> String {
 #[test]
 fn a_resumed_turn_spends_only_what_its_limit_has_left() {
     let _custody = process_journey_custody();
-    let (journey, mut restarted, address) = interrupted_under_budget("resume-budget-left", true);
+    let (journey, mut restarted, address) = interrupted_under_budget("resume-budget-left", TURN);
     let session = journey.session.clone();
     // $0.009 billed before the restart leaves $0.006: the resumed call is
     // admitted alone, bills $0.009, and no third call follows it.
@@ -148,13 +184,15 @@ fn a_resumed_turn_spends_only_what_its_limit_has_left() {
 #[test]
 fn an_unreadable_spend_keeps_a_budgeted_turn_from_resuming() {
     let _custody = process_journey_custody();
-    let (journey, mut restarted, address) = interrupted_under_budget("resume-budget-unread", false);
+    let (journey, mut restarted, address) = interrupted_under_budget(
+        "resume-budget-unread",
+        Turn {
+            priced: false,
+            ..TURN
+        },
+    );
     let session = journey.session.clone();
-    let wait = PollDeadline::new();
-    while wait.pending() && !status_message(address, &session).contains(UNVERIFIABLE) {
-        thread::sleep(Duration::from_millis(20));
-    }
-    let message = status_message(address, &session);
+    let message = refused(address, &session, UNVERIFIABLE);
     assert!(
         message.contains(UNVERIFIABLE) && message.contains("follow-up"),
         "no refusal names the unreadable spend: {message:?}"
@@ -163,6 +201,44 @@ fn an_unreadable_spend_keeps_a_budgeted_turn_from_resuming() {
         journey.provider.calls.load(Ordering::SeqCst),
         1,
         "a turn resumed without its USD limit"
+    );
+    restarted.stop_after_witness(&journey.service);
+    process_fixture::cleanup(&journey.workspace);
+    process_fixture::cleanup(&journey.service);
+}
+
+/// Waits for the restarted server to name why it did not resume `session`.
+fn refused(address: SocketAddr, session: &str, cause: &str) -> String {
+    let wait = PollDeadline::new();
+    while wait.pending() && !status_message(address, session).contains(cause) {
+        thread::sleep(Duration::from_millis(20));
+    }
+    status_message(address, session)
+}
+
+/// What a subagent billed under the turn counts against its limit: the
+/// parent's own $0.018 leaves $0.007 of $0.025, the child's $0.009 none.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_subagents_spend_counts_against_the_resumed_limit() {
+    let _custody = process_journey_custody();
+    let turn = Turn {
+        limit: 0.025,
+        delegates: true,
+        ..TURN
+    };
+    let (journey, mut restarted, address) = interrupted_under_budget("resume-budget-child", turn);
+    let session = journey.session.clone();
+    let message = refused(address, &session, "already spent");
+    assert!(
+        message.contains("$0.0270") && message.contains("follow-up"),
+        "the resume left out what the subagent billed: {message:?}"
+    );
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        journey.provider.calls.load(Ordering::SeqCst),
+        3,
+        "a turn resumed past the limit its subagent spent"
     );
     restarted.stop_after_witness(&journey.service);
     process_fixture::cleanup(&journey.workspace);

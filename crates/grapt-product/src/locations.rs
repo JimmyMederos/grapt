@@ -502,6 +502,7 @@ mod tests {
             model: "fixture".to_owned(),
             default_effort: None,
             credential_record: None,
+            service_tiers: std::collections::BTreeMap::new(),
         }
     }
 

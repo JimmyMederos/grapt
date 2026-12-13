@@ -69,17 +69,26 @@ pub(crate) fn accounting(
     snapshot(application.inbox().store_mut(), session)
 }
 
-/// The accounting of `session` on a pooled reader, for a caller that holds
-/// the writer: the writer is never a read-only snapshot.
+/// How long a caller holding the writer waits for a free reader; past it the
+/// accounting is unknown rather than the writer stalled behind readers.
+const POOLED_READ_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// The accounting of each of `sessions` on one pooled reader, for a caller
+/// that holds the writer: the writer is never a read-only snapshot.
 pub(crate) fn pooled_accounting(
     application: &ServerApplication,
-    session: &SessionId,
-) -> Result<AccountingSnapshot, CostAccountingError> {
+    sessions: &[SessionId],
+) -> Result<Vec<AccountingSnapshot>, CostAccountingError> {
     let pool = application
         .readers
         .as_ref()
         .ok_or(CostAccountingError::NoReader)?;
-    leased(pool.checkout()?, session)
+    let mut read = pool.checkout_within(|| POOLED_READ_WAIT)?;
+    let result = sessions
+        .iter()
+        .map(|session| snapshot(read.store_mut(), session))
+        .collect();
+    settle(read, result)
 }
 
 fn leased(
@@ -87,9 +96,16 @@ fn leased(
     session: &SessionId,
 ) -> Result<AccountingSnapshot, CostAccountingError> {
     let result = snapshot(read.store_mut(), session);
-    // A read that produced no value closes its reader instead of idling a
-    // connection that may no longer reach the database; only a completed
-    // read recycles. Same rule as the other read paths.
+    settle(read, result)
+}
+
+/// A read that produced no value closes its reader instead of idling a
+/// connection that may no longer reach the database; only a completed read
+/// recycles. Same rule as the other read paths.
+fn settle<T>(
+    read: grapt_store::read_pool::ReadLease,
+    result: Result<T, CostAccountingError>,
+) -> Result<T, CostAccountingError> {
     if result.is_err() {
         read.discard();
         return result;

@@ -16,6 +16,10 @@ pub(crate) struct CatalogProjection {
     pub(crate) model: String,
     pub(crate) default_effort: Option<grapt_types::ModelVariantId>,
     pub(crate) credential_record: Option<String>,
+    /// The service tier each provider's requests carry, for the providers
+    /// whose account sends one; it decides the rates their calls bill at.
+    pub(crate) service_tiers:
+        std::collections::BTreeMap<grapt_types::ProviderId, grapt_types::service_tier::ServiceTier>,
 }
 
 impl CatalogProjection {
@@ -45,6 +49,16 @@ impl CatalogProjection {
             model: targets.model().as_str().to_owned(),
             default_effort: targets.default_effort(),
             credential_record: Some(credential.record().as_str().to_owned()),
+            service_tiers: targets
+                .service_tier()
+                .map(|tier| {
+                    targets
+                        .accounts()
+                        .filter(|(provider, _)| targets.supports_service_tier_for(provider))
+                        .map(|(provider, _)| (provider.clone(), tier))
+                        .collect()
+                })
+                .unwrap_or_default(),
         }))
     }
 }

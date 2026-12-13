@@ -69,6 +69,7 @@ async fn retained_location_refuses_invalid_or_unresolved_workspace_without_fallb
         model: "fixture".to_owned(),
         default_effort: None,
         credential_record: None,
+        service_tiers: std::collections::BTreeMap::new(),
     };
     for value in [
         json!({"location": {"directory": "relative-location"}}),
