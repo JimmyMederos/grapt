@@ -49,9 +49,6 @@
     "crates/grapt-connections/src/catalog.rs": {
       "production lines": 761
     },
-    "crates/grapt-login/src/aws/source.rs": {
-      "production lines": 738
-    },
     "crates/grapt-login/src/chatgpt.rs": {
       "production lines": 709
     },

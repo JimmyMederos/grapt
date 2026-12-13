@@ -41,7 +41,15 @@ pub(crate) struct ApiKeyInputError(#[source] secret_input::SecretInputError);
 const PRODUCT_DRAIN: Duration = Duration::from_secs(20);
 const REAP: Duration = Duration::from_secs(5);
 
-pub async fn run(command: TerminalCommand, host: &dyn TerminalHost) -> Result<u8, CommandFailure> {
+pub async fn run<F, Fut>(
+    command: TerminalCommand,
+    host: &dyn TerminalHost,
+    on_authorized: F,
+) -> Result<u8, CommandFailure>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
     let binary = std::env::current_exe()
         .map_err(|_| "cannot locate the extracted installation".to_owned())?;
     let directory = binary
@@ -52,7 +60,14 @@ pub async fn run(command: TerminalCommand, host: &dyn TerminalHost) -> Result<u8
     let product = host
         .product_binary()
         .unwrap_or_else(|| sibling(directory, "grapt-server"));
-    run_with_binaries(command, &product, &sibling(directory, "grapt-tui"), host).await
+    run_with_binaries(
+        command,
+        &product,
+        &sibling(directory, "grapt-tui"),
+        host,
+        on_authorized,
+    )
+    .await
 }
 
 /// `grapt tui`: open the interface with its own `arguments`.
@@ -71,14 +86,19 @@ fn sibling(directory: &Path, name: &str) -> PathBuf {
     })
 }
 
-async fn run_with_binaries(
+async fn run_with_binaries<F, Fut>(
     command: TerminalCommand,
     product: &Path,
     terminal: &Path,
     host: &dyn TerminalHost,
-) -> Result<u8, CommandFailure> {
+    on_authorized: F,
+) -> Result<u8, CommandFailure>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
     let profile = command.profile.clone();
-    run_with_binaries_inner(command, product, terminal, host)
+    run_with_binaries_inner(command, product, terminal, host, on_authorized)
         .await
         .map_err(|error| {
             let message = crate::server_log::failure(&profile, error.to_string());
@@ -86,12 +106,17 @@ async fn run_with_binaries(
         })
 }
 
-async fn run_with_binaries_inner(
+async fn run_with_binaries_inner<F, Fut>(
     command: TerminalCommand,
     product: &Path,
     terminal: &Path,
     host: &dyn TerminalHost,
-) -> Result<u8, CommandFailure> {
+    on_authorized: F,
+) -> Result<u8, CommandFailure>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
     let repository = std::fs::canonicalize(&command.repository).map_err(|error| {
         format!(
             "repository cannot be opened: {:?}; choose a readable directory",
@@ -110,6 +135,22 @@ async fn run_with_binaries_inner(
         profile_trust::Authorization::Revoked => return Ok(0),
         profile_trust::Authorization::Launch(approval) => approval,
     };
+    // Only a trusted profile may lead this process to run another program.
+    let finish_authorized = on_authorized();
+    let result = launch(command, product, terminal, host, directory, approval).await;
+    finish_authorized.await;
+    result
+}
+
+/// Open the interface on an authorized profile.
+async fn launch(
+    command: TerminalCommand,
+    product: &Path,
+    terminal: &Path,
+    host: &dyn TerminalHost,
+    directory: &str,
+    approval: Option<String>,
+) -> Result<u8, CommandFailure> {
     prepare_profile(&command, product).await?;
     let discovery = ServiceDiscovery::try_new(&command.profile, env!("CARGO_PKG_VERSION"))
         .map_err(|error| error.to_string())?;
@@ -745,6 +786,7 @@ mod tests {
             &product,
             &root.join("unused-tui"),
             &crate::Host::standalone(),
+            || async {},
         )
         .await;
         let message = outcome.err().ok_or("stub server must refuse")?.to_string();

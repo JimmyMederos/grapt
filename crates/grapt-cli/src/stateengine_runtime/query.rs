@@ -36,9 +36,11 @@ fn first_line(stderr: &str) -> String {
         .map_or_else(String::new, |line| format!(": {line}"))
 }
 
-/// Run `<binary> <arguments>` as the owner, without the caller's seat
-/// identity, with null stdin and bounded output and time, and decode its JSON
-/// report. A query that outlives `allowance` is stopped.
+/// Run `<binary> <arguments>` as whoever this process runs as, with null
+/// stdin and bounded output and time, and decode its JSON report. A process
+/// inside an agent seat keeps that seat's identity, so StateEngine decides
+/// what the seat may do; it is never relabelled as the owner. A query that
+/// outlives `allowance` is stopped.
 pub async fn query(
     binary: &Path,
     arguments: &[&str],
@@ -67,19 +69,18 @@ async fn run(
     input: Option<Vec<u8>>,
     allowance: Duration,
 ) -> Result<serde_json::Value, QueryError> {
-    let mut child =
-        tokio::process::Command::from(grapt_service::launcher_environment::command(binary))
-            .args(arguments)
-            .stdin(if input.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|error| QueryError::Spawn(error.kind()))?;
+    let mut child = tokio::process::Command::new(binary)
+        .args(arguments)
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|error| QueryError::Spawn(error.kind()))?;
     // Write and close stdin beside the output drains, so a child that
     // answers before reading its input never deadlocks against us.
     let writer = child.stdin.take().zip(input).map(|(mut stdin, input)| {

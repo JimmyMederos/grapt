@@ -182,7 +182,6 @@ pub(super) async fn redirect(
     binary: &Path,
     local: &Path,
     arguments: &[OsString],
-    environment: super::RedirectEnvironment,
 ) -> Result<Option<i32>, InstallationError> {
     let Some(Selection {
         prefix,
@@ -209,12 +208,9 @@ pub(super) async fn redirect(
     // Keep this physical file leased through spawn. The child will take its
     // own prefix guard; handles are not used as inherited lifetime authority.
     let binary_lease = io::regular(&selected)?;
-    let mut command = tokio::process::Command::from(match environment {
-        super::RedirectEnvironment::Scrubbed => {
-            grapt_service::launcher_environment::command(&selected)
-        }
-        super::RedirectEnvironment::Inherited => std::process::Command::new(&selected),
-    });
+    // The caller's environment, a seat's identity included, reaches the
+    // active build unchanged; each service it launches scrubs its own.
+    let mut command = tokio::process::Command::new(&selected);
     let mut interrupt =
         tokio::signal::windows::ctrl_c().map_err(InstallationError::InterruptListenerStart)?;
     let mut child = command
@@ -353,7 +349,6 @@ mod tests {
             &prefix.join("bin/grapt.exe"),
             &root,
             &[OsString::from("--version")],
-            crate::installation::RedirectEnvironment::Scrubbed,
         )
         .await;
         assert!(

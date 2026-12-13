@@ -721,3 +721,68 @@ fn linux_helper_inside_denied_service_starts_with_state_hidden(
     );
     Ok(())
 }
+
+/// The shared target registry and every profile's policy sockets beneath it
+/// stay out of a command's view; only the leases its own helper locks remain.
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_commands_see_only_their_own_leases_in_the_shared_registry(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+
+    let TempTree(root) = &TempTree::new(Path::new("/tmp"))?;
+    let helper = root.join("helper");
+    // Hand the shell its first lease so the command can find it.
+    fs::write(
+        &helper,
+        "#!/bin/sh\nprintf 'GRAPT_BWRAP_READY\\n' >&2\nexec /bin/sh -c \"$3\" sh \"$4\"\n",
+    )?;
+    fs::set_permissions(&helper, fs::Permissions::from_mode(0o700))?;
+    let workspace = root.join("workspace");
+    fs::create_dir(&workspace)?;
+    // A sibling profile's live policy socket in the same per-user registry.
+    let profile = format!("{:032x}", u128::from(std::process::id()) << 64 | 0x5eed);
+    let sibling = Bwrap::ipc_directory(&profile)?;
+    let socket = sibling.join("sibling-policy");
+    let _listener = std::os::unix::net::UnixListener::bind(&socket)?;
+    let registry = sibling.parent().ok_or("registry parent")?.to_path_buf();
+    let request = ShellRequest {
+        command_line: format!(
+            r#"
+            set -e
+            case "$1" in {registry}/*.lease) ;; *) exit 10 ;; esac
+            test -f "$1" || exit 11
+            test ! -e {sibling} || exit 12
+            test ! -S {socket} || exit 13
+            for entry in {registry}/* {registry}/.[!.]*; do
+                case "$entry" in *.lease|"{registry}/*"|"{registry}/.[!.]*") ;; *) exit 14 ;; esac
+            done
+            if (: > {registry}/forged.lease) 2>/dev/null; then exit 15; fi
+            printf ran > receipt
+            "#,
+            registry = registry.display(),
+            sibling = sibling.display(),
+            socket = socket.display(),
+        ),
+        working_directory: workspace.clone(),
+        environment: vec!["PATH=/usr/bin:/bin".into()],
+        timeout_ms: 5000,
+        policy: Policy {
+            readable_roots: vec!["/".into()],
+            writable_roots: vec![workspace.clone()],
+            // Absent, so the sandbox holds it with a leased placeholder.
+            protected_paths: vec![workspace.join("absent-protected")],
+            denied_paths: Vec::new(),
+            network: NetworkAccess::Off,
+            file_placeholders: Vec::new(),
+        },
+    };
+    let status = Bwrap::new(helper).spawn(&request)?.wait()?;
+    let _ = fs::remove_file(&socket);
+    let _ = fs::remove_dir(&sibling);
+    assert_eq!(status, 0);
+    assert_eq!(fs::read_to_string(workspace.join("receipt"))?, "ran");
+    Ok(())
+}

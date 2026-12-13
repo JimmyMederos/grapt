@@ -177,11 +177,25 @@ impl Mounts {
             }
         }
         mounts.bind_carveouts(policy, &writable, shell_helper, host_root)?;
-        // Commands may have temp write authority, but cannot forge target
-        // ownership or unlink leases belonging to another active namespace.
-        let registry = mounts.registry.clone();
-        mounts.bind("--ro-bind", &registry, &registry);
+        mounts.hide_registry();
         Ok(mounts)
+    }
+
+    /// The registry is shared by every profile of this user: target records
+    /// name their host paths and each profile's live policy sockets sit
+    /// beneath it. A command sees only an empty read-only directory there,
+    /// holding just the leases its own helper locks, so it can neither read a
+    /// sibling's records, reach a sibling's socket, nor forge or unlink a lease.
+    fn hide_registry(&mut self) {
+        let registry = self.registry.clone();
+        self.arguments
+            .extend(["--tmpfs".into(), registry.as_os_str().into()]);
+        let leases: Vec<PathBuf> = self.native_leases().map(Path::to_path_buf).collect();
+        for lease in &leases {
+            self.bind("--ro-bind", lease, lease);
+        }
+        self.arguments
+            .extend(["--remount-ro".into(), registry.into_os_string()]);
     }
 
     fn bind_carveouts(

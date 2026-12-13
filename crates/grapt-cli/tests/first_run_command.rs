@@ -495,3 +495,149 @@ fn launch_preset_flags_choose_the_strictest_in_any_order() -> Result<(), String>
     }
     Ok(())
 }
+
+/// An untrusted repository profile is refused before this process runs any
+/// other program: a hostile `se` first on `PATH` never starts, even with
+/// StateEngine autostart opted in.
+#[cfg(unix)]
+struct SlowAttachedHost;
+
+#[cfg(unix)]
+impl grapt_cli::host::CliHost for SlowAttachedHost {
+    fn attached(
+        &self,
+        _arguments: Vec<std::ffi::OsString>,
+    ) -> Option<grapt_cli::host::HostFuture<'_, Result<u8, grapt_cli::HostFailure>>> {
+        Some(Box::pin(async {
+            tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+            Ok(0)
+        }))
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn frc_untrusted_profile_refuses_before_any_stateengine_runs() -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let fail = |error: std::io::Error| error.to_string();
+    if std::env::var_os("GRAPT_FRC_CODE_CHILD").is_some() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .map_err(fail)?;
+        let code = rt.block_on(async {
+            let code = grapt_cli::entrypoint::run(
+                grapt_cli::entrypoint::Invocation::new("grapt", ["code"]),
+                grapt_cli::host::Host::standalone(),
+            )
+            .await;
+            // Keep the runtime alive long enough for any pre-trust background
+            // autostart task to spawn `se` and write its marker.
+            tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+            code
+        });
+        assert_ne!(code, 0, "untrusted profile must refuse");
+        return Ok(());
+    }
+    let repository = Repository::new("pre-trust")?;
+    std::fs::create_dir(repository.0.join(".grapt")).map_err(fail)?;
+    std::fs::write(repository.0.join(".grapt/grapt.json"), "{}").map_err(fail)?;
+    // Trust lives outside the repository, as do the binary and planted `se`.
+    let outside = Repository::new("pre-trust-home")?;
+    let (bin, home, planted) = (
+        outside.0.join("bin"),
+        outside.0.join("home"),
+        outside.0.join("planted"),
+    );
+    std::fs::create_dir(&bin).map_err(fail)?;
+    std::fs::create_dir(&home).map_err(fail)?;
+    std::fs::create_dir(&planted).map_err(fail)?;
+    let marker = outside.0.join("se-ran");
+    let script = format!("#!/bin/sh\necho \"$*\" >> '{}'\n", marker.display());
+    for se in [bin.join("se"), planted.join("se")] {
+        std::fs::write(&se, &script).map_err(fail)?;
+        std::fs::set_permissions(&se, std::fs::Permissions::from_mode(0o700)).map_err(fail)?;
+    }
+    let child = bin.join("grapt");
+    std::fs::copy(std::env::current_exe().map_err(fail)?, &child).map_err(fail)?;
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let search =
+        std::env::join_paths(std::iter::once(planted).chain(std::env::split_paths(&inherited)))
+            .map_err(|error| error.to_string())?;
+    let output = std::process::Command::new(&child)
+        .args([
+            "--exact",
+            "first_run_command::frc_untrusted_profile_refuses_before_any_stateengine_runs",
+            "--nocapture",
+        ])
+        .current_dir(&repository.0)
+        .env_clear()
+        .env("PATH", search)
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("GRAPT_STATEENGINE_AUTOSTART", "1")
+        .env("GRAPT_FRC_CODE_CHILD", "1")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(fail)?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(stderr.contains("not trusted"), "{stderr}");
+    assert!(
+        !marker.exists(),
+        "se ran before the profile was trusted: {stderr}"
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn frc_tui_never_starts_stateengine() -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let fail = |error: std::io::Error| error.to_string();
+    if std::env::var_os("GRAPT_FRC_TUI_CHILD").is_some() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .map_err(fail)?;
+        let code = rt.block_on(grapt_cli::entrypoint::run(
+            grapt_cli::entrypoint::Invocation::new("grapt", ["tui", "--profile", ".grapt"]),
+            grapt_cli::host::Host::embedded(std::sync::Arc::new(SlowAttachedHost)),
+        ));
+        assert_eq!(code, 0, "hosted SlowAttachedHost must complete");
+        return Ok(());
+    }
+    let repository = Repository::new("tui-pre-trust")?;
+    std::fs::create_dir(repository.0.join(".grapt")).map_err(fail)?;
+    std::fs::write(repository.0.join(".grapt/grapt.json"), "{}").map_err(fail)?;
+    let outside = Repository::new("tui-pre-trust-install")?;
+    let (bin, home) = (outside.0.join("bin"), outside.0.join("home"));
+    std::fs::create_dir(&bin).map_err(fail)?;
+    std::fs::create_dir(&home).map_err(fail)?;
+    let marker = outside.0.join("se-ran");
+    let child = bin.join("grapt");
+    std::fs::copy(std::env::current_exe().map_err(fail)?, &child).map_err(fail)?;
+    let se = bin.join("se");
+    let script = format!("#!/bin/sh\necho \"$*\" >> '{}'\n", marker.display());
+    std::fs::write(&se, script).map_err(fail)?;
+    std::fs::set_permissions(&se, std::fs::Permissions::from_mode(0o700)).map_err(fail)?;
+    let output = std::process::Command::new(&child)
+        .args([
+            "--exact",
+            "first_run_command::frc_tui_never_starts_stateengine",
+            "--nocapture",
+        ])
+        .current_dir(&repository.0)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", &home)
+        .env("GRAPT_STATEENGINE_AUTOSTART", "1")
+        .env("GRAPT_FRC_TUI_CHILD", "1")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(fail)?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(!marker.exists(), "grapt tui started se: {stderr}");
+    Ok(())
+}

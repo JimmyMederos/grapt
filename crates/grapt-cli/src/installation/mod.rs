@@ -58,20 +58,9 @@ fn display_path(path: &std::path::Path) -> String {
     }
 }
 
-/// How a redirected invocation's environment reaches the active build.
-#[cfg(windows)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RedirectEnvironment {
-    /// Without the launching seat's identity: a command line invocation.
-    Scrubbed,
-    /// Unchanged: the active build's server applies its own launch checks.
-    Inherited,
-}
-
 #[cfg(windows)]
 pub async fn windows_redirect(
     arguments: &[std::ffi::OsString],
-    environment: RedirectEnvironment,
 ) -> Result<Option<i32>, InstallationError> {
     let binary = std::env::current_exe().map_err(InstallationError::LocateInstallationBinary)?;
     if windows_bootstrap::installed_prefix(&binary)?.is_none() {
@@ -80,7 +69,7 @@ pub async fn windows_redirect(
     let local = std::env::var_os("LOCALAPPDATA")
         .map(std::path::PathBuf::from)
         .ok_or(InstallCommandError::LocalAppDataUnknownEntry)?;
-    windows_bootstrap::redirect(&binary, &local, arguments, environment).await
+    windows_bootstrap::redirect(&binary, &local, arguments).await
 }
 
 /// The binary a server verb is started from. For the fixed Windows launcher

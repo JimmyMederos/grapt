@@ -334,7 +334,7 @@ fn an_interrupted_linux_fixed_launcher_refresh_recovers_only_known_requested_byt
 fn interface_start_prefers_the_bundled_stateengine_then_a_sibling() -> Result {
     use crate::stateengine_runtime::{resolve, BinarySource};
     let located = |grapt: &Path| -> Result<Option<(PathBuf, BinarySource)>> {
-        Ok(resolve(grapt, None)
+        Ok(resolve(grapt)
             .map_err(|reason| reason.to_string())?
             .map(|resolved| (resolved.binary.path, resolved.binary.source)))
     };

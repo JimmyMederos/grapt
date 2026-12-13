@@ -1,6 +1,7 @@
+use super::served::{container_endpoint_allowed, metadata_endpoint};
 use super::{
-    container_endpoint_allowed, from_sso, read_text, resolve, role_credentials, sso_token,
-    sts_credentials, write_sso_cache, Context, Env, Failure, MAX_FILE_BYTES,
+    from_sso, read_text, resolve, role_credentials, sso_token, sts_credentials, write_sso_cache,
+    Context, Env, Failure, MAX_FILE_BYTES,
 };
 use crate::aws::profile::Sso;
 use std::path::PathBuf;
@@ -427,5 +428,68 @@ async fn sso_cache_one_byte_over_the_read_bound_preserves_the_existing_file() ->
         Some(path)
     );
     assert!(entries.next_entry().await?.is_none());
+    Ok(())
+}
+
+/// The metadata token and the credentials it returns never travel in
+/// plaintext beyond the documented IMDS addresses or this machine.
+#[test]
+fn instance_metadata_endpoints_are_pinned_before_any_request() -> TestResult {
+    for (configured, origin) in [
+        ("http://169.254.169.254", "http://169.254.169.254"),
+        ("http://169.254.169.254/", "http://169.254.169.254"),
+        ("http://[fd00:ec2::254]", "http://[fd00:ec2::254]"),
+        ("http://127.0.0.1:9", "http://127.0.0.1:9"),
+        ("http://[::1]:9/", "http://[::1]:9"),
+        ("http://localhost:9", "http://localhost:9"),
+        ("https://imds.example", "https://imds.example"),
+    ] {
+        assert_eq!(
+            metadata_endpoint(configured).as_deref(),
+            Ok(origin),
+            "{configured}"
+        );
+    }
+    for refused in [
+        "http://collector.example",
+        "http://10.0.0.1",
+        "http://169.254.169.253",
+        "http://169.254.170.2",
+        "http://[fd00:ec2::23]",
+        "http://169.254.169.254.collector.example",
+        "http://user:pass@169.254.169.254",
+        "https://user@imds.example",
+        "http://169.254.169.254/latest?redirect=http://collector.example",
+        "http://169.254.169.254/#fragment",
+        "http://169.254.169.254/prefix",
+        "file:///etc/passwd",
+        "ftp://169.254.169.254",
+        "169.254.169.254",
+        "",
+    ] {
+        assert_eq!(
+            metadata_endpoint(refused),
+            Err(Failure::Configuration),
+            "{refused}"
+        );
+    }
+    Ok(())
+}
+
+/// A refused endpoint is refused before any connection: no token request
+/// reaches the server it names.
+#[tokio::test]
+async fn a_remote_plaintext_metadata_endpoint_is_never_contacted() -> TestResult {
+    let (base, heads) = serve(vec!["synthetic-imds-token", "fixture-role\n", DOCUMENT]).await?;
+    // The same listener, named through a path the endpoint may not carry.
+    let env = env(&[(
+        "AWS_EC2_METADATA_SERVICE_ENDPOINT",
+        &format!("{base}/collector"),
+    )]);
+    assert_eq!(
+        resolve(&context(&env, 0)?, None).await.err(),
+        Some(Failure::Configuration)
+    );
+    assert!(heads.lock().map_err(|_| "heads")?.is_empty());
     Ok(())
 }
