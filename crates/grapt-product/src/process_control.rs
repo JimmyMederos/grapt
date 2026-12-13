@@ -9,5 +9,6 @@ pub(crate) mod linux;
 pub(crate) mod macos;
 mod owners;
 pub(crate) use owners::{
-    ShellOwners, ShellRunError, ShellStopError, GLOBAL_RESOURCES, SESSION_RESOURCES,
+    ShellOwners, ShellRunError, ShellStopError, BACKGROUND_RESOURCES, GLOBAL_RESOURCES,
+    SESSION_RESOURCES,
 };

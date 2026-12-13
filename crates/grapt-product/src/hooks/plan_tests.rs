@@ -860,3 +860,124 @@ fn stop_continuation_item_escapes_untrusted_reason_without_extra_whitespace() {
         message.content
     );
 }
+
+/// An async Notification hook that records its pid in `pids` and sleeps.
+#[cfg(unix)]
+fn sleeping_hooks(pids: &std::path::Path) -> Result<serde_json::Value, String> {
+    std::fs::create_dir_all(pids).map_err(|error| error.to_string())?;
+    let dir = pids.to_string_lossy();
+    let sleeper = shell(
+        format!("printf '%s' $$ > '{dir}/'$$; exec sleep 30"),
+        String::new(),
+    )?;
+    Ok(json!({
+        "hook_commands": {"slow": {"command": sleeper, "timeout_ms": 35000, "async": true}},
+        "hooks": {"Notification": ["slow"]}
+    }))
+}
+
+/// The pids of `count` started hooks, once each has written its own.
+#[cfg(unix)]
+async fn started(pids: &std::path::Path, count: usize) -> Result<Vec<u32>, String> {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let found: Vec<u32> = std::fs::read_dir(pids)
+            .map_err(|error| error.to_string())?
+            .filter_map(|entry| std::fs::read_to_string(entry.ok()?.path()).ok())
+            .filter_map(|raw| raw.trim().parse().ok())
+            .collect();
+        if found.len() >= count {
+            return Ok(found);
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(format!("{} of {count} async hooks started", found.len()));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn running_async_hooks_never_hold_a_foreground_command_slot() -> Result<(), String> {
+    let _slot = CHILD_SLOT.lock().await;
+    let fixture = Fixture::new()?;
+    let pids = fixture.root.join("pids");
+    let (mut runtime, _inbox, session) = warning_runtime(&fixture, &sleeping_hooks(&pids)?)?;
+    let shells = Arc::new(crate::process_control::ShellOwners::default());
+    runtime.process_owner = Some(Arc::clone(&shells));
+    let held = crate::process_control::SESSION_RESOURCES;
+    for _ in 0..held {
+        runtime.fire(Event::Notification, &session, None).await?;
+    }
+    started(&pids, held).await?;
+    let call = grapt_types::ToolCallId::new("call_foreground").ok_or("call")?;
+    let foreground = shells
+        .run(session, Some(call), None, None, |_| async {
+            Ok::<_, std::io::Error>(())
+        })
+        .await;
+    runtime.async_hooks.shutdown().await;
+    assert!(
+        foreground.is_ok(),
+        "async hooks starved the shell: {foreground:?}"
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cancelling_a_session_stops_and_reaps_its_async_hooks() -> Result<(), String> {
+    let _slot = CHILD_SLOT.lock().await;
+    let fixture = Fixture::new()?;
+    let pids = fixture.root.join("pids");
+    let (runtime, inbox, session) = warning_runtime(&fixture, &sleeping_hooks(&pids)?)?;
+    runtime.fire(Event::Notification, &session, None).await?;
+    let pid = started(&pids, 1).await?[0];
+    runtime.async_hooks.cancel_session(&session);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while process_alive(pid)?
+        || !read_notices(&inbox, &session)?
+            .iter()
+            .any(|notice| notice.text.contains("cancelled by an interrupt"))
+    {
+        if tokio::time::Instant::now() >= deadline {
+            return Err(format!("async hook {pid} outlived its Session's interrupt"));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    runtime.async_hooks.shutdown().await;
+    Ok(())
+}
+
+/// Shutdown waits out a cancelled hook's whole settlement: here its notice
+/// write is held past the former five-second grace, which used to abort it.
+#[cfg(unix)]
+#[tokio::test]
+async fn shutdown_lets_a_cancelled_hook_settle_instead_of_aborting_it() -> Result<(), String> {
+    let _slot = CHILD_SLOT.lock().await;
+    let fixture = Fixture::new()?;
+    let pids = fixture.root.join("pids");
+    let (runtime, inbox, session) = warning_runtime(&fixture, &sleeping_hooks(&pids)?)?;
+    runtime.fire(Event::Notification, &session, None).await?;
+    let pid = started(&pids, 1).await?[0];
+    let gateway = inbox.gateway();
+    let writer = tokio::spawn(async move {
+        let hold = std::time::Duration::from_millis(6_500);
+        gateway.exclusive(move |_| std::thread::sleep(hold)).await
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    runtime.async_hooks.shutdown().await;
+    writer
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|e| e.to_string())?;
+    assert!(!process_alive(pid)?, "async hook {pid} survived shutdown");
+    let notices = read_notices(&inbox, &session)?;
+    assert!(
+        notices
+            .iter()
+            .any(|notice| notice.text.contains("cancelled at shutdown")),
+        "shutdown abandoned the hook before it settled: {notices:?}"
+    );
+    Ok(())
+}

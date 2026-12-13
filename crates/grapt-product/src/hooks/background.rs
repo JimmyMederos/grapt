@@ -18,8 +18,11 @@ use super::{
     bounded_notice, command, conforms, record_with_context, HookAttemptError, NoticeContext,
 };
 
-pub(super) const MAX_CONCURRENT_ASYNC_HOOKS: usize = 16;
-const ASYNC_SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
+pub(super) const MAX_CONCURRENT_ASYNC_HOOKS: usize = crate::process_control::BACKGROUND_RESOURCES;
+/// A cancelled hook finishes its helper's bounded cleanup, then records its
+/// notice; shutdown waits that long before it gives up on a task.
+const ASYNC_SHUTDOWN_GRACE: Duration =
+    super::helper::STOP_BOUND.saturating_add(Duration::from_secs(4));
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum SpawnSkip {
@@ -38,22 +41,57 @@ pub(super) struct AsyncHookJob {
     pub process_owner: Option<Arc<ShellOwners>>,
 }
 
+/// One running hook: its Session, the signal that stops it, and its task.
+struct Running {
+    session: SessionId,
+    cancel: watch::Sender<Option<InterruptionSource>>,
+    task: JoinHandle<()>,
+}
+
+impl Running {
+    fn cancel(&self, source: InterruptionSource) {
+        self.cancel.send_if_modified(|current| {
+            let unset = current.is_none();
+            if unset {
+                *current = Some(source);
+            }
+            unset
+        });
+    }
+}
+
 struct AsyncHookState {
     permits: Arc<Semaphore>,
-    tasks: Mutex<BTreeMap<u64, JoinHandle<()>>>,
+    tasks: Mutex<BTreeMap<u64, Running>>,
     next_id: AtomicU64,
-    cancellation: ToolCancellation,
     closed: AtomicBool,
+}
+
+impl AsyncHookState {
+    /// Stop accepting hooks and signal every running one.
+    fn close(&self) -> Vec<Running> {
+        self.closed.store(true, Ordering::Release);
+        let Ok(mut tasks) = self.tasks.lock() else {
+            crate::diagnostics::report(
+                "async hook task registry lock poisoned during shutdown".to_owned(),
+            );
+            return Vec::new();
+        };
+        let running: Vec<Running> = std::mem::take(&mut *tasks).into_values().collect();
+        for hook in &running {
+            hook.cancel(InterruptionSource::ManagedShutdown);
+        }
+        running
+    }
 }
 
 /// Owner handle for bounded background async hooks.
 ///
 /// Spawned background tasks hold only a `Weak` reference to `AsyncHookState`
-/// and the receiver half of `ToolCancellation`, so dropping the last
-/// `AsyncHookHandle` immediately signals cancellation to every in-flight child
-/// process group without creating a reference cycle.
+/// and the receiver of their own cancellation, so dropping the last
+/// `AsyncHookHandle` immediately signals every in-flight child process group
+/// without creating a reference cycle.
 pub(crate) struct AsyncHookHandle {
-    cancel: watch::Sender<Option<InterruptionSource>>,
     state: Arc<AsyncHookState>,
 }
 
@@ -70,14 +108,11 @@ impl std::fmt::Debug for AsyncHookHandle {
 
 impl Default for AsyncHookHandle {
     fn default() -> Self {
-        let (cancel, cancellation) = ToolCancellation::channel();
         Self {
-            cancel,
             state: Arc::new(AsyncHookState {
                 permits: Arc::new(Semaphore::new(MAX_CONCURRENT_ASYNC_HOOKS)),
                 tasks: Mutex::new(BTreeMap::new()),
                 next_id: AtomicU64::new(1),
-                cancellation,
                 closed: AtomicBool::new(false),
             }),
         }
@@ -86,10 +121,8 @@ impl Default for AsyncHookHandle {
 
 impl Drop for AsyncHookHandle {
     fn drop(&mut self) {
-        self.state.closed.store(true, Ordering::Release);
-        let _previous = self
-            .cancel
-            .send_replace(Some(InterruptionSource::ManagedShutdown));
+        // Each task keeps the signal it was sent after its sender is gone.
+        drop(self.state.close());
     }
 }
 
@@ -109,8 +142,9 @@ impl AsyncHookHandle {
         }
         let id = self.state.next_id.fetch_add(1, Ordering::Relaxed);
         let weak = Arc::downgrade(&self.state);
-        let cancellation = self.state.cancellation.clone();
-        let handle = tokio::spawn(async move {
+        let (cancel, cancellation) = ToolCancellation::channel();
+        let session = job.session.clone();
+        let task = tokio::spawn(async move {
             let _permit = permit;
             run_async_job(job, cancellation).await;
             if let Some(state) = weak.upgrade() {
@@ -119,24 +153,36 @@ impl AsyncHookHandle {
                 }
             }
         });
-        tasks.insert(id, handle);
+        let running = Running {
+            session,
+            cancel,
+            task,
+        };
+        tasks.insert(id, running);
         Ok(())
     }
 
-    pub(crate) async fn shutdown(&self) {
-        self.state.closed.store(true, Ordering::Release);
-        let _previous = self
-            .cancel
-            .send_replace(Some(InterruptionSource::ManagedShutdown));
-        let handles: Vec<JoinHandle<()>> = match self.state.tasks.lock() {
-            Ok(mut tasks) => std::mem::take(&mut *tasks).into_values().collect(),
-            Err(_) => {
-                crate::diagnostics::report(
-                    "async hook task registry lock poisoned during shutdown".to_owned(),
-                );
-                Vec::new()
-            }
+    /// Stop `session`'s running hooks after an interrupt or deletion. Each
+    /// still reaps its helper and records why it stopped.
+    pub(crate) fn cancel_session(&self, session: &SessionId) {
+        let Ok(tasks) = self.state.tasks.lock() else {
+            crate::diagnostics::report(format!(
+                "session {session}: async hook task registry lock poisoned during cancellation"
+            ));
+            return;
         };
+        for hook in tasks.values().filter(|hook| &hook.session == session) {
+            hook.cancel(InterruptionSource::User);
+        }
+    }
+
+    pub(crate) async fn shutdown(&self) {
+        let handles: Vec<JoinHandle<()>> = self
+            .state
+            .close()
+            .into_iter()
+            .map(|hook| hook.task)
+            .collect();
         if handles.is_empty() {
             return;
         }
@@ -174,9 +220,13 @@ impl AsyncHookHandle {
 
 async fn run_async_job(job: AsyncHookJob, cancellation: ToolCancellation) {
     let outcome = execute_async_job(&job, &cancellation).await;
-    let text = if cancellation.cancelled_by().is_some() {
+    let text = if let Some(source) = cancellation.cancelled_by() {
+        let cause = match source {
+            InterruptionSource::User => "by an interrupt or Session deletion",
+            InterruptionSource::ManagedShutdown => "at shutdown",
+        };
         let notice = format!(
-            "{} async hook {} cancelled at shutdown",
+            "{} async hook {} cancelled {cause}",
             job.event.as_str(),
             job.hook.name.as_str()
         );
@@ -236,7 +286,7 @@ async fn execute_async_job(
         let input = job.input.clone();
         let inner_cancel = cancellation.clone();
         shells
-            .run_helper_cancellable(
+            .run_background(
                 job.session.clone(),
                 cancellation.clone(),
                 move |control| async move {

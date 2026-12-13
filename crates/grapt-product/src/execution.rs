@@ -315,6 +315,10 @@ impl LiveExecutor {
     pub(crate) fn close_terminals(&self, session: &SessionId) {
         self.location.terminals.close_session(session);
         self.location.session_ends.forget(session);
+        self.location
+            .session_ends
+            .async_hooks()
+            .cancel_session(session);
     }
 
     pub(crate) fn cancel_processes(&self, session: &SessionId) {
