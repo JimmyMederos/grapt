@@ -626,38 +626,22 @@ mod tests {
     }
 
     #[test]
-    fn a_seat_recipient_at_its_bound_is_exact_and_one_byte_over_refuses() -> TestResult {
+    fn identities_at_their_bound_are_exact_and_one_byte_over_refuses() -> TestResult {
         assert_eq!(MAX_SEAT_RECIPIENT_ID_BYTES, 256);
-        let at_bound = "r".repeat(256);
-        let recipient = SeatRecipientId::try_new(at_bound.clone())?;
-        assert_eq!(recipient.as_str(), at_bound);
-
-        let over = "r".repeat(257);
-        assert_eq!(
-            SeatRecipientId::try_new(over),
-            Err(MailboxIdentityError::TooLarge {
-                bytes: 257,
-                max: 256,
-            })
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn a_message_id_at_its_bound_is_exact_and_one_byte_over_refuses() -> TestResult {
         assert_eq!(MAX_MAILBOX_MESSAGE_ID_BYTES, 256);
-        let at_bound = "m".repeat(256);
-        let id = MailboxMessageId::try_new(at_bound.clone())?;
-        assert_eq!(id.as_str(), at_bound);
-
-        let over = "m".repeat(257);
+        let over = Some(MailboxIdentityError::TooLarge {
+            bytes: 257,
+            max: 256,
+        });
+        let seat = "r".repeat(256);
+        assert_eq!(SeatRecipientId::try_new(seat.clone())?.as_str(), seat);
+        assert_eq!(SeatRecipientId::try_new("r".repeat(257)).err(), over);
+        let message = "m".repeat(256);
         assert_eq!(
-            MailboxMessageId::try_new(over),
-            Err(MailboxIdentityError::TooLarge {
-                bytes: 257,
-                max: 256,
-            })
+            MailboxMessageId::try_new(message.clone())?.as_str(),
+            message
         );
+        assert_eq!(MailboxMessageId::try_new("m".repeat(257)).err(), over);
         Ok(())
     }
 
@@ -676,18 +660,6 @@ mod tests {
             other => panic!("a multi-byte over-bound identity must refuse by bytes: {other:?}"),
         }
         Ok(())
-    }
-
-    #[test]
-    fn an_over_bound_identity_is_never_truncated_into_a_value() {
-        let over = "z".repeat(MAX_SEAT_RECIPIENT_ID_BYTES + 1);
-        match SeatRecipientId::try_new(over) {
-            Err(MailboxIdentityError::TooLarge { bytes, max }) => {
-                assert_eq!(bytes, MAX_SEAT_RECIPIENT_ID_BYTES + 1);
-                assert_eq!(max, MAX_SEAT_RECIPIENT_ID_BYTES);
-            }
-            other => panic!("an over-bound identity must not become a shortened value: {other:?}"),
-        }
     }
 
     #[test]

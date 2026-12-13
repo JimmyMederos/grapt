@@ -10,6 +10,8 @@
 //! - LAW-08 `god_items`: no new production file above 700 lines, struct above
 //!   25 fields or enum above 60 variants, no recorded one grows, and no crate
 //!   gains production files of 1 to 25 lines.
+//! - LAW-09 `module_cycles`: no new module dependency cycle at any depth;
+//!   a crate not listed is held at none.
 //!
 //! Each law compares the working tree with its ledger in `structural_laws/`
 //! and never reads git history; `scripts/build/ratchet_monotonic.py` refuses
@@ -32,6 +34,8 @@ mod god_items;
 mod ledger;
 #[path = "structural_laws/line_weight.rs"]
 mod line_weight;
+#[path = "structural_laws/module_cycles.rs"]
+mod module_cycles;
 #[path = "structural_laws/module_tree.rs"]
 mod module_tree;
 #[path = "structural_laws/reachability.rs"]
@@ -126,6 +130,13 @@ fn laws(workspace: &source_tree::Workspace) -> Result<Vec<Law>, String> {
             remedy: god_items::MICRO_REMEDY,
             name: "production micro file",
             found: god_items::micro_files(workspace),
+        },
+        Law {
+            ledger: module_cycles::LEDGER,
+            comment: module_cycles::COMMENT,
+            remedy: module_cycles::REMEDY,
+            name: "module dependency cycle",
+            found: module_cycles::inventory(workspace),
         },
     ])
 }
@@ -752,6 +763,133 @@ fn two_items_sharing_a_name_fail_the_census() -> Result<(), Box<dyn Error>> {
     assert!(
         refused.contains("two items named struct twice()::Wide"),
         "{refused}"
+    );
+    Ok(())
+}
+
+/// Every cycle shape beside the near misses that only look cyclic.
+fn cycle_workspace() -> Result<Scratch, String> {
+    let manifest = format!("[package]\nname = \"cyc\"\n{PACKAGE}[lints]\nworkspace = true\n");
+    let tree = "pub mod parent;\npub use h::*;\npub use self::Via as Alias;\npub fn root() {\n    parent::child::c();\n}\n";
+    let mods = [
+        "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n",
+    ]
+    .map(|m| format!("pub mod {m};\n"));
+    let lib = format!("{}{tree}pub mod p {{\n    pub mod q {{\n        pub mod x;\n        pub mod y;\n    }}\n}}\n", mods.concat());
+    let sources = [
+        // (a) A depth-1 `use` cycle.
+        ("a", "use crate::b::B;\npub struct A(pub Option<B>);\n"),
+        ("b", "use crate::a::A;\npub struct B(pub Box<Option<A>>);\n"),
+        // (b) Inline qualified paths only.
+        ("c", "pub fn f() {\n    crate::d::g();\n}\n"),
+        ("d", "pub fn g() -> Option<crate::c::C> {\n    None\n}\n"),
+        // (d) The back edge exists only under #[cfg(test)].
+        ("e", "pub fn e() {\n    crate::f::f();\n}\n"),
+        (
+            "f",
+            "pub fn f() {}\n#[cfg(test)]\nfn t() {\n    crate::e::e();\n}\n",
+        ),
+        // A reference routed through an alias, re-exports and a glob.
+        (
+            "g",
+            "use crate as root;\npub struct G(pub Option<root::Alias>);\n",
+        ),
+        (
+            "h",
+            "pub use self::H as Via;\npub struct H(pub Box<Option<crate::g::G>>);\n",
+        ),
+        // Back edges naming a sibling through a glob of their parent.
+        ("i", "pub fn i() {\n    crate::j::j();\n}\n"),
+        ("j", "use super::*;\npub fn j() {\n    i::i();\n}\n"),
+        ("k", "pub fn k() {\n    crate::l::l();\n}\n"),
+        ("l", "use crate::*;\npub fn l() {\n    k::k();\n}\n"),
+        // A back edge only inside macro tokens.
+        ("m", "pub fn m() {\n    crate::n::n();\n}\n"),
+        (
+            "n",
+            "pub fn n() {\n    let _ = format!(\"{:?}\", crate::m::m());\n}\n",
+        ),
+        // (c) Two siblings two levels down under one parent.
+        ("p/q/x", "pub fn x() {\n    super::y::y();\n}\n"),
+        ("p/q/y", "pub fn y() {\n    super::x::x();\n}\n"),
+        // A parent and child naming each other is the tree, not a cycle.
+        (
+            "parent",
+            "pub mod child;\npub fn p() {\n    child::c();\n}\n",
+        ),
+        (
+            "parent/child",
+            "pub fn c() {\n    super::p();\n    crate::root();\n}\n",
+        ),
+        // A binary's own module tree is its own graph.
+        ("main", "mod r;\nmod s;\nfn main() {}\n"),
+        ("r", "pub fn r() {\n    crate::s::s();\n}\n"),
+        ("s", "pub fn s() {\n    crate::r::r();\n}\n"),
+    ];
+    let mut files = vec![
+        (
+            "Cargo.toml".to_owned(),
+            "[workspace]\nmembers = [\"crates/cyc\"]\n".to_owned(),
+        ),
+        ("crates/cyc/Cargo.toml".to_owned(), manifest),
+        ("crates/cyc/src/lib.rs".to_owned(), lib),
+    ];
+    files.extend(sources.map(|(m, text)| (format!("crates/cyc/src/{m}.rs"), text.to_owned())));
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(p, t)| (p.as_str(), t.as_str()))
+        .collect();
+    Scratch::new("cycles", &files)
+}
+
+#[test]
+fn module_cycles_are_refused_at_every_depth_and_test_edges_are_not() -> Result<(), Box<dyn Error>> {
+    let scratch = cycle_workspace()?;
+    let workspace = source_tree::load(&scratch.0)?;
+    let cycles = workspace.crates.iter().flat_map(module_cycles::cycles);
+    let found: Vec<(String, Vec<Vec<String>>)> = cycles
+        .map(|(target, cycles)| {
+            let names = |c: &module_cycles::Cycle| c.modules.iter().map(|m| m.join("::")).collect();
+            (target, cycles.iter().map(names).collect())
+        })
+        .collect();
+    let pairs = |p: &[[&str; 2]]| p.iter().map(|p| p.map(str::to_owned).to_vec()).collect();
+    let lib = [
+        ["a", "b"],
+        ["c", "d"],
+        ["g", "h"],
+        ["i", "j"],
+        ["k", "l"],
+        ["m", "n"],
+        ["p::q::x", "p::q::y"],
+    ];
+    let want = vec![
+        ("bin cyc".to_owned(), pairs(&[["r", "s"]])),
+        ("lib".to_owned(), pairs(&lib)),
+    ];
+    assert_eq!(
+        found, want,
+        "(a)-(c), re-exports and macros are cycles; (d) and the tree are not"
+    );
+    let inventory = module_cycles::inventory(&workspace);
+    let edges = |owner: &str| inventory.get(owner).map(|c| c.keys().cloned().collect());
+    assert_eq!(
+        edges("cyc (bin cyc)"),
+        Some(vec!["r -> s".to_owned(), "s -> r".to_owned()])
+    );
+    assert_eq!(edges("cyc").map(|e: Vec<String>| e.len()), Some(14));
+    // Breaking one cycle never pays for a new one of the same size.
+    let mut traded = inventory.clone();
+    if let Some(binary) = traded.get_mut("cyc (bin cyc)") {
+        binary.remove("r -> s");
+        binary.insert("s -> t".to_owned(), 1);
+    }
+    let refused = ledger::compare("l.json", "cycle", "fix", &inventory, &traded);
+    assert!(
+        refused
+            .iter()
+            .any(|f| f.starts_with("cyc (bin cyc): new cycle: r -> s")),
+        "{refused:?}"
     );
     Ok(())
 }

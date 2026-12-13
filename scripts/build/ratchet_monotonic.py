@@ -14,18 +14,17 @@ from pathlib import Path
 import subprocess
 import sys
 
-import module_cycles
 
 ROOT = Path(__file__).resolve().parents[2]
 INCLUDE_RATCHET = 'crates/grapt-types/tests/include-ratchet.json'
 LEGACY_RATCHET = 'crates/grapt-types/tests/legacy-expect-ratchet.json'
-CYCLES_RATCHET = 'scripts/build/module-cycles.json'
 # `{"entries": {owner: {key: count}}}` ledgers of the structural_laws test.
 STRUCTURAL_DIR = 'crates/grapt-types/tests/structural_laws'
 STRUCTURAL_RATCHETS = tuple(
     f'{STRUCTURAL_DIR}/{name}-ratchet.json'
     for name in ('allow', 'super', 'reachability', 'test-weight', 'test-double',
-                 'string-error', 'god-file', 'god-struct', 'mega-enum', 'micro-file'))
+                 'string-error', 'god-file', 'god-struct', 'mega-enum', 'micro-file',
+                 'module-cycles'))
 TEST_WEIGHT_RATCHET = f'{STRUCTURAL_DIR}/test-weight-ratchet.json'
 # REVIEW GATE: each accepted change of what the test-weight law divides by,
 # as (base denominator, head denominator). Ratios over different
@@ -101,35 +100,6 @@ def git_show_json(root, base, relpath):
         return json.loads(read.stdout), None
     except json.JSONDecodeError as error:
         return None, f'{relpath}: invalid JSON at {base!r}: {error}'
-
-
-def live_workspace_configs(root):
-    """Return (configs_set, error) of live target+feature configs from `cargo metadata`."""
-    probe = subprocess.run(
-        ['cargo', 'metadata', '--no-deps', '--format-version', '1'],
-        cwd=root, capture_output=True, text=True, timeout=60,
-    )
-    if probe.returncode != 0:
-        detail = probe.stderr.strip() or f'exit {probe.returncode}'
-        return None, f'failed to read workspace configs from cargo metadata: {detail}'
-    try:
-        metadata = json.loads(probe.stdout)
-    except json.JSONDecodeError as error:
-        return None, f'invalid cargo metadata JSON: {error}'
-    configs = set()
-    for package in metadata.get('packages', []):
-        name = package['name']
-        kinds = {kind for target in package.get('targets', []) for kind in target.get('kind', [])}
-        base_names = []
-        if 'lib' in kinds:
-            base_names.append(name)
-        bins = sorted({target['name'] for target in package.get('targets', []) if 'bin' in target.get('kind', [])})
-        for binary in bins:
-            base_names.append(f'{name}:{binary}')
-        for base_name in base_names:
-            for label, _ in module_cycles.feature_configs(package):
-                configs.add(base_name if label is None else f'{base_name}[{label}]')
-    return configs, None
 
 
 def normalize_include_carriers(document):
@@ -267,67 +237,10 @@ def check_entries_ratchet(relpath, base_doc, head_doc, moved=None):
     return problems
 
 
-def check_cycles_ratchet(base_doc, head_doc, live_configs=None):
-    if base_doc is None:
-        return []
-    problems = []
-    # Lock deep/collapse prefixes: removing or altering a deep prefix can collapse
-    # sub-modules and disguise cyclic edges as apparent shrinkage.
-    base_deep = sorted(base_doc.get('deep', []))
-    head_deep = sorted(head_doc.get('deep', []))
-    if head_deep != base_deep:
-        problems.append(
-            f'{CYCLES_RATCHET}: deep prefixes changed from {base_deep} to {head_deep}; '
-            'deep prefixes are policy-locked'
-        )
-    # Lock checked configuration set against actual live workspace target+feature
-    # configs (never trusting the candidate ledger's own config list): dropping
-    # any still-live config hides its cyclic edges, while removing a deleted
-    # Cargo feature's or deleted target's config is allowed.
-    base_configs = base_doc.get('configs')
-    head_configs = head_doc.get('configs')
-    if isinstance(base_configs, list):
-        if not isinstance(head_configs, list):
-            problems.append(f'{CYCLES_RATCHET}: configs list was removed vs base')
-        else:
-            head_config_set = set(head_configs)
-            for cfg in sorted(set(base_configs) - head_config_set):
-                if live_configs is None or cfg in live_configs:
-                    problems.append(
-                        f'{CYCLES_RATCHET}: checked config {cfg} was dropped while still live'
-                    )
-    if not isinstance(base_doc.get('edges'), dict):
-        return problems
-    base_config_set = set(base_configs) if isinstance(base_configs, list) else None
-    base_cycles = base_doc.get('cycles', {})
-    head_cycles = head_doc.get('cycles', {})
-    base_edges = base_doc['edges']
-    head_edges = head_doc.get('edges', {})
-    for target, groups in sorted(head_cycles.items()):
-        lookup = module_cycles.baseline_key_for(target, base_config_set, live_configs)
-        prior = base_cycles.get(lookup, [])
-        for group in groups:
-            if not any(set(group) <= set(old) for old in prior):
-                problems.append(f'{CYCLES_RATCHET}: {target} new or larger cycle {group} vs base')
-    for target, edges in sorted(head_edges.items()):
-        lookup = module_cycles.baseline_key_for(target, base_config_set, live_configs)
-        prior_edges = {tuple(edge) for edge in base_edges.get(lookup, [])}
-        for edge in edges:
-            pair = tuple(edge)
-            if pair not in prior_edges:
-                problems.append(
-                    f'{CYCLES_RATCHET}: {target} new cyclic edge {pair[0]} -> {pair[1]} vs base')
-    return problems
-
-
-def check(root, base, live_configs=None):
+def check(root, base):
     base_error = verify_base_commit(root, base)
     if base_error is not None:
         return [base_error]
-    if live_configs is None:
-        live_configs, meta_error = live_workspace_configs(root)
-        if meta_error is not None:
-            return [meta_error]
     structural, listing_error = structural_ratchets(root, base)
     if listing_error is not None:
         return [listing_error]
@@ -336,7 +249,6 @@ def check(root, base, live_configs=None):
     for relpath, checker in (
         (INCLUDE_RATCHET, check_include_ratchet),
         (LEGACY_RATCHET, check_legacy_ratchet),
-        (CYCLES_RATCHET, lambda b, h: check_cycles_ratchet(b, h, live_configs=live_configs)),
         *((path, lambda b, h, path=path: check_entries_ratchet(path, b, h, moved))
           for path in structural),
     ):

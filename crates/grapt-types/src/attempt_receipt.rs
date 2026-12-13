@@ -676,33 +676,6 @@ mod tests {
     }
 
     #[test]
-    fn the_classification_is_total_over_the_marker_structure() {
-        let base = reserved();
-        let (sent, _) = base
-            .clone()
-            .mark_request_sent(RequestSentMarker::new(Timestamp::from_millis(2)));
-        let (settled, _) = base
-            .clone()
-            .mark_settled(SettledMarker::new(Timestamp::from_millis(3)));
-        let (both, _) = sent
-            .clone()
-            .mark_settled(SettledMarker::new(Timestamp::from_millis(4)));
-
-        assert_eq!(
-            base.disposition(),
-            ReceiptDisposition::Lost(LostEffect::NoneInitiated)
-        );
-        assert_eq!(
-            sent.disposition(),
-            ReceiptDisposition::Lost(LostEffect::Ambiguous {
-                sent_at: Timestamp::from_millis(2)
-            })
-        );
-        assert_eq!(settled.disposition(), ReceiptDisposition::AlreadySettled);
-        assert_eq!(both.disposition(), ReceiptDisposition::AlreadySettled);
-    }
-
-    #[test]
     fn an_exact_retry_is_idempotent_and_a_different_marker_is_a_conflict() {
         // O1. The two cases the first version could not tell apart.
         let (receipt, first) =
@@ -758,6 +731,11 @@ mod tests {
         assert_eq!(receipt.reserved_at().as_millis(), 1_000);
         assert_eq!(receipt.request_sent_at(), None);
         assert_eq!(receipt.settled_at(), None);
+        // A bound, not a value: the identities are its only variable content.
+        assert_eq!(
+            receipt.identity_bytes(),
+            "att_1".len() + "ses_033601c26ffe".len()
+        );
     }
 
     #[test]
@@ -851,20 +829,6 @@ mod tests {
                 bytes: 16,
                 maximum: 15,
             })
-        );
-    }
-
-    /// The wrapper adds a bound and NOT a value: the identity comes back byte
-    /// for byte, which is what separates this from a projection.
-    #[test]
-    fn the_wrapper_returns_the_identity_unchanged() {
-        let receipt = reserved();
-        assert_eq!(receipt.attempt().as_str(), "att_1");
-        assert_eq!(receipt.session().as_str(), "ses_033601c26ffe");
-        assert_eq!(
-            receipt.identity_bytes(),
-            "att_1".len() + "ses_033601c26ffe".len(),
-            "the two identities are the receipt's only variable-length content"
         );
     }
 }

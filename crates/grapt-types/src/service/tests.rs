@@ -1,7 +1,7 @@
 use super::{
-    CoreField, Endpoint, EnvironmentReceipt, OwnerReceipt, ProcessId, ReplacementOutcome,
-    SemanticVersion, ServiceGeneration, ServiceInstanceId, ServiceRegistrationVersion,
-    ServiceSlotId, UpgradeDisposition, UpgradeRefusal, VersionOrderError,
+    Endpoint, EnvironmentReceipt, OwnerReceipt, ProcessId, ReplacementOutcome, SemanticVersion,
+    ServiceGeneration, ServiceInstanceId, ServiceRegistrationVersion, ServiceSlotId,
+    UpgradeDisposition, UpgradeRefusal, VersionOrderError,
 };
 
 #[test]
@@ -105,110 +105,28 @@ fn a_free_form_oracle_version_is_still_storable() -> Result<(), Box<dyn std::err
     Ok(())
 }
 
+// `tests/version_precedence_corpus.rs` checks every ordered pair, equal
+// precedence, exact equality and refusal in its fixture; these pin only what
+// its rows cannot observe.
 #[test]
-fn core_fields_order_numerically_not_lexicographically() -> Result<(), Box<dyn std::error::Error>> {
-    // The exact case a byte order gets backwards: "0.10.0" sorts BELOW
-    // "0.9.0" as text, and above it as a version.
-    assert!(
-        precedence("0.9.0")? < precedence("0.10.0")?,
-        "0.9.0 precedes 0.10.0; a lexicographic order claims the reverse"
-    );
-    assert!(
-        "0.10.0" < "0.9.0",
-        "control: the byte order really does disagree, so the check above is load-bearing"
-    );
-    Ok(())
-}
-
-#[test]
-fn each_core_field_outranks_the_one_below_it() -> Result<(), Box<dyn std::error::Error>> {
-    assert!(
-        precedence("1.0.0")? < precedence("2.0.0")?,
-        "major dominates"
-    );
-    assert!(
-        precedence("2.1.9")? < precedence("2.2.0")?,
-        "minor dominates patch"
-    );
-    assert!(
-        precedence("2.2.1")? < precedence("2.2.2")?,
-        "patch breaks the tie"
-    );
-    Ok(())
-}
-
-#[test]
-fn a_pre_release_ranks_below_its_own_release() -> Result<(), Box<dyn std::error::Error>> {
-    assert!(
-        precedence("1.0.0-alpha")? < precedence("1.0.0")?,
-        "a pre-release has lower precedence than the release it precedes"
-    );
-    assert!(
-        !precedence("1.0.0")?.is_pre_release(),
-        "control: the release side really carries no pre-release"
-    );
-    assert!(
-        precedence("1.0.0-alpha")?.is_pre_release(),
-        "control: the pre-release side really carries one"
-    );
-    Ok(())
-}
-
-#[test]
-fn a_numeric_pre_release_identifier_ranks_below_an_alphanumeric_one(
-) -> Result<(), Box<dyn std::error::Error>> {
-    assert!(
-        precedence("1.0.0-1")? < precedence("1.0.0-alpha")?,
-        "numeric identifiers have lower precedence than alphanumeric ones"
-    );
-    Ok(())
-}
-
-#[test]
-fn numeric_pre_release_identifiers_compare_numerically() -> Result<(), Box<dyn std::error::Error>> {
-    assert!(
-        precedence("1.0.0-alpha.9")? < precedence("1.0.0-alpha.10")?,
-        "alpha.9 precedes alpha.10; a byte comparison claims the reverse"
-    );
+fn a_release_and_its_pre_release_say_which_they_are() -> Result<(), Box<dyn std::error::Error>> {
+    assert!(!precedence("1.0.0")?.is_pre_release());
+    assert!(precedence("1.0.0-alpha")?.is_pre_release());
     Ok(())
 }
 
 #[test]
 fn arbitrary_length_numeric_identifiers_have_semver_precedence(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let below_u64_boundary = precedence("18446744073709551615.0.0")?;
     let above_u64_boundary = precedence("18446744073709551616.0.0")?;
-    let same_width_higher = precedence("18446744073709551617.0.0")?;
-    let wider = precedence("100000000000000000000.0.0")?;
-
     assert_eq!(
         above_u64_boundary.major(),
         "18446744073709551616",
         "the public projection retains every above-u64 decimal digit"
     );
-    assert_eq!(above_u64_boundary.minor(), "0");
-    assert_eq!(above_u64_boundary.patch(), "0");
     assert!(
-        below_u64_boundary < above_u64_boundary,
-        "crossing the u64 boundary remains ordinary SemVer precedence"
-    );
-    assert!(
-        above_u64_boundary < same_width_higher,
-        "equal-width arbitrary decimals compare by ASCII after their length ties"
-    );
-    assert!(
-        same_width_higher < wider,
+        above_u64_boundary < precedence("100000000000000000000.0.0")?,
         "a longer canonical decimal has greater numeric precedence"
-    );
-
-    assert!(
-        precedence("1.0.0-18446744073709551616")? < precedence("1.0.0-18446744073709551617")?,
-        "numeric pre-release identifiers use the same unbounded decimal order"
-    );
-    assert_eq!(
-        precedence("18446744073709551616.0.0+build.1")?,
-        precedence("18446744073709551616.0.0+build.2")?,
-        "build metadata remains excluded above the machine-integer boundary"
     );
     assert_eq!(
         ServiceRegistrationVersion::upgrade_disposition(
@@ -217,106 +135,6 @@ fn arbitrary_length_numeric_identifiers_have_semver_precedence(
         )?,
         UpgradeDisposition::Upgrade,
         "the owned upgrade API accepts the same arbitrary-length precedence"
-    );
-    Ok(())
-}
-
-#[test]
-fn a_longer_pre_release_outranks_its_own_prefix() -> Result<(), Box<dyn std::error::Error>> {
-    assert!(
-        precedence("1.0.0-alpha")? < precedence("1.0.0-alpha.1")?,
-        "with every shared identifier equal, the larger set of fields wins"
-    );
-    Ok(())
-}
-
-#[test]
-fn the_semver_specification_ordering_holds_end_to_end() -> Result<(), Box<dyn std::error::Error>> {
-    // SemVer 2.0.0 §11's own worked example, in order.
-    let ordered = [
-        "1.0.0-alpha",
-        "1.0.0-alpha.1",
-        "1.0.0-alpha.beta",
-        "1.0.0-beta",
-        "1.0.0-beta.2",
-        "1.0.0-beta.11",
-        "1.0.0-rc.1",
-        "1.0.0",
-    ];
-    for window in ordered.windows(2) {
-        let (lower, higher) = (window[0], window[1]);
-        assert!(
-            precedence(lower)? < precedence(higher)?,
-            "{lower} must precede {higher}"
-        );
-    }
-    Ok(())
-}
-
-#[test]
-fn build_metadata_does_not_change_precedence() -> Result<(), Box<dyn std::error::Error>> {
-    // Checked before the comparison, and as an assertion rather than `?`,
-    // because a build that is never split off makes these values
-    // unorderable outright: a witness failing by propagating that Err
-    // leaves no panic line and so names no law.
-    let carried = version("1.0.0+build.1")?.semantic_precedence();
-    assert!(
-        carried.is_ok(),
-        "build metadata must be split off, not read as part of the core: {carried:?}"
-    );
-    assert_eq!(
-        precedence("1.0.0+build.1")?,
-        precedence("1.0.0+build.2")?,
-        "SemVer excludes build metadata from precedence"
-    );
-    assert_eq!(
-        precedence("1.0.0")?,
-        precedence("1.0.0+build.1")?,
-        "and an absent build ranks with any present one"
-    );
-    Ok(())
-}
-
-#[test]
-fn a_build_metadata_only_change_is_not_an_upgrade() -> Result<(), Box<dyn std::error::Error>> {
-    let incumbent = version("1.0.0+build.1")?;
-    let candidate = version("1.0.0+build.2")?;
-    assert_eq!(
-        ServiceRegistrationVersion::upgrade_disposition(&incumbent, &candidate)?,
-        UpgradeDisposition::SamePrecedence,
-        "equal precedence is not an upgrade, however different the recorded bytes"
-    );
-    Ok(())
-}
-
-#[test]
-fn exact_compatibility_is_separate_from_precedence() -> Result<(), Box<dyn std::error::Error>> {
-    // The two rules must be able to disagree, and here they do: the oracle
-    // reuses an incumbent only on an exact match, while precedence sees
-    // these as the same version.
-    let incumbent = version("1.0.0+build.1")?;
-    let candidate = version("1.0.0+build.2")?;
-    assert!(
-        !incumbent.is_exactly(&candidate),
-        "exact compatibility keys on the recorded value"
-    );
-    assert_eq!(
-        candidate.semantic_precedence()?,
-        incumbent.semantic_precedence()?,
-        "while precedence deliberately cannot tell them apart"
-    );
-    Ok(())
-}
-
-#[test]
-fn an_exact_match_is_the_same_recorded_version() -> Result<(), Box<dyn std::error::Error>> {
-    let incumbent = version("1.0.0")?;
-    let same = version("1.0.0")?;
-    let other = version("1.0.0+build.1")?;
-    assert!(incumbent.is_exactly(&same));
-    assert!(
-        !incumbent.is_exactly(&other),
-        "control: exact compatibility is not satisfied by mere precedence equality"
     );
     Ok(())
 }
@@ -354,85 +172,17 @@ fn a_pre_release_candidate_does_not_upgrade_its_release() -> Result<(), Box<dyn 
 }
 
 #[test]
-fn an_unorderable_core_is_refused_with_its_field() -> Result<(), Box<dyn std::error::Error>> {
-    assert_eq!(
-        version("1.x.0")?.semantic_precedence(),
-        Err(VersionOrderError::InvalidCoreField {
-            field: CoreField::Minor
-        })
-    );
+fn a_bare_zero_pre_release_identifier_is_legal() -> Result<(), Box<dyn std::error::Error>> {
+    assert!(version("1.0.0-alpha.0")?.semantic_precedence().is_ok());
     Ok(())
 }
 
 #[test]
-fn a_short_core_is_refused_with_its_field_count() -> Result<(), Box<dyn std::error::Error>> {
-    assert_eq!(
-        version("1.0")?.semantic_precedence(),
-        Err(VersionOrderError::MalformedCore { fields: 2 }),
-        "a malformed core reports how many fields it actually had"
-    );
-    assert_eq!(
-        version("1.0.0.0")?.semantic_precedence(),
-        Err(VersionOrderError::MalformedCore { fields: 4 }),
-        "and counts a long core as well as a short one"
-    );
-    Ok(())
-}
-
-#[test]
-fn a_leading_zero_core_field_is_refused() -> Result<(), Box<dyn std::error::Error>> {
-    assert_eq!(
-        version("1.01.0")?.semantic_precedence(),
-        Err(VersionOrderError::InvalidCoreField {
-            field: CoreField::Minor
-        }),
-        "a leading-zero core field is not a SemVer numeric identifier"
-    );
-    assert!(
-        version("1.0.0")?.semantic_precedence().is_ok(),
-        "control: a bare zero is still a valid field"
-    );
-    Ok(())
-}
-
-#[test]
-fn an_empty_pre_release_identifier_is_refused() -> Result<(), Box<dyn std::error::Error>> {
-    assert_eq!(
-        version("1.0.0-alpha..1")?.semantic_precedence(),
-        Err(VersionOrderError::InvalidPreRelease { at: 1 }),
-        "an empty pre-release identifier is refused at its own index"
-    );
-    Ok(())
-}
-
-#[test]
-fn a_leading_zero_numeric_pre_release_identifier_is_refused(
+fn a_non_alphanumeric_build_is_refused_rather_than_ignored(
 ) -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(
-        version("1.0.0-alpha.01")?.semantic_precedence(),
-        Err(VersionOrderError::InvalidPreRelease { at: 1 }),
-        "a leading-zero numeric pre-release identifier is refused"
-    );
-    assert!(
-        version("1.0.0-alpha.0")?.semantic_precedence().is_ok(),
-        "control: a bare zero identifier is legal"
-    );
-    Ok(())
-}
-
-#[test]
-fn a_malformed_build_is_refused_rather_than_ignored() -> Result<(), Box<dyn std::error::Error>> {
-    // Build metadata does not affect precedence, but that is not a licence
-    // to accept anything after the `+`.
-    assert_eq!(
-        version("1.0.0+build..1")?.semantic_precedence(),
-        Err(VersionOrderError::InvalidBuild { at: 1 }),
-        "an empty build identifier is refused, not silently ignored"
-    );
-    assert_eq!(
         version("1.0.0+build!")?.semantic_precedence(),
-        Err(VersionOrderError::InvalidBuild { at: 0 }),
-        "and so is a non-alphanumeric one"
+        Err(VersionOrderError::InvalidBuild { at: 0 })
     );
     Ok(())
 }

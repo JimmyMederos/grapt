@@ -156,9 +156,6 @@ def commands(mode, packages, paths, root, python=sys.executable, base=None, *, n
         result.extend(full_commands(selected, nightly=nightly,
                                     tui=any(p["name"] == "grapt-tui" for p in packages),
                                     cli=any(p["name"] == "grapt-cli" for p in packages)))
-        if nightly:
-            # Minutes per large crate, so module cycles are a nightly law.
-            result.append([python, "scripts/build/module_cycles.py", "check"])
     elif selected:
         libraries = {package['name'] for package in packages
                      if any(target.get('doctest', True) and set(target['kind']) & {'lib','rlib','dylib','staticlib','cdylib','proc-macro'}

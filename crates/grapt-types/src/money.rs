@@ -234,123 +234,13 @@ impl UsdLimit {
 
 #[cfg(test)]
 mod tests {
-    use super::{MoneyError, MoneyUsd, NonFinite};
+    use super::MoneyUsd;
 
-    #[test]
-    fn the_contract_refuses_every_non_finite_amount_and_says_which() {
-        assert_eq!(
-            MoneyUsd::new(f64::NAN),
-            Err(MoneyError::NotFinite(NonFinite::Nan)),
-            "Money.USD is Schema.Finite: NaN must be refused AS NaN"
-        );
-        assert_eq!(
-            MoneyUsd::new(f64::INFINITY),
-            Err(MoneyError::NotFinite(NonFinite::PositiveInfinity)),
-            "Money.USD is Schema.Finite: +inf must be refused AS positive-infinity"
-        );
-        assert_eq!(
-            MoneyUsd::new(f64::NEG_INFINITY),
-            Err(MoneyError::NotFinite(NonFinite::NegativeInfinity)),
-            "Money.USD is Schema.Finite: -inf must be refused AS negative-infinity"
-        );
-    }
-
-    #[test]
-    fn a_negative_amount_is_accepted_because_the_frozen_brand_has_no_sign_constraint() {
-        let credit = MoneyUsd::new(-1.5);
-        assert_eq!(
-            credit.map(MoneyUsd::amount),
-            Ok(-1.5),
-            "Schema.Finite is not Schema.NonNegative; refusing a negative cost would \
-             invent a value the oracle accepts and this vocabulary rejects"
-        );
-    }
-
-    #[test]
-    fn negative_zero_normalises_so_the_rust_value_matches_the_javascript_one() {
-        let normalised = MoneyUsd::new(-0.0);
-        let bits = normalised.map(|m| m.amount().to_bits());
-        assert_eq!(
-            bits,
-            Ok(0.0f64.to_bits()),
-            "in the oracle -0 === 0 and JSON.stringify(-0) is \"0\"; an un-normalised \
-             -0.0 would serialise differently from the value it claims to equal"
-        );
-    }
-
+    // The usage-compat acceptance corpus executes every Money.USD refusal,
+    // sign, sum and legacy-edge case; no row observes the static itself.
     #[test]
     fn the_zero_static_matches_the_frozen_zero() {
         assert_eq!(MoneyUsd::ZERO.amount().to_bits(), 0.0f64.to_bits());
         assert_eq!(MoneyUsd::new(0.0), Ok(MoneyUsd::ZERO));
-    }
-
-    #[test]
-    fn the_largest_observed_legacy_cost_survives_the_legacy_edge_unchanged() {
-        // 26.3144082 is the maximum `session.cost` in the reconstruction
-        // evidence clone (R4D-2G preflight, 305 sessions). A compatibility
-        // type that altered a real observed value would be the defect.
-        let observed = 26.3144082_f64;
-        assert_eq!(
-            MoneyUsd::from_legacy_column(observed).map(MoneyUsd::amount),
-            Ok(observed)
-        );
-    }
-
-    #[test]
-    fn the_legacy_edge_preserves_a_negative_amounts_sign() {
-        let credit = -1.5_f64;
-        assert_eq!(
-            MoneyUsd::from_legacy_column(credit).map(MoneyUsd::amount),
-            Ok(credit),
-            "the legacy edge must preserve the negative sign; taking an absolute value \
-             invents a debit where the frozen Money.USD brand admitted a credit"
-        );
-    }
-
-    #[test]
-    fn the_legacy_edge_refuses_every_non_finite_amount_and_says_which() {
-        assert_eq!(
-            MoneyUsd::from_legacy_column(f64::NAN),
-            Err(MoneyError::NotFinite(NonFinite::Nan)),
-            "the public legacy edge must itself refuse NaN AS NaN; a witness only at \
-             MoneyUsd::new would not prove this entry point"
-        );
-        assert_eq!(
-            MoneyUsd::from_legacy_column(f64::INFINITY),
-            Err(MoneyError::NotFinite(NonFinite::PositiveInfinity)),
-            "the public legacy edge must itself refuse +inf AS positive-infinity"
-        );
-        assert_eq!(
-            MoneyUsd::from_legacy_column(f64::NEG_INFINITY),
-            Err(MoneyError::NotFinite(NonFinite::NegativeInfinity)),
-            "the public legacy edge must itself refuse -inf AS negative-infinity"
-        );
-    }
-
-    #[test]
-    fn a_sum_that_leaves_the_finite_range_is_refused_rather_than_saturated() {
-        let big = match MoneyUsd::new(f64::MAX) {
-            Ok(value) => value,
-            Err(error) => panic!("f64::MAX is finite and must construct: {error}"),
-        };
-        assert_eq!(
-            big.checked_add(big),
-            Err(MoneyError::SumNotFinite(NonFinite::PositiveInfinity)),
-            "an overflowing total must refuse; f64::MAX saturated to +inf would be a \
-             wrong number wearing a valid type"
-        );
-    }
-
-    #[test]
-    fn a_finite_sum_is_returned() {
-        let a = match MoneyUsd::new(1.25) {
-            Ok(value) => value,
-            Err(error) => panic!("1.25 is finite: {error}"),
-        };
-        let b = match MoneyUsd::new(2.5) {
-            Ok(value) => value,
-            Err(error) => panic!("2.5 is finite: {error}"),
-        };
-        assert_eq!(a.checked_add(b).map(MoneyUsd::amount), Ok(3.75));
     }
 }

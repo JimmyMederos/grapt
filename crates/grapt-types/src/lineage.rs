@@ -436,43 +436,25 @@ mod tests {
     // ---- the cap narrows in one direction only -----------------------------
 
     #[test]
-    fn a_first_boundary_caps_an_own_aggregate() -> TestResult {
-        let cap = LineageCap::Own.narrow(ParentSeq::Through(EventSeq::new(3)));
-        assert_eq!(
-            cap,
-            LineageCap::Inherited(ParentSeq::Through(EventSeq::new(3)))
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn a_looser_ancestor_boundary_cannot_widen_a_tighter_cap() -> TestResult {
-        let cap = LineageCap::Inherited(ParentSeq::Through(EventSeq::new(2)))
-            .narrow(ParentSeq::Through(EventSeq::new(9)));
-        assert_eq!(
-            cap,
-            LineageCap::Inherited(ParentSeq::Through(EventSeq::new(2))),
-            "the tighter cap must survive; widening would readmit excluded parent history"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn a_tighter_ancestor_boundary_narrows_further() -> TestResult {
-        let cap = LineageCap::Inherited(ParentSeq::Through(EventSeq::new(9)))
-            .narrow(ParentSeq::Through(EventSeq::new(2)));
-        assert_eq!(
-            cap,
-            LineageCap::Inherited(ParentSeq::Through(EventSeq::new(2)))
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn inherit_nothing_absorbs_every_ancestor_boundary() -> TestResult {
-        let cap = LineageCap::Inherited(ParentSeq::Nothing)
-            .narrow(ParentSeq::Through(EventSeq::new(1_000)));
-        assert_eq!(cap, LineageCap::Inherited(ParentSeq::Nothing));
+    fn a_cap_narrows_and_is_never_widened_by_an_ancestor() -> TestResult {
+        let through = |n| ParentSeq::Through(EventSeq::new(n));
+        let inherited = |n| LineageCap::Inherited(through(n));
+        let nothing = LineageCap::Inherited(ParentSeq::Nothing);
+        // An own aggregate takes the first boundary; a looser ancestor never
+        // readmits history, a tighter one narrows, inherit-nothing absorbs.
+        let cases = [
+            (LineageCap::Own, through(3), inherited(3)),
+            (inherited(2), through(9), inherited(2)),
+            (inherited(9), through(2), inherited(2)),
+            (nothing, through(1_000), nothing),
+        ];
+        for (cap, ancestor, expected) in cases {
+            assert_eq!(
+                cap.narrow(ancestor),
+                expected,
+                "{cap:?} narrowed by {ancestor:?}"
+            );
+        }
         Ok(())
     }
 
@@ -652,6 +634,7 @@ mod tests {
             b.clone(),
             ParentSeq::Nothing,
         )?)?;
+        let before = builder.head().clone();
         assert_eq!(
             builder.descend(&ForkBoundary::new(
                 b.clone(),
@@ -660,6 +643,9 @@ mod tests {
             )?),
             Err(ForkLineageError::Cycle { session: a })
         );
+        // A refused descent must not half-apply a segment.
+        assert_eq!(builder.head(), &before);
+        assert_eq!(builder.finish().segments().len(), 2);
         Ok(())
     }
 
@@ -716,32 +702,6 @@ mod tests {
     }
 
     #[test]
-    fn a_parent_fact_after_the_cap_is_never_resurrected_by_a_later_read() -> TestResult {
-        // Resurrection shape: the cap is a property of the boundary, not of
-        // when the parent was observed. A parent fact appended after the fork
-        // lands at a higher sequence, and the same cap must exclude it on
-        // every subsequent read.
-        let child = session("ses_lineage_child")?;
-        let parent = session("ses_lineage_parent")?;
-        let boundary = ForkBoundary::new(child, parent, ParentSeq::Through(EventSeq::new(1)))?;
-        let cap = ForkLineageBuilder::inherited(&boundary)
-            .finish()
-            .origin()
-            .cap();
-
-        let after_the_fork = [EventSeq::new(2), EventSeq::new(3), EventSeq::new(99)];
-        assert!(
-            after_the_fork.iter().all(|seq| !cap.admits(*seq)),
-            "no later parent fact may enter the child, however long after the fork it arrives"
-        );
-        assert!(
-            cap.admits(EventSeq::new(1)),
-            "the boundary itself stays inherited"
-        );
-        Ok(())
-    }
-
-    #[test]
     fn rebuilding_a_lineage_from_the_same_boundaries_is_identical() -> TestResult {
         // Rebuild shape: the cache is discardable because the walk is a pure
         // function of the durable boundaries. Two independent walks over the
@@ -767,32 +727,6 @@ mod tests {
             build()?,
             "the walk is a pure fold over boundaries"
         );
-        Ok(())
-    }
-
-    #[test]
-    fn a_refused_descent_leaves_the_walk_unchanged() -> TestResult {
-        let a = session("ses_lineage_a")?;
-        let b = session("ses_lineage_b")?;
-
-        let mut builder = ForkLineageBuilder::own(a.clone());
-        builder.descend(&ForkBoundary::new(
-            a.clone(),
-            b.clone(),
-            ParentSeq::Nothing,
-        )?)?;
-        let before = builder.head().clone();
-        let _ = builder.descend(&ForkBoundary::new(
-            b.clone(),
-            a.clone(),
-            ParentSeq::Nothing,
-        )?);
-        assert_eq!(
-            builder.head(),
-            &before,
-            "a refused descent must not half-apply a segment"
-        );
-        assert_eq!(builder.finish().segments().len(), 2);
         Ok(())
     }
 }

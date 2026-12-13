@@ -69,7 +69,7 @@ class RatchetMonotonicTests(unittest.TestCase):
         twice = {'entries': {'crates/b/src/lib.rs': {'dead_code': 2}, 'crates/c/src/lib.rs': {'dead_code': 2}}}
         self.assertEqual([p for p in mono.check_entries_ratchet(path, base, twice, moved_from_a)],
                          [f'{path}: new owner crates/c/src/lib.rs added vs base'])
-        self.assertEqual(len(mono.STRUCTURAL_RATCHETS), 10)
+        self.assertEqual(len(mono.STRUCTURAL_RATCHETS), 11)
         for ledger in mono.STRUCTURAL_RATCHETS:
             self.assertTrue((mono.ROOT / ledger).is_file(), ledger)
 
@@ -105,7 +105,6 @@ class RatchetMonotonicTests(unittest.TestCase):
             for rel, doc in (
                 (mono.INCLUDE_RATCHET, {'carriers': {}}),
                 (mono.LEGACY_RATCHET, {'files': {}}),
-                (mono.CYCLES_RATCHET, {'cycles': {}, 'edges': {}}),
                 *((path, {'entries': {'a': {'k': 1000}}}) for path in mono.STRUCTURAL_RATCHETS),
             ):
                 p = root / rel
@@ -117,35 +116,11 @@ class RatchetMonotonicTests(unittest.TestCase):
             raised = {'denominator': 'shipped', 'entries': {'a': {'k': 1100}}}
             for path in mono.STRUCTURAL_RATCHETS:
                 (root / path).write_text(json.dumps(raised) + '\n', encoding='utf-8')
-            problems = mono.check(root, base, live_configs=set())
+            problems = mono.check(root, base)
             self.assertFalse(any(mono.TEST_WEIGHT_RATCHET in p for p in problems), problems)
             others = [path for path in mono.STRUCTURAL_RATCHETS if path != mono.TEST_WEIGHT_RATCHET]
             for path in others:
                 self.assertTrue(any(f'{path}: a k grew from 1000 to 1100' in p for p in problems), path)
-
-    def test_cycles_ratchet_refuses_new_cycle_or_new_edge_within_existing_scc(self):
-        base = {
-            'cycles': {'t': [['c::a', 'c::b', 'c::d']]},
-            'edges': {'t': [['c::a', 'c::b'], ['c::b', 'c::d'], ['c::d', 'c::a']]},
-        }
-        shrank = {
-            'cycles': {'t': [['c::a', 'c::b']]},
-            'edges': {'t': [['c::a', 'c::b']]},
-        }
-        self.assertEqual(mono.check_cycles_ratchet(base, shrank), [])
-
-        new_edge_in_scc = {
-            'cycles': {'t': [['c::a', 'c::b', 'c::d']]},
-            'edges': {'t': [['c::a', 'c::b'], ['c::b', 'c::d'], ['c::d', 'c::a'], ['c::a', 'c::d']]},
-        }
-        problems = mono.check_cycles_ratchet(base, new_edge_in_scc)
-        self.assertTrue(any('new cyclic edge c::a -> c::d' in p for p in problems))
-
-        new_target = {
-            'cycles': {'t': [['c::a', 'c::b', 'c::d']], 'u': [['u::x', 'u::y']]},
-            'edges': {'t': base['edges']['t'], 'u': [['u::x', 'u::y'], ['u::y', 'u::x']]},
-        }
-        self.assertTrue(any('new or larger cycle' in p for p in mono.check_cycles_ratchet(base, new_target)))
 
     def test_end_to_end_git_check_catches_candidate_ledger_inflation(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -156,7 +131,6 @@ class RatchetMonotonicTests(unittest.TestCase):
             for rel, doc in (
                 (mono.INCLUDE_RATCHET, {'carriers': {'crates/a/src/lib.rs': ['crates/a/src/p.rs']}}),
                 (mono.LEGACY_RATCHET, {'files': {'crates/a/src/lib.rs': {'clippy::too_many_lines': 1}}}),
-                (mono.CYCLES_RATCHET, {'cycles': {}, 'edges': {}}),
                 *((path, {'entries': {'crates/a/src/lib.rs': {'dead_code': 1}}})
                   for path in mono.STRUCTURAL_RATCHETS),
             ):
@@ -167,29 +141,29 @@ class RatchetMonotonicTests(unittest.TestCase):
             subprocess.run(['git', 'commit', '-q', '-m', 'base'], cwd=root, check=True)
             base = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip()
 
-            self.assertEqual(mono.check(root, base, live_configs=set()), [])
+            self.assertEqual(mono.check(root, base), [])
             # Inflate candidate legacy ratchet
             (root / mono.LEGACY_RATCHET).write_text(
                 json.dumps({'files': {'crates/a/src/lib.rs': {'clippy::too_many_arguments': 1}}}) + '\n',
                 encoding='utf-8',
             )
-            problems = mono.check(root, base, live_configs=set())
+            problems = mono.check(root, base)
             self.assertTrue(any('new lint clippy::too_many_arguments' in p for p in problems))
             # Inflate a structural ledger in the candidate
             (root / mono.STRUCTURAL_RATCHETS[0]).write_text(
                 json.dumps({'entries': {'crates/a/src/lib.rs': {'dead_code': 2}}}) + '\n',
                 encoding='utf-8',
             )
-            problems = mono.check(root, base, live_configs=set())
+            problems = mono.check(root, base)
             self.assertTrue(any('dead_code grew from 1 to 2' in p for p in problems))
             # A new ledger on head is checked, and an invalid one is refused.
             extra = root / mono.STRUCTURAL_DIR / 'extra-ratchet.json'
             extra.write_text('{not json', encoding='utf-8')
-            problems = mono.check(root, base, live_configs=set())
+            problems = mono.check(root, base)
             self.assertTrue(any('extra-ratchet.json: unreadable' in p for p in problems))
 
             # Unknown/invalid base commit must fail closed (never silently pass).
-            bad_base = mono.check(root, '0000000000000000000000000000000000000000', live_configs=set())
+            bad_base = mono.check(root, '0000000000000000000000000000000000000000')
             self.assertTrue(any('unknown or invalid base commit' in p for p in bad_base))
 
     def test_moved_owner_inherits_debt_only_for_byte_identical_files(self):
@@ -210,7 +184,6 @@ class RatchetMonotonicTests(unittest.TestCase):
                 for rel, doc in (
                     (mono.INCLUDE_RATCHET, {'carriers': {}}),
                     (mono.LEGACY_RATCHET, {'files': {}}),
-                    (mono.CYCLES_RATCHET, {'cycles': {}, 'edges': {}}),
                     *((path, {'entries': {owner: {'dead_code': 1} for owner in owners}})
                       for path in mono.STRUCTURAL_RATCHETS),
                 ):
@@ -219,7 +192,7 @@ class RatchetMonotonicTests(unittest.TestCase):
             def new_owners(owners):
                 ledgers(owners)
                 return sorted({p.split('new owner ')[1].split(' added')[0]
-                               for p in mono.check(root, base, live_configs=set()) if 'new owner' in p})
+                               for p in mono.check(root, base) if 'new owner' in p})
 
             write(source, item)
             write(cr_source, item + '// cr\n')
@@ -277,7 +250,6 @@ class RatchetMonotonicTests(unittest.TestCase):
                 for rel, doc in (
                     (mono.INCLUDE_RATCHET, {'carriers': {}}),
                     (mono.LEGACY_RATCHET, {'files': {}}),
-                    (mono.CYCLES_RATCHET, {'cycles': {}, 'edges': {}}),
                     *((path, {'entries': {o: {'dead_code': 1} for o in owners}})
                       for path in mono.STRUCTURAL_RATCHETS),
                 ):
@@ -286,7 +258,7 @@ class RatchetMonotonicTests(unittest.TestCase):
             def new_owners(owners):
                 ledgers(owners)
                 return sorted({p.split('new owner ')[1].split(' added')[0]
-                               for p in mono.check(root, base, live_configs=set()) if 'new owner' in p})
+                               for p in mono.check(root, base) if 'new owner' in p})
 
             write(source, '#[allow(dead_code)]\nfn kept() {}\n')
             ledgers([source])
@@ -323,7 +295,6 @@ class RatchetMonotonicTests(unittest.TestCase):
                 for rel, doc in (
                     (mono.INCLUDE_RATCHET, {'carriers': {}}),
                     (mono.LEGACY_RATCHET, {'files': {}}),
-                    (mono.CYCLES_RATCHET, {'cycles': {}, 'edges': {}}),
                     *((path, {'entries': {o: {'debt': 1} for o in owners_by_ledger.get(path, [])}})
                       for path in mono.STRUCTURAL_RATCHETS),
                 ):
@@ -331,7 +302,7 @@ class RatchetMonotonicTests(unittest.TestCase):
 
             def new_owners(owners_by_ledger):
                 ledgers(owners_by_ledger)
-                return sorted(p for p in mono.check(root, base, live_configs=set()) if 'new owner' in p)
+                return sorted(p for p in mono.check(root, base) if 'new owner' in p)
 
             write(source, item)
             ledgers({reachability: [source], test_double: [source]})
@@ -348,74 +319,6 @@ class RatchetMonotonicTests(unittest.TestCase):
             (root / dest_b).unlink()
             self.assertEqual(new_owners({reachability: [dest_a], test_double: [dest_a]}), [])
 
-    def test_cycles_ratchet_locks_deep_prefixes_and_live_workspace_configs(self):
-        base = {
-            'deep': ['grapt_product::dogfood'],
-            'configs': [
-                'grapt-api',
-                'grapt-product',
-                'grapt-product[all-features]',
-                'grapt-product[feature:legacy-ui]',
-            ],
-            'cycles': {'grapt-api': [['a::x', 'a::y']], 'grapt-product': [['c::a', 'c::b']]},
-            'edges': {
-                'grapt-api': [['a::x', 'a::y'], ['a::y', 'a::x']],
-                'grapt-product': [['c::a', 'c::b'], ['c::b', 'c::a']],
-            },
-        }
-        live = {
-            'grapt-api',
-            'grapt-product',
-            'grapt-product[all-features]',
-            'grapt-product[feature:legacy-ui]',
-        }
-        broadened_deep = dict(base, deep=['grapt_product'])
-        self.assertTrue(any('deep prefixes' in p for p in mono.check_cycles_ratchet(base, broadened_deep, live)))
-
-        dropped_config = dict(base, configs=['grapt-api', 'grapt-product', 'grapt-product[feature:legacy-ui]'])
-        self.assertTrue(any('checked config grapt-product[all-features] was dropped' in p
-                            for p in mono.check_cycles_ratchet(base, dropped_config, live)))
-
-        # Deleting ALL entries for a still-live target (grapt-api) must fail closed.
-        deleted_live_target = {
-            'deep': ['grapt_product::dogfood'],
-            'configs': ['grapt-product', 'grapt-product[all-features]', 'grapt-product[feature:legacy-ui]'],
-            'cycles': {'grapt-product': [['c::a', 'c::b']]},
-            'edges': {'grapt-product': [['c::a', 'c::b'], ['c::b', 'c::a']]},
-        }
-        self.assertTrue(any('checked config grapt-api was dropped' in p
-                            for p in mono.check_cycles_ratchet(base, deleted_live_target, live)))
-
-        # Deleting entries for a genuinely removed workspace target is allowed.
-        self.assertEqual(
-            mono.check_cycles_ratchet(
-                base,
-                deleted_live_target,
-                {'grapt-product', 'grapt-product[all-features]', 'grapt-product[feature:legacy-ui]'},
-            ),
-            [],
-        )
-
-        # Deleting a removed Cargo feature's config while the library target still exists is allowed.
-        deleted_feature = dict(base, configs=['grapt-api', 'grapt-product', 'grapt-product[all-features]'])
-        live_without_feature = {'grapt-api', 'grapt-product', 'grapt-product[all-features]'}
-        self.assertEqual(mono.check_cycles_ratchet(base, deleted_feature, live_without_feature), [])
-        # Dropping that feature config while it is still live must still fail closed.
-        self.assertTrue(any('checked config grapt-product[feature:legacy-ui] was dropped' in p
-                            for p in mono.check_cycles_ratchet(base, deleted_feature, live)))
-
-    def test_cycles_ratchet_wires_new_feature_baseline_inheritance(self):
-        c2, e2 = [['c::a', 'c::b']], [['c::a', 'c::b'], ['c::b', 'c::a']]
-        base = {'configs': ['p'], 'cycles': {'p': c2}, 'edges': {'p': e2}}
-        head = {'configs': ['p', 'p[feature:frozen]'],
-                'cycles': {'p': c2, 'p[feature:frozen]': c2},
-                'edges': {'p': e2, 'p[feature:frozen]': e2}}
-        self.assertEqual(mono.check_cycles_ratchet(base, head, {'p', 'p[feature:frozen]'}), [])
-        self.assertTrue(mono.check_cycles_ratchet(base, head, {'p'}))
-        grown = {**head, 'edges': {'p': e2, 'p[feature:frozen]': e2 + [['c::a', 'c::c']]}}
-        problems = mono.check_cycles_ratchet(base, grown, {'p', 'p[feature:frozen]'})
-        self.assertTrue(any('new cyclic edge c::a -> c::c' in p for p in problems))
-
     def test_git_show_json_fails_closed_on_git_errors(self):
         from unittest.mock import patch
 
@@ -425,7 +328,7 @@ class RatchetMonotonicTests(unittest.TestCase):
             stderr = 'fatal: unable to read tree'
 
         with patch.object(mono.subprocess, 'run', return_value=Failed()):
-            doc, err = mono.git_show_json(Path('.'), 'HEAD', mono.CYCLES_RATCHET)
+            doc, err = mono.git_show_json(Path('.'), 'HEAD', mono.INCLUDE_RATCHET)
         self.assertIsNone(doc)
         self.assertIsNotNone(err)
         self.assertIn('failed to inspect base commit', err)
