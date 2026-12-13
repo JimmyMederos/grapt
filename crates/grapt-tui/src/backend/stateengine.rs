@@ -372,30 +372,13 @@ impl Drop for StateEngineBridge {
     }
 }
 
-/// Production locate: ensure the shared host is up and run its `se`.
+/// Production locate: this installation's `se`, for queries to a host that
+/// `grapt code` started once its profile was trusted. The interface itself
+/// never starts one: a profile it opens may not be trusted.
 fn shared_host(runtime: &tokio::runtime::Runtime) -> Option<PathBuf> {
-    usable(runtime.block_on(grapt_cli::stateengine_runtime::ensure_running()))
-}
-
-/// The `se` worth querying after a start. A start that outlived its allowance
-/// may still bring the host up, so its command stays in use; later reads
-/// succeed once the host is ready.
-fn usable(status: grapt_cli::stateengine_runtime::StateEngineRuntimeStatus) -> Option<PathBuf> {
-    use grapt_cli::stateengine_runtime::{StateEngineRuntimeStatus, Unavailable};
-    match status {
-        StateEngineRuntimeStatus::Ready(ready) => Some(ready.binary.path),
-        StateEngineRuntimeStatus::Unavailable(Unavailable::TimedOut { binary }) => {
-            Some(binary.path)
-        }
-        StateEngineRuntimeStatus::Unavailable(
-            Unavailable::NotInstalled
-            | Unavailable::BundledUnresolved(_)
-            | Unavailable::Spawn { .. }
-            | Unavailable::Failed { .. }
-            | Unavailable::Unrecognized { .. },
-        )
-        | StateEngineRuntimeStatus::Disabled(_) => None,
-    }
+    runtime
+        .block_on(grapt_cli::stateengine_runtime::located_binary())
+        .map(|binary| binary.path)
 }
 
 /// One round of work the worker took from the bridge.

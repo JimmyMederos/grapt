@@ -196,11 +196,12 @@ async fn prepare(
         }
     };
     if let Some(binary) = start.redirect {
-        let status =
-            tokio::process::Command::from(grapt_service::launcher_environment::command(binary))
-                .args(raw)
-                .status()
-                .await;
+        // The active build is this same command run by the same caller: a
+        // seat keeps its identity, and every service it starts scrubs its own.
+        let status = tokio::process::Command::new(binary)
+            .args(raw)
+            .status()
+            .await;
         return Err(match status {
             Ok(status) => status.code().unwrap_or(2),
             Err(error) => {
@@ -234,10 +235,7 @@ pub fn server_redirect(raw: &[OsString]) -> Option<i32> {
                 return Some(2);
             }
         };
-        let redirected = runtime.block_on(crate::installation::windows_redirect(
-            raw,
-            crate::installation::RedirectEnvironment::Inherited,
-        ));
+        let redirected = runtime.block_on(crate::installation::windows_redirect(raw));
         match redirected {
             Ok(code) => code,
             Err(error) => {
@@ -281,12 +279,7 @@ async fn redirect_installed(raw: &[OsString]) -> Option<i32> {
     {
         return Some(crate::installation::user_path_worker());
     }
-    match crate::installation::windows_redirect(
-        raw,
-        crate::installation::RedirectEnvironment::Scrubbed,
-    )
-    .await
-    {
+    match crate::installation::windows_redirect(raw).await {
         Ok(Some(code)) => Some(code),
         Ok(None) => None,
         Err(error) => {
@@ -298,12 +291,11 @@ async fn redirect_installed(raw: &[OsString]) -> Option<i32> {
 
 /// The interface's own arguments, for a launcher holding a profile and
 /// Session. The interface reports its own usage and refusals.
+/// It starts nothing: only `grapt code`, once the profile is trusted, starts
+/// StateEngine, and this interface uses a host already running.
 async fn interface(arguments: &[String], host: &Host) -> u8 {
     let arguments = arguments.iter().map(std::ffi::OsString::from).collect();
-    let autostart = crate::stateengine_runtime::Autostart::begin();
-    let result = crate::client::terminal::interface(arguments, host).await;
-    autostart.finish().await;
-    match result {
+    match crate::client::terminal::interface(arguments, host).await {
         Ok(code) => code,
         Err(error) => {
             eprintln!("grapt: {error}");
@@ -330,11 +322,13 @@ async fn terminal(arguments: &[String], host: &Host) -> u8 {
     };
     let user_profile = crate::command::terminal::user_profile(|name| std::env::var_os(name));
     let result = match TerminalCommand::parse(arguments, current, user_profile) {
+        // StateEngine starts only once the profile is trusted; see `run`.
         Ok(command) => {
-            let autostart = crate::stateengine_runtime::Autostart::begin();
-            let result = crate::client::terminal::run(command, host).await;
-            autostart.finish().await;
-            result
+            crate::client::terminal::run(command, host, || {
+                let autostart = crate::stateengine_runtime::Autostart::begin();
+                async move { autostart.finish().await }
+            })
+            .await
         }
         Err(error) => Err(crate::CommandFailure::caused_by(
             crate::ExitClass::Usage,

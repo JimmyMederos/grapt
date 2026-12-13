@@ -32,10 +32,10 @@ fn calls(directory: &Path) -> Result<Vec<String>> {
     }
 }
 
-fn path_binary(path: PathBuf) -> ResolvedBinary {
+fn sibling_binary(path: PathBuf) -> ResolvedBinary {
     ResolvedBinary {
         path,
-        source: BinarySource::Path,
+        source: BinarySource::Sibling,
     }
 }
 
@@ -67,17 +67,16 @@ async fn run_up(binary: &ResolvedBinary, allowance: Duration) -> StateEngineRunt
 }
 
 #[cfg(unix)]
-fn launch(current_exe: &Path, search: Option<&Path>) -> Launch {
+fn launch(current_exe: &Path) -> Launch {
     Launch {
         disabled: None,
         current_exe: Some(current_exe.to_path_buf()),
-        search: search.map(|path| path.as_os_str().to_owned()),
         allowance: Duration::from_secs(10),
     }
 }
 
-fn located(current_exe: &Path, search: Option<&Path>) -> Result<Option<(PathBuf, BinarySource)>> {
-    Ok(resolve(current_exe, search.map(Path::as_os_str))
+fn located(current_exe: &Path) -> Result<Option<(PathBuf, BinarySource)>> {
+    Ok(resolve(current_exe)
         .map_err(|reason| reason.to_string())?
         .map(|resolved| (resolved.binary.path, resolved.binary.source)))
 }
@@ -107,7 +106,7 @@ fn policy_disables_debug_builds_unless_opted_in_and_the_variable_always_wins() {
 
 #[cfg(unix)]
 #[test]
-fn discovery_prefers_a_regular_sibling_then_path_and_refuses_linked_siblings() -> Result {
+fn discovery_runs_only_a_regular_sibling_and_never_a_path_se() -> Result {
     let root = ScratchDir::new("se-discovery")?;
     let install = root.join("install");
     let path = root.join("path");
@@ -117,58 +116,30 @@ fn discovery_prefers_a_regular_sibling_then_path_and_refuses_linked_siblings() -
     std::fs::write(&grapt, b"grapt")?;
     let on_path = fake(&path, "exit 0")?;
 
-    assert_eq!(located(&grapt, None)?, None, "nothing is installed");
-    assert_eq!(
-        located(&grapt, Some(&path))?,
-        Some((on_path.clone(), BinarySource::Path))
-    );
+    // Whatever `se` a PATH entry names is never this installation's.
+    assert_eq!(located(&grapt)?, None, "nothing is installed");
 
-    // A symlinked sibling is not trusted; PATH still serves.
+    // A symlinked sibling is not trusted.
     std::os::unix::fs::symlink(&on_path, install.join("se"))?;
-    assert_eq!(
-        located(&grapt, Some(&path))?,
-        Some((on_path.clone(), BinarySource::Path))
-    );
+    assert_eq!(located(&grapt)?, None);
     std::fs::remove_file(install.join("se"))?;
 
     // A hard-link alias is not a single-link regular file either.
     std::fs::hard_link(&on_path, install.join("se"))?;
-    assert_eq!(
-        located(&grapt, Some(&path))?,
-        Some((on_path.clone(), BinarySource::Path))
-    );
+    assert_eq!(located(&grapt)?, None);
     std::fs::remove_file(install.join("se"))?;
 
     // Nor is a sibling that cannot execute.
     std::fs::write(install.join("se"), b"not runnable")?;
     std::fs::set_permissions(install.join("se"), std::fs::Permissions::from_mode(0o600))?;
-    assert_eq!(
-        located(&grapt, Some(&path))?,
-        Some((on_path.clone(), BinarySource::Path))
-    );
+    assert_eq!(located(&grapt)?, None);
 
-    // A regular, singly linked, executable sibling wins over PATH.
+    // A regular, singly linked, executable sibling is used.
     std::fs::set_permissions(install.join("se"), std::fs::Permissions::from_mode(0o700))?;
     assert_eq!(
-        located(&grapt, Some(&path))?,
+        located(&grapt)?,
         Some((install.join("se"), BinarySource::Sibling))
     );
-    Ok(())
-}
-
-#[cfg(unix)]
-#[test]
-fn path_search_skips_relative_and_non_executable_entries() -> Result {
-    let root = ScratchDir::new("se-path")?;
-    let blocked = root.join("blocked");
-    let usable = root.join("usable");
-    std::fs::create_dir(&blocked)?;
-    std::fs::create_dir(&usable)?;
-    std::fs::write(blocked.join("se"), b"no")?;
-    std::fs::set_permissions(blocked.join("se"), std::fs::Permissions::from_mode(0o600))?;
-    let expected = fake(&usable, "exit 0")?;
-    let search = std::env::join_paths([Path::new("relative"), &blocked, &usable])?;
-    assert_eq!(on_path(&search), Some(expected));
     Ok(())
 }
 
@@ -178,11 +149,11 @@ async fn a_running_report_is_ready_and_runs_up_json_with_closed_stdin() -> Resul
     let root = ScratchDir::new("se-ready")?;
     // `cat` would block forever on an inherited terminal; null stdin ends it.
     let se = fake(&root, &format!("cat >/dev/null\nprintf '%s' '{RUNNING}'"))?;
-    let status = run_up(&path_binary(se.clone()), Duration::from_secs(10)).await;
+    let status = run_up(&sibling_binary(se.clone()), Duration::from_secs(10)).await;
     assert_eq!(
         status,
         StateEngineRuntimeStatus::Ready(ReadyRuntime {
-            binary: path_binary(se),
+            binary: sibling_binary(se),
             pid: 4242,
             generation: 7,
             endpoint: "fixture-endpoint".to_owned(),
@@ -235,7 +206,7 @@ async fn failures_are_unavailable_with_a_helpful_notice() -> Result {
         let directory = root.join(name);
         std::fs::create_dir(&directory)?;
         let status = run_up(
-            &path_binary(fake(&directory, body)?),
+            &sibling_binary(fake(&directory, body)?),
             Duration::from_secs(10),
         )
         .await;
@@ -252,19 +223,19 @@ async fn failures_are_unavailable_with_a_helpful_notice() -> Result {
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
-async fn a_slow_start_times_out_without_being_killed() -> Result {
+async fn a_slow_start_is_killed_and_reaped_at_its_allowance() -> Result {
     let root = ScratchDir::new("se-slow")?;
     let finished = root.join("finished");
-    // Print the JSON report before touching the marker so a dropped pipe
-    // (SIGPIPE/EPIPE) on timeout would kill the script before the marker lands.
+    // Touch the marker before writing: a dropped pipe must not be what stops
+    // an abandoned `se up`, only the kill.
     let se = fake(
         &root,
         &format!(
-            "sleep 1\nprintf '%s' '{RUNNING}'\ntouch '{}'",
+            "sleep 1\ntouch '{}'\nprintf '%s' '{RUNNING}'",
             finished.display()
         ),
     )?;
-    let status = run_up(&path_binary(se), Duration::from_millis(100)).await;
+    let status = run_up(&sibling_binary(se), Duration::from_millis(100)).await;
     assert!(
         matches!(
             status,
@@ -272,14 +243,10 @@ async fn a_slow_start_times_out_without_being_killed() -> Result {
         ),
         "{status:?}"
     );
-    // The abandoned `se up` keeps running so a host mid-start is not stranded.
-    for _ in 0..100 {
-        if finished.exists() {
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    Err("the timed-out se up was stopped instead of left to finish".into())
+    // Nothing keeps running on this process's behalf.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(!finished.exists(), "the timed-out se up kept running");
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -287,7 +254,7 @@ async fn a_slow_start_times_out_without_being_killed() -> Result {
 async fn oversized_output_is_bounded_and_refused() -> Result {
     let root = ScratchDir::new("se-flood")?;
     let se = fake(&root, "head -c 1048576 /dev/zero | tr '\\0' 'x'")?;
-    let status = run_up(&path_binary(se), Duration::from_secs(10)).await;
+    let status = run_up(&sibling_binary(se), Duration::from_secs(10)).await;
     assert!(
         matches!(&status, StateEngineRuntimeStatus::Unavailable(Unavailable::Unrecognized { detail, .. })
             if detail.contains("bound")),
@@ -309,7 +276,7 @@ async fn concurrent_callers_converge_on_one_se_up() -> Result {
     let mut callers = Vec::new();
     for _ in 0..8 {
         let cell = std::sync::Arc::clone(&cell);
-        let launch = launch(&grapt, None);
+        let launch = launch(&grapt);
         callers.push(tokio::spawn(async move { converge(&cell, launch).await }));
     }
     for caller in callers {
@@ -334,7 +301,7 @@ async fn disabled_and_absent_never_spawn_and_stay_silent() -> Result {
     for disabled in [DisabledBy::Variable, DisabledBy::DevelopmentBuild] {
         let status = start_host(Launch {
             disabled: Some(disabled),
-            ..launch(&grapt, None)
+            ..launch(&grapt)
         })
         .await;
         assert_eq!(status, StateEngineRuntimeStatus::Disabled(disabled));
@@ -346,7 +313,7 @@ async fn disabled_and_absent_never_spawn_and_stay_silent() -> Result {
     std::fs::create_dir(&empty)?;
     let lonely = empty.join("grapt");
     std::fs::write(&lonely, b"grapt")?;
-    let status = start_host(launch(&lonely, Some(&empty))).await;
+    let status = start_host(launch(&lonely)).await;
     assert_eq!(
         status,
         StateEngineRuntimeStatus::Unavailable(Unavailable::NotInstalled)
@@ -381,11 +348,11 @@ async fn a_detached_descendant_holding_stdio_does_not_time_out_a_ready_start() -
         &root,
         &format!("printf '%s' '{RUNNING}'\n(sleep 3) &\nexit 0"),
     )?;
-    let status = run_up(&path_binary(se.clone()), Duration::from_millis(1500)).await;
+    let status = run_up(&sibling_binary(se.clone()), Duration::from_millis(1500)).await;
     assert_eq!(
         status,
         StateEngineRuntimeStatus::Ready(ReadyRuntime {
-            binary: path_binary(se),
+            binary: sibling_binary(se),
             pid: 4242,
             generation: 7,
             endpoint: "fixture-endpoint".to_owned(),
@@ -408,20 +375,17 @@ fn cross_platform_sibling_accepts_single_link_and_refuses_hardlink() -> Result {
     #[cfg(unix)]
     std::fs::set_permissions(&se, std::fs::Permissions::from_mode(0o700))?;
 
-    assert_eq!(
-        located(&grapt, None)?,
-        Some((se.clone(), BinarySource::Sibling))
-    );
+    assert_eq!(located(&grapt)?, Some((se.clone(), BinarySource::Sibling)));
 
     // Hard-linking increases link count to 2 -> refused on both Unix and Windows.
     std::fs::hard_link(&se, alias_dir.join(command_name()))?;
-    assert_eq!(located(&grapt, None)?, None);
+    assert_eq!(located(&grapt)?, None);
     Ok(())
 }
 
 #[test]
 fn ready_parser_validates_schema_fields_and_truncation() {
-    let bin = path_binary(PathBuf::from("/workspace/se"));
+    let bin = sibling_binary(PathBuf::from("/workspace/se"));
     assert!(matches!(
         ready(bin.clone(), RUNNING.as_bytes(), false),
         StateEngineRuntimeStatus::Ready(ReadyRuntime {
@@ -553,5 +517,64 @@ async fn message_text_goes_on_stdin_exactly_and_oversized_text_never_spawns() ->
     .await;
     assert_eq!(refused, Err(QueryError::InputTooLarge));
     assert_eq!(calls(&root)?.len(), 1, "oversized text never reached se");
+    Ok(())
+}
+
+/// Names the directory a re-executed child probes `se` in.
+#[cfg(unix)]
+const SEAT_PROBE: &str = "GRAPT_TEST_SE_SEAT_PROBE";
+#[cfg(unix)]
+const FIXTURE_SEAT: &str = "ag_fixture_seat";
+
+/// The child half of `a_seat_never_reaches_se_as_the_owner`: inert unless
+/// that test started this process with a seat identity.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn seat_probe_child() -> Result {
+    let Some(directory) = std::env::var_os(SEAT_PROBE).map(PathBuf::from) else {
+        return Ok(());
+    };
+    let se = fake(
+        &directory,
+        "printf '%s\\n' \"${STATEENGINE_AGENT_ID:-owner}\" >> \"$(dirname \"$0\")/identities\"; cat >/dev/null; echo '{}'",
+    )?;
+    run_query(&se, &["stop", "seat", "--json"], Duration::from_secs(10)).await?;
+    query_with_stdin(
+        &se,
+        &["msg", "send", "-"],
+        b"from a seat",
+        Duration::from_secs(10),
+    )
+    .await?;
+    Ok(())
+}
+
+/// A process running in an agent seat stops seats and sends mail as that
+/// seat; its identity is never stripped to make StateEngine see the owner.
+#[cfg(unix)]
+#[test]
+fn a_seat_never_reaches_se_as_the_owner() -> Result {
+    let root = ScratchDir::new("se-seat-identity")?;
+    let output = std::process::Command::new(std::env::current_exe()?)
+        .args([
+            "--exact",
+            "stateengine_runtime::tests::seat_probe_child",
+            "--nocapture",
+        ])
+        .env(SEAT_PROBE, root.as_os_str())
+        .env("STATEENGINE_AGENT_ID", FIXTURE_SEAT)
+        .output()?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let identities = std::fs::read_to_string(root.join("identities"))?;
+    assert_eq!(
+        identities.lines().collect::<Vec<_>>(),
+        [FIXTURE_SEAT, FIXTURE_SEAT],
+        "a mutating se command ran as the owner"
+    );
+    assert_eq!(calls(&root)?, ["stop seat --json", "msg send -"]);
     Ok(())
 }

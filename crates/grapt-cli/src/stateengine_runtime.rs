@@ -21,6 +21,8 @@ pub const DISABLE_VARIABLE: &str = "GRAPT_DISABLE_STATEENGINE_AUTOSTART";
 pub const ENABLE_VARIABLE: &str = "GRAPT_STATEENGINE_AUTOSTART";
 
 const START_ALLOWANCE: Duration = Duration::from_secs(5);
+/// How long a timed-out `se up` has to die once it is killed.
+const REAP_ALLOWANCE: Duration = Duration::from_secs(2);
 /// How long to wait for stdout/stderr EOF after `se up` has already exited,
 /// in case a detached daemon inherited the pipes.
 const PIPE_GRACE: Duration = Duration::from_millis(200);
@@ -63,8 +65,6 @@ pub enum BinarySource {
     Bundled,
     /// A regular, singly linked `se` beside this binary.
     Sibling,
-    /// The first `se` on `PATH`.
-    Path,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,7 +78,8 @@ pub enum DisabledBy {
 /// Why no host is running for this interface.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Unavailable {
-    /// No bundled, sibling, or `PATH` StateEngine command exists.
+    /// Neither a bundled nor a sibling StateEngine command exists. A `se`
+    /// elsewhere on `PATH` is never run on its own.
     NotInstalled,
     /// This installation declares a StateEngine payload it cannot resolve.
     BundledUnresolved(String),
@@ -87,8 +88,8 @@ pub enum Unavailable {
         binary: ResolvedBinary,
         kind: std::io::ErrorKind,
     },
-    /// The command did not finish within the allowance. It keeps running and
-    /// may still bring the host up.
+    /// The command did not finish within the allowance and was stopped. A
+    /// host it had already handed off may still come up.
     TimedOut { binary: ResolvedBinary },
     /// The command exited unsuccessfully.
     Failed {
@@ -141,7 +142,7 @@ impl fmt::Display for Unavailable {
         match self {
             Self::NotInstalled => write!(
                 f,
-                "StateEngine is not installed; install `se` beside grapt or on PATH"
+                "StateEngine is not installed with this grapt; reinstall grapt to restore its bundled `se`, or place a regular executable `se` in the same directory as the grapt binary (a `se` on PATH is never run)"
             ),
             Self::BundledUnresolved(error) => write!(
                 f,
@@ -181,7 +182,6 @@ impl fmt::Display for ResolvedBinary {
         let source = match self.source {
             BinarySource::Bundled => "bundled",
             BinarySource::Sibling => "beside grapt",
-            BinarySource::Path => "PATH",
         };
         write!(f, "{} ({source})", self.path.display())
     }
@@ -234,30 +234,6 @@ fn sibling(current_exe: &Path) -> Option<PathBuf> {
     }
 }
 
-/// The first executable `se` on `search`, which may be a link: a standalone
-/// install is the user's own choice.
-fn on_path(search: &OsStr) -> Option<PathBuf> {
-    std::env::split_paths(search)
-        .filter(|directory| directory.is_absolute())
-        .map(|directory| directory.join(command_name()))
-        .find(|candidate| executable(candidate))
-}
-
-fn executable(path: &Path) -> bool {
-    let Ok(metadata) = std::fs::metadata(path) else {
-        return false;
-    };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        metadata.is_file()
-    }
-}
-
 /// A resolved command, holding the installation's shared guard (if any) so
 /// prune cannot retire a bundled payload while it runs.
 pub(crate) struct Resolved {
@@ -266,11 +242,9 @@ pub(crate) struct Resolved {
     _guard: Option<grapt_service::installation::PrefixGuard>,
 }
 
-/// Bundled payload, then a sibling, then `PATH`.
-pub(crate) fn resolve(
-    current_exe: &Path,
-    search: Option<&OsStr>,
-) -> Result<Option<Resolved>, Unavailable> {
+/// Bundled payload, then a sibling. Opening the interface never runs whatever
+/// `se` a `PATH` entry happens to name: only this installation's own.
+pub(crate) fn resolve(current_exe: &Path) -> Result<Option<Resolved>, Unavailable> {
     #[cfg(any(target_os = "linux", windows))]
     match crate::installation::installed_stateengine(current_exe) {
         Ok(Some((path, guard))) => {
@@ -285,15 +259,11 @@ pub(crate) fn resolve(
         Ok(None) => {}
         Err(error) => return Err(Unavailable::BundledUnresolved(error.to_string())),
     }
-    let found = sibling(current_exe)
-        .map(|path| (path, BinarySource::Sibling))
-        .or_else(|| {
-            search
-                .and_then(on_path)
-                .map(|path| (path, BinarySource::Path))
-        });
-    Ok(found.map(|(path, source)| Resolved {
-        binary: ResolvedBinary { path, source },
+    Ok(sibling(current_exe).map(|path| Resolved {
+        binary: ResolvedBinary {
+            path,
+            source: BinarySource::Sibling,
+        },
         #[cfg(any(target_os = "linux", windows))]
         _guard: None,
     }))
@@ -349,7 +319,14 @@ fn take_capture(capture: &SharedCapture) -> (Vec<u8>, bool) {
 }
 
 /// Run `<se> up --json` once, bounded in time and output. Holds `resolved`
-/// (including any bundled `PrefixGuard`) until `se up` exits.
+/// (including any bundled `PrefixGuard`) until `se up` has exited and been
+/// reaped; one that outlives its allowance is killed, never left running.
+///
+/// `se up` only brings the shared host up; it acts for no seat. Every process
+/// on the machine converges on that one host, so it must never start under
+/// the identity of whichever seat happened to open an interface first: the
+/// launching seat's `STATEENGINE_*` variables are scrubbed here, unlike the
+/// seat's own queries, which keep them.
 async fn up(resolved: Resolved, allowance: Duration) -> StateEngineRuntimeStatus {
     let binary = resolved.binary.clone();
     let mut child = match tokio::process::Command::from(
@@ -359,6 +336,7 @@ async fn up(resolved: Resolved, allowance: Duration) -> StateEngineRuntimeStatus
     .stdin(Stdio::null())
     .stdout(Stdio::piped())
     .stderr(Stdio::piped())
+    .kill_on_drop(true)
     .spawn()
     {
         Ok(child) => child,
@@ -372,23 +350,15 @@ async fn up(resolved: Resolved, allowance: Duration) -> StateEngineRuntimeStatus
     let (stdout_buf, mut stdout_task) = spawn_drain(child.stdout.take(), STDOUT_BYTES);
     let (stderr_buf, mut stderr_task) = spawn_drain(child.stderr.take(), STDERR_BYTES);
     let Ok(status) = tokio::time::timeout(allowance, child.wait()).await else {
-        // `se up` hands the host off and exits; stopping it mid-start could
-        // strand the lock it holds. Keep draining its pipes and holding any
-        // bundled PrefixGuard until it exits so a late write never hits EPIPE
-        // and prune cannot retire the payload under a live process.
-        tokio::spawn(async move {
-            let _ = child.wait().await;
-            if tokio::time::timeout(PIPE_GRACE, async {
-                let _ = tokio::join!(&mut stdout_task, &mut stderr_task);
-            })
-            .await
-            .is_err()
-            {
-                stdout_task.abort();
-                stderr_task.abort();
-            }
-            drop(resolved);
-        });
+        // Nothing is left running on this process's behalf: kill and reap
+        // `se up`, then release the bundled PrefixGuard it held. A host it had
+        // already handed off keeps StateEngine's own runtime lock.
+        let _ = child.start_kill();
+        let _ = tokio::time::timeout(REAP_ALLOWANCE, child.wait()).await;
+        stdout_task.abort();
+        stderr_task.abort();
+        drop(child);
+        drop(resolved);
         return StateEngineRuntimeStatus::Unavailable(Unavailable::TimedOut { binary });
     };
     // Give readers a brief grace window to reach EOF; if a detached daemon
@@ -467,7 +437,6 @@ fn ready(binary: ResolvedBinary, stdout: &[u8], truncated: bool) -> StateEngineR
 struct Launch {
     disabled: Option<DisabledBy>,
     current_exe: Option<PathBuf>,
-    search: Option<OsString>,
     allowance: Duration,
 }
 
@@ -476,7 +445,6 @@ impl Launch {
         Self {
             disabled: policy(|name| std::env::var_os(name), cfg!(debug_assertions)),
             current_exe: std::env::current_exe().ok(),
-            search: std::env::var_os("PATH"),
             allowance: START_ALLOWANCE,
         }
     }
@@ -490,9 +458,7 @@ async fn start_host(launch: Launch) -> StateEngineRuntimeStatus {
         return StateEngineRuntimeStatus::Unavailable(Unavailable::NotInstalled);
     };
     // Installation discovery reads files: keep it off the async workers.
-    let search = launch.search;
-    let resolved =
-        tokio::task::spawn_blocking(move || resolve(&current_exe, search.as_deref())).await;
+    let resolved = tokio::task::spawn_blocking(move || resolve(&current_exe)).await;
     let resolved = match resolved {
         Ok(Ok(Some(resolved))) => resolved,
         Ok(Ok(None)) => return StateEngineRuntimeStatus::Unavailable(Unavailable::NotInstalled),
@@ -522,12 +488,28 @@ pub async fn ensure_running() -> StateEngineRuntimeStatus {
     converge(&STATUS, Launch::current()).await
 }
 
+/// The StateEngine command this installation would run, found without
+/// running anything: for an interface querying a host already started.
+pub async fn located_binary() -> Option<ResolvedBinary> {
+    let launch = Launch::current();
+    if launch.disabled.is_some() {
+        return None;
+    }
+    let current_exe = launch.current_exe?;
+    // Installation discovery reads files: keep it off the async workers.
+    match tokio::task::spawn_blocking(move || resolve(&current_exe)).await {
+        Ok(Ok(Some(resolved))) => Some(resolved.binary),
+        Ok(Ok(None) | Err(_)) | Err(_) => None,
+    }
+}
+
 /// A start running beside the interface it was begun for.
 #[derive(Debug)]
 pub struct Autostart(tokio::task::JoinHandle<StateEngineRuntimeStatus>);
 
 impl Autostart {
-    /// Begin ensuring the host without delaying the interface.
+    /// Begin ensuring the host without delaying the interface. Callers begin
+    /// only once the profile they open is trusted: this runs a program.
     pub fn begin() -> Self {
         Self(tokio::spawn(ensure_running()))
     }

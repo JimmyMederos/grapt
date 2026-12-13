@@ -340,43 +340,6 @@ fn queued_messages_settle_as_refused_once_the_bridge_is_poisoned() -> Result {
     Ok(())
 }
 
-#[test]
-fn a_start_that_timed_out_keeps_its_command_for_later_reads() {
-    use grapt_cli::stateengine_runtime::{
-        BinarySource, DisabledBy, ResolvedBinary, StateEngineRuntimeStatus, Unavailable,
-    };
-    let binary = ResolvedBinary {
-        path: PathBuf::from("/opt/se/bin/se"),
-        source: BinarySource::Path,
-    };
-    assert_eq!(
-        usable(StateEngineRuntimeStatus::Unavailable(
-            Unavailable::TimedOut {
-                binary: binary.clone()
-            }
-        )),
-        Some(binary.path.clone())
-    );
-    assert_eq!(
-        usable(StateEngineRuntimeStatus::Unavailable(
-            Unavailable::NotInstalled
-        )),
-        None
-    );
-    assert_eq!(
-        usable(StateEngineRuntimeStatus::Unavailable(Unavailable::Failed {
-            binary,
-            code: Some(1),
-            stderr: String::new(),
-        })),
-        None
-    );
-    assert_eq!(
-        usable(StateEngineRuntimeStatus::Disabled(DisabledBy::Variable)),
-        None
-    );
-}
-
 /// A `se history --newest --json` page as StateEngine prints it: newest first.
 fn history_page() -> serde_json::Value {
     let event = |kind: &str, actor: serde_json::Value, payload: serde_json::Value| json!({"event_id": "ev", "kind": kind, "recorded_at": "t", "actor": actor, "payload": payload});
