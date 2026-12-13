@@ -1,0 +1,75 @@
+{
+  "comment": "Shrink-only module dependency cycles per crate target, at every depth: cyclic components, the modules in them and the edges inside them. A crate not listed is held at none. Lower an entry as cycles are broken; never add or raise one.",
+  "entries": {
+    "grapt-api": {
+      "cyclic components": 2,
+      "cyclic edges": 35,
+      "cyclic modules": 14
+    },
+    "grapt-cli": {
+      "cyclic components": 6,
+      "cyclic edges": 41,
+      "cyclic modules": 23
+    },
+    "grapt-client": {
+      "cyclic components": 2,
+      "cyclic edges": 8,
+      "cyclic modules": 6
+    },
+    "grapt-login": {
+      "cyclic components": 1,
+      "cyclic edges": 5,
+      "cyclic modules": 4
+    },
+    "grapt-platform": {
+      "cyclic components": 2,
+      "cyclic edges": 4,
+      "cyclic modules": 4
+    },
+    "grapt-plugin": {
+      "cyclic components": 3,
+      "cyclic edges": 6,
+      "cyclic modules": 6
+    },
+    "grapt-product": {
+      "cyclic components": 12,
+      "cyclic edges": 398,
+      "cyclic modules": 107
+    },
+    "grapt-provider": {
+      "cyclic components": 3,
+      "cyclic edges": 63,
+      "cyclic modules": 22
+    },
+    "grapt-runtime": {
+      "cyclic components": 1,
+      "cyclic edges": 6,
+      "cyclic modules": 4
+    },
+    "grapt-service": {
+      "cyclic components": 1,
+      "cyclic edges": 5,
+      "cyclic modules": 3
+    },
+    "grapt-session": {
+      "cyclic components": 4,
+      "cyclic edges": 20,
+      "cyclic modules": 13
+    },
+    "grapt-store": {
+      "cyclic components": 5,
+      "cyclic edges": 25,
+      "cyclic modules": 16
+    },
+    "grapt-tui": {
+      "cyclic components": 5,
+      "cyclic edges": 103,
+      "cyclic modules": 37
+    },
+    "grapt-types": {
+      "cyclic components": 2,
+      "cyclic edges": 10,
+      "cyclic modules": 6
+    }
+  }
+}

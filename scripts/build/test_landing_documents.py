@@ -38,7 +38,6 @@ def fixture():
         ratchet_files = {
             'crates/grapt-types/tests/include-ratchet.json': {'carriers': {}},
             'crates/grapt-types/tests/legacy-expect-ratchet.json': {'files': {}},
-            'scripts/build/module-cycles.json': {'deep': [], 'configs': [], 'cycles': {}, 'edges': {}},
             **{path: {'entries': {}} for path in ratchet_monotonic.STRUCTURAL_RATCHETS},
         }
         for rel, doc in ratchet_files.items():

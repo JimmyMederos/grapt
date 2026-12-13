@@ -102,6 +102,10 @@ pub(crate) struct Walker {
     /// Whether every path that reached a file was gated to test or an
     /// unshipped feature.
     pub(crate) testkit: BTreeMap<PathBuf, bool>,
+    /// The target being walked, by its index among the crate's targets.
+    pub(crate) target: usize,
+    /// Each file's module path in each target that reaches it.
+    pub(crate) modules: BTreeMap<PathBuf, Vec<(usize, Vec<String>)>>,
 }
 
 impl Walker {
@@ -110,7 +114,7 @@ impl Walker {
         path: &Path,
         role: Role,
         dir: ModuleDir,
-        kit: bool,
+        (kit, module): (bool, Vec<String>),
     ) -> Result<(), String> {
         let path = normalize(path);
         if !self.parsed.contains_key(&path) {
@@ -128,8 +132,14 @@ impl Walker {
         };
         let kit = kit || is_testkit(&parsed.ast.attrs, &self.unshipped);
         let was_kit = self.testkit.get(&path).copied();
+        let paths = self.modules.entry(path.clone()).or_default();
+        let new_target = !paths.iter().any(|(target, _)| *target == self.target);
+        if new_target {
+            paths.push((self.target, module.clone()));
+        }
         if self.reached.get(&path).is_some_and(|seen| *seen >= role)
             && (kit || was_kit == Some(false))
+            && !new_target
         {
             return Ok(());
         }
@@ -142,7 +152,7 @@ impl Walker {
         collect_mods(
             &parsed.ast.items,
             (role, kit),
-            &self.unshipped,
+            (&self.unshipped, &module),
             &dir,
             &mut children,
             &mut upward,
@@ -151,8 +161,8 @@ impl Walker {
         if !upward.is_empty() {
             self.upward.insert(path.clone(), upward);
         }
-        for (child, (child_role, child_kit), child_dir) in children {
-            self.walk(&child, child_role, child_dir, child_kit)?;
+        for (child, (child_role, child_kit), child_dir, child_module) in children {
+            self.walk(&child, child_role, child_dir, (child_kit, child_module))?;
         }
         Ok(())
     }
@@ -190,13 +200,14 @@ pub(crate) fn parse(path: &Path) -> Result<Parsed, String> {
     Ok(Parsed { tokens, ast })
 }
 
-/// A child file, its role and whether only testkit gates reach it.
-pub(crate) type Child = (PathBuf, (Role, bool), ModuleDir);
+/// A child file, its role, whether only testkit gates reach it, and its
+/// module path.
+pub(crate) type Child = (PathBuf, (Role, bool), ModuleDir, Vec<String>);
 
 fn collect_mods(
     items: &[Item],
     (role, kit): (Role, bool),
-    unshipped: &BTreeSet<String>,
+    (unshipped, module_path): (&BTreeSet<String>, &[String]),
     dir: &ModuleDir,
     out: &mut Vec<Child>,
     upward: &mut Vec<String>,
@@ -209,8 +220,10 @@ fn collect_mods(
             role
         };
         let child_kit = kit || is_testkit(&module.attrs, unshipped);
-        let name = module.ident.to_string();
-        let name = name.trim_start_matches("r#");
+        let ident = module.ident.to_string();
+        let name = ident.trim_start_matches("r#");
+        let mut child_module = module_path.to_vec();
+        child_module.push(name.to_owned());
         let paths = path_attributes(&module.attrs)?;
         if child_role != Role::Test {
             let all = paths
@@ -237,7 +250,7 @@ fn collect_mods(
                     collect_mods(
                         inner,
                         (child_role, child_kit),
-                        unshipped,
+                        (unshipped, &child_module),
                         &child_dir,
                         &mut found,
                         &mut climbing,
@@ -245,7 +258,15 @@ fn collect_mods(
                     .map(|()| (found, climbing))
                 }
                 None => dir.resolve(name, path).map(|(file, child_dir)| {
-                    (vec![(file, (child_role, child_kit), child_dir)], Vec::new())
+                    (
+                        vec![(
+                            file,
+                            (child_role, child_kit),
+                            child_dir,
+                            child_module.clone(),
+                        )],
+                        Vec::new(),
+                    )
                 }),
             };
             match found {

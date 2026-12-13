@@ -148,8 +148,11 @@ opt-level = 2
 # only the release builder pays it. The symbol table is stripped with the
 # debuginfo: a recorded panic carries its message and source location, which
 # need neither. Panic stays unwind: crash and terminal-failure text depend on
-# unwinding, so abort is deliberately not set.
+# unwinding, so abort is deliberately not set. Size-optimized code (`s`)
+# keeps the shipped binary small; the work it does is I/O- and
+# network-bound, so the measured size saving outweighs the speed cost.
 [profile.release]
+opt-level = "s"
 lto = "fat"
 codegen-units = 1
 strip = "symbols"

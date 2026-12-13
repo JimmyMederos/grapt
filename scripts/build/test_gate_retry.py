@@ -87,7 +87,6 @@ class FixtureTests(unittest.TestCase):
     for rel, doc in (
         ('crates/grapt-types/tests/include-ratchet.json', {'carriers': {}}),
         ('crates/grapt-types/tests/legacy-expect-ratchet.json', {'files': {}}),
-        ('scripts/build/module-cycles.json', {'deep': [], 'configs': [], 'cycles': {}, 'edges': {}}),
         *((path, {'entries': {}}) for path in ratchet_monotonic.STRUCTURAL_RATCHETS),
     ):
         dest = root / rel

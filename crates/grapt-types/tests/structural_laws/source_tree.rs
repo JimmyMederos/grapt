@@ -38,6 +38,9 @@ pub(crate) struct SourceFile {
     /// Production lines that only tests build: a crate or feature no
     /// shipped binary enables, or a file named as a test double.
     pub(crate) testkit_lines: usize,
+    /// The file's module path in each production target that compiles it,
+    /// as `(target, path)`; the target is `lib` or `bin <name>`.
+    pub(crate) modules: Vec<(String, Vec<String>)>,
 }
 
 pub(crate) struct MemberCrate {
@@ -125,21 +128,31 @@ fn load_member(
     };
     // A crate no shipped binary builds is test tooling throughout.
     let unshipped_crate = !shipped.ships(&name);
-    for target in &targets {
+    for (index, target) in targets.iter().enumerate() {
+        walker.target = index;
         walker.walk(
             &target.path,
             target.role,
             ModuleDir::of_root(&target.path),
-            unshipped_crate,
+            (unshipped_crate, Vec::new()),
         )?;
     }
+    // Production targets by index: the library, then each binary.
+    let labels: Vec<Option<String>> = targets
+        .iter()
+        .map(|target| match (&target.bin, target.role) {
+            (Some(bin), Role::Production) => Some(format!("bin {bin}")),
+            (None, Role::Production) => Some("lib".to_owned()),
+            _ => None,
+        })
+        .collect();
     let bins = bins(root, &targets)?;
     let mut upward_paths = Vec::new();
     for (file, paths) in &walker.upward {
         let file = relative(root, file)?;
         upward_paths.extend(paths.iter().map(|path| (file.clone(), path.clone())));
     }
-    let (files, orphans) = finish(walker, root, &crate_dir)?;
+    let (files, orphans) = finish(walker, root, &crate_dir, &labels)?;
     Ok(MemberCrate {
         name,
         dir: dir.to_owned(),
@@ -177,6 +190,7 @@ fn finish(
     mut walker: Walker,
     root: &Path,
     crate_dir: &Path,
+    labels: &[Option<String>],
 ) -> Result<(Vec<SourceFile>, Vec<String>), String> {
     let mut files = Vec::new();
     let src = crate_dir.join("src");
@@ -191,12 +205,23 @@ fn finish(
             double_word(&inner.trim_end_matches(".rs").to_ascii_lowercase()).is_some()
         });
         let kit = walker.testkit.get(path).copied().unwrap_or(false) || named_double;
-        files.push(classify(
+        let mut file = classify(
             relative(root, path)?,
             *role,
             parsed,
             (kit, &walker.unshipped),
-        ));
+        );
+        file.modules = walker
+            .modules
+            .get(path)
+            .into_iter()
+            .flatten()
+            .filter_map(|(target, module)| {
+                let label = labels.get(*target).cloned().flatten()?;
+                Some((label, module.clone()))
+            })
+            .collect();
+        files.push(file);
     }
     let mut orphans = Vec::new();
     let mut all = Vec::new();
@@ -217,6 +242,7 @@ fn finish(
                 code_lines: lines,
                 test_lines: lines,
                 testkit_lines: 0,
+                modules: Vec::new(),
             });
         }
     }
@@ -239,6 +265,7 @@ fn classify(
             code_lines: total,
             test_lines: total,
             testkit_lines: 0,
+            modules: Vec::new(),
         };
     }
     let mut ast = parsed.ast;
@@ -263,6 +290,7 @@ fn classify(
         code_lines: total,
         test_lines,
         testkit_lines,
+        modules: Vec::new(),
     }
 }
 
