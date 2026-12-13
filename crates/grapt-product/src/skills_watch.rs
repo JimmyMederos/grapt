@@ -144,7 +144,7 @@ impl Watch {
         rewatch: bool,
         after_watch: &mut impl FnMut(&Path) -> Result<(), WatchError>,
     ) -> Result<(), WatchError> {
-        let registrations_changed = std::cell::Cell::new(false);
+        let mut registrations_changed = false;
         let prior_scopes = lock(&self.signals.scopes).clone();
         let mut added = Vec::new();
         let result = (|| {
@@ -160,95 +160,31 @@ impl Watch {
             // mutex, including when the SDK calls one synchronously during watch.
             *lock(&self.signals.scopes) = scopes;
             let backend = state.backend.as_mut().ok_or(WatchError::MissingBackend)?;
-            let registered = &mut state.registered;
-            let mut plan = BTreeSet::new();
-            let mut install = |path: &Path| -> Result<(), WatchError> {
-                if path.to_str().is_none() {
-                    return Err(WatchError::NonUnicodeWatchPath);
-                }
-                if !plan.insert(path.to_path_buf()) {
-                    return Ok(());
-                }
-                if plan.len() > MAX_WATCHES {
-                    return Err(WatchError::DirectoryBudget);
-                }
-                // Re-arm one directory at a time, after its ancestors. The volume
-                // root retains its registration. Stream-wide backend gaps are
-                // covered by the invalidation after this batch.
-                let known = registered.contains(path);
-                if rewatch && path.parent().is_some() && known {
-                    registrations_changed.set(true);
-                    unwatch(backend, path)?;
-                    registered.remove(path);
-                }
-                if !registered.contains(path) {
-                    if registered.len() >= MAX_WATCHES {
-                        return Err(WatchError::RegistrationBudget);
-                    }
-                    backend
-                        .watch(path, RecursiveMode::NonRecursive)
-                        .map_err(WatchError::Register)?;
-                    registrations_changed.set(true);
-                    registered.insert(path.to_path_buf());
-                    if !known {
-                        added.push(path.to_path_buf());
-                    }
-                    after_watch(path)?;
-                }
-                Ok(())
-            };
-            for (id, (_, roots)) in &state.sources {
-                for root in roots {
-                    let parent = existing_directory(root.parent().unwrap_or(root))?;
-                    let parent =
-                        std::fs::canonicalize(parent).map_err(WatchError::UnreadableParent)?;
-                    let ancestors = parent
-                        .ancestors()
-                        .take(MAX_ANCESTORS + 1)
-                        .collect::<Vec<_>>();
-                    if ancestors.len() > MAX_ANCESTORS {
-                        return Err(WatchError::AncestryBudget);
-                    }
-                    // Keep ancestor coverage for incremental backends and observe
-                    // creation of an initially missing skill root.
-                    for ancestor in ancestors.into_iter().rev() {
-                        install(ancestor)?;
-                    }
-                    // Reuse the bounded catalog walk, installing each watch before
-                    // enumerating its children rather than registering a stale plan.
-                    crate::catalog_markdown::watch_directories(root, &mut |path| {
-                        let mut scopes = lock(&self.signals.scopes);
-                        if let Some((_, matched)) = scopes.get_mut(id) {
-                            if !matched.iter().any(|root| path.starts_with(root)) {
-                                matched.push(path.to_path_buf());
-                            }
-                        }
-                        drop(scopes);
-                        install(path)
-                    })?;
-                }
-            }
-            for path in registered.difference(&plan).cloned().collect::<Vec<_>>() {
-                registrations_changed.set(true);
-                unwatch(backend, &path)?;
-                registered.remove(&path);
-            }
-            Ok(())
+            let mut batch = Batch::new(backend, &mut state.registered, rewatch);
+            let planned = self.plan(&state.sources, &mut batch, after_watch);
+            let (committed, changed, installed) = batch.finish(planned);
+            registrations_changed = changed;
+            added = installed;
+            committed
         })();
         if result.is_err() {
             *lock(&self.signals.scopes) = prior_scopes;
             if let Some(backend) = state.backend.as_mut() {
+                let mut paths = backend.paths_mut();
                 for path in added.into_iter().rev() {
-                    match unwatch(backend, &path) {
+                    match unwatch(&mut *paths, &path) {
                         Ok(()) => {
                             state.registered.remove(&path);
                         }
                         Err(error) => self.signals.warn_once(&error),
                     }
                 }
+                if let Err(error) = paths.commit() {
+                    self.signals.warn_once(&WatchError::Register(error));
+                }
             }
         }
-        if result.is_ok() && registrations_changed.get() {
+        if result.is_ok() && registrations_changed {
             // FSEvents restarts its entire stream with SinceNow on registration
             // changes. Invalidate every scope after the final restart; the next
             // bounded reconciliation/catalog read covers edits and new
@@ -260,7 +196,48 @@ impl Watch {
         result
     }
 
-    async fn changed(&self) -> Vec<LocationRef> {
+    /// Register every directory the sources need, each after its ancestors
+    /// and before its children are enumerated, and drop the rest.
+    fn plan(
+        &self,
+        sources: &Sources,
+        batch: &mut Batch<'_>,
+        after_watch: &mut impl FnMut(&Path) -> Result<(), WatchError>,
+    ) -> Result<(), WatchError> {
+        for (id, (_, roots)) in sources {
+            for root in roots {
+                let parent = existing_directory(root.parent().unwrap_or(root))?;
+                let parent = std::fs::canonicalize(parent).map_err(WatchError::UnreadableParent)?;
+                let ancestors = parent
+                    .ancestors()
+                    .take(MAX_ANCESTORS + 1)
+                    .collect::<Vec<_>>();
+                if ancestors.len() > MAX_ANCESTORS {
+                    return Err(WatchError::AncestryBudget);
+                }
+                // Keep ancestor coverage for incremental backends and observe
+                // creation of an initially missing skill root.
+                for ancestor in ancestors.into_iter().rev() {
+                    batch.install(ancestor, after_watch)?;
+                }
+                // Reuse the bounded catalog walk, installing each watch before
+                // enumerating its children rather than registering a stale plan.
+                crate::catalog_markdown::watch_directories(root, &mut |path| {
+                    let mut scopes = lock(&self.signals.scopes);
+                    if let Some((_, matched)) = scopes.get_mut(id) {
+                        if !matched.iter().any(|root| path.starts_with(root)) {
+                            matched.push(path.to_path_buf());
+                        }
+                    }
+                    drop(scopes);
+                    batch.install(path, after_watch)
+                })?;
+            }
+        }
+        batch.remove_unplanned()
+    }
+
+    async fn changed(self: &Arc<Self>) -> Vec<LocationRef> {
         loop {
             let notified = self.signals.changed.notified();
             if lock(&self.signals.dirty).is_empty() {
@@ -271,16 +248,31 @@ impl Watch {
             if dirty.is_empty() {
                 continue;
             }
-            let mut state = lock(&self.state);
-            let rewatch = self.signals.rewatch.swap(false, Ordering::AcqRel);
-            if let Err(error) = self.reconcile(&mut state, rewatch) {
-                self.signals.warn_once(&error);
+            // Reconciliation walks directories and calls into the native
+            // watcher under the state lock: never on an async worker.
+            let watch = Arc::clone(self);
+            match tokio::task::spawn_blocking(move || watch.settle(dirty)).await {
+                Ok(locations) => return locations,
+                Err(error) => {
+                    // The hint is lost; reopening or completion rescans.
+                    self.signals.warn_once(&WatchError::Task(error));
+                    return Vec::new();
+                }
             }
-            return dirty
-                .into_iter()
-                .filter_map(|id| state.sources.get(&id).map(|(location, _)| location.clone()))
-                .collect();
         }
+    }
+
+    /// Re-arm watches for a debounced batch and name the locations it dirtied.
+    fn settle(&self, dirty: BTreeSet<LocationId>) -> Vec<LocationRef> {
+        let mut state = lock(&self.state);
+        let rewatch = self.signals.rewatch.swap(false, Ordering::AcqRel);
+        if let Err(error) = self.reconcile(&mut state, rewatch) {
+            self.signals.warn_once(&error);
+        }
+        dirty
+            .into_iter()
+            .filter_map(|id| state.sources.get(&id).map(|(location, _)| location.clone()))
+            .collect()
     }
 }
 
@@ -351,6 +343,102 @@ impl Signals {
     }
 }
 
+/// One reconciliation's native watch changes. FSEvents stops and restarts
+/// its stream once for the whole batch instead of once per directory, each
+/// stop waiting on its run loop; other backends apply each change as it is
+/// made, so a directory is still watched before its children are read there.
+/// The batch is always committed, so a failed plan never leaves the stream
+/// stopped.
+struct Batch<'a> {
+    paths: Box<dyn notify::PathsMut + 'a>,
+    registered: &'a mut BTreeSet<PathBuf>,
+    plan: BTreeSet<PathBuf>,
+    added: Vec<PathBuf>,
+    rewatch: bool,
+    changed: bool,
+}
+
+impl<'a> Batch<'a> {
+    fn new(
+        backend: &'a mut RecommendedWatcher,
+        registered: &'a mut BTreeSet<PathBuf>,
+        rewatch: bool,
+    ) -> Self {
+        Self {
+            paths: backend.paths_mut(),
+            registered,
+            plan: BTreeSet::new(),
+            added: Vec::new(),
+            rewatch,
+            changed: false,
+        }
+    }
+
+    fn install(
+        &mut self,
+        path: &Path,
+        after_watch: &mut impl FnMut(&Path) -> Result<(), WatchError>,
+    ) -> Result<(), WatchError> {
+        if path.to_str().is_none() {
+            return Err(WatchError::NonUnicodeWatchPath);
+        }
+        if !self.plan.insert(path.to_path_buf()) {
+            return Ok(());
+        }
+        if self.plan.len() > MAX_WATCHES {
+            return Err(WatchError::DirectoryBudget);
+        }
+        // Re-arm one directory at a time, after its ancestors. The volume
+        // root retains its registration. Stream-wide backend gaps are
+        // covered by the invalidation after this batch.
+        let known = self.registered.contains(path);
+        if self.rewatch && path.parent().is_some() && known {
+            self.changed = true;
+            unwatch(&mut *self.paths, path)?;
+            self.registered.remove(path);
+        }
+        if !self.registered.contains(path) {
+            if self.registered.len() >= MAX_WATCHES {
+                return Err(WatchError::RegistrationBudget);
+            }
+            self.paths
+                .add(path, RecursiveMode::NonRecursive)
+                .map_err(WatchError::Register)?;
+            self.changed = true;
+            self.registered.insert(path.to_path_buf());
+            if !known {
+                self.added.push(path.to_path_buf());
+            }
+            after_watch(path)?;
+        }
+        Ok(())
+    }
+
+    fn remove_unplanned(&mut self) -> Result<(), WatchError> {
+        for path in self
+            .registered
+            .difference(&self.plan)
+            .cloned()
+            .collect::<Vec<_>>()
+        {
+            self.changed = true;
+            unwatch(&mut *self.paths, &path)?;
+            self.registered.remove(&path);
+        }
+        Ok(())
+    }
+
+    /// Commit whatever the plan reached; the outcome, whether registrations
+    /// changed, and the paths newly watched, for a rollback to undo.
+    fn finish(
+        self,
+        planned: Result<(), WatchError>,
+    ) -> (Result<(), WatchError>, bool, Vec<PathBuf>) {
+        let committed = self.paths.commit().map_err(WatchError::Register);
+        (planned.and(committed), self.changed, self.added)
+    }
+}
+
 fn watch_scopes(sources: &Sources) -> Result<Scopes, WatchError> {
     let mut scopes = BTreeMap::new();
     for (id, (location, roots)) in sources {
@@ -372,8 +460,8 @@ fn watch_scopes(sources: &Sources) -> Result<Scopes, WatchError> {
     Ok(scopes)
 }
 
-fn unwatch(backend: &mut RecommendedWatcher, path: &Path) -> Result<(), WatchError> {
-    match backend.unwatch(path) {
+fn unwatch(paths: &mut dyn notify::PathsMut, path: &Path) -> Result<(), WatchError> {
+    match paths.remove(path) {
         Ok(()) => Ok(()),
         Err(error) if matches!(error.kind, notify::ErrorKind::WatchNotFound) => Ok(()),
         Err(error) => Err(WatchError::Unregister(error)),

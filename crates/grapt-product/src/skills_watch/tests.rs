@@ -50,7 +50,10 @@ async fn new_edited_and_recreated_skill_folders_invalidate_their_location(
     let directory = directory.to_str().ok_or("fixture directory encoding")?;
     let watch = Watch::new();
     watch.track(directory, vec![project.clone(), user.clone()])?;
-    async fn changed(watch: &Watch, directory: &str) -> Result<(), Box<dyn std::error::Error>> {
+    async fn changed(
+        watch: &Arc<Watch>,
+        directory: &str,
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let changes = tokio::time::timeout(Duration::from_secs(5), watch.changed()).await?;
         let selected = LocationRef::new(directory, None)?.canonical_id();
         assert!(changes
@@ -227,7 +230,7 @@ fn assert_signal_routing(root: &Path, skills: &Path, location: &LocationRef) {
 }
 
 /// Wait until the watch reports nothing for one quiet interval.
-async fn settled(watch: &Watch) -> bool {
+async fn settled(watch: &Arc<Watch>) -> bool {
     for _ in 0..4 {
         if tokio::time::timeout(Duration::from_millis(600), watch.changed())
             .await
@@ -311,5 +314,58 @@ async fn a_reconciliation_that_keeps_failing_never_storms_invalidations(
         settled(&watch).await,
         "a failing reconciliation re-dirtied its own scopes"
     );
+    Ok(())
+}
+
+/// Reconciliation walks directories and calls into the native watcher under
+/// the state lock. A debounced batch never does that on an async worker: a
+/// single-threaded runtime keeps running while another reconciliation holds
+/// the lock.
+#[test]
+fn a_debounced_reconciliation_never_blocks_the_async_worker(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir()?;
+    let skills = root.path().join("skills");
+    std::fs::create_dir(&skills)?;
+    let directory = root.path().to_str().ok_or("fixture directory encoding")?;
+    let watch = Watch::new();
+    watch.track(directory, vec![skills])?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()?;
+    let (held, release) = std::sync::mpsc::channel::<()>();
+    let (locked, ready) = std::sync::mpsc::channel();
+    let holder = std::thread::spawn({
+        let watch = Arc::clone(&watch);
+        move || {
+            let _state = lock(&watch.state);
+            let _ready = locked.send(());
+            let _released = release.recv_timeout(Duration::from_secs(10));
+        }
+    });
+    ready.recv_timeout(Duration::from_secs(5))?;
+    watch.signals.invalidate_all();
+    let ticked = runtime.block_on(async {
+        let pending = tokio::spawn({
+            let watch = Arc::clone(&watch);
+            async move { watch.changed().await }
+        });
+        // Past the debounce, while the reconciliation waits on the lock.
+        let started = tokio::time::Instant::now();
+        tokio::time::sleep(DEBOUNCE * 3).await;
+        let ticked = started.elapsed() < DEBOUNCE * 6;
+        let _released = held.send(());
+        let changed = tokio::time::timeout(Duration::from_secs(5), pending).await;
+        (
+            ticked,
+            changed.map(|joined| joined.map(|locations| locations.len())),
+        )
+    });
+    holder.join().map_err(|_| "lock holder panicked")?;
+    assert!(
+        ticked.0,
+        "a waiting reconciliation stalled the async worker"
+    );
+    assert_eq!(ticked.1??, 1);
     Ok(())
 }
