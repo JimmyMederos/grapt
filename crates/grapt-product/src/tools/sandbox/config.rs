@@ -217,7 +217,25 @@ pub(super) fn read(
     }))
 }
 
-/// The service state and credential directories are never workspace authority.
+/// Host credential stores under the home directory. Each is denied whether or
+/// not it exists: an absent one masks nothing outside a writable root, and
+/// inside one it cannot be created and then read.
+const HOME_CREDENTIALS: [&str; 12] = [
+    ".aws",
+    ".cargo/credentials",
+    ".cargo/credentials.toml",
+    ".config/gh/hosts.yml",
+    ".docker/config.json",
+    ".git-credentials",
+    ".gnupg",
+    ".kube",
+    ".netrc",
+    ".npmrc",
+    ".pypirc",
+    ".ssh",
+];
+
+/// The service state and credential stores are never workspace authority.
 pub(crate) fn private_paths(
     environment: &crate::catalog_config::CatalogEnvironment,
 ) -> Result<(PathBuf, Vec<PathBuf>), SandboxConfigError> {
@@ -226,7 +244,7 @@ pub(crate) fn private_paths(
         return Err(SandboxConfigError::ServiceRootIsFilesystemRoot);
     }
     let mut denied = vec![profile_slot, profile_target.clone()];
-    for name in [".aws", ".kube", ".gnupg", ".ssh"] {
+    for name in HOME_CREDENTIALS {
         denied.extend(slot_and_target(&environment.home.join(name))?);
     }
     denied.sort();

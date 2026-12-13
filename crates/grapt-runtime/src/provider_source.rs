@@ -414,7 +414,7 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
         self.terminal
             .as_ref()
             .and_then(StepTerminalHandoff::spend_budget)
-            .map(|budget| budget.attempt(planned.authority.model(), planned.request.family()))
+            .map(|b| b.attempt(planned.authority.model(), &planned.request, &self.opener))
             .transpose()
             .map_err(|error| AttemptAdmissionRefusal::PlanRefused {
                 detail: error.to_string(),

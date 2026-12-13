@@ -99,13 +99,16 @@ impl SpendBudget {
         }
     }
 
+    /// Price one call of `target` at the service tier `opener` sends.
     pub(crate) fn attempt(
         &self,
         target: &ResolvedModelTarget,
-        family: ProtocolFamily,
+        request: &grapt_provider::ProviderRequest,
+        opener: &grapt_provider::AttemptOpener,
     ) -> Result<ProviderCallSpend, UsdBudgetError> {
         self.check()?;
-        let price = match family {
+        let service_tier = opener.service_tier();
+        let price = match request.family() {
             ProtocolFamily::ChatGptCodex => Err(UsdBudgetError::PricingUnavailable),
             ProtocolFamily::GoogleGemini
             | ProtocolFamily::CohereChat
@@ -115,10 +118,12 @@ impl SpendBudget {
             | ProtocolFamily::VertexAnthropic
             | ProtocolFamily::OpenAiCompatible
             | ProtocolFamily::BedrockConverse
-            | ProtocolFamily::WatsonxChat => {
-                CatalogPrice::bundled(target.provider().as_str(), target.model().as_str())
-                    .map_err(|_| UsdBudgetError::PricingUnavailable)
-            }
+            | ProtocolFamily::WatsonxChat => CatalogPrice::bundled(
+                target.provider().as_str(),
+                target.model().as_str(),
+                service_tier.map(grapt_provider::ServiceTier::as_str),
+            )
+            .map_err(|_| UsdBudgetError::PricingUnavailable),
         };
         let price = price.inspect_err(|error| self.charge(Err(*error)))?;
         Ok(ProviderCallSpend {

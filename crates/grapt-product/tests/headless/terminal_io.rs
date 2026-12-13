@@ -3,7 +3,8 @@ use super::*;
 
 #[cfg(target_os = "linux")]
 const CONTAINED_INTERRUPT_PROBE: &str = r#"set -e
-for path in ../service/database.sqlite3 ../service/credential-fixture ../account-fixture/.aws/credentials; do
+for path in ../service/database.sqlite3 ../service/credential-fixture ../account-fixture/.aws/credentials \
+    ../account-fixture/.netrc ../account-fixture/.git-credentials ../account-fixture/.cargo/credentials.toml; do
     if cat "$path" >/dev/null 2>&1; then exit 90; fi
 done
 test -r CLAUDE.md
@@ -23,6 +24,26 @@ left.close()
 right.close()'
 printf POLICY_CHECKS_PASSED
 trap 'printf SIGINT_CAUGHT; exit 23' INT; printf READY; sleep 60"#;
+
+/// Fake host credential stores the contained probe must not read.
+#[cfg(target_os = "linux")]
+fn plant_host_credentials(home: &Path) -> std::io::Result<()> {
+    fs::create_dir(home.join(".aws"))?;
+    fs::write(home.join(".aws/credentials"), "fake cloud credentials\n")?;
+    fs::write(
+        home.join(".netrc"),
+        "machine example.invalid password fake\n",
+    )?;
+    fs::write(
+        home.join(".git-credentials"),
+        "https://fake:fake@example.invalid\n",
+    )?;
+    fs::create_dir(home.join(".cargo"))?;
+    fs::write(
+        home.join(".cargo/credentials.toml"),
+        "[registry]\ntoken = \"fake\"\n",
+    )
+}
 
 #[cfg(target_os = "linux")]
 #[test]
@@ -46,8 +67,7 @@ fn contained_ctrl_c_preserves_the_command_handler_and_exit_status(
         for directory in [&install, &home, &config, &workspace] {
             fs::create_dir(directory)?;
         }
-        fs::create_dir(home.join(".aws"))?;
-        fs::write(home.join(".aws/credentials"), "fake cloud credentials\n")?;
+        plant_host_credentials(&home)?;
         fs::write(workspace.join("CLAUDE.md"), "fixture instruction\n")?;
         fs::write(workspace.join("workspace.txt"), "workspace fixture\n")?;
         assert!(root.join("database.sqlite3").is_file());
