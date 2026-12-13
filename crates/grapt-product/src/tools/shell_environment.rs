@@ -172,6 +172,15 @@ impl Environment {
         Ok(())
     }
 
+    /// A configured helper's own environment under `plan`, with no file
+    /// grants or MSYS degradation of its own.
+    pub(in crate::tools) fn contained(
+        environment: FilteredEnvironment,
+        plan: sandbox::Plan,
+    ) -> Self {
+        Self(environment, Some(plan), None, Vec::new())
+    }
+
     pub(in crate::tools) fn write_targets(&self) -> &[grapt_sandbox::WriteTarget] {
         &self.3
     }

@@ -12,6 +12,9 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
+mod sandboxed;
+pub(in crate::tools) use sandboxed::ContainmentError;
+
 const MAX_SERVERS: usize = 8;
 const IDLE: Duration = Duration::from_secs(30);
 const SHUTDOWN: Duration = Duration::from_secs(1);
@@ -39,6 +42,18 @@ pub(super) struct Launch {
     argv: Vec<String>,
     environment: Environment,
     initialization: Value,
+    /// The OS sandbox the server runs in; `None` only when the user turned
+    /// isolation off.
+    sandbox: Option<crate::tools::sandbox::Plan>,
+}
+
+/// Whether a request may start its server or only reach one already running.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Start {
+    /// The caller holds an authorization for this launch.
+    Authorized,
+    /// Nobody approved a launch: reuse a server an authorized call started.
+    RunningOnly,
 }
 
 impl Launch {
@@ -58,7 +73,45 @@ impl Launch {
             argv: entry.command.clone(),
             environment,
             initialization: entry.initialization.clone(),
+            sandbox: sandboxed::plan(root, service)?,
         })
+    }
+
+    /// Unit tests run under `libtest`, which cannot re-exec the sandbox helper.
+    #[cfg(test)]
+    pub(super) fn uncontained(mut self) -> Self {
+        self.sandbox = None;
+        self
+    }
+
+    /// The capability an `lsp` approval names: the server's own authority
+    /// under its sandbox plan, or the workspace alone when isolation is off.
+    pub(super) fn capability(
+        &self,
+        protected: Vec<grapt_types::PathIdentity>,
+    ) -> grapt_types::CapabilityId {
+        use grapt_types::{EgressAuthority, FilesystemAuthority, RealizedEnforcement};
+        let (filesystem, egress, enforcement) = match &self.sandbox {
+            Some(plan) => (plan.filesystem(), plan.egress(), plan.intended()),
+            None => (
+                FilesystemAuthority::new(
+                    vec![grapt_types::PathIdentity::canonical(
+                        crate::tools::path_text(&self.root),
+                    )],
+                    Vec::new(),
+                    protected,
+                ),
+                EgressAuthority::default(),
+                RealizedEnforcement::HarnessOnly,
+            ),
+        };
+        grapt_types::CapabilityId::derive(&grapt_types::ResolvedCapability::new(
+            grapt_types::EffectClass::ProcessSpawn,
+            Some(self.program_identity()),
+            filesystem,
+            egress,
+            enforcement,
+        ))
     }
 
     pub(super) fn program_identity(&self) -> grapt_types::ProgramIdentity {
@@ -76,6 +129,55 @@ impl Launch {
         stop: watch::Receiver<Option<Instant>>,
         idle: Duration,
     ) -> Result<(), ProcessError> {
+        let (mut command, pending) = match &self.sandbox {
+            Some(plan) => {
+                let lifetime = u64::try_from(MAX_LIFETIME.as_millis()).unwrap_or(u64::MAX);
+                let (command, pending) = sandboxed::helper(&self, plan, lifetime)?;
+                (command, Some(pending))
+            }
+            None => (self.direct(), None),
+        };
+        grapt_service::launcher_environment::scrub(command.as_std_mut());
+        let plan = self.sandbox.clone();
+        let exchanged = helper::run_with_exit_bound(
+            command,
+            helper::Control {
+                owner: None,
+                cancellation: None,
+                deadline: Instant::now() + MAX_LIFETIME,
+            },
+            Some(SHUTDOWN),
+            |leader, stdin, stdout, stderr| async move {
+                if let Some(pending) = pending {
+                    sandboxed::confirm(pending, leader).await?;
+                }
+                let (frames, receiver) = protocol::inbox();
+                tokio::select! {
+                    biased;
+                    result = serve(stdin, receiver, &self, jobs, stop, idle) => result,
+                    result = async {
+                        protocol::read_frames(stdout, frames).await;
+                        std::future::pending().await
+                    } => result,
+                    result = drain(stderr) => result,
+                }
+            },
+        )
+        .await;
+        let settled = match &plan {
+            Some(plan) => sandboxed::settle(plan).await,
+            None => Ok(()),
+        };
+        let (status, ()) = exchanged?;
+        settled?;
+        if !status.success() {
+            return Err(ProcessError::UnsuccessfulExit(status.code()));
+        }
+        Ok(())
+    }
+
+    /// The server itself, with only the service's own process containment.
+    fn direct(&self) -> tokio::process::Command {
         let mut command = tokio::process::Command::new(&self.program);
         #[cfg(unix)]
         if let Some(program) = self
@@ -95,33 +197,7 @@ impl Launch {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        grapt_service::launcher_environment::scrub(command.as_std_mut());
-        let (status, ()) = helper::run_with_exit_bound(
-            command,
-            helper::Control {
-                owner: None,
-                cancellation: None,
-                deadline: Instant::now() + MAX_LIFETIME,
-            },
-            Some(SHUTDOWN),
-            |stdin, stdout, stderr| async move {
-                let (frames, receiver) = protocol::inbox();
-                tokio::select! {
-                    biased;
-                    result = serve(stdin, receiver, &self, jobs, stop, idle) => result,
-                    result = async {
-                        protocol::read_frames(stdout, frames).await;
-                        std::future::pending().await
-                    } => result,
-                    result = drain(stderr) => result,
-                }
-            },
-        )
-        .await?;
-        if !status.success() {
-            return Err(ProcessError::UnsuccessfulExit(status.code()));
-        }
-        Ok(())
+        command
     }
 }
 
@@ -171,7 +247,7 @@ struct Job {
 }
 
 impl Pool {
-    fn worker(&self, launch: Launch) -> Result<Worker, ProcessError> {
+    fn worker(&self, launch: Launch, start: Start) -> Result<Worker, ProcessError> {
         let mut state = self
             .workers
             .lock()
@@ -189,6 +265,9 @@ impl Pool {
                 return Err(ProcessError::Daemon(Arc::clone(error)));
             }
             return Ok(worker.clone());
+        }
+        if start == Start::RunningOnly {
+            return Err(ProcessError::LaunchNotAuthorized);
         }
         if workers.len() >= MAX_SERVERS {
             return Err(ProcessError::AtCapacity);
@@ -244,6 +323,7 @@ impl Pool {
         operation: protocol::Operation,
         deadline: Instant,
         cancellation: &ToolCancellation,
+        start: Start,
     ) -> Result<Value, ProcessError> {
         let (reply, response) = oneshot::channel();
         let mut job = Job {
@@ -252,7 +332,7 @@ impl Pool {
             reply,
         };
         let exchange = async {
-            let mut worker = self.worker(launch.clone())?;
+            let mut worker = self.worker(launch.clone(), start)?;
             match worker.jobs.try_send(job) {
                 Ok(()) => {}
                 Err(mpsc::error::TrySendError::Full(_)) => return Err(ProcessError::Busy),
@@ -260,7 +340,7 @@ impl Pool {
                     // A dying worker still holds its slot until the contained process is reaped.
                     let _previous = worker.outcome().await;
                     job = pending;
-                    worker = self.worker(launch)?;
+                    worker = self.worker(launch, start)?;
                     worker.jobs.try_send(job).map_err(|error| match error {
                         mpsc::error::TrySendError::Full(_) => ProcessError::Busy,
                         mpsc::error::TrySendError::Closed(_) => ProcessError::Closed,
@@ -418,6 +498,7 @@ pub(super) async fn collect(
     documents: &[Document],
     deadline: Instant,
 ) -> Result<Vec<Value>, ProcessError> {
+    let start = context.consent.start(context.root, documents)?;
     let root = context.root.to_path_buf();
     let service = context.service.to_path_buf();
     let credentials = context.credentials.to_vec();
@@ -433,6 +514,7 @@ pub(super) async fn collect(
             protocol::Operation::Diagnostics(documents.to_vec()),
             deadline,
             context.cancellation,
+            start,
         )
         .await?
     {
@@ -449,6 +531,12 @@ pub(in crate::tools) enum ProcessError {
     MissingCommand,
     #[error("LSP workspace server limit reached; wait for an idle server to exit")]
     AtCapacity,
+    #[error("no language server is running and none was approved to start; no server ran; approve an `lsp` call to start it, or allow the `lsp` action in user permission settings")]
+    LaunchNotAuthorized,
+    #[error("the `lsp` permission denies this file to this agent; no language server was asked about it")]
+    Denied,
+    #[error("{0}")]
+    Containment(#[from] ContainmentError),
     #[error("LSP server has a request queued; retry once it completes")]
     Busy,
     #[error("LSP registry is unavailable")]
@@ -500,6 +588,8 @@ pub(in crate::tools) enum SessionError {
     ShutdownDeadline,
     #[error("{0}")]
     Protocol(#[from] protocol::ProtocolError),
+    #[error("{0}")]
+    Containment(#[from] ContainmentError),
 }
 
 #[derive(Debug, thiserror::Error)]

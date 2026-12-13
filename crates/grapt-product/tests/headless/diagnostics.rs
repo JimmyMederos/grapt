@@ -17,6 +17,9 @@ fn fixture(label: &str, formatted: bool) -> TestResult<(PathBuf, PathBuf)> {
     let path = service.join("grapt.jsonc");
     let mut config: Value = serde_json::from_slice(&fs::read(&path)?)?;
     let python = if cfg!(windows) { "python" } else { "python3" };
+    // These journeys witness reaping through host PIDs, which a sandbox's PID
+    // namespace hides; `contained_*` journeys keep the default sandbox.
+    config["sandbox"] = json!({"enabled":false});
     config["lsp"] = json!({"fixture":{
         "command":[python,script],"extensions":[".lsp"],
         "env":{"LSP_EXIT_MARKER":service.join("exits.jsonl"),
@@ -560,6 +563,139 @@ fn navigation_reuses_the_daemon_after_progress_timeout_and_rpc_error() -> TestRe
     assert_eq!(events[2]["event"], "cancel");
     assert_eq!(events[1]["id"], events[2]["id"]);
     assert_eq!(trace(&service, "exits")?.len(), 1);
+    process_fixture::cleanup(&service);
+    process_fixture::cleanup(&workspace);
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn file_uri(path: &Path) -> TestResult<String> {
+    Ok(url::Url::from_file_path(path)
+        .map_err(|()| "file URI")?
+        .to_string())
+}
+
+/// The server indexes repository code with the user's own sandbox: it cannot
+/// read the profile or write outside the workspace, and neither diagnostics
+/// nor hover hand the agent a link to a file outside it.
+#[cfg(target_os = "linux")]
+#[test]
+fn contained_server_reaches_only_the_workspace_and_its_replies_stay_inside() -> TestResult {
+    let _journey = process_journey_custody();
+    let (service, workspace) = fixture("contained", false)?;
+    let tools = root("diagnostics-contained-tools");
+    let outside = root("diagnostics-contained-outside");
+    for directory in [&tools, &outside] {
+        process_fixture::cleanup(directory);
+        fs::create_dir_all(directory)?;
+    }
+    // The profile is the sandbox's private path; its secret must stay there.
+    let secret = service.join("secret.env");
+    fs::write(&secret, "TOKEN=contained-secret")?;
+    let escaped = outside.join("escaped");
+    let script = tools.join("fixture.py");
+    fs::write(&script, SERVER)?;
+    let path = service.join("grapt.jsonc");
+    let mut config: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    config["sandbox"] = json!({"enabled":true,"writable_roots":[tools]});
+    config["lsp"]["fixture"]["command"] = json!(["python3", script]);
+    config["lsp"]["fixture"]["env"] = json!({
+        "LSP_STARTS":tools.join("starts.jsonl"),"LSP_OPENS":tools.join("opens.jsonl"),
+        "LSP_EXIT_MARKER":tools.join("exits.jsonl"),
+        "LSP_PROBE_READ":secret,"LSP_PROBE_WRITE":escaped
+    });
+    fs::write(&path, serde_json::to_vec(&config)?)?;
+    let leak = format!("see {}", file_uri(&secret)?);
+    std::os::unix::fs::symlink(&secret, workspace.join("linked.lsp"))?;
+    let hover = |call, file: &str| {
+        input(
+            call,
+            "lsp",
+            json!({"path":file,"operation":"hover","line":0,"character":0}),
+        )
+    };
+    let provider = run(
+        &service,
+        &workspace,
+        vec![
+            input(
+                "probe",
+                "write",
+                json!({"path":"probe.lsp","content":"probe"}),
+            ),
+            input("leak", "write", json!({"path":"leak.lsp","content":leak})),
+            hover("hover", "leak.lsp"),
+            hover("linked", "linked.lsp"),
+        ],
+    )?;
+    let probe = feedback(&provider, "probe")?;
+    assert_eq!(probe[0]["status"], "reported", "{probe}");
+    // Each probe reports its error's type: the read and the write both fail.
+    let outcomes = probe[0]["items"][0]["message"]
+        .as_str()
+        .ok_or("probe outcome absent")?;
+    assert!(
+        outcomes
+            .split(' ')
+            .all(|outcome| outcome.ends_with("Error")),
+        "{probe}"
+    );
+    assert!(
+        !escaped.try_exists()?,
+        "the server wrote outside the workspace"
+    );
+    let leaked = feedback(&provider, "leak")?;
+    assert_eq!(
+        leaked[0]["items"][0]["message"], "see <outside workspace>",
+        "{leaked}"
+    );
+    assert_eq!(leaked[0]["omittedLocations"], 1, "{leaked}");
+    let hovered: Value = serde_json::from_str(&permission_boundaries::output(&provider, "hover"))?;
+    assert_eq!(
+        hovered["result"]["contents"]["value"], "see <outside workspace>",
+        "{hovered}"
+    );
+    assert_eq!(hovered["omittedLocations"], 1, "{hovered}");
+    let linked = permission_boundaries::output(&provider, "linked");
+    assert!(linked.contains("outside the project root"), "{linked}");
+    // The model wrote the secret's path itself; its contents never reach it.
+    let bodies = locked(&provider.bodies).join("\n");
+    assert!(!bodies.contains("contained-secret"));
+    assert_eq!(trace(&tools, "starts")?.len(), 1);
+    for directory in [&service, &workspace, &tools, &outside] {
+        process_fixture::cleanup(directory);
+    }
+    Ok(())
+}
+
+/// Nobody answers a prompt after an edit, so a policy that only asks for
+/// `lsp` keeps the edit and starts no server.
+#[test]
+fn edit_diagnostics_start_no_server_the_policy_only_asks_for() -> TestResult {
+    let _journey = process_journey_custody();
+    let (service, workspace) = fixture("consent", false)?;
+    let user = service.join("global-config").join("grapt.json");
+    let mut config: Value = serde_json::from_slice(&fs::read(&user)?)?;
+    config["permission"]["lsp"] = json!("ask");
+    fs::write(&user, serde_json::to_vec(&config)?)?;
+    let provider = run(
+        &service,
+        &workspace,
+        vec![input(
+            "consent",
+            "write",
+            json!({"path":"notes.lsp","content":"unapproved"}),
+        )],
+    )?;
+    assert_eq!(fs::read(workspace.join("notes.lsp"))?, b"unapproved");
+    let output = feedback(&provider, "consent")?;
+    assert_eq!(output[0]["status"], "unavailable", "{output}");
+    let reason = output[0]["reason"].as_str().ok_or("reason absent")?;
+    assert!(reason.contains("none was approved to start"), "{output}");
+    assert!(
+        !service.join("starts.jsonl").try_exists()?,
+        "a server started"
+    );
     process_fixture::cleanup(&service);
     process_fixture::cleanup(&workspace);
     Ok(())

@@ -15,7 +15,7 @@ impl GovernedToolExecutor<FilesystemArtifactStore> for ProjectToolExecutor {
     ) -> BoxFuture<'static, ToolExecutionTerminal> {
         // Dispatch consumes the prepared effect, including its native pins.
         // The executor must not retain another copy through post-effect hooks.
-        let Some(target) = lock(&self.target).take() else {
+        let Some((target, language_servers)) = lock(&self.target).take() else {
             return Box::pin(async move { already_dispatched(&artifacts) });
         };
         let owner = self.question_owner();
@@ -28,6 +28,7 @@ impl GovernedToolExecutor<FilesystemArtifactStore> for ProjectToolExecutor {
                 input,
                 cancellation,
                 artifacts,
+                language_servers,
             },
         ))
     }
@@ -54,6 +55,8 @@ struct CallInput {
     input: BoundedToolInput,
     cancellation: ToolCancellation,
     artifacts: BoundedArtifactWriter<FilesystemArtifactStore>,
+    /// Whether an edit's diagnostics may start a language server.
+    language_servers: diagnostics::Consent,
 }
 
 /// What the process owner reports while an effect runs: the sandbox receipt

@@ -3,6 +3,7 @@ mod config;
 pub(super) mod navigation;
 mod process;
 mod protocol;
+mod scope;
 use super::*;
 use crate::tools_local::filesystem::WorkspaceRead;
 pub(super) use config::Settings;
@@ -32,6 +33,47 @@ pub(super) struct Context<'a> {
     pub settings: Result<Settings, config::SettingsError>,
     pub cancellation: &'a ToolCancellation,
     pub pool: &'a Pool,
+    pub consent: &'a Consent,
+}
+
+/// Whether an edit's diagnostics may start a language server. Nobody is
+/// asked after an edit, so only a policy that allows the `lsp` action
+/// outright starts one; one that asks reuses a server an approved `lsp` call
+/// started; one that denies any document, or an agent without the tool,
+/// asks no server about it at all.
+#[derive(Debug, Clone)]
+pub(super) struct Consent(pub(super) crate::permission_preset::ResolvedPolicy);
+
+impl Consent {
+    fn start(
+        &self,
+        root: &Path,
+        documents: &[Document],
+    ) -> Result<process::Start, process::ProcessError> {
+        use grapt_permission::preset::Effect;
+        let policy = &self.0;
+        if !policy.permits_agent_tool(navigation::TOOL) {
+            return Err(process::ProcessError::Denied);
+        }
+        let effects = documents.iter().map(|document| {
+            let resource = path_text(&root.join(&document.path));
+            let checks = [grapt_permission::PermissionConsequence {
+                action: navigation::TOOL.into(),
+                resource: resource.clone(),
+            }];
+            grapt_permission::preset::decide(
+                navigation::TOOL,
+                &[&resource],
+                &policy.layers(None, &checks),
+            )
+            .effect
+        });
+        match effects.max().unwrap_or(Effect::Ask) {
+            Effect::Allow => Ok(process::Start::Authorized),
+            Effect::Ask => Ok(process::Start::RunningOnly),
+            Effect::Deny => Err(process::ProcessError::Denied),
+        }
+    }
 }
 
 pub(super) struct Images(Vec<(PathBuf, Vec<u8>)>, usize);
@@ -107,8 +149,9 @@ async fn verify_observations(
         documents
             .into_iter()
             .zip(results)
-            .map(|(document, result)| {
+            .map(|(document, mut result)| {
                 let checked = verify(&root, &document.path, document.text.as_bytes());
+                scope::observation(&root, &mut result);
                 VerifiedObservation {
                     path: document.path,
                     output: result,

@@ -189,6 +189,7 @@ impl Dispatch {
             service,
             credentials: &self.credential_environment,
             pool: &self.terminals.language_servers,
+            consent: &call.language_servers,
             settings: if mutation {
                 diagnostics::Settings::load_async(&self.root, service).await
             } else {

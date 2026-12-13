@@ -366,7 +366,7 @@ struct ProjectToolExecutor {
     gateway: InboxGateway,
     sandbox_worktree_notices: SandboxWorktreeNotices,
     root: PathBuf,
-    target: Mutex<Option<EffectTarget>>,
+    target: Mutex<Option<(EffectTarget, diagnostics::Consent)>>,
     mcp: Arc<crate::mcp::McpRegistry>,
     plugins: Arc<crate::plugin_runtime::PluginRuntime>,
     plugin_generation: Option<Arc<grapt_plugin::PluginGeneration>>,
