@@ -20,15 +20,16 @@ pub struct Policy {
     pub protected_paths: Vec<PathBuf>,
     pub denied_paths: Vec<PathBuf>,
     pub network: NetworkAccess,
-    /// Protected files another program reads whenever they exist, so a missing
-    /// one cannot be held by an empty placeholder directory.
+    /// Protected or denied files another program reads whenever they exist,
+    /// so a missing one cannot be held by an empty placeholder directory.
     pub file_placeholders: Vec<FilePlaceholder>,
 }
 
-/// A protected path that names a file. While a contained command runs, a
-/// missing one is held by a read-only file of `contents` rather than an empty
-/// directory, so programs that read it whenever it exists keep working. Each
-/// placeholder's path must also be a protected path.
+/// A protected or denied path that names a file. While a contained command
+/// runs, a missing one is held by a read-only file of `contents` rather than
+/// an empty directory, so programs that read it whenever it exists keep
+/// working. A denied one whose directory is missing is not held at all. Each
+/// placeholder's path must also be a protected or denied path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FilePlaceholder {
     pub path: PathBuf,

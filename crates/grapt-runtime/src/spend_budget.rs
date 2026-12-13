@@ -99,12 +99,15 @@ impl SpendBudget {
         }
     }
 
+    /// Price one call of `target` at the service tier `opener` sends.
     pub(crate) fn attempt(
         &self,
         target: &ResolvedModelTarget,
         family: ProtocolFamily,
+        opener: &grapt_provider::AttemptOpener,
     ) -> Result<ProviderCallSpend, UsdBudgetError> {
         self.check()?;
+        let service_tier = opener.service_tier();
         let price = match family {
             ProtocolFamily::ChatGptCodex => Err(UsdBudgetError::PricingUnavailable),
             ProtocolFamily::GoogleGemini
@@ -115,10 +118,12 @@ impl SpendBudget {
             | ProtocolFamily::VertexAnthropic
             | ProtocolFamily::OpenAiCompatible
             | ProtocolFamily::BedrockConverse
-            | ProtocolFamily::WatsonxChat => {
-                CatalogPrice::bundled(target.provider().as_str(), target.model().as_str())
-                    .map_err(|_| UsdBudgetError::PricingUnavailable)
-            }
+            | ProtocolFamily::WatsonxChat => CatalogPrice::bundled(
+                target.provider().as_str(),
+                target.model().as_str(),
+                service_tier.map(grapt_provider::ServiceTier::as_str),
+            )
+            .map_err(|_| UsdBudgetError::PricingUnavailable),
         };
         let price = price.inspect_err(|error| self.charge(Err(*error)))?;
         Ok(ProviderCallSpend {
@@ -142,6 +147,23 @@ impl SpendBudget {
             }
         });
     }
+}
+
+/// Admit one call against `budget`, if the Step has one; a refusal names why.
+pub(crate) fn admit(
+    budget: Option<&SpendBudget>,
+    target: &ResolvedModelTarget,
+    family: ProtocolFamily,
+    opener: &grapt_provider::AttemptOpener,
+) -> Result<Option<ProviderCallSpend>, crate::attempt_admission::AttemptAdmissionRefusal> {
+    budget
+        .map(|budget| budget.attempt(target, family, opener))
+        .transpose()
+        .map_err(
+            |error| crate::attempt_admission::AttemptAdmissionRefusal::PlanRefused {
+                detail: error.to_string(),
+            },
+        )
 }
 
 impl BudgetState {

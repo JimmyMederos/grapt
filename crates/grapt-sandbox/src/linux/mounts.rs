@@ -18,8 +18,11 @@ const PRIVATE_TMP_BYTES: &str = "536870912"; // 512 MiB
 enum Carveout<'a> {
     /// Readable but not writable; `file` holds a missing file's placeholder.
     Protected { file: Option<&'a [u8]> },
-    /// Neither readable nor writable.
-    Denied { helper: Option<&'a Path> },
+    /// Neither readable nor writable; `file` holds a missing file's placeholder.
+    Denied {
+        helper: Option<&'a Path>,
+        file: Option<&'a [u8]>,
+    },
 }
 
 pub(super) struct Mounts {
@@ -261,7 +264,11 @@ impl Mounts {
         let mut hidden = Vec::<PathBuf>::new();
         for path in denied {
             if !hidden.iter().any(|ancestor| path.starts_with(ancestor)) {
-                self.mask(&path, writable, Carveout::Denied { helper })?;
+                let file = files
+                    .iter()
+                    .find(|(file, _)| *file == path)
+                    .map(|(_, contents)| *contents);
+                self.mask(&path, writable, Carveout::Denied { helper, file })?;
                 hidden.push(path);
             }
         }
@@ -431,8 +438,18 @@ impl Mounts {
                     let placeholder = match carveout {
                         Carveout::Protected {
                             file: Some(contents),
+                        }
+                        | Carveout::Denied {
+                            file: Some(contents),
+                            ..
                         } if current == path => Placeholder::File(contents),
-                        _ => Placeholder::Directory,
+                        // A denied file below a missing directory holds
+                        // nothing to hide, and an empty host directory named
+                        // like `.docker` would stand in for the real one.
+                        Carveout::Denied { file: Some(_), .. } => return Ok(()),
+                        Carveout::Protected { .. } | Carveout::Denied { .. } => {
+                            Placeholder::Directory
+                        }
                     };
                     let target = Target::acquire(&self.registry, &current, Some(placeholder))?
                         .ok_or_else(|| {
@@ -451,7 +468,7 @@ impl Mounts {
             }
         }
         let actual = canonical(path)?;
-        if let Carveout::Denied { helper } = carveout {
+        if let Carveout::Denied { helper, .. } = carveout {
             if actual.is_dir() {
                 self.arguments
                     .extend(["--tmpfs".into(), actual.as_os_str().into()]);

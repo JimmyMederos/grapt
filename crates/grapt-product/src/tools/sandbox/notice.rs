@@ -80,6 +80,7 @@ mod tests {
             profile_scope: [0; 16],
             private_temp_parent: None,
             git_pointers: Vec::new(),
+            credential_files: Vec::new(),
             protected_scratch_anchor: None,
         };
         let warning = format!(

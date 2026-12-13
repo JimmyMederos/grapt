@@ -369,7 +369,7 @@ fn run(mut channel: std::fs::File) -> Result<i32, HelperError> {
     let request: Request = serde_json::from_slice(&bytes).map_err(HelperError::PolicyMalformed)?;
     let _interrupts = crate::tools::terminal::windows_shim::hold_interrupts()
         .map_err(HelperError::InterruptsUnavailable)?;
-    if request.write_targets.len() > 128 {
+    if request.write_targets.len() > grapt_sandbox::MAX_POLICY_PATHS {
         return Err(HelperError::WriteTargetCountExceedsBound);
     }
     // The authenticated parent retains no-delete-sharing pins until this
@@ -553,6 +553,7 @@ mod tests {
             network: false,
             private_temp_parent: None,
             git_pointers: Vec::new(),
+            credential_files: Vec::new(),
             protected_scratch_anchor: None,
         };
         let environment = crate::tools::shell_environment::Environment::parent()?;

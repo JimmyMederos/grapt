@@ -125,7 +125,7 @@
       "production lines": 802
     },
     "crates/grapt-runtime/src/provider_source.rs": {
-      "production lines": 704
+      "production lines": 702
     },
     "crates/grapt-runtime/src/supervisor/attempt_loop.rs": {
       "production lines": 728

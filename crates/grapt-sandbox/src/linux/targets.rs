@@ -588,7 +588,7 @@ impl Target {
 /// the contained helper after bwrap installed its namespaces, so every
 /// failure here is a `SandboxError::Helper`.
 pub(super) fn native_ready(paths: &[String]) -> Result<Vec<File>, SandboxError> {
-    if paths.len() > 128 {
+    if paths.len() > crate::MAX_POLICY_PATHS {
         return Err(SandboxError::Helper(
             "sandbox native lease count exceeds bound".into(),
         ));

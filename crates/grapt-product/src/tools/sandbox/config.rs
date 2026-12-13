@@ -32,7 +32,7 @@ pub(crate) enum SandboxConfigError {
     /// An authority path that resolution refused.
     #[error("{0}")]
     Resolve(crate::authority_path::AuthorityPathError),
-    #[error("sandbox policy exceeds 128 paths")]
+    #[error("sandbox policy exceeds {} paths", grapt_sandbox::MAX_POLICY_PATHS)]
     PathBudget,
     #[error("sandbox cannot make a filesystem root writable")]
     WritableFilesystemRoot,
@@ -153,7 +153,7 @@ pub(super) fn check_path_budget(
     count: usize,
     reserves_private_temp: bool,
 ) -> Result<(), SandboxConfigError> {
-    if count + usize::from(reserves_private_temp) > 128 {
+    if count + usize::from(reserves_private_temp) > grapt_sandbox::MAX_POLICY_PATHS {
         return Err(SandboxConfigError::PathBudget);
     }
     Ok(())
@@ -195,6 +195,7 @@ pub(super) fn read(
         git_metadata_read_only,
     )?;
     let (_profile, denied) = private_paths(&sources.environment)?;
+    let credential_files = credential_files(&sources.environment)?;
     #[cfg(unix)]
     let profile_scope = profile_scope(&_profile);
     let readable = readable_roots(&writable, &protected)?;
@@ -209,6 +210,7 @@ pub(super) fn read(
         protected,
         git_pointers,
         denied,
+        credential_files,
         network,
         #[cfg(unix)]
         profile_scope,
@@ -217,7 +219,29 @@ pub(super) fn read(
     }))
 }
 
-/// The service state and credential directories are never workspace authority.
+/// Host credential stores under the home directory, each denied whether or
+/// not it exists. Outside a writable root an absent store masks nothing.
+/// Inside one (when home itself is writable), an absent store whose parent
+/// directory exists is held so it cannot be created and then read, and a
+/// file-shaped store names the bytes that hold its place, so host programs
+/// that read it keep parsing it. A store whose parent directory is absent
+/// is neither created nor masked: the sandbox adds no directories to home.
+const HOME_CREDENTIALS: [(&str, Option<&[u8]>); 12] = [
+    (".aws", None),
+    (".cargo/credentials", Some(b"")),
+    (".cargo/credentials.toml", Some(b"")),
+    (".config/gh/hosts.yml", Some(b"")),
+    (".docker/config.json", Some(b"{}\n")),
+    (".git-credentials", Some(b"")),
+    (".gnupg", None),
+    (".kube", None),
+    (".netrc", Some(b"")),
+    (".npmrc", Some(b"")),
+    (".pypirc", Some(b"")),
+    (".ssh", None),
+];
+
+/// The service state and credential stores are never workspace authority.
 pub(crate) fn private_paths(
     environment: &crate::catalog_config::CatalogEnvironment,
 ) -> Result<(PathBuf, Vec<PathBuf>), SandboxConfigError> {
@@ -226,12 +250,29 @@ pub(crate) fn private_paths(
         return Err(SandboxConfigError::ServiceRootIsFilesystemRoot);
     }
     let mut denied = vec![profile_slot, profile_target.clone()];
-    for name in [".aws", ".kube", ".gnupg", ".ssh"] {
+    for (name, _) in HOME_CREDENTIALS {
         denied.extend(slot_and_target(&environment.home.join(name))?);
     }
     denied.sort();
     denied.dedup();
     Ok((profile_target, denied))
+}
+
+/// The denied credential files and the bytes that hold each absent one.
+fn credential_files(
+    environment: &crate::catalog_config::CatalogEnvironment,
+) -> Result<Vec<(PathBuf, Vec<u8>)>, SandboxConfigError> {
+    let mut files = Vec::new();
+    for (name, contents) in HOME_CREDENTIALS {
+        if let Some(contents) = contents {
+            for path in slot_and_target(&environment.home.join(name))? {
+                files.push((path, contents.to_vec()));
+            }
+        }
+    }
+    files.sort();
+    files.dedup();
+    Ok(files)
 }
 
 #[cfg(unix)]

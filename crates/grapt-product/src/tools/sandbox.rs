@@ -76,6 +76,9 @@ pub(in crate::tools) struct Plan {
     git_pointers: Vec<PathBuf>,
     #[serde(default)]
     denied: Vec<PathBuf>,
+    /// Denied credential files, each with the bytes that hold it while absent.
+    #[serde(default)]
+    credential_files: Vec<(PathBuf, Vec<u8>)>,
     network: bool,
     #[cfg(unix)]
     profile_scope: [u8; 16],
@@ -136,6 +139,12 @@ impl Plan {
                     // directory: how Git reads a directory without one.
                     contents: b".\n".to_vec(),
                 })
+                .chain(self.credential_files.iter().map(|(path, contents)| {
+                    grapt_sandbox::FilePlaceholder {
+                        path: path.clone(),
+                        contents: contents.clone(),
+                    }
+                }))
                 .collect(),
         }
     }

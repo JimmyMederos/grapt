@@ -411,14 +411,12 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
         &self,
         planned: &PlannedAttempt,
     ) -> Result<Option<crate::spend_budget::ProviderCallSpend>, AttemptAdmissionRefusal> {
-        self.terminal
+        let budget = self
+            .terminal
             .as_ref()
-            .and_then(StepTerminalHandoff::spend_budget)
-            .map(|budget| budget.attempt(planned.authority.model(), planned.request.family()))
-            .transpose()
-            .map_err(|error| AttemptAdmissionRefusal::PlanRefused {
-                detail: error.to_string(),
-            })
+            .and_then(StepTerminalHandoff::spend_budget);
+        let (target, family) = (planned.authority.model(), planned.request.family());
+        crate::spend_budget::admit(budget, target, family, &self.opener)
     }
 
     /// The terminal coordinates of `step`'s handoff, refused when the handoff

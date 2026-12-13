@@ -31,14 +31,34 @@ pub struct PriceUsage {
 pub struct CatalogPrice(&'static Value);
 
 impl CatalogPrice {
-    pub fn bundled(provider: &str, model: &str) -> Result<Self, CatalogPriceError> {
-        let base = snapshot()?
+    /// The rates `model` bills at the service tier its requests carry. A tier
+    /// the catalog prices as its own mode uses that mode's rates; priority
+    /// without one has no known price, while flex without one is billed at
+    /// most the standard rates. `auto` runs at the project's default tier,
+    /// which may be priority, so it is billed as priority.
+    pub fn bundled(
+        provider: &str,
+        model: &str,
+        service_tier: Option<&str>,
+    ) -> Result<Self, CatalogPriceError> {
+        let model = snapshot()?
             .get(provider)
             .and_then(|provider| provider.get("models"))
             .and_then(|models| models.get(model))
-            .and_then(|model| model.get("cost"))
-            .filter(|cost| cost.is_object())
             .ok_or(CatalogPriceError::Missing)?;
+        let billed_tier = service_tier.and_then(|tier| match tier {
+            "priority" | "auto" => Some("priority"),
+            "flex" => Some("flex"),
+            _ => None,
+        });
+        let mode = billed_tier.map(|tier| tier_mode_cost(model, tier));
+        let base = match mode {
+            Some(Some(cost)) => Some(cost),
+            Some(None) if billed_tier == Some("priority") => None,
+            Some(None) | None => model.get("cost"),
+        }
+        .filter(|cost| cost.is_object())
+        .ok_or(CatalogPriceError::Missing)?;
         // Require priced input and output even before the first dispatch.
         for key in ["input", "output"] {
             rate(base, key)?.ok_or(CatalogPriceError::Missing)?;
@@ -79,6 +99,17 @@ fn rate(band: &Value, key: &str) -> Result<Option<f64>, CatalogPriceError> {
     }
 }
 
+/// The cost of the catalog mode whose requests name `tier`.
+fn tier_mode_cost<'a>(model: &'a Value, tier: &str) -> Option<&'a Value> {
+    model
+        .get("experimental")?
+        .get("modes")?
+        .as_object()?
+        .values()
+        .find(|mode| mode["provider"]["body"]["service_tier"] == tier)?
+        .get("cost")
+}
+
 /// Resolve a rate band without guessing when inclusive input is unavailable.
 pub fn price_band(base: &Value, input: Option<u64>) -> Result<&Value, CatalogPriceError> {
     let Some(tiers) = base.get("tiers") else {
@@ -107,4 +138,45 @@ pub fn price_band(base: &Value, input: Option<u64>) -> Result<&Value, CatalogPri
         }
     }
     Ok(selected)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn million_each() -> PriceUsage {
+        PriceUsage {
+            inclusive_input: 1_000_000,
+            fresh_input: 1_000_000,
+            cache_read: 0,
+            cache_write: 0,
+            output: 1_000_000,
+        }
+    }
+
+    #[test]
+    fn a_priority_request_bills_at_its_catalog_mode_or_has_no_price(
+    ) -> Result<(), CatalogPriceError> {
+        let at = |model, tier| -> Result<f64, CatalogPriceError> {
+            Ok(CatalogPrice::bundled("openai", model, tier)?
+                .estimate(million_each())?
+                .amount())
+        };
+        // gpt-5.4-mini: 0.75 + 4.5 standard, 1.5 + 9 in its priority mode.
+        assert_eq!(at("gpt-5.4-mini", None)?, 5.25);
+        assert_eq!(at("gpt-5.4-mini", Some("default"))?, 5.25);
+        assert_eq!(at("gpt-5.4-mini", Some("priority"))?, 10.5);
+        // auto may run at a priority project default, so it bills as priority.
+        assert_eq!(at("gpt-5.4-mini", Some("auto"))?, 10.5);
+        // o3-mini has no priority mode: its priority (and auto) bill is
+        // unknown, and flex is never billed above the standard rates.
+        for tier in ["priority", "auto"] {
+            assert!(matches!(
+                CatalogPrice::bundled("openai", "o3-mini", Some(tier)),
+                Err(CatalogPriceError::Missing)
+            ));
+        }
+        assert_eq!(at("o3-mini", Some("flex"))?, at("o3-mini", None)?);
+        Ok(())
+    }
 }

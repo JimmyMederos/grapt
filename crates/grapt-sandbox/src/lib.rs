@@ -6,6 +6,12 @@
 use grapt_types::RealizedEnforcement;
 use std::path::PathBuf;
 
+/// The most paths one sandbox policy names across its readable, writable,
+/// protected and denied lists, and the most write targets or file
+/// placeholders it carries. Refusals name this bound as 256.
+pub const MAX_POLICY_PATHS: usize = 256;
+const _: () = assert!(MAX_POLICY_PATHS == 256, "refusal texts name 256 paths");
+
 mod error;
 pub use error::SandboxError;
 
@@ -78,23 +84,26 @@ impl ShellRequest {
             .chain(&self.policy.writable_roots)
             .chain(&self.policy.protected_paths)
             .chain(&self.policy.denied_paths);
-        if paths.clone().count() > 128
+        if paths.clone().count() > MAX_POLICY_PATHS
             || paths.clone().any(|p| {
                 !p.is_absolute()
                     || p.to_str()
                         .is_none_or(|s| s.len() > 32 * 1024 || s.contains('\0'))
             })
         {
-            return Err("sandbox policy needs at most 128 absolute Unicode paths");
+            return Err("sandbox policy needs at most 256 absolute Unicode paths");
         }
         self.validate_workdir_visibility()?;
-        if self.policy.file_placeholders.len() > 128
+        if self.policy.file_placeholders.len() > MAX_POLICY_PATHS
             || self.policy.file_placeholders.iter().any(|placeholder| {
                 placeholder.contents.len() > 4096
-                    || !self.policy.protected_paths.contains(&placeholder.path)
+                    || !(self.policy.protected_paths.contains(&placeholder.path)
+                        || self.policy.denied_paths.contains(&placeholder.path))
             })
         {
-            return Err("sandbox file placeholders must be protected paths of at most 4096 bytes");
+            return Err(
+                "sandbox file placeholders must be protected or denied paths of at most 4096 bytes",
+            );
         }
         for path in &self.policy.writable_roots {
             let resolved =
