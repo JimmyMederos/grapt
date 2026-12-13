@@ -175,7 +175,8 @@ fn fallback(provider: &str, id: &str) -> &'static [&'static str] {
         // Only exact API-supported aliases; Ultra is a UI delegation mode,
         // not a wire effort. Unknown models keep their provider defaults.
         "openai" => match id {
-            "gpt-6.2-sol"
+            "gpt-6.3-astra"
+            | "gpt-6.2-sol"
             | "gpt-6.2-astra"
             | "gpt-6-astra"
             | "gpt-6.1-sol"

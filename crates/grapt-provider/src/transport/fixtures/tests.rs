@@ -247,7 +247,13 @@ async fn the_codex_route_names_its_session_for_cache_affinity() {
         );
         assert!(!head.contains("session_id:"), "{head}");
         assert!(head.contains("originator: secode\r\n"), "{head}"); // grapt-rename: keep
-        assert!(head.contains("version: 0.174.0\r\n"), "{head}");
+        assert!(
+            head.contains(&format!(
+                "version: {}\r\n",
+                grapt_types::CODEX_COMPATIBILITY_VERSION
+            )),
+            "{head}"
+        );
         assert!(
             head.contains("user-agent: secode-fixture/0.1\r\n"),
             "{head}"

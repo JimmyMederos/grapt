@@ -10,8 +10,8 @@ fn callback(address: SocketAddr, target: &str, host: &str) -> TestResult<String>
         "GET {target} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
     )?;
     let mut response = String::new();
-    socket.take(4097).read_to_string(&mut response)?;
-    assert!(response.len() <= 4096);
+    socket.take(16_385).read_to_string(&mut response)?;
+    assert!(response.len() <= 16_384);
     Ok(response)
 }
 
