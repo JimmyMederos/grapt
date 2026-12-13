@@ -257,7 +257,17 @@ fn interim_and_bodyless_heads_settle_as_their_final_reply() -> Result<(), Transp
 fn a_broken_reply_after_sending_is_transient_only_for_a_read() {
     const BROKEN: &[u8] = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n";
     const REFUSED: &[u8] = b"HTTP/1.1 503 Unavailable\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n";
-    for (reply, method, transient) in [(BROKEN, Method::Post, false), (BROKEN, Method::Get, true)] {
+    const EMPTY_CODING: &[u8] =
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding:\r\nContent-Length: 2\r\n\r\nok";
+    let interim = b"HTTP/1.1 102 Processing\r\n\r\n"
+        .repeat(MAX_INTERIM_HEADS + 1)
+        .leak();
+    for (reply, method, transient) in [
+        (BROKEN, Method::Post, false),
+        (BROKEN, Method::Get, true),
+        (EMPTY_CODING, Method::Post, false),
+        (&*interim, Method::Post, false),
+    ] {
         let error = acquire_as(reply, 64, method).err();
         assert!(
             error.as_ref().is_some_and(
