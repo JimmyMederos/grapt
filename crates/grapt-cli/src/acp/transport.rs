@@ -94,13 +94,11 @@ where
                     break Err(AcpConnectionError::Task);
                 }
             }
-            // A full interrupt queue stops reading: a cancel already marked
-            // locally must still reach the service, never be dropped.
-            frame = reader.next(), if interrupts.has_room() => {
+            frame = reader.next() => {
                 match frame {
                     Ok(FrameRead::Eof) => break Ok(()),
                     Ok(frame) => {
-                        match dispatch.frame(frame, &mut tasks).await {
+                        match dispatch.frame(frame, &mut tasks, interrupts.has_room()).await {
                             Ok(Some(interrupt)) => interrupts.enqueue(interrupt),
                             Ok(None) => {}
                             Err(error) => break Err(error),
@@ -144,8 +142,9 @@ struct ConnectionDispatch {
 
 /// Cancel interrupts in flight, with their own capacity so cancellation still
 /// reaches the service while prompts hold every request slot. At most one
-/// pool's worth runs and one more waits; the reader stops while the waiting
-/// pool is full, so every accepted cancel's interrupt is eventually sent.
+/// pool's worth runs and one more waits. While both are full a cancel is
+/// refused before it marks anything cancelled, so every cancel the connection
+/// accepted has its interrupt sent, and the reader never stops.
 struct CancelInterrupts<F> {
     running: JoinSet<()>,
     queued: VecDeque<F>,
@@ -164,7 +163,7 @@ where
         }
     }
 
-    /// Whether the reader may accept a frame that could carry another cancel.
+    /// Whether another cancel's interrupt can be accepted.
     fn has_room(&self) -> bool {
         self.queued.len() < self.maximum
     }
@@ -173,7 +172,7 @@ where
         !self.running.is_empty()
     }
 
-    /// Run the interrupt now or queue it. Callers read only while
+    /// Run the interrupt now or queue it. A cancel is prepared only while
     /// [`Self::has_room`], so the queue never exceeds its bound.
     fn enqueue(&mut self, interrupt: F) {
         if self.running.len() < self.maximum {
@@ -207,6 +206,7 @@ impl ConnectionDispatch {
         &self,
         frame: FrameRead,
         tasks: &mut JoinSet<Result<(), AcpConnectionError>>,
+        interrupt_room: bool,
     ) -> Result<Option<impl Future<Output = ()> + Send + 'static>, AcpConnectionError> {
         let frame = match frame {
             FrameRead::Frame(frame) => frame,
@@ -231,6 +231,16 @@ impl ConnectionDispatch {
                 self.request(tasks, id, method, params).await?;
             }
             Ok(Inbound::Notification { method, params }) => {
+                if method == "session/cancel" && !interrupt_room {
+                    // Refused before it marks the turn cancelled: a cancel
+                    // whose interrupt cannot be sent must not look accepted.
+                    self.peer.diagnostic(format!(
+                        "ACP cancel refused: {} interrupts already wait to be sent; \
+                         the turn keeps running, so cancel it again",
+                        2 * self.maximum
+                    ));
+                    return Ok(None);
+                }
                 match self
                     .service
                     .clone()
@@ -525,10 +535,10 @@ mod tests {
         Ok(())
     }
 
-    /// A saturated interrupt queue stops the reader rather than dropping a
-    /// cancel it already accepted: every accepted interrupt is sent.
+    /// The interrupt queue reports when it is full, so no cancel is accepted
+    /// past its bound, and every interrupt it accepted is sent.
     #[tokio::test]
-    async fn a_saturated_interrupt_queue_holds_the_reader_instead_of_dropping_a_cancel() {
+    async fn the_interrupt_queue_sends_every_interrupt_it_accepts() {
         let sent = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let release = Arc::new(Semaphore::new(0));
         let mut interrupts = CancelInterrupts::new(1);
