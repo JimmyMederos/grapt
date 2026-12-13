@@ -28,7 +28,8 @@ fn split_sgr_and_legacy_wheel_reports_never_become_keys_or_draft_text(
             }
         }
         assert_eq!(ui.input.composer.lines(), ["KEEP_DRAFT"]);
-        ui.navigation.advance(&mut ui.transcript);
+        ui.navigation
+            .advance(&mut ui.transcript, Default::default());
         if bytes.contains(&b'5') {
             assert_eq!(ui.transcript.scroll, 0);
         } else {
@@ -50,7 +51,11 @@ fn split_sgr_and_legacy_wheel_reports_never_become_keys_or_draft_text(
                 return Err("wheel fixture did not decode to a mouse report".into());
             };
             handle(mouse, &mut ui);
-            assert_eq!(ui.navigation.advance(&mut ui.transcript), None);
+            assert_eq!(
+                ui.navigation
+                    .advance(&mut ui.transcript, Default::default()),
+                None
+            );
             assert!(!ui.navigation.loading());
             assert_eq!(ui.transcript.scroll, scroll);
             assert!(ui.transcript.from_top);
@@ -188,7 +193,10 @@ fn a_focused_question_owns_the_wheel() -> Result<(), Box<dyn std::error::Error>>
             ui.transcript.scroll, 6,
             "{kind:?} scrolled past the question"
         );
-        assert!(ui.navigation.advance(&mut ui.transcript).is_none());
+        assert!(ui
+            .navigation
+            .advance(&mut ui.transcript, Default::default())
+            .is_none());
     }
     assert_eq!(ui.input.composer.lines(), ["KEEP_DRAFT"]);
     Ok(())

@@ -61,7 +61,8 @@ fn dragging_the_thumb_moves_history_without_changing_the_draft() -> Result<(), S
         ),
         &mut ui,
     );
-    ui.navigation.advance(&mut ui.transcript);
+    ui.navigation
+        .advance(&mut ui.transcript, Default::default());
     assert!(
         ui.transcript.from_top || ui.transcript.scroll > 0,
         "thumb drag did not move history"
@@ -73,7 +74,8 @@ fn dragging_the_thumb_moves_history_without_changing_the_draft() -> Result<(), S
         event(MouseEventKind::Drag(MouseButton::Left), x, 22),
         &mut ui,
     );
-    ui.navigation.advance(&mut ui.transcript);
+    ui.navigation
+        .advance(&mut ui.transcript, Default::default());
     assert_eq!(
         (ui.transcript.from_top, ui.transcript.scroll),
         position,
@@ -94,7 +96,8 @@ fn clicking_the_track_pages_and_modal_views_keep_mouse_ownership() -> Result<(),
         ),
         &mut ui,
     );
-    ui.navigation.advance(&mut ui.transcript);
+    ui.navigation
+        .advance(&mut ui.transcript, Default::default());
     assert!(ui.transcript.scroll > 0, "track click did not page history");
     let position = (ui.transcript.from_top, ui.transcript.scroll);
     ui.modal = Some(crate::test_support::agents(Vec::new()));
@@ -106,7 +109,8 @@ fn clicking_the_track_pages_and_modal_views_keep_mouse_ownership() -> Result<(),
         event(MouseEventKind::Drag(MouseButton::Left), x, 2),
         &mut ui,
     );
-    ui.navigation.advance(&mut ui.transcript);
+    ui.navigation
+        .advance(&mut ui.transcript, Default::default());
     assert_eq!((ui.transcript.from_top, ui.transcript.scroll), position);
     assert_eq!(ui.input.composer.lines(), ["KEEP_DRAFT"]);
     Ok(())
@@ -156,7 +160,8 @@ fn selection_and_resize_cancel_an_existing_grab() -> Result<(), String> {
             event(MouseEventKind::Drag(MouseButton::Left), x, 2),
             &mut ui,
         );
-        ui.navigation.advance(&mut ui.transcript);
+        ui.navigation
+            .advance(&mut ui.transcript, Default::default());
         assert_eq!(ui.transcript.scroll, 0);
         assert!(!ui.transcript.from_top);
         assert_eq!(ui.input.composer.lines(), ["KEEP_DRAFT"]);
@@ -210,7 +215,8 @@ fn scrollbar_end_steps_do_not_page_or_select_transcript_text() -> Result<(), Str
         ),
         &mut ui,
     );
-    ui.navigation.advance(&mut ui.transcript);
+    ui.navigation
+        .advance(&mut ui.transcript, Default::default());
     assert_eq!(ui.transcript.scroll, 1, "top end click must step one row");
     assert!(
         !ui.selection.pressed(),
@@ -219,7 +225,8 @@ fn scrollbar_end_steps_do_not_page_or_select_transcript_text() -> Result<(), Str
     assert!(!tick(&mut ui, std::time::Duration::ZERO));
     assert!(!tick(&mut ui, std::time::Duration::from_millis(399)));
     assert!(tick(&mut ui, std::time::Duration::from_millis(400)));
-    ui.navigation.advance(&mut ui.transcript);
+    ui.navigation
+        .advance(&mut ui.transcript, Default::default());
     assert_eq!(ui.transcript.scroll, 2, "holding must repeat by one row");
     painted(&mut ui)?;
     let moved = ui
@@ -237,7 +244,8 @@ fn scrollbar_end_steps_do_not_page_or_select_transcript_text() -> Result<(), Str
         ),
         &mut ui,
     );
-    ui.navigation.advance(&mut ui.transcript);
+    ui.navigation
+        .advance(&mut ui.transcript, Default::default());
     assert_eq!(ui.transcript.scroll, 1, "bottom end must step down");
     ui.modal = Some(crate::test_support::agents(Vec::new()));
     assert!(!tick(&mut ui, std::time::Duration::from_secs(2)));

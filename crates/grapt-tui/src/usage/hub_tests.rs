@@ -590,3 +590,34 @@ fn a_measured_zero_share_sits_below_any_cache_read() -> Result {
     assert!(text.contains("▁▂▁"), "{text}");
     Ok(())
 }
+
+#[test]
+fn privacy_is_a_muted_footer_below_a_rule_not_a_sixth_setting() -> Result {
+    let p = crate::transcript::palette::Palette::new(false);
+    let picker = crate::settings::Picker::default();
+    let values = crate::settings::Preferences::default().values;
+    let rows = super::tabs::config(&picker, values, 60, p);
+    let text = |row: &ratatui::text::Line<'_>| {
+        row.spans
+            .iter()
+            .map(|s| s.content.as_ref())
+            .collect::<String>()
+    };
+    let at = |needle: &str| rows.iter().position(|row| text(row).contains(needle));
+    let (last, rule, privacy) = (at("Input mode"), at("────"), at("Privacy"));
+    assert!(
+        last < rule && rule < privacy && last.is_some(),
+        "{last:?} {rule:?} {privacy:?}"
+    );
+    let privacy = rows
+        .get(privacy.ok_or("no privacy note")?)
+        .ok_or("no row")?;
+    assert!(privacy
+        .spans
+        .iter()
+        .all(|span| span.style.fg == Some(p.muted)));
+    assert!(!rows
+        .iter()
+        .any(|row| text(row).starts_with("  Usage history")));
+    Ok(())
+}

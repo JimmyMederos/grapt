@@ -17,19 +17,28 @@ impl Ui {
         retained: bool,
         previous: Option<&ratatui::buffer::Buffer>,
     ) {
+        let from_top = self.transcript.from_top;
+        self.paint_viewport(frame, viewport, retained, previous);
+        if self.transcript.from_top != from_top {
+            // The paint settled the transcript at its other edge, which
+            // places the hero anew: lay the viewport out once more.
+            frame.render_widget(ratatui::widgets::Clear, viewport);
+            frame.render_widget(Block::default().style(self.palette.normal()), viewport);
+            self.paint_viewport(frame, viewport, false, None);
+        }
+    }
+
+    /// The hero rows this scroll position shows, and the transcript below.
+    fn paint_viewport(
+        &mut self,
+        frame: &mut Frame<'_>,
+        viewport: Rect,
+        retained: bool,
+        previous: Option<&ratatui::buffer::Buffer>,
+    ) {
         let p = self.palette;
-        let hero_lines = crate::hero::lines(self, viewport, p);
-        let visible_hero = if !self.transcript.scrolled() && !hero_lines.is_empty() {
-            let hero_h = hero_lines.len();
-            let cap = usize::from(viewport.height).saturating_add(hero_h);
-            let content_h = self.transcript.content_rows_bounded(viewport.width, cap);
-            let overflow = (hero_h + content_h).saturating_sub(usize::from(viewport.height));
-            hero_h
-                .saturating_sub(overflow)
-                .min(usize::from(viewport.height))
-        } else {
-            0
-        };
+        let (hero_lines, fit) = self.hero_fit(viewport);
+        let (first, visible_hero) = self.navigation.hero.shown(fit, &self.transcript);
         let hero_rect = Rect {
             height: visible_hero as u16,
             ..viewport
@@ -42,8 +51,8 @@ impl Ui {
         self.layout.transcript_area = body_rect;
         if !self.selection.hold(frame.buffer_mut(), body_rect) {
             if visible_hero > 0 {
-                let start = hero_lines.len() - visible_hero;
-                crate::hero::draw_slice(hero_lines[start..].to_vec(), frame, hero_rect, p);
+                let rows = hero_lines.into_iter().skip(first).take(visible_hero);
+                crate::hero::draw_slice(rows.collect(), frame, hero_rect, p);
             }
             if retained {
                 self.transcript.paint_changed(frame, body_rect, p, previous);
@@ -51,6 +60,9 @@ impl Ui {
                 self.transcript.paint(frame, body_rect, p);
             }
         }
+        self.navigation
+            .hero
+            .painted(fit, visible_hero, &self.transcript);
     }
 
     pub fn draw_stream(
@@ -72,9 +84,16 @@ impl Ui {
             self.palette,
         );
         self.draw_footer(frame, self.layout.footer_area);
+        self.palette.ground(frame.buffer_mut());
     }
 
+    /// Paint the whole frame, every cell on the theme's own canvas.
     pub fn draw(&mut self, frame: &mut Frame<'_>) {
+        self.draw_frame(frame);
+        self.palette.ground(frame.buffer_mut());
+    }
+
+    fn draw_frame(&mut self, frame: &mut Frame<'_>) {
         let area = frame.area();
         let p = self.palette;
         frame.render_widget(Block::default().style(p.normal()), area);

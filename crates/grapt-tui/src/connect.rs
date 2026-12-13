@@ -65,6 +65,8 @@ struct Pane {
     notice: String,
     offset: usize,
     page: usize,
+    /// The row the sign-in link was last painted on, which a click opens.
+    link: Option<Rect>,
 }
 enum Screen {
     Providers,
@@ -112,6 +114,7 @@ impl Pane {
             notice: String::new(),
             offset: 0,
             page: 1,
+            link: None,
         }
     }
     fn is_vertex(&self) -> bool {
@@ -458,6 +461,24 @@ impl Connect {
             Screen::Attempt(attempt) => Some(attempt.url().get().as_str().into()),
             _ => None,
         }
+    }
+    /// A click on the sign-in link opens it as Ctrl+O does, with the whole
+    /// link however little of it the panel shows. True when it landed.
+    pub fn click(&mut self, column: u16, row: u16) -> bool {
+        let Some(pane) = &self.pane else {
+            return false;
+        };
+        let Screen::Attempt(attempt) = &pane.screen else {
+            return false;
+        };
+        let on_link = pane
+            .link
+            .is_some_and(|area| area.contains(ratatui::layout::Position::new(column, row)));
+        if on_link {
+            let url = attempt.url().get().as_str().into();
+            self.request(Request::Open(url));
+        }
+        on_link
     }
     pub fn draw(&mut self, frame: &mut Frame<'_>, area: Rect, palette: Palette) {
         draw::draw(self, frame, area, palette);

@@ -344,7 +344,7 @@ mod tests {
         })?;
         for (light, slate) in [
             (false, ratatui::style::Color::Rgb(0xB9, 0xA1, 0xCF)),
-            (true, ratatui::style::Color::Rgb(0x7A, 0x5A, 0x8A)),
+            (true, ratatui::style::Color::Rgb(0x62, 0x44, 0x73)),
         ] {
             let p = Palette::new(light);
             assert_eq!(p.slate(), slate);

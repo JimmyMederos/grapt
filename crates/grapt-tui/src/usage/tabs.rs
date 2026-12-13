@@ -746,20 +746,6 @@ pub(super) fn config(
             rows.push(muted(format!("  {about}"), p).into());
         }
     }
-    rows.push(Line::default());
-    rows.push(slate("Privacy", p).into());
-    rows.push(split(
-        vec![Span::raw("  Usage history")],
-        vec![muted("Local only · read-only", p)],
-        width,
-    ));
-    rows.push(
-        muted(
-            "  Grapt sends no usage, analytics or diagnostics anywhere.",
-            p,
-        )
-        .into(),
-    );
     match &picker.notice {
         Some(crate::settings::Notice::Saved(title)) => {
             rows.push(Span::styled(format!("{title} saved"), p.normal().fg(p.good)).into());
@@ -768,6 +754,15 @@ pub(super) fn config(
             rows.push(Span::styled(reason.clone(), p.normal().fg(p.bad)).into());
         }
         None => {}
+    }
+    // Privacy is a note, not a setting: a hairline sets it apart below them.
+    let rule = Span::styled("─".repeat(width), p.normal().fg(p.faint()));
+    rows.extend([Line::default(), rule.into()]);
+    for note in [
+        "Privacy · usage history stays on this machine, read-only",
+        "Grapt sends no usage, analytics or diagnostics anywhere.",
+    ] {
+        rows.push(muted(note, p).into());
     }
     rows
 }

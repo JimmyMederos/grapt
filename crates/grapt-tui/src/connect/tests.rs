@@ -345,3 +345,52 @@ fn hero_shows_connect_hint_only_after_catalog_confirms_zero_connections() -> Tes
     );
     Ok(())
 }
+
+#[test]
+fn a_click_on_the_sign_in_link_opens_the_whole_link() -> TestResult {
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+    let (mut connect, incoming, outgoing) = controller();
+    connect.open(None);
+    let _ = incoming.try_recv();
+    outgoing.send(Reply::Catalog(providers()?, false))?;
+    connect.poll();
+    press(&mut connect, KeyCode::Enter);
+    press(&mut connect, KeyCode::Enter);
+    assert!(matches!(incoming.try_recv()?, Request::OAuth(_, _)));
+    // Longer than the panel is wide, below instructions that wrap.
+    let url = format!("https://example.test/sign-in?state={}", "s".repeat(160));
+    outgoing.send(Reply::Attempt(serde_json::from_value(serde_json::json!({
+        "attemptID":"attempt-one","url":url,"mode":"auto","time":{"created":1,"expires":100},
+        "instructions":"Sign in with the account that holds your subscription, then return here to finish connecting."
+    }))?))?;
+    connect.poll();
+    let mut ui = crate::ui::Ui::new(false);
+    ui.connect = connect;
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24))?;
+    terminal.draw(|frame| ui.draw(frame))?;
+    let buffer = terminal.backend().buffer();
+    let row = |y: u16| (0..80).map(|x| buffer[(x, y)].symbol()).collect::<String>();
+    let link = (0..24)
+        .find(|&y| row(y).contains("https://example.test/sign-in"))
+        .ok_or("link not painted")?;
+    let column = row(link).find("https").ok_or("no link")? as u16 + 10;
+    let mut click = |row: u16, modifiers: KeyModifiers| {
+        let event = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column,
+            row,
+            modifiers,
+        };
+        crate::mouse::handle(event, &mut ui)
+    };
+    click(link - 1, KeyModifiers::NONE);
+    assert!(incoming.try_recv().is_err(), "only the link opens");
+    for modifiers in [KeyModifiers::NONE, KeyModifiers::CONTROL] {
+        assert!(click(link, modifiers));
+        match incoming.try_recv()? {
+            Request::Open(opened) => assert_eq!(opened, url),
+            _ => return Err("the click did not open the browser".into()),
+        }
+    }
+    Ok(())
+}

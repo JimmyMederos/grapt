@@ -92,6 +92,37 @@ pub(super) fn draw(connect: &mut Connect, frame: &mut Frame<'_>, area: Rect, pal
             .wrap(Wrap { trim: false }),
         body,
     );
+    pane.link = match &pane.screen {
+        Screen::Attempt(attempt) => {
+            link_row(frame.buffer_mut(), body, &shown_link(attempt, body.width))
+        }
+        _ => None,
+    };
+}
+
+/// The sign-in link as one panel row shows it.
+fn shown_link(attempt: &IntegrationOAuthAttemptDto, width: u16) -> String {
+    grapt_client::cells::cut(&literal(attempt.url().get().as_str()), usize::from(width))
+}
+
+/// The row of `body` the link was painted on. The panel wraps the lines
+/// above it, so only the painted cells know where it landed.
+fn link_row(buffer: &ratatui::buffer::Buffer, body: Rect, link: &str) -> Option<Rect> {
+    if link.is_empty() {
+        return None;
+    }
+    (body.top()..body.bottom())
+        .find(|&y| {
+            (body.left()..body.right())
+                .filter_map(|x| buffer.cell((x, y)).map(|cell| cell.symbol()))
+                .collect::<String>()
+                .starts_with(link)
+        })
+        .map(|y| Rect {
+            y,
+            height: 1,
+            ..body
+        })
 }
 
 fn draw_screen(
@@ -132,16 +163,10 @@ fn draw_attempt(
 ) {
     lines.push(Line::from(literal(attempt.instructions().get().as_str())));
     lines.push(Line::from(""));
-    lines.push(
-        Line::from(grapt_client::cells::cut(
-            &literal(attempt.url().get().as_str()),
-            usize::from(width),
-        ))
-        .style(panel.fg(palette.accent)),
-    );
+    lines.push(Line::from(shown_link(attempt, width)).style(panel.fg(palette.accent)));
     lines.push(Line::from(""));
     lines.push(Line::from(
-        "Ctrl+O opens browser · Ctrl+Y copies link · Waiting for sign-in…",
+        "Click or Ctrl+O opens browser · Ctrl+Y copies link · Waiting for sign-in…",
     ));
     if *attempt.mode().get() == IntegrationOAuthMode::Code {
         lines.push(Line::from(format!(

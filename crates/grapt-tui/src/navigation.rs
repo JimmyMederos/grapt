@@ -26,6 +26,8 @@ pub struct Navigation {
     /// The command whose settlement answers the pending request.
     ticket: Option<CommandId>,
     pub edges: (bool, bool),
+    /// The hero rows heading the scroll space, spent before the transcript.
+    pub hero: crate::hero::Scroll,
 }
 
 impl Navigation {
@@ -66,6 +68,7 @@ impl Navigation {
         }
     }
     pub fn jump(&mut self, movement: HistoryMove) {
+        self.hero.reveal(movement == HistoryMove::Beginning);
         self.superseded = false;
         self.rows = 0;
         self.pending = Some((movement, 0));
@@ -102,14 +105,20 @@ impl Navigation {
         }
     }
 
-    pub fn advance(&mut self, transcript: &mut Transcript) -> Option<HistoryMove> {
+    pub fn advance(
+        &mut self,
+        transcript: &mut Transcript,
+        fit: crate::hero::Fit,
+    ) -> Option<HistoryMove> {
         if transcript.dragging_scrollbar() {
             return None;
         }
         if self.pending.is_some() {
             return None;
         }
-        let rows = std::mem::take(&mut self.rows);
+        let rows = self
+            .hero
+            .spend(std::mem::take(&mut self.rows), fit, transcript);
         let amount = rows.unsigned_abs() as usize;
         let older = rows > 0;
         if amount == 0 {
@@ -199,7 +208,10 @@ mod tests {
             transcript.scroll, 0,
             "keys do not move or lay out rows individually"
         );
-        assert_eq!(navigation.advance(&mut transcript), None);
+        assert_eq!(
+            navigation.advance(&mut transcript, Default::default()),
+            None
+        );
         assert_eq!(transcript.scroll, 12_000);
         transcript.overflow = Some((true, 11_900));
         assert_eq!(
@@ -210,10 +222,13 @@ mod tests {
         navigation.sent(older);
         assert_eq!(navigation.boundary(&mut transcript), None);
         navigation.scroll(-40);
-        assert_eq!(navigation.advance(&mut transcript), None);
+        assert_eq!(
+            navigation.advance(&mut transcript, Default::default()),
+            None
+        );
         navigation.complete((older, HistoryMove::Older, true), &mut transcript);
         assert_eq!(transcript.scroll, 11_900);
-        navigation.advance(&mut transcript);
+        navigation.advance(&mut transcript, Default::default());
         assert_eq!(transcript.scroll, 11_860);
         navigation.jump(HistoryMove::Latest);
         let latest = id();
