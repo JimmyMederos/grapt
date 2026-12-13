@@ -949,7 +949,7 @@
       "file": "crates/grapt-store/src/mailbox.rs",
       "test": "mailbox::a_supersedes_edge_must_name_an_existing_same_recipient_message",
       "test_target": "integration",
-      "old": "        let Some(target_row) = read_row(tx, target.as_str())? else {\n            return Err(WriteError::MailboxSupersedesMissing {\n                message: id.to_owned(),\n                target: target.as_str().to_owned(),\n            });\n        };",
+      "old": "        let Some(target_row) = read_row(tx, target.as_str())? else {\n            return Err(WriteError::MailboxSupersedes {\n                message: id.to_owned(),\n                target: target.as_str().to_owned(),\n                which: \"does not exist\",\n            });\n        };",
       "new": "        let Some(target_row) = read_row(tx, target.as_str())? else {\n            return Ok(MailboxAdmitted::Admitted { seq });\n        };"
     },
     {
