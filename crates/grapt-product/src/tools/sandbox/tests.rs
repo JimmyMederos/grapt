@@ -417,11 +417,12 @@ fn workspace_under_temp_dir_never_exposes_ancestor_or_obstructs_sibling() -> Res
         plan.private_temp_parent().is_some(),
         "planner must record private_temp_parent when ancestor temp_dir is omitted"
     );
-    // The reserved private scratch root must be counted inside the 128-path
-    // policy bound so a valid plan never overflows Policy's 128-path limit.
-    assert!(config::check_path_budget(127, true).is_ok());
-    assert!(config::check_path_budget(128, true).is_err());
-    assert!(config::check_path_budget(128, false).is_ok());
+    // The reserved private scratch root must be counted inside the policy
+    // path bound so a valid plan never overflows Policy's path limit.
+    let max = grapt_sandbox::MAX_POLICY_PATHS;
+    assert!(config::check_path_budget(max - 1, true).is_ok());
+    assert!(config::check_path_budget(max, true).is_err());
+    assert!(config::check_path_budget(max, false).is_ok());
     #[cfg(unix)]
     {
         // When a user explicitly grants temp as a writable root, the Unix

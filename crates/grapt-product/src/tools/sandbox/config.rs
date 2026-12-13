@@ -32,7 +32,7 @@ pub(crate) enum SandboxConfigError {
     /// An authority path that resolution refused.
     #[error("{0}")]
     Resolve(crate::authority_path::AuthorityPathError),
-    #[error("sandbox policy exceeds 128 paths")]
+    #[error("sandbox policy exceeds {} paths", grapt_sandbox::MAX_POLICY_PATHS)]
     PathBudget,
     #[error("sandbox cannot make a filesystem root writable")]
     WritableFilesystemRoot,
@@ -153,7 +153,7 @@ pub(super) fn check_path_budget(
     count: usize,
     reserves_private_temp: bool,
 ) -> Result<(), SandboxConfigError> {
-    if count + usize::from(reserves_private_temp) > 128 {
+    if count + usize::from(reserves_private_temp) > grapt_sandbox::MAX_POLICY_PATHS {
         return Err(SandboxConfigError::PathBudget);
     }
     Ok(())
@@ -219,11 +219,13 @@ pub(super) fn read(
     }))
 }
 
-/// Host credential stores under the home directory. Each is denied whether or
-/// not it exists: an absent one masks nothing outside a writable root, and
-/// inside one it cannot be created and then read. A file-shaped store names
-/// the bytes that hold its place while absent, so host programs that read it
-/// keep parsing it; one whose directory is absent is not held at all.
+/// Host credential stores under the home directory, each denied whether or
+/// not it exists. Outside a writable root an absent store masks nothing.
+/// Inside one (when home itself is writable), an absent store whose parent
+/// directory exists is held so it cannot be created and then read, and a
+/// file-shaped store names the bytes that hold its place, so host programs
+/// that read it keep parsing it. A store whose parent directory is absent
+/// is neither created nor masked: the sandbox adds no directories to home.
 const HOME_CREDENTIALS: [(&str, Option<&[u8]>); 12] = [
     (".aws", None),
     (".cargo/credentials", Some(b"")),

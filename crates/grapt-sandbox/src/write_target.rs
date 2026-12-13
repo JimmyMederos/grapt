@@ -26,10 +26,10 @@ impl WriteTarget {
             + policy.writable_roots.len()
             + policy.protected_paths.len()
             + policy.denied_paths.len()
-            > 128
+            > crate::MAX_POLICY_PATHS
         {
             return Err(SandboxError::Invalid(
-                "Sandbox policy exceeds 128 paths".into(),
+                "Sandbox policy exceeds 256 paths".into(),
             ));
         }
         validate_path(requested)?;
@@ -218,9 +218,9 @@ pub(crate) fn apply_to_policy(
     policy: &Policy,
     targets: &[WriteTarget],
 ) -> Result<Policy, SandboxError> {
-    if targets.len() > 128 {
+    if targets.len() > crate::MAX_POLICY_PATHS {
         return Err(SandboxError::Invalid(
-            "Sandbox write targets exceed 128 paths".into(),
+            "Sandbox write targets exceed 256 paths".into(),
         ));
     }
     let mut amended = policy.clone();
@@ -238,10 +238,10 @@ pub(crate) fn apply_to_policy(
             + amended.writable_roots.len()
             + amended.protected_paths.len()
             + amended.denied_paths.len()
-            >= 128
+            >= crate::MAX_POLICY_PATHS
         {
             return Err(SandboxError::Invalid(
-                "Sandbox policy exceeds 128 paths".into(),
+                "Sandbox policy exceeds 256 paths".into(),
             ));
         }
         amended.writable_roots.push(target.path.clone());

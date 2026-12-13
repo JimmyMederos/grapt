@@ -77,7 +77,7 @@ pub(super) fn receive(
     policy: &Policy,
     paths: &[PathBuf],
 ) -> Result<Vec<WriteTarget>, PinReceiveError> {
-    if paths.len() > 128 {
+    if paths.len() > grapt_sandbox::MAX_POLICY_PATHS {
         return Err(PinReceiveError::CountBound);
     }
     let mut targets = Vec::with_capacity(paths.len());
