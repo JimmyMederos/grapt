@@ -215,6 +215,7 @@ mod listing_capability_tests {
             model: "vendor/model".to_owned(),
             default_effort: None,
             credential_record: None,
+            service_tiers: std::collections::BTreeMap::new(),
         };
         let decoded: Vec<grapt_api::wire::ModelInfoDto> = serde_json::from_value(models(&catalog))?;
         assert_eq!(decoded.len(), 1);
@@ -234,6 +235,7 @@ mod listing_capability_tests {
             model: "vendor/model".to_owned(),
             default_effort: None,
             credential_record: None,
+            service_tiers: std::collections::BTreeMap::new(),
         };
         let inventory = grapt_platform::ModelInventory::first_run(
             json!({"openai":{"id":"openai","models":{}}}),
@@ -547,6 +549,7 @@ mod tests {
             model: "gpt-5.6".to_owned(),
             default_effort: None,
             credential_record: None,
+            service_tiers: std::collections::BTreeMap::new(),
         };
         (Scratch(root), catalog)
     }

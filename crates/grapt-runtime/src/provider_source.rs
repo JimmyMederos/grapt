@@ -322,7 +322,7 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
             Err(refusal) => return AttemptPreparation::refused(refusal),
         };
 
-        let spend = match self.admit_spend(&planned) {
+        let spend = match self.admit_spend(&planned).await {
             Ok(spend) => spend,
             Err(refusal) => return AttemptPreparation::refused(refusal),
         };
@@ -410,13 +410,13 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
     fn admit_spend(
         &self,
         planned: &PlannedAttempt,
-    ) -> Result<Option<crate::spend_budget::ProviderCallSpend>, AttemptAdmissionRefusal> {
+    ) -> impl std::future::Future<Output = crate::spend_budget::Admission> + Send + 'static {
         let budget = self
             .terminal
             .as_ref()
             .and_then(StepTerminalHandoff::spend_budget);
-        let (target, family) = (planned.authority.model(), planned.request.family());
-        crate::spend_budget::admit(budget, target, family, &self.opener)
+        let (target, request) = (planned.authority.model(), &planned.request);
+        crate::spend_budget::admit(budget, target, request, &self.opener)
     }
 
     /// The terminal coordinates of `step`'s handoff, refused when the handoff

@@ -1,6 +1,6 @@
 //! Restart recovery records every still-active Session as disconnected,
 //! however many pages they span, and a recovered Session is no longer active.
-use grapt_session::service_state::{record, recover, Change, Kind, State};
+use grapt_session::service_state::{record, recover, Change, Kind, Reason, State};
 use grapt_session::{create_session, SessionSeed};
 use grapt_store::{AggregateId, EventStore};
 use grapt_types::{
@@ -143,5 +143,57 @@ fn a_malformed_status_row_does_not_stop_the_others() -> Result<(), Box<dyn std::
         "{recovery:?}"
     );
     drop(store);
+    Ok(())
+}
+
+/// The status that restates why `index`'s lost owner stays stopped.
+fn restated(
+    store: &mut EventStore,
+    authorities: &Authorities,
+    index: usize,
+    owner: &str,
+) -> Result<State, Box<dyn std::error::Error>> {
+    let both = DeterministicAuthorities::new(authorities, authorities);
+    let execution = ExecutionId::new(owner).ok_or("execution")?;
+    let state = State::described(Kind::Disconnected, Reason::ProcessLoss, "restated", None);
+    Ok(record(
+        store,
+        &both,
+        &session(index)?,
+        &execution,
+        state,
+        Change::Restate,
+    )?
+    .state)
+}
+
+/// A restatement only rewords the stop of the owner a lost process left
+/// disconnected: it never stops a live owner or speaks for another one.
+#[test]
+fn restate_rewords_only_the_lost_owner_it_names() -> Result<(), Box<dyn std::error::Error>> {
+    let mut store = EventStore::open_in_memory()?;
+    let authorities = Authorities::default();
+    running(&mut store, &authorities)?;
+    let live = restated(&mut store, &authorities, 0, "exe_recovery_00")?;
+    assert_eq!(live.kind, Kind::Running, "restate stopped a live owner");
+
+    let both = DeterministicAuthorities::new(&authorities, &authorities);
+    recover(&mut store, &both, 3, &mut nothing)?;
+    let other = restated(&mut store, &authorities, 1, "exe_recovery_99")?;
+    assert_ne!(
+        other.message.as_deref(),
+        Some("restated"),
+        "restate spoke for a different owner: {other:?}"
+    );
+    let lost = restated(&mut store, &authorities, 1, "exe_recovery_01")?;
+    assert_eq!(
+        (lost.kind, lost.reason, lost.message.as_deref()),
+        (
+            Kind::Disconnected,
+            Some(Reason::ProcessLoss),
+            Some("restated")
+        ),
+        "restate refused the lost owner it names"
+    );
     Ok(())
 }

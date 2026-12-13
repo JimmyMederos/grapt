@@ -25,6 +25,7 @@ use crate::{background_child, prompt_driver, prompt_images, subagent};
 
 pub(crate) mod auto_resume;
 mod owned;
+mod resume_budget;
 mod synthetic;
 
 pub(crate) struct RequestedExecution {

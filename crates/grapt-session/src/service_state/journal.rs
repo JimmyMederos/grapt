@@ -22,6 +22,9 @@ pub enum Change {
     Finish,
     /// The recorded owner is gone, after startup or live cancellation cleanup.
     Recover,
+    /// Why an owner already lost with its process stays stopped, replacing
+    /// the generic recovery text; it never revives the owner.
+    Restate,
 }
 
 impl Change {
@@ -36,6 +39,7 @@ impl Change {
                 state.kind,
                 Kind::Running | Kind::Completed | Kind::Failed | Kind::Paused | Kind::Interrupted
             ),
+            Self::Restate => lost(state),
             Self::Recover => {
                 (state.kind == Kind::Disconnected && state.reason == Some(Reason::ProcessLoss))
                     || (state.kind == Kind::Interrupted
@@ -74,6 +78,11 @@ pub fn record(
     Ok(snapshot)
 }
 
+/// A status that leaves its owner disconnected by a lost service process.
+fn lost(state: &State) -> bool {
+    state.kind == Kind::Disconnected && state.reason == Some(Reason::ProcessLoss)
+}
+
 pub(crate) fn record_within(
     tx: &GovernedTransaction<'_>,
     writer: FencedWriter,
@@ -89,6 +98,7 @@ pub(crate) fn record_within(
     let same_owner = prior.execution.as_ref() == Some(execution);
     if (matches!(change, Change::Update | Change::Recover)
         && (!same_owner || !prior.state.active()))
+        || (change == Change::Restate && (!same_owner || !lost(&prior.state)))
         || (change == Change::Finish && !same_owner)
         || (same_owner && prior.state == state)
     {
@@ -122,7 +132,9 @@ pub(crate) fn record_within(
     }
     let kind = match change {
         Change::Start => EventKind::SessionStatusStartedV1,
-        Change::Update | Change::Finish | Change::Recover => EventKind::SessionStatusChangedV1,
+        Change::Update | Change::Finish | Change::Recover | Change::Restate => {
+            EventKind::SessionStatusChangedV1
+        }
     };
     let appended = EventStore::append_within(
         tx,

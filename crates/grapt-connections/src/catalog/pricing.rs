@@ -28,7 +28,11 @@ pub struct PriceUsage {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct CatalogPrice(&'static Value);
+pub struct CatalogPrice {
+    cost: &'static Value,
+    /// The most output tokens one call can bill, when the catalog says.
+    output_limit: Option<u64>,
+}
 
 impl CatalogPrice {
     /// The rates `model` bills at the service tier its requests carry. A tier
@@ -63,11 +67,32 @@ impl CatalogPrice {
         for key in ["input", "output"] {
             rate(base, key)?.ok_or(CatalogPriceError::Missing)?;
         }
-        Ok(Self(base))
+        Ok(Self {
+            cost: base,
+            output_limit: model["limit"]["output"].as_u64(),
+        })
+    }
+
+    /// The most one call with at most `input` input tokens can bill: every
+    /// input token at the dearest input rate and the model's whole output
+    /// limit. `None` when the catalog names no output limit.
+    pub fn worst_case(self, input: u64) -> Result<Option<MoneyUsd>, CatalogPriceError> {
+        let Some(output) = self.output_limit else {
+            return Ok(None);
+        };
+        let band = price_band(self.cost, Some(input))?;
+        let input_rate = ["input", "cache_write"]
+            .into_iter()
+            .filter_map(|key| rate(band, key).transpose())
+            .try_fold(0.0_f64, |dearest, rate| rate.map(|rate| dearest.max(rate)))?;
+        let output_rate = rate(band, "output")?.ok_or(CatalogPriceError::Missing)?;
+        let input = MoneyUsd::new(input as f64 * input_rate / 1_000_000.0)?;
+        let output = MoneyUsd::new(output as f64 * output_rate / 1_000_000.0)?;
+        Ok(Some(input.checked_add(output)?))
     }
 
     pub fn estimate(self, usage: PriceUsage) -> Result<MoneyUsd, CatalogPriceError> {
-        let band = price_band(self.0, Some(usage.inclusive_input))?;
+        let band = price_band(self.cost, Some(usage.inclusive_input))?;
         let mut total = MoneyUsd::ZERO;
         for (key, count) in [
             ("input", usage.fresh_input),
@@ -177,6 +202,18 @@ mod tests {
             ));
         }
         assert_eq!(at("o3-mini", Some("flex"))?, at("o3-mini", None)?);
+        Ok(())
+    }
+
+    #[test]
+    fn the_worst_case_bills_the_whole_output_limit_at_the_dearest_input_rate(
+    ) -> Result<(), CatalogPriceError> {
+        // gpt-5.4-mini: a million input at $0.75 and 128k output at $4.5.
+        let price = CatalogPrice::bundled("openai", "gpt-5.4-mini", None)?;
+        let ceiling = price
+            .worst_case(1_000_000)?
+            .ok_or(CatalogPriceError::Missing)?;
+        assert!((ceiling.amount() - 1.326).abs() < 1e-9, "{ceiling:?}");
         Ok(())
     }
 }

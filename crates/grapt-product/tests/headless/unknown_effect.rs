@@ -84,7 +84,7 @@ fn prompt(address: SocketAddr, session: &str, input: &str) -> approval::Attachme
 }
 
 /// Answers asks until `done` holds; the held tool may ask first.
-fn answering(address: SocketAddr, session: &str, what: &str, done: impl Fn() -> bool) {
+pub(super) fn answering(address: SocketAddr, session: &str, what: &str, done: impl Fn() -> bool) {
     let wait = PollDeadline::new();
     while wait.pending() {
         if done() {
@@ -205,13 +205,13 @@ fn last_body(provider: &ProviderFixture) -> String {
         .unwrap_or_else(|| panic!("the provider saw no request"))
 }
 
-struct Journey {
-    service: PathBuf,
-    workspace: PathBuf,
-    child: process_fixture::ManagedChild,
-    provider: ProviderFixture,
-    address: SocketAddr,
-    session: String,
+pub(super) struct Journey {
+    pub(super) service: PathBuf,
+    pub(super) workspace: PathBuf,
+    pub(super) child: process_fixture::ManagedChild,
+    pub(super) provider: ProviderFixture,
+    pub(super) address: SocketAddr,
+    pub(super) session: String,
 }
 
 fn start(label: &str, scripts: impl FnOnce(&Path) -> Vec<Script>) -> Journey {
@@ -219,8 +219,19 @@ fn start(label: &str, scripts: impl FnOnce(&Path) -> Vec<Script>) -> Journey {
 }
 
 fn start_with(label: &str, nested: bool, scripts: impl FnOnce(&Path) -> Vec<Script>) -> Journey {
+    start_configured(label, nested, |_| {}, scripts)
+}
+
+/// A held-tool journey whose service `setup` adjusts before it starts.
+pub(super) fn start_configured(
+    label: &str,
+    nested: bool,
+    setup: impl FnOnce(&Path),
+    scripts: impl FnOnce(&Path) -> Vec<Script>,
+) -> Journey {
     let service = root(&format!("{label}-service"));
     prepare(&service, 120_000);
+    setup(&service);
     let workspace = root(&format!("{label}-workspace"));
     process_fixture::cleanup(&workspace);
     fs::create_dir_all(&workspace).unwrap_or_else(|error| panic!("workspace: {error}"));
