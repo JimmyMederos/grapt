@@ -67,6 +67,7 @@ mod compaction_recovery;
 mod bypass_preset;
 #[path = "headless/file_undo.rs"]
 mod file_undo;
+#[cfg(target_os = "linux")]
 #[path = "headless/resume_budget.rs"]
 mod resume_budget;
 #[path = "headless/rewind.rs"]
