@@ -63,6 +63,8 @@ pub enum MemoryError {
     },
     #[error("memory framing serialization failed: {0}")]
     Framing(#[source] serde_json::Error),
+    #[error("workspace memory is locked by another process at {path}; retry once it finishes")]
+    LockBusy { path: String },
     #[error("memory bucket lock was poisoned by a prior panic")]
     BucketLockPoisoned,
     #[error("memory I/O failed: {0}")]

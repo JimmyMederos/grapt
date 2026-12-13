@@ -356,3 +356,47 @@ fn symlinks_are_refused_on_read_list_write_and_delete() -> TestResult {
     ));
     Ok(())
 }
+
+#[test]
+fn a_bucket_locked_by_another_process_refuses_instead_of_hanging() -> TestResult {
+    let tmp = tempfile::tempdir()?;
+    let service = tmp.path().join("service");
+    let ws = tmp.path().join("ws");
+    fs::create_dir_all(&service)?;
+    fs::create_dir_all(&ws)?;
+    let store = MemoryStore::open(&service, &ws)?;
+    let index = MemoryName::parse("MEMORY")?;
+    store.write(&index, "first\n")?;
+
+    // Another process's lock: a separate open file description holds it.
+    let lock = service
+        .join("memory")
+        .join(store.bucket_id())
+        .join(".memory.lock");
+    let holder = fs::OpenOptions::new().read(true).write(true).open(&lock)?;
+    holder.lock()?;
+    let (sent, outcome) = std::sync::mpsc::channel();
+    let (worker_service, worker_ws) = (service.clone(), ws.clone());
+    std::thread::spawn(move || {
+        let attempt = MemoryStore::open(&worker_service, &worker_ws)
+            .and_then(|store| store.write(&MemoryName::parse("MEMORY")?, "second\n"));
+        let _ = sent.send(attempt);
+    });
+    let refused = outcome.recv_timeout(std::time::Duration::from_secs(30))?;
+    assert!(
+        matches!(refused, Err(MemoryError::LockBusy { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(
+        store.read(&index)?.map(|file| file.content).as_deref(),
+        Some("first\n")
+    );
+
+    holder.unlock()?;
+    store.write(&index, "second\n")?;
+    assert_eq!(
+        store.read(&index)?.map(|file| file.content).as_deref(),
+        Some("second\n")
+    );
+    Ok(())
+}

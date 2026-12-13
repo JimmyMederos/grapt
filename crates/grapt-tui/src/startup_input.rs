@@ -336,6 +336,30 @@ pub fn start(wake: SyncSender<()>, armed: bool) -> Result<Input, InputError> {
     })
 }
 
+/// An input whose owner parks at once for every hold, for editor tests.
+#[cfg(all(test, unix))]
+impl Input {
+    pub(crate) fn parking() -> Self {
+        let (_, events) = std::sync::mpsc::sync_channel(1);
+        let (wake, _) = std::sync::mpsc::sync_channel(1);
+        let (commands, _) = tokio::sync::mpsc::channel(1);
+        let (holds, mut requests) = tokio::sync::mpsc::channel::<Hold>(1);
+        std::thread::spawn(move || {
+            while let Some(hold) = requests.blocking_recv() {
+                let _ = hold.parked.send(());
+            }
+        });
+        Self {
+            events: batch::Events::new(events),
+            held: None,
+            wake,
+            state: Arc::new(State::default()),
+            commands,
+            holds,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

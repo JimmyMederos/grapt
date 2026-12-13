@@ -381,3 +381,24 @@ fn closing_console_never_touches_notification_or_restore_sinks() {
     drop(restore);
     assert_eq!(touches.get(), 0, "no console write or flush after close");
 }
+
+#[test]
+fn a_lent_terminal_receives_nothing_until_it_is_taken_back() -> Result {
+    let mut notifier = notifier();
+    let mut output = Vec::new();
+    notifier.lend();
+    notifier.emit_to(APPROVAL_WAITING, &mut output)?;
+    notifier.emit_to(TURN_COMPLETE, &mut output)?;
+    notifier.emit_to(APPROVAL_WAITING, &mut output)?;
+    assert!(
+        output.is_empty(),
+        "wrote to an editor's terminal: {output:?}"
+    );
+    notifier.reclaim_to(&mut output)?;
+    assert_eq!(output, b"\x07\x07", "each held line is sent once");
+    output.clear();
+    notifier.reclaim_to(&mut output)?;
+    notifier.emit_to(QUESTION_WAITING, &mut output)?;
+    assert_eq!(output, b"\x07", "held lines are not sent twice");
+    Ok(())
+}
