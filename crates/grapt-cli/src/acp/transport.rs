@@ -69,10 +69,7 @@ where
         batch_drained: Arc::new(Notify::new()),
     };
     let mut tasks = JoinSet::new();
-    // Cancellation needs its own capacity when prompts hold all request slots.
-    // Keep at most one additional pool's worth of unspawned interrupts.
-    let mut interrupts = JoinSet::new();
-    let mut queued_interrupts = VecDeque::new();
+    let mut interrupts = CancelInterrupts::new(maximum);
     let mut reader = FrameReader::new(input, limits);
 
     let result = loop {
@@ -92,24 +89,19 @@ where
                     None => {}
                 }
             }
-            completed = interrupts.join_next(), if !interrupts.is_empty() => {
-                if completed.is_some_and(|result| result.is_err()) {
+            settled = interrupts.settle_one(), if interrupts.is_busy() => {
+                if settled.is_err() {
                     break Err(AcpConnectionError::Task);
                 }
-                if let Some(interrupt) = queued_interrupts.pop_front() {
-                    interrupts.spawn(interrupt);
-                }
             }
-            frame = reader.next() => {
+            // A full interrupt queue stops reading: a cancel already marked
+            // locally must still reach the service, never be dropped.
+            frame = reader.next(), if interrupts.has_room() => {
                 match frame {
                     Ok(FrameRead::Eof) => break Ok(()),
                     Ok(frame) => {
                         match dispatch.frame(frame, &mut tasks).await {
-                            Ok(Some(interrupt)) => dispatch.enqueue_cancel_interrupt(
-                                interrupt,
-                                &mut interrupts,
-                                &mut queued_interrupts,
-                            ),
+                            Ok(Some(interrupt)) => interrupts.enqueue(interrupt),
                             Ok(None) => {}
                             Err(error) => break Err(error),
                         }
@@ -125,9 +117,8 @@ where
 
     tasks.abort_all();
     interrupts.abort_all();
-    queued_interrupts.clear();
     while tasks.join_next().await.is_some() {}
-    while interrupts.join_next().await.is_some() {}
+    interrupts.drain().await;
     // The client is gone however the loop ended: releasing its windows lets
     // the service stop the turns it left running.
     dispatch.service.windows.release_all();
@@ -151,25 +142,67 @@ struct ConnectionDispatch {
     batch_drained: Arc<Notify>,
 }
 
-impl ConnectionDispatch {
-    fn enqueue_cancel_interrupt<F>(
-        &self,
-        interrupt: F,
-        running: &mut JoinSet<()>,
-        queued: &mut VecDeque<F>,
-    ) where
-        F: Future<Output = ()> + Send + 'static,
-    {
-        if running.len() < self.maximum {
-            running.spawn(interrupt);
-        } else if queued.len() < self.maximum {
-            queued.push_back(interrupt);
-        } else {
-            self.peer
-                .diagnostic("ACP cancel interrupt dropped because the interrupt queue is full");
+/// Cancel interrupts in flight, with their own capacity so cancellation still
+/// reaches the service while prompts hold every request slot. At most one
+/// pool's worth runs and one more waits; the reader stops while the waiting
+/// pool is full, so every accepted cancel's interrupt is eventually sent.
+struct CancelInterrupts<F> {
+    running: JoinSet<()>,
+    queued: VecDeque<F>,
+    maximum: usize,
+}
+
+impl<F> CancelInterrupts<F>
+where
+    F: Future<Output = ()> + Send + 'static,
+{
+    fn new(maximum: usize) -> Self {
+        Self {
+            running: JoinSet::new(),
+            queued: VecDeque::new(),
+            maximum,
         }
     }
 
+    /// Whether the reader may accept a frame that could carry another cancel.
+    fn has_room(&self) -> bool {
+        self.queued.len() < self.maximum
+    }
+
+    fn is_busy(&self) -> bool {
+        !self.running.is_empty()
+    }
+
+    /// Run the interrupt now or queue it. Callers read only while
+    /// [`Self::has_room`], so the queue never exceeds its bound.
+    fn enqueue(&mut self, interrupt: F) {
+        if self.running.len() < self.maximum {
+            self.running.spawn(interrupt);
+        } else {
+            self.queued.push_back(interrupt);
+        }
+    }
+
+    /// Wait for one running interrupt and start the next queued one.
+    async fn settle_one(&mut self) -> Result<(), tokio::task::JoinError> {
+        let settled = self.running.join_next().await;
+        if let Some(interrupt) = self.queued.pop_front() {
+            self.running.spawn(interrupt);
+        }
+        settled.unwrap_or(Ok(()))
+    }
+
+    fn abort_all(&mut self) {
+        self.running.abort_all();
+        self.queued.clear();
+    }
+
+    async fn drain(&mut self) {
+        while self.running.join_next().await.is_some() {}
+    }
+}
+
+impl ConnectionDispatch {
     async fn frame(
         &self,
         frame: FrameRead,
@@ -490,6 +523,42 @@ mod tests {
             (120, 125)
         );
         Ok(())
+    }
+
+    /// A saturated interrupt queue stops the reader rather than dropping a
+    /// cancel it already accepted: every accepted interrupt is sent.
+    #[tokio::test]
+    async fn a_saturated_interrupt_queue_holds_the_reader_instead_of_dropping_a_cancel() {
+        let sent = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let release = Arc::new(Semaphore::new(0));
+        let mut interrupts = CancelInterrupts::new(1);
+        let mut accepted = 0;
+        while interrupts.has_room() {
+            let (sent, release) = (Arc::clone(&sent), Arc::clone(&release));
+            interrupts.enqueue(async move {
+                if let Ok(permit) = release.acquire().await {
+                    permit.forget();
+                }
+                sent.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            });
+            accepted += 1;
+            assert!(accepted <= 2, "the interrupt queue grew past its bound");
+        }
+        assert_eq!(accepted, 2, "one interrupt runs and one more waits");
+        release.add_permits(accepted);
+        while interrupts.is_busy() {
+            let settled = tokio::time::timeout(Duration::from_secs(1), interrupts.settle_one());
+            assert!(settled.await.is_ok_and(|joined| joined.is_ok()));
+            assert!(
+                interrupts.has_room(),
+                "a settled interrupt frees the reader"
+            );
+        }
+        assert_eq!(
+            sent.load(std::sync::atomic::Ordering::SeqCst),
+            accepted,
+            "an accepted cancel's interrupt was never sent"
+        );
     }
 
     #[tokio::test]
