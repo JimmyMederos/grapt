@@ -42,7 +42,8 @@ fn service_aliases_keep_one_document_and_preserve_repository_restrictions() -> R
                 fixture.write("service/.git")?;
             }
             let sources =
-                CatalogSources::read(&directory, CatalogEnvironment::isolated(&fixture.0))?;
+                CatalogSources::read(&directory, CatalogEnvironment::isolated(&fixture.0))
+                    .map_err(|error| error.to_string())?;
             assert_eq!(
                 sources.documents.len(),
                 1,
@@ -75,7 +76,8 @@ fn fixture_discovery_excludes_shared_git_and_profile_ancestors() -> Result<(), S
     let config = fixture.write(".grapt/private/config/grapt.json")?;
     let project = root.join("project");
     std::fs::create_dir(&project).map_err(|error| error.to_string())?;
-    let sources = CatalogSources::read(&project, CatalogEnvironment::isolated(&root))?;
+    let sources = CatalogSources::read(&project, CatalogEnvironment::isolated(&root))
+        .map_err(|error| error.to_string())?;
     assert_eq!(
         sources.documents.len(),
         2,
@@ -97,7 +99,8 @@ fn fixture_discovery_excludes_shared_git_and_profile_ancestors() -> Result<(), S
                 &project,
                 &root.join("service"),
                 None
-            )?,
+            )
+            .map_err(|error| error.to_string())?,
             PluginOrigin::Project
         );
     }
@@ -118,7 +121,8 @@ fn fixture_boundary_keeps_its_own_repository_and_profile_markers() -> Result<(),
             &profile,
             &profile,
             Some(&root)
-        )?,
+        )
+        .map_err(|error| error.to_string())?,
         PluginOrigin::Project
     );
     std::fs::remove_file(root.join(".git")).map_err(|error| error.to_string())?;
@@ -131,7 +135,8 @@ fn fixture_boundary_keeps_its_own_repository_and_profile_markers() -> Result<(),
             &profile,
             &profile,
             Some(&root)
-        )?,
+        )
+        .map_err(|error| error.to_string())?,
         PluginOrigin::Project
     );
     Ok(())
@@ -151,7 +156,8 @@ fn a_fixture_boundary_cannot_promote_sources_outside_it() -> Result<(), String> 
             &root,
             &root,
             Some(&root)
-        )?,
+        )
+        .map_err(|error| error.to_string())?,
         PluginOrigin::Project
     );
     Ok(())
@@ -186,7 +192,8 @@ fn aliased_roots_keep_in_fixture_profile_spelling() -> Result<(), String> {
         alias.join(".grapt/../plain/input.json"),
     ] {
         assert_eq!(
-            source_origin_below(&path, PluginOrigin::UserGlobal, &root, &root, Some(&root))?,
+            source_origin_below(&path, PluginOrigin::UserGlobal, &root, &root, Some(&root))
+                .map_err(|error| error.to_string())?,
             PluginOrigin::Project,
             "{}",
             fixture_diagnostics::diagnostics(&root)
@@ -200,7 +207,8 @@ fn aliased_roots_keep_in_fixture_profile_spelling() -> Result<(), String> {
             &root,
             &root,
             Some(&root)
-        )?,
+        )
+        .map_err(|error| error.to_string())?,
         PluginOrigin::UserGlobal
     );
     assert_eq!(
@@ -227,7 +235,8 @@ fn a_repository_link_to_a_host_file_keeps_repository_origin() -> Result<(), Stri
     // Classified from the service root (startup) and from the checkout itself.
     for directory in [&service, &checkout] {
         assert_eq!(
-            source_origin_below(&link, PluginOrigin::UserGlobal, directory, &service, None)?,
+            source_origin_below(&link, PluginOrigin::UserGlobal, directory, &service, None)
+                .map_err(|error| error.to_string())?,
             PluginOrigin::Project
         );
     }

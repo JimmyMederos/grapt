@@ -326,7 +326,8 @@ fn shell_denials() -> Result<(), String> {
             .map_err(|e| e.to_string())?;
         std::fs::write(target, b"{}").map_err(|e| e.to_string())?;
     }
-    let sources = CatalogSources::read(&project, CatalogEnvironment::isolated(&fixture.0))?;
+    let sources = CatalogSources::read(&project, CatalogEnvironment::isolated(&fixture.0))
+        .map_err(|error| error.to_string())?;
     let plan = sandbox::Plan::read(&project, &sources)
         .map_err(|error| error.to_string())?
         .ok_or("synthetic sandbox policy was not prepared")?;

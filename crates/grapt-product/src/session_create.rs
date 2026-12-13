@@ -106,7 +106,7 @@ fn launch_workspace(service: &Path) -> Result<String, String> {
         .map_err(|error| {
             format!("service working directory is unavailable: {error}. Supply location.directory")
         })?;
-    let environment = CatalogEnvironment::read(service)?;
+    let environment = CatalogEnvironment::read(service).map_err(|error| error.to_string())?;
     let directory = match environment.isolation_ceiling() {
         Some(root) if !directory.starts_with(root) => root,
         Some(_) | None => &directory,

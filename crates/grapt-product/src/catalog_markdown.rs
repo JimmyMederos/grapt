@@ -79,14 +79,6 @@ pub(crate) enum MarkdownError {
     Walk(#[from] CatalogWalkError),
 }
 
-/// Callers whose own results are still strings take the refusal as shown;
-/// their signatures stay counted until they are typed in turn.
-impl From<MarkdownError> for String {
-    fn from(error: MarkdownError) -> Self {
-        error.to_string()
-    }
-}
-
 /// Read one catalog Markdown file. With a `containment`, the file is opened
 /// so that the bytes read are bound to a location inside it, whatever links
 /// the path holds or gains between the scan and this read.

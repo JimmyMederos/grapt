@@ -109,7 +109,8 @@ pub(crate) fn check_origin(environment: &CatalogEnvironment, location: &str) -> 
         grapt_plugin::PluginOrigin::UserGlobal,
         Path::new(location),
         environment.service_root(),
-    )?;
+    )
+    .map_err(|error| error.to_string())?;
     if !crate::catalog_config::user_owned(origin) {
         return Err(
             "hook imports require user configuration outside the project and its repositories"
@@ -120,9 +121,12 @@ pub(crate) fn check_origin(environment: &CatalogEnvironment, location: &str) -> 
 }
 
 fn validate(bytes: &[u8], path: &Path, environment: &CatalogEnvironment) -> Result<(), String> {
-    let value = grapt_config::decode(bytes, crate::catalog_config::bounds()?)
-        .map_err(|_| "hook import configuration is malformed")?
-        .into_value();
+    let value = grapt_config::decode(
+        bytes,
+        crate::catalog_config::bounds().map_err(|error| error.to_string())?,
+    )
+    .map_err(|_| "hook import configuration is malformed")?
+    .into_value();
     // This route is an authenticated operator's explicit configuration write,
     // not a project binding. The publisher still refuses repository profiles.
     let document = CatalogDocument {
@@ -152,8 +156,11 @@ fn edit(before: &[u8], hooks: Map<String, Value>) -> Result<Edited, String> {
     let mut imported = Vec::new();
     let mut skipped = Vec::new();
     for (event, groups) in hooks {
-        let document = grapt_config::decode(output.as_bytes(), crate::catalog_config::bounds()?)
-            .map_err(|_| "user config is malformed")?;
+        let document = grapt_config::decode(
+            output.as_bytes(),
+            crate::catalog_config::bounds().map_err(|error| error.to_string())?,
+        )
+        .map_err(|_| "user config is malformed")?;
         if document
             .value()
             .get("hooks")

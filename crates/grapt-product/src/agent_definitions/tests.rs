@@ -474,7 +474,8 @@ impl Root {
     fn catalog(&self) -> Result<Catalog, String> {
         let project = self.path().join("project");
         std::fs::create_dir_all(&project).map_err(|error| error.to_string())?;
-        let sources = CatalogSources::read(&project, CatalogEnvironment::isolated(self.path()))?;
+        let sources = CatalogSources::read(&project, CatalogEnvironment::isolated(self.path()))
+            .map_err(|error| error.to_string())?;
         Catalog::from_sources(&sources)
     }
     fn path(&self) -> &Path {

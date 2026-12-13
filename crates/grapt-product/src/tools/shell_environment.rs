@@ -13,7 +13,7 @@ use super::{
     shell_program, terminal, EffectTarget, PreparationError, PreparedEffect, ShellArguments,
     SHELL_TOOL,
 };
-use crate::catalog_config::{CatalogEnvironment, CatalogSources};
+use crate::catalog_config::CatalogSources;
 pub(super) use crate::shell_environment::secret_name;
 use crate::shell_environment::Environment as FilteredEnvironment;
 
@@ -42,7 +42,8 @@ impl Environment {
         directory: &Path,
         credentials: &[String],
     ) -> Result<Self, String> {
-        let sources = CatalogSources::read(directory, CatalogEnvironment::read(service)?)?;
+        let sources =
+            CatalogSources::discover(service, directory).map_err(|error| error.to_string())?;
         let filtered =
             FilteredEnvironment::for_agent(std::env::vars_os(), &sources.documents, credentials)?;
         let plan = sandbox::Plan::read(directory, &sources).map_err(|error| {

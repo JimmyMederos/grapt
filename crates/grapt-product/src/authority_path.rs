@@ -16,12 +16,12 @@ pub(crate) fn linked(metadata: &std::fs::Metadata) -> bool {
 
 /// Resolve absent authority files against their nearest readable ancestor as
 /// well: creating an absent launch config must not raise trust unseen.
-pub(crate) fn resolve(path: &Path) -> Result<String, String> {
+pub(crate) fn resolve(path: &Path) -> Result<String, AuthorityPathError> {
     let mut current = if path.is_absolute() {
         path.to_path_buf()
     } else {
         std::env::current_dir()
-            .map_err(|error| format!("authority path base is unreadable: {error}"))?
+            .map_err(AuthorityPathError::Base)?
             .join(path)
     };
     let mut tail = Vec::new();
@@ -34,24 +34,41 @@ pub(crate) fn resolve(path: &Path) -> Result<String, String> {
                 return resolved
                     .to_str()
                     .map(str::to_owned)
-                    .ok_or_else(|| "authority path is not UTF-8".to_owned());
+                    .ok_or(AuthorityPathError::NotUtf8);
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 let name = current
                     .file_name()
-                    .ok_or_else(|| "authority path has no filename".to_owned())?
+                    .ok_or(AuthorityPathError::NoFilename)?
                     .to_os_string();
                 let parent = current
                     .parent()
-                    .ok_or_else(|| "authority path has no parent".to_owned())?
+                    .ok_or(AuthorityPathError::NoParent)?
                     .to_path_buf();
                 tail.push(name);
                 current = parent;
             }
-            Err(error) => return Err(format!("authority path is unreadable: {error}")),
+            Err(error) => return Err(AuthorityPathError::Unreadable(error)),
         }
     }
-    Err("authority path exceeds 64 ancestors".to_owned())
+    Err(AuthorityPathError::TooDeep)
+}
+
+/// Why an authority path has no resolved identity.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum AuthorityPathError {
+    #[error("authority path base is unreadable: {0}")]
+    Base(std::io::Error),
+    #[error("authority path is not UTF-8")]
+    NotUtf8,
+    #[error("authority path has no filename")]
+    NoFilename,
+    #[error("authority path has no parent")]
+    NoParent,
+    #[error("authority path is unreadable: {0}")]
+    Unreadable(std::io::Error),
+    #[error("authority path exceeds 64 ancestors")]
+    TooDeep,
 }
 
 #[derive(Debug, thiserror::Error)]

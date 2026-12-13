@@ -2,7 +2,7 @@
   "comment": "Shrink-only counts of Result<_, String> in production code per crate, with String aliases and type Error = String. A crate not listed is held at zero. Lower an entry as errors become typed; never add or raise one.",
   "entries": {
     "grapt-product": {
-      "Result<_, String>": 417
+      "Result<_, String>": 416
     }
   }
 }

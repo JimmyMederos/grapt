@@ -64,7 +64,7 @@ pub(crate) enum CatalogError {
     FixtureSpelling,
     /// An authority path that resolution refused, in its own words.
     #[error("{0}")]
-    Authority(String),
+    Authority(#[from] crate::authority_path::AuthorityPathError),
     #[error(transparent)]
     Bound(#[from] grapt_config::BoundRefusal),
     #[error(transparent)]
@@ -82,13 +82,5 @@ impl CatalogError {
             reason: Box::new(self),
             path: path.into(),
         }
-    }
-}
-
-/// Callers whose own results are still strings take the refusal as shown;
-/// their signatures stay counted until they are typed in turn.
-impl From<CatalogError> for String {
-    fn from(error: CatalogError) -> Self {
-        error.to_string()
     }
 }

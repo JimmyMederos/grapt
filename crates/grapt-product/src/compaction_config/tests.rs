@@ -1,7 +1,7 @@
 use super::*;
 
 fn document(raw: &str) -> Result<ConfigValue, String> {
-    let bounds = crate::catalog_config::bounds()?;
+    let bounds = crate::catalog_config::bounds().map_err(|error| error.to_string())?;
     Ok(grapt_config::decode(raw.as_bytes(), bounds)
         .map_err(|error| error.to_string())?
         .into_value())

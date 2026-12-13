@@ -68,9 +68,12 @@ impl Fixture {
             "hooks": {"SessionStart":["start"], "UserPromptSubmit":["prompt"]}
         });
         let bytes = serde_json::to_vec(&value).map_err(|error| error.to_string())?;
-        let value = grapt_config::decode(&bytes, crate::catalog_config::bounds()?)
-            .map_err(|error| error.to_string())?
-            .into_value();
+        let value = grapt_config::decode(
+            &bytes,
+            crate::catalog_config::bounds().map_err(|error| error.to_string())?,
+        )
+        .map_err(|error| error.to_string())?
+        .into_value();
         let settings = HookSettings::from_sources(&[CatalogDocument {
             source: self.root.join("grapt.jsonc").to_string_lossy().into_owned(),
             directory: self.root.clone(),
@@ -318,9 +321,12 @@ type Warned = (
 /// in a fresh Session.
 fn warning_runtime(fixture: &Fixture, value: &serde_json::Value) -> Result<Warned, String> {
     let bytes = serde_json::to_vec(value).map_err(|error| error.to_string())?;
-    let value = grapt_config::decode(&bytes, crate::catalog_config::bounds()?)
-        .map_err(|error| error.to_string())?
-        .into_value();
+    let value = grapt_config::decode(
+        &bytes,
+        crate::catalog_config::bounds().map_err(|error| error.to_string())?,
+    )
+    .map_err(|error| error.to_string())?
+    .into_value();
     let settings = HookSettings::from_sources(&[CatalogDocument {
         source: fixture
             .root

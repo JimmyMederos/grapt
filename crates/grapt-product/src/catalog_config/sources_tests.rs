@@ -39,7 +39,7 @@ fn seat01_explicit_launcher_config_keeps_the_user_owned_profile_source() -> Resu
     environment.explicit = Some(launcher.clone());
     let sources = CatalogSources::read(&root.join("work"), environment);
     let _ = std::fs::remove_dir_all(&root);
-    let sources = sources?;
+    let sources = sources.map_err(|error| error.to_string())?;
     let profile_index = sources
         .documents
         .iter()
@@ -80,7 +80,7 @@ fn the_profile_document_heads_the_sources_of_a_project_outside_it() -> Result<()
     write(&project.join("grapt.json"), r#"{"model":"x/y"}"#)?;
     let sources = CatalogSources::read(&project, CatalogEnvironment::isolated(&root));
     let _ = std::fs::remove_dir_all(&root);
-    let sources = sources?;
+    let sources = sources.map_err(|error| error.to_string())?;
     let first = sources.documents.first().ok_or("no documents")?;
     assert!(first.source.ends_with("grapt.jsonc"), "{}", first.source);
     assert!(first.directory.ends_with("service"));
@@ -109,7 +109,7 @@ fn a_service_root_inside_a_project_does_not_promote_the_project() -> Result<(), 
     write(&root.join("grapt.json"), r#"{}"#)?;
     let sources = CatalogSources::read(&service, CatalogEnvironment::isolated(&root));
     let _ = std::fs::remove_dir_all(&root);
-    let sources = sources?;
+    let sources = sources.map_err(|error| error.to_string())?;
     let origin_of = |path: &Path| {
         sources
             .documents
@@ -143,7 +143,7 @@ fn a_project_plugin_beside_a_service_root_stays_blocked() -> Result<(), String> 
     write(&root.join("plugin.js"), "export default {}\n")?;
     write(&root.join("grapt.json"), r#"{"plugins":["./plugin.js"]}"#)?;
     let resolved = CatalogSources::read(&service, CatalogEnvironment::isolated(&root))
-        .map_err(String::from)
+        .map_err(|error| error.to_string())
         .and_then(|sources| {
             crate::plugin_runtime::resolve_sources(&sources).map_err(|error| error.to_string())
         });
@@ -183,7 +183,7 @@ fn a_project_plugin_is_listed_as_blocked_once() -> Result<(), String> {
         r#"{"plugins":["./plugin.js"]}"#,
     )?;
     let resolved = CatalogSources::read(&project, CatalogEnvironment::isolated(&root))
-        .map_err(String::from)
+        .map_err(|error| error.to_string())
         .and_then(|sources| {
             crate::plugin_runtime::resolve_sources(&sources).map_err(|error| error.to_string())
         });
@@ -215,14 +215,14 @@ fn an_unreadable_document_is_refused_by_its_path() -> Result<(), String> {
     std::fs::create_dir_all(&irregular).map_err(|error| error.to_string())?;
     let not_file = CatalogSources::read(&project, CatalogEnvironment::isolated(&root))
         .err()
-        .map(String::from);
+        .map(|error| error.to_string());
     std::fs::remove_dir(&irregular).map_err(|error| error.to_string())?;
     // Not a configuration object: the profile's document.
     let malformed = root.join("service").join("grapt.jsonc");
     write(&malformed, r#"["secret-value"]"#)?;
     let not_object = CatalogSources::read(&project, CatalogEnvironment::isolated(&root))
         .err()
-        .map(String::from);
+        .map(|error| error.to_string());
     let _ = std::fs::remove_dir_all(&root);
     for (refusal, path) in [(not_file, &irregular), (not_object, &malformed)] {
         let refusal = refusal.ok_or("an unreadable source was accepted")?;
@@ -278,13 +278,13 @@ fn long_path_refusals_keep_their_document_and_reason_in_a_notice() -> Result<(),
     std::fs::create_dir_all(&irregular).map_err(|error| error.to_string())?;
     let not_file = CatalogSources::read(&project, CatalogEnvironment::isolated(&root))
         .err()
-        .map(String::from);
+        .map(|error| error.to_string());
     std::fs::remove_dir(&irregular).map_err(|error| error.to_string())?;
     let malformed = project.join("grapt.jsonc");
     write(&malformed, r#"["secret-value"]"#)?;
     let not_object = CatalogSources::read(&project, CatalogEnvironment::isolated(&root))
         .err()
-        .map(String::from);
+        .map(|error| error.to_string());
     let _ = std::fs::remove_dir_all(&root);
     assert!(
         irregular.to_string_lossy().len() > 300,

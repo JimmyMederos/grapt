@@ -227,6 +227,17 @@ enum Input {
 }
 
 impl CatalogSources {
+    /// The sources that apply in `directory` for the service rooted at `service`.
+    pub(crate) fn discover(
+        service: impl AsRef<Path>,
+        directory: impl AsRef<Path>,
+    ) -> Result<Self, CatalogError> {
+        Self::read(
+            directory.as_ref(),
+            CatalogEnvironment::read(service.as_ref())?,
+        )
+    }
+
     pub(crate) fn read(
         directory: &Path,
         environment: CatalogEnvironment,
@@ -603,10 +614,7 @@ fn document_identity(path: &Path) -> Result<(bool, String), CatalogError> {
                 })?
                 .to_owned(),
         ),
-        None => (
-            false,
-            crate::authority_path::resolve(path).map_err(CatalogError::Authority)?,
-        ),
+        None => (false, crate::authority_path::resolve(path)?),
     };
     Ok((captured, grapt_types::path::comparison_key(&identity)))
 }

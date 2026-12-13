@@ -8,13 +8,18 @@ const DEFAULT_CHILDREN: usize = 3;
 const MAX_CHILDREN: usize = 64;
 
 pub(crate) fn global(service: &Path) -> Result<NonZeroUsize, String> {
-    let Some(environment) = CatalogEnvironment::configured(service)? else {
+    let Some(environment) =
+        CatalogEnvironment::configured(service).map_err(|error| error.to_string())?
+    else {
         // The service can show the existing queued prompt refusal without a
         // catalog home. No execution can use this budget until `read` succeeds.
         return NonZeroUsize::new(DEFAULT_CHILDREN)
             .ok_or_else(|| "child provider capacity is zero".into());
     };
-    resolve(&CatalogSources::read(service, environment)?, false)
+    resolve(
+        &CatalogSources::read(service, environment).map_err(|error| error.to_string())?,
+        false,
+    )
 }
 
 pub(crate) fn effective(service: &Path, directory: &Path) -> Result<NonZeroUsize, String> {
@@ -22,7 +27,8 @@ pub(crate) fn effective(service: &Path, directory: &Path) -> Result<NonZeroUsize
 }
 
 fn read(service: &Path, directory: &Path, narrow: bool) -> Result<NonZeroUsize, String> {
-    let sources = CatalogSources::read(directory, CatalogEnvironment::read(service)?)?;
+    let sources =
+        CatalogSources::discover(service, directory).map_err(|error| error.to_string())?;
     resolve(&sources, narrow)
 }
 

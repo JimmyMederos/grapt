@@ -51,9 +51,8 @@ pub(super) fn unsupported_platform_refusal() -> String {
 /// Why sandbox enablement could not be read from configuration.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum EnablementError {
-    /// The catalog reader still reports text.
     #[error("{0}")]
-    Catalog(String),
+    Catalog(crate::catalog_config::CatalogError),
     #[error("{0}")]
     Config(#[from] SandboxConfigError),
 }
@@ -211,9 +210,8 @@ impl Plan {
     /// processes started in `root`; `None` when isolation is off.
     pub(super) fn configured(root: &Path, service: &Path) -> Result<Option<Self>, EnablementError> {
         let environment = crate::catalog_config::CatalogEnvironment::read(service)
-            .map_err(|error| EnablementError::Catalog(error.into()))?;
-        let sources = CatalogSources::read(root, environment)
-            .map_err(|error| EnablementError::Catalog(error.into()))?;
+            .map_err(EnablementError::Catalog)?;
+        let sources = CatalogSources::read(root, environment).map_err(EnablementError::Catalog)?;
         Ok(Self::read(root, &sources)?)
     }
 

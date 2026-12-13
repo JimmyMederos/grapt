@@ -471,9 +471,8 @@ pub(crate) fn activate_skill(
     if !id.contains(':') {
         return Ok(None);
     }
-    let sources = CatalogEnvironment::read(service)
-        .and_then(|environment| CatalogSources::read(directory, environment))
-        .map_err(CatalogError::Configuration)?;
+    let sources =
+        CatalogSources::discover(service, directory).map_err(CatalogError::Configuration)?;
     activate_skill_from_sources(&sources, id, arguments)
 }
 pub(super) fn activate_skill_from_sources(

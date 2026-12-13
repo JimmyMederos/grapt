@@ -67,7 +67,7 @@ fn read_document(
     let Some(config) = document.value.get("mcp") else {
         return Ok(());
     };
-    let config = config_json(config.value())?;
+    let config = config_json(config.value()).map_err(|error| error.to_string())?;
     let config = config
         .as_object()
         .ok_or_else(|| "MCP declarations must be an object".to_owned())?;

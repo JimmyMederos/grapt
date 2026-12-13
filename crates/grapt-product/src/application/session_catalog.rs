@@ -60,7 +60,8 @@ pub(crate) async fn select(
             )
         })
         .await
-        .map_err(|error| format!("catalog sources could not be read: {error}"))??;
+        .map_err(|error| format!("catalog sources could not be read: {error}"))?
+        .map_err(|error| error.to_string())?;
         return Ok(Selection {
             roots_revision,
             sources,

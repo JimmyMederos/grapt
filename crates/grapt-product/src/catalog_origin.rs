@@ -73,7 +73,7 @@ pub(super) fn source_origin_below(
         return Ok(PluginOrigin::Project);
     }
     let project = std::fs::canonicalize(directory).map_err(unresolved("project origin"))?;
-    let service = crate::authority_path::resolve(service_root).map_err(CatalogError::Authority)?;
+    let service = crate::authority_path::resolve(service_root)?;
     let project_key =
         grapt_types::path::comparison_key(project.to_str().ok_or(CatalogError::NotUtf8 {
             what: "project origin",

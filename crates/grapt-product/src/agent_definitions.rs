@@ -259,7 +259,9 @@ impl Catalog {
     pub fn read(service: &Path, directory: &Path) -> Result<Self, String> {
         // Roster and selection must resolve the same built-ins without a home.
         // Prompt execution still requires its separately read catalog sources.
-        let Some(environment) = CatalogEnvironment::configured(service)? else {
+        let Some(environment) =
+            CatalogEnvironment::configured(service).map_err(|error| error.to_string())?
+        else {
             return Self::base(
                 Vec::new(),
                 &BTreeMap::new(),
@@ -267,7 +269,8 @@ impl Catalog {
                 &mut files::Capture::default(),
             );
         };
-        let sources = CatalogSources::read(directory, environment)?;
+        let sources =
+            CatalogSources::read(directory, environment).map_err(|error| error.to_string())?;
         Self::from_sources(&sources)
     }
 

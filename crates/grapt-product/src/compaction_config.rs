@@ -24,7 +24,7 @@ use std::path::Path;
 
 use grapt_config::ConfigValue;
 
-use crate::catalog_config::{CatalogEnvironment, CatalogSources};
+use crate::catalog_config::CatalogSources;
 
 /// A compatibility key Grapt accepts without applying, with an explanation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,7 +104,7 @@ impl CompactionSettings {
         service_root: &Path,
         directory: &Path,
     ) -> Result<Self, CompactionConfigError> {
-        let sources = CatalogSources::read(directory, CatalogEnvironment::read(service_root)?)?;
+        let sources = CatalogSources::discover(service_root, directory)?;
         Self::fold(sources.documents.iter().map(|document| &document.value))
     }
 

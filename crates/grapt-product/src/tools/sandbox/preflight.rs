@@ -10,9 +10,8 @@ const CAPABILITIES: [&str; 1] = ["git_metadata_read_only/v1"];
 pub(crate) enum PreflightError {
     #[error("sandbox policy requires absolute service and workspace paths")]
     RelativePaths,
-    /// The catalog reader still reports text.
     #[error("{0}")]
-    Catalog(String),
+    Catalog(crate::catalog_config::CatalogError),
     #[error("{0}")]
     Config(#[from] SandboxConfigError),
     #[error("usage: sandbox-policy --capabilities | sandbox-policy --service <absolute-root> --directory <absolute-workspace>")]
@@ -30,10 +29,9 @@ pub(crate) fn run(arguments: &[String]) -> Result<String, PreflightError> {
         if !service.is_absolute() || !directory.is_absolute() {
             return Err(PreflightError::RelativePaths);
         }
-        let environment = CatalogEnvironment::read(service)
-            .map_err(|error| PreflightError::Catalog(error.into()))?;
-        let sources = CatalogSources::read(directory, environment)
-            .map_err(|error| PreflightError::Catalog(error.into()))?;
+        let environment = CatalogEnvironment::read(service).map_err(PreflightError::Catalog)?;
+        let sources =
+            CatalogSources::read(directory, environment).map_err(PreflightError::Catalog)?;
         let plan = Plan::read(directory, &sources)?;
         let policy = plan.map(|plan| {
             serde_json::json!({
