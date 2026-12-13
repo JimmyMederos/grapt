@@ -48,14 +48,13 @@ impl Inbox {
         native_mail_wake: bool,
     ) -> Result<AdmitOutcome, InboxError> {
         const MAX_TEXT_BYTES: usize = 256 * 1_024;
-        const MAX_DESCRIPTION_BYTES: usize = 4 * 1_024;
-        const MAX_METADATA_BYTES: usize = 64 * 1_024;
+        use super::pending::{MAX_DESCRIPTION_BYTES, MAX_METADATA_BYTES};
         if request.text.is_empty() || request.text.len() > MAX_TEXT_BYTES {
             return Err(InboxError::PendingBound("synthetic text bytes"));
         }
         if request
             .description
-            .is_some_and(|value| value.len() > MAX_DESCRIPTION_BYTES)
+            .is_some_and(|value| value.len() > MAX_DESCRIPTION_BYTES as usize)
         {
             return Err(InboxError::PendingBound("synthetic description bytes"));
         }
@@ -66,7 +65,7 @@ impl Inbox {
             .map_err(|_| InboxError::PendingBound("synthetic metadata encoding"))?;
         if metadata_bytes
             .as_ref()
-            .is_some_and(|value| value.len() > MAX_METADATA_BYTES)
+            .is_some_and(|value| value.len() > MAX_METADATA_BYTES as usize)
         {
             return Err(InboxError::PendingBound("synthetic metadata bytes"));
         }

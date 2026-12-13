@@ -47,7 +47,7 @@ impl<S: InboxStore> Inbox<S> {
         &self,
         session: &SessionId,
     ) -> Result<Option<PendingInput>, InboxError> {
-        for input in Inbox::pending_inputs_for_promotion_within(self.store.connection(), session)? {
+        for input in Inbox::pending_inputs_within(self.store.connection(), session)? {
             if !Inbox::native_mail_input_eligible_within(self.store.connection(), session, &input)?
             {
                 continue;
@@ -71,7 +71,7 @@ pub(super) fn refuse_held_work(
     connection: &rusqlite::Connection,
     session: &SessionId,
 ) -> Result<(), InboxError> {
-    for input in Inbox::pending_inputs_for_promotion_within(connection, session)? {
+    for input in Inbox::pending_inputs_within(connection, session)? {
         if native_wake_held(connection, session, &input.input)?
             && !super::native_mail_state::human_resumed(connection, session)?
         {
@@ -94,7 +94,7 @@ impl<S: InboxStore> Inbox<S> {
         let tx = self.store.governed_transaction()?;
         super::native_mail_state::pause(&tx, &held, session, created_ms)?;
         let mut count = 0;
-        for input in Inbox::pending_inputs_for_promotion_within(&tx, session)? {
+        for input in Inbox::pending_inputs_within(&tx, session)? {
             if input.kind != PromotedInputKind::Synthetic {
                 continue;
             }

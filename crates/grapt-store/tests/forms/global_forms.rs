@@ -2,7 +2,7 @@ use grapt_store::form::{
     catalog::FormState,
     global::{CallDispatch, GlobalFormBinding},
     global_catalog::global_form,
-    FormService,
+    FormError, FormService,
 };
 use grapt_store::{AggregateId, EventStore};
 use grapt_types::{
@@ -80,6 +80,30 @@ fn a_stale_global_form_writer_is_refused_before_decoding_or_sequence_allocation(
     drop(store);
     drop(replacement);
     std::fs::remove_file(path)?;
+    Ok(())
+}
+
+#[test]
+fn global_form_bytes_never_outgrow_the_listing_page() -> TestResult {
+    let mut store = EventStore::open_in_memory()?;
+    FormService::initialize(&mut store)?;
+    let (title, mut admitted) = ("t".repeat(200 * 1024), 0);
+    let refusal = loop {
+        let id: FormId = format!("frm_page_{admitted}").parse()?;
+        store.elect_writer(&AggregateId::Form(id.clone()))?;
+        let info = json!({"id":id.as_str(),"sessionID":"global","title":title,"fields":[{"key":"name","type":"string"}]});
+        let event = format!("evt_page_{admitted}").parse()?;
+        match FormService::create_global_on(&mut store, &event, &id, &binding()?, &info, 1) {
+            Ok(()) if admitted < 20 => admitted += 1,
+            outcome => break outcome,
+        }
+    };
+    assert!(
+        matches!(refusal, Err(FormError::Capacity(_))),
+        "{refusal:?}"
+    );
+    let listed = grapt_store::form::global_catalog::pending_global_forms(&store)?;
+    assert_eq!(listed.len(), 20);
     Ok(())
 }
 

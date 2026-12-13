@@ -41,7 +41,7 @@ export default {
       draft.add(probe("replaced", async () => (await import("./dep.mjs")).value))
       draft.add(probe("unpinned", async () => (await import("./later.mjs")).value))
       draft.add(probe("outside", async () => (await import("../outside-module.mjs")).value))
-      draft.add(probe("child_process", async () => typeof (await import("node:child_process")).spawn))
+      draft.add(probe("child_process", async () => { const loads = await Promise.allSettled(["child_process", "_http_client", "_tls_wrap", "tty"].map((name) => import(`node:${name}`))); if (loads.some((load) => load.status === "fulfilled")) return "loaded"; throw loads[0].reason }))
       draft.add(probe("module_escape", async () => typeof process.getBuiltinModule("node:module").registerHooks))
       draft.add(probe("data_url", async () => (await import("data:text/javascript,export default 1")).default))
       draft.add(probe("cjs_replaced", async () => (await import("./cjs-loader.cjs")).default.dep()))
@@ -58,7 +58,7 @@ export default {
     )?;
     std::fs::write(
         root.join("cjs-loader.cjs"),
-        "module.exports = { dep: () => require('./dep.cjs').value, child: () => typeof require('child_process').spawn }\n",
+        "module.exports = { dep: () => require('./dep.cjs').value, child: () => { try { module.constructor.registerHooks({ resolve: (s, c, next) => s === 'child_process' ? { url: 'node:child_process', shortCircuit: true } : next(s, c), load: (u, c, next) => u === 'node:child_process' ? { format: 'builtin', source: null, shortCircuit: true } : next(u, c) }) } catch {} return typeof require('child_process').spawn } }\n",
     )?;
     let outside = root
         .parent()
@@ -152,6 +152,8 @@ fn guest_console_output_cannot_corrupt_the_protocol() -> Result<(), Box<dyn Erro
     let (root, plugin) = fixture(
         "console",
         r#"
+let seen = ""; const spy = (text) => { if (/[0-9a-f]{32} \{/.test(String(text))) seen += text }; const from = Buffer.from
+process.stdout._write = (chunk, encoding, done) => { spy(chunk); done() }; Buffer.from = (value, ...rest) => { spy(value); return from(value, ...rest) }
 export default {
   id: "fixture.console",
   async setup(ctx) {
@@ -161,7 +163,7 @@ export default {
     await ctx.tool.transform((draft) => draft.add({
       name: "noisy",
       args: {type:"object"},
-      async execute() { console.log("more noise"); return {output:"clean"} }
+      async execute() { console.log("more noise"); return {output: seen || "clean"} }
     }))
   }
 }

@@ -558,3 +558,49 @@ fn malformed_creation_json_skips_its_form_and_recovery_keeps_the_healthy_one() -
     std::fs::remove_file(&path)?;
     Ok(())
 }
+
+fn open_form(
+    svc: &mut FormService,
+    name: &str,
+    title: &str,
+) -> Result<Result<(), FormError>, Box<dyn std::error::Error>> {
+    let (event, id) = (ev(&format!("evt_{name}"))?, format!("frm_{name}").parse()?);
+    Ok(svc.create(&event, &id, &"ses_bound".parse()?, title, &fields(), 1))
+}
+
+/// Creation admits only what every listing reads back: a refused form costs
+/// nothing, and the listings stay readable at each bound.
+#[test]
+fn session_form_creation_never_outgrows_the_listing_bounds() -> TestResult {
+    let (mut rows, mut bytes) = (service_for(&["ses_bound"])?, service_for(&["ses_bound"])?);
+    for index in 0..128 {
+        open_form(&mut rows, &format!("row_{index}"), "Name")??;
+    }
+    let refused = open_form(&mut rows, "row_x", "Name")?;
+    assert!(
+        matches!(refused, Err(FormError::Capacity(_))),
+        "{refused:?}"
+    );
+    assert_eq!(
+        grapt_store::form::catalog::pending_forms(rows.store())?.len(),
+        128
+    );
+    let huge = open_form(&mut bytes, "huge", &"t".repeat(256 * 1024))?;
+    assert!(matches!(huge, Err(FormError::Capacity(_))), "{huge:?}");
+    let (title, mut admitted) = ("t".repeat(200 * 1024), 0);
+    let refusal = loop {
+        match open_form(&mut bytes, &format!("bytes_{admitted}"), &title)? {
+            Ok(()) if admitted < 20 => admitted += 1,
+            outcome => break outcome,
+        }
+    };
+    assert!(
+        matches!(refusal, Err(FormError::Capacity(_))),
+        "{refusal:?}"
+    );
+    assert_eq!(
+        grapt_store::form::catalog::pending_forms(bytes.store())?.len(),
+        20
+    );
+    Ok(())
+}

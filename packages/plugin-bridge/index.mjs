@@ -1,10 +1,10 @@
 import { AsyncLocalStorage } from "node:async_hooks"
-import { createHash, randomBytes } from "node:crypto"
-import { readFileSync } from "node:fs"
-import { builtinModules, registerHooks } from "node:module"
+import * as crypto from "node:crypto"
+import * as fs from "node:fs"
+import Module from "node:module"
 import path from "node:path"
 import readline from "node:readline"
-import { fileURLToPath, pathToFileURL } from "node:url"
+import * as urls from "node:url"
 import { format as formatValue } from "node:util"
 
 const PROTOCOL_VERSION = 2
@@ -15,17 +15,33 @@ const CALLBACKS_PER_GENERATION = 2 ** 24
 // Guest code shares this realm and may replace any prototype method or global
 // after it loads. Every check that decides what a plugin may load uses these
 // snapshots, taken before any guest module exists, never live lookups.
+// Built-in imports are live bindings a guest can re-point through
+// module.syncBuiltinESMExports(), so each is read once, here.
 const uncurry = Function.prototype.bind.bind(Function.prototype.call)
+const createHash = crypto.createHash
+const randomBytes = crypto.randomBytes
+const readFileSync = fs.readFileSync
+const writeSync = fs.writeSync
+const builtinModules = Module.builtinModules
+const registerHooks = Module.registerHooks
+const fileURLToPath = urls.fileURLToPath
+const pathToFileURL = urls.pathToFileURL
 const hasOwn = Object.hasOwn
 const freeze = Object.freeze
+const defineProperty = Object.defineProperty
 const toText = String
 const stringify = JSON.stringify
+const parseJson = JSON.parse
 const byteLength = Buffer.byteLength
+const bytesOf = Buffer.from.bind(Buffer)
+const waitOn = Atomics.wait
+const exitProcess = process.exit.bind(process)
 const startsWith = uncurry(String.prototype.startsWith)
 const sliceText = uncurry(String.prototype.slice)
 const lowerText = uncurry(String.prototype.toLowerCase)
 const mapGet = uncurry(Map.prototype.get)
 const mapHas = uncurry(Map.prototype.has)
+const mapSet = uncurry(Map.prototype.set)
 const hashPrototype = Object.getPrototypeOf(createHash("sha256"))
 const hashUpdate = uncurry(hashPrototype.update)
 const hashDigest = uncurry(hashPrototype.digest)
@@ -34,6 +50,10 @@ const storeOf = uncurry(AsyncLocalStorage.prototype.getStore)
 const runWith = uncurry(AsyncLocalStorage.prototype.run)
 const pathRelative = path.relative
 const pathIsAbsolute = path.isAbsolute
+const pathJoin = path.join
+const pathSeparator = path.sep
+const splitText = uncurry(String.prototype.split)
+const joinParts = uncurry(Array.prototype.join)
 const WINDOWS = process.platform === "win32"
 
 function nameSet(names) {
@@ -47,11 +67,29 @@ function nameSet(names) {
 // A guest can still write fd 1 directly (fs.writeSync(1, ...)), so every frame
 // carries a per-launch channel token the guest never sees and starts on a
 // fresh line; the supervisor discards any line without the token.
-const writeStream = process.stdout.write.bind(process.stdout)
+// Frames go straight to the descriptor through the snapshotted writeSync: the
+// stdout stream's _write, its prototypes and Buffer are guest-replaceable, and
+// any of them would otherwise see the token.
 const writeDiagnostic = process.stderr.write.bind(process.stderr)
 const CHANNEL = randomBytes(16).toString("hex")
-writeStream(stringify({ kind: "bridge-hello", version: PROTOCOL_VERSION, channel: CHANNEL }) + "\n")
-const writeProtocol = (frame) => writeStream("\n" + CHANNEL + " " + frame)
+const descriptorPause = new Int32Array(new SharedArrayBuffer(4))
+function writeDescriptor(text) {
+  const bytes = bytesOf(text, "utf8")
+  const total = byteLength(text, "utf8")
+  let offset = 0
+  while (offset < total) {
+    try {
+      offset += writeSync(1, bytes, offset, total - offset)
+    } catch (error) {
+      // The descriptor is non-blocking: wait out a full pipe. Any other
+      // failure means the supervisor is gone, and so is the protocol.
+      if (error?.code !== "EAGAIN") exitProcess(74)
+      waitOn(descriptorPause, 0, 0, 1)
+    }
+  }
+}
+writeDescriptor(stringify({ kind: "bridge-hello", version: PROTOCOL_VERSION, channel: CHANNEL }) + "\n")
+const writeProtocol = (frame) => writeDescriptor("\n" + CHANNEL + " " + frame)
 process.stdout.write = (chunk, encoding, callback) => writeDiagnostic(chunk, encoding, callback)
 for (const method of ["log", "info", "debug", "warn", "error", "trace", "dir", "dirxml", "table"]) {
   console[method] = (...values) => {
@@ -250,10 +288,14 @@ function diagnostic(error) {
 // Pinned module loading. Every module and package.json read is verified
 // against the admitted snapshot; nothing outside it can resolve or load.
 
+// Underscored built-ins are Node's internal HTTP, TLS and stream-socket
+// implementations; each reaches the same sockets as its public module, so all
+// of them are denied by name shape rather than listed one by one. tty opens
+// raw descriptors, including the protocol's own.
 const DENIED_BUILTINS = nameSet([
   "child_process", "cluster", "inspector", "inspector/promises", "module", "repl", "trace_events",
   "v8", "vm", "wasi", "worker_threads", "sqlite", "test", "test/reporters",
-  "net", "http", "http2", "https", "tls", "dgram", "dns", "dns/promises",
+  "net", "http", "http2", "https", "tls", "dgram", "dns", "dns/promises", "tty",
 ])
 const BUILTINS = nameSet(builtinModules)
 const LOADABLE = [".js", ".mjs", ".cjs", ".json"]
@@ -269,7 +311,7 @@ function allowedBuiltin(specifier) {
   specifier = toText(specifier)
   const name = builtinName(specifier)
   if (name === undefined) return undefined
-  if (hasOwn(DENIED_BUILTINS, name) || !hasOwn(BUILTINS, name)) {
+  if (hasOwn(DENIED_BUILTINS, name) || startsWith(name, "_") || !hasOwn(BUILTINS, name)) {
     throw new Error(`plugin_builtin_denied: denied built-in ${specifier}; use fetch with an exact permissions.network HTTP(S) origin; process and runtime escape APIs are unavailable`)
   }
   return `node:${name}`
@@ -293,14 +335,14 @@ function pinFor(relative) {
 function relativeTo(absolute) {
   const relative = pathRelative(root, absolute)
   if (relative === "" || startsWith(relative, "..") || pathIsAbsolute(relative)) return undefined
-  return relative.split(path.sep).join("/")
+  return joinParts(splitText(relative, pathSeparator), "/")
 }
 
 function readPinned(relative) {
   const key = pinFor(relative)
   if (key === undefined) throw new Error(`plugin module ${relative} is not part of the admitted snapshot`)
   const pin = mapGet(pins, key)
-  const bytes = readFileSync(path.join(root, ...key.split("/")))
+  const bytes = readFileSync(pathJoin(root, ...splitText(key, "/")))
   const actual = sha256(bytes)
   if (bytes.length !== pin.bytes || actual !== pin.sha256) {
     throw new Error(`plugin module ${key} changed after trust validation`)
@@ -311,14 +353,14 @@ function readPinned(relative) {
 function packageJson(directory) {
   const relative = directory === "" ? "package.json" : `${directory}/package.json`
   if (pinFor(relative) === undefined) return undefined
-  if (!packageCache.has(relative)) {
+  if (!mapHas(packageCache, relative)) {
     try {
-      packageCache.set(relative, JSON.parse(readPinned(relative).toString("utf8")))
+      mapSet(packageCache, relative, parseJson(readPinned(relative).toString("utf8")))
     } catch (error) {
       throw new Error(`plugin package manifest ${relative} is invalid: ${error.message}`)
     }
   }
-  return packageCache.get(relative)
+  return mapGet(packageCache, relative)
 }
 
 function joinRelative(base, addition) {
@@ -481,6 +523,18 @@ function installLoader() {
       return { format: moduleFormat(relative), source: readPinned(relative), shortCircuit: true }
     },
   })
+  // Hooks run newest first, so a guest's own registration would answer before
+  // these and could short-circuit every check above. CommonJS still reaches the
+  // module constructor (module.constructor), so registration is closed there.
+  for (const name of ["registerHooks", "register"]) {
+    defineProperty(Module, name, {
+      value() {
+        throw new Error("plugin_loader_sealed: the plugin bridge owns module loading; plugins cannot register loader hooks")
+      },
+      writable: false,
+      configurable: false,
+    })
+  }
 }
 
 // ---------------------------------------------------------------------------

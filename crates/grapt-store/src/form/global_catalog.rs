@@ -151,7 +151,7 @@ pub fn pending_global_forms(store: &EventStore) -> Result<Vec<GlobalFormRecord>,
         let record = global_form(store, &id)?
             .ok_or_else(|| FormError::Global("listed form disappeared".into()))?;
         bytes = bytes.saturating_add(record.info.to_string().len());
-        if bytes > 4 * 1024 * 1024 {
+        if bytes > crate::form::catalog::MAX_FORM_CATALOG_BYTES {
             return Err(FormError::Global("global form page byte bound".into()));
         }
         records.push(record);

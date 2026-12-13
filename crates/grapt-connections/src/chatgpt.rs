@@ -151,6 +151,23 @@ pub async fn resign(
 }
 
 fn read_config(profile: &Path) -> Result<Vec<u8>, ResignError> {
+    // A profile from before the rename keeps reading and writing its own file.
+    let (spelling, bytes) = profile_document(profile)?;
+    let (json, jsonc) = (spelling.config_json(), spelling.config_jsonc());
+    if std::fs::symlink_metadata(profile.join(json)).is_ok() {
+        return Err(refused(format!(
+            "the profile has both {json} and {jsonc}; keep one, then sign in again"
+        )));
+    }
+    bytes.ok_or_else(|| refused(format!("the profile's {jsonc} is unreadable: NotFound")))
+}
+
+/// The profile's JSONC document under the spelling it uses, absent when it
+/// has none. This one bounded, validated read is the only source a sign-in
+/// consults for the profile's configuration; nothing reopens the directory.
+fn profile_document(
+    profile: &Path,
+) -> Result<(grapt_types::profile_names::Spelling, Option<Vec<u8>>), ResignError> {
     match std::fs::symlink_metadata(profile) {
         Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {}
         Ok(_) => return Err(refused("the profile must be a real directory")),
@@ -167,7 +184,6 @@ fn read_config(profile: &Path) -> Result<Vec<u8>, ResignError> {
             )))
         }
     }
-    // A profile from before the rename keeps reading and writing its own file.
     let spelling = grapt_login::profile_files::profile_spelling(profile)
         .map_err(|error| {
             refused(format!(
@@ -176,19 +192,18 @@ fn read_config(profile: &Path) -> Result<Vec<u8>, ResignError> {
             ))
         })?
         .spelling;
-    let (json, jsonc) = (spelling.config_json(), spelling.config_jsonc());
-    if std::fs::symlink_metadata(profile.join(json)).is_ok() {
-        return Err(refused(format!(
-            "the profile has both {json} and {jsonc}; keep one, then sign in again"
-        )));
-    }
+    let jsonc = spelling.config_jsonc();
     let path = profile.join(jsonc);
-    let metadata = std::fs::symlink_metadata(&path).map_err(|error| {
-        refused(format!(
-            "the profile's {jsonc} is unreadable: {:?}",
-            error.kind()
-        ))
-    })?;
+    let metadata = match std::fs::symlink_metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok((spelling, None)),
+        Err(error) => {
+            return Err(refused(format!(
+                "the profile's {jsonc} is unreadable: {:?}",
+                error.kind()
+            )))
+        }
+    };
     if !metadata.is_file() || metadata.len() > CONFIG_BYTES as u64 {
         return Err(refused(format!(
             "the profile's {jsonc} must be a regular file of at most 64 KiB"
@@ -203,7 +218,7 @@ fn read_config(profile: &Path) -> Result<Vec<u8>, ResignError> {
     if bytes.len() > CONFIG_BYTES {
         return Err(refused(format!("the profile's {jsonc} grew past 64 KiB")));
     }
-    Ok(bytes)
+    Ok((spelling, Some(bytes)))
 }
 
 fn bounds() -> Result<ConfigBounds, ResignError> {

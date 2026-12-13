@@ -24,7 +24,10 @@ fn selected<'a>(
                 && connection.oauth_file.as_deref() == Some("chatgpt.oauth.json")
         })
         .ok_or_else(|| refused("this profile has no migrated ChatGPT sign-in to replace"))?;
-    let effective = crate::store::selection::profile(records, profile).map_err(storage)?;
+    let (spelling, document) = profile_document(profile)?;
+    let effective =
+        crate::store::selection::profile(records, profile, spelling, document.as_deref())
+            .map_err(storage)?;
     let model = effective
         .as_ref()
         .filter(|selected| selected.provider == connection.id)

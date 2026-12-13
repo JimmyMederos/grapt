@@ -179,10 +179,9 @@ fn native_mail_admission_and_recovery_preserve_a_large_pending_prompt() -> TestR
     let wake = inbox
         .pending_native_mail_wake(&session)?
         .ok_or("wake was not retained")?;
-    assert!(
-        inbox.pending_inputs(&session).is_err(),
-        "the display queue is over its bound"
-    );
+    // Every read shares admission's bounds: the admitted prompt is listed.
+    let listed = inbox.pending_inputs(&session)?;
+    assert!(listed.iter().any(|pending| pending.text.len() == 262145));
     assert_eq!(
         Inbox::pending_input_within(inbox.store().connection(), &session, &wake.input)?,
         Some(wake),

@@ -9,8 +9,9 @@ use grapt_types::{FormId, FormSuspensionReason, SessionId};
 use serde_json::Value;
 
 pub const MAX_FORM_CATALOG_ROWS: usize = 128;
-const MAX_FORM_EVENT_BYTES: usize = 256 * 1024;
-const MAX_FORM_CATALOG_BYTES: usize = 4 * 1024 * 1024;
+/// Creation admission refuses any form these bounds would refuse to list.
+pub(crate) const MAX_FORM_EVENT_BYTES: usize = 256 * 1024;
+pub(crate) const MAX_FORM_CATALOG_BYTES: usize = 4 * 1024 * 1024;
 
 /// Unsettled session forms, newest first; text over its bound reads as NULL.
 const PENDING_SQL: &str = "SELECT CASE WHEN length(CAST(id AS BLOB)) <= 512 THEN id END,

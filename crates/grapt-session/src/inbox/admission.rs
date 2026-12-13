@@ -1222,7 +1222,7 @@ impl<S: InboxStore> Inbox<S> {
             // Use the bounded, corroborated pending fold inside the promotion
             // transaction. A held or superseded native notice must not block a
             // later human input, and its authority must still be current here.
-            let mut pending = Inbox::pending_inputs_for_promotion_within(&tx, session)?;
+            let mut pending = Inbox::pending_inputs_within(&tx, session)?;
             pending.sort_by_key(|input| (input.delivery != DeliveryMode::Steer, input.seq));
             let mut next = None;
             let mut retired = 0usize;

@@ -40,7 +40,14 @@ pub fn configuration_names(spelling: Spelling) -> &'static [&'static str] {
 /// Which configuration spelling a profile directory uses: the current names
 /// when either current file is present, the legacy names only when neither
 /// current file is and a legacy one is, and the current names for a new one.
+/// The approved profile keeps the spelling it was captured under, so a file
+/// created after approval can never redirect a reader to live bytes.
 pub fn profile_spelling(profile: &Path) -> io::Result<Choice> {
+    if let Some(active) = ACTIVE.get() {
+        if active.binds(profile)? {
+            return Ok(active.choice);
+        }
+    }
     grapt_login::profile_files::profile_spelling(profile)
 }
 const DOCUMENT_BYTES: usize = 256 * 1024;
@@ -95,6 +102,7 @@ pub struct ProfileConfiguration {
     approval: ProfileApproval,
     #[cfg(windows)]
     directory: same_file::Handle,
+    choice: Choice,
     names: &'static [&'static str],
     documents: Vec<Option<Vec<u8>>>,
     connection_migration: OnceLock<Vec<u8>>,
@@ -188,7 +196,10 @@ impl ProfileConfiguration {
         let canonical = std::fs::canonicalize(profile)?;
         #[cfg(windows)]
         let directory = same_file::Handle::from_path(&canonical)?;
-        let names = configuration_names(profile_spelling(&canonical)?.spelling);
+        // Capture always probes the live directory; only consumers of an
+        // installed approval are pinned to the spelling captured here.
+        let choice = grapt_login::profile_files::profile_spelling(&canonical)?;
+        let names = configuration_names(choice.spelling);
         let mut hash = Sha256::new();
         hash.update(b"secode.repository-profile-trust.v1\0");
         let mut documents = Vec::with_capacity(names.len());
@@ -210,6 +221,7 @@ impl ProfileConfiguration {
                 canonical,
                 fingerprint: hash.finalize().into(),
             },
+            choice,
             names,
             documents,
             #[cfg(windows)]
@@ -221,69 +233,77 @@ impl ProfileConfiguration {
     pub fn approval(&self) -> &ProfileApproval {
         &self.approval
     }
-    fn slot(&self, path: &Path) -> io::Result<Option<usize>> {
-        let Some(parent) = path.parent() else {
-            return Ok(None);
-        };
+    /// Whether `directory` is the approved directory under any spelling,
+    /// including a link to it; only a different directory is unbound.
+    fn binds(&self, directory: &Path) -> io::Result<bool> {
         #[cfg(windows)]
-        let bound = {
+        {
             let key = |path: &Path| {
                 path.to_str()
                     .map(grapt_types::path::comparison_key)
                     .ok_or_else(|| io::Error::other("approved profile path is not UTF-8"))
             };
-            if key(parent)? == key(self.approval.canonical())? {
-                true
-            } else {
-                match same_file::Handle::from_path(parent) {
-                    Ok(identity) => identity == self.directory,
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => false,
-                    Err(error) => return Err(error),
-                }
+            if key(directory)? == key(self.approval.canonical())? {
+                return Ok(true);
             }
-        };
-        // Any spelling of the approved directory, including a link to it, is
-        // bound to the captured bytes; only a different directory is unbound.
+            match same_file::Handle::from_path(directory) {
+                Ok(identity) => Ok(identity == self.directory),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+                Err(error) => Err(error),
+            }
+        }
         #[cfg(not(windows))]
-        let bound = parent == self.approval.canonical()
-            || match std::fs::canonicalize(parent) {
-                Ok(resolved) => resolved == self.approval.canonical(),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => false,
-                Err(error) => return Err(error),
-            };
-        if !bound {
+        {
+            if directory == self.approval.canonical() {
+                return Ok(true);
+            }
+            match std::fs::canonicalize(directory) {
+                Ok(resolved) => Ok(resolved == self.approval.canonical()),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+                Err(error) => Err(error),
+            }
+        }
+    }
+
+    /// Which approved document `path` names. Every configuration name of
+    /// either spelling, in any letter case, is bound once its directory is:
+    /// a case-insensitive filesystem opens `GRAPT.JSONC` as `grapt.jsonc`,
+    /// and a name of the spelling that was not captured was approved absent.
+    fn slot(&self, path: &Path) -> io::Result<Option<Slot>> {
+        let Some(parent) = path.parent() else {
+            return Ok(None);
+        };
+        if !self.binds(parent)? {
             return Ok(None);
         }
         let slot = |path: &Path| {
-            self.names.iter().position(|name| {
-                path.file_name().is_some_and(|filename| {
-                    #[cfg(windows)]
-                    {
-                        filename
-                            .to_str()
-                            .is_some_and(|filename| filename.eq_ignore_ascii_case(name))
-                    }
-                    #[cfg(not(windows))]
-                    {
-                        filename == std::ffi::OsStr::new(name)
-                    }
-                })
-            })
+            let filename = path.file_name().and_then(std::ffi::OsStr::to_str)?;
+            let named = |name: &&str| filename.eq_ignore_ascii_case(name);
+            match self.names.iter().position(named) {
+                Some(index) => Some(Slot::Captured(index)),
+                None => CONFIGURATION
+                    .iter()
+                    .chain(LEGACY_CONFIGURATION)
+                    .any(named)
+                    .then_some(Slot::Withheld),
+            }
         };
-        let index = slot(path);
+        let found = slot(path);
         #[cfg(windows)]
-        let index = match index {
-            Some(index) => Some(index),
+        let found = match found {
+            Some(found) => Some(found),
             // Resolve only a name, never live configuration bytes. A vanished
             // short alias refuses rather than falling back to a mutable reader.
             None => slot(&std::fs::canonicalize(path)?),
         };
-        Ok(index)
+        Ok(found)
     }
 
     fn read(&self, path: &Path, cap: usize) -> io::Result<FrozenRead> {
-        let Some(index) = self.slot(path)? else {
-            return Ok(FrozenRead::Unbound);
+        let index = match self.slot(path)? {
+            None => return Ok(FrozenRead::Unbound),
+            Some(Slot::Withheld) => return Ok(FrozenRead::Missing),
+            Some(Slot::Captured(index)) => index,
         };
         let connection;
         let bytes = if self.names[index] == "connections.json" {
@@ -443,6 +463,14 @@ pub fn install(profile: &Path, approval: &ProfileApproval) -> Result<(), Profile
         .map_err(|_| ProfileApprovalError::AlreadyInstalled)
 }
 
+/// An approved document's position among the captured names, or a
+/// configuration name of the other spelling, which was approved absent.
+#[derive(Debug, Clone, Copy)]
+enum Slot {
+    Captured(usize),
+    Withheld,
+}
+
 #[derive(Debug)]
 pub enum FrozenRead {
     Unbound,
@@ -454,9 +482,14 @@ pub enum FrozenRead {
 /// Alias discovery never gives its mutable replacement a second catalog identity.
 pub fn captured_identity(path: &Path) -> io::Result<Option<PathBuf>> {
     match ACTIVE.get() {
-        Some(profile) => Ok(profile
-            .slot(path)?
-            .map(|index| profile.approval.canonical().join(profile.names[index]))),
+        Some(profile) => Ok(match profile.slot(path)? {
+            Some(Slot::Captured(index)) => {
+                Some(profile.approval.canonical().join(profile.names[index]))
+            }
+            // An uncaptured spelling has no catalog identity; its reads are
+            // still withheld by `frozen`, never served from the live file.
+            Some(Slot::Withheld) | None => None,
+        }),
         None => Ok(None),
     }
 }

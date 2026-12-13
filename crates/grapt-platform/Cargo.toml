@@ -16,6 +16,10 @@ name = "profile_approval"
 path = "tests/profile_approval.rs"
 
 [[test]]
+name = "legacy_profile_approval"
+path = "tests/legacy_profile_approval.rs"
+
+[[test]]
 name = "profile_connection_migration"
 path = "tests/profile_connection_migration.rs"
 
