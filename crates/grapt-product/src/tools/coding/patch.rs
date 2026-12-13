@@ -335,14 +335,20 @@ impl PatchStep {
 
 fn destination(root: &Path, requested: &str) -> Result<PathBuf, PatchError> {
     if requested.len() > 256 {
-        return Err(PatchError::PathBound);
+        return Err(PatchError::Exceeds {
+            what: "patch path",
+            bound: "256 bytes",
+        });
     }
     create_target(root, requested).map_err(PatchError::from)
 }
 
 fn source(root: &Path, requested: &str, expected: &str) -> Result<PathBuf, PatchError> {
     if requested.len() > 256 {
-        return Err(PatchError::PathBound);
+        return Err(PatchError::Exceeds {
+            what: "patch path",
+            bound: "256 bytes",
+        });
     }
     if expected.len() != 64 || !expected.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(PatchError::InvalidBeforeHash);
@@ -361,22 +367,26 @@ fn source(root: &Path, requested: &str, expected: &str) -> Result<PathBuf, Patch
 
 fn source_content(root: &Path, requested: &str) -> Result<(PathBuf, Vec<u8>), PatchError> {
     if requested.len() > 256 {
-        return Err(PatchError::PathBound);
+        return Err(PatchError::Exceeds {
+            what: "patch path",
+            bound: "256 bytes",
+        });
     }
     let relative = relative_path(root, requested)?;
     crate::tools_local::filesystem::reject_links_typed(root, relative)?;
     let path = crate::tools::paths::resolve_existing_typed(root, requested, true)?;
-    let metadata = std::fs::symlink_metadata(&path).map_err(PatchError::SourceMetadata)?;
+    let metadata = std::fs::symlink_metadata(&path)
+        .map_err(PatchError::io("patch source metadata unavailable"))?;
     if !metadata.is_file() || is_link(&metadata) {
-        return Err(PatchError::SourceNotRegularUnlinked);
+        return Err(PatchError::MustBeRegular("patch source"));
     }
     if metadata.len() > FILE_EFFECT_MAX_BYTES {
-        return Err(PatchError::SourceByteBound);
+        return Err(PatchError::ByteBound("patch source file"));
     }
     let bytes = crate::tools_local::filesystem::read_bounded_typed(&path, FILE_EFFECT_MAX_BYTES)
-        .map_err(PatchError::ReadSource)?;
+        .map_err(PatchError::read("patch source"))?;
     if bytes.len() as u64 > FILE_EFFECT_MAX_BYTES {
-        return Err(PatchError::SourceByteBound);
+        return Err(PatchError::ByteBound("patch source file"));
     }
     Ok((path, bytes))
 }
@@ -399,10 +409,13 @@ fn edited_content(
         return Err(PatchError::EmptyOldText);
     }
     let bytes = crate::tools_local::filesystem::read_bounded_typed(path, FILE_EFFECT_MAX_BYTES)
-        .map_err(PatchError::ReadUpdateSource)?;
+        .map_err(PatchError::read("patch update source"))?;
     if bytes.len() as u64 > FILE_EFFECT_MAX_BYTES || !sha256(&bytes).eq_ignore_ascii_case(expected)
     {
-        return Err(PatchError::UpdateSourceChangedOrOversize);
+        return Err(PatchError::Changed {
+            what: "patch update source",
+            when: "after preflight",
+        });
     }
     let before = std::str::from_utf8(&bytes).map_err(PatchError::UpdateSourceUtf8)?;
     match before.matches(old_text).count() {
@@ -412,7 +425,7 @@ fn edited_content(
     }
     let after = before.replacen(old_text, new_text, 1);
     if after.len() as u64 > FILE_EFFECT_MAX_BYTES {
-        return Err(PatchError::UpdateResultBound);
+        return Err(PatchError::ByteBound("patch update result"));
     }
     Ok(after)
 }
@@ -441,7 +454,10 @@ fn replan(
         InputFormat::TextPatch => apply_patch::plan(root, input)?,
     };
     if &fresh != expected {
-        return Err(PatchError::PlanChanged);
+        return Err(PatchError::Changed {
+            what: "patch plan",
+            when: "after authorization",
+        });
     }
     Ok(fresh)
 }
@@ -498,16 +514,16 @@ fn interruption_barrier(root: &Path, index: usize) -> Result<(), PatchError> {
         .create_new(true)
         .write(true)
         .open(root.join(".grapt-nt-patch-entered"))
-        .map_err(PatchError::FixtureMarker)?;
+        .map_err(PatchError::io("patch fixture marker unavailable"))?;
     marker
         .write_all(b"first-operation-applied\n")
         .and_then(|()| marker.sync_all())
-        .map_err(PatchError::FixtureMarkerWrite)?;
+        .map_err(PatchError::io("patch fixture marker write failed"))?;
     for _ in 0..3_000 {
         if root
             .join(".grapt-nt-patch-release")
             .try_exists()
-            .map_err(PatchError::FixtureRelease)?
+            .map_err(PatchError::io("patch fixture release unavailable"))?
         {
             return Ok(());
         }
@@ -592,7 +608,7 @@ fn apply(
             before_sha256,
         } => {
             recheck_source(root, path, before_sha256)?;
-            std::fs::remove_file(path).map_err(PatchError::Delete)
+            std::fs::remove_file(path).map_err(PatchError::io("delete failed"))
         }
         PatchStep::Rename {
             from,
@@ -605,9 +621,12 @@ fn apply(
             // cannot overwrite a destination that appears after preflight.
             // A crash or failed remove may leave both names; the next run
             // refuses the occupied destination and surfaces that state.
-            std::fs::hard_link(from, to).map_err(PatchError::RenameDestination)?;
+            std::fs::hard_link(from, to)
+                .map_err(PatchError::io("rename destination creation failed"))?;
             progress.written.push(to.clone());
-            std::fs::remove_file(from).map_err(PatchError::RenameSourceRemoval)
+            std::fs::remove_file(from).map_err(PatchError::io(
+                "rename source removal failed; both names may exist",
+            ))
         }
     }
 }
@@ -615,10 +634,12 @@ fn apply(
 fn recheck_source(root: &Path, path: &Path, hash: &str) -> Result<(), PatchError> {
     let relative = path
         .strip_prefix(root)
-        .map_err(|_| PatchError::SourceEscaped)?;
+        .map_err(|_| PatchError::Escaped("patch source"))?;
     source(
         root,
-        relative.to_str().ok_or(PatchError::SourcePathNotUtf8)?,
+        relative
+            .to_str()
+            .ok_or(PatchError::NotUtf8("patch source path"))?,
         hash,
     )
     .map(|_| ())
@@ -627,8 +648,10 @@ fn recheck_source(root: &Path, path: &Path, hash: &str) -> Result<(), PatchError
 fn recheck_parent(root: &Path, path: &Path) -> Result<(), PatchError> {
     let relative = path
         .strip_prefix(root)
-        .map_err(|_| PatchError::TargetEscaped)?;
-    let parent = relative.parent().ok_or(PatchError::TargetWithoutParent)?;
+        .map_err(|_| PatchError::Escaped("patch target"))?;
+    let parent = relative
+        .parent()
+        .ok_or(PatchError::NoParent("patch target"))?;
     Ok(crate::tools_local::filesystem::reject_links_typed(
         root, parent,
     )?)
@@ -688,24 +711,26 @@ pub(in crate::tools::coding) fn create_observed(
         .write(true)
         .create_new(true)
         .open(path)
-        .map_err(PatchError::CreateRefused)?;
+        .map_err(PatchError::io("create refused"))?;
     progress.uncertain = true;
     #[cfg(test)]
     injected_create_fault()?;
-    let metadata = file.metadata().map_err(PatchError::CreatedFileMetadata)?;
+    let metadata = file
+        .metadata()
+        .map_err(PatchError::io("created file metadata unavailable"))?;
     let mode = match restored_mode {
         Some(mode) => {
             let mut permissions = metadata.permissions();
             set_mode(&mut permissions, mode)?;
             file.set_permissions(permissions)
-                .map_err(PatchError::CreatedFileMode)?;
+                .map_err(PatchError::io("created file mode may be incomplete"))?;
             mode
         }
         None => mode(&metadata),
     };
     file.write_all(content)
         .and_then(|()| file.sync_all())
-        .map_err(PatchError::IncompleteCreate)?;
+        .map_err(PatchError::io("create may be incomplete"))?;
     progress.uncertain = false;
     Ok(mode)
 }
@@ -719,7 +744,7 @@ pub(super) fn decode<T: for<'de> Deserialize<'de>>(
 pub(super) fn encode_output(value: &serde_json::Value) -> Result<Vec<u8>, PatchError> {
     let bytes = serde_json::to_vec(value)?;
     if bytes.len() > OUTPUT_BYTES {
-        return Err(PatchError::OutputBound);
+        return Err(PatchError::ByteBound("coding output"));
     }
     Ok(bytes)
 }

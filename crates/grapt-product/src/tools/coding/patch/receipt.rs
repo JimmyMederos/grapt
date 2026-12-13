@@ -79,7 +79,7 @@ pub(super) fn planned_images(root: &Path, fresh: &PatchPlan) -> Result<PlannedSt
                 path: path.to_path_buf(),
                 content,
             })
-            .map_err(|_| PatchError::PathEscaped)
+            .map_err(|_| PatchError::Escaped("patch"))
     };
     let mut steps = Vec::with_capacity(fresh.0.len());
     for step in &fresh.0 {
@@ -115,7 +115,10 @@ pub(super) fn planned_images(root: &Path, fresh: &PatchPlan) -> Result<PlannedSt
                     FILE_EFFECT_MAX_BYTES,
                 )?;
                 if !sha256(&bytes).eq_ignore_ascii_case(before_sha256) {
-                    return Err(PatchError::RenameSourceChanged);
+                    return Err(PatchError::Changed {
+                        what: "rename source",
+                        when: "before capture",
+                    });
                 }
                 vec![file(from, None)?, file(to, Some(bytes))?]
             }
@@ -175,7 +178,7 @@ impl<'a> Observation<'a> {
     fn relative(&self, path: &Path) -> Result<PathBuf, PatchError> {
         path.strip_prefix(self.root)
             .map(Path::to_path_buf)
-            .map_err(|_| PatchError::PathEscaped)
+            .map_err(|_| PatchError::Escaped("patch"))
     }
 
     /// A file's first touch meets its captured mode; a later text hunk
@@ -195,7 +198,10 @@ impl<'a> Observation<'a> {
             .ok_or(PatchError::CaptureModeMissing)?;
             let metadata = std::fs::symlink_metadata(source).map_err(PatchError::Io)?;
             if !metadata.is_file() || is_link(&metadata) || mode(&metadata) != *expected {
-                return Err(PatchError::SourceTypeOrModeChanged);
+                return Err(PatchError::Changed {
+                    what: "patch source mode",
+                    when: "after automatic capture",
+                });
             }
         }
         Ok(())
@@ -220,14 +226,14 @@ impl<'a> Observation<'a> {
             PatchStep::Create { path, .. } => {
                 self.applied_modes.insert(
                     self.relative(path)?,
-                    given.ok_or(PatchError::CreateModeMissing)?,
+                    given.ok_or(PatchError::ModeUnreported("create"))?,
                 );
             }
             PatchStep::Rename { from, to, .. } => {
                 self.applied_modes.remove(&self.relative(from)?);
                 self.applied_modes.insert(
                     self.relative(to)?,
-                    given.ok_or(PatchError::RenameModeMissing)?,
+                    given.ok_or(PatchError::ModeUnreported("rename"))?,
                 );
             }
             PatchStep::TextPatchWrite { path, .. } => {
@@ -293,7 +299,7 @@ fn mode_sources(step: &PatchStep) -> Vec<&PathBuf> {
 fn written_mode(path: &Path) -> Result<u32, PatchError> {
     std::fs::symlink_metadata(path)
         .map(|metadata| mode(&metadata))
-        .map_err(PatchError::PatchedFileMetadata)
+        .map_err(PatchError::io("patched file metadata unavailable"))
 }
 
 /// Apply one step. Create and rename report the mode they gave their

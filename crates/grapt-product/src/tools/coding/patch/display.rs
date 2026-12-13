@@ -65,22 +65,24 @@ pub(super) fn prepare(root: &Path, plan: &PatchPlan) -> Result<Vec<Value>, Patch
     for (path, hash) in originals {
         let path = path
             .strip_prefix(root)
-            .map_err(|_| PatchError::DiffPathEscaped)?;
+            .map_err(|_| PatchError::Escaped("diff path"))?;
         let before = if let Some(hash) = hash {
             let (_, bytes) =
-                source_content(root, path.to_str().ok_or(PatchError::DiffPathNotUtf8)?)?;
+                source_content(root, path.to_str().ok_or(PatchError::NotUtf8("diff path"))?)?;
             source_bytes = source_bytes.saturating_add(bytes.len());
             if source_bytes > SOURCE_BYTES {
-                return Err(PatchError::DiffPreimageBound);
+                return Err(PatchError::Diff("preimage byte limit"));
             }
             if !sha256(&bytes).eq_ignore_ascii_case(hash) {
-                return Err(PatchError::DiffPreimageChanged);
+                return Err(PatchError::Diff("preimage differs from approved snapshot"));
             }
             Some(bytes)
         } else {
             None
         };
-        let next = after.get(path).ok_or(PatchError::DiffPostimageMissing)?;
+        let next = after
+            .get(path)
+            .ok_or(PatchError::Diff("postimage absent"))?;
         let mut file = metadata(&path_text(path), before.as_deref(), *next);
         let bytes = serde_json::to_vec(&file).map_err(PatchError::Json)?.len();
         if bytes > remaining {

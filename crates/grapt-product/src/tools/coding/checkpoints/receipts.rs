@@ -63,13 +63,13 @@ fn fact(
     session: &SessionId,
 ) -> Result<PatchReceiptFact, FileUndoError> {
     if kind != "session.patch.receipt.1" {
-        return Err(FileUndoError::UnsupportedEventVersion);
+        return Err(FileUndoError::PatchReceipt("has an unsupported version"));
     }
-    let raw = raw.ok_or(FileUndoError::ReceiptEventReadBound)?;
+    let raw = raw.ok_or(FileUndoError::PatchReceipt("exceeds its event read bound"))?;
     let value = serde_json::from_str(&raw)?;
     let fact = session_patch::decode(&value)?;
     if fact.session() != session {
-        return Err(FileUndoError::ForeignSession);
+        return Err(FileUndoError::PatchReceipt("belongs to another Session"));
     }
     Ok(fact)
 }
@@ -114,13 +114,15 @@ pub(super) fn select_input(
     let mut receipts = Vec::new();
     while let Some(row) = rows.next()? {
         if receipts.len() == 128 {
-            return Err(FileUndoError::TurnReceiptBound);
+            return Err(FileUndoError::TurnBound("128-patch"));
         }
         let kind: String = row.get(0)?;
         let raw = row.get(1)?;
         let fact = fact(&kind, raw, session)?;
         if fact.input() != input || !calls.insert(fact.call().clone()) {
-            return Err(FileUndoError::ForeignOrDuplicateCall);
+            return Err(FileUndoError::PatchReceipt(
+                "has foreign or duplicate call coordinates",
+            ));
         }
         let bytes = manifest::fetch(
             artifacts,

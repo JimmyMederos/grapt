@@ -41,13 +41,13 @@ pub(super) fn safe_path(root: &Path, relative: &Path) -> Result<PathBuf, FileUnd
 
 fn checked_path(root: Option<&Path>, relative: &Path) -> Result<PathBuf, FileUndoError> {
     if relative.as_os_str().is_empty() || relative.as_os_str().len() > 4096 {
-        return Err(FileUndoError::PathEmptyOrTooLong);
+        return Err(FileUndoError::Undo("path is empty or too long"));
     }
     let mut path = root.map(Path::to_path_buf).unwrap_or_default();
     let mut depth = 0usize;
     for component in relative.components() {
         let Component::Normal(name) = component else {
-            return Err(FileUndoError::PathEscapes);
+            return Err(FileUndoError::Undo("path escapes the workspace"));
         };
         if name.to_str().is_none_or(|name| {
             crate::legacy_names::PROJECT_DIRECTORIES
@@ -58,11 +58,11 @@ fn checked_path(root: Option<&Path>, relative: &Path) -> Result<PathBuf, FileUnd
                     ".git" | ".stateengine" | ".codex" | "agents.md" | "claude.md"
                 )
         }) {
-            return Err(FileUndoError::PathNotUtf8OrProtected);
+            return Err(FileUndoError::Undo("path names protected control metadata"));
         }
         depth += 1;
         if depth > 32 {
-            return Err(FileUndoError::PathDepthBound);
+            return Err(FileUndoError::Undo("path exceeds its depth bound"));
         }
         path.push(name);
         if root.is_none() {
@@ -70,11 +70,16 @@ fn checked_path(root: Option<&Path>, relative: &Path) -> Result<PathBuf, FileUnd
         }
         match std::fs::symlink_metadata(&path) {
             Ok(metadata) if linked(&metadata) => {
-                return Err(FileUndoError::LinkedUndoPath);
+                return Err(FileUndoError::Undo("refuses links and reparse points"));
             }
             Ok(_) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(FileUndoError::UnreadablePath(error)),
+            Err(error) => {
+                return Err(FileUndoError::Unreadable {
+                    what: "path",
+                    source: error,
+                })
+            }
         }
     }
     Ok(path)
@@ -109,24 +114,33 @@ pub(super) fn read_file(
     let metadata = match std::fs::symlink_metadata(&path) {
         Ok(value) => value,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(FileUndoError::UnreadableFile(error)),
+        Err(error) => {
+            return Err(FileUndoError::Unreadable {
+                what: "file",
+                source: error,
+            })
+        }
     };
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
         if metadata.nlink() != 1 {
-            return Err(FileUndoError::MultipleHardLinks);
+            return Err(FileUndoError::Undo(
+                "capture refuses files with multiple hard links",
+            ));
         }
     }
     if !metadata.is_file() || linked(&metadata) || metadata.len() > MAX_FILE_BYTES {
-        return Err(FileUndoError::NonregularLinkedOrOversizeFile);
+        return Err(FileUndoError::Undo(
+            "supports regular unlinked files up to 1 MiB",
+        ));
     }
     let mut bytes = Vec::with_capacity(metadata.len() as usize);
     std::fs::File::open(&path)?
         .take(MAX_FILE_BYTES + 1)
         .read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_FILE_BYTES {
-        return Err(FileUndoError::FileGrewBeyondBound);
+        return Err(FileUndoError::Undo("file grew beyond its bound"));
     }
     // The effect path rechecks this hash immediately before its own writes.
     #[cfg(unix)]
@@ -146,7 +160,7 @@ pub(super) fn capture_files(
     paths: &[PathBuf],
 ) -> Result<Manifest, FileUndoError> {
     if paths.is_empty() || paths.len() > MAX_FILES {
-        return Err(FileUndoError::InvalidCapturePathCount);
+        return Err(FileUndoError::Undo("capture requires 1–32 paths"));
     }
     let mut seen = BTreeSet::new();
     let mut files = Vec::with_capacity(paths.len());
@@ -154,14 +168,14 @@ pub(super) fn capture_files(
         let key = if cfg!(windows) {
             PathBuf::from(
                 path.to_str()
-                    .ok_or(FileUndoError::CapturePathNotUtf8)?
+                    .ok_or(FileUndoError::Undo("path is not UTF-8"))?
                     .to_lowercase(),
             )
         } else {
             path.clone()
         };
         if !seen.insert(key) {
-            return Err(FileUndoError::RepeatedCapturePath);
+            return Err(FileUndoError::Undo("capture repeats a path"));
         }
         let (content, hash, mode) = match read_file(&root, path)? {
             None => (None, None, 0),
@@ -196,7 +210,8 @@ pub(super) fn capture(
     bytes: &[u8],
     limit: u64,
 ) -> Result<ArtifactRef, FileUndoError> {
-    let bound = CaptureBound::new(limit, 8192).ok_or(FileUndoError::InvalidCaptureBound)?;
+    let bound =
+        CaptureBound::new(limit, 8192).ok_or(FileUndoError::Invalid("checkpoint capture bound"))?;
     let captured = store.capture(
         bytes,
         bound,
@@ -204,7 +219,7 @@ pub(super) fn capture(
         Sensitivity::SecretBearing,
     )?;
     if !captured.disposition().is_complete() {
-        return Err(FileUndoError::TruncatedCapture);
+        return Err(FileUndoError::Checkpoint("capture was truncated"));
     }
     Ok(captured.reference().clone())
 }
@@ -219,15 +234,15 @@ pub(super) fn save(
 ) -> Result<WorkspaceCheckpointId, FileUndoError> {
     let bytes = encoded(manifest)?;
     WorkspaceCheckpointId::new(capture(store, &bytes, MAX_MANIFEST_BYTES)?.id().as_str())
-        .ok_or(FileUndoError::InvalidSavedIdentity)
+        .ok_or(FileUndoError::Checkpoint("identity is invalid"))
 }
 
 /// The redo target of an undo target: the same files and origin, with each
 /// file's before- and after-image swapped.
 pub(super) fn inverse(undo: Manifest) -> Result<Manifest, FileUndoError> {
-    let after = undo
-        .expected
-        .ok_or(FileUndoError::MissingUndoPreconditions)?;
+    let after = undo.expected.ok_or(FileUndoError::Undo(
+        "target has no post-patch preconditions",
+    ))?;
     Ok(Manifest {
         root: undo.root,
         input: undo.input,
@@ -245,7 +260,7 @@ pub(super) fn encoded(manifest: &Manifest) -> Result<Vec<u8>, FileUndoError> {
         "expected":manifest.expected.as_ref().map(|files| files.iter().map(file_json).collect::<Vec<_>>())}),
     )?;
     if bytes.len() as u64 > MAX_MANIFEST_BYTES {
-        return Err(FileUndoError::ManifestBound);
+        return Err(FileUndoError::Checkpoint("manifest exceeds its bound"));
     }
     Ok(bytes)
 }
@@ -256,87 +271,95 @@ pub(super) fn fetch(
     limit: u64,
 ) -> Result<Vec<u8>, FileUndoError> {
     if reference.length() > limit {
-        return Err(FileUndoError::PayloadBound);
+        return Err(FileUndoError::Checkpoint("payload exceeds its bound"));
     }
     let metadata = store.stat(reference.id())?;
     if metadata.reference() != *reference
         || metadata.disposition() != CaptureDisposition::Complete
         || !metadata.sensitivity().is_secret_bearing()
     {
-        return Err(FileUndoError::ArtifactMetadataMismatch);
+        return Err(FileUndoError::Checkpoint(
+            "artifact metadata differs from its capture",
+        ));
     }
-    let budget = ReadBudget::new(limit.max(1)).ok_or(FileUndoError::InvalidReadBound)?;
+    let budget =
+        ReadBudget::new(limit.max(1)).ok_or(FileUndoError::Invalid("checkpoint read bound"))?;
     let mut bytes = Vec::with_capacity(reference.length() as usize);
     let mut offset = 0;
     for _ in 0..256 {
         let page = store.fetch(reference, offset, budget)?;
         if (bytes.len() as u64).saturating_add(page.bytes().len() as u64) > limit {
-            return Err(FileUndoError::ReadExceededBound);
+            return Err(FileUndoError::Checkpoint("read exceeded its bound"));
         }
         bytes.extend_from_slice(page.bytes());
         match page.next_offset() {
             Some(next) if next > offset => offset = next,
-            Some(_) => return Err(FileUndoError::PagingDidNotAdvance),
+            Some(_) => return Err(FileUndoError::Checkpoint("paging did not advance")),
             None => return Ok(bytes),
         }
     }
-    Err(FileUndoError::PageCountBound)
+    Err(FileUndoError::Checkpoint("exceeded its page bound"))
 }
 
 pub(super) fn load(
     store: &FilesystemArtifactStore,
     checkpoint: &WorkspaceCheckpointId,
 ) -> Result<Manifest, FileUndoError> {
-    let id = ArtifactId::new(checkpoint.as_str()).ok_or(FileUndoError::InvalidArtifactIdentity)?;
+    let id = ArtifactId::new(checkpoint.as_str())
+        .ok_or(FileUndoError::Invalid("checkpoint artifact identity"))?;
     let reference = store.stat(&id)?.reference();
     let bytes = fetch(store, &reference, MAX_MANIFEST_BYTES)?;
     let value: Value = serde_json::from_slice(&bytes)?;
     let object = value
         .as_object()
         .filter(|object| object.len() == 6)
-        .ok_or(FileUndoError::InvalidManifestShape)?;
+        .ok_or(FileUndoError::Invalid("checkpoint manifest object"))?;
     if object.get("version").and_then(Value::as_u64) != Some(1) {
-        return Err(FileUndoError::UnsupportedManifestVersion);
+        return Err(FileUndoError::Unsupported("checkpoint manifest"));
     }
     let root = object
         .get("root")
         .and_then(Value::as_str)
         .filter(|value| value.len() <= 4096)
         .map(PathBuf::from)
-        .ok_or(FileUndoError::InvalidRoot)?;
+        .ok_or(FileUndoError::Invalid("checkpoint root"))?;
     if !root.is_absolute() {
-        return Err(FileUndoError::RootNotAbsolute);
+        return Err(FileUndoError::Checkpoint("root is not absolute"));
     }
     let input = object
         .get("input")
         .and_then(Value::as_str)
         .filter(|value| value.len() <= 512)
-        .ok_or(FileUndoError::InvalidInputLengthOrKind)?
+        .ok_or(FileUndoError::Checkpoint("input is missing or oversized"))?
         .parse::<MessageId>()?;
     let origin = match object.get("origin") {
         Some(Value::Null) => None,
         Some(value) => Some(super::origin::Origin::decode(value)?),
-        None => return Err(FileUndoError::MissingManifestOriginField),
+        None => return Err(FileUndoError::Checkpoint("origin field is missing")),
     };
     if origin
         .as_ref()
         .is_some_and(|origin| origin.worktree.root().as_canonical() != root.to_str())
     {
-        return Err(FileUndoError::OriginRootMismatch);
+        return Err(FileUndoError::Checkpoint("origin names another root"));
     }
     let files = decode_files(
         &root,
-        object.get("files").ok_or(FileUndoError::MissingFiles)?,
+        object
+            .get("files")
+            .ok_or(FileUndoError::Missing("checkpoint files"))?,
     )?;
     let expected = match object.get("expected") {
         Some(Value::Null) => None,
         Some(value) => Some(decode_files(&root, value)?),
-        None => return Err(FileUndoError::MissingPreconditionsField),
+        None => return Err(FileUndoError::Missing("checkpoint preconditions")),
     };
     if expected.as_ref().is_some_and(|expected| {
         expected.len() != files.len() || !expected.iter().zip(&files).all(|(a, b)| a.path == b.path)
     }) {
-        return Err(FileUndoError::PreconditionsPathMismatch);
+        return Err(FileUndoError::Checkpoint(
+            "preconditions select different paths",
+        ));
     }
     Ok(Manifest {
         root,
@@ -351,25 +374,27 @@ fn decode_files(_root: &Path, value: &Value) -> Result<Vec<FileState>, FileUndoE
     let rows = value
         .as_array()
         .filter(|rows| !rows.is_empty() && rows.len() <= MAX_FILES)
-        .ok_or(FileUndoError::InvalidPathCount)?;
+        .ok_or(FileUndoError::Checkpoint("path bound exceeded"))?;
     let mut files = Vec::with_capacity(rows.len());
     for row in rows {
         let object = row
             .as_object()
             .filter(|object| object.len() == 4)
-            .ok_or(FileUndoError::InvalidFileShape)?;
+            .ok_or(FileUndoError::Invalid("checkpoint file"))?;
         let path = PathBuf::from(
             object
                 .get("path")
                 .and_then(Value::as_str)
-                .ok_or(FileUndoError::MissingFilePath)?,
+                .ok_or(FileUndoError::Missing("checkpoint path"))?,
         );
         validate_relative(&path)?;
         if files
             .last()
             .is_some_and(|last: &FileState| last.path >= path)
         {
-            return Err(FileUndoError::UnorderedOrDuplicateCheckpointPaths);
+            return Err(FileUndoError::Checkpoint(
+                "paths are duplicated or unsorted",
+            ));
         }
         let content = match object.get("content") {
             Some(Value::Null) => None,
@@ -378,20 +403,20 @@ fn decode_files(_root: &Path, value: &Value) -> Result<Vec<FileState>, FileUndoE
                     .get("id")
                     .and_then(Value::as_str)
                     .and_then(ArtifactId::new)
-                    .ok_or(FileUndoError::InvalidBlobIdentity)?;
+                    .ok_or(FileUndoError::Invalid("checkpoint blob identity"))?;
                 let length = blob
                     .get("length")
                     .and_then(Value::as_u64)
                     .filter(|length| *length <= MAX_FILE_BYTES)
-                    .ok_or(FileUndoError::InvalidBlobLength)?;
+                    .ok_or(FileUndoError::Invalid("checkpoint blob length"))?;
                 let digest = blob
                     .get("digest")
                     .and_then(Value::as_str)
                     .and_then(grapt_types::ArtifactDigest::new)
-                    .ok_or(FileUndoError::InvalidBlobDigest)?;
+                    .ok_or(FileUndoError::Invalid("checkpoint digest"))?;
                 Some(ArtifactRef::new(id, length, digest))
             }
-            _ => return Err(FileUndoError::InvalidContentReference),
+            _ => return Err(FileUndoError::Invalid("checkpoint content reference")),
         };
         let hash = match object.get("sha256") {
             Some(Value::Null) if content.is_none() => None,
@@ -402,13 +427,13 @@ fn decode_files(_root: &Path, value: &Value) -> Result<Vec<FileState>, FileUndoE
             {
                 Some(hash.clone())
             }
-            _ => return Err(FileUndoError::InvalidFileHash),
+            _ => return Err(FileUndoError::Invalid("checkpoint file hash")),
         };
         let mode = object
             .get("mode")
             .and_then(Value::as_u64)
             .filter(|mode| *mode <= 0o777)
-            .ok_or(FileUndoError::InvalidFileMode)? as u32;
+            .ok_or(FileUndoError::Invalid("checkpoint mode"))? as u32;
         files.push(FileState {
             path,
             content,

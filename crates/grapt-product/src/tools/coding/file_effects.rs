@@ -44,7 +44,7 @@ impl PreparedFile {
         let relative = self
             .path
             .strip_prefix(root)
-            .map_err(|_| PatchError::FileEffectEscaped)?;
+            .map_err(|_| PatchError::Escaped("file effect"))?;
         Ok(patch::PlannedSteps::single(
             relative.to_path_buf(),
             self.content.clone(),
@@ -60,12 +60,18 @@ impl PreparedFile {
                         FILE_EFFECT_MAX_BYTES,
                     )? != *before
                 {
-                    return Err(PatchError::EditTargetChanged);
+                    return Err(PatchError::Changed {
+                        what: "edit target",
+                        when: "before replacement; reread the file",
+                    });
                 }
             }
             Check::Create { requested } => {
                 if create_target(root, requested)? != self.path {
-                    return Err(PatchError::WriteTargetChanged);
+                    return Err(PatchError::Changed {
+                        what: "write target",
+                        when: "after authorization",
+                    });
                 }
             }
             Check::Overwrite { requested, before } => {
@@ -87,7 +93,7 @@ impl PreparedFile {
         let relative = self
             .path
             .strip_prefix(root)
-            .map_err(|_| PatchError::FileEffectEscaped)?
+            .map_err(|_| PatchError::Escaped("file effect"))?
             .to_path_buf();
         let mut progress = patch::Progress::default();
         let mut given_mode = None;
@@ -103,7 +109,10 @@ impl PreparedFile {
             };
             if let (Some(modes), Some(mode)) = (expected_modes, mode) {
                 if modes.get(&relative) != Some(&mode) {
-                    return Err(PatchError::FileModeChangedAfterCapture);
+                    return Err(PatchError::Changed {
+                        what: "file mode",
+                        when: "after automatic capture",
+                    });
                 }
             }
             let verify = || {
@@ -111,7 +120,10 @@ impl PreparedFile {
                 if let Some(mode) = mode {
                     let current = std::fs::symlink_metadata(&self.path).map_err(PatchError::Io)?;
                     if patch::mode(&current) != mode {
-                        return Err(PatchError::FileModeChangedBeforeReplace);
+                        return Err(PatchError::Changed {
+                            what: "file mode",
+                            when: "before replacement",
+                        });
                     }
                 }
                 Ok(())
@@ -165,7 +177,10 @@ pub(in crate::tools) fn prepare_write(
         CodingTarget::Write(expected) => {
             let path = create_target(root, args.path.as_str())?;
             if path != *expected {
-                return Err(PatchError::WriteTargetChanged);
+                return Err(PatchError::Changed {
+                    what: "write target",
+                    when: "after authorization",
+                });
             }
             let output = patch::encode_output(
                 &serde_json::json!({"path":args.path.as_str(),"bytes":args.content.len(),"created":true}),
@@ -205,7 +220,12 @@ pub(in crate::tools) fn prepare_write(
                 output,
             )
         }
-        _ => return Err(PatchError::NonWriteTarget),
+        _ => {
+            return Err(PatchError::UnexpectedStep {
+                executor: "file effect",
+                step: "non-write target",
+            })
+        }
     };
     Ok(PreparedFile {
         path,

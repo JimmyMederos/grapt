@@ -20,12 +20,6 @@
     "crates/grapt-product/src/session_cleanup/error.rs": {
       "enum EvidenceError": 84
     },
-    "crates/grapt-product/src/tools/coding/checkpoints/error.rs": {
-      "enum FileUndoError": 143
-    },
-    "crates/grapt-product/src/tools/coding/patch/error.rs": {
-      "enum PatchError": 108
-    },
     "crates/grapt-store/src/write_error.rs": {
       "enum WriteError": 61
     }
