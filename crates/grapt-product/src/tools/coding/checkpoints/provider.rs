@@ -113,12 +113,15 @@ impl Provider {
         let manifest = self
             .load(plan.checkpoint().checkpoint())
             .map_err(FileUndoError::from)?;
-        let expected = manifest
-            .expected
-            .as_ref()
-            .ok_or(FileUndoError::MissingUndoPreconditions)?;
+        let expected = manifest.expected.as_ref().ok_or(FileUndoError::Undo(
+            "target has no post-patch preconditions",
+        ))?;
         if !self.current_matches(expected)? {
-            return Err(FileUndoError::FilesChangedSincePreview.into());
+            return Err(FileUndoError::Changed {
+                what: "files",
+                when: "after the reviewed preview; nothing more was written",
+            }
+            .into());
         }
         // Verify every before-image before the first filesystem effect.
         let payloads = manifest
@@ -135,7 +138,10 @@ impl Provider {
             .collect::<Result<Vec<_>, _>>()?;
         for (file, bytes) in manifest.files.iter().zip(&payloads) {
             if bytes.as_ref().map(|bytes| manifest::hash(bytes)) != file.hash {
-                return Err(FileUndoError::BeforeImageMismatch.into());
+                return Err(FileUndoError::Checkpoint(
+                    "before-image hash differs from its receipt",
+                )
+                .into());
             }
         }
         for (index, ((before, expected), bytes)) in manifest
@@ -153,7 +159,11 @@ impl Provider {
                 if self.current_matches(std::slice::from_ref(expected))? {
                     Ok(())
                 } else {
-                    Err(FileUndoError::FileChangedDuringRestore.into())
+                    Err(FileUndoError::Changed {
+                        what: "file",
+                        when: "while undo was applying",
+                    }
+                    .into())
                 }
             };
             match bytes {
@@ -186,7 +196,7 @@ impl Provider {
             }
             sync_parent(
                 path.parent()
-                    .ok_or(FileUndoError::UndoTargetWithoutParent)?,
+                    .ok_or(FileUndoError::Undo("target has no parent"))?,
             )?;
             #[cfg(feature = "loopback-provider-testkit")]
             pause_after_first(&self.root, index)?;
@@ -219,7 +229,9 @@ fn sync_parent(parent: &std::path::Path) -> Result<(), FileUndoError> {
     #[cfg(not(any(unix, windows)))]
     {
         let _ = parent;
-        Err(FileUndoError::UnsupportedDurability)
+        Err(FileUndoError::Undo(
+            "durability is unsupported on this platform",
+        ))
     }
 }
 
@@ -248,7 +260,9 @@ impl CheckpointProvider for Provider {
             if root.root().as_canonical() != self.root.to_str()
                 || lanes != [lane().map_err(FileUndoError::Provider)?]
             {
-                return Err(FileUndoError::CaptureRootOrLaneMismatch);
+                return Err(FileUndoError::Checkpoint(
+                    "capture has a different root or lane",
+                ));
             }
             if let Some(id) = operation
                 .as_str()
@@ -257,7 +271,10 @@ impl CheckpointProvider for Provider {
             {
                 let manifest = self.load(&id)?;
                 if manifest.expected.is_some() || !self.current_matches(&manifest.files)? {
-                    return Err(FileUndoError::ChangedFilesOrRestoreTarget);
+                    return Err(FileUndoError::Changed {
+                        what: "files",
+                        when: "during checkpoint capture",
+                    });
                 }
                 return Ok(id);
             }
@@ -445,7 +462,7 @@ fn pause_after_first(root: &std::path::Path, index: usize) -> Result<(), FileUnd
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    Err(FileUndoError::UndoFixturePollsExhausted)
+    Err(FileUndoError::Undo("fixture exceeded 3000 polls of 10ms"))
 }
 
 #[derive(Debug, thiserror::Error)]

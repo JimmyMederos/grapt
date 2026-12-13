@@ -17,7 +17,10 @@ impl Claim {
         let identity = same_file::Handle::from_file(file).map_err(PatchError::Io)?;
         identity.as_file().try_lock().map_err(|error| match error {
             std::fs::TryLockError::WouldBlock => PatchError::StageOwned,
-            std::fs::TryLockError::Error(error) => PatchError::StageLock(error),
+            std::fs::TryLockError::Error(error) => PatchError::FileIo {
+                op: "stage lock unavailable",
+                source: error,
+            },
         })?;
         let claim = Self { identity };
         claim.check_path(path)?;
@@ -72,7 +75,10 @@ impl Claim {
         match std::fs::remove_file(path) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(PatchError::StaleStageRemove(error)),
+            Err(error) => Err(PatchError::FileIo {
+                op: "stale stage could not be reclaimed",
+                source: error,
+            }),
         }
     }
 }
@@ -112,7 +118,10 @@ fn regular_stage(metadata: &std::fs::Metadata) -> Result<(), PatchError> {
         linked || metadata.file_attributes() & 0x400 != 0
     };
     if !metadata.is_file() || linked {
-        return Err(PatchError::StageNotRegularUnlinked);
+        return Err(PatchError::Kind {
+            what: "stage",
+            is: "not a regular file; entry retained",
+        });
     }
     Ok(())
 }
@@ -137,17 +146,17 @@ pub(in crate::tools) fn atomic_replace(
 }
 
 fn check_writable_target(path: &Path, owner: &str) -> Result<(), PatchError> {
-    let metadata = std::fs::symlink_metadata(path).map_err(|source| {
-        PatchError::OwnerSourceMetadataUnavailable {
-            owner: owner.into(),
-            source,
-        }
+    let metadata = std::fs::symlink_metadata(path).map_err(|source| PatchError::OwnerIo {
+        op: "source metadata unavailable",
+        owner: owner.into(),
+        source,
     })?;
     if metadata.permissions().readonly() {
         return Err(PatchError::ReadOnlySource(owner.into()));
     }
     let opened = crate::tools_local::filesystem::open_regular(path, OpenOptions::new().write(true))
-        .map_err(|source| PatchError::OwnerSourceNotWritable {
+        .map_err(|source| PatchError::OwnerIo {
+            op: "source is not writable",
             owner: owner.into(),
             source,
         })?;
@@ -182,7 +191,8 @@ pub(in crate::tools) fn stage(
     tag: &str,
 ) -> Result<Staged, PatchError> {
     let permissions = std::fs::metadata(path)
-        .map_err(|source| PatchError::OwnerSourceMetadataChanged {
+        .map_err(|source| PatchError::OwnerIo {
+            op: "source metadata changed",
             owner: owner.into(),
             source,
         })?
@@ -248,7 +258,8 @@ fn stage_permissions(
     file.write_all(content)
         .and_then(|()| file.set_permissions(permissions))
         .and_then(|()| file.sync_all())
-        .map_err(|source| PatchError::OwnerStageWrite {
+        .map_err(|source| PatchError::OwnerIo {
+            op: "temporary write failed",
             owner: owner.into(),
             source,
         })?;
@@ -272,7 +283,8 @@ impl Staged {
     ) -> Result<(), E> {
         check()?;
         self.claim.check_path(&self.temp)?;
-        std::fs::rename(&self.temp, &self.path).map_err(|source| PatchError::OwnerReplace {
+        std::fs::rename(&self.temp, &self.path).map_err(|source| PatchError::OwnerIo {
+            op: "replacement failed; original retained",
             owner: self.owner.clone(),
             source,
         })?;

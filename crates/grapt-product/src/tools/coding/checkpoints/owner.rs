@@ -203,9 +203,13 @@ impl Workspace {
         let root = std::fs::canonicalize(root)?;
         let service = std::fs::canonicalize(service)?;
         if service.starts_with(&root) {
-            return Err(FileUndoError::ServiceInsideWorkspace);
+            return Err(FileUndoError::FileUndo(
+                "requires its service profile outside the workspace",
+            ));
         }
-        let root_text = root.to_str().ok_or(FileUndoError::RootNotUtf8)?;
+        let root_text = root
+            .to_str()
+            .ok_or(FileUndoError::Checkpoint("root is not UTF-8"))?;
         let journal_root = service
             .join("restore-journal")
             .join(manifest::hash(root_text.as_bytes()));
@@ -275,7 +279,10 @@ impl Workspace {
             let latest = super::receipts::select(store, &self.artifacts, &self.root, session)
                 .map_err(RestoreFailure::Refused)?;
             if latest.input != selection.input {
-                return Err(RestoreFailure::Refused(FileUndoError::SelectionChanged));
+                return Err(RestoreFailure::Refused(FileUndoError::Changed {
+                    what: "patch files",
+                    when: "since the undo preview; preview again",
+                }));
             }
         }
         if &selection.input != input
@@ -284,7 +291,10 @@ impl Workspace {
                     .is_ok_and(|candidate| &candidate == operation)
             })
         {
-            return Err(RestoreFailure::Refused(FileUndoError::SelectionChanged));
+            return Err(RestoreFailure::Refused(FileUndoError::Changed {
+                what: "patch files",
+                when: "since the undo preview; preview again",
+            }));
         }
         let approval = ApprovedUndo {
             root: self.root.clone(),
@@ -304,7 +314,7 @@ impl Workspace {
             manifest::capture_files(&self.artifacts, self.root.clone(), input.clone(), paths)?;
         let checkpoint = manifest::save(&self.artifacts, &manifest)?;
         let operation = CheckpointOperationId::new(format!("capture_{}", checkpoint.as_str()))
-            .ok_or(FileUndoError::InvalidCaptureIdentity)?;
+            .ok_or(FileUndoError::Checkpoint("capture identity is invalid"))?;
         let receipt = self.product.capture(
             operation,
             self.root_identity()?,
@@ -327,7 +337,7 @@ impl Workspace {
         self.root
             .to_str()
             .map(PathIdentity::canonical)
-            .ok_or(FileUndoError::RootNotUtf8)
+            .ok_or(FileUndoError::Checkpoint("root is not UTF-8"))
     }
 
     /// The checkpoint a `direction` restore applies: the turn's undo target,
@@ -356,7 +366,7 @@ impl Workspace {
             0 => format!("{}_{}", direction.verb(), undo.as_str()),
             slot => format!("{}_{}_{slot}", direction.verb(), undo.as_str()),
         };
-        CheckpointOperationId::new(id).ok_or(FileUndoError::InvalidUndoIdentity)
+        CheckpointOperationId::new(id).ok_or(FileUndoError::Undo("identity is invalid"))
     }
 
     /// The settled journal outcome of `operation`, if it has one. Recovery
@@ -422,8 +432,9 @@ impl Workspace {
         let operation = operation.clone();
         let reference = WorkspaceCheckpointRef::new(
             CheckpointProviderId::new("native-patch-artifacts")
-                .ok_or(FileUndoError::InvalidProviderIdentity)?,
-            CheckpointProviderVersion::new("1").ok_or(FileUndoError::InvalidProviderVersion)?,
+                .ok_or(FileUndoError::Invalid("provider identity"))?,
+            CheckpointProviderVersion::new("1")
+                .ok_or(FileUndoError::Invalid("provider version"))?,
             target.clone(),
         );
         let expires = self
@@ -431,7 +442,7 @@ impl Workspace {
             .now()
             .as_millis()
             .checked_add(60_000)
-            .ok_or(FileUndoError::UndoExpiryOverflow)?;
+            .ok_or(FileUndoError::Undo("expiry exceeds clock range"))?;
         RestorePlanRequest::new(
             operation,
             reference,
@@ -470,9 +481,9 @@ impl Workspace {
         direction: Direction,
     ) -> Result<RestoreApplyOutcome, RestoreFailure> {
         if !idle.matches(&self.root) || !approval.permits(&self.root, &selection.input) {
-            return Err(RestoreFailure::Refused(
-                FileUndoError::MissingApprovalOrCustody,
-            ));
+            return Err(RestoreFailure::Refused(FileUndoError::FileUndo(
+                "lacks exact native approval or workspace custody",
+            )));
         }
         let history = self.history(selection).map_err(RestoreFailure::Refused)?;
         if let Some(recorded) = history
@@ -481,13 +492,19 @@ impl Workspace {
             .find(|recorded| recorded.operation == approval.operation)
         {
             if recorded.direction != direction {
-                return Err(RestoreFailure::Refused(FileUndoError::SelectionChanged));
+                return Err(RestoreFailure::Refused(FileUndoError::Changed {
+                    what: "patch files",
+                    when: "since the undo preview; preview again",
+                }));
             }
             return replayed(&recorded.outcome).map_err(RestoreFailure::Unknown);
         }
         let operation = history.open(direction).map_err(RestoreFailure::Refused)?;
         if operation != &approval.operation {
-            return Err(RestoreFailure::Refused(FileUndoError::SelectionChanged));
+            return Err(RestoreFailure::Refused(FileUndoError::Changed {
+                what: "patch files",
+                when: "since the undo preview; preview again",
+            }));
         }
         let target = self
             .target(selection, direction)

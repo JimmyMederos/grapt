@@ -71,7 +71,7 @@ pub(super) fn plan(root: &Path, input: &BoundedToolInput) -> Result<PatchPlan, P
     Ok(PatchPlan(state.finish(), InputFormat::TextPatch))
 }
 fn text_path(path: &Path) -> Result<&str, PatchError> {
-    path.to_str().ok_or(PatchError::PathNotUtf8)
+    path.to_str().ok_or(PatchError::NotUtf8("patch path"))
 }
 #[cfg(test)]
 mod tests {

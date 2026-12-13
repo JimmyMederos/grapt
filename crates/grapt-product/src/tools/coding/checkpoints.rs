@@ -275,7 +275,9 @@ fn capture(
         if (manifest::encoded(&target)?.len() as u64).saturating_add(reserve)
             > manifest::MAX_MANIFEST_BYTES
         {
-            return Err(FileUndoError::RestoreManifestBound);
+            return Err(FileUndoError::FileUndo(
+                "target exceeds its manifest byte bound",
+            ));
         }
         let maximum = attribution::AppliedPatch {
             input: context.input.clone(),
@@ -297,7 +299,10 @@ fn capture(
             if current.as_ref().map(|(bytes, _)| manifest::hash(bytes)) != file.hash
                 || current.as_ref().map_or(0, |(_, mode)| *mode) != file.mode
             {
-                return Err(FileUndoError::AutomaticCaptureChanged);
+                return Err(FileUndoError::Changed {
+                    what: "files",
+                    when: "during automatic file capture",
+                });
             }
         }
         let modes = before

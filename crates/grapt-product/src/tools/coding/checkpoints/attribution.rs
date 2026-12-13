@@ -33,16 +33,16 @@ impl AppliedPatch {
         let object = value
             .as_object()
             .filter(|object| object.len() == 8)
-            .ok_or(FileUndoError::InvalidPatchReceiptShape)?;
+            .ok_or(FileUndoError::Invalid("applied patch receipt"))?;
         if object.get("version").and_then(Value::as_u64) != Some(1) {
-            return Err(FileUndoError::UnsupportedReceiptVersion);
+            return Err(FileUndoError::Unsupported("patch receipt version"));
         }
         let id = |key: &str| {
             object
                 .get(key)
                 .and_then(Value::as_str)
                 .filter(|value| value.len() <= 512)
-                .ok_or(FileUndoError::InvalidReceiptIdentity)
+                .ok_or(FileUndoError::Invalid("patch receipt identity"))
         };
         let input = id("input")?.parse::<MessageId>()?;
         let checkpoint = |key: &str| -> Result<Option<WorkspaceCheckpointId>, FileUndoError> {
@@ -51,9 +51,9 @@ impl AppliedPatch {
                 Some(Value::String(value)) if value.len() <= 256 => {
                     WorkspaceCheckpointId::new(value)
                         .map(Some)
-                        .ok_or(FileUndoError::InvalidCheckpointIdentity)
+                        .ok_or(FileUndoError::Invalid("checkpoint identity"))
                 }
-                _ => Err(FileUndoError::InvalidCheckpointReference),
+                _ => Err(FileUndoError::Invalid("checkpoint reference")),
             }
         };
         let before = checkpoint("before")?;
@@ -61,7 +61,7 @@ impl AppliedPatch {
         let origin = match object.get("origin") {
             Some(Value::Null) => None,
             Some(value) => Some(super::origin::Origin::decode(value)?),
-            None => return Err(FileUndoError::MissingReceiptOriginField),
+            None => return Err(FileUndoError::PatchReceipt("origin is missing")),
         };
         let unavailable = match object.get("unavailable") {
             Some(Value::Null) if before.is_some() && after.is_some() && origin.is_some() => None,
@@ -74,7 +74,7 @@ impl AppliedPatch {
             {
                 Some(reason.clone())
             }
-            _ => return Err(FileUndoError::InvalidAvailability),
+            _ => return Err(FileUndoError::Invalid("checkpoint availability")),
         };
         let complete = object
             .get("complete")
@@ -84,16 +84,18 @@ impl AppliedPatch {
             .get("applied")
             .and_then(Value::as_array)
             .filter(|rows| rows.len() <= manifest::MAX_FILES)
-            .ok_or(FileUndoError::InvalidAppliedPathCount)?;
+            .ok_or(FileUndoError::AppliedPatch("path bound exceeded"))?;
         let mut applied = Vec::with_capacity(rows.len());
         for row in rows {
             let path = PathBuf::from(
                 row.as_str()
                     .filter(|path| path.len() <= 4096)
-                    .ok_or(FileUndoError::InvalidAppliedPath)?,
+                    .ok_or(FileUndoError::Invalid("applied patch path"))?,
             );
             if applied.last().is_some_and(|last| last >= &path) {
-                return Err(FileUndoError::UnorderedOrDuplicateAppliedPaths);
+                return Err(FileUndoError::AppliedPatch(
+                    "paths are duplicated or unsorted",
+                ));
             }
             applied.push(path);
         }
@@ -127,7 +129,7 @@ pub(super) fn select(
     receipts: &[AppliedPatch],
 ) -> Result<UndoSelection, FileUndoError> {
     if receipts.is_empty() || receipts.len() > 128 {
-        return Err(FileUndoError::UndoReceiptCount);
+        return Err(FileUndoError::FileUndo("requires 1–128 recorded patches"));
     }
     let mut files: BTreeMap<PathBuf, (FileState, FileState)> = BTreeMap::new();
     let mut incomplete_patches = 0;
@@ -142,7 +144,7 @@ pub(super) fn select(
         let captured_origin = receipt
             .origin
             .as_ref()
-            .ok_or(FileUndoError::MissingCaptureOrigin)?;
+            .ok_or(FileUndoError::PatchReceipt("has no capture origin"))?;
         if origin.as_ref().is_some_and(|held| held != captured_origin) {
             return Err(FileUndoError::CaptureOriginChanged);
         }
@@ -152,14 +154,14 @@ pub(super) fn select(
             receipt
                 .before
                 .as_ref()
-                .ok_or(FileUndoError::MissingBeforeImage)?,
+                .ok_or(FileUndoError::Missing("before-image"))?,
         )?;
         let after = manifest::load(
             store,
             receipt
                 .after
                 .as_ref()
-                .ok_or(FileUndoError::MissingPostcondition)?,
+                .ok_or(FileUndoError::Missing("postcondition"))?,
         )?;
         if before.root != root
             || after.root != root
@@ -181,12 +183,12 @@ pub(super) fn select(
                 .files
                 .iter()
                 .find(|file| &file.path == path)
-                .ok_or(FileUndoError::AppliedPathMissingBeforeImage)?;
+                .ok_or(FileUndoError::Missing("applied path before-image"))?;
             let after = after
                 .files
                 .iter()
                 .find(|file| &file.path == path)
-                .ok_or(FileUndoError::AppliedPathMissingPostcondition)?;
+                .ok_or(FileUndoError::Missing("applied path postcondition"))?;
             match files.get_mut(path) {
                 Some((_, held)) => {
                     if held.hash != before.hash || held.mode != before.mode {
@@ -196,7 +198,7 @@ pub(super) fn select(
                 }
                 None => {
                     if files.len() == manifest::MAX_FILES {
-                        return Err(FileUndoError::TurnFileBound);
+                        return Err(FileUndoError::TurnBound("32-file"));
                     }
                     files.insert(path.clone(), (before.clone(), after.clone()));
                 }
