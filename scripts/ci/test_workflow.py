@@ -106,16 +106,29 @@ class Workflow(unittest.TestCase):
                     patch.object(gate, "execute") as execute:
                 runner.run_helpers()
             commands = [call.args[0] for call in execute.call_args_list]
-            self.assertEqual(commands[:-2], [
+            self.assertEqual(commands[:-3], [
                 [sys.executable, "-m", "unittest", "discover", "-s", directory,
                  "-p", "test_*.py", "-v"] for directory in expected
             ])
-            self.assertEqual(commands[-2], [
+            self.assertEqual(commands[-3], [
                 sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "scripts/release"
+            ])
+            self.assertEqual(commands[-2], [
+                sys.executable, "scripts/build/poison_inventory.py", "--check"
             ])
             self.assertEqual(commands[-1], [
                 sys.executable, "scripts/build/ratchet_monotonic.py", "deadbeef"
             ])
+
+    def test_every_pull_request_gate_runs_the_helpers_and_their_poison_check(self):
+        # Both pull-request workflows reach the poison inventory through the
+        # one helpers entry point, so neither can drop it alone.
+        workflows = runner.ROOT / ".github/workflows"
+        for name in ("ci.yml", "hosted-gate.yml"):
+            with self.subTest(workflow=name):
+                text = (workflows / name).read_text(encoding="utf-8")
+                self.assertIn("pull_request", text)
+                self.assertIn("scripts/ci/run.py helpers", text)
 
     def test_ratchet_base_is_never_the_tip_under_test(self):
         head = runner._commit("HEAD")

@@ -2,7 +2,7 @@
 //! crate, each file its targets compile with its role, the production view
 //! of each production file, and each file's line weight.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -12,7 +12,9 @@ use proc_macro2::TokenStream;
 use super::cargo_targets::{self, Target};
 use super::line_weight::{weigh, Lines};
 use super::module_tree::{normalize, read_source, ModuleDir, Parsed, Walker};
-use super::test_code::strip;
+use super::shipped::Shipped;
+use super::test_code::{strip, testkit_ranges};
+use super::test_doubles::double_word;
 
 /// Ordered so that the strongest classification wins when two targets
 /// compile the same file.
@@ -33,6 +35,9 @@ pub(crate) struct SourceFile {
     pub(crate) code_lines: usize,
     /// The subset of `code_lines` that is test code.
     pub(crate) test_lines: usize,
+    /// Production lines that only tests build: a crate or feature no
+    /// shipped binary enables, or a file named as a test double.
+    pub(crate) testkit_lines: usize,
 }
 
 pub(crate) struct MemberCrate {
@@ -64,13 +69,30 @@ pub(crate) fn load(root: &Path) -> Result<Workspace, String> {
         .and_then(|w| w.get("members"))
         .and_then(toml::Value::as_array)
         .ok_or("Cargo.toml: workspace.members must be an array")?;
-    let mut crates = Vec::new();
+    let mut manifests = BTreeMap::new();
+    let mut dirs = Vec::new();
     for member in members {
         let dir = member
             .as_str()
             .filter(|dir| !dir.contains('*'))
             .ok_or("Cargo.toml: workspace members must be literal paths")?;
-        crates.push(load_member(root, dir, &manifest)?);
+        let member_manifest = cargo_targets::read_toml(&root.join(dir).join("Cargo.toml"))?;
+        let name = cargo_targets::package_name(dir, &member_manifest)?;
+        dirs.push((dir, name.clone()));
+        manifests.insert(name, member_manifest);
+    }
+    let shipped = super::shipped::resolve(&manifests, &manifest);
+    let mut crates = Vec::new();
+    for (dir, name) in dirs {
+        let member_manifest = manifests
+            .get(&name)
+            .ok_or_else(|| format!("{dir}: manifest was not read"))?;
+        crates.push(load_member(
+            root,
+            dir,
+            (&manifest, member_manifest),
+            &shipped,
+        )?);
     }
     let names: BTreeSet<String> = crates.iter().map(|c| c.name.clone()).collect();
     for member in &mut crates {
@@ -88,14 +110,28 @@ pub(crate) fn load(root: &Path) -> Result<Workspace, String> {
     })
 }
 
-fn load_member(root: &Path, dir: &str, workspace: &toml::Value) -> Result<MemberCrate, String> {
+fn load_member(
+    root: &Path,
+    dir: &str,
+    (workspace, manifest): (&toml::Value, &toml::Value),
+    shipped: &Shipped,
+) -> Result<MemberCrate, String> {
     let crate_dir = root.join(dir);
-    let manifest = cargo_targets::read_toml(&crate_dir.join("Cargo.toml"))?;
-    let name = cargo_targets::package_name(dir, &manifest)?;
-    let targets = cargo_targets::targets(&crate_dir, &name, &manifest)?;
-    let mut walker = Walker::default();
+    let name = cargo_targets::package_name(dir, manifest)?;
+    let targets = cargo_targets::targets(&crate_dir, &name, manifest)?;
+    let mut walker = Walker {
+        unshipped: shipped.unshipped(&name, manifest),
+        ..Walker::default()
+    };
+    // A crate no shipped binary builds is test tooling throughout.
+    let unshipped_crate = !shipped.ships(&name);
     for target in &targets {
-        walker.walk(&target.path, target.role, ModuleDir::of_root(&target.path))?;
+        walker.walk(
+            &target.path,
+            target.role,
+            ModuleDir::of_root(&target.path),
+            unshipped_crate,
+        )?;
     }
     let bins = bins(root, &targets)?;
     let mut upward_paths = Vec::new();
@@ -107,11 +143,11 @@ fn load_member(root: &Path, dir: &str, workspace: &toml::Value) -> Result<Member
     Ok(MemberCrate {
         name,
         dir: dir.to_owned(),
-        dependencies: cargo_targets::dependencies(&manifest, workspace),
+        dependencies: cargo_targets::dependencies(manifest, workspace),
         files,
         orphans,
         bins,
-        inherits_workspace_lints: cargo_targets::inherits_workspace_lints(&manifest),
+        inherits_workspace_lints: cargo_targets::inherits_workspace_lints(manifest),
         upward_paths,
     })
 }
@@ -143,17 +179,28 @@ fn finish(
     crate_dir: &Path,
 ) -> Result<(Vec<SourceFile>, Vec<String>), String> {
     let mut files = Vec::new();
+    let src = crate_dir.join("src");
     for (path, role) in &walker.reached {
         let parsed = walker
             .parsed
             .remove(path)
             .ok_or_else(|| format!("{} was reached but never parsed", path.display()))?;
-        files.push(classify(relative(root, path)?, *role, parsed));
+        // A production file named as a test double is test support.
+        let named_double = path.strip_prefix(&src).is_ok_and(|inner| {
+            let inner = inner.to_string_lossy().replace('\\', "/");
+            double_word(&inner.trim_end_matches(".rs").to_ascii_lowercase()).is_some()
+        });
+        let kit = walker.testkit.get(path).copied().unwrap_or(false) || named_double;
+        files.push(classify(
+            relative(root, path)?,
+            *role,
+            parsed,
+            (kit, &walker.unshipped),
+        ));
     }
     let mut orphans = Vec::new();
     let mut all = Vec::new();
     collect_rust_files(crate_dir, &mut all)?;
-    let src = crate_dir.join("src");
     for path in all
         .into_iter()
         .filter(|p| !walker.reached.contains_key(&normalize(p)))
@@ -169,13 +216,19 @@ fn finish(
                 production: None,
                 code_lines: lines,
                 test_lines: lines,
+                testkit_lines: 0,
             });
         }
     }
     Ok((files, orphans))
 }
 
-fn classify(path: String, role: Role, parsed: Parsed) -> SourceFile {
+fn classify(
+    path: String,
+    role: Role,
+    parsed: Parsed,
+    (kit, unshipped): (bool, &BTreeSet<String>),
+) -> SourceFile {
     let Lines { code, doctest, .. } = weigh(parsed.tokens);
     let total = code.len() + doctest.len();
     if role == Role::Test {
@@ -185,20 +238,31 @@ fn classify(path: String, role: Role, parsed: Parsed) -> SourceFile {
             production: None,
             code_lines: total,
             test_lines: total,
+            testkit_lines: 0,
         };
     }
     let mut ast = parsed.ast;
     let ranges = strip(&mut ast);
-    let stripped = code
-        .iter()
-        .filter(|line| ranges.iter().any(|(lo, hi)| (lo..=hi).contains(line)))
-        .count();
+    let within = |ranges: &[(usize, usize)], line: &usize| {
+        ranges.iter().any(|(lo, hi)| (lo..=hi).contains(&line))
+    };
+    let stripped = code.iter().filter(|line| within(&ranges, line)).count();
+    let test_lines = stripped + doctest.len();
+    let testkit_lines = if kit {
+        total - test_lines
+    } else {
+        let gated = testkit_ranges(&ast, unshipped);
+        code.iter()
+            .filter(|line| !within(&ranges, line) && within(&gated, line))
+            .count()
+    };
     SourceFile {
         path,
         role,
         production: Some(ast),
         code_lines: total,
-        test_lines: stripped + doctest.len(),
+        test_lines,
+        testkit_lines,
     }
 }
 

@@ -4876,7 +4876,7 @@
   },
   {
    "file": "crates/grapt-tui/src/bridge.rs",
-   "line": 233,
+   "line": 236,
    "function": "current_watched",
    "guard": "shared",
    "kind": "std-lock",
@@ -4893,7 +4893,7 @@
   },
   {
    "file": "crates/grapt-tui/src/bridge.rs",
-   "line": 532,
+   "line": 536,
    "function": "watch_session",
    "guard": "self.session",
    "kind": "std-lock",

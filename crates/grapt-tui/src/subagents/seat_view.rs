@@ -345,7 +345,11 @@ pub fn settle(ui: &mut Ui) {
         let (shown, refused) = match &result {
             Ok(()) => (format!("Sent to {}", pending.name), false),
             Err(reason) => (
-                format!("Message to {} not sent: {}", pending.name, literal(reason)),
+                format!(
+                    "Message to {} not sent: {}",
+                    pending.name,
+                    literal(&reason.to_string())
+                ),
                 true,
             ),
         };

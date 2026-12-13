@@ -24,7 +24,28 @@ CYCLES_RATCHET = 'scripts/build/module-cycles.json'
 STRUCTURAL_DIR = 'crates/grapt-types/tests/structural_laws'
 STRUCTURAL_RATCHETS = tuple(
     f'{STRUCTURAL_DIR}/{name}-ratchet.json'
-    for name in ('allow', 'super', 'reachability', 'test-weight', 'test-double'))
+    for name in ('allow', 'super', 'reachability', 'test-weight', 'test-double',
+                 'string-error', 'god-file', 'god-struct', 'mega-enum'))
+TEST_WEIGHT_RATCHET = f'{STRUCTURAL_DIR}/test-weight-ratchet.json'
+# Each accepted change of what the test-weight law divides by, as
+# (base denominator, head denominator). Ratios over different denominators
+# cannot be compared, so the one change re-bases the ledger; any other
+# change, including dropping the field again, is refused.
+DENOMINATOR_CHANGES = frozenset({(None, 'shipped')})
+
+
+def check_denominator(base_doc, head_doc):
+    """Return (rebased, problems) for the test-weight ledger's denominator."""
+    if base_doc is None:
+        return False, []
+    base = base_doc.get('denominator')
+    head = head_doc.get('denominator')
+    if base == head:
+        return False, []
+    if (base, head) in DENOMINATOR_CHANGES:
+        return True, []
+    return False, [f'{TEST_WEIGHT_RATCHET}: denominator changed from {base!r} to {head!r}; '
+                   'only a change listed in DENOMINATOR_CHANGES may re-base the ledger']
 
 
 def structural_ratchets(root, base):
@@ -326,6 +347,11 @@ def check(root, base, live_configs=None):
         if read_error is not None:
             problems.append(read_error)
             continue
+        if relpath == TEST_WEIGHT_RATCHET:
+            rebased, refused = check_denominator(base_doc, head_doc)
+            problems.extend(refused)
+            if rebased or refused:
+                continue
         problems.extend(checker(base_doc, head_doc))
     return problems
 

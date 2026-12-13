@@ -417,7 +417,10 @@ pub(crate) fn request_history(ui: &mut crate::ui::Ui, backend: &crate::backend::
 
 /// A usage read settled: its days replace the last ones, and a failure
 /// leaves no stale days behind to pass for current ones.
-pub(crate) fn read_settled(ui: &mut crate::ui::Ui, read: Result<report::UsageHistory, String>) {
+pub(crate) fn read_settled(
+    ui: &mut crate::ui::Ui,
+    read: Result<report::UsageHistory, report::UsageReadError>,
+) {
     match read {
         Ok(history) => {
             ui.usage_history = Some(history);
@@ -425,7 +428,7 @@ pub(crate) fn read_settled(ui: &mut crate::ui::Ui, read: Result<report::UsageHis
         }
         Err(reason) => {
             ui.usage_history = None;
-            ui.usage_read = report::Reading::Failed(reason);
+            ui.usage_read = report::Reading::Failed(reason.to_string());
         }
     }
 }

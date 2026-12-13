@@ -103,7 +103,7 @@ fn snake(name: &str) -> String {
 }
 
 /// The double word among `lower`'s `/`, `_`, `-` or `.` separated words.
-fn double_word(lower: &str) -> Option<&'static str> {
+pub(crate) fn double_word(lower: &str) -> Option<&'static str> {
     let words: Vec<&str> = lower.split(['/', '_', '-', '.']).collect();
     WORDS.into_iter().find(|word| {
         words

@@ -5,6 +5,11 @@
 //! test targets compile, test-only items inside `src/`, and doctests. A crate or the
 //! workspace above 1.0 test lines per production line is recorded in the
 //! ledger and may only fall; everything else stays at or below 1.0.
+//!
+//! Production lines are what a shipped binary builds: code gated to a
+//! feature no shipped build enables, files named as test doubles, and crates
+//! outside the shipped closure weigh as test code. The ledger names this
+//! denominator, so it cannot change without the ledger saying so.
 
 use super::ledger::{Counts, Inventory};
 use super::source_tree::Workspace;
@@ -12,6 +17,8 @@ use super::source_tree::Workspace;
 pub(crate) const LEDGER: &str = "crates/grapt-types/tests/structural_laws/test-weight-ratchet.json";
 pub(crate) const COMMENT: &str = "Shrink-only test lines per 1000 production lines, for each crate above 1000 and for the workspace. Lower an entry when its ratio falls by more than the slack; remove it at or below 1000; never add or raise one.";
 pub(crate) const WORKSPACE_KEY: &str = "(workspace)";
+/// The production denominator this law computes, as its ledger records it.
+pub(crate) const DENOMINATOR: &str = "shipped";
 const KEY: &str = "test lines per 1000 production lines";
 const CEILING: u64 = 1000;
 /// How far a ratio may fall below its entry before the entry must follow.
@@ -40,17 +47,33 @@ pub(crate) fn weights(workspace: &Workspace) -> Vec<(String, Weight)> {
     let mut out = Vec::new();
     for member in &workspace.crates {
         let mut weight = Weight::default();
+        let mut testkit = 0;
         for file in &member.files {
-            let test = file.test_lines as u64;
+            // Testkit lines are production code only tests build.
+            testkit += file.testkit_lines as u64;
+            let test = (file.test_lines + file.testkit_lines) as u64;
             weight.test += test;
             weight.production += file.code_lines as u64 - test;
         }
         total.production += weight.production;
         total.test += weight.test;
-        out.push((member.name.clone(), weight));
+        // Test tooling no shipped binary builds weighs only in the workspace.
+        if weight.production > 0 || testkit == 0 {
+            out.push((member.name.clone(), weight));
+        }
     }
     out.push((WORKSPACE_KEY.to_owned(), total));
     out
+}
+
+/// A ledger recorded over a different denominator compares nothing.
+pub(crate) fn denominator(recorded: Option<&str>) -> Vec<String> {
+    match recorded {
+        Some(DENOMINATOR) => Vec::new(),
+        other => vec![format!(
+            "{LEDGER}: records the {other:?} denominator, but this law computes {DENOMINATOR:?}"
+        )],
+    }
 }
 
 pub(crate) fn evaluate(weights: &[(String, Weight)], ledger: &Inventory) -> Vec<String> {

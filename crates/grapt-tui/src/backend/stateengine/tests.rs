@@ -271,6 +271,7 @@ fn every_message_settles_once_even_without_stateengine_or_queue_room() -> Result
             .iter()
             .find(|outcome| outcome.send_id == id)
             .and_then(|outcome| outcome.result.clone().err())
+            .map(|refusal| refusal.to_string())
     };
     assert_eq!(reason(0).as_deref(), Some("StateEngine is not running"));
     assert_eq!(
@@ -418,7 +419,7 @@ fn a_viewed_seat_reads_its_history_and_messages_go_on_stdin() -> Result {
             },
             SendOutcome {
                 send_id: 8,
-                result: Err("the seat id is not one StateEngine issues".into())
+                result: Err(super::SendRefusal::ForeignId)
             },
         ]
     );

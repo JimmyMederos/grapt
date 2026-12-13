@@ -235,7 +235,7 @@ struct Driver<'a> {
     pages: pages::Pages,
     models: Option<Vec<ModelRow>>,
     /// The last usage read, until a view carries it.
-    usage: Option<Result<crate::usage::report::UsageHistory, String>>,
+    usage: Option<Result<crate::usage::report::UsageHistory, crate::usage::report::UsageReadError>>,
     catalog_needs: CatalogNeeds,
     model_result: Option<(CommandId, bool)>,
     publish: bool,
