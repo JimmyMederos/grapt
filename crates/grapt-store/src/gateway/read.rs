@@ -4,7 +4,7 @@
 //! checked before it waits for a reader and again once it holds one.
 //! Closing waits for every admitted read, so none runs after `close` returns.
 use super::{Admission, GatewayError};
-use crate::read_pool::{ReadLease, ReadPool, ReadPoolError, READ_WAIT};
+use crate::read_pool::{ReadLease, ReadOutcome, ReadPool, ReadPoolError, READ_WAIT};
 use crate::EventStore;
 use std::sync::Arc;
 use std::time::Duration;
@@ -76,7 +76,7 @@ impl Readers {
     pub(super) async fn read<R, F>(&self, work: F) -> Result<R, GatewayError>
     where
         F: FnOnce(&mut EventStore) -> R + Send + 'static,
-        R: Send + 'static,
+        R: ReadOutcome + Send + 'static,
     {
         self.bound.read(self.pool.clone(), work).await
     }
@@ -161,7 +161,7 @@ impl ReadBound {
     async fn read<R, F>(&self, pool: ReadPool, work: F) -> Result<R, GatewayError>
     where
         F: FnOnce(&mut EventStore) -> R + Send + 'static,
-        R: Send + 'static,
+        R: ReadOutcome + Send + 'static,
     {
         let permit = self.admit()?;
         let (reply, answer) = oneshot::channel();
@@ -194,6 +194,12 @@ impl ReadBound {
                         return Err(skip);
                     }
                     let value = work(lease.store_mut());
+                    if value.failed() {
+                        // The read failed: close its reader rather than hand
+                        // whatever state the failure left to the next read.
+                        lease.discard();
+                        return Ok(Ok(value));
+                    }
                     Ok(lease.finish().map(|()| value).map_err(GatewayError::from))
                 })(),
             };

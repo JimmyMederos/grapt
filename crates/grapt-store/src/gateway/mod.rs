@@ -469,7 +469,7 @@ impl GatewayHandle {
     pub async fn read<R, F>(&self, work: F) -> Result<R, GatewayError>
     where
         F: FnOnce(&mut EventStore) -> R + Send + 'static,
-        R: Send + 'static,
+        R: crate::read_pool::ReadOutcome + Send + 'static,
     {
         match &self.readers {
             Some(readers) => readers.read(work).await,

@@ -4,9 +4,12 @@ use super::*;
 pub(super) async fn request_rows(inbox: &InboxGateway, session: &SessionId) -> usize {
     let session = session.clone();
     inbox
-        .read_store(move |store| read_request_rows(store, &session))
+        .read_store(move |store| {
+            Ok::<_, std::convert::Infallible>(read_request_rows(store, &session))
+        })
         .await
         .unwrap_or_else(|error| panic!("the event reader must open: {error}"))
+        .unwrap_or_else(|never| match never {})
 }
 
 fn read_request_rows(store: &EventStore, session: &SessionId) -> usize {

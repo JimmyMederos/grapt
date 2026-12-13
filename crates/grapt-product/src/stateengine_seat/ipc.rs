@@ -130,16 +130,25 @@ mod native {
         NativeStream, PeerBinding, PublishTurn, StreamFrame, SubscribeRequest, TurnModel, TurnRole,
         DEFAULT_REPLY_BYTES, EVENTS_CAPABILITY,
     };
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::Duration;
 
     const MAX_IMAGE_BYTES: u64 = 1 << 32;
     // Both seat workers run in this same process. Cache successful identity
     // proof across their independent connections and retry a failed read.
     static SELF_BINDING: std::sync::Mutex<Option<PeerBinding>> = std::sync::Mutex::new(None);
-    /// A check is held while its thread reads the host, even after the caller
-    /// timed out, so a retry never stacks another thread on the same stall.
-    static ENDPOINT_CHECK_HELD: AtomicBool = AtomicBool::new(false);
+    /// The one endpoint check, as a generation and a state packed together;
+    /// see [`claim_check`]. The publisher and the mail subscription share it.
+    static ENDPOINT_CHECK: AtomicU64 = AtomicU64::new(IDLE);
+    /// Wakes callers waiting for a running check to end.
+    static CHECK_ENDED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+    /// No check runs.
+    const IDLE: u64 = 0;
+    /// A check runs for a caller still waiting on it.
+    const RUNNING: u64 = 1;
+    /// A check runs for a caller that gave up: its thread holds a stall.
+    const ABANDONED: u64 = 2;
+    const STATE: u64 = 0b11;
     /// The bound on one connection or call, so a stalled host costs one report.
     const CALL_BUDGET: Duration = Duration::from_secs(10);
     const OFFERED: [&str; 3] = [
@@ -151,13 +160,75 @@ mod native {
     /// The bound on one frame of the mail subscription.
     const MAIL_BATCH_BYTES: u32 = 65_536;
 
-    /// Releases the held check when its thread ends, the attempt having timed
-    /// out or not, so the next check runs again.
-    struct HeldEndpointCheck;
+    /// Releases the check when its thread ends, the attempt having timed out
+    /// or not, and wakes every caller waiting to run the next one.
+    struct HeldEndpointCheck {
+        generation: u64,
+    }
 
     impl Drop for HeldEndpointCheck {
         fn drop(&mut self) {
-            ENDPOINT_CHECK_HELD.store(false, Ordering::Release);
+            ENDPOINT_CHECK.store(self.generation << 2 | IDLE, Ordering::Release);
+            CHECK_ENDED.notify_waiters();
+        }
+    }
+
+    /// The caller's side of a running check. Dropped before the check
+    /// answered, the caller gave up on it, so its thread holds a stall.
+    struct CheckAttempt {
+        generation: u64,
+        answered: bool,
+    }
+
+    impl Drop for CheckAttempt {
+        fn drop(&mut self) {
+            if !self.answered {
+                let running = self.generation << 2 | RUNNING;
+                let abandoned = self.generation << 2 | ABANDONED;
+                // Only this attempt's own check: a later one is not abandoned.
+                if ENDPOINT_CHECK
+                    .compare_exchange(running, abandoned, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+                {
+                    // Waiters now refuse at once instead of waiting on a stall.
+                    CHECK_ENDED.notify_waiters();
+                }
+            }
+        }
+    }
+
+    /// Take the one endpoint check. A check another caller is still waiting
+    /// on is waited for, so the publisher and the mail subscription never
+    /// refuse each other; a check whose caller gave up holds a stalled read,
+    /// and a retry fails at once rather than stacking a thread behind it.
+    async fn claim_check() -> Result<(HeldEndpointCheck, CheckAttempt), IpcSeatError> {
+        loop {
+            let ended = CHECK_ENDED.notified();
+            tokio::pin!(ended);
+            ended.as_mut().enable();
+            let current = ENDPOINT_CHECK.load(Ordering::Acquire);
+            match current & STATE {
+                IDLE => {
+                    let generation = (current >> 2).wrapping_add(1);
+                    if ENDPOINT_CHECK
+                        .compare_exchange(
+                            current,
+                            generation << 2 | RUNNING,
+                            Ordering::AcqRel,
+                            Ordering::Acquire,
+                        )
+                        .is_ok()
+                    {
+                        let attempt = CheckAttempt {
+                            generation,
+                            answered: false,
+                        };
+                        return Ok((HeldEndpointCheck { generation }, attempt));
+                    }
+                }
+                RUNNING => ended.await,
+                _ => return Err(IpcSeatError::CheckHeld),
+            }
         }
     }
 
@@ -166,14 +237,12 @@ mod native {
     /// dropping a runtime waits for that pool, so a read stalled there would
     /// hold the process exit past its budget. The thread is detached — the
     /// call budget ends the attempt, and the thread ends once the check does.
-    /// Only one check runs at a time: a timed-out attempt leaves its thread
-    /// held until the host answers, and a retry fails at once while it is,
-    /// rather than stacking another thread on the same stall.
+    /// Only one check runs at a time: a concurrent caller waits for the
+    /// running one, while a timed-out attempt leaves its thread held until
+    /// the host answers and a retry fails at once rather than stacking
+    /// another thread on the same stall.
     async fn endpoint_check(config: &SeatConfig) -> Result<(PeerBinding, Endpoint), IpcSeatError> {
-        if ENDPOINT_CHECK_HELD.swap(true, Ordering::AcqRel) {
-            return Err(IpcSeatError::CheckHeld);
-        }
-        let held = HeldEndpointCheck;
+        let (held, mut attempt) = claim_check().await?;
         let (home, binary) = (config.home.clone(), config.binary.clone());
         let (checked, received) = tokio::sync::oneshot::channel();
         std::thread::Builder::new()
@@ -201,8 +270,9 @@ mod native {
                 let _ = checked.send(result);
             })
             .map_err(IpcSeatError::StartCheck)?;
-        received
-            .await
+        let answer = received.await;
+        attempt.answered = true;
+        answer
             .map_err(IpcSeatError::CheckLost)?
             .map_err(IpcSeatError::from)
     }

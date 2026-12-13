@@ -211,19 +211,36 @@ impl RequestContext {
             ));
         }
         input.extend(self.provider.into_iter().map(|item| (None, item)));
-        for (seq, item) in self
+        let mut items = self
             .response_order
             .emit_positioned(self.rows, &self.efforts)
-        {
-            let user_input = matches!(&item, CodexInputItem::Message(message) if message.role == MessageRole::User)
-                || matches!(&item, CodexInputItem::ImageUser { .. });
-            if self.child_input == Some(seq) && user_input {
-                input.push((None, CodexInputItem::UserTurnStart));
+            .into_iter()
+            .peekable();
+        let mut started = false;
+        while let Some((seq, item)) = items.next() {
+            // A forked child's turn starts before its prompt's effort update:
+            // the update belongs to that turn, never to the inherited prefix.
+            if !started && self.child_input == Some(seq) {
+                let opens = match &item {
+                    CodexInputItem::EffortUpdate(_) => items
+                        .peek()
+                        .is_some_and(|(next, next_item)| *next == seq && user_input(next_item)),
+                    other => user_input(other),
+                };
+                if opens {
+                    input.push((None, CodexInputItem::UserTurnStart));
+                    started = true;
+                }
             }
             input.push((Some(seq), item));
         }
         input
     }
+}
+
+fn user_input(item: &CodexInputItem) -> bool {
+    matches!(item, CodexInputItem::Message(message) if message.role == MessageRole::User)
+        || matches!(item, CodexInputItem::ImageUser { .. })
 }
 
 impl DurableContinuation {

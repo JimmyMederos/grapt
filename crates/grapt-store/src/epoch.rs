@@ -130,18 +130,35 @@ pub fn attribution_version_at(path: &Path) -> Result<AttributionRead, Attributio
     if found != EngineEpoch::RUST.0 {
         return Err(AttributionError::ForeignEpoch { found });
     }
-    validate_read_only(&conn).map_err(|error| match error {
-        EpochError::CorruptAttribution { reason } => AttributionError::Corrupt { reason },
-        other => AttributionError::Corrupt {
-            reason: other.to_string(),
-        },
-    })?;
+    validate_read_only(&conn).map_err(attribution_failure)?;
     let version: String = conn
         .query_row("SELECT version FROM engine_epoch", [], |r| r.get(0))
-        .map_err(|_| AttributionError::Corrupt {
-            reason: "attribution version unreadable".into(),
+        .map_err(|error| {
+            attribution_failure(match error {
+                rusqlite::Error::SqliteFailure(..) => EpochError::Sqlite(error),
+                _ => EpochError::CorruptAttribution {
+                    reason: "attribution version unreadable".into(),
+                },
+            })
         })?;
     Ok(AttributionRead::Version(version))
+}
+
+/// Why validating an attribution failed. The engine failing to read it
+/// (busy, locked, I/O) says nothing about its contents, so it stays
+/// unreadable and may be retried; only contents that were read and are wrong
+/// are corrupt.
+fn attribution_failure(error: EpochError) -> AttributionError {
+    match error {
+        EpochError::Sqlite(rusqlite::Error::SqliteFailure(failure, message)) => {
+            AttributionError::Unreadable(rusqlite::Error::SqliteFailure(failure, message))
+        }
+        EpochError::Sqlite(other) => AttributionError::Corrupt {
+            reason: other.to_string(),
+        },
+        EpochError::ForeignEpoch { found } => AttributionError::ForeignEpoch { found },
+        EpochError::CorruptAttribution { reason } => AttributionError::Corrupt { reason },
+    }
 }
 
 fn is_hot_journal_error(error: &rusqlite::Error) -> bool {
@@ -448,6 +465,42 @@ mod tests {
             before,
             "file read must not touch the bytes"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    /// An engine that cannot read the attribution right now (here, a writer
+    /// holding the database exclusively) leaves it unreadable and retryable,
+    /// never corrupt; contents that were read and are wrong stay corrupt.
+    #[test]
+    fn a_busy_attribution_read_is_unreadable_not_corrupt() -> TestResult {
+        let ids = crate::ids::OsRandomIds::seed()?;
+        let dir = std::env::temp_dir().join(format!("epoch-busy-{:-}", ids.mint().as_str()));
+        std::fs::create_dir(&dir)?;
+        let db = dir.join("database.sqlite3");
+        let mut writer = Connection::open(&db)?;
+        stamp_and_prepare(&mut writer, "build-busy", |_| Ok::<_, EpochError>(0))?;
+        writer.execute_batch("BEGIN EXCLUSIVE")?;
+        let reader = Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let Err(busy) = validate_read_only(&reader) else {
+            return Err("an exclusively held database answered a reader".into());
+        };
+        assert!(
+            matches!(
+                attribution_failure(busy),
+                AttributionError::Unreadable(rusqlite::Error::SqliteFailure(failure, _))
+                    if failure.code == rusqlite::ffi::ErrorCode::DatabaseBusy
+            ),
+            "a busy read was reported as corrupt attribution"
+        );
+        assert!(matches!(
+            attribution_failure(EpochError::CorruptAttribution {
+                reason: "two rows".into()
+            }),
+            AttributionError::Corrupt { .. }
+        ));
+        writer.execute_batch("ROLLBACK")?;
+        drop((reader, writer));
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }

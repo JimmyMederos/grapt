@@ -952,3 +952,45 @@ fn exclusive_blocking_on_a_worker_does_not_starve_the_runtime() -> TestResult {
     runtime.block_on(owner.close())?;
     Ok(())
 }
+
+/// A read that failed closes its reader instead of caching it: the failure
+/// may have left the connection unable to reach the database, and the next
+/// read must not inherit that. A connection-local setting shows which reader
+/// a read was given.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_read_closes_its_reader_instead_of_caching_it() -> TestResult {
+    const MARK: i64 = -4_321;
+    let root = Root::new()?;
+    let owner = root.start(GatewayConfig::default())?;
+    let gateway = owner.handle();
+    let mark = |fail: bool| {
+        move |store: &mut EventStore| -> rusqlite::Result<()> {
+            store.connection().pragma_update(None, "cache_size", MARK)?;
+            if fail {
+                return Err(rusqlite::Error::QueryReturnedNoRows);
+            }
+            Ok(())
+        }
+    };
+    let marked = |store: &mut EventStore| {
+        store
+            .connection()
+            .pragma_query_value(None, "cache_size", |row| row.get::<_, i64>(0))
+    };
+    // A read that succeeded returns its reader, so the next read sees it.
+    gateway.read(mark(false)).await??;
+    assert_eq!(
+        gateway.read(marked).await??,
+        MARK,
+        "the fixture cannot see reuse"
+    );
+    // A read that failed on that same reader must not return it.
+    assert!(gateway.read(mark(true)).await?.is_err());
+    assert_ne!(
+        gateway.read(marked).await??,
+        MARK,
+        "a failed read's reader was cached and handed to the next read"
+    );
+    owner.close().await?;
+    Ok(())
+}

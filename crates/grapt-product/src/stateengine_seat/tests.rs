@@ -684,3 +684,47 @@ async fn repeated_timed_out_endpoint_checks_do_not_stack_threads() -> TestResult
     assert!(!refused, "{recovered}");
     Ok(())
 }
+
+/// The publisher and the mail subscription share one endpoint check. Two
+/// connections opening at once must both get an answer: the second waits for
+/// the first check instead of being refused as if it were a stalled one.
+/// Re-executed in isolation, so no other seat test holds the check.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn concurrent_endpoint_checks_wait_for_each_other_instead_of_refusing() -> TestResult {
+    use super::ipc::IpcMailSource;
+    use super::mail::Source;
+
+    if std::env::var("GRAPT_TEST_ENDPOINT_SHARED_RUN").is_err() {
+        let name = "stateengine_seat::tests::concurrent_endpoint_checks_wait_for_each_other_instead_of_refusing";
+        let output = tokio::process::Command::new(std::env::current_exe()?)
+            .args(["--exact", name])
+            .env("GRAPT_TEST_ENDPOINT_SHARED_RUN", "1")
+            .kill_on_drop(true)
+            .output()
+            .await?;
+        let log = String::from_utf8(output.stderr)?;
+        assert!(output.status.success(), "{log}");
+        return Ok(());
+    }
+    let (root, binary) = stalled_seat_home()?;
+    // An image that answers at once, and is not the pinned one.
+    std::fs::remove_file(&binary)?;
+    std::fs::write(&binary, b"not the pinned image")?;
+    let agent = AgentId("ag_fixture".into());
+    let mut publisher = IpcMailSource::new(seat_config(root.path(), &binary));
+    let mut mail = IpcMailSource::new(seat_config(root.path(), &binary));
+    let (first, second) = tokio::join!(
+        publisher.subscribe(&agent, None),
+        mail.subscribe(&agent, None)
+    );
+    for outcome in [first, second] {
+        let refused = outcome.err().ok_or("answered")?;
+        let diagnostic = refused.to_string();
+        assert!(
+            !diagnostic.contains("still held") && !diagnostic.contains("did not answer"),
+            "a concurrent check was refused instead of run: {refused}"
+        );
+    }
+    Ok(())
+}

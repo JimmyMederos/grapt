@@ -263,6 +263,32 @@ impl ReadPool {
     }
 }
 
+/// What a read reports about itself, so its reader is cached only after a
+/// read that succeeded. A failed read may have met an I/O fault that left the
+/// connection unable to reach the database; see [`ReadLease::discard`].
+pub trait ReadOutcome {
+    /// Whether the read failed, so its connection must not be reused.
+    fn failed(&self) -> bool;
+}
+
+impl<T, E> ReadOutcome for Result<T, E> {
+    fn failed(&self) -> bool {
+        self.is_err()
+    }
+}
+
+impl ReadOutcome for () {
+    fn failed(&self) -> bool {
+        false
+    }
+}
+
+impl ReadOutcome for bool {
+    fn failed(&self) -> bool {
+        false
+    }
+}
+
 impl ReadLease {
     pub(in crate::persistence) fn hold_admission(
         mut self,
