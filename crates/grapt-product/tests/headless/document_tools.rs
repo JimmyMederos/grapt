@@ -70,5 +70,7 @@ fn a_model_reads_pdf_pages_and_edits_one_notebook_cell() -> Result<(), Box<dyn s
         "keep"
     );
     child.stop_after_witness(&root);
+    process_fixture::cleanup(&workspace);
+    process_fixture::cleanup(&root);
     Ok(())
 }
