@@ -122,8 +122,19 @@ pub(super) fn load(
                 let roots = [directory.join("agent"), directory.join("agents")];
                 catalog.roots.extend(roots.iter().cloned());
                 let narrow = directories > 0;
-                if narrow {
-                    refuse_linked_project(directory)?;
+                // A project directory that is itself a link would load
+                // definitions from wherever it points.
+                match std::fs::symlink_metadata(directory) {
+                    Ok(metadata) if narrow && crate::authority_path::linked(&metadata) => {
+                        return Err(format!(
+                            "{}: linked agent directory in the project is not loaded; use a regular directory",
+                            directory.display()
+                        ));
+                    }
+                    Err(error) if narrow && error.kind() != std::io::ErrorKind::NotFound => {
+                        return Err(format!("{}: {error}", directory.display()));
+                    }
+                    Ok(_) | Err(_) => {}
                 }
                 let layer = native_layer(catalog, &roots, capture, narrow)?;
                 directories += 1;
@@ -189,20 +200,6 @@ pub(super) fn load(
         }
     }
     Ok(())
-}
-
-/// A project directory that is itself a link would load definitions from
-/// wherever it points, so only a regular directory is read.
-fn refuse_linked_project(directory: &Path) -> Result<(), String> {
-    match std::fs::symlink_metadata(directory) {
-        Ok(metadata) if crate::authority_path::linked(&metadata) => Err(format!(
-            "{}: linked agent directory in the project is not loaded; use a regular directory",
-            directory.display()
-        )),
-        Ok(_) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(format!("{}: {error}", directory.display())),
-    }
 }
 
 fn read(

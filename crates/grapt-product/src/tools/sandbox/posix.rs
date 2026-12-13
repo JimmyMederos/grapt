@@ -471,15 +471,16 @@ pub(in crate::tools) fn failed_cleanup(reason: &str, cleanup: &str) -> String {
     receipt.to_string()
 }
 
-/// Every path a contained command may hold a placeholder under: protected
-/// slots and denied credential stores alike.
-fn placeholder_paths(plan: &Plan) -> Vec<PathBuf> {
-    plan.protected.iter().chain(&plan.denied).cloned().collect()
-}
-
 pub(in crate::tools) async fn settle(plan: &Plan) -> Result<(), SandboxSettleError> {
     let deadline = tokio::time::Instant::now() + crate::tools::terminal::STOP_SETTLE_BOUND;
-    let paths = std::sync::Arc::new(placeholder_paths(plan));
+    // Denied credential stores hold placeholders too, not just protected slots.
+    let paths = std::sync::Arc::new(
+        plan.protected
+            .iter()
+            .chain(&plan.denied)
+            .cloned()
+            .collect::<Vec<_>>(),
+    );
     loop {
         let protected = std::sync::Arc::clone(&paths);
         let mut task = tokio::task::spawn_blocking(move || {
@@ -526,29 +527,98 @@ pub(in crate::tools) fn command_line(
 mod tests {
     use super::*;
 
-    /// A killed helper strands denied credential-file placeholders as well
-    /// as protected ones; settling must sweep every one of them.
+    /// Where a stranding owner builds its sandbox; set only for that child.
+    const STRAND_ROOT: &str = "GRAPT_TEST_STRAND_ROOT";
+
+    /// A writable home whose absent `.netrc` is denied and held by a file.
+    fn credential_plan(root: &Path) -> Plan {
+        let netrc = root.join("home/.netrc");
+        Plan {
+            git_metadata_read_only: false,
+            readable: vec!["/".into()],
+            writable: vec![root.to_path_buf()],
+            protected: Vec::new(),
+            denied: vec![netrc.clone()],
+            network: false,
+            profile_scope: [0; 16],
+            private_temp_parent: None,
+            git_pointers: Vec::new(),
+            credential_files: vec![(netrc, Vec::new())],
+            protected_scratch_anchor: None,
+        }
+    }
+
+    /// The owner a killed helper stands for: it starts a contained command
+    /// holding the `.netrc` placeholder, reports it running, and waits to be
+    /// killed. Its destructors never run, so the placeholder is stranded.
     #[test]
-    fn settle_sweeps_denied_credential_placeholders() -> Result<(), Box<dyn std::error::Error>> {
-        use crate::catalog_config::{CatalogEnvironment, CatalogSources};
-        let root = std::env::temp_dir().join(format!("grapt-settle-denied-{}", std::process::id()));
-        let workspace = root.join("workspace");
-        std::fs::create_dir_all(&workspace)?;
-        std::fs::create_dir_all(root.join("home"))?;
-        std::fs::create_dir_all(root.join("config"))?;
-        let sources = CatalogSources::read(&workspace, CatalogEnvironment::isolated(&root))?;
-        let plan = Plan::read(&workspace, &sources)?.ok_or("isolation should default on")?;
-        let swept = placeholder_paths(&plan);
-        assert!(!plan.credential_files.is_empty());
-        for (file, _) in &plan.credential_files {
-            assert!(swept.contains(file), "{} is never swept", file.display());
-        }
-        for path in plan.protected.iter().chain(&plan.denied) {
-            assert!(swept.contains(path), "{} is never swept", path.display());
-        }
-        std::fs::remove_dir_all(root)?;
+    #[ignore = "runs only as the child of settle_sweeps_a_killed_owners_credential_placeholder"]
+    fn stranding_owner() -> Result<(), Box<dyn std::error::Error>> {
+        let Some(root) = std::env::var_os(STRAND_ROOT).map(PathBuf::from) else {
+            return Ok(());
+        };
+        let request = ShellRequest {
+            command_line: "sleep 60".into(),
+            working_directory: root.clone(),
+            environment: vec!["PATH=/usr/bin:/bin".into()],
+            timeout_ms: 60_000,
+            policy: credential_plan(&root).policy(),
+        };
+        let _running = Bwrap::new(root.join("helper")).spawn(&request)?;
+        std::fs::write(root.join("running"), "")?;
+        std::thread::sleep(std::time::Duration::from_secs(60));
         Ok(())
     }
+
+    /// A helper killed while its command ran leaves its denied credential
+    /// placeholder on the host; settling the plan removes it.
+    #[tokio::test]
+    async fn settle_sweeps_a_killed_owners_credential_placeholder(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Outside /tmp, which the contained command sees as a private mount.
+        let image = std::env::current_exe()?;
+        let tree = tempfile::Builder::new()
+            .prefix("grapt-strand-")
+            .tempdir_in(image.parent().ok_or("test image has no directory")?)?;
+        let root = std::fs::canonicalize(tree.path())?;
+        std::fs::create_dir(root.join("home"))?;
+        let helper = root.join("helper");
+        std::fs::write(
+            &helper,
+            "#!/bin/sh\nprintf 'GRAPT_BWRAP_READY\\n' >&2\nexec /bin/sh -c \"$3\"\n",
+        )?;
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700))?;
+        let mut owner = std::process::Command::new(&image)
+            .args([
+                "--exact",
+                "tools::sandbox::posix::tests::stranding_owner",
+                "--ignored",
+            ])
+            .env(STRAND_ROOT, &root)
+            .stdout(std::process::Stdio::null())
+            .spawn()?;
+        let netrc = root.join("home/.netrc");
+        let mut waited = 0;
+        while !root.join("running").exists() && waited < 200 {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            waited += 1;
+        }
+        let running = root.join("running").exists() && netrc.is_file();
+        owner.kill()?;
+        owner.wait()?;
+        assert!(running, "the contained command never held its placeholder");
+        assert!(
+            netrc.is_file(),
+            "the killed owner's placeholder was not stranded"
+        );
+        settle(&credential_plan(&root)).await?;
+        assert!(
+            !netrc.exists(),
+            "settling left the denied credential placeholder on the host"
+        );
+        Ok(())
+    }
+
     #[tokio::test]
     async fn unrelated_unix_peer_receives_no_policy_or_environment() -> Result<(), String> {
         let root = std::fs::canonicalize(std::env::temp_dir()).map_err(|e| e.to_string())?;
