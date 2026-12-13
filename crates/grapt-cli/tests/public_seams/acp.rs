@@ -1125,6 +1125,18 @@ async fn binary_acp_reads_session_new_and_eof_with_a_full_interrupt_queue() -> T
     )
     .await
     .is_err());
+    // A cancel past the interrupt bound is refused before it marks its turn
+    // cancelled, never accepted and then dropped.
+    use tokio::io::AsyncReadExt;
+    let mut stderr = String::new();
+    child
+        .stderr
+        .take()
+        .ok_or("binary stderr pipe absent")?
+        .read_to_string(&mut stderr)
+        .await?;
+    assert_eq!(stderr.matches("ACP cancel refused").count(), 2, "{stderr}");
+    assert!(!stderr.contains("dropped"), "{stderr}");
     // End the fixture after the client has exited without any interrupt reply.
     server.abort();
     assert!(server.await.is_err_and(|error| error.is_cancelled()));

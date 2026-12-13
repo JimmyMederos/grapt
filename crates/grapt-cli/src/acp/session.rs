@@ -190,6 +190,9 @@ impl AcpService {
     pub(crate) async fn close_session(&self, params: Value) -> Result<Value, RpcFault> {
         let session = session_id(&params)?;
         let gate = self.prompt_gates.get(&session).await;
+        // Closing ends the running turn and every prompt queued behind it
+        // before the interrupt, so none starts on a Session being closed.
+        gate.cancel_registered();
         let _closing = gate.reserve_interrupt().await;
         let interrupt = gate
             .interrupt_after_submit(self.send_interrupt(&session))

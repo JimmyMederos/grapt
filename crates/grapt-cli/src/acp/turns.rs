@@ -38,24 +38,32 @@ impl Default for PromptGate {
 pub(super) struct PromptIntent {
     gate: Arc<PromptGate>,
     cancel: watch::Receiver<u64>,
+    /// The cancel generation at registration. Any later generation cancels
+    /// this intent for good, however many times its waits have observed it.
+    registered: u64,
 }
 
 impl PromptIntent {
     /// Wait for the Session's previous turn, checking for any cancel since registration.
     pub(super) async fn begin(mut self) -> Option<Turn> {
+        let registered = self.registered;
         let held = tokio::select! {
             biased;
-            _ = self.cancel.changed() => return None,
+            _ = self.cancel.wait_for(|generation| *generation != registered) => return None,
             held = async {
                 let held = Arc::clone(&self.gate.turn).lock_owned().await;
                 drop(self.gate.interrupt.lock().await);
                 held
             } => held,
         };
-        (!self.cancel.has_changed().unwrap_or(true)).then_some(Turn {
+        (!self.is_cancelled()).then_some(Turn {
             _held: held,
             intent: self,
         })
+    }
+
+    fn is_cancelled(&self) -> bool {
+        *self.cancel.borrow() != self.registered
     }
 }
 
@@ -67,8 +75,17 @@ pub(super) struct Turn {
 }
 
 impl Turn {
+    /// Resolves once the client cancels this turn, and immediately on every
+    /// later call: a turn cancelled once stays cancelled.
     pub(super) async fn cancelled(&mut self) {
-        if self.intent.cancel.changed().await.is_err() {
+        let registered = self.intent.registered;
+        if self
+            .intent
+            .cancel
+            .wait_for(|generation| *generation != registered)
+            .await
+            .is_err()
+        {
             std::future::pending::<()>().await;
         }
     }
@@ -77,7 +94,7 @@ impl Turn {
     /// Once submission begins, any interrupt waits for the admission outcome.
     pub(super) async fn submit<T>(&self, request: impl Future<Output = T>) -> Option<T> {
         let _admission = self.intent.gate.admission.lock().await;
-        if self.intent.cancel.has_changed().unwrap_or(true) {
+        if self.intent.is_cancelled() {
             return None;
         }
         Some(request.await)
@@ -86,10 +103,19 @@ impl Turn {
 
 impl PromptGate {
     pub(super) fn register(self: Arc<Self>) -> PromptIntent {
+        let cancel = self.generation.subscribe();
+        let registered = *cancel.borrow();
         PromptIntent {
-            cancel: self.generation.subscribe(),
+            cancel,
+            registered,
             gate: self,
         }
+    }
+
+    /// Cancel the running turn and every intent registered so far.
+    pub(super) fn cancel_registered(&self) {
+        self.generation
+            .send_modify(|value| *value = value.wrapping_add(1));
     }
 
     /// Mark every earlier intent at dispatch and reserve any interrupt before
@@ -98,8 +124,7 @@ impl PromptGate {
         self: Arc<Self>,
         request: impl Future<Output = T>,
     ) -> Option<impl Future<Output = T>> {
-        self.generation
-            .send_modify(|value| *value = value.wrapping_add(1));
+        self.cancel_registered();
         let interrupt = Arc::clone(&self.interrupt).try_lock_owned().ok()?;
         let running = self.turn.try_lock().is_err();
         running.then_some(async move {
@@ -130,14 +155,19 @@ impl PromptGates {
         Arc::clone(self.0.lock().await.entry(session.clone()).or_default())
     }
 
+    /// Forget a detached Session's gate, cancelling what it still holds: a
+    /// queued prompt never starts on a Session this client no longer serves,
+    /// and a running turn's permission waits end now.
     pub(super) async fn remove(&self, session: &SessionId) {
-        self.0.lock().await.remove(session);
+        if let Some(gate) = self.0.lock().await.remove(session) {
+            gate.cancel_registered();
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::PromptGate;
+    use super::{PromptGate, PromptGates};
     use std::future::{poll_fn, Future};
     use std::sync::Arc;
     use std::task::Poll;
@@ -173,6 +203,54 @@ mod tests {
         assert!(
             later.await.is_some(),
             "a later turn must run after the interrupt"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_turn_stays_cancelled_for_every_later_wait() {
+        let gate = Arc::new(PromptGate::default());
+        let Some(mut turn) = Arc::clone(&gate).register().begin().await else {
+            panic!("an idle Session refused its first turn");
+        };
+        drop(Arc::clone(&gate).cancel(async {}));
+        for wait in ["first", "second", "third"] {
+            assert!(
+                tokio::time::timeout(Duration::from_secs(1), turn.cancelled())
+                    .await
+                    .is_ok(),
+                "the {wait} permission wait missed a cancel the turn already saw"
+            );
+        }
+        assert!(
+            turn.submit(async {}).await.is_none(),
+            "a cancelled turn submitted after observing its cancel"
+        );
+    }
+
+    #[tokio::test]
+    async fn detaching_a_session_cancels_its_running_turn_and_every_queued_prompt() {
+        let gates = PromptGates::default();
+        let Ok(session) = "ses_detach".parse::<grapt_types::SessionId>() else {
+            panic!("the fixture Session id is invalid");
+        };
+        let Some(mut running) = gates.get(&session).await.register().begin().await else {
+            panic!("an idle Session refused its first turn");
+        };
+        let queued = gates.get(&session).await.register().begin();
+        tokio::pin!(queued);
+        assert!(poll_fn(|cx| Poll::Ready(queued.as_mut().poll(cx).is_pending())).await);
+        gates.remove(&session).await;
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), running.cancelled())
+                .await
+                .is_ok(),
+            "a running turn's permission wait outlived its Session's detach"
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), queued)
+                .await
+                .is_ok_and(|turn| turn.is_none()),
+            "a queued prompt must not start on a detached Session"
         );
     }
 }
