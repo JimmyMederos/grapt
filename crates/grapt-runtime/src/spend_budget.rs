@@ -149,6 +149,23 @@ impl SpendBudget {
     }
 }
 
+/// Admit one call against `budget`, if the Step has one; a refusal names why.
+pub(crate) fn admit(
+    budget: Option<&SpendBudget>,
+    target: &ResolvedModelTarget,
+    family: ProtocolFamily,
+    opener: &grapt_provider::AttemptOpener,
+) -> Result<Option<ProviderCallSpend>, crate::attempt_admission::AttemptAdmissionRefusal> {
+    budget
+        .map(|budget| budget.attempt(target, family, opener))
+        .transpose()
+        .map_err(
+            |error| crate::attempt_admission::AttemptAdmissionRefusal::PlanRefused {
+                detail: error.to_string(),
+            },
+        )
+}
+
 impl BudgetState {
     fn update(limit: UsdLimit, spent: MoneyUsd) -> Self {
         if spent >= limit.amount() {
