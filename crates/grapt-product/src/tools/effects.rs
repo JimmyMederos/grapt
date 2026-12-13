@@ -17,7 +17,6 @@ pub(super) use unix_shell::supervise as supervise_shell;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use crate::tools_local::read_window;
 use grapt_runtime::BoundedToolInput;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
@@ -25,8 +24,8 @@ use super::terminal::{self, ShellWorkFailure};
 use super::{
     coding, decode_input, decode_tool_input, native_failure, protected_paths, resolve_existing,
     sandbox, shell_environment, BoundedU64, EditArguments, EffectTarget, PreparedEffect,
-    ReadArguments, ShellArguments, FILE_EFFECT_MAX_BYTES, INTEGRATION_COMMAND_TOOL,
-    SHELL_DEFAULT_TIMEOUT_MS, SHELL_STREAM_MAX_BYTES,
+    ShellArguments, FILE_EFFECT_MAX_BYTES, INTEGRATION_COMMAND_TOOL, SHELL_DEFAULT_TIMEOUT_MS,
+    SHELL_STREAM_MAX_BYTES,
 };
 use crate::process_control::{CleanupResult, ShellCleanup, ShellCleanupError, ShellControl};
 #[cfg(test)]
@@ -38,30 +37,6 @@ use grapt_types::{
 #[cfg(not(windows))]
 use std::process::Stdio;
 use std::time::Duration;
-
-pub(super) fn run_read(
-    root: &Path,
-    expected: &Path,
-    input: &BoundedToolInput,
-) -> Result<Vec<u8>, String> {
-    let args: ReadArguments = decode_input(input)?;
-    let target = resolve_existing(root, &args.path, false).map_err(|error| error.to_string())?;
-    if target != expected {
-        return Err("read target changed after authorization".to_owned());
-    }
-    if target.is_dir() {
-        return Err(format!("read refuses directory {}; use list", args.path));
-    }
-    let offset = args.offset.map_or(1, BoundedU64::get);
-    let limit = args.limit.map_or(read_window::READ_LINES, BoundedU64::get);
-    let mut rendered =
-        read_window::page(&target, &args.path, offset, limit, FILE_EFFECT_MAX_BYTES)?;
-    if offset == 1 {
-        let scoped = crate::instructions::scoped_for_read(root, &target);
-        rendered.push_str(&scoped.render_text());
-    }
-    Ok(rendered.into_bytes())
-}
 
 #[cfg(test)]
 pub(super) fn run_edit(

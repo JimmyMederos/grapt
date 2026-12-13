@@ -60,9 +60,15 @@ fn hosted_search_journey(
     hosted_search_platform(family);
     let mut all = vec![seed_read()];
     all.extend(scripts);
+    // The rebuilt request after the summary carries the whole tool catalog
+    // and hosted search; 4 KiB over `LIMIT` leaves it room, while the first
+    // request still stays under and the grouped reads still pass.
     let (bodies, triggers, calls, _, summary_calls, stderr) = journey_sized(
         &format!("config-hosted-{label}"),
-        super::limited(serde_json::json!({"server_side": server_side})),
+        super::limited(serde_json::json!({
+            "server_side": server_side,
+            "model_auto_compact_token_limit": super::LIMIT + 4_096,
+        })),
         all,
         false,
         READ_BYTES,

@@ -3,7 +3,6 @@ mod config;
 pub(super) mod navigation;
 mod process;
 mod protocol;
-mod scope;
 use super::*;
 use crate::tools_local::filesystem::WorkspaceRead;
 pub(super) use config::Settings;
@@ -24,6 +23,16 @@ pub(super) struct Document {
     text: String,
     language: String,
     version: Version,
+}
+
+/// What a language server may show the agent: existing files inside `root`
+/// once links resolve.
+fn scope(root: &Path) -> grapt_tools::lsp_scope::Scope<impl Fn(&Path) -> bool + '_> {
+    grapt_tools::lsp_scope::Scope::new(move |path: &Path| {
+        path.to_str().is_some_and(|path| {
+            crate::tools::paths::resolve_existing_typed(root, path, false).is_ok()
+        })
+    })
 }
 
 pub(super) struct Context<'a> {
@@ -151,7 +160,7 @@ async fn verify_observations(
             .zip(results)
             .map(|(document, mut result)| {
                 let checked = verify(&root, &document.path, document.text.as_bytes());
-                scope::observation(&root, &mut result);
+                scope(&root).observation(&mut result);
                 VerifiedObservation {
                     path: document.path,
                     output: result,

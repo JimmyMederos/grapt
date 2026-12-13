@@ -67,6 +67,11 @@ impl Dispatch {
                 image::run(&self.root, &expected, input).map_err(mcp_call::EffectFailure::caused_by)
             }
             EffectTarget::Edit(expected) => self.edit(&expected, call).await,
+            EffectTarget::Document(expected) => {
+                documents::run_document(&self.root, &expected, input)
+                    .map_err(mcp_call::EffectFailure::caused_by)
+            }
+            EffectTarget::NotebookEdit(expected) => self.notebook_edit(&expected, call).await,
             EffectTarget::Coding(expected) => self.coding(&expected, call).await,
             EffectTarget::TerminalExec(spec) => self.terminal_exec(spec, records).await,
             EffectTarget::TerminalStdin(spec) => self.terminal_stdin(&spec, records).await,
@@ -222,6 +227,32 @@ impl Dispatch {
                 .await
             }
             Err(reason) => Err(reason.into()),
+        };
+        if self.ephemeral {
+            output.and_then(coding::checkpoints::without_undo)
+        } else {
+            output
+        }
+    }
+
+    async fn notebook_edit(
+        &self,
+        expected: &Path,
+        call: &CallInput,
+    ) -> Result<Vec<u8>, mcp_call::EffectFailure> {
+        let contexts = self.file_contexts(call, true).await;
+        let output = match documents::prepare_edit(&self.root, expected, &call.input) {
+            Ok(file) => {
+                coding::checkpoints::run_file_formatted(
+                    contexts.checkpoint,
+                    &self.root,
+                    file,
+                    contexts.formatter,
+                    contexts.diagnostics,
+                )
+                .await
+            }
+            Err(error) => Err(mcp_call::EffectFailure::caused_by(error)),
         };
         if self.ephemeral {
             output.and_then(coding::checkpoints::without_undo)

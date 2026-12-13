@@ -72,7 +72,7 @@ path = "examples/checkpoint_compatibility.rs"
 required-features = ["checkpoint-fixture"]
 
 [dependencies]
-grapt-tools = { path = "../grapt-tools", features = ["codemode", "web"] }
+grapt-tools = { path = "../grapt-tools", features = ["codemode", "lsp", "web"] }
 grapt-connections = { path = "../grapt-connections" }
 grapt-image = { path = "../grapt-image" }
 grapt-login = { path = "../grapt-login" }

@@ -19,7 +19,7 @@ fn tool_matches_permission(tool: &ToolName, action: &ToolName) -> bool {
         || matches!(
             (tool.as_str(), action.as_str()),
             ("read_history", "history")
-                | ("view_image", "read")
+                | ("view_image" | "read_pdf" | "read_notebook", "read")
                 | ("apply_patch", "patch")
                 | ("exec_command", "shell")
                 | ("request_sandbox_access", "sandbox.write")

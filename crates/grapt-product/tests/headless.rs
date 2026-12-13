@@ -937,6 +937,9 @@ mod output_ceiling;
 #[path = "headless/image_view.rs"]
 mod image_view;
 
+#[path = "headless/document_tools.rs"]
+mod document_tools;
+
 #[path = "headless/apply_patch.rs"]
 mod apply_patch;
 #[path = "headless/effort_updates.rs"]

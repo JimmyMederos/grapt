@@ -29,6 +29,8 @@ pub(super) enum EffectTarget {
     Read(PathBuf),
     Lsp(diagnostics::navigation::Query),
     Image(PathBuf),
+    Document(Readable),
+    NotebookEdit(PathBuf),
     Edit(PathBuf),
     Coding(coding::CodingTarget),
     TerminalExec(terminal::ExecSpec),
@@ -80,4 +82,11 @@ pub(super) struct PreparedEffect {
     /// discovered rather than compiled in.
     pub(super) action: String,
     pub(super) resource: String,
+}
+
+/// Which document a read names, fixed at authorization.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::tools) enum Readable {
+    Pdf(PathBuf),
+    Notebook(PathBuf),
 }

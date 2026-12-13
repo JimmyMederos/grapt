@@ -768,11 +768,11 @@ fn cq_identical_reread_that_no_longer_fits_stops_without_another_summary(
     let _journey = process_journey_custody();
     let root = root("cq-reread-loop");
     prepare(&root, 500_000);
-    // 48_000 - 16_384 - 4_096 leaves 27_520 byte-estimated units: one read of
+    // 52_000 - 16_384 - 4_096 leaves 31_520 byte-estimated units: one read of
     // the task file cannot fit, exactly as in the historic tight-budget trials,
     // while the rebuilt request, which carries the whole tool catalog, still
-    // does (at 45_000 the terminal tools put it over).
-    prepare_model_inventory(&root, 48_000);
+    // does (at 48_000 the document tools put it over).
+    prepare_model_inventory(&root, 52_000);
     fs::write(root.join("task.txt"), text_lines(b't', LARGE_READ))?;
     let provider = ProviderFixture::start(vec![
         Script::ToolRead {

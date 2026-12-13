@@ -3,7 +3,6 @@
 mod approval_preview;
 pub(crate) mod ask;
 mod call_input;
-mod catalog;
 pub(crate) mod codemode_failure;
 mod decision_wait;
 mod failure_detail;
@@ -285,9 +284,11 @@ macro_rules! tool_arguments {
 }
 
 mod agents;
+mod catalog;
 mod codemode;
 mod description;
 mod diagnostics;
+mod documents;
 use description::ToolDescription;
 pub(crate) mod coding;
 pub(crate) mod image;
@@ -810,24 +811,13 @@ fn prepare_effect_inner(
         }
         WRITE_TOOL | GLOB_TOOL | GREP_TOOL | READ_LINES_TOOL | LIST_TOOL | PATCH_TOOL
         | APPLY_PATCH_TOOL => coding::prepare(root, tool, input).map_err(PreparationError::native),
-        READ_TOOL => {
-            let args: ReadArguments = decode_tool_input(input).map_err(PreparationError::native)?;
-            let target = match resolve_existing(root, &args.path, false) {
-                Ok(target) => target,
-                Err(error) => {
-                    return coding::prepare_missing(root, &args.path, error)
-                        .map_err(PreparationError::native)
-                }
-            };
-            let resource = path_text(&target);
-            Ok(PreparedEffect {
-                capability: filesystem_capability(EffectClass::FilesystemRead, &resource, false),
-                target: EffectTarget::Read(target),
-                action: "read".to_owned(),
-                resource,
-            })
-        }
+        READ_TOOL => documents::prepare_read(root, input),
         image::TOOL => image::prepare(root, input).map_err(PreparationError::native),
+        documents::READ_PDF_TOOL
+        | documents::READ_NOTEBOOK_TOOL
+        | documents::EDIT_NOTEBOOK_TOOL => {
+            documents::prepare(root, tool, input).map_err(PreparationError::native)
+        }
         diagnostics::navigation::TOOL => {
             diagnostics::navigation::prepare(root, service, credential_environment, input)
                 .map_err(PreparationError::native)
@@ -1003,6 +993,7 @@ mod skill;
 mod web;
 use crate::tools_local::read_window;
 use delegation::{run_subagent, SubagentArguments};
+use documents::run_read;
 use effects::*;
 
 #[cfg(test)]
