@@ -164,11 +164,13 @@ impl Notifier {
     }
 
     /// Another program now owns the terminal; hold every line until it ends.
+    #[cfg(any(unix, test))]
     pub fn lend(&mut self) {
         self.lent = true;
     }
 
     /// The terminal is back: send the lines held while it was lent, once each.
+    #[cfg(unix)]
     pub fn reclaim(&mut self) {
         let stdout = std::io::stdout();
         if self.reclaim_to(&mut stdout.lock()).is_err() {
@@ -176,6 +178,7 @@ impl Notifier {
         }
     }
 
+    #[cfg(any(unix, test))]
     pub(crate) fn reclaim_to(&mut self, output: &mut impl Write) -> std::io::Result<()> {
         self.lent = false;
         for line in std::mem::take(&mut self.held) {

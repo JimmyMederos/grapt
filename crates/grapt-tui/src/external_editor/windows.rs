@@ -17,6 +17,7 @@ impl Slot {
         _draft: String,
         _input: &crate::startup_input::Input,
         _wake: &std::sync::mpsc::SyncSender<()>,
+        _notifier: &mut crate::notify::Notifier,
     ) -> Result<(), EditorError> {
         Err(EditorError::Unsupported)
     }
@@ -29,7 +30,10 @@ impl Slot {
 }
 
 impl Finished {
-    pub(crate) fn resume_input(self) -> Result<String, EditorError> {
+    pub(crate) fn resume_input(
+        self,
+        _notifier: &mut crate::notify::Notifier,
+    ) -> Result<String, EditorError> {
         match self {}
     }
 }

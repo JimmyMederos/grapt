@@ -355,19 +355,19 @@ impl TerminalLoop<'_> {
             // The last frame lands before the terminal is released.
             let started = io::Write::flush(self.terminal.backend_mut())
                 .map_err(crate::external_editor::EditorError::Release)
-                .and_then(|()| self.editor.start(draft, &self.input, &self.wake));
+                .and_then(|()| {
+                    let (input, wake) = (&self.input, &self.wake);
+                    self.editor.start(draft, input, wake, &mut self.notifier)
+                });
             self.dirty = true;
-            match started {
-                Ok(()) => self.notifier.lend(),
-                // A launch can fail after it released the screen and entered
-                // it again blank, so every cell is painted again.
-                Err(error) => {
-                    self.ui.status = error.to_string();
-                    if let Err(error) = self.repaint_all() {
-                        self.lose_terminal(error);
-                    }
-                    return;
+            // A launch can fail after it released the screen and entered it
+            // again blank, so every cell is painted again.
+            if let Err(error) = started {
+                self.ui.status = error.to_string();
+                if let Err(error) = self.repaint_all() {
+                    self.lose_terminal(error);
                 }
+                return;
             }
         }
         let Some(finished) = self.editor.finished() else {
@@ -375,13 +375,11 @@ impl TerminalLoop<'_> {
         };
         // The editor drew over the screen: take the terminal and repaint all.
         let entered = crate::console::enter(&mut io::stdout()).and_then(|()| self.repaint_all());
-        let edited = finished.resume_input();
+        let edited = finished.resume_input(&mut self.notifier);
         if let Err(error) = entered {
             self.lose_terminal(error);
             return;
         }
-        let notifier = &mut self.notifier;
-        self.access.with_output(|| notifier.reclaim());
         match edited {
             Ok(text) => {
                 self.ui.input.composer.edit(|area| {

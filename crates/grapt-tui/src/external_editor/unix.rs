@@ -4,6 +4,7 @@ mod draft;
 mod job;
 
 use super::EditorError;
+use crate::notify::Notifier;
 use crate::startup_input::{Held, Input};
 use std::{
     fs::OpenOptions,
@@ -42,17 +43,29 @@ impl Slot {
     }
 
     /// Park input, release the terminal and start the editor on `draft`. On
-    /// a refusal the terminal is taken back here and input is resumed.
+    /// a refusal the terminal is taken back here and input is resumed. While
+    /// the editor owns the terminal, `notifier` writes nothing to it.
     pub(crate) fn start(
         &mut self,
         draft: String,
         input: &Input,
         wake: &mpsc::SyncSender<()>,
+        notifier: &mut Notifier,
+    ) -> Result<(), EditorError> {
+        let editor = editor_command().ok_or(EditorError::Unset)?;
+        self.start_with(Worker { editor, run: edit }, draft, (input, wake), notifier)
+    }
+
+    fn start_with(
+        &mut self,
+        worker: Worker,
+        draft: String,
+        (input, wake): (&Input, &mpsc::SyncSender<()>),
+        notifier: &mut Notifier,
     ) -> Result<(), EditorError> {
         if self.0.is_some() {
             return Ok(());
         }
-        let editor = editor_command().ok_or(EditorError::Unset)?;
         let held = input.hold()?;
         if let Err(error) = crate::console::release(&mut io::stdout()) {
             let _ = crate::console::enter(&mut io::stdout());
@@ -64,13 +77,14 @@ impl Slot {
         let spawned = std::thread::Builder::new()
             .name("tui-r-editor".into())
             .spawn(move || {
-                let _ = sender.send(edit(&editor, &draft, &stop));
+                let _ = sender.send((worker.run)(&worker.editor, &draft, &stop));
                 let _ = wake.try_send(());
             });
         if let Err(error) = spawned {
             let _ = crate::console::enter(&mut io::stdout());
             return Err(EditorError::Spawn(error));
         }
+        notifier.lend();
         self.0 = Some(Session {
             result,
             cancel,
@@ -110,10 +124,19 @@ impl Drop for Slot {
 }
 
 impl Finished {
-    pub(crate) fn resume_input(self) -> Result<String, EditorError> {
+    /// Call once the terminal is taken back: input resumes and the lines
+    /// `notifier` held while the editor ran are sent.
+    pub(crate) fn resume_input(self, notifier: &mut Notifier) -> Result<String, EditorError> {
         drop(self.held);
+        notifier.reclaim();
         self.result
     }
+}
+
+/// The editor command and the function that runs it on the draft.
+struct Worker {
+    editor: String,
+    run: fn(&str, &str, &AtomicBool) -> Result<String, EditorError>,
 }
 
 /// `$VISUAL` wins over `$EDITOR`; either may carry arguments, as in
@@ -147,5 +170,41 @@ fn edit(editor: &str, draft: &str, cancel: &AtomicBool) -> Result<String, Editor
         job::Ended::Exited(code) => Err(EditorError::ExitCode(code)),
         job::Ended::Signaled(signal) => Err(EditorError::Signaled(signal)),
         job::Ended::Cancelled => Err(EditorError::Cancelled),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::notify::{APPROVAL_WAITING, QUESTION_WAITING};
+
+    fn edited(_: &str, draft: &str, _: &AtomicBool) -> Result<String, EditorError> {
+        Ok(format!("{draft} edited"))
+    }
+
+    #[test]
+    fn alerts_stay_off_the_terminal_from_the_editor_start_until_it_is_taken_back(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let input = Input::parking();
+        let (wake, woke) = mpsc::sync_channel(1);
+        let mut notifier = Notifier::new(true);
+        let mut slot = Slot::default();
+        let worker = Worker {
+            editor: "fixture".into(),
+            run: edited,
+        };
+        slot.start_with(worker, "draft".into(), (&input, &wake), &mut notifier)?;
+        let mut output = Vec::new();
+        notifier.emit_to(APPROVAL_WAITING, &mut output)?;
+        assert!(output.is_empty(), "an alert reached the editor's terminal");
+        woke.recv_timeout(Duration::from_secs(10))?;
+        let finished = slot.finished().ok_or("the editor did not finish")?;
+        assert_eq!(finished.resume_input(&mut notifier)?, "draft edited");
+        notifier.emit_to(QUESTION_WAITING, &mut output)?;
+        assert!(
+            !output.is_empty(),
+            "alerts stayed held after the terminal came back"
+        );
+        Ok(())
     }
 }
