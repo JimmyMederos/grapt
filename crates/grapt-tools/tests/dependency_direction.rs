@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 
 const DOCUMENTS: &[&str] = &["flate2", "serde", "serde_json", "thiserror"];
 const CODEMODE: &[&str] = &["grapt-types", "rquickjs"];
+const LSP: &[&str] = &["url"];
 const WEB: &[&str] = &[
     "htmd",
     "markup5ever_rcdom",
@@ -43,7 +44,7 @@ fn admit(edge: &Value, types: &Path) -> bool {
                 && edge["uses_default_features"] == false
                 && edge["features"] == json!(["std"])
         }
-        name => CODEMODE.contains(&name) || WEB.contains(&name),
+        name => CODEMODE.contains(&name) || LSP.contains(&name) || WEB.contains(&name),
     }
 }
 
@@ -91,7 +92,7 @@ fn exact_production_edges_and_locked_runtime_family() -> Result<(), Box<dyn std:
             .map(|name| format!("dep:{name}"))
             .collect::<Vec<_>>()
     };
-    let expected = json!({"codemode":deps(CODEMODE), "web":deps(WEB)});
+    let expected = json!({"codemode":deps(CODEMODE), "lsp":deps(LSP), "web":deps(WEB)});
     assert_eq!(tools["features"], expected);
     let lock = fs::read_to_string(member.join("../../Cargo.lock"))?.parse::<toml::Table>()?;
     let locked = lock.get("package").and_then(toml::Value::as_array);

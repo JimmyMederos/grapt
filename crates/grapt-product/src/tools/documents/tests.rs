@@ -37,16 +37,34 @@ fn documents_are_first_class_tools_under_ordinary_file_authority() -> Result<(),
     let scratch = Scratch::new()?;
     std::fs::write(scratch.0.join("paper.pdf"), PDF).map_err(|error| error.to_string())?;
     std::fs::write(scratch.0.join("cells.ipynb"), NOTEBOOK).map_err(|error| error.to_string())?;
-    for (tool, raw, action) in [
-        (READ_PDF_TOOL, r#"{"path":"paper.pdf","pages":"1"}"#, "read"),
-        (READ_NOTEBOOK_TOOL, r#"{"path":"cells.ipynb"}"#, "read"),
+    for (tool, raw, action, class, write) in [
+        (
+            READ_PDF_TOOL,
+            r#"{"path":"paper.pdf","pages":"1"}"#,
+            "read",
+            EffectClass::FilesystemRead,
+            false,
+        ),
+        (
+            READ_NOTEBOOK_TOOL,
+            r#"{"path":"cells.ipynb"}"#,
+            "read",
+            EffectClass::FilesystemRead,
+            false,
+        ),
         (
             EDIT_NOTEBOOK_TOOL,
             r#"{"path":"cells.ipynb","operation":"delete","cell_index":0}"#,
             "fs.modify",
+            EffectClass::FilesystemWrite,
+            true,
         ),
     ] {
-        assert_eq!(prepared(&scratch.0, tool, raw)?.0.action, action, "{tool}");
+        let effect = prepared(&scratch.0, tool, raw)?.0;
+        assert_eq!(effect.action, action, "{tool}");
+        // A notebook edit grants the path for writing, the same authority `edit` derives.
+        let expected = filesystem_capability(class, &effect.resource, write);
+        assert_eq!(effect.capability, expected, "{tool}");
     }
     // A malformed request refuses before anyone is asked to approve it.
     assert!(prepared(

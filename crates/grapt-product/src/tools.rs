@@ -3,7 +3,6 @@
 mod approval_preview;
 pub(crate) mod ask;
 mod call_input;
-mod catalog;
 pub(crate) mod codemode_failure;
 mod decision_wait;
 mod failure_detail;
@@ -285,6 +284,7 @@ macro_rules! tool_arguments {
 }
 
 mod agents;
+mod catalog;
 mod codemode;
 mod description;
 mod diagnostics;

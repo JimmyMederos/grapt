@@ -1,5 +1,7 @@
 use grapt_provider::ToolDefinition;
 
+pub(super) mod documents;
+
 /// Names reserved by the built-in catalog against configured tool shadowing.
 pub(crate) const BUILTIN_TOOL_NAMES: &[&str] = &[
     super::READ_TOOL,
@@ -24,9 +26,9 @@ pub(crate) const BUILTIN_TOOL_NAMES: &[&str] = &[
     super::APPLY_PATCH_TOOL,
     super::web::FETCH_TOOL,
     super::image::TOOL,
-    super::documents::READ_PDF_TOOL,
-    super::documents::READ_NOTEBOOK_TOOL,
-    super::documents::EDIT_NOTEBOOK_TOOL,
+    documents::READ_PDF_TOOL,
+    documents::READ_NOTEBOOK_TOOL,
+    documents::EDIT_NOTEBOOK_TOOL,
     super::agent_interrupt::INTERRUPT_AGENT_TOOL,
     super::agent_spawn::SPAWN_AGENT_TOOL,
     super::agent_wait::WAIT_AGENT_TOOL,
@@ -77,15 +79,9 @@ pub(super) fn definitions() -> Vec<ToolDefinition> {
         super::coding::patch::apply_patch::definition(),
         tool_definition::<super::web::FetchArguments>(super::web::FETCH_DESCRIPTION),
         tool_definition::<super::image::Arguments>(super::image::DESCRIPTION),
-        tool_definition::<super::documents::ReadPdfArguments>(
-            super::documents::READ_PDF_DESCRIPTION,
-        ),
-        tool_definition::<super::documents::ReadNotebookArguments>(
-            super::documents::READ_NOTEBOOK_DESCRIPTION,
-        ),
-        tool_definition::<super::documents::EditNotebookArguments>(
-            super::documents::EDIT_NOTEBOOK_DESCRIPTION,
-        ),
+        tool_definition::<documents::ReadPdfArguments>(documents::READ_PDF_DESCRIPTION),
+        tool_definition::<documents::ReadNotebookArguments>(documents::READ_NOTEBOOK_DESCRIPTION),
+        tool_definition::<documents::EditNotebookArguments>(documents::EDIT_NOTEBOOK_DESCRIPTION),
         tool_definition::<super::agent_interrupt::InterruptAgentArguments>(
             super::agent_interrupt::INTERRUPT_AGENT_DESCRIPTION,
         ),

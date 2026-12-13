@@ -10,77 +10,14 @@ use grapt_tools::notebook::{CellKind, CellSelector, Notebook, NotebookError};
 use grapt_tools::pdf::{PageRange, PdfError, MAX_PDF_BYTES};
 use serde::Serialize;
 
-pub(crate) const READ_PDF_TOOL: &str = "read_pdf";
-pub(crate) const READ_NOTEBOOK_TOOL: &str = "read_notebook";
-pub(crate) const EDIT_NOTEBOOK_TOOL: &str = "edit_notebook";
-
-pub(super) const READ_PDF_DESCRIPTION: &str = "Extract text from workspace PDF pages with read permission. pages like \"1-3,5\" selects at most 32; image-only pages read empty. Encrypted PDFs refuse.";
-pub(super) const READ_NOTEBOOK_DESCRIPTION: &str = "Read a workspace Jupyter notebook's cells (index, id, type, source) with read permission; outputs are omitted. start pages from a cell index.";
-pub(super) const EDIT_NOTEBOOK_DESCRIPTION: &str = "Change one Jupyter notebook cell with edit permission: replace or delete a cell's source, clear a code cell's outputs (cell_id or cell_index), or insert a cell (cell_type, at cell_index; omit to append). Other cells and metadata are kept.";
+use super::catalog::documents::{
+    CellType, EditNotebookArguments, Operation, ReadNotebookArguments, ReadPdfArguments,
+};
+pub(super) use super::catalog::documents::{EDIT_NOTEBOOK_TOOL, READ_NOTEBOOK_TOOL, READ_PDF_TOOL};
+use super::target::Readable;
 
 /// A rendered page of cells or PDF text, sized under the capture bound.
 const RENDERED_BYTES: usize = 256 * 1024;
-
-tool_arguments! {
-    pub(super) struct ReadPdfArguments => READ_PDF_TOOL {
-        required path: NonEmptyString,
-        required pages: NonEmptyString,
-    }
-}
-
-tool_arguments! {
-    pub(super) struct ReadNotebookArguments => READ_NOTEBOOK_TOOL {
-        required path: NonEmptyString,
-        optional start: BoundedU64<0, 1_000_000>,
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum Operation {
-    Replace,
-    Insert,
-    Delete,
-    ClearOutputs,
-}
-
-impl ProviderFieldSchema for Operation {
-    fn provider_schema() -> serde_json::Value {
-        serde_json::json!({"type":"string", "enum":["replace","insert","delete","clear_outputs"]})
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub(super) enum CellType {
-    Code,
-    Markdown,
-    Raw,
-}
-
-impl ProviderFieldSchema for CellType {
-    fn provider_schema() -> serde_json::Value {
-        serde_json::json!({"type":"string", "enum":["code","markdown","raw"]})
-    }
-}
-
-tool_arguments! {
-    pub(super) struct EditNotebookArguments => EDIT_NOTEBOOK_TOOL {
-        required path: NonEmptyString,
-        required operation: Operation,
-        optional cell_index: BoundedU64<0, 1_000_000>,
-        optional cell_id: NonEmptyString,
-        optional cell_type: CellType,
-        optional source: String,
-    }
-}
-
-/// Which document a read names, fixed at authorization.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Readable {
-    Pdf(PathBuf),
-    Notebook(PathBuf),
-}
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum DocumentError {
@@ -145,7 +82,7 @@ pub(super) fn prepare(
         (EffectClass::FilesystemRead, "read")
     };
     Ok(PreparedEffect {
-        capability: filesystem_capability(class, &resource, false),
+        capability: filesystem_capability(class, &resource, write),
         target,
         action: action.to_owned(),
         resource,
