@@ -1,7 +1,7 @@
 //! Credentials served over HTTP by this machine's agents: the container
 //! credentials endpoint and the instance-metadata service. Both answer with
 //! live credentials, so each endpoint is pinned before a token is attached.
-use super::{read_text, send, Context, Credentials, Failure};
+use super::{probe, read_text, send, Context, Credentials, Failure};
 use std::path::Path;
 use zeroize::Zeroizing;
 
@@ -147,7 +147,7 @@ pub(super) async fn from_instance_metadata(context: &Context<'_>) -> Result<Cred
         .header("x-aws-ec2-metadata-token-ttl-seconds", "21600")
         .build()
         .map_err(|_| Failure::Unavailable)?;
-    let token = Zeroizing::new(send(client, request).await?);
+    let token = Zeroizing::new(probe(client, request).await?);
     let get = |path: String| {
         client
             .get(format!("{endpoint}{path}"))
@@ -195,8 +195,8 @@ fn json_credentials(text: &str) -> Result<Credentials, Failure> {
     let access_key_id = field("AccessKeyId").ok_or(Failure::Unavailable)?;
     let secret = field("SecretAccessKey").ok_or(Failure::Unavailable)?;
     let token = field("Token").ok_or(Failure::Unavailable)?;
-    field("Expiration")
+    let expires_at = field("Expiration")
         .and_then(crate::aws::time::parse_rfc3339)
         .ok_or(Failure::Unavailable)?;
-    Ok(Credentials::new(access_key_id, secret, Some(token)))
+    Ok(Credentials::new(access_key_id, secret, Some(token)).expiring(Some(expires_at)))
 }

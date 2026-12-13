@@ -1,9 +1,10 @@
 //! Shared AWS `config`/`credentials` files and the credential chain a profile names.
 //!
-//! Parsing follows the shared-file format: `#`/`;` comments, `[profile name]`
-//! sections in `config`, bare `[name]` sections in `credentials`, indented
-//! continuation lines, case-insensitive keys, and `credentials` values
-//! overriding `config` values for the same profile.
+//! Parsing follows the shared-file format: an optional UTF-8 byte order mark,
+//! `#`/`;` comment lines at any indentation, `[profile name]` sections in
+//! `config`, bare `[name]` sections in `credentials`, continuation lines
+//! indented deeper than the property they extend, case-insensitive keys, and
+//! `credentials` values overriding `config` values for the same profile.
 use std::collections::BTreeMap;
 
 type Properties = BTreeMap<String, String>;
@@ -133,8 +134,13 @@ impl Profiles {
         let mut name = selected;
         let mut visited: Vec<&str> = Vec::new();
         let mut roles = Vec::new();
+        // Past the selected profile, a `source_profile` that is absent or holds
+        // nothing usable is a broken chain, never a cue to try ambient sources.
+        let broken = |error, hops: usize| if hops > 0 { ChainError::Invalid } else { error };
         let base = loop {
-            let profile = self.profile(name).ok_or(ChainError::NotConfigured)?;
+            let profile = self
+                .profile(name)
+                .ok_or_else(|| broken(ChainError::NotConfigured, visited.len()))?;
             if visited.contains(&name) {
                 return Err(ChainError::Invalid);
             }
@@ -148,13 +154,9 @@ impl Profiles {
                 .then(|| profile.get("role_arn"))
                 .flatten();
             let Some(arn) = role else {
-                break self.base(profile).map_err(|error| {
-                    if visited.len() == 1 {
-                        error
-                    } else {
-                        ChainError::Invalid
-                    }
-                })?;
+                break self
+                    .base(profile)
+                    .map_err(|error| broken(error, visited.len() - 1))?;
             };
             roles.push(Role {
                 arn: arn.clone(),
@@ -166,7 +168,11 @@ impl Profiles {
                 profile.get("credential_source"),
             ) {
                 (Some(source), None) if source != name => name = source,
-                (Some(_), None) | (None, Some(_)) => break self.base(profile)?,
+                (Some(_), None) | (None, Some(_)) => {
+                    break self
+                        .base(profile)
+                        .map_err(|error| broken(error, visited.len() - 1))?
+                }
                 (Some(_), Some(_)) | (None, None) => return Err(ChainError::Invalid),
             }
         };
@@ -292,12 +298,19 @@ const COMMENT: [char; 2] = ['#', ';'];
 fn parse_sections(text: &str) -> Result<Vec<(String, Properties)>, ChainError> {
     let mut sections: Vec<(String, Properties)> = Vec::new();
     let mut current: Option<usize> = None;
-    let mut property: Option<String> = None;
+    // The property continuation lines extend, and the indentation of its line.
+    let mut property: Option<(String, usize)> = None;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     for line in text.lines() {
-        if line.trim_matches(WHITESPACE).is_empty() || line.starts_with(COMMENT) {
+        let trimmed = line.trim_matches(WHITESPACE);
+        if trimmed.is_empty() || trimmed.starts_with(COMMENT) {
             continue;
         }
-        if line.starts_with('[') {
+        let indent = line.len() - line.trim_start_matches(WHITESPACE).len();
+        let continues = property
+            .as_ref()
+            .is_some_and(|(_, opened)| indent > *opened);
+        if !continues && trimmed.starts_with('[') {
             let name = strip_comment(line, false)
                 .strip_prefix('[')
                 .and_then(|rest| rest.strip_suffix(']'))
@@ -317,13 +330,13 @@ fn parse_sections(text: &str) -> Result<Vec<(String, Properties)>, ChainError> {
             .and_then(|index| sections.get_mut(index))
             .map(|(_, properties)| properties)
             .ok_or(ChainError::Invalid)?;
-        if line.starts_with(WHITESPACE) {
+        if continues {
             let value = property
                 .as_ref()
-                .and_then(|name| properties.get_mut(name))
+                .and_then(|(name, _)| properties.get_mut(name))
                 .ok_or(ChainError::Invalid)?;
             value.push('\n');
-            value.push_str(line.trim_matches(WHITESPACE));
+            value.push_str(trimmed);
             continue;
         }
         let (key, value) = strip_comment(line, true)
@@ -334,7 +347,7 @@ fn parse_sections(text: &str) -> Result<Vec<(String, Properties)>, ChainError> {
             return Err(ChainError::Invalid);
         }
         properties.insert(key.clone(), value.trim_matches(WHITESPACE).to_owned());
-        property = Some(key);
+        property = Some((key, indent));
     }
     Ok(sections)
 }

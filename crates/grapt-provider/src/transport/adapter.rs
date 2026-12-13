@@ -794,7 +794,7 @@ impl StagedAttempt {
                 Err(error) => {
                     clients.invalidate();
                     return ProviderOpen::Failed(Box::new(failure(
-                        ProviderFailureClass::Authentication,
+                        error.failure_class(),
                         error.to_string(),
                     )));
                 }

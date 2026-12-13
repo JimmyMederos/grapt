@@ -130,3 +130,43 @@ fn sso_sessions_supply_region_and_start_url() {
         ("000000000000", "Reader")
     );
 }
+
+/// A role whose `source_profile` is absent or holds no credentials is a
+/// broken chain: it must never fall through to ambient credentials.
+#[test]
+fn a_broken_source_profile_is_a_fault_not_absence() {
+    let role = "[profile p]\nrole_arn = arn:aws:iam::000000000000:role/r\n";
+    let cases = [
+        format!("{role}source_profile = missing\n"),
+        format!("{role}source_profile = empty\n[profile empty]\nregion = us-east-1\n"),
+        format!(
+            "{role}source_profile = q\n[profile q]\nrole_arn = arn:aws:iam::000000000000:role/q\nsource_profile = q\n"
+        ),
+    ];
+    for config in &cases {
+        assert_eq!(chain(config, "", "p"), Err(ChainError::Invalid), "{config}");
+    }
+}
+
+/// A byte order mark, comment lines at any indentation, and keys indented
+/// alike all parse; a comment never joins the value above it.
+#[test]
+fn indented_comments_keys_and_a_byte_order_mark_never_corrupt_values() {
+    let credentials = "\u{feff}[s]\naws_access_key_id = K\naws_secret_access_key = K-secret\n  # rotated monthly\n\t; owner: ops\n";
+    assert_eq!(chain("", credentials, "s").map(|c| c.base), Ok(key("K")));
+    let indented = "[s]\n  aws_access_key_id = I\n  aws_secret_access_key = I-secret\n";
+    assert_eq!(chain("", indented, "s").map(|c| c.base), Ok(key("I")));
+    let header = "  [s]\naws_access_key_id = H\naws_secret_access_key = H-secret\n";
+    assert_eq!(chain("", header, "s").map(|c| c.base), Ok(key("H")));
+    // Deeper indentation still continues the property it follows.
+    let nested = "[profile s]\ns3 =\n  max_concurrent_requests = 4\naws_access_key_id = N\naws_secret_access_key = N-secret\n";
+    let profiles = Profiles::parse(nested, "").map_err(|error| format!("{error:?}"));
+    let s3 = profiles
+        .as_ref()
+        .ok()
+        .and_then(|profiles| profiles.profile("s"))
+        .and_then(|profile| profile.get("s3"))
+        .cloned();
+    assert_eq!(s3.as_deref(), Some("\nmax_concurrent_requests = 4"));
+    assert_eq!(chain(nested, "", "s").map(|c| c.base), Ok(key("N")));
+}
