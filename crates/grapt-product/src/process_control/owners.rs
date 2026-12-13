@@ -12,6 +12,9 @@ use tokio::task::JoinHandle;
 
 pub(crate) const GLOBAL_RESOURCES: usize = 64;
 pub(crate) const SESSION_RESOURCES: usize = 8;
+/// Background helpers (async hooks) share their own budget, so a Session's
+/// slow hooks can never take the slots its foreground commands need.
+pub(crate) const BACKGROUND_RESOURCES: usize = 16;
 
 // Reap/census (4s), sandbox settlement (4s), output drain (2s), scheduling slack.
 const SHELL_STOP_BOUND: Duration = Duration::from_secs(12);
@@ -24,12 +27,59 @@ struct HelperOwnerId(u64);
 enum OwnerId {
     Tool(ToolCallId),
     Helper(HelperOwnerId),
+    Background(HelperOwnerId),
+}
+
+impl OwnerId {
+    fn is_background(&self) -> bool {
+        match self {
+            Self::Background(_) => true,
+            Self::Tool(_) | Self::Helper(_) => false,
+        }
+    }
+}
+
+/// Which budget an owner draws from.
+enum Slot {
+    Foreground(Option<ToolCallId>),
+    Background,
 }
 
 #[derive(Default)]
 struct Registered {
     entries: BTreeMap<Key, Arc<Owner>>,
     next_helper: u64,
+}
+
+impl Registered {
+    /// Whether `slot`'s budget is spent: foreground owners count per Session
+    /// and globally; background owners count only against each other.
+    fn full(&self, session: &SessionId, slot: &Slot) -> bool {
+        let keys = self.entries.keys();
+        match slot {
+            Slot::Background => {
+                keys.filter(|(_, owner)| owner.is_background()).count() >= BACKGROUND_RESOURCES
+            }
+            Slot::Foreground(_) => {
+                let foreground: Vec<_> = keys.filter(|(_, owner)| !owner.is_background()).collect();
+                foreground.len() >= GLOBAL_RESOURCES
+                    || foreground
+                        .iter()
+                        .filter(|(owner_session, _)| owner_session == session)
+                        .count()
+                        >= SESSION_RESOURCES
+            }
+        }
+    }
+
+    fn next_helper<E>(&mut self) -> Result<HelperOwnerId, ShellRunError<E>> {
+        let next = self
+            .next_helper
+            .checked_add(1)
+            .ok_or(ShellRunError::HelperIdentityExhausted)?;
+        self.next_helper = next;
+        Ok(HelperOwnerId(next))
+    }
 }
 
 #[derive(Default)]
@@ -224,7 +274,7 @@ impl ShellOwners {
         self.run(session, None, None, None, work).await
     }
 
-    pub(crate) async fn run_helper_cancellable<T, E, F, Fut>(
+    pub(crate) async fn run_background<T, E, F, Fut>(
         &self,
         session: SessionId,
         cancellation: ToolCancellation,
@@ -236,7 +286,7 @@ impl ShellOwners {
         E: std::error::Error + Send + 'static,
         Fut: std::future::Future<Output = Result<T, E>> + Send + 'static,
     {
-        self.run(session, None, None, Some(cancellation), work)
+        self.run_in(session, Slot::Background, None, Some(cancellation), work)
             .await
     }
 
@@ -244,6 +294,30 @@ impl ShellOwners {
         &self,
         session: SessionId,
         call: Option<ToolCallId>,
+        observed_ms: Option<u64>,
+        cancellation: Option<ToolCancellation>,
+        work: F,
+    ) -> Result<T, ShellRunError<E>>
+    where
+        T: Send + 'static,
+        F: FnOnce(ShellControl) -> Fut + Send + 'static,
+        E: std::error::Error + Send + 'static,
+        Fut: std::future::Future<Output = Result<T, E>> + Send + 'static,
+    {
+        self.run_in(
+            session,
+            Slot::Foreground(call),
+            observed_ms,
+            cancellation,
+            work,
+        )
+        .await
+    }
+
+    async fn run_in<T, E, F, Fut>(
+        &self,
+        session: SessionId,
+        slot: Slot,
         observed_ms: Option<u64>,
         mut cancellation: Option<ToolCancellation>,
         work: F,
@@ -271,26 +345,13 @@ impl ShellOwners {
         {
             let mut registered = lock(&self.registered);
             registered.entries.retain(|_, owner| !owner.evictable());
-            if registered.entries.len() >= GLOBAL_RESOURCES
-                || registered
-                    .entries
-                    .keys()
-                    .filter(|(owner_session, _)| owner_session == &session)
-                    .count()
-                    >= SESSION_RESOURCES
-            {
+            if registered.full(&session, &slot) {
                 return Err(ShellRunError::ResourceLimit);
             }
-            let identity = match call {
-                Some(call) => OwnerId::Tool(call),
-                None => {
-                    let next = registered
-                        .next_helper
-                        .checked_add(1)
-                        .ok_or(ShellRunError::HelperIdentityExhausted)?;
-                    registered.next_helper = next;
-                    OwnerId::Helper(HelperOwnerId(next))
-                }
+            let identity = match slot {
+                Slot::Foreground(Some(call)) => OwnerId::Tool(call),
+                Slot::Foreground(None) => OwnerId::Helper(registered.next_helper()?),
+                Slot::Background => OwnerId::Background(registered.next_helper()?),
             };
             let key = (session, identity);
             if registered.entries.contains_key(&key) {

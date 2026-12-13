@@ -267,7 +267,17 @@ impl LiveExecutor {
         session: &SessionId,
         expected: Option<&ExecutionId>,
     ) -> Result<Option<ExecutionId>, ActiveExecutionError> {
-        self.active.cancel_target(session, expected)
+        let target = self.active.cancel_target(session, expected)?;
+        self.cancel_async_hooks(session);
+        Ok(target)
+    }
+
+    /// An interrupted turn's background hooks stop with it.
+    fn cancel_async_hooks(&self, session: &SessionId) {
+        self.location
+            .session_ends
+            .async_hooks()
+            .cancel_session(session);
     }
 
     pub async fn interrupt(
@@ -275,6 +285,7 @@ impl LiveExecutor {
         session: &SessionId,
         execution: Option<&ExecutionId>,
     ) -> Result<grapt_runtime::InterruptOutcome, ExecutionRefusal> {
+        self.cancel_async_hooks(session);
         if let Some(execution) = execution {
             self.active
                 .cancel_execution(session, execution)

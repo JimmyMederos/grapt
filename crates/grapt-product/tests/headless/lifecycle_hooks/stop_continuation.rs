@@ -509,3 +509,78 @@ fn async_post_tool_use_hook_runs_non_blocking_and_records_durable_notice(
     child.stop_after_witness(&root);
     Ok(())
 }
+
+/// Interrupting a Session stops the async hook its last turn left running:
+/// released afterwards, the hook never finishes, and the transcript says why.
+#[test]
+fn interrupting_a_session_stops_its_running_async_hook() -> Result<(), Box<dyn std::error::Error>> {
+    let _journey = process_journey_custody();
+    let root = root("lifecycle-async-interrupt");
+    let _cleanup = terminal_coordination::RootCleanup(root.clone());
+    prepare(&root, 240_000);
+    let (gate, marker) = configure_async_post_tool(&root)?;
+    let workspace = super::root("lifecycle-async-interrupt-ws");
+    process_fixture::cleanup(&workspace);
+    let _ws_cleanup = terminal_coordination::RootCleanup(workspace.clone());
+    fs::create_dir_all(&workspace)?;
+    fs::write(workspace.join("source.txt"), "original")?;
+    let provider = ProviderFixture::start(vec![
+        Script::ToolInput {
+            call: "call_async_interrupt",
+            tool: "edit",
+            arguments: value!({"path": "source.txt", "old_text": "original", "new_text": "changed"}),
+        },
+        Script::SuccessText("turn finished before async hook"),
+    ]);
+    let mut child = spawn(&root, provider.address);
+    let address = await_ready(&root, &mut child);
+    let session = json(
+        address,
+        "POST",
+        "/api/session",
+        &value!({"location": {"directory": workspace}}).to_string(),
+    )["data"]["id"]
+        .as_str()
+        .ok_or("session missing")?
+        .to_owned();
+    json(
+        address,
+        "POST",
+        &format!("/api/session/{session}/prompt"),
+        r#"{"id":"msg_async_interrupt","text":"edit source.txt","delivery":"queue","resume":true}"#,
+    );
+    permission_residuals::wait_session_idle(address, &session);
+    assert!(
+        !marker.exists(),
+        "the async hook finished before the interrupt"
+    );
+
+    let stop = format!("/api/session/{session}/interrupt");
+    assert_eq!(request(address, "POST", &stop, "{}").0, 204);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+    loop {
+        let transcript = json(
+            address,
+            "GET",
+            &format!("/api/session/{session}/message"),
+            "",
+        )
+        .to_string();
+        if transcript.contains("cancelled by an interrupt or Session deletion") {
+            break;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(format!("the interrupt left the async hook running: {transcript}").into());
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    // Released now, a hook still running would write its marker at once.
+    fs::write(&gate, "go")?;
+    thread::sleep(Duration::from_secs(1));
+    assert!(
+        !marker.exists(),
+        "the interrupted async hook ran to completion"
+    );
+    child.stop_after_witness(&root);
+    Ok(())
+}

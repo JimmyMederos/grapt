@@ -11,6 +11,8 @@ use tokio::time::Instant;
 
 const CLEANUP_BOUND: Duration = Duration::from_secs(4);
 const REAP_BOUND: Duration = Duration::from_secs(2);
+/// The longest a cancelled helper's cleanup runs: tree census, then reap.
+pub(crate) const STOP_BOUND: Duration = CLEANUP_BOUND.saturating_add(REAP_BOUND);
 
 pub(crate) struct Control<'a> {
     pub owner: Option<&'a ShellControl>,
