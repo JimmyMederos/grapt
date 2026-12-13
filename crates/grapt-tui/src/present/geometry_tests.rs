@@ -52,7 +52,7 @@ impl Backend for Counted {
 
 fn scene() -> Ui {
     let mut ui = Ui::new(false);
-    ui.composer.insert_str("draft 中👩🏽‍💻\nsecond line");
+    ui.input.composer.insert_str("draft 中👩🏽‍💻\nsecond line");
     ui.transcript.update(
         true,
         0,

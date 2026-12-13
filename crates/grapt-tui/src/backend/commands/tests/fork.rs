@@ -161,21 +161,22 @@ fn an_entered_fork_reaches_a_ui_waiting_on_another_session_named() -> TestResult
     let child = client.selected().ok_or("child")?;
     let id = grapt_client::wire::Spelled::spelled(child);
     let mut ui = crate::ui::Ui::new(false);
-    ui.composer.insert_str("/fork");
-    ui.pending = Some("/fork".into());
+    ui.input.composer.insert_str("/fork");
+    ui.input.pending = Some("/fork".into());
     let settled = crate::backend::Settled {
         id: crate::backend::CommandId::TEST,
         outcome: crate::backend::Outcome::Command(Box::new(forked)),
     };
     crate::deliver(&mut ui, vec![settled], false);
-    assert_eq!(ui.composer.lines(), &[""]);
+    assert_eq!(ui.input.composer.lines(), &[""]);
     assert!(ui.publish_command_result(None));
     assert!(
-        ui.command_notice
+        ui.notices
+            .command_notice
             .as_deref()
             .is_some_and(|notice| notice.contains(id)),
         "{:?}",
-        ui.command_notice
+        ui.notices.command_notice
     );
     Ok(())
 }

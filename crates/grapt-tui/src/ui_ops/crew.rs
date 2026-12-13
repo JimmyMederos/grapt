@@ -54,7 +54,7 @@ pub fn perform(act: Act, ui: &mut Ui, backend: &Backend) -> Option<String> {
                     None
                 }
                 Key::Seat(id) => {
-                    let seat = crate::subagents::seats::shown(&ui.stateengine)
+                    let seat = crate::subagents::seats::shown(&ui.workspace.stateengine)
                         .into_iter()
                         .find(|seat| seat.id == id)?;
                     ui.modal = None;
@@ -69,6 +69,7 @@ pub fn perform(act: Act, ui: &mut Ui, backend: &Backend) -> Option<String> {
             choice,
         } => {
             let Some(ask) = ui
+                .permissions
                 .asks
                 .iter()
                 .find(|ask| ask.live && ask.session_id == session && ask.request_id == request)
@@ -92,7 +93,7 @@ pub fn perform(act: Act, ui: &mut Ui, backend: &Backend) -> Option<String> {
             let sent = match key {
                 Key::Local(id) => send(backend, Command::InterruptSession(id)),
                 Key::Seat(id) => {
-                    let Some(project) = ui.stateengine.active_project.as_ref() else {
+                    let Some(project) = ui.workspace.stateengine.active_project.as_ref() else {
                         return Some("No StateEngine project is active; nothing was sent.".into());
                     };
                     send(

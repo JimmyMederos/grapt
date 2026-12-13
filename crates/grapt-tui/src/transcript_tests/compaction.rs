@@ -27,22 +27,25 @@ fn compaction_disclosure_uses_diff_controls_and_retains_identity_across_replay()
     for light in [false, true] {
         let (backend, ..) = backend();
         let mut ui = Ui::new(light);
-        ui.composer.insert_str("keep compaction draft");
+        ui.input.composer.insert_str("keep compaction draft");
         let source = rows("completed", "msg_compaction_one")?;
         assert!(source[0].text.contains("msg_kept") && source[0].text.contains("tokensBefore"));
         ui.transcript.update(true, 0, source.clone());
         assert!(!ui.transcript.cell_expanded(0));
         let mut terminal = Terminal::new(TestBackend::new(110, 30))?;
         terminal.draw(|f| ui.draw(f))?;
-        let hit = ui
-            .transcript
-            .painted_rows()
-            .enumerate()
-            .find_map(|(y, row)| {
-                (row.row == 0 && ui.transcript.cell_slice(row.cell).compaction.is_some())
-                    .then_some((ui.transcript_area.x, ui.transcript_area.y + y as u16))
-            })
-            .ok_or("compaction disclosure target missing")?;
+        let hit =
+            ui.transcript
+                .painted_rows()
+                .enumerate()
+                .find_map(|(y, row)| {
+                    (row.row == 0 && ui.transcript.cell_slice(row.cell).compaction.is_some())
+                        .then_some((
+                            ui.layout.transcript_area.x,
+                            ui.layout.transcript_area.y + y as u16,
+                        ))
+                })
+                .ok_or("compaction disclosure target missing")?;
         keys::handle_key(
             KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT),
             &mut ui,

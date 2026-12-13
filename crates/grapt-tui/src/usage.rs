@@ -16,6 +16,7 @@ use ratatui::{
 };
 
 pub(crate) mod report;
+mod status;
 mod tabs;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -370,14 +371,20 @@ pub struct Context<'a> {
 }
 
 impl<'a> Context<'a> {
-    pub fn of(ui: &'a crate::ui::Ui) -> Self {
-        let mut values = ui.preferences.values;
-        values.light = ui.palette.light;
+    /// What the hub shows, from the parts it reads, so it is built while
+    /// the hub itself is borrowed to draw.
+    pub fn of(
+        session: &'a crate::ui::Session,
+        workspace: &'a crate::ui::Workspace,
+        permissions: &'a crate::ui::Permissions,
+        usage: &'a report::Usage,
+        transcript: &'a crate::transcript::view::Transcript,
+        values: crate::settings::Values,
+    ) -> Self {
         Self {
-            snapshot: &ui.usage,
-            policy: ui.policy.as_deref(),
-            replies: ui
-                .transcript
+            snapshot: &usage.snapshot,
+            policy: permissions.policy.as_deref(),
+            replies: transcript
                 .replies()
                 .into_iter()
                 .map(|(after_compaction, footer)| report::Reply {
@@ -385,10 +392,10 @@ impl<'a> Context<'a> {
                     footer,
                 })
                 .collect(),
-            status: tabs::status_rows(ui),
+            status: status::rows(session, workspace, permissions),
             values,
-            history: ui.usage_history.as_ref(),
-            reading: &ui.usage_read,
+            history: usage.history.as_ref(),
+            reading: &usage.reading,
         }
     }
 }
@@ -398,39 +405,19 @@ impl<'a> Context<'a> {
 /// when what the hub shows changed.
 pub(crate) fn request_history(ui: &mut crate::ui::Ui, backend: &crate::backend::Backend) -> bool {
     let open = matches!(ui.modal, Some(crate::ui::ActiveModal::Usage(_)));
-    match (&ui.usage_read, open) {
-        (report::Reading::Idle, true) => {
-            ui.usage_read = match crate::backend::send(backend, crate::backend::Command::UsageDays)
-            {
-                Ok(()) => report::Reading::Pending,
-                Err(error) => report::Reading::Failed(error.to_string()),
-            };
-            true
-        }
-        (report::Reading::Read | report::Reading::Failed(_), false) => {
-            ui.usage_read = report::Reading::Idle;
-            false
-        }
-        _ => false,
-    }
+    ui.usage.update(|usage| {
+        usage.follow_hub(open, || {
+            crate::backend::send(backend, crate::backend::Command::UsageDays)
+        })
+    })
 }
 
-/// A usage read settled: its days replace the last ones, and a failure
-/// leaves no stale days behind to pass for current ones.
+/// A usage read settled.
 pub(crate) fn read_settled(
     ui: &mut crate::ui::Ui,
     read: Result<report::UsageHistory, report::UsageReadError>,
 ) {
-    match read {
-        Ok(history) => {
-            ui.usage_history = Some(history);
-            ui.usage_read = report::Reading::Read;
-        }
-        Err(reason) => {
-            ui.usage_history = None;
-            ui.usage_read = report::Reading::Failed(reason.to_string());
-        }
-    }
+    ui.usage.edit().settle(read);
 }
 
 #[cfg(test)]

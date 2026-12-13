@@ -621,9 +621,11 @@ mod tests {
         ui.launch.update(crate::launch::Readiness::Manual);
         ui.session_update(client.selected().cloned(), false);
         ui.model_update(model.clone(), None, None);
-        ui.composer.insert_str("unsent draft");
-        ui.composer.move_cursor(ratatui_textarea::CursorMove::Back);
-        let cursor = ui.composer.cursor();
+        ui.input.composer.insert_str("unsent draft");
+        ui.input
+            .composer
+            .move_cursor(ratatui_textarea::CursorMove::Back);
+        let cursor = ui.input.composer.cursor();
         ui.modal = Some(ActiveModal::Agents(Picker::new(client.agents().to_vec())));
 
         let mut terminal = Terminal::new(TestBackend::new(100, 30))?;
@@ -641,7 +643,7 @@ mod tests {
             Err(mpsc::TryRecvError::Empty)
         ));
         assert_eq!(keys::draft(&ui), "unsent draft");
-        assert_eq!(ui.composer.cursor(), cursor);
+        assert_eq!(ui.input.composer.cursor(), cursor);
 
         assert!(!keys::handle_key(
             KeyEvent::new(KeyCode::F(7), KeyModifiers::NONE),
@@ -666,11 +668,11 @@ mod tests {
         assert_eq!(client.selected(), Some(&session));
         assert_eq!(client.agent(), agent.as_ref());
         assert_eq!(client.model(), model.as_ref());
-        assert_eq!(ui.model, model);
+        assert_eq!(ui.session.model, model);
         assert!(!ui.session_update(client.selected().cloned(), false));
-        assert!(ui.pending.is_none());
+        assert!(ui.input.pending.is_none());
         assert_eq!(keys::draft(&ui), "unsent draft");
-        assert_eq!(ui.composer.cursor(), cursor);
+        assert_eq!(ui.input.composer.cursor(), cursor);
         Ok(())
     }
 
@@ -724,7 +726,7 @@ mod tests {
             wake,
         };
         let mut ui = Ui::new(false);
-        ui.composer.insert_str("unsent draft");
+        ui.input.composer.insert_str("unsent draft");
         let agent = grapt_client::wire::AgentRow {
             id: grapt_client::wire::agent_id("agt_explicit")?,
             name: "Explicit agent".into(),
@@ -764,7 +766,7 @@ mod tests {
             wake,
         };
         let mut ui = Ui::new(false);
-        ui.composer.insert_str("/quit");
+        ui.input.composer.insert_str("/quit");
         assert!(keys::handle_key(
             KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
             &mut ui,

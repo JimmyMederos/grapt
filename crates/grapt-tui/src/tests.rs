@@ -240,8 +240,8 @@ fn composer_cursor_and_wrap_measure_joined_emoji_as_a_cluster() {
 fn fifty_thousand_messages_leave_the_composer_visible_at_both_geometries() -> Result<(), String> {
     for (width, height, light) in [(120, 40, false), (80, 24, true)] {
         let mut ui = Ui::new(light);
-        ui.prompt_ready = true;
-        ui.composer.insert_str("xy 中👩🏽‍💻");
+        ui.session.edit().prompt_ready = true;
+        ui.input.composer.insert_str("xy 中👩🏽‍💻");
         ui.transcript.update(
             true,
             0,

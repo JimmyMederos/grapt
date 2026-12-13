@@ -116,7 +116,7 @@ fn short_dir(directory: &str, max_width: usize) -> String {
 }
 
 fn model_line(ui: &Ui, p: Palette, max_width: usize) -> Vec<Span<'static>> {
-    if let Some(model) = &ui.model {
+    if let Some(model) = &ui.session.model {
         let id = literal(grapt_client::wire::Spelled::spelled(&model.id)).replace('\n', " ");
         let effort = model
             .variant
@@ -175,8 +175,9 @@ pub fn lines(ui: &Ui, area: Rect, p: Palette) -> Vec<Line<'static>> {
     lines.push(Line::default());
 
     let version = concat!(" v", env!("CARGO_PKG_VERSION"));
-    let dir = ui.directory.as_deref().unwrap_or("");
+    let dir = ui.workspace.directory.as_deref().unwrap_or("");
     let branch = ui
+        .workspace
         .git_branch
         .as_deref()
         .map(|b| literal(b).replace('\n', " "))
@@ -227,7 +228,7 @@ pub fn lines(ui: &Ui, area: Rect, p: Palette) -> Vec<Line<'static>> {
             ),
             Span::styled(version, p.normal().fg(p.muted)),
         ];
-        if let Some(model) = &ui.model {
+        if let Some(model) = &ui.session.model {
             let id = literal(model.id.spelled()).replace('\n', " ");
             let used = 5 + version.len() + 3;
             let rem = usize::from(area.width).saturating_sub(used);
@@ -334,7 +335,7 @@ mod tests {
     ) -> Result<(), Box<dyn std::error::Error>> {
         let mut ui = Ui::new(false);
         ui.status = "Connected; choose agent and model".into();
-        ui.directory = Some("/work/grapt".into());
+        ui.workspace.edit().directory = Some("/work/grapt".into());
         let (screen, buffer) = render_screen(&mut ui, 80, 24)?;
         assert!(
             screen.contains("grapt v"),
@@ -364,7 +365,7 @@ mod tests {
             screen.contains("? shortcuts"),
             "missing minimal footer:\n{screen}"
         );
-        ui.git_branch = Some("main".into());
+        ui.workspace.edit().git_branch = Some("main".into());
         let (with_branch, _) = render_screen(&mut ui, 80, 24)?;
         assert!(
             with_branch.contains("/work/grapt on main"),
@@ -402,9 +403,9 @@ mod tests {
     ) -> Result<(), Box<dyn std::error::Error>> {
         let mut ui = Ui::new(false);
         ui.status = "Connected".into();
-        ui.directory = Some("/work/grapt".into());
-        ui.policy = Some("Preset: maintainer | effective: inspect".into());
-        ui.model = Some(ModelRow {
+        ui.workspace.edit().directory = Some("/work/grapt".into());
+        ui.permissions.edit().policy = Some("Preset: maintainer | effective: inspect".into());
+        ui.session.edit().model = Some(ModelRow {
             id: model_id("claude-opus-5-5")?,
             name: "Claude Opus 5.5".into(),
             provider_id: provider_id("anthropic")?,
@@ -435,7 +436,8 @@ mod tests {
             "must not show narrowed-away selected preset or fabricate 'auto':\n{opening}"
         );
         // Unread effective policy must omit the mode chip rather than claiming the selected preset.
-        ui.policy = Some("Preset: maintainer selected | effective policy not read back".into());
+        ui.permissions.edit().policy =
+            Some("Preset: maintainer selected | effective policy not read back".into());
         let (unread, _) = render_screen(&mut ui, 80, 24)?;
         assert!(
             !unread.contains("maintainer"),
@@ -488,9 +490,9 @@ mod tests {
     ) -> Result<(), Box<dyn std::error::Error>> {
         let mut ui = Ui::new(false);
         ui.status = "Connected".into();
-        ui.directory = Some("/code/stateengine".into());
-        ui.bypass_permissions = true;
-        ui.agents.push(crate::backend::Agent {
+        ui.workspace.edit().directory = Some("/code/stateengine".into());
+        ui.permissions.edit().bypass_permissions = true;
+        ui.session.edit().agents.push(crate::backend::Agent {
             row: grapt_client::SessionSummary {
                 id: grapt_client::wire::session_id("ses_test")?,
                 title: "Prime".into(),
@@ -528,7 +530,7 @@ mod tests {
             "bypass mode must show bypass label:\n{screen}"
         );
         // Composer top hairline rule turns red in bypass mode.
-        let rule_y = ui.composer_area.y;
+        let rule_y = ui.layout.composer_area.y;
         assert_eq!(
             buffer[(2, rule_y)].fg,
             ui.palette.bad,

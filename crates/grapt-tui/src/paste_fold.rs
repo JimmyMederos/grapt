@@ -224,39 +224,41 @@ mod tests {
     ) -> Result<(), Box<dyn std::error::Error>> {
         let big = twelve_lines();
         let mut ui = Ui::new(false);
-        ui.prompt_ready = true;
-        ui.composer.insert_str("why? ");
+        ui.session.edit().prompt_ready = true;
+        ui.input.composer.insert_str("why? ");
         assert!(crate::ui_ops::paste::insert_paste(&big, &mut ui));
-        let sent = ui.outgoing_draft()?;
+        let sent = ui.input.outgoing_draft()?;
         assert_eq!(sent, format!("why? {big}"));
 
         // P1-1 regression witness: submission_accepted clears the folded chip in the composer.
-        assert!(ui.submission_accepted(&sent));
+        assert!(ui.input.submission_accepted(&sent));
         assert_eq!(
             crate::ui::draft(&ui),
             "",
             "composer must be cleared after expanded folded paste is accepted"
         );
-        assert!(!ui.pastes.has_chips(&crate::ui::draft(&ui)));
+        assert!(!ui.input.pastes.has_chips(&crate::ui::draft(&ui)));
 
         // P1-2 regression witness: Tab follow-up expands the folded paste and clears composer.
         let ses = grapt_client::wire::session_id("ses_run")?;
         ui.session_update(Some(ses.clone()), true);
-        ui.followups.observe(Some(ses), None, true, Some(true));
-        ui.composer.insert_str("followup: ");
+        ui.input
+            .followups
+            .observe(Some(ses), None, true, Some(true));
+        ui.input.composer.insert_str("followup: ");
         assert!(crate::ui_ops::paste::insert_paste(&big, &mut ui));
         assert!(crate::ui_ops::followups::key(
             KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
             &mut ui,
         ));
-        let queued = ui.followups.latest().ok_or("queued followup")?;
+        let queued = ui.input.followups.latest().ok_or("queued followup")?;
         assert_eq!(queued.request.text, format!("followup: {big}"));
         assert_eq!(crate::ui::draft(&ui), "");
 
         // P1-2 regression witness: session switch preserves live paste entries for surviving draft.
         assert!(crate::ui_ops::paste::insert_paste(&big, &mut ui));
         ui.session_update(Some(grapt_client::wire::session_id("ses_other")?), false);
-        assert_eq!(ui.outgoing_draft()?, big);
+        assert_eq!(ui.input.outgoing_draft()?, big);
 
         // P2-3 regression witness: Ctrl+O in Paused startup runs StartupRead, not paste preview.
         let (backend, rx, _) = crate::test_support::backend();
@@ -271,9 +273,9 @@ mod tests {
 
         // Non-current submission acceptance clears the folded chip too.
         let mut ui_nc = Ui::new(false);
-        ui_nc.composer.insert_str("why? ");
+        ui_nc.input.composer.insert_str("why? ");
         assert!(crate::ui_ops::paste::insert_paste(&big, &mut ui_nc));
-        let sent_nc = ui_nc.outgoing_draft()?;
+        let sent_nc = ui_nc.input.outgoing_draft()?;
         assert!(crate::ui_ops::sending::submission(
             &mut ui_nc,
             (
@@ -289,9 +291,9 @@ mod tests {
 
         // settle_sent_command clears the folded chip too.
         let mut ui_cmd = Ui::new(false);
-        ui_cmd.composer.insert_str("cmd ");
+        ui_cmd.input.composer.insert_str("cmd ");
         assert!(crate::ui_ops::paste::insert_paste(&big, &mut ui_cmd));
-        let sent_cmd = ui_cmd.outgoing_draft()?;
+        let sent_cmd = ui_cmd.input.outgoing_draft()?;
         assert!(ui_cmd.settle_sent_command(&sent_cmd));
         assert_eq!(crate::ui::draft(&ui_cmd), "");
         Ok(())

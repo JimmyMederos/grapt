@@ -26,8 +26,8 @@ pub fn perform(ui: &mut Ui, backend: &Backend, action: Action) {
 /// - `Alt+Left` / `Alt+Right` switch between lead and helpers directly.
 /// - While viewing a helper: `Esc` returns to the lead agent.
 pub fn key(key: KeyEvent, ui: &mut Ui, backend: &Backend) -> bool {
-    let all = family(&ui.agents);
-    let seats = crate::subagents::seats::shown(&ui.stateengine);
+    let all = family(&ui.session.agents);
+    let seats = crate::subagents::seats::shown(&ui.workspace.stateengine);
     let alt = key.modifiers.contains(KeyModifiers::ALT);
 
     if alt && matches!(key.code, KeyCode::Left | KeyCode::Right) && all.len() > 1 {

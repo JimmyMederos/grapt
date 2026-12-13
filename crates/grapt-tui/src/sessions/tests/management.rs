@@ -27,13 +27,13 @@ fn saved_pins_quick_slots_and_delayed_server_search_preserve_the_composer(
     let pins = assert_pin_persistence(&profile, &rows)?;
     let (backend, commands, _) = backend();
     let mut ui = Ui::new(false);
-    ui.agents = rows.into_iter().take(3).collect();
-    for (index, row) in ui.agents.iter_mut().enumerate() {
+    ui.session.edit().agents = rows.into_iter().take(3).collect();
+    for (index, row) in ui.session.edit().agents.iter_mut().enumerate() {
         row.row.detail.updated_ms = Some((index as u64 + 1) * 86_400_000);
         row.row.detail.directory = Some(if index == 1 { "/a" } else { "/z" }.into());
     }
-    ui.composer.insert_str("unchanged draft");
-    ui.modal = Some(ActiveModal::Sessions(Picker::new(&ui.agents)));
+    ui.input.composer.insert_str("unchanged draft");
+    ui.modal = Some(ActiveModal::Sessions(Picker::new(&ui.session.agents)));
     let ctrl = |ch| KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL);
     handle_key(
         KeyEvent::new(KeyCode::Home, KeyModifiers::NONE),
@@ -41,8 +41,8 @@ fn saved_pins_quick_slots_and_delayed_server_search_preserve_the_composer(
         &backend,
     )?;
     assert_eq!(
-        open_picker(&ui).and_then(|p| p.selected(&ui.agents, &ui.session_pins)),
-        Some(&ui.agents[2].row.id)
+        open_picker(&ui).and_then(|p| p.selected(&ui.session.agents, &ui.session.session_pins)),
+        Some(&ui.session.agents[2].row.id)
     );
     handle_key(ctrl('g'), &mut ui, &backend)?;
     handle_key(
@@ -51,10 +51,10 @@ fn saved_pins_quick_slots_and_delayed_server_search_preserve_the_composer(
         &backend,
     )?;
     assert_eq!(
-        open_picker(&ui).and_then(|p| p.selected(&ui.agents, &ui.session_pins)),
-        Some(&ui.agents[1].row.id)
+        open_picker(&ui).and_then(|p| p.selected(&ui.session.agents, &ui.session.session_pins)),
+        Some(&ui.session.agents[1].row.id)
     );
-    ui.session_pins = pins;
+    ui.session.edit().session_pins = pins;
     assert_eq!(crate::draft(&ui), "unchanged draft");
     crate::keys::handle_at(ctrl('x'), &mut ui, &backend, std::time::Duration::ZERO)?;
     crate::keys::handle_at(
@@ -64,7 +64,7 @@ fn saved_pins_quick_slots_and_delayed_server_search_preserve_the_composer(
         std::time::Duration::from_millis(10),
     )?;
     assert!(
-        matches!(commands.try_recv()?, Command::Select(request) if request.id == ui.agents[1].row.id)
+        matches!(commands.try_recv()?, Command::Select(request) if request.id == ui.session.agents[1].row.id)
     );
     assert_delayed_session_search(&mut ui, &backend, &commands)?;
     std::fs::write(
@@ -125,13 +125,13 @@ fn assert_delayed_session_search(
     backend: &crate::backend::Backend,
     commands: &crate::Commands,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    ui.modal = Some(ActiveModal::Sessions(Picker::new(&ui.agents)));
+    ui.modal = Some(ActiveModal::Sessions(Picker::new(&ui.session.agents)));
     crate::keys::paste("Remote", ui);
     crate::ui_ops::sessions::poll_search(ui, backend, std::time::Duration::from_millis(149));
     assert!(commands.try_recv().is_err());
     crate::ui_ops::sessions::poll_search(ui, backend, std::time::Duration::from_millis(150));
     assert!(matches!(commands.try_recv()?, Command::SessionSearch(query) if query == "Remote"));
-    let mut remote = ui.agents[0].clone();
+    let mut remote = ui.session.agents[0].clone();
     remote.row.id = session_id("ses_remote_search")?;
     remote.row.title = "Remote match".into();
     crate::ui_ops::sessions::session_message(
@@ -143,7 +143,7 @@ fn assert_delayed_session_search(
         }),
     );
     assert!(open_picker(ui)
-        .and_then(|p| p.selected(&ui.agents, &ui.session_pins))
+        .and_then(|p| p.selected(&ui.session.agents, &ui.session.session_pins))
         .is_none());
     crate::ui_ops::sessions::session_message(
         ui,
@@ -171,12 +171,12 @@ fn kss_picker_management_requires_confirmation_and_keeps_the_draft_on_refusal(
     let profile = Profile::new()?;
     let (backend, commands, _) = backend();
     let mut ui = Ui::new(false);
-    ui.session_pins = Pins::load(&profile.0)?;
-    ui.agents = agents()?.into_iter().take(2).collect();
-    let id = ui.agents[0].row.id.clone();
-    ui.session_pins.toggle(id.clone())?;
-    ui.modal = Some(ActiveModal::Sessions(Picker::new(&ui.agents)));
-    ui.composer.insert_str("human draft");
+    ui.session.edit().session_pins = Pins::load(&profile.0)?;
+    ui.session.edit().agents = agents()?.into_iter().take(2).collect();
+    let id = ui.session.agents[0].row.id.clone();
+    ui.session.edit().session_pins.toggle(id.clone())?;
+    ui.modal = Some(ActiveModal::Sessions(Picker::new(&ui.session.agents)));
+    ui.input.composer.insert_str("human draft");
     let ctrl = |ch| KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL);
     let plain = |code| KeyEvent::new(code, KeyModifiers::NONE);
     handle_key(ctrl('d'), &mut ui, &backend)?;
@@ -199,7 +199,10 @@ fn kss_picker_management_requires_confirmation_and_keeps_the_draft_on_refusal(
             refresh_error: None,
         },
     );
-    assert!(ui.session_pins.contains(&id) && ui.agents.iter().any(|row| row.row.id == id));
+    assert!(
+        ui.session.session_pins.contains(&id)
+            && ui.session.agents.iter().any(|row| row.row.id == id)
+    );
     handle_key(plain(KeyCode::Esc), &mut ui, &backend)?;
     handle_key(ctrl('d'), &mut ui, &backend)?;
     handle_key(plain(KeyCode::Enter), &mut ui, &backend)?;
@@ -212,7 +215,7 @@ fn kss_picker_management_requires_confirmation_and_keeps_the_draft_on_refusal(
         commands.try_recv().is_err(),
         "pending confirmation cannot duplicate deletion"
     );
-    let second_id = ui.agents[1].row.id.clone();
+    let second_id = ui.session.agents[1].row.id.clone();
     crate::ui_ops::views::select_view(&mut ui, &backend, second_id)?;
     let Command::Select(_) = commands.try_recv()? else {
         return Err("newer view missing".into());
@@ -226,11 +229,14 @@ fn kss_picker_management_requires_confirmation_and_keeps_the_draft_on_refusal(
             refresh_error: None,
         },
     );
-    assert!(!ui.session_pins.contains(&id));
-    assert!(ui.agents.iter().all(|row| row.row.id != id));
-    let missing = ui.agents[0].clone();
-    ui.session_pins.toggle(missing.row.id.clone())?;
-    ui.modal = Some(ActiveModal::Sessions(Picker::new(&ui.agents)));
+    assert!(!ui.session.session_pins.contains(&id));
+    assert!(ui.session.agents.iter().all(|row| row.row.id != id));
+    let missing = ui.session.agents[0].clone();
+    ui.session
+        .edit()
+        .session_pins
+        .toggle(missing.row.id.clone())?;
+    ui.modal = Some(ActiveModal::Sessions(Picker::new(&ui.session.agents)));
     crate::keys::paste(&missing.row.title, &mut ui);
     crate::ui_ops::sessions::session_message(
         &mut ui,
@@ -246,9 +252,10 @@ fn kss_picker_management_requires_confirmation_and_keeps_the_draft_on_refusal(
             id: missing.row.id.clone(),
         },
     );
-    assert!(!ui.session_pins.contains(&missing.row.id));
-    assert!(open_picker(&ui)
-        .is_some_and(|picker| picker.selected(&ui.agents, &ui.session_pins).is_none()));
+    assert!(!ui.session.session_pins.contains(&missing.row.id));
+    assert!(open_picker(&ui).is_some_and(|picker| picker
+        .selected(&ui.session.agents, &ui.session.session_pins)
+        .is_none()));
     assert_eq!(crate::draft(&ui), "human draft");
     Ok(())
 }
@@ -259,12 +266,12 @@ fn kss_picker_management_requires_confirmation_and_keeps_the_draft_on_refusal(
 fn a_session_switch_drops_a_pending_checkpoint_hint() -> Result<(), Box<dyn std::error::Error>> {
     let (backend, commands, _) = backend();
     let mut ui = Ui::new(false);
-    ui.agents = agents()?.into_iter().take(2).collect();
-    ui.checkpoint_next = Some("Conversation rewound. Run /undo to review.");
-    let second = ui.agents[1].row.id.clone();
+    ui.session.edit().agents = agents()?.into_iter().take(2).collect();
+    ui.session.edit().checkpoint_next = Some("Conversation rewound. Run /undo to review.");
+    let second = ui.session.agents[1].row.id.clone();
     crate::ui_ops::views::select_view(&mut ui, &backend, second)?;
     assert!(matches!(commands.try_recv()?, Command::Select(_)));
-    assert!(ui.checkpoint_next.is_none());
+    assert!(ui.session.checkpoint_next.is_none());
     Ok(())
 }
 
@@ -295,19 +302,20 @@ fn rewound(effect: crate::backend::commands::Effect) -> crate::backend::commands
 #[test]
 fn a_checkpoint_hint_leads_the_notice_of_the_rewind_it_follows() {
     let mut ui = Ui::new(false);
-    ui.checkpoint_next = Some("Conversation rewound. Run /undo to review.");
+    ui.session.edit().checkpoint_next = Some("Conversation rewound. Run /undo to review.");
     ui.command_update(rewound(crate::backend::commands::Effect::Reopened));
-    assert!(ui.checkpoint_next.is_none());
-    let shown = ui.command_notice.clone().unwrap_or_default();
+    assert!(ui.session.checkpoint_next.is_none());
+    let shown = ui.notices.command_notice.clone().unwrap_or_default();
     assert!(
         shown.starts_with("Conversation rewound. Run /undo"),
         "{shown}"
     );
     // Nothing reopened: the hint is dropped, not shown.
-    ui.checkpoint_next = Some("Conversation rewound. Run /undo to review.");
+    ui.session.edit().checkpoint_next = Some("Conversation rewound. Run /undo to review.");
     ui.command_update(rewound(crate::backend::commands::Effect::None));
-    assert!(ui.checkpoint_next.is_none());
+    assert!(ui.session.checkpoint_next.is_none());
     assert!(!ui
+        .notices
         .command_notice
         .clone()
         .unwrap_or_default()

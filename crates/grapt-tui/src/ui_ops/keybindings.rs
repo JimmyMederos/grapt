@@ -2,7 +2,7 @@ use crate::keybindings::Context;
 use crate::ui::{ActiveModal, Ui};
 
 pub fn context(ui: &Ui) -> Context {
-    if ui.permission.is_some() || ui.connect.visible() {
+    if ui.permissions.permission.is_some() || ui.connect.visible() {
         return Context::Exclusive;
     }
     if let Some(modal) = &ui.modal {
@@ -27,7 +27,7 @@ pub fn context(ui: &Ui) -> Context {
     }
     if ui.forms.focused {
         Context::Questions
-    } else if ui.recall.searching() {
+    } else if ui.input.recall.searching() {
         Context::Recall
     } else {
         Context::Main

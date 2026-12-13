@@ -67,19 +67,22 @@ pub fn key(key: KeyEvent, ui: &mut Ui, backend: &Backend, now: Duration) -> Opti
     if ui.views.loading() {
         return Some(false);
     }
-    if ui.running() || ui.pending.is_some() {
-        ui.followups.pause();
-        if let Err(error) = send(backend, Command::Interrupt(ui.live_execution.clone())) {
+    if ui.running() || ui.input.pending.is_some() {
+        ui.input.followups.pause();
+        if let Err(error) = send(
+            backend,
+            Command::Interrupt(ui.session.live_execution.clone()),
+        ) {
             ui.status = error.to_string();
         }
     } else {
-        ui.recall.cancel(&mut ui.composer);
+        ui.input.recall.cancel(&mut ui.input.composer);
         if !ui::draft(ui).is_empty() {
-            ui.composer.edit(|area| {
+            ui.input.composer.edit(|area| {
                 area.clear();
             });
-            ui.vim.settle(&mut ui.composer);
-            ui.recall.edited();
+            ui.input.vim.settle(&mut ui.input.composer);
+            ui.input.recall.edited();
         }
     }
     Some(false)

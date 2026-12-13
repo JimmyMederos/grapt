@@ -185,7 +185,7 @@ fn assert_relisted_diff(light: bool) -> Result {
         Bounds::default(),
     )?;
     let mut ui = Ui::new(light);
-    ui.composer.insert_str("keep this draft");
+    ui.input.composer.insert_str("keep this draft");
     let rows = view.slices.clone();
     ui.transcript.update(true, 0, rows.clone());
     let mut terminal = Terminal::new(TestBackend::new(120, 45))?;
@@ -195,8 +195,10 @@ fn assert_relisted_diff(light: bool) -> Result {
         .painted_rows()
         .enumerate()
         .find_map(|(y, row)| {
-            (ui.transcript.diff_target(row.cell, row.row) == Some(0))
-                .then_some((ui.transcript_area.x, ui.transcript_area.y + y as u16))
+            (ui.transcript.diff_target(row.cell, row.row) == Some(0)).then_some((
+                ui.layout.transcript_area.x,
+                ui.layout.transcript_area.y + y as u16,
+            ))
         })
         .ok_or("diff click target missing")?;
     assert!(ui.transcript.click_tool(hit.0, hit.1));
@@ -254,7 +256,7 @@ fn assert_diff_key_preserves_draft(ui: &mut Ui, terminal: &mut Terminal<TestBack
         ui.transcript.diff_expanded(0).ok_or("diff missing")?,
         before
     );
-    assert_eq!(ui.composer.lines(), ["keep this draft"]);
+    assert_eq!(ui.input.composer.lines(), ["keep this draft"]);
     terminal.draw(|f| ui.draw(f))?;
     Ok(())
 }

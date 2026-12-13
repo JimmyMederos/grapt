@@ -60,7 +60,7 @@ fn opening_f4_reads_history_once_and_usage_and_stats_chart_it() -> Result {
     press(&mut ui, &backend, KeyCode::F(4))?;
     assert!(super::request_history(&mut ui, &backend));
     assert!(matches!(commands.try_recv()?, Command::UsageDays));
-    assert_eq!(ui.usage_read, Reading::Pending);
+    assert_eq!(ui.usage.reading, Reading::Pending);
     // While the read is out, it is not asked for again.
     assert!(!super::request_history(&mut ui, &backend));
     assert!(commands.try_recv().is_err());
@@ -68,7 +68,7 @@ fn opening_f4_reads_history_once_and_usage_and_stats_chart_it() -> Result {
     assert!(draw(&mut ui)?.contains("Reading usage history…"));
 
     super::read_settled(&mut ui, UsageHistory::from_wire(&answer()?));
-    assert_eq!(ui.usage_read, Reading::Read);
+    assert_eq!(ui.usage.reading, Reading::Read);
     let usage = draw(&mut ui)?;
     // The newest day leads, the quiet day is no gap, and the gaps the read
     // could not see are said beside the days.
@@ -99,7 +99,7 @@ fn opening_f4_reads_history_once_and_usage_and_stats_chart_it() -> Result {
     // Closed, the read's standing is forgotten; opened again, it reads afresh.
     press(&mut ui, &backend, KeyCode::Esc)?;
     assert!(!super::request_history(&mut ui, &backend));
-    assert_eq!(ui.usage_read, Reading::Idle);
+    assert_eq!(ui.usage.reading, Reading::Idle);
     press(&mut ui, &backend, KeyCode::F(4))?;
     assert!(super::request_history(&mut ui, &backend));
     assert!(matches!(commands.try_recv()?, Command::UsageDays));
@@ -119,7 +119,7 @@ fn a_failed_read_says_why_and_leaves_no_stale_days() -> Result {
             "HTTP 404: route not found".into(),
         )),
     );
-    assert!(ui.usage_history.is_none());
+    assert!(ui.usage.history.is_none());
     for tab in [Tab::Usage, Tab::Stats] {
         show(&mut ui, tab);
         let text = draw(&mut ui)?;

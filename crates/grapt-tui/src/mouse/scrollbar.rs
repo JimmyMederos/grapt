@@ -20,12 +20,12 @@ pub(crate) enum Grab {
 pub(super) fn handle(event: MouseEvent, ui: &mut Ui) -> bool {
     let point = Position::new(event.column, event.row);
     if event.kind == MouseEventKind::Up(MouseButton::Left) {
-        let grabbed = ui.scrollbar_grab.is_some();
+        let grabbed = ui.layout.scrollbar_grab.is_some();
         super::cancel(ui);
         return grabbed;
     }
     if event.kind == MouseEventKind::Drag(MouseButton::Left) {
-        let Some(grab) = &ui.scrollbar_grab else {
+        let Some(grab) = &ui.layout.scrollbar_grab else {
             return false;
         };
         match grab {
@@ -35,7 +35,7 @@ pub(super) fn handle(event: MouseEvent, ui: &mut Ui) -> bool {
                 }
             }
             Grab::Thumb { area, offset } => {
-                if *area == ui.scrollbar_area && eligible(ui) {
+                if *area == ui.layout.scrollbar_area && eligible(ui) {
                     ui.launch.cancel();
                     ui.transcript.drag_scrollbar(*area, event.row, *offset);
                 } else {
@@ -48,7 +48,7 @@ pub(super) fn handle(event: MouseEvent, ui: &mut Ui) -> bool {
     if event.kind != MouseEventKind::Down(MouseButton::Left) || !eligible(ui) {
         return false;
     }
-    let Some(bar) = ui.transcript.scrollbar_geometry(ui.scrollbar_area) else {
+    let Some(bar) = ui.transcript.scrollbar_geometry(ui.layout.scrollbar_area) else {
         return false;
     };
     // Include the adjacent padding column without taking text.
@@ -72,7 +72,7 @@ pub(super) fn handle(event: MouseEvent, ui: &mut Ui) -> bool {
     if bar.track != bar.area && (event.row == bar.area.y || event.row == bar.area.bottom() - 1) {
         let rows = if event.row == bar.area.y { 1 } else { -1 };
         ui.navigation.scroll(rows);
-        ui.scrollbar_grab = Some(Grab::Step {
+        ui.layout.scrollbar_grab = Some(Grab::Step {
             area: bar.area,
             point,
             rows,
@@ -81,7 +81,7 @@ pub(super) fn handle(event: MouseEvent, ui: &mut Ui) -> bool {
     } else if event.row >= bar.thumb.y && event.row < bar.thumb.bottom() {
         ui.navigation.clear_scroll();
         ui.transcript.begin_scrollbar_drag(bar.area);
-        ui.scrollbar_grab = Some(Grab::Thumb {
+        ui.layout.scrollbar_grab = Some(Grab::Thumb {
             area: bar.area,
             offset: event.row - bar.thumb.y,
         });
@@ -94,11 +94,11 @@ pub(super) fn handle(event: MouseEvent, ui: &mut Ui) -> bool {
 }
 
 fn eligible(ui: &Ui) -> bool {
-    !ui.input_owned() && !ui.mentions.visible() && !ui.slash.visible()
+    !ui.input_owned() && !ui.input.mentions.visible() && !ui.input.slash.visible()
 }
 
 pub(crate) fn ticking(ui: &Ui) -> bool {
-    matches!(ui.scrollbar_grab, Some(Grab::Step { .. }))
+    matches!(ui.layout.scrollbar_grab, Some(Grab::Step { .. }))
 }
 
 /// Uses the event loop's elapsed time; one step per tick prevents catch-up bursts.
@@ -108,7 +108,7 @@ pub(crate) fn tick(ui: &mut Ui, now: Duration) -> bool {
         || (ticking(ui)
             && ui
                 .transcript
-                .scrollbar_geometry(ui.scrollbar_area)
+                .scrollbar_geometry(ui.layout.scrollbar_area)
                 .is_none())
     {
         super::cancel(ui);
@@ -116,11 +116,11 @@ pub(crate) fn tick(ui: &mut Ui, now: Duration) -> bool {
     }
     let Some(Grab::Step {
         area, rows, next, ..
-    }) = &mut ui.scrollbar_grab
+    }) = &mut ui.layout.scrollbar_grab
     else {
         return false;
     };
-    if *area != ui.scrollbar_area {
+    if *area != ui.layout.scrollbar_area {
         super::cancel(ui);
         return false;
     }

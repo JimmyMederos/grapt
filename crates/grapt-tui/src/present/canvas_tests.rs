@@ -40,7 +40,10 @@ fn moved_rows_match_full_paints_after_overlay_and_composer_geometry_changes() ->
             } else if step == 3 {
                 target.modal = None;
             } else if step == 5 {
-                target.composer.insert_str("draft\nsecond line\nthird line");
+                target
+                    .input
+                    .composer
+                    .insert_str("draft\nsecond line\nthird line");
             } else if step == 8 {
                 target.palette = crate::transcript::palette::Palette::new(true);
             }
@@ -104,8 +107,11 @@ fn a_vim_mode_change_alone_repaints_the_composer_rule() -> Result<(), Box<dyn st
         (Some(KeyCode::Enter), "INSERT"),
     ] {
         if let Some(code) = key {
-            ui.vim
-                .key(KeyEvent::new(code, KeyModifiers::NONE), &mut ui.composer, 9);
+            ui.input.vim.key(
+                KeyEvent::new(code, KeyModifiers::NONE),
+                &mut ui.input.composer,
+                9,
+            );
         }
         terminal.draw(|frame| presenter.render(&mut ui, frame, false))?;
         let screen: String = terminal

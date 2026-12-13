@@ -290,7 +290,7 @@ fn usage_tab_is_honest_without_history_and_charts_it_when_present() -> Result {
     );
     assert_no_invented_spend(&text);
 
-    ui.usage_history = Some(recorded_history()?);
+    ui.usage.edit().history = Some(recorded_history()?);
     let text = draw(&mut ui, 110, 44)?;
     assert!(
         text.contains("› Thu Dec 4 · 2 calls"),
@@ -359,7 +359,7 @@ fn every_tab_is_reachable_by_key_and_closing_keeps_the_draft_and_scroll() -> Res
     let (backend, _commands, _) = crate::test_support::backend();
     let mut ui = Ui::new(false);
     ui.transcript.update(true, 0, history(&mixed(), Some(2))?);
-    ui.composer.insert_str("keep this draft");
+    ui.input.composer.insert_str("keep this draft");
     draw(&mut ui, 100, 30)?;
     let scrolled = ui.transcript.scrolled();
     press(&mut ui, &backend, KeyCode::F(4))?;
@@ -437,7 +437,7 @@ fn cache_jumps_past_a_compaction_and_stats_keep_the_day_across_input_and_output(
         text.contains("No multi-day usage history on this device yet."),
         "{text}"
     );
-    ui.usage_history = Some(recorded_history()?);
+    ui.usage.edit().history = Some(recorded_history()?);
     press(&mut ui, &backend, KeyCode::Up)?;
     press(&mut ui, &backend, KeyCode::Up)?;
     let selected = |text: &str| {

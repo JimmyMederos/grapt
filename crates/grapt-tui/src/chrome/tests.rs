@@ -12,8 +12,8 @@ fn live_activity_is_visible_above_the_prompt_and_clears_at_completion() -> Resul
     for width in [40, 80, 120] {
         let mut terminal = Terminal::new(TestBackend::new(width, 24))?;
         terminal.draw(|frame| ui.draw(frame))?;
-        assert!(ui.activity_area.y < ui.composer_area.y);
-        let status = line(terminal.backend().buffer(), ui.activity_area.y);
+        assert!(ui.layout.activity_area.y < ui.layout.composer_area.y);
+        let status = line(terminal.backend().buffer(), ui.layout.activity_area.y);
         assert!(status.contains("››"), "missing pink chevrons: {status}");
         assert!(
             status.contains("Working · 1m 43s · esc to stop"),
@@ -31,7 +31,7 @@ fn live_activity_is_visible_above_the_prompt_and_clears_at_completion() -> Resul
 fn bounded_labels_and_title_fallback_preserve_explicit_titles() {
     let mut ui = Ui::new(false);
     ui.status = "Connected".into();
-    ui.prompt_ready = true;
+    ui.session.edit().prompt_ready = true;
     for width in 0..=160 {
         let rows = footer(&ui, width);
         assert!(rows.iter().all(|row| cells::cells(row) <= width));
@@ -48,9 +48,13 @@ fn bounded_labels_and_title_fallback_preserve_explicit_titles() {
 fn idle_footer_is_sparse_and_workspace_snapshot_preserves_the_path_tail() -> Result {
     let mut ui = Ui::new(false);
     ui.status = "Connected".into();
-    ui.prompt_ready = true;
-    assert!(ui.workspace_update(Some("/home/example/projects/中/my-workspace")));
-    assert!(!ui.workspace_update(Some("/home/example/projects/中/my-workspace")));
+    ui.session.edit().prompt_ready = true;
+    assert!(ui
+        .workspace
+        .update(|workspace| workspace.move_to(Some("/home/example/projects/中/my-workspace"))));
+    assert!(!ui
+        .workspace
+        .update(|workspace| workspace.move_to(Some("/home/example/projects/中/my-workspace"))));
     for width in 0..=160 {
         let rows = footer(&ui, width);
         assert!(rows.iter().all(|row| cells::cells(row) <= width));
@@ -58,12 +62,13 @@ fn idle_footer_is_sparse_and_workspace_snapshot_preserves_the_path_tail() -> Res
         assert!(!rows[0].contains("ctrl+p") && !rows[0].contains("F3 model"));
         assert!(!rows[1].contains("live tail"));
     }
-    ui.repository_status = Some("Repository unavailable: permission denied".into());
+    ui.workspace.edit().repository_status =
+        Some("Repository unavailable: permission denied".into());
     assert!(footer(&ui, 80)
         .iter()
         .any(|row| row.contains("permission denied")));
-    assert!(ui.workspace_update(None));
-    assert_eq!(ui.directory, None);
+    assert!(ui.workspace.update(|workspace| workspace.move_to(None)));
+    assert_eq!(ui.workspace.directory, None);
     Ok(())
 }
 
@@ -72,12 +77,12 @@ fn offline_mail_keeps_priority_over_hints_and_history_recall() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     let mut ui = Ui::new(false);
     ui.status = "Connected".into();
-    ui.prompt_ready = true;
-    ui.mail_attention = Some(grapt_api::wire::MailAttentionInfo::Unavailable);
-    ui.mail_recovery
-        .advance(ui.mail_attention, std::time::Duration::ZERO);
-    ui.mail_recovery
-        .advance(ui.mail_attention, std::time::Duration::from_secs(30));
+    ui.session.edit().prompt_ready = true;
+    ui.workspace.edit().mail_attention = Some(grapt_api::wire::MailAttentionInfo::Unavailable);
+    ui.workspace
+        .update(|workspace| workspace.advance_mail(std::time::Duration::ZERO));
+    ui.workspace
+        .update(|workspace| workspace.advance_mail(std::time::Duration::from_secs(30)));
     for width in 0..=160 {
         let rows = footer(&ui, width);
         assert!(rows.iter().all(|row| cells::cells(row) <= width));
@@ -85,18 +90,21 @@ fn offline_mail_keeps_priority_over_hints_and_history_recall() {
             assert!(rows[0].contains("offline"), "{}", rows[0]);
         }
     }
-    assert!(ui.recall.key(
+    assert!(ui.input.recall.key(
         KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL),
         &ui.transcript,
-        &mut ui.composer,
+        &mut ui.input.composer,
     ));
-    assert!(ui.recall.status().is_some(), "recall branch must be active");
+    assert!(
+        ui.input.recall.status().is_some(),
+        "recall branch must be active"
+    );
     for width in [18, 24, 40, 80, 160] {
         let rows = footer(&ui, width);
         assert!(rows[0].contains("offline"), "{}", rows[0]);
         assert!(rows.iter().all(|row| cells::cells(row) <= width));
     }
-    ui.mail_attention = None;
+    ui.workspace.edit().mail_attention = None;
     let rows = footer(&ui, 160);
     assert!(!rows[0].contains("offline"));
     assert!(rows[0].contains("Loaded history"));
@@ -109,12 +117,15 @@ fn routine_policy_is_in_details_and_only_read_failures_need_a_banner() {
         "Preset: default | effective: maintainer",
         "Bypass permissions on | Preset: bypass | effective: bypass",
     ] {
-        ui.policy = Some(policy.into());
-        assert!(ui.policy_banner().is_none());
+        ui.permissions.edit().policy = Some(policy.into());
+        assert!(ui.permissions.policy_banner().is_none());
     }
-    ui.policy =
+    ui.permissions.edit().policy =
         Some("Bypass permissions on (last confirmed) | Preset unavailable: disconnected".into());
-    assert_eq!(ui.policy_banner(), Some("Preset unavailable: disconnected"));
+    assert_eq!(
+        ui.permissions.policy_banner(),
+        Some("Preset unavailable: disconnected")
+    );
 }
 
 fn line(buffer: &Buffer, y: u16) -> String {
@@ -129,7 +140,7 @@ fn the_gap_notice_shows_in_the_footer_and_clears_with_the_fact() -> Result {
     ui.status = "Connected".into();
     assert!(!footer(&ui, 80)[0].contains("durable history"));
 
-    ui.gap_notice.advance(true);
+    ui.session.edit().gap_notice.advance(true);
     for width in [80, 43, 24] {
         let rows = footer(&ui, width);
         let text = &rows[0];
@@ -157,7 +168,7 @@ fn the_gap_notice_shows_in_the_footer_and_clears_with_the_fact() -> Result {
     assert!(line.starts_with("Live view refreshing"), "{line:?}");
     assert!(line.contains("Loaded history"), "{line:?}");
 
-    ui.gap_notice.advance(false);
+    ui.session.edit().gap_notice.advance(false);
     let rows = footer(&ui, 80);
     assert!(!rows[0].contains("durable history"), "{:?}", rows[0]);
     Ok(())
@@ -187,9 +198,12 @@ fn context_pressure_uses_known_current_context_above_seventy_percent() {
 fn long_session_labels_preserve_model_and_effort_within_available_cells() -> Result {
     use grapt_client::wire::{decode_model_variant, model_id, provider_id, ModelRow};
     let mut ui = Ui::new(false);
-    ui.workspace_update(Some("/project/very-long-workspace-name-中中中中中中"));
-    ui.title = "[seat-runner] You are Long Agent Name. Seat serial: agt_example".into();
-    ui.model = Some(ModelRow {
+    ui.workspace.update(|workspace| {
+        workspace.move_to(Some("/project/very-long-workspace-name-中中中中中中"))
+    });
+    ui.session.edit().title =
+        "[seat-runner] You are Long Agent Name. Seat serial: agt_example".into();
+    ui.session.edit().model = Some(ModelRow {
         id: model_id("gpt-5")?,
         provider_id: provider_id("openai")?,
         name: "GPT-5".into(),
@@ -218,16 +232,16 @@ fn degraded_continuity_is_a_status_line_state_beside_mail() {
     use grapt_api::wire::{ContinuityAttentionInfo, ContinuityDegradedReason};
     let mut ui = Ui::new(false);
     ui.status = "Connected".into();
-    ui.prompt_ready = true;
+    ui.session.edit().prompt_ready = true;
     for level in [None, Some(ContinuityAttentionInfo::Ok)] {
-        ui.continuity_attention = level;
+        ui.workspace.edit().continuity_attention = level;
         assert!(!footer(&ui, 160)[0].contains("continuity"), "{level:?}");
     }
-    ui.continuity_attention = Some(ContinuityAttentionInfo::Degraded {
+    ui.workspace.edit().continuity_attention = Some(ContinuityAttentionInfo::Degraded {
         reason: ContinuityDegradedReason::Capability,
     });
     assert!(footer(&ui, 160)[0].contains("continuity: rebind"));
-    ui.continuity_attention = Some(ContinuityAttentionInfo::Degraded {
+    ui.workspace.edit().continuity_attention = Some(ContinuityAttentionInfo::Degraded {
         reason: ContinuityDegradedReason::Transport,
     });
     for width in 0..=160 {
@@ -241,7 +255,7 @@ fn degraded_continuity_is_a_status_line_state_beside_mail() {
             );
         }
     }
-    ui.mail_attention = Some(grapt_api::wire::MailAttentionInfo::RebindRequired);
+    ui.workspace.edit().mail_attention = Some(grapt_api::wire::MailAttentionInfo::RebindRequired);
     let row = &footer(&ui, 160)[0];
     assert!(row.contains("continuity offline · mail offline"), "{row}");
 }

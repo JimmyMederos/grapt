@@ -33,8 +33,8 @@ fn local_capacity_public_status_projects_to_waiting_and_clears_when_work_resumes
         assert!(view.feedback.is_some(), "capacity waiting was dropped");
         let mut ui = Ui::new(false);
         ui.status = "Connected".into();
-        ui.composer.insert_str("unfinished draft");
-        ui.feedback = view.feedback.clone();
+        ui.input.composer.insert_str("unfinished draft");
+        ui.session.edit().feedback = view.feedback.clone();
         let visible = rows(&ui, 80).join(" ").to_lowercase();
         assert!(
             visible.contains("waiting") && visible.contains("capacity"),
@@ -62,21 +62,21 @@ fn local_capacity_public_status_projects_to_waiting_and_clears_when_work_resumes
 #[test]
 fn refused_paste_remains_visible_during_execution_recovery() {
     let mut ui = Ui::new(false);
-    ui.composer.insert_str("KEEP draft");
+    ui.input.composer.insert_str("KEEP draft");
     for feedback in [
         Feedback::Interrupted,
         Feedback::Failed {
             message: "Provider refused the request".into(),
         },
     ] {
-        ui.feedback = Some(feedback.clone());
+        ui.session.edit().feedback = Some(feedback.clone());
         ui.status = "Connected".into();
         let recovery = rows(&ui, 80);
         assert!(!keys::paste(&"x".repeat(65_536), &mut ui));
         let updated = rows(&ui, 80);
         assert!(updated.iter().any(|row| row.contains("paste refused")));
         assert!(recovery.iter().all(|row| updated.contains(row)));
-        assert_eq!(ui.feedback, Some(feedback));
+        assert_eq!(ui.session.feedback, Some(feedback));
         assert_eq!(keys::draft(&ui), "KEEP draft");
     }
 }
@@ -93,7 +93,7 @@ fn recovery_banner_is_visible_at_forty_columns_and_draft_stays_editable() -> Res
     };
     let mut ui = Ui::new(false);
     ui.status = "Connected".into();
-    ui.composer.insert_str("KEEP draft");
+    ui.input.composer.insert_str("KEEP draft");
     for feedback in [
         Feedback::Retry {
             attempt: 1,
@@ -105,7 +105,7 @@ fn recovery_banner_is_visible_at_forty_columns_and_draft_stays_editable() -> Res
         },
         Feedback::Interrupted,
     ] {
-        ui.feedback = Some(feedback);
+        ui.session.edit().feedback = Some(feedback);
         for (width, height) in [(40, 16), (80, 24), (120, 40), (9, 7), (1, 1), (0, 0)] {
             let lines = rows(&ui, usize::from(width));
             assert!(lines.iter().all(|s| cells::cells(s) <= usize::from(width)));
@@ -149,7 +149,7 @@ fn original_submission_retry_is_explicit_and_does_not_replace_the_edit() -> Resu
     };
     let mut ui = Ui::new(false);
     ui.status = "Unconfirmed. Alt+R retries the original.".into();
-    ui.composer.insert_str("EDITED follow-up");
+    ui.input.composer.insert_str("EDITED follow-up");
     assert!(rows(&ui, 40).join(" ").contains("Alt+R"));
     keys::handle_key(
         KeyEvent::new(KeyCode::Char('r'), KeyModifiers::ALT),
@@ -170,10 +170,10 @@ fn original_submission_retry_is_explicit_and_does_not_replace_the_edit() -> Resu
 fn failed_input(text: &str) -> std::result::Result<Ui, Box<dyn std::error::Error>> {
     let mut ui = Ui::new(false);
     ui.session_update(Some(grapt_client::wire::session_id("ses_failed")?), false);
-    ui.feedback = Some(Feedback::Failed {
+    ui.session.edit().feedback = Some(Feedback::Failed {
         message: "Provider refused the request".into(),
     });
-    ui.failed_execution = Some(grapt_client::wire::execution_id("exe_failed")?);
+    ui.session.edit().failed_execution = Some(grapt_client::wire::execution_id("exe_failed")?);
     ui.transcript.update(
         true,
         0,
@@ -214,13 +214,14 @@ fn first_failed_input_returns_exactly_and_enter_resends_once() -> Result {
     assert!(commands.try_recv().is_err());
     // Enter takes the prompt out of the composer at once; nothing is left to resend.
     assert!(keys::draft(&ui).is_empty());
-    ui.pending = None;
+    ui.input.pending = None;
     // The backend confirms submission and replaces the pending status together.
     ui.status = "Connected".into();
     assert!(!ui.restore_failed_input());
     assert!(keys::draft(&ui).is_empty());
     assert!(!rows(&ui, 120).join(" ").contains("draft kept"));
-    ui.failed_execution = Some(grapt_client::wire::execution_id("exe_failed_again")?);
+    ui.session.edit().failed_execution =
+        Some(grapt_client::wire::execution_id("exe_failed_again")?);
     assert!(ui.restore_failed_input());
     assert_eq!(keys::draft(&ui), text);
     Ok(())
@@ -229,13 +230,13 @@ fn first_failed_input_returns_exactly_and_enter_resends_once() -> Result {
 #[test]
 fn failed_input_preserves_concurrent_edits_and_pending_submission() -> Result {
     let mut ui = failed_input("original failed input")?;
-    ui.pending = Some("new request".into());
+    ui.input.pending = Some("new request".into());
     assert!(!ui.restore_failed_input());
-    ui.pending = None;
-    ui.composer.insert_str("edited follow-up");
+    ui.input.pending = None;
+    ui.input.composer.insert_str("edited follow-up");
     assert!(!ui.restore_failed_input());
     assert_eq!(keys::draft(&ui), "edited follow-up");
-    ui.composer.edit(|area| {
+    ui.input.composer.edit(|area| {
         area.select_all();
         area.cut();
     });
@@ -276,18 +277,19 @@ fn later_failure_waits_for_its_prompt_instead_of_restoring_prior_success() -> Re
     let previous = "successful previous input";
     let failed = "  KEEP_FAILED_DRAFT\nSecond line Ω\n";
     let mut ui = failed_input(previous)?;
-    ui.feedback = None;
-    ui.failed_execution = None;
-    ui.composer.insert_str(previous);
-    assert!(ui.submission_accepted(previous));
+    ui.session.edit().feedback = None;
+    ui.session.edit().failed_execution = None;
+    ui.input.composer.insert_str(previous);
+    assert!(ui.input.submission_accepted(previous));
     // The successful prompt is still the newest rendered user row when the
     // next submission is acknowledged and its terminal feedback arrives.
-    ui.composer.insert_str(failed);
-    assert!(ui.submission_accepted(failed));
-    ui.feedback = Some(Feedback::Failed {
+    ui.input.composer.insert_str(failed);
+    assert!(ui.input.submission_accepted(failed));
+    ui.session.edit().feedback = Some(Feedback::Failed {
         message: "Missing credential".into(),
     });
-    ui.failed_execution = Some(grapt_client::wire::execution_id("exe_second_failed")?);
+    ui.session.edit().failed_execution =
+        Some(grapt_client::wire::execution_id("exe_second_failed")?);
     assert!(!ui.restore_failed_input());
     assert!(keys::draft(&ui).is_empty());
     ui.transcript.update(
@@ -309,10 +311,10 @@ fn later_failure_waits_for_its_prompt_instead_of_restoring_prior_success() -> Re
 #[test]
 fn a_provider_slot_wait_never_claims_to_be_a_running_or_retrying_request() -> Result {
     let mut ui = Ui::new(false);
-    ui.feedback = Some(Feedback::WaitingForProviderSlot {
+    ui.session.edit().feedback = Some(Feedback::WaitingForProviderSlot {
         message: "Waiting for provider slot".into(),
     });
-    ui.composer.insert_str("draft remains editable");
+    ui.input.composer.insert_str("draft remains editable");
     let mut terminal = Terminal::new(TestBackend::new(80, 24))?;
     terminal.draw(|frame| ui.draw(frame))?;
     let text: String = terminal
@@ -346,10 +348,10 @@ fn failed_wake_never_recovers_older_human_input_or_touches_the_composer() -> Res
             automated.kind = kind;
             automated.truncated_bytes = truncated;
             ui.transcript.update(false, 1, vec![automated.clone()]);
-            ui.feedback = Some(Feedback::Failed {
+            ui.session.edit().feedback = Some(Feedback::Failed {
                 message: "StateEngine unavailable".into(),
             });
-            ui.composer = crate::editor::Editor::new(vec![human_draft.to_owned()]);
+            ui.input.composer = crate::editor::Editor::new(vec![human_draft.to_owned()]);
             assert!(!ui.restore_failed_input());
             assert_eq!(keys::draft(&ui), human_draft);
             let notice = rows(&ui, 120).join(" ");

@@ -11,7 +11,7 @@ pub fn finish(ui: &mut Ui, backend: &Backend) -> bool {
     let Some(text) = ui.launch.intent.take() else {
         return false;
     };
-    if ui.permission.is_some()
+    if ui.permissions.permission.is_some()
         || matches!(
             ui.modal,
             Some(
@@ -23,9 +23,9 @@ pub fn finish(ui: &mut Ui, backend: &Backend) -> bool {
                     | crate::ui::ActiveModal::Command { .. }
             )
         )
-        || ui.recall.searching()
-        || ui.pending.is_some()
-        || ui.history.browsing
+        || ui.input.recall.searching()
+        || ui.input.pending.is_some()
+        || ui.session.history.browsing
         || !draft(ui).is_empty()
     {
         return false;
@@ -33,7 +33,7 @@ pub fn finish(ui: &mut Ui, backend: &Backend) -> bool {
     // Prepared input never occupies the human editor; take() prevents every replay.
     match send(backend, Command::StartupPrompt(text.clone())) {
         Ok(()) => {
-            ui.pending = Some(text);
+            ui.input.pending = Some(text);
             ui.status = "Submitting seat startup prompt".into();
         }
         Err(error) => ui.status = error.to_string(),

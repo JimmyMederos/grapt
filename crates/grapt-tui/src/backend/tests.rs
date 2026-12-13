@@ -133,8 +133,8 @@ fn selected_activity_derivation_routes_escape_without_touching_a_hidden_session_
         wake,
     };
     let mut ui = crate::ui::Ui::new(false);
-    ui.composer.insert_str("KEEP pending edit");
-    ui.pending = Some("uncertain original".into());
+    ui.input.composer.insert_str("KEEP pending edit");
+    ui.input.pending = Some("uncertain original".into());
     let grapt_client::ExecutionState::Running { execution_id } =
         client.view().ok_or("view")?.execution.clone()
     else {
@@ -236,7 +236,7 @@ fn assert_activity_routing(
             ));
         }
         assert_eq!(crate::keys::draft(ui), "KEEP pending edit");
-        assert_eq!(ui.pending.as_deref(), Some("uncertain original"));
+        assert_eq!(ui.input.pending.as_deref(), Some("uncertain original"));
     }
     Ok(())
 }

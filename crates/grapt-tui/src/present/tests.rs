@@ -46,11 +46,11 @@ fn editor_growth_and_resize_take_a_complete_frame() -> Result<(), Box<dyn std::e
     ui.transcript.update(true, 0, vec![row("conversation")]);
     let mut presenter = Presenter::default();
     terminal.draw(|frame| presenter.render(&mut ui, frame, false))?;
-    let single_line = ui.composer_area;
-    ui.composer.insert_str("first\nsecond");
+    let single_line = ui.layout.composer_area;
+    ui.input.composer.insert_str("first\nsecond");
     terminal.draw(|frame| presenter.render(&mut ui, frame, true))?;
-    assert!(ui.composer_area.height > single_line.height);
-    assert_eq!(presenter.composer, ui.composer_area);
+    assert!(ui.layout.composer_area.height > single_line.height);
+    assert_eq!(presenter.composer, ui.layout.composer_area);
     terminal.backend_mut().resize(80, 24);
     terminal.draw(|frame| presenter.render(&mut ui, frame, true))?;
     assert_eq!(
@@ -68,7 +68,7 @@ fn usage_updates_stay_in_details_and_open_details_disable_input_shortcut(
     let mut presenter = Presenter::default();
     terminal.draw(|f| presenter.render(&mut ui, f, false))?;
     let before = terminal.backend().buffer().clone();
-    ui.usage = crate::usage::tests::measured()?;
+    ui.usage.edit().snapshot = crate::usage::tests::measured()?;
     terminal.draw(|f| presenter.render(&mut ui, f, false))?;
     assert_eq!(
         terminal.backend().buffer(),
@@ -88,7 +88,7 @@ fn usage_updates_stay_in_details_and_open_details_disable_input_shortcut(
     assert!(text.contains("Status") && text.contains("Config"), "{text}");
     assert!(text.contains("Cache:"));
     let before = terminal.backend().buffer().clone();
-    ui.usage = grapt_client::view::status::Snapshot::default();
+    ui.usage.edit().snapshot = grapt_client::view::status::Snapshot::default();
     terminal.draw(|f| presenter.render(&mut ui, f, true))?;
     assert_ne!(
         terminal.backend().buffer(),
@@ -104,21 +104,21 @@ fn recovery_feedback_invalidates_cached_chrome_without_losing_draft(
     let mut terminal = Terminal::new(TestBackend::new(40, 16))?;
     let mut ui = Ui::new(false);
     ui.status = "Connected".into();
-    ui.composer.insert_str("KEPT draft");
+    ui.input.composer.insert_str("KEPT draft");
     let mut presenter = Presenter::default();
     terminal.draw(|f| presenter.render(&mut ui, f, false))?;
-    ui.feedback = Some(grapt_client::projection::feedback::Feedback::Failed {
+    ui.session.edit().feedback = Some(grapt_client::projection::feedback::Feedback::Failed {
         message: "Inspect the Session before retrying.".into(),
     });
     assert!(presenter
         .chrome
         .as_ref()
-        .is_some_and(|c| !c.matches(&ui, ratatui::layout::Rect::new(0, 0, 40, 16))));
+        .is_some_and(|c| *c != Chrome::capture(&ui, ratatui::layout::Rect::new(0, 0, 40, 16))));
     terminal.draw(|f| presenter.render(&mut ui, f, false))?;
     let text = crate::test_support::screen(&terminal);
     assert!(text.contains("Execution failed"));
     assert!(text.contains("KEPT draft"));
-    ui.feedback = None;
+    ui.session.edit().feedback = None;
     terminal.draw(|f| presenter.render(&mut ui, f, false))?;
     let text = crate::test_support::screen(&terminal);
     assert!(!text.contains("Execution failed"));
@@ -130,7 +130,7 @@ fn recovery_feedback_invalidates_cached_chrome_without_losing_draft(
 fn command_result_owns_cached_paints_until_closed() -> Result<(), Box<dyn std::error::Error>> {
     let mut terminal = Terminal::new(TestBackend::new(100, 30))?;
     let mut ui = Ui::new(false);
-    ui.composer.insert_str("retained draft");
+    ui.input.composer.insert_str("retained draft");
     let mut presenter = Presenter::default();
     terminal.draw(|frame| presenter.render(&mut ui, frame, false))?;
     ui.modal = Some(crate::test_support::command(vec![
@@ -173,7 +173,7 @@ fn agent_picker_keys_leave_the_draft_close_on_escape_and_submit_nothing(
         })
         .collect::<Result<Vec<_>, grapt_client::wire::WireError>>()?;
     let mut ui = Ui::new(false);
-    ui.composer.insert_str("KEPT draft");
+    ui.input.composer.insert_str("KEPT draft");
     ui.modal = Some(crate::test_support::agents(agents));
     for code in [KeyCode::Down, KeyCode::Char('x'), KeyCode::Up, KeyCode::Esc] {
         assert!(
@@ -192,20 +192,20 @@ fn agent_picker_keys_leave_the_draft_close_on_escape_and_submit_nothing(
 fn agent_picker_temporarily_disables_completions_and_preserves_the_editor(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut ui = Ui::new(false);
-    ui.composer.insert_str("/rew");
+    ui.input.composer.insert_str("/rew");
     ui.modal = Some(crate::test_support::agents(Vec::new()));
     let mut presenter = Presenter::default();
     let mut terminal = Terminal::new(TestBackend::new(100, 30))?;
     terminal.draw(|frame| presenter.render(&mut ui, frame, false))?;
     assert!(!ui.mentions_enabled());
-    assert!(!ui.slash.visible());
+    assert!(!ui.input.slash.visible());
     assert_eq!(crate::keys::draft(&ui), "/rew");
     ui.modal = None;
     terminal.draw(|frame| presenter.render(&mut ui, frame, false))?;
     assert!(ui.mentions_enabled());
-    assert!(ui.slash.visible());
+    assert!(ui.input.slash.visible());
     assert_eq!(
-        ui.slash.key(crossterm::event::KeyEvent::new(
+        ui.input.slash.key(crossterm::event::KeyEvent::new(
             crossterm::event::KeyCode::Tab,
             crossterm::event::KeyModifiers::NONE
         )),
@@ -220,26 +220,27 @@ fn bypass_indicator_survives_pane_close_status_and_input_paints(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut terminal = Terminal::new(TestBackend::new(40, 16))?;
     let mut ui = Ui::new(false);
-    ui.policy = Some("Bypass permissions on | Preset: bypass | effective: bypass".into());
-    ui.bypass_permissions = true;
+    ui.permissions.edit().policy =
+        Some("Bypass permissions on | Preset: bypass | effective: bypass".into());
+    ui.permissions.edit().bypass_permissions = true;
     ui.modal = Some(crate::test_support::command(vec!["PERMISSIONS".into()]));
     let mut presenter = Presenter::default();
     terminal.draw(|frame| presenter.render(&mut ui, frame, false))?;
     ui.modal = None;
     for status in ["Connected", "Service reconnecting", "Connected"] {
         ui.status = status.into();
-        ui.composer.insert_str("x");
+        ui.input.composer.insert_str("x");
         terminal.draw(|frame| presenter.render(&mut ui, frame, true))?;
         let screen = crate::test_support::screen(&terminal);
         assert!(screen.contains("Bypass permissions on"), "{status}");
     }
-    ui.policy = Some("Preset: bypass | effective: inspect".into());
-    ui.bypass_permissions = false;
+    ui.permissions.edit().policy = Some("Preset: bypass | effective: inspect".into());
+    ui.permissions.edit().bypass_permissions = false;
     terminal.draw(|frame| presenter.render(&mut ui, frame, true))?;
     let screen = crate::test_support::screen(&terminal);
     assert!(!screen.contains("effective: inspect"));
     assert!(!screen.contains("Bypass permissions on"));
-    ui.policy = Some("Preset unavailable: disconnected".into());
+    ui.permissions.edit().policy = Some("Preset unavailable: disconnected".into());
     terminal.draw(|frame| presenter.render(&mut ui, frame, true))?;
     let screen = crate::test_support::screen(&terminal);
     assert!(screen.contains("Preset unavailable"));
@@ -256,25 +257,25 @@ fn mail_offline_survives_pane_close_typing_and_clears_only_on_readback(
     let mut presenter = Presenter::default();
     terminal.draw(|frame| presenter.render(&mut ui, frame, false))?;
     // This is an input paint on a previously healthy retained canvas.
-    ui.mail_attention = Some(grapt_api::wire::MailAttentionInfo::Unavailable);
-    ui.mail_recovery
-        .advance(ui.mail_attention, std::time::Duration::ZERO);
-    ui.mail_recovery
-        .advance(ui.mail_attention, std::time::Duration::from_secs(30));
-    ui.composer.insert_str("a draft");
+    ui.workspace.edit().mail_attention = Some(grapt_api::wire::MailAttentionInfo::Unavailable);
+    ui.workspace
+        .update(|workspace| workspace.advance_mail(std::time::Duration::ZERO));
+    ui.workspace
+        .update(|workspace| workspace.advance_mail(std::time::Duration::from_secs(30)));
+    ui.input.composer.insert_str("a draft");
     terminal.draw(|frame| presenter.render(&mut ui, frame, true))?;
     let screen = |terminal: &Terminal<TestBackend>| crate::test_support::screen(terminal);
     assert!(screen(&terminal).contains("offline"));
-    ui.mail_attention = Some(grapt_api::wire::MailAttentionInfo::Retrying);
+    ui.workspace.edit().mail_attention = Some(grapt_api::wire::MailAttentionInfo::Retrying);
     terminal.draw(|frame| presenter.render(&mut ui, frame, true))?;
-    ui.mail_attention = Some(grapt_api::wire::MailAttentionInfo::RebindRequired);
+    ui.workspace.edit().mail_attention = Some(grapt_api::wire::MailAttentionInfo::RebindRequired);
     terminal.draw(|frame| presenter.render(&mut ui, frame, true))?;
     assert!(screen(&terminal).contains("offline"));
     assert!(!screen(&terminal).contains("retrying"));
     ui.modal = Some(crate::test_support::command(vec!["STATUS".into()]));
     terminal.draw(|frame| presenter.render(&mut ui, frame, false))?;
     ui.modal = None;
-    ui.composer.insert_str(" still here");
+    ui.input.composer.insert_str(" still here");
     terminal.draw(|frame| presenter.render(&mut ui, frame, true))?;
     assert!(screen(&terminal).contains("offline"));
     assert_eq!(crate::keys::draft(&ui), "a draft still here");
@@ -282,7 +283,7 @@ fn mail_offline_survives_pane_close_typing_and_clears_only_on_readback(
         ui.status, "Connected",
         "mail availability is independent of the service connection"
     );
-    ui.mail_attention = None;
+    ui.workspace.edit().mail_attention = None;
     terminal.draw(|frame| presenter.render(&mut ui, frame, true))?;
     assert!(!screen(&terminal).contains("offline"));
     Ok(())
@@ -291,15 +292,96 @@ fn mail_offline_survives_pane_close_typing_and_clears_only_on_readback(
 #[test]
 fn paused_mail_minute_invalidates_retained_chrome_without_other_input() {
     let mut ui = Ui::new(false);
-    ui.mail_attention = Some(grapt_api::wire::MailAttentionInfo::Stopped);
-    ui.mail_recovery
-        .advance(ui.mail_attention, std::time::Duration::ZERO);
+    ui.workspace.edit().mail_attention = Some(grapt_api::wire::MailAttentionInfo::Stopped);
+    ui.workspace
+        .update(|workspace| workspace.advance_mail(std::time::Duration::ZERO));
     let area = Rect::new(0, 0, 80, 24);
     let chrome = Chrome::capture(&ui, area);
-    assert!(chrome.matches(&ui, area));
-    ui.mail_recovery
-        .advance(ui.mail_attention, std::time::Duration::from_secs(60));
-    assert!(!chrome.matches(&ui, area));
+    assert!(chrome == Chrome::capture(&ui, area));
+    ui.workspace
+        .update(|workspace| workspace.advance_mail(std::time::Duration::from_secs(60)));
+    assert!(chrome != Chrome::capture(&ui, area));
+}
+
+#[test]
+fn branch_seats_outbox_and_live_compaction_invalidate_retained_chrome(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::backend::stateengine::{ProjectRow, Seat, SeatActivity};
+    let (backend, _received, _) = crate::test_support::backend();
+    let area = Rect::new(0, 0, 80, 24);
+    let mut ui = Ui::new(false);
+    let mut snapshot = ui.workspace.stateengine.clone();
+    snapshot.available = true;
+    snapshot.active_project = Some(ProjectRow {
+        id: "prj_app".into(),
+        name: "app".into(),
+        root: None,
+        agents_running: None,
+        owner_unread: None,
+        errors: 0,
+    });
+    let seat = Seat {
+        id: "ag_rev".into(),
+        name: "reviewer".into(),
+        role: None,
+        provider: "codex".into(),
+        model: None,
+        activity: SeatActivity::Idle,
+    };
+    snapshot.seats.push(seat.clone());
+    let chrome = Chrome::capture(&ui, area);
+    ui.workspace.set(
+        |workspace| &mut workspace.git_branch,
+        Some("feature".into()),
+    );
+    assert!(chrome != Chrome::capture(&ui, area), "a branch change");
+
+    let chrome = Chrome::capture(&ui, area);
+    assert!(ui.stateengine_update(snapshot));
+    assert!(
+        chrome != Chrome::capture(&ui, area),
+        "a StateEngine snapshot"
+    );
+
+    let chrome = Chrome::capture(&ui, area);
+    crate::subagents::seat_view::open(&mut ui, &backend, &seat);
+    assert!(ui.workspace.seat_view.is_some());
+    assert!(chrome != Chrome::capture(&ui, area), "opening a seat view");
+
+    let chrome = Chrome::capture(&ui, area);
+    let status = ui.status.clone();
+    crate::subagents::seat_view::submit(&mut ui, &backend, "hello");
+    ui.status = status;
+    assert!(
+        chrome != Chrome::capture(&ui, area),
+        "a message queued to a seat"
+    );
+
+    let chrome = Chrome::capture(&ui, area);
+    assert!(crate::subagents::seat_view::close(&mut ui, &backend));
+    assert!(chrome != Chrome::capture(&ui, area), "closing a seat view");
+
+    let chrome = Chrome::capture(&ui, area);
+    assert!(ui.transcript.observe_compacting(true));
+    assert!(chrome != Chrome::capture(&ui, area), "a live compaction");
+    let chrome = Chrome::capture(&ui, area);
+    assert!(ui.transcript.observe_compacting(false));
+    assert!(
+        chrome != Chrome::capture(&ui, area),
+        "a finished compaction"
+    );
+    Ok(())
+}
+
+#[test]
+fn an_update_pass_that_changes_nothing_keeps_the_retained_chrome() {
+    let area = Rect::new(0, 0, 80, 24);
+    let mut ui = Ui::new(false);
+    let chrome = Chrome::capture(&ui, area);
+    assert!(!ui.publish_command_result(None));
+    assert!(!ui.settle_deferred_receipt());
+    assert!(!ui.stateengine_update(ui.workspace.stateengine.clone()));
+    assert!(chrome == Chrome::capture(&ui, area));
 }
 
 #[test]

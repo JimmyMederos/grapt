@@ -61,12 +61,14 @@ pub fn handle(key: KeyEvent, ui: &mut Ui, backend: &Backend, now: Duration) -> b
         ui.modal = Some(ActiveModal::Sessions(picker));
         return false;
     }
-    let selected = picker.selected(&ui.agents, &ui.session_pins).cloned();
+    let selected = picker
+        .selected(&ui.session.agents, &ui.session.session_pins)
+        .cloned();
     let previous_query = picker.query().to_owned();
     match key.code {
         KeyCode::Char('b') if key.modifiers == KeyModifiers::CONTROL => {
             if let Some(id) = selected {
-                if let Err(error) = ui.session_pins.toggle(id) {
+                if let Err(error) = ui.session.edit().session_pins.toggle(id) {
                     ui.status = error.to_string();
                 }
             }
@@ -77,14 +79,14 @@ pub fn handle(key: KeyEvent, ui: &mut Ui, backend: &Backend, now: Duration) -> b
         KeyCode::Char('r' | 'd') if key.modifiers == KeyModifiers::CONTROL => {
             if let Some(id) = selected {
                 if key.code == KeyCode::Char('r') {
-                    picker.begin_rename(id, &ui.agents, &ui.session_pins);
+                    picker.begin_rename(id, &ui.session.agents, &ui.session.session_pins);
                 } else {
                     picker.begin_delete(id);
                 }
             }
         }
         KeyCode::Char('u') if key.modifiers == KeyModifiers::CONTROL => {
-            picker.clear_filter(&ui.agents, &ui.session_pins)
+            picker.clear_filter(&ui.session.agents, &ui.session.session_pins)
         }
         KeyCode::Enter => {
             if let Some(id) = selected {
@@ -103,7 +105,7 @@ pub fn handle(key: KeyEvent, ui: &mut Ui, backend: &Backend, now: Duration) -> b
             .modifiers
             .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
         {
-            picker.key(key.code, &ui.agents, &ui.session_pins)
+            picker.key(key.code, &ui.session.agents, &ui.session.session_pins)
         }
         _ => {}
     }
@@ -117,19 +119,19 @@ pub fn handle(key: KeyEvent, ui: &mut Ui, backend: &Backend, now: Duration) -> b
 pub fn session_message(ui: &mut Ui, message: Message) {
     match message {
         Message::Unavailable { id } => {
-            ui.agents.retain(|row| row.row.id != id);
+            ui.session.edit().agents.retain(|row| row.row.id != id);
             ui.views.forget(&id);
             if let Some(ActiveModal::Sessions(picker)) = &mut ui.modal {
-                picker.remove_unavailable(&id, &ui.agents, &ui.session_pins);
+                picker.remove_unavailable(&id, &ui.session.agents, &ui.session.session_pins);
             }
-            ui.status = match ui.session_pins.remove(&id) {
+            ui.status = match ui.session.edit().session_pins.remove(&id) {
                 Ok(()) => "Session no longer available".into(),
                 Err(error) => format!("Session no longer available; {error}"),
             };
         }
         Message::Search(search) => {
             if let Some(ActiveModal::Sessions(picker)) = &mut ui.modal {
-                picker.accept_search(search, &ui.agents, &ui.session_pins);
+                picker.accept_search(search, &ui.session.agents, &ui.session.session_pins);
             }
         }
         Message::Managed {
@@ -138,17 +140,22 @@ pub fn session_message(ui: &mut Ui, message: Message) {
             refresh_error,
         } => {
             if let (Request::Delete { id }, Ok(())) = (&request, &result) {
-                ui.agents.retain(|row| &row.row.id != id);
+                ui.session.edit().agents.retain(|row| &row.row.id != id);
             }
             if let Some(ActiveModal::Sessions(picker)) = &mut ui.modal {
-                picker.settle_managed(&request, result.is_ok(), &ui.agents, &ui.session_pins);
+                picker.settle_managed(
+                    &request,
+                    result.is_ok(),
+                    &ui.session.agents,
+                    &ui.session.session_pins,
+                );
             }
             ui.status = match result {
                 Ok(()) => match &request {
                     Request::Rename { .. } => "Session renamed".into(),
                     Request::Delete { id } => {
                         ui.views.forget(id);
-                        match ui.session_pins.remove(id) {
+                        match ui.session.edit().session_pins.remove(id) {
                             Ok(()) => "Session deleted".into(),
                             Err(error) => format!("Session deleted; {error}"),
                         }

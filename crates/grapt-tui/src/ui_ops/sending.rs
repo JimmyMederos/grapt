@@ -6,9 +6,9 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 /// Enter on a plain-text draft: send it now, or queue it behind the one in flight.
 pub fn enter(ui: &mut Ui, backend: &Backend, text: String) {
     if text.trim().is_empty() {
-        if ui.sending.resume() {
+        if ui.input.sending.resume() {
             ui.status = "Sending held drafts in order".into();
-        } else if ui.sending.held_elsewhere() {
+        } else if ui.input.sending.held_elsewhere() {
             ui.status = "The held draft belongs to another Session; switch back to send it, \
                          or Alt+Delete discards it"
                 .into();
@@ -21,15 +21,15 @@ pub fn enter(ui: &mut Ui, backend: &Backend, text: String) {
         !text.trim_start().starts_with('/') && crate::backend::commands::submits_prompt(&text);
     // Anything in flight or waiting goes first: new text never overtakes it,
     // or a refused earlier prompt could be resent after a later one.
-    if ui.pending.is_some() || ui.sending.busy() {
+    if ui.input.pending.is_some() || ui.input.sending.busy() {
         if !prompt {
             ui.status = "Wait for the current submission to run a command; draft kept".into();
             return;
         }
-        match ui.sending.queue(text.clone()) {
+        match ui.input.sending.queue(text.clone()) {
             Ok(()) => {
-                ui.replace_draft_if_unchanged(&text, "");
-                ui.status = if ui.sending.held {
+                ui.input.replace_draft_if_unchanged(&text, "");
+                ui.status = if ui.input.sending.held {
                     "Queued behind a held draft; Enter on an empty draft sends them in order"
                 } else {
                     "Queued; sends after the current submission is confirmed"
@@ -44,13 +44,13 @@ pub fn enter(ui: &mut Ui, backend: &Backend, text: String) {
         Ok(id) if prompt => {
             ui.navigation
                 .jumped(grapt_client::client::HistoryMove::Latest, id);
-            ui.replace_draft_if_unchanged(&text, "");
-            ui.sending.start(text.clone());
-            ui.pending = Some(text);
+            ui.input.replace_draft_if_unchanged(&text, "");
+            ui.input.sending.start(text.clone());
+            ui.input.pending = Some(text);
             ui.status = "Submitting".into();
         }
         Ok(_) => {
-            ui.pending = Some(text);
+            ui.input.pending = Some(text);
             ui.status = "Running command; draft kept until it completes".into();
         }
         Err(error) => ui.status = error.to_string(),
@@ -62,27 +62,30 @@ pub fn enter(ui: &mut Ui, backend: &Backend, text: String) {
 pub fn key(key: KeyEvent, ui: &mut Ui) -> bool {
     if key.modifiers != KeyModifiers::ALT
         || !matches!(key.code, KeyCode::Up | KeyCode::Delete)
-        || !ui.sending.held
+        || !ui.input.sending.held
     {
         return false;
     }
-    if key.code == KeyCode::Up && ui.sending.held_elsewhere() && !ui.sending.held_unbound() {
+    if key.code == KeyCode::Up
+        && ui.input.sending.held_elsewhere()
+        && !ui.input.sending.held_unbound()
+    {
         ui.status = "The held draft belongs to another Session; switch back to edit it".into();
         return true;
     }
-    if key.code == KeyCode::Up && (!ui::draft(ui).is_empty() || ui.images.len() > 0) {
+    if key.code == KeyCode::Up && (!ui::draft(ui).is_empty() || ui.input.images.len() > 0) {
         ui.status = "Keep or clear the current draft before editing a held one".into();
         return true;
     }
-    let Some(text) = ui.sending.take_held() else {
+    let Some(text) = ui.input.sending.take_held() else {
         return false;
     };
     if key.code == KeyCode::Up {
-        ui.composer.insert_str(text);
-        ui.recall.edited();
+        ui.input.composer.insert_str(text);
+        ui.input.recall.edited();
         ui.status = "Held draft returned to the composer; Enter sends it".into();
     } else {
-        ui.status = match ui.sending.waiting_count() {
+        ui.status = match ui.input.sending.waiting_count() {
             0 => "Held draft discarded".into(),
             more => format!(
                 "Held draft discarded; {more} more held · Enter on an empty draft sends them"
@@ -103,20 +106,20 @@ pub fn submission(
     (text, settlement, human): crate::backend::Submitted,
     current: bool,
 ) -> bool {
-    ui.pending = None;
+    ui.input.pending = None;
     // A refused checkpoint rewind never reopens anything to describe.
     if !settlement.is_accepted() {
-        ui.checkpoint_next = None;
+        ui.session.edit().checkpoint_next = None;
     }
     let dirty = settlement.is_accepted()
         && human
         && if current {
-            ui.submission_accepted(&text)
+            ui.input.submission_accepted(&text)
         } else {
-            ui.replace_draft_if_unchanged(&text, "")
+            ui.input.replace_draft_if_unchanged(&text, "")
         };
-    if let Some(refused) = ui.sending.settle(&text, &settlement) {
-        ui.sending.requeue(refused);
+    if let Some(refused) = ui.input.sending.settle(&text, &settlement) {
+        ui.input.sending.requeue(refused);
     }
     dirty
 }
@@ -127,7 +130,7 @@ pub fn checkpoint(ui: &mut Ui, backend: &Backend, rewind: crate::checkpoints::Re
     let text = rewind.text.clone();
     match send_tracked(backend, Command::Checkpoint(rewind)) {
         Ok(_) => {
-            ui.pending = Some(text);
+            ui.input.pending = Some(text);
             ui.status = "Running command; draft kept until it completes".into();
             true
         }
@@ -141,10 +144,10 @@ pub fn checkpoint(ui: &mut Ui, backend: &Backend, rewind: crate::checkpoints::Re
 /// Sends the next queued text once the previous submission is confirmed.
 /// None is sent while a quit waits: it resumes only if the quit is refused.
 pub fn advance(ui: &mut Ui, backend: &Backend) -> bool {
-    if ui.pending.is_some() || !ui.launch.readiness.can_submit() || ui.quit.waiting() {
+    if ui.input.pending.is_some() || !ui.launch.readiness.can_submit() || ui.quit.waiting() {
         return false;
     }
-    let Some(text) = ui.sending.next() else {
+    let Some(text) = ui.input.sending.next() else {
         return false;
     };
     // Only prompts are queued, and each moves the view to the newest page.
@@ -152,13 +155,13 @@ pub fn advance(ui: &mut Ui, backend: &Backend) -> bool {
         Ok(id) => {
             ui.navigation
                 .jumped(grapt_client::client::HistoryMove::Latest, id);
-            ui.sending.start(text.clone());
-            ui.pending = Some(text);
+            ui.input.sending.start(text.clone());
+            ui.input.pending = Some(text);
             ui.status = "Submitting queued draft".into();
         }
         Err(error) => {
-            let session = ui.sending.selected.clone();
-            ui.sending.requeue(Waiting { session, text });
+            let session = ui.input.sending.selected.clone();
+            ui.input.sending.requeue(Waiting { session, text });
             ui.status = error.to_string();
         }
     }

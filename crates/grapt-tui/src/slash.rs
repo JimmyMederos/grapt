@@ -391,17 +391,17 @@ mod routing_tests {
     ) -> crate::test_support::Result {
         let (backend, receiver, _) = crate::test_support::backend();
         let mut ui = crate::ui::Ui::new(false);
-        ui.composer.insert_str("/");
+        ui.input.composer.insert_str("/");
         for code in [KeyCode::Down, KeyCode::Up, KeyCode::Down, KeyCode::Tab] {
             crate::keys::handle_key(KeyEvent::new(code, KeyModifiers::NONE), &mut ui, &backend)?;
         }
-        let completed = ui.composer.lines().join("\n");
+        let completed = ui.input.composer.lines().join("\n");
         assert!(BUILTINS
             .iter()
             .any(|(name, _)| completed == format!("/{name} ")));
         assert!(receiver.try_recv().is_err(), "completion must not submit");
-        assert!(ui.composer.undo());
-        assert_eq!(ui.composer.lines(), &["/"]);
+        assert!(ui.input.composer.undo());
+        assert_eq!(ui.input.composer.lines(), &["/"]);
         Ok(())
     }
 }
@@ -452,13 +452,13 @@ mod viewport_tests {
     fn modified_enter_remains_a_draft_newline() -> crate::test_support::Result {
         let (backend, _, _) = crate::test_support::backend();
         let mut ui = crate::ui::Ui::new(false);
-        ui.composer.insert_str("/he");
+        ui.input.composer.insert_str("/he");
         crate::keys::handle_key(
             KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT),
             &mut ui,
             &backend,
         )?;
-        assert_eq!(ui.composer.lines(), &["/he", ""]);
+        assert_eq!(ui.input.composer.lines(), &["/he", ""]);
         Ok(())
     }
 }

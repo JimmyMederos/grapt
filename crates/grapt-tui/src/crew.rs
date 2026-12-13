@@ -620,17 +620,17 @@ fn gone() -> String {
 }
 
 /// Who the composer sends to now: a viewed seat or helper, else the lead.
-pub fn recipient(ui: &crate::ui::Ui) -> String {
-    let active = crate::chrome::active_agent_name(ui);
-    if ui.seat_view.is_some() {
-        if let Some(seat) = active {
-            return seat;
-        }
+/// A viewed seat is named by the view itself, whatever the title says.
+pub fn recipient(session: &crate::ui::Session, workspace: &crate::ui::Workspace) -> String {
+    if let Some(seat) = workspace.viewed_seat() {
+        return seat.to_owned();
     }
-    if let Some((helper, _)) = crate::subagents::viewing_helper(&ui.agents, active.as_deref()) {
+    let active = session.active_agent_name();
+    if let Some((helper, _)) = crate::subagents::viewing_helper(&session.agents, active.as_deref())
+    {
         return helper;
     }
-    crate::subagents::lead_name(&ui.agents, active.as_deref())
+    crate::subagents::lead_name(&session.agents, active.as_deref())
 }
 
 /// Move a selection by identity through `rows` with ↑↓.

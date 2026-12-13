@@ -288,9 +288,10 @@ fn run(config: Config, access: &crate::console::Access) -> Result<(), RunError> 
     let mut ui = Ui::new(config.light);
     ui.bindings = bindings;
     ui.preferences = preferences;
-    ui.session_pins = pins;
+    ui.session.edit().session_pins = pins;
     ui.connect.start(config.clone(), wake.clone())?;
-    ui.mentions
+    ui.input
+        .mentions
         .start(wake.clone())
         .map_err(RunError::Mentions)?;
     ui.launch.start(config.prompt);

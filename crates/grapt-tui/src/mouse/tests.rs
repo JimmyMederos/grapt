@@ -21,13 +21,13 @@ fn split_sgr_and_legacy_wheel_reports_never_become_keys_or_draft_text(
         assert_eq!(events.len(), 1);
         assert!(matches!(&events[0], Ok(Event::Mouse(_))));
         let mut ui = Ui::new(false);
-        ui.composer.insert_str("KEEP_DRAFT");
+        ui.input.composer.insert_str("KEEP_DRAFT");
         for event in events {
             if let Event::Mouse(mouse) = event? {
                 handle(mouse, &mut ui);
             }
         }
-        assert_eq!(ui.composer.lines(), ["KEEP_DRAFT"]);
+        assert_eq!(ui.input.composer.lines(), ["KEEP_DRAFT"]);
         ui.navigation.advance(&mut ui.transcript);
         if bytes.contains(&b'5') {
             assert_eq!(ui.transcript.scroll, 0);
@@ -39,7 +39,9 @@ fn split_sgr_and_legacy_wheel_reports_never_become_keys_or_draft_text(
         // Apply pending navigation too, so a hidden page request cannot pass.
         for scroll in [0, 7] {
             let mut ui = Ui::new(false);
-            ui.composer.insert_str("KEEP_AGENT_DRAFT\nsecond line");
+            ui.input
+                .composer
+                .insert_str("KEEP_AGENT_DRAFT\nsecond line");
             ui.modal = Some(crate::test_support::agents(Vec::new()));
             ui.navigation.edges = (true, true);
             ui.transcript.from_top = true;
@@ -53,7 +55,10 @@ fn split_sgr_and_legacy_wheel_reports_never_become_keys_or_draft_text(
             assert_eq!(ui.transcript.scroll, scroll);
             assert!(ui.transcript.from_top);
             assert!(matches!(ui.modal, Some(crate::ui::ActiveModal::Agents(_))));
-            assert_eq!(ui.composer.lines(), ["KEEP_AGENT_DRAFT", "second line"]);
+            assert_eq!(
+                ui.input.composer.lines(),
+                ["KEEP_AGENT_DRAFT", "second line"]
+            );
         }
     }
     Ok(())
@@ -109,7 +114,7 @@ fn long_history_keeps_submission_recovery_offline_feedback_and_pending_questions
     use grapt_client::wire::session_id;
     for (width, height) in [(80, 24), (160, 40)] {
         let mut ui = Ui::new(false);
-        ui.composer.insert_str("KEEP_RECOVERY_DRAFT");
+        ui.input.composer.insert_str("KEEP_RECOVERY_DRAFT");
         let session = session_id("ses_wheel_feedback")?;
         ui.forms.update(
             Some(session.clone()),
@@ -155,7 +160,7 @@ fn long_history_keeps_submission_recovery_offline_feedback_and_pending_questions
 fn a_focused_question_owns_the_wheel() -> Result<(), Box<dyn std::error::Error>> {
     use grapt_client::wire::session_id;
     let mut ui = Ui::new(false);
-    ui.composer.insert_str("KEEP_DRAFT");
+    ui.input.composer.insert_str("KEEP_DRAFT");
     let session = session_id("ses_wheel_question")?;
     ui.forms.update(
         Some(session.clone()),
@@ -185,6 +190,6 @@ fn a_focused_question_owns_the_wheel() -> Result<(), Box<dyn std::error::Error>>
         );
         assert!(ui.navigation.advance(&mut ui.transcript).is_none());
     }
-    assert_eq!(ui.composer.lines(), ["KEEP_DRAFT"]);
+    assert_eq!(ui.input.composer.lines(), ["KEEP_DRAFT"]);
     Ok(())
 }

@@ -82,7 +82,7 @@ mod tests {
             wake,
         };
         let mut ui = Ui::new(false);
-        ui.composer.insert_str("human draft");
+        ui.input.composer.insert_str("human draft");
         crate::ui_ops::views::select_view(&mut ui, &backend, session_id("ses_a")?)?;
         let (first, Command::Select(_)) = rx.try_envelope()? else {
             return Err("first select".into());
@@ -97,8 +97,12 @@ mod tests {
         assert!(!ui.views.accept(Some(first)));
         assert!(ui.views.loading());
         assert!(!ui.launch.readiness.can_submit());
-        assert!(ui.permission.is_none() && ui.model.is_none() && !ui.prompt_ready);
-        assert_eq!(ui.composer.lines().join("\n"), "human draft");
+        assert!(
+            ui.permissions.permission.is_none()
+                && ui.session.model.is_none()
+                && !ui.session.prompt_ready
+        );
+        assert_eq!(ui.input.composer.lines().join("\n"), "human draft");
         assert!(ui.views.accept(Some(second)));
         assert!(!ui.views.loading());
         assert_eq!(ui.advance_history(), None);

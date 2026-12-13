@@ -50,7 +50,7 @@ fn frames(enabled: bool) -> crate::test_support::Result<(Vec<Vec<u8>>, Vec<usize
     for (input, text) in [(false, ""), (true, "q"), (true, "k界")] {
         record.borrow_mut().bytes.clear();
         record.borrow_mut().writes.clear();
-        ui.composer.insert_str(text);
+        ui.input.composer.insert_str(text);
         presenter.paint(&mut terminal, &mut ui, &mut capture, &bytes, &batch, input)?;
         let result = record.borrow();
         all.push(result.bytes.clone());
@@ -59,7 +59,7 @@ fn frames(enabled: bool) -> crate::test_support::Result<(Vec<Vec<u8>>, Vec<usize
         assert!(result.bytes.ends_with(b"\x1b[?2026l"));
     }
     record.borrow_mut().fail = true;
-    ui.composer.insert_str("failure");
+    ui.input.composer.insert_str("failure");
     assert!(presenter
         .paint(&mut terminal, &mut ui, &mut capture, &bytes, &batch, true)
         .is_err());

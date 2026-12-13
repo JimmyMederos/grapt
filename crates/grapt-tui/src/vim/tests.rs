@@ -151,20 +151,21 @@ fn focused_overlays_and_freshly_synced_suggestions_answer_before_vim(
     // Insert mode: Esc right after `/` dismisses the new suggestion list.
     crate::keys::handle_key(key(KeyCode::Char('/')), &mut ui, &backend)?;
     crate::keys::handle_key(key(KeyCode::Esc), &mut ui, &backend)?;
-    assert_eq!(ui.vim.mode(), Mode::Insert);
-    assert!(!ui.slash.visible());
+    assert_eq!(ui.input.vim.mode(), Mode::Insert);
+    assert!(!ui.input.slash.visible());
     // Normal mode: a focused attachment still takes Backspace.
-    ui.composer.edit(|area| {
+    ui.input.composer.edit(|area| {
         area.clear();
     });
     crate::keys::handle_key(key(KeyCode::Esc), &mut ui, &backend)?;
-    assert_eq!(ui.vim.mode(), Mode::Normal);
+    assert_eq!(ui.input.vim.mode(), Mode::Normal);
     let image = grapt_image::prepare_rgba(2, 2, vec![255; 16])?;
-    ui.images
+    ui.input
+        .images
         .add(crate::images::prepared("a.png".into(), image)?)?;
     crate::keys::handle_key(key(KeyCode::Up), &mut ui, &backend)?;
     crate::keys::handle_key(key(KeyCode::Backspace), &mut ui, &backend)?;
-    assert_eq!(ui.images.len(), 0);
+    assert_eq!(ui.input.images.len(), 0);
     Ok(())
 }
 
@@ -189,7 +190,7 @@ fn a_child_view_returns_to_main_only_on_an_esc_vim_does_not_need(
     };
     let parent = grapt_client::wire::session_id("ses_vim_parent")?;
     let child = grapt_client::wire::session_id("ses_vim_child")?;
-    ui.agents = vec![
+    ui.session.edit().agents = vec![
         agent(parent.clone(), None, false),
         agent(child, Some(parent.clone()), true),
     ];
@@ -200,7 +201,7 @@ fn a_child_view_returns_to_main_only_on_an_esc_vim_does_not_need(
         for key in keys {
             crate::keys::handle_key(key, &mut ui, &backend)?;
         }
-        assert_eq!(ui.vim.mode(), Mode::Normal);
+        assert_eq!(ui.input.vim.mode(), Mode::Normal);
         assert!(commands.try_recv().is_err(), "left the child view");
     }
     crate::keys::handle_key(esc, &mut ui, &backend)?;

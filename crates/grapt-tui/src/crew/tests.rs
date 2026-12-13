@@ -103,9 +103,9 @@ impl World {
 
     pub fn ui(&self) -> crate::ui::Ui {
         let mut ui = crate::ui::Ui::new(false);
-        ui.agents = self.agents.clone();
-        ui.stateengine = self.stateengine.clone();
-        ui.asks = self.asks.clone();
+        ui.session.edit().agents = self.agents.clone();
+        ui.workspace.edit().stateengine = self.stateengine.clone();
+        ui.permissions.edit().asks = self.asks.clone();
         ui
     }
 }
@@ -462,7 +462,7 @@ fn returning_from_detail_restores_the_list_and_keeps_the_draft() -> Result {
         world.helper(&format!("ses_{n:02}"), &format!("w{n} Build"), "running", n)?;
     }
     let mut ui = world.ui();
-    ui.composer.insert_str("half a message");
+    ui.input.composer.insert_str("half a message");
     let (backend, received, _) = crate::test_support::backend();
     let route = |ui: &mut crate::ui::Ui, key| crate::keys::handle_key(key, ui, &backend);
     route(&mut ui, KeyEvent::new(KeyCode::Down, KeyModifiers::ALT))?;
@@ -506,7 +506,7 @@ fn the_recipient_stays_visible_and_the_hub_never_redirects_input() -> Result {
         agent.current = Some(agent.row.id.clone()) == session_id("ses_a").ok();
     }
     let mut ui = world.ui();
-    assert_eq!(super::recipient(&ui), "alpha");
+    assert_eq!(super::recipient(&ui.session, &ui.workspace), "alpha");
     let (backend, received, _) = crate::test_support::backend();
     crate::keys::handle_key(
         KeyEvent::new(KeyCode::Down, KeyModifiers::ALT),
@@ -522,6 +522,31 @@ fn the_recipient_stays_visible_and_the_hub_never_redirects_input() -> Result {
     assert!(!received
         .try_iter()
         .any(|command| matches!(command, Command::Submit(_))));
+    Ok(())
+}
+
+#[test]
+fn a_viewed_seat_is_the_recipient_whatever_the_title_says() -> Result {
+    let mut world = World::new()?;
+    world.helper("ses_a", "alpha Task", "running", 1)?;
+    world.seat("ag_rev", "reviewer", None, SeatActivity::Idle);
+    for agent in &mut world.agents {
+        agent.current = Some(agent.row.id.clone()) == session_id("ses_a").ok();
+    }
+    let mut ui = world.ui();
+    let (backend, _received, _) = crate::test_support::backend();
+    let seat = world.stateengine.seats.first().cloned().ok_or("no seat")?;
+    crate::subagents::seat_view::open(&mut ui, &backend, &seat);
+    assert!(!ui.session.title.ends_with(" · seat"));
+    assert_eq!(super::recipient(&ui.session, &ui.workspace), "reviewer");
+    crate::keys::handle_key(
+        KeyEvent::new(KeyCode::Down, KeyModifiers::ALT),
+        &mut ui,
+        &backend,
+    )?;
+    let mut terminal = Terminal::new(TestBackend::new(100, 24))?;
+    terminal.draw(|frame| ui.draw(frame))?;
+    assert!(crate::test_support::screen(&terminal).contains("Messages go to reviewer"));
     Ok(())
 }
 

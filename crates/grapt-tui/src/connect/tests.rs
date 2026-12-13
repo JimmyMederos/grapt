@@ -30,7 +30,7 @@ fn fresh_profile_accepts_keys_in_the_dialog_and_existing_connections_skip_it() -
     let (connect, incoming, outgoing) = controller();
     let mut ui = crate::ui::Ui::new(false);
     ui.connect = connect;
-    ui.composer.insert_str("keep my draft");
+    ui.input.composer.insert_str("keep my draft");
     outgoing.send(Reply::Catalog(providers()?, false))?;
     assert_eq!(ui.connect.poll(), (true, false));
     assert!(
@@ -77,7 +77,7 @@ fn fresh_profile_accepts_keys_in_the_dialog_and_existing_connections_skip_it() -
     connected.poll();
     assert!(!connected.visible());
     ui.connect = connected;
-    ui.directory = Some("/work/current".into());
+    ui.workspace.edit().directory = Some("/work/current".into());
     let (backend, _requests, _wakeups) = crate::test_support::backend();
     crate::handle_key(
         KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL),

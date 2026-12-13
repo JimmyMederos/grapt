@@ -42,9 +42,9 @@ fn hidden_prepared_input_waits_for_choices_and_sends_once() -> Result {
     };
     assert_eq!(text, "/literal\r\nsecond\tline\n");
     assert!(draft(&ui).is_empty());
-    assert_eq!(ui.pending.as_ref(), Some(&text));
+    assert_eq!(ui.input.pending.as_ref(), Some(&text));
     // A failed/uncertain prepared send never becomes a human draft or rearms intent.
-    ui.pending = None;
+    ui.input.pending = None;
     ui.launch.update(Readiness::Ready);
     for _ in 0..5 {
         assert!(!finish(&mut ui, &backend));

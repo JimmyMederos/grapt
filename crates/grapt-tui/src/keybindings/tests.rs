@@ -42,7 +42,7 @@ fn profile_overrides_rebind_disable_and_discover_real_actions_without_changing_t
     fs::write(root.0.join("tui.json"), r#"{"keybindings":{"leader":"ctrl-b","bindings":{"palette":"ctrl-y","models":"leader m","help":false}}}"#).map_err(|e| e.to_string())?;
     let mut ui = Ui::new(false);
     ui.bindings = Bindings::load(&root.0)?;
-    ui.composer.insert_str("keep draft");
+    ui.input.composer.insert_str("keep draft");
     let (backend, commands, _) = backend();
     crate::keys::handle_at(ctrl('y'), &mut ui, &backend, Duration::ZERO)?;
     assert!(matches!(ui.modal, Some(ActiveModal::Palette(_))));
@@ -75,7 +75,7 @@ fn profile_overrides_rebind_disable_and_discover_real_actions_without_changing_t
     .map_err(|e| e.to_string())?;
     let mut ui = Ui::new(false);
     ui.bindings = Bindings::load(&root.0)?;
-    ui.composer.insert_str("/palette");
+    ui.input.composer.insert_str("/palette");
     crate::keys::handle_at(event(KeyCode::Enter), &mut ui, &backend, Duration::ZERO)?;
     assert!(
         matches!(ui.modal, Some(ActiveModal::Palette(_))),
@@ -90,7 +90,7 @@ fn expired_cancelled_and_context_changed_chords_do_not_execute_or_swallow_follow
 ) -> crate::test_support::Result {
     let mut ui = Ui::new(false);
     let (backend, commands, _) = backend();
-    ui.composer.insert_str("draft");
+    ui.input.composer.insert_str("draft");
     crate::keys::handle_at(ctrl('x'), &mut ui, &backend, Duration::ZERO)?;
     crate::keys::handle_at(
         event(KeyCode::Char('l')),
@@ -179,10 +179,10 @@ fn expired_cancelled_and_context_changed_chords_do_not_execute_or_swallow_follow
     )?;
     ui.bindings = config::parse(r#"{"keybindings":{"bindings":{"palette":"ctrl-s"}}}"#)?;
     crate::keys::handle_at(ctrl('r'), &mut ui, &backend, Duration::from_secs(7))?;
-    assert!(ui.recall.searching());
+    assert!(ui.input.recall.searching());
     crate::keys::handle_at(ctrl('s'), &mut ui, &backend, Duration::from_millis(7010))?;
     assert!(
-        ui.modal.is_none() && ui.recall.searching(),
+        ui.modal.is_none() && ui.input.recall.searching(),
         "history search owns Ctrl+S"
     );
     Ok(())
@@ -232,7 +232,7 @@ fn terminal_function_keys_reach_configured_actions_without_touching_the_draft(
     .map_err(|e| e.to_string())?;
     let mut ui = Ui::new(false);
     ui.bindings = Bindings::load(&root.0)?;
-    ui.composer.insert_str("unchanged draft");
+    ui.input.composer.insert_str("unchanged draft");
     let (backend, commands, _) = backend();
     let mut parser = crate::input_bytes::Parser::new();
     for bytes in [b"\x1b[20~".as_slice(), b"\x1b[24;6~", b"\x1b[57387u"] {
@@ -266,7 +266,7 @@ fn fixed_interrupt_and_escape_cancellation_cannot_be_configured_as_actions(
         KeyModifiers::CONTROL | KeyModifiers::SHIFT,
     ] {
         let mut ui = Ui::new(false);
-        ui.composer.insert_str("draft");
+        ui.input.composer.insert_str("draft");
         let key = KeyEvent::new(KeyCode::Char('c'), modifiers);
         assert_eq!(
             crate::ui_ops::quit::key(key, &mut ui, &backend, Duration::ZERO),
@@ -276,7 +276,7 @@ fn fixed_interrupt_and_escape_cancellation_cannot_be_configured_as_actions(
         assert!(ui.modal.is_none());
     }
     let mut ui = Ui::new(false);
-    ui.composer.insert_str("preserved draft");
+    ui.input.composer.insert_str("preserved draft");
     crate::keys::handle_at(ctrl('x'), &mut ui, &backend, Duration::ZERO)?;
     crate::keys::handle_at(
         event(KeyCode::Esc),
@@ -324,11 +324,11 @@ fn question_mark_opens_help_only_for_an_empty_ordinary_draft() -> crate::test_su
     crate::keys::handle_at(event(KeyCode::Char('?')), &mut ui, &backend, Duration::ZERO)?;
     assert!(matches!(ui.modal, Some(ActiveModal::Shortcuts(_))));
     crate::keys::handle_at(event(KeyCode::Esc), &mut ui, &backend, Duration::ZERO)?;
-    ui.composer.insert_str("why");
+    ui.input.composer.insert_str("why");
     crate::keys::handle_at(event(KeyCode::Char('?')), &mut ui, &backend, Duration::ZERO)?;
     assert!(ui.modal.is_none());
     assert_eq!(crate::keys::draft(&ui), "why?");
-    ui.composer.edit(|area| {
+    ui.input.composer.edit(|area| {
         area.clear();
     });
     crate::keys::paste("?", &mut ui);

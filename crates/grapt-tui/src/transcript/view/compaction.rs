@@ -13,6 +13,10 @@ impl Transcript {
         self.revision = self.revision.saturating_add(1);
         true
     }
+    /// When the live compaction phase began, while one is under way.
+    pub fn live_compaction(&self) -> Option<Duration> {
+        self.live_compaction
+    }
     /// Whether a compaction is in progress in the CURRENT turn.
     ///
     /// The live advisory phase is the authoritative fact. A cell scan is only a

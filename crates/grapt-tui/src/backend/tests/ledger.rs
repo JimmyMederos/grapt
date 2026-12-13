@@ -320,7 +320,7 @@ fn review_ledger_two_followup_custodies_and_later_submission_keep_order_and_orig
 fn review_ledger_submissions_and_completions_apply_in_both_settlement_orders() {
     for submission_first in [true, false] {
         let mut ui = Ui::new(false);
-        ui.composer.insert_str("draft");
+        ui.input.composer.insert_str("draft");
         let mut completion = done("draft", commands::View::Status);
         completion.replacement = Some("expanded".into());
         let submission = settled(accepted("draft"));
@@ -332,7 +332,7 @@ fn review_ledger_submissions_and_completions_apply_in_both_settlement_orders() {
         };
         crate::deliver(&mut ui, outcomes, true);
         assert_eq!(
-            ui.composer.lines(),
+            ui.input.composer.lines(),
             &[if submission_first { "" } else { "expanded" }]
         );
         assert!(matches!(ui.modal, Some(ActiveModal::Usage(_))));
@@ -348,7 +348,7 @@ fn review_ledger_search_and_opening_completion_apply_in_both_orders() -> Result 
     found.row.id = session_id("ses_search_result")?;
     for search_first in [true, false] {
         let mut ui = Ui::new(false);
-        ui.agents = agents.clone();
+        ui.session.edit().agents = agents.clone();
         let search = settled(Outcome::Session(crate::sessions::Message::Search(
             crate::sessions::Search {
                 query: String::new(),
@@ -375,7 +375,7 @@ fn review_ledger_search_and_opening_completion_apply_in_both_orders() -> Result 
             return Err("picker".into());
         };
         assert_eq!(
-            picker.selected(&ui.agents, &ui.session_pins),
+            picker.selected(&ui.session.agents, &ui.session.session_pins),
             Some(expected)
         );
     }
@@ -438,7 +438,7 @@ fn review_ledger_send_second_producer_and_panic_quit_mint_one_identity_sequence(
 fn review_ledger_not_current_only_defers_safety_and_still_settles_submissions() -> Result {
     let mut ui = Ui::new(false);
     ui.modal = Some(ActiveModal::Models(crate::models::Picker::default()));
-    ui.composer.insert_str("new draft");
+    ui.input.composer.insert_str("new draft");
     let safety = done(
         "old",
         commands::View::NoticeText {
@@ -457,17 +457,17 @@ fn review_ledger_not_current_only_defers_safety_and_still_settles_submissions() 
     ];
     crate::deliver(&mut ui, outcomes, false);
     assert!(matches!(ui.modal, Some(ActiveModal::Models(_))));
-    assert_eq!(ui.composer.lines(), &["new draft"]);
+    assert_eq!(ui.input.composer.lines(), &["new draft"]);
     assert!(ui.publish_command_result(None));
-    assert_eq!(ui.command_notice.as_deref(), Some("prior effect"));
+    assert_eq!(ui.notices.command_notice.as_deref(), Some("prior effect"));
     // The deferred safety pane takes the one slot; nothing else is open.
     assert!(matches!(ui.modal, Some(ActiveModal::Command { .. })));
-    assert_eq!(ui.composer.lines(), &["new draft"]);
+    assert_eq!(ui.input.composer.lines(), &["new draft"]);
     for current in [true, false] {
         let mut ui = Ui::new(false);
-        ui.composer.insert_str("submitted draft");
+        ui.input.composer.insert_str("submitted draft");
         crate::deliver(&mut ui, vec![settled(accepted("submitted draft"))], current);
-        assert_eq!(ui.composer.lines(), &[""]);
+        assert_eq!(ui.input.composer.lines(), &[""]);
     }
     Ok(())
 }
@@ -475,8 +475,8 @@ fn review_ledger_not_current_only_defers_safety_and_still_settles_submissions() 
 #[test]
 fn a_sent_command_settling_after_navigation_still_consumes_its_draft() {
     let mut ui = Ui::new(false);
-    ui.composer.insert_str("/review the change");
-    ui.pending = Some("/review the change".into());
+    ui.input.composer.insert_str("/review the change");
+    ui.input.pending = Some("/review the change".into());
     let sent = || {
         let mut sent = commands::Completion::new("/review the change");
         sent.consume = true;
@@ -484,14 +484,14 @@ fn a_sent_command_settling_after_navigation_still_consumes_its_draft() {
         vec![settled(Outcome::Command(Box::new(sent)))]
     };
     crate::deliver(&mut ui, sent(), false);
-    assert_eq!(ui.composer.lines(), &[""]);
-    assert!(ui.pending.is_none());
+    assert_eq!(ui.input.composer.lines(), &[""]);
+    assert!(ui.input.pending.is_none());
     // A newer retry's draft keeps both its text and its pending marker.
-    ui.composer.insert_str("newer draft");
-    ui.pending = Some("newer draft".into());
+    ui.input.composer.insert_str("newer draft");
+    ui.input.pending = Some("newer draft".into());
     crate::deliver(&mut ui, sent(), false);
-    assert_eq!(ui.composer.lines(), &["newer draft"]);
-    assert_eq!(ui.pending.as_deref(), Some("newer draft"));
+    assert_eq!(ui.input.composer.lines(), &["newer draft"]);
+    assert_eq!(ui.input.pending.as_deref(), Some("newer draft"));
 }
 
 #[test]
@@ -514,10 +514,10 @@ fn review_ledger_navigation_reshapes_every_pending_completion() -> Result {
     }
     assert_eq!(reshaped, 2);
     let mut ui = Ui::new(false);
-    ui.composer.insert_str("old draft");
+    ui.input.composer.insert_str("old draft");
     crate::deliver(&mut ui, results.ledger.take(), true);
     assert!(ui.modal.is_none());
-    assert_eq!(ui.composer.lines(), &["old draft"]);
+    assert_eq!(ui.input.composer.lines(), &["old draft"]);
     Ok(())
 }
 
@@ -588,9 +588,9 @@ fn review_ledger_submission_and_completion_survive_the_pending_view_in_both_orde
         );
         let mut ui = Ui::new(false);
         ui.session_update(Some(fixture.session.clone()), false);
-        ui.composer.insert_str("human task");
+        ui.input.composer.insert_str("human task");
         crate::deliver(&mut ui, outcomes, true);
-        assert_eq!(ui.composer.lines(), &[""]);
+        assert_eq!(ui.input.composer.lines(), &[""]);
         assert!(matches!(ui.modal, Some(ActiveModal::Usage(_))));
     }
     Ok(())

@@ -10,7 +10,7 @@ fn palette_and_help_use_real_keys_without_submitting_or_replacing_a_draft(
 ) -> crate::test_support::Result {
     let (backend, commands, _ready) = crate::test_support::backend();
     let mut ui = Ui::new(false);
-    ui.composer.insert_str("keep this draft");
+    ui.input.composer.insert_str("keep this draft");
     crate::keys::handle_key(
         KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL),
         &mut ui,
@@ -83,7 +83,7 @@ fn action_routing_passes_a_command_burst_and_transfers_question_focus(
     let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
     for command in ["/model", "/models", "/agents"] {
         let mut ui = Ui::new(false);
-        ui.composer.insert_str(command);
+        ui.input.composer.insert_str(command);
         assert!(!crate::keys::handle_key(enter, &mut ui, &backend)?);
         assert!(!ui.status.contains("busy"), "{command}: {}", ui.status);
     }
@@ -94,7 +94,7 @@ fn action_routing_passes_a_command_burst_and_transfers_question_focus(
     ));
     for overlay in 0..3 {
         let mut ui = Ui::new(false);
-        ui.composer.insert_str("keep draft");
+        ui.input.composer.insert_str("keep draft");
         let session =
             grapt_client::wire::session_id("ses_action_routing").map_err(|e| e.to_string())?;
         ui.forms.update(

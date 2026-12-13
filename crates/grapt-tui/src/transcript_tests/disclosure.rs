@@ -96,30 +96,30 @@ fn click(ui: &mut Ui, x: u16, y: u16) -> Result {
 fn fragmented_clicks_cover_folded_summaries_and_preserve_composer_ownership() -> Result {
     for width in [40, 80] {
         let mut ui = Ui::new(false);
-        ui.composer.insert_str("UNSENT_DRAFT");
+        ui.input.composer.insert_str("UNSENT_DRAFT");
         ui.transcript.update(true, 0, vec![tool(0)?]);
         let mut terminal = Terminal::new(TestBackend::new(width, 24))?;
         terminal.draw(|f| ui.draw(f))?;
         assert!(!screen(&terminal).contains("F8") && !screen(&terminal).contains("DETAIL_0"));
         let (_, y) = marker(&terminal, false)?;
         // Trailing blank columns of the summary are clickable.
-        let right = ui.transcript_area.right().saturating_sub(1);
+        let right = ui.layout.transcript_area.right().saturating_sub(1);
         click(&mut ui, right, y)?;
         terminal.draw(|f| ui.draw(f))?;
         assert!(ui.transcript.cell_expanded(0));
         let expanded = marker(&terminal, true)?;
-        assert_eq!(ui.composer.lines(), ["UNSENT_DRAFT"]);
+        assert_eq!(ui.input.composer.lines(), ["UNSENT_DRAFT"]);
         assert!(!ui.transcript.tools_focused());
         click(&mut ui, expanded.0, expanded.1)?;
         terminal.draw(|f| ui.draw(f))?;
         assert!(!screen(&terminal).contains("DETAIL_0"));
-        assert_eq!(ui.composer.lines(), ["UNSENT_DRAFT"]);
+        assert_eq!(ui.input.composer.lines(), ["UNSENT_DRAFT"]);
         keys::handle_key(
             KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE),
             &mut ui,
             &backend().0,
         )?;
-        assert_eq!(ui.composer.lines(), ["UNSENT_DRAFT "]);
+        assert_eq!(ui.input.composer.lines(), ["UNSENT_DRAFT "]);
     }
     Ok(())
 }
@@ -127,7 +127,7 @@ fn fragmented_clicks_cover_folded_summaries_and_preserve_composer_ownership() ->
 #[test]
 fn click_geometry_rejects_stale_and_non_tool_rows() -> Result {
     let mut ui = Ui::new(false);
-    ui.composer.insert_str("KEEP_DRAFT");
+    ui.input.composer.insert_str("KEEP_DRAFT");
     let mut rows = (0..8).map(user).collect::<Result<Vec<_>>>()?;
     rows.push(tool(8)?);
     ui.transcript.update(true, 0, rows);
@@ -158,14 +158,14 @@ fn click_geometry_rejects_stale_and_non_tool_rows() -> Result {
     assert!(ui.transcript.cell_expanded(8));
     ui.transcript.invalidate_hits();
     assert!(!ui.transcript.click_tool(point.0, point.1));
-    assert_eq!(ui.composer.lines(), ["KEEP_DRAFT"]);
+    assert_eq!(ui.input.composer.lines(), ["KEEP_DRAFT"]);
     Ok(())
 }
 
 #[test]
 fn keyboard_focus_is_explicit_and_f8_never_discloses_a_tool() -> Result {
     let mut ui = Ui::new(false);
-    ui.composer.insert_str("DO_NOT_SUBMIT");
+    ui.input.composer.insert_str("DO_NOT_SUBMIT");
     ui.transcript.update(true, 0, vec![tool(0)?, tool(1)?]);
     let mut terminal = Terminal::new(TestBackend::new(100, 28))?;
     terminal.draw(|f| ui.draw(f))?;
@@ -212,7 +212,7 @@ fn keyboard_focus_is_explicit_and_f8_never_discloses_a_tool() -> Result {
     assert!(ui.transcript.cell_expanded(index));
     keys::handle_key(crate::test_support::esc(), &mut ui, &backend)?;
     assert!(!ui.transcript.tools_focused() && ui.modal.is_none());
-    assert_eq!(ui.composer.lines(), ["DO_NOT_SUBMIT"]);
+    assert_eq!(ui.input.composer.lines(), ["DO_NOT_SUBMIT"]);
     Ok(())
 }
 
@@ -240,9 +240,11 @@ fn help_advertised_tool_and_overlay_keys_keep_the_draft_and_submit_nothing() -> 
     let (backend, commands, _ready) = backend();
     let mut ui = Ui::new(false);
     ui.launch.update(crate::launch::Readiness::Manual);
-    ui.composer.insert_str("KEEP_DRAFT");
-    ui.composer.move_cursor(ratatui_textarea::CursorMove::Back);
-    let cursor = ui.composer.cursor();
+    ui.input.composer.insert_str("KEEP_DRAFT");
+    ui.input
+        .composer
+        .move_cursor(ratatui_textarea::CursorMove::Back);
+    let cursor = ui.input.composer.cursor();
     ui.transcript.update(true, 0, vec![tool(0)?, tool(1)?]);
     ui.modal = Some(crate::test_support::command(rows));
     let mut terminal = Terminal::new(TestBackend::new(100, 28))?;
@@ -268,8 +270,8 @@ fn help_advertised_tool_and_overlay_keys_keep_the_draft_and_submit_nothing() -> 
         )?);
         terminal.draw(|f| ui.draw(f))?;
         assert_eq!(keys::draft(&ui), "KEEP_DRAFT");
-        assert_eq!(ui.composer.cursor(), cursor);
-        assert!(ui.pending.is_none() && ui.modal.is_none());
+        assert_eq!(ui.input.composer.cursor(), cursor);
+        assert!(ui.input.pending.is_none() && ui.modal.is_none());
         assert!(matches!(
             commands.try_recv(),
             Err(mpsc::TryRecvError::Empty)
@@ -288,7 +290,7 @@ fn help_advertised_tool_and_overlay_keys_keep_the_draft_and_submit_nothing() -> 
         );
         terminal.draw(|f| ui.draw(f))?;
         assert_eq!(keys::draft(&ui), "KEEP_DRAFT");
-        assert_eq!(ui.composer.cursor(), cursor);
+        assert_eq!(ui.input.composer.cursor(), cursor);
         assert!(matches!(
             commands.try_recv(),
             Err(mpsc::TryRecvError::Empty)
@@ -323,7 +325,7 @@ fn one_click_discloses_raw_tools_and_groups_while_drag_keeps_details_open() -> R
         };
         mouse::handle(event(MouseEventKind::Down(MouseButton::Left), x), &mut ui);
         ui.selection
-            .capture(terminal.backend().buffer(), ui.transcript_area);
+            .capture(terminal.backend().buffer(), ui.layout.transcript_area);
         mouse::handle(
             event(MouseEventKind::Drag(MouseButton::Left), x + 4),
             &mut ui,

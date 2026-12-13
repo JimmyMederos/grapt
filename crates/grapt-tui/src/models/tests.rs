@@ -65,7 +65,7 @@ fn chip_keeps_effort_visible_and_renders_unavailable_without_a_default() -> Test
 fn model_selection_waits_for_the_result_and_failure_keeps_the_draft() -> TestResult {
     let (backend, commands, _) = backend();
     let mut ui = Ui::new(false);
-    ui.composer.insert_str("unsent 中👩‍💻 draft");
+    ui.input.composer.insert_str("unsent 中👩‍💻 draft");
     press(&mut ui, &backend, KeyCode::F(3))?;
     assert!(matches!(commands.try_recv()?, Command::Models));
     assert!(!crate::keys::paste("provider", &mut ui));
@@ -83,7 +83,7 @@ fn model_selection_waits_for_the_result_and_failure_keeps_the_draft() -> TestRes
     assert_eq!(crate::draft(&ui), "unsent 中👩‍💻 draft");
     ui.model_update(Some(model.clone()), None, Some(false));
     assert!(open_picker(&ui).is_some_and(|picker| !picker.pending));
-    assert_eq!(ui.model, Some(model.clone()));
+    assert_eq!(ui.session.model, Some(model.clone()));
     press(&mut ui, &backend, KeyCode::Enter)?;
     assert!(matches!(commands.try_recv()?, Command::Model(_)));
     ui.model_update(Some(model), None, Some(true));
@@ -98,7 +98,7 @@ fn model_selection_waits_for_the_result_and_failure_keeps_the_draft() -> TestRes
 fn disabled_choices_are_visible_and_refused_and_a_command_burst_keeps_the_draft() -> TestResult {
     let (backend, commands, _) = backend();
     let mut ui = Ui::new(false);
-    ui.composer.insert_str("draft");
+    ui.input.composer.insert_str("draft");
     press(&mut ui, &backend, KeyCode::F(3))?;
     commands.try_recv()?;
     ui.model_update(None, Some(vec![row(0, "high")?]), None);
@@ -127,7 +127,7 @@ fn catalog_paging_search_efforts_and_cancel_preserve_the_editor() -> TestResult 
     for light in [false, true] {
         let (backend, commands, _) = backend();
         let mut ui = Ui::new(light);
-        ui.composer.insert_str("saved draft");
+        ui.input.composer.insert_str("saved draft");
         press(&mut ui, &backend, KeyCode::F(3))?;
         commands.try_recv()?;
         let rows = (0..100)
@@ -185,8 +185,8 @@ fn ctrl_u_clears_only_the_model_filter_and_pending_selection_ignores_it() -> Tes
     for light in [false, true] {
         let (backend, commands, _) = backend();
         let mut ui = Ui::new(light);
-        ui.composer.insert_str("saved 👩‍💻 draft");
-        let cursor = ui.composer.cursor();
+        ui.input.composer.insert_str("saved 👩‍💻 draft");
+        let cursor = ui.input.composer.cursor();
         let first = row(1, "high")?;
         let mut chosen = row(2, "low")?;
         let query = format!("界{}", "é".repeat(120));
@@ -245,7 +245,7 @@ fn ctrl_u_clears_only_the_model_filter_and_pending_selection_ignores_it() -> Tes
             "pending choice cannot select twice"
         );
         assert_eq!(crate::draft(&ui), "saved 👩‍💻 draft");
-        assert_eq!(ui.composer.cursor(), cursor);
+        assert_eq!(ui.input.composer.cursor(), cursor);
     }
     Ok(())
 }

@@ -214,10 +214,10 @@ fn narrow_usage_pane_reaches_all_fields_preserves_draft_and_never_submits() -> R
     for (width, height) in [(40, 16), (80, 24), (120, 40)] {
         let mut terminal = Terminal::new(TestBackend::new(width, height))?;
         let mut ui = Ui::new(false);
-        ui.usage = measured()?;
-        ui.policy =
+        ui.usage.edit().snapshot = measured()?;
+        ui.permissions.edit().policy =
             Some("Preset: default | effective: maintainer | applies from the next turn".into());
-        ui.composer.insert_str("KEEP 中 draft");
+        ui.input.composer.insert_str("KEEP 中 draft");
         let (backend, commands, _) = backend();
         let initial = paint(&mut terminal, &mut ui)?;
         assert!(!initial.contains("Cache last"), "{initial}");
@@ -281,8 +281,8 @@ fn narrow_usage_pane_reaches_all_fields_preserves_draft_and_never_submits() -> R
     for (width, height) in [(9, 7), (1, 1), (0, 0)] {
         let mut terminal = Terminal::new(TestBackend::new(width, height))?;
         let mut ui = Ui::new(false);
-        ui.usage = measured()?;
-        ui.policy =
+        ui.usage.edit().snapshot = measured()?;
+        ui.permissions.edit().policy =
             Some("Preset: default | effective: maintainer | applies from the next turn".into());
         ui.modal = Some(crate::ui::ActiveModal::Usage(Pane::default()));
         paint(&mut terminal, &mut ui)?;
@@ -294,16 +294,17 @@ fn narrow_usage_pane_reaches_all_fields_preserves_draft_and_never_submits() -> R
 fn paste_is_ignored_with_usage_open_and_returns_to_normal_after_close() -> Result {
     let mut ui = Ui::new(false);
     let (backend, commands, _) = backend();
-    ui.composer.insert_str("KEPT draft");
-    ui.composer
+    ui.input.composer.insert_str("KEPT draft");
+    ui.input
+        .composer
         .input(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
-    let cursor = ui.composer.cursor();
-    let recall = ui.recall.status();
+    let cursor = ui.input.composer.cursor();
+    let recall = ui.input.recall.status();
     key(&mut ui, &backend, KeyCode::F(4))?;
     assert!(!keys::paste("HIDDEN_PASTE", &mut ui));
     assert_eq!(keys::draft(&ui), "KEPT draft");
-    assert_eq!(ui.composer.cursor(), cursor);
-    assert_eq!(ui.recall.status(), recall);
+    assert_eq!(ui.input.composer.cursor(), cursor);
+    assert_eq!(ui.input.recall.status(), recall);
     assert!(commands.try_recv().is_err());
     key(&mut ui, &backend, KeyCode::F(4))?;
     assert!(keys::paste("OK", &mut ui));

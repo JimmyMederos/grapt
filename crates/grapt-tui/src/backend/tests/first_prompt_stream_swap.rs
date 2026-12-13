@@ -295,8 +295,8 @@ fn refused_first_prompt_after_session_create_keeps_notice_and_binds_for_retry() 
     let service = Arc::new(SwappingService::new(true)?);
     let (backend, ui_ready, _profile) = start_fresh_session_backend(Arc::clone(&service))?;
     let mut ui = Ui::new(false);
-    ui.sending.start("Hi".into());
-    ui.pending = Some("Hi".into());
+    ui.input.sending.start("Hi".into());
+    ui.input.pending = Some("Hi".into());
     let submit = send_tracked(&backend, Command::Submit("Hi".into()))?;
     let settled = take_until(&backend, &ui_ready, |update| {
         update.outcomes.iter().any(|item| item.id == submit)
@@ -325,11 +325,11 @@ fn refused_first_prompt_after_session_create_keeps_notice_and_binds_for_retry() 
     );
     // Applying the update on the UI thread binds the refused prompt to the
     // newly created Session instead of locking it as "typed before a Session existed".
-    ui.sending.observe(settled.selected.clone());
+    ui.input.sending.observe(settled.selected.clone());
     crate::deliver(&mut ui, settled.outcomes, true);
-    assert!(!ui.sending.held_unbound());
-    assert!(!ui.sending.held_elsewhere());
-    assert!(ui.sending.resume());
-    assert_eq!(ui.sending.next().as_deref(), Some("Hi"));
+    assert!(!ui.input.sending.held_unbound());
+    assert!(!ui.input.sending.held_elsewhere());
+    assert!(ui.input.sending.resume());
+    assert_eq!(ui.input.sending.next().as_deref(), Some("Hi"));
     Ok(())
 }
