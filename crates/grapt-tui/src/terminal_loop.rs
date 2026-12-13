@@ -375,12 +375,13 @@ impl TerminalLoop<'_> {
         };
         // The editor drew over the screen: take the terminal and repaint all.
         let entered = crate::console::enter(&mut io::stdout()).and_then(|()| self.repaint_all());
-        let edited = finished.resume_input(&mut self.notifier);
         if let Err(error) = entered {
+            // `finished` drops on return, resuming input; no held alert is
+            // written to a lost terminal.
             self.lose_terminal(error);
             return;
         }
-        match edited {
+        match finished.resume_input(&mut self.notifier, self.access) {
             Ok(text) => {
                 self.ui.input.composer.edit(|area| {
                     area.clear();

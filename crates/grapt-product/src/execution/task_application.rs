@@ -280,21 +280,14 @@ impl LiveExecutor {
             .cancel_session(session);
     }
 
+    /// Interrupt whatever `session` is running. An interrupt aimed at one
+    /// execution goes through [`Self::interrupt_target`], which refuses a
+    /// stale target before it touches the Session's hooks.
     pub async fn interrupt(
         &self,
         session: &SessionId,
-        execution: Option<&ExecutionId>,
     ) -> Result<grapt_runtime::InterruptOutcome, ExecutionRefusal> {
         self.cancel_async_hooks(session);
-        if let Some(execution) = execution {
-            self.active
-                .cancel_execution(session, execution)
-                .map_err(|error| ExecutionRefusal::Run(error.to_string()))?;
-            return Ok(grapt_runtime::InterruptOutcome::Interrupted);
-        }
-        self.active
-            .validate(session, None)
-            .map_err(|error| ExecutionRefusal::Run(error.to_string()))?;
         let outcome = self.interrupted.observe(session, || {
             // A preparing Session has no drain yet; its signal carries the
             // interrupt into the drain it starts. Once that drain exists the

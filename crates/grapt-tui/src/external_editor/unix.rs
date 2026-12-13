@@ -4,6 +4,7 @@ mod draft;
 mod job;
 
 use super::EditorError;
+use crate::console::Access;
 use crate::notify::Notifier;
 use crate::startup_input::{Held, Input};
 use std::{
@@ -125,10 +126,15 @@ impl Drop for Slot {
 
 impl Finished {
     /// Call once the terminal is taken back: input resumes and the lines
-    /// `notifier` held while the editor ran are sent.
-    pub(crate) fn resume_input(self, notifier: &mut Notifier) -> Result<String, EditorError> {
+    /// `notifier` held while the editor ran are sent, unless the console is
+    /// already closing.
+    pub(crate) fn resume_input(
+        self,
+        notifier: &mut Notifier,
+        access: &Access,
+    ) -> Result<String, EditorError> {
         drop(self.held);
-        notifier.reclaim();
+        access.with_output(|| notifier.reclaim());
         self.result
     }
 }
@@ -199,12 +205,42 @@ mod tests {
         assert!(output.is_empty(), "an alert reached the editor's terminal");
         woke.recv_timeout(Duration::from_secs(10))?;
         let finished = slot.finished().ok_or("the editor did not finish")?;
-        assert_eq!(finished.resume_input(&mut notifier)?, "draft edited");
+        let access = Access::default();
+        assert_eq!(
+            finished.resume_input(&mut notifier, &access)?,
+            "draft edited"
+        );
         notifier.emit_to(QUESTION_WAITING, &mut output)?;
         assert!(
             !output.is_empty(),
             "alerts stayed held after the terminal came back"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_closing_console_gets_no_alerts_when_the_editor_finishes(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let input = Input::parking();
+        let (wake, woke) = mpsc::sync_channel(1);
+        let mut notifier = Notifier::new(true);
+        let mut slot = Slot::default();
+        let worker = Worker {
+            editor: "fixture".into(),
+            run: edited,
+        };
+        slot.start_with(worker, "draft".into(), (&input, &wake), &mut notifier)?;
+        woke.recv_timeout(Duration::from_secs(10))?;
+        let finished = slot.finished().ok_or("the editor did not finish")?;
+        let access = Access::default();
+        access.close();
+        assert_eq!(
+            finished.resume_input(&mut notifier, &access)?,
+            "draft edited"
+        );
+        let mut output = Vec::new();
+        notifier.emit_to(QUESTION_WAITING, &mut output)?;
+        assert!(output.is_empty(), "an alert reached a closing console");
         Ok(())
     }
 }

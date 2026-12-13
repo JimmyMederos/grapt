@@ -305,29 +305,8 @@ impl LiveActiveExecutions {
             .collect()
     }
 
-    pub(crate) fn validate(
-        &self,
-        session: &SessionId,
-        expected: Option<&ExecutionId>,
-    ) -> Result<(), ActiveExecutionError> {
-        if expected.is_some_and(|execution| {
-            self.lock().get(session).map(|entry| &entry.execution) != Some(execution)
-        }) {
-            return Err(ActiveExecutionError::OwnerMissingOrChanged);
-        }
-        Ok(())
-    }
-
     /// Identity checking and signalling share one lock, but no store or hub
     /// lock: the receiver belongs to this execution even after it settles.
-    pub(crate) fn cancel_execution(
-        &self,
-        session: &SessionId,
-        execution: &ExecutionId,
-    ) -> Result<(), ActiveExecutionError> {
-        self.cancel_target(session, Some(execution)).map(|_| ())
-    }
-
     /// Capture exactly the execution signalled while its registry lock is held.
     pub(crate) fn cancel_target(
         &self,

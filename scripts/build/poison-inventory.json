@@ -2999,7 +2999,7 @@
   },
   {
    "file": "crates/grapt-product/src/session_status/active.rs",
-   "line": 389,
+   "line": 368,
    "function": "lock_preparing",
    "guard": "self.preparing",
    "kind": "std-lock",
@@ -3016,7 +3016,7 @@
   },
   {
    "file": "crates/grapt-product/src/session_status/active.rs",
-   "line": 396,
+   "line": 375,
    "function": "lock",
    "guard": "self.sessions",
    "kind": "std-lock",
