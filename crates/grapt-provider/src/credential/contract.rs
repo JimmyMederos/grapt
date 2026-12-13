@@ -54,8 +54,31 @@ pub enum CredentialError {
     UseAuthorityUnavailable,
     #[error("AWS Bedrock request signing failed")]
     AwsSigningFailed,
+    /// The AWS credential service did not answer or was busy through every
+    /// attempt; unlike a refused credential, a later attempt may succeed.
+    #[error("the AWS credential service is temporarily unavailable")]
+    AwsCredentialsTransient,
     #[error("Vertex ADC authorization failed")]
     VertexAuthFailed,
     #[error("Azure Entra authorization failed")]
     AzureAuthFailed,
+}
+
+impl CredentialError {
+    /// Whether a later attempt may succeed without any change by the user.
+    pub fn is_transient(&self) -> bool {
+        match self {
+            Self::AwsCredentialsTransient => true,
+            Self::SecretEmpty
+            | Self::SecretNotHeaderSafe
+            | Self::InvalidDestination
+            | Self::DestinationMismatch
+            | Self::InvalidRequest
+            | Self::Revoked
+            | Self::UseAuthorityUnavailable
+            | Self::AwsSigningFailed
+            | Self::VertexAuthFailed
+            | Self::AzureAuthFailed => false,
+        }
+    }
 }

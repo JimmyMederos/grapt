@@ -46,7 +46,15 @@ impl RequestAuthenticator for Signer {
                 .selection
                 .sign(request, &grapt_store::SystemClock)
                 .await
-                .map_err(|_| CredentialError::AwsSigningFailed)?;
+                .map_err(|error| match error {
+                    grapt_login::aws::AwsError::Transient => {
+                        CredentialError::AwsCredentialsTransient
+                    }
+                    grapt_login::aws::AwsError::Invalid
+                    | grapt_login::aws::AwsError::Unavailable
+                    | grapt_login::aws::AwsError::ProfileConfiguration
+                    | grapt_login::aws::AwsError::Signing => CredentialError::AwsSigningFailed,
+                })?;
             self.validate()?;
             Ok(request)
         })

@@ -2,9 +2,10 @@
 //! (static keys, assumed roles, web identity, IAM Identity Center), container
 //! credentials, and EC2 instance metadata.
 //!
-//! Nothing is cached between calls, so rotated files, environment and SSO
-//! tokens are observed on the next request.
-use super::profile::{Base, Chain, ChainError, Profiles, Role, Sso};
+//! Resolution itself caches nothing; [`super::cache`] keeps expiring
+//! credentials per selection, keyed so rotated files and environment are
+//! observed on the next request.
+use super::profile::{Base, Chain, ChainError, Profiles, Role};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -12,12 +13,17 @@ use zeroize::Zeroizing;
 
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
-const SSO_REFRESH_WINDOW_SECONDS: i64 = 5 * 60;
+/// Attempts at one credential-service call before a transient fault stands.
+const SEND_ATTEMPTS: u32 = 3;
 
+#[derive(Clone)]
 pub(crate) struct Credentials {
     pub(crate) access_key_id: String,
     pub(crate) secret_access_key: Zeroizing<String>,
     pub(crate) session_token: Option<Zeroizing<String>>,
+    /// When temporary credentials expire, in Unix seconds; `None` for keys
+    /// that do not expire on their own and are never cached.
+    pub(crate) expires_at: Option<i64>,
 }
 
 impl std::fmt::Debug for Credentials {
@@ -40,7 +46,13 @@ impl Credentials {
             access_key_id: access_key_id.to_owned(),
             secret_access_key: Zeroizing::new(secret_access_key.to_owned()),
             session_token: session_token.map(|token| Zeroizing::new(token.to_owned())),
+            expires_at: None,
         }
+    }
+
+    fn expiring(mut self, expires_at: Option<i64>) -> Self {
+        self.expires_at = expires_at;
+        self
     }
 }
 
@@ -52,6 +64,9 @@ pub(crate) enum Failure {
     Configuration,
     /// Configured, but the credentials could not be obtained; the chain stops.
     Unavailable,
+    /// The credential service did not answer, or answered that it is busy or
+    /// failing (429, 5xx), through every attempt; a later request may succeed.
+    Transient,
 }
 
 const VARIABLES: [&str; 20] = [
@@ -135,6 +150,36 @@ impl Context<'_> {
     fn now_seconds(&self) -> i64 {
         self.now_millis.div_euclid(1_000)
     }
+}
+
+/// A digest of everything resolution reads besides the services it calls:
+/// each AWS variable (set, unset or not Unicode) and both shared files.
+pub(crate) async fn inputs_digest(context: &Context<'_>) -> Result<[u8; 32], Failure> {
+    let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
+    for name in VARIABLES {
+        let value = context.env.values.get(name);
+        let (tag, bytes): (&[u8], &[u8]) = match value {
+            None => (b"unset", b""),
+            Some(None) => (b"opaque", b""),
+            Some(Some(value)) => (b"value", value.as_bytes()),
+        };
+        for part in [name.as_bytes(), tag, bytes] {
+            digest.update(&(part.len() as u64).to_le_bytes());
+            digest.update(part);
+        }
+    }
+    let home = context.env.home()?;
+    for (variable, name) in [
+        ("AWS_CONFIG_FILE", "config"),
+        ("AWS_SHARED_CREDENTIALS_FILE", "credentials"),
+    ] {
+        let text = Zeroizing::new(shared_file(context.env, &home, variable, name).await?);
+        digest.update(&(text.len() as u64).to_le_bytes());
+        digest.update(text.as_bytes());
+    }
+    let mut inputs = [0; 32];
+    inputs.copy_from_slice(digest.finish().as_ref());
+    Ok(inputs)
 }
 
 /// An explicit profile never falls back to ambient credentials.
@@ -401,19 +446,40 @@ fn sts_credentials(text: &str) -> Result<Credentials, Failure> {
         field("SessionToken"),
     ) {
         (Some(access_key_id), Some(secret), Some(token)) => {
-            Ok(Credentials::new(&access_key_id, &secret, Some(&token)))
+            let expires_at = xml_element(block, "Expiration").and_then(super::time::parse_rfc3339);
+            Ok(Credentials::new(&access_key_id, &secret, Some(&token)).expiring(expires_at))
         }
         _ => Err(Failure::Unavailable),
     }
 }
 
-/// Send, require a 2xx and read a bounded UTF-8 body.
+/// Send, require a 2xx and read a bounded UTF-8 body. A transport failure,
+/// 429 or 5xx is retried with a short backoff; if every attempt meets one,
+/// the failure is [`Failure::Transient`], so a later request may succeed.
 async fn send(client: &reqwest::Client, request: reqwest::Request) -> Result<String, Failure> {
+    let mut attempt = 1;
+    loop {
+        let retry = request.try_clone().ok_or(Failure::Unavailable)?;
+        match send_once(client, retry).await {
+            Err(Failure::Transient) if attempt < SEND_ATTEMPTS => {
+                tokio::time::sleep(Duration::from_millis(200 * u64::from(attempt))).await;
+                attempt += 1;
+            }
+            other => return other,
+        }
+    }
+}
+
+async fn send_once(client: &reqwest::Client, request: reqwest::Request) -> Result<String, Failure> {
     let mut response = client
         .execute(request)
         .await
-        .map_err(|_| Failure::Unavailable)?;
-    if !response.status().is_success() {
+        .map_err(|_| Failure::Transient)?;
+    let status = response.status();
+    if status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
+        return Err(Failure::Transient);
+    }
+    if !status.is_success() {
         return Err(Failure::Unavailable);
     }
     let mut body = Vec::new();
@@ -445,210 +511,6 @@ fn xml_unescape(text: &str) -> String {
         .replace("&amp;", "&")
 }
 
-async fn from_sso(
-    context: &Context<'_>,
-    home: &Option<PathBuf>,
-    sso: &Sso,
-) -> Result<Credentials, Failure> {
-    if !valid_region(&sso.region) {
-        return Err(Failure::Configuration);
-    }
-    let token = sso_token(context, home, sso).await?;
-    let mut url = reqwest::Url::parse(&format!(
-        "https://portal.sso.{}.{}/federation/credentials",
-        sso.region,
-        partition_domain(&sso.region)
-    ))
-    .map_err(|_| Failure::Configuration)?;
-    url.query_pairs_mut()
-        .append_pair("account_id", &sso.account_id)
-        .append_pair("role_name", &sso.role_name);
-    let request = context
-        .https
-        .get(url)
-        .header("x-amz-sso_bearer_token", token.as_str())
-        .build()
-        .map_err(|_| Failure::Unavailable)?;
-    let text = Zeroizing::new(send(&context.https, request).await?);
-    role_credentials(&text)
-}
-
-/// The `roleCredentials` object of a GetRoleCredentials response.
-fn role_credentials(text: &str) -> Result<Credentials, Failure> {
-    let value: serde_json::Value = serde_json::from_str(text).map_err(|_| Failure::Unavailable)?;
-    let role = &value["roleCredentials"];
-    let field = |name: &str| role[name].as_str().filter(|value| !value.is_empty());
-    match (
-        field("accessKeyId"),
-        field("secretAccessKey"),
-        field("sessionToken"),
-    ) {
-        (Some(access_key_id), Some(secret), Some(token)) => {
-            Ok(Credentials::new(access_key_id, secret, Some(token)))
-        }
-        _ => Err(Failure::Unavailable),
-    }
-}
-
-/// The cached IAM Identity Center access token, refreshed in place when an
-/// `sso-session` token is within five minutes of expiry. A token that is
-/// expired and cannot be refreshed asks the user to sign in again.
-async fn sso_token(
-    context: &Context<'_>,
-    home: &Option<PathBuf>,
-    sso: &Sso,
-) -> Result<Zeroizing<String>, Failure> {
-    let home = home.as_ref().ok_or(Failure::Unavailable)?;
-    let identity = sso.session_name.as_deref().unwrap_or(&sso.start_url);
-    let digest = ring::digest::digest(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY, identity.as_bytes());
-    let path = home
-        .join(".aws")
-        .join("sso")
-        .join("cache")
-        .join(format!("{}.json", super::sigv4::hex(digest.as_ref())));
-    let text = Zeroizing::new(read_text(&path).await.map_err(|_| Failure::Unavailable)?);
-    let mut cached: serde_json::Map<String, serde_json::Value> =
-        serde_json::from_str(&text).map_err(|_| Failure::Unavailable)?;
-    let text_field = |cached: &serde_json::Map<String, serde_json::Value>, name: &str| {
-        cached
-            .get(name)
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_owned)
-    };
-    let access_token = text_field(&cached, "accessToken").ok_or(Failure::Unavailable)?;
-    let expires_at = text_field(&cached, "expiresAt")
-        .and_then(|stamp| super::time::parse_rfc3339(&stamp))
-        .ok_or(Failure::Unavailable)?;
-    let now = context.now_seconds();
-    let expired = expires_at <= now;
-    let refreshable = sso.session_name.is_some()
-        && text_field(&cached, "registrationExpiresAt")
-            .and_then(|stamp| super::time::parse_rfc3339(&stamp))
-            .is_some_and(|registration| registration > now);
-    if expires_at - SSO_REFRESH_WINDOW_SECONDS > now || !refreshable {
-        return if expired {
-            Err(Failure::Unavailable)
-        } else {
-            Ok(Zeroizing::new(access_token))
-        };
-    }
-    match refresh_sso_token(context, sso, &mut cached).await {
-        Ok(token) => {
-            // The refreshed token is already usable; a failed cache write only
-            // means the next request refreshes again.
-            let _ = write_sso_cache(&path, &cached).await;
-            Ok(token)
-        }
-        Err(_) if !expired => Ok(Zeroizing::new(access_token)),
-        Err(error) => Err(error),
-    }
-}
-
-async fn refresh_sso_token(
-    context: &Context<'_>,
-    sso: &Sso,
-    cached: &mut serde_json::Map<String, serde_json::Value>,
-) -> Result<Zeroizing<String>, Failure> {
-    let field = |name: &str| {
-        cached
-            .get(name)
-            .and_then(serde_json::Value::as_str)
-            .ok_or(Failure::Unavailable)
-    };
-    let body = Zeroizing::new(
-        serde_json::json!({
-            "clientId": field("clientId")?,
-            "clientSecret": field("clientSecret")?,
-            "grantType": "refresh_token",
-            "refreshToken": field("refreshToken")?,
-        })
-        .to_string(),
-    );
-    let request = context
-        .https
-        .post(format!(
-            "https://oidc.{}.{}/token",
-            sso.region,
-            partition_domain(&sso.region)
-        ))
-        .header("content-type", "application/json")
-        .body(body.as_bytes().to_vec())
-        .build()
-        .map_err(|_| Failure::Unavailable)?;
-    let text = Zeroizing::new(send(&context.https, request).await?);
-    let reply: serde_json::Value = serde_json::from_str(&text).map_err(|_| Failure::Unavailable)?;
-    let access_token = reply["accessToken"]
-        .as_str()
-        .filter(|token| !token.is_empty())
-        .ok_or(Failure::Unavailable)?;
-    let expires_in = reply["expiresIn"]
-        .as_i64()
-        .filter(|seconds| *seconds > 0)
-        .ok_or(Failure::Unavailable)?;
-    let expires_at = context.now_seconds().saturating_add(expires_in);
-    let (year, month, day) = super::time::civil_from_days(expires_at.div_euclid(86_400));
-    let second = expires_at.rem_euclid(86_400);
-    let stamp = format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
-        second / 3_600,
-        second % 3_600 / 60,
-        second % 60
-    );
-    cached.insert("accessToken".into(), access_token.into());
-    cached.insert("expiresAt".into(), stamp.into());
-    if let Some(refresh) = reply["refreshToken"]
-        .as_str()
-        .filter(|token| !token.is_empty())
-    {
-        cached.insert("refreshToken".into(), refresh.into());
-    }
-    Ok(Zeroizing::new(access_token.to_owned()))
-}
-
-/// Replace the cache file atomically, owner-only where the platform allows.
-async fn write_sso_cache(
-    path: &Path,
-    cached: &serde_json::Map<String, serde_json::Value>,
-) -> std::io::Result<()> {
-    static STAGING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let bytes = Zeroizing::new(serde_json::to_vec(cached).map_err(std::io::Error::other)?);
-    if u64::try_from(bytes.len()).map_or(true, |length| length > MAX_FILE_BYTES) {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "SSO cache exceeds the read bound",
-        ));
-    }
-    let mut options = tokio::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    options.mode(0o600);
-    // Each writer stages under its own name, and only a file this writer
-    // created is ever removed, so concurrent refreshes cannot unlink each other.
-    let mut attempt = 0;
-    let (temporary, mut file) = loop {
-        let sequence = STAGING.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let temporary = path.with_extension(format!("json.{}.{sequence}.tmp", std::process::id()));
-        match options.open(&temporary).await {
-            Ok(file) => break (temporary, file),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && attempt < 8 => {
-                attempt += 1;
-            }
-            Err(error) => return Err(error),
-        }
-    };
-    let written = async {
-        tokio::io::AsyncWriteExt::write_all(&mut file, &bytes).await?;
-        file.sync_all().await?;
-        drop(file);
-        tokio::fs::rename(&temporary, path).await
-    }
-    .await;
-    if written.is_err() {
-        let _ = tokio::fs::remove_file(&temporary).await;
-    }
-    written
-}
-
 /// Bounded plaintext client for link-local credential services: a short
 /// connect timeout so hosts without them fail fast.
 pub(crate) fn local_client() -> Result<reqwest::Client, Failure> {
@@ -658,6 +520,10 @@ pub(crate) fn local_client() -> Result<reqwest::Client, Failure> {
 
 mod served;
 use served::{from_container, from_instance_metadata};
+mod sso;
+use sso::from_sso;
+#[cfg(test)]
+use sso::{cache_path, role_credentials, sso_token, write_sso_cache, RefreshLock};
 
 #[cfg(test)]
 #[path = "source_tests.rs"]

@@ -14,6 +14,19 @@ pub(super) enum PrepareError {
     Credential(#[from] CredentialError),
 }
 
+impl PrepareError {
+    /// A credential service that was only briefly unreachable is a transport
+    /// fault the attempt may retry; every other refusal is authentication.
+    pub(super) fn failure_class(&self) -> crate::ProviderFailureClass {
+        match self {
+            Self::Credential(error) if error.is_transient() => {
+                crate::ProviderFailureClass::Transport
+            }
+            Self::Credential(_) | Self::Renewal(_) => crate::ProviderFailureClass::Authentication,
+        }
+    }
+}
+
 pub(super) struct Prepared {
     pub request: reqwest::RequestBuilder,
     pub lease: Option<CredentialLease>,
@@ -93,5 +106,26 @@ impl AttemptRenewal {
     pub async fn accepted(&self) {
         let _result =
             tokio::time::timeout(self.allowance, self.owner.accepted(self.revision)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PrepareError;
+    use crate::{CredentialError, ProviderFailureClass};
+
+    /// A briefly unreachable AWS credential service is a retryable transport
+    /// fault; a refused credential stays a non-retryable authentication one.
+    #[test]
+    fn only_a_transient_credential_service_fault_is_retryable() {
+        let transient = PrepareError::Credential(CredentialError::AwsCredentialsTransient);
+        assert_eq!(transient.failure_class(), ProviderFailureClass::Transport);
+        assert!(transient.failure_class().is_retryable());
+        let refused = PrepareError::Credential(CredentialError::AwsSigningFailed);
+        assert_eq!(
+            refused.failure_class(),
+            ProviderFailureClass::Authentication
+        );
+        assert!(!refused.failure_class().is_retryable());
     }
 }

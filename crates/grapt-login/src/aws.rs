@@ -3,6 +3,7 @@ use grapt_types::ClockAuthority;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
+mod cache;
 mod profile;
 mod sigv4;
 mod source;
@@ -22,6 +23,8 @@ pub enum AwsError {
     Invalid,
     #[error("AWS credentials are unavailable; configure the selected AWS profile or credential chain and retry")]
     Unavailable,
+    #[error("the AWS credential service did not answer or is busy; retry shortly")]
+    Transient,
     #[error("AWS profile configuration could not be used; credential_process is unsupported; use environment credentials, a shared static profile, SSO, web identity or an IAM role")]
     ProfileConfiguration,
     #[error("AWS request signing failed; check the AWS credentials and system clock, then retry")]
@@ -54,8 +57,8 @@ impl Selection {
             })
     }
 
-    /// A fresh resolution per request observes rotated environment, file and SSO
-    /// credentials. Web identity, containers and instance roles are resolved too.
+    /// Temporary credentials are reused until shortly before they expire, and
+    /// any change to the AWS environment or shared files resolves afresh.
     /// Profiles requiring credential_process refuse without starting a helper.
     pub async fn sign(
         &self,
@@ -76,13 +79,14 @@ impl Selection {
         };
         let credentials = tokio::time::timeout(
             Duration::from_secs(15),
-            source::resolve(&context, self.profile.as_deref()),
+            cache::resolve(&context, self.profile.as_deref()),
         )
         .await
-        .map_err(|_| AwsError::Unavailable)?
+        .map_err(|_| AwsError::Transient)?
         .map_err(|failure| match failure {
             source::Failure::Configuration => AwsError::ProfileConfiguration,
             source::Failure::NotLoaded | source::Failure::Unavailable => AwsError::Unavailable,
+            source::Failure::Transient => AwsError::Transient,
         })?;
         sign_request(request, &credentials, &self.region, "bedrock", now_millis)
     }

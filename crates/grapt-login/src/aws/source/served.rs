@@ -195,8 +195,8 @@ fn json_credentials(text: &str) -> Result<Credentials, Failure> {
     let access_key_id = field("AccessKeyId").ok_or(Failure::Unavailable)?;
     let secret = field("SecretAccessKey").ok_or(Failure::Unavailable)?;
     let token = field("Token").ok_or(Failure::Unavailable)?;
-    field("Expiration")
+    let expires_at = field("Expiration")
         .and_then(crate::aws::time::parse_rfc3339)
         .ok_or(Failure::Unavailable)?;
-    Ok(Credentials::new(access_key_id, secret, Some(token)))
+    Ok(Credentials::new(access_key_id, secret, Some(token)).expiring(Some(expires_at)))
 }

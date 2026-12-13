@@ -1,7 +1,7 @@
 use super::served::{container_endpoint_allowed, metadata_endpoint};
 use super::{
-    from_sso, read_text, resolve, role_credentials, sso_token, sts_credentials, write_sso_cache,
-    Context, Env, Failure, MAX_FILE_BYTES,
+    cache_path, from_sso, read_text, resolve, role_credentials, sso_token, sts_credentials,
+    write_sso_cache, Context, Env, Failure, RefreshLock, MAX_FILE_BYTES,
 };
 use crate::aws::profile::Sso;
 use std::path::PathBuf;
@@ -33,12 +33,19 @@ fn context<'a>(env: &'a Env, now_millis: i64) -> Result<Context<'a>, Box<dyn std
 async fn serve(
     bodies: Vec<&'static str>,
 ) -> Result<(String, Arc<Mutex<Vec<String>>>), Box<dyn std::error::Error>> {
+    serve_replies(bodies.into_iter().map(|body| (200, body)).collect()).await
+}
+
+/// Answers each connection with the next status and body.
+async fn serve_replies(
+    replies: Vec<(u16, &'static str)>,
+) -> Result<(String, Arc<Mutex<Vec<String>>>), Box<dyn std::error::Error>> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let base = format!("http://{}", listener.local_addr()?);
     let heads = Arc::new(Mutex::new(Vec::new()));
     let seen = heads.clone();
     tokio::spawn(async move {
-        for body in bodies {
+        for (status, body) in replies {
             let Ok((mut stream, _)) = listener.accept().await else {
                 return;
             };
@@ -54,7 +61,7 @@ async fn serve(
                 heads.push(String::from_utf8_lossy(&head).to_ascii_lowercase());
             }
             let reply = format!(
-                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                "HTTP/1.1 {status} Reply\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                 body.len()
             );
             let _ = stream.write_all(reply.as_bytes()).await;
@@ -491,5 +498,134 @@ async fn a_remote_plaintext_metadata_endpoint_is_never_contacted() -> TestResult
         Some(Failure::Configuration)
     );
     assert!(heads.lock().map_err(|_| "heads")?.is_empty());
+    Ok(())
+}
+
+fn container_env(base: &str, token: &str) -> Env {
+    env(&[
+        (
+            "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+            &format!("{base}/credentials"),
+        ),
+        ("AWS_CONTAINER_AUTHORIZATION_TOKEN", token),
+        ("AWS_EC2_METADATA_DISABLED", "true"),
+    ])
+}
+
+/// Temporary credentials are reused while valid, so a second request costs
+/// no credential-service call; a changed environment resolves afresh.
+#[tokio::test]
+async fn expiring_credentials_are_reused_until_their_inputs_change() -> TestResult {
+    let (base, heads) = serve(vec![DOCUMENT, DOCUMENT]).await?;
+    let first = container_env(&base, "synthetic-auth-a");
+    for _ in 0..2 {
+        let credentials = crate::aws::cache::resolve(&context(&first, 0)?, None)
+            .await
+            .map_err(|f| format!("{f:?}"))?;
+        assert_eq!(credentials.access_key_id, "ASIAEXAMPLE");
+    }
+    assert_eq!(
+        heads.lock().map_err(|_| "heads")?.len(),
+        1,
+        "a valid credential was fetched again"
+    );
+    let changed = container_env(&base, "synthetic-auth-b");
+    crate::aws::cache::resolve(&context(&changed, 0)?, None)
+        .await
+        .map_err(|f| format!("{f:?}"))?;
+    assert_eq!(heads.lock().map_err(|_| "heads")?.len(), 2);
+    // Within five minutes of the stated expiry it is fetched again.
+    let near_expiry = 1_893_456_000_000 - 60_000;
+    let (base, heads) = serve(vec![DOCUMENT, DOCUMENT]).await?;
+    let late = container_env(&base, "synthetic-auth-c");
+    for _ in 0..2 {
+        crate::aws::cache::resolve(&context(&late, near_expiry)?, None)
+            .await
+            .map_err(|f| format!("{f:?}"))?;
+    }
+    assert_eq!(heads.lock().map_err(|_| "heads")?.len(), 2);
+    Ok(())
+}
+
+/// A busy or failing credential service is retried, and if it never
+/// recovers the failure is transient rather than a refused credential.
+#[tokio::test]
+async fn busy_credential_services_are_retried_then_transient() -> TestResult {
+    let (base, heads) = serve_replies(vec![(503, ""), (429, ""), (200, DOCUMENT)]).await?;
+    let recovered = container_env(&base, "synthetic-auth-retry");
+    let credentials = super::resolve(&context(&recovered, 0)?, None)
+        .await
+        .map_err(|f| format!("{f:?}"))?;
+    assert_eq!(credentials.access_key_id, "ASIAEXAMPLE");
+    assert_eq!(heads.lock().map_err(|_| "heads")?.len(), 3);
+    let (base, _) = serve_replies(vec![(503, ""), (503, ""), (503, "")]).await?;
+    let failing = container_env(&base, "synthetic-auth-down");
+    let refused = super::resolve(&context(&failing, 0)?, None).await.err();
+    assert_eq!(refused, Some(Failure::Transient));
+    // A refusal is not retried and is not transient.
+    let (base, heads) = serve_replies(vec![(403, ""), (200, DOCUMENT)]).await?;
+    let denied = container_env(&base, "synthetic-auth-denied");
+    let refused = super::resolve(&context(&denied, 0)?, None).await.err();
+    assert_eq!(refused, Some(Failure::Unavailable));
+    assert_eq!(heads.lock().map_err(|_| "heads")?.len(), 1);
+    Ok(())
+}
+
+/// A refresh that waits on another holder of the same SSO cache uses the
+/// token that holder wrote instead of spending the single-use refresh token.
+#[tokio::test]
+async fn a_waiting_sso_refresh_reuses_the_token_another_holder_wrote() -> TestResult {
+    let home =
+        Home(std::env::temp_dir().join(format!("grapt-aws-sso-lock-{}", std::process::id())));
+    let sso = Sso {
+        session_name: Some("synthetic-session".into()),
+        region: "us-east-1".into(),
+        start_url: "https://example.awsapps.com/start".into(),
+        account_id: "000000000000".into(),
+        role_name: "Reader".into(),
+    };
+    let path = cache_path(&home.0, &sso);
+    std::fs::create_dir_all(path.parent().ok_or("cache directory")?)?;
+    // Expired, refreshable, and holding a refresh token that must not be spent.
+    std::fs::write(
+        &path,
+        r#"{"accessToken":"stale","expiresAt":"2026-01-01T00:00:00Z","registrationExpiresAt":"2030-01-01T00:00:00Z","clientId":"c","clientSecret":"s","refreshToken":"single-use"}"#,
+    )?;
+    let env = env(&[]);
+    let mut context = context(&env, 1_767_225_700_000)?;
+    // Any refresh would reach a closed loopback port and fail.
+    use rustls_platform_verifier::BuilderVerifierExt;
+    let tls = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()?
+    .with_platform_verifier()?
+    .with_no_client_auth();
+    context.https = reqwest::Client::builder()
+        .resolve(
+            "oidc.us-east-1.amazonaws.com",
+            std::net::SocketAddr::from(([127, 0, 0, 1], 9)),
+        )
+        .no_proxy()
+        .use_preconfigured_tls(tls)
+        .build()?;
+    let held = RefreshLock::acquire(&path)
+        .await
+        .map_err(|f| format!("{f:?}"))?;
+    let home_dir = Some(home.0.clone());
+    let (token, renewed) = tokio::join!(sso_token(&context, &home_dir, &sso), async {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let written = std::fs::write(
+            &path,
+            r#"{"accessToken":"renewed-elsewhere","expiresAt":"2030-01-01T00:00:00Z","registrationExpiresAt":"2030-01-01T00:00:00Z","clientId":"c","clientSecret":"s","refreshToken":"rotated"}"#,
+        );
+        drop(held);
+        written
+    });
+    renewed?;
+    assert_eq!(
+        token.map(|token| token.to_string()),
+        Ok("renewed-elsewhere".to_owned())
+    );
     Ok(())
 }
