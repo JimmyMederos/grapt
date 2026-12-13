@@ -36,6 +36,7 @@ pub mod message;
 pub mod migration;
 pub mod model;
 pub mod money;
+pub mod oauth_page;
 pub mod objective;
 pub mod operation;
 pub mod path;

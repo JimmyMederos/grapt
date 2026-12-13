@@ -234,15 +234,8 @@ async fn request(socket: &mut TcpStream, port: u16) -> Option<String> {
 }
 
 async fn respond(socket: &mut TcpStream, accepted: bool) {
-    let (status, body) = if accepted {
-        ("200 OK", "Authorization received. Return to Grapt.")
-    } else {
-        (
-            "400 Bad Request",
-            "Grapt could not accept this authorization callback.",
-        )
-    };
-    let response = format!("HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nContent-Security-Policy: default-src 'none'; frame-ancestors 'none'\r\nX-Content-Type-Options: nosniff\r\n\r\n{body}", body.len());
+    // No authorization URL, code, state, issuer or error text is reflected.
+    let response = grapt_types::oauth_page::http_response(accepted);
     let _ = tokio::time::timeout(
         Duration::from_millis(500),
         socket.write_all(response.as_bytes()),

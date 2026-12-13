@@ -100,7 +100,15 @@ async fn a_request_naming_another_host_is_refused_and_the_wait_continues() -> Te
     let (answers, code) = tokio::join!(browser, callback.code(Duration::from_secs(30)));
     let (foreign, own) = answers?;
     assert!(foreign.starts_with("HTTP/1.1 400"));
+    assert!(foreign.contains("Content-Type: text/html; charset=utf-8"));
+    assert!(foreign.contains("Referrer-Policy: no-referrer"));
+    assert!(foreign.contains("aria-label=\"grapt\""));
+    assert!(!foreign.contains("<script"));
     assert!(own.starts_with("HTTP/1.1 200"));
+    assert!(own.contains("Content-Type: text/html; charset=utf-8"));
+    assert!(own.contains("Authorization complete"));
+    assert!(own.contains("aria-label=\"grapt\""));
+    assert!(!own.contains("<script"));
     assert_eq!(code.map(|code| code.to_string()), Ok("c".to_owned()));
     Ok(())
 }

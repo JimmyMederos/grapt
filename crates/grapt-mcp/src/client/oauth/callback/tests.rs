@@ -70,6 +70,11 @@ async fn invalid_host_state_or_issuer_does_not_consume_a_valid_callback(
     assert!(response.starts_with("HTTP/1.1 200"));
     assert!(!response.contains("PRIVATE_CODE"));
     assert!(response.contains("Cache-Control: no-store"));
+    assert!(response.contains("Content-Type: text/html; charset=utf-8"));
+    assert!(response.contains("Referrer-Policy: no-referrer"));
+    assert!(response.contains("Authorization complete"));
+    assert!(response.contains("aria-label=\"grapt\""));
+    assert!(!response.contains("<script"));
     let exchange = tokio::time::timeout(Duration::from_secs(3), wait).await???;
     assert!(exchange.form.expose().contains("code=PRIVATE_CODE"));
     assert!(!format!("{exchange:?}").contains("PRIVATE_CODE"));
