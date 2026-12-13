@@ -536,3 +536,116 @@ fn an_idle_sessions_picker_yields_to_a_late_result() -> TestResult {
     }
     Ok(())
 }
+
+/// A live permission ask, as the service presents one.
+fn permission_ask() -> Result<grapt_client::PermissionAsk, Box<dyn std::error::Error>> {
+    Ok(grapt_client::PermissionAsk {
+        session_id: grapt_client::wire::session_id("ses_modal")?,
+        request_id: grapt_client::wire::permission_id("per_modal")?,
+        title: "Approval".into(),
+        subtitle: String::new(),
+        live: true,
+        allow_always: true,
+        call: None,
+        preview: None,
+    })
+}
+
+/// A permission ask or the connect screen draws over an open palette; a
+/// paste never lands in the palette's hidden search.
+#[test]
+fn a_hidden_palette_never_takes_a_paste() -> TestResult {
+    for over in ["permission", "connect"] {
+        let mut ui = Ui::new(false);
+        ui.modal = Some(palette());
+        if over == "permission" {
+            ui.permissions.edit().permission = Some(permission_ask()?);
+        } else {
+            ui.connect.open(None);
+        }
+        keys::paste("hidden-search", &mut ui);
+        let Some(ActiveModal::Palette(picker)) = &ui.modal else {
+            return Err(format!("the palette closed under {over}").into());
+        };
+        assert_eq!(
+            picker.query(),
+            "",
+            "a paste under {over} reached the palette"
+        );
+    }
+    Ok(())
+}
+
+/// A late status-only notice or safety detail leaves a picker the user
+/// opened to choose from in place; the notice still reaches the footer.
+#[test]
+fn a_late_notice_keeps_a_picker_the_user_opened() -> TestResult {
+    let grants = crate::grants::Snapshot {
+        session: grapt_client::wire::session_id("ses_modal")?,
+        rows: Ok(Vec::new()),
+        policy: "Preset: default | effective: inspect".into(),
+        notice: String::new(),
+    };
+    let pickers = [
+        ActiveModal::Sessions(crate::sessions::Picker::new(&[])),
+        ActiveModal::Models(crate::models::Picker::default()),
+        crate::test_support::agents(Vec::new()),
+        ActiveModal::Grants(crate::grants::Pane::new(grants)),
+    ];
+    for picker in pickers {
+        let mut ui = Ui::new(false);
+        ui.modal = Some(picker);
+        let opened = std::mem::discriminant(ui.modal.as_ref().ok_or("opened")?);
+        ui.command_update(completion(
+            "/mcp",
+            false,
+            None,
+            Some(View::Notice("MCP resource 503".into())),
+        ));
+        ui.command_update(completion(
+            "/doctor",
+            false,
+            None,
+            Some(View::NoticeText {
+                notice: "Late detail".into(),
+                rows: vec!["LATE DETAIL".into()],
+            }),
+        ));
+        let kept = ui.modal.as_ref().map(std::mem::discriminant);
+        assert_eq!(kept, Some(opened), "a late notice displaced the picker");
+        assert_eq!(
+            ui.notices.command_notice.as_deref(),
+            Some("MCP resource 503")
+        );
+    }
+    Ok(())
+}
+
+/// A background roster never opens the Agents picker over a permission
+/// ask, the connect screen or a focused question.
+#[test]
+fn a_background_roster_never_covers_a_focused_form() -> TestResult {
+    let session = grapt_client::wire::session_id("ses_modal")?;
+    for over in ["permission", "connect", "question"] {
+        let mut ui = Ui::new(false);
+        match over {
+            "permission" => ui.permissions.edit().permission = Some(permission_ask()?),
+            "connect" => ui.connect.open(None),
+            _ => {
+                ui.forms.update(
+                    Some(session.clone()),
+                    None,
+                    vec![crate::test_support::question("frm_modal", &session)?],
+                );
+                assert!(ui.forms.focused, "the question did not take focus");
+            }
+        }
+        assert!(!ui.roster_update(Vec::new()));
+        assert!(ui.modal.is_none(), "a roster opened over the {over}");
+    }
+    // With nothing owning input, the roster still opens its picker.
+    let mut ui = Ui::new(false);
+    assert!(ui.roster_update(Vec::new()));
+    assert!(matches!(ui.modal, Some(ActiveModal::Agents(_))));
+    Ok(())
+}
