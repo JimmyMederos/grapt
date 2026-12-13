@@ -35,8 +35,12 @@ impl<C: Connection> Client<C> {
         // Tell the service which Session this window watches; the last window
         // to go is what stops its turn. The typed identity is handed on as it
         // is: this seam names a Session, it does not render one.
-        self.connection
-            .watch_session(Some(crate::wire::session_identity(session)));
+        let watched = Some(crate::wire::session_identity(session));
+        if self.connection.watch_session(watched) {
+            // The stream naming the Session left is replaced: the new one
+            // proves itself before this Session's snapshot is read.
+            self.stream_replaced();
+        }
         self.subagent_model = None;
         self.forms.clear();
         // The forms and asks just cleared are what a snapshot installed; until

@@ -286,3 +286,30 @@ fn ancestry_refusals_distinguish_a_missing_chain_from_a_depth_limit(
     assert_eq!(over_limit.to_string(), missing.to_string());
     Ok(())
 }
+
+/// A reconciliation that keeps failing the same way reports once and goes
+/// quiet: watches it rolled back never re-dirty the scopes it serves.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_reconciliation_that_keeps_failing_never_storms_invalidations(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::ffi::OsStringExt;
+    let root = tempfile::tempdir()?;
+    let skills = root.path().join("skills");
+    std::fs::create_dir(&skills)?;
+    let directory = root.path().to_str().ok_or("fixture directory encoding")?;
+    let watch = Watch::new();
+    watch.track(directory, vec![skills.clone()])?;
+    assert!(settled(&watch).await, "setup events did not settle");
+    // A fresh directory registers before the walk meets one it must refuse.
+    std::fs::create_dir(skills.join("a-fresh"))?;
+    std::fs::create_dir(skills.join(std::ffi::OsString::from_vec(vec![b'z', 0xff])))?;
+    let reported = tokio::time::timeout(Duration::from_secs(5), watch.changed()).await?;
+    assert_eq!(reported.len(), 1, "the creation itself is reported");
+    assert!(watch.reconcile(&mut lock(&watch.state), false).is_err());
+    assert!(
+        settled(&watch).await,
+        "a failing reconciliation re-dirtied its own scopes"
+    );
+    Ok(())
+}

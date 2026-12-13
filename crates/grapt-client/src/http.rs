@@ -467,11 +467,13 @@ impl HttpConnection {
     /// The next subscription carries it, and so does every resubscribe after
     /// it. The Session being left stays claimed as retained, so switching
     /// Sessions or opening a subagent's view never leaves the previous
-    /// Session's turn to the close grace.
-    pub fn watch_session(&mut self, session: Option<grapt_types::SessionId>) {
-        if self.watched.show(session) {
+    /// Session's turn to the close grace. True when the shown Session changed.
+    pub fn watch_session(&mut self, session: Option<grapt_types::SessionId>) -> bool {
+        let changed = self.watched.show(session);
+        if changed {
             self.forget_attachment();
         }
+        changed
     }
 
     /// Adopt a window's whole watched state, as a replacement connection does,

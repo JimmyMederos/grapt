@@ -248,11 +248,13 @@ impl Watch {
                 }
             }
         }
-        if registrations_changed.get() {
+        if result.is_ok() && registrations_changed.get() {
             // FSEvents restarts its entire stream with SinceNow on registration
-            // changes. Invalidate every scope after the final restart, including
-            // failure paths; the next bounded reconciliation/catalog read covers
-            // edits and new directories whose native events fell in that gap.
+            // changes. Invalidate every scope after the final restart; the next
+            // bounded reconciliation/catalog read covers edits and new
+            // directories whose native events fell in that gap. A failure is
+            // reported instead: invalidating would rerun the same failing
+            // reconciliation every debounce, forever.
             self.signals.invalidate_all();
         }
         result

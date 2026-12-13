@@ -527,7 +527,7 @@ impl Drop for Bridge {
 }
 
 impl Connection for Bridge {
-    fn watch_session(&mut self, session: Option<grapt_types::SessionId>) {
+    fn watch_session(&mut self, session: Option<grapt_types::SessionId>) -> bool {
         // Record it for the reader first, then name it on the command peer.
         // The stream itself is owned by the reader thread, which reads this
         // shared name on every (re)subscription it opens.
@@ -556,6 +556,9 @@ impl Connection for Bridge {
                     .then_some(next);
             self.session_changed();
         }
+        // The swap barrier above fences the replacement itself: the client
+        // never sees the dropped stream as one to reconnect.
+        false
     }
 
     fn begin_reconnect(&mut self) -> Result<Option<bool>, TransportError> {

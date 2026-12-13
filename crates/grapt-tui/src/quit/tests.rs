@@ -368,3 +368,29 @@ fn a_queued_draft_waits_while_quit_does_and_resumes_when_it_is_refused() -> Test
     assert!(matches!(received.try_recv()?, Command::Submit(text) if text == "queued behind it"));
     Ok(())
 }
+
+#[test]
+fn a_refused_stop_lets_the_next_control_c_leave_but_a_running_import_does_not() -> TestResult {
+    for (answer, leaves) in [
+        (refused("connection refused"), true),
+        (crate::backend::QuitError::ImportRunning, false),
+    ] {
+        let (mut ui, backend, _received, _ready) = fixture();
+        request(&mut ui.quit, &backend, Duration::ZERO)?;
+        let Some(reply) = backend.updates.take_quits().pop() else {
+            return Err("missing quit".into());
+        };
+        reply.try_send(Err(answer))?;
+        assert!(matches!(
+            poll(&mut ui.quit, &backend, Duration::ZERO),
+            Some(Err(_))
+        ));
+        assert_eq!(ui.quit.can_force(), leaves);
+        assert_eq!(
+            key(ctrl_c(), &mut ui, &backend, Duration::ZERO),
+            Some(false)
+        );
+        assert_eq!(ui.quit.closing(), leaves);
+    }
+    Ok(())
+}

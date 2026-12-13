@@ -282,3 +282,59 @@ fn a_stop_aimed_at_an_execution_that_already_ended_never_reaches_the_next_one() 
     server.join().map_err(|_| "stop fixture panicked")??;
     Ok(())
 }
+
+/// A quit whose stop a dead or failing service refuses at once shows that
+/// refusal and leaves on the next Ctrl+C; it never re-arms the same refusal.
+#[test]
+fn a_quit_refused_at_once_by_a_dead_or_failing_service_can_always_leave() -> Result {
+    let dead = TcpListener::bind("127.0.0.1:0")?;
+    let refusing = dead.local_addr()?;
+    drop(dead);
+    let failing = TcpListener::bind("127.0.0.1:0")?;
+    failing.set_nonblocking(true)?;
+    let erroring = failing.local_addr()?;
+    let server = std::thread::spawn(move || -> Result {
+        let mut stop = accept(&failing)?;
+        read_request(&mut stop)?;
+        respond(
+            &mut stop,
+            500,
+            br#"{"_tag":"UnknownError","message":"stop failed"}"#,
+        )
+    });
+    for address in [refusing, erroring] {
+        let credential = BasicCredential::new("fixture", "local-only")?;
+        let rpc = HttpConnection::attach(address, credential, Bounds::PRODUCTION);
+        let mut client = Client::new(Bridge::test_rpc(rpc), Bounds::PRODUCTION);
+        let session = session_id("ses_000000000001")?;
+        let (wake, ready) = mpsc::sync_channel(1);
+        let mut stops = Stops::default();
+        let mut quit = crate::quit::Quit::default();
+        quit.request_with(Duration::ZERO, |reply| {
+            let command = Command::InterruptSession(session.clone());
+            stops.dispatch(&mut client, command, Some(reply), &wake);
+            Ok(())
+        })?;
+        let started = tokio::time::Instant::now();
+        let shown = loop {
+            let _ = ready.recv_timeout(Duration::from_millis(10));
+            stops.advance();
+            if let Some(shown) = quit.poll_with(Duration::ZERO, |_| Ok(())) {
+                break shown;
+            }
+            if started.elapsed() >= Duration::from_secs(5) {
+                return Err(format!("{address}: the stop never settled").into());
+            }
+        };
+        assert!(shown.is_err(), "{address}: the refused stop is reported");
+        assert!(!quit.waiting(), "{address}: the terminal stays open");
+        assert!(quit.can_force(), "{address}: one more Ctrl+C must leave");
+        quit.force(Duration::ZERO);
+        assert!(matches!(
+            quit.poll_with(Duration::ZERO, |_| Ok(())),
+            Some(Err(crate::backend::QuitError::Unconfirmed))
+        ));
+    }
+    server.join().map_err(|_| "stop fixture panicked")??;
+    Ok(())
+}
