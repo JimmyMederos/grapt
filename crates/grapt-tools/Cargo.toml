@@ -7,6 +7,7 @@ description = "Bounded diagnostics, document tools, public-web fetching, and Jav
 
 [features]
 codemode = ["dep:grapt-types", "dep:rquickjs"]
+lsp = ["dep:url"]
 web = ["dep:htmd", "dep:markup5ever_rcdom", "dep:reqwest", "dep:rustls", "dep:rustls-platform-verifier", "dep:tokio", "dep:url"]
 
 [dependencies]

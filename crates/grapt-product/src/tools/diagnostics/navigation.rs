@@ -171,7 +171,7 @@ pub(in crate::tools) async fn run(
     tokio::task::spawn_blocking(move || {
         let mut omitted = 0;
         if method == Action::Hover {
-            omitted = scope::hover(&root, &mut result);
+            omitted = scope(&root).hover(&mut result);
         } else {
             match &mut result {
                 Value::Array(items) => items.retain(|item| {
@@ -207,7 +207,7 @@ fn workspace_location(root: &Path, item: &Value, method: Action) -> bool {
             && item.get("range").is_some()
             && item.get("location").is_none();
     };
-    uri.as_str().is_some_and(|uri| scope::contains(root, uri))
+    uri.as_str().is_some_and(|uri| scope(root).contains(uri))
 }
 
 fn position_in_document(text: &str, line: u64, character: u64) -> bool {

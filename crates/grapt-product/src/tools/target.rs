@@ -29,6 +29,8 @@ pub(super) enum EffectTarget {
     Read(PathBuf),
     Lsp(diagnostics::navigation::Query),
     Image(PathBuf),
+    Document(documents::Readable),
+    NotebookEdit(PathBuf),
     Edit(PathBuf),
     Coding(coding::CodingTarget),
     TerminalExec(terminal::ExecSpec),

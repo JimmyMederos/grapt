@@ -17,6 +17,8 @@ pub(super) fn allows_tool(tool: &str) -> bool {
             | PLAN_TOOL
             | SHELL_TOOL
             | image::TOOL
+            | documents::READ_PDF_TOOL
+            | documents::READ_NOTEBOOK_TOOL
             | ask::TOOL
     ) || tool == read_history::TOOL
         || tool == agents::LIST_AGENTS_TOOL

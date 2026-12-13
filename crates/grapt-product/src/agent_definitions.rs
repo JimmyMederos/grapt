@@ -532,6 +532,8 @@ fn read_tools() -> BTreeSet<String> {
             "read_history",
             "memory",
             "view_image",
+            "read_pdf",
+            "read_notebook",
             "skill",
             "update_plan",
         ]

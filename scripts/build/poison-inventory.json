@@ -3332,7 +3332,7 @@
   },
   {
    "file": "crates/grapt-product/src/tools/effects.rs",
-   "line": 869,
+   "line": 844,
    "function": "lock",
    "guard": "mutex",
    "kind": "std-lock",
