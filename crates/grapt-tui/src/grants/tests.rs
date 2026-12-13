@@ -84,9 +84,9 @@ fn native_permissions_keys_revoke_the_exact_resource_and_refuse_a_stale_session(
     let (backend, receiver, _ready) = crate::test_support::backend();
     let mut ui = Ui::new(false);
     ui.launch.readiness = crate::launch::Readiness::Ready;
-    ui.prompt_ready = true;
+    ui.session.edit().prompt_ready = true;
     ui.session_update(Some(session.clone()), false);
-    ui.composer.insert_str("/permissions");
+    ui.input.composer.insert_str("/permissions");
     handle_key(
         KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
         &mut ui,
@@ -146,8 +146,8 @@ fn permissions_modal_switches_modes_and_shift_tab_cycles_safe_presets(
     let (backend, receiver, _ready) = crate::test_support::backend();
     let mut ui = Ui::new(false);
     ui.launch.readiness = crate::launch::Readiness::Ready;
-    ui.prompt_ready = true;
-    ui.policy = Some("Preset: default | effective: inspect".into());
+    ui.session.edit().prompt_ready = true;
+    ui.permissions.edit().policy = Some("Preset: default | effective: inspect".into());
     // Shift+Tab with no focusable tools cycles safe presets inspect -> author.
     handle_key(
         KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT),
@@ -226,10 +226,10 @@ fn shift_tab_does_not_widen_unknown_policy_and_cycles_known_presets(
     let (backend, receiver, _ready) = crate::test_support::backend();
     let mut ui = Ui::new(false);
     ui.launch.readiness = crate::launch::Readiness::Ready;
-    ui.prompt_ready = true;
+    ui.session.edit().prompt_ready = true;
 
     // Unknown/unloaded policy must not guess or widen to maintainer.
-    ui.policy = None;
+    ui.permissions.edit().policy = None;
     handle_key(
         KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT),
         &mut ui,
@@ -264,8 +264,8 @@ fn shift_tab_does_not_widen_unknown_policy_and_cycles_known_presets(
             "/permissions maintainer",
         ),
     ] {
-        ui.policy = Some(policy.into());
-        ui.bypass_permissions = bypass;
+        ui.permissions.edit().policy = Some(policy.into());
+        ui.permissions.edit().bypass_permissions = bypass;
         handle_key(
             KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT),
             &mut ui,

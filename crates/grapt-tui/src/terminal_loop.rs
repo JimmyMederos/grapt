@@ -133,7 +133,7 @@ impl TerminalLoop<'_> {
             self.ui.clipboard.reset();
         }
         if let Some(notice) = self.ui.connect.notice.take() {
-            self.ui.service_notice(notice);
+            self.ui.notices.edit().service(notice);
         }
         self.refresh_connections |= refresh_models;
         if self.refresh_connections {
@@ -343,8 +343,8 @@ impl TerminalLoop<'_> {
 
     /// Start a requested editor, or take the terminal back from one that ended.
     fn hand_off_draft(&mut self) {
-        if std::mem::take(&mut self.ui.editor_requested) {
-            let draft = match self.ui.outgoing_draft() {
+        if std::mem::take(&mut self.ui.input.editor_requested) {
+            let draft = match self.ui.input.outgoing_draft() {
                 Ok(text) => text,
                 Err(error) => {
                     self.ui.status = error.into();
@@ -387,13 +387,13 @@ impl TerminalLoop<'_> {
         }
         match edited {
             Ok(text) => {
-                self.ui.composer.edit(|area| {
+                self.ui.input.composer.edit(|area| {
                     area.clear();
                     area.insert_str(&text);
                 });
-                self.ui.vim.settle(&mut self.ui.composer);
-                self.ui.recall.edited();
-                self.ui.pastes.prune(&keys::draft(&self.ui));
+                self.ui.input.vim.settle(&mut self.ui.input.composer);
+                self.ui.input.recall.edited();
+                self.ui.input.pastes.prune(&keys::draft(&self.ui));
                 self.ui.status = "Draft updated from the editor".into();
             }
             Err(error) => self.ui.status = error.to_string(),
@@ -420,15 +420,21 @@ impl TerminalLoop<'_> {
         let mention_enabled = self.ui.mentions_enabled();
         if !self.ui.quit.closing() && self.ui.launch.readiness.attached() {
             let draft = keys::draft(&self.ui);
-            if let Err(error) =
-                crate::ui_ops::slash::request_catalog(&mut self.ui.slash, &draft, self.backend)
-            {
+            if let Err(error) = crate::ui_ops::slash::request_catalog(
+                &mut self.ui.input.slash,
+                &draft,
+                self.backend,
+            ) {
                 self.ui.status = error.to_string();
                 self.dirty = true;
             }
         }
-        self.dirty |= self.ui.mentions.sync(&self.ui.composer, mention_enabled);
-        self.dirty |= self.ui.mentions.poll();
+        self.dirty |= self
+            .ui
+            .input
+            .mentions
+            .sync(&self.ui.input.composer, mention_enabled);
+        self.dirty |= self.ui.input.mentions.poll();
     }
 
     fn echo_input(&mut self, observed: &InputBatch, previously_dirty: bool) -> bool {
@@ -478,12 +484,11 @@ impl TerminalLoop<'_> {
 
     fn advance_projection(&mut self) {
         let heartbeat = backend::heartbeat(
-            self.ui.link,
+            self.ui.session.link,
             self.backend.updates.pass_age(),
             self.backend.updates.intake(),
         );
-        self.dirty |= self.ui.heartbeat != heartbeat;
-        self.ui.heartbeat = heartbeat;
+        self.dirty |= self.ui.session.set(|part| &mut part.heartbeat, heartbeat);
         self.dirty |= crate::ui_ops::sending::advance(&mut self.ui, self.backend);
         self.dirty |= crate::ui_ops::followups::advance(&mut self.ui, self.backend);
         self.dirty |= crate::ui_ops::clipboard::poll(
@@ -519,11 +524,14 @@ impl TerminalLoop<'_> {
             self.dirty = true;
             *other_input = true;
         }
-        self.dirty |= self.ui.mail_recovery.advance(
-            self.ui.mail_attention,
-            now.duration_since(self.input_started),
-        );
-        self.dirty |= self.ui.gap_notice.advance(self.ui.history.stream_gap);
+        self.dirty |= self
+            .ui
+            .workspace
+            .update(|workspace| workspace.advance_mail(now.duration_since(self.input_started)));
+        self.dirty |= self.ui.session.update(|session| {
+            let gap = session.history.stream_gap;
+            session.gap_notice.advance(gap)
+        });
         self.dirty |= self.ui.activity.tick(now);
         self.dirty |= self.ui.switcher.tick(now);
         self.dirty |= self
@@ -595,8 +603,10 @@ impl TerminalLoop<'_> {
                 );
                 return false;
             }
-            if self.ui.permission.is_some() {
+            if self.ui.permissions.permission.is_some() {
                 self.ui
+                    .permissions
+                    .edit()
                     .permission_input
                     .presented(self.input_started.elapsed());
             }
@@ -631,7 +641,7 @@ impl TerminalLoop<'_> {
             .as_ref()
             .and_then(|modal| modal.search_wait(now));
         [
-            self.ui.mail_recovery.wait(now),
+            self.ui.workspace.mail_recovery.wait(now),
             self.ui.chords.wait(now, &self.ui.bindings),
             search,
         ]
@@ -669,7 +679,7 @@ impl TerminalLoop<'_> {
             let _ = self
                 .notification
                 .recv_timeout(until.max(std::time::Duration::from_millis(100)));
-        } else if self.ui.heartbeat.starts_with("lagged") {
+        } else if self.ui.session.heartbeat.starts_with("lagged") {
             let _ = self
                 .notification
                 .recv_timeout(std::time::Duration::from_millis(100));

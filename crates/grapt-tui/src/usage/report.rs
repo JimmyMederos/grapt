@@ -192,6 +192,59 @@ pub enum Reading {
     Failed(String),
 }
 
+/// What F4 reports: the shown Session's usage, and the days recorded across
+/// Sessions, read afresh each time the hub opens so it never shows an
+/// answer from an earlier opening as current.
+#[derive(Default)]
+pub struct Usage {
+    pub snapshot: grapt_client::view::status::Snapshot,
+    /// Usage recorded across sessions, by day and model, once a source for
+    /// it is connected; F4 shows that none is rather than guessing.
+    pub history: Option<UsageHistory>,
+    pub reading: Reading,
+}
+
+impl Usage {
+    /// Ask once for the recorded days as the hub opens, through `ask`, and
+    /// forget the answer's standing once it closes. True when what the open
+    /// hub shows changed.
+    pub(crate) fn follow_hub<E: std::fmt::Display>(
+        &mut self,
+        open: bool,
+        ask: impl FnOnce() -> Result<(), E>,
+    ) -> bool {
+        match (&self.reading, open) {
+            (Reading::Idle, true) => {
+                self.reading = match ask() {
+                    Ok(()) => Reading::Pending,
+                    Err(error) => Reading::Failed(error.to_string()),
+                };
+                true
+            }
+            (Reading::Read | Reading::Failed(_), false) => {
+                self.reading = Reading::Idle;
+                false
+            }
+            _ => false,
+        }
+    }
+
+    /// A read settled: its days replace the last ones, and a failure leaves
+    /// no stale days behind to pass for current ones.
+    pub(crate) fn settle(&mut self, read: Result<UsageHistory, UsageReadError>) {
+        match read {
+            Ok(history) => {
+                self.history = Some(history);
+                self.reading = Reading::Read;
+            }
+            Err(reason) => {
+                self.history = None;
+                self.reading = Reading::Failed(reason.to_string());
+            }
+        }
+    }
+}
+
 /// Why a usage read gave no days.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum UsageReadError {

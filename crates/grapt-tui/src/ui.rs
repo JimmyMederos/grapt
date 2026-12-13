@@ -1,13 +1,21 @@
-use crate::editor::Editor as TextArea;
-use crate::ids::Agent;
 use crate::transcript::{markdown::literal, palette::Palette, view::Transcript};
 use grapt_client::PermissionAsk;
-use ratatui::{
-    layout::Rect,
-    widgets::{Block, Paragraph},
-    Frame,
-};
-use std::collections::VecDeque;
+
+mod draw;
+mod input;
+mod layout;
+mod notices;
+mod permissions;
+mod session;
+mod tracked;
+mod workspace;
+pub use input::Input;
+pub use layout::Layout;
+pub use notices::Notices;
+pub use permissions::Permissions;
+pub use session::Session;
+pub use tracked::Tracked;
+pub use workspace::Workspace;
 
 pub struct Ui {
     pub bindings: crate::keybindings::Bindings,
@@ -16,131 +24,32 @@ pub struct Ui {
     pub modal: Option<ActiveModal>,
     pub preferences: crate::settings::Preferences,
     pub connect: crate::connect::Connect,
-    pub images: crate::images::Images,
-    pub pastes: crate::paste_fold::PasteFold,
     pub views: crate::views::Views,
-    pub queued: grapt_client::wire::QueuedInputPreview,
-    pub followups: crate::followups::Queue,
-    pub sending: crate::sending::Sending,
     pub quit: crate::quit::Quit,
     pub selection: crate::selection::Selection,
     pub clipboard: crate::clipboard::State,
     pub activity: crate::activity::Activity,
     pub transcript: Transcript,
-    pub slash: crate::slash::Completion,
-    pub recall: crate::recall::Recall,
     pub forms: crate::forms::Board,
     pub launch: crate::launch::Launch,
-    pub composer: TextArea<'static>,
-    /// Modal state, consulted only while the input mode is Vim.
-    pub vim: crate::vim::Vim,
-    pub mentions: crate::mentions::Mentions,
-    pub agents: Vec<Agent>,
-    /// Whether the last session-list read could list anything.
-    pub catalog: grapt_client::CatalogReach,
-    pub session_pins: crate::sessions::Pins,
     pub switcher: crate::subagents::Switcher,
-    pub permission: Option<PermissionAsk>,
-    /// Every permission ask the client holds, across helpers.
-    pub asks: Vec<PermissionAsk>,
-    pub permission_input: grapt_client::permission_input::PermissionInput,
-    pub policy: Option<String>,
-    pub bypass_permissions: bool,
-    pub mail_recovery: crate::mail_status::Recovery,
-    pub mail_attention: Option<grapt_api::wire::MailAttentionInfo>,
-    /// StateEngine continuity's level; `None` is unknown and shows nothing.
-    pub continuity_attention: Option<grapt_api::wire::ContinuityAttentionInfo>,
-    /// One neutral, self-clearing line for a live-event gap.
-    pub gap_notice: crate::gap_notice::Notice,
-    pub history: HistoryStatus,
-    /// The connection from the last backend update, for the heartbeat.
-    pub link: crate::ids::Link,
-    /// The footer's heartbeat, re-read every UI pass from the backend's own
-    /// liveness and the connection; empty of any session activity.
-    pub heartbeat: String,
     pub status: String,
-    /// A shortcut asked the frame loop to hand the draft to `$VISUAL`.
-    pub editor_requested: bool,
-    /// What to say once a checkpoint's rewind reopens its prompt; any other
-    /// settlement drops it.
-    pub checkpoint_next: Option<&'static str>,
-    pub directory: Option<String>,
-    pub git_branch: Option<String>,
-    /// StateEngine's projects and the workspace project's seats.
-    pub stateengine: crate::backend::stateengine::StateEngineSnapshot,
-    /// The StateEngine seat shown in place of the local conversation.
-    pub seat_view: Option<crate::subagents::seat_view::SeatView>,
-    /// Messages sent to seats whose outcome has not arrived.
-    pub seat_outbox: crate::subagents::seat_view::Outbox,
-    pub(crate) home_dir: Option<String>,
-    pub repository_status: Option<String>,
-    pub command_notice: Option<String>,
-    /// The notice describes a result in the Session it was shown for, so a
-    /// switch retires it; a service warning stays until the user reads it.
-    session_notice: bool,
-    pub feedback: Option<grapt_client::projection::feedback::Feedback>,
-    pub failed_execution: Option<grapt_client::wire::ExecutionWireId>,
-    failed_draft: crate::failed_draft::FailedDraft,
-    pub usage: grapt_client::view::status::Snapshot,
-    /// Usage recorded across sessions, by day and model, once a source for
-    /// it is connected; F4 shows that none is rather than guessing.
-    pub usage_history: Option<crate::usage::report::UsageHistory>,
-    /// Where the usage read for the open F4 hub stands.
-    pub usage_read: crate::usage::report::Reading,
-    deferred_safety: Option<(String, Vec<String>)>,
-    /// Safety details waiting for the screen to free up, oldest first.
-    deferred_receipts: VecDeque<DeferredReceipt>,
-    /// Arrival stamp of the newest deferred receipt.
-    receipt_seq: u64,
-    /// The newest confirmed-effect receipt the user has seen; queued
-    /// receipts at or below it are stale and never resurface behind it.
-    receipts_seen: u64,
-    pub title: String,
+    /// What F4 reports.
+    pub usage: Tracked<crate::usage::report::Usage>,
     pub palette: Palette,
-    pub model: Option<grapt_client::wire::ModelRow>,
-    pub pending: Option<String>,
-    pub prompt_ready: bool,
-    live_running: Option<bool>,
-    /// The selected Session's running execution as last shown; a stop key
-    /// aims at it so a late stop cannot reach the execution after it.
-    pub live_execution: Option<grapt_client::wire::ExecutionWireId>,
-    pub permission_scroll: usize,
-    pub permission_details: bool,
-    permission_status: String,
-    pub permission_page: usize,
     pub navigation: crate::navigation::Navigation,
-    pub activity_area: Rect,
-    conversation_area: Rect,
-    pub composer_area: Rect,
-    pub transcript_area: Rect,
-    transcript_viewport: Rect,
-    footer_area: Rect,
-    pub(crate) scrollbar_area: Rect,
-    pub(crate) scrollbar_grab: Option<crate::mouse::Grab>,
-}
-
-#[derive(Default)]
-pub struct HistoryStatus {
-    /// The last published gap, used to age the notice between backend updates.
-    pub stream_gap: bool,
-    pub browsing: bool,
-}
-
-/// How many deferred receipts may wait at once; beyond the bound the oldest
-/// is dropped, so a screen that never frees cannot grow the queue unbounded.
-const DEFERRED_RECEIPT_BOUND: usize = 8;
-
-struct DeferredReceipt {
-    confirmation: Option<ReceiptConfirmation>,
-    notice: String,
-    rows: Vec<String>,
-}
-
-/// A receipt for a confirmed effect in the active session is retired by
-/// leaving that session or viewing a newer confirmed effect.
-struct ReceiptConfirmation {
-    session: Option<grapt_client::wire::SessionWireId>,
-    seq: u64,
+    /// Where this window works and the seats working there.
+    pub workspace: Tracked<Workspace>,
+    /// What the shown Session is and how it is connected.
+    pub session: Tracked<Session>,
+    /// The ask shown, every ask held, and the policy in force.
+    pub permissions: Tracked<Permissions>,
+    /// The notice line and the safety receipts waiting behind it.
+    pub notices: Tracked<Notices>,
+    /// The draft being written and what it has sent.
+    pub input: Input,
+    /// Where the last frame put each region.
+    pub layout: Layout,
 }
 
 impl Ui {
@@ -185,95 +94,31 @@ impl Ui {
     }
 
     pub fn new(light: bool) -> Self {
-        let mut composer = TextArea::default();
-        composer.set_max_histories(128);
-        // The editor retains logical coordinates; our presenter owns wrapping.
-        composer.set_wrap_mode(ratatui_textarea::WrapMode::None);
         Self {
             bindings: Default::default(),
             chords: Default::default(),
             modal: None,
             preferences: Default::default(),
             connect: Default::default(),
-            images: Default::default(),
-            pastes: Default::default(),
             views: Default::default(),
-            queued: grapt_client::wire::QueuedInputPreview::default(),
-            followups: Default::default(),
-            sending: Default::default(),
             quit: crate::quit::Quit::default(),
             selection: crate::selection::Selection::default(),
             clipboard: crate::clipboard::State::default(),
             activity: crate::activity::Activity::default(),
             transcript: Transcript::new(),
-            slash: crate::slash::Completion::default(),
             forms: crate::forms::Board::default(),
             launch: crate::launch::Launch::default(),
-            composer,
-            vim: Default::default(),
-            mentions: crate::mentions::Mentions::default(),
-            recall: crate::recall::Recall::default(),
-            agents: Vec::new(),
-            catalog: grapt_client::CatalogReach::Read,
-            session_pins: crate::sessions::Pins::default(),
             switcher: crate::subagents::Switcher::default(),
-            permission: None,
-            asks: Vec::new(),
-            permission_input: Default::default(),
-            policy: None,
-            bypass_permissions: false,
-            mail_attention: None,
-            continuity_attention: None,
-            mail_recovery: Default::default(),
-            gap_notice: Default::default(),
-            history: HistoryStatus::default(),
-            link: crate::ids::Link::default(),
-            heartbeat: String::new(),
             status: "Connecting…".into(),
-            editor_requested: false,
-            checkpoint_next: None,
-            directory: None,
-            git_branch: None,
-            stateengine: Default::default(),
-            seat_view: None,
-            seat_outbox: Default::default(),
-            home_dir: std::env::var_os("HOME")
-                .or_else(|| std::env::var_os("USERPROFILE"))
-                .map(|value| value.to_string_lossy().into_owned())
-                .filter(|value| !value.is_empty()),
-            repository_status: None,
-            command_notice: None,
-            session_notice: false,
-            feedback: None,
-            failed_execution: None,
-            failed_draft: crate::recovery::FailedDraft::default(),
-            usage: grapt_client::view::status::Snapshot::default(),
-            usage_history: None,
-            usage_read: Default::default(),
-            deferred_safety: None,
-            deferred_receipts: VecDeque::new(),
-            receipt_seq: 0,
-            receipts_seen: 0,
-            title: "Grapt".into(),
+            usage: Tracked::default(),
             palette: Palette::new(light),
-            model: None,
-            pending: None,
-            prompt_ready: false,
-            live_running: None,
-            live_execution: None,
-            permission_scroll: 0,
-            permission_details: false,
-            permission_status: "Connecting…".into(),
-            permission_page: 1,
             navigation: crate::navigation::Navigation::default(),
-            activity_area: Rect::default(),
-            conversation_area: Rect::default(),
-            composer_area: Rect::default(),
-            transcript_area: Rect::default(),
-            transcript_viewport: Rect::default(),
-            footer_area: Rect::default(),
-            scrollbar_area: Rect::default(),
-            scrollbar_grab: None,
+            workspace: Tracked::default(),
+            session: Tracked::default(),
+            permissions: Tracked::default(),
+            notices: Tracked::default(),
+            input: Input::new(),
+            layout: Layout::default(),
         }
     }
 
@@ -282,37 +127,24 @@ impl Ui {
     /// search.
     pub fn input_owned(&self) -> bool {
         self.connect.visible()
-            || self.permission.is_some()
+            || self.permissions.permission.is_some()
             || self.modal.is_some()
             || self.forms.focused
-            || self.recall.searching()
+            || self.input.recall.searching()
     }
 
     pub fn mentions_enabled(&self) -> bool {
-        !self.input_owned() && !self.launch.has_intent() && self.pending.is_none()
+        !self.input_owned() && !self.launch.has_intent() && self.input.pending.is_none()
     }
 
     pub fn permission_update(&mut self, permission: Option<PermissionAsk>) -> bool {
-        if self
-            .permission
-            .as_ref()
-            .map(|ask| (&ask.session_id, &ask.request_id))
-            != permission
-                .as_ref()
-                .map(|ask| (&ask.session_id, &ask.request_id))
-        {
-            self.permission_input = Default::default();
-            self.permission_scroll = 0;
-            self.permission_details = false;
-            self.permission_status.clone_from(&self.status);
-        }
-        let changed = self.permission != permission;
-        self.permission = permission;
-        changed
+        let status = &self.status;
+        self.permissions
+            .update(|permissions| permissions.replace(permission, status))
     }
 
     pub fn question_band_height(&self, height: u16) -> Option<u16> {
-        (self.permission.is_none() && self.forms.input_band())
+        (self.permissions.permission.is_none() && self.forms.input_band())
             .then_some(height.saturating_sub(8).min(18))
     }
 
@@ -322,14 +154,14 @@ impl Ui {
         rows: Option<Vec<grapt_client::wire::ModelRow>>,
         result: Option<bool>,
     ) -> bool {
-        let changed = self.model != model || rows.is_some() || result.is_some();
-        self.model = model;
+        let changed = self.session.model != model || rows.is_some() || result.is_some();
+        self.session.edit().model = model;
         if rows.is_some() && matches!(self.modal, Some(ActiveModal::Agents(_))) {
             self.modal = None;
         }
         if let Some(ActiveModal::Models(picker)) = &mut self.modal {
             if let Some(rows) = rows {
-                picker.loaded(rows, self.model.as_ref());
+                picker.loaded(rows, self.session.model.as_ref());
             }
             if let Some(accepted) = result {
                 if accepted {
@@ -361,8 +193,8 @@ impl Ui {
     /// longer shown: its unchanged draft is still consumed, as a submission's.
     /// A newer submission or retry keeps its own pending marker.
     pub fn settle_sent_command(&mut self, text: &str) -> bool {
-        self.pending.take_if(|pending| pending == text);
-        self.replace_draft_if_unchanged(text, "")
+        self.input.pending.take_if(|pending| pending == text);
+        self.input.replace_draft_if_unchanged(text, "")
     }
 
     /// A result for a session no longer shown keeps only a safety notice.
@@ -376,7 +208,7 @@ impl Ui {
         } = done
         {
             // At most one bounded safety result, never a queue of commands.
-            self.deferred_safety = Some((notice, rows));
+            self.notices.edit().defer_safety(notice, rows);
         }
         false
     }
@@ -391,10 +223,10 @@ impl Ui {
             self.command_update(command);
             changed = true;
         }
-        if let Some((notice, rows)) = self.deferred_safety.take() {
+        if let Some((notice, rows)) = self.notices.take(Notices::take_safety) {
             // Do not settle or replace the new view's pending human draft.
             if self.screen_owned() {
-                self.queue_receipt(notice, rows, None);
+                self.notices.edit().queue(notice, rows, None);
             } else {
                 self.show_notice_text(notice, rows);
                 changed = true;
@@ -404,57 +236,28 @@ impl Ui {
     }
 
     fn show_notice_text(&mut self, notice: String, rows: Vec<String>) {
-        self.command_notice = Some(notice);
-        self.session_notice = true;
+        self.notices.edit().session(notice);
         self.modal = Some(ActiveModal::Command {
             pane: crate::command_pane::Pane::safety(rows),
             mcp: None,
         });
     }
 
-    fn queue_receipt(
-        &mut self,
-        notice: String,
-        rows: Vec<String>,
-        confirmation: Option<ReceiptConfirmation>,
-    ) {
-        if self.deferred_receipts.len() == DEFERRED_RECEIPT_BOUND {
-            self.deferred_receipts.pop_front();
-        }
-        self.deferred_receipts.push_back(DeferredReceipt {
-            confirmation,
-            notice,
-            rows,
-        });
-    }
-
     /// Surface the next queued safety detail once nothing owns input.
     pub fn settle_deferred_receipt(&mut self) -> bool {
-        let active = self.recall.selected();
-        self.deferred_receipts.retain(|receipt| {
-            receipt.confirmation.as_ref().is_none_or(|confirmation| {
-                confirmation.session.as_ref() == active && confirmation.seq > self.receipts_seen
-            })
+        let active = self.input.recall.selected().cloned();
+        self.notices.update(|notices| {
+            notices.retire_stale(active.as_ref());
+            false
         });
         if self.input_owned() {
             return false;
         }
-        let Some(receipt) = self.deferred_receipts.pop_front() else {
+        let Some((notice, rows)) = self.notices.take(Notices::next_receipt) else {
             return false;
         };
-        if let Some(confirmation) = receipt.confirmation {
-            self.receipts_seen = confirmation.seq;
-        }
-        self.show_notice_text(receipt.notice, receipt.rows);
+        self.show_notice_text(notice, rows);
         true
-    }
-
-    /// A status-only warning, such as a failed read or an integration
-    /// notice. It is not tied to the Session shown, so a switch keeps it
-    /// visible until the user's next key.
-    pub fn service_notice(&mut self, notice: String) {
-        self.command_notice = Some(notice);
-        self.session_notice = false;
     }
 
     /// Whether the open modal is one the user is working in — the palette
@@ -487,17 +290,17 @@ impl Ui {
     fn screen_owned(&self) -> bool {
         self.user_working()
             || self.connect.visible()
-            || self.permission.is_some()
+            || self.permissions.permission.is_some()
             || self.forms.focused
-            || self.recall.searching()
+            || self.input.recall.searching()
     }
 
     pub fn command_update(&mut self, mut done: crate::backend::commands::Completion) {
         use crate::backend::commands::View;
-        self.pending = None;
+        self.input.pending = None;
         // A checkpoint's follow-up leads the rewind's own notice, which stays
         // shown, where a status line would be replaced by the next update.
-        if let Some(next) = self.checkpoint_next.take() {
+        if let Some(next) = self.session.edit().checkpoint_next.take() {
             if done.effect == crate::backend::commands::Effect::Reopened {
                 done.notice = format!("{next} Edit the reopened prompt and send it when ready.");
                 if matches!(done.view, Some(View::Notice(_))) {
@@ -508,7 +311,7 @@ impl Ui {
         if done.consume || done.replacement.is_some() {
             // The user may have edited while the protocol worker was busy.
             // Reuse submission's exact-draft check before clearing or expanding.
-            self.replace_draft_if_unchanged(
+            self.input.replace_draft_if_unchanged(
                 &done.text,
                 done.replacement.as_deref().unwrap_or_default(),
             );
@@ -525,21 +328,15 @@ impl Ui {
                 if !self.user_working() {
                     self.modal = None;
                 }
-                self.service_notice(message);
+                self.notices.edit().service(message);
             }
             // Safety details and confirmed effects wait for the screen to
             // free up. Other late views leave the user's overlay alone.
             Some(_) if screen_owned => {
                 let confirmed = done.keep_as_safety();
                 if let Some(View::NoticeText { notice, rows }) = done.view {
-                    let confirmation = confirmed.then(|| {
-                        self.receipt_seq += 1;
-                        ReceiptConfirmation {
-                            session: done.session,
-                            seq: self.receipt_seq,
-                        }
-                    });
-                    self.queue_receipt(notice, rows, confirmation);
+                    let confirmed = confirmed.then_some(done.session);
+                    self.notices.edit().queue(notice, rows, confirmed);
                 }
             }
             Some(View::NoticeText { notice, rows }) => {
@@ -556,7 +353,7 @@ impl Ui {
             }
             Some(View::Sessions) => {
                 self.modal = Some(ActiveModal::Sessions(crate::sessions::Picker::new(
-                    &self.agents,
+                    &self.session.agents,
                 )))
             }
             Some(View::Mcp { rows, verbose }) => {
@@ -576,7 +373,7 @@ impl Ui {
         if !screen_owned && had_view && done.effect != crate::backend::commands::Effect::None {
             // The user has seen a newer confirmed effect: every queued
             // receipt at or below it is stale and never resurfaces.
-            self.receipts_seen = self.receipt_seq;
+            self.notices.edit().seen_all();
         }
     }
 
@@ -605,32 +402,15 @@ impl Ui {
         pane.replace(if *verbose { detail } else { summary })
     }
 
-    pub fn workspace_update(&mut self, directory: Option<&str>) -> bool {
-        if self.directory.as_deref() == directory {
-            return false;
-        }
-        self.directory = directory.map(str::to_owned);
-        self.git_branch = None;
-        true
-    }
-
     pub fn stateengine_update(
         &mut self,
         snapshot: crate::backend::stateengine::StateEngineSnapshot,
     ) -> bool {
-        if self.stateengine == snapshot {
+        if self.workspace.stateengine == snapshot {
             return false;
         }
-        self.stateengine = snapshot;
+        self.workspace.edit().stateengine = snapshot;
         crate::subagents::seat_view::settle(self);
-        true
-    }
-
-    pub fn git_branch_update(&mut self, branch: Option<String>) -> bool {
-        if self.git_branch == branch {
-            return false;
-        }
-        self.git_branch = branch;
         true
     }
 
@@ -639,25 +419,24 @@ impl Ui {
         selected: Option<grapt_client::wire::SessionWireId>,
         running: bool,
     ) -> bool {
-        let initialized = self.live_running.is_some();
-        let activity_changed = self.live_running != Some(running);
-        self.live_running = Some(running);
-        let changed = self.recall.session(selected.clone(), &mut self.composer);
+        let mut observed = (true, false);
+        self.session.update(|session| {
+            observed = session.observe_running(running);
+            observed.1
+        });
+        let (initialized, activity_changed) = observed;
+        let changed = self
+            .input
+            .recall
+            .session(selected.clone(), &mut self.input.composer);
         if changed {
             // A checkpoint's follow-up hint belongs to the Session it ran in.
-            self.checkpoint_next = None;
-            self.deferred_receipts.retain(|receipt| {
-                receipt
-                    .confirmation
-                    .as_ref()
-                    .is_none_or(|confirmation| confirmation.session == selected)
-            });
+            self.session.edit().checkpoint_next = None;
+            self.notices.edit().leave_session(selected.as_ref());
             self.chords.cancel();
-            self.mail_recovery = crate::mail_status::Recovery::default();
+            self.workspace.edit().mail_recovery = crate::mail_status::Recovery::default();
             self.activity = crate::activity::Activity::default();
-            self.failed_draft = crate::recovery::FailedDraft::default();
-            let current_draft = self.composer.lines().join("\n");
-            self.pastes.prune(&current_draft);
+            self.input.leave_session();
             crate::mouse::cancel(self);
             self.selection.clear();
             self.clipboard.reset();
@@ -674,9 +453,6 @@ impl Ui {
                 self.modal = None;
             }
             self.navigation.reset();
-            if std::mem::take(&mut self.session_notice) {
-                self.command_notice = None;
-            }
             if initialized && matches!(self.modal, Some(ActiveModal::Models(_))) {
                 self.modal = None;
             }
@@ -684,117 +460,46 @@ impl Ui {
         changed || activity_changed
     }
 
-    /// Single choke point expanding folded paste chips into outgoing prompt text.
-    /// Refuses orphaned/corrupted chip sentinels so raw tokens never reach the service.
-    pub fn outgoing_draft(&self) -> Result<String, &'static str> {
-        self.pastes.expand_checked(&draft(self))
-    }
-
-    /// Clear or replace the composer when its current (raw or expanded) text still
-    /// matches `expected`, pruning any retired paste entries.
-    pub fn replace_draft_if_unchanged(&mut self, expected: &str, replacement: &str) -> bool {
-        let pastes = &self.pastes;
-        let replaced = self.recall.replace_if_matches(
-            |raw| raw == expected || pastes.expand_checked(raw).ok().as_deref() == Some(expected),
-            replacement,
-            &mut self.composer,
-        );
-        if replaced {
-            let remaining = self.composer.lines().join("\n");
-            self.pastes.prune(&remaining);
-        }
-        replaced
-    }
-
-    pub fn submission_accepted(&mut self, text: &str) -> bool {
-        self.failed_draft.submitted(text);
-        self.replace_draft_if_unchanged(text, "")
-    }
-
     pub fn restore_failed_input(&mut self) -> bool {
         if !matches!(
-            self.feedback,
+            self.session.feedback,
             Some(grapt_client::projection::feedback::Feedback::Failed { .. })
-        ) || self.pending.is_some()
+        ) || self.input.pending.is_some()
             || self.running()
-            || self.history.browsing
-            || self.recall.searching()
+            || self.session.history.browsing
+            || self.input.recall.searching()
             || self.launch.has_intent()
         {
             return false;
         }
-        self.failed_draft.restore(
-            self.failed_execution.as_ref(),
+        self.input.failed_draft.restore(
+            self.session.failed_execution.as_ref(),
             self.transcript.latest_prompt(),
-            &mut self.composer,
+            &mut self.input.composer,
         )
-    }
-
-    pub fn policy_banner(&self) -> Option<&str> {
-        self.policy.as_deref().and_then(|line| {
-            let line = line
-                .strip_prefix("Bypass permissions on | ")
-                .or_else(|| line.strip_prefix("Bypass permissions on (last confirmed) | "))
-                .unwrap_or(line);
-            (!line.starts_with("Preset:")).then_some(line)
-        })
     }
 
     /// The Vim mode indicator, while the input mode is Vim.
     pub fn vim_label(&self) -> Option<&'static str> {
         (self.preferences.values.input_mode == crate::settings::InputMode::Vim)
-            .then(|| self.vim.label())
+            .then(|| self.input.vim.label())
     }
 
     pub fn running(&self) -> bool {
-        // Before the first backend snapshot, retain the existing session-row
-        // presentation. Afterwards, the selected session may be outside that page.
-        self.live_running.unwrap_or_else(|| {
-            self.agents
-                .iter()
-                .any(|agent| agent.current && crate::subagents::running(&agent.status))
-        })
+        self.session.running()
     }
 
     /// What the running turn is waiting on, from facts already installed.
-    ///
-    /// A provider-slot wait outranks compaction because the slot decision is
-    /// what gates progress; both are reported while the turn is still running.
     pub fn activity_phase(&self) -> crate::activity::Phase {
-        if matches!(
-            self.feedback,
-            Some(grapt_client::projection::feedback::Feedback::WaitingForCapacity { .. })
-        ) {
-            return crate::activity::Phase::WaitingForCapacity;
-        }
-        if matches!(
-            self.feedback,
-            Some(grapt_client::projection::feedback::Feedback::WaitingForProviderSlot { .. })
-        ) {
-            return crate::activity::Phase::WaitingForProvider;
-        }
-        if self.transcript.compacting() {
-            return crate::activity::Phase::Compacting;
-        }
-        let in_child = self
-            .agents
-            .iter()
-            .any(|agent| agent.current && agent.row.parent.is_some());
-        if !in_child {
-            let helpers = crate::subagents::running_helpers(&self.agents);
-            if helpers > 0 {
-                return crate::activity::Phase::WaitingForHelpers(helpers);
-            }
-        }
-        crate::activity::Phase::Thinking
+        self.session.phase(self.transcript.compacting())
     }
 
     /// Whether the seat is actively executing (not paused on user input or
     /// startup, and not settled in a failed state).
     pub fn display_running(&self, running: bool) -> bool {
         running
-            && self.failed_execution.is_none()
-            && self.permission.is_none()
+            && self.session.failed_execution.is_none()
+            && self.permissions.permission.is_none()
             && !self.forms.input_band()
             && self.launch.readiness != crate::launch::Readiness::Paused
     }
@@ -841,431 +546,6 @@ impl Ui {
             }
         }
         Some(label)
-    }
-
-    fn paint_conversation_with_hero(
-        &mut self,
-        frame: &mut Frame<'_>,
-        viewport: Rect,
-        retained: bool,
-        previous: Option<&ratatui::buffer::Buffer>,
-    ) {
-        let p = self.palette;
-        let hero_lines = crate::hero::lines(self, viewport, p);
-        let visible_hero = if !self.transcript.scrolled() && !hero_lines.is_empty() {
-            let hero_h = hero_lines.len();
-            let cap = usize::from(viewport.height).saturating_add(hero_h);
-            let content_h = self.transcript.content_rows_bounded(viewport.width, cap);
-            let overflow = (hero_h + content_h).saturating_sub(usize::from(viewport.height));
-            hero_h
-                .saturating_sub(overflow)
-                .min(usize::from(viewport.height))
-        } else {
-            0
-        };
-        let hero_rect = Rect {
-            height: visible_hero as u16,
-            ..viewport
-        };
-        let body_rect = Rect {
-            y: viewport.y.saturating_add(visible_hero as u16),
-            height: viewport.height.saturating_sub(visible_hero as u16),
-            ..viewport
-        };
-        self.transcript_area = body_rect;
-        if !self.selection.hold(frame.buffer_mut(), body_rect) {
-            if visible_hero > 0 {
-                let start = hero_lines.len() - visible_hero;
-                crate::hero::draw_slice(hero_lines[start..].to_vec(), frame, hero_rect, p);
-            }
-            if retained {
-                self.transcript.paint_changed(frame, body_rect, p, previous);
-            } else {
-                self.transcript.paint(frame, body_rect, p);
-            }
-        }
-    }
-
-    pub fn draw_stream(
-        &mut self,
-        frame: &mut Frame<'_>,
-        previous: Option<&ratatui::buffer::Buffer>,
-    ) {
-        self.paint_conversation_with_hero(frame, self.transcript_viewport, true, previous);
-        self.transcript
-            .draw_scrollbar(frame, self.scrollbar_area, self.palette);
-        // The canvas still holds the previous label; a reserved row with no
-        // label now is painted blank rather than left showing it.
-        let label = self.activity_label();
-        crate::composer::status(
-            frame,
-            self.activity_area,
-            label.as_deref().or(self.activity.active().then_some("")),
-            self.activity.phase(),
-            self.palette,
-        );
-        self.draw_footer(frame, self.footer_area);
-    }
-
-    pub fn draw(&mut self, frame: &mut Frame<'_>) {
-        let area = frame.area();
-        let p = self.palette;
-        frame.render_widget(Block::default().style(p.normal()), area);
-        if self.connect.visible()
-            && self.permission.is_none()
-            && !self.agents.iter().any(|agent| agent.current)
-        {
-            self.connect.draw(frame, center_compact(area, 72, 22), p);
-            crate::chrome::draw_bypass(
-                self,
-                frame,
-                Rect {
-                    y: area
-                        .bottom()
-                        .saturating_sub(crate::chrome::footer_height(self, area.width)),
-                    height: crate::chrome::footer_height(self, area.width).min(area.height),
-                    ..area
-                },
-            );
-            return;
-        }
-        let (composer_rows, cursor_row) =
-            crate::forms::editor::rows(&self.composer, area.width.saturating_sub(4), p);
-        let recovery = crate::recovery::rows(self, usize::from(crate::chrome::inner(area).width));
-        let policy = self.policy_banner();
-        let policy_rows = usize::from(policy.is_some());
-        let shown_seats = crate::subagents::seats::shown(&self.stateengine);
-        let switcher_rows = self
-            .switcher
-            .height(&self.agents, &shown_seats, area.height);
-        let regions = crate::composer::layout(
-            area,
-            composer_rows.len() + self.images.len(),
-            recovery.len() + policy_rows,
-            switcher_rows,
-            self.activity.active(),
-            self.question_band_height(area.height),
-            crate::chrome::footer_height(self, area.width),
-        );
-        if let Some(policy) = policy {
-            frame.render_widget(
-                Paragraph::new(grapt_client::cells::cut(
-                    &literal(policy).replace('\n', " "),
-                    usize::from(crate::chrome::inner(area).width),
-                ))
-                .style(p.normal().fg(if policy.starts_with("BYPASS") {
-                    p.bad
-                } else {
-                    p.accent
-                })),
-                Rect {
-                    y: area.y,
-                    height: regions.banner.height.min(1),
-                    ..crate::chrome::inner(regions.banner)
-                },
-            );
-        }
-        if !recovery.is_empty() {
-            frame.render_widget(
-                Paragraph::new(recovery.join("\n")).style(
-                    p.normal()
-                        .fg(
-                            if self.command_notice.is_some()
-                                && self.feedback.is_none()
-                                && matches!(self.status.as_str(), "Connected" | "Connecting…")
-                            {
-                                p.accent
-                            } else {
-                                p.bad
-                            },
-                        )
-                        .bg(p.panel),
-                ),
-                Rect {
-                    y: area.y.saturating_add(policy_rows as u16),
-                    height: regions.banner.height.saturating_sub(policy_rows as u16),
-                    ..crate::chrome::inner(regions.banner)
-                },
-            );
-        }
-        let permission_area = self.draw_conversation(frame, regions, (composer_rows, cursor_row));
-        self.draw_overlays(frame, area, permission_area);
-    }
-
-    fn queued_band_lines(&self, width: usize) -> Vec<String> {
-        let mut queued = grapt_client::view::queued_input_lines(&self.queued, width);
-        queued.extend(self.sending.lines(width));
-        queued.extend(self.followups.lines(width));
-        queued
-    }
-
-    /// The local transcript, or a viewed StateEngine seat's in its place.
-    fn paint_body(&mut self, frame: &mut Frame<'_>, transcript: Rect) {
-        if let Some(view) = &mut self.seat_view {
-            // The local transcript is hidden: nothing there takes clicks.
-            self.transcript_area = Rect::default();
-            view.paint(frame, transcript, &self.stateengine, self.palette);
-        } else {
-            self.paint_conversation_with_hero(frame, transcript, false, None);
-        }
-    }
-
-    /// The local transcript's scrollbar; a seat view scrolls by keys and wheel.
-    fn draw_body_scrollbar(&self, frame: &mut Frame<'_>) {
-        if self.seat_view.is_none() {
-            self.transcript
-                .draw_scrollbar(frame, self.scrollbar_area, self.palette);
-        }
-    }
-
-    fn carve_helper_header(
-        &mut self,
-        buf: &mut ratatui::buffer::Buffer,
-        mut conversation: Rect,
-        viewing_helper: bool,
-        active_agent: Option<&str>,
-    ) -> Rect {
-        let header = if (viewing_helper || self.seat_view.is_some()) && conversation.height >= 2 {
-            let bar = Rect {
-                height: 1,
-                ..conversation
-            };
-            conversation.y = conversation.y.saturating_add(1);
-            conversation.height = conversation.height.saturating_sub(1);
-            bar
-        } else {
-            Rect::default()
-        };
-        if let Some(view) = &self.seat_view {
-            let lead = crate::subagents::lead_name(&self.agents, active_agent);
-            self.switcher
-                .draw_seat_header(buf, header, view, &lead, self.palette);
-        } else {
-            self.switcher
-                .draw_helper_header(buf, header, &self.agents, active_agent, self.palette);
-        }
-        conversation
-    }
-
-    fn draw_conversation(
-        &mut self,
-        frame: &mut Frame<'_>,
-        regions: crate::composer::Regions,
-        composer: (Vec<ratatui::text::Line<'static>>, usize),
-    ) -> Option<Rect> {
-        let p = self.palette;
-        let (composer_rows, cursor_row) = composer;
-        let active_agent = crate::chrome::active_agent_name(self);
-        let helper_of = crate::subagents::viewing_helper(&self.agents, active_agent.as_deref());
-        self.conversation_area = regions.transcript;
-        let mut conversation = self.carve_helper_header(
-            frame.buffer_mut(),
-            regions.transcript,
-            helper_of.is_some(),
-            active_agent.as_deref(),
-        );
-        let permission_area = self.permission.as_ref().map(|ask| {
-            let width = conversation.width.saturating_sub(4);
-            let height = crate::permission::height(
-                ask,
-                (self.status != "Connected").then_some(self.status.as_str()),
-                width,
-                self.permission_details,
-            )
-            .min(conversation.height.saturating_sub(1));
-            conversation.height = conversation.height.saturating_sub(height);
-            Rect::new(
-                conversation.x.saturating_add(2),
-                conversation.bottom(),
-                width,
-                height,
-            )
-        });
-        let queued = self.queued_band_lines(usize::from(conversation.width.saturating_sub(4)));
-        let queued_height = (queued.len() as u16).min(conversation.height.saturating_sub(1));
-        let transcript = Rect {
-            x: conversation.x.saturating_add(2),
-            width: conversation.width.saturating_sub(4),
-            height: conversation.height.saturating_sub(queued_height),
-            ..conversation
-        };
-        self.transcript_viewport = transcript;
-        self.paint_body(frame, transcript);
-        frame.render_widget(
-            Paragraph::new(queued.join("\n")).style(p.normal().fg(p.muted)),
-            Rect {
-                y: conversation.bottom().saturating_sub(queued_height),
-                height: queued_height,
-                ..transcript
-            },
-        );
-        self.scrollbar_area = Rect::new(
-            conversation.right().saturating_sub(1),
-            conversation.y,
-            u16::from(conversation.width > 0),
-            transcript.height,
-        );
-        self.draw_body_scrollbar(frame);
-        self.activity_area = regions.activity;
-        crate::composer::status(
-            frame,
-            regions.activity,
-            self.activity_label().as_deref(),
-            self.activity.phase(),
-            p,
-        );
-        self.switcher.draw_strip(
-            frame.buffer_mut(),
-            regions.strip,
-            &self.agents,
-            &crate::subagents::seats::shown(&self.stateengine),
-            active_agent.as_deref(),
-            p,
-        );
-        self.composer_area = regions.composer;
-        crate::composer::paint(
-            frame,
-            regions.composer,
-            composer_rows,
-            cursor_row,
-            p,
-            crate::composer::Labels {
-                mode: self.vim_label(),
-                empty: draft(self).is_empty(),
-                agent: active_agent.as_deref(),
-                helper_of: helper_of.as_ref().map(|(h, l)| (h.as_str(), l.as_str())),
-                seat: self
-                    .seat_view
-                    .as_ref()
-                    .map(|view| (view.name.as_str(), view.provider.as_str())),
-                has_folded_paste: self.pastes.has_chips(&draft(self)),
-                running: self.running(),
-                bypass: self.bypass_permissions,
-                mentions: self.mentions.inserted(),
-            },
-            &mut self.images,
-        );
-        if self.mentions_enabled() && !self.forms.input_band() {
-            self.mentions.draw(frame, regions.composer, p);
-        }
-        self.footer_area = regions.footer;
-        self.draw_footer(frame, regions.footer);
-        permission_area
-    }
-
-    fn draw_overlays(&mut self, frame: &mut Frame<'_>, area: Rect, permission_area: Option<Rect>) {
-        let p = self.palette;
-        if let Some(ask) = &self.permission {
-            if self.permission_status != self.status {
-                if self.status != "Connected" {
-                    self.permission_scroll = 0;
-                }
-                self.permission_status.clone_from(&self.status);
-            }
-            let notice = (self.status != "Connected").then_some(self.status.as_str());
-            if let Some(panel) = permission_area {
-                self.permission_page = crate::permission::draw(
-                    frame,
-                    panel,
-                    ask,
-                    notice,
-                    &mut self.permission_scroll,
-                    self.permission_details,
-                    p,
-                );
-            }
-            return;
-        }
-        if !self.forms.input_band() {
-            self.slash.draw(frame, self.composer_area, p);
-        }
-        self.draw_active_modal(frame, area);
-        // A focused question paints only while no modal takes the screen;
-        // a modal open over it hides the form, exactly as the old priority
-        // order hid it.
-        if self.forms.focused && self.modal.is_none() {
-            if self.forms.input_band() {
-                self.forms.draw_ask(frame, self.composer_area, p);
-            } else {
-                self.forms.draw(frame, center(area, 94, 90), p);
-            }
-        }
-        self.connect.draw(frame, center_compact(area, 72, 22), p);
-        crate::chrome::draw_bypass(self, frame, self.footer_area);
-    }
-
-    fn draw_active_modal(&mut self, frame: &mut Frame<'_>, area: Rect) {
-        let p = self.palette;
-        // At most one modal is open, so exactly this one paints; the keys
-        // routed to it are the keys its variant handles below.
-        if let Some(ActiveModal::Palette(picker)) = &self.modal {
-            let rows = self.palette_entries(picker.query());
-            dim_buffer(frame.buffer_mut(), area);
-            if let Some(ActiveModal::Palette(picker)) = &mut self.modal {
-                picker.draw(
-                    frame,
-                    center_compact(area, 76, 22),
-                    &rows,
-                    &self.bindings,
-                    p,
-                );
-            }
-        } else if let Some(ActiveModal::Shortcuts(pane)) = &self.modal {
-            let dim_region = Rect {
-                height: self
-                    .composer_area
-                    .y
-                    .saturating_sub(self.conversation_area.y),
-                ..self.conversation_area
-            };
-            pane.draw(frame, dim_region, self.composer_area, &self.bindings, p);
-        } else if let Some(ActiveModal::Settings(picker)) = &self.modal {
-            let mut values = self.preferences.values;
-            values.light = self.palette.light;
-            picker.draw(frame, center(area, 80, 65), values, p);
-        } else if let Some(ActiveModal::Grants(pane)) = &mut self.modal {
-            pane.draw(frame, center(area, 94, 90), p);
-        } else if matches!(self.modal, Some(ActiveModal::Usage(_))) {
-            // The pane reads the whole interface, so it is drawn out of place.
-            if let Some(ActiveModal::Usage(mut pane)) = self.modal.take() {
-                let context = crate::usage::Context::of(self);
-                pane.draw(frame, center(area, 94, 90), &context, p);
-                self.modal = Some(ActiveModal::Usage(pane));
-            }
-        } else if matches!(self.modal, Some(ActiveModal::Crew(_))) {
-            // The hub reads the live roster, so it is drawn out of place.
-            if let Some(ActiveModal::Crew(mut pane)) = self.modal.take() {
-                pane.refresh(crate::crew::roster::Roster::of(self));
-                let recipient = crate::crew::recipient(self);
-                pane.draw(frame, center(area, 94, 90), &recipient, p);
-                self.modal = Some(ActiveModal::Crew(pane));
-            }
-        } else if let Some(ActiveModal::Command { pane, .. }) = &mut self.modal {
-            pane.draw(frame, center(area, 94, 90), p);
-        } else if let Some(ActiveModal::Agents(picker)) = &mut self.modal {
-            picker.draw(frame, center_compact(area, 66, 18), p);
-        } else if let Some(ActiveModal::Checkpoints(picker)) = &mut self.modal {
-            picker.draw(frame, center_compact(area, 78, 22), p);
-        } else if let Some(ActiveModal::Models(picker)) = &mut self.modal {
-            picker.draw(frame, center_compact(area, 76, 22), self.model.as_ref(), p);
-        } else if let Some(ActiveModal::Projects(picker)) = &mut self.modal {
-            dim_buffer(frame.buffer_mut(), area);
-            picker.draw(frame, center_compact(area, 84, 20), &self.stateengine, p);
-        } else if let Some(ActiveModal::Sessions(picker)) = &mut self.modal {
-            let (agents, pins) = (&self.agents, &self.session_pins);
-            picker.draw(
-                frame,
-                center_compact(area, 72, 20),
-                agents,
-                pins,
-                self.catalog,
-                p,
-            );
-        }
-    }
-
-    fn draw_footer(&self, frame: &mut Frame<'_>, area: Rect) {
-        crate::chrome::draw_footer(self, frame, area);
     }
 }
 
@@ -1327,44 +607,8 @@ impl ActiveModal {
     }
 }
 
-fn dim_buffer(buf: &mut ratatui::buffer::Buffer, area: Rect) {
-    for y in area.y..area.bottom() {
-        for x in area.x..area.right() {
-            if let Some(cell) = buf.cell_mut((x, y)) {
-                cell.set_style(cell.style().add_modifier(ratatui::style::Modifier::DIM));
-            }
-        }
-    }
-}
-
-fn center(area: Rect, width: u16, height: u16) -> Rect {
-    let w = area.width.saturating_mul(width) / 100;
-    let h = area.height.saturating_mul(height) / 100;
-    Rect {
-        x: area.x + (area.width - w) / 2,
-        y: area.y + (area.height - h) / 2,
-        width: w,
-        height: h,
-    }
-}
-
-fn center_compact(area: Rect, max_width: u16, max_height: u16) -> Rect {
-    let w = max_width
-        .min(area.width.saturating_sub(4))
-        .max(area.width.min(20));
-    let h = max_height
-        .min(area.height.saturating_sub(2))
-        .max(area.height.min(8));
-    Rect {
-        x: area.x + area.width.saturating_sub(w) / 2,
-        y: area.y + area.height.saturating_sub(h) / 2,
-        width: w,
-        height: h,
-    }
-}
-
 pub(crate) fn draft(ui: &Ui) -> String {
-    ui.composer.lines().join("\n")
+    ui.input.draft()
 }
 
 impl Ui {
@@ -1372,13 +616,15 @@ impl Ui {
     pub fn action_unavailable(&self, action: crate::action_spec::Action) -> Option<&'static str> {
         use crate::action_spec::Action;
         match action {
-            Action::SessionSlot(slot) if self.session_pins.slot(slot).is_none() => {
+            Action::SessionSlot(slot) if self.session.session_pins.slot(slot).is_none() => {
                 Some("Pin a session to fill this slot")
             }
-            Action::Models | Action::Agents | Action::Checkpoints if self.pending.is_some() => {
+            Action::Models | Action::Agents | Action::Checkpoints
+                if self.input.pending.is_some() =>
+            {
                 Some("Wait for the submitted prompt")
             }
-            Action::Checkpoints if self.recall.selected().is_none() => {
+            Action::Checkpoints if self.input.recall.selected().is_none() => {
                 Some("Open a session to choose a checkpoint")
             }
             Action::Models | Action::Agents if !self.launch.readiness.attached() => {
@@ -1394,9 +640,9 @@ impl Ui {
         let unavailable = |action| self.action_unavailable(action);
         let sources = crate::command_palette::Sources {
             bindings: &self.bindings,
-            pins: &self.session_pins,
-            has_draft: !draft(self).is_empty() || self.images.len() > 0,
-            commands: self.slash.commands(),
+            pins: &self.session.session_pins,
+            has_draft: !draft(self).is_empty() || self.input.images.len() > 0,
+            commands: self.input.slash.commands(),
             unavailable: &unavailable,
         };
         crate::command_palette::entries(sources, query)
@@ -1534,12 +780,12 @@ mod tests {
 
         // A queued provider slot gates progress even while a compaction is
         // recorded, so it wins the label.
-        ui.feedback = Some(Feedback::WaitingForProviderSlot {
+        ui.session.edit().feedback = Some(Feedback::WaitingForProviderSlot {
             message: "run breathing".into(),
         });
         assert_eq!(ui.activity_phase(), Phase::WaitingForProvider);
 
-        ui.feedback = None;
+        ui.session.edit().feedback = None;
         ui.transcript.observe_compacting(false);
         assert_eq!(ui.activity_phase(), Phase::Thinking);
     }
@@ -1588,14 +834,14 @@ mod tests {
 
         ui.launch.readiness = crate::launch::Readiness::Ready;
         let failed: grapt_client::wire::ExecutionWireId = serde_json::from_str("\"exec-failed\"")?;
-        ui.failed_execution = Some(failed);
+        ui.session.edit().failed_execution = Some(failed);
         assert!(!ui.display_running(true));
         assert!(
             ui.activity_label().is_none(),
             "failed execution must not display Thinking"
         );
 
-        ui.failed_execution = None;
+        ui.session.edit().failed_execution = None;
         assert!(ui.display_running(true));
         assert!(ui.activity_label().is_some());
         Ok(())

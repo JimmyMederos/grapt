@@ -296,8 +296,8 @@ mod tests {
     fn sheet9_narrow_breakpoints_drop_logo_project_and_context_word(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let mut ui = crate::ui::Ui::new(false);
-        ui.directory = Some("/code/stateengine".into());
-        ui.policy = Some("Preset: default | effective: maintainer".into());
+        ui.workspace.edit().directory = Some("/code/stateengine".into());
+        ui.permissions.edit().policy = Some("Preset: default | effective: maintainer".into());
         let w80 = render_screen(&mut ui, 84, 22)?;
         assert!(w80.contains("Ctrl+P"));
         assert!(w80.contains("stateengine"));

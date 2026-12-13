@@ -10,7 +10,7 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 fn setup() -> (Ui, Backend, crate::Commands) {
     let mut ui = Ui::new(false);
-    ui.prompt_ready = true;
+    ui.session.edit().prompt_ready = true;
     let (backend, received, _) = crate::test_support::backend();
     (ui, backend, received)
 }
@@ -31,7 +31,8 @@ fn observe(
         })
         .transpose()?;
     ui.session_update(Some(session.clone()), running);
-    ui.followups
+    ui.input
+        .followups
         .observe(Some(session), completion, true, Some(running));
     Ok(())
 }
@@ -45,13 +46,13 @@ fn key(ui: &mut Ui, backend: &Backend, code: KeyCode, modifiers: KeyModifiers) -
 fn pending_count_tracks_selected_unsent_followups_through_custody() -> TestResult {
     let (mut ui, backend, received) = setup();
     observe(&mut ui, "ses_a", None, Outcome::Succeeded, true)?;
-    ui.composer.insert_str("follow up");
+    ui.input.composer.insert_str("follow up");
     key(&mut ui, &backend, KeyCode::Tab, KeyModifiers::NONE)?;
-    assert_eq!(ui.followups.pending_count(), 1);
+    assert_eq!(ui.input.followups.pending_count(), 1);
     observe(&mut ui, "ses_b", None, Outcome::Succeeded, false)?;
-    assert_eq!(ui.followups.pending_count(), 0);
+    assert_eq!(ui.input.followups.pending_count(), 0);
     observe(&mut ui, "ses_a", None, Outcome::Succeeded, true)?;
-    assert_eq!(ui.followups.pending_count(), 1);
+    assert_eq!(ui.input.followups.pending_count(), 1);
     // Restore and requeue the paused draft through the ordinary editing keys.
     key(&mut ui, &backend, KeyCode::Up, KeyModifiers::ALT)?;
     key(&mut ui, &backend, KeyCode::Tab, KeyModifiers::NONE)?;
@@ -66,13 +67,13 @@ fn pending_count_tracks_selected_unsent_followups_through_custody() -> TestResul
     let (sent, Command::Followup(_)) = received.try_envelope()? else {
         return Err("not a follow-up".into());
     };
-    assert_eq!(ui.followups.pending_count(), 0);
-    assert!(ui.followups.acknowledge(sent, Custody::Unconfirmed));
-    assert_eq!(ui.followups.pending_count(), 0);
-    assert!(ui.followups.acknowledge(sent, Custody::Refused));
-    assert_eq!(ui.followups.pending_count(), 1);
-    assert!(ui.followups.acknowledge(sent, Custody::Accepted));
-    assert_eq!(ui.followups.pending_count(), 0);
+    assert_eq!(ui.input.followups.pending_count(), 0);
+    assert!(ui.input.followups.acknowledge(sent, Custody::Unconfirmed));
+    assert_eq!(ui.input.followups.pending_count(), 0);
+    assert!(ui.input.followups.acknowledge(sent, Custody::Refused));
+    assert_eq!(ui.input.followups.pending_count(), 1);
+    assert!(ui.input.followups.acknowledge(sent, Custody::Accepted));
+    assert_eq!(ui.input.followups.pending_count(), 0);
     Ok(())
 }
 
@@ -80,23 +81,23 @@ fn pending_count_tracks_selected_unsent_followups_through_custody() -> TestResul
 fn keys_keep_followups_editable_and_release_one_after_each_completion() -> TestResult {
     let (mut ui, backend, received) = setup();
     observe(&mut ui, "ses_a", None, Outcome::Succeeded, true)?;
-    ui.composer.insert_str("first");
+    ui.input.composer.insert_str("first");
     key(&mut ui, &backend, KeyCode::Tab, KeyModifiers::NONE)?;
     assert!(keys::draft(&ui).is_empty());
     assert!(
         received.try_recv().is_err(),
         "queueing must neither submit nor interrupt"
     );
-    ui.composer.insert_str("discard");
+    ui.input.composer.insert_str("discard");
     key(&mut ui, &backend, KeyCode::Tab, KeyModifiers::NONE)?;
     key(&mut ui, &backend, KeyCode::Delete, KeyModifiers::ALT)?;
     key(&mut ui, &backend, KeyCode::Up, KeyModifiers::ALT)?;
     assert_eq!(keys::draft(&ui), "first");
-    ui.composer.insert_str(" edited");
+    ui.input.composer.insert_str(" edited");
     key(&mut ui, &backend, KeyCode::Tab, KeyModifiers::NONE)?;
-    ui.composer.insert_str("later");
+    ui.input.composer.insert_str("later");
     key(&mut ui, &backend, KeyCode::Tab, KeyModifiers::NONE)?;
-    ui.composer.insert_str("new human draft");
+    ui.input.composer.insert_str("new human draft");
     observe(&mut ui, "ses_a", Some("msg_old"), Outcome::Failed, true)?;
     assert!(!advance(&mut ui, &backend));
     observe(
@@ -112,12 +113,12 @@ fn keys_keep_followups_editable_and_release_one_after_each_completion() -> TestR
     };
     assert_eq!(request.text, "first edited");
     assert_eq!(request.session, grapt_client::wire::session_id("ses_a")?);
-    assert!(ui.followups.acknowledge(sent, Custody::Unconfirmed));
+    assert!(ui.input.followups.acknowledge(sent, Custody::Unconfirmed));
     assert!(
         !advance(&mut ui, &backend),
         "uncertain custody must not replay automatically"
     );
-    assert!(ui.followups.acknowledge(sent, Custody::Accepted));
+    assert!(ui.input.followups.acknowledge(sent, Custody::Accepted));
     observe(
         &mut ui,
         "ses_a",
@@ -143,7 +144,7 @@ fn keys_keep_followups_editable_and_release_one_after_each_completion() -> TestR
         return Err("not a follow-up".into());
     };
     assert_eq!(request.text, "later");
-    ui.followups.acknowledge(sent, Custody::Accepted);
+    ui.input.followups.acknowledge(sent, Custody::Accepted);
     key(&mut ui, &backend, KeyCode::Enter, KeyModifiers::NONE)?;
     assert!(matches!(received.try_recv()?, Command::Submit(text) if text == "new human draft"));
     Ok(())
@@ -156,11 +157,11 @@ fn stopped_or_backgrounded_followups_restore_images_without_overwriting_edits() 
     let file: PromptInputFileAttachmentDto = serde_json::from_value(serde_json::json!({
         "uri":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/6X8AAAAASUVORK5CYII=", "name":"pixel.png"
     }))?;
-    ui.images.restore(vec![file.clone()])?;
-    ui.composer.insert_str("image task");
+    ui.input.images.restore(vec![file.clone()])?;
+    ui.input.composer.insert_str("image task");
     key(&mut ui, &backend, KeyCode::Tab, KeyModifiers::NONE)?;
-    assert_eq!(ui.images.len(), 0);
-    ui.composer.insert_str("keep this");
+    assert_eq!(ui.input.images.len(), 0);
+    ui.input.composer.insert_str("keep this");
     key(&mut ui, &backend, KeyCode::Up, KeyModifiers::ALT)?;
     assert_eq!(keys::draft(&ui), "keep this");
     observe(
@@ -182,11 +183,12 @@ fn stopped_or_backgrounded_followups_restore_images_without_overwriting_edits() 
         !advance(&mut ui, &backend),
         "leaving a Session pauses its local queue"
     );
-    ui.recall
-        .replace_if_unchanged("keep this", "", &mut ui.composer);
+    ui.input
+        .recall
+        .replace_if_unchanged("keep this", "", &mut ui.input.composer);
     key(&mut ui, &backend, KeyCode::Up, KeyModifiers::ALT)?;
     assert_eq!(keys::draft(&ui), "image task");
-    let restored = ui.images.submission(keys::draft(&ui))?;
+    let restored = ui.input.images.submission(keys::draft(&ui))?;
     assert_eq!(restored.files, vec![file.clone()]);
     observe(
         &mut ui,
@@ -215,7 +217,10 @@ fn stopped_or_backgrounded_followups_restore_images_without_overwriting_edits() 
     };
     assert_eq!(steered.text, "image task");
     assert_eq!(steered.files, vec![file.clone()]);
-    assert!(ui.followups.acknowledge(steered_id, Custody::Accepted));
+    assert!(ui
+        .input
+        .followups
+        .acknowledge(steered_id, Custody::Accepted));
     // Re-queue and verify a second Esc pauses instead of steering so Alt+Up restores cleanly.
     observe(
         &mut ui,
@@ -224,8 +229,8 @@ fn stopped_or_backgrounded_followups_restore_images_without_overwriting_edits() 
         Outcome::Interrupted,
         true,
     )?;
-    ui.images.restore(vec![file])?;
-    ui.composer.insert_str("image task");
+    ui.input.images.restore(vec![file])?;
+    ui.input.composer.insert_str("image task");
     key(&mut ui, &backend, KeyCode::Tab, KeyModifiers::NONE)?;
     key(&mut ui, &backend, KeyCode::Esc, KeyModifiers::NONE)?;
     let _ = received.try_recv()?;
@@ -241,7 +246,7 @@ fn stopped_or_backgrounded_followups_restore_images_without_overwriting_edits() 
     assert!(!advance(&mut ui, &backend));
     key(&mut ui, &backend, KeyCode::Up, KeyModifiers::ALT)?;
     assert_eq!(keys::draft(&ui), "image task");
-    assert_eq!(ui.images.len(), 1);
+    assert_eq!(ui.input.images.len(), 1);
     assert!(received.try_recv().is_err());
     Ok(())
 }
@@ -251,13 +256,14 @@ fn review_ids_unsent_edits_and_removals_never_send_or_accept_a_result() -> TestR
     for operation in [KeyCode::Up, KeyCode::Delete] {
         let (mut ui, backend, received) = setup();
         observe(&mut ui, "ses_ids", None, Outcome::Succeeded, true)?;
-        ui.composer.insert_str("unsent draft");
+        ui.input.composer.insert_str("unsent draft");
         key(&mut ui, &backend, KeyCode::Tab, KeyModifiers::NONE)?;
         assert!(!ui
+            .input
             .followups
             .acknowledge(crate::backend::CommandId::TEST, Custody::Accepted));
         key(&mut ui, &backend, operation, KeyModifiers::ALT)?;
-        assert_eq!(ui.followups.pending_count(), 0);
+        assert_eq!(ui.input.followups.pending_count(), 0);
         if operation == KeyCode::Up {
             assert_eq!(keys::draft(&ui), "unsent draft");
         }
@@ -279,7 +285,7 @@ fn review_ids_unsent_edits_and_removals_never_send_or_accept_a_result() -> TestR
 fn review_ids_followup_custody_only_matches_its_send_identity() -> TestResult {
     let (mut ui, backend, received) = setup();
     observe(&mut ui, "ses_ids", None, Outcome::Succeeded, true)?;
-    ui.composer.insert_str("owned draft");
+    ui.input.composer.insert_str("owned draft");
     key(&mut ui, &backend, KeyCode::Tab, KeyModifiers::NONE)?;
     observe(
         &mut ui,
@@ -294,13 +300,13 @@ fn review_ids_followup_custody_only_matches_its_send_identity() -> TestResult {
     };
     let other = crate::backend::send_tracked(&backend, Command::Submit("/status".into()))?;
     assert_ne!(owner, other);
-    let revision = ui.followups.revision();
-    assert!(!ui.followups.acknowledge(other, Custody::Accepted));
-    assert_eq!(ui.followups.revision(), revision);
-    assert!(ui.followups.acknowledge(owner, Custody::Unconfirmed));
-    assert!(!ui.followups.acknowledge(other, Custody::Accepted));
-    assert!(ui.followups.acknowledge(owner, Custody::Accepted));
-    assert!(ui.followups.lines(100).is_empty());
-    assert!(!ui.followups.acknowledge(owner, Custody::Accepted));
+    let revision = ui.input.followups.revision();
+    assert!(!ui.input.followups.acknowledge(other, Custody::Accepted));
+    assert_eq!(ui.input.followups.revision(), revision);
+    assert!(ui.input.followups.acknowledge(owner, Custody::Unconfirmed));
+    assert!(!ui.input.followups.acknowledge(other, Custody::Accepted));
+    assert!(ui.input.followups.acknowledge(owner, Custody::Accepted));
+    assert!(ui.input.followups.lines(100).is_empty());
+    assert!(!ui.input.followups.acknowledge(owner, Custody::Accepted));
     Ok(())
 }

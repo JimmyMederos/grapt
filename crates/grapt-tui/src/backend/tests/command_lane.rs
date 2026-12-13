@@ -814,11 +814,13 @@ fn a_refused_command_keeps_its_503_when_the_selection_moves_before_delivery() ->
         }
     }
     assert!(ui
+        .notices
         .command_notice
         .as_deref()
         .is_some_and(|notice| notice.contains("503")));
     ui.session_update(Some(other), false);
     assert!(ui
+        .notices
         .command_notice
         .as_deref()
         .is_some_and(|notice| notice.contains("503")));

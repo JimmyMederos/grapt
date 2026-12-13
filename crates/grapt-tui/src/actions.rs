@@ -69,7 +69,7 @@ pub fn run(action: Action, ui: &mut Ui, backend: &Backend) -> Result<bool, SendE
                 ui.modal = None;
             }
             ui.clipboard.reset();
-            ui.connect.open(ui.directory.as_deref());
+            ui.connect.open(ui.workspace.directory.as_deref());
         }
         Action::Projects => {
             send(
@@ -80,14 +80,14 @@ pub fn run(action: Action, ui: &mut Ui, backend: &Backend) -> Result<bool, SendE
         }
         Action::Sessions => {
             ui.modal = Some(ui::ActiveModal::Sessions(crate::sessions::Picker::new(
-                &ui.agents,
+                &ui.session.agents,
             )))
         }
         Action::Settings => {
             ui.modal = Some(ui::ActiveModal::Settings(crate::settings::Picker::default()))
         }
         Action::SessionSlot(slot) => {
-            if let Some(id) = ui.session_pins.slot(slot).cloned() {
+            if let Some(id) = ui.session.session_pins.slot(slot).cloned() {
                 crate::ui_ops::views::select_view(ui, backend, id)?;
             }
         }
@@ -110,7 +110,7 @@ pub fn run(action: Action, ui: &mut Ui, backend: &Backend) -> Result<bool, SendE
             ui.forms.focused = focused;
         }
         Action::Help => ui.modal = Some(ui::ActiveModal::Shortcuts(crate::shortcuts::Pane)),
-        Action::Editor => ui.editor_requested = true,
+        Action::Editor => ui.input.editor_requested = true,
         Action::Vim => toggle_vim(ui),
         Action::Quit => return Ok(true),
     }
@@ -122,7 +122,7 @@ fn toggle_vim(ui: &mut Ui) {
     values.input_mode = values.input_mode.toggled();
     ui.status = match ui.preferences.save(values) {
         Ok(()) => {
-            ui.vim.reset(&mut ui.composer);
+            ui.input.vim.reset(&mut ui.input.composer);
             match values.input_mode {
                 crate::settings::InputMode::Vim => {
                     "Vim keys on · Esc for Normal mode · /vim turns them off"
@@ -139,11 +139,11 @@ pub fn dismiss_views(ui: &mut Ui) {
     ui.forms.focused = false;
 }
 pub fn stage(command: &str, ui: &mut Ui) {
-    if !ui::draft(ui).is_empty() || ui.images.len() > 0 {
+    if !ui::draft(ui).is_empty() || ui.input.images.len() > 0 {
         ui.status = "Keep or clear the current draft before inserting a command".into();
         return;
     }
-    ui.composer.insert_str(command);
-    ui.recall.edited();
+    ui.input.composer.insert_str(command);
+    ui.input.recall.edited();
     ui.status = "Command inserted. Edit arguments, then Enter to run.".into();
 }

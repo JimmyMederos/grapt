@@ -701,7 +701,7 @@ fn rename_and_rewind_use_saved_session_routes_and_reopen_without_sending() -> Te
     );
     assert!(done.notice.contains("files unchanged"));
     let mut ui = crate::ui::Ui::new(false);
-    ui.composer.insert_str("/rewind");
+    ui.input.composer.insert_str("/rewind");
     ui.command_update(done);
     assert_eq!(crate::keys::draft(&ui), "original prompt to reopen");
     assert!(ui.modal.is_none(), "confirmation must not block editing");
@@ -709,6 +709,7 @@ fn rename_and_rewind_use_saved_session_routes_and_reopen_without_sending() -> Te
     for status in ["Service reconnecting; draft kept", "Connected"] {
         ui.status = status.into();
         assert!(ui
+            .notices
             .command_notice
             .as_deref()
             .is_some_and(|text| text.contains("files unchanged")));
@@ -725,7 +726,7 @@ fn rename_and_rewind_use_saved_session_routes_and_reopen_without_sending() -> Te
         &mut ui,
         &backend,
     )?;
-    assert!(ui.command_notice.is_none());
+    assert!(ui.notices.command_notice.is_none());
     assert!(crate::keys::draft(&ui).contains('!'));
     assert!(
         received.try_recv().is_err(),
@@ -1071,15 +1072,16 @@ fn a_reopened_prompt_reaches_a_ui_waiting_on_another_session() -> TestResult {
     client.submit_prompt("prompt only the rewind still holds")?;
     let rewound = run(&mut client, "/rewind")?;
     let mut ui = crate::ui::Ui::new(false);
-    ui.composer.insert_str("draft for the next Session");
+    ui.input.composer.insert_str("draft for the next Session");
     let settled = crate::backend::Settled {
         id: crate::backend::CommandId::TEST,
         outcome: crate::backend::Outcome::Command(Box::new(rewound)),
     };
     crate::deliver(&mut ui, vec![settled], false);
-    assert_eq!(ui.composer.lines(), &["draft for the next Session"]);
+    assert_eq!(ui.input.composer.lines(), &["draft for the next Session"]);
     assert!(ui.publish_command_result(None));
     assert!(ui
+        .notices
         .command_notice
         .as_deref()
         .is_some_and(|notice| notice.contains("reopened prompt is below")));
@@ -1107,21 +1109,22 @@ fn a_made_session_reaches_a_ui_waiting_on_another_session() -> TestResult {
     let entered = client.selected().ok_or("entered Session")?;
     let id = grapt_client::wire::Spelled::spelled(entered);
     let mut ui = crate::ui::Ui::new(false);
-    ui.composer.insert_str("/new");
-    ui.pending = Some("/new".into());
+    ui.input.composer.insert_str("/new");
+    ui.input.pending = Some("/new".into());
     let settled = crate::backend::Settled {
         id: crate::backend::CommandId::TEST,
         outcome: crate::backend::Outcome::Command(Box::new(made)),
     };
     crate::deliver(&mut ui, vec![settled], false);
-    assert_eq!(ui.composer.lines(), &[""]);
+    assert_eq!(ui.input.composer.lines(), &[""]);
     assert!(ui.publish_command_result(None));
     assert!(
-        ui.command_notice
+        ui.notices
+            .command_notice
             .as_deref()
             .is_some_and(|notice| notice.contains(id)),
         "{:?}",
-        ui.command_notice
+        ui.notices.command_notice
     );
     Ok(())
 }

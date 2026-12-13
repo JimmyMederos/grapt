@@ -21,38 +21,13 @@ fn warning_area(area: Rect) -> Rect {
 
 pub fn footer_height(ui: &Ui, width: u16) -> u16 {
     let area = Rect::new(0, 0, width, 0);
-    let warning_rows = if ui.bypass_permissions {
+    let warning_rows = if ui.permissions.bypass_permissions {
         cells::wrap(BYPASS_INDICATOR, usize::from(warning_area(area).width)).len()
     } else {
         0
     };
     let state = &super::footer(ui, usize::from(inner(area).width))[0];
     warning_rows.max(1) as u16 + u16::from(!state.is_empty())
-}
-
-pub(crate) fn active_agent_name(ui: &Ui) -> Option<String> {
-    let current = ui.agents.iter().find(|agent| agent.current);
-    let seat = super::title(&ui.title);
-    seat.strip_suffix(" · seat")
-        .or_else(|| current.and_then(|agent| agent.display_name.as_deref()))
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .map(|name| literal(name).replace('\n', " "))
-}
-
-pub(crate) fn permission_mode_label(ui: &Ui) -> Option<String> {
-    if ui.bypass_permissions {
-        return Some("bypass".to_owned());
-    }
-    let policy = ui.policy.as_deref()?;
-    let effective = policy
-        .split(" | effective: ")
-        .nth(1)?
-        .split(" | ")
-        .next()?
-        .split_whitespace()
-        .next()?;
-    (!effective.is_empty()).then(|| literal(effective).replace('\n', " ").to_lowercase())
 }
 
 fn is_home_directory(dir: &str, home_dir: Option<&str>) -> bool {
@@ -83,11 +58,11 @@ fn left_identity(ui: &Ui, max_width: usize, total_width: usize) -> Vec<Span<'sta
     if max_width == 0 {
         return Vec::new();
     }
-    let directory = ui.directory.as_deref().unwrap_or_default();
+    let directory = ui.workspace.directory.as_deref().unwrap_or_default();
     // Below 48 cols, drop the project name and keep the agent name.
     let project = (total_width >= 48
         && !directory.is_empty()
-        && !is_home_directory(directory, ui.home_dir.as_deref()))
+        && !is_home_directory(directory, ui.workspace.home_dir.as_deref()))
     .then(|| {
         directory
             .rsplit(['/', '\\'])
@@ -96,18 +71,19 @@ fn left_identity(ui: &Ui, max_width: usize, total_width: usize) -> Vec<Span<'sta
             .filter(|part| !part.trim().is_empty())
     })
     .flatten();
-    let agent = active_agent_name(ui);
+    let agent = ui.session.active_agent_name();
     // A viewed StateEngine seat sits where a viewed helper would.
     let viewed = ui
+        .workspace
         .seat_view
         .as_ref()
         .map(|view| {
             (
                 view.name.clone(),
-                crate::subagents::lead_name(&ui.agents, agent.as_deref()),
+                crate::subagents::lead_name(&ui.session.agents, agent.as_deref()),
             )
         })
-        .or_else(|| crate::subagents::viewing_helper(&ui.agents, agent.as_deref()));
+        .or_else(|| crate::subagents::viewing_helper(&ui.session.agents, agent.as_deref()));
     if let Some((helper, lead)) = viewed {
         let mut spans = Vec::new();
         let mut used = 0usize;
@@ -170,8 +146,8 @@ fn right_status(ui: &Ui, max_width: usize, total_width: usize) -> Vec<Span<'stat
     }
     let mut spans: Vec<Span<'static>> = Vec::new();
     let mut used_w = 0usize;
-    if let Some(mode) = permission_mode_label(ui) {
-        let mode_style = if ui.bypass_permissions {
+    if let Some(mode) = ui.permissions.mode_label() {
+        let mode_style = if ui.permissions.bypass_permissions {
             p.normal().fg(p.bad).add_modifier(Modifier::BOLD)
         } else {
             p.normal().fg(p.accent_light())
@@ -181,6 +157,7 @@ fn right_status(ui: &Ui, max_width: usize, total_width: usize) -> Vec<Span<'stat
         spans.push(Span::styled(mode_fit, mode_style));
     }
     let ctx_pct = ui
+        .session
         .agents
         .iter()
         .find(|agent| agent.current)
@@ -205,7 +182,7 @@ fn right_status(ui: &Ui, max_width: usize, total_width: usize) -> Vec<Span<'stat
     // Sheet 9 breakpoints: at 80+ show model + effort; below 80 drop effort, then drop model if tight.
     if total_width >= 64 {
         let mut model_part = String::new();
-        if let Some(model) = &ui.model {
+        if let Some(model) = &ui.session.model {
             let id = literal(model.id.spelled()).replace('\n', " ");
             if used_w > 0 {
                 model_part.push_str(" · ");
@@ -247,18 +224,24 @@ fn right_status(ui: &Ui, max_width: usize, total_width: usize) -> Vec<Span<'stat
 pub fn draw_footer(ui: &Ui, frame: &mut Frame<'_>, area: Rect) {
     let p = ui.palette;
     let inner = inner(area);
-    let warning_rows = if ui.bypass_permissions {
+    let warning_rows = if ui.permissions.bypass_permissions {
         cells::wrap(BYPASS_INDICATOR, usize::from(warning_area(area).width)).len()
     } else {
         0
     };
     let rows = super::footer(ui, usize::from(inner.width));
     frame.render_widget(Clear, area);
-    let style = p.normal().fg(if ui.mail_recovery.error(ui.mail_attention) {
-        p.bad
-    } else {
-        p.muted
-    });
+    let style = p.normal().fg(
+        if ui
+            .workspace
+            .mail_recovery
+            .error(ui.workspace.mail_attention)
+        {
+            p.bad
+        } else {
+            p.muted
+        },
+    );
     if !rows[0].is_empty() && warning_rows < usize::from(area.height) {
         frame.render_widget(
             Paragraph::new(rows[0].as_str()).style(style),
@@ -300,7 +283,7 @@ pub fn draw_footer(ui: &Ui, frame: &mut Frame<'_>, area: Rect) {
 }
 
 pub fn draw_bypass(ui: &Ui, frame: &mut Frame<'_>, area: Rect) {
-    if !ui.bypass_permissions || area.is_empty() {
+    if !ui.permissions.bypass_permissions || area.is_empty() {
         return;
     }
     let area = warning_area(area);

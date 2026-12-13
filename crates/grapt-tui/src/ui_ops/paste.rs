@@ -1,7 +1,7 @@
 use crate::ui::{draft, Ui};
 
 pub(crate) fn paste(text: &str, ui: &mut Ui) -> bool {
-    if ui.permission.is_none() && !ui.connect.visible() {
+    if ui.permissions.permission.is_none() && !ui.connect.visible() {
         if let Some(crate::ui::ActiveModal::Settings(picker)) = &mut ui.modal {
             picker.paste(text);
             return false;
@@ -11,14 +11,14 @@ pub(crate) fn paste(text: &str, ui: &mut Ui) -> bool {
         picker.paste(text);
         return false;
     }
-    if ui.connect.visible() && ui.permission.is_none() {
+    if ui.connect.visible() && ui.permissions.permission.is_none() {
         ui.connect.paste(text);
         return false;
     }
     ui.transcript.clear_tool_focus();
     ui.launch.cancel();
-    ui.command_notice = None;
-    if ui.permission.is_some()
+    ui.notices.update(crate::ui::Notices::dismiss);
+    if ui.permissions.permission.is_some()
         || matches!(
             ui.modal,
             Some(
@@ -45,7 +45,7 @@ pub(crate) fn paste(text: &str, ui: &mut Ui) -> bool {
         return false;
     }
     if let Some(crate::ui::ActiveModal::Sessions(picker)) = &mut ui.modal {
-        if !picker.insert(text, &ui.agents, &ui.session_pins) {
+        if !picker.insert(text, &ui.session.agents, &ui.session.session_pins) {
             ui.status = "Session search is too long".into();
         }
         return false;
@@ -54,8 +54,8 @@ pub(crate) fn paste(text: &str, ui: &mut Ui) -> bool {
         ui.forms.paste(text);
         return false;
     }
-    if ui.recall.searching() {
-        ui.recall.paste(text, &mut ui.composer);
+    if ui.input.recall.searching() {
+        ui.input.recall.paste(text, &mut ui.input.composer);
         return false;
     }
     if let Some(path) = crate::images::pasted_path(text) {
@@ -71,15 +71,15 @@ pub(crate) fn paste(text: &str, ui: &mut Ui) -> bool {
 
 pub(crate) fn insert_paste(text: &str, ui: &mut Ui) -> bool {
     let current = draft(ui);
-    let expanded_len = ui.pastes.expanded_len(&current);
+    let expanded_len = ui.input.pastes.expanded_len(&current);
     let clean = crate::paste_fold::strip_sentinels(text);
     if expanded_len.saturating_add(clean.len()) <= crate::transcript::prompt::MAX_DRAFT {
-        if let Some(chip) = ui.pastes.try_fold(&clean) {
-            ui.composer.insert_str(chip);
+        if let Some(chip) = ui.input.pastes.try_fold(&clean) {
+            ui.input.composer.insert_str(chip);
         } else {
-            ui.composer.insert_str(clean);
+            ui.input.composer.insert_str(clean);
         }
-        ui.recall.edited();
+        ui.input.recall.edited();
         true
     } else {
         ui.status = "Draft exceeds 64 KiB; paste refused".into();

@@ -67,7 +67,7 @@ fn setup(fields: serde_json::Value, global: bool) -> Result<Board> {
 #[test]
 fn field_drafts_paste_booleans_and_explicit_submit_preserve_the_prompt() -> Result {
     let mut ui = Ui::new(false);
-    ui.composer.insert_str("UNSENT PROMPT");
+    ui.input.composer.insert_str("UNSENT PROMPT");
     ui.forms = board()?;
     let (backend, received, _ready) = crate::test_support::backend();
     keys::paste("main\nsecond", &mut ui);
@@ -117,7 +117,7 @@ fn a_live_approval_keeps_key_and_paste_priority_over_the_form() -> Result {
     let mut ui = Ui::new(false);
     ui.forms = board()?;
     let (backend, received, _ready) = crate::test_support::backend();
-    ui.permission = Some(grapt_client::PermissionAsk {
+    ui.permissions.edit().permission = Some(grapt_client::PermissionAsk {
         session_id: session_id("ses_forms")?,
         request_id: grapt_client::wire::permission_id("per_forms")?,
         title: "Approval".into(),
@@ -128,7 +128,10 @@ fn a_live_approval_keeps_key_and_paste_priority_over_the_form() -> Result {
         preview: None,
     });
     keys::paste("must not enter the form", &mut ui);
-    ui.permission_input.presented(std::time::Duration::ZERO);
+    ui.permissions
+        .edit()
+        .permission_input
+        .presented(std::time::Duration::ZERO);
     keys::handle_at(
         key(KeyCode::Char('y')),
         &mut ui,
@@ -147,7 +150,7 @@ fn a_live_approval_keeps_key_and_paste_priority_over_the_form() -> Result {
 #[test]
 fn a_command_snapshot_holds_focus_and_restores_the_pending_question_after_close() -> Result {
     let mut ui = Ui::new(false);
-    ui.composer.insert_str("UNSENT prompt");
+    ui.input.composer.insert_str("UNSENT prompt");
     ui.forms = board()?;
     ui.forms.paste("saved answer");
     ui.modal = Some(crate::test_support::command(
@@ -180,7 +183,7 @@ fn a_command_snapshot_holds_focus_and_restores_the_pending_question_after_close(
 fn hidden_branches_and_custom_entry_keep_composer_and_editor_visible_at_short_sizes() -> Result {
     for (width, height) in [(160, 45), (80, 16)] {
         let mut ui = crate::ui::Ui::new(false);
-        ui.composer.insert_str("CONSTRAINT COMPOSER");
+        ui.input.composer.insert_str("CONSTRAINT COMPOSER");
         ui.forms = setup(
             json!([
                 {"key":"enabled","type":"boolean","default":false},
@@ -199,7 +202,7 @@ fn hidden_branches_and_custom_entry_keep_composer_and_editor_visible_at_short_si
         assert!(screen.contains("CUSTOM EDITOR"));
         assert!(screen.contains("Enter chooses"));
         assert!(!screen.contains("HIDDEN VALUE"));
-        assert_eq!(ui.composer.lines(), ["CONSTRAINT COMPOSER"]);
+        assert_eq!(ui.input.composer.lines(), ["CONSTRAINT COMPOSER"]);
     }
     Ok(())
 }

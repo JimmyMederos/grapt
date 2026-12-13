@@ -640,8 +640,8 @@ fn assert_stale_worktree_notice_keeps_draft(
         return Err("selection request".into());
     };
     let draft = "keep the edited draft while inspecting worktree details";
-    ui.composer.insert_str(draft);
-    ui.pending = Some(draft.into());
+    ui.input.composer.insert_str(draft);
+    ui.input.pending = Some(draft.into());
     let current = ui.accept_selection_update(None, std::slice::from_mut(&mut published));
     // Mirror main's fence: never apply the stale snapshot or settle its draft.
     if current {
@@ -649,9 +649,9 @@ fn assert_stale_worktree_notice_keeps_draft(
         ui.publish_command_result(published.take());
     }
     assert!(!current && published.is_none() && ui.views.loading());
-    assert!(!ui.running() && ui.modal.is_none() && ui.command_notice.is_none());
+    assert!(!ui.running() && ui.modal.is_none() && ui.notices.command_notice.is_none());
     assert_eq!(crate::keys::draft(&ui), draft);
-    assert_eq!(ui.pending.as_deref(), Some(draft));
+    assert_eq!(ui.input.pending.as_deref(), Some(draft));
     let mut acknowledged_command = None;
     assert!(ui.accept_selection_update(
         Some(selection),
@@ -667,10 +667,10 @@ fn assert_stale_worktree_notice_keeps_draft(
         matches!(ui.modal, Some(crate::ui::ActiveModal::Command { .. })),
         "failure details must use the wrapped/scrollable pane"
     );
-    assert!(ui.command_notice.is_some());
+    assert!(ui.notices.command_notice.is_some());
     assert!(!crate::recovery::rows(&ui, 40).is_empty());
     assert_eq!(crate::keys::draft(&ui), draft);
-    assert_eq!(ui.pending.as_deref(), Some(draft));
+    assert_eq!(ui.input.pending.as_deref(), Some(draft));
     for code in [
         crossterm::event::KeyCode::End,
         crossterm::event::KeyCode::PageUp,
@@ -683,7 +683,7 @@ fn assert_stale_worktree_notice_keeps_draft(
     }
     assert!(
         matches!(ui.modal, Some(crate::ui::ActiveModal::Command { .. }))
-            && ui.command_notice.is_some()
+            && ui.notices.command_notice.is_some()
             && received.try_recv().is_err()
     );
     assert_eq!(crate::keys::draft(&ui), draft);

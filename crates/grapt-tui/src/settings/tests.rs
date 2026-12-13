@@ -33,7 +33,7 @@ fn settings_search_persists_actual_values_and_preserves_the_composer_on_failed_s
     let mut ui = Ui::new(false);
     ui.status = "Connected".into();
     ui.preferences = Preferences::load(&profile.0)?;
-    ui.composer.insert_str("keep this draft");
+    ui.input.composer.insert_str("keep this draft");
     crate::actions::run(crate::actions::Action::Settings, &mut ui, &backend)?;
     paste("color", &mut ui);
     let plain = |code| KeyEvent::new(code, KeyModifiers::NONE);
@@ -118,7 +118,7 @@ fn unrelated_settings_edits_preserve_temporary_and_launch_theme_overrides(
             )?;
         }
         assert!(ui.palette.light);
-        ui.composer.insert_str("keep override draft");
+        ui.input.composer.insert_str("keep override draft");
         crate::actions::run(crate::actions::Action::Settings, &mut ui, &backend)?;
         paste("wheel", &mut ui);
         handle_key(

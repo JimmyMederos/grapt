@@ -32,7 +32,7 @@ fn first_control_c_interrupts_running_work_even_behind_a_picker() -> TestResult 
     ui.modal = Some(crate::ui::ActiveModal::Sessions(
         crate::sessions::Picker::new(&[]),
     ));
-    ui.composer.insert_str("keep this draft");
+    ui.input.composer.insert_str("keep this draft");
     assert_eq!(
         key(ctrl_c(), &mut ui, &backend, Duration::ZERO),
         Some(false)
@@ -47,27 +47,27 @@ fn first_control_c_interrupts_running_work_even_behind_a_picker() -> TestResult 
 #[test]
 fn pending_submission_is_interrupted_before_running_status_arrives() -> TestResult {
     let (mut ui, backend, received, _ready) = fixture();
-    ui.pending = Some("submitted before status".into());
+    ui.input.pending = Some("submitted before status".into());
     assert_eq!(
         key(ctrl_c(), &mut ui, &backend, Duration::ZERO),
         Some(false)
     );
     assert!(matches!(received.try_recv()?, Command::Interrupt(_)));
-    assert_eq!(ui.pending.as_deref(), Some("submitted before status"));
+    assert_eq!(ui.input.pending.as_deref(), Some("submitted before status"));
     Ok(())
 }
 
 #[test]
 fn idle_control_c_clears_multiline_text_without_submitting_and_keeps_undo() -> TestResult {
     let (mut ui, backend, received, _ready) = fixture();
-    ui.composer.insert_str("keep 中文\nsecond line");
+    ui.input.composer.insert_str("keep 中文\nsecond line");
     assert_eq!(
         key(ctrl_c(), &mut ui, &backend, Duration::ZERO),
         Some(false)
     );
     assert!(keys::draft(&ui).is_empty());
     assert!(received.try_recv().is_err());
-    assert!(ui.composer.undo());
+    assert!(ui.input.composer.undo());
     assert_eq!(keys::draft(&ui), "keep 中文\nsecond line");
     Ok(())
 }
@@ -347,13 +347,13 @@ fn disconnected_worker_allows_local_exit_only_after_unattached_startup_failure()
 #[test]
 fn a_queued_draft_waits_while_quit_does_and_resumes_when_it_is_refused() -> TestResult {
     let (mut ui, backend, received, _ready) = fixture();
-    ui.pending = Some("in flight".into());
+    ui.input.pending = Some("in flight".into());
     crate::ui_ops::sending::enter(&mut ui, &backend, "queued behind it".into());
     request(&mut ui.quit, &backend, Duration::ZERO)?;
     let Some(reply) = backend.updates.take_quits().pop() else {
         return Err("missing quit".into());
     };
-    ui.pending = None;
+    ui.input.pending = None;
     assert!(!crate::ui_ops::sending::advance(&mut ui, &backend));
     assert!(
         received.try_recv().is_err(),

@@ -454,7 +454,7 @@ fn a_family_preview_left_unanswered_never_holds_the_loop_off_its_stream() -> Res
 fn install(ui: &mut crate::ui::Ui, update: Update) {
     let current = ui.accept_selection_update(update.selection, &mut []);
     if current {
-        ui.sending.observe(update.selected.clone());
+        ui.input.sending.observe(update.selected.clone());
     }
     crate::deliver(ui, update.outcomes, current);
 }
@@ -462,7 +462,7 @@ fn install(ui: &mut crate::ui::Ui, update: Update) {
 /// Install views until the UI shows `id`.
 fn shown(wire: &Wire, ui: &mut crate::ui::Ui, id: &SessionWireId) -> Result {
     let began = tokio::time::Instant::now();
-    while ui.views.pending.is_some() || ui.sending.selected.as_ref() != Some(id) {
+    while ui.views.pending.is_some() || ui.input.sending.selected.as_ref() != Some(id) {
         if began.elapsed() > Duration::from_secs(10) {
             return Err("the switch never showed".into());
         }
@@ -476,9 +476,9 @@ fn shown(wire: &Wire, ui: &mut crate::ui::Ui, id: &SessionWireId) -> Result {
 
 /// Send what the queue releases, as the terminal loop does.
 fn advance(wire: &Wire, ui: &mut crate::ui::Ui) -> Result {
-    if let Some(text) = ui.sending.next() {
+    if let Some(text) = ui.input.sending.next() {
         wire.command(Command::Submit(text.clone()))?;
-        ui.sending.start(text);
+        ui.input.sending.start(text);
     }
     Ok(())
 }
@@ -490,11 +490,11 @@ fn text_queued_while_the_selection_is_unknown_follows_the_session_that_accepted(
     let mut ui = crate::ui::Ui::new(false);
     install(&mut ui, wire.until(|update| update.prompt_ready)?);
     // A resync leaves the selection unknown: text sent now names no Session.
-    ui.sending.observe(None);
+    ui.input.sending.observe(None);
     wire.with(|service| service.held_prompts = Some(Vec::new()))?;
     wire.command(Command::Submit("first task".into()))?;
-    ui.sending.start("first task".into());
-    ui.sending.queue("typed meanwhile".into())?;
+    ui.input.sending.start("first task".into());
+    ui.input.sending.queue("typed meanwhile".into())?;
     wire.serving(|service| service.prompts().len() == 1)?;
     // The operator switches away before the acceptance is heard, and the
     // occupied hand-off makes the acceptance land in the switch's view.
@@ -513,7 +513,7 @@ fn text_queued_while_the_selection_is_unknown_follows_the_session_that_accepted(
     // Shown again, the Session that accepted the first prompt receives it.
     ui.views.pending = Some(select(&first)?);
     shown(&wire, &mut ui, &first)?;
-    ui.sending.resume();
+    ui.input.sending.resume();
     advance(&wire, &mut ui)?;
     wire.serving(|service| service.prompts().len() == 2)?;
     let accepted = format!("POST /api/session/{}/prompt", first.spelled());

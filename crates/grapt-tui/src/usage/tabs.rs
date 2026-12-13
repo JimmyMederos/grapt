@@ -4,7 +4,7 @@ use super::{Context, Pane, ACTIVITY_DAYS};
 use crate::transcript::{markdown::literal, palette::Palette, turn_footer::CacheShare};
 use grapt_client::{
     cells::{cells, cut},
-    wire::{MessageWireId, Spelled},
+    wire::MessageWireId,
 };
 use ratatui::{
     style::{Modifier, Style},
@@ -47,7 +47,7 @@ fn kv(key: &str, value: String, width: usize, p: Palette) -> Line<'static> {
     Line::from(vec![muted(format!("{key:<13} "), p), Span::raw(value)])
 }
 
-fn tokens(count: u64) -> String {
+pub(super) fn tokens(count: u64) -> String {
     grapt_client::format::count(count)
 }
 
@@ -90,85 +90,6 @@ fn coverage(history: &UsageHistory, p: Palette) -> Line<'static> {
 
 fn label(date: chrono::NaiveDate) -> String {
     date.format("%a %b %-d").to_string()
-}
-
-pub(super) fn status_rows(ui: &crate::ui::Ui) -> Vec<(&'static str, String)> {
-    let mut rows = Vec::new();
-    let title = crate::chrome::title(&ui.title);
-    rows.push((
-        "Session",
-        if title.is_empty() {
-            "Untitled".into()
-        } else {
-            title
-        },
-    ));
-    if let Some(directory) = &ui.directory {
-        rows.push(("Directory", directory.clone()));
-    }
-    rows.push((
-        "Branch",
-        ui.git_branch.clone().unwrap_or_else(|| "unknown".into()),
-    ));
-    let helpers = crate::subagents::family(&ui.agents).len().saturating_sub(1);
-    let agent = crate::chrome::active_agent_name(ui).unwrap_or_else(|| "unknown".into());
-    rows.push((
-        "Agent",
-        match helpers {
-            0 => agent,
-            1 => format!("{agent} · 1 helper"),
-            n => format!("{agent} · {n} helpers"),
-        },
-    ));
-    match &ui.model {
-        Some(model) => {
-            rows.push(("Model", crate::models::chip(Some(model), 60)));
-            rows.push(("Provider", model.provider_id.spelled().to_owned()));
-        }
-        None => rows.push(("Model", "not selected".into())),
-    }
-    rows.push((
-        "Approvals",
-        crate::chrome::permission_mode_label(ui).unwrap_or_else(|| "not reported".into()),
-    ));
-    let context = ui
-        .agents
-        .iter()
-        .find(|agent| agent.current)
-        .map(|agent| &agent.context);
-    rows.push((
-        "Context",
-        match context.and_then(|c| c.used.zip(c.capacity)) {
-            Some((used, capacity)) if capacity > 0 => format!(
-                "{} / {} · {}% used",
-                tokens(used),
-                tokens(capacity),
-                used.saturating_mul(100) / capacity
-            ),
-            _ => "not reported".into(),
-        },
-    ));
-    rows.push((
-        "Connection",
-        match ui.link {
-            crate::ids::Link::Connected => "connected".into(),
-            crate::ids::Link::Reconnecting(Some(attempt)) => {
-                format!("reconnecting · attempt {attempt}")
-            }
-            crate::ids::Link::Reconnecting(None) => "reconnecting".into(),
-            crate::ids::Link::Offline => "offline".into(),
-        },
-    ));
-    let se = &ui.stateengine;
-    rows.push((
-        "StateEngine",
-        match (&se.active_project, se.available) {
-            (Some(project), true) => format!("{} · {} seats", project.name, se.seats.len()),
-            (None, true) => "running · this directory is not a project".into(),
-            (_, false) => "not running".into(),
-        },
-    ));
-    rows
 }
 
 pub(super) fn status(context: &Context<'_>, width: usize, p: Palette) -> Vec<Line<'static>> {

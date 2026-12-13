@@ -42,8 +42,8 @@ fn enter(
             accepted.is_accepted() && human,
             "edited task was not accepted"
         );
-        ui.pending = None;
-        ui.submission_accepted(&text);
+        ui.input.pending = None;
+        ui.input.submission_accepted(&text);
     }
     Ok(())
 }
@@ -100,7 +100,7 @@ fn workspace_preview_guidance_returns_to_an_editable_task_before_enter_sends() -
     assert_eq!(client.agent(), agent.as_ref());
     assert_eq!(client.model(), model.as_ref());
     assert!(keys::draft(&ui).is_empty());
-    assert!(ui.pending.is_none());
+    assert!(ui.input.pending.is_none());
     assert!(received.try_recv().is_err());
     Ok(())
 }

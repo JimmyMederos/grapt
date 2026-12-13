@@ -9,8 +9,8 @@ impl TerminalLoop<'_> {
             match update {
                 Ok(update) => self.install_update(update),
                 Err(error) => {
-                    self.ui.checkpoint_next = None;
-                    self.ui.followups.disconnected();
+                    self.ui.session.set(|part| &mut part.checkpoint_next, None);
+                    self.ui.input.followups.disconnected();
                     self.ui.quit.backend_failed(error.unattached());
                     self.ui.status = error.to_string();
                     self.dirty = true;
@@ -33,9 +33,11 @@ impl TerminalLoop<'_> {
         for settled in early {
             self.dirty |= match settled.outcome {
                 backend::Outcome::Followup(custody) => {
-                    self.ui.followups.acknowledge(settled.id, custody)
+                    self.ui.input.followups.acknowledge(settled.id, custody)
                 }
-                backend::Outcome::Image(accepted) => self.ui.images.settle(settled.id, accepted),
+                backend::Outcome::Image(accepted) => {
+                    self.ui.input.images.settle(settled.id, accepted)
+                }
                 _ => false,
             };
         }
@@ -59,32 +61,33 @@ impl TerminalLoop<'_> {
         mut update: backend::Update,
         settled: Vec<backend::Settled>,
     ) {
-        self.ui.sending.observe(update.selected.clone());
-        self.ui.followups.observe(
+        self.ui.input.sending.observe(update.selected.clone());
+        self.ui.input.followups.observe(
             update.selected.clone(),
             update.completion.take(),
             update.connection.connected,
             update.activity.observed_running,
         );
-        self.ui.link = update.connection.link;
+        self.ui
+            .session
+            .set(|part| &mut part.link, update.connection.link);
         self.ui.launch.update(update.startup);
-        self.dirty |= self.ui.prompt_ready != update.prompt_ready;
-        self.ui.prompt_ready = update.prompt_ready;
-        self.dirty |= self.ui.workspace_update(
-            update
-                .form_location
-                .as_ref()
-                .map(|location| location.directory.as_str()),
-        );
-        self.dirty |= self.ui.git_branch_update(update.git_branch.take());
+        self.dirty |= self
+            .ui
+            .session
+            .set(|part| &mut part.prompt_ready, update.prompt_ready);
+        let directory = update.form_location.as_ref().map(|l| l.directory.as_str());
+        let branch = update.git_branch.take();
+        self.dirty |= self.ui.workspace.update(|w| w.locate(directory, branch));
+        self.dirty |= self.ui.input.mentions.workspace(directory);
         self.dirty |= self
             .ui
             .stateengine_update(std::mem::take(&mut update.stateengine));
         self.dirty |= self
             .ui
-            .mentions
-            .workspace(update.form_location.as_ref().map(|l| l.directory.as_str()));
-        self.dirty |= self.ui.slash.catalog(std::mem::take(&mut update.slash));
+            .input
+            .slash
+            .catalog(std::mem::take(&mut update.slash));
         if let Some(roster) = update.roster.take() {
             self.dirty |= self.ui.roster_update(roster);
         }
@@ -96,12 +99,17 @@ impl TerminalLoop<'_> {
             .ui
             .session_update(update.selected.clone(), update.activity.running);
         // A seat view belongs to the local session it was opened over.
-        let viewing = self.ui.seat_view.is_some();
+        let viewing = self.ui.workspace.seat_view.is_some();
         crate::subagents::seat_view::follow_session(&mut self.ui, self.backend);
-        self.dirty |= viewing != self.ui.seat_view.is_some();
-        self.ui.live_execution = update.activity.execution.clone();
-        self.dirty |= self.ui.queued != update.queued;
-        self.ui.queued = std::mem::take(&mut update.queued);
+        self.dirty |= viewing != self.ui.workspace.seat_view.is_some();
+        self.ui.session.set(
+            |part| &mut part.live_execution,
+            update.activity.execution.clone(),
+        );
+        self.dirty |= self
+            .ui
+            .session
+            .set(|part| &mut part.queued, std::mem::take(&mut update.queued));
         let (changed, obsolete_history) = self.ui.transcript_update(
             (
                 update.transcript.reset,
@@ -141,9 +149,12 @@ impl TerminalLoop<'_> {
         // A completion opens the pane or picker these then fill.
         self.dirty |= self.ui.mcp_update(update.mcp_summary, update.mcp_detail);
         self.dirty |= self.ui.model_update(update.model, update.models, None);
-        self.ui.title = update.title;
+        self.ui.session.set(|part| &mut part.title, update.title);
         if !obsolete_history {
-            self.ui.history.browsing = update.transcript.browsing;
+            self.ui.session.set(
+                |part| &mut part.history.browsing,
+                update.transcript.browsing,
+            );
         }
         self.dirty |= self.ui.restore_failed_input();
         if !obsolete_history {
@@ -156,40 +167,56 @@ impl TerminalLoop<'_> {
 
     fn install_status(&mut self, update: &mut backend::Update) {
         self.dirty |= self.ui.permission_update(update.permission.take());
-        if self.ui.asks != update.asks {
-            self.ui.asks = std::mem::take(&mut update.asks);
-            self.dirty = true;
-        }
-        self.dirty |= self.ui.policy != update.policy;
-        self.ui.policy = update.policy.take();
-        self.dirty |= self.ui.bypass_permissions != update.bypass_permissions;
-        self.ui.bypass_permissions = update.bypass_permissions;
-        self.dirty |= self.ui.mail_attention != update.mail_attention;
-        self.ui.mail_attention = update.mail_attention;
-        self.dirty |= self.ui.continuity_attention != update.continuity_attention;
-        self.ui.continuity_attention = update.continuity_attention;
-        self.dirty |= self.ui.history.stream_gap != update.connection.stream_gap;
-        self.ui.history.stream_gap = update.connection.stream_gap;
-        self.dirty |= self.ui.feedback != update.feedback;
-        self.ui.feedback = update.feedback.take();
-        self.ui.failed_execution = update.failed_execution.take();
-        self.dirty |= self.ui.usage != update.usage;
-        self.ui.usage = std::mem::take(&mut update.usage);
+        let permissions = &mut self.ui.permissions;
+        self.dirty |= permissions.set(|p| &mut p.asks, std::mem::take(&mut update.asks));
+        self.dirty |= permissions.set(|p| &mut p.policy, update.policy.take());
+        self.dirty |= permissions.set(|p| &mut p.bypass_permissions, update.bypass_permissions);
+        self.dirty |= self
+            .ui
+            .workspace
+            .set(|part| &mut part.mail_attention, update.mail_attention);
+        self.dirty |= self.ui.workspace.set(
+            |part| &mut part.continuity_attention,
+            update.continuity_attention,
+        );
+        self.dirty |= self.ui.session.set(
+            |part| &mut part.history.stream_gap,
+            update.connection.stream_gap,
+        );
+        self.dirty |= self
+            .ui
+            .session
+            .set(|part| &mut part.feedback, update.feedback.take());
+        self.ui.session.set(
+            |part| &mut part.failed_execution,
+            update.failed_execution.take(),
+        );
+        self.dirty |= self
+            .ui
+            .usage
+            .set(|part| &mut part.snapshot, std::mem::take(&mut update.usage));
         self.dirty |= self.ui.status != update.status
-            || self.ui.repository_status != update.repository_status
-            || self.ui.history.browsing != update.transcript.browsing
-            || self.ui.agents != update.agents
-            || self.ui.title != update.title
-            || self.ui.model != update.model;
-        self.ui.agents = std::mem::take(&mut update.agents);
-        self.dirty |= self.ui.catalog != update.catalog;
-        self.ui.catalog = update.catalog;
+            || self.ui.workspace.repository_status != update.repository_status
+            || self.ui.session.history.browsing != update.transcript.browsing
+            || self.ui.session.agents != update.agents
+            || self.ui.session.title != update.title
+            || self.ui.session.model != update.model;
+        self.ui
+            .session
+            .set(|part| &mut part.agents, std::mem::take(&mut update.agents));
+        self.dirty |= self
+            .ui
+            .session
+            .set(|part| &mut part.catalog, update.catalog);
         self.dirty |= self
             .ui
             .switcher
-            .observe(&self.ui.agents, tokio::time::Instant::now());
+            .observe(&self.ui.session.agents, tokio::time::Instant::now());
         self.ui.status = std::mem::take(&mut update.status);
-        self.ui.repository_status = update.repository_status.take();
+        self.ui.workspace.set(
+            |part| &mut part.repository_status,
+            update.repository_status.take(),
+        );
     }
 }
 
@@ -210,7 +237,7 @@ pub(crate) fn deliver(ui: &mut Ui, settled: Vec<backend::Settled>, current: bool
             Outcome::Command(mut done) => {
                 let warned = done
                     .take_status_notice()
-                    .map(|notice| ui.service_notice(notice))
+                    .map(|notice| ui.notices.edit().service(notice))
                     .is_some();
                 let settled = if done.sent {
                     ui.settle_sent_command(&done.text)
@@ -220,7 +247,7 @@ pub(crate) fn deliver(ui: &mut Ui, settled: Vec<backend::Settled>, current: bool
                 warned || settled
             }
             Outcome::Model(accepted) if current => {
-                ui.model_update(ui.model.clone(), None, Some(accepted))
+                ui.model_update(ui.session.model.clone(), None, Some(accepted))
             }
             Outcome::Form(reply) if current => ui.forms.reply(reply),
             Outcome::Session(message) => {

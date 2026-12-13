@@ -38,7 +38,7 @@ pub fn edit(key: KeyEvent, picker: &mut Picker, ui: &mut Ui) -> bool {
                     Ok(()) => {
                         match setting {
                             Setting::Theme => ui.palette = Palette::new(values.light),
-                            Setting::Input => ui.vim.reset(&mut ui.composer),
+                            Setting::Input => ui.input.vim.reset(&mut ui.input.composer),
                             Setting::Notifications | Setting::Copy | Setting::Wheel => {}
                         }
                         picker.notice = Some(Notice::Saved(setting.title()));

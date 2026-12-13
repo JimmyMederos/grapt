@@ -5,7 +5,7 @@ use ratatui::{backend::TestBackend, Terminal};
 
 fn conversation() -> Ui {
     let mut ui = Ui::new(false);
-    ui.composer.insert_str("KEEP_DRAFT");
+    ui.input.composer.insert_str("KEEP_DRAFT");
     ui.transcript.update(
         true,
         0,
@@ -66,7 +66,7 @@ fn dragging_the_thumb_moves_history_without_changing_the_draft() -> Result<(), S
         ui.transcript.from_top || ui.transcript.scroll > 0,
         "thumb drag did not move history"
     );
-    assert_eq!(ui.composer.lines(), ["KEEP_DRAFT"]);
+    assert_eq!(ui.input.composer.lines(), ["KEEP_DRAFT"]);
     handle(event(MouseEventKind::Up(MouseButton::Left), 0, 0), &mut ui);
     let position = (ui.transcript.from_top, ui.transcript.scroll);
     handle(
@@ -108,7 +108,7 @@ fn clicking_the_track_pages_and_modal_views_keep_mouse_ownership() -> Result<(),
     );
     ui.navigation.advance(&mut ui.transcript);
     assert_eq!((ui.transcript.from_top, ui.transcript.scroll), position);
-    assert_eq!(ui.composer.lines(), ["KEEP_DRAFT"]);
+    assert_eq!(ui.input.composer.lines(), ["KEEP_DRAFT"]);
     Ok(())
 }
 
@@ -159,7 +159,7 @@ fn selection_and_resize_cancel_an_existing_grab() -> Result<(), String> {
         ui.navigation.advance(&mut ui.transcript);
         assert_eq!(ui.transcript.scroll, 0);
         assert!(!ui.transcript.from_top);
-        assert_eq!(ui.composer.lines(), ["KEEP_DRAFT"]);
+        assert_eq!(ui.input.composer.lines(), ["KEEP_DRAFT"]);
     }
     Ok(())
 }
@@ -200,7 +200,7 @@ fn scrollbar_end_steps_do_not_page_or_select_transcript_text() -> Result<(), Str
     painted(&mut ui)?;
     let bar = ui
         .transcript
-        .scrollbar_geometry(ui.scrollbar_area)
+        .scrollbar_geometry(ui.layout.scrollbar_area)
         .ok_or("scrollbar geometry missing")?;
     handle(
         event(
@@ -224,7 +224,7 @@ fn scrollbar_end_steps_do_not_page_or_select_transcript_text() -> Result<(), Str
     painted(&mut ui)?;
     let moved = ui
         .transcript
-        .scrollbar_geometry(ui.scrollbar_area)
+        .scrollbar_geometry(ui.layout.scrollbar_area)
         .ok_or("missing scrollbar after repeat")?;
     assert!(moved.thumb.y <= bar.thumb.y);
     handle(event(MouseEventKind::Up(MouseButton::Left), 0, 0), &mut ui);

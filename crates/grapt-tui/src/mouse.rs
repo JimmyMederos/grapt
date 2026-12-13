@@ -109,8 +109,8 @@ pub fn handle(event: MouseEvent, ui: &mut crate::ui::Ui) -> bool {
                     }
                 } else if !dragged
                     && !ui.navigation.loading()
-                    && !ui.mentions.visible()
-                    && !ui.slash.visible()
+                    && !ui.input.mentions.visible()
+                    && !ui.input.slash.visible()
                 {
                     ui.transcript.click_tool(event.column, event.row);
                     crate::ui_ops::reply_details::open(ui);
@@ -144,20 +144,22 @@ pub fn handle(event: MouseEvent, ui: &mut crate::ui::Ui) -> bool {
         _ => {
             if event.kind == MouseEventKind::Down(MouseButton::Left) {
                 ui.selection.clear();
-                if ui.mentions_enabled() && ui.images.click(event.column, event.row) {
+                if ui.mentions_enabled() && ui.input.images.click(event.column, event.row) {
                     return true;
                 }
-                if ui.scrollbar_grab.is_none()
-                    && ui.switcher.click(&ui.agents, event.column, event.row)
+                if ui.layout.scrollbar_grab.is_none()
+                    && ui
+                        .switcher
+                        .click(&ui.session.agents, event.column, event.row)
                 {
                     ui.launch.cancel();
                     return true;
                 }
-                if ui.scrollbar_grab.is_none()
-                    && ui.transcript_area.contains(point)
+                if ui.layout.scrollbar_grab.is_none()
+                    && ui.layout.transcript_area.contains(point)
                     && !ui.navigation.loading()
-                    && !ui.mentions.visible()
-                    && !ui.slash.visible()
+                    && !ui.input.mentions.visible()
+                    && !ui.input.slash.visible()
                 {
                     ui.launch.cancel();
                     ui.selection.start(point);
@@ -171,7 +173,7 @@ pub fn handle(event: MouseEvent, ui: &mut crate::ui::Ui) -> bool {
     ui.selection.clear();
     cancel(ui);
     ui.launch.cancel();
-    match &mut ui.seat_view {
+    match &mut ui.workspace.edit().seat_view {
         Some(view) => view.scroll(rows),
         None => ui.navigation.scroll(rows),
     }
@@ -179,7 +181,7 @@ pub fn handle(event: MouseEvent, ui: &mut crate::ui::Ui) -> bool {
 }
 
 pub fn cancel(ui: &mut crate::ui::Ui) {
-    ui.scrollbar_grab = None;
+    ui.layout.scrollbar_grab = None;
     ui.transcript.end_scrollbar_drag();
 }
 

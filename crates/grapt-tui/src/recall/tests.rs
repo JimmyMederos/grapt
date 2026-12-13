@@ -25,18 +25,19 @@ fn setup() -> (Ui, Backend, crate::Commands) {
 fn search_accepts_for_editing_and_only_the_next_enter_submits(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (mut ui, backend, commands) = setup();
-    ui.composer.insert_str("original draft");
+    ui.input.composer.insert_str("original draft");
     handle_key(
         KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL),
         &mut ui,
         &backend,
     )?;
-    assert!(ui.recall.searching());
+    assert!(ui.input.recall.searching());
     assert!(!crate::keys::paste("alpha", &mut ui));
     assert_eq!(crate::draft(&ui), "older alpha");
     crate::keys::paste(&"q".repeat(257), &mut ui);
     assert_eq!(crate::draft(&ui), "older alpha");
     assert!(ui
+        .input
         .recall
         .status()
         .is_some_and(|status| status.contains("256 bytes")));
@@ -45,7 +46,7 @@ fn search_accepts_for_editing_and_only_the_next_enter_submits(
         &mut ui,
         &backend,
     )?;
-    assert!(!ui.recall.searching());
+    assert!(!ui.input.recall.searching());
     assert!(commands.try_recv().is_err());
     handle_key(
         KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
@@ -60,9 +61,9 @@ fn search_accepts_for_editing_and_only_the_next_enter_submits(
 fn cancel_and_session_changes_restore_the_editor_and_cursor(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (mut ui, backend, commands) = setup();
-    ui.composer.insert_str("draft 中👩‍💻");
-    ui.composer.move_cursor(CursorMove::Head);
-    let cursor = ui.composer.cursor();
+    ui.input.composer.insert_str("draft 中👩‍💻");
+    ui.input.composer.move_cursor(CursorMove::Head);
+    let cursor = ui.input.composer.cursor();
     handle_key(
         KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL),
         &mut ui,
@@ -70,18 +71,19 @@ fn cancel_and_session_changes_restore_the_editor_and_cursor(
     )?;
     handle_key(crate::test_support::esc(), &mut ui, &backend)?;
     assert_eq!(crate::draft(&ui), "draft 中👩‍💻");
-    assert_eq!(ui.composer.cursor(), cursor);
+    assert_eq!(ui.input.composer.cursor(), cursor);
     assert!(ui.modal.is_none());
     handle_key(
         KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL),
         &mut ui,
         &backend,
     )?;
-    ui.recall
-        .session(Some(session_id("ses_changed")?), &mut ui.composer);
+    ui.input
+        .recall
+        .session(Some(session_id("ses_changed")?), &mut ui.input.composer);
     assert_eq!(crate::draft(&ui), "draft 中👩‍💻");
-    assert_eq!(ui.composer.cursor(), cursor);
-    assert!(!ui.recall.searching());
+    assert_eq!(ui.input.composer.cursor(), cursor);
+    assert!(!ui.input.recall.searching());
     assert!(commands.try_recv().is_err());
     Ok(())
 }
@@ -120,8 +122,8 @@ fn only_complete_loaded_prompts_are_recalled_and_up_down_keep_normal_editing(
     partial.closed = false;
     partial.truncated_bytes = 0;
     ui.transcript.update(false, 2, vec![partial]);
-    ui.composer.insert_str("first\nsecond");
-    ui.recall.edited();
+    ui.input.composer.insert_str("first\nsecond");
+    ui.input.recall.edited();
     handle_key(
         KeyEvent::new(KeyCode::Up, KeyModifiers::NONE),
         &mut ui,
@@ -137,14 +139,16 @@ fn a_submission_acknowledged_during_search_cannot_restore_a_sent_draft(
 ) -> Result<(), Box<dyn std::error::Error>> {
     for query in ["beta", "no match for this"] {
         let (mut ui, backend, commands) = setup();
-        ui.composer.insert_str("already submitted");
+        ui.input.composer.insert_str("already submitted");
         handle_key(
             KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL),
             &mut ui,
             &backend,
         )?;
         crate::keys::paste(query, &mut ui);
-        ui.recall.submitted("already submitted", &mut ui.composer);
+        ui.input
+            .recall
+            .submitted("already submitted", &mut ui.input.composer);
         if query == "beta" {
             assert_eq!(crate::draft(&ui), "newer beta");
         } else {
@@ -161,13 +165,13 @@ fn a_submission_acknowledged_during_search_cannot_restore_a_sent_draft(
 fn permission_focus_prevents_hidden_query_and_message_edits(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (mut ui, backend, commands) = setup();
-    ui.composer.insert_str("original draft");
+    ui.input.composer.insert_str("original draft");
     handle_key(
         KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL),
         &mut ui,
         &backend,
     )?;
-    let query = ui.recall.status();
+    let query = ui.input.recall.status();
     let preview = crate::draft(&ui);
     let mut double = grapt_client::ContractDouble::new();
     let session = double.create_session("permission").ok_or("session bound")?;
@@ -176,7 +180,7 @@ fn permission_focus_prevents_hidden_query_and_message_edits(
         .ok_or("permission bound")?;
     let mut client = grapt_client::Client::new(double, grapt_client::Bounds::PRODUCTION);
     client.refresh_permissions()?;
-    ui.permission = Some(
+    ui.permissions.edit().permission = Some(
         client
             .permissions()
             .first()
@@ -184,7 +188,7 @@ fn permission_focus_prevents_hidden_query_and_message_edits(
             .ok_or("permission absent")?,
     );
     crate::keys::paste("must not enter a hidden editor", &mut ui);
-    assert_eq!(query, ui.recall.status());
+    assert_eq!(query, ui.input.recall.status());
     assert_eq!(preview, crate::draft(&ui));
     assert!(commands.try_recv().is_err());
     Ok(())
@@ -196,7 +200,7 @@ fn long_search_queries_keep_the_cancel_and_edit_hints_visible(
     use ratatui::{backend::TestBackend, Terminal};
     for (width, height) in [(80, 24), (120, 40)] {
         let (mut ui, backend, commands) = setup();
-        ui.composer.insert_str("saved fallback draft");
+        ui.input.composer.insert_str("saved fallback draft");
         handle_key(
             KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL),
             &mut ui,
@@ -227,7 +231,7 @@ fn modified_arrows_keep_family_switching_with_loaded_prompt_history(
     let (mut ui, backend, commands) = setup();
     let parent = session_id("ses_recall_parent")?;
     let child = session_id("ses_recall_child")?;
-    ui.agents = vec![
+    ui.session.edit().agents = vec![
         Agent {
             display_name: None,
             context: Default::default(),
@@ -267,10 +271,10 @@ fn modified_arrows_keep_family_switching_with_loaded_prompt_history(
         KeyModifiers::SHIFT,
         KeyModifiers::ALT,
     ] {
-        assert!(!ui.recall.key(
+        assert!(!ui.input.recall.key(
             KeyEvent::new(KeyCode::Up, modifiers),
             &ui.transcript,
-            &mut ui.composer
+            &mut ui.input.composer
         ));
         assert_eq!(crate::draft(&ui), "");
     }
@@ -281,19 +285,25 @@ fn modified_arrows_keep_family_switching_with_loaded_prompt_history(
 fn session_changes_cancel_arrow_previews_but_keep_deliberately_edited_prompts(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (mut ui, backend, commands) = setup();
-    ui.recall
-        .session(Some(session_id("ses_recall_before")?), &mut ui.composer);
+    ui.input.recall.session(
+        Some(session_id("ses_recall_before")?),
+        &mut ui.input.composer,
+    );
     handle_key(
         KeyEvent::new(KeyCode::Up, KeyModifiers::NONE),
         &mut ui,
         &backend,
     )?;
     assert_eq!(crate::draft(&ui), "newer beta");
-    assert!(ui
-        .recall
-        .session(Some(session_id("ses_recall_after")?), &mut ui.composer));
+    assert!(ui.input.recall.session(
+        Some(session_id("ses_recall_after")?),
+        &mut ui.input.composer
+    ));
     assert_eq!(crate::draft(&ui), "");
-    assert_eq!(ui.composer.cursor(), ratatui_textarea::DataCursor(0, 0));
+    assert_eq!(
+        ui.input.composer.cursor(),
+        ratatui_textarea::DataCursor(0, 0)
+    );
     handle_key(
         KeyEvent::new(KeyCode::Up, KeyModifiers::NONE),
         &mut ui,
@@ -301,8 +311,10 @@ fn session_changes_cancel_arrow_previews_but_keep_deliberately_edited_prompts(
     )?;
     assert_eq!(crate::draft(&ui), "newer beta");
     crate::keys::paste(" edited", &mut ui);
-    ui.recall
-        .session(Some(session_id("ses_recall_final")?), &mut ui.composer);
+    ui.input.recall.session(
+        Some(session_id("ses_recall_final")?),
+        &mut ui.input.composer,
+    );
     assert_eq!(crate::draft(&ui), "newer beta edited");
     assert!(commands.try_recv().is_err());
     Ok(())
@@ -312,7 +324,7 @@ fn session_changes_cancel_arrow_previews_but_keep_deliberately_edited_prompts(
 fn refused_init_expands_the_original_draft_while_search_preview_stays_visible(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (mut ui, backend, commands) = setup();
-    ui.composer.insert_str("/init");
+    ui.input.composer.insert_str("/init");
     handle_key(
         KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL),
         &mut ui,

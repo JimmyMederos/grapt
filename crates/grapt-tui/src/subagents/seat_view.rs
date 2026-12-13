@@ -218,10 +218,14 @@ fn rail(text: &str, width: u16, p: Palette) -> Vec<Line<'static>> {
 
 /// Open `seat`'s conversation in place of the local one.
 pub fn open(ui: &mut Ui, backend: &Backend, seat: &Seat) {
-    let Some(project) = ui.stateengine.active_project.as_ref() else {
+    let Some(project) = ui.workspace.stateengine.active_project.as_ref() else {
         return;
     };
-    let view = SeatView::new(project.id.clone(), seat, ui.recall.selected().cloned());
+    let view = SeatView::new(
+        project.id.clone(),
+        seat,
+        ui.input.recall.selected().cloned(),
+    );
     let request = StateEngineRequest::ViewSeat {
         project_id: view.project_id.clone(),
         agent_id: view.agent_id.clone(),
@@ -229,7 +233,7 @@ pub fn open(ui: &mut Ui, backend: &Backend, seat: &Seat) {
     match send(backend, Command::StateEngine(request)) {
         Ok(()) => {
             ui.switcher.viewing_seat = Some(view.agent_id.clone());
-            ui.seat_view = Some(view);
+            ui.workspace.edit().seat_view = Some(view);
         }
         Err(error) => ui.status = error.to_string(),
     }
@@ -238,7 +242,7 @@ pub fn open(ui: &mut Ui, backend: &Backend, seat: &Seat) {
 /// Return to the local conversation; `true` when a seat was being viewed.
 pub fn close(ui: &mut Ui, backend: &Backend) -> bool {
     ui.switcher.viewing_seat = None;
-    if ui.seat_view.take().is_none() {
+    if ui.workspace.edit().seat_view.take().is_none() {
         return false;
     }
     if let Err(error) = send(
@@ -253,9 +257,10 @@ pub fn close(ui: &mut Ui, backend: &Backend) -> bool {
 /// Close the seat view once the local session under it is no longer shown.
 pub fn follow_session(ui: &mut Ui, backend: &Backend) {
     if ui
+        .workspace
         .seat_view
         .as_ref()
-        .is_some_and(|view| view.session.as_ref() != ui.recall.selected())
+        .is_some_and(|view| view.session.as_ref() != ui.input.recall.selected())
     {
         close(ui, backend);
     }
@@ -271,11 +276,11 @@ pub fn refuse_command(ui: &mut Ui, text: &str) -> bool {
     else {
         return false;
     };
-    if ui.seat_view.is_none() {
+    if ui.workspace.seat_view.is_none() {
         return false;
     }
-    let active = crate::chrome::active_agent_name(ui);
-    let lead = crate::subagents::lead_name(&ui.agents, active.as_deref());
+    let active = ui.session.active_agent_name();
+    let lead = crate::subagents::lead_name(&ui.session.agents, active.as_deref());
     ui.status = format!(
         "Press Esc to return to {lead} before running /{}; draft kept",
         literal(command)
@@ -286,16 +291,16 @@ pub fn refuse_command(ui: &mut Ui, text: &str) -> bool {
 /// Send a submitted draft to the viewed seat. Empty drafts stay put, and so
 /// does any draft that cannot be queued.
 pub fn submit(ui: &mut Ui, backend: &Backend, text: &str) {
-    let Some(view) = &ui.seat_view else {
+    let Some(view) = &ui.workspace.seat_view else {
         return;
     };
     if text.trim().is_empty() {
         return;
     }
-    if ui.seat_outbox.pending.len() >= SEND_QUEUE {
+    if ui.workspace.seat_outbox.pending.len() >= SEND_QUEUE {
         ui.status = format!(
             "{} messages to seats are still sending; draft kept",
-            ui.seat_outbox.pending.len()
+            ui.workspace.seat_outbox.pending.len()
         );
         return;
     }
@@ -306,7 +311,7 @@ pub fn submit(ui: &mut Ui, backend: &Backend, text: &str) {
         );
         return;
     }
-    let send_id = ui.seat_outbox.next;
+    let send_id = ui.workspace.seat_outbox.next;
     let request = StateEngineRequest::SendSeatMessage {
         send_id,
         project_id: view.project_id.clone(),
@@ -321,9 +326,13 @@ pub fn submit(ui: &mut Ui, backend: &Backend, text: &str) {
     match send(backend, Command::StateEngine(request)) {
         Ok(()) => {
             ui.status = format!("Sending to {}…", pending.name);
-            ui.seat_outbox.next = send_id.wrapping_add(1);
-            ui.seat_outbox.pending.insert(send_id, pending);
-            ui.replace_draft_if_unchanged(text, "");
+            ui.workspace.edit().seat_outbox.next = send_id.wrapping_add(1);
+            ui.workspace
+                .edit()
+                .seat_outbox
+                .pending
+                .insert(send_id, pending);
+            ui.input.replace_draft_if_unchanged(text, "");
         }
         Err(error) => ui.status = format!("{error}; draft kept"),
     }
@@ -332,12 +341,13 @@ pub fn submit(ui: &mut Ui, backend: &Backend, text: &str) {
 /// Report every send the bridge settled, wherever the user now is. A refused
 /// message comes back to an empty prompt, or is named when the prompt is busy.
 pub fn settle(ui: &mut Ui) {
-    let settled: Vec<_> = ui
+    let workspace = ui.workspace.edit();
+    let settled: Vec<_> = workspace
         .stateengine
         .sent
         .iter()
         .filter_map(|outcome| {
-            let pending = ui.seat_outbox.pending.remove(&outcome.send_id)?;
+            let pending = workspace.seat_outbox.pending.remove(&outcome.send_id)?;
             Some((pending, outcome.result.clone()))
         })
         .collect();
@@ -357,18 +367,21 @@ pub fn settle(ui: &mut Ui) {
             Ok(()) => shown.clone(),
             Err(_)
                 if crate::ui::draft(ui).is_empty()
-                    && ui.replace_draft_if_unchanged("", &pending.text) =>
+                    && ui.input.replace_draft_if_unchanged("", &pending.text) =>
             {
                 format!("{shown} (draft restored)")
             }
             Err(_) => format!("{shown} (the prompt holds new text, so it was not restored)"),
         };
         let after = ui
+            .workspace
             .stateengine
             .seat_view
             .as_ref()
             .and_then(|transcript| transcript.entries.last().cloned());
         if let Some(view) = ui
+            .workspace
+            .edit()
             .seat_view
             .as_mut()
             .filter(|view| view.agent_id == pending.agent_id)
@@ -379,7 +392,7 @@ pub fn settle(ui: &mut Ui) {
                 after,
             });
         }
-        ui.service_notice(notice);
+        ui.notices.edit().service(notice);
     }
 }
 

@@ -37,33 +37,27 @@ pub struct Presenter {
 impl Presenter {
     pub fn capture_selection(&self, ui: &mut Ui) {
         if let Some(canvas) = &self.canvas {
-            ui.selection.capture(canvas, ui.transcript_area);
+            ui.selection.capture(canvas, ui.layout.transcript_area);
         }
     }
 
     fn render(&mut self, ui: &mut Ui, frame: &mut Frame<'_>, input: bool) {
-        let enabled = !ui.input_owned() && ui.pending.is_none() && ui.launch.readiness.attached();
-        ui.slash.sync(
-            &ui.composer.lines().join("\n"),
-            ui.composer.cursor(),
-            enabled,
-        );
+        let enabled =
+            !ui.input_owned() && ui.input.pending.is_none() && ui.launch.readiness.attached();
+        ui.input.sync_slash(enabled);
         // A seat view repaints whole: the retained canvas holds the local
         // transcript, which neither fast path below may show through it.
-        if input && ui.seat_view.is_none() && self.repaint_composer(ui, frame) {
+        if input && ui.workspace.seat_view.is_none() && self.repaint_composer(ui, frame) {
             return;
         }
         // Any overlay, the grants pane among them, takes a full paint, so
         // the canvas never keeps one after it closes.
-        let clean = !ui.input_owned()
-            && ui.seat_view.is_none()
-            && !ui.mentions.visible()
-            && !ui.slash.visible();
+        let clean = !ui.input_owned() && ui.workspace.seat_view.is_none() && !ui.input.suggesting();
         if clean
             && self
                 .chrome
                 .as_ref()
-                .is_some_and(|chrome| chrome.matches(ui, frame.area()))
+                .is_some_and(|chrome| *chrome == Chrome::capture(ui, frame.area()))
         {
             if let Some(canvas) = &self.canvas {
                 copy_canvas(frame.buffer_mut(), canvas);
@@ -73,7 +67,7 @@ impl Presenter {
             ui.draw(frame);
             self.chrome = clean.then(|| Chrome::capture(ui, frame.area()));
         }
-        self.composer = ui.composer_area;
+        self.composer = ui.layout.composer_area;
         self.transcript_focus = ui.transcript.tools_focused();
         match &mut self.canvas {
             Some(canvas) => copy_canvas(canvas, frame.buffer_mut()),
@@ -83,41 +77,31 @@ impl Presenter {
 
     fn repaint_composer(&self, ui: &mut Ui, frame: &mut Frame<'_>) -> bool {
         if self.transcript_focus == ui.transcript.tools_focused()
-            && self.chrome.as_ref().is_some_and(|chrome| {
-                chrome.policy == ui.policy
-                    && chrome.bypass_permissions == ui.bypass_permissions
-                    && chrome.mail_attention == ui.mail_attention
-                    && chrome.continuity_attention == ui.continuity_attention
-                    && chrome.mail_recovery == ui.mail_recovery
-                    && chrome.clipboard_hint.as_deref() == ui.clipboard.hint()
-                    && chrome.key_chord.as_deref() == ui.chords.hint()
-                    && chrome.queued == ui.queued
-                    && chrome.followups == ui.followups.revision()
-                    && chrome.sending == ui.sending.revision()
-                    && chrome.images == ui.images.revision()
-            })
+            && self
+                .chrome
+                .as_ref()
+                .is_some_and(|chrome| chrome.surround == Surround::of(ui))
             && !ui.input_owned()
-            && !ui.mentions.visible()
-            && !ui.slash.visible()
+            && !ui.input.suggesting()
         {
             if let Some(canvas) = &self.canvas {
                 let (rows, cursor) = crate::forms::editor::rows(
-                    &ui.composer,
+                    &ui.input.composer,
                     frame.area().width.saturating_sub(4),
                     ui.palette,
                 );
                 let area = composer::area(
                     frame.area(),
-                    rows.len() + ui.images.len(),
+                    rows.len() + ui.input.images.len(),
                     crate::recovery::rows(
                         ui,
                         usize::from(crate::chrome::inner(frame.area()).width),
                     )
                     .len()
-                        + usize::from(ui.policy_banner().is_some()),
+                        + usize::from(ui.permissions.policy_banner().is_some()),
                     ui.switcher.height(
-                        &ui.agents,
-                        &crate::subagents::seats::shown(&ui.stateengine),
+                        &ui.session.agents,
+                        &crate::subagents::seats::shown(&ui.workspace.stateengine),
                         frame.area().height,
                     ),
                     ui.activity.active(),
@@ -125,9 +109,11 @@ impl Presenter {
                 );
                 if canvas.area == frame.area() && area == self.composer {
                     copy_canvas(frame.buffer_mut(), canvas);
-                    let active_agent = crate::chrome::active_agent_name(ui);
-                    let helper_of =
-                        crate::subagents::viewing_helper(&ui.agents, active_agent.as_deref());
+                    let active_agent = ui.session.active_agent_name();
+                    let helper_of = crate::subagents::viewing_helper(
+                        &ui.session.agents,
+                        active_agent.as_deref(),
+                    );
                     composer::paint(
                         frame,
                         area,
@@ -140,15 +126,16 @@ impl Presenter {
                             agent: active_agent.as_deref(),
                             helper_of: helper_of.as_ref().map(|(h, l)| (h.as_str(), l.as_str())),
                             seat: ui
+                                .workspace
                                 .seat_view
                                 .as_ref()
                                 .map(|view| (view.name.as_str(), view.provider.as_str())),
-                            has_folded_paste: ui.pastes.has_chips(&crate::ui::draft(ui)),
+                            has_folded_paste: ui.input.pastes.has_chips(&crate::ui::draft(ui)),
                             running: ui.running(),
-                            bypass: ui.bypass_permissions,
-                            mentions: ui.mentions.inserted(),
+                            bypass: ui.permissions.bypass_permissions,
+                            mentions: ui.input.mentions.inserted(),
                         },
-                        &mut ui.images,
+                        &mut ui.input.images,
                     );
                     return true;
                 }
@@ -174,7 +161,7 @@ impl Presenter {
             .draw(|frame| {
                 self.render(ui, frame, input);
                 ui.selection
-                    .paint(frame.buffer_mut(), ui.transcript_area, ui.palette);
+                    .paint(frame.buffer_mut(), ui.layout.transcript_area, ui.palette);
             })
             .map(|_| ());
         let ended = execute!(terminal.backend_mut(), EndSynchronizedUpdate);
@@ -200,119 +187,79 @@ pub enum PaintError<E> {
     Profile(#[source] std::io::Error),
 }
 
-// Only presentation metadata is retained; protocol state keeps its existing owner.
-
-struct Chrome {
-    area: Rect,
-    footer_height: u16,
-    images: u64,
-    palette: crate::transcript::palette::Palette,
-    agents: Vec<crate::backend::Agent>,
-    model: Option<grapt_client::wire::ModelRow>,
-    title: String,
-    status: String,
-    command_notice: Option<String>,
+/// What the composer fast path paints around: a change to any of it moves
+/// rows the composer does not own. Tracked parts stand in by revision.
+#[derive(PartialEq)]
+struct Surround {
+    session: u64,
+    workspace: u64,
+    permissions: u64,
     clipboard_hint: Option<String>,
     key_chord: Option<String>,
-    policy: Option<String>,
-    bypass_permissions: bool,
-    queued: grapt_client::wire::QueuedInputPreview,
+    images: u64,
     followups: u64,
     sending: u64,
-    mail_attention: Option<grapt_api::wire::MailAttentionInfo>,
-    continuity_attention: Option<grapt_api::wire::ContinuityAttentionInfo>,
-    mail_recovery: crate::mail_status::Recovery,
-    usage: grapt_client::view::status::Snapshot,
-    feedback: Option<grapt_client::projection::feedback::Feedback>,
+}
+
+impl Surround {
+    fn of(ui: &Ui) -> Self {
+        Self {
+            session: ui.session.revision(),
+            workspace: ui.workspace.revision(),
+            permissions: ui.permissions.revision(),
+            clipboard_hint: ui.clipboard.hint().map(str::to_owned),
+            key_chord: ui.chords.hint().map(str::to_owned),
+            images: ui.input.images.revision(),
+            followups: ui.input.followups.revision(),
+            sending: ui.input.sending.revision(),
+        }
+    }
+}
+
+/// What the retained canvas was painted from. Equality is derived, so the
+/// idle check is "would a capture now differ", never a hand-kept mirror; the
+/// tracked parts make every field they gain part of it.
+#[derive(PartialEq)]
+struct Chrome {
+    surround: Surround,
+    area: Rect,
+    footer_height: u16,
+    palette: crate::transcript::palette::Palette,
+    notices: u64,
+    usage: u64,
+    status: String,
     composer: Vec<String>,
     cursor: ratatui_textarea::DataCursor,
     /// A mode change can leave the draft and cursor exactly as they were.
     vim_label: Option<&'static str>,
     loading: bool,
-    execution: ExecutionChrome,
-    browsing: bool,
-    empty_transcript: bool,
-    zero_connections: bool,
-    directory: Option<String>,
-    switcher: u64,
-}
-struct ExecutionChrome {
-    running: bool,
     active: bool,
+    empty_transcript: bool,
+    live_compaction: Option<std::time::Duration>,
+    zero_connections: bool,
+    switcher: u64,
 }
 
 impl Chrome {
     fn capture(ui: &Ui, area: Rect) -> Self {
         Self {
+            surround: Surround::of(ui),
             area,
             footer_height: crate::chrome::footer_height(ui, area.width),
-            images: ui.images.revision(),
             palette: ui.palette,
-            agents: ui.agents.clone(),
-            model: ui.model.clone(),
-            title: ui.title.clone(),
+            notices: ui.notices.revision(),
+            usage: ui.usage.revision(),
             status: ui.status.clone(),
-            command_notice: ui.command_notice.clone(),
-            clipboard_hint: ui.clipboard.hint().map(str::to_owned),
-            key_chord: ui.chords.hint().map(str::to_owned),
-            policy: ui.policy.clone(),
-            bypass_permissions: ui.bypass_permissions,
-            queued: ui.queued.clone(),
-            followups: ui.followups.revision(),
-            sending: ui.sending.revision(),
-            mail_attention: ui.mail_attention,
-            continuity_attention: ui.continuity_attention,
-            mail_recovery: ui.mail_recovery.clone(),
-            usage: ui.usage.clone(),
-            feedback: ui.feedback.clone(),
-            composer: ui.composer.lines().to_vec(),
-            cursor: ui.composer.cursor(),
+            composer: ui.input.composer.lines().to_vec(),
+            cursor: ui.input.composer.cursor(),
             vim_label: ui.vim_label(),
             loading: ui.navigation.loading(),
-            execution: ExecutionChrome {
-                running: ui.running(),
-                active: ui.activity.active(),
-            },
-            browsing: ui.history.browsing,
+            active: ui.activity.active(),
             empty_transcript: ui.transcript.is_empty(),
+            live_compaction: ui.transcript.live_compaction(),
             zero_connections: ui.connect.zero_connections(),
-            directory: ui.directory.clone(),
             switcher: ui.switcher.view(),
         }
-    }
-    fn matches(&self, ui: &Ui, area: Rect) -> bool {
-        self.area == area
-            && self.footer_height == crate::chrome::footer_height(ui, area.width)
-            && self.images == ui.images.revision()
-            && self.palette == ui.palette
-            && self.agents == ui.agents
-            && self.model == ui.model
-            && self.title == ui.title
-            && self.status == ui.status
-            && self.command_notice == ui.command_notice
-            && self.clipboard_hint.as_deref() == ui.clipboard.hint()
-            && self.key_chord.as_deref() == ui.chords.hint()
-            && self.policy == ui.policy
-            && self.bypass_permissions == ui.bypass_permissions
-            && self.queued == ui.queued
-            && self.followups == ui.followups.revision()
-            && self.sending == ui.sending.revision()
-            && self.mail_attention == ui.mail_attention
-            && self.continuity_attention == ui.continuity_attention
-            && self.mail_recovery == ui.mail_recovery
-            && self.usage == ui.usage
-            && self.feedback == ui.feedback
-            && self.composer == ui.composer.lines()
-            && self.cursor == ui.composer.cursor()
-            && self.vim_label == ui.vim_label()
-            && self.loading == ui.navigation.loading()
-            && self.execution.running == ui.running()
-            && self.execution.active == ui.activity.active()
-            && self.browsing == ui.history.browsing
-            && self.empty_transcript == ui.transcript.is_empty()
-            && self.zero_connections == ui.connect.zero_connections()
-            && self.directory == ui.directory
-            && self.switcher == ui.switcher.view()
     }
 }
 

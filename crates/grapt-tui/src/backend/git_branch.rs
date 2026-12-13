@@ -345,9 +345,10 @@ mod tests {
         let dir_clone = dir_str.clone();
         std::thread::spawn(move || {
             let mut ui = crate::ui::Ui::new(false);
-            ui.workspace_update(Some(&dir_clone));
+            ui.workspace
+                .update(|workspace| workspace.move_to(Some(&dir_clone)));
             let direct = resolve_git_branch(&dir_clone);
-            let _ = tx.send((ui.git_branch, direct));
+            let _ = tx.send((ui.workspace.git_branch.clone(), direct));
         });
         let (ui_branch, direct) = rx.recv_timeout(Duration::from_secs(3))?;
         assert_eq!(ui_branch, None);

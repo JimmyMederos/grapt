@@ -9,30 +9,30 @@ pub fn key(key: KeyEvent, ui: &mut Ui) -> bool {
         if !ui.running() {
             return false;
         }
-        let text = match ui.outgoing_draft() {
+        let text = match ui.input.outgoing_draft() {
             Ok(text) => text,
             Err(error) => {
                 ui.status = error.into();
                 return true;
             }
         };
-        if !ui.prompt_ready || ui.pending.is_some() || ui.views.loading() {
+        if !ui.session.prompt_ready || ui.input.pending.is_some() || ui.views.loading() {
             ui.status = "Wait for the current submission; draft kept".into();
         } else if text.trim_start().starts_with('/') {
             ui.status = "Enter runs slash commands; Tab queues a plain prompt".into();
         } else if !text.is_empty() && !crate::transcript::prompt::valid_prompt(&text) {
             ui.status =
                 "Prompt is empty, too large or contains unsupported controls; draft kept".into();
-        } else if !text.trim().is_empty() || ui.images.len() > 0 {
-            match ui.images.submission(text.clone()) {
-                Ok(prompt) => match ui.followups.enqueue(text.clone(), prompt.files) {
+        } else if !text.trim().is_empty() || ui.input.images.len() > 0 {
+            match ui.input.images.submission(text.clone()) {
+                Ok(prompt) => match ui.input.followups.enqueue(text.clone(), prompt.files) {
                     Ok(()) => {
-                        ui.images.settle_local(Settlement::Accepted);
-                        ui.replace_draft_if_unchanged(&text, "");
+                        ui.input.images.settle_local(Settlement::Accepted);
+                        ui.input.replace_draft_if_unchanged(&text, "");
                         ui.status = "Follow-up queued; current work continues".into();
                     }
                     Err(error) => {
-                        ui.images.settle_local(Settlement::Rejected);
+                        ui.input.images.settle_local(Settlement::Rejected);
                         ui.status = error.into();
                     }
                 },
@@ -44,7 +44,7 @@ pub fn key(key: KeyEvent, ui: &mut Ui) -> bool {
     if key.modifiers != KeyModifiers::ALT || !matches!(key.code, KeyCode::Up | KeyCode::Delete) {
         return false;
     }
-    let Some(draft) = ui.followups.latest() else {
+    let Some(draft) = ui.input.followups.latest() else {
         return false;
     };
     if matches!(draft.state, State::Sending | State::Unconfirmed) {
@@ -53,35 +53,39 @@ pub fn key(key: KeyEvent, ui: &mut Ui) -> bool {
     }
     let (draft_key, request) = (draft.key, draft.request.clone());
     if key.code == KeyCode::Up {
-        if !ui::draft(ui).is_empty() || ui.images.len() > 0 || ui.pending.is_some() {
+        if !ui::draft(ui).is_empty() || ui.input.images.len() > 0 || ui.input.pending.is_some() {
             ui.status = "Keep or clear the current draft before editing a queued follow-up".into();
             return true;
         }
-        if let Err(error) = ui.images.restore(request.files) {
+        if let Err(error) = ui.input.images.restore(request.files) {
             ui.status = error.into();
             return true;
         }
-        ui.composer.insert_str(request.text);
-        ui.recall.edited();
+        ui.input.composer.insert_str(request.text);
+        ui.input.recall.edited();
         ui.status = "Follow-up returned to the draft; Tab queues it again".into();
     } else {
         ui.status = "Queued follow-up cancelled".into();
     }
-    ui.followups.remove(draft_key);
+    ui.input.followups.remove(draft_key);
     true
 }
 
 pub fn advance(ui: &mut Ui, backend: &Backend) -> bool {
-    if !ui.prompt_ready || ui.pending.is_some() || ui.views.loading() || ui.quit.waiting() {
+    if !ui.session.prompt_ready
+        || ui.input.pending.is_some()
+        || ui.views.loading()
+        || ui.quit.waiting()
+    {
         return false;
     }
-    let Some((key, request)) = ui.followups.next() else {
+    let Some((key, request)) = ui.input.followups.next() else {
         return false;
     };
     match send_tracked(backend, Command::Followup(request)) {
-        Ok(id) => ui.followups.sent(key, id),
+        Ok(id) => ui.input.followups.sent(key, id),
         Err(error) => {
-            ui.followups.refuse(key);
+            ui.input.followups.refuse(key);
             ui.status = error.to_string();
         }
     }

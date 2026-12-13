@@ -120,7 +120,7 @@ fn slash_projects_refreshes_and_enter_opens_through_worktree_open(
         ui.modal,
         Some(crate::ui::ActiveModal::Projects(_))
     ));
-    ui.stateengine = snapshot();
+    ui.workspace.edit().stateengine = snapshot();
     crate::ui_ops::projects::open(
         &mut ui,
         &backend,

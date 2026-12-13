@@ -155,7 +155,7 @@
       "production lines": 719
     },
     "crates/grapt-tui/src/keys.rs": {
-      "production lines": 794
+      "production lines": 765
     },
     "crates/grapt-tui/src/transcript/markdown.rs": {
       "production lines": 912
@@ -163,11 +163,8 @@
     "crates/grapt-tui/src/transcript/view.rs": {
       "production lines": 919
     },
-    "crates/grapt-tui/src/ui.rs": {
-      "production lines": 1223
-    },
     "crates/grapt-tui/src/usage/tabs.rs": {
-      "production lines": 801
+      "production lines": 723
     }
   }
 }

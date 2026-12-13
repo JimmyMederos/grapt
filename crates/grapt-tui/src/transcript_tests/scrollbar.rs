@@ -32,7 +32,7 @@ fn assert_cold_paged_drag(page_before_release: bool) -> Result<(), String> {
     let (mut ui, mut terminal) = cold_scrollbar_fixture()?;
     let bar = ui
         .transcript
-        .scrollbar_geometry(ui.scrollbar_area)
+        .scrollbar_geometry(ui.layout.scrollbar_area)
         .ok_or("missing bar")?;
     let report = |kind, y| MouseEvent {
         kind,
@@ -153,7 +153,7 @@ fn assert_initial_thumb_move(
 ) -> Result<(), String> {
     let moved = ui
         .transcript
-        .scrollbar_geometry(ui.scrollbar_area)
+        .scrollbar_geometry(ui.layout.scrollbar_area)
         .ok_or("missing moved bar")?;
     assert!(
         moved.thumb.y.abs_diff(target) <= 1,
@@ -173,7 +173,7 @@ fn assert_initial_thumb_move(
             .measured()
             .filter(|measured| *measured)
             .count()
-            <= usize::from(ui.transcript_area.height) + 2,
+            <= usize::from(ui.layout.transcript_area.height) + 2,
         "drag measured the hidden history prefix"
     );
     Ok(())
@@ -195,7 +195,7 @@ fn assert_drag_preserves_page(
             .map_err(|e| e.to_string())?;
         let moved = ui
             .transcript
-            .scrollbar_geometry(ui.scrollbar_area)
+            .scrollbar_geometry(ui.layout.scrollbar_area)
             .ok_or("missing grabbed bar")?;
         assert!(moved.thumb.y.abs_diff(target) <= 1);
         assert_eq!((moved.thumb.height, moved.maximum), (thumb_height, maximum));
@@ -220,7 +220,7 @@ fn assert_wheel_after_drag(
     use crossterm::event::{MouseButton, MouseEventKind};
     let bar = ui
         .transcript
-        .scrollbar_geometry(ui.scrollbar_area)
+        .scrollbar_geometry(ui.layout.scrollbar_area)
         .ok_or("missing released bar")?;
     mouse::handle(
         report(MouseEventKind::Down(MouseButton::Left), bar.thumb.y),

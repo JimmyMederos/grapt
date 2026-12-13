@@ -31,12 +31,6 @@
     },
     "crates/grapt-tui/src/backend/view.rs": {
       "struct Update": 43
-    },
-    "crates/grapt-tui/src/present.rs": {
-      "struct Chrome": 31
-    },
-    "crates/grapt-tui/src/ui.rs": {
-      "struct Ui": 81
     }
   }
 }

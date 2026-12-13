@@ -69,9 +69,9 @@ pub(super) fn handle_at(
     ui.launch.cancel();
     // Scrolling a result is not acknowledgment of its paired safety notice.
     if !matches!(ui.modal, Some(crate::ui::ActiveModal::Command { .. })) {
-        ui.command_notice = None;
+        ui.notices.update(crate::ui::Notices::dismiss);
     }
-    if ui.permission.is_none() && ui.connect.visible() {
+    if ui.permissions.permission.is_none() && ui.connect.visible() {
         if key.code == KeyCode::Char('y') && key.modifiers == KeyModifiers::CONTROL {
             if let Some(url) = ui.connect.url() {
                 ui.clipboard.request(crate::clipboard::Action::Copy(url));
@@ -87,7 +87,7 @@ pub(super) fn handle_at(
     if crate::actions::key(key) == Some(crate::actions::Action::Connect) {
         return crate::actions::run(crate::actions::Action::Connect, ui, backend);
     }
-    if let Some(ask) = ui.permission.clone() {
+    if let Some(ask) = ui.permissions.permission.clone() {
         permission_key(key, ui, backend, now, ask);
         return Ok(false);
     }
@@ -122,34 +122,10 @@ fn permission_key(
     now: std::time::Duration,
     ask: grapt_client::PermissionAsk,
 ) {
-    match key.code {
-        KeyCode::F(4) => {
-            ui.permission_details = !ui.permission_details;
-            ui.permission_scroll = 0;
-            return;
-        }
-        KeyCode::Esc if ui.permission_details => {
-            ui.permission_details = false;
-            ui.permission_scroll = 0;
-            return;
-        }
-        KeyCode::PageUp | KeyCode::PageDown | KeyCode::Home | KeyCode::End => {
-            ui.permission_details = true;
-        }
-        _ => {}
+    if ui.permissions.edit().details_key(key.code) {
+        return;
     }
-    match key.code {
-        KeyCode::PageUp => {
-            ui.permission_scroll = ui.permission_scroll.saturating_sub(ui.permission_page)
-        }
-        KeyCode::PageDown => {
-            ui.permission_scroll = ui.permission_scroll.saturating_add(ui.permission_page)
-        }
-        KeyCode::Home => ui.permission_scroll = 0,
-        KeyCode::End => ui.permission_scroll = usize::MAX,
-        _ => {}
-    }
-    if !ui.permission_input.ready(now)
+    if !ui.permissions.permission_input.ready(now)
         || key.kind != event::KeyEventKind::Press
         || !key.modifiers.is_empty()
     {
@@ -165,7 +141,7 @@ fn permission_key(
         _ => None,
     };
     if let Some(choice) = choice {
-        ui.permission_scroll = 0;
+        ui.permissions.edit().permission_scroll = 0;
         ui.status = match send(backend, Command::Reply(ask, choice)) {
             Ok(()) => "Sending permission reply…".into(),
             Err(error) => error.to_string(),
@@ -331,14 +307,14 @@ fn run_checkpoint(ui: &mut Ui, backend: &Backend, outcome: crate::checkpoints::O
     else {
         return;
     };
-    if !draft(ui).is_empty() || ui.images.len() > 0 {
+    if !draft(ui).is_empty() || ui.input.images.len() > 0 {
         ui.status =
             "Keep or clear the current draft before returning to a checkpoint; nothing changed"
                 .into();
         return;
     }
-    if ui.pending.is_some()
-        || ui.sending.busy()
+    if ui.input.pending.is_some()
+        || ui.input.sending.busy()
         || !ui.launch.readiness.can_submit()
         || ui.quit.waiting()
     {
@@ -347,8 +323,7 @@ fn run_checkpoint(ui: &mut Ui, backend: &Backend, outcome: crate::checkpoints::O
                 .into();
         return;
     }
-    ui.composer.insert_str(&command);
-    ui.recall.edited();
+    ui.input.insert(&command);
     match shown {
         Some(shown) => {
             let rewind = crate::checkpoints::Rewind {
@@ -356,7 +331,7 @@ fn run_checkpoint(ui: &mut Ui, backend: &Backend, outcome: crate::checkpoints::O
                 shown,
             };
             if crate::ui_ops::sending::checkpoint(ui, backend, rewind) {
-                ui.checkpoint_next = next;
+                ui.session.edit().checkpoint_next = next;
             }
         }
         None => crate::ui_ops::sending::enter(ui, backend, command),
@@ -452,14 +427,14 @@ fn picker_key(
         match key.code {
             KeyCode::Esc => ui.modal = None,
             KeyCode::Enter => {
-                let choice = picker.choose(&ui.stateengine);
+                let choice = picker.choose(&ui.workspace.stateengine);
                 crate::ui_ops::projects::open(ui, backend, choice);
             }
             _ if !key
                 .modifiers
                 .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
             {
-                picker.key(key.code, &ui.stateengine)
+                picker.key(key.code, &ui.workspace.stateengine)
             }
             _ => {}
         }
@@ -476,18 +451,18 @@ fn picker_key(
 /// synced to the draft.
 fn vim_key(key: event::KeyEvent, ui: &mut Ui) -> Option<bool> {
     // Recall search owns typing; an open suggestion list owns Esc in Insert.
-    let suggesting = ui.mentions.visible() || ui.slash.visible();
+    let suggesting = ui.input.suggesting();
     if ui.preferences.values.input_mode != crate::settings::InputMode::Vim
-        || ui.recall.searching()
-        || (ui.vim.mode() == crate::vim::Mode::Insert && suggesting)
+        || ui.input.recall.searching()
+        || (ui.input.vim.mode() == crate::vim::Mode::Insert && suggesting)
     {
         return None;
     }
-    let room = MAX_DRAFT.saturating_sub(ui.pastes.expanded_len(&draft(ui)));
-    match ui.vim.key(key, &mut ui.composer, room) {
+    let room = MAX_DRAFT.saturating_sub(ui.input.pastes.expanded_len(&draft(ui)));
+    match ui.input.vim.key(key, &mut ui.input.composer, room) {
         crate::vim::Outcome::Handled { edited } => {
             if edited {
-                ui.recall.edited();
+                ui.input.recall.edited();
             }
             Some(true)
         }
@@ -514,7 +489,8 @@ fn composer_overlay_key(
         ui.transcript.toggle_details();
         return Some(Ok(false));
     }
-    if ui.mentions_enabled() && ui.images.key(key, ui.composer.cursor() == (0, 0)) {
+    let at_start = ui.input.composer.cursor() == (0, 0);
+    if ui.mentions_enabled() && ui.input.images.key(key, at_start) {
         return Some(Ok(false));
     }
     // Alt+arrows reach the agents first. Its Esc back to the main
@@ -529,12 +505,10 @@ fn composer_overlay_key(
     if key.code == KeyCode::Char('o')
         && key.modifiers == KeyModifiers::CONTROL
         && ui.launch.readiness.can_submit()
-        && !ui.recall.searching()
-        && !ui.mentions.visible()
-        && !ui.slash.visible()
+        && !ui.input.picking()
         && !ui.transcript.tools_focused()
     {
-        if let Some(preview) = ui.pastes.preview_lines(&draft(ui)) {
+        if let Some(preview) = ui.input.pastes.preview_lines(&draft(ui)) {
             ui.modal = Some(crate::ui::ActiveModal::Command {
                 pane: crate::command_pane::Pane::new(preview),
                 mcp: None,
@@ -542,19 +516,17 @@ fn composer_overlay_key(
             return Some(Ok(false));
         }
     }
-    if !ui.recall.searching()
-        && !ui.mentions.visible()
-        && !ui.slash.visible()
-        && ui.transcript.tool_key(key)
-    {
+    if !ui.input.picking() && ui.transcript.tool_key(key) {
         crate::ui_ops::reply_details::open(ui);
         return Some(Ok(false));
     }
     if ui.mentions_enabled() {
-        ui.mentions.sync(&ui.composer, true);
+        ui.input.mentions.sync(&ui.input.composer, true);
     }
-    let enabled = ui.pending.is_none() && ui.launch.readiness.attached() && !ui.recall.searching();
-    ui.slash.sync(&draft(ui), ui.composer.cursor(), enabled);
+    let enabled = ui.input.pending.is_none()
+        && ui.launch.readiness.attached()
+        && !ui.input.recall.searching();
+    ui.input.sync_slash(enabled);
     // Focused attachments, switcher and disclosures answered above; Vim
     // reads the suggestion lists as this draft now shows them.
     if let Some(consumed) = vim_key(key, ui) {
@@ -563,15 +535,14 @@ fn composer_overlay_key(
         }
         // Normal mode's Esc interrupts a running turn or closes suggestions,
         // but never opens the session picker on a habitual press.
-        let suggesting = ui.mentions.visible() || ui.slash.visible();
-        if key.code == KeyCode::Esc && !ui.running() && !suggesting {
+        if key.code == KeyCode::Esc && !ui.running() && !ui.input.suggesting() {
             return Some(Ok(false));
         }
     }
     if ui.mentions_enabled() {
-        match ui.mentions.key(key, &mut ui.composer) {
+        match ui.input.mentions.key(key, &mut ui.input.composer) {
             Ok(true) => {
-                ui.recall.edited();
+                ui.input.recall.edited();
                 return Some(Ok(false));
             }
             Err(error) => {
@@ -581,14 +552,14 @@ fn composer_overlay_key(
             Ok(false) => {}
         }
     }
-    if let Some(suffix) = ui.slash.key(key) {
+    if let Some(suffix) = ui.input.slash.key(key) {
         if !suffix.is_empty() {
-            ui.composer.insert_str(suffix);
-            ui.recall.edited();
+            ui.input.insert(&suffix);
         }
         return Some(Ok(false));
     }
-    if ui.recall.key(key, &ui.transcript, &mut ui.composer) {
+    let input = &mut ui.input;
+    if input.recall.key(key, &ui.transcript, &mut input.composer) {
         return Some(Ok(false));
     }
     if key.code == KeyCode::Char('?')
@@ -596,7 +567,7 @@ fn composer_overlay_key(
             .modifiers
             .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
         && draft(ui).is_empty()
-        && ui.images.len() == 0
+        && ui.input.images.len() == 0
     {
         return Some(crate::actions::run(
             crate::actions::Action::Help,
@@ -620,8 +591,8 @@ fn edit_or_navigate(
         KeyCode::Char('r')
             if key.modifiers == KeyModifiers::ALT && ui.launch.readiness.attached() =>
         {
-            if ui.pending.is_none() {
-                let text = match ui.outgoing_draft() {
+            if ui.input.pending.is_none() {
+                let text = match ui.input.outgoing_draft() {
                     Ok(text) => text,
                     Err(error) => {
                         ui.status = error.into();
@@ -630,7 +601,7 @@ fn edit_or_navigate(
                 };
                 match send(backend, Command::Retry(text.clone())) {
                     Ok(()) => {
-                        ui.pending = Some(text);
+                        ui.input.pending = Some(text);
                         ui.status = "Checking original submission; edit kept".into();
                     }
                     Err(error) => ui.status = error.to_string(),
@@ -649,7 +620,7 @@ fn edit_or_navigate(
         }
         KeyCode::End
             if key.modifiers.is_empty()
-                && (ui.history.browsing || ui.transcript.away_from_tail()) =>
+                && (ui.session.history.browsing || ui.transcript.away_from_tail()) =>
         {
             let movement = grapt_client::client::HistoryMove::Latest;
             ui.navigation.jump(movement);
@@ -657,7 +628,7 @@ fn edit_or_navigate(
         }
         KeyCode::PageUp | KeyCode::PageDown => {
             let rows = if key.code == KeyCode::PageUp { 20 } else { -20 };
-            match &mut ui.seat_view {
+            match &mut ui.workspace.edit().seat_view {
                 Some(view) => view.scroll(rows),
                 None => ui.navigation.scroll(rows),
             }
@@ -668,15 +639,15 @@ fn edit_or_navigate(
         // in the viewport (and no overlay is active), keeping keyboard-only tool
         // disclosure reachable in every state. When none are painted, `Shift+Tab`
         // cycles known safe presets without ever widening an unknown policy.
-        KeyCode::BackTab if ui.pending.is_none() && ui.launch.readiness.can_submit() => {
+        KeyCode::BackTab if ui.input.pending.is_none() && ui.launch.readiness.can_submit() => {
             cycle_permission_mode(ui, backend);
         }
         KeyCode::Esc if ui.running() => {
-            let server_queued = ui.queued.total + ui.queued.steering_total > 0;
-            let local_steered = ui.followups.steer_on_interrupt();
+            let server_queued = ui.session.queued.total + ui.session.queued.steering_total > 0;
+            let local_steered = ui.input.followups.steer_on_interrupt();
             if let Err(error) = send(
                 backend,
-                Command::InterruptAndResume(ui.live_execution.clone()),
+                Command::InterruptAndResume(ui.session.live_execution.clone()),
             ) {
                 ui.status = error.to_string();
             } else if server_queued || local_steered {
@@ -685,7 +656,7 @@ fn edit_or_navigate(
         }
         KeyCode::Esc => {
             ui.modal = Some(crate::ui::ActiveModal::Sessions(
-                crate::sessions::Picker::new(&ui.agents),
+                crate::sessions::Picker::new(&ui.session.agents),
             ))
         }
         KeyCode::Enter if !key.modifiers.contains(KeyModifiers::SHIFT) => {
@@ -696,11 +667,11 @@ fn edit_or_navigate(
                 .modifiers
                 .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
         {
-            if !crate::paste_fold::backspace_chip(&mut ui.composer) {
-                ui.composer.input(key);
+            if !crate::paste_fold::backspace_chip(&mut ui.input.composer) {
+                ui.input.composer.input(key);
             }
-            ui.pastes.prune(&draft(ui));
-            ui.recall.edited();
+            ui.input.pastes.prune(&draft(ui));
+            ui.input.recall.edited();
         }
         _ => {
             let added = match key.code {
@@ -709,10 +680,10 @@ fn edit_or_navigate(
                 _ => 0,
             };
             let current = draft(ui);
-            if ui.pastes.expanded_len(&current).saturating_add(added) <= MAX_DRAFT {
-                ui.composer.input(key);
-                ui.pastes.prune(&draft(ui));
-                ui.recall.edited();
+            if ui.input.pastes.expanded_len(&current).saturating_add(added) <= MAX_DRAFT {
+                ui.input.composer.input(key);
+                ui.input.pastes.prune(&draft(ui));
+                ui.input.recall.edited();
             }
         }
     }
@@ -720,7 +691,7 @@ fn edit_or_navigate(
 }
 
 fn cycle_permission_mode(ui: &mut Ui, backend: &Backend) {
-    let next = match crate::chrome::permission_mode_label(ui).as_deref() {
+    let next = match ui.permissions.mode_label().as_deref() {
         Some("inspect") => Some("author"),
         Some("author") => Some("maintainer"),
         Some("maintainer") => Some("inspect"),
@@ -739,7 +710,7 @@ fn cycle_permission_mode(ui: &mut Ui, backend: &Backend) {
 }
 
 fn send_or_run_draft(ui: &mut Ui, backend: &Backend) -> Result<bool, SendError> {
-    let text = match ui.outgoing_draft() {
+    let text = match ui.input.outgoing_draft() {
         Ok(text) => text,
         Err(error) => {
             ui.status = error.into();
@@ -761,11 +732,11 @@ fn send_or_run_draft(ui: &mut Ui, backend: &Backend) -> Result<bool, SendError> 
                 return Ok(false);
             }
         };
-        ui.composer.edit(|area| {
+        ui.input.composer.edit(|area| {
             area.clear();
         });
-        ui.vim.settle(&mut ui.composer);
-        ui.recall.edited();
+        ui.input.vim.settle(&mut ui.input.composer);
+        ui.input.recall.edited();
         return Ok(exit);
     }
     if let Some(path) = text
@@ -789,9 +760,9 @@ fn send_or_run_draft(ui: &mut Ui, backend: &Backend) -> Result<bool, SendError> 
         ui.status = "Usage: /attach <image path>".into();
         return Ok(false);
     }
-    if ui.seat_view.is_some() {
+    if ui.workspace.seat_view.is_some() {
         // A viewed seat takes the message; the local session is untouched.
-        if ui.images.len() > 0 {
+        if ui.input.images.len() > 0 {
             ui.status = "Images cannot be sent to a StateEngine seat; draft kept".into();
         } else {
             crate::subagents::seat_view::submit(ui, backend, &text);
@@ -804,13 +775,13 @@ fn send_or_run_draft(ui: &mut Ui, backend: &Backend) -> Result<bool, SendError> 
         } else {
             "Restoring saved choices; draft kept".into()
         };
-    } else if ui.images.len() == 0 {
+    } else if ui.input.images.len() == 0 {
         crate::ui_ops::sending::enter(ui, backend, text);
-    } else if ui.pending.is_some() || ui.sending.busy() {
+    } else if ui.input.pending.is_some() || ui.input.sending.busy() {
         // Images stay with their draft until earlier submissions settle.
         ui.status = "Wait for the current submission to send images; draft kept".into();
     } else {
-        let command = match ui.images.submission(text.clone()) {
+        let command = match ui.input.images.submission(text.clone()) {
             Ok(prompt) => Command::SubmitImages(prompt),
             Err(error) => {
                 ui.status = error.into();
@@ -819,13 +790,13 @@ fn send_or_run_draft(ui: &mut Ui, backend: &Backend) -> Result<bool, SendError> 
         };
         match crate::backend::send_tracked(backend, command) {
             Ok(id) => {
-                ui.images.sent(id);
+                ui.input.images.sent(id);
                 if crate::backend::commands::submits_prompt(&text) {
                     ui.navigation
                         .jumped(grapt_client::client::HistoryMove::Latest, id);
                 }
                 ui.status = "Submitting; draft kept until confirmed".into();
-                ui.pending = Some(text);
+                ui.input.pending = Some(text);
             }
             Err(error) => ui.status = error.to_string(),
         }

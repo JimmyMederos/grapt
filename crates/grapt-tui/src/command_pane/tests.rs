@@ -65,10 +65,10 @@ fn palette() -> ActiveModal {
 fn completion_consumes_only_its_original_draft_and_refused_init_expands_only_that_draft() {
     for edited in [false, true] {
         let mut ui = Ui::new(false);
-        ui.composer.insert_str("/init");
-        ui.pending = Some("/init".into());
+        ui.input.composer.insert_str("/init");
+        ui.input.pending = Some("/init".into());
         if edited {
-            ui.composer.insert_str(" new draft");
+            ui.input.composer.insert_str(" new draft");
         }
         let before = keys::draft(&ui);
         ui.command_update(completion(
@@ -77,7 +77,7 @@ fn completion_consumes_only_its_original_draft_and_refused_init_expands_only_tha
             Some("EXPANDED guidance".into()),
             None,
         ));
-        assert!(ui.pending.is_none());
+        assert!(ui.input.pending.is_none());
         assert_eq!(
             keys::draft(&ui),
             if edited {
@@ -88,7 +88,7 @@ fn completion_consumes_only_its_original_draft_and_refused_init_expands_only_tha
         );
     }
     let mut ui = Ui::new(false);
-    ui.composer.insert_str("/status edited");
+    ui.input.composer.insert_str("/status edited");
     ui.command_update(completion("/status", true, None, Some(View::Status)));
     assert_eq!(keys::draft(&ui), "/status edited");
     assert!(matches!(ui.modal, Some(crate::ui::ActiveModal::Usage(_))));
@@ -99,8 +99,8 @@ fn completion_consumes_only_its_original_draft_and_refused_init_expands_only_tha
 fn pane_scrolls_resizes_reaches_tail_and_keeps_editor_keys_and_paste_out() -> TestResult {
     let (backend, rx, _ready) = crate::test_support::backend();
     let mut ui = Ui::new(false);
-    ui.composer.insert_str("KEEP 中 draft");
-    let cursor = ui.composer.cursor();
+    ui.input.composer.insert_str("KEEP 中 draft");
+    let cursor = ui.input.composer.cursor();
     let rows = (0..100)
         .map(|i| format!("line {i} with 中 and a long readable explanation"))
         .chain(["TAIL result".into()])
@@ -131,7 +131,7 @@ fn pane_scrolls_resizes_reaches_tail_and_keeps_editor_keys_and_paste_out() -> Te
     }
     assert!(!keys::paste("HIDDEN paste", &mut ui));
     assert_eq!(keys::draft(&ui), "KEEP 中 draft");
-    assert_eq!(ui.composer.cursor(), cursor);
+    assert_eq!(ui.input.composer.cursor(), cursor);
     assert!(rx.try_recv().is_err());
     keys::handle_key(esc(), &mut ui, &backend)?;
     assert!(ui.modal.is_none());
@@ -154,8 +154,8 @@ fn result_memory_and_narrow_wrapping_are_bounded_and_say_when_truncated() -> Tes
 fn a_selected_session_outside_the_picker_drives_interrupt_and_clears_old_results() -> TestResult {
     let (backend, rx, _ready) = crate::test_support::backend();
     let mut ui = Ui::new(false);
-    ui.composer.insert_str("KEEP pending edit");
-    ui.pending = Some("/diff".into());
+    ui.input.composer.insert_str("KEEP pending edit");
+    ui.input.pending = Some("/diff".into());
     ui.session_update(
         Some(grapt_client::wire::session_id("ses_first_visible")?),
         false,
@@ -168,7 +168,7 @@ fn a_selected_session_outside_the_picker_drives_interrupt_and_clears_old_results
         true,
     );
     assert!(
-        ui.agents.is_empty(),
+        ui.session.agents.is_empty(),
         "the selected session is not in the bounded picker page"
     );
     assert!(ui.running());
@@ -183,7 +183,7 @@ fn a_selected_session_outside_the_picker_drives_interrupt_and_clears_old_results
     );
     assert!(ui.modal.is_none());
     assert_eq!(keys::draft(&ui), "KEEP pending edit");
-    assert_eq!(ui.pending.as_deref(), Some("/diff"));
+    assert_eq!(ui.input.pending.as_deref(), Some("/diff"));
     keys::handle_key(esc(), &mut ui, &backend)?;
     assert!(matches!(
         rx.try_recv()?,
@@ -202,7 +202,7 @@ fn a_selected_session_outside_the_picker_drives_interrupt_and_clears_old_results
 fn command_feedback_stays_visible_at_narrow_widths() -> TestResult {
     for width in [40, 80, 120] {
         let mut ui = Ui::new(false);
-        ui.composer.insert_str("/new extra");
+        ui.input.composer.insert_str("/new extra");
         ui.status = "Use /new to start a session with the selected agent, model and effort.".into();
         let mut terminal = Terminal::new(TestBackend::new(width, 24))?;
         terminal.draw(|frame| ui.draw(frame))?;
@@ -235,7 +235,10 @@ fn delayed_results_keep_a_filtered_palette() -> TestResult {
         Some(View::Text(vec!["DIFF rows".into()])),
     ));
     assert!(matches!(ui.modal, Some(ActiveModal::Palette(_))));
-    assert_eq!(ui.command_notice.as_deref(), Some("MCP resource 503"));
+    assert_eq!(
+        ui.notices.command_notice.as_deref(),
+        Some("MCP resource 503")
+    );
     let text = drawn(&mut ui, 100, 30)?;
     assert!(text.contains("> dif"), "the filter was clobbered: {text}");
     // A confirmed effect is never dropped behind the palette: its receipt
@@ -477,7 +480,11 @@ fn late_results_keep_the_sessions_picker_query() -> TestResult {
     ui.modal = Some(ActiveModal::Sessions(crate::sessions::Picker::new(&[])));
     if let Some(ActiveModal::Sessions(picker)) = &mut ui.modal {
         for ch in "rel".chars() {
-            picker.key(KeyCode::Char(ch), &ui.agents, &ui.session_pins);
+            picker.key(
+                KeyCode::Char(ch),
+                &ui.session.agents,
+                &ui.session.session_pins,
+            );
         }
     }
     let diff = Some(View::Text(vec!["DIFF rows".into()]));
@@ -488,7 +495,10 @@ fn late_results_keep_the_sessions_picker_query() -> TestResult {
         return Err("a late result replaced the Sessions picker".into());
     };
     assert_eq!(picker.query(), "rel");
-    assert_eq!(ui.command_notice.as_deref(), Some("MCP resource 503"));
+    assert_eq!(
+        ui.notices.command_notice.as_deref(),
+        Some("MCP resource 503")
+    );
     Ok(())
 }
 
@@ -499,16 +509,19 @@ fn a_session_switch_keeps_an_unread_warning_and_retires_a_receipt_notice() -> Te
     let warning = Some(View::Notice("MCP resource 503".into()));
     ui.command_update(completion("/mcp", false, None, warning));
     ui.session_update(Some(grapt_client::wire::session_id("ses_next")?), false);
-    assert_eq!(ui.command_notice.as_deref(), Some("MCP resource 503"));
+    assert_eq!(
+        ui.notices.command_notice.as_deref(),
+        Some("MCP resource 503")
+    );
     assert!(drawn(&mut ui, 100, 30)?.contains("MCP resource 503"));
     let receipt = View::NoticeText {
         notice: "Preset applied".into(),
         rows: vec!["PRESET author".into()],
     };
     ui.command_update(completion("/preset", true, None, Some(receipt)));
-    assert_eq!(ui.command_notice.as_deref(), Some("Preset applied"));
+    assert_eq!(ui.notices.command_notice.as_deref(), Some("Preset applied"));
     ui.session_update(Some(grapt_client::wire::session_id("ses_origin")?), false);
-    assert!(ui.command_notice.is_none());
+    assert!(ui.notices.command_notice.is_none());
     Ok(())
 }
 

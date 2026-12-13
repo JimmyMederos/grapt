@@ -167,9 +167,10 @@ fn hub(ui: &crate::ui::Ui) -> Option<&crate::crew::Pane> {
 fn sheet7_agent_strip_sits_above_prompt_and_alt_down_opens_the_agents_hub(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut ui = crate::ui::Ui::new(false);
-    ui.agents = agents(9, "running")?;
-    ui.agents[8].status = "completed".into(); // helper0 done
-    ui.switcher.observe(&ui.agents, tokio::time::Instant::now());
+    ui.session.edit().agents = agents(9, "running")?;
+    ui.session.edit().agents[8].status = "completed".into(); // helper0 done
+    ui.switcher
+        .observe(&ui.session.agents, tokio::time::Instant::now());
     let mut terminal = Terminal::new(TestBackend::new(100, 30))?;
     terminal.draw(|frame| ui.draw(frame))?;
     let screen = buffer_text(&terminal);
@@ -186,12 +187,12 @@ fn sheet7_agent_strip_sits_above_prompt_and_alt_down_opens_the_agents_hub(
 
     // Strip sits directly above the composer, not below it.
     let strip_y = ui.switcher.all_agents_hit.y;
-    assert!(strip_y > 0 && strip_y < ui.composer_area.y);
+    assert!(strip_y > 0 && strip_y < ui.layout.composer_area.y);
 
     // Clicking `alt+↓ all agents` opens the Agents hub on All.
     assert!(ui
         .switcher
-        .click(&ui.agents, ui.switcher.all_agents_hit.x, strip_y));
+        .click(&ui.session.agents, ui.switcher.all_agents_hit.x, strip_y));
     let action = ui
         .switcher
         .action
@@ -231,12 +232,13 @@ fn sheet7_agent_strip_sits_above_prompt_and_alt_down_opens_the_agents_hub(
 fn inside_helper_shows_header_breadcrumb_placeholder_and_escape_returns_to_lead(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut ui = crate::ui::Ui::new(false);
-    ui.directory = Some("/code/stateengine".into());
-    ui.agents = agents(2, "running")?;
-    for agent in &mut ui.agents {
+    ui.workspace.edit().directory = Some("/code/stateengine".into());
+    ui.session.edit().agents = agents(2, "running")?;
+    for agent in &mut ui.session.edit().agents {
         agent.current = agent.row.id == session_id("ses_c0")?;
     }
-    ui.switcher.observe(&ui.agents, tokio::time::Instant::now());
+    ui.switcher
+        .observe(&ui.session.agents, tokio::time::Instant::now());
     let mut terminal = Terminal::new(TestBackend::new(100, 24))?;
     terminal.draw(|frame| ui.draw(frame))?;
     let screen = buffer_text(&terminal);
@@ -246,7 +248,7 @@ fn inside_helper_shows_header_breadcrumb_placeholder_and_escape_returns_to_lead(
     assert!(screen.contains("stateengine · Prime › helper0"));
 
     // Clicking the pinned header returns to lead.
-    assert!(ui.switcher.click(&ui.agents, 2, ui.switcher.back.y));
+    assert!(ui.switcher.click(&ui.session.agents, 2, ui.switcher.back.y));
     assert!(matches!(
         ui.switcher.action.take(),
         Some(Action::View(id)) if id == session_id("ses_main")?
@@ -268,8 +270,8 @@ fn inside_helper_shows_header_breadcrumb_placeholder_and_escape_returns_to_lead(
 fn alt_arrows_switch_siblings_and_the_hub_stops_the_chosen_helper_after_confirming(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut ui = crate::ui::Ui::new(false);
-    ui.agents = agents(2, "running")?;
-    for agent in &mut ui.agents {
+    ui.session.edit().agents = agents(2, "running")?;
+    for agent in &mut ui.session.edit().agents {
         agent.current = agent.row.id == session_id("ses_c0")?;
     }
     let (backend, received, _) = crate::test_support::backend();
@@ -346,20 +348,21 @@ fn slate_marks_names_and_mentions_while_the_viewed_agent_stays_bold_text(
     for light in [false, true] {
         let mut ui = crate::ui::Ui::new(light);
         let p = ui.palette;
-        ui.directory = Some("/code/stateengine".into());
-        ui.agents = agents(2, "running")?;
-        for agent in &mut ui.agents {
+        ui.workspace.edit().directory = Some("/code/stateengine".into());
+        ui.session.edit().agents = agents(2, "running")?;
+        for agent in &mut ui.session.edit().agents {
             agent.current = agent.row.id == session_id("ses_c0")?;
         }
-        ui.switcher.observe(&ui.agents, tokio::time::Instant::now());
-        ui.composer.insert_str("read @src now");
+        ui.switcher
+            .observe(&ui.session.agents, tokio::time::Instant::now());
+        ui.input.composer.insert_str("read @src now");
         let mut terminal = Terminal::new(TestBackend::new(100, 24))?;
         terminal.draw(|frame| ui.draw(frame))?;
         let bold_text = Some((p.text, true));
         let slate = Some((p.slate(), false));
 
         // Footer: project and lead are slate; the viewed helper is bold text.
-        let footer = ui.composer_area.bottom()..24;
+        let footer = ui.layout.composer_area.bottom()..24;
         assert_eq!(
             cell_style(&terminal, "stateengine · ", footer.clone()),
             slate
@@ -381,7 +384,7 @@ fn slate_marks_names_and_mentions_while_the_viewed_agent_stays_bold_text(
             cell_style(
                 &terminal,
                 "@src",
-                ui.composer_area.y..ui.composer_area.bottom()
+                ui.layout.composer_area.y..ui.layout.composer_area.bottom()
             ),
             slate
         );
@@ -407,7 +410,7 @@ fn seat(
 
 fn seated(ui: &mut crate::ui::Ui) {
     use crate::backend::stateengine::{ProjectRow, SeatActivity, StateEngineSnapshot};
-    ui.stateengine = StateEngineSnapshot {
+    ui.workspace.edit().stateengine = StateEngineSnapshot {
         available: true,
         projects: Vec::new(),
         active_project: Some(ProjectRow {
@@ -439,7 +442,7 @@ fn stateengine_seats_join_the_strip_and_hub_and_stop_off_thread(
     use crate::backend::stateengine::StateEngineRequest;
     // Only the lead locally: seats alone bring up the strip.
     let mut ui = crate::ui::Ui::new(false);
-    ui.agents = agents(0, "running")?;
+    ui.session.edit().agents = agents(0, "running")?;
     seated(&mut ui);
     let mut terminal = Terminal::new(TestBackend::new(110, 30))?;
     terminal.draw(|frame| ui.draw(frame))?;
@@ -472,7 +475,7 @@ fn stateengine_seats_join_the_strip_and_hub_and_stop_off_thread(
     ] {
         assert!(listed.contains(text), "{text} missing from {listed}");
     }
-    let shown: Vec<_> = crate::subagents::seats::shown(&ui.stateengine)
+    let shown: Vec<_> = crate::subagents::seats::shown(&ui.workspace.stateengine)
         .into_iter()
         .map(|seat| seat.id)
         .collect();
@@ -514,7 +517,10 @@ fn stateengine_seats_join_the_strip_and_hub_and_stop_off_thread(
             if agent_id == "ag_old"
     ));
     assert_eq!(
-        ui.seat_view.as_ref().map(|view| view.agent_id.as_str()),
+        ui.workspace
+            .seat_view
+            .as_ref()
+            .map(|view| view.agent_id.as_str()),
         Some("ag_old")
     );
     assert!(hub(&ui).is_none());
@@ -526,7 +532,7 @@ fn a_refresh_never_moves_a_pending_stop_onto_another_seat() -> Result<(), Box<dy
 {
     use crate::backend::stateengine::{SeatActivity, StateEngineRequest};
     let mut ui = crate::ui::Ui::new(false);
-    ui.agents = agents(0, "running")?;
+    ui.session.edit().agents = agents(0, "running")?;
     seated(&mut ui);
     let three = || {
         ["a", "b", "c"]
@@ -540,7 +546,7 @@ fn a_refresh_never_moves_a_pending_stop_onto_another_seat() -> Result<(), Box<dy
             })
             .to_vec()
     };
-    ui.stateengine.seats = three();
+    ui.workspace.edit().stateengine.seats = three();
     let (backend, received, _) = crate::test_support::backend();
     let x = press(KeyCode::Char('x'));
     let y = press(KeyCode::Char('y'));
@@ -559,7 +565,7 @@ fn a_refresh_never_moves_a_pending_stop_onto_another_seat() -> Result<(), Box<dy
     // Choose B, arm it; a refresh drops A above it; the confirm stops B, not C.
     route(&mut ui, &backend, press(KeyCode::Down))?;
     route(&mut ui, &backend, x)?;
-    ui.stateengine.seats.remove(0);
+    ui.workspace.edit().stateengine.seats.remove(0);
     route(&mut ui, &backend, y)?;
     assert!(matches!(
         received.try_recv()?,
@@ -567,10 +573,10 @@ fn a_refresh_never_moves_a_pending_stop_onto_another_seat() -> Result<(), Box<dy
     ));
 
     // Without arming first, the same refresh keeps the choice on B.
-    ui.stateengine.seats = three();
+    ui.workspace.edit().stateengine.seats = three();
     route(&mut ui, &backend, press(KeyCode::Home))?;
     route(&mut ui, &backend, press(KeyCode::Down))?;
-    ui.stateengine.seats.remove(0);
+    ui.workspace.edit().stateengine.seats.remove(0);
     route(&mut ui, &backend, x)?;
     assert!(received.try_recv().is_err());
     assert!(prompt(&ui).contains("Stop seat-b"), "{}", prompt(&ui));
@@ -583,7 +589,11 @@ fn a_refresh_never_moves_a_pending_stop_onto_another_seat() -> Result<(), Box<dy
     // The armed seat leaving cancels its stop: the confirm sends nothing,
     // and the next press arms its neighbour by name, never B.
     route(&mut ui, &backend, x)?;
-    ui.stateengine.seats.retain(|seat| seat.id != "ag_b");
+    ui.workspace
+        .edit()
+        .stateengine
+        .seats
+        .retain(|seat| seat.id != "ag_b");
     route(&mut ui, &backend, y)?;
     assert!(received.try_recv().is_err());
     assert!(hub(&ui)
@@ -604,8 +614,8 @@ fn view_reviewer(
     use crate::backend::stateengine::{
         Role, SeatActivity, SeatEntry, SeatTranscript, StateEngineRequest, ToolOutcome,
     };
-    ui.directory = Some("/code/stateengine".into());
-    ui.agents = agents(0, "running")?;
+    ui.workspace.edit().directory = Some("/code/stateengine".into());
+    ui.session.edit().agents = agents(0, "running")?;
     seated(ui);
     route(ui, backend, KeyEvent::new(KeyCode::Down, KeyModifiers::ALT))?;
     route(ui, backend, press(KeyCode::Enter))?;
@@ -616,7 +626,7 @@ fn view_reviewer(
             if project_id == "prj_app" && agent_id == "ag_r"
     ));
     assert!(hub(ui).is_none());
-    ui.stateengine.seat_view = Some(SeatTranscript {
+    ui.workspace.edit().stateengine.seat_view = Some(SeatTranscript {
         project_id: "prj_app".into(),
         agent_id: "ag_r".into(),
         seat: Some(seat("ag_r", "reviewer", "claude", SeatActivity::Working)),
@@ -663,7 +673,7 @@ fn a_seat_opens_natively_with_banner_breadcrumb_and_placeholder(
         assert!(screen.contains(text), "{text} missing from {screen}");
     }
     let p = ui.palette;
-    let footer = ui.composer_area.bottom()..30;
+    let footer = ui.layout.composer_area.bottom()..30;
     assert_eq!(
         cell_style(&terminal, "Prime › ", footer.clone()),
         Some((p.slate(), false))
@@ -686,8 +696,12 @@ fn a_viewed_seat_takes_the_prompt_and_esc_returns_to_the_lead(
 
     // A draft with a folded paste goes to the seat, expanded; nothing local.
     let pasted = "line\n".repeat(40);
-    let chip = ui.pastes.try_fold(&pasted).ok_or("paste did not fold")?;
-    ui.composer.insert_str(format!("see {chip}"));
+    let chip = ui
+        .input
+        .pastes
+        .try_fold(&pasted)
+        .ok_or("paste did not fold")?;
+    ui.input.composer.insert_str(format!("see {chip}"));
     crate::keys::handle_key(enter, &mut ui, &backend)?;
     let commands: Vec<_> = received.try_iter().collect();
     let expected = format!("see {pasted}");
@@ -707,7 +721,7 @@ fn a_viewed_seat_takes_the_prompt_and_esc_returns_to_the_lead(
         received.try_recv()?,
         Command::StateEngine(StateEngineRequest::CloseSeatView)
     ));
-    assert!(ui.seat_view.is_none());
+    assert!(ui.workspace.seat_view.is_none());
     let mut terminal = Terminal::new(TestBackend::new(110, 30))?;
     terminal.draw(|frame| ui.draw(frame))?;
     let back = buffer_text(&terminal);
@@ -715,7 +729,7 @@ fn a_viewed_seat_takes_the_prompt_and_esc_returns_to_the_lead(
         !back.contains("Viewing reviewer") && !back.contains("Message reviewer"),
         "{back}"
     );
-    ui.composer.insert_str("hello");
+    ui.input.composer.insert_str("hello");
     crate::keys::handle_key(enter, &mut ui, &backend)?;
     assert!(
         !received
@@ -734,7 +748,7 @@ fn send_to_seat(
     received: &crate::Commands,
 ) -> Result<Option<u64>, Box<dyn std::error::Error>> {
     use crate::backend::stateengine::StateEngineRequest;
-    ui.composer.insert_str(text);
+    ui.input.composer.insert_str(text);
     crate::keys::handle_key(
         KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
         ui,
@@ -749,7 +763,7 @@ fn send_to_seat(
 /// Deliver a bridge snapshot carrying `outcomes`, as a backend update does.
 fn settled(ui: &mut crate::ui::Ui, outcomes: Vec<(u64, Result<(), String>)>, newest: &str) {
     use crate::backend::stateengine::{Role, SeatEntry, SendOutcome};
-    let mut snapshot = ui.stateengine.clone();
+    let mut snapshot = ui.workspace.stateengine.clone();
     snapshot.sent = outcomes
         .into_iter()
         .map(|(send_id, result)| SendOutcome {
@@ -779,7 +793,10 @@ fn a_refused_seat_message_is_reported_and_restored_after_leaving_the_seat(
 
     // Sent: the transcript says so until newer history arrives.
     settled(&mut ui, vec![(first, Ok(()))], "Rebasing");
-    assert_eq!(ui.command_notice.as_deref(), Some("Sent to reviewer"));
+    assert_eq!(
+        ui.notices.command_notice.as_deref(),
+        Some("Sent to reviewer")
+    );
     let mut terminal = Terminal::new(TestBackend::new(110, 30))?;
     terminal.draw(|frame| ui.draw(frame))?;
     assert!(buffer_text(&terminal).contains("Sent to reviewer"));
@@ -792,26 +809,26 @@ fn a_refused_seat_message_is_reported_and_restored_after_leaving_the_seat(
 
     // Refused after Esc: still reported, and the words come back.
     crate::keys::handle_key(crate::test_support::esc(), &mut ui, &backend)?;
-    assert!(ui.seat_view.is_none());
+    assert!(ui.workspace.seat_view.is_none());
     settled(
         &mut ui,
         vec![(first, Ok(())), (second, Err("host gone".into()))],
         "",
     );
     assert_eq!(
-        ui.command_notice.as_deref(),
+        ui.notices.command_notice.as_deref(),
         Some("Message to reviewer not sent: host gone (draft restored)")
     );
     assert_eq!(crate::ui::draft(&ui), "and retest");
     // The same outcome in a later snapshot is not applied twice.
-    ui.composer.edit(|area| {
+    ui.input.composer.edit(|area| {
         area.select_all();
         area.cut();
     });
-    ui.command_notice = None;
+    ui.notices.update(crate::ui::Notices::dismiss);
     settled(&mut ui, vec![(second, Err("host gone".into()))], "");
     assert!(crate::ui::draft(&ui).is_empty());
-    assert!(ui.command_notice.is_none());
+    assert!(ui.notices.command_notice.is_none());
     Ok(())
 }
 
@@ -840,11 +857,11 @@ fn a_refusal_never_overwrites_a_new_draft_and_a_full_outbox_keeps_the_draft(
     settled(&mut ui, vec![(ids[0], Err("timed out".into()))], "");
     assert_eq!(crate::ui::draft(&ui), "one more");
     assert_eq!(
-        ui.command_notice.as_deref(),
+        ui.notices.command_notice.as_deref(),
         Some("Message to reviewer not sent: timed out (the prompt holds new text, so it was not restored)")
     );
     // A settled message frees its place.
-    ui.composer.edit(|area| {
+    ui.input.composer.edit(|area| {
         area.select_all();
         area.cut();
     });
@@ -869,8 +886,8 @@ fn slash_commands_wait_for_the_lead_and_a_session_switch_closes_the_seat(
             ui.status
         );
         assert!(received.try_recv().is_err(), "nothing ran for {text}");
-        assert!(ui.seat_view.is_some());
-        ui.composer.edit(|area| {
+        assert!(ui.workspace.seat_view.is_some());
+        ui.input.composer.edit(|area| {
             area.select_all();
             area.cut();
         });
@@ -879,7 +896,7 @@ fn slash_commands_wait_for_the_lead_and_a_session_switch_closes_the_seat(
     // The local session changing under the view closes it.
     ui.session_update(Some(grapt_client::wire::session_id("ses_other")?), false);
     crate::subagents::seat_view::follow_session(&mut ui, &backend);
-    assert!(ui.seat_view.is_none());
+    assert!(ui.workspace.seat_view.is_none());
     assert!(ui.switcher.viewing_seat.is_none());
     assert!(matches!(
         received.try_recv()?,
@@ -892,15 +909,22 @@ fn slash_commands_wait_for_the_lead_and_a_session_switch_closes_the_seat(
 fn a_short_window_collapses_the_strip_first_and_keeps_the_prompt_and_agent(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut ui = crate::ui::Ui::new(false);
-    ui.agents = agents(2, "running")?;
-    ui.switcher.observe(&ui.agents, tokio::time::Instant::now());
-    ui.directory = Some("/code/app".into());
-    if let Some(lead) = ui.agents.iter_mut().find(|agent| agent.current) {
+    ui.session.edit().agents = agents(2, "running")?;
+    ui.switcher
+        .observe(&ui.session.agents, tokio::time::Instant::now());
+    ui.workspace.edit().directory = Some("/code/app".into());
+    if let Some(lead) = ui
+        .session
+        .edit()
+        .agents
+        .iter_mut()
+        .find(|agent| agent.current)
+    {
         lead.display_name = Some("Prime".into());
     }
     // A long draft grows the prompt in a tall window and scrolls in a short one.
     let draft: Vec<String> = (1..=10).map(|n| format!("draft line {n}")).collect();
-    ui.composer.insert_str(draft.join("\n"));
+    ui.input.composer.insert_str(draft.join("\n"));
     let draw = |ui: &mut crate::ui::Ui, height: u16| {
         let mut terminal = Terminal::new(TestBackend::new(100, height))?;
         terminal.draw(|frame| ui.draw(frame))?;
@@ -908,7 +932,7 @@ fn a_short_window_collapses_the_strip_first_and_keeps_the_prompt_and_agent(
     };
     let tall = draw(&mut ui, 30)?;
     assert!(tall.contains("alt+↓ all agents"), "{tall}");
-    let tall_prompt = ui.composer_area.height;
+    let tall_prompt = ui.layout.composer_area.height;
 
     for height in [crate::composer::SHORT_HEIGHT - 1, 12, 10] {
         let short = draw(&mut ui, height)?;
@@ -916,8 +940,11 @@ fn a_short_window_collapses_the_strip_first_and_keeps_the_prompt_and_agent(
             !short.contains("alt+↓ all agents"),
             "the strip collapses first: {short}"
         );
-        assert!(ui.composer_area.height < tall_prompt);
-        assert!(ui.composer_area.height >= 3, "the prompt stays: {short}");
+        assert!(ui.layout.composer_area.height < tall_prompt);
+        assert!(
+            ui.layout.composer_area.height >= 3,
+            "the prompt stays: {short}"
+        );
         // The line being typed and the agent being addressed stay visible.
         assert!(short.contains("draft line 10"), "{short}");
         assert!(short.contains("Prime"), "{short}");

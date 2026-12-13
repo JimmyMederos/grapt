@@ -9,7 +9,6 @@ use ratatui::{
     Frame,
 };
 mod bypass;
-pub(crate) use bypass::{active_agent_name, permission_mode_label};
 pub use bypass::{draw_bypass, draw_footer, footer_height};
 
 pub fn inner(area: Rect) -> Rect {
@@ -83,13 +82,13 @@ fn context_meter(context: &crate::backend::Context) -> Option<String> {
 }
 
 fn session_context(ui: &Ui, width: usize) -> String {
-    let current = ui.agents.iter().find(|agent| agent.current);
-    let directory = ui.directory.as_deref().unwrap_or_default();
+    let current = ui.session.agents.iter().find(|agent| agent.current);
+    let directory = ui.workspace.directory.as_deref().unwrap_or_default();
     let folder = directory
         .rsplit(['/', '\\'])
         .find(|part| !part.is_empty())
         .unwrap_or(directory);
-    let seat = title(&ui.title);
+    let seat = title(&ui.session.title);
     let agent = seat
         .strip_suffix(" · seat")
         .or_else(|| current.and_then(|agent| agent.display_name.as_deref()));
@@ -101,47 +100,53 @@ fn session_context(ui: &Ui, width: usize) -> String {
         .join(" · ");
     let context = literal(&context).replace('\n', " ");
     if context.is_empty() {
-        return crate::models::chip(ui.model.as_ref(), width);
+        return crate::models::chip(ui.session.model.as_ref(), width);
     }
     // Keep model and effort legible before spending the remaining cells on labels.
-    let model = crate::models::chip(ui.model.as_ref(), width.saturating_sub(4));
+    let model = crate::models::chip(ui.session.model.as_ref(), width.saturating_sub(4));
     let labels = width.saturating_sub(cells::cells(&model) + 3);
     if labels == 0 || model.is_empty() {
-        return crate::models::chip(ui.model.as_ref(), width);
+        return crate::models::chip(ui.session.model.as_ref(), width);
     }
     format!("{} · {model}", fit(&context, labels))
 }
 
 pub fn footer(ui: &Ui, width: usize) -> [String; 2] {
     let context = session_context(ui, width);
-    let current = ui.agents.iter().find(|agent| agent.current);
+    let current = ui.session.agents.iter().find(|agent| agent.current);
     // The gap notice is transient and explains what the screen is showing, so
     // it leads every row rather than being dropped when another label fills
     // the width. `fit` truncates it instead of hiding it outright.
     // The heartbeat leads with the gap notice only when it reports trouble:
     // a live connection and a waiting backend are the absence of a notice.
-    let beat =
-        (!ui.heartbeat.is_empty() && ui.heartbeat != "connected").then_some(ui.heartbeat.as_str());
+    let beat = (!ui.session.heartbeat.is_empty() && ui.session.heartbeat != "connected")
+        .then_some(ui.session.heartbeat.as_str());
     let joined = beat
-        .zip(ui.gap_notice.label())
+        .zip(ui.session.gap_notice.label())
         .map(|(beat, gap)| format!("{beat} · {gap}"));
-    let gap = joined.as_deref().or(beat).or_else(|| ui.gap_notice.label());
+    let gap = joined
+        .as_deref()
+        .or(beat)
+        .or_else(|| ui.session.gap_notice.label());
     if let Some(hint) = ui.quit.hint().or_else(|| ui.clipboard.hint()) {
         return [leading(gap, hint, width), context];
     }
-    if let Some(error) = &ui.repository_status {
+    if let Some(error) = &ui.workspace.repository_status {
         return [fit(&literal(error).replace('\n', " "), width), context];
     }
     if let Some(hint) = ui.chords.hint() {
         return [leading(gap, hint, width), context];
     }
-    let mail = ui.mail_recovery.label(ui.mail_attention);
+    let mail = ui
+        .workspace
+        .mail_recovery
+        .label(ui.workspace.mail_attention);
     // Degraded continuity shows beside mail, as a state rather than per turn.
-    let mail = match (continuity_label(ui.continuity_attention), mail) {
+    let mail = match (continuity_label(ui.workspace.continuity_attention), mail) {
         (Some(continuity), Some(mail)) => Some(format!("{continuity} · {mail}")),
         (continuity, mail) => mail.or_else(|| continuity.map(str::to_owned)),
     };
-    if let Some(recall) = ui.recall.status() {
+    if let Some(recall) = ui.input.recall.status() {
         let line = mail
             .as_ref()
             .map_or_else(|| recall.clone(), |mail| format!("{mail} · {recall}"));
@@ -155,11 +160,12 @@ pub fn footer(ui: &Ui, width: usize) -> [String; 2] {
         append(&mut state, &mail, width);
     }
     let queued = ui
+        .session
         .queued
         .total
-        .saturating_add(ui.queued.steering_total)
-        .saturating_add(ui.followups.pending_count())
-        .saturating_add(ui.sending.waiting_count());
+        .saturating_add(ui.session.queued.steering_total)
+        .saturating_add(ui.input.followups.pending_count())
+        .saturating_add(ui.input.sending.waiting_count());
     if queued > 0 {
         append(&mut state, &format!("{queued} queued"), width);
     }
