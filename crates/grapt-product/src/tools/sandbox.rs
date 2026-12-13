@@ -62,10 +62,7 @@ pub(crate) fn windows_enabled(root: &Path, service: &Path) -> Result<bool, Enabl
     if !cfg!(windows) {
         return Ok(false);
     }
-    let environment = crate::catalog_config::CatalogEnvironment::read(service)
-        .map_err(EnablementError::Catalog)?;
-    let sources = CatalogSources::read(root, environment).map_err(EnablementError::Catalog)?;
-    Ok(Plan::read(root, &sources)?.is_some())
+    Ok(Plan::configured(root, service)?.is_some())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -208,6 +205,15 @@ impl Plan {
         sources: &CatalogSources,
     ) -> Result<Option<Self>, SandboxConfigError> {
         config::read(root, sources)
+    }
+
+    /// The plan the user's and the workspace's configuration select for
+    /// processes started in `root`; `None` when isolation is off.
+    pub(super) fn configured(root: &Path, service: &Path) -> Result<Option<Self>, EnablementError> {
+        let environment = crate::catalog_config::CatalogEnvironment::read(service)
+            .map_err(EnablementError::Catalog)?;
+        let sources = CatalogSources::read(root, environment).map_err(EnablementError::Catalog)?;
+        Ok(Self::read(root, &sources)?)
     }
 
     pub(super) fn filesystem(&self) -> grapt_types::FilesystemAuthority {

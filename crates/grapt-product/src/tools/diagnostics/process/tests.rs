@@ -52,6 +52,7 @@ async fn call(
         operation,
         Instant::now() + Duration::from_secs(8),
         &cancellation,
+        Start::Authorized,
     )
     .await
 }
@@ -61,7 +62,7 @@ async fn warm_stdio_latency_idle_reap_and_drop() -> Result<(), Box<dyn Error>> {
     let temp = tempfile::tempdir()?;
     let root = &temp.path().canonicalize()?;
     let entry = fixture(root)?;
-    let launch = Launch::resolve(root, root, &[], &entry)?;
+    let launch = Launch::resolve(root, root, &[], &entry)?.uncontained();
     let pool = Pool {
         idle: Duration::from_millis(400),
         ..Pool::default()
@@ -103,7 +104,7 @@ async fn warm_stdio_latency_idle_reap_and_drop() -> Result<(), Box<dyn Error>> {
         1
     );
 
-    let mut idle_worker = pool.worker(launch.clone())?;
+    let mut idle_worker = pool.worker(launch.clone(), Start::Authorized)?;
     let _settled = tokio::time::timeout(Duration::from_secs(6), idle_worker.outcome()).await?;
     assert_eq!(
         std::fs::read_to_string(root.join("exits"))?.lines().count(),
@@ -112,7 +113,7 @@ async fn warm_stdio_latency_idle_reap_and_drop() -> Result<(), Box<dyn Error>> {
     assert_absent(root, 0)?;
     let after = call(&pool, &launch, diagnostic(root, &entry, b"ignore-exit")?).await?;
     assert_eq!(after[0]["items"][0]["message"], "ignore-exit");
-    let mut completion = pool.worker(launch)?.finished;
+    let mut completion = pool.worker(launch, Start::Authorized)?.finished;
     drop(pool);
     if completion.borrow().is_none() {
         tokio::time::timeout(Duration::from_secs(6), completion.changed()).await??;
@@ -184,7 +185,7 @@ async fn rust_analyzer_document_symbols_when_installed() -> Result<(), Box<dyn E
         initialization: json!({"checkOnSave":false,"cargo":{"buildScripts":{"enable":false}},"procMacro":{"enable":false}}),
         ..Default::default()
     };
-    let launch = Launch::resolve(root, root, &[], &entry)?;
+    let launch = Launch::resolve(root, root, &[], &entry)?.uncontained();
     let pool = Pool::default();
     let symbols = call(
         &pool,
@@ -221,7 +222,7 @@ async fn drains_idle_progress_and_delivers_complete_reply_before_eof() -> Result
     let temp = tempfile::tempdir()?;
     let root = temp.path().canonicalize()?;
     let entry = fixture(&root)?;
-    let launch = Launch::resolve(&root, &root, &[], &entry)?;
+    let launch = Launch::resolve(&root, &root, &[], &entry)?.uncontained();
     let pool = Pool::default();
     let first = call(&pool, &launch, hover(&root, &entry, b"idle-flood")?).await?;
     assert_eq!(first["contents"]["value"], "idle-flood");
@@ -244,7 +245,7 @@ async fn diagnostics_prefer_matching_versions_and_keep_unversioned_repeats(
     let temp = tempfile::tempdir()?;
     let root = temp.path().canonicalize()?;
     let entry = fixture(&root)?;
-    let launch = Launch::resolve(&root, &root, &[], &entry)?;
+    let launch = Launch::resolve(&root, &root, &[], &entry)?.uncontained();
     let pool = Pool::default();
     for text in [
         "unversioned first",
@@ -295,9 +296,9 @@ async fn shutdown_cancels_active_and_queued_jobs() -> Result<(), Box<dyn Error>>
     let temp = tempfile::tempdir()?;
     let root = temp.path().canonicalize()?;
     let entry = fixture(&root)?;
-    let launch = Launch::resolve(&root, &root, &[], &entry)?;
+    let launch = Launch::resolve(&root, &root, &[], &entry)?.uncontained();
     let pool = Pool::default();
-    let worker = pool.worker(launch)?;
+    let worker = pool.worker(launch, Start::Authorized)?;
     let submit = |text| -> Result<_, Box<dyn Error>> {
         let (reply, response) = oneshot::channel();
         worker
@@ -336,9 +337,9 @@ async fn shutdown_reaps_an_initializing_server_at_the_stop_deadline() -> Result<
     entry
         .environment
         .insert("LSP_STALL_INITIALIZE".into(), "1".into());
-    let launch = Launch::resolve(&root, &root, &[], &entry)?;
+    let launch = Launch::resolve(&root, &root, &[], &entry)?.uncontained();
     let pool = Pool::default();
-    let mut worker = pool.worker(launch)?;
+    let mut worker = pool.worker(launch, Start::Authorized)?;
     let (reply, _response) = oneshot::channel();
     worker
         .jobs
@@ -355,4 +356,69 @@ async fn shutdown_reaps_an_initializing_server_at_the_stop_deadline() -> Result<
         ProcessError::Daemon(error) if matches!(&*error, ProcessError::Helper(HelperError::Exchange(SessionError::ShutdownDeadline)))
     ));
     assert_absent(&root, 0)
+}
+
+/// Nobody is asked after an edit: an unapproved request never starts a
+/// server, and reaches one only once an authorized call has started it.
+#[tokio::test]
+async fn unauthorized_requests_reuse_but_never_start_a_server() -> Result<(), Box<dyn Error>> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let entry = fixture(&root)?;
+    let launch = Launch::resolve(&root, &root, &[], &entry)?.uncontained();
+    let pool = Pool::default();
+    let (_source, cancellation) = ToolCancellation::channel();
+    let unapproved = |text: &'static [u8]| -> Result<_, Box<dyn Error>> {
+        Ok(pool.request(
+            launch.clone(),
+            diagnostic(&root, &entry, text)?,
+            Instant::now() + Duration::from_secs(8),
+            &cancellation,
+            Start::RunningOnly,
+        ))
+    };
+    let refused = unapproved(b"unapproved")?.await;
+    assert!(
+        matches!(refused, Err(ProcessError::LaunchNotAuthorized)),
+        "{refused:?}"
+    );
+    assert!(!root.join("starts").try_exists()?, "a server started");
+    call(&pool, &launch, diagnostic(&root, &entry, b"approved")?).await?;
+    let reused = unapproved(b"reused")?.await?;
+    assert_eq!(reused[0]["items"][0]["message"], "reused");
+    pool.shutdown().await?;
+    assert_eq!(
+        std::fs::read_to_string(root.join("starts"))?
+            .lines()
+            .count(),
+        1
+    );
+    Ok(())
+}
+
+/// Isolation is on unless the user turns it off, so a server's approval
+/// names its sandboxed authority; where no backend exists, it refuses.
+#[test]
+fn default_configuration_contains_the_server() -> Result<(), Box<dyn Error>> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let entry = fixture(&root)?;
+    let resolved = Launch::resolve(&root, &root, &[], &entry);
+    #[cfg(any(target_os = "linux", windows))]
+    {
+        let launch = resolved?;
+        assert!(launch.sandbox.is_some());
+        let uncontained = launch.clone().uncontained();
+        assert_ne!(
+            launch.capability(Vec::new()),
+            uncontained.capability(Vec::new())
+        );
+        assert!(launch != uncontained);
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    assert!(matches!(
+        resolved,
+        Err(ProcessError::Containment(ContainmentError::Unsupported))
+    ));
+    Ok(())
 }

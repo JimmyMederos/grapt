@@ -1,4 +1,6 @@
-//! Admission for Plan mode's native exploration tools.
+//! Admission for Plan mode's native exploration tools. Planning reads the
+//! workspace, so no tool here may send data off the machine: `web_fetch`
+//! would carry whatever the agent read to any URL it names.
 
 use super::*;
 use grapt_permission::session_mode::GitInspection;
@@ -15,7 +17,6 @@ pub(super) fn allows_tool(tool: &str) -> bool {
             | PLAN_TOOL
             | SHELL_TOOL
             | image::TOOL
-            | web::FETCH_TOOL
             | ask::TOOL
     ) || tool == read_history::TOOL
         || tool == agents::LIST_AGENTS_TOOL
@@ -52,5 +53,16 @@ pub(super) async fn run_git(
             })
         }
         _ = cancellation.changed() => Err("Git inspection interrupted".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn planning_offers_reads_but_no_network_egress() {
+        assert!(allows_tool(READ_TOOL) && allows_tool(GREP_TOOL));
+        assert!(!allows_tool(web::FETCH_TOOL));
     }
 }

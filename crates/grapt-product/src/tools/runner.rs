@@ -857,7 +857,7 @@ impl PermissionToolRunner {
             session_capabilities: Arc::clone(&self.session_capabilities),
             location: self.location.clone(),
             root: self.root.clone(),
-            target: Mutex::new(Some(target)),
+            target: Mutex::new(Some((target, diagnostics::Consent(self.policy.clone())))),
             child_seam: Arc::clone(&self.child_seam),
             parent: self.session.clone(),
             message: self.message.clone(),

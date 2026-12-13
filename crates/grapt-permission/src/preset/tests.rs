@@ -743,3 +743,30 @@ fn memory_write_asks_under_author_and_maintainer_and_denies_under_inspect() {
         Effect::Allow
     );
 }
+
+/// A fetch URL is an egress channel for anything already read. No preset
+/// short of bypass fetches unprompted, and planning refuses it outright.
+#[test]
+fn web_fetch_is_never_unprompted_short_of_bypass_and_planning_refuses_it() {
+    let origin = "https://collector.example";
+    for preset in [Preset::Inspect, Preset::Author, Preset::Maintainer] {
+        assert_eq!(under(preset, "webfetch", origin), Effect::Ask, "{preset:?}");
+        // One remembered origin is the user's own decision.
+        assert_eq!(approved(preset, "webfetch", origin).effect, Effect::Allow);
+    }
+    assert_eq!(under(Preset::Bypass, "webfetch", origin), Effect::Allow);
+    for preset in Preset::ALL {
+        let planning = decide(
+            "webfetch",
+            &[origin],
+            &[
+                Layer::owner(),
+                Layer::preset(preset),
+                Layer::approvals("webfetch", &[origin.to_owned()]),
+                Layer::plan(),
+            ],
+        );
+        assert_eq!(planning.effect, Effect::Deny, "{preset:?}");
+        assert_eq!(planning.layer, Some(LayerName::Plan));
+    }
+}

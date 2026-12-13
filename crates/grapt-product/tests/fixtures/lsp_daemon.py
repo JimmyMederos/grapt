@@ -56,6 +56,16 @@ while True:
             for index in range(1024):
                 send(dict(method=methods[index % len(methods)], params=dict(type=3, message='x' * 512)))
         summary = text.split('\n', 1)[0] if text.startswith(('burst', 'large')) else text
+        if text == 'probe':
+            # Report what the server could reach: a secret's text, or why not.
+            outcomes = []
+            for name, mode in (('LSP_PROBE_READ', 'r'), ('LSP_PROBE_WRITE', 'w')):
+                try:
+                    with open(os.environ[name], mode) as probe:
+                        outcomes.append(probe.read() if mode == 'r' else 'wrote %d' % probe.write('escaped'))
+                except OSError as error:
+                    outcomes.append(type(error).__name__)
+            summary = ' '.join(outcomes)
         item = dict(severity=1, message=summary, range=dict(
             start=dict(line=0, character=0), end=dict(line=0, character=1)))
         if text.startswith('invalid'):

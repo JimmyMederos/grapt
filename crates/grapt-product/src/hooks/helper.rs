@@ -85,10 +85,14 @@ where
     Fut: Future<Output = Result<T, E>>,
     E: std::error::Error + 'static,
 {
-    run_with_exit_bound(command, control, None, exchange).await
+    run_with_exit_bound(command, control, None, |_, stdin, stdout, stderr| {
+        exchange(stdin, stdout, stderr)
+    })
+    .await
 }
 
-/// Limit the leader's exit separately from a long-running exchange.
+/// Limit the leader's exit separately from a long-running exchange. The
+/// exchange learns the leader's process identity, when the platform has one.
 pub(crate) async fn run_with_exit_bound<T, E, F, Fut>(
     command: Command,
     control: Control<'_>,
@@ -96,7 +100,7 @@ pub(crate) async fn run_with_exit_bound<T, E, F, Fut>(
     exchange: F,
 ) -> Result<(ExitStatus, T), HelperError<E>>
 where
-    F: FnOnce(ChildStdin, ChildStdout, ChildStderr) -> Fut,
+    F: FnOnce(Option<u32>, ChildStdin, ChildStdout, ChildStderr) -> Fut,
     Fut: Future<Output = Result<T, E>>,
     E: std::error::Error + 'static,
 {
@@ -136,7 +140,7 @@ where
                 group.kill_all().map_err(HelperError::TerminateDescendants)
             };
             let exchange = async {
-                exchange(stdin, stdout, stderr)
+                exchange(leader, stdin, stdout, stderr)
                     .await
                     .map_err(HelperError::Exchange)
             };

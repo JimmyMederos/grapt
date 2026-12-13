@@ -3421,7 +3421,7 @@
   },
   {
    "file": "crates/grapt-product/src/tools/shell_environment.rs",
-   "line": 317,
+   "line": 326,
    "function": "prepare_shell_with_environment",
    "guard": null,
    "kind": "unresolved",

@@ -1,12 +1,12 @@
 //! One governed workspace tool for the language server's read-side operations.
-use super::{config, document_from_bytes, process, protocol, Settings};
+use super::{config, document_from_bytes, process, protocol, scope, Settings};
 use crate::tools::*;
 use crate::tools_local::filesystem::WorkspaceRead;
 use serde_json::Value;
 
 pub(in crate::tools) const TOOL: &str = "lsp";
 pub(in crate::tools) const DESCRIPTION: &str =
-    "Query an enabled workspace language server for definition, references, hover, or document symbols. Use zero-based line and UTF-16 character for the first three. Results are bounded and exclude locations outside the workspace.";
+    "Query an enabled workspace language server for definition, references, hover, or document symbols. Use zero-based line and UTF-16 character for the first three. Results are bounded; locations and file links outside the workspace are withheld.";
 
 const DOCUMENT_BYTES: u64 = 512 * 1024;
 const COORDINATE_MAX: u64 = i32::MAX as u64;
@@ -99,18 +99,7 @@ pub(in crate::tools) fn prepare(
     let settings = Settings::load(root, service)?;
     let (_, entry) = server(&settings, &path)?;
     let launch = process::Launch::resolve(root, service, credentials, entry)?;
-    let root_resource = path_text(root);
-    let capability = CapabilityId::derive(&ResolvedCapability::new(
-        EffectClass::ProcessSpawn,
-        Some(launch.program_identity()),
-        FilesystemAuthority::new(
-            vec![PathIdentity::canonical(root_resource)],
-            Vec::new(),
-            protected_paths(root),
-        ),
-        EgressAuthority::default(),
-        RealizedEnforcement::HarnessOnly,
-    ));
+    let capability = launch.capability(protected_paths(root));
     let resource = path_text(&path);
     Ok(PreparedEffect {
         target: EffectTarget::Lsp(Query {
@@ -170,12 +159,20 @@ pub(in crate::tools) async fn run(
     .await
     .map_err(NavigationError::FilesystemTask)??;
     let mut result = pool
-        .request(launch, operation, deadline, cancellation)
+        .request(
+            launch,
+            operation,
+            deadline,
+            cancellation,
+            process::Start::Authorized,
+        )
         .await?;
     let root = root.to_path_buf();
     tokio::task::spawn_blocking(move || {
         let mut omitted = 0;
-        if method != Action::Hover {
+        if method == Action::Hover {
+            omitted = scope::hover(&root, &mut result);
+        } else {
             match &mut result {
                 Value::Array(items) => items.retain(|item| {
                     let allowed = workspace_location(&root, item, method);
@@ -210,15 +207,7 @@ fn workspace_location(root: &Path, item: &Value, method: Action) -> bool {
             && item.get("range").is_some()
             && item.get("location").is_none();
     };
-    let Some(path) = uri
-        .as_str()
-        .and_then(|uri| url::Url::parse(uri).ok())
-        .and_then(|uri| uri.to_file_path().ok())
-    else {
-        return false;
-    };
-    path.to_str()
-        .is_some_and(|path| paths::resolve_existing_typed(root, path, false).is_ok())
+    uri.as_str().is_some_and(|uri| scope::contains(root, uri))
 }
 
 fn position_in_document(text: &str, line: u64, character: u64) -> bool {

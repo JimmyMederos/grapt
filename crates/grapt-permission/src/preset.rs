@@ -197,7 +197,9 @@ macro_rules! inspection {
             rule("request_user_input", "user questions", Effect::Allow),
             rule("shell.poll", "session terminal output", Effect::Allow),
             rule("websearch", "*", Effect::Allow),
-            rule("webfetch", "*", Effect::Allow),
+            // A fetched URL can carry anything the agent has read, so every
+            // origin is the user's decision, even when reads need none.
+            rule("webfetch", "*", Effect::Ask),
             rule("memory.read", "*", Effect::Allow),
         ]
     };

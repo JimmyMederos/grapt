@@ -17,6 +17,10 @@ Creating, editing, moving or deleting a permission authority source asks under
 one denied path refuses the whole patch before any effects. `inspect` denies
 mutations. Remembered approvals never lift a deny or the authority-source ask.
 
+`web_fetch` asks under every preset except `bypass`, including `inspect`: a URL
+can carry anything the agent has read. Approving an origin with "always"
+remembers that origin only. Plan mode refuses `web_fetch` outright.
+
 ## Repository profiles
 
 An existing repository `.grapt` directory is a candidate, not a trusted user
