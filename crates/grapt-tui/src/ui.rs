@@ -661,7 +661,10 @@ impl Ui {
     pub(crate) fn hero_fit(
         &mut self,
         viewport: ratatui::layout::Rect,
-    ) -> (Vec<ratatui::text::Line<'static>>, crate::hero::Fit) {
+    ) -> (
+        Vec<ratatui::text::Line<'static>>,
+        crate::navigation::hero::Fit,
+    ) {
         let lines = crate::hero::lines(self, viewport, self.palette);
         // From the tail the hero shows only once the transcript, scrolled
         // by `scroll`, no longer fills the viewport: count that far.
@@ -673,7 +676,7 @@ impl Ui {
         let cap = usize::from(viewport.height)
             .saturating_add(lines.len())
             .saturating_add(scroll);
-        let fit = crate::hero::Fit {
+        let fit = crate::navigation::hero::Fit {
             hero: lines.len(),
             content: self.transcript.content_rows_bounded(viewport.width, cap),
             viewport: usize::from(viewport.height),

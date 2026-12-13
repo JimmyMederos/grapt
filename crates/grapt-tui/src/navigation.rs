@@ -1,5 +1,7 @@
 //! Coalesce scroll intent once per frame; one page request may be outstanding.
 use crate::ids::CommandId;
+
+pub mod hero;
 use crate::transcript::view::Transcript;
 use grapt_client::client::HistoryMove;
 
@@ -27,7 +29,7 @@ pub struct Navigation {
     ticket: Option<CommandId>,
     pub edges: (bool, bool),
     /// The hero rows heading the scroll space, spent before the transcript.
-    pub hero: crate::hero::Scroll,
+    pub hero: hero::Scroll,
 }
 
 impl Navigation {
@@ -105,11 +107,7 @@ impl Navigation {
         }
     }
 
-    pub fn advance(
-        &mut self,
-        transcript: &mut Transcript,
-        fit: crate::hero::Fit,
-    ) -> Option<HistoryMove> {
+    pub fn advance(&mut self, transcript: &mut Transcript, fit: hero::Fit) -> Option<HistoryMove> {
         if transcript.dragging_scrollbar() {
             return None;
         }

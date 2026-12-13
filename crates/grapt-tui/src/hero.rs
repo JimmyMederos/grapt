@@ -2,10 +2,6 @@
 //! mark beside version, model/effort (or `/connect` hint), and location.
 //! It heads the conversation's scroll space at the start of a Session's
 //! history, so messages scroll it away naturally without a permanent header.
-mod scroll;
-
-pub use scroll::{Fit, Scroll};
-
 use crate::transcript::{markdown::literal, palette::Palette};
 use crate::ui::Ui;
 use grapt_client::{cells, wire::Spelled};
