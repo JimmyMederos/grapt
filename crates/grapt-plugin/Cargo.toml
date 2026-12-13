@@ -20,7 +20,6 @@ path = "tests/envelope.rs"
 
 [dependencies]
 grapt-tools = { path = "../grapt-tools", features = ["web"] }
-grapt-plugin-prompt = { path = "../grapt-plugin-prompt" }
 grapt-sandbox = { path = "../grapt-sandbox" }
 base64 = { workspace = true }
 url = { workspace = true }

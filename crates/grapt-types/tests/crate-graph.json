@@ -86,7 +86,6 @@
   },
   "grapt-plugin": {
    "deps": [
-    "grapt-plugin-prompt",
     "grapt-sandbox",
     "grapt-tools",
     "grapt-types"
@@ -94,10 +93,6 @@
    "dev": [
     "grapt-plugin"
    ]
-  },
-  "grapt-plugin-prompt": {
-   "deps": [],
-   "dev": []
   },
   "grapt-product": {
    "deps": [
@@ -217,8 +212,7 @@
     "grapt-connections",
     "grapt-image",
     "grapt-schema",
-    "grapt-types",
-    "grapt-plugin-prompt"
+    "grapt-types"
    ],
    "dev": []
   },

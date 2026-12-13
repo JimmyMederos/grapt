@@ -1783,7 +1783,6 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "grapt-plugin",
- "grapt-plugin-prompt",
  "grapt-sandbox",
  "grapt-tools",
  "grapt-types",
@@ -1802,10 +1801,6 @@ dependencies = [
  "url",
  "windows-spawn",
 ]
-
-[[package]]
-name = "grapt-plugin-prompt"
-version = "0.1.0"
 
 [[package]]
 name = "grapt-product"
@@ -2064,7 +2059,6 @@ dependencies = [
  "grapt-client",
  "grapt-connections",
  "grapt-image",
- "grapt-plugin-prompt",
  "grapt-schema",
  "grapt-types",
  "http-body-util",

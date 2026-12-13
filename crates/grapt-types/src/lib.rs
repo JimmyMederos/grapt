@@ -14,6 +14,7 @@ pub mod capture_cursor;
 pub mod checkpoint;
 mod checkpoint_record;
 pub mod cloudflare;
+pub mod command_template;
 pub mod completion;
 pub mod content;
 pub mod context;

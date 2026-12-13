@@ -5,7 +5,7 @@
 //! bounded input, namespaced identities and explicit failures.
 mod manifest;
 mod marketplace;
-pub use grapt_plugin_prompt as prompt;
+pub use grapt_types::command_template as prompt;
 mod source;
 pub use manifest::{CommandSource, HookSource, Manifest};
 pub use marketplace::Marketplace;
