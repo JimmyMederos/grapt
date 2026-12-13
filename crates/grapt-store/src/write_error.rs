@@ -366,17 +366,26 @@ impl WriteError {
     /// A caller that may skip a bad item must still fail on these.
     pub fn is_storage_failure(&self) -> bool {
         match self {
-            Self::Sqlite(error) => sqlite_storage_failure(error),
+            // Opening re-wraps a schema write's SQLite error as an epoch one,
+            // so each carries the same judgement as a bare SQLite error.
+            Self::Sqlite(error)
+            | Self::Epoch(crate::epoch::EpochError::Sqlite(error))
+            | Self::Quarantine(crate::quarantine::QuarantineError::Sqlite(error)) => {
+                sqlite_storage_failure(error)
+            }
             Self::Election(ElectionError::Sqlite(_)) | Self::ProjectorStorage { .. } => true,
             Self::Decode(_)
-            | Self::Epoch(_)
+            | Self::Epoch(
+                crate::epoch::EpochError::ForeignEpoch { .. }
+                | crate::epoch::EpochError::CorruptAttribution { .. },
+            )
             | Self::AggregateClaimed { .. }
             | Self::InstanceSeed(_)
             | Self::ForeignKeysUnavailable { .. }
             | Self::PermissionRevocationShape { .. }
             | Self::JournalUnavailable { .. }
             | Self::MigrationQuarantined { .. }
-            | Self::Quarantine(_)
+            | Self::Quarantine(crate::quarantine::QuarantineError::Corrupt { .. })
             | Self::IndexShapeMismatch { .. }
             | Self::NotElected { .. }
             | Self::Divergence { .. }
@@ -476,5 +485,40 @@ pub fn sqlite_storage_failure(error: &rusqlite::Error) -> bool {
         }
         rusqlite::Error::SqlInputError { .. } => true,
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::WriteError;
+    use crate::epoch::EpochError;
+    use crate::quarantine::QuarantineError;
+
+    /// A real SQLite refusal: a write through a read-only connection.
+    fn read_only_failure() -> Result<rusqlite::Error, Box<dyn std::error::Error>> {
+        let connection = rusqlite::Connection::open_in_memory()?;
+        connection.execute_batch("CREATE TABLE fact (id INTEGER); PRAGMA query_only = ON;")?;
+        connection
+            .execute("INSERT INTO fact VALUES (1)", [])
+            .err()
+            .ok_or_else(|| "a query-only connection accepted a write".into())
+    }
+
+    /// The database failing under an epoch or quarantine read is a storage
+    /// failure exactly as a bare SQLite error is; their own refusals are not.
+    #[test]
+    fn nested_sqlite_failures_are_storage_failures() -> Result<(), Box<dyn std::error::Error>> {
+        assert!(WriteError::Sqlite(read_only_failure()?).is_storage_failure());
+        assert!(WriteError::Epoch(EpochError::Sqlite(read_only_failure()?)).is_storage_failure());
+        assert!(
+            WriteError::Quarantine(QuarantineError::Sqlite(read_only_failure()?))
+                .is_storage_failure()
+        );
+        assert!(!WriteError::Epoch(EpochError::ForeignEpoch { found: 9 }).is_storage_failure());
+        assert!(!WriteError::Quarantine(QuarantineError::Corrupt {
+            reason: "fixture".into()
+        })
+        .is_storage_failure());
+        Ok(())
     }
 }
