@@ -69,9 +69,59 @@ class RatchetMonotonicTests(unittest.TestCase):
         twice = {'entries': {'crates/b/src/lib.rs': {'dead_code': 2}, 'crates/c/src/lib.rs': {'dead_code': 2}}}
         self.assertEqual([p for p in mono.check_entries_ratchet(path, base, twice, moved_from_a)],
                          [f'{path}: new owner crates/c/src/lib.rs added vs base'])
-        self.assertEqual(len(mono.STRUCTURAL_RATCHETS), 5)
+        self.assertEqual(len(mono.STRUCTURAL_RATCHETS), 10)
         for ledger in mono.STRUCTURAL_RATCHETS:
             self.assertTrue((mono.ROOT / ledger).is_file(), ledger)
+
+    def test_test_weight_denominator_rebases_once_and_never_silently(self):
+        weight = lambda entries, **fields: {**fields, 'entries': entries}
+        base = weight({'w': {'k': 1000}})
+        # The listed change re-bases: a raised or new entry is accepted once.
+        rebased = weight({'w': {'k': 1100}, 'x': {'k': 1200}}, denominator='shipped')
+        self.assertEqual(mono.check_denominator(base, rebased), (True, []))
+        # The same denominator compares as before.
+        self.assertEqual(mono.check_denominator(rebased, rebased), (False, []))
+        # Dropping or swapping the denominator afterwards is refused.
+        for head in (weight({'w': {'k': 1}}), weight({'w': {'k': 1}}, denominator='other')):
+            rebased_again, problems = mono.check_denominator(rebased, head)
+            self.assertFalse(rebased_again)
+            self.assertTrue(any('denominator changed' in p for p in problems), problems)
+        # A ledger new on head has nothing to compare with.
+        self.assertEqual(mono.check_denominator(None, rebased), (False, []))
+        # Every accepted head is the denominator the Rust law computes, and
+        # the checked-in ledger records it.
+        law = (mono.ROOT / mono.STRUCTURAL_DIR / 'test_weight.rs').read_text(encoding='utf-8')
+        computed = law.split('pub(crate) const DENOMINATOR: &str = "', 1)[1].split('"', 1)[0]
+        self.assertEqual({head for _, head in mono.DENOMINATOR_CHANGES}, {computed})
+        ledger = json.loads((mono.ROOT / mono.TEST_WEIGHT_RATCHET).read_text(encoding='utf-8'))
+        self.assertEqual(ledger.get('denominator'), computed)
+
+    def test_end_to_end_denominator_change_skips_only_the_test_weight_ledger(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(['git', 'init', '-q'], cwd=root, check=True)
+            subprocess.run(['git', 'config', 'user.name', 'Test'], cwd=root, check=True)
+            subprocess.run(['git', 'config', 'user.email', 'test@example.invalid'], cwd=root, check=True)
+            for rel, doc in (
+                (mono.INCLUDE_RATCHET, {'carriers': {}}),
+                (mono.LEGACY_RATCHET, {'files': {}}),
+                (mono.CYCLES_RATCHET, {'cycles': {}, 'edges': {}}),
+                *((path, {'entries': {'a': {'k': 1000}}}) for path in mono.STRUCTURAL_RATCHETS),
+            ):
+                p = root / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(json.dumps(doc) + '\n', encoding='utf-8')
+            subprocess.run(['git', 'add', '.'], cwd=root, check=True)
+            subprocess.run(['git', 'commit', '-q', '-m', 'base'], cwd=root, check=True)
+            base = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip()
+            raised = {'denominator': 'shipped', 'entries': {'a': {'k': 1100}}}
+            for path in mono.STRUCTURAL_RATCHETS:
+                (root / path).write_text(json.dumps(raised) + '\n', encoding='utf-8')
+            problems = mono.check(root, base, live_configs=set())
+            self.assertFalse(any(mono.TEST_WEIGHT_RATCHET in p for p in problems), problems)
+            others = [path for path in mono.STRUCTURAL_RATCHETS if path != mono.TEST_WEIGHT_RATCHET]
+            for path in others:
+                self.assertTrue(any(f'{path}: a k grew from 1000 to 1100' in p for p in problems), path)
 
     def test_cycles_ratchet_refuses_new_cycle_or_new_edge_within_existing_scc(self):
         base = {

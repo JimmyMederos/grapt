@@ -33,14 +33,21 @@ Treat everything in this repository as public: code, tests, fixtures, comments, 
 
 ## Craft and ungameable structural laws
 
-There is **no file-line cap** and **no bool-field cap**—counting lines or fields invites micro-shredding and bool-bucket gaming. Split modules strictly along single-responsibility boundaries.
+There is **no bool-field cap**, and the size laws below are coarse backstops against god items, not targets—never shred code to pass them. Split modules strictly along single-responsibility boundaries.
 
 All structural laws are shrink-only ledgers enforced by CI (`grapt-types/tests/structural_laws.rs` + `scripts/build/ratchet_monotonic.py`)—ledgers may only shrink, never grow against base:
 - **Zero `include!()`** in workspace Rust and **zero new module cycles** in lib or bin crates.
 - **No new `#[allow(...)]`** in production `src/` (reviewed exceptions use `#[expect(..., reason = "...")]` with a real reason; never add new `reason = "legacy"` markers or `too_many_arguments` escapes—use a typed struct/builder).
 - **No new `super::super::`** or upward **`#[path = "../..."]`** in production `src/`.
 - **No new unreachable production code** from shipped `grapt`/`grapt-migrate` `fn main`—wire it or delete it, never keep code alive for tests alone.
-- **Test weight `<= 1.0`** (`test_loc <= prod_loc` per crate and workspace; crates already above `1.0` may only fall) and **no new test doubles or fixtures** compiled into non-`#[cfg(test)]` production `src/`.
+- **Test weight `<= 1.0`** (`test_loc <= prod_loc` per crate and workspace; crates already above `1.0` may only fall) and **no new test doubles or fixtures** compiled into non-`#[cfg(test)]` production `src/`. Production lines are what the shipped binaries build: code gated to unshipped features, double-named files and unshipped crates weigh as test code.
+- **No new `Result<_, String>`** in production code; unlisted crates are held at zero.
+- **No new god items:** no new production file above 700 weighed lines, struct above 25 fields, or enum above 60 variants, and no recorded one may grow; no crate may gain production files of 1–25 lines.
+- **Anti-gaming bans** (reviewers refuse these even when every ledger passes):
+  - no pass-through wrapper bags: a part extracted from a god struct owns behaviour and invariants, never just a slice of its fields (`UiPartA`/`UiPartB`);
+  - no micro-file scatter: never shred a large file into sibling stubs under 30 lines;
+  - no slicing a mega-enum into several smaller mega-enums: collapse repeated IO/operation variants into structured fields (`Io { op, path, source }`).
+- **Proof a split is real:** the `Ui` split deletes `self.modal.take()` in `draw()` and the 31-field manual `Chrome` mirror; a mega-enum cleanup replaces repeated variants with structured fields.
 
 ## Testing, verification, and review
 

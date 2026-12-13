@@ -24,7 +24,34 @@ CYCLES_RATCHET = 'scripts/build/module-cycles.json'
 STRUCTURAL_DIR = 'crates/grapt-types/tests/structural_laws'
 STRUCTURAL_RATCHETS = tuple(
     f'{STRUCTURAL_DIR}/{name}-ratchet.json'
-    for name in ('allow', 'super', 'reachability', 'test-weight', 'test-double'))
+    for name in ('allow', 'super', 'reachability', 'test-weight', 'test-double',
+                 'string-error', 'god-file', 'god-struct', 'mega-enum', 'micro-file'))
+TEST_WEIGHT_RATCHET = f'{STRUCTURAL_DIR}/test-weight-ratchet.json'
+# REVIEW GATE: each accepted change of what the test-weight law divides by,
+# as (base denominator, head denominator). Ratios over different
+# denominators cannot be compared, so a listed change skips the comparison
+# of the test-weight ledger for that one landing; it re-bases the ledger.
+# - It is inert once the base carries the head's denominator: the pair only
+#   matches a base that still lacks it.
+# - Any unlisted change, including dropping the field again, is refused.
+# - The head must be the denominator the Rust law computes
+#   (`DENOMINATOR` in structural_laws/test_weight.rs); a test ties them.
+# Adding a pair is a policy change: it needs its own reviewed justification.
+DENOMINATOR_CHANGES = frozenset({(None, 'shipped')})
+
+
+def check_denominator(base_doc, head_doc):
+    """Return (rebased, problems) for the test-weight ledger's denominator."""
+    if base_doc is None:
+        return False, []
+    base = base_doc.get('denominator')
+    head = head_doc.get('denominator')
+    if base == head:
+        return False, []
+    if (base, head) in DENOMINATOR_CHANGES:
+        return True, []
+    return False, [f'{TEST_WEIGHT_RATCHET}: denominator changed from {base!r} to {head!r}; '
+                   'only a change listed in DENOMINATOR_CHANGES may re-base the ledger']
 
 
 def structural_ratchets(root, base):
@@ -326,6 +353,11 @@ def check(root, base, live_configs=None):
         if read_error is not None:
             problems.append(read_error)
             continue
+        if relpath == TEST_WEIGHT_RATCHET:
+            rebased, refused = check_denominator(base_doc, head_doc)
+            problems.extend(refused)
+            if rebased or refused:
+                continue
         problems.extend(checker(base_doc, head_doc))
     return problems
 

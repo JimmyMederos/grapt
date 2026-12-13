@@ -1,0 +1,33 @@
+{
+  "comment": "Shrink-only variant counts of production enums above 60 variants. Lower an entry as repeated variants collapse into structured fields and remove it at or below 60; never add or raise one.",
+  "entries": {
+    "crates/grapt-api/src/wire/application.rs": {
+      "enum ApplicationRequest": 86
+    },
+    "crates/grapt-cli/src/installation/error.rs": {
+      "enum ActivationError": 67,
+      "enum PackageError": 103
+    },
+    "crates/grapt-cli/src/migration/error.rs": {
+      "enum MigrationError": 130
+    },
+    "crates/grapt-client/src/contract/operations.rs": {
+      "enum Operation": 86
+    },
+    "crates/grapt-platform/src/model_inventory.rs": {
+      "enum InventoryError": 78
+    },
+    "crates/grapt-product/src/session_cleanup/error.rs": {
+      "enum EvidenceError": 84
+    },
+    "crates/grapt-product/src/tools/coding/checkpoints/error.rs": {
+      "enum FileUndoError": 143
+    },
+    "crates/grapt-product/src/tools/coding/patch/error.rs": {
+      "enum PatchError": 108
+    },
+    "crates/grapt-store/src/write_error.rs": {
+      "enum WriteError": 61
+    }
+  }
+}

@@ -5,9 +5,9 @@
 //! or protocol loop, through the shared host Grapt starts. A host that is
 //! disabled, absent or failing leaves an empty, unavailable snapshot.
 use std::{
-    collections::VecDeque,
+    collections::{BTreeSet, VecDeque},
     path::{Path, PathBuf},
-    sync::{mpsc::SyncSender, Arc, Condvar, Mutex, MutexGuard, PoisonError},
+    sync::{mpsc::SyncSender, Arc, Condvar, Mutex, MutexGuard},
     time::Duration,
 };
 
@@ -66,12 +66,28 @@ pub(crate) struct SeatTranscript {
     pub error: Option<String>,
 }
 
+/// Why StateEngine did not take a seat message.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum SendRefusal {
+    #[error("the seat id is not one StateEngine issues")]
+    ForeignId,
+    #[error("too many messages are still sending")]
+    Backlog,
+    #[error("the StateEngine bridge is not running")]
+    NoBridge,
+    #[error("StateEngine is not running")]
+    Unavailable,
+    /// StateEngine answered with an error, in its own words.
+    #[error("{0}")]
+    Refused(String),
+}
+
 /// The settled result of one [`StateEngineRequest::SendSeatMessage`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SendOutcome {
     pub send_id: u64,
     /// `Err` names why StateEngine did not take the message.
-    pub result: Result<(), String>,
+    pub result: Result<(), SendRefusal>,
 }
 
 /// Work the TUI asks of the bridge.
@@ -125,8 +141,10 @@ struct State {
 
 type Shared = Arc<(Mutex<State>, Condvar)>;
 
-fn lock(shared: &Shared) -> MutexGuard<'_, State> {
-    shared.0.lock().unwrap_or_else(PoisonError::into_inner)
+/// The shared state, or `None` once a thread panicked while holding it: the
+/// bridge then fails closed, taking no work and publishing nothing more.
+fn lock(shared: &Shared) -> Option<MutexGuard<'_, State>> {
+    shared.0.lock().ok()
 }
 
 /// Finds the `se` command to run; `None` while StateEngine is unavailable.
@@ -146,6 +164,11 @@ pub(super) struct StateEngineBridge {
     recent: VecDeque<SendOutcome>,
     /// Outcomes settled since the last publish.
     unpublished: bool,
+    /// Sends handed to the worker and not settled yet. The bridge keeps them
+    /// itself, so they can still be answered if the shared state is lost.
+    in_flight: BTreeSet<u64>,
+    /// The shared state was poisoned: the bridge is gone for good.
+    poisoned: bool,
 }
 
 impl StateEngineBridge {
@@ -167,6 +190,8 @@ impl StateEngineBridge {
             own_seat,
             recent: VecDeque::new(),
             unpublished: false,
+            in_flight: BTreeSet::new(),
+            poisoned: false,
         }
     }
 
@@ -226,17 +251,21 @@ impl StateEngineBridge {
                     } else {
                         state.outcomes.push(SendOutcome {
                             send_id,
-                            result: Err("too many messages are still sending".into()),
+                            result: Err(SendRefusal::Backlog),
                         });
                     }
                 }
             }
         });
-        if let (Some(send_id), false) = (send_id, queued) {
-            self.settle(vec![SendOutcome {
+        match (send_id, queued) {
+            (Some(send_id), true) => {
+                self.in_flight.insert(send_id);
+            }
+            (Some(send_id), false) => self.settle(vec![SendOutcome {
                 send_id,
-                result: Err("the StateEngine bridge is not running".into()),
-            }]);
+                result: Err(SendRefusal::NoBridge),
+            }]),
+            (None, _) => {}
         }
     }
 
@@ -247,6 +276,7 @@ impl StateEngineBridge {
         }
         self.unpublished = true;
         for outcome in outcomes {
+            self.in_flight.remove(&outcome.send_id);
             if self.recent.len() == RECENT_SENDS {
                 self.recent.pop_front();
             }
@@ -260,9 +290,25 @@ impl StateEngineBridge {
         let Some(shared) = &self.shared else {
             return std::mem::take(&mut self.unpublished);
         };
-        let (answer, outcomes) = {
-            let mut state = lock(shared);
-            (state.answer.take(), std::mem::take(&mut state.outcomes))
+        let (answer, outcomes) = match lock(shared) {
+            Some(mut state) => (state.answer.take(), std::mem::take(&mut state.outcomes)),
+            None => {
+                // The worker can never answer now: refuse what it still held
+                // and show StateEngine as unavailable.
+                if !self.poisoned {
+                    self.poisoned = true;
+                    self.current.available = false;
+                    self.unpublished = true;
+                }
+                let lost = std::mem::take(&mut self.in_flight)
+                    .into_iter()
+                    .map(|send_id| SendOutcome {
+                        send_id,
+                        result: Err(SendRefusal::NoBridge),
+                    })
+                    .collect();
+                (None, lost)
+            }
         };
         self.settle(outcomes);
         let mut changed = std::mem::take(&mut self.unpublished);
@@ -286,7 +332,9 @@ impl StateEngineBridge {
         let Some(shared) = self.ensure_worker() else {
             return false;
         };
-        let mut state = lock(&shared);
+        let Some(mut state) = lock(&shared) else {
+            return false;
+        };
         if state.closed {
             return false;
         }
@@ -316,7 +364,9 @@ impl StateEngineBridge {
 impl Drop for StateEngineBridge {
     fn drop(&mut self) {
         if let Some(shared) = &self.shared {
-            lock(shared).closed = true;
+            if let Some(mut state) = lock(shared) {
+                state.closed = true;
+            }
             shared.1.notify_all();
         }
     }
@@ -359,7 +409,7 @@ struct Job {
 /// Wait for a request or the next periodic refresh; `None` once closed. A
 /// viewed seat is re-read more often than the idle project status.
 fn next_job(shared: &Shared) -> Option<Job> {
-    let mut state = lock(shared);
+    let mut state = lock(shared)?;
     loop {
         if state.closed {
             return None;
@@ -373,16 +423,13 @@ fn next_job(shared: &Shared) -> Option<Job> {
             REFRESH_EVERY
         };
         if state.directory.is_some() || state.viewing.is_some() {
-            let (next, timeout) = shared
-                .1
-                .wait_timeout(state, every)
-                .unwrap_or_else(PoisonError::into_inner);
+            let (next, timeout) = shared.1.wait_timeout(state, every).ok()?;
             state = next;
             if timeout.timed_out() {
                 break;
             }
         } else {
-            state = shared.1.wait(state).unwrap_or_else(PoisonError::into_inner);
+            state = shared.1.wait(state).ok()?;
         }
     }
     state.refresh = false;
@@ -414,7 +461,9 @@ fn work(shared: &Shared, wake: &SyncSender<()>, mut locate: Locate) {
             Some(se) => runtime.block_on(round(se, job, &mut view)),
             None => unavailable(job),
         };
-        let mut state = lock(shared);
+        let Some(mut state) = lock(shared) else {
+            return;
+        };
         if state.closed {
             return;
         }
@@ -442,7 +491,7 @@ fn unavailable(job: Job) -> (StateEngineSnapshot, Vec<SendOutcome>) {
         .into_iter()
         .map(|outgoing| SendOutcome {
             send_id: outgoing.send_id,
-            result: Err(REASON.into()),
+            result: Err(SendRefusal::Unavailable),
         })
         .collect();
     (snapshot, outcomes)
@@ -518,9 +567,9 @@ async fn read_seat(
 }
 
 /// Send one direct message on stdin, so its text never becomes an argument.
-async fn send(se: &Path, outgoing: &Outgoing) -> Result<(), String> {
+async fn send(se: &Path, outgoing: &Outgoing) -> Result<(), SendRefusal> {
     if !(parse::plain_id(&outgoing.project_id) && parse::plain_id(&outgoing.agent_id)) {
-        return Err("the seat id is not one StateEngine issues".into());
+        return Err(SendRefusal::ForeignId);
     }
     let arguments = [
         "msg",
@@ -540,7 +589,7 @@ async fn send(se: &Path, outgoing: &Outgoing) -> Result<(), String> {
     .await
     {
         Ok(_) => Ok(()),
-        Err(error) => Err(error.to_string()),
+        Err(error) => Err(SendRefusal::Refused(error.to_string())),
     }
 }
 

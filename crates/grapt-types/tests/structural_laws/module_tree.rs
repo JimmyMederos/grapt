@@ -2,7 +2,7 @@
 //! modules and `#[path]` attributes resolved as rustc resolves them, and
 //! the role each file inherits from the targets and modules that reach it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::str::FromStr;
@@ -13,7 +13,7 @@ use syn::punctuated::Punctuated;
 use syn::{Attribute, Item, Meta, Token};
 
 use super::source_tree::Role;
-use super::test_code::is_test_only;
+use super::test_code::{is_test_only, is_testkit};
 
 /// Where a module's `mod x;` children live, as rustc computes it: the
 /// directory plus, for a non-`mod.rs` file found by default lookup, the
@@ -97,10 +97,21 @@ pub(crate) struct Walker {
     /// Production `#[path]` values that climb out of their directory, by
     /// declaring file.
     pub(crate) upward: BTreeMap<PathBuf, Vec<String>>,
+    /// This crate's features no shipped build enables.
+    pub(crate) unshipped: BTreeSet<String>,
+    /// Whether every path that reached a file was gated to test or an
+    /// unshipped feature.
+    pub(crate) testkit: BTreeMap<PathBuf, bool>,
 }
 
 impl Walker {
-    pub(crate) fn walk(&mut self, path: &Path, role: Role, dir: ModuleDir) -> Result<(), String> {
+    pub(crate) fn walk(
+        &mut self,
+        path: &Path,
+        role: Role,
+        dir: ModuleDir,
+        kit: bool,
+    ) -> Result<(), String> {
         let path = normalize(path);
         if !self.parsed.contains_key(&path) {
             let parsed = parse(&path)?;
@@ -115,19 +126,33 @@ impl Walker {
         } else {
             role
         };
-        if self.reached.get(&path).is_some_and(|seen| *seen >= role) {
+        let kit = kit || is_testkit(&parsed.ast.attrs, &self.unshipped);
+        let was_kit = self.testkit.get(&path).copied();
+        if self.reached.get(&path).is_some_and(|seen| *seen >= role)
+            && (kit || was_kit == Some(false))
+        {
             return Ok(());
         }
+        self.testkit
+            .insert(path.clone(), kit && was_kit != Some(false));
+        let role = self.reached.get(&path).map_or(role, |seen| role.max(*seen));
         self.reached.insert(path.clone(), role);
         let mut children = Vec::new();
         let mut upward = Vec::new();
-        collect_mods(&parsed.ast.items, role, &dir, &mut children, &mut upward)
-            .map_err(|error| format!("{}: {error}", path.display()))?;
+        collect_mods(
+            &parsed.ast.items,
+            (role, kit),
+            &self.unshipped,
+            &dir,
+            &mut children,
+            &mut upward,
+        )
+        .map_err(|error| format!("{}: {error}", path.display()))?;
         if !upward.is_empty() {
             self.upward.insert(path.clone(), upward);
         }
-        for (child, child_role, child_dir) in children {
-            self.walk(&child, child_role, child_dir)?;
+        for (child, (child_role, child_kit), child_dir) in children {
+            self.walk(&child, child_role, child_dir, child_kit)?;
         }
         Ok(())
     }
@@ -165,11 +190,13 @@ pub(crate) fn parse(path: &Path) -> Result<Parsed, String> {
     Ok(Parsed { tokens, ast })
 }
 
-pub(crate) type Child = (PathBuf, Role, ModuleDir);
+/// A child file, its role and whether only testkit gates reach it.
+pub(crate) type Child = (PathBuf, (Role, bool), ModuleDir);
 
 fn collect_mods(
     items: &[Item],
-    role: Role,
+    (role, kit): (Role, bool),
+    unshipped: &BTreeSet<String>,
     dir: &ModuleDir,
     out: &mut Vec<Child>,
     upward: &mut Vec<String>,
@@ -181,6 +208,7 @@ fn collect_mods(
         } else {
             role
         };
+        let child_kit = kit || is_testkit(&module.attrs, unshipped);
         let name = module.ident.to_string();
         let name = name.trim_start_matches("r#");
         let paths = path_attributes(&module.attrs)?;
@@ -206,12 +234,19 @@ fn collect_mods(
                     let mut found = Vec::new();
                     let mut climbing = Vec::new();
                     let child_dir = dir.inline(name, path);
-                    collect_mods(inner, child_role, &child_dir, &mut found, &mut climbing)
-                        .map(|()| (found, climbing))
+                    collect_mods(
+                        inner,
+                        (child_role, child_kit),
+                        unshipped,
+                        &child_dir,
+                        &mut found,
+                        &mut climbing,
+                    )
+                    .map(|()| (found, climbing))
                 }
-                None => dir
-                    .resolve(name, path)
-                    .map(|(file, child_dir)| (vec![(file, child_role, child_dir)], Vec::new())),
+                None => dir.resolve(name, path).map(|(file, child_dir)| {
+                    (vec![(file, (child_role, child_kit), child_dir)], Vec::new())
+                }),
             };
             match found {
                 Ok((found, climbing)) => {

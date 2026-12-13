@@ -192,14 +192,26 @@ pub enum Reading {
     Failed(String),
 }
 
+/// Why a usage read gave no days.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum UsageReadError {
+    /// The service or the connection refused the read, in its own words.
+    #[error("{0}")]
+    Refused(String),
+    #[error("the read settled without its days")]
+    NoDays,
+    #[error("the service sent an unreadable day: {0}")]
+    UnreadableDay(String),
+}
+
 impl UsageHistory {
     /// The days a read returned. A date the service could not spell is a
     /// malformed answer, not a day to drop.
-    pub(crate) fn from_wire(wire: &grapt_client::wire::UsageDays) -> Result<Self, String> {
+    pub(crate) fn from_wire(wire: &grapt_client::wire::UsageDays) -> Result<Self, UsageReadError> {
         let mut days = BTreeMap::new();
         for day in &wire.days {
             let date = NaiveDate::parse_from_str(&day.date, "%Y-%m-%d")
-                .map_err(|_| format!("the service sent an unreadable day: {}", day.date))?;
+                .map_err(|_| UsageReadError::UnreadableDay(day.date.clone()))?;
             let rows = day
                 .models
                 .iter()

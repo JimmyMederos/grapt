@@ -271,12 +271,72 @@ fn every_message_settles_once_even_without_stateengine_or_queue_room() -> Result
             .iter()
             .find(|outcome| outcome.send_id == id)
             .and_then(|outcome| outcome.result.clone().err())
+            .map(|refusal| refusal.to_string())
     };
     assert_eq!(reason(0).as_deref(), Some("StateEngine is not running"));
     assert_eq!(
         reason(total - 1).as_deref(),
         Some("too many messages are still sending")
     );
+    Ok(())
+}
+
+#[test]
+fn queued_messages_settle_as_refused_once_the_bridge_is_poisoned() -> Result {
+    let (wake, _woke) = std::sync::mpsc::sync_channel(1);
+    // The worker holds its first job inside `locate` until released.
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let mut bridge = StateEngineBridge::with_locate(
+        wake,
+        Box::new(move |_| {
+            let _ = held.recv();
+            None
+        }),
+        None,
+    );
+    for send_id in [1, 2] {
+        bridge.request(StateEngineRequest::SendSeatMessage {
+            send_id,
+            project_id: "prj_app".into(),
+            agent_id: "ag_claude".into(),
+            text: "hello".into(),
+        });
+    }
+    let shared = bridge.shared.clone().ok_or("a worker runs")?;
+    let _ = std::thread::spawn(move || {
+        let _held = shared.0.lock();
+        panic!("poison the bridge");
+    })
+    .join();
+    assert!(bridge.poll(), "losing the bridge is a change to show");
+    let snapshot = bridge.current();
+    assert!(!snapshot.available);
+    let refused: Vec<_> = snapshot
+        .sent
+        .iter()
+        .map(|outcome| (outcome.send_id, outcome.result.clone()))
+        .collect();
+    assert_eq!(
+        refused,
+        [
+            (1, Err(SendRefusal::NoBridge)),
+            (2, Err(SendRefusal::NoBridge))
+        ]
+    );
+    // Nothing settles twice, and a later message is refused at once.
+    assert!(!bridge.poll());
+    bridge.request(StateEngineRequest::SendSeatMessage {
+        send_id: 3,
+        project_id: "prj_app".into(),
+        agent_id: "ag_claude".into(),
+        text: "again".into(),
+    });
+    assert!(bridge
+        .current()
+        .sent
+        .iter()
+        .any(|o| o.send_id == 3 && o.result == Err(SendRefusal::NoBridge)));
+    let _ = release.send(());
     Ok(())
 }
 
@@ -418,7 +478,7 @@ fn a_viewed_seat_reads_its_history_and_messages_go_on_stdin() -> Result {
             },
             SendOutcome {
                 send_id: 8,
-                result: Err("the seat id is not one StateEngine issues".into())
+                result: Err(super::SendRefusal::ForeignId)
             },
         ]
     );

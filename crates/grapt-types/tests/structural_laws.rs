@@ -3,8 +3,13 @@
 //! - LAW-03 `allow_census`: no new `#[allow(..)]`.
 //! - LAW-04 `super_census`: no new `super::super::`.
 //! - LAW-05 `reachability`: no new code unreachable from the shipped `grapt`.
-//! - LAW-06 `test_weight`: test lines per production line only fall, and no
-//!   new test doubles or fixtures in production `src/`.
+//! - LAW-06 `test_weight`: test lines per shipped production line only fall,
+//!   and no new test doubles or fixtures in production `src/`.
+//! - LAW-07 `string_errors`: no new `Result<_, String>`; a crate not listed
+//!   is held at zero.
+//! - LAW-08 `god_items`: no new production file above 700 lines, struct above
+//!   25 fields or enum above 60 variants, no recorded one grows, and no crate
+//!   gains production files of 1 to 25 lines.
 //!
 //! Each law compares the working tree with its ledger in `structural_laws/`
 //! and never reads git history; `scripts/build/ratchet_monotonic.py` refuses
@@ -21,6 +26,8 @@ use std::path::{Path, PathBuf};
 mod allow_census;
 #[path = "structural_laws/cargo_targets.rs"]
 mod cargo_targets;
+#[path = "structural_laws/god_items.rs"]
+mod god_items;
 #[path = "structural_laws/ledger.rs"]
 mod ledger;
 #[path = "structural_laws/line_weight.rs"]
@@ -29,8 +36,12 @@ mod line_weight;
 mod module_tree;
 #[path = "structural_laws/reachability.rs"]
 mod reachability;
+#[path = "structural_laws/shipped.rs"]
+mod shipped;
 #[path = "structural_laws/source_tree.rs"]
 mod source_tree;
+#[path = "structural_laws/string_errors.rs"]
+mod string_errors;
 #[path = "structural_laws/super_census.rs"]
 mod super_census;
 #[path = "structural_laws/test_code.rs"]
@@ -51,6 +62,7 @@ struct Law {
 }
 
 fn laws(workspace: &source_tree::Workspace) -> Result<Vec<Law>, String> {
+    let (structs, enums) = god_items::items(workspace)?;
     Ok(vec![
         Law {
             ledger: allow_census::LEDGER,
@@ -80,6 +92,41 @@ fn laws(workspace: &source_tree::Workspace) -> Result<Vec<Law>, String> {
             name: "test double in production src",
             found: test_doubles::inventory(workspace),
         },
+        Law {
+            ledger: string_errors::LEDGER,
+            comment: string_errors::COMMENT,
+            remedy: string_errors::REMEDY,
+            name: "production Result<_, String>",
+            found: string_errors::inventory(workspace),
+        },
+        Law {
+            ledger: god_items::FILE_LEDGER,
+            comment: god_items::FILE_COMMENT,
+            remedy: god_items::FILE_REMEDY,
+            name: "production file above 700 lines",
+            found: god_items::files(workspace),
+        },
+        Law {
+            ledger: god_items::STRUCT_LEDGER,
+            comment: god_items::STRUCT_COMMENT,
+            remedy: god_items::STRUCT_REMEDY,
+            name: "production struct above 25 fields",
+            found: structs,
+        },
+        Law {
+            ledger: god_items::ENUM_LEDGER,
+            comment: god_items::ENUM_COMMENT,
+            remedy: god_items::ENUM_REMEDY,
+            name: "production enum above 60 variants",
+            found: enums,
+        },
+        Law {
+            ledger: god_items::MICRO_LEDGER,
+            comment: god_items::MICRO_COMMENT,
+            remedy: god_items::MICRO_REMEDY,
+            name: "production micro file",
+            found: god_items::micro_files(workspace),
+        },
     ])
 }
 
@@ -91,7 +138,11 @@ fn dump(dir: &Path, laws: &[Law], weights: &[(String, test_weight::Weight)]) -> 
     let snapshot = test_weight::snapshot(weights);
     documents.push((
         test_weight::LEDGER,
-        ledger::render(test_weight::COMMENT, &snapshot)?,
+        ledger::render_with(
+            test_weight::COMMENT,
+            &[("denominator", test_weight::DENOMINATOR)],
+            &snapshot,
+        )?,
     ));
     fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
     for (relpath, text) in documents {
@@ -152,6 +203,8 @@ fn production_source_obeys_structural_laws() -> Result<(), Box<dyn Error>> {
         ));
     }
     let recorded = ledger::read(&root, test_weight::LEDGER)?;
+    let denominator = ledger::field(&root, test_weight::LEDGER, "denominator")?;
+    failures.extend(test_weight::denominator(denominator.as_deref()));
     failures.extend(test_weight::evaluate(&weights, &recorded));
     if failures.is_empty() {
         Ok(())
@@ -192,7 +245,8 @@ const PACKAGE: &str = "version = \"0.1.0\"\nedition = \"2021\"\n";
 
 /// One violation of every law beside its compliant twin.
 fn synthetic_workspace() -> Result<Scratch, String> {
-    let app = format!("[package]\nname = \"grapt-app\"\n{PACKAGE}[dependencies]\nlib-a = {{ path = \"../lib-a\" }}\n[lints]\nworkspace = true\n");
+    // The app ships `docs` too, so its doctests weigh against shipped code.
+    let app = format!("[package]\nname = \"grapt-app\"\n{PACKAGE}[dependencies]\nlib-a = {{ path = \"../lib-a\" }}\ndocs = {{ path = \"../docs\" }}\n[lints]\nworkspace = true\n");
     let lib = format!("[package]\nname = \"lib-a\"\n{PACKAGE}[lints]\nworkspace = true\n");
     let loner = format!("[package]\nname = \"loner\"\n{PACKAGE}");
     let docs = format!("[package]\nname = \"docs\"\n{PACKAGE}[lints]\nworkspace = true\n");
@@ -356,7 +410,7 @@ fn packager_table_parses_package_and_binary_pairs() {
 
 /// Red-team evasions: each must still be recorded.
 fn evasion_workspace() -> Result<Scratch, String> {
-    let app = format!("[package]\nname = \"grapt-app\"\n{PACKAGE}[dependencies]\nlib-b = {{ path = \"../lib-b\" }}\n[lints]\nworkspace = true\n");
+    let app = format!("[package]\nname = \"grapt-app\"\n{PACKAGE}[dependencies]\nlib-b = {{ path = \"../lib-b\" }}\ndocs = {{ path = \"../docs\" }}\n[lints]\nworkspace = true\n");
     let docs = format!("[package]\nname = \"docs\"\n{PACKAGE}[lints]\nworkspace = true\n");
     let lib = format!("[package]\nname = \"lib-b\"\n{PACKAGE}[lints]\nworkspace = true\n");
     Scratch::new("evasion", &[
@@ -506,5 +560,198 @@ fn a_one_sided_conditional_module_path_needs_its_default() -> Result<(), Box<dyn
     )?;
     let refused = source_tree::load(&scratch.0).err().unwrap_or_default();
     assert!(refused.contains("module lonely has no file"), "{refused}");
+    Ok(())
+}
+
+/// One breach of each newer law beside the near misses it must not count.
+fn census_workspace() -> Result<Scratch, String> {
+    let app = format!(
+        "[package]\nname = \"grapt-app\"\n{PACKAGE}[dependencies]\nlib-c = {{ path = \"../lib-c\", features = [\"on\"] }}\n[lints]\nworkspace = true\n"
+    );
+    let lib = format!("[package]\nname = \"lib-c\"\n{PACKAGE}[features]\non = []\nkit = []\n[lints]\nworkspace = true\n");
+    let tool = format!("[package]\nname = \"tool\"\n{PACKAGE}[lints]\nworkspace = true\n");
+    let fields = |n: usize| (0..n).map(|i| format!("f{i}: u8,")).collect::<String>();
+    let variants = |n: usize| (0..n).map(|i| format!("V{i},")).collect::<String>();
+    let consts = |n: usize| {
+        (0..n)
+            .map(|i| format!("pub const C{i}: u8 = 0;\n"))
+            .collect::<String>()
+    };
+    let lib_rs = format!(
+        concat!(
+            "pub mod big;\npub mod near;\npub mod fake_net;\n#[cfg(feature = \"kit\")]\npub mod kitfile;\n",
+            "// Result<(), String> in a comment\n",
+            "pub const TEXT: &str = \"Result<(), String>\";\n",
+            "pub fn typed() -> Result<(), String> {{ Ok(()) }}\n",
+            "pub type Alias = std::result::Result<u8, std::string::String>;\n",
+            "pub fn other() -> Result<String, std::io::Error> {{ Ok(String::new()) }}\n",
+            "macro_rules! hidden {{ () => {{ fn m() -> Result<fn() -> u8, String> {{ Err(String::new()) }} }}; }}\n",
+            "#[cfg(test)]\nfn tested() -> Result<(), String> {{ Ok(()) }}\n",
+            "pub struct Wide {{ {wide} }}\npub struct Fit {{ {fit} }}\n",
+            "pub mod inner {{ pub struct Wide {{ {wide} }} }}\n",
+            "pub fn local() {{ struct Wide {{ {wide} }} }}\n",
+            "pub enum Many {{ {many} }}\npub enum Enough {{ {enough} }}\n",
+            "#[cfg(feature = \"kit\")]\npub fn kit_only() {{\n    let _ = 1;\n}}\n",
+            "#[cfg(any(test, feature = \"kit\"))]\npub fn kit_or_test() {{}}\n",
+            "#[cfg(feature = \"on\")]\npub fn shipped_feature() {{}}\n",
+            "#[cfg(not(feature = \"kit\"))]\npub fn without_kit() {{}}\n",
+            "pub type E = String;\npub fn aliased() -> Result<(), E> {{ Ok(()) }}\n",
+            "pub struct Parse;\n",
+            "impl std::str::FromStr for Parse {{ type Err = String; fn from_str(_: &str) -> Result<Self, Self::Err> {{ Ok(Parse) }} }}\n",
+            "impl TryFrom<u8> for Parse {{ type Error = String; fn try_from(_: u8) -> Result<Self, Self::Error> {{ Ok(Parse) }} }}\n",
+            "pub fn fish() {{ let _ = Result::<(), String>::Ok(()); }}\n",
+            "macro_rules! fishy {{ () => {{ let _ = Result::<u8, String>::Ok(1); }}; }}\n",
+            "impl Parse {{ pub fn build() {{ struct Wide {{ {wide} }} }} }}\n",
+            "pub trait Maker {{ fn make() {{ struct Wide {{ {wide} }} }} }}\n",
+            "#[cfg(unix)]\npub struct Plat {{ {wide} }}\n#[cfg(windows)]\npub struct Plat {{ {wide} }}\n",
+            "closed_object! {{ pub struct Dto => \"x\" {{ {dto} }} }}\n",
+            "macro_rules! wide {{ () => {{ pub enum Hidden {{ {many} }} }}; }}\n",
+        ),
+        wide = fields(26),
+        fit = fields(25),
+        many = variants(61),
+        enough = variants(60),
+        dto = (0..26)
+            .map(|i| format!("required f{i}: Vec<Option<u8>, u8> => \"f{i}\","))
+            .collect::<String>(),
+    );
+    let near = format!(
+        "{}#[cfg(test)]\nmod tests {{\n{}}}\n",
+        consts(690),
+        consts(40)
+    );
+    Scratch::new(
+        "census",
+        &[
+            (
+                "Cargo.toml",
+                "[workspace]\nmembers = [\"crates/grapt-app\", \"crates/lib-c\", \"crates/tool\"]\n",
+            ),
+            ("crates/grapt-app/Cargo.toml", &app),
+            ("crates/grapt-app/src/main.rs", "fn main() {}\n"),
+            ("crates/lib-c/Cargo.toml", &lib),
+            ("crates/lib-c/src/lib.rs", &lib_rs),
+            ("crates/lib-c/src/big.rs", &consts(701)),
+            ("crates/lib-c/src/near.rs", &near),
+            ("crates/lib-c/src/fake_net.rs", "pub fn reply() {}\n"),
+            ("crates/lib-c/src/kitfile.rs", "pub fn kit() {}\npub fn more() {}\n"),
+            ("crates/tool/Cargo.toml", &tool),
+            ("crates/tool/src/lib.rs", "pub fn tool() {}\n"),
+        ],
+    )
+}
+
+#[test]
+fn newer_laws_refuse_synthetic_breaches_and_count_only_production() -> Result<(), Box<dyn Error>> {
+    let scratch = census_workspace()?;
+    let workspace = source_tree::load(&scratch.0)?;
+    let lib = "crates/lib-c/src/lib.rs";
+    let count = |found: &Inventory, owner: &str, key: &str| {
+        found.get(owner).and_then(|counts| counts.get(key)).copied()
+    };
+
+    // The typed fn, the alias and the macro body; `type E = String` and its
+    // use; `type Err` and `type Error = String`; a turbofish in code and in a
+    // macro. Never the comment, the string, the test fn or an Ok String.
+    let strings = string_errors::inventory(&workspace);
+    assert_eq!(count(&strings, "lib-c", "Result<_, String>"), Some(9));
+    assert!(
+        !strings.contains_key("grapt-app"),
+        "a clean crate is held at zero"
+    );
+
+    let files = god_items::files(&workspace);
+    assert_eq!(
+        count(&files, "crates/lib-c/src/big.rs", "production lines"),
+        Some(701)
+    );
+    assert!(
+        !files.contains_key("crates/lib-c/src/near.rs"),
+        "test lines counted toward a file's size"
+    );
+
+    let (structs, enums) = god_items::items(&workspace)?;
+    for key in [
+        "struct impl Parse::build()::Wide",
+        "struct trait Maker::make()::Wide",
+        "struct Plat [cfg(unix)]",
+        "struct Plat [cfg(windows)]",
+        "struct Dto in closed_object!",
+    ] {
+        assert_eq!(count(&structs, lib, key), Some(26), "{key}: {structs:?}");
+    }
+    assert_eq!(count(&enums, lib, "enum Hidden in macro_rules!"), Some(61));
+    let micro = god_items::micro_files(&workspace);
+    assert_eq!(
+        count(&micro, "lib-c", "files of 1 to 25 production lines"),
+        Some(2),
+        "fake_net.rs and kitfile.rs"
+    );
+    assert_eq!(count(&structs, lib, "struct Wide"), Some(26));
+    assert_eq!(count(&structs, lib, "struct inner::Wide"), Some(26));
+    assert_eq!(count(&structs, lib, "struct local()::Wide"), Some(26));
+    assert_eq!(count(&structs, lib, "struct Fit"), None);
+    assert_eq!(count(&enums, lib, "enum Many"), Some(61));
+    assert_eq!(count(&enums, lib, "enum Enough"), None);
+
+    // A breach the ledger does not hold is refused; a grown one too.
+    let refused = ledger::compare("l.json", "struct", "fix", &structs, &Inventory::new());
+    assert!(refused
+        .iter()
+        .any(|f| f.contains("new struct: struct Wide")));
+    let mut grown = structs.clone();
+    if let Some(counts) = grown.get_mut(lib) {
+        counts.insert("struct Wide".into(), 27);
+    }
+    assert!(ledger::compare("l.json", "struct", "fix", &grown, &structs)
+        .iter()
+        .any(|f| f.contains("grew from 26 to 27")));
+
+    // Test weight: unshipped features, double-named files and unshipped
+    // crates weigh as test code; a shipped feature and `not(..)` do not.
+    let testkit = |path: &str| {
+        workspace
+            .crates
+            .iter()
+            .flat_map(|c| &c.files)
+            .find(|f| f.path == path)
+            .map(|f| (f.testkit_lines, f.code_lines - f.test_lines))
+    };
+    // The gated `mod kitfile;` (2 lines), `kit_only` (4) and `kit_or_test` (2).
+    assert_eq!(testkit(lib).map(|(kit, _)| kit), Some(8));
+    assert_eq!(testkit("crates/lib-c/src/kitfile.rs"), Some((2, 2)));
+    assert_eq!(testkit("crates/lib-c/src/fake_net.rs"), Some((1, 1)));
+    assert_eq!(testkit("crates/tool/src/lib.rs"), Some((1, 1)));
+    let weights = test_weight::weights(&workspace);
+    assert!(
+        !weights.iter().any(|(owner, _)| owner == "tool"),
+        "a tooling crate weighs only in the workspace"
+    );
+    assert!(test_weight::denominator(Some(test_weight::DENOMINATOR)).is_empty());
+    assert!(!test_weight::denominator(None).is_empty());
+    Ok(())
+}
+
+#[test]
+fn two_items_sharing_a_name_fail_the_census() -> Result<(), Box<dyn Error>> {
+    let fields = (0..26).map(|i| format!("f{i}: u8,")).collect::<String>();
+    let lib = format!("[package]\nname = \"twins\"\n{PACKAGE}[lints]\nworkspace = true\n");
+    let text = format!(
+        "pub fn twice() {{\n    {{ struct Wide {{ {fields} }} }}\n    {{ struct Wide {{ {fields} }} }}\n}}\n"
+    );
+    let scratch = Scratch::new(
+        "twins",
+        &[
+            ("Cargo.toml", "[workspace]\nmembers = [\"crates/twins\"]\n"),
+            ("crates/twins/Cargo.toml", &lib),
+            ("crates/twins/src/lib.rs", &text),
+        ],
+    )?;
+    let workspace = source_tree::load(&scratch.0)?;
+    let refused = god_items::items(&workspace).err().unwrap_or_default();
+    assert!(
+        refused.contains("two items named struct twice()::Wide"),
+        "{refused}"
+    );
     Ok(())
 }

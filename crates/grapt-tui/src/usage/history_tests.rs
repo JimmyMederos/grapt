@@ -113,7 +113,12 @@ fn a_failed_read_says_why_and_leaves_no_stale_days() -> Result {
     press(&mut ui, &backend, KeyCode::F(4))?;
     super::request_history(&mut ui, &backend);
     super::read_settled(&mut ui, UsageHistory::from_wire(&answer()?));
-    super::read_settled(&mut ui, Err("HTTP 404: route not found".into()));
+    super::read_settled(
+        &mut ui,
+        Err(super::report::UsageReadError::Refused(
+            "HTTP 404: route not found".into(),
+        )),
+    );
     assert!(ui.usage_history.is_none());
     for tab in [Tab::Usage, Tab::Stats] {
         show(&mut ui, tab);
@@ -138,7 +143,7 @@ fn an_answer_with_an_unreadable_day_is_refused_whole() -> Result {
     assert!(
         refused
             .as_ref()
-            .is_err_and(|reason| reason.contains("2025-02-30")),
+            .is_err_and(|reason| reason.to_string().contains("2025-02-30")),
         "{refused:?}"
     );
     let empty = grapt_client::wire::UsageDays {

@@ -64,7 +64,12 @@ impl Transport for SwappingCommands {
                 body: br#"{"error":{"message":"provider credentials rejected"}}"#.to_vec(),
             });
         }
-        let mut guard = self.double.lock().unwrap_or_else(|e| e.into_inner());
+        // A poisoned double means an earlier panic already failed the test.
+        let Ok(mut guard) = self.double.lock() else {
+            return Err(TransportError::Io {
+                reason: "the service double was poisoned".into(),
+            });
+        };
         guard.call(request)
     }
 }
@@ -102,8 +107,9 @@ struct StreamCancel(Arc<StreamSignal>);
 
 impl Drop for StreamCancel {
     fn drop(&mut self) {
-        let mut closed = self.0.closed.lock().unwrap_or_else(|e| e.into_inner());
-        *closed = true;
+        if let Ok(mut closed) = self.0.closed.lock() {
+            *closed = true;
+        }
         self.0.wake.notify_all();
     }
 }
@@ -127,10 +133,9 @@ impl Events for SwappingEvents {
     fn subscribe(&mut self) {
         self.subscribed = true;
         self.subscriptions.fetch_add(1, Ordering::AcqRel);
-        self.watched_log
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(self.watched.clone());
+        if let Ok(mut log) = self.watched_log.lock() {
+            log.push(self.watched.clone());
+        }
     }
     fn subscribed(&self) -> bool {
         self.subscribed
@@ -146,13 +151,15 @@ impl Events for SwappingEvents {
             self.connected_sent = true;
             return Ok(self.connected.clone());
         }
-        let mut closed = self.signal.closed.lock().unwrap_or_else(|e| e.into_inner());
+        // A poisoned signal ends the stream like a close.
+        let Ok(mut closed) = self.signal.closed.lock() else {
+            return Ok(FramePoll::Closed);
+        };
         while !*closed {
-            closed = self
-                .signal
-                .wake
-                .wait(closed)
-                .unwrap_or_else(|e| e.into_inner());
+            let Ok(next) = self.signal.wake.wait(closed) else {
+                return Ok(FramePoll::Closed);
+            };
+            closed = next;
         }
         Ok(FramePoll::Closed)
     }
@@ -275,7 +282,10 @@ fn first_prompt_on_new_session_survives_watch_session_stream_swap() -> TestResul
         service.subscriptions.load(Ordering::Acquire) >= 2,
         "expected stream replacement on watch_session"
     );
-    let guard = service.double.lock().unwrap_or_else(|e| e.into_inner());
+    let guard = service
+        .double
+        .lock()
+        .map_err(|_| "the service double was poisoned")?;
     assert_eq!(guard.user_inputs(session).len(), 1);
     Ok(())
 }

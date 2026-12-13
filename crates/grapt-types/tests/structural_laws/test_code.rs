@@ -1,6 +1,10 @@
 //! What counts as test code: an item gated by a `#[cfg]` predicate that
 //! only holds under test, or a test-harness function. Production code is
-//! the file with those items removed.
+//! the file with those items removed. Testkit code is production code whose
+//! `#[cfg]` holds only under test or a feature no shipped build enables; the
+//! other laws still read it, and only test weight counts it as test.
+
+use std::collections::BTreeSet;
 
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
@@ -36,6 +40,22 @@ pub(crate) fn is_test_only(attrs: &[Attribute]) -> bool {
 }
 
 fn requires_test(predicate: &Meta) -> bool {
+    requires(predicate, &BTreeSet::new())
+}
+
+/// A `#[cfg]` on these attributes holds only under test or one of
+/// `unshipped`, the features no shipped build enables.
+pub(crate) fn is_testkit(attrs: &[Attribute], unshipped: &BTreeSet<String>) -> bool {
+    attrs.iter().any(|attr| {
+        attr.path().is_ident("cfg")
+            && attr
+                .parse_args::<Meta>()
+                .is_ok_and(|predicate| requires(&predicate, unshipped))
+    })
+}
+
+/// Whether `predicate` can only hold under test or an `unshipped` feature.
+fn requires(predicate: &Meta, unshipped: &BTreeSet<String>) -> bool {
     match predicate {
         Meta::Path(path) => path.is_ident("test"),
         Meta::List(list) => {
@@ -44,14 +64,96 @@ fn requires_test(predicate: &Meta) -> bool {
                 return false;
             };
             if list.path.is_ident("all") {
-                args.iter().any(requires_test)
+                args.iter().any(|arg| requires(arg, unshipped))
             } else if list.path.is_ident("any") {
-                !args.is_empty() && args.iter().all(requires_test)
+                !args.is_empty() && args.iter().all(|arg| requires(arg, unshipped))
             } else {
                 false
             }
         }
-        Meta::NameValue(_) => false,
+        Meta::NameValue(pair) => {
+            pair.path.is_ident("feature")
+                && matches!(
+                    &pair.value,
+                    syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(name), .. })
+                        if unshipped.contains(&name.value())
+                )
+        }
+    }
+}
+
+/// Line ranges of the production items `unshipped` features gate.
+pub(crate) fn testkit_ranges(ast: &syn::File, unshipped: &BTreeSet<String>) -> Vec<(usize, usize)> {
+    let mut found = Testkit {
+        unshipped,
+        ranges: Vec::new(),
+    };
+    syn::visit::Visit::visit_file(&mut found, ast);
+    found.ranges
+}
+
+struct Testkit<'a> {
+    unshipped: &'a BTreeSet<String>,
+    ranges: Vec<(usize, usize)>,
+}
+
+impl Testkit<'_> {
+    /// Record `node` when gated; `true` when its inside needs no visit.
+    fn gated<T: Spanned>(&mut self, node: &T, attrs: &[Attribute]) -> bool {
+        if is_testkit(attrs, self.unshipped) {
+            let span = node.span();
+            self.ranges.push((span.start().line, span.end().line));
+            true
+        } else {
+            false
+        }
+    }
+}
+
+impl<'ast> syn::visit::Visit<'ast> for Testkit<'_> {
+    fn visit_item(&mut self, item: &'ast Item) {
+        if !self.gated(item, item_attrs(item)) {
+            syn::visit::visit_item(self, item);
+        }
+    }
+
+    fn visit_impl_item(&mut self, item: &'ast ImplItem) {
+        if !self.gated(item, impl_item_attrs(item)) {
+            syn::visit::visit_impl_item(self, item);
+        }
+    }
+
+    fn visit_trait_item(&mut self, item: &'ast TraitItem) {
+        if !self.gated(item, trait_item_attrs(item)) {
+            syn::visit::visit_trait_item(self, item);
+        }
+    }
+
+    fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+        if let Stmt::Local(local) = stmt {
+            if self.gated(local, &local.attrs) {
+                return;
+            }
+        }
+        syn::visit::visit_stmt(self, stmt);
+    }
+
+    fn visit_field(&mut self, field: &'ast syn::Field) {
+        if !self.gated(field, &field.attrs) {
+            syn::visit::visit_field(self, field);
+        }
+    }
+
+    fn visit_variant(&mut self, variant: &'ast syn::Variant) {
+        if !self.gated(variant, &variant.attrs) {
+            syn::visit::visit_variant(self, variant);
+        }
+    }
+
+    fn visit_arm(&mut self, arm: &'ast syn::Arm) {
+        if !self.gated(arm, &arm.attrs) {
+            syn::visit::visit_arm(self, arm);
+        }
     }
 }
 

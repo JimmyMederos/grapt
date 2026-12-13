@@ -46,7 +46,28 @@ pub(crate) fn parse(relpath: &str, text: &str) -> Result<Inventory, String> {
     Ok(out)
 }
 
+/// A top-level string field of a ledger, if it has one.
+pub(crate) fn field(root: &Path, relpath: &str, name: &str) -> Result<Option<String>, String> {
+    let text = fs::read_to_string(root.join(relpath))
+        .map_err(|error| format!("cannot read ledger {relpath}: {error}"))?;
+    let document: Value =
+        serde_json::from_str(&text).map_err(|error| format!("{relpath}: {error}"))?;
+    Ok(document
+        .get(name)
+        .and_then(Value::as_str)
+        .map(str::to_owned))
+}
+
 pub(crate) fn render(comment: &str, inventory: &Inventory) -> Result<String, String> {
+    render_with(comment, &[], inventory)
+}
+
+/// A ledger with extra top-level string fields after its comment.
+pub(crate) fn render_with(
+    comment: &str,
+    fields: &[(&str, &str)],
+    inventory: &Inventory,
+) -> Result<String, String> {
     let mut entries = Map::new();
     for (owner, counts) in inventory {
         let keys = counts
@@ -57,6 +78,9 @@ pub(crate) fn render(comment: &str, inventory: &Inventory) -> Result<String, Str
     }
     let mut document = Map::new();
     document.insert("comment".to_owned(), Value::from(comment));
+    for (name, value) in fields {
+        document.insert((*name).to_owned(), Value::from(*value));
+    }
     document.insert("entries".to_owned(), Value::Object(entries));
     serde_json::to_string_pretty(&Value::Object(document))
         .map(|text| text + "\n")

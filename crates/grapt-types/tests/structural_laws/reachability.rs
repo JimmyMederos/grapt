@@ -23,10 +23,7 @@ use super::source_tree::{MemberCrate, Role, Workspace};
 pub(crate) const LEDGER: &str =
     "crates/grapt-types/tests/structural_laws/reachability-ratchet.json";
 pub(crate) const COMMENT: &str = "Shrink-only production items named by no live code reachable from a shipped binary's fn main, crates outside the shipped dependency closure, and src/ files no target compiles. Delete or wire an entry and remove it; never add one.";
-/// The shipped binaries as `(package, binary)`. The release packager's own
-/// list, `SHIPPED` in `scripts/release/shipped.py`, must name the same set.
-pub(crate) const SHIPPED: [(&str, &str); 2] =
-    [("grapt-app", "grapt"), ("grapt-release", "grapt-migrate")];
+pub(crate) use super::shipped::SHIPPED;
 pub(crate) const REMEDY: &str =
     "wire it into shipped code or delete it; GRAPT_LAW_EXPLAIN=<label> shows why";
 pub(crate) const PACKAGER: &str = "scripts/release/shipped.py";

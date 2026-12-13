@@ -57,6 +57,10 @@ def run_helpers():
     # The release packager's refusal suite is written for pytest.
     gate.execute([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "scripts/release"],
                  sys.stdout, deadline, cwd=ROOT)
+    # Every lock-poison recovery site must be inventoried: a new or moved site
+    # fails here rather than waiting for a manual audit.
+    gate.execute([sys.executable, "scripts/build/poison_inventory.py", "--check"],
+                 sys.stdout, deadline, cwd=ROOT)
     # Enforce monotonic shrinking of structural ratchet ledgers against the CI base commit.
     gate.execute([sys.executable, "scripts/build/ratchet_monotonic.py", ratchet_base()],
                  sys.stdout, deadline, cwd=ROOT)

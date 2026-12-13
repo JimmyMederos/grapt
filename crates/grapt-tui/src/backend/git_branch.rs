@@ -7,7 +7,7 @@ use std::{
     fs::{File, OpenOptions},
     io::Read,
     path::{Path, PathBuf},
-    sync::{mpsc::SyncSender, Arc, Condvar, Mutex, MutexGuard, PoisonError},
+    sync::{mpsc::SyncSender, Arc, Condvar, Mutex, MutexGuard},
 };
 
 const MAX_ANCESTORS: usize = 16;
@@ -23,8 +23,10 @@ struct State {
 
 type Shared = Arc<(Mutex<State>, Condvar)>;
 
-fn lock(shared: &Shared) -> MutexGuard<'_, State> {
-    shared.0.lock().unwrap_or_else(PoisonError::into_inner)
+/// The shared slot, or `None` once a thread panicked while holding it: the
+/// lookup then fails closed and the branch stays unknown.
+fn lock(shared: &Shared) -> Option<MutexGuard<'_, State>> {
+    shared.0.lock().ok()
 }
 
 /// Single-slot off-thread branch resolver owned by the backend driver.
@@ -57,7 +59,9 @@ impl BranchResolver {
             return cleared;
         };
         if let Some(shared) = self.ensure_worker() {
-            let mut state = lock(&shared);
+            let Some(mut state) = lock(&shared) else {
+                return cleared;
+            };
             if !state.closed {
                 state.request = Some(dir.to_owned());
                 state.answer = None;
@@ -73,7 +77,7 @@ impl BranchResolver {
         let Some(shared) = &self.shared else {
             return false;
         };
-        let Some((dir, branch)) = lock(shared).answer.take() else {
+        let Some((dir, branch)) = lock(shared).and_then(|mut state| state.answer.take()) else {
             return false;
         };
         if self.requested.as_deref() != Some(dir.as_str()) {
@@ -109,7 +113,9 @@ impl BranchResolver {
 impl Drop for BranchResolver {
     fn drop(&mut self) {
         if let Some(shared) = &self.shared {
-            lock(shared).closed = true;
+            if let Some(mut state) = lock(shared) {
+                state.closed = true;
+            }
             shared.1.notify_all();
         }
     }
@@ -118,7 +124,9 @@ impl Drop for BranchResolver {
 fn work(shared: &Shared, wake: &SyncSender<()>) {
     loop {
         let dir = {
-            let mut state = lock(shared);
+            let Some(mut state) = lock(shared) else {
+                return;
+            };
             loop {
                 if state.closed {
                     return;
@@ -126,11 +134,16 @@ fn work(shared: &Shared, wake: &SyncSender<()>) {
                 if let Some(dir) = state.request.take() {
                     break dir;
                 }
-                state = shared.1.wait(state).unwrap_or_else(PoisonError::into_inner);
+                let Ok(next) = shared.1.wait(state) else {
+                    return;
+                };
+                state = next;
             }
         };
         let branch = resolve_git_branch(&dir);
-        let mut state = lock(shared);
+        let Some(mut state) = lock(shared) else {
+            return;
+        };
         if state.closed {
             return;
         }
@@ -250,6 +263,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir)?;
         Ok(dir)
+    }
+
+    #[test]
+    fn a_poisoned_slot_fails_closed_and_the_worker_still_stops() -> TestResult {
+        let (wake, _woken) = std::sync::mpsc::sync_channel(1);
+        let mut resolver = BranchResolver::new(wake);
+        let shared = resolver.ensure_worker().ok_or("worker")?;
+        let poisoner = Arc::clone(&shared);
+        let _ = std::thread::spawn(move || {
+            let _held = poisoner.0.lock();
+            panic!("poison the slot");
+        })
+        .join();
+        assert!(shared.0.lock().is_err(), "the slot is poisoned");
+        assert!(!resolver.observe(Some("/nonexistent")));
+        assert!(!resolver.poll());
+        assert_eq!(resolver.current(), None);
+        drop(resolver);
+        Ok(())
     }
 
     #[test]

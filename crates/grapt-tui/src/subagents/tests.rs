@@ -752,7 +752,10 @@ fn settled(ui: &mut crate::ui::Ui, outcomes: Vec<(u64, Result<(), String>)>, new
     let mut snapshot = ui.stateengine.clone();
     snapshot.sent = outcomes
         .into_iter()
-        .map(|(send_id, result)| SendOutcome { send_id, result })
+        .map(|(send_id, result)| SendOutcome {
+            send_id,
+            result: result.map_err(crate::backend::stateengine::SendRefusal::Refused),
+        })
         .collect();
     if let Some(view) = snapshot.seat_view.as_mut() {
         view.entries.push(SeatEntry::Turn {
