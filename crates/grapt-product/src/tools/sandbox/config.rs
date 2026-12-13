@@ -82,6 +82,10 @@ pub(crate) enum SandboxConfigError {
     GitPointerNotDirectory,
     #[error("sandbox Git pointer unavailable: {0}")]
     GitPointerUnavailable(#[source] std::io::Error),
+    #[error(
+        "sandbox Git pointer is not a regular file; replace it with one naming the Git directory"
+    )]
+    GitPointerNotFile,
     #[error("sandbox Git pointer is malformed or too large")]
     GitPointerBound,
 }
@@ -622,9 +626,24 @@ fn git_directory(path: &Path, metadata_read_only: bool) -> Result<PathBuf, Sandb
 }
 fn bounded_git_path(path: &Path) -> Result<String, SandboxConfigError> {
     use std::io::Read;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    // A repository FIFO must not hold the planner open waiting for a writer.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, nix::libc::O_NONBLOCK);
+    let file = options
+        .open(path)
+        .map_err(SandboxConfigError::GitPointerUnavailable)?;
+    if !file
+        .metadata()
+        .map_err(SandboxConfigError::GitPointerUnavailable)?
+        .is_file()
+    {
+        return Err(SandboxConfigError::GitPointerNotFile);
+    }
     let mut text = String::new();
-    std::fs::File::open(path)
-        .and_then(|file| file.take(4097).read_to_string(&mut text))
+    file.take(4097)
+        .read_to_string(&mut text)
         .map_err(SandboxConfigError::GitPointerUnavailable)?;
     if text.len() > 4096 || text.trim().is_empty() || text.trim().contains(['\n', '\r', '\0']) {
         return Err(SandboxConfigError::GitPointerBound);
