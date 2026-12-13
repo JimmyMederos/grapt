@@ -1,0 +1,68 @@
+{
+  "comment": "Shrink-only count per crate of production files with 1 to 25 weighed lines. Lower an entry as stubs merge into the module they serve; never add or raise one.",
+  "entries": {
+    "grapt-api": {
+      "files of 1 to 25 production lines": 5
+    },
+    "grapt-app": {
+      "files of 1 to 25 production lines": 1
+    },
+    "grapt-cli": {
+      "files of 1 to 25 production lines": 14
+    },
+    "grapt-client": {
+      "files of 1 to 25 production lines": 17
+    },
+    "grapt-config": {
+      "files of 1 to 25 production lines": 3
+    },
+    "grapt-connections": {
+      "files of 1 to 25 production lines": 3
+    },
+    "grapt-login": {
+      "files of 1 to 25 production lines": 4
+    },
+    "grapt-mcp": {
+      "files of 1 to 25 production lines": 1
+    },
+    "grapt-permission": {
+      "files of 1 to 25 production lines": 1
+    },
+    "grapt-product": {
+      "files of 1 to 25 production lines": 44
+    },
+    "grapt-provider": {
+      "files of 1 to 25 production lines": 10
+    },
+    "grapt-release": {
+      "files of 1 to 25 production lines": 1
+    },
+    "grapt-runtime": {
+      "files of 1 to 25 production lines": 1
+    },
+    "grapt-sandbox": {
+      "files of 1 to 25 production lines": 2
+    },
+    "grapt-schema": {
+      "files of 1 to 25 production lines": 1
+    },
+    "grapt-service": {
+      "files of 1 to 25 production lines": 3
+    },
+    "grapt-session": {
+      "files of 1 to 25 production lines": 7
+    },
+    "grapt-store": {
+      "files of 1 to 25 production lines": 9
+    },
+    "grapt-tools": {
+      "files of 1 to 25 production lines": 2
+    },
+    "grapt-tui": {
+      "files of 1 to 25 production lines": 14
+    },
+    "grapt-types": {
+      "files of 1 to 25 production lines": 14
+    }
+  }
+}

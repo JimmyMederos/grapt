@@ -1,5 +1,5 @@
 {
-  "comment": "Shrink-only variant counts of production enums above 60 variants. Lower an entry as variants move into scoped enums and remove it at or below 60; never add or raise one.",
+  "comment": "Shrink-only variant counts of production enums above 60 variants. Lower an entry as repeated variants collapse into structured fields and remove it at or below 60; never add or raise one.",
   "entries": {
     "crates/grapt-api/src/wire/application.rs": {
       "enum ApplicationRequest": 86

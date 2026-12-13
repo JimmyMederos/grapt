@@ -5,7 +5,7 @@
 //! or protocol loop, through the shared host Grapt starts. A host that is
 //! disabled, absent or failing leaves an empty, unavailable snapshot.
 use std::{
-    collections::VecDeque,
+    collections::{BTreeSet, VecDeque},
     path::{Path, PathBuf},
     sync::{mpsc::SyncSender, Arc, Condvar, Mutex, MutexGuard},
     time::Duration,
@@ -164,6 +164,11 @@ pub(super) struct StateEngineBridge {
     recent: VecDeque<SendOutcome>,
     /// Outcomes settled since the last publish.
     unpublished: bool,
+    /// Sends handed to the worker and not settled yet. The bridge keeps them
+    /// itself, so they can still be answered if the shared state is lost.
+    in_flight: BTreeSet<u64>,
+    /// The shared state was poisoned: the bridge is gone for good.
+    poisoned: bool,
 }
 
 impl StateEngineBridge {
@@ -185,6 +190,8 @@ impl StateEngineBridge {
             own_seat,
             recent: VecDeque::new(),
             unpublished: false,
+            in_flight: BTreeSet::new(),
+            poisoned: false,
         }
     }
 
@@ -250,11 +257,15 @@ impl StateEngineBridge {
                 }
             }
         });
-        if let (Some(send_id), false) = (send_id, queued) {
-            self.settle(vec![SendOutcome {
+        match (send_id, queued) {
+            (Some(send_id), true) => {
+                self.in_flight.insert(send_id);
+            }
+            (Some(send_id), false) => self.settle(vec![SendOutcome {
                 send_id,
                 result: Err(SendRefusal::NoBridge),
-            }]);
+            }]),
+            (None, _) => {}
         }
     }
 
@@ -265,6 +276,7 @@ impl StateEngineBridge {
         }
         self.unpublished = true;
         for outcome in outcomes {
+            self.in_flight.remove(&outcome.send_id);
             if self.recent.len() == RECENT_SENDS {
                 self.recent.pop_front();
             }
@@ -280,7 +292,23 @@ impl StateEngineBridge {
         };
         let (answer, outcomes) = match lock(shared) {
             Some(mut state) => (state.answer.take(), std::mem::take(&mut state.outcomes)),
-            None => (None, Vec::new()),
+            None => {
+                // The worker can never answer now: refuse what it still held
+                // and show StateEngine as unavailable.
+                if !self.poisoned {
+                    self.poisoned = true;
+                    self.current.available = false;
+                    self.unpublished = true;
+                }
+                let lost = std::mem::take(&mut self.in_flight)
+                    .into_iter()
+                    .map(|send_id| SendOutcome {
+                        send_id,
+                        result: Err(SendRefusal::NoBridge),
+                    })
+                    .collect();
+                (None, lost)
+            }
         };
         self.settle(outcomes);
         let mut changed = std::mem::take(&mut self.unpublished);

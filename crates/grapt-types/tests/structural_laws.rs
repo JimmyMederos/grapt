@@ -8,7 +8,8 @@
 //! - LAW-07 `string_errors`: no new `Result<_, String>`; a crate not listed
 //!   is held at zero.
 //! - LAW-08 `god_items`: no new production file above 700 lines, struct above
-//!   25 fields or enum above 60 variants, and no recorded one grows.
+//!   25 fields or enum above 60 variants, no recorded one grows, and no crate
+//!   gains production files of 1 to 25 lines.
 //!
 //! Each law compares the working tree with its ledger in `structural_laws/`
 //! and never reads git history; `scripts/build/ratchet_monotonic.py` refuses
@@ -61,7 +62,7 @@ struct Law {
 }
 
 fn laws(workspace: &source_tree::Workspace) -> Result<Vec<Law>, String> {
-    let (structs, enums) = god_items::items(workspace);
+    let (structs, enums) = god_items::items(workspace)?;
     Ok(vec![
         Law {
             ledger: allow_census::LEDGER,
@@ -118,6 +119,13 @@ fn laws(workspace: &source_tree::Workspace) -> Result<Vec<Law>, String> {
             remedy: god_items::ENUM_REMEDY,
             name: "production enum above 60 variants",
             found: enums,
+        },
+        Law {
+            ledger: god_items::MICRO_LEDGER,
+            comment: god_items::MICRO_COMMENT,
+            remedy: god_items::MICRO_REMEDY,
+            name: "production micro file",
+            found: god_items::micro_files(workspace),
         },
     ])
 }
@@ -587,11 +595,25 @@ fn census_workspace() -> Result<Scratch, String> {
             "#[cfg(any(test, feature = \"kit\"))]\npub fn kit_or_test() {{}}\n",
             "#[cfg(feature = \"on\")]\npub fn shipped_feature() {{}}\n",
             "#[cfg(not(feature = \"kit\"))]\npub fn without_kit() {{}}\n",
+            "pub type E = String;\npub fn aliased() -> Result<(), E> {{ Ok(()) }}\n",
+            "pub struct Parse;\n",
+            "impl std::str::FromStr for Parse {{ type Err = String; fn from_str(_: &str) -> Result<Self, Self::Err> {{ Ok(Parse) }} }}\n",
+            "impl TryFrom<u8> for Parse {{ type Error = String; fn try_from(_: u8) -> Result<Self, Self::Error> {{ Ok(Parse) }} }}\n",
+            "pub fn fish() {{ let _ = Result::<(), String>::Ok(()); }}\n",
+            "macro_rules! fishy {{ () => {{ let _ = Result::<u8, String>::Ok(1); }}; }}\n",
+            "impl Parse {{ pub fn build() {{ struct Wide {{ {wide} }} }} }}\n",
+            "pub trait Maker {{ fn make() {{ struct Wide {{ {wide} }} }} }}\n",
+            "#[cfg(unix)]\npub struct Plat {{ {wide} }}\n#[cfg(windows)]\npub struct Plat {{ {wide} }}\n",
+            "closed_object! {{ pub struct Dto => \"x\" {{ {dto} }} }}\n",
+            "macro_rules! wide {{ () => {{ pub enum Hidden {{ {many} }} }}; }}\n",
         ),
         wide = fields(26),
         fit = fields(25),
         many = variants(61),
         enough = variants(60),
+        dto = (0..26)
+            .map(|i| format!("required f{i}: Vec<Option<u8>, u8> => \"f{i}\","))
+            .collect::<String>(),
     );
     let near = format!(
         "{}#[cfg(test)]\nmod tests {{\n{}}}\n",
@@ -628,10 +650,11 @@ fn newer_laws_refuse_synthetic_breaches_and_count_only_production() -> Result<()
         found.get(owner).and_then(|counts| counts.get(key)).copied()
     };
 
-    // The typed fn, the alias and the macro body; never the comment, the
-    // string, the test fn or an Ok type of String.
+    // The typed fn, the alias and the macro body; `type E = String` and its
+    // use; `type Err` and `type Error = String`; a turbofish in code and in a
+    // macro. Never the comment, the string, the test fn or an Ok String.
     let strings = string_errors::inventory(&workspace);
-    assert_eq!(count(&strings, "lib-c", "Result<_, String>"), Some(3));
+    assert_eq!(count(&strings, "lib-c", "Result<_, String>"), Some(9));
     assert!(
         !strings.contains_key("grapt-app"),
         "a clean crate is held at zero"
@@ -647,7 +670,23 @@ fn newer_laws_refuse_synthetic_breaches_and_count_only_production() -> Result<()
         "test lines counted toward a file's size"
     );
 
-    let (structs, enums) = god_items::items(&workspace);
+    let (structs, enums) = god_items::items(&workspace)?;
+    for key in [
+        "struct impl Parse::build()::Wide",
+        "struct trait Maker::make()::Wide",
+        "struct Plat [cfg(unix)]",
+        "struct Plat [cfg(windows)]",
+        "struct Dto in closed_object!",
+    ] {
+        assert_eq!(count(&structs, lib, key), Some(26), "{key}: {structs:?}");
+    }
+    assert_eq!(count(&enums, lib, "enum Hidden in macro_rules!"), Some(61));
+    let micro = god_items::micro_files(&workspace);
+    assert_eq!(
+        count(&micro, "lib-c", "files of 1 to 25 production lines"),
+        Some(2),
+        "fake_net.rs and kitfile.rs"
+    );
     assert_eq!(count(&structs, lib, "struct Wide"), Some(26));
     assert_eq!(count(&structs, lib, "struct inner::Wide"), Some(26));
     assert_eq!(count(&structs, lib, "struct local()::Wide"), Some(26));
@@ -690,5 +729,29 @@ fn newer_laws_refuse_synthetic_breaches_and_count_only_production() -> Result<()
     );
     assert!(test_weight::denominator(Some(test_weight::DENOMINATOR)).is_empty());
     assert!(!test_weight::denominator(None).is_empty());
+    Ok(())
+}
+
+#[test]
+fn two_items_sharing_a_name_fail_the_census() -> Result<(), Box<dyn Error>> {
+    let fields = (0..26).map(|i| format!("f{i}: u8,")).collect::<String>();
+    let lib = format!("[package]\nname = \"twins\"\n{PACKAGE}[lints]\nworkspace = true\n");
+    let text = format!(
+        "pub fn twice() {{\n    {{ struct Wide {{ {fields} }} }}\n    {{ struct Wide {{ {fields} }} }}\n}}\n"
+    );
+    let scratch = Scratch::new(
+        "twins",
+        &[
+            ("Cargo.toml", "[workspace]\nmembers = [\"crates/twins\"]\n"),
+            ("crates/twins/Cargo.toml", &lib),
+            ("crates/twins/src/lib.rs", &text),
+        ],
+    )?;
+    let workspace = source_tree::load(&scratch.0)?;
+    let refused = god_items::items(&workspace).err().unwrap_or_default();
+    assert!(
+        refused.contains("two items named struct twice()::Wide"),
+        "{refused}"
+    );
     Ok(())
 }

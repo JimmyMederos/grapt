@@ -1,5 +1,5 @@
 {
-  "comment": "Shrink-only field counts of production structs above 25 fields. Lower an entry as fields move into cohesive parts and remove it at or below 25; never add or raise one.",
+  "comment": "Shrink-only field counts of production structs above 25 fields. Lower an entry as fields move into parts that own their behaviour and remove it at or below 25; never add or raise one.",
   "entries": {
     "crates/grapt-client/src/client.rs": {
       "struct Client": 62

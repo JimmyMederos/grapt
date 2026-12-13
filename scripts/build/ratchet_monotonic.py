@@ -25,12 +25,18 @@ STRUCTURAL_DIR = 'crates/grapt-types/tests/structural_laws'
 STRUCTURAL_RATCHETS = tuple(
     f'{STRUCTURAL_DIR}/{name}-ratchet.json'
     for name in ('allow', 'super', 'reachability', 'test-weight', 'test-double',
-                 'string-error', 'god-file', 'god-struct', 'mega-enum'))
+                 'string-error', 'god-file', 'god-struct', 'mega-enum', 'micro-file'))
 TEST_WEIGHT_RATCHET = f'{STRUCTURAL_DIR}/test-weight-ratchet.json'
-# Each accepted change of what the test-weight law divides by, as
-# (base denominator, head denominator). Ratios over different denominators
-# cannot be compared, so the one change re-bases the ledger; any other
-# change, including dropping the field again, is refused.
+# REVIEW GATE: each accepted change of what the test-weight law divides by,
+# as (base denominator, head denominator). Ratios over different
+# denominators cannot be compared, so a listed change skips the comparison
+# of the test-weight ledger for that one landing; it re-bases the ledger.
+# - It is inert once the base carries the head's denominator: the pair only
+#   matches a base that still lacks it.
+# - Any unlisted change, including dropping the field again, is refused.
+# - The head must be the denominator the Rust law computes
+#   (`DENOMINATOR` in structural_laws/test_weight.rs); a test ties them.
+# Adding a pair is a policy change: it needs its own reviewed justification.
 DENOMINATOR_CHANGES = frozenset({(None, 'shipped')})
 
 

@@ -69,7 +69,7 @@ class RatchetMonotonicTests(unittest.TestCase):
         twice = {'entries': {'crates/b/src/lib.rs': {'dead_code': 2}, 'crates/c/src/lib.rs': {'dead_code': 2}}}
         self.assertEqual([p for p in mono.check_entries_ratchet(path, base, twice, moved_from_a)],
                          [f'{path}: new owner crates/c/src/lib.rs added vs base'])
-        self.assertEqual(len(mono.STRUCTURAL_RATCHETS), 9)
+        self.assertEqual(len(mono.STRUCTURAL_RATCHETS), 10)
         for ledger in mono.STRUCTURAL_RATCHETS:
             self.assertTrue((mono.ROOT / ledger).is_file(), ledger)
 
@@ -88,6 +88,13 @@ class RatchetMonotonicTests(unittest.TestCase):
             self.assertTrue(any('denominator changed' in p for p in problems), problems)
         # A ledger new on head has nothing to compare with.
         self.assertEqual(mono.check_denominator(None, rebased), (False, []))
+        # Every accepted head is the denominator the Rust law computes, and
+        # the checked-in ledger records it.
+        law = (mono.ROOT / mono.STRUCTURAL_DIR / 'test_weight.rs').read_text(encoding='utf-8')
+        computed = law.split('pub(crate) const DENOMINATOR: &str = "', 1)[1].split('"', 1)[0]
+        self.assertEqual({head for _, head in mono.DENOMINATOR_CHANGES}, {computed})
+        ledger = json.loads((mono.ROOT / mono.TEST_WEIGHT_RATCHET).read_text(encoding='utf-8'))
+        self.assertEqual(ledger.get('denominator'), computed)
 
     def test_end_to_end_denominator_change_skips_only_the_test_weight_ledger(self):
         with tempfile.TemporaryDirectory() as tmp:
