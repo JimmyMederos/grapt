@@ -25,12 +25,12 @@ mod skills;
 pub fn files(command: ImportCommand) -> Result<Vec<String>, MigrationError> {
     let directory = match command.directory {
         Some(path) => PathBuf::from(path),
-        None => {
-            std::env::current_dir().map_err(MigrationError::ImportWorkingDirectoryUnavailable)?
-        }
+        None => std::env::current_dir().map_err(MigrationError::io(
+            "import working directory is unavailable",
+        ))?,
     };
-    let directory =
-        std::fs::canonicalize(directory).map_err(MigrationError::ResolveImportDirectory)?;
+    let directory = std::fs::canonicalize(directory)
+        .map_err(MigrationError::io("import directory cannot be resolved"))?;
     let home = home()?;
     let mut plan = files::Plan::default();
     match command.kind {
@@ -47,10 +47,10 @@ pub fn files(command: ImportCommand) -> Result<Vec<String>, MigrationError> {
 
 fn home() -> Result<PathBuf, MigrationError> {
     let value = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
-        .ok_or(MigrationError::ImportHomeDirectoryUnavailable)?;
+        .ok_or(MigrationError::Import("home directory is unavailable"))?;
     let path = PathBuf::from(value);
     if !path.is_absolute() {
-        return Err(MigrationError::RelativeImportHomeDirectory);
+        return Err(MigrationError::Import("home directory must be absolute"));
     }
     Ok(path)
 }

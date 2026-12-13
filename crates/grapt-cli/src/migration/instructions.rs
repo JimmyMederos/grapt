@@ -31,13 +31,16 @@ pub(super) fn discover(
         for path in candidates {
             if let Some(bytes) = files::read(&path)? {
                 if bytes.len() > 65_536 {
-                    return Err(MigrationError::InstructionSourceExceedsNativeKiB);
+                    return Err(MigrationError::Instruction(
+                        "source exceeds the native 64 KiB bound",
+                    ));
                 }
-                std::str::from_utf8(&bytes).map_err(MigrationError::InstructionSourceNotUtf8)?;
+                std::str::from_utf8(&bytes)
+                    .map_err(MigrationError::not_utf8("instruction source"))?;
                 if scope != home {
                     let relative = path
                         .strip_prefix(&scope)
-                        .map_err(MigrationError::InstructionEscapedScope)?;
+                        .map_err(MigrationError::escaped("instruction escaped its scope"))?;
                     ambient.push_str(&format!(
                         "\n@{}\n",
                         relative.to_string_lossy().replace('\\', "/")
@@ -87,20 +90,22 @@ fn discover_rules(
         if !super::rules::markdown(&path) {
             continue;
         }
-        let bytes = files::read(&path)?.ok_or(MigrationError::RuleDisappeared)?;
+        let bytes = files::read(&path)?.ok_or(MigrationError::Rule("disappeared"))?;
         if bytes.len() > 65_536 {
-            return Err(MigrationError::InstructionSourceExceedsNativeKiB);
+            return Err(MigrationError::Instruction(
+                "source exceeds the native 64 KiB bound",
+            ));
         }
-        let text = std::str::from_utf8(&bytes).map_err(MigrationError::RuleNotUtf8)?;
+        let text = std::str::from_utf8(&bytes).map_err(MigrationError::not_utf8("rule"))?;
         let has_paths = super::metadata::scoped(text)?;
         if has_paths && scope != home {
             let rule_root = vendor.join("rules");
             let relative = path
                 .strip_prefix(&rule_root)
-                .map_err(MigrationError::RuleEscapedSource)?;
+                .map_err(MigrationError::escaped("rule escaped its source"))?;
             let name = path
                 .file_name()
-                .ok_or(MigrationError::RuleFilenameMissing)?;
+                .ok_or(MigrationError::Rule("filename missing"))?;
             let name = if relative.components().count() == 1 {
                 name.to_string_lossy().into_owned()
             } else {
@@ -110,7 +115,7 @@ fn discover_rules(
             };
             let base = relative
                 .parent()
-                .ok_or(MigrationError::MissingRuleParent)?
+                .ok_or(MigrationError::Rule("has no parent"))?
                 .to_string_lossy()
                 .replace('\\', "/");
             let rebased = rebase_rule_imports(text, &base)?;
@@ -127,7 +132,7 @@ fn discover_rules(
                     "{}.import-claude",
                     target
                         .file_name()
-                        .ok_or(MigrationError::RuleFilenameMissing)?
+                        .ok_or(MigrationError::Rule("filename missing"))?
                         .to_string_lossy()
                 ))
             } else {
@@ -138,7 +143,7 @@ fn discover_rules(
         } else if scope != home {
             let relative = path
                 .strip_prefix(scope)
-                .map_err(MigrationError::RuleEscapedScope)?;
+                .map_err(MigrationError::escaped("rule escaped scope"))?;
             ambient.push_str(&format!(
                 "\n@{}\n",
                 relative.to_string_lossy().replace('\\', "/")
@@ -227,30 +232,38 @@ fn mirror_global(
     budget: &mut (usize, usize),
 ) -> Result<std::path::PathBuf, MigrationError> {
     if depth >= 16 {
-        return Err(MigrationError::InstructionImportsExceedActiveFiles);
+        return Err(MigrationError::Instruction(
+            "imports exceed 16 active files",
+        ));
     }
-    let canonical =
-        std::fs::canonicalize(path).map_err(MigrationError::GlobalInstructionImportMissing)?;
-    let root =
-        std::fs::canonicalize(root).map_err(MigrationError::GlobalInstructionRootUnavailable)?;
+    let canonical = std::fs::canonicalize(path)
+        .map_err(MigrationError::io("global instruction import is missing"))?;
+    let root = std::fs::canonicalize(root)
+        .map_err(MigrationError::io("global instruction root is unavailable"))?;
     let relative = canonical
         .strip_prefix(&root)
-        .map_err(MigrationError::GlobalInstructionImportEscapesSource)?;
+        .map_err(MigrationError::escaped(
+            "global instruction import escapes its source configuration directory",
+        ))?;
     if active.contains(&canonical) {
-        return Err(MigrationError::GlobalInstructionImportsContainCycle);
+        return Err(MigrationError::GlobalInstruction("imports contain a cycle"));
     }
     let bytes =
-        files::read(&canonical)?.ok_or(MigrationError::GlobalInstructionImportDisappeared)?;
+        files::read(&canonical)?.ok_or(MigrationError::GlobalInstruction("import disappeared"))?;
     budget.0 = budget.0.saturating_add(1);
     budget.1 = budget.1.saturating_add(bytes.len());
     if budget.0 > 64 || budget.1 > 1024 * 1024 {
-        return Err(MigrationError::InstructionImportsExceedSourceOccurrences);
+        return Err(MigrationError::Instruction(
+            "imports exceed 64 source occurrences or 1 MiB",
+        ));
     }
-    let text =
-        std::str::from_utf8(&bytes).map_err(MigrationError::GlobalInstructionImportNotUtf8)?;
+    let text = std::str::from_utf8(&bytes)
+        .map_err(MigrationError::not_utf8("global instruction import"))?;
     active.push(canonical.clone());
     if bytes.len() > 65_536 {
-        return Err(MigrationError::InstructionSourceExceedsNativeKiB);
+        return Err(MigrationError::Instruction(
+            "source exceeds the native 64 KiB bound",
+        ));
     }
     let destination = target.join(relative);
     let parent = destination
@@ -262,7 +275,7 @@ fn mirror_global(
         if let Some(reference) = fence.reference(line)? {
             let next = canonical
                 .parent()
-                .ok_or(MigrationError::MissingInstructionImportParent)?
+                .ok_or(MigrationError::Instruction("import has no parent"))?
                 .join(reference);
             let imported = mirror_global(&next, &root, target, plan, active, depth + 1, budget)?;
             output.push_str(&include(parent, &imported)?);
@@ -285,7 +298,7 @@ fn include(base: &Path, target: &Path) -> Result<String, MigrationError> {
     let target: Vec<_> = target.components().collect();
     let common = base.iter().zip(&target).take_while(|(a, b)| a == b).count();
     if common == 0 {
-        return Err(MigrationError::MissingInstructionReferenceSharedRoot);
+        return Err(MigrationError::Instruction("reference has no shared root"));
     }
     let mut relative = std::path::PathBuf::new();
     for _ in &base[common..] {
@@ -296,10 +309,12 @@ fn include(base: &Path, target: &Path) -> Result<String, MigrationError> {
     }
     let name = relative
         .to_str()
-        .ok_or(MigrationError::InstructionReferencePathNotUtf8)?
+        .ok_or(MigrationError::Instruction("reference path is not UTF-8"))?
         .replace('\\', "/");
     if name.is_empty() || name.chars().any(char::is_whitespace) || name.contains([':', '\0']) {
-        return Err(MigrationError::UnrepresentableInstructionReference);
+        return Err(MigrationError::Instruction(
+            "reference cannot be represented by native @path grammar",
+        ));
     }
     Ok(format!("@{name}"))
 }
@@ -357,7 +372,7 @@ fn config_root(home: &Path) -> Result<std::path::PathBuf, MigrationError> {
             }
         });
     if !path.is_absolute() {
-        return Err(MigrationError::RelativeImportConfigDirectory);
+        return Err(MigrationError::Import("config directory must be absolute"));
     }
     graph::normalized(&path)
 }

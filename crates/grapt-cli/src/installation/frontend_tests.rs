@@ -174,12 +174,12 @@ fn native_frontend_prune_inventory_remains_bounded_to_each_package() -> Result {
         (fixture(&root.0, A)?, A, OLD),
         (native_fixture(&root.0, B)?, B, NATIVE),
     ] {
-        let paths = super::super::package::prune_paths(&package, identity)?
+        let paths = super::super::prune_manifest::prune_paths(&package, identity)?
             .ok_or("missing prune inventory")?;
         assert!(paths.contains(Path::new(frontend)));
         assert!(!paths.contains(Path::new(if frontend == OLD { NATIVE } else { OLD })));
         std::fs::remove_file(package.join(frontend))?;
-        assert!(super::super::package::prune_paths(&package, identity)?.is_some());
+        assert!(super::super::prune_manifest::prune_paths(&package, identity)?.is_some());
     }
     Ok(())
 }

@@ -46,8 +46,8 @@ pub async fn report(
         .ok_or(MigrationError::EmptyAgentRoster)?;
     let mut report = Vec::new();
     for (source, layer) in sources {
-        let bytes = files::read(&source)?.ok_or(MigrationError::ClaudeAgentDisappeared)?;
-        let text = std::str::from_utf8(&bytes).map_err(MigrationError::ClaudeAgentNotUtf8)?;
+        let bytes = files::read(&source)?.ok_or(MigrationError::Claude("agent disappeared"))?;
+        let text = std::str::from_utf8(&bytes).map_err(MigrationError::not_utf8("Claude agent"))?;
         let name = super::metadata::agent_name(text)?;
         let offered = rows
             .iter()

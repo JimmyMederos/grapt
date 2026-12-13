@@ -71,9 +71,10 @@ fn read(command: &ImportCommand) -> Result<(Map<String, Value>, String), Migrati
         .map(std::path::PathBuf::from)
         .map(Ok)
         .unwrap_or_else(std::env::current_dir)
-        .map_err(MigrationError::CurrentDirectoryUnavailable)?;
-    let directory =
-        std::fs::canonicalize(directory).map_err(MigrationError::ResolveHookWorkingDirectory)?;
+        .map_err(MigrationError::io("import working directory unavailable"))?;
+    let directory = std::fs::canonicalize(directory).map_err(MigrationError::io(
+        "hook working directory cannot be resolved",
+    ))?;
     let mut merged = Map::new();
     let mut disabled = false;
     for path in [
@@ -88,7 +89,7 @@ fn read(command: &ImportCommand) -> Result<(Map<String, Value>, String), Migrati
             .map_err(MigrationError::ClaudeSettingsContainInvalidJson)?;
         let object = settings
             .as_object()
-            .ok_or(MigrationError::ClaudeSettingsNotJsonObject)?;
+            .ok_or(MigrationError::Claude("settings must be a JSON object"))?;
         if let Some(value) = object.get("disableAllHooks") {
             disabled = value
                 .as_bool()
@@ -103,13 +104,13 @@ fn read(command: &ImportCommand) -> Result<(Map<String, Value>, String), Migrati
         {
             let groups = groups
                 .as_array()
-                .ok_or(MigrationError::HookEventGroupsNotArray)?;
+                .ok_or(MigrationError::Hook("event must contain groups"))?;
             let previous = merged
                 .entry(event.clone())
                 .or_insert_with(|| Value::Array(Vec::new()));
             let previous = previous
                 .as_array_mut()
-                .ok_or(MigrationError::HookEventGroupMalformed)?;
+                .ok_or(MigrationError::Hook("event group is malformed"))?;
             previous.extend(groups.iter().cloned());
             if merged.len() > 32 {
                 return Err(MigrationError::SourceExceedsHookEvents);
@@ -122,7 +123,7 @@ fn read(command: &ImportCommand) -> Result<(Map<String, Value>, String), Migrati
     for groups in merged.values_mut() {
         for group in groups
             .as_array_mut()
-            .ok_or(MigrationError::HookGroupsNotArray)?
+            .ok_or(MigrationError::Hook("groups must be an array"))?
         {
             if let Some(hooks) = group.get_mut("hooks").and_then(Value::as_array_mut) {
                 for hook in hooks {

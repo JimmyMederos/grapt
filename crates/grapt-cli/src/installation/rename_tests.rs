@@ -1,6 +1,6 @@
 //! Retained package inventories are literal inputs, independent of new names.
 use super::{digest, prefix, Result, Scratch};
-use crate::installation::{commands, package, prune, stage, transition};
+use crate::installation::{commands, package, prune, prune_manifest, stage, transition};
 use serde_json::{json, Value};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -52,8 +52,8 @@ fn complete_legacy_and_current_inventories_verify_and_inspect() -> Result {
         transition::activate(&prefix, TEMPLATE_ID)?;
         let current = transition::verified_current(&prefix)?.ok_or("active package disappeared")?;
         assert_eq!(current.commit, TEMPLATE_ID);
-        let paths =
-            package::prune_paths(&current.root, TEMPLATE_ID)?.ok_or("prune inventory missing")?;
+        let paths = prune_manifest::prune_paths(&current.root, TEMPLATE_ID)?
+            .ok_or("prune inventory missing")?;
         let expected = if legacy {
             "secode-server"
         } else {

@@ -255,8 +255,8 @@ struct Declared {
 /// Activation verified the content; this only selects that version's names.
 pub(super) fn installed(bin: &Path) -> Result<Inventory, InstallationError> {
     let bytes = io::read(&bin.join("release-manifest.json"), MANIFEST_BYTES)?;
-    let manifest: Declared =
-        serde_json::from_slice(&bytes).map_err(PackageError::InstalledManifestMalformed)?;
+    let manifest: Declared = serde_json::from_slice(&bytes)
+        .map_err(PackageError::decode("installed package manifest"))?;
     complete(
         manifest.binaries.keys(),
         &manifest.entry_points,

@@ -22,7 +22,7 @@ pub(super) fn read(path: &Path) -> Result<Signature, InstallationError> {
          } | ConvertTo-Json -Compress";
     let raw = windows_reader::powershell(script, path)?;
     if raw.len() > 16 * 1024 {
-        return Err(PackageError::SignatureVerifierOutputExceedsBound.into());
+        return Err(PackageError::Package("signature verifier output exceeds its bound").into());
     }
     let signature: Signature = serde_json::from_slice(&raw)
         .map_err(PackageError::SignatureVerifierReturnedMalformedOutput)?;

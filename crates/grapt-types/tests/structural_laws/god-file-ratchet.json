@@ -35,10 +35,7 @@
       "production lines": 734
     },
     "crates/grapt-cli/src/installation/error.rs": {
-      "production lines": 1027
-    },
-    "crates/grapt-cli/src/installation/package.rs": {
-      "production lines": 759
+      "production lines": 791
     },
     "crates/grapt-cli/src/run.rs": {
       "production lines": 819

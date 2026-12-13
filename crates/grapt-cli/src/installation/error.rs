@@ -153,204 +153,62 @@ pub enum InstallFileError {
 
 #[derive(Debug, Error)]
 pub enum PackageError {
-    #[error("StateEngine payload path is absent")]
-    MissingPayloadPath,
-    #[error("bundled StateEngine wait failed: {:?}", .0.kind())]
-    BundledWait(#[source] std::io::Error),
-    #[error("package does not declare the complete shipped binary set")]
-    IncompleteBinarySet,
-    #[error("package byte count overflow")]
-    ByteCountOverflow,
-    #[error("package binary size is outside its bound")]
-    BinarySizeOutsideBound,
-    #[error("plugin asset count exceeds its bound")]
-    PluginAssetCountExceedsBound,
-    #[error("plugin asset size exceeds its bound")]
-    PluginAssetSizeExceedsBound,
-    #[error("package exceeds its total byte bound")]
-    PackageTooLarge,
-    #[error("package binaries disagree on build identity or digests")]
-    InconsistentBuildIdentity,
-    #[error("package publisher or signing claim is malformed")]
-    InvalidSigningClaim,
-    #[error("package publisher verification requires Windows")]
-    PublisherVerificationRequiresWindows,
-    #[error("package signing claim cannot be verified")]
-    UnverifiedSigningClaim,
-    #[error("package binary differs from its digest, size or executable mode")]
-    UnverifiedBinary,
-    #[error("package build receipt has an unsafe location")]
-    UnsafeBuildReceiptPath,
-    #[error("package binaries disagree on their build receipt digest")]
-    InconsistentReceiptDigest,
-    #[error("package must carry one common build receipt")]
-    MissingCommonBuildReceipt,
-    #[error("package build receipt is malformed")]
-    BuildReceiptMalformed(#[source] serde_json::Error),
-    #[error("package build receipt does not attest these inputs")]
-    UnattestedBuildInputs,
-    #[error("package receipt has no build command for a binary")]
-    MissingBinaryBuildCommand,
-    #[error("package build receipt does not attest each binary")]
-    UnattestedBinary,
-    #[error("included plugin runtime has no asset inventory")]
-    MissingPluginAssetInventory,
-    #[error("plugin runtime asset count is outside its bound")]
-    PluginInventoryLimit,
-    #[error("included plugin runtime is missing a required package asset")]
-    MissingRequiredPluginAsset,
-    #[error("plugin runtime asset is outside its package directory")]
-    PluginRuntimeAssetOutsideDirectory,
-    #[error("plugin asset digest is malformed")]
-    PluginAssetDigestMalformed,
-    #[error("plugin asset size is malformed")]
-    PluginAssetSizeMalformed,
-    #[error("plugin runtime asset differs from its attestation")]
-    PluginRuntimeAssetDiffersAttestation,
-    #[error("package plugin-runtime status is unsupported")]
-    PluginRuntimeStatusUnsupported,
-    #[error("package input has an unsafe relative path")]
-    InputUnsafeRelativePath,
-    #[error("package input path exceeds its nesting bound")]
-    InputPathExceedsNestingBound,
-    #[error("package mode cannot be read: {source_kind:?}", source_kind = .0.kind())]
-    ModeRead(#[source] std::io::Error),
-    #[error("package input cannot be read: {source_kind:?}", source_kind = .0.kind())]
-    InputRead(#[source] std::io::Error),
-    #[error("package input exceeds its byte bound")]
-    InputTooLarge,
-    #[error("release-manifest.json is malformed")]
-    MalformedReleaseManifest(#[source] serde_json::Error),
-    #[error("package schema, platform or build identity is unsupported")]
-    SchemaPlatformBuildIdentityUnsupported,
-    #[error("package guide is unreadable: {source_kind:?}", source_kind = .0.kind())]
-    GuideUnreadable(#[source] std::io::Error),
-    #[error("verified bundled resource inventory changed before activation")]
-    VerifiedBundledResourceInventoryChanged,
-    #[error("verified bundled resource mode changed before activation")]
-    VerifiedBundledResourceModeChanged,
-    #[error("verified bundled resource changed before activation")]
-    VerifiedBundledResourceChanged,
-    #[error("prune remaining input is unreadable: {source_kind:?}", source_kind = .0.kind())]
-    PruneRemainingInputUnreadable(#[source] std::io::Error),
+    /// The StateEngine payload differs from what the package attests.
+    #[error("StateEngine {0}")]
+    StateEngine(&'static str),
+    /// A filesystem step that failed, named by what it was doing.
+    #[error("{op}: {:?}", .source.kind())]
+    Io {
+        op: &'static str,
+        #[source]
+        source: std::io::Error,
+    },
+    /// A package whose binaries, receipt or signing claim cannot be verified.
+    #[error("package {0}")]
+    Package(&'static str),
+    /// Plugin assets outside their attested bounds.
+    #[error("plugin {0}")]
+    Plugin(&'static str),
+    /// A recorded JSON document that does not decode.
+    #[error("{what} is malformed")]
+    Decode {
+        what: &'static str,
+        #[source]
+        source: serde_json::Error,
+    },
+    /// An included plugin runtime without its required assets.
+    #[error("included plugin runtime {0}")]
+    IncludedPluginRuntime(&'static str),
+    /// A bundled resource that changed after verification.
+    #[error("verified bundled resource {0}")]
+    VerifiedResource(&'static str),
+    /// A prune manifest that does not describe this package.
+    #[error("prune manifest {0}")]
+    PruneManifest(&'static str),
+    /// A prune record of the StateEngine payload that is malformed.
+    #[error("prune StateEngine {0}")]
+    PruneStateEngine(&'static str),
+    /// The bundled StateEngine entry cannot run here.
+    #[error("bundled StateEngine {0}")]
+    BundledStateEngine(&'static str),
     #[error("prune remaining input differs from its manifest at {0}")]
     PruneRemainingInputDiffersManifest(String),
-    #[error("prune manifest is unreadable: {source_kind:?}", source_kind = .0.kind())]
-    PruneManifestUnreadable(#[source] std::io::Error),
-    #[error("prune manifest is malformed")]
-    PruneManifestMalformed(#[source] serde_json::Error),
-    #[error("prune manifest does not identify this package")]
-    PruneManifestIdentityMismatch,
     #[error("prune manifest declares unknown compatibility aliases")]
     UnknownPruneManifestAliases(#[source] CompatibilityAliasError),
-    #[error("prune manifest has an invalid binary declaration")]
-    PruneManifestInvalidBinaryDeclaration,
-    #[error("prune manifest has an invalid receipt path")]
-    PruneManifestInvalidReceiptPath,
-    #[error("prune manifest must identify one build receipt")]
-    PruneManifestReceiptCountMismatch,
-    #[error("prune manifest has no compatibility alias target")]
-    MissingPruneManifestAliasTarget,
-    #[error("prune manifest has no plugin inventory")]
-    MissingPruneManifestPluginInventory,
-    #[error("prune manifest asset count exceeds its bound")]
-    PruneManifestAssetLimitExceeded,
-    #[error("prune manifest has an invalid asset declaration")]
-    PruneManifestInvalidAssetDeclaration,
-    #[error("prune manifest has an unsupported plugin inventory")]
-    PruneManifestUnsupportedPluginInventory,
-    #[error("installed package manifest is malformed")]
-    InstalledManifestMalformed(#[source] serde_json::Error),
-    #[error("package StateEngine status is unsupported")]
-    StateEngineStatusUnsupported,
-    #[error("StateEngine asset count is outside its bound")]
-    StateEngineAssetCountOutsideBound,
-    #[error("StateEngine asset size exceeds its bound")]
-    StateEngineAssetSizeExceedsBound,
-    #[error("StateEngine payload exceeds its total byte bound")]
-    StateEnginePayloadTooLarge,
-    #[error("StateEngine asset has an unsafe path")]
-    StateEngineAssetUnsafePath,
-    #[error("StateEngine asset is outside its package directory")]
-    StateEngineAssetOutsideDirectory,
-    #[error("StateEngine resource tree exceeds its nesting bound")]
-    StateEngineResourceTreeTooDeep,
-    #[error("StateEngine directory cannot be read: {source_kind:?}", source_kind = .0.kind())]
-    StateEngineDirectoryRead(#[source] std::io::Error),
-    #[error("StateEngine resource tree exceeds its entry bound")]
-    StateEngineResourceTreeTooManyEntries,
-    #[error("StateEngine entry cannot be read: {source_kind:?}", source_kind = .0.kind())]
-    StateEngineEntryRead(#[source] std::io::Error),
-    #[error("StateEngine type cannot be read: {source_kind:?}", source_kind = .0.kind())]
-    StateEngineTypeRead(#[source] std::io::Error),
     #[error("StateEngine inventory escaped its package")]
     StateEngineInventoryEscaped(#[source] std::path::StripPrefixError),
-    #[error("StateEngine resource tree contains a nonregular entry")]
-    StateEngineResourceTreeContainsNonregular,
-    #[error("StateEngine entry is absent")]
-    StateEngineEntryAbsent,
-    #[error("StateEngine payload manifest is missing or ambiguous")]
-    StateEnginePayloadManifestMissingOrAmbiguous,
-    #[error("StateEngine manifest differs from its attestation")]
-    StateEngineManifestDiffersAttestation,
-    #[error("StateEngine payload manifest is malformed")]
-    StateEnginePayloadManifestMalformed(#[source] serde_json::Error),
-    #[error("StateEngine payload and package identities disagree")]
-    StateEnginePayloadIdentitiesDisagree,
-    #[error("StateEngine payload has no file inventory")]
-    MissingStateEnginePayloadFileInventory,
-    #[error("StateEngine payload and package inventories disagree")]
-    StateEnginePayloadInventoriesDisagree,
-    #[error("StateEngine resource tree contains unlisted or missing files")]
-    StateEngineResourceTreeInventoryMismatch,
-    #[error("StateEngine legal notice is absent")]
-    StateEngineLegalNoticeAbsent,
-    #[error("StateEngine Node license is absent")]
-    StateEngineNodeLicenseAbsent,
-    #[error("StateEngine runtime or legal notice is missing from its inventory")]
-    StateEngineRuntimeLegalNoticeMissing,
-    #[error("StateEngine resource prefix is malformed")]
-    StateEngineResourcePrefixMalformed,
-    #[error("StateEngine payload and package file attestations disagree")]
-    StateEnginePayloadFileAttestationsDisagree,
-    #[error("StateEngine resource digest is malformed")]
-    StateEngineResourceDigestMalformed,
-    #[error("StateEngine resource size is malformed")]
-    StateEngineResourceSizeMalformed,
-    #[error("StateEngine resource differs from its digest, size or executable mode")]
-    StateEngineResourceAttestationMismatch,
-    #[error("prune StateEngine digest is malformed")]
-    PruneStateEngineDigestMalformed,
-    #[error("prune StateEngine size is malformed")]
-    PruneStateEngineSizeMalformed,
     #[error("this build does not include StateEngine")]
     StateEngineNotIncluded,
-    #[error("bundled StateEngine target is unsupported")]
-    BundledStateEngineTargetUnsupported,
-    #[error("bundled StateEngine entry is absent")]
-    BundledStateEngineEntryAbsent,
-    #[error("bundled StateEngine entry is not an attested resource")]
-    UnattestedBundledStateEngineEntry,
-    #[error("bundled StateEngine requires a native Windows entry")]
-    BundledStateEngineRequiresNativeWindows,
     #[error("bundled command exceeds 256 arguments or 256 KiB; use its file or stdin input")]
     BundledCommandTooLarge,
-    #[error("launcher cannot be located: {source_kind:?}", source_kind = .0.kind())]
-    LocateLauncher(#[source] std::io::Error),
-    #[error("bundled StateEngine cannot start: {source_kind:?}", source_kind = .0.kind())]
-    BundledStateEngineStart(#[source] std::io::Error),
     #[error("bundled launcher has no installation prefix")]
     MissingBundledLauncherPrefix,
-    #[error("bundled launcher ownership is unreadable: {source_kind:?}", source_kind = .0.kind())]
-    BundledLauncherOwnershipUnreadable(#[source] std::io::Error),
     #[error("launcher has no package directory")]
     MissingLauncherDirectory,
     #[error("installation has no active build")]
     MissingActiveBuild,
     #[error("installed package does not declare one known binary inventory")]
     UnknownInstalledBinaryInventory,
-    #[error("package signature verifier output exceeds its bound")]
-    SignatureVerifierOutputExceedsBound,
     #[error("package signature verifier returned malformed output")]
     SignatureVerifierReturnedMalformedOutput(#[source] serde_json::Error),
     #[error("package signature is not Valid ({0}); obtain a valid signed package or an explicitly unsigned local package")]
@@ -361,142 +219,70 @@ pub enum PackageError {
     SignatureSignerDiffersDeclaredPublisher,
 }
 
+impl PackageError {
+    /// The `Io` refusal for `map_err`, naming its op.
+    pub(crate) fn io(op: &'static str) -> impl FnOnce(std::io::Error) -> Self {
+        move |source| Self::Io { op, source }
+    }
+
+    /// The `Decode` refusal for `map_err`, naming its what.
+    pub(crate) fn decode(what: &'static str) -> impl FnOnce(serde_json::Error) -> Self {
+        move |source| Self::Decode { what, source }
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum ActivationError {
-    #[error("installation record is unreadable: {source_kind:?}", source_kind = .0.kind())]
-    RecordUnreadable(#[source] std::io::Error),
-    #[error("installation current must be a version symlink")]
-    InvalidCurrentVersionSymlink,
-    #[error("installation current cannot be read: {source_kind:?}", source_kind = .0.kind())]
-    CurrentRead(#[source] std::io::Error),
-    #[error("installation current names an invalid version")]
-    CurrentNamesInvalidVersion,
-    #[error("installation current is outside its version directory")]
-    CurrentOutsideVersionDirectory,
-    #[error("installation state is malformed")]
-    StateMalformed(#[source] serde_json::Error),
-    #[error("installation state names an invalid version")]
-    StateNamesInvalidVersion,
-    #[error("installation state disagrees with its current version")]
-    StateDisagreesCurrentVersion,
-    #[error("installation state disagrees with its intent predecessor")]
-    StateDisagreesIntentPredecessor,
+    /// A filesystem step that failed, named by what it was doing.
+    #[error("{op}: {:?}", .source.kind())]
+    Io {
+        op: &'static str,
+        #[source]
+        source: std::io::Error,
+    },
+    /// Installation state, history or pointers that are not as recorded.
+    #[error("installation {0}")]
+    Installation(&'static str),
+    /// A recorded JSON document that does not decode.
+    #[error("{what} is malformed")]
+    Decode {
+        what: &'static str,
+        #[source]
+        source: serde_json::Error,
+    },
+    /// A staging tree outside its bounds.
+    #[error("staging {0}")]
+    Staging(&'static str),
     #[error("installation record cannot be encoded")]
     EncodeRecord(#[source] serde_json::Error),
-    #[error("installation history must be a regular file")]
-    InvalidHistoryFileMetadata,
-    #[error("installation history is unreadable: {source_kind:?}", source_kind = .0.kind())]
-    HistoryUnreadable(#[source] std::io::Error),
-    #[error("installation history is full; archive history.jsonl before retrying")]
-    HistoryFull,
-    #[error("installation history cannot be opened: {source_kind:?}", source_kind = .0.kind())]
-    OpenHistory(#[source] std::io::Error),
-    #[error("installation history cannot be identified: {source_kind:?}", source_kind = .0.kind())]
-    IdentifyHistory(#[source] std::io::Error),
-    #[error("installation history cannot be synced: {source_kind:?}", source_kind = .0.kind())]
-    SyncHistory(#[source] std::io::Error),
-    #[error("installation intent cannot be removed: {source_kind:?}", source_kind = .0.kind())]
-    RemoveIntent(#[source] std::io::Error),
-    #[error("installation intent is malformed")]
-    IntentMalformed(#[source] serde_json::Error),
-    #[error("installation intent names an invalid transition")]
-    IntentNamesInvalidTransition,
     #[error("installation history is not UTF-8")]
     HistoryNotUtf8(#[source] std::str::Utf8Error),
-    #[error("installation history has an invalid record bound")]
-    HistoryInvalidRecordBound,
-    #[error("installation history is malformed")]
-    HistoryMalformed(#[source] serde_json::Error),
-    #[error("installation history names an invalid activation")]
-    HistoryNamesInvalidActivation,
-    #[error("installation current disagrees with both sides of its intent")]
-    CurrentIntentMismatch,
     #[error("active installation changed during verification; retry")]
     ActiveChangedDuringVerification,
-    #[error("installation target identity is invalid")]
-    TargetIdentityInvalid,
-    #[error("installation history is nonregular or full; archive history.jsonl before retrying")]
-    HistoryNonregularOrFull,
-    #[error("installation pointer temporary cannot be removed: {source_kind:?}", source_kind = .0.kind())]
-    RemovePointerTemporary(#[source] std::io::Error),
-    #[error("installation pointer temporary is not a symlink")]
-    InvalidPointerTemporarySymlink,
-    #[error("installation pointer temporary is unreadable: {source_kind:?}", source_kind = .0.kind())]
-    PointerTemporaryUnreadable(#[source] std::io::Error),
-    #[error("installation pointer cannot be created: {source_kind:?}", source_kind = .0.kind())]
-    CreatePointer(#[source] std::io::Error),
-    #[error("installation pointer cannot be switched: {source_kind:?}", source_kind = .0.kind())]
-    SwitchPointer(#[source] std::io::Error),
-    #[error("staging directory has no parent")]
-    MissingStagingDirectoryParent,
-    #[error("staging directory cannot be created: {source_kind:?}", source_kind = .0.kind())]
-    CreateStagingDirectory(#[source] std::io::Error),
-    #[error("installation partial exceeds its directory bound")]
-    PartialExceedsDirectoryBound,
-    #[error("partial cannot be read: {source_kind:?}", source_kind = .0.kind())]
-    PartialRead(#[source] std::io::Error),
-    #[error("partial entry cannot be read: {source_kind:?}", source_kind = .0.kind())]
-    PartialEntryRead(#[source] std::io::Error),
     #[error("partial exceeds its entry bound")]
     PartialExceedsEntryBound,
-    #[error("partial type cannot be read: {source_kind:?}", source_kind = .0.kind())]
-    PartialTypeRead(#[source] std::io::Error),
-    #[error("partial cannot be removed: {source_kind:?}", source_kind = .0.kind())]
-    RemovePartial(#[source] std::io::Error),
-    #[error("installation partial contains a nonregular input")]
-    PartialContainsNonregularInput,
-    #[error("partial directory cannot be removed: {source_kind:?}", source_kind = .0.kind())]
-    RemovePartialDirectory(#[source] std::io::Error),
-    #[error("staging file has no parent")]
-    MissingStagingFileParent,
-    #[error("staging file cannot be created: {source_kind:?}", source_kind = .0.kind())]
-    CreateStagingFile(#[source] std::io::Error),
-    #[error("package copy failed: {source_kind:?}", source_kind = .0.kind())]
-    PackageCopy(#[source] std::io::Error),
     #[error("package input grew during copying")]
     PackageInputGrewDuringCopying,
-    #[error("staging write failed: {source_kind:?}", source_kind = .0.kind())]
-    StagingWrite(#[source] std::io::Error),
     #[error("verified package input changed during copying")]
     VerifiedPackageInputChangedDuringCopy,
-    #[error("staging mode cannot be set: {source_kind:?}", source_kind = .0.kind())]
-    SetStagingMode(#[source] std::io::Error),
-    #[error("staging file cannot be synced: {source_kind:?}", source_kind = .0.kind())]
-    SyncStagingFile(#[source] std::io::Error),
     #[error("installed identity has a different manifest")]
     InstalledIdentityDifferentManifest,
-    #[error("installed version is unreadable: {source_kind:?}", source_kind = .0.kind())]
-    InstalledVersionUnreadable(#[source] std::io::Error),
-    #[error("installation partial is unreadable: {source_kind:?}", source_kind = .0.kind())]
-    PartialUnreadable(#[source] std::io::Error),
-    #[error("verified version cannot be published: {source_kind:?}", source_kind = .0.kind())]
-    PublishVerifiedVersion(#[source] std::io::Error),
-    #[error("staging directory nesting exceeds its bound")]
-    StagingDirectoryNestingExceedsBound,
-    #[error("staging cannot be read: {source_kind:?}", source_kind = .0.kind())]
-    StagingRead(#[source] std::io::Error),
-    #[error("staging entry cannot be read: {source_kind:?}", source_kind = .0.kind())]
-    StagingEntryRead(#[source] std::io::Error),
-    #[error("staging exceeds its entry bound")]
-    StagingExceedsEntryBound,
-    #[error("staging type unreadable: {source_kind:?}", source_kind = .0.kind())]
-    StagingTypeUnreadable(#[source] std::io::Error),
     #[error("verified package has no compatibility alias target")]
     MissingVerifiedAliasTarget,
-    #[error("compatibility alias partial cannot be removed: {source_kind:?}", source_kind = .0.kind())]
-    RemoveCompatibilityAliasPartial(#[source] std::io::Error),
-    #[error("compatibility alias partial is unreadable: {source_kind:?}", source_kind = .0.kind())]
-    CompatibilityAliasPartialUnreadable(#[source] std::io::Error),
-    #[error("compatibility alias cannot be published: {source_kind:?}", source_kind = .0.kind())]
-    PublishCompatibilityAlias(#[source] std::io::Error),
-    #[error("compatibility alias is unreadable: {source_kind:?}", source_kind = .0.kind())]
-    CompatibilityAliasUnreadable(#[source] std::io::Error),
     #[error("compatibility alias {0} differs from its signed target; remove it and retry")]
     CompatibilityAliasDiffersSignedTarget(String),
-    #[error("installer progress cannot start: {source_kind:?}", source_kind = .0.kind())]
-    InstallerProgressStart(#[source] std::io::Error),
-    #[error("installation has no active version")]
-    MissingActiveVersion,
+}
+
+impl ActivationError {
+    /// The `Io` refusal for `map_err`, naming its op.
+    pub(crate) fn io(op: &'static str) -> impl FnOnce(std::io::Error) -> Self {
+        move |source| Self::Io { op, source }
+    }
+
+    /// The `Decode` refusal for `map_err`, naming its what.
+    pub(crate) fn decode(what: &'static str) -> impl FnOnce(serde_json::Error) -> Self {
+        move |source| Self::Decode { what, source }
+    }
 }
 
 #[derive(Debug, Error)]

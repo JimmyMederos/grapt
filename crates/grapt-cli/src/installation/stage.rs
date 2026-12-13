@@ -20,7 +20,7 @@ use super::{
 pub(super) fn directory(path: &Path) -> Result<(), InstallationError> {
     io::directory(
         path.parent()
-            .ok_or(ActivationError::MissingStagingDirectoryParent)?,
+            .ok_or(ActivationError::Staging("directory has no parent"))?,
     )?;
     #[cfg(unix)]
     let mut builder = std::fs::DirBuilder::new();
@@ -31,7 +31,13 @@ pub(super) fn directory(path: &Path) -> Result<(), InstallationError> {
     match builder.create(path) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => io::directory(path)?,
-        Err(error) => return Err(ActivationError::CreateStagingDirectory(error).into()),
+        Err(error) => {
+            return Err(ActivationError::Io {
+                op: "staging directory cannot be created",
+                source: error,
+            }
+            .into())
+        }
     }
     Ok(())
 }
@@ -44,27 +50,33 @@ fn remove_partial(
     remaining: &mut usize,
 ) -> Result<(), InstallationError> {
     if depth > super::bounds::TREE_DEPTH {
-        return Err(ActivationError::PartialExceedsDirectoryBound.into());
+        return Err(ActivationError::Installation("partial exceeds its directory bound").into());
     }
     io::directory(path)?;
-    for entry in std::fs::read_dir(path).map_err(ActivationError::PartialRead)? {
-        let entry = entry.map_err(ActivationError::PartialEntryRead)?;
+    for entry in std::fs::read_dir(path).map_err(ActivationError::io("partial cannot be read"))? {
+        let entry = entry.map_err(ActivationError::io("partial entry cannot be read"))?;
         *remaining = remaining
             .checked_sub(1)
             .ok_or(ActivationError::PartialExceedsEntryBound)?;
         let kind = entry
             .file_type()
-            .map_err(ActivationError::PartialTypeRead)?;
+            .map_err(ActivationError::io("partial type cannot be read"))?;
         if kind.is_dir() {
             remove_partial(&entry.path(), depth + 1, remaining)?;
         } else if kind.is_file() || kind.is_symlink() {
-            std::fs::remove_file(entry.path()).map_err(ActivationError::RemovePartial)?;
+            std::fs::remove_file(entry.path())
+                .map_err(ActivationError::io("partial cannot be removed"))?;
         } else {
-            return Err(ActivationError::PartialContainsNonregularInput.into());
+            return Err(
+                ActivationError::Installation("partial contains a nonregular input").into(),
+            );
         }
     }
     std::fs::remove_dir(path).map_err(|error| {
-        InstallationError::Activation(ActivationError::RemovePartialDirectory(error))
+        InstallationError::Activation(ActivationError::Io {
+            op: "partial directory cannot be removed",
+            source: error,
+        })
     })
 }
 
@@ -86,7 +98,7 @@ fn copy_reporting(
     io::directory(
         destination
             .parent()
-            .ok_or(ActivationError::MissingStagingFileParent)?,
+            .ok_or(ActivationError::Staging("file has no parent"))?,
     )?;
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -94,14 +106,14 @@ fn copy_reporting(
     options.mode(0o600);
     let mut destination = options
         .open(destination)
-        .map_err(ActivationError::CreateStagingFile)?;
+        .map_err(ActivationError::io("staging file cannot be created"))?;
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 64 * 1024];
     let mut length = 0;
     loop {
         let count = source
             .read(&mut buffer)
-            .map_err(ActivationError::PackageCopy)?;
+            .map_err(ActivationError::io("package copy failed"))?;
         if count == 0 {
             break;
         }
@@ -112,7 +124,7 @@ fn copy_reporting(
         hasher.update(&buffer[..count]);
         destination
             .write_all(&buffer[..count])
-            .map_err(ActivationError::StagingWrite)?;
+            .map_err(ActivationError::io("staging write failed"))?;
         if let Some(reporter) = reporter {
             reporter.bytes(length);
         }
@@ -127,10 +139,13 @@ fn copy_reporting(
         } else {
             0o600
         }))
-        .map_err(ActivationError::SetStagingMode)?;
-    destination
-        .sync_all()
-        .map_err(|error| InstallationError::Activation(ActivationError::SyncStagingFile(error)))
+        .map_err(ActivationError::io("staging mode cannot be set"))?;
+    destination.sync_all().map_err(|error| {
+        InstallationError::Activation(ActivationError::Io {
+            op: "staging file cannot be synced",
+            source: error,
+        })
+    })
 }
 
 // Mutation commands hold this before preparation and keep it through activation.
@@ -179,7 +194,13 @@ pub(super) fn install_reporting(
             return Ok(existing);
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(ActivationError::InstalledVersionUnreadable(error).into()),
+        Err(error) => {
+            return Err(ActivationError::Io {
+                op: "installed version is unreadable",
+                source: error,
+            }
+            .into())
+        }
     }
     package.recheck(&package.root)?;
     let partial = versions.join(".partial");
@@ -189,7 +210,13 @@ pub(super) fn install_reporting(
             remove_partial(&partial, 0, &mut remaining)?;
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(ActivationError::PartialUnreadable(error).into()),
+        Err(error) => {
+            return Err(ActivationError::Io {
+                op: "installation partial is unreadable",
+                source: error,
+            }
+            .into())
+        }
     }
     directory(&partial)?;
     let bin = partial.join("bin");
@@ -235,7 +262,8 @@ pub(super) fn install_reporting(
     })?;
     io::directory(&versions)?;
     io::directory(&partial)?;
-    std::fs::rename(&partial, &destination).map_err(ActivationError::PublishVerifiedVersion)?;
+    std::fs::rename(&partial, &destination)
+        .map_err(ActivationError::io("verified version cannot be published"))?;
     io::sync_directory(&versions)?;
     // Windows refuses ancestor moves with any retained descendant handle,
     // including metadata-only handles. Keep the package inactive and verify
@@ -253,17 +281,17 @@ pub(super) fn install_reporting(
 
 fn sync_tree(path: &Path, depth: usize, remaining: &mut usize) -> Result<(), InstallationError> {
     if depth > super::bounds::TREE_DEPTH {
-        return Err(ActivationError::StagingDirectoryNestingExceedsBound.into());
+        return Err(ActivationError::Staging("directory nesting exceeds its bound").into());
     }
     io::directory(path)?;
-    for entry in std::fs::read_dir(path).map_err(ActivationError::StagingRead)? {
-        let entry = entry.map_err(ActivationError::StagingEntryRead)?;
+    for entry in std::fs::read_dir(path).map_err(ActivationError::io("staging cannot be read"))? {
+        let entry = entry.map_err(ActivationError::io("staging entry cannot be read"))?;
         *remaining = remaining
             .checked_sub(1)
-            .ok_or(ActivationError::StagingExceedsEntryBound)?;
+            .ok_or(ActivationError::Staging("exceeds its entry bound"))?;
         if entry
             .file_type()
-            .map_err(ActivationError::StagingTypeUnreadable)?
+            .map_err(ActivationError::io("staging type unreadable"))?
             .is_dir()
         {
             sync_tree(&entry.path(), depth + 1, remaining)?;
@@ -291,22 +319,32 @@ pub(super) fn materialize(verified: &Package) -> Result<(), InstallationError> {
                 match std::fs::symlink_metadata(&temporary) {
                     Ok(_) => {
                         drop(io::regular(&temporary)?);
-                        std::fs::remove_file(&temporary)
-                            .map_err(ActivationError::RemoveCompatibilityAliasPartial)?;
+                        std::fs::remove_file(&temporary).map_err(ActivationError::io(
+                            "compatibility alias partial cannot be removed",
+                        ))?;
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                     Err(error) => {
-                        return Err(
-                            ActivationError::CompatibilityAliasPartialUnreadable(error).into()
-                        )
+                        return Err(ActivationError::Io {
+                            op: "compatibility alias partial is unreadable",
+                            source: error,
+                        }
+                        .into())
                     }
                 }
                 copy(&verified.root.join(target), &temporary, input)?;
-                std::fs::rename(&temporary, &path)
-                    .map_err(ActivationError::PublishCompatibilityAlias)?;
+                std::fs::rename(&temporary, &path).map_err(ActivationError::io(
+                    "compatibility alias cannot be published",
+                ))?;
                 io::sync_directory(&verified.root)?;
             }
-            Err(error) => return Err(ActivationError::CompatibilityAliasUnreadable(error).into()),
+            Err(error) => {
+                return Err(ActivationError::Io {
+                    op: "compatibility alias is unreadable",
+                    source: error,
+                }
+                .into())
+            }
         }
         let (sha, bytes, executable, stamp) = package::fingerprint(&path, input.bytes)?;
         drop(stamp);
