@@ -190,59 +190,6 @@ fn labelled_summary(summary: &str) -> String {
     format!("{SUMMARY_LABEL}{summary}")
 }
 
-impl RequestContext {
-    #[cfg(test)]
-    fn into_input(self) -> Vec<CodexInputItem> {
-        self.into_positioned_input()
-            .into_iter()
-            .map(|(_, item)| item)
-            .collect()
-    }
-
-    fn into_positioned_input(self) -> Vec<(Option<u64>, CodexInputItem)> {
-        let mut input: Vec<_> = self.prefix.into_iter().map(|item| (None, item)).collect();
-        if let Some(summary) = self.summary {
-            input.push((
-                None,
-                CodexInputItem::Message(InputMessage {
-                    role: MessageRole::Assistant,
-                    content: retained_users::labelled_summary(&summary, self.original_users),
-                }),
-            ));
-        }
-        input.extend(self.provider.into_iter().map(|item| (None, item)));
-        let mut items = self
-            .response_order
-            .emit_positioned(self.rows, &self.efforts)
-            .into_iter()
-            .peekable();
-        let mut started = false;
-        while let Some((seq, item)) = items.next() {
-            // A forked child's turn starts before its prompt's effort update:
-            // the update belongs to that turn, never to the inherited prefix.
-            if !started && self.child_input == Some(seq) {
-                let opens = match &item {
-                    CodexInputItem::EffortUpdate(_) => items
-                        .peek()
-                        .is_some_and(|(next, next_item)| *next == seq && user_input(next_item)),
-                    other => user_input(other),
-                };
-                if opens {
-                    input.push((None, CodexInputItem::UserTurnStart));
-                    started = true;
-                }
-            }
-            input.push((Some(seq), item));
-        }
-        input
-    }
-}
-
-fn user_input(item: &CodexInputItem) -> bool {
-    matches!(item, CodexInputItem::Message(message) if message.role == MessageRole::User)
-        || matches!(item, CodexInputItem::ImageUser { .. })
-}
-
 impl DurableContinuation {
     pub(super) fn new(
         gateway: InboxGateway,

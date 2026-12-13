@@ -1222,9 +1222,6 @@
       "fn classify_lost_writer": 1
     },
     "crates/grapt-store/src/epoch.rs": {
-      "enum AttributionError": 1,
-      "enum AttributionRead": 1,
-      "fn attribution_version_at": 1,
       "fn attribution_version_read_only": 1
     },
     "crates/grapt-store/src/export.rs": {

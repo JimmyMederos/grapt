@@ -10,7 +10,6 @@
 
 use grapt_types::EngineEpoch;
 use rusqlite::{Connection, TransactionBehavior};
-use std::path::Path;
 
 #[derive(Debug, thiserror::Error)]
 pub enum EpochError {
@@ -85,88 +84,6 @@ pub fn attribution_version_read_only(conn: &Connection) -> Result<Option<String>
     validate_read_only(conn)?;
     let version: String = conn.query_row("SELECT version FROM engine_epoch", [], |r| r.get(0))?;
     Ok(Some(version))
-}
-
-/// The attribution read of a database file, through a read-only connection:
-/// no mutation on any path. A hot rollback journal refuses every read-only
-/// page read; that is reported as [`AttributionRead::HotJournal`], not as
-/// corruption — ownership cannot be verified while it exists, so the caller
-/// must either replay it under an owned open (a mutation) or refuse the
-/// profile without modifying it.
-#[derive(Debug, PartialEq)]
-pub enum AttributionRead {
-    /// oracle-era database: no attribution stamped yet.
-    TsEra,
-    /// A valid Rust-owned attribution: the stamped build string.
-    Version(String),
-    /// A hot rollback journal refused the read-only read.
-    HotJournal,
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum AttributionError {
-    #[error("database is owned by a foreign/newer engine epoch {found}; refusing")]
-    ForeignEpoch { found: u32 },
-    #[error("epoch attribution corrupt: {reason}; refusing")]
-    Corrupt { reason: String },
-    #[error("attribution unreadable: {0}")]
-    Unreadable(rusqlite::Error),
-}
-
-pub fn attribution_version_at(path: &Path) -> Result<AttributionRead, AttributionError> {
-    let conn =
-        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .map_err(AttributionError::Unreadable)?;
-    let found: Result<u32, rusqlite::Error> =
-        conn.query_row("PRAGMA user_version", [], |r| r.get(0));
-    let found = match found {
-        Ok(found) => found,
-        Err(error) if is_hot_journal_error(&error) => return Ok(AttributionRead::HotJournal),
-        Err(error) => return Err(AttributionError::Unreadable(error)),
-    };
-    if found == EngineEpoch::TYPESCRIPT.0 {
-        return Ok(AttributionRead::TsEra);
-    }
-    if found != EngineEpoch::RUST.0 {
-        return Err(AttributionError::ForeignEpoch { found });
-    }
-    validate_read_only(&conn).map_err(attribution_failure)?;
-    let version: String = conn
-        .query_row("SELECT version FROM engine_epoch", [], |r| r.get(0))
-        .map_err(|error| {
-            attribution_failure(match error {
-                rusqlite::Error::SqliteFailure(..) => EpochError::Sqlite(error),
-                _ => EpochError::CorruptAttribution {
-                    reason: "attribution version unreadable".into(),
-                },
-            })
-        })?;
-    Ok(AttributionRead::Version(version))
-}
-
-/// Why validating an attribution failed. The engine failing to read it
-/// (busy, locked, I/O) says nothing about its contents, so it stays
-/// unreadable and may be retried; only contents that were read and are wrong
-/// are corrupt.
-fn attribution_failure(error: EpochError) -> AttributionError {
-    match error {
-        EpochError::Sqlite(rusqlite::Error::SqliteFailure(failure, message)) => {
-            AttributionError::Unreadable(rusqlite::Error::SqliteFailure(failure, message))
-        }
-        EpochError::Sqlite(other) => AttributionError::Corrupt {
-            reason: other.to_string(),
-        },
-        EpochError::ForeignEpoch { found } => AttributionError::ForeignEpoch { found },
-        EpochError::CorruptAttribution { reason } => AttributionError::Corrupt { reason },
-    }
-}
-
-fn is_hot_journal_error(error: &rusqlite::Error) -> bool {
-    matches!(
-        error,
-        rusqlite::Error::SqliteFailure(failure, _)
-            if failure.extended_code == rusqlite::ffi::SQLITE_READONLY_ROLLBACK
-    )
 }
 
 /// Validate the epoch, stamp an oracle-era database, and run `prepare` (schema
@@ -440,99 +357,6 @@ mod tests {
             std::fs::read(&db)?,
             before,
             "the read-only attribution must not touch the file"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn attribution_version_at_reads_a_file_without_touching_it() -> TestResult {
-        let ids = crate::ids::OsRandomIds::seed()?;
-        let dir = std::env::temp_dir().join(format!("epoch-version-at-{:-}", ids.mint().as_str()));
-        std::fs::create_dir(&dir)?;
-        let db = dir.join("database.sqlite3");
-        {
-            let mut conn = Connection::open(&db)?;
-            stamp_and_prepare(&mut conn, "build-file-2", |_| Ok::<_, EpochError>(0))?;
-        }
-        let before = std::fs::read(&db)?;
-        assert_eq!(
-            attribution_version_at(&db)?,
-            AttributionRead::Version("build-file-2".to_owned())
-        );
-        assert_eq!(
-            std::fs::read(&db)?,
-            before,
-            "file read must not touch the bytes"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-        Ok(())
-    }
-
-    /// An engine that cannot read the attribution right now (here, a writer
-    /// holding the database exclusively) leaves it unreadable and retryable,
-    /// never corrupt; contents that were read and are wrong stay corrupt.
-    #[test]
-    fn a_busy_attribution_read_is_unreadable_not_corrupt() -> TestResult {
-        let ids = crate::ids::OsRandomIds::seed()?;
-        let dir = std::env::temp_dir().join(format!("epoch-busy-{:-}", ids.mint().as_str()));
-        std::fs::create_dir(&dir)?;
-        let db = dir.join("database.sqlite3");
-        let mut writer = Connection::open(&db)?;
-        stamp_and_prepare(&mut writer, "build-busy", |_| Ok::<_, EpochError>(0))?;
-        writer.execute_batch("BEGIN EXCLUSIVE")?;
-        let reader = Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        let Err(busy) = validate_read_only(&reader) else {
-            return Err("an exclusively held database answered a reader".into());
-        };
-        assert!(
-            matches!(
-                attribution_failure(busy),
-                AttributionError::Unreadable(rusqlite::Error::SqliteFailure(failure, _))
-                    if failure.code == rusqlite::ffi::ErrorCode::DatabaseBusy
-            ),
-            "a busy read was reported as corrupt attribution"
-        );
-        assert!(matches!(
-            attribution_failure(EpochError::CorruptAttribution {
-                reason: "two rows".into()
-            }),
-            AttributionError::Corrupt { .. }
-        ));
-        writer.execute_batch("ROLLBACK")?;
-        drop((reader, writer));
-        let _ = std::fs::remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn attribution_version_at_names_the_foreign_and_missing_epochs() -> TestResult {
-        let ids = crate::ids::OsRandomIds::seed()?;
-        let dir = std::env::temp_dir().join(format!("epoch-version-at-{:-}", ids.mint().as_str()));
-        std::fs::create_dir(&dir)?;
-        let db = dir.join("database.sqlite3");
-        {
-            let conn = Connection::open(&db)?;
-            conn.execute_batch("PRAGMA user_version = 7")?;
-            conn.execute_batch("CREATE TABLE t (x INTEGER)")?;
-        }
-        assert!(matches!(
-            attribution_version_at(&db),
-            Err(AttributionError::ForeignEpoch { found: 7 })
-        ));
-        let db2 = dir.join("ts-era.sqlite3");
-        Connection::open(&db2)?.execute_batch("CREATE TABLE t (x INTEGER)")?;
-        assert_eq!(attribution_version_at(&db2)?, AttributionRead::TsEra);
-        let missing = dir.join("absent.sqlite3");
-        assert!(
-            matches!(
-                attribution_version_at(&missing),
-                Err(AttributionError::Unreadable(rusqlite::Error::SqliteFailure(
-                    failure,
-                    _
-                ))) if failure.code == rusqlite::ffi::ErrorCode::CannotOpen
-            ),
-            "a missing store file is unreadable, not corrupt or foreign"
         );
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
