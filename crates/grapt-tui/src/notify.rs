@@ -119,9 +119,9 @@ impl TurnEdge {
 
 /// Emits notifications on stdout once the state proves the user needs them.
 /// A failed write disables later notifications instead of spilling errors
-/// into the session.
+/// into the session. While another program owns the terminal nothing is
+/// written: the lines wait and are sent once the terminal is taken back.
 #[derive(Debug)]
-
 pub struct Notifier {
     availability: Availability,
     method: Method,
@@ -131,6 +131,8 @@ pub struct Notifier {
     turn: TurnEdge,
     approval: Option<(SessionWireId, PermissionWireId)>,
     questions: Vec<(FormOwner, FormWireId)>,
+    lent: bool,
+    held: Vec<&'static str>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -156,7 +158,30 @@ impl Notifier {
             turn: TurnEdge::default(),
             approval: None,
             questions: Vec::new(),
+            lent: false,
+            held: Vec::new(),
         }
+    }
+
+    /// Another program now owns the terminal; hold every line until it ends.
+    pub fn lend(&mut self) {
+        self.lent = true;
+    }
+
+    /// The terminal is back: send the lines held while it was lent, once each.
+    pub fn reclaim(&mut self) {
+        let stdout = std::io::stdout();
+        if self.reclaim_to(&mut stdout.lock()).is_err() {
+            eprintln!("grapt-tui: terminal notification failed; notifications disabled");
+        }
+    }
+
+    pub(crate) fn reclaim_to(&mut self, output: &mut impl Write) -> std::io::Result<()> {
+        self.lent = false;
+        for line in std::mem::take(&mut self.held) {
+            self.emit_to(line, output)?;
+        }
+        Ok(())
     }
 
     pub fn set_enabled(&mut self, enabled: bool) {
@@ -276,15 +301,25 @@ impl Notifier {
         }
     }
 
-    pub fn emit(&mut self, line: &str) {
+    pub fn emit(&mut self, line: &'static str) {
         let stdout = std::io::stdout();
         if self.emit_to(line, &mut stdout.lock()).is_err() {
             eprintln!("grapt-tui: terminal notification failed; notifications disabled");
         }
     }
 
-    pub(crate) fn emit_to(&mut self, line: &str, output: &mut impl Write) -> std::io::Result<()> {
+    pub(crate) fn emit_to(
+        &mut self,
+        line: &'static str,
+        output: &mut impl Write,
+    ) -> std::io::Result<()> {
         if self.availability != Availability::Enabled {
+            return Ok(());
+        }
+        if self.lent {
+            if !self.held.contains(&line) {
+                self.held.push(line);
+            }
             return Ok(());
         }
         let mut payload = bytes(self.method, line);

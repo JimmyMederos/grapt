@@ -356,35 +356,32 @@ impl TerminalLoop<'_> {
             let started = io::Write::flush(self.terminal.backend_mut())
                 .map_err(crate::external_editor::EditorError::Release)
                 .and_then(|()| self.editor.start(draft, &self.input, &self.wake));
-            if let Err(error) = started {
-                self.ui.status = error.to_string();
-            }
             self.dirty = true;
+            match started {
+                Ok(()) => self.notifier.lend(),
+                // A launch can fail after it released the screen and entered
+                // it again blank, so every cell is painted again.
+                Err(error) => {
+                    self.ui.status = error.to_string();
+                    if let Err(error) = self.repaint_all() {
+                        self.lose_terminal(error);
+                    }
+                    return;
+                }
+            }
         }
         let Some(finished) = self.editor.finished() else {
             return;
         };
         // The editor drew over the screen: take the terminal and repaint all.
-        // A resize resets the diff buffer without a cursor query, whose reply
-        // would arrive on input that is still held.
-        let entered = crate::console::enter(&mut io::stdout())
-            .and_then(|()| crossterm::terminal::size())
-            .and_then(|(width, height)| {
-                self.terminal
-                    .resize(ratatui::layout::Rect::new(0, 0, width, height))
-            });
-        self.presenter = present::Presenter::default();
+        let entered = crate::console::enter(&mut io::stdout()).and_then(|()| self.repaint_all());
         let edited = finished.resume_input();
         if let Err(error) = entered {
-            terminal_lost(
-                &mut self.ui,
-                self.backend,
-                self.access,
-                self.input_started.elapsed(),
-                error,
-            );
+            self.lose_terminal(error);
             return;
         }
+        let notifier = &mut self.notifier;
+        self.access.with_output(|| notifier.reclaim());
         match edited {
             Ok(text) => {
                 self.ui.input.composer.edit(|area| {
@@ -399,6 +396,20 @@ impl TerminalLoop<'_> {
             Err(error) => self.ui.status = error.to_string(),
         }
         self.dirty = true;
+    }
+
+    /// Paint every cell on the next frame. A resize resets the diff buffer
+    /// without a cursor query, whose reply would arrive on held input.
+    fn repaint_all(&mut self) -> io::Result<()> {
+        self.presenter = present::Presenter::default();
+        let (width, height) = crossterm::terminal::size()?;
+        self.terminal
+            .resize(ratatui::layout::Rect::new(0, 0, width, height))
+    }
+
+    fn lose_terminal(&mut self, error: io::Error) {
+        let elapsed = self.input_started.elapsed();
+        terminal_lost(&mut self.ui, self.backend, self.access, elapsed, error);
     }
 
     fn refresh_after_input(&mut self) {

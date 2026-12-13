@@ -17,6 +17,14 @@ const MAX_DIR_ENTRIES: usize = 128;
 const MAX_RAW_DIR_SCAN: usize = 2_048;
 const MAX_TEMP_ATTEMPTS: usize = 32;
 const LOCK_FILE_NAME: &str = ".memory.lock";
+/// How often, and how many times, a held bucket lock is retried: about five
+/// seconds in all, so another process's lock refuses instead of hanging.
+const LOCK_RETRY: std::time::Duration = std::time::Duration::from_millis(20);
+const LOCK_ATTEMPTS: usize = 250;
+#[cfg(windows)]
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+#[cfg(windows)]
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 static BUCKET_MUTEXES: OnceLock<Mutex<BTreeMap<PathBuf, Weak<Mutex<()>>>>> = OnceLock::new();
 
@@ -49,11 +57,43 @@ fn is_symlink_or_reparse(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt as _;
-        if meta.file_attributes() & 0x400 != 0 {
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
             return true;
         }
     }
     false
+}
+
+/// Open the final path component itself, never what it links to: `O_NOFOLLOW`
+/// on Unix, the reparse point itself on Windows. Callers then refuse a handle
+/// whose metadata names a link, so a link swapped in after a check is caught.
+fn no_follow(options: &mut OpenOptions) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+}
+
+/// The opened handle names a regular file, not a link or anything else.
+fn opened_regular_file(file: &File, path: &Path) -> Result<fs::Metadata, MemoryError> {
+    let meta = file.metadata().map_err(MemoryError::Io)?;
+    if is_symlink_or_reparse(&meta) {
+        return Err(MemoryError::SymlinkRefused {
+            path: path.display().to_string(),
+        });
+    }
+    if !meta.is_file() {
+        return Err(MemoryError::NotRegularFile {
+            path: path.display().to_string(),
+        });
+    }
+    Ok(meta)
 }
 
 fn is_internal_entry(name: &str) -> bool {
@@ -118,12 +158,7 @@ pub(super) fn read(
     let Some(file) = open_read_nofollow(&path)? else {
         return Ok(None);
     };
-    let meta = file.metadata().map_err(MemoryError::Io)?;
-    if !meta.is_file() {
-        return Err(MemoryError::NotRegularFile {
-            path: path.display().to_string(),
-        });
-    }
+    let meta = opened_regular_file(&file, &path)?;
     let mut bytes = Vec::new();
     file.take((MAX_FILE_BYTES + 1) as u64)
         .read_to_end(&mut bytes)
@@ -252,12 +287,11 @@ fn acquire_bucket_file_lock(bucket_dir: &Path) -> Result<FileLockGuard, MemoryEr
     reject_existing_symlink(&lock_path)?;
     let mut options = OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
+    no_follow(&mut options);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
-        options
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        options.mode(0o600);
     }
     let file = match options.open(&lock_path) {
         Ok(file) => file,
@@ -269,14 +303,21 @@ fn acquire_bucket_file_lock(bucket_dir: &Path) -> Result<FileLockGuard, MemoryEr
         }
         Err(error) => return Err(MemoryError::Io(error)),
     };
-    let meta = file.metadata().map_err(MemoryError::Io)?;
-    if !meta.is_file() {
-        return Err(MemoryError::NotRegularFile {
-            path: lock_path.display().to_string(),
-        });
+    opened_regular_file(&file, &lock_path)?;
+    for attempt in 0..LOCK_ATTEMPTS {
+        match file.try_lock() {
+            Ok(()) => return Ok(FileLockGuard(file)),
+            Err(fs::TryLockError::WouldBlock) => {
+                if attempt + 1 < LOCK_ATTEMPTS {
+                    std::thread::sleep(LOCK_RETRY);
+                }
+            }
+            Err(fs::TryLockError::Error(error)) => return Err(MemoryError::Io(error)),
+        }
     }
-    file.lock().map_err(MemoryError::Io)?;
-    Ok(FileLockGuard(file))
+    Err(MemoryError::LockBusy {
+        path: lock_path.display().to_string(),
+    })
 }
 
 fn sweep_stale_temp_files(bucket_dir: &Path) -> Result<(), MemoryError> {
@@ -464,11 +505,7 @@ fn open_read_nofollow(path: &Path) -> Result<Option<File>, MemoryError> {
     }
     let mut options = OpenOptions::new();
     options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
+    no_follow(&mut options);
     match options.open(path) {
         Ok(file) => Ok(Some(file)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -489,12 +526,11 @@ fn create_temp_file(bucket_dir: &Path) -> Result<(PathBuf, File), MemoryError> {
         let candidate = bucket_dir.join(format!(".tmp-{pid}-{seq}"));
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
+        no_follow(&mut options);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt as _;
-            options
-                .mode(0o600)
-                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+            options.mode(0o600);
         }
         match options.open(&candidate) {
             Ok(file) => return Ok((candidate, file)),
