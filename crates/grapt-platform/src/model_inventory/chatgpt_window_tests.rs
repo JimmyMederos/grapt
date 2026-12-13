@@ -58,3 +58,46 @@ fn chatgpt_uses_the_standard_window_instead_of_a_stale_extended_listing(
     assert_eq!(api.available()[0].context(), Some(500000));
     Ok(())
 }
+
+/// The live ChatGPT row for a model newer than the bundled snapshot: the
+/// shipped catalog describes it, its standard window applies, and only the
+/// levels a request can carry are offered (`ultra` and `persistent` are
+/// client modes the wire refuses).
+#[test]
+fn a_discovered_gpt_6_3_astra_is_described_and_offers_only_sendable_levels(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let catalog: Value = serde_json::from_slice(&grapt_connections::catalog::bundled()?)?;
+    let levels = [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra",
+        "persistent",
+    ]
+    .map(|effort| json!({"effort": effort}));
+    let listing = json!({"models":[{"slug":"gpt-6.3-astra","visibility":"list",
+        "context_window":272000,"max_context_window":872000,
+        "default_reasoning_level":"medium","supported_reasoning_levels":levels}]});
+    let inventory = ModelInventory::chatgpt_listing(catalog, listing)?;
+    let model = inventory
+        .available()
+        .first()
+        .ok_or("gpt-6.3-astra is listed")?;
+    assert_eq!(model.id().as_str(), "gpt-6.3-astra");
+    assert_eq!(model.metadata()["name"], "GPT-6.3 Astra");
+    assert_eq!(model.metadata()["family"], "gpt-astra");
+    assert_eq!(model.context(), Some(258400));
+    let offered: Vec<&str> = model
+        .advertised_variants()
+        .iter()
+        .map(ModelVariantId::as_str)
+        .collect();
+    assert_eq!(offered, ["low", "medium", "high", "xhigh", "max"]);
+    assert_eq!(
+        model.default_variant().map(ModelVariantId::as_str),
+        Some("medium")
+    );
+    Ok(())
+}

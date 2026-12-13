@@ -652,9 +652,11 @@ fn account_variants(row: &Value) -> Result<Vec<ModelVariantId>, InventoryError> 
         if !seen_efforts.insert(raw) {
             return Err(InventoryError::Repeated("account reasoning level"));
         }
-        variants.push(
-            ModelVariantId::new(raw).ok_or(InventoryError::Invalid("reasoning effort identity"))?,
-        );
+        let variant =
+            ModelVariantId::new(raw).ok_or(InventoryError::Invalid("reasoning effort identity"))?;
+        if reasoning::on_the_wire(raw) {
+            variants.push(variant);
+        }
     }
     Ok(variants)
 }

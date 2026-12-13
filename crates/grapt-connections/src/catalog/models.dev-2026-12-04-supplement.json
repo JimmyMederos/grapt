@@ -419,6 +419,44 @@
         "structured_output": true,
         "temperature": false,
         "tool_call": true
+      },
+      "gpt-6.3-astra": {
+        "attachment": true,
+        "canonical_model_id": "openai/gpt-6.3-astra",
+        "family": "gpt-astra",
+        "id": "gpt-6.3-astra",
+        "limit": {
+          "context": 872000,
+          "output": 128000
+        },
+        "modalities": {
+          "input": [
+            "text",
+            "image",
+            "pdf"
+          ],
+          "output": [
+            "text"
+          ]
+        },
+        "name": "GPT-6.3 Astra",
+        "open_weights": false,
+        "reasoning": true,
+        "reasoning_options": [
+          {
+            "type": "effort",
+            "values": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ]
+          }
+        ],
+        "structured_output": true,
+        "temperature": false,
+        "tool_call": true
       }
     }
   }

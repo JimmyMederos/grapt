@@ -168,7 +168,7 @@ impl Driver<'_> {
         );
     }
 
-    fn refresh_models(&mut self) -> Result<(), ClientError> {
+    pub(super) fn refresh_models(&mut self) -> Result<(), ClientError> {
         self.catalog_needs.connections = true;
         if matches!(
             self.startup,
@@ -182,7 +182,7 @@ impl Driver<'_> {
         }
     }
 
-    fn record_command_result(&mut self, result: Result<(), ClientError>) {
+    pub(super) fn record_command_result(&mut self, result: Result<(), ClientError>) {
         self.status = match result {
             // A paused startup's note says why and how to retry; a command
             // that only read or showed something does not replace it.

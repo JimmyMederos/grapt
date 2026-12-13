@@ -471,6 +471,9 @@ impl<C: Connection> Client<C> {
                 .is_some_and(|location| crate::wire::skills_changed(payload, &location.directory));
             return Some((selected && self.commands_changed(), Outcome::Reads));
         }
+        if envelope.kind_raw == "providers.changed" {
+            return Some((self.providers_changed(envelope), Outcome::Reads));
+        }
         if envelope.kind_raw == "server.stopping" {
             if envelope.created.is_some()
                 && envelope.durable.is_none()

@@ -136,7 +136,7 @@ impl ConnectionSetup {
             .map_err(|error| error.to_string())?
         {
             Prepared::Update(_, generation) => {
-                application.providers.publish(generation);
+                super::install::publish(&application, generation);
                 Ok(true)
             }
             Prepared::Pending | Prepared::First(..) => Ok(false),
