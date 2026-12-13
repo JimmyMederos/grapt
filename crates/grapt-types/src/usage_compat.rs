@@ -283,11 +283,10 @@ impl TokenUsageInfo {
 #[cfg(test)]
 mod tests {
     use super::{
-        TokenCacheUsage, TokenCount, TokenCountError, TokenUsageInfo, UsageCompatError,
-        UsageFieldName, MAX_EXACT_TOKEN_COUNT,
+        TokenCacheUsage, TokenCount, TokenCountError, TokenUsageInfo, UsageFieldName,
+        MAX_EXACT_TOKEN_COUNT,
     };
     use crate::money::NonFinite;
-    use crate::usage::UsageField;
 
     fn count(value: u64) -> TokenCount {
         match TokenCount::new(value) {
@@ -310,196 +309,37 @@ mod tests {
         }
     }
 
+    // The usage-compat acceptance corpus executes every leaf refusal, the
+    // observed zero, the exactness ceiling and the bounded sums; these pin
+    // only what its rows cannot observe.
     #[test]
-    fn an_absent_field_refuses_and_names_the_field_rather_than_becoming_zero() {
-        let refusal = TokenUsageInfo::from_observed(
-            UsageField::reported(count(10)),
-            UsageField::reported(count(20)),
-            UsageField::ABSENT,
-            UsageField::reported(count(40)),
-            UsageField::reported(count(50)),
-        );
-        assert_eq!(
-            refusal,
-            Err(UsageCompatError::FieldAbsent(UsageFieldName::Reasoning)),
-            "an unobserved counter must refuse NAMING reasoning; defaulting it to zero \
-             is the exact failure the ratified usage row forbids"
-        );
-    }
-
-    #[test]
-    fn each_of_the_five_leaves_can_be_the_absent_one() {
-        // A refusal that only fires for one field would leave four silent
-        // defaults behind it.
-        let present = UsageField::reported(count(1));
-        let cases = [
-            (0usize, UsageFieldName::Input),
-            (1, UsageFieldName::Output),
-            (2, UsageFieldName::Reasoning),
-            (3, UsageFieldName::CacheRead),
-            (4, UsageFieldName::CacheWrite),
-        ];
-        for (index, expected) in cases {
-            let mut fields: [UsageField; TokenUsageInfo::FIELD_COUNT] =
-                std::array::from_fn(|_| present.clone());
-            fields[index] = UsageField::ABSENT;
-            let [input, output, reasoning, cache_read, cache_write] = fields;
-            let refusal =
-                TokenUsageInfo::from_observed(input, output, reasoning, cache_read, cache_write);
-            assert_eq!(
-                refusal,
-                Err(UsageCompatError::FieldAbsent(expected)),
-                "absence at leaf {} must refuse naming {expected}",
-                expected.label()
-            );
-        }
-    }
-
-    #[test]
-    fn an_observed_zero_is_carried_and_is_not_an_absence() {
-        let all_zero = TokenUsageInfo::from_observed(
-            UsageField::reported(TokenCount::ZERO),
-            UsageField::reported(TokenCount::ZERO),
-            UsageField::reported(TokenCount::ZERO),
-            UsageField::reported(TokenCount::ZERO),
-            UsageField::reported(TokenCount::ZERO),
-        );
-        assert_eq!(
-            all_zero.map(|usage| usage.input.value()),
-            Ok(0),
-            "an OBSERVED zero is a fact and must project; only an ABSENT field refuses"
-        );
-    }
-
-    #[test]
-    fn the_leaf_order_and_labels_are_the_contract_order() {
-        assert_eq!(
-            distinct_usage().labelled_counts(),
-            [
-                ("input", 11),
-                ("output", 22),
-                ("reasoning", 33),
-                ("cache.read", 44),
-                ("cache.write", 55),
-            ],
-            "TokenUsage.Info leaf order/labels are contract, not presentation; the five \
-             values are distinct so a transposition cannot pass"
-        );
-        assert_eq!(TokenUsageInfo::FIELD_LABELS.len(), 5);
+    fn the_typed_leaf_list_and_the_label_list_are_one_law() {
         assert_eq!(
             TokenUsageInfo::FIELD_NAMES.map(UsageFieldName::label),
-            TokenUsageInfo::FIELD_LABELS,
-            "the typed leaf list and the label list must be one law, not two"
+            TokenUsageInfo::FIELD_LABELS
         );
     }
 
     #[test]
-    fn a_negative_legacy_column_is_refused_naming_its_field() {
-        assert_eq!(
-            TokenUsageInfo::from_legacy_columns(1, -1, 3, 4, 5),
-            Err(UsageCompatError::FieldNotCarriable {
-                field: UsageFieldName::Output,
-                error: TokenCountError::Negative,
-            }),
-            "a negative counter has no admitted producer and is refused at the legacy edge"
-        );
-        assert_eq!(
-            TokenCount::from_legacy_column(i64::MIN),
-            Err(TokenCountError::Negative),
-            "the most negative i64 must refuse as Negative, not wrap through unsigned_abs"
-        );
-    }
-
-    #[test]
-    fn the_contiguous_exactness_ceiling_admits_two_to_the_fifty_three_and_refuses_one_more() {
-        assert_eq!(MAX_EXACT_TOKEN_COUNT, 9_007_199_254_740_992);
-        assert_eq!(
-            TokenCount::new(MAX_EXACT_TOKEN_COUNT).map(TokenCount::value),
-            Ok(MAX_EXACT_TOKEN_COUNT),
-            "2^53 itself is exactly representable and this lane admits it; this is \
-             distinct from JavaScript MAX_SAFE_INTEGER = 2^53 - 1"
-        );
+    fn refusals_carry_what_the_corpus_labels_drop() {
         assert_eq!(
             TokenCount::new(MAX_EXACT_TOKEN_COUNT + 1),
             Err(TokenCountError::AboveExactBound {
                 value: MAX_EXACT_TOKEN_COUNT + 1
-            }),
-            "one above the bound is not exactly representable and must be REFUSED"
-        );
-    }
-
-    #[test]
-    fn a_contract_number_must_be_finite_non_negative_and_whole() {
-        assert_eq!(
-            TokenCount::from_contract_number(f64::NAN),
-            Err(TokenCountError::NotFinite(NonFinite::Nan)),
-            "a token leaf is Schema.Finite too: NaN must be refused AS NaN"
+            })
         );
         assert_eq!(
             TokenCount::from_contract_number(f64::INFINITY),
-            Err(TokenCountError::NotFinite(NonFinite::PositiveInfinity)),
-            "a token leaf must refuse +inf AS positive-infinity"
+            Err(TokenCountError::NotFinite(NonFinite::PositiveInfinity))
         );
-        assert_eq!(
-            TokenCount::from_contract_number(-1.0),
-            Err(TokenCountError::Negative),
-            "a negative contract number must refuse BEFORE the cast; `-1.0 as u64` \
-             saturates to 0, which would turn this refusal into an observed zero"
-        );
-        assert_eq!(
-            TokenCount::from_contract_number(1.5),
-            Err(TokenCountError::NotIntegral),
-            "a fractional token count is not a count"
-        );
+        // Without an accepted case, a constructor refusing everything passes.
         assert_eq!(
             TokenCount::from_contract_number(7.0).map(TokenCount::value),
-            Ok(7),
-            "a whole, finite, non-negative contract number must be ACCEPTED, or the \
-             four refusals above would be satisfied by a constructor that refuses \
-             everything"
+            Ok(7)
         );
-    }
-
-    #[test]
-    fn an_above_bound_contract_number_refusal_preserves_the_supplied_f64_bits() {
-        // 2^55 is itself exactly representable; the lane still refuses it
-        // because it is beyond the contiguous all-integers ceiling. The exact
-        // bits make the pre-cast refusal distinct and observable rather than
-        // fabricating `2^53 + 1` as the held candidate did.
-        let above = (MAX_EXACT_TOKEN_COUNT as f64) * 4.0;
-        assert_eq!(
-            TokenCount::from_contract_number(above),
-            Err(TokenCountError::ContractNumberAboveExactBound {
-                value_bits: above.to_bits(),
-            }),
-            "the pre-cast guard must refuse with the exact supplied binary64 bits; \
-             falling through to TokenCount::new loses the public-edge representation"
-        );
-        let rendered = TokenCountError::ContractNumberAboveExactBound {
-            value_bits: above.to_bits(),
-        }
-        .to_string();
-        assert!(
-            rendered.contains("0x4360000000000000"),
-            "the exact supplied representation must be observable in the refusal: {rendered}"
-        );
-    }
-
-    #[test]
-    fn a_sum_beyond_the_contract_bound_refuses_without_overflowing_u64() {
-        let half = count(MAX_EXACT_TOKEN_COUNT / 2);
-        assert_eq!(
-            half.checked_add(half).map(TokenCount::value),
-            Ok(MAX_EXACT_TOKEN_COUNT),
-            "a sum that lands exactly on the bound is representable and must be admitted"
-        );
-        let one = count(1);
-        assert_eq!(
-            count(MAX_EXACT_TOKEN_COUNT).checked_add(one),
-            Err(TokenCountError::SumAboveExactBound),
-            "a sum one past the bound must refuse; the u64 has not overflowed, so a \
-             u64-only overflow check would miss this entirely"
-        );
+        let bits = (MAX_EXACT_TOKEN_COUNT as f64 * 4.0).to_bits();
+        let rendered = TokenCountError::ContractNumberAboveExactBound { value_bits: bits };
+        assert!(rendered.to_string().contains("0x4360000000000000"));
     }
 
     #[test]

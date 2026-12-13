@@ -3,7 +3,7 @@
   "denominator": "shipped",
   "entries": {
     "(workspace)": {
-      "test lines per 1000 production lines": 1128
+      "test lines per 1000 production lines": 1127
     },
     "grapt-client": {
       "test lines per 1000 production lines": 1210
@@ -30,7 +30,7 @@
       "test lines per 1000 production lines": 1185
     },
     "grapt-types": {
-      "test lines per 1000 production lines": 1854
+      "test lines per 1000 production lines": 1782
     }
   }
 }

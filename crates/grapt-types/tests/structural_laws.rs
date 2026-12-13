@@ -767,134 +767,135 @@ fn two_items_sharing_a_name_fail_the_census() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// One crate per cycle shape, beside a clean crate whose tree only looks
-/// cyclic.
+/// Every cycle shape beside the near misses that only look cyclic.
 fn cycle_workspace() -> Result<Scratch, String> {
-    let lib =
-        |name: &str| format!("[package]\nname = \"{name}\"\n{PACKAGE}[lints]\nworkspace = true\n");
-    let names = [
-        "uses",
-        "inline",
-        "nested",
-        "gated",
-        "laundered",
-        "macros",
-        "tree",
-        "binary",
-    ];
-    let members = names
-        .iter()
-        .map(|n| format!("\"crates/{n}\""))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let root = format!("[workspace]\nmembers = [{members}]\n");
-    let manifests: Vec<(String, String)> = names
-        .iter()
-        .map(|n| (format!("crates/{n}/Cargo.toml"), lib(n)))
-        .collect();
-    let mut files: Vec<(&str, &str)> = vec![("Cargo.toml", &root)];
-    files.extend(manifests.iter().map(|(p, t)| (p.as_str(), t.as_str())));
-    files.extend([
-        // (a) A depth-1 `use` cycle.
-        ("crates/uses/src/lib.rs", "pub mod a;\npub mod b;\n"),
-        ("crates/uses/src/a.rs", "use crate::b::B;\npub struct A(pub Option<B>);\n"),
-        ("crates/uses/src/b.rs", "use crate::a::A;\npub struct B(pub Box<Option<A>>);\n"),
-        // (b) Inline qualified paths only, no `use` at all.
-        ("crates/inline/src/lib.rs", "pub mod c;\npub mod d;\n"),
-        ("crates/inline/src/c.rs", "pub fn f() {\n    crate::d::g();\n}\n"),
-        ("crates/inline/src/d.rs", "pub fn g() -> Option<crate::c::C> {\n    None\n}\n"),
-        // (c) Two siblings two levels down under one parent.
-        ("crates/nested/src/lib.rs", "pub mod p {\n    pub mod q {\n        pub mod x;\n        pub mod y;\n    }\n}\n"),
-        ("crates/nested/src/p/q/x.rs", "pub fn x() {\n    super::y::y();\n}\n"),
-        ("crates/nested/src/p/q/y.rs", "pub fn y() {\n    super::x::x();\n}\n"),
-        // (d) The back edge exists only under #[cfg(test)].
-        ("crates/gated/src/lib.rs", "pub mod e;\npub mod f;\n"),
-        ("crates/gated/src/e.rs", "pub fn e() {\n    crate::f::f();\n}\n"),
-        (
-            "crates/gated/src/f.rs",
-            "pub fn f() {}\n#[cfg(test)]\nmod tests {\n    fn t() {\n        crate::e::e();\n    }\n}\n",
-        ),
-        // A reference routed through a crate-root re-export.
-        ("crates/laundered/src/lib.rs", "pub mod g;\npub mod h;\npub use h::H;\n"),
-        ("crates/laundered/src/g.rs", "pub struct G(pub Option<crate::H>);\n"),
-        ("crates/laundered/src/h.rs", "pub struct H(pub Box<Option<crate::g::G>>);\n"),
-        // A back edge only inside macro tokens.
-        ("crates/macros/src/lib.rs", "pub mod m;\npub mod n;\n"),
-        ("crates/macros/src/m.rs", "pub fn m() {\n    crate::n::n();\n}\n"),
-        ("crates/macros/src/n.rs", "pub fn n() {\n    let _ = format!(\"{:?}\", crate::m::m());\n}\n"),
-        // A parent and its children naming each other is the tree, not a cycle.
-        (
-            "crates/tree/src/lib.rs",
-            "pub mod parent;\npub fn root() {\n    parent::child::c();\n}\n",
-        ),
-        ("crates/tree/src/parent.rs", "pub mod child;\npub fn p() {\n    child::c();\n}\n"),
-        ("crates/tree/src/parent/child.rs", "pub fn c() {\n    super::p();\n    crate::root();\n}\n"),
-        // A binary target's own module tree is its own graph.
-        ("crates/binary/src/lib.rs", "pub fn clean() {}\n"),
-        ("crates/binary/src/main.rs", "mod r;\nmod s;\nfn main() {}\n"),
-        ("crates/binary/src/r.rs", "pub fn r() {\n    crate::s::s();\n}\n"),
-        ("crates/binary/src/s.rs", "pub fn s() {\n    crate::r::r();\n}\n"),
-    ]);
-    Scratch::new("cycles", &files)
+    let manifest = format!("[package]\nname = \"cyc\"\n{PACKAGE}[lints]\nworkspace = true\n");
+    let tree = "pub mod parent;\npub use h::*;\npub use self::Via as Alias;\npub fn root() {\n    parent::child::c();\n}\n";
+    let mods =
+        ["a", "b", "c", "d", "e", "f", "g", "h", "m", "n"].map(|m| format!("pub mod {m};\n"));
+    let lib = format!("{}{tree}pub mod p {{\n    pub mod q {{\n        pub mod x;\n        pub mod y;\n    }}\n}}\n", mods.concat());
+    Scratch::new(
+        "cycles",
+        &[
+            ("Cargo.toml", "[workspace]\nmembers = [\"crates/cyc\"]\n"),
+            ("crates/cyc/Cargo.toml", &manifest),
+            ("crates/cyc/src/lib.rs", &lib),
+            // (a) A depth-1 `use` cycle.
+            (
+                "crates/cyc/src/a.rs",
+                "use crate::b::B;\npub struct A(pub Option<B>);\n",
+            ),
+            (
+                "crates/cyc/src/b.rs",
+                "use crate::a::A;\npub struct B(pub Box<Option<A>>);\n",
+            ),
+            // (b) Inline qualified paths only.
+            (
+                "crates/cyc/src/c.rs",
+                "pub fn f() {\n    crate::d::g();\n}\n",
+            ),
+            (
+                "crates/cyc/src/d.rs",
+                "pub fn g() -> Option<crate::c::C> {\n    None\n}\n",
+            ),
+            // (d) The back edge exists only under #[cfg(test)].
+            (
+                "crates/cyc/src/e.rs",
+                "pub fn e() {\n    crate::f::f();\n}\n",
+            ),
+            (
+                "crates/cyc/src/f.rs",
+                "pub fn f() {}\n#[cfg(test)]\nfn t() {\n    crate::e::e();\n}\n",
+            ),
+            // A reference routed through an alias, re-exports and a glob.
+            (
+                "crates/cyc/src/g.rs",
+                "use crate as root;\npub struct G(pub Option<root::Alias>);\n",
+            ),
+            (
+                "crates/cyc/src/h.rs",
+                "pub use self::H as Via;\npub struct H(pub Box<Option<crate::g::G>>);\n",
+            ),
+            // A back edge only inside macro tokens.
+            (
+                "crates/cyc/src/m.rs",
+                "pub fn m() {\n    crate::n::n();\n}\n",
+            ),
+            (
+                "crates/cyc/src/n.rs",
+                "pub fn n() {\n    let _ = format!(\"{:?}\", crate::m::m());\n}\n",
+            ),
+            // (c) Two siblings two levels down under one parent.
+            (
+                "crates/cyc/src/p/q/x.rs",
+                "pub fn x() {\n    super::y::y();\n}\n",
+            ),
+            (
+                "crates/cyc/src/p/q/y.rs",
+                "pub fn y() {\n    super::x::x();\n}\n",
+            ),
+            // A parent and child naming each other is the tree, not a cycle.
+            (
+                "crates/cyc/src/parent.rs",
+                "pub mod child;\npub fn p() {\n    child::c();\n}\n",
+            ),
+            (
+                "crates/cyc/src/parent/child.rs",
+                "pub fn c() {\n    super::p();\n    crate::root();\n}\n",
+            ),
+            // A binary's own module tree is its own graph.
+            ("crates/cyc/src/main.rs", "mod r;\nmod s;\nfn main() {}\n"),
+            (
+                "crates/cyc/src/r.rs",
+                "pub fn r() {\n    crate::s::s();\n}\n",
+            ),
+            (
+                "crates/cyc/src/s.rs",
+                "pub fn s() {\n    crate::r::r();\n}\n",
+            ),
+        ],
+    )
 }
 
 #[test]
 fn module_cycles_are_refused_at_every_depth_and_test_edges_are_not() -> Result<(), Box<dyn Error>> {
     let scratch = cycle_workspace()?;
     let workspace = source_tree::load(&scratch.0)?;
-    let found = module_cycles::inventory(&workspace);
-    let counts = |owner: &str| {
-        found.get(owner).map(|c| {
-            (
-                c.get("cyclic components").copied(),
-                c.get("cyclic modules").copied(),
-                c.get("cyclic edges").copied(),
-            )
+    let cycles = workspace.crates.iter().flat_map(module_cycles::cycles);
+    let found: Vec<(String, Vec<Vec<String>>)> = cycles
+        .map(|(target, cycles)| {
+            let names = |c: &module_cycles::Cycle| c.modules.iter().map(|m| m.join("::")).collect();
+            (target, cycles.iter().map(names).collect())
         })
-    };
-    let one = Some((Some(1), Some(2), Some(2)));
-    assert_eq!(counts("uses"), one, "(a) a depth-1 use cycle");
-    assert_eq!(
-        counts("inline"),
-        one,
-        "(b) an inline-path cycle with no use"
-    );
-    assert_eq!(
-        counts("nested"),
-        one,
-        "(c) a depth-2 cycle under a shared parent"
-    );
-    assert_eq!(
-        counts("gated"),
-        None,
-        "(d) a #[cfg(test)] back edge counted"
-    );
-    assert_eq!(counts("laundered"), one, "a re-export hid the definer");
-    assert_eq!(counts("macros"), one, "a macro-token back edge was missed");
-    assert_eq!(counts("tree"), None, "parent and child are not a cycle");
-    assert_eq!(counts("binary (bin binary)"), one, "a binary's own cycle");
-    assert_eq!(
-        counts("binary"),
-        None,
-        "the binary's cycle is not the library's"
-    );
-
-    let nested = workspace
-        .crates
-        .iter()
-        .find(|c| c.name == "nested")
-        .map(module_cycles::cycles)
-        .unwrap_or_default();
-    let modules: Vec<String> = nested
-        .get("lib")
-        .into_iter()
-        .flatten()
-        .flat_map(|cycle| cycle.modules.iter().map(|m| m.join("::")))
         .collect();
-    assert_eq!(modules, ["p::q::x", "p::q::y"]);
-
-    // A new cycle in a clean crate, or a grown one, is refused.
-    let refused = ledger::compare("l.json", "cycle", "fix", &found, &Inventory::new());
-    assert!(refused.iter().any(|f| f.starts_with("uses: new cycle")));
+    let pairs = |p: &[[&str; 2]]| p.iter().map(|p| p.map(str::to_owned).to_vec()).collect();
+    let lib = [
+        ["a", "b"],
+        ["c", "d"],
+        ["g", "h"],
+        ["m", "n"],
+        ["p::q::x", "p::q::y"],
+    ];
+    let want = vec![
+        ("bin cyc".to_owned(), pairs(&[["r", "s"]])),
+        ("lib".to_owned(), pairs(&lib)),
+    ];
+    assert_eq!(
+        found, want,
+        "(a)-(c), re-exports and macros are cycles; (d) and the tree are not"
+    );
+    let inventory = module_cycles::inventory(&workspace);
+    let counts = |owner: &str| {
+        inventory
+            .get(owner)
+            .map(|c| c.values().copied().collect::<Vec<_>>())
+    };
+    assert_eq!(counts("cyc"), Some(vec![5, 10, 10]));
+    assert_eq!(counts("cyc (bin cyc)"), Some(vec![1, 2, 2]));
+    let refused = ledger::compare("l.json", "cycle", "fix", &inventory, &Inventory::new());
+    assert!(
+        refused.iter().any(|f| f.starts_with("cyc: new cycle")),
+        "{refused:?}"
+    );
     Ok(())
 }

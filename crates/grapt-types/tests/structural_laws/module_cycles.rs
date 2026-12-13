@@ -26,7 +26,7 @@ use proc_macro2::{TokenStream, TokenTree};
 use syn::visit::{self, Visit};
 use syn::{Item, UseTree};
 
-use super::ledger::{Counts, Inventory};
+use super::ledger::Inventory;
 use super::source_tree::{MemberCrate, Workspace};
 
 pub(crate) const LEDGER: &str =
@@ -56,27 +56,20 @@ pub(crate) fn inventory(workspace: &Workspace) -> Inventory {
             if cycles.is_empty() {
                 continue;
             }
-            let owner = if target == "lib" {
-                member.name.clone()
-            } else {
-                format!("{} ({target})", member.name)
+            let owner = match target.as_str() {
+                "lib" => member.name.clone(),
+                _ => format!("{} ({target})", member.name),
             };
-            if explain
-                .as_deref()
-                .is_some_and(|needle| owner.contains(needle))
-            {
+            if explain.as_ref().is_some_and(|n| owner.contains(n.as_str())) {
                 print_cycles(&owner, &cycles);
             }
-            let modules = cycles.iter().map(|c| c.modules.len()).sum();
-            let edges = cycles.iter().map(|c| c.edges.len()).sum();
-            out.insert(
-                owner,
-                Counts::from([
-                    (SCC_KEY.to_owned(), cycles.len()),
-                    (MODULE_KEY.to_owned(), modules),
-                    (EDGE_KEY.to_owned(), edges),
-                ]),
-            );
+            let sum = |count: fn(&Cycle) -> usize| cycles.iter().map(count).sum();
+            let counts = [
+                (SCC_KEY, cycles.len()),
+                (MODULE_KEY, sum(|c| c.modules.len())),
+                (EDGE_KEY, sum(|c| c.edges.len())),
+            ];
+            out.insert(owner, counts.map(|(k, n)| (k.to_owned(), n)).into());
         }
     }
     out
@@ -116,12 +109,13 @@ pub(crate) fn cycles(member: &MemberCrate) -> BTreeMap<String, Vec<Cycle>> {
 fn target_cycles(files: &[(&str, &syn::File, &Module)]) -> Vec<Cycle> {
     let mut tree = Tree::default();
     for (_, ast, module) in files {
-        let mut collect = Collect {
+        tree.modules.entry((*module).clone()).or_default();
+        let scope = (*module).clone();
+        Collect {
             tree: &mut tree,
-            scope: (*module).clone(),
-        };
-        collect.tree.modules.entry((*module).clone()).or_default();
-        collect.visit_file(ast);
+            scope,
+        }
+        .visit_file(ast);
     }
     let mut refs = Refs {
         tree: &tree,
@@ -146,20 +140,18 @@ struct Names {
     globs: Vec<Vec<String>>,
 }
 
+impl Names {
+    fn has(&self, name: &str) -> bool {
+        self.defines.contains(name) || self.binds.contains_key(name)
+    }
+}
+
 #[derive(Default)]
 struct Tree {
     modules: BTreeMap<Module, Names>,
 }
 
 impl Tree {
-    fn names(&self, module: &[String]) -> Option<&Names> {
-        self.modules.get(module)
-    }
-
-    fn is_module(&self, module: &[String]) -> bool {
-        self.modules.contains_key(module)
-    }
-
     /// `segments`, written in `scope`, as a path from the crate root; `None`
     /// when it names something outside the crate.
     fn absolute(&self, scope: &[String], segments: &[String], hops: usize) -> Option<Module> {
@@ -175,10 +167,10 @@ impl Tree {
             "Self" => None,
             _ => {
                 let child = [scope, std::slice::from_ref(first)].concat();
-                if self.is_module(&child) {
+                if self.modules.contains_key(&child) {
                     return Some([scope, segments].concat());
                 }
-                let names = self.names(scope)?;
+                let names = self.modules.get(scope)?;
                 if let Some(bound) = names.binds.get(first) {
                     let hops = hops.checked_sub(1)?;
                     let target = self.absolute(scope, bound, hops)?;
@@ -190,8 +182,9 @@ impl Tree {
                 let hops = hops.checked_sub(1)?;
                 names.globs.iter().find_map(|glob| {
                     let target = self.absolute(scope, glob, hops)?;
-                    let there = self.names(&target)?;
-                    (there.defines.contains(first) || there.binds.contains_key(first))
+                    let there = self.modules.get(&target)?;
+                    there
+                        .has(first)
                         .then(|| [target.as_slice(), segments].concat())
                 })
             }
@@ -203,11 +196,11 @@ impl Tree {
         let mut module: Module = Vec::new();
         for (index, segment) in path.iter().enumerate() {
             let next = [module.as_slice(), std::slice::from_ref(segment)].concat();
-            if self.is_module(&next) {
+            if self.modules.contains_key(&next) {
                 module = next;
                 continue;
             }
-            let Some(names) = self.names(&module) else {
+            let Some(names) = self.modules.get(&module) else {
                 return module;
             };
             if names.defines.contains(segment) {
@@ -227,9 +220,11 @@ impl Tree {
                 let Some(target) = self.absolute(&module, glob, hops) else {
                     continue;
                 };
-                if self.names(&target).is_some_and(|there| {
-                    there.defines.contains(segment) || there.binds.contains_key(segment)
-                }) {
+                if self
+                    .modules
+                    .get(&target)
+                    .is_some_and(|there| there.has(segment))
+                {
                     return self.defining(&[target.as_slice(), &path[index..]].concat(), hops);
                 }
             }
@@ -311,9 +306,7 @@ impl<'ast> Visit<'ast> for Collect<'_> {
                 let names = self.tree.modules.entry(self.scope.clone()).or_default();
                 for (path, bound) in uses(item) {
                     match bound {
-                        Some(name) => {
-                            names.binds.insert(name, path);
-                        }
+                        Some(name) => drop(names.binds.insert(name, path)),
                         None => names.globs.push(path),
                     }
                 }
@@ -455,84 +448,39 @@ impl<'ast> Visit<'ast> for Refs<'_> {
     }
 }
 
-/// Strongly connected components of more than one module (Tarjan,
-/// iterative), with the edges inside each.
+/// Strongly connected components of more than one module, with the edges
+/// inside each: modules that reach each other.
 fn components(edges: &BTreeMap<Edge, String>) -> Vec<Cycle> {
-    let nodes: Vec<&Module> = edges
-        .keys()
-        .flat_map(|(a, b)| [a, b])
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    let index_of: BTreeMap<&Module, usize> =
-        nodes.iter().enumerate().map(|(i, m)| (*m, i)).collect();
-    let mut next: Vec<Vec<usize>> = vec![Vec::new(); nodes.len()];
+    let mut next: BTreeMap<&Module, Vec<&Module>> = BTreeMap::new();
     for (from, to) in edges.keys() {
-        if let (Some(a), Some(b)) = (index_of.get(from), index_of.get(to)) {
-            next[*a].push(*b);
-        }
+        next.entry(from).or_default().push(to);
     }
-    let mut order = vec![usize::MAX; nodes.len()];
-    let mut low = vec![0; nodes.len()];
-    let mut on_stack = vec![false; nodes.len()];
-    let mut stack = Vec::new();
-    let mut found: Vec<Vec<usize>> = Vec::new();
-    let mut counter = 0;
-    for root in 0..nodes.len() {
-        if order[root] != usize::MAX {
-            continue;
-        }
-        let mut work = vec![(root, 0usize)];
-        while let Some(&mut (node, ref mut child)) = work.last_mut() {
-            if *child == 0 && order[node] == usize::MAX {
-                order[node] = counter;
-                low[node] = counter;
-                counter += 1;
-                stack.push(node);
-                on_stack[node] = true;
+    let reach: BTreeMap<&Module, BTreeSet<&Module>> = next
+        .keys()
+        .map(|start| {
+            let (mut seen, mut todo) = (BTreeSet::new(), vec![*start]);
+            while let Some(module) = todo.pop() {
+                let targets = next.get(module).into_iter().flatten();
+                todo.extend(targets.filter(|target| seen.insert(**target)));
             }
-            if let Some(&target) = next[node].get(*child) {
-                *child += 1;
-                if order[target] == usize::MAX {
-                    work.push((target, 0));
-                } else if on_stack[target] {
-                    low[node] = low[node].min(order[target]);
-                }
-                continue;
-            }
-            work.pop();
-            if let Some(&(parent, _)) = work.last() {
-                low[parent] = low[parent].min(low[node]);
-            }
-            if low[node] == order[node] {
-                let mut component = Vec::new();
-                while let Some(top) = stack.pop() {
-                    on_stack[top] = false;
-                    component.push(top);
-                    if top == node {
-                        break;
-                    }
-                }
-                if component.len() > 1 {
-                    found.push(component);
-                }
-            }
-        }
-    }
-    let mut cycles: Vec<Cycle> = found
-        .into_iter()
-        .map(|component| {
-            let members: BTreeSet<&Module> = component.iter().map(|i| nodes[*i]).collect();
-            Cycle {
-                modules: members.iter().map(|m| (*m).clone()).collect(),
-                edges: edges
-                    .iter()
-                    .filter(|((a, b), _)| members.contains(a) && members.contains(b))
-                    .map(|(edge, witness)| (edge.clone(), witness.clone()))
-                    .collect(),
-            }
+            (*start, seen)
         })
         .collect();
-    cycles.sort_by(|a, b| a.modules.cmp(&b.modules));
-    cycles
+    let back = |to: &Module, from: &Module| reach.get(to).is_some_and(|r| r.contains(from));
+    let found: BTreeSet<Vec<&Module>> = reach
+        .iter()
+        .filter(|(module, seen)| seen.contains(*module))
+        .map(|(module, seen)| seen.iter().copied().filter(|m| back(m, module)).collect())
+        .collect();
+    found
+        .into_iter()
+        .map(|members| Cycle {
+            edges: edges
+                .iter()
+                .filter(|((a, b), _)| members.contains(&a) && members.contains(&b))
+                .map(|(edge, witness)| (edge.clone(), witness.clone()))
+                .collect(),
+            modules: members.into_iter().cloned().collect(),
+        })
+        .collect()
 }
