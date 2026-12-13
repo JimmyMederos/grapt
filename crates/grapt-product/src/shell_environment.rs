@@ -23,7 +23,7 @@ pub(crate) enum EnvironmentError {
     #[error("SystemRoot is unavailable for the shell adapter")]
     MissingSystemRoot,
     #[error("{0}")]
-    CatalogDiscovery(String),
+    CatalogDiscovery(crate::catalog_config::CatalogError),
     #[error("{0}")]
     RepositoryAssignment(String),
     #[error("shell_environment_policy.{0} must be an array of globs")]

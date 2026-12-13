@@ -22,7 +22,7 @@ pub(super) struct SeatConfig {
 #[derive(Debug, thiserror::Error)]
 pub(super) enum SeatConfigError {
     #[error("{0}")]
-    Catalog(String),
+    Catalog(crate::catalog_config::CatalogError),
     #[error("{}", refusal_text(&source.to_string(), .path))]
     Declaration {
         path: PathBuf,

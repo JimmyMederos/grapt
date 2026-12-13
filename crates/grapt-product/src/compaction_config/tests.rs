@@ -12,7 +12,7 @@ fn fold(raws: &[&str]) -> Result<CompactionSettings, String> {
         .iter()
         .map(|raw| document(raw))
         .collect::<Result<Vec<_>, _>>()?;
-    CompactionSettings::fold(documents.iter())
+    CompactionSettings::fold(documents.iter()).map_err(|error| error.to_string())
 }
 
 #[test]

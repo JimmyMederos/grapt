@@ -137,8 +137,8 @@ impl Entry {
         if value.as_object().is_none() {
             return Err(ValidationError::InitializationNotObject);
         }
-        let initialization =
-            config_json(value).map_err(ValidationError::InitializationConversion)?;
+        let initialization = config_json(value)
+            .map_err(|error| ValidationError::InitializationConversion(error.into()))?;
         let encoded =
             serde_json::to_vec(&initialization).map_err(ValidationError::InitializationEncoding)?;
         if encoded.len() > 16 * 1024 {
@@ -162,9 +162,10 @@ impl Settings {
     pub(in crate::tools) fn load(root: &Path, service: &Path) -> Result<Self, SettingsError> {
         let sources = CatalogSources::read(
             root,
-            CatalogEnvironment::read(service).map_err(SettingsError::Catalog)?,
+            CatalogEnvironment::read(service)
+                .map_err(|error| SettingsError::Catalog(error.into()))?,
         )
-        .map_err(SettingsError::Catalog)?;
+        .map_err(|error| SettingsError::Catalog(error.into()))?;
         Self::from_sources(&sources.documents)
     }
 

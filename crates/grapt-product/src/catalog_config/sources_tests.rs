@@ -92,7 +92,8 @@ fn the_profile_document_heads_the_sources_of_a_project_outside_it() -> Result<()
     // Compaction reads the same set: the profile's setting applies here.
     let settings = crate::compaction_config::CompactionSettings::fold(
         sources.documents.iter().map(|document| &document.value),
-    )?;
+    )
+    .map_err(|error| error.to_string())?;
     assert!(!settings.auto);
     Ok(())
 }
@@ -141,8 +142,9 @@ fn a_project_plugin_beside_a_service_root_stays_blocked() -> Result<(), String> 
     )?;
     write(&root.join("plugin.js"), "export default {}\n")?;
     write(&root.join("grapt.json"), r#"{"plugins":["./plugin.js"]}"#)?;
-    let resolved =
-        CatalogSources::read(&service, CatalogEnvironment::isolated(&root)).and_then(|sources| {
+    let resolved = CatalogSources::read(&service, CatalogEnvironment::isolated(&root))
+        .map_err(String::from)
+        .and_then(|sources| {
             crate::plugin_runtime::resolve_sources(&sources).map_err(|error| error.to_string())
         });
     let _ = std::fs::remove_dir_all(&root);
@@ -180,8 +182,9 @@ fn a_project_plugin_is_listed_as_blocked_once() -> Result<(), String> {
         &project.join("grapt.json"),
         r#"{"plugins":["./plugin.js"]}"#,
     )?;
-    let resolved =
-        CatalogSources::read(&project, CatalogEnvironment::isolated(&root)).and_then(|sources| {
+    let resolved = CatalogSources::read(&project, CatalogEnvironment::isolated(&root))
+        .map_err(String::from)
+        .and_then(|sources| {
             crate::plugin_runtime::resolve_sources(&sources).map_err(|error| error.to_string())
         });
     let _ = std::fs::remove_dir_all(&root);
@@ -210,12 +213,16 @@ fn an_unreadable_document_is_refused_by_its_path() -> Result<(), String> {
     // Not a regular file: the project's document.
     let irregular = project.join("grapt.json");
     std::fs::create_dir_all(&irregular).map_err(|error| error.to_string())?;
-    let not_file = CatalogSources::read(&project, CatalogEnvironment::isolated(&root)).err();
+    let not_file = CatalogSources::read(&project, CatalogEnvironment::isolated(&root))
+        .err()
+        .map(String::from);
     std::fs::remove_dir(&irregular).map_err(|error| error.to_string())?;
     // Not a configuration object: the profile's document.
     let malformed = root.join("service").join("grapt.jsonc");
     write(&malformed, r#"["secret-value"]"#)?;
-    let not_object = CatalogSources::read(&project, CatalogEnvironment::isolated(&root)).err();
+    let not_object = CatalogSources::read(&project, CatalogEnvironment::isolated(&root))
+        .err()
+        .map(String::from);
     let _ = std::fs::remove_dir_all(&root);
     for (refusal, path) in [(not_file, &irregular), (not_object, &malformed)] {
         let refusal = refusal.ok_or("an unreadable source was accepted")?;
@@ -269,11 +276,15 @@ fn long_path_refusals_keep_their_document_and_reason_in_a_notice() -> Result<(),
     }
     let irregular = project.join(".grapt").join("grapt.json");
     std::fs::create_dir_all(&irregular).map_err(|error| error.to_string())?;
-    let not_file = CatalogSources::read(&project, CatalogEnvironment::isolated(&root)).err();
+    let not_file = CatalogSources::read(&project, CatalogEnvironment::isolated(&root))
+        .err()
+        .map(String::from);
     std::fs::remove_dir(&irregular).map_err(|error| error.to_string())?;
     let malformed = project.join("grapt.jsonc");
     write(&malformed, r#"["secret-value"]"#)?;
-    let not_object = CatalogSources::read(&project, CatalogEnvironment::isolated(&root)).err();
+    let not_object = CatalogSources::read(&project, CatalogEnvironment::isolated(&root))
+        .err()
+        .map(String::from);
     let _ = std::fs::remove_dir_all(&root);
     assert!(
         irregular.to_string_lossy().len() > 300,

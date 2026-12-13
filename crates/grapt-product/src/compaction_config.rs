@@ -100,20 +100,23 @@ impl CompactionSettings {
     /// winning per key. Only an ABSENT setting takes the default: a source
     /// that cannot be read is refused, as the catalogs refuse it; a
     /// `compaction` value of the wrong shape is refused by name.
-    pub(super) fn read(service_root: &Path, directory: &Path) -> Result<Self, String> {
+    pub(super) fn read(
+        service_root: &Path,
+        directory: &Path,
+    ) -> Result<Self, CompactionConfigError> {
         let sources = CatalogSources::read(directory, CatalogEnvironment::read(service_root)?)?;
         Self::fold(sources.documents.iter().map(|document| &document.value))
     }
 
     pub(super) fn fold<'a>(
         documents: impl IntoIterator<Item = &'a ConfigValue>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, CompactionConfigError> {
         let mut settings = Self::default();
         for document in documents {
             if let Some(limit) = document.get("model_auto_compact_token_limit") {
                 let limit = non_negative(limit.value(), "model_auto_compact_token_limit")?;
                 if limit == 0 {
-                    return Err("config model_auto_compact_token_limit must be positive".into());
+                    return Err(CompactionConfigError::ZeroLimit);
                 }
                 settings.model_auto_compact_token_limit = Some(limit);
             }
@@ -121,25 +124,29 @@ impl CompactionSettings {
                 continue;
             };
             let ConfigValue::Object(_) = compaction.value() else {
-                return Err(format!(
-                    "config compaction must be an object, found {}",
-                    compaction.value().kind()
-                ));
+                return Err(CompactionConfigError::Shape {
+                    key: "compaction",
+                    expected: "an object",
+                    found: compaction.value().kind(),
+                });
             };
             if let Some(auto) = compaction.value().get("auto") {
-                settings.auto = auto.value().as_bool().ok_or_else(|| {
-                    format!(
-                        "config compaction.auto must be a boolean, found {}",
-                        auto.value().kind()
-                    )
-                })?;
+                settings.auto =
+                    auto.value()
+                        .as_bool()
+                        .ok_or_else(|| CompactionConfigError::Shape {
+                            key: "compaction.auto",
+                            expected: "a boolean",
+                            found: auto.value().kind(),
+                        })?;
             }
             if let Some(server_side) = compaction.value().get("server_side") {
                 settings.server_side = Some(server_side.value().as_bool().ok_or_else(|| {
-                    format!(
-                        "config compaction.server_side must be a boolean, found {}",
-                        server_side.value().kind()
-                    )
+                    CompactionConfigError::Shape {
+                        key: "compaction.server_side",
+                        expected: "a boolean",
+                        found: server_side.value().kind(),
+                    }
                 })?);
             }
             if let Some(buffer) = compaction.value().get("buffer") {
@@ -148,10 +155,11 @@ impl CompactionSettings {
             if let Some(keep) = compaction.value().get("keep") {
                 // Accepted for oracle configs, deliberately not applied.
                 let ConfigValue::Object(_) = keep.value() else {
-                    return Err(format!(
-                        "config compaction.keep must be an object, found {}",
-                        keep.value().kind()
-                    ));
+                    return Err(CompactionConfigError::Shape {
+                        key: "compaction.keep",
+                        expected: "an object",
+                        found: keep.value().kind(),
+                    });
                 };
                 if let Some(tokens) = keep.value().get("tokens") {
                     non_negative(tokens.value(), KEEP_TOKENS.key)?;
@@ -163,17 +171,36 @@ impl CompactionSettings {
     }
 }
 
-fn non_negative(value: &ConfigValue, key: &str) -> Result<u64, String> {
+fn non_negative(value: &ConfigValue, key: &'static str) -> Result<u64, CompactionConfigError> {
     let ConfigValue::Number(number) = value else {
-        return Err(format!(
-            "config {key} must be a non-negative integer, found {}",
-            value.kind()
-        ));
+        return Err(CompactionConfigError::Shape {
+            key,
+            expected: "a non-negative integer",
+            found: value.kind(),
+        });
     };
     number
         .as_i64()
         .and_then(|number| u64::try_from(number).ok())
-        .ok_or_else(|| format!("config {key} must be a non-negative integer"))
+        .ok_or(CompactionConfigError::Negative { key })
+}
+
+/// Why the compaction settings that apply to a Session were refused.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum CompactionConfigError {
+    #[error("{0}")]
+    Catalog(#[from] crate::catalog_config::CatalogError),
+    #[error("config model_auto_compact_token_limit must be positive")]
+    ZeroLimit,
+    /// `key` holds a value of the wrong kind.
+    #[error("config {key} must be {expected}, found {found}")]
+    Shape {
+        key: &'static str,
+        expected: &'static str,
+        found: &'static str,
+    },
+    #[error("config {key} must be a non-negative integer")]
+    Negative { key: &'static str },
 }
 
 #[cfg(test)]

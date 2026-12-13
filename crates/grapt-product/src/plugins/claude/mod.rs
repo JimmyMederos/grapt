@@ -186,13 +186,15 @@ pub(crate) enum CatalogError {
     #[error("plugin hook configuration exceeds the catalog bounds")]
     HookBounds(#[source] grapt_config::JsoncError),
     #[error("{0}")]
-    Configuration(String),
+    Configuration(crate::catalog_config::CatalogError),
     #[error("{0}")]
     InstallOrigin(String),
     #[error("{0}")]
     Project(String),
     #[error("{0}")]
-    Bounds(String),
+    Bounds(crate::catalog_config::CatalogError),
+    #[error("{0}")]
+    Markdown(#[from] crate::catalog_markdown::MarkdownError),
     #[error("{0}")]
     PromptExpansion(#[source] grapt_plugin::claude::prompt::ExpansionError),
     #[error("plugin command name or description exceeds the command catalog contract")]
@@ -223,6 +225,13 @@ pub(crate) enum CatalogError {
     EffectiveInstallBound,
     #[error("marketplace catalog must be a contained regular file")]
     MarketplaceFile,
+}
+
+/// A catalog source refusal, as the plugin catalog reports it.
+impl From<crate::catalog_config::CatalogError> for CatalogError {
+    fn from(error: crate::catalog_config::CatalogError) -> Self {
+        Self::Configuration(error)
+    }
 }
 
 impl From<String> for CatalogError {

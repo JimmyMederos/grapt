@@ -226,7 +226,7 @@ pub(crate) fn sources_with(
     let binding = current_binding()?;
     let mut environment = CatalogEnvironment::read(service)?;
     let Some(binding) = binding else {
-        return CatalogSources::read(directory, environment);
+        return Ok(CatalogSources::read(directory, environment)?);
     };
     environment.clear_explicit();
     let mut sources = CatalogSources::read(directory, environment)?;

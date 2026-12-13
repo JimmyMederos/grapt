@@ -1,7 +1,7 @@
 //! Source provenance stays separate from catalog selection and precedence.
 use std::path::{Path, PathBuf};
 
-use crate::catalog_config::{DOCUMENT_BYTES, MAX_ANCESTORS};
+use crate::catalog_config::{CatalogError, DOCUMENT_BYTES, MAX_ANCESTORS};
 
 /// Selection and ordering do not promote repository bytes to user authority.
 /// In particular a service root or explicitly selected file under `.grapt`
@@ -11,8 +11,8 @@ pub(crate) fn source_origin(
     origin: grapt_plugin::PluginOrigin,
     directory: &Path,
     service_root: &Path,
-) -> Result<grapt_plugin::PluginOrigin, String> {
-    let ceiling = crate::fixture_seam::catalog_ceiling(service_root)?;
+) -> Result<grapt_plugin::PluginOrigin, CatalogError> {
+    let ceiling = catalog_ceiling(service_root)?;
     source_origin_below(path, origin, directory, service_root, ceiling.as_deref())
 }
 
@@ -22,7 +22,7 @@ pub(super) fn source_origin_below(
     directory: &Path,
     service_root: &Path,
     ceiling: Option<&Path>,
-) -> Result<grapt_plugin::PluginOrigin, String> {
+) -> Result<grapt_plugin::PluginOrigin, CatalogError> {
     use grapt_plugin::PluginOrigin;
     if origin == PluginOrigin::Project {
         return Ok(origin);
@@ -30,28 +30,27 @@ pub(super) fn source_origin_below(
     // A repository approval never promotes its captured document to global
     // authority, even if the mutable pathname is removed or redirected later.
     if !matches!(
-        grapt_platform::profile_configuration::frozen(path, DOCUMENT_BYTES).map_err(
-            |error| format!("approved configuration origin refused: {:?}", error.kind())
-        )?,
+        grapt_platform::profile_configuration::frozen(path, DOCUMENT_BYTES).map_err(|error| {
+            CatalogError::Approval {
+                what: "configuration origin",
+                kind: error.kind(),
+            }
+        })?,
         grapt_platform::profile_configuration::FrozenRead::Unbound
     ) {
         return Ok(PluginOrigin::Project);
     }
-    let canonical = std::fs::canonicalize(path).map_err(|error| {
-        format!(
-            "configuration origin cannot be resolved: {:?}",
-            error.kind()
-        )
-    })?;
+    let unresolved = |what| {
+        move |error: std::io::Error| CatalogError::Unresolved {
+            what,
+            kind: error.kind(),
+        }
+    };
+    let canonical = std::fs::canonicalize(path).map_err(unresolved("configuration origin"))?;
     let boundary = ceiling
         .map(std::fs::canonicalize)
         .transpose()
-        .map_err(|error| {
-            format!(
-                "catalog fixture boundary cannot be resolved: {:?}",
-                error.kind()
-            )
-        })?
+        .map_err(unresolved("catalog fixture boundary"))?
         .filter(|root| canonical.starts_with(root));
     // Either project directory name marks a repository profile.
     let profile_component = |path: &Path| {
@@ -66,18 +65,19 @@ pub(super) fn source_origin_below(
         .and_then(|root| canonical.strip_prefix(root).ok())
         .unwrap_or(&canonical);
     let spelling = if let Some(root) = &boundary {
-        crate::fixture_seam::catalog_ceiling_spelling(path, root, MAX_ANCESTORS)?
+        catalog_ceiling_spelling(path, root, MAX_ANCESTORS)?
     } else {
         path
     };
     if profile_component(spelling) || profile_component(physical) {
         return Ok(PluginOrigin::Project);
     }
-    let project = std::fs::canonicalize(directory)
-        .map_err(|error| format!("project origin cannot be resolved: {:?}", error.kind()))?;
-    let service = crate::authority_path::resolve(service_root)?;
+    let project = std::fs::canonicalize(directory).map_err(unresolved("project origin"))?;
+    let service = crate::authority_path::resolve(service_root).map_err(CatalogError::Authority)?;
     let project_key =
-        grapt_types::path::comparison_key(project.to_str().ok_or("project origin is not UTF-8")?);
+        grapt_types::path::comparison_key(project.to_str().ok_or(CatalogError::NotUtf8 {
+            what: "project origin",
+        })?);
     // The spelling counts as much as the target: a link inside the project or
     // a checkout stays repository-owned wherever it points.
     let written = written(path);
@@ -99,10 +99,10 @@ pub(super) fn source_origin_below(
             Ok(_) => return Ok(PluginOrigin::Project),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => {
-                return Err(format!(
-                    "repository origin is unreadable: {:?}",
-                    error.kind()
-                ))
+                return Err(CatalogError::Unreadable {
+                    what: "repository origin",
+                    kind: error.kind(),
+                })
             }
         }
         // Markers inside the fixture, including one at its root, still count.
@@ -111,6 +111,66 @@ pub(super) fn source_origin_below(
         }
     }
     Ok(origin)
+}
+
+/// Only testkit builds read `GRAPT_TEST_CATALOG_ROOT`. A normal server always
+/// walks through the filesystem root, regardless of Git's ambient discovery ceilings.
+pub(crate) fn catalog_ceiling(
+    service_root: &std::path::Path,
+) -> Result<Option<std::path::PathBuf>, CatalogError> {
+    #[cfg(feature = "loopback-provider-testkit")]
+    {
+        let Some(raw) = std::env::var_os("GRAPT_TEST_CATALOG_ROOT") else {
+            return Ok(None);
+        };
+        let path = std::path::PathBuf::from(raw);
+        if !path.is_absolute() || path.as_os_str().len() > 4096 {
+            return Err(CatalogError::FixtureRootUnbounded);
+        }
+        let unresolved = |what| {
+            move |error: std::io::Error| CatalogError::Unresolved {
+                what,
+                kind: error.kind(),
+            }
+        };
+        let root = std::fs::canonicalize(path).map_err(unresolved("catalog fixture root"))?;
+        let service =
+            std::fs::canonicalize(service_root).map_err(unresolved("catalog fixture service"))?;
+        if !service.starts_with(&root) {
+            return Err(CatalogError::FixtureRootOutside);
+        }
+        Ok(Some(root))
+    }
+    #[cfg(not(feature = "loopback-provider-testkit"))]
+    {
+        let _ = service_root;
+        Ok(None)
+    }
+}
+
+/// Resolve the isolation boundary in the source's own spelling. An aliased
+/// root must not erase a `.grapt` component that itself aliases a plain dir.
+fn catalog_ceiling_spelling<'a>(
+    path: &'a std::path::Path,
+    root: &std::path::Path,
+    max_ancestors: usize,
+) -> Result<&'a std::path::Path, CatalogError> {
+    let mut relative = path;
+    for ancestor in path.ancestors().skip(1).take(max_ancestors) {
+        let canonical =
+            std::fs::canonicalize(ancestor).map_err(|error| CatalogError::Unresolved {
+                what: "fixture spelling",
+                kind: error.kind(),
+            })?;
+        if canonical == root {
+            // Keep the outermost matching spelling, including `.grapt/..`
+            // components between equivalent spellings of the same boundary.
+            relative = path
+                .strip_prefix(ancestor)
+                .map_err(|_| CatalogError::FixtureSpelling)?;
+        }
+    }
+    Ok(relative)
 }
 
 #[cfg(test)]
@@ -122,7 +182,7 @@ mod tests;
 pub(super) fn written_inside_repository(
     path: &Path,
     ceiling: Option<&Path>,
-) -> Result<bool, String> {
+) -> Result<bool, CatalogError> {
     let written = written(path);
     // A fixture boundary bounds the walk under any spelling, an alias included.
     let boundary = ceiling.and_then(|root| std::fs::canonicalize(root).ok());
@@ -131,10 +191,10 @@ pub(super) fn written_inside_repository(
             Ok(_) => return Ok(true),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => {
-                return Err(format!(
-                    "repository origin is unreadable: {:?}",
-                    error.kind()
-                ))
+                return Err(CatalogError::Unreadable {
+                    what: "repository origin",
+                    kind: error.kind(),
+                })
             }
         }
         if ceiling == Some(ancestor)

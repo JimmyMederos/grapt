@@ -30,9 +30,10 @@ pub(crate) fn run(arguments: &[String]) -> Result<String, PreflightError> {
         if !service.is_absolute() || !directory.is_absolute() {
             return Err(PreflightError::RelativePaths);
         }
-        let environment = CatalogEnvironment::read(service).map_err(PreflightError::Catalog)?;
-        let sources =
-            CatalogSources::read(directory, environment).map_err(PreflightError::Catalog)?;
+        let environment = CatalogEnvironment::read(service)
+            .map_err(|error| PreflightError::Catalog(error.into()))?;
+        let sources = CatalogSources::read(directory, environment)
+            .map_err(|error| PreflightError::Catalog(error.into()))?;
         let plan = Plan::read(directory, &sources)?;
         let policy = plan.map(|plan| {
             serde_json::json!({

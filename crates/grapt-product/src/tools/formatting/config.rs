@@ -26,9 +26,10 @@ impl Settings {
     pub(in crate::tools) fn load(root: &Path, service: &Path) -> Result<Self, SettingsError> {
         let sources = CatalogSources::read(
             root,
-            CatalogEnvironment::read(service).map_err(SettingsError::Catalog)?,
+            CatalogEnvironment::read(service)
+                .map_err(|error| SettingsError::Catalog(error.into()))?,
         )
-        .map_err(SettingsError::Catalog)?;
+        .map_err(|error| SettingsError::Catalog(error.into()))?;
         Self::from_sources(&sources.documents)
     }
 

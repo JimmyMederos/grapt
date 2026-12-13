@@ -57,7 +57,7 @@ impl Fixture {
         self.operation(json!({"action":"marketplace-add","source":self.market}))?;
         Ok(())
     }
-    fn sources(&self) -> Result<CatalogSources, String> {
+    fn sources(&self) -> Result<CatalogSources, crate::catalog_config::CatalogError> {
         CatalogSources::read(&self.workspace, self.environment.clone())
     }
     /// Publish `request` with an already acquired snapshot of `tree` at

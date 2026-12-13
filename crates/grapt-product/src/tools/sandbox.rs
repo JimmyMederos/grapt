@@ -211,8 +211,9 @@ impl Plan {
     /// processes started in `root`; `None` when isolation is off.
     pub(super) fn configured(root: &Path, service: &Path) -> Result<Option<Self>, EnablementError> {
         let environment = crate::catalog_config::CatalogEnvironment::read(service)
-            .map_err(EnablementError::Catalog)?;
-        let sources = CatalogSources::read(root, environment).map_err(EnablementError::Catalog)?;
+            .map_err(|error| EnablementError::Catalog(error.into()))?;
+        let sources = CatalogSources::read(root, environment)
+            .map_err(|error| EnablementError::Catalog(error.into()))?;
         Ok(Self::read(root, &sources)?)
     }
 

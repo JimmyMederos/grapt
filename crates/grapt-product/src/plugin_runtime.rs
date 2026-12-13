@@ -782,7 +782,7 @@ pub(crate) enum PluginRuntimeError {
     #[error("plugin cancellation task was lost: {0}")]
     CancellationTask(#[source] tokio::task::JoinError),
     #[error("{0}")]
-    Configuration(String),
+    Configuration(crate::catalog_config::CatalogError),
     #[error("{0}")]
     CommandCatalog(#[source] crate::plugins::claude::CatalogError),
     #[error("provider inventory is malformed")]

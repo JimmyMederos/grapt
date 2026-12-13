@@ -75,6 +75,7 @@ mod tests {
         std::fs::create_dir_all(&repo)?;
         let read = || {
             CatalogSources::read(&repo, CatalogEnvironment::isolated(&root.0))
+                .map_err(String::from)
                 .and_then(|sources| resolve(&sources))
         };
         std::fs::write(repo.join("grapt.json"), r#"{"web_search":"live"}"#)?;

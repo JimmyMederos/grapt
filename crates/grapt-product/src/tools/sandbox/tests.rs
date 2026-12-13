@@ -93,7 +93,7 @@ struct Layout {
 }
 
 impl Layout {
-    fn sources(&self) -> Result<CatalogSources, String> {
+    fn sources(&self) -> Result<CatalogSources, crate::catalog_config::CatalogError> {
         CatalogSources::read(&self.workspace, CatalogEnvironment::isolated(&self.root))
     }
 }

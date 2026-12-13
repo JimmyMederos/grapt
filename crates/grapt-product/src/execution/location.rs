@@ -36,7 +36,7 @@ pub(super) enum PreparationError {
     #[error("{0}")]
     SessionConfig(String),
     #[error("{0}")]
-    Compaction(String),
+    Compaction(crate::compaction_config::CompactionConfigError),
     #[error("{0}")]
     Agent(String),
     #[error("{0}")]
