@@ -20,6 +20,7 @@ fn test_plan_and_scratch(
         git_pointers: Vec::new(),
         credential_files: Vec::new(),
         protected_scratch_anchor: None,
+        config_fences: Vec::new(),
     };
     let mut policy = plan.policy();
     let mut env = vec![format!("TMPDIR={}", parent.display())];
@@ -120,6 +121,7 @@ fn write_search_only_0300_temp_parent_attaches_and_cleans_up() -> Result<(), Str
             git_pointers: Vec::new(),
             credential_files: Vec::new(),
             protected_scratch_anchor: None,
+            config_fences: Vec::new(),
         };
         let mut policy = plan.policy();
         let mut env = Vec::new();

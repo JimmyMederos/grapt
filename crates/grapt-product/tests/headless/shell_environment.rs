@@ -94,6 +94,62 @@ fn a_launcher_identity_never_reaches_embedded_shell_pipe_or_pty(
     Ok(())
 }
 
+/// A workspace forty directories deep still runs sandboxed: it can write
+/// inside the workspace, and an ancestor's absent configuration stays
+/// unwritable.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_deep_workspace_runs_sandboxed_and_cannot_write_ancestor_config(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let _journey = process_journey_custody();
+    let base = root("deep-workspace-shell");
+    let layout = process_fixture::SiblingWorkspace::prepare(&base, 120_000);
+    let service = layout.service.as_path();
+    let workspace = (0..40).fold(layout.workspace.clone(), |p, d| p.join(d.to_string()));
+    fs::create_dir_all(&workspace)?;
+    let command = "printf x > inside.txt && ! touch ../grapt.json 2>/dev/null && printf DEEP_OK";
+    let provider = ProviderFixture::start(vec![
+        Script::ToolInput {
+            call: "call_deep_shell",
+            tool: "shell",
+            arguments: serde_json::json!({"command":command,"timeout_ms":30000}),
+        },
+        Script::Success,
+    ]);
+    let product_binary = process_fixture::installed_product_binary();
+    let output = Command::new(shipped_cli::cli_binary())
+        .current_dir(&workspace)
+        .args(["run", "--embedded", "--service"])
+        .arg(service)
+        .arg("--product")
+        .arg(product_binary.path())
+        .args(["--new", "--auto", "--prompt", "write deep", "--jsonl"])
+        .env("GRAPT_TEST_HOME", service.join("home"))
+        .env("GRAPT_CONFIG_DIR", service.join("global-config"))
+        .env("GRAPT_TEST_CATALOG_ROOT", &base)
+        .env(
+            "GRAPT_LIVE_HEADLESS_LOOPBACK",
+            format!("http://{}", provider.address),
+        )
+        .stdin(Stdio::null())
+        .output()?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    let bodies = locked(&provider.bodies).clone();
+    let result = bodies
+        .get(1)
+        .ok_or("the shell result never reached the model")?;
+    assert!(result.contains("DEEP_OK"), "{result}");
+    assert_eq!(fs::read_to_string(workspace.join("inside.txt"))?, "x");
+    assert!(!workspace
+        .parent()
+        .ok_or("no parent")?
+        .join("grapt.json")
+        .exists());
+    process_fixture::cleanup(&base);
+    Ok(())
+}
+
 #[test]
 #[ignore = "requires an explicit native repository with a reachable origin; run with --ignored"]
 fn native_shell_environment_resolves_cargo_and_remote_git() -> Result<(), Box<dyn std::error::Error>>

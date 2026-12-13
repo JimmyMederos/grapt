@@ -82,6 +82,7 @@ mod tests {
             git_pointers: Vec::new(),
             credential_files: Vec::new(),
             protected_scratch_anchor: None,
+            config_fences: Vec::new(),
         };
         let warning = format!(
             "warning: unable to access '{}': Permission denied",

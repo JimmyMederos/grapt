@@ -545,6 +545,7 @@ mod tests {
             git_pointers: Vec::new(),
             credential_files: vec![(netrc, Vec::new())],
             protected_scratch_anchor: None,
+            config_fences: Vec::new(),
         }
     }
 
@@ -635,6 +636,7 @@ mod tests {
             git_pointers: Vec::new(),
             credential_files: Vec::new(),
             protected_scratch_anchor: None,
+            config_fences: Vec::new(),
         };
         let environment = crate::tools::shell_environment::Environment::parent()?;
         let pending = Pending::prepare(
