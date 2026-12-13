@@ -15,9 +15,9 @@
 //! connected components of the lifted graph are the cycles, so two cyclic
 //! modules tucked under one parent are still siblings in a cycle.
 //!
-//! Per crate the ledger records cyclic components, the modules in them and
-//! the edges inside them; each may only shrink, and a crate not listed is
-//! held at none. `GRAPT_LAW_CYCLES=<crate>` prints each cycle with a witness
+//! Per crate target the ledger names every edge inside a cycle, so breaking
+//! one cycle never pays for a new one: an edge not listed is refused, and a
+//! target not listed is held at none. `GRAPT_LAW_CYCLES=<crate>` prints each cycle with a witness
 //! for every edge.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -31,11 +31,8 @@ use super::source_tree::{MemberCrate, Workspace};
 
 pub(crate) const LEDGER: &str =
     "crates/grapt-types/tests/structural_laws/module-cycles-ratchet.json";
-pub(crate) const COMMENT: &str = "Shrink-only module dependency cycles per crate target, at every depth: cyclic components, the modules in them and the edges inside them. A crate not listed is held at none. Lower an entry as cycles are broken; never add or raise one.";
+pub(crate) const COMMENT: &str = "Shrink-only module dependency cycles per crate target, at every depth: every edge inside a cycle, by name. A target or edge not listed is held at none. Remove an edge once its cycle is broken; never add one.";
 pub(crate) const REMEDY: &str = "break the cycle: move the shared item to the module both depend on, or invert the dependency; GRAPT_LAW_CYCLES=<crate> shows each edge's witness";
-const SCC_KEY: &str = "cyclic components";
-const MODULE_KEY: &str = "cyclic modules";
-const EDGE_KEY: &str = "cyclic edges";
 /// How many bindings a name may pass through before it is left unresolved.
 const HOPS: usize = 8;
 
@@ -63,16 +60,17 @@ pub(crate) fn inventory(workspace: &Workspace) -> Inventory {
             if explain.as_ref().is_some_and(|n| owner.contains(n.as_str())) {
                 print_cycles(&owner, &cycles);
             }
-            let sum = |count: fn(&Cycle) -> usize| cycles.iter().map(count).sum();
-            let counts = [
-                (SCC_KEY, cycles.len()),
-                (MODULE_KEY, sum(|c| c.modules.len())),
-                (EDGE_KEY, sum(|c| c.edges.len())),
-            ];
-            out.insert(owner, counts.map(|(k, n)| (k.to_owned(), n)).into());
+            let edges = cycles.iter().flat_map(|cycle| &cycle.edges);
+            let named = edges.map(|((from, to), _)| (edge_name(from, to), 1));
+            out.insert(owner, named.collect());
         }
     }
     out
+}
+
+/// An edge as the ledger names it: `a::x -> b`.
+fn edge_name(from: &Module, to: &Module) -> String {
+    format!("{} -> {}", from.join("::"), to.join("::"))
 }
 
 fn print_cycles(owner: &str, cycles: &[Cycle]) {
@@ -292,8 +290,12 @@ impl<'ast> Visit<'ast> for Collect<'_> {
     fn visit_item(&mut self, item: &'ast Item) {
         match item {
             Item::Mod(module) => {
+                let name = module.ident.to_string().trim_start_matches("r#").to_owned();
                 let mut child = self.scope.clone();
-                child.push(module.ident.to_string().trim_start_matches("r#").to_owned());
+                child.push(name.clone());
+                // A child module is a name a glob of its parent brings in.
+                let names = self.tree.modules.entry(self.scope.clone()).or_default();
+                names.defines.insert(name);
                 self.tree.modules.entry(child.clone()).or_default();
                 if module.content.is_some() {
                     let parent = std::mem::replace(&mut self.scope, child);
