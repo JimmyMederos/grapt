@@ -113,8 +113,8 @@ mod persistence {
     pub use decode::{DecodeError, DecodedEvent};
     pub use election::{Election, ElectionError, LostWriterState, WriterOwnerId};
     pub use epoch::{
-        attribution_version_at, attribution_version_read_only, stamp_and_prepare,
-        validate_read_only, AttributionError, AttributionRead, EpochError, EpochOutcome,
+        attribution_version_read_only, stamp_and_prepare, validate_read_only, EpochError,
+        EpochOutcome,
     };
     pub use event_feed::{
         CapturePage, CaptureReadError, CaptureRow, MAX_CAPTURE_PAGE_BYTES, MAX_CAPTURE_PAGE_ROWS,

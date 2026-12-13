@@ -190,42 +190,6 @@ fn labelled_summary(summary: &str) -> String {
     format!("{SUMMARY_LABEL}{summary}")
 }
 
-impl RequestContext {
-    #[cfg(test)]
-    fn into_input(self) -> Vec<CodexInputItem> {
-        self.into_positioned_input()
-            .into_iter()
-            .map(|(_, item)| item)
-            .collect()
-    }
-
-    fn into_positioned_input(self) -> Vec<(Option<u64>, CodexInputItem)> {
-        let mut input: Vec<_> = self.prefix.into_iter().map(|item| (None, item)).collect();
-        if let Some(summary) = self.summary {
-            input.push((
-                None,
-                CodexInputItem::Message(InputMessage {
-                    role: MessageRole::Assistant,
-                    content: retained_users::labelled_summary(&summary, self.original_users),
-                }),
-            ));
-        }
-        input.extend(self.provider.into_iter().map(|item| (None, item)));
-        for (seq, item) in self
-            .response_order
-            .emit_positioned(self.rows, &self.efforts)
-        {
-            let user_input = matches!(&item, CodexInputItem::Message(message) if message.role == MessageRole::User)
-                || matches!(&item, CodexInputItem::ImageUser { .. });
-            if self.child_input == Some(seq) && user_input {
-                input.push((None, CodexInputItem::UserTurnStart));
-            }
-            input.push((Some(seq), item));
-        }
-        input
-    }
-}
-
 impl DurableContinuation {
     pub(super) fn new(
         gateway: InboxGateway,

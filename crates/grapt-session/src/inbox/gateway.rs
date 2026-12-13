@@ -172,7 +172,7 @@ impl InboxGateway {
     pub async fn read<R, F>(&self, work: F) -> Result<R, GatewayError>
     where
         F: for<'s> FnOnce(&ReadInbox<'s>) -> R + Send + 'static,
-        R: Send + 'static,
+        R: grapt_store::read_pool::ReadOutcome + Send + 'static,
     {
         self.handle
             .read(|store| work(&Inbox::read_only(store)))
@@ -187,7 +187,7 @@ impl InboxGateway {
     pub async fn read_store<F, R>(&self, work: F) -> Result<R, GatewayError>
     where
         F: FnOnce(&EventStore) -> R + Send + 'static,
-        R: Send + 'static,
+        R: grapt_store::read_pool::ReadOutcome + Send + 'static,
     {
         self.handle.read(|store| work(store)).await
     }

@@ -8,9 +8,12 @@ pub(super) async fn terminal_rows(
 ) -> i64 {
     let session = session.clone();
     inbox
-        .read_store(move |store| read_terminal_rows(store, &session, kind))
+        .read_store(move |store| {
+            Ok::<_, std::convert::Infallible>(read_terminal_rows(store, &session, kind))
+        })
         .await
         .unwrap_or_else(|error| panic!("the event reader must open: {error}"))
+        .unwrap_or_else(|never| match never {})
 }
 
 fn read_terminal_rows(store: &EventStore, session: &SessionId, kind: &'static str) -> i64 {

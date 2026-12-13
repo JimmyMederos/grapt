@@ -1059,3 +1059,58 @@ async fn fu11_new_coding_actions_survive_history_reopen() -> Result<(), String> 
 mod summary_tests;
 
 mod hosted;
+
+/// A forked child's first prompt opens its turn even when an effort update
+/// precedes it: the turn start comes before the update, so the update is not
+/// cached as inherited prefix and turn context lands after the prompt.
+#[test]
+fn a_forked_childs_turn_starts_before_its_prompts_effort_update() -> Result<(), String> {
+    struct NoCalls;
+    impl crate::context::response_order::CallPositions for NoCalls {
+        fn sequence(&self, _: &grapt_types::ToolCallId) -> Option<grapt_types::EventSeq> {
+            None
+        }
+    }
+    let user = |text: &str| {
+        CodexInputItem::Message(InputMessage {
+            role: MessageRole::User,
+            content: text.to_owned(),
+        })
+    };
+    let rows = vec![(3, user("parent ask")), (7, user("child prompt"))];
+    let response_order = response_order::ResponseOrder::prepare(&rows, &[], &NoCalls)?;
+    let context = RequestContext {
+        current_input: 7,
+        child_input: Some(7),
+        ceiling: 8,
+        identity: None,
+        rows,
+        response_order,
+        efforts: [(7, grapt_provider::ReasoningEffort::High)].into(),
+        summary: None,
+        original_users: false,
+        provider: Vec::new(),
+        prefix: Vec::new(),
+    };
+    let positioned = context.into_positioned_input();
+    let shape: Vec<_> = positioned
+        .iter()
+        .map(|(seq, item)| match item {
+            CodexInputItem::UserTurnStart => "turn-start".to_owned(),
+            CodexInputItem::EffortUpdate(_) => format!("effort@{seq:?}"),
+            CodexInputItem::Message(message) => format!("{}@{seq:?}", message.content),
+            other => format!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        shape,
+        [
+            "parent ask@Some(3)",
+            "turn-start",
+            "effort@Some(7)",
+            "child prompt@Some(7)"
+        ],
+        "the child's turn start must precede its prompt's effort update"
+    );
+    Ok(())
+}

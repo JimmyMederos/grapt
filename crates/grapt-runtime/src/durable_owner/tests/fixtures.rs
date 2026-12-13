@@ -134,9 +134,10 @@ pub(super) fn complete_usage() -> TokenUsage {
 /// Reads back every durable row on the Session aggregate, oldest first.
 pub(super) async fn rows(store: &InboxGateway) -> Vec<(u64, String, serde_json::Value)> {
     store
-        .read_store(event_rows)
+        .read_store(|store| Ok::<_, std::convert::Infallible>(event_rows(store)))
         .await
         .unwrap_or_else(|error| panic!("the event reader must open: {error}"))
+        .unwrap_or_else(|never| match never {})
 }
 
 fn event_rows(store: &EventStore) -> Vec<(u64, String, serde_json::Value)> {
