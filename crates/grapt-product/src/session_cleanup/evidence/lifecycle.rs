@@ -63,7 +63,10 @@ impl SessionEvidence {
         if kind.starts_with("session.created.") && kind != "session.created.1" {
             // A future seed might describe lineage differently. It can protect
             // any candidate, so refusing only this aggregate would not suffice.
-            return Err(EvidenceError::UnfamiliarSeedVersion);
+            return Err(EvidenceError::Unfamiliar {
+                what: "seed version",
+                prevents: "complete lineage inspection",
+            });
         }
         let understood = matches!(
             kind,
@@ -80,7 +83,10 @@ impl SessionEvidence {
         );
         if !understood {
             if !self.seeded {
-                return Err(EvidenceError::WorkWithoutSeed);
+                return Err(EvidenceError::HasNo {
+                    what: "session work",
+                    owner: "seed",
+                });
             }
             if kind == "session.status.changed.1" {
                 self.close_process_loss_execution(session, &data);
@@ -95,17 +101,17 @@ impl SessionEvidence {
             return Ok(());
         }
         if data.get("sessionID").and_then(Value::as_str) != Some(session.as_str()) {
-            return Err(EvidenceError::SessionIdentityMismatch);
+            return Err(EvidenceError::IdentityMismatch("session payload"));
         }
         if kind.starts_with("session.execution.") {
             return self.execution(session, kind, data);
         }
         let name = kind
             .strip_suffix(".1")
-            .ok_or(EvidenceError::UnsupportedLifecycleVersion)?;
+            .ok_or(EvidenceError::Unsupported("lifecycle version"))?;
         let event = SessionEvent::decode(name, 1, &data)
             .map_err(EvidenceError::decoded)?
-            .ok_or(EvidenceError::UnsupportedLifecycleEvent)?;
+            .ok_or(EvidenceError::Unsupported("lifecycle event"))?;
         if let SessionEvent::Created { info, .. } = event {
             if self.seeded || seq != 0 {
                 return Err(EvidenceError::DuplicateOrMisplacedSeed);
@@ -128,7 +134,10 @@ impl SessionEvidence {
                 self.retain(RetentionReason::Family);
             }
         } else if !self.seeded {
-            return Err(EvidenceError::LifecycleWithoutSeed);
+            return Err(EvidenceError::HasNo {
+                what: "session lifecycle update",
+                owner: "seed",
+            });
         }
         Ok(())
     }
@@ -141,9 +150,12 @@ impl SessionEvidence {
     ) -> Result<(), EvidenceError> {
         let data: ExecutionData = serde_json::from_value(data).map_err(EvidenceError::decoded)?;
         let execution =
-            ExecutionId::new(data.execution).ok_or(EvidenceError::EmptyExecutionIdentity)?;
+            ExecutionId::new(data.execution).ok_or(EvidenceError::EmptyIdentity("execution"))?;
         if !self.seeded || data.session != session.as_str() {
-            return Err(EvidenceError::ExecutionWithoutSeed);
+            return Err(EvidenceError::HasNo {
+                what: "execution",
+                owner: "matching session seed",
+            });
         }
         let failed = kind == "session.execution.failed.1";
         let interrupted = kind == "session.execution.interrupted.1";
@@ -157,7 +169,7 @@ impl SessionEvidence {
                 .as_deref()
                 .is_some_and(|reason| !matches!(reason, "user" | "shutdown" | "superseded"))
         {
-            return Err(EvidenceError::MalformedExecutionTerminal);
+            return Err(EvidenceError::Malformed("execution terminal payload"));
         }
         if kind == "session.execution.started.1" {
             if self.open_execution.is_some() || !self.executions.insert(execution.clone()) {
@@ -165,11 +177,17 @@ impl SessionEvidence {
             }
             self.open_execution = Some(execution);
         } else if self.open_execution.as_ref() != Some(&execution) {
-            return Err(EvidenceError::ExecutionTerminalWithoutStart);
+            return Err(EvidenceError::HasNo {
+                what: "execution terminal",
+                owner: "matching open execution",
+            });
         } else {
             self.open_execution = None;
             self.work
-                .execution_settled(self.seq.ok_or(EvidenceError::ExecutionWithoutSequence)?);
+                .execution_settled(self.seq.ok_or(EvidenceError::HasNo {
+                    what: "execution",
+                    owner: "sequence",
+                })?);
         }
         Ok(())
     }
@@ -203,9 +221,9 @@ fn parent(info: &Value) -> Result<Option<SessionId>, EvidenceError> {
     info.get("parentID")
         .map(|raw| {
             raw.as_str()
-                .ok_or(EvidenceError::InvalidSessionParent)?
+                .ok_or(EvidenceError::Invalid("session parent identity"))?
                 .parse()
-                .map_err(EvidenceError::ParentSessionId)
+                .map_err(EvidenceError::identity("session parent"))
         })
         .transpose()
 }
@@ -214,30 +232,34 @@ fn validate_seed(session: &SessionId, info: &Value) -> Result<(), EvidenceError>
     let string = |field| {
         info.get(field)
             .and_then(Value::as_str)
-            .ok_or(EvidenceError::MissingSeedField)
+            .ok_or(EvidenceError::Missing("seed field"))
     };
     if string("id")? != session.as_str() {
         return Err(EvidenceError::SeedIdentityMismatch);
     }
-    let project = ProjectId::new(string("projectID")?).ok_or(EvidenceError::InvalidSeedProject)?;
+    let project =
+        ProjectId::new(string("projectID")?).ok_or(EvidenceError::Invalid("seed project"))?;
     let mut seed = SessionSeed::new(project, string("directory")?, string("title")?)
         .map_err(EvidenceError::decoded)?;
     if let Some(workspace) = info.get("workspaceID") {
-        let workspace =
-            WorkspaceId::new(workspace.as_str().ok_or(EvidenceError::InvalidWorkspace)?)
-                .ok_or(EvidenceError::EmptyWorkspaceIdentity)?;
+        let workspace = WorkspaceId::new(
+            workspace
+                .as_str()
+                .ok_or(EvidenceError::Invalid("workspace"))?,
+        )
+        .ok_or(EvidenceError::EmptyIdentity("workspace"))?;
         seed = seed
             .with_workspace(workspace)
             .map_err(EvidenceError::decoded)?;
     }
     if let Some(slug) = info.get("slug") {
         seed = seed
-            .with_slug(slug.as_str().ok_or(EvidenceError::InvalidSlug)?)
+            .with_slug(slug.as_str().ok_or(EvidenceError::Invalid("slug"))?)
             .map_err(EvidenceError::decoded)?;
     }
     if let Some(agent) = info.get("agent") {
         seed = seed
-            .with_agent(agent.as_str().ok_or(EvidenceError::InvalidAgent)?)
+            .with_agent(agent.as_str().ok_or(EvidenceError::Invalid("agent"))?)
             .map_err(EvidenceError::decoded)?;
     }
     if let Some(model) = info.get("model") {

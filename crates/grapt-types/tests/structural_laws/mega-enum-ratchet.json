@@ -6,15 +6,6 @@
     },
     "crates/grapt-client/src/contract/operations.rs": {
       "enum Operation": 86
-    },
-    "crates/grapt-platform/src/model_inventory.rs": {
-      "enum InventoryError": 78
-    },
-    "crates/grapt-product/src/session_cleanup/error.rs": {
-      "enum EvidenceError": 84
-    },
-    "crates/grapt-store/src/write_error.rs": {
-      "enum WriteError": 61
     }
   }
 }

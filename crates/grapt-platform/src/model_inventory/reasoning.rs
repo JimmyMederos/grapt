@@ -42,9 +42,10 @@ pub(super) fn choices(
     };
     let mut variants = Vec::new();
     for name in names {
-        let variant = ModelVariantId::new(name).ok_or(InventoryError::EffortIdentityInvalid)?;
+        let variant = ModelVariantId::new(name)
+            .ok_or(InventoryError::Invalid("reasoning effort identity"))?;
         if variants.contains(&variant) {
-            return Err(InventoryError::RepeatedModelLevel);
+            return Err(InventoryError::Repeated("model reasoning level"));
         }
         variants.push(variant);
     }
@@ -54,9 +55,12 @@ pub(super) fn choices(
 fn discovered_levels(levels: &Value) -> Result<Vec<&str>, InventoryError> {
     let levels = levels
         .as_array()
-        .ok_or(InventoryError::ReasoningLevelsNotArray)?;
+        .ok_or(InventoryError::NotArray("model reasoning levels"))?;
     if levels.len() > super::MAX_VARIANTS {
-        return Err(InventoryError::ReasoningLevelBound);
+        return Err(InventoryError::ExceedBound {
+            what: "model reasoning levels",
+            bound: "their bound",
+        });
     }
     levels
         .iter()
@@ -64,7 +68,10 @@ fn discovered_levels(levels: &Value) -> Result<Vec<&str>, InventoryError> {
             level
                 .get("effort")
                 .and_then(Value::as_str)
-                .ok_or(InventoryError::ReasoningLevelWithoutEffort)
+                .ok_or(InventoryError::HasNo {
+                    what: "reasoning level",
+                    missing: "effort",
+                })
         })
         .collect()
 }
@@ -87,7 +94,7 @@ fn claude_capabilities<'a>(
     if !effort
         .get("supported")
         .and_then(Value::as_bool)
-        .ok_or(InventoryError::EffortSupportInvalid)?
+        .ok_or(InventoryError::InvalidSupport("effort"))?
     {
         return Ok(Some(names));
     }
@@ -99,13 +106,16 @@ fn claude_capabilities<'a>(
             .get(name)
             .and_then(|level| level.get("supported"))
             .and_then(Value::as_bool)
-            .ok_or(InventoryError::EffortLevelSupportInvalid)?
+            .ok_or(InventoryError::InvalidSupport("effort level"))?
         {
             names.push(name);
         }
     }
     if names.is_empty() {
-        return Err(InventoryError::EffortSupportEmpty);
+        return Err(InventoryError::HasNo {
+            what: "effort support",
+            missing: "offered levels",
+        });
     }
     Ok(Some(names))
 }
@@ -126,23 +136,30 @@ fn catalog_levels<'a>(
     };
     let options = options
         .as_array()
-        .ok_or(InventoryError::CatalogOptionsNotArray)?;
+        .ok_or(InventoryError::NotArray("catalog reasoning options"))?;
     let mut names = Vec::new();
     for option in options {
         if option.get("type").and_then(Value::as_str) != Some("effort") {
             continue;
         }
-        let values = option
-            .get("values")
-            .and_then(Value::as_array)
-            .ok_or(InventoryError::CatalogOptionWithoutValues)?;
+        let values =
+            option
+                .get("values")
+                .and_then(Value::as_array)
+                .ok_or(InventoryError::HasNo {
+                    what: "catalog effort option",
+                    missing: "values",
+                })?;
         if values.len() > super::MAX_VARIANTS {
-            return Err(InventoryError::CatalogEffortBound);
+            return Err(InventoryError::ExceedBound {
+                what: "catalog effort levels",
+                bound: "their bound",
+            });
         }
         for value in values {
             let name = value
                 .as_str()
-                .ok_or(InventoryError::CatalogEffortNotString)?;
+                .ok_or(InventoryError::NotString("catalog effort level"))?;
             if sendable(provider, id, name) && !names.contains(&name) {
                 names.push(name);
             }
@@ -223,7 +240,7 @@ pub(super) fn default_variant(
             .iter()
             .find(|effort| effort.as_str() == value)
             .cloned()),
-        Some(_) => Err(InventoryError::DefaultEffortNotString),
+        Some(_) => Err(InventoryError::NotString("default reasoning effort")),
     }
 }
 

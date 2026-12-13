@@ -81,7 +81,8 @@ fn count(store: &EventStore) -> Result<i64, rusqlite::Error> {
 fn checkpoint(store: &EventStore) -> Result<Option<ExclusiveSourceCursor>, WriteError> {
     store
         .remote_mailbox_checkpoint_page(
-            &scope().map_err(|e| WriteError::RemoteMailbox {
+            &scope().map_err(|e| WriteError::MailRefusal {
+                lane: WriteError::REMOTE_MAILBOX,
                 reason: e.to_string(),
             })?,
             None,
@@ -90,7 +91,8 @@ fn checkpoint(store: &EventStore) -> Result<Option<ExclusiveSourceCursor>, Write
         )
         .and_then(|page| {
             if page.next_before.is_some() {
-                Err(WriteError::RemoteMailbox {
+                Err(WriteError::MailRefusal {
+                    lane: WriteError::REMOTE_MAILBOX,
                     reason: "test must finish every prefix page before claiming a checkpoint"
                         .into(),
                 })
@@ -525,12 +527,14 @@ fn concurrent_same_message_admissions_serialize_to_one_original_receipt() -> Tes
         jobs.push(std::thread::spawn(
             move || -> Result<DeliveryAdmissionAck, WriteError> {
                 let mut store = EventStore::open_as(&path, "nmail-race", &owner)?;
-                ready.send(()).map_err(|_| WriteError::RemoteMailbox {
+                ready.send(()).map_err(|_| WriteError::MailRefusal {
+                    lane: WriteError::REMOTE_MAILBOX,
                     reason: "race readiness receiver closed".into(),
                 })?;
                 start_rx
                     .recv_timeout(std::time::Duration::from_secs(5))
-                    .map_err(|_| WriteError::RemoteMailbox {
+                    .map_err(|_| WriteError::MailRefusal {
+                        lane: WriteError::REMOTE_MAILBOX,
                         reason: "bounded race start timeout".into(),
                     })?;
                 store

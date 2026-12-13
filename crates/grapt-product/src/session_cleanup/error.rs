@@ -1,5 +1,7 @@
 use std::error::Error;
 
+/// Why cleanup refused to inspect session evidence. Every refusal removes
+/// nothing; the message names the evidence that could not be trusted.
 #[derive(Debug, thiserror::Error)]
 pub enum EvidenceError {
     #[error("{0}")]
@@ -16,164 +18,113 @@ pub enum EvidenceError {
     MissingRequiredTable(&'static str),
     #[error("unfamiliar session-bearing evidence table {0}")]
     UnfamiliarSessionTable(String),
-    #[error("invalid session: {0}")]
-    SessionId(#[source] grapt_types::IdError),
-    #[error("invalid event id: {0}")]
-    EventId(#[source] grapt_types::IdError),
-    #[error("invalid cursor session: {0}")]
-    CursorSessionId(#[source] grapt_types::IdError),
-    #[error("invalid operational session: {0}")]
-    OperationalSessionId(#[source] grapt_types::IdError),
-    #[error("invalid lineage identity: {0}")]
-    LineageId(#[source] grapt_types::IdError),
-    #[error("invalid mail session: {0}")]
-    MailSessionId(#[source] grapt_types::IdError),
-    #[error("invalid config session: {0}")]
-    ConfigSessionId(#[source] grapt_types::IdError),
-    #[error("invalid session parent: {0}")]
-    ParentSessionId(#[source] grapt_types::IdError),
-    #[error("invalid event sequence")]
-    EventSequence(#[source] std::num::ParseIntError),
-    #[error("invalid event timestamp")]
-    EventTimestamp(#[source] std::num::ParseIntError),
-    #[error("invalid cursor sequence")]
-    CursorSequence(#[source] std::num::ParseIntError),
-    #[error("cleanup statement budget exceeded; nothing may be removed")]
-    StatementBudget,
-    #[error("cleanup row budget exceeded; nothing may be removed")]
-    RowBudget,
-    #[error("cleanup byte budget exceeded; nothing may be removed")]
-    ByteBudget,
-    #[error("cleanup column metadata budget exceeded")]
-    ColumnMetadataBudget,
+    /// A stored identity column that does not parse, named by its role.
+    #[error("invalid {what}: {source}")]
+    Identity {
+        what: &'static str,
+        #[source]
+        source: grapt_types::IdError,
+    },
+    /// A stored number column that does not parse, named by its role.
+    #[error("invalid {what}")]
+    Number {
+        what: &'static str,
+        #[source]
+        source: std::num::ParseIntError,
+    },
+    /// A scan bound whose breach leaves the removal plan incomplete.
+    #[error("cleanup {0} budget exceeded; nothing may be removed")]
+    RemovalBudget(&'static str),
+    /// An inspection bound past which cleanup stops reading.
+    #[error("cleanup {0} budget exceeded")]
+    Budget(&'static str),
+    /// A required evidence fact or field that is absent.
+    #[error("missing {0}")]
+    Missing(&'static str),
+    /// A field whose value is not of the shape its owner requires.
+    #[error("invalid {0}")]
+    Invalid(&'static str),
+    /// A payload whose identity disagrees with the aggregate that holds it.
+    #[error("{0} identity differs from its aggregate")]
+    IdentityMismatch(&'static str),
+    #[error("empty {0} identity")]
+    EmptyIdentity(&'static str),
+    #[error("duplicate {0}")]
+    Duplicate(&'static str),
+    #[error("unsupported {0}")]
+    Unsupported(&'static str),
+    #[error("{0} is malformed")]
+    Malformed(&'static str),
+    /// A version or name this build cannot read, so it cannot prove absence.
+    #[error("unfamiliar {what} prevents {prevents}")]
+    Unfamiliar {
+        what: &'static str,
+        prevents: &'static str,
+    },
+    /// A lifecycle step whose predecessor is absent.
+    #[error("{what} without {predecessor}")]
+    Without {
+        what: &'static str,
+        predecessor: &'static str,
+    },
+    /// Evidence whose owning or preceding record is absent.
+    #[error("{what} has no {owner}")]
+    HasNo {
+        what: &'static str,
+        owner: &'static str,
+    },
+    /// A record missing a field it must carry.
+    #[error("{what} lacks {field}")]
+    Lacks {
+        what: &'static str,
+        field: &'static str,
+    },
     #[error("cleanup encountered missing or oversized evidence")]
     MissingOrOversizedCell,
-    #[error("cleanup session budget exceeded")]
-    SessionBudget,
     #[error("session cursor and durable event tail disagree")]
     CursorTailMismatch,
-    #[error("session event history has no matching cursor")]
-    MissingCursor,
     #[error("operational evidence names a session without inspectable history")]
     OperationalSessionWithoutHistory,
-    #[error("invalid receipt bound")]
-    InvalidReceiptBound,
     #[error("missing or oversized receipt bytes")]
     MissingOrOversizedReceipt,
     #[error("receipt columns disagree with their canonical owner record")]
     ReceiptOwnerMismatch,
-    #[error("receipt marker ordering is malformed")]
-    MalformedReceiptMarkerOrder,
-    #[error("receipt terminal payload identity differs from its aggregate")]
-    ReceiptTerminalIdentityMismatch,
-    #[error("unfamiliar SQL object name prevents evidence inspection")]
-    UnfamiliarSqlObject,
-    #[error("cleanup schema budget exceeded")]
-    SchemaBudget,
-    #[error("permission HTTP evidence has no owning request")]
-    HttpPermissionWithoutRequest,
-    #[error("legacy baseline lacks its lineage source")]
-    MissingLegacyLineage,
-    #[error("native mail binding lacks recipient")]
-    MissingMailRecipient,
-    #[error("native mail binding lacks project")]
-    MissingMailProject,
-    #[error("work payload identity differs from its aggregate")]
-    WorkIdentityMismatch,
-    #[error("missing inbox fact")]
-    MissingInboxFact,
-    #[error("missing permission fact")]
-    MissingPermissionFact,
-    #[error("missing form fact")]
-    MissingFormFact,
-    #[error("session status identity differs from its aggregate")]
-    StatusIdentityMismatch,
     #[error("work history has missing or contradictory lifecycle evidence")]
     IncompleteOrContradictoryWorkHistory,
-    #[error("duplicate form admission")]
-    DuplicateFormAdmission,
-    #[error("form suspension without admission")]
-    FormSuspensionWithoutAdmission,
-    #[error("form suspension without pending form")]
-    FormSuspensionWithoutPendingForm,
-    #[error("invalid form answer")]
-    InvalidFormAnswer,
-    #[error("form terminal without admission")]
-    FormTerminalWithoutAdmission,
-    #[error("duplicate form terminal")]
-    DuplicateFormTerminal,
     #[error("config binding identity differs")]
     ConfigBindingIdentityMismatch,
-    #[error("instruction delta envelope is malformed")]
-    MalformedInstructionDelta,
-    #[error("missing instruction delta")]
-    MissingInstructionDelta,
     #[error("negative timestamp or incomplete/duplicate session sequence")]
     NegativeTimestampOrNoncontiguousSequence,
     #[error("session contains activity after its tombstone")]
     ActivityAfterTombstone,
-    #[error("unfamiliar seed version prevents complete lineage inspection")]
-    UnfamiliarSeedVersion,
-    #[error("session work has no seed")]
-    WorkWithoutSeed,
-    #[error("session payload identity differs from its aggregate")]
-    SessionIdentityMismatch,
-    #[error("unsupported lifecycle version")]
-    UnsupportedLifecycleVersion,
-    #[error("unsupported lifecycle event")]
-    UnsupportedLifecycleEvent,
     #[error("duplicate or misplaced session seed")]
     DuplicateOrMisplacedSeed,
     #[error("missing or invalid seed timestamp")]
     MissingOrInvalidSeedTimestamp,
-    #[error("session lifecycle update has no seed")]
-    LifecycleWithoutSeed,
-    #[error("empty execution identity")]
-    EmptyExecutionIdentity,
-    #[error("execution has no matching session seed")]
-    ExecutionWithoutSeed,
-    #[error("execution terminal payload is malformed")]
-    MalformedExecutionTerminal,
     #[error("overlapping or duplicated execution start")]
     OverlappingOrDuplicateExecutionStart,
-    #[error("execution terminal has no matching open execution")]
-    ExecutionTerminalWithoutStart,
-    #[error("execution has no sequence")]
-    ExecutionWithoutSequence,
-    #[error("invalid session parent identity")]
-    InvalidSessionParent,
-    #[error("missing seed field")]
-    MissingSeedField,
     #[error("seed info.id differs from its aggregate")]
     SeedIdentityMismatch,
-    #[error("invalid seed project")]
-    InvalidSeedProject,
-    #[error("invalid workspace")]
-    InvalidWorkspace,
-    #[error("empty workspace identity")]
-    EmptyWorkspaceIdentity,
-    #[error("invalid slug")]
-    InvalidSlug,
-    #[error("invalid agent")]
-    InvalidAgent,
     #[error("tool attempt belongs to a different assistant message")]
     ToolAttemptMessageMismatch,
     #[error("tool identity is duplicated or differs from its aggregate")]
     DuplicateOrMismatchedToolIdentity,
     #[error("nested tool admission has no pending parent or repeats an identity")]
     NestedAdmissionWithoutParentOrDuplicate,
-    #[error("tool terminal has no matching pending admission")]
-    ToolTerminalWithoutAdmission,
-    #[error("tool terminal lacks input identity")]
-    ToolTerminalWithoutInput,
-    #[error("unsupported tool lifecycle")]
-    UnsupportedToolLifecycle,
-    #[error("tool content has no matching pending input identity")]
-    ToolContentWithoutPendingInput,
 }
 
 impl EvidenceError {
     pub(super) fn decoded(source: impl Error + Send + Sync + 'static) -> Self {
         Self::Decode(Box::new(source))
+    }
+
+    /// Maps a stored identity that does not parse, naming its role.
+    pub(super) fn identity(what: &'static str) -> impl FnOnce(grapt_types::IdError) -> Self {
+        move |source| Self::Identity { what, source }
+    }
+
+    /// Maps a stored number that does not parse, naming its role.
+    pub(super) fn number(what: &'static str) -> impl FnOnce(std::num::ParseIntError) -> Self {
+        move |source| Self::Number { what, source }
     }
 }

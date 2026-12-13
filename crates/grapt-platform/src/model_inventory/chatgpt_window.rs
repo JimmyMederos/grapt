@@ -53,9 +53,15 @@ pub(super) fn prepare(
     } else {
         listing.get_mut("models").and_then(Value::as_array_mut)
     }
-    .ok_or(InventoryError::ChatGptDiscoveryWithoutModels)?;
+    .ok_or(InventoryError::MustContain {
+        what: "ChatGPT discovery",
+        array: "model",
+    })?;
     if rows.len() > super::MAX_ACCOUNT_MODELS {
-        return Err(InventoryError::AccountModelCountBound);
+        return Err(InventoryError::ExceedsBound {
+            what: "account model count",
+            bound: "its bound",
+        });
     }
     for row in rows {
         // Hidden entries need no runnable capacity, as in the inventory owner.
@@ -69,7 +75,10 @@ pub(super) fn prepare(
             .get("slug")
             .or_else(|| row.get("id"))
             .and_then(Value::as_str)
-            .ok_or(InventoryError::ModelWithoutIdentity)?;
+            .ok_or(InventoryError::HasNo {
+                what: "account model",
+                missing: "identity",
+            })?;
         let fallback = bundled(model);
         let declared = positive(row.get("context_window"))?;
         let declared_max = positive(row.get("max_context_window"))?;
@@ -85,12 +94,18 @@ pub(super) fn prepare(
         }
         .or(standard);
         let context = match requested {
-            Some(value) => value.min(maximum.ok_or(InventoryError::ChatGptOverrideWithoutMaximum)?),
-            None => standard.ok_or(InventoryError::ChatGptWithoutStandard)?,
+            Some(value) => value.min(maximum.ok_or(InventoryError::HasNo {
+                what: "ChatGPT model",
+                missing: "declared maximum for an override",
+            })?),
+            None => standard.ok_or(InventoryError::HasNo {
+                what: "ChatGPT model",
+                missing: "declared standard context window",
+            })?,
         };
         let fields = row
             .as_object_mut()
-            .ok_or(InventoryError::ModelRowNotObject)?;
+            .ok_or(InventoryError::NotObject("account model"))?;
         fields.insert("context_window".into(), context.into());
     }
     Ok(())

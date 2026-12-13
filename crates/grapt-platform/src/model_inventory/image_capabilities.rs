@@ -13,7 +13,7 @@ pub(super) fn supports_images(
             None => None,
             Some(modalities) => modalities
                 .as_object()
-                .ok_or(InventoryError::ModalitiesNotObject)?
+                .ok_or(InventoryError::NotObject("model modalities"))?
                 .get("input"),
         },
     };

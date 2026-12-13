@@ -212,12 +212,10 @@ impl HistoryRows {
 }
 
 fn refusal(reason: impl Into<String>) -> WriteError {
-    WriteError::RemoteMailbox {
-        reason: reason.into(),
-    }
+    WriteError::remote_mailbox(reason)
 }
 fn record_refusal(reason: MailboxRecordError) -> WriteError {
-    WriteError::RemoteMailboxRecord(reason)
+    WriteError::remote_mail_undecodable(reason)
 }
 
 mod codec;

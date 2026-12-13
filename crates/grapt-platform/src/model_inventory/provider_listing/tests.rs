@@ -189,7 +189,7 @@ fn review_invalid_catalog_limit_remains_a_named_refusal() {
         Err(error) => error,
         Ok(_) => panic!("an unreadable catalog limit was admitted"),
     };
-    assert!(matches!(error, InventoryError::LimitsNotObject));
+    assert!(matches!(error, InventoryError::NotObject("model limits")));
     assert_eq!(error.to_string(), "model limits is not an object");
 }
 

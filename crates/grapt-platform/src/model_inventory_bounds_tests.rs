@@ -65,7 +65,13 @@ fn variant_expansion_counts_against_the_record_bound() -> Result<(), Box<dyn std
         .variants
         .push(ModelVariantId::new("high").ok_or("variant")?);
     let refusal = inventory.records().err().ok_or("admitted excess variant")?;
-    assert!(matches!(refusal, InventoryError::IssuableRecordBound));
+    assert!(matches!(
+        refusal,
+        InventoryError::ExceedBound {
+            what: "configured accounts",
+            bound: "the issuable record bound"
+        }
+    ));
     assert_eq!(
         refusal.to_string(),
         "configured accounts exceed the issuable record bound"
@@ -99,7 +105,13 @@ fn model_admission_refuses_before_retaining_an_excess_row() -> Result<(), Box<dy
     )
     .err()
     .ok_or("the excess model was admitted")?;
-    assert!(matches!(refusal, InventoryError::IssuableModelBound));
+    assert!(matches!(
+        refusal,
+        InventoryError::ExceedBound {
+            what: "configured accounts",
+            bound: "the issuable model bound"
+        }
+    ));
     assert_eq!(
         refusal.to_string(),
         "configured accounts exceed the issuable model bound"

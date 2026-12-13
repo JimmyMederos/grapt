@@ -7,9 +7,14 @@ mod endpoint_fields;
 fn public_catalog(root: &Path) -> Result<Option<Value>, InventoryError> {
     match std::fs::symlink_metadata(root.join("model-catalog.json")) {
         Ok(metadata) if metadata.is_file() => read(root, "model-catalog.json").map(Some),
-        Ok(_) => Err(InventoryError::PublicCatalogNotFile),
+        Ok(_) => Err(InventoryError::NotAFile {
+            name: "model-catalog.json".to_owned(),
+        }),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(InventoryError::PublicCatalogUnreadable { source: error }),
+        Err(error) => Err(InventoryError::Unreadable {
+            name: "model-catalog.json".to_owned(),
+            source: error,
+        }),
     }
 }
 
@@ -91,25 +96,38 @@ impl ModelInventory {
         if account.get("has_more").and_then(Value::as_bool) == Some(true) {
             return Err(InventoryError::ListingPaginated);
         }
-        let listed = account
-            .get("data")
-            .and_then(Value::as_array)
-            .ok_or(InventoryError::ListingWithoutData)?;
+        let listed =
+            account
+                .get("data")
+                .and_then(Value::as_array)
+                .ok_or(InventoryError::MustContain {
+                    what: "account model listing",
+                    array: "data",
+                })?;
         if listed.len() > MAX_ACCOUNT_MODELS {
-            return Err(InventoryError::AccountModelCountBound);
+            return Err(InventoryError::ExceedsBound {
+                what: "account model count",
+                bound: "its bound",
+            });
         }
         let mut seen = BTreeSet::new();
         for row in listed {
             let raw = row
                 .get("id")
                 .and_then(Value::as_str)
-                .ok_or(InventoryError::ModelWithoutIdentity)?;
-            let id = ModelId::new(raw).ok_or(InventoryError::AccountIdentityInvalid)?;
+                .ok_or(InventoryError::HasNo {
+                    what: "account model",
+                    missing: "identity",
+                })?;
+            let id = ModelId::new(raw).ok_or(InventoryError::Invalid("account model identity"))?;
             if !seen.insert(raw) {
                 return Err(InventoryError::RepeatedModel);
             }
             if available.len() >= MAX_ISSUABLE_RECORDS {
-                return Err(InventoryError::IssuableModelBound);
+                return Err(InventoryError::ExceedBound {
+                    what: "configured accounts",
+                    bound: "the issuable model bound",
+                });
             }
             let mut metadata = listing_metadata(provider, models, raw, row)?;
             // A listing row may state its own catalogue facts beside the
@@ -137,7 +155,10 @@ impl ModelInventory {
             });
         }
         if listed.is_empty() {
-            return Err(InventoryError::NoListedModels);
+            return Err(InventoryError::HasNo {
+                what: "connected account",
+                missing: "listed models",
+            });
         }
         Ok(())
     }
@@ -154,14 +175,14 @@ fn listing_metadata(
         Some(value) if is_azure => value
             .as_str()
             .filter(|id| !id.is_empty() && id.len() <= 256)
-            .ok_or(InventoryError::AzureDeploymentIdentityInvalid)?,
+            .ok_or(InventoryError::Invalid("Azure deployment catalog identity"))?,
         _ => raw,
     };
     let mut metadata = match models.get(catalog_id) {
         Some(value) if value.get("id").and_then(Value::as_str) == Some(catalog_id) => value.clone(),
         Some(_) => return Err(InventoryError::CatalogIdentityDisagrees),
         None if is_azure && row.get("catalog_model_id").is_some() => {
-            return Err(InventoryError::AzureDeploymentAbsent)
+            return Err(InventoryError::AbsentFromCatalog("Azure deployment model"))
         }
         None => unknown_metadata(raw, row)?,
     };
@@ -178,7 +199,7 @@ fn listing_context(metadata: &mut Value, row: &Value) -> Result<Option<u64>, Inv
         Some(limit) => {
             let value = limit
                 .as_object()
-                .ok_or(InventoryError::LimitsNotObject)?
+                .ok_or(InventoryError::NotObject("model limits"))?
                 .get("context");
             // models.dev uses zero for image-only models with no
             // reported text context. Keep them listed, never runnable
@@ -235,11 +256,12 @@ fn optional_positive(value: Option<&Value>) -> Option<u64> {
 fn positive(value: Option<&Value>, field: &'static str) -> Result<Option<u64>, InventoryError> {
     match value {
         None | Some(Value::Null) => Ok(None),
-        Some(value) => value
-            .as_u64()
-            .filter(|value| *value > 0)
-            .map(Some)
-            .ok_or(InventoryError::ListedLimitInvalid { field }),
+        Some(value) => value.as_u64().filter(|value| *value > 0).map(Some).ok_or(
+            InventoryError::HasAnInvalid {
+                what: "a listed model",
+                field,
+            },
+        ),
     }
 }
 
@@ -249,7 +271,10 @@ fn unknown_metadata(model: &str, row: &Value) -> Result<Value, InventoryError> {
         Some(value) => value
             .as_str()
             .filter(|name| !name.is_empty() && name.len() <= 256)
-            .ok_or(InventoryError::ListedDisplayNameInvalid)?,
+            .ok_or(InventoryError::HasAnInvalid {
+                what: "a listed model",
+                field: "display name",
+            })?,
     };
     // Missing modalities/tool flags project as null in the public model DTO.
     // A listing's id and context length do not establish other capabilities.

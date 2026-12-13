@@ -28,7 +28,7 @@ impl ModelInventory {
         }
         let providers = public.as_object().ok_or(InventoryError::CatalogNotObject)?;
         if providers.is_empty() || providers.len() > MAX_PROVIDERS {
-            return Err(InventoryError::ProviderCountBound);
+            return Err(InventoryError::OutsideBound("model catalog provider count"));
         }
         let mut count = 0usize;
         for (id, row) in providers {
@@ -41,7 +41,10 @@ impl ModelInventory {
                 .ok_or_else(|| InventoryError::ProviderWithoutModels { id: id.clone() })?;
             count = count.saturating_add(models.len());
             if count > MAX_MODELS {
-                return Err(InventoryError::CatalogModelBound);
+                return Err(InventoryError::ExceedsBound {
+                    what: "model catalog",
+                    bound: "its model bound",
+                });
             }
         }
         let mut projected = providers.clone();
@@ -49,7 +52,7 @@ impl ModelInventory {
             let models = projected
                 .get_mut(&provider)
                 .and_then(|row| row["models"].as_object_mut())
-                .ok_or(InventoryError::RefreshedProviderAbsent)?;
+                .ok_or(InventoryError::AbsentFromCatalog("refreshed provider"))?;
             models.extend(added);
         }
         let mut codex_connections = BTreeSet::new();
@@ -73,7 +76,7 @@ impl ModelInventory {
                 .get(catalog.as_str())
                 .and_then(|row| row.get("models"))
                 .and_then(Value::as_object)
-                .ok_or(InventoryError::ConnectedProviderAbsent)?;
+                .ok_or(InventoryError::AbsentFromCatalog("connected provider"))?;
             let first = available.len();
             match shape {
                 DiscoveryShape::Codex => {
@@ -128,7 +131,7 @@ fn display_aliases(
         row["id"] = connection.as_str().into();
         if let Some(label) = &alias.label {
             if label.is_empty() || label.len() > 256 || label.chars().any(char::is_control) {
-                return Err(InventoryError::LabelInvalid);
+                return Err(InventoryError::Invalid("connection label"));
             }
             row["name"] = label.as_str().into();
         }
