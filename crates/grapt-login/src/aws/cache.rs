@@ -7,6 +7,10 @@
 //! a changed variable resolves afresh. Keys that never expire (static or
 //! environment keys) are not kept. Concurrent requests for one selection wait
 //! for a single resolution instead of each repeating it.
+//!
+//! A kept credential is not revoked by signing out elsewhere: role
+//! credentials obtained before `aws sso logout` stay in use until five
+//! minutes before their own expiry.
 use super::source::{self, Context, Credentials, Failure};
 use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock};
@@ -33,10 +37,15 @@ pub(crate) async fn resolve(
     context: &Context<'_>,
     profile: Option<&str>,
 ) -> Result<Credentials, Failure> {
+    // Inputs that cannot be read are not a key; resolution alone decides
+    // whether it needs them (environment keys never read the shared files).
+    let Ok(inputs) = source::inputs_digest(context).await else {
+        return source::resolve(context, profile).await;
+    };
     let key = Key {
         region: context.region.to_owned(),
         profile: profile.map(str::to_owned),
-        inputs: source::inputs_digest(context).await?,
+        inputs,
     };
     let now = context.now_millis.div_euclid(1_000);
     let slot = {

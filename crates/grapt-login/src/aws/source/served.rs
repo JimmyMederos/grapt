@@ -1,7 +1,7 @@
 //! Credentials served over HTTP by this machine's agents: the container
 //! credentials endpoint and the instance-metadata service. Both answer with
 //! live credentials, so each endpoint is pinned before a token is attached.
-use super::{read_text, send, Context, Credentials, Failure};
+use super::{probe, read_text, send, Context, Credentials, Failure};
 use std::path::Path;
 use zeroize::Zeroizing;
 
@@ -147,7 +147,7 @@ pub(super) async fn from_instance_metadata(context: &Context<'_>) -> Result<Cred
         .header("x-aws-ec2-metadata-token-ttl-seconds", "21600")
         .build()
         .map_err(|_| Failure::Unavailable)?;
-    let token = Zeroizing::new(send(client, request).await?);
+    let token = Zeroizing::new(probe(client, request).await?);
     let get = |path: String| {
         client
             .get(format!("{endpoint}{path}"))

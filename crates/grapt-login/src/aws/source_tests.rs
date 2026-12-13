@@ -572,7 +572,8 @@ async fn busy_credential_services_are_retried_then_transient() -> TestResult {
 }
 
 /// A refresh that waits on another holder of the same SSO cache uses the
-/// token that holder wrote instead of spending the single-use refresh token.
+/// token that holder wrote instead of spending the single-use refresh token,
+/// whether that holder is a task here or another process.
 #[tokio::test]
 async fn a_waiting_sso_refresh_reuses_the_token_another_holder_wrote() -> TestResult {
     let home =
@@ -586,11 +587,6 @@ async fn a_waiting_sso_refresh_reuses_the_token_another_holder_wrote() -> TestRe
     };
     let path = cache_path(&home.0, &sso);
     std::fs::create_dir_all(path.parent().ok_or("cache directory")?)?;
-    // Expired, refreshable, and holding a refresh token that must not be spent.
-    std::fs::write(
-        &path,
-        r#"{"accessToken":"stale","expiresAt":"2026-01-01T00:00:00Z","registrationExpiresAt":"2030-01-01T00:00:00Z","clientId":"c","clientSecret":"s","refreshToken":"single-use"}"#,
-    )?;
     let env = env(&[]);
     let mut context = context(&env, 1_767_225_700_000)?;
     // Any refresh would reach a closed loopback port and fail.
@@ -609,23 +605,112 @@ async fn a_waiting_sso_refresh_reuses_the_token_another_holder_wrote() -> TestRe
         .no_proxy()
         .use_preconfigured_tls(tls)
         .build()?;
-    let held = RefreshLock::acquire(&path)
+    let home_dir = Some(home.0.clone());
+    for process in [false, true] {
+        // Expired, refreshable, and holding a refresh token that must not be spent.
+        std::fs::write(
+            &path,
+            r#"{"accessToken":"stale","expiresAt":"2026-01-01T00:00:00Z","registrationExpiresAt":"2030-01-01T00:00:00Z","clientId":"c","clientSecret":"s","refreshToken":"single-use"}"#,
+        )?;
+        // Whoever holds the refresh while this request waits on it.
+        let held: Box<dyn std::any::Any + Send> = if process {
+            // A separate open file description, as another process holds it.
+            let file = std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(path.with_extension("json.lock"))?;
+            file.try_lock()?;
+            Box::new(file)
+        } else {
+            Box::new(
+                RefreshLock::acquire(&path)
+                    .await
+                    .map_err(|f| format!("{f:?}"))?,
+            )
+        };
+        let (token, renewed) = tokio::join!(sso_token(&context, &home_dir, &sso), async {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            let written = std::fs::write(
+                &path,
+                r#"{"accessToken":"renewed-elsewhere","expiresAt":"2030-01-01T00:00:00Z","registrationExpiresAt":"2030-01-01T00:00:00Z","clientId":"c","clientSecret":"s","refreshToken":"rotated"}"#,
+            );
+            drop(held);
+            written
+        });
+        renewed?;
+        assert_eq!(
+            token.map(|token| token.to_string()),
+            Ok("renewed-elsewhere".to_owned()),
+            "process holder: {process}"
+        );
+    }
+    Ok(())
+}
+
+/// With no AWS configuration on a machine without instance metadata, the
+/// chain ends unconfigured, promptly, rather than as a busy service.
+#[tokio::test]
+async fn an_unreachable_metadata_service_is_unconfigured_not_busy() -> TestResult {
+    let closed = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let endpoint = format!("http://{}", closed.local_addr()?);
+    drop(closed);
+    let env = env(&[("AWS_EC2_METADATA_SERVICE_ENDPOINT", &endpoint)]);
+    let started = tokio::time::Instant::now();
+    assert_eq!(
+        resolve(&context(&env, 0)?, None).await.err(),
+        Some(Failure::Unavailable)
+    );
+    assert!(
+        started.elapsed() < std::time::Duration::from_millis(400),
+        "an absent metadata service was retried"
+    );
+    Ok(())
+}
+
+/// Environment keys need neither shared file, so an unreadable one (here a
+/// directory) does not stand in their way.
+#[tokio::test]
+async fn environment_keys_resolve_when_the_shared_files_are_unreadable() -> TestResult {
+    let directory = std::env::temp_dir();
+    let directory = directory.to_str().ok_or("temp path is not Unicode")?;
+    let env = env(&[
+        ("AWS_ACCESS_KEY_ID", "AKIDEXAMPLE"),
+        ("AWS_SECRET_ACCESS_KEY", "synthetic"),
+        ("AWS_CONFIG_FILE", directory),
+    ]);
+    let credentials = crate::aws::cache::resolve(&context(&env, 0)?, None)
         .await
         .map_err(|f| format!("{f:?}"))?;
-    let home_dir = Some(home.0.clone());
-    let (token, renewed) = tokio::join!(sso_token(&context, &home_dir, &sso), async {
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-        let written = std::fs::write(
-            &path,
-            r#"{"accessToken":"renewed-elsewhere","expiresAt":"2030-01-01T00:00:00Z","registrationExpiresAt":"2030-01-01T00:00:00Z","clientId":"c","clientSecret":"s","refreshToken":"rotated"}"#,
-        );
-        drop(held);
-        written
+    assert_eq!(credentials.access_key_id, "AKIDEXAMPLE");
+    Ok(())
+}
+
+/// A credential reply cut off mid-body is a transport fault, retried and
+/// then transient, never a refused credential.
+#[tokio::test]
+async fn a_reply_cut_off_mid_body_is_transient() -> TestResult {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", listener.local_addr()?);
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") {
+                match stream.read(&mut byte).await {
+                    Ok(1) => head.push(byte[0]),
+                    _ => break,
+                }
+            }
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 4096\r\n\r\n{\"Code\"")
+                .await;
+        }
     });
-    renewed?;
+    let cut = container_env(&base, "synthetic-auth-cut");
     assert_eq!(
-        token.map(|token| token.to_string()),
-        Ok("renewed-elsewhere".to_owned())
+        super::resolve(&context(&cut, 0)?, None).await.err(),
+        Some(Failure::Transient)
     );
     Ok(())
 }

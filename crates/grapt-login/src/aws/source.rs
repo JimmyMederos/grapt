@@ -253,7 +253,11 @@ async fn from_profile(context: &Context<'_>, selected: &str) -> Result<Credentia
     let Chain { base, roles } = chain;
     let mut credentials = match base {
         Base::Environment => from_environment(context.env)?,
-        Base::InstanceMetadata => from_instance_metadata(context).await?,
+        // Named by the profile, so an absent service is not unconfigured.
+        Base::InstanceMetadata => match from_instance_metadata(context).await {
+            Err(Failure::NotLoaded) => return Err(Failure::Unavailable),
+            other => other?,
+        },
         Base::Container => from_container(context).await?,
         Base::Static(key) => Credentials::new(
             &key.access_key_id,
@@ -457,10 +461,26 @@ fn sts_credentials(text: &str) -> Result<Credentials, Failure> {
 /// 429 or 5xx is retried with a short backoff; if every attempt meets one,
 /// the failure is [`Failure::Transient`], so a later request may succeed.
 async fn send(client: &reqwest::Client, request: reqwest::Request) -> Result<String, Failure> {
+    send_with(client, request, Failure::Transient).await
+}
+
+/// [`send`] for the first call to an ambient metadata service the user never
+/// configured: a connection that cannot be made means no service is there,
+/// so the chain ends as unconfigured instead of busy, without retrying.
+/// Once connected, the service's faults are transient as for any other.
+async fn probe(client: &reqwest::Client, request: reqwest::Request) -> Result<String, Failure> {
+    send_with(client, request, Failure::NotLoaded).await
+}
+
+async fn send_with(
+    client: &reqwest::Client,
+    request: reqwest::Request,
+    unreachable: Failure,
+) -> Result<String, Failure> {
     let mut attempt = 1;
     loop {
         let retry = request.try_clone().ok_or(Failure::Unavailable)?;
-        match send_once(client, retry).await {
+        match send_once(client, retry, unreachable).await {
             Err(Failure::Transient) if attempt < SEND_ATTEMPTS => {
                 tokio::time::sleep(Duration::from_millis(200 * u64::from(attempt))).await;
                 attempt += 1;
@@ -470,11 +490,18 @@ async fn send(client: &reqwest::Client, request: reqwest::Request) -> Result<Str
     }
 }
 
-async fn send_once(client: &reqwest::Client, request: reqwest::Request) -> Result<String, Failure> {
-    let mut response = client
-        .execute(request)
-        .await
-        .map_err(|_| Failure::Transient)?;
+async fn send_once(
+    client: &reqwest::Client,
+    request: reqwest::Request,
+    unreachable: Failure,
+) -> Result<String, Failure> {
+    let mut response = client.execute(request).await.map_err(|error| {
+        if error.is_connect() {
+            unreachable
+        } else {
+            Failure::Transient
+        }
+    })?;
     let status = response.status();
     if status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
         return Err(Failure::Transient);
@@ -483,7 +510,8 @@ async fn send_once(client: &reqwest::Client, request: reqwest::Request) -> Resul
         return Err(Failure::Unavailable);
     }
     let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| Failure::Unavailable)? {
+    // A connection dropped or stalled mid-body is a transport fault.
+    while let Some(chunk) = response.chunk().await.map_err(|_| Failure::Transient)? {
         if chunk.len() > MAX_RESPONSE_BYTES.saturating_sub(body.len()) {
             return Err(Failure::Unavailable);
         }
