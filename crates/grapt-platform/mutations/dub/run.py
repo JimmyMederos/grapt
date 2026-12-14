@@ -100,21 +100,38 @@ def load_rows():
     return rows
 
 
+def contained_target(root, relative, row_id):
+    rel = Path(relative)
+    if not relative or rel.is_absolute():
+        return None
+    candidate = root / rel
+    if candidate.is_symlink():
+        return None
+    resolved = candidate.resolve()
+    try:
+        resolved.relative_to(root.resolve())
+    except ValueError:
+        return None
+    return resolved
+
+
 def preflight(rows):
     problems = []
-    root = ROOT.resolve()
     for row in rows:
         row_edits = edits(row)
-        if not row_edits:
+        if not isinstance(row_edits, list) or not row_edits:
             problems.append(f"{row['id']}: no edits")
             continue
+        seen_targets = set()
         for edit in row_edits:
-            target = (ROOT / edit["file"]).resolve()
-            try:
-                target.relative_to(root)
-            except ValueError:
+            target = contained_target(ROOT, edit["file"], row["id"])
+            if target is None:
                 problems.append(f"{row['id']}: path escapes root: {edit['file']}")
                 continue
+            if target in seen_targets:
+                problems.append(f"{row['id']}: duplicate target path: {edit['file']}")
+                continue
+            seen_targets.add(target)
             try:
                 source = target.read_text(encoding="utf-8").replace("\r\n", "\n")
             except OSError as error:
@@ -133,17 +150,24 @@ def preflight(rows):
 
 
 def apply_row(row, worktree):
-    by_file = {}
-    for edit in edits(row):
-        by_file.setdefault(edit["file"], []).append(edit)
-    for relative, file_edits in by_file.items():
-        target = worktree / relative
+    row_edits = edits(row)
+    if not isinstance(row_edits, list) or not row_edits:
+        refuse(f"{row['id']} has no edits")
+    seen_targets = set()
+    for edit in row_edits:
+        if edit["old"] == edit["new"]:
+            refuse(f"{row['id']} has a no-op edit in {edit['file']}")
+        target = contained_target(worktree, edit["file"], row["id"])
+        if target is None:
+            refuse(f"{row['id']} path escapes worktree: {edit['file']}")
+        if target in seen_targets:
+            refuse(f"{row['id']} targets the same file twice: {edit['file']}")
+        seen_targets.add(target)
         source = target.read_text(encoding="utf-8").replace("\r\n", "\n")
-        for edit in file_edits:
-            count = source.count(edit["old"])
-            if count != 1:
-                refuse(f"{row['id']} anchor count changed to {count} in {relative}")
-            source = source.replace(edit["old"], edit["new"], 1)
+        count = source.count(edit["old"])
+        if count != 1:
+            refuse(f"{row['id']} anchor count changed to {count} in {edit['file']}")
+        source = source.replace(edit["old"], edit["new"], 1)
         target.write_text(source, encoding="utf-8", newline="\n")
 
 

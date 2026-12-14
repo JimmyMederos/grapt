@@ -8,7 +8,7 @@
       "file": "crates/grapt-store/src/event/kind.rs",
       "old": "                            Err(KindError::UnknownVersion {",
       "new": "                            EventKind::ALL.iter().copied().find(|k| k.name() == name).ok_or(KindError::UnknownVersion {",
-      "witness": "a_known_name_at_an_unknown_version_fails_closed_not_nearest"
+      "witness": "event::kind::tests::a_known_name_at_an_unknown_version_fails_closed_not_nearest"
     },
     {
       "id": "M05",
@@ -16,7 +16,7 @@
       "file": "crates/grapt-store/src/event/legacy.rs",
       "old": "    if record.kind() != EventKind::MessagePartUpdatedV1 {",
       "new": "    if true || record.kind() != EventKind::MessagePartUpdatedV1 {",
-      "witness": "re_emissions_of_one_part_share_a_key_and_settlements_do_not"
+      "witness": "event::legacy::tests::re_emissions_of_one_part_share_a_key_and_settlements_do_not"
     },
     {
       "id": "M06",
@@ -24,7 +24,7 @@
       "file": "crates/grapt-store/src/event/legacy.rs",
       "old": "            if record.seq() <= previous.seq() {",
       "new": "            if false {",
-      "witness": "duplicate_and_decreasing_sequences_refuse"
+      "witness": "event::legacy::tests::duplicate_and_decreasing_sequences_refuse"
     },
     {
       "id": "M06B",
@@ -32,7 +32,7 @@
       "file": "crates/grapt-store/src/event/legacy.rs",
       "old": "        out.push(record);",
       "new": "        {\n            let mut record = record;\n            record.seq = EventSeq::new(out.len() as u64);\n            out.push(record);\n        }",
-      "witness": "gaps_survive_decode_untouched_and_unrepaired"
+      "witness": "event::legacy::tests::gaps_survive_decode_untouched_and_unrepaired"
     },
     {
       "id": "M09",
@@ -40,7 +40,7 @@
       "file": "crates/grapt-store/src/event/legacy.rs",
       "old": "    if data_raw.len() > limit.max_data_bytes() {",
       "new": "    if false && data_raw.len() > limit.max_data_bytes() {",
-      "witness": "an_oversized_data_text_refuses_naming_only_the_configured_limit"
+      "witness": "event::legacy::tests::an_oversized_data_text_refuses_naming_only_the_configured_limit"
     },
     {
       "id": "M13",
@@ -48,7 +48,7 @@
       "file": "crates/grapt-store/src/event/legacy.rs",
       "old": "        Err(LegacyDecodeError::Kind { id, error }) => match u64::try_from(seq) {",
       "new": "        Err(LegacyDecodeError::Kind { id, error }) if false => match u64::try_from(seq) {",
-      "witness": "read_skips_an_unknown_kind_with_cursor_advancing_while_replay_rejects"
+      "witness": "event::legacy::tests::read_skips_an_unknown_kind_with_cursor_advancing_while_replay_rejects"
     },
     {
       "id": "E01",
@@ -56,23 +56,15 @@
       "file": "crates/grapt-store/src/event/session_step_failed.rs",
       "old": "            StepTerminalReason::Ended { .. } => Err(FactError::NotAFailure),",
       "new": "            StepTerminalReason::Ended { .. } => Ok(Self { step, reason }),",
-      "witness": "the_constructor_refuses_ended_as_a_failure"
+      "witness": "event::session_step_failed::tests::the_constructor_refuses_ended_as_a_failure"
     },
     {
       "id": "E02",
       "law": "A known-but-illegal reason is a CONSTRUCTOR refusal, not an unknown variant: version skew and an illegal write stay distinguishable",
       "file": "crates/grapt-store/src/event/session_step_failed.rs",
-      "old": "        \"ended\" => StepTerminalReason::Ended {",
-      "new": "        \"ended-never-matched\" => StepTerminalReason::Ended {",
-      "witness": "decode_refuses_ended_as_a_constructor_refusal_not_an_unknown_variant"
-    },
-    {
-      "id": "E03",
-      "law": "Unknown fields fail closed at every level, so an unreviewed coordinate cannot ride a payload a decoder would otherwise ignore",
-      "file": "crates/grapt-store/src/event/session_step_failed.rs",
-      "old": "        if !known.contains(&field.as_str()) {\n            return Err(PayloadError::UnknownField {\n                at,\n                field: field.clone(),\n            });\n        }",
-      "new": "        if !known.contains(&field.as_str()) {\n            let _ = (at, field);\n        }",
-      "witness": "an_unknown_field_is_refused_at_every_level"
+      "old": "        \"ended\" => {\n            required_str(object, AT_REASON, \"completion\")?;\n            return Err(PayloadError::RefusedByConstructor {\n                failure: FactError::NotAFailure,\n            });\n        }",
+      "new": "        \"ended-never-matched\" => {\n            required_str(object, AT_REASON, \"completion\")?;\n            return Err(PayloadError::RefusedByConstructor {\n                failure: FactError::NotAFailure,\n            });\n        }",
+      "witness": "event::session_step_failed::tests::decode_refuses_ended_as_a_constructor_refusal_not_an_unknown_variant"
     },
     {
       "id": "E04",
@@ -80,7 +72,7 @@
       "file": "crates/grapt-store/src/event/session_step_failed.rs",
       "old": "        Some(Value::Null) => Err(PayloadError::NullField {\n            at,\n            field: field.to_owned(),\n        }),",
       "new": "        Some(Value::Null) => Err(PayloadError::MissingField {\n            at,\n            field: field.to_owned(),\n        }),",
-      "witness": "an_explicit_null_is_refused_and_is_not_a_missing_field"
+      "witness": "event::session_step_failed::tests::an_explicit_null_is_refused_and_is_not_a_missing_field"
     },
     {
       "id": "E05",
@@ -88,7 +80,7 @@
       "file": "crates/grapt-store/src/event/session_step_failed.rs",
       "old": "    StepNumber::new(narrowed).ok_or_else(invalid)",
       "new": "    StepNumber::new(narrowed.max(1)).ok_or_else(invalid)",
-      "witness": "a_non_positive_or_oversized_step_is_refused"
+      "witness": "event::session_step_failed::tests::a_non_positive_or_oversized_step_is_refused"
     },
     {
       "id": "E06",
@@ -96,23 +88,15 @@
       "file": "crates/grapt-store/src/event/kind.rs",
       "old": "    SessionStepFailedV2 => (\"session.step.failed\", 2, RustNative),",
       "new": "    SessionStepFailedV2 => (\"session.step.failed\", 2, Manifest),",
-      "witness": "step_failure_versions_keep_their_distinct_provenance"
+      "witness": "event::session_step_failed::tests::step_failure_versions_keep_their_distinct_provenance"
     },
     {
       "id": "E07",
       "law": "Empty ambiguity evidence is a wrong VALUE, never silently substituted: absence cannot masquerade as evidence",
       "file": "crates/grapt-store/src/event/session_step_failed.rs",
-      "old": "                evidence: AmbiguityEvidence::new(required_str(object, AT_EFFECT, \"evidence\")?)",
-      "new": "                evidence: AmbiguityEvidence::new(required_str(object, AT_EFFECT, \"evidence\")?)\n                    .or_else(|| AmbiguityEvidence::new(\"unspecified\"))",
-      "witness": "empty_ambiguity_evidence_is_refused_as_a_value_not_absence"
-    },
-    {
-      "id": "E08",
-      "law": "Each reason tag admits exactly its own field set, so a payload from another tag is refused rather than ignored",
-      "file": "crates/grapt-store/src/event/session_step_failed.rs",
-      "old": "        StepTerminalReason::Interrupted { .. } => &[\"kind\", \"by\"],",
-      "new": "        StepTerminalReason::Interrupted { .. } => &[\"kind\", \"by\", \"class\"],",
-      "witness": "a_reason_payload_from_the_wrong_tag_is_refused"
+      "old": "            evidence: AmbiguityEvidence::new(required_str(object, AT_EFFECT, \"evidence\")?).ok_or(",
+      "new": "            evidence: AmbiguityEvidence::new(required_str(object, AT_EFFECT, \"evidence\")?)\n                .or_else(|| AmbiguityEvidence::new(\"unspecified\"))\n                .ok_or(",
+      "witness": "event::session_step_failed::tests::empty_ambiguity_evidence_is_refused_as_a_value_not_absence"
     },
     {
       "id": "E09",
@@ -120,15 +104,15 @@
       "file": "crates/grapt-store/src/event/session_step_failed.rs",
       "old": "        InterruptionSource::ManagedShutdown => \"managed-shutdown\",",
       "new": "        InterruptionSource::ManagedShutdown => \"user\",",
-      "witness": "no_two_reasons_share_an_encoding"
+      "witness": "event::session_step_failed::tests::compat::no_two_reasons_share_an_encoding"
     },
     {
       "id": "E10",
-      "law": "The authority principal is a closed vocabulary at its OWN level: an unrecognised principal kind is refused there, never resolved to the payload-free System arm, so a durable refusal cannot silently name the wrong authority",
+      "law": "The authority principal owns its own vocabulary at its OWN level: an unrecognised principal kind decodes to a path-qualified Unknown tag there, never resolved to the payload-free System arm, so a durable refusal cannot silently name the wrong authority",
       "file": "crates/grapt-store/src/event/session_step_failed.rs",
-      "old": "        other => {\n            return Err(PayloadError::UnknownVariant {\n                at: AT_PRINCIPAL,\n                field: \"kind\".to_owned(),\n                value: other.to_owned(),\n            })\n        }",
-      "new": "        _ => (AuthorityPrincipal::System, &[\"kind\"]),",
-      "witness": "an_unknown_principal_kind_is_refused_by_its_own_closed_vocabulary"
+      "old": "        other => {\n            return Ok(PrincipalRead::Unknown {\n                tag: format!(\"principal/kind/{other}\"),\n            });\n        }",
+      "new": "        _ => AuthorityPrincipal::System,",
+      "witness": "event::session_step_failed::tests::an_unknown_principal_kind_decodes_to_unknown_at_its_own_level"
     },
     {
       "id": "SE02",
@@ -136,7 +120,7 @@
       "file": "crates/grapt-store/src/event/session_step_ended.rs",
       "old": "        ProviderCompletionDisposition::Truncated => \"truncated\",\n",
       "new": "        ProviderCompletionDisposition::Truncated => \"asserted-complete\",\n",
-      "witness": "truncated_is_not_stored_as_a_completion_claim"
+      "witness": "event::session_step_ended::tests::truncated_is_not_stored_as_a_completion_claim"
     },
     {
       "id": "SE03",
@@ -144,7 +128,7 @@
       "file": "crates/grapt-store/src/event/session_step_ended.rs",
       "old": "        if !known.contains(&field.as_str()) {\n            return Err(PayloadError::UnknownField {\n                at,\n                field: field.clone(),\n            });\n        }\n",
       "new": "        if false && !known.contains(&field.as_str()) {\n            return Err(PayloadError::UnknownField {\n                at,\n                field: field.clone(),\n            });\n        }\n",
-      "witness": "an_unknown_field_is_refused_rather_than_dropped"
+      "witness": "event::session_step_ended::tests::an_unknown_field_is_refused_rather_than_dropped"
     },
     {
       "id": "SE04",
@@ -152,11 +136,33 @@
       "file": "crates/grapt-store/src/event/session_step_ended.rs",
       "old": "        Some(Value::Null) => Err(PayloadError::NullField {\n            at,\n            field: field.to_owned(),\n        }),\n",
       "new": "        Some(Value::Null) => Err(PayloadError::MissingField {\n            at,\n            field: field.to_owned(),\n        }),\n",
-      "witness": "absence_null_and_wrong_type_are_distinguished"
+      "witness": "event::session_step_ended::tests::absence_null_and_wrong_type_are_distinguished"
     }
   ],
   "tombstones": [
-    {"id": "M01", "reason": "The standalone envelope encoder had no shipped caller. Store append still requires its aggregate-scoped writer token."},
-    {"id": "ML2", "reason": "The standalone envelope framing encoded no shipped rows."}
+    {
+      "id": "M01",
+      "reason": "The standalone envelope encoder had no shipped caller. Store append still requires its aggregate-scoped writer token."
+    },
+    {
+      "id": "ML2",
+      "reason": "The standalone envelope framing encoded no shipped rows."
+    },
+    {
+      "id": "E03",
+      "retired_law": "Unknown fields fail closed at every level, so an unreviewed coordinate cannot ride a payload a decoder would otherwise ignore",
+      "retired_file": "crates/grapt-store/src/event/session_step_failed.rs",
+      "retired_test": "an_unknown_field_is_refused_at_every_level",
+      "reason": "The v2 session.step.failed decoder adopted tolerant forward-compatible decoding before the initial public snapshot (d8fd20fe; consolidated into grapt-store in 04acc4a3): reject_unknown was removed and unknown extra fields are deliberately ignored at every level (root, reason, principal, effect) so older readers survive optional future-writer fields. The replacement contract is asserted by unknown_extra_fields_are_ignored_at_every_level.",
+      "superseded_by": "crates/grapt-store/src/event/session_step_failed/tests.rs (unknown_extra_fields_are_ignored_at_every_level)"
+    },
+    {
+      "id": "E08",
+      "retired_law": "Each reason tag admits exactly its own field set, so a payload from another tag is refused rather than ignored",
+      "retired_file": "crates/grapt-store/src/event/session_step_failed.rs",
+      "retired_test": "a_reason_payload_from_the_wrong_tag_is_refused",
+      "reason": "The v2 session.step.failed decoder adopted tolerant forward-compatible decoding before the initial public snapshot (d8fd20fe; consolidated into grapt-store in 04acc4a3): per-tag extra-field allowlists were removed and foreign coordinates on a known reason are deliberately ignored while required fields remain strictly validated. The replacement contract is asserted by a_known_reason_keeps_its_required_fields_and_ignores_foreign_ones.",
+      "superseded_by": "crates/grapt-store/src/event/session_step_failed/tests.rs (a_known_reason_keeps_its_required_fields_and_ignores_foreign_ones)"
+    }
   ]
 }
