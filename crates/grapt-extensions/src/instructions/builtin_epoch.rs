@@ -6,6 +6,8 @@
 use grapt_session::instruction::{InstructionValue, RecordedValue, SourceObservation};
 use grapt_types::InstructionKey;
 
+use super::InstructionsError;
+
 pub(super) const KEY: &str = "core/builtin-tool-epoch";
 const CURRENT: &str = "2";
 /// How the base guidance named file reading before `read_lines` was retired.
@@ -13,7 +15,7 @@ const LEGACY_READING: &str = "read_lines reads source with line numbers.";
 const READING: &str = "read reads files with line numbers.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum BuiltinEpoch {
+pub enum BuiltinEpoch {
     /// Began before the record: `read_lines` and `subagent` stay advertised.
     Legacy,
     /// `read` and the agent tools cover them, so neither is advertised.
@@ -31,13 +33,13 @@ pub(crate) enum BuiltinEpoch {
 
 impl BuiltinEpoch {
     /// The records a refresh reads: the epoch, then the base it held.
-    pub(super) fn keys() -> Result<Vec<InstructionKey>, String> {
+    pub fn keys() -> Result<Vec<InstructionKey>, InstructionsError> {
         Ok(vec![super::key(KEY)?, super::key("core/base")?])
     }
 
     /// The epoch the records of [`Self::keys`] name; a Session with none yet
     /// begins now.
-    pub(super) fn from_recorded(recorded: &[RecordedValue]) -> Self {
+    pub fn from_recorded(recorded: &[RecordedValue]) -> Self {
         match recorded {
             [RecordedValue::Never, ..] => Self::Current,
             [RecordedValue::Present(value), ..] if value == CURRENT => Self::Current,
@@ -54,14 +56,14 @@ impl BuiltinEpoch {
     }
 
     /// Whether `read_lines` and `subagent` go unadvertised.
-    pub(crate) fn retires_tools(&self) -> bool {
+    pub fn retires_tools(&self) -> bool {
         matches!(self, Self::Current | Self::Newer { .. })
     }
 
     /// The base guidance and record this epoch keeps. A newer or unreadable
     /// Session keeps whatever base and record it holds; only one a move or
     /// rewind cleared takes them again.
-    pub(super) fn observations(&self) -> Result<Vec<SourceObservation>, String> {
+    pub fn observations(&self) -> Result<Vec<SourceObservation>, InstructionsError> {
         let key = super::key("core/base")?;
         let mut observations = vec![match self {
             Self::Legacy => SourceObservation::Available {

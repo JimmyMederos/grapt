@@ -24,12 +24,12 @@ fn swr_t4_an_unreadable_ambient_instruction_source_keeps_a_safe_reason() -> Resu
         project_memory: ProjectMemoryLoad::Loaded(None),
     };
     let observation = roots.ambient()?;
-    let SourceObservation::Unavailable { key } = observation.source else {
+    let SourceObservation::Unavailable { ref key } = observation.source else {
         return Err("an oversized source was not unavailable".to_owned());
     };
     assert_eq!(key.as_str(), "core/instructions");
     assert!(observation
-        .failure
+        .failure()
         .is_some_and(|reason| reason.contains("bounded regular file") && reason.len() <= 512));
     let _ = std::fs::remove_dir_all(&root);
     Ok(())

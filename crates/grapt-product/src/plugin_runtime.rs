@@ -1,26 +1,32 @@
 //! Composition boundary for authority-bound external plugin generations.
 
 mod catalog_host;
-mod materialize;
 #[cfg(test)]
 mod sources_tests;
 pub(crate) use crate::plugins::callback_chain::{CallbackCheckError, OnCallbackFailure};
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
 use crate::mcp::{PublishedTools, WithheldTool};
 pub(crate) use crate::plugins::authority::{PluginCallScope, SESSION_CALL_OPERATIONS};
+#[cfg(test)]
+pub(crate) use grapt_extensions::plugin_materialize::WebSearchProvider;
+use grapt_extensions::plugin_materialize::{
+    self as materialize, materialize_commands, materialize_integrations, materialize_websearch,
+    runtime,
+};
+pub(crate) use grapt_extensions::plugin_materialize::{
+    CommandRegistry, IntegrationMethod, IntegrationRegistry, WebSearchRegistry,
+};
 use grapt_extensions::{CatalogEnvironment, CatalogSources};
 use grapt_plugin::{
-    resolve_declarations, ActivePlugin, BridgeRuntime, CallAuthority, CandidateGeneration,
-    ConfigDocument, PluginGeneration, PluginGenerationId, PluginHost, PluginSupervisor,
-    PluginToolRoute, RuntimeIdentity, RuntimePin, DEFAULT_BRIDGE_LIMITS,
+    resolve_declarations, ActivePlugin, CallAuthority, CandidateGeneration, ConfigDocument,
+    PluginGeneration, PluginGenerationId, PluginHost, PluginSupervisor, PluginToolRoute,
+    RuntimeIdentity, DEFAULT_BRIDGE_LIMITS,
 };
 use grapt_provider::ToolDefinition;
-use materialize::{materialize_commands, materialize_integrations, materialize_websearch, runtime};
-use serde::Deserialize;
 use serde_json::{json, Value};
 
 /// The plugin declarations one source set resolves to, each under its
@@ -88,55 +94,6 @@ struct PluginState {
     websearch: WebSearchRegistry,
     integrations: IntegrationRegistry,
     commands: CommandRegistry,
-}
-
-#[derive(Debug, Clone, Default)]
-pub(crate) struct WebSearchRegistry {
-    pub(crate) providers: Vec<WebSearchProvider>,
-    pub(crate) default: Option<String>,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct WebSearchProvider {
-    pub(crate) id: String,
-    pub(crate) name: String,
-    pub(crate) plugin_id: String,
-    pub(crate) callback: u64,
-}
-
-#[derive(Debug, Clone, Default)]
-pub(crate) struct IntegrationRegistry {
-    pub(crate) methods: Vec<IntegrationMethod>,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) enum IntegrationMethod {
-    Key {
-        integration_id: String,
-    },
-    Oauth {
-        integration_id: String,
-        method_id: String,
-        plugin_id: String,
-        authorize: u64,
-    },
-    Command {
-        integration_id: String,
-        method_id: String,
-        command: Vec<String>,
-    },
-}
-
-#[derive(Debug, Clone, Default)]
-pub(crate) struct CommandRegistry {
-    pub(crate) commands: BTreeMap<String, CommandDefinition>,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct CommandDefinition {
-    pub(crate) template: String,
-    pub(crate) agent: Option<String>,
-    pub(crate) model: Option<Value>,
 }
 
 struct Materialized {

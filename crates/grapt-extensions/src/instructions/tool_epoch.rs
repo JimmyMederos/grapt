@@ -6,6 +6,8 @@ use grapt_provider::{ToolDefinition, ToolInputFormat};
 use grapt_session::instruction::{InstructionValue, SourceObservation};
 use serde::{Deserialize, Serialize};
 
+use super::InstructionsError;
+
 pub(super) const FROZEN: &str = "core/mcp-tool-epoch";
 pub(super) const CURRENT: &str = "core/mcp-tools";
 const MAX_BYTES: usize = 1024 * 1024;
@@ -22,11 +24,12 @@ struct StoredTool {
 }
 
 /// The tools a Session's records fix for its requests.
-pub(crate) struct SessionTools {
+#[derive(Debug)]
+pub struct SessionTools {
     /// The MCP catalog frozen into the Session's cached prefix, if any.
-    pub(crate) frozen: Option<Vec<ToolDefinition>>,
+    pub frozen: Option<Vec<ToolDefinition>>,
     /// Which built-in tools it advertises; unread until a refresh reads it.
-    pub(crate) epoch: super::BuiltinEpoch,
+    pub epoch: super::BuiltinEpoch,
 }
 
 impl SessionTools {
@@ -43,12 +46,12 @@ pub(super) fn metadata(key: &str) -> bool {
     matches!(key, FROZEN | CURRENT | super::builtin_epoch::KEY)
 }
 
-pub(super) fn observations(
+pub fn observations(
     tools: &[ToolDefinition],
     failed: bool,
-) -> Result<Vec<SourceObservation>, String> {
+) -> Result<Vec<SourceObservation>, InstructionsError> {
     if tools.len() > MAX_TOOLS {
-        return Err("MCP tool epoch exceeds its tool bound".to_owned());
+        return Err(InstructionsError::ToolEpochCountBound);
     }
     let stored: Vec<_> = tools
         .iter()
@@ -62,9 +65,9 @@ pub(super) fn observations(
             },
         })
         .collect();
-    let value = serde_json::to_value(stored).map_err(|error| error.to_string())?;
+    let value = serde_json::to_value(stored)?;
     if value.to_string().len() > MAX_BYTES {
-        return Err("MCP tool epoch exceeds 1 MiB".to_owned());
+        return Err(InstructionsError::ToolEpochSizeBound);
     }
     Ok(vec![
         if failed {
@@ -90,14 +93,14 @@ pub(super) fn observations(
     ])
 }
 
-pub(super) fn decode(value: &str) -> Result<Vec<ToolDefinition>, String> {
+pub(super) fn decode(value: &str) -> Result<Vec<ToolDefinition>, InstructionsError> {
     if value.len() > MAX_BYTES {
-        return Err("stored MCP tool epoch exceeds 1 MiB".to_owned());
+        return Err(InstructionsError::StoredToolEpochSizeBound);
     }
     let tools: Vec<StoredTool> =
-        serde_json::from_str(value).map_err(|_| "stored MCP tool epoch is malformed".to_owned())?;
+        serde_json::from_str(value).map_err(|_| InstructionsError::StoredToolEpochMalformed)?;
     if tools.len() > MAX_TOOLS {
-        return Err("stored MCP tool epoch exceeds its tool bound".to_owned());
+        return Err(InstructionsError::StoredToolEpochCountBound);
     }
     Ok(tools
         .into_iter()

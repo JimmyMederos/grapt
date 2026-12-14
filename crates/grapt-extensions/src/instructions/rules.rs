@@ -7,8 +7,10 @@ use std::path::{Path, PathBuf};
 use globset::GlobBuilder;
 use yaml_rust2::Yaml;
 
-use super::{bounded_reason, contained, imports, read_file, ScopedInstruction, ScopedRead};
-use super::{MAX_FILES, MAX_INSTRUCTION_BYTES, MAX_SCOPED_BYTES};
+use super::{
+    contained, imports, read_file, BoundedReason, InstructionsError, ScopedInstruction, ScopedRead,
+    MAX_FILES, MAX_INSTRUCTION_BYTES, MAX_SCOPED_BYTES,
+};
 
 pub(super) struct Discovery {
     scope: PathBuf,
@@ -41,34 +43,34 @@ impl Discovery {
             return;
         }
         // The repository's project directory: `.grapt`, else a legacy one.
-        let rules = grapt_extensions::legacy_names::project_directory(directory).join("rules");
+        let rules = crate::legacy_names::project_directory(directory).join("rules");
         let paths = match self.paths(&rules) {
             Ok(paths) => paths,
             Err(error) => {
                 self.stopped = true;
                 found.instructions.push(ScopedInstruction {
                     path: relative(root, &rules),
-                    content: Err(bounded_reason(&format!("rule discovery incomplete; remaining rule directories not checked: {error}"))),
+                    content: Err(BoundedReason::new(&format!(
+                        "rule discovery incomplete; remaining rule directories not checked: {error}"
+                    ))),
                 });
                 return;
             }
         };
         for path in paths {
-            let content = self.rule(directory, file, &path).and_then(|content| {
-                let Some(content) = content else {
-                    return Ok(None);
-                };
-                *bytes = bytes.saturating_add(content.len());
-                if *bytes > MAX_SCOPED_BYTES {
-                    Err("scoped instructions for this read exceed 64 KiB".into())
-                } else {
-                    Ok(Some(content))
-                }
-            });
-            let content = match content {
+            let content = match self.rule(directory, file, &path) {
                 Ok(None) => continue,
-                Ok(Some(content)) => Ok(content),
-                Err(error) => Err(bounded_reason(&error)),
+                Ok(Some(content)) => {
+                    *bytes = bytes.saturating_add(content.len());
+                    if *bytes > MAX_SCOPED_BYTES {
+                        Err(BoundedReason::new(
+                            "scoped instructions for this read exceed 64 KiB",
+                        ))
+                    } else {
+                        Ok(content)
+                    }
+                }
+                Err(error) => Err(BoundedReason::new(&error.to_string())),
             };
             found.instructions.push(ScopedInstruction {
                 path: relative(root, &path),
@@ -78,22 +80,21 @@ impl Discovery {
     }
 
     /// Direct children only, sorted independently of filesystem enumeration.
-    fn paths(&mut self, rules: &Path) -> Result<Vec<PathBuf>, String> {
+    fn paths(&mut self, rules: &Path) -> Result<Vec<PathBuf>, InstructionsError> {
         match std::fs::symlink_metadata(rules) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(error) => return Err(format!("rule directory metadata: {error}")),
+            Err(error) => return Err(InstructionsError::RuleDirMetadata(error)),
             Ok(_) => {}
         }
         contained(rules, &self.scope)?;
-        let directory =
-            std::fs::read_dir(rules).map_err(|error| format!("rule directory scan: {error}"))?;
+        let directory = std::fs::read_dir(rules).map_err(InstructionsError::RuleDirScan)?;
         let mut paths = Vec::new();
         for entry in directory {
             self.entries += 1;
             if self.entries > 256 {
-                return Err("rule discovery exceeds 256 directory entries".into());
+                return Err(InstructionsError::RuleEntriesBound);
             }
-            let path = entry.map_err(|error| error.to_string())?.path();
+            let path = entry.map_err(InstructionsError::RuleDirEntry)?.path();
             if path
                 .extension()
                 .and_then(|extension| extension.to_str())
@@ -101,7 +102,7 @@ impl Discovery {
             {
                 self.files += 1;
                 if self.files > MAX_FILES {
-                    return Err("rule discovery exceeds 64 Markdown files".into());
+                    return Err(InstructionsError::RuleFilesBound);
                 }
                 paths.push(path);
             }
@@ -115,33 +116,33 @@ impl Discovery {
         directory: &Path,
         file: &Path,
         path: &Path,
-    ) -> Result<Option<String>, String> {
-        let mut source = read_file(path, Some(&self.scope))?.ok_or("discovered rule is missing")?;
+    ) -> Result<Option<String>, InstructionsError> {
+        let mut source =
+            read_file(path, Some(&self.scope))?.ok_or(InstructionsError::RuleMissing)?;
         self.bytes = self.bytes.saturating_add(source.text.len());
         if self.bytes > MAX_INSTRUCTION_BYTES {
-            return Err("rule source input exceeds 1 MiB".into());
+            return Err(InstructionsError::RuleInputBound);
         }
-        let rule = grapt_extensions::catalog_markdown::parse(&source.text)
-            .map_err(|error| error.to_string())?;
+        let rule = crate::catalog_markdown::parse(&source.text)?;
         let metadata = match (&rule.metadata["paths"], &rule.metadata["globs"]) {
             (paths, Yaml::BadValue) => paths,
             (Yaml::BadValue, globs) => globs,
-            _ => return Err("rule frontmatter cannot contain both paths and globs".into()),
+            _ => return Err(InstructionsError::RuleBothPathsAndGlobs),
         };
-        let patterns =
-            match metadata {
-                Yaml::String(pattern) => vec![pattern.as_str()],
-                Yaml::Array(patterns) => patterns
-                    .iter()
-                    .map(|pattern| pattern.as_str().ok_or("rule patterns must contain strings"))
-                    .collect::<Result<Vec<_>, _>>()?,
-                _ => return Err(
-                    "rule frontmatter requires paths or globs: a string or nonempty string list"
-                        .into(),
-                ),
-            };
+        let patterns = match metadata {
+            Yaml::String(pattern) => vec![pattern.as_str()],
+            Yaml::Array(patterns) => patterns
+                .iter()
+                .map(|pattern| {
+                    pattern
+                        .as_str()
+                        .ok_or(InstructionsError::RulePatternNotString)
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+            _ => return Err(InstructionsError::RuleMissingPatterns),
+        };
         if patterns.is_empty() || patterns.len() > 64 {
-            return Err("rule patterns must contain 1 to 64 patterns".into());
+            return Err(InstructionsError::RulePatternsBound);
         }
         let target = relative(directory, file);
         let mut matches = false;
@@ -152,16 +153,13 @@ impl Discovery {
                 || pattern.contains(['\\', ':', '\0'])
                 || pattern.split('/').any(|part| part == "..")
             {
-                return Err(
-                    "rule glob must be a relative, forward-slash pattern of at most 1024 bytes"
-                        .into(),
-                );
+                return Err(InstructionsError::RuleGlobInvalid);
             }
             let glob = GlobBuilder::new(pattern)
                 .literal_separator(true)
                 .backslash_escape(false)
                 .build()
-                .map_err(|_| "rule glob is malformed")?;
+                .map_err(|_| InstructionsError::RuleGlobMalformed)?;
             matches |= glob.compile_matcher().is_match(&target);
         }
         if !matches {

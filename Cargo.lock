@@ -1703,6 +1703,7 @@ name = "grapt-extensions"
 version = "0.1.0"
 dependencies = [
  "fs_at",
+ "globset",
  "grapt-config",
  "grapt-permission",
  "grapt-platform",

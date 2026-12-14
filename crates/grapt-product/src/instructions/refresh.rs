@@ -112,7 +112,7 @@ impl InstructionRefresh {
         let mut prepared = epoch::prepare(history, [ambient_notice, skill_notice, memory_notice])?;
         prepared.tools.epoch =
             BuiltinEpoch::from_recorded(refreshed.1.get(..builtin_len).unwrap_or(&refreshed.1));
-        prepared.standalone_child_context = standalone_child_context(store, &session)?;
+        prepared.set_standalone_child_context(standalone_child_context(store, &session)?);
         if catalog_failed {
             prepared.notices.push(CodexInputItem::Message(InputMessage {
                 role: MessageRole::System,

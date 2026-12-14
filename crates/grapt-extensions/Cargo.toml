@@ -23,6 +23,7 @@ grapt-session = { path = "../grapt-session", features = ["subagent"] }
 grapt-store = { path = "../grapt-store" }
 grapt-tools = { path = "../grapt-tools" }
 grapt-types = { path = "../grapt-types" }
+globset = { workspace = true }
 same-file = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
