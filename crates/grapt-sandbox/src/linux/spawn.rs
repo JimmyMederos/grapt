@@ -86,6 +86,18 @@ fn launch(command: &Command, actions: &PosixSpawnFileActions) -> io::Result<Proc
     })
 }
 
+/// A spawned child is never PID 1 or below; signalling such a number would
+/// reach init's group, the caller's group, or every permitted process.
+fn signallable(pid: Pid) -> io::Result<Pid> {
+    if pid.as_raw() > 1 {
+        Ok(pid)
+    } else {
+        Err(io::Error::other(
+            "Sandbox child PID does not name a signallable process",
+        ))
+    }
+}
+
 impl Process {
     pub fn id(&self) -> Option<Pid> {
         self.pid
@@ -93,7 +105,7 @@ impl Process {
 
     pub fn interrupt(&mut self) -> io::Result<()> {
         if let Some(pid) = self.pid {
-            match killpg(pid, Signal::SIGINT) {
+            match killpg(signallable(pid)?, Signal::SIGINT) {
                 Ok(()) | Err(nix::errno::Errno::ESRCH) => {}
                 Err(error) => return Err(error.into()),
             }
@@ -171,7 +183,7 @@ impl Process {
 
     pub fn kill(&mut self) -> io::Result<()> {
         if let Some(pid) = self.pid {
-            kill(pid, Signal::SIGKILL)?;
+            kill(signallable(pid)?, Signal::SIGKILL)?;
         }
         Ok(())
     }

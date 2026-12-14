@@ -223,6 +223,10 @@ impl Control {
     #[cfg(unix)]
     fn owned_process_group(&mut self) -> Result<nix::unistd::Pid, ControlError> {
         let pid = i32::try_from(self.pid).map_err(ControlError::PidBound)?;
+        // killpg(1) or killpg(0) would reach init's or this server's group.
+        if pid <= 1 {
+            return Err(ControlError::InvalidPid);
+        }
         // A zombie still reserves the group. A missing child revokes the
         // numeric identity before any cancellation or interrupt can use it.
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -661,8 +665,8 @@ pub(super) enum ControlError {
     #[cfg(unix)]
     #[error("terminal PID exceeds platform bounds")]
     PidBound(#[source] std::num::TryFromIntError),
-    #[cfg(target_os = "macos")]
-    #[error("terminal PID is not a positive native identity")]
+    #[cfg(unix)]
+    #[error("terminal PID does not name a signallable child process")]
     InvalidPid,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[error("terminal reap failed: {0}")]

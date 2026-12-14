@@ -633,7 +633,7 @@ mod tests {
         }
     }
 
-    /// Kill the owner's host bwrap group after proving the recorded PID is
+    /// Kill the owner's host bwrap groups after proving the recorded PID is
     /// that launcher; returns the sandbox's host process tree.
     fn stop_sandbox(
         root: &Path,
@@ -643,7 +643,8 @@ mod tests {
             .trim()
             .parse()?;
         assert!(raw_pid > 1, "refusing to signal process group <= 1");
-        assert_ne!(raw_pid, i32::try_from(std::process::id())?);
+        let self_pid = i32::try_from(std::process::id())?;
+        assert_ne!(raw_pid, self_pid);
         let owner = i32::try_from(owner)?;
         assert_ne!(raw_pid, owner);
         let launcher = HostProcess::read(raw_pid)?;
@@ -658,10 +659,23 @@ mod tests {
             }
             next += 1;
         }
-        nix::sys::signal::killpg(
-            nix::unistd::Pid::from_raw(raw_pid),
-            nix::sys::signal::Signal::SIGKILL,
-        )?;
+        // bwrap's --new-session child leads a group of its own, so each group
+        // led by a tree member is killed, deepest first and the launcher last.
+        // A live leader still holds its PID; the owner holds the launcher's.
+        for leader in tree
+            .iter()
+            .rev()
+            .filter(|process| process.group == process.pid)
+        {
+            assert!(leader.pid > 1, "refusing to signal process group <= 1");
+            assert!(leader.pid != self_pid && leader.pid != owner);
+            if leader.alive() {
+                nix::sys::signal::killpg(
+                    nix::unistd::Pid::from_raw(leader.pid),
+                    nix::sys::signal::Signal::SIGKILL,
+                )?;
+            }
+        }
         Ok(tree)
     }
 
@@ -701,9 +715,7 @@ mod tests {
         let running = root.join("running").exists() && netrc.is_file();
         // The live owner keeps a killed launcher unreaped, so its PID and
         // group cannot be reused before the owner itself is killed.
-        let sandbox = running
-            .then(|| stop_sandbox(&root, owner.id()))
-            .transpose();
+        let sandbox = running.then(|| stop_sandbox(&root, owner.id())).transpose();
         owner.kill()?;
         owner.wait()?;
         assert!(running, "the contained command never held its placeholder");
