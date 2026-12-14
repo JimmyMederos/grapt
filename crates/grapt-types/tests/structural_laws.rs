@@ -168,7 +168,12 @@ fn dump(dir: &Path, laws: &[Law], weights: &[(String, test_weight::Weight)]) -> 
 
 #[test]
 fn production_source_obeys_structural_laws() -> Result<(), Box<dyn Error>> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    // `GRAPT_LAW_ROOT` weighs another tree by these laws, as the ratchet
+    // check does with a base commit.
+    let root = std::env::var_os("GRAPT_LAW_ROOT").map_or_else(
+        || Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
+        PathBuf::from,
+    );
     let workspace = source_tree::load(&root)?;
     let laws = laws(&workspace)?;
     let weights = test_weight::weights(&workspace);
@@ -193,10 +198,7 @@ fn production_source_obeys_structural_laws() -> Result<(), Box<dyn Error>> {
             law.ledger, law.name, law.remedy, &law.found, &recorded,
         ));
     }
-    for (owner, weight) in weights
-        .iter()
-        .filter(|(o, _)| o == test_weight::WORKSPACE_KEY)
-    {
+    for (owner, weight) in &weights {
         println!(
             "{owner}: {} test / {} production lines",
             weight.test, weight.production

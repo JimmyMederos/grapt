@@ -8,11 +8,15 @@ pull request cannot add new debt and edit the ledger in the same change.
 usage: ratchet_monotonic.py <base-commit>
 """
 from collections import Counter
+import io
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
+import tarfile
+import tempfile
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -37,6 +41,108 @@ TEST_WEIGHT_RATCHET = f'{STRUCTURAL_DIR}/test-weight-ratchet.json'
 #   (`DENOMINATOR` in structural_laws/test_weight.rs); a test ties them.
 # Adding a pair is a policy change: it needs its own reviewed justification.
 DENOMINATOR_CHANGES = frozenset({(None, 'shipped')})
+
+
+# REVIEW GATE (owner ruling): grapt-product's test-weight entry may rise only
+# when its code is extracted into the layer crates below. A landing that does
+# not raise it runs nothing extra and carries no extra ledger field. One that
+# does is weighed: head's own law weighs the head and base trees, so both
+# sides are counted by the same rules, and any missing weight refuses.
+EXTRACTION_SOURCE = 'grapt-product'
+EXTRACTION_TARGETS = ('grapt-engine', 'grapt-extensions', 'grapt-tools')
+RATIO_KEY = 'test lines per 1000 production lines'
+# The law weighs the tree `GRAPT_LAW_ROOT` names and prints each crate's
+# weight; a test ties these to structural_laws.rs.
+LAW_ROOT = 'GRAPT_LAW_ROOT'
+LAW_TEST = ('cargo', 'test', '--locked', '-p', 'grapt-types', '--test', 'structural_laws', '--',
+            'production_source_obeys_structural_laws', '--exact', '--nocapture')
+WEIGHT_LINE = re.compile(r'(\S+): (\d+) test / (\d+) production lines')
+
+
+def law_weights(root, tree):
+    """Return ({crate: (production, test)}, problem) as head's law weighs `tree`."""
+    try:
+        run = subprocess.run(LAW_TEST, cwd=root, env={**os.environ, LAW_ROOT: str(tree)},
+                             capture_output=True, text=True, timeout=3600)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return None, f'{TEST_WEIGHT_RATCHET}: could not weigh {tree}: {error}'
+    weights = {}
+    for line in run.stdout.splitlines():
+        match = WEIGHT_LINE.fullmatch(line.strip())
+        if match:
+            weights[match[1]] = (int(match[3]), int(match[2]))
+    if EXTRACTION_SOURCE not in weights:
+        detail = run.stderr.strip()[-400:] or f'exit {run.returncode}'
+        return None, f'{TEST_WEIGHT_RATCHET}: weighing {tree} gave no {EXTRACTION_SOURCE} weight: {detail}'
+    return weights, None
+
+
+def extraction_weights(root, base):
+    """Return ((base, head) weights, problem), both weighed by head's law."""
+    head, problem = law_weights(root, root)
+    if problem is not None:
+        return None, problem
+    archive = subprocess.run(['git', 'archive', '--format=tar', base], cwd=root,
+                             capture_output=True, timeout=600)
+    if archive.returncode != 0:
+        detail = archive.stderr.decode(errors='replace').strip() or f'exit {archive.returncode}'
+        return None, f'{TEST_WEIGHT_RATCHET}: failed to export base {base!r}: {detail}'
+    with tempfile.TemporaryDirectory() as scratch:
+        try:
+            with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tree:
+                tree.extractall(scratch, filter='data')
+        except (OSError, tarfile.TarError) as error:
+            return None, f'{TEST_WEIGHT_RATCHET}: failed to unpack base {base!r}: {error}'
+        weighed, problem = law_weights(root, scratch)
+    return (None, problem) if problem is not None else ((weighed, head), None)
+
+
+def check_extraction(base, head):
+    """Problems with raising grapt-product's entry; empty only for a real extraction."""
+    prefix = f'{TEST_WEIGHT_RATCHET}: {EXTRACTION_SOURCE} rose without a verified extraction:'
+    (base_prod, base_test), (head_prod, head_test) = base[EXTRACTION_SOURCE], head[EXTRACTION_SOURCE]
+    problems = []
+    if head_test > base_test:
+        problems.append(f'{prefix} its test lines grew from {base_test} to {head_test}')
+    if head_prod >= base_prod:
+        problems.append(f'{prefix} its production lines did not shrink ({base_prod} -> {head_prod})')
+    moved_from = sum(base.get(target, (0, 0))[0] for target in EXTRACTION_TARGETS)
+    moved_to = sum(head.get(target, (0, 0))[0] for target in EXTRACTION_TARGETS)
+    if moved_to <= moved_from:
+        problems.append(f'{prefix} no extraction target gained production lines '
+                        f'({moved_from} -> {moved_to})')
+    return problems
+
+
+def source_ratio(doc):
+    entries = doc.get('entries')
+    entry = entries.get(EXTRACTION_SOURCE) if isinstance(entries, dict) else None
+    ratio = entry.get(RATIO_KEY) if isinstance(entry, dict) else None
+    return ratio if type(ratio) is int else None
+
+
+def check_test_weight(base_doc, head_doc, moved=None, weigh=None):
+    """The test-weight ledger: shrink-only, except a weighed extraction may
+    raise grapt-product's entry. Every other entry, the workspace included,
+    is compared exactly as any ledger is; `weigh` runs only for a raise."""
+    if base_doc is None:
+        return []
+    base_ratio, head_ratio = source_ratio(base_doc), source_ratio(head_doc)
+    if base_ratio is None or head_ratio is None or head_ratio <= base_ratio:
+        return check_entries_ratchet(TEST_WEIGHT_RATCHET, base_doc, head_doc, moved)
+    entries = head_doc['entries']
+    held = {**head_doc, 'entries': {
+        **entries, EXTRACTION_SOURCE: {**entries[EXTRACTION_SOURCE], RATIO_KEY: base_ratio}}}
+    problems = check_entries_ratchet(TEST_WEIGHT_RATCHET, base_doc, held, moved)
+    listed = sorted(target for target in EXTRACTION_TARGETS if target in entries)
+    if listed:
+        problems.append(f'{TEST_WEIGHT_RATCHET}: extraction targets must stay at or below 1000: {listed}')
+    if problems:
+        return problems
+    if weigh is None:
+        return [f'{TEST_WEIGHT_RATCHET}: {EXTRACTION_SOURCE} rose and nothing weighed an extraction']
+    weights, problem = weigh()
+    return [problem] if problem is not None else check_extraction(*weights)
 
 
 def check_denominator(base_doc, head_doc):
@@ -250,7 +356,9 @@ def check(root, base):
         (INCLUDE_RATCHET, check_include_ratchet),
         (LEGACY_RATCHET, check_legacy_ratchet),
         *((path, lambda b, h, path=path: check_entries_ratchet(path, b, h, moved))
-          for path in structural),
+          for path in structural if path != TEST_WEIGHT_RATCHET),
+        (TEST_WEIGHT_RATCHET, lambda b, h: check_test_weight(
+            b, h, moved, lambda: extraction_weights(root, base))),
     ):
         head_path = Path(root) / relpath
         if not head_path.is_file():

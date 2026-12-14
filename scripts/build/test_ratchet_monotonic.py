@@ -96,6 +96,98 @@ class RatchetMonotonicTests(unittest.TestCase):
         ledger = json.loads((mono.ROOT / mono.TEST_WEIGHT_RATCHET).read_text(encoding='utf-8'))
         self.assertEqual(ledger.get('denominator'), computed)
 
+    @staticmethod
+    def weight_ledger(product=1300, workspace=1127, **extra):
+        entries = {'(workspace)': {mono.RATIO_KEY: workspace},
+                   'grapt-product': {mono.RATIO_KEY: product}}
+        entries.update({name: {mono.RATIO_KEY: ratio} for name, ratio in extra.items()})
+        return {'denominator': 'shipped', 'entries': entries}
+
+    def test_only_a_weighed_extraction_may_raise_grapt_product(self):
+        base_weights = {'grapt-product': (125000, 165000), 'grapt-tools': (3000, 1800)}
+        moved = {'grapt-product': (120000, 165000), 'grapt-tools': (8000, 1800)}
+        weigh = lambda head: lambda: ((base_weights, head), None)
+        base = self.weight_ledger()
+        # Not raised: shrink-only as ever, and nothing is weighed.
+        unweighed = lambda: self.fail('a landing that does not raise grapt-product weighs nothing')
+        self.assertEqual(mono.check_test_weight(base, self.weight_ledger(1290), weigh=unweighed), [])
+        problems = mono.check_test_weight(base, self.weight_ledger(workspace=1128), weigh=unweighed)
+        self.assertTrue(any('grew from 1127 to 1128' in p for p in problems), problems)
+        # Raised by a real extraction: production leaves, tests do not grow,
+        # a target gains it, and nothing else rises.
+        raised = self.weight_ledger(1380)
+        self.assertEqual(mono.check_test_weight(base, raised, weigh=weigh(moved)), [])
+        self.assertEqual(mono.check_test_weight(base, raised, weigh=weigh(
+            {'grapt-product': (120000, 165000), 'grapt-engine': (5000, 0)})), [])
+        refused = {
+            'product tests grew': (raised, {**moved, 'grapt-product': (120000, 165001)}),
+            'product production held': (raised, {**moved, 'grapt-product': (125000, 165000)}),
+            'no target gained': (raised, {'grapt-product': (120000, 165000), 'grapt-tools': (3000, 1)}),
+            'workspace rose': (self.weight_ledger(1380, workspace=1128), moved),
+            'another crate is new': (self.weight_ledger(1380, **{'grapt-store': 1200}), moved),
+        }
+        for case, (head, weights) in refused.items():
+            with self.subTest(case):
+                self.assertNotEqual(mono.check_test_weight(base, head, weigh=weigh(weights)), [])
+        # A target must stay below the ceiling, even one listed on base.
+        listed = self.weight_ledger(**{'grapt-tools': 1001})
+        problems = mono.check_test_weight(
+            listed, self.weight_ledger(1380, **{'grapt-tools': 1001}), weigh=weigh(moved))
+        self.assertTrue(any('extraction targets must stay' in p for p in problems), problems)
+        # Weights that could not be had, or no way to weigh, refuse.
+        problem = mono.check_test_weight(base, raised, weigh=lambda: (None, 'weighing failed'))
+        self.assertEqual(problem, ['weighing failed'])
+        self.assertTrue(mono.check_test_weight(base, raised))
+        # A raise is weighed only once the ledger itself holds.
+        store = self.weight_ledger(**{'grapt-store': 1100})
+        problems = mono.check_test_weight(
+            store, self.weight_ledger(1380, **{'grapt-store': 1101}), weigh=unweighed)
+        self.assertTrue(any('grapt-store' in p and 'grew from 1100 to 1101' in p for p in problems))
+
+    def test_end_to_end_raise_without_a_weighable_tree_refuses(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(['git', 'init', '-q'], cwd=root, check=True)
+            subprocess.run(['git', 'config', 'user.name', 'Test'], cwd=root, check=True)
+            subprocess.run(['git', 'config', 'user.email', 'test@example.invalid'], cwd=root, check=True)
+            for rel, doc in ((mono.INCLUDE_RATCHET, {'carriers': {}}), (mono.LEGACY_RATCHET, {'files': {}}),
+                             *((path, {'entries': {}}) for path in mono.STRUCTURAL_RATCHETS)):
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_text(json.dumps(doc) + '\n', encoding='utf-8')
+            ledger = root / mono.TEST_WEIGHT_RATCHET
+            ledger.write_text(json.dumps(self.weight_ledger()) + '\n', encoding='utf-8')
+            subprocess.run(['git', 'add', '.'], cwd=root, check=True)
+            subprocess.run(['git', 'commit', '-q', '-m', 'base'], cwd=root, check=True)
+            base = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip()
+            self.assertEqual(mono.check(root, base), [])
+            ledger.write_text(json.dumps(self.weight_ledger(1380)) + '\n', encoding='utf-8')
+            problems = mono.check(root, base)
+            self.assertEqual(len(problems), 1, problems)
+            self.assertIn(f'{mono.TEST_WEIGHT_RATCHET}: ', problems[0])
+
+    def test_law_weights_read_the_laws_own_lines_and_refuse_without_them(self):
+        from unittest import mock
+        printed = '\n'.join(['running 1 test', 'production #[allow]: 9 recorded across 2 owners',
+                              'grapt-product: 165000 test / 125000 production lines',
+                              '(workspace): 449298 test / 398895 production lines', 'test ok'])
+        done = lambda stdout, code=0: subprocess.CompletedProcess([], code, stdout, 'build failed')
+        with mock.patch.object(mono.subprocess, 'run', return_value=done(printed, 101)) as run:
+            weights, problem = mono.law_weights(Path('/head'), Path('/base'))
+        self.assertIsNone(problem)
+        self.assertEqual(weights['grapt-product'], (125000, 165000))
+        self.assertEqual(run.call_args.kwargs['env'][mono.LAW_ROOT], '/base')
+        for result in (done('running 0 tests', 101), OSError('no cargo')):
+            with self.subTest(str(result)), mock.patch.object(mono.subprocess, 'run', side_effect=[result]):
+                weights, problem = mono.law_weights(Path('/head'), Path('/base'))
+                self.assertIsNone(weights)
+                self.assertIn(mono.TEST_WEIGHT_RATCHET, problem)
+        # The names, the root override and the printed line are the law's own.
+        law = (mono.ROOT / 'crates/grapt-types/tests/structural_laws.rs').read_text(encoding='utf-8')
+        self.assertIn(f'std::env::var_os("{mono.LAW_ROOT}")', law)
+        self.assertIn(f'fn {mono.LAW_TEST[-3]}()', law)
+        self.assertIn('"{owner}: {} test / {} production lines"', law)
+        self.assertTrue((mono.ROOT / 'crates' / mono.EXTRACTION_SOURCE).is_dir())
+
     def test_end_to_end_denominator_change_skips_only_the_test_weight_ledger(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
