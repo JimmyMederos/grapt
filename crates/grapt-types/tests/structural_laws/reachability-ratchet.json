@@ -587,9 +587,6 @@
     "crates/grapt-tools/src/toolchain/archive.rs": {
       "impl DecodedArchive::fn entry_count": 1
     },
-    "crates/grapt-tools/src/toolchain/pin.rs": {
-      "impl PinTable::fn pin_count": 1
-    },
     "crates/grapt-product/src/tools/catalog.rs": {
       "const SHELL_DESCRIPTION": 1,
       "const SHELL_HOST_DESCRIPTION": 2

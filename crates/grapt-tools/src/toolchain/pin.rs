@@ -69,10 +69,6 @@ impl PinTable {
         self.pins.get(target)
     }
 
-    pub fn pin_count(&self) -> usize {
-        self.pins.len()
-    }
-
     /// Strict decode of the table from its committed bytes.
     pub fn decode(bytes: &[u8]) -> Result<Self, Refusal> {
         let malformed = |what: &'static str| Refusal::new(RefusalReason::PinMalformed, what);
@@ -460,7 +456,7 @@ mod tests {
             .unwrap_or_else(|refusal| panic!("a valid table must decode: {refusal}"));
         assert_eq!(decoded.tool().as_str(), "ripgrep");
         assert_eq!(decoded.version().as_str(), "15.1.0");
-        assert_eq!(decoded.pin_count(), 1);
+        assert_eq!(decoded.pins.len(), 1);
         let target = must("target", TargetTriple::new("x86_64-pc-windows-msvc"));
         let pin = decoded
             .pin(&target)
