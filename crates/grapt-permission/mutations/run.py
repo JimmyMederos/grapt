@@ -60,14 +60,75 @@ def allocation_problems(repo, prefix):
     return problems
 
 
+def resolve_edit_target(root, rel):
+    if not isinstance(rel, str) or not rel:
+        raise ValueError(f"malformed edit file path {rel!r}")
+    candidate = Path(rel)
+    if candidate.is_absolute():
+        raise ValueError(f"edit path must stay relative to the worktree: {rel!r}")
+    root_resolved = root.resolve()
+    target = (root_resolved / candidate).resolve()
+    try:
+        target.relative_to(root_resolved)
+    except ValueError as exc:
+        raise ValueError(f"edit path escapes the worktree: {rel!r}") from exc
+    return target
+
+
+def row_edits(row):
+    if "edits" in row:
+        if any(key in row for key in ("file", "old", "new")):
+            raise ValueError(f"{row['id']}: row cannot mix top-level file/old/new with edits")
+        edits = row["edits"]
+        if not isinstance(edits, list) or not edits:
+            raise ValueError(f"{row['id']}: edits must be a non-empty list")
+    else:
+        edits = [{"file": row["file"], "old": row["old"], "new": row["new"]}]
+    validated = []
+    for idx, edit in enumerate(edits):
+        if not isinstance(edit, dict):
+            raise ValueError(f"{row['id']}: edit[{idx}] must be an object")
+        rel = edit.get("file")
+        old = edit.get("old")
+        new = edit.get("new")
+        if not isinstance(rel, str) or not rel:
+            raise ValueError(f"{row['id']}: edit[{idx}] missing non-empty file")
+        if not isinstance(old, str) or not old or not isinstance(new, str):
+            raise ValueError(f"{row['id']}: edit[{idx}] missing valid old/new strings")
+        if old == new:
+            raise ValueError(f"{row['id']}: edit[{idx}] is a no-op (old == new)")
+        validated.append({"file": rel, "old": old, "new": new})
+    return validated
+
+
 def preflight(rows, repo):
     problems = []
     for row in rows:
-        target = repo / row["file"]
-        source = target.read_text(encoding="utf-8").replace("\r\n", "\n")
-        count = source.count(row["old"])
-        if count != 1:
-            problems.append(f"{row['id']}: target occurs {count} times, expected exactly once")
+        try:
+            edits = row_edits(row)
+        except ValueError as exc:
+            problems.append(str(exc))
+            continue
+        simulated = {}
+        for idx, edit in enumerate(edits):
+            try:
+                target = resolve_edit_target(repo, edit["file"])
+            except ValueError as exc:
+                problems.append(f"{row['id']}: {exc}")
+                continue
+            if not target.is_file():
+                problems.append(f"{row['id']}: missing file {edit['file']}")
+                continue
+            source = simulated.get(target)
+            if source is None:
+                source = target.read_text(encoding="utf-8").replace("\r\n", "\n")
+            count = source.count(edit["old"])
+            if count != 1:
+                problems.append(
+                    f"{row['id']}: edit[{idx}] target occurs {count} times in {edit['file']}, expected exactly once"
+                )
+                continue
+            simulated[target] = source.replace(edit["old"], edit["new"], 1)
     return problems
 
 
@@ -101,11 +162,14 @@ def run_one(row, repo, candidate, run_root):
     workspace = run_root / row["id"]
     git("worktree", "add", "--detach", "--quiet", str(workspace), candidate, cwd=repo)
     try:
-        target = workspace / row["file"]
-        source = target.read_text(encoding="utf-8").replace("\r\n", "\n")
-        if source.count(row["old"]) != 1:
-            return False, "target ceased to occur exactly once"
-        target.write_text(source.replace(row["old"], row["new"], 1), encoding="utf-8", newline="\n")
+        for edit in row_edits(row):
+            target = resolve_edit_target(workspace, edit["file"])
+            source = target.read_text(encoding="utf-8").replace("\r\n", "\n")
+            if source.count(edit["old"]) != 1:
+                return False, f"target ceased to occur exactly once in {edit['file']}"
+            target.write_text(
+                source.replace(edit["old"], edit["new"], 1), encoding="utf-8", newline="\n"
+            )
         command = [
             "cargo",
             "+1.97.1",

@@ -34,8 +34,8 @@
       "test_target": "integration",
       "test": "permission_http::wrong_principal_wrong_client_and_second_answer_are_refused",
       "red": "conflicting terminal reply stays already terminal",
-      "old": "            Status::Replied => {\n                return if exact_retry(&tx, &command)? {\n                    Ok(CasOutcome::Applied)\n                } else {\n                    Ok(CasOutcome::AlreadyTerminal)\n                };\n            }",
-      "new": "            Status::Replied => return Ok(CasOutcome::Applied),"
+      "old": "            Status::Replied => {\n                return if exact_retry(&tx, &command)? {\n                    Ok((\n                        PermissionReplyEffect {\n                            outcome: CasOutcome::Applied,\n                            committed: None,\n                        },\n                        Vec::new(),\n                    ))\n                } else {\n                    Ok((\n                        PermissionReplyEffect {\n                            outcome: CasOutcome::AlreadyTerminal,\n                            committed: None,\n                        },\n                        Vec::new(),\n                    ))\n                };\n            }",
+      "new": "            Status::Replied => {\n                return Ok((\n                    PermissionReplyEffect {\n                        outcome: CasOutcome::Applied,\n                        committed: None,\n                    },\n                    Vec::new(),\n                ));\n            }"
     },
     {
       "id": "DGP04",
@@ -44,13 +44,13 @@
       "test_target": "integration",
       "test": "permission_http::wrong_principal_wrong_client_and_second_answer_are_refused",
       "red": "the primary and suspended sibling settle, while the losing answer appends nothing",
-      "old": "        if command.reply == PermissionHttpReply::Reject {\n            cascade_reject(&tx, &held, &command, &mut mint_sibling)?;\n        }",
-      "new": "        let _ = &mut mint_sibling;"
+      "old": "        let cascaded = if command.reply == PermissionHttpReply::Reject {\n            cascade_reject(&tx, &held, &command, &mut mint_sibling, pending)?\n        } else {\n            Vec::new()\n        };",
+      "new": "        let _ = (&mut mint_sibling, pending);\n        let cascaded = Vec::new();"
     },
     {
       "id": "DGP05",
       "law": "The durable v2 reply event binds the authenticated principal",
-      "file": "crates/grapt-permission/src/service/http.rs",
+      "file": "crates/grapt-permission/src/service/http/helpers.rs",
       "test_target": "integration",
       "test": "permission_http::ask_list_and_reply_commit_typed_v2_attribution",
       "red": "v2 reply attribution must preserve the authenticated principal",
@@ -60,7 +60,7 @@
     {
       "id": "DGP06",
       "law": "Permission request detail is durable and reconnect list convergence does not depend on process memory",
-      "file": "crates/grapt-permission/src/service/http.rs",
+      "file": "crates/grapt-permission/src/service/http/listing.rs",
       "test_target": "integration",
       "test": "permission_http::durable_permission_list_converges_after_process_state_is_recreated",
       "red": "durable permission truth must survive process-state reconstruction",
@@ -72,27 +72,27 @@
       "law": "Session and Always grants retain their saved resource patterns and are consulted at create time",
       "file": "crates/grapt-permission/src/service/http.rs",
       "test_target": "integration",
-      "test": "permission_http::session_and_always_grants_reuse_only_matching_saved_patterns",
+      "test": "permission_http::replay_and_saved_rules::session_and_always_grants_reuse_only_matching_saved_resources",
       "red": "matching Session scope must reuse authority",
-      "old": "        if configured_allow\n            || self.session_allows(session, action, resources)\n            || saved_rule_allows(store, project, action, resources)?\n        {",
-      "new": "        if configured_allow\n            || (resources.is_empty()\n                && (self.session_allows(session, action, resources)\n                    || saved_rule_allows(store, project, action, resources)?))\n        {"
+      "old": "        let mut stack = layers.to_vec();\n        stack.push(crate::preset::Layer::approvals(action, &approved));",
+      "new": "        let mut stack = layers.to_vec();\n        if resources.is_empty() {\n            stack.push(crate::preset::Layer::approvals(action, &approved));\n        }"
     },
     {
       "id": "DGPR02",
       "law": "Reject cascade keyset-batches every pending and suspended sibling beyond the first page",
-      "file": "crates/grapt-permission/src/service/http.rs",
+      "file": "crates/grapt-permission/src/service/http/helpers.rs",
       "test_target": "integration",
-      "test": "permission_http::reject_cascade_keyset_batches_every_open_sibling_beyond_one_page",
+      "test": "permission_http::replay_and_saved_rules::reject_cascade_keyset_batches_every_open_sibling_beyond_one_page",
       "red": "every pending and suspended sibling must settle",
-      "old": "        if siblings.len() < MAX_HTTP_PERMISSION_ROWS {\n            return Ok(());\n        }",
-      "new": "        return Ok(());"
+      "old": "        if siblings.len() < MAX_HTTP_PERMISSION_ROWS {\n            return Ok(committed);\n        }",
+      "new": "        return Ok(committed);"
     },
     {
       "id": "DGPR03",
       "law": "Permission get performs a direct live-row identity query and cannot inherit list page one",
       "file": "crates/grapt-permission/src/service/http.rs",
       "test_target": "integration",
-      "test": "permission_http::open_list_reports_truncation_and_get_does_not_inherit_its_page_limit",
+      "test": "permission_http::replay_and_saved_rules::open_list_reports_truncation_and_get_does_not_inherit_its_page_limit",
       "red": "get must query its identity directly instead of searching page one",
       "old": "             WHERE p.id = ?1 AND p.session_id = ?2\n               AND h.owner_subject = ?3 AND h.owner_client = ?4",
       "new": "             WHERE p.id = ?1 AND p.session_id = ?2\n               AND p.id IN (SELECT id FROM permission_request ORDER BY rowid DESC LIMIT 128)\n               AND h.owner_subject = ?3 AND h.owner_client = ?4"
@@ -103,7 +103,7 @@
       "file": "crates/grapt-store/src/migrations.rs",
       "package": "grapt-store",
       "lib": true,
-      "test": "migrations::permission_http_migration_tests::interrupted_permission_http_schema_rolls_back_every_partial_table",
+      "test": "persistence::migrations::permission_http_migration_tests::interrupted_permission_http_schema_rolls_back_every_partial_table",
       "red": "the named interruption must fire",
       "old": "        interrupt_between_permission_http_steps()?;",
       "new": "        let _ = interrupt_between_permission_http_steps();"
@@ -142,7 +142,7 @@
     {
       "id": "DGPR08",
       "law": "The global permission list carries its LocationQuery into product selection and never silently falls back for a foreign location",
-      "file": "crates/grapt-api/src/wire/routes.rs",
+      "file": "crates/grapt-api/src/wire/routes_request.rs",
       "package": "grapt-product",
       "features": [
         "loopback-provider-testkit"
@@ -159,15 +159,14 @@
       "file": "crates/grapt-store/src/migrations.rs",
       "package": "grapt-store",
       "lib": true,
-      "test": "migrations::permission_http_migration_tests::production_permission_migration_creates_primary_rule_and_adjunct_tables",
+      "test": "persistence::migrations::permission_http_migration_tests::production_permission_migration_creates_primary_rule_and_adjunct_tables",
       "red": "production migration must create permission_http_request",
-      "old": "        tx.execute_batch(PERMISSION_HTTP_ADJUNCT_SCHEMA)\n            .map_err(|error| error.to_string())",
+      "old": "        tx.execute_batch(PERMISSION_HTTP_ADJUNCT_SCHEMA)\n            .map_err(MigrationStepError::from)",
       "new": "        Ok(())"
     },
     {
       "id": "DGPR10",
       "law": "Session permission list refuses a missing session rather than returning an empty permission page",
-      "file": "crates/grapt-product/src/permission.rs",
       "package": "grapt-product",
       "features": [
         "loopback-provider-testkit"
@@ -175,8 +174,18 @@
       "test_target": "headless",
       "test": "permission_residuals::permission_http_closes_location_session_status_and_agent_policy_residuals",
       "red": "permission list must distinguish a missing session from an empty list",
-      "old": "    if application.get_record(&session).is_err() {\n        return ready(Err(session_not_found(&session)));\n    }\n    ready(list_for(application, &principal, Some(&session)))",
-      "new": "    ready(list_for(application, &principal, Some(&session)))"
+      "edits": [
+        {
+          "file": "crates/grapt-product/src/permission_view.rs",
+          "old": "        if let Some(session) = session.filter(|session| {\n            generation\n                .sessions\n                .binary_search_by(|candidate| candidate.as_str().cmp(session.as_str()))\n                .is_err()\n        }) {\n            return Some(Err(PollError::MissingSession(session.clone())));\n        }",
+          "new": "        let _ = &generation.sessions;"
+        },
+        {
+          "file": "crates/grapt-product/src/permission.rs",
+          "old": "    if let Some(session) = session {\n        session_record(store, session)?;\n    }",
+          "new": "    let _ = session;"
+        }
+      ]
     },
     {
       "id": "DGPR11",
@@ -189,13 +198,12 @@
       "test_target": "headless",
       "test": "permission_residuals::permission_http_closes_location_session_status_and_agent_policy_residuals",
       "red": "permission get must distinguish a missing session from a missing request",
-      "old": "    if application.get_record(&session).is_err() {\n        return ready(Err(session_not_found(&session)));\n    }\n    let id = request_id.into_inner();\n    let owner = permission_owner(&principal);",
-      "new": "    let id = request_id.into_inner();\n    let owner = permission_owner(&principal);"
+      "old": "            let inbox = read.inbox();\n            session_record(inbox.store(), &session)?;\n            let owner = permission_owner(&principal);",
+      "new": "            let inbox = read.inbox();\n            let owner = permission_owner(&principal);"
     },
     {
       "id": "DGPR12",
       "law": "Session permission reply refuses a missing session before minting or reconciling a decision",
-      "file": "crates/grapt-product/src/permission.rs",
       "package": "grapt-product",
       "features": [
         "loopback-provider-testkit"
@@ -203,18 +211,16 @@
       "test_target": "headless",
       "test": "permission_residuals::permission_http_closes_location_session_status_and_agent_policy_residuals",
       "red": "permission reply must distinguish a missing session before decision lookup",
-      "old": "    let record = match application.get_record(&session) {\n        Ok(record) => record,\n        Err(_) => return ready(Err(session_not_found(&session))),\n    };\n    let id = request_id.into_inner();\n    let reply = match request.reply().get() {",
-      "new": "    let record = application.get_record(&session).ok();\n    let id = request_id.into_inner();\n    let reply = match request.reply().get() {",
       "edits": [
         {
           "file": "crates/grapt-product/src/permission.rs",
-          "old": "    let record = match application.get_record(&session) {\n        Ok(record) => record,\n        Err(_) => return ready(Err(session_not_found(&session))),\n    };\n    let id = request_id.into_inner();\n    let reply = match request.reply().get() {",
-          "new": "    let record = application.get_record(&session).ok();\n    let id = request_id.into_inner();\n    let reply = match request.reply().get() {"
+          "old": "    let record = session_record(inbox.store(), session)?;",
+          "new": "    let record = session_record(inbox.store(), session).ok();"
         },
         {
           "file": "crates/grapt-product/src/permission.rs",
-          "old": "                reply,\n                project: Some(&record.project),",
-          "new": "                reply,\n                project: record.as_ref().map(|record| &record.project),"
+          "old": "                        reply,\n                        project: Some(&record.project),",
+          "new": "                        reply,\n                        project: record.as_ref().map(|record| &record.project),"
         }
       ]
     },
@@ -229,13 +235,13 @@
       "test_target": "headless",
       "test": "permission_residuals::permission_http_closes_location_session_status_and_agent_policy_residuals",
       "red": "configured agent policy must be evaluated rather than discarded",
-      "old": "    let configured_allow = configured_agent_allows(&agent, action);",
-      "new": "    let configured_allow = false;"
+      "old": "        configured_agent_allows(&agent, action).then_some(action),",
+      "new": "        None,"
     },
     {
       "id": "DGPR14",
       "law": "The TUI preserves all four Once, Session, Always and Reject reply choices through typed wire encoding and its contract double",
-      "file": "crates/grapt-client/src/wire.rs",
+      "file": "crates/grapt-client/src/wire/permissions.rs",
       "package": "grapt-client",
       "lib": true,
       "test": "double::tests::every_permission_reply_scope_round_trips_without_boolean_collapse",
@@ -249,10 +255,10 @@
       "file": "crates/grapt-permission/src/service.rs",
       "package": "grapt-permission",
       "test_target": "integration",
-      "test": "permission_http::canonical_event_replay_rebuilds_every_http_coordinate_in_a_new_database",
-      "red": "fresh replay must restore saved rule authority",
-      "old": "                    project_always_rule(tx, &request, event.created_ms)?;",
-      "new": "                    let _ = (tx, &request, event.created_ms);"
+      "test": "permission_http::replay_and_saved_rules::canonical_event_replay_rebuilds_every_http_coordinate_in_a_new_database",
+      "red": "left: Some(0)",
+      "old": "                    project_always_rule(tx, &request, event.created_ms, source)?;",
+      "new": "                    if matches!(source, ProjectionSource::Live) { project_always_rule(tx, &request, event.created_ms, source)?; }"
     }
   ]
 }

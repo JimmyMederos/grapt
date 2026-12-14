@@ -218,16 +218,16 @@ fn credential_material_never_enters_refusals_and_settles_before_restart() -> Tes
         PlatformOwner::prepare_with_authorities(&root, &FixedAuthorities, &FixedAuthorities)
             .err()
             .ok_or("oversized credential unexpectedly acquired custody")?;
-    assert!(matches!(
-        &refusal,
-        PlatformRefusal::Credential(CredentialRefusal::TooLarge { bound })
-            if *bound == grapt_platform::MAX_CREDENTIAL_BYTES
-    ));
     let rendered_refusal = format!("{refusal:?} {refusal}");
     assert!(
         !rendered_refusal.contains(&oversized_secret),
         "credential refusal disclosed captured secret material"
     );
+    assert!(matches!(
+        &refusal,
+        PlatformRefusal::Credential(CredentialRefusal::TooLarge { bound })
+            if *bound == grapt_platform::MAX_CREDENTIAL_BYTES
+    ));
     std::fs::remove_dir_all(root)?;
     Ok(())
 }

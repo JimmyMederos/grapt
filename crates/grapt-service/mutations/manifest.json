@@ -118,32 +118,12 @@
     {
       "id": "QD12",
       "law": "The real manifest is gated: an upward workspace edge added to this crate is refused",
-      "package": "grapt-service",
+      "package": "grapt-types",
       "file": "crates/grapt-service/Cargo.toml",
-      "test": "grapt_service_depends_only_on_allowed_lower_crates",
-      "test_target": "dependency_direction",
+      "test": "workspace_dependencies_match_the_reviewed_graph",
+      "test_target": "crate_graph",
       "old": "[dev-dependencies]\n# Integration tests do not inherit normal dependencies.\ngrapt-types = { path = \"../grapt-types\" }",
       "new": "[dev-dependencies]\n# Integration tests do not inherit normal dependencies.\ngrapt-types = { path = \"../grapt-types\" }\ngrapt-runtime = { path = \"../grapt-runtime\" }"
-    },
-    {
-      "id": "QD13",
-      "law": "An entry whose identity cannot be established is REFUSED, never assumed to be its own key",
-      "package": "grapt-service",
-      "file": "crates/grapt-service/tests/dependency_direction.rs",
-      "test": "an_unresolvable_workspace_inheritance_is_refused_not_assumed",
-      "test_target": "dependency_direction",
-      "old": "            let Some(inherited) = workspace.get(key) else {\n                return Err(format!(\n                    \"inherits `{key}`, which [workspace.dependencies] does not define\"\n                ));\n            };",
-      "new": "            let Some(inherited) = workspace.get(key) else {\n                return Ok(key.to_owned());\n            };"
-    },
-    {
-      "id": "QD14",
-      "law": "The allowlist admits exactly one workspace crate; widening it silently is what the gate exists to stop",
-      "package": "grapt-service",
-      "file": "crates/grapt-service/tests/dependency_direction.rs",
-      "test": "the_gate_catches_every_back_edge_form",
-      "test_target": "dependency_direction",
-      "old": "const ALLOWED: &[&str] = &[\"grapt-types\"];",
-      "new": "const ALLOWED: &[&str] = &[\"grapt-types\", \"grapt-runtime\"];"
     },
     {
       "id": "QD15",
@@ -174,6 +154,24 @@
       "test_target": "integration",
       "old": "        \"object\" => instance.is_object(),",
       "new": "        \"object\" => true,"
+    }
+  ],
+  "tombstones": [
+    {
+      "id": "QD13",
+      "retired_law": "An entry whose identity cannot be established is REFUSED, never assumed to be its own key",
+      "retired_file": "crates/grapt-service/tests/dependency_direction.rs, deleted",
+      "retired_test": "an_unresolvable_workspace_inheritance_is_refused_not_assumed",
+      "reason": "The per-crate dependency gate this row mutated was replaced before the initial public release (d8fd20fe) by the workspace crate-graph law (crates/grapt-types/tests/crate_graph.rs), which reads Cargo's own resolution, so the per-crate TOML allowlist and workspace-inheritance scanner no longer exist.",
+      "superseded_by": "crates/grapt-types/tests/crate_graph.rs (workspace_dependencies_match_the_reviewed_graph)"
+    },
+    {
+      "id": "QD14",
+      "retired_law": "The allowlist admits exactly one workspace crate; widening it silently is what the gate exists to stop",
+      "retired_file": "crates/grapt-service/tests/dependency_direction.rs, deleted",
+      "retired_test": "the_gate_catches_every_back_edge_form",
+      "reason": "The per-crate dependency gate this row mutated was replaced before the initial public release (d8fd20fe) by the workspace crate-graph law (crates/grapt-types/tests/crate_graph.rs), which reads Cargo's own resolution, so the per-crate TOML allowlist and workspace-inheritance scanner no longer exist.",
+      "superseded_by": "crates/grapt-types/tests/crate_graph.rs (workspace_dependencies_match_the_reviewed_graph)"
     }
   ]
 }
