@@ -632,8 +632,7 @@ fn launcher_mcp_config_under_another_repository_stays_blocked_until_relocated() 
             std::fs::write(path, content).map_err(|error| error.to_string())?;
         }
         for (path, blocked) in [(&inside, true), (&outside, false)] {
-            let mut environment = CatalogEnvironment::isolated(&root);
-            environment.explicit = Some(path.clone());
+            let environment = CatalogEnvironment::isolated_launch(&root, Some(path.clone()));
             let sources =
                 CatalogSources::read(&project, environment).map_err(|error| error.to_string())?;
             let snapshot = McpSnapshot::read(

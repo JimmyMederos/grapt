@@ -112,12 +112,19 @@ impl CatalogEnvironment {
 
     #[cfg(any(test, feature = "testkit"))]
     pub fn isolated(root: &Path) -> Self {
+        Self::isolated_launch(root, None)
+    }
+
+    /// An environment confined to `root`, launched with `explicit` as its
+    /// launch document when one is given.
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn isolated_launch(root: &Path, explicit: Option<PathBuf>) -> Self {
         Self {
             home: root.join("home"),
             config: root.join("config"),
             repositories: root.join("repos"),
             service_root: root.join("service"),
-            explicit: None,
+            explicit,
             inline: None,
             isolation_ceiling: Some(root.to_path_buf()),
         }
