@@ -185,12 +185,10 @@ impl CliCommand {
                 [shell] => shell.parse().map(Self::Completions),
                 _ => Err(CommandError::CompletionsUsage),
             },
-            "session" if rest.first().is_some_and(|value| value == "rename") => {
-                session::rename(&rest[1..])
-            }
-            "session" => {
-                provision::ProvisionCommand::parse(&rest).map(CliCommand::SessionProvision)
-            }
+            "session" => match rest.first().map(String::as_str) {
+                Some("rename") => session::rename(&rest[1..]),
+                _ => provision::ProvisionCommand::parse(&rest).map(CliCommand::SessionProvision),
+            },
             "status" => parse_status(&rest),
             "launch" => parse_launch(&rest),
             "attach" => parse_attach(&rest),
