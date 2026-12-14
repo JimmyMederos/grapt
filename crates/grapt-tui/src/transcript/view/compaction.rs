@@ -104,7 +104,7 @@ impl Transcript {
         if self.tool_focus == Some(disclosure::Focus::Compaction(index)) {
             style = style.add_modifier(Modifier::UNDERLINED);
         }
-        let mut rows = vec![Line::styled(tool_groups::fit(&heading, width), style)];
+        let mut rows = vec![Line::styled(prose::fit(&heading, width), style)];
         if cell.expanded && info.phase != CompactionPhase::Running {
             let detail = if info.phase == CompactionPhase::Failed {
                 cell.slice.text.as_str()

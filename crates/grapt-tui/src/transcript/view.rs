@@ -653,7 +653,7 @@ impl Transcript {
             return height;
         }
         let cell = &self.cells[index];
-        if mail::envelope(&cell.slice).is_some() {
+        if disclosure::envelope(&cell.slice).is_some() {
             if let Some((cached_width, height)) = cell.height {
                 if cached_width == width {
                     return height;
@@ -814,7 +814,7 @@ impl Transcript {
             };
             frame.render_widget(
                 Line::styled(
-                    tool_groups::fit(
+                    prose::fit(
                         &format!(
                             "◇ Compacting… · observed {}s",
                             self.clock.saturating_sub(observed).as_secs()
