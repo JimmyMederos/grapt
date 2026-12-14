@@ -15,6 +15,22 @@ use crate::toolchain::value::{Sha256, SourceUrl, TargetTriple, ToolName, ToolVer
 /// The identity record bound: 4 KiB.
 pub const IDENTITY_MAX_BYTES: usize = 4096;
 
+/// Why a record is no vouch. Every case means the same to activation:
+/// re-acquire.
+#[derive(Debug, thiserror::Error)]
+pub enum IdentityDecodeError {
+    #[error("identity record exceeds the 4 KiB bound")]
+    Oversized,
+    #[error("identity record is not a strict record: {0}")]
+    Malformed(serde_json::Error),
+    /// The named field is outside its typed bound.
+    #[error("identity {0} is out of bound")]
+    OutOfBound(&'static str),
+    /// The named digest is not 64 lowercase hex.
+    #[error("identity {0} digest is not 64 lowercase hex")]
+    Digest(&'static str),
+}
+
 /// The installed identity: nine fields, strictly decoded, and typed.
 ///
 /// Keeping the typed values — rather than decoding to strings and dropping
@@ -54,24 +70,19 @@ impl InstalledIdentity {
     /// Strict decode: the bound, then the shape, then every field through
     /// its typed value. Any failure means "no vouch", not a refusal — the
     /// caller re-acquires.
-    pub fn decode(bytes: &[u8]) -> Result<Self, String> {
+    pub fn decode(bytes: &[u8]) -> Result<Self, IdentityDecodeError> {
+        use IdentityDecodeError::{Digest, OutOfBound};
         if bytes.len() > IDENTITY_MAX_BYTES {
-            return Err("identity record exceeds the 4 KiB bound".to_owned());
+            return Err(IdentityDecodeError::Oversized);
         }
-        let wire: IdentityWire = serde_json::from_slice(bytes)
-            .map_err(|error| format!("identity record is not a strict record: {error}"))?;
-        let tool =
-            ToolName::new(&wire.tool).ok_or_else(|| "identity tool is out of bound".to_owned())?;
-        let version = ToolVersion::new(&wire.version)
-            .ok_or_else(|| "identity version is out of bound".to_owned())?;
-        let target = TargetTriple::new(&wire.target)
-            .ok_or_else(|| "identity target is out of bound".to_owned())?;
-        let source = SourceUrl::new(&wire.source)
-            .ok_or_else(|| "identity source is out of bound".to_owned())?;
-        let archive_sha256 = Sha256::from_hex(&wire.archive_sha256)
-            .ok_or_else(|| "identity archive digest is not 64 lowercase hex".to_owned())?;
-        let binary_sha256 = Sha256::from_hex(&wire.binary_sha256)
-            .ok_or_else(|| "identity binary digest is not 64 lowercase hex".to_owned())?;
+        let wire: IdentityWire =
+            serde_json::from_slice(bytes).map_err(IdentityDecodeError::Malformed)?;
+        let tool = ToolName::new(&wire.tool).ok_or(OutOfBound("tool"))?;
+        let version = ToolVersion::new(&wire.version).ok_or(OutOfBound("version"))?;
+        let target = TargetTriple::new(&wire.target).ok_or(OutOfBound("target"))?;
+        let source = SourceUrl::new(&wire.source).ok_or(OutOfBound("source"))?;
+        let archive_sha256 = Sha256::from_hex(&wire.archive_sha256).ok_or(Digest("archive"))?;
+        let binary_sha256 = Sha256::from_hex(&wire.binary_sha256).ok_or(Digest("binary"))?;
         Ok(Self {
             tool,
             version,

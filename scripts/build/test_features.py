@@ -16,7 +16,7 @@ FEATURES = {
     "grapt-service": ("frozen-fixture",),
     "grapt-session": ("frozen-fixture", "subagent"),
     "grapt-store": ("forms",),
-    "grapt-tools": ("codemode", "web"),
+    "grapt-tools": ("codemode", "toolchain", "web"),
 }
 
 

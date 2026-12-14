@@ -324,6 +324,7 @@ class ExecutionTests(unittest.TestCase):
             'grapt-session/subagent',
             'grapt-store/forms',
             'grapt-tools/codemode',
+            'grapt-tools/toolchain',
             'grapt-tools/web',
         })
         self.assertLess(command.index('--features'), command.index('--'))

@@ -15,6 +15,7 @@ const LOCAL: &[&str] = &[
     "tokio",
 ];
 const LSP: &[&str] = &["url"];
+const TOOLCHAIN: &[&str] = &["grapt-types", "sha2"];
 const WEB: &[&str] = &[
     "htmd",
     "markup5ever_rcdom",
@@ -65,6 +66,7 @@ fn admit(edge: &Value, types: &Path) -> bool {
             CODEMODE.contains(&name)
                 || LOCAL.contains(&name)
                 || LSP.contains(&name)
+                || TOOLCHAIN.contains(&name)
                 || WEB.contains(&name)
         }
     }
@@ -114,8 +116,8 @@ fn exact_production_edges_and_locked_runtime_family() -> Result<(), Box<dyn std:
             .map(|name| format!("dep:{name}"))
             .collect::<Vec<_>>()
     };
-    let expected =
-        json!({"codemode":deps(CODEMODE), "local":deps(LOCAL), "lsp":deps(LSP), "web":deps(WEB)});
+    let expected = json!({"codemode":deps(CODEMODE), "local":deps(LOCAL), "lsp":deps(LSP),
+            "toolchain":deps(TOOLCHAIN), "web":deps(WEB)});
     assert_eq!(tools["features"], expected);
     let lock = fs::read_to_string(member.join("../../Cargo.lock"))?.parse::<toml::Table>()?;
     let locked = lock.get("package").and_then(toml::Value::as_array);
