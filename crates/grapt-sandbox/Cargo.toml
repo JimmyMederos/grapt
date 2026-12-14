@@ -26,5 +26,8 @@ mxc-sdk = { version = "=1.0.1", default-features = false }
 winreg = { workspace = true }
 winapi-util = { workspace = true }
 
+[target.'cfg(windows)'.dev-dependencies]
+tempfile = { workspace = true }
+
 [lints]
 workspace = true

@@ -1934,6 +1934,7 @@ dependencies = [
  "seccompiler",
  "serde_json",
  "signal-hook",
+ "tempfile",
  "tokio",
  "winapi-util",
  "winreg 0.56.0",
