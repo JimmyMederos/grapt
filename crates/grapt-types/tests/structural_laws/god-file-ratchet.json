@@ -8,7 +8,7 @@
       "production lines": 759
     },
     "crates/grapt-api/src/wire/events.rs": {
-      "production lines": 760
+      "production lines": 737
     },
     "crates/grapt-api/src/wire/routes_dispatch.rs": {
       "production lines": 1138

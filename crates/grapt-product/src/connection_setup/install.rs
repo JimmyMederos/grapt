@@ -460,7 +460,7 @@ impl ConnectionSetup {
         }
         match prepared {
             Prepared::Pending => (),
-            Prepared::Update(application, generation) => application.providers.publish(generation),
+            Prepared::Update(application, generation) => publish(&application, generation),
             Prepared::First(application, driver) => {
                 self.ports
                     .install(application.clone(), application.clone())?;
@@ -514,6 +514,31 @@ fn offers_variant(
             .map_err(SelectionRefusal::Inventory)?
             .contains(variant),
     )
+}
+
+/// Publish `generation` and tell every connected client its models may have
+/// changed, so an open picker re-reads them instead of keeping the old list.
+pub(super) fn publish(
+    application: &ServerApplication,
+    generation: crate::providers::generation::Generation,
+) {
+    use grapt_api::wire::{DogfoodEvent, FiniteF64, LiveEvent, ProvidersChangedData, WireId};
+    use grapt_types::IdAuthority;
+    application.providers.publish(generation);
+    let id =
+        WireId::<grapt_types::EventId>::parse(format!("evt_{}", application.ids.mint().as_str()));
+    let created = FiniteF64::try_new(application.clock.now().as_millis() as f64);
+    let (Some(id), Ok(created)) = (id, created) else {
+        crate::diagnostics::report(
+            "provider refresh hint unavailable: invalid event identity".into(),
+        );
+        return;
+    };
+    let event =
+        DogfoodEvent::ProvidersChanged(LiveEvent::new(id, created, ProvidersChangedData {}));
+    if let Err(error) = application.hub.publish(&event) {
+        crate::diagnostics::report(format!("provider refresh hint unavailable: {error}"));
+    }
 }
 
 #[cfg(test)]

@@ -295,10 +295,28 @@ async fn a_selection_waits_for_the_refresh_and_admits_its_model_without_restarti
             crate::application::selection::resolve_model_settled(&application, &selected).await
         })
     };
+    let advisories = application.hub.subscribe_host()?;
     let refused = owner
         .refresh_chatgpt_discovery(&chatgpt::loopback_client(&base)?)
         .await;
     assert_eq!(refused, Vec::<String>::new());
+    // Connected clients hear that the published providers changed.
+    advisories.cancel();
+    let mut kinds = Vec::new();
+    for _ in 0..64 {
+        let Some(frame) = advisories.next_frame()? else {
+            break;
+        };
+        kinds.extend(std::str::from_utf8(&frame)?.lines().filter_map(|line| {
+            let event: serde_json::Value =
+                serde_json::from_str(line.strip_prefix("data:")?.trim()).ok()?;
+            event["type"].as_str().map(str::to_owned)
+        }));
+    }
+    assert!(
+        kinds.iter().any(|kind| kind == "providers.changed"),
+        "{kinds:?}"
+    );
     drop(announced);
     waiting.await??;
     crate::application::selection::resolve_model(&application, &selected)?;

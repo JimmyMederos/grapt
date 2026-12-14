@@ -127,6 +127,14 @@ mod tests {
             catalog["openai"]["models"]["gpt-6.2-astra"]["id"],
             "gpt-6.2-astra"
         );
+        let astra = &catalog["openai"]["models"]["gpt-6.3-astra"];
+        assert_eq!(astra["canonical_model_id"], "openai/gpt-6.3-astra");
+        assert_eq!(astra["limit"]["output"], 128_000);
+        assert_eq!(
+            astra["reasoning_options"][0]["values"],
+            json!(["low", "medium", "high", "xhigh", "max"])
+        );
+        assert!(astra.get("cost").is_none(), "no unverified price");
         assert_eq!(
             catalog["google"]["models"]["gemini-4-neon"]["limit"]["context"],
             1_048_576

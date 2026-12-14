@@ -28,7 +28,7 @@ pub(super) struct Fixture {
     pub source: Arc<Mutex<ContractDouble>>,
     pub session: grapt_client::wire::SessionWireId,
     feed: Box<dyn Fn(FramePoll) -> std::result::Result<(), String> + Send>,
-    _profile: Profile,
+    pub profile: Profile,
     stop: Arc<AtomicBool>,
     server: Option<std::thread::JoinHandle<std::result::Result<(), String>>>,
 }
@@ -364,7 +364,7 @@ impl Fixture {
             source,
             session,
             feed: Box::new(feed),
-            _profile: profile,
+            profile,
             stop,
             server: Some(server),
         };

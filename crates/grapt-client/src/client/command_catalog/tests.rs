@@ -333,3 +333,52 @@ fn a_resource_hint_refreshes_only_metadata_and_session_selection_hides_old_inter
     assert!(client.mcp_resource_lines().is_empty());
     Ok(())
 }
+
+#[test]
+fn only_a_global_providers_advisory_asks_for_a_catalog_revalidation(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut client = Client::new(
+        Peer {
+            inner: ContractDouble::new(),
+            request: None,
+            blocked: true,
+            wrong: false,
+            starts: 0,
+            frame: None,
+            startup: None,
+            human_wait: false,
+            resource_updated: None,
+            inspections: 0,
+        },
+        Bounds::PRODUCTION,
+    );
+    client.refresh_projects()?;
+    let project = client.projects().first().cloned().ok_or("project")?;
+    client.select_project(&project)?;
+    client.pump()?;
+    let frame = |extra: serde_json::Value| {
+        let mut frame = serde_json::json!({"type":"providers.changed","id":"evt_providers","created":1,"data":{}});
+        frame
+            .as_object_mut()
+            .into_iter()
+            .for_each(|f| f.extend(extra.as_object().cloned().unwrap_or_default()));
+        frame.to_string()
+    };
+    for (extra, expected) in [
+        (serde_json::json!({"data":{"scope":"x"}}), false),
+        (
+            serde_json::json!({"data":{"sessionID":"ses_000000000001"}}),
+            false,
+        ),
+        (serde_json::json!({}), true),
+    ] {
+        client.peer_mut().frame = Some(frame(extra.clone()));
+        client.pump()?;
+        assert_eq!(client.take_providers_changed(), expected, "{extra}");
+        assert!(
+            !client.take_providers_changed(),
+            "each advisory is taken once"
+        );
+    }
+    Ok(())
+}

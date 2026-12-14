@@ -856,3 +856,19 @@ fn located_session(fixture: &Fixture) -> Result<SessionWireId> {
     *source = std::mem::replace(client.peer_mut(), ContractDouble::new());
     created
 }
+
+/// A service that publishes new providers makes an open TUI re-read its
+/// catalog and rewrite the cached copy, without a restart or a command.
+#[test]
+fn a_providers_advisory_rereads_the_catalog_and_rewrites_its_cache() -> Result {
+    let fixture = Fixture::ready()?;
+    let cache = fixture.profile.0.join("tui-catalog.json");
+    until(|| cache.exists())?;
+    std::fs::remove_file(&cache)?;
+    let advisory = serde_json::json!({
+        "type":"providers.changed","id":"evt_providers_changed","created":1,"data":{}
+    });
+    fixture.frame(FramePoll::Frame(advisory.to_string()))?;
+    until(|| cache.exists())?;
+    Ok(())
+}

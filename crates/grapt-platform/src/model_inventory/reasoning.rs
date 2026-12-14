@@ -62,18 +62,33 @@ fn discovered_levels(levels: &Value) -> Result<Vec<&str>, InventoryError> {
             bound: "their bound",
         });
     }
-    levels
-        .iter()
-        .map(|level| {
-            level
-                .get("effort")
-                .and_then(Value::as_str)
-                .ok_or(InventoryError::HasNo {
-                    what: "reasoning level",
-                    missing: "effort",
-                })
-        })
-        .collect()
+    let mut seen = Vec::new();
+    let mut names = Vec::new();
+    for level in levels {
+        let name = level
+            .get("effort")
+            .and_then(Value::as_str)
+            .ok_or(InventoryError::HasNo {
+                what: "reasoning level",
+                missing: "effort",
+            })?;
+        if seen.contains(&name) {
+            return Err(InventoryError::Repeated("model reasoning level"));
+        }
+        seen.push(name);
+        ModelVariantId::new(name).ok_or(InventoryError::Invalid("reasoning effort identity"))?;
+        if on_the_wire(name) {
+            names.push(name);
+        }
+    }
+    Ok(names)
+}
+
+/// Whether a discovered level is a request effort. Discovery also lists
+/// modes a client handles itself (`ultra`, `persistent`); a request carrying
+/// one is refused, so they are never offered as picker choices.
+pub(super) fn on_the_wire(effort: &str) -> bool {
+    grapt_provider::ReasoningEffort::parse(effort).is_some()
 }
 
 /// Claude's discovered effort capability, when the listing states one.

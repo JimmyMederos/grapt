@@ -136,10 +136,10 @@ pub use events::{
     ContinuityAttentionInfo, ContinuityDegradedReason, DogfoodEvent, DurableEvent, DurableEventRef,
     ExecutionFailedData, ExecutionInterruptedData, ExecutionSucceededData, InterruptReason,
     LiveEvent, MailAttentionData, MailAttentionInfo, MailPendingCount, McpCatalogChangedData,
-    ServerConnectedData, ServerConnectedEvent, ServerStoppingData, SessionStatusAction,
-    SessionStatusData, SessionStatusInfo, SessionStatusPhase, SessionTitleChangedData,
-    SkillsChangedData, SliceDeltaData, SliceEndedData, SliceStartedData, StepStartedData,
-    UsageUpdatedData, WebSearchUpdatedData,
+    ProvidersChangedData, ServerConnectedData, ServerConnectedEvent, ServerStoppingData,
+    SessionStatusAction, SessionStatusData, SessionStatusInfo, SessionStatusPhase,
+    SessionTitleChangedData, SkillsChangedData, SliceDeltaData, SliceEndedData, SliceStartedData,
+    StepStartedData, UsageUpdatedData, WebSearchUpdatedData,
 };
 pub use form::*;
 pub use limits::{WireLimitValues, WireLimits, WireLimitsError, WIRE_PRODUCTION_LIMITS};

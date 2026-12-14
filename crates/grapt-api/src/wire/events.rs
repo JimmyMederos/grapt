@@ -30,8 +30,14 @@ pub struct McpCatalogChangedData {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SkillsChangedData {}
 
+/// The profile published a new provider generation, so the models a client
+/// offers may have changed. Global: it names no Session or location.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ProvidersChangedData {}
+
 mod continuity_attention;
 mod mail_attention;
+mod positioned;
 pub use continuity_attention::{
     ContinuityAttentionData, ContinuityAttentionInfo, ContinuityDegradedReason,
 };
@@ -718,6 +724,7 @@ dogfood_event_closure! {
     McpCatalogChanged(LiveEvent<McpCatalogChangedData>) => "mcp.catalog.changed",
     McpResourceChanged(LiveEvent<McpCatalogChangedData>) => "mcp.resource.changed",
     SkillsChanged(LiveEvent<SkillsChangedData>) => "skills.changed",
+    ProvidersChanged(LiveEvent<ProvidersChangedData>) => "providers.changed",
     MailAttention(LiveEvent<MailAttentionData>) => "session.mail.attention",
     ContinuityAttention(LiveEvent<ContinuityAttentionData>) => "session.continuity.attention",
     WebSearchUpdated(LiveEvent<WebSearchUpdatedData>) => "websearch.updated",
@@ -744,43 +751,6 @@ impl DogfoodEvent {
             _ => None,
         }
     }
-
-    /// A live delta as a positions subscriber receives it; `None` for every
-    /// other kind, which a positions subscriber receives unchanged.
-    pub(super) fn positioned_delta(&self, from: u64) -> Option<PositionedDelta<'_>> {
-        match self {
-            Self::TextDelta(event) | Self::ReasoningDelta(event) => Some(PositionedDelta {
-                kind: self.kind(),
-                id: &event.id,
-                created: &event.created,
-                data: SliceDeltaPositionedData {
-                    delta: &event.data,
-                    from: from.into(),
-                },
-            }),
-            _ => None,
-        }
-    }
-}
-
-/// A delta's fields plus `from`: the block's UTF-8 byte offset before it.
-/// Sent only to subscribers that opted into positions; `SliceDeltaData` and
-/// every legacy frame are unchanged.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct SliceDeltaPositionedData<'a> {
-    #[serde(flatten)]
-    delta: &'a SliceDeltaData,
-    from: NonNegativeU64,
-}
-
-/// The live envelope, field for field, around a positioned delta.
-#[derive(Debug, Serialize)]
-pub(super) struct PositionedDelta<'a> {
-    #[serde(rename = "type")]
-    kind: &'static str,
-    id: &'a WireId<grapt_types::EventId>,
-    created: &'a FiniteF64,
-    data: SliceDeltaPositionedData<'a>,
 }
 
 macro_rules! serialize_live {
@@ -849,6 +819,7 @@ impl Serialize for DogfoodEvent {
                 serialize_live!(serializer, event, self.kind())
             }
             Self::SkillsChanged(event) => serialize_live!(serializer, event, self.kind()),
+            Self::ProvidersChanged(event) => serialize_live!(serializer, event, self.kind()),
             Self::MailAttention(event) => serialize_live!(serializer, event, self.kind()),
             Self::ContinuityAttention(event) => serialize_live!(serializer, event, self.kind()),
             Self::WebSearchUpdated(event) => serialize_live!(serializer, event, self.kind()),

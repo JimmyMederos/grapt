@@ -503,6 +503,14 @@ impl Driver<'_> {
                 .frames_decoded
                 .saturating_sub(decoded_before),
         );
+        if self.client.take_providers_changed() {
+            // Newly published providers: revalidate the catalog the next
+            // model picker reads, without opening or closing any picker.
+            let refreshed = self.refresh_models();
+            if refreshed.is_err() {
+                self.record_command_result(refreshed);
+            }
+        }
         match pumped {
             Ok(true) => {
                 self.publish = true;

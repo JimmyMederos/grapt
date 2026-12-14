@@ -25,6 +25,9 @@ pub(super) struct State {
         Option<crate::wire::AgentWireId>,
         Option<crate::wire::ModelRow>,
     )>,
+    /// The service published a new provider generation since the surface
+    /// last asked; its models may differ from the ones shown.
+    providers_changed: bool,
 }
 
 impl State {
@@ -156,6 +159,25 @@ impl<C: Connection> Client<C> {
     /// never account credentials or permission decisions.
     pub fn set_catalog_profile(&mut self, root: &Path) {
         self.catalog_refresh.root = Some(root.to_path_buf());
+    }
+
+    /// Whether the service published new providers since the last call; the
+    /// surface then revalidates its catalog with [`Self::refresh_connection_catalog`].
+    pub fn take_providers_changed(&mut self) -> bool {
+        std::mem::take(&mut self.catalog_refresh.providers_changed)
+    }
+
+    /// A `providers.changed` advisory: global, live, and without data.
+    pub(super) fn providers_changed(&mut self, envelope: &EventEnvelope) -> bool {
+        let advisory = envelope.created.is_some()
+            && envelope.durable.is_none()
+            && envelope.session_id.is_none()
+            && envelope
+                .data
+                .as_object()
+                .is_some_and(serde_json::Map::is_empty);
+        self.catalog_refresh.providers_changed |= advisory;
+        advisory
     }
 
     pub fn catalog_status(&self) -> Option<&str> {
