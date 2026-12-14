@@ -343,12 +343,6 @@ impl From<&'static str> for WindowError {
     }
 }
 
-impl From<history_tool::ToolHistoryError> for WindowError {
-    fn from(error: history_tool::ToolHistoryError) -> Self {
-        Self::Tool(Box::new(error))
-    }
-}
-
 impl WindowError {
     fn is_capacity(&self) -> bool {
         use grapt_session::inbox::operation_mail::PresentedRowsError;

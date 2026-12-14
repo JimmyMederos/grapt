@@ -23,8 +23,6 @@ mod summary_call;
 use descriptor_commit::DescriptorCommit;
 pub(crate) use summary_call::REFUSED_SUMMARY;
 
-/// The most compaction items one provider compaction may commit.
-pub(super) const MAX_COMPACTION_ITEMS: usize = 4;
 /// The provider-compaction fallback when hosted search was on offer and the
 /// response was anything but exactly one compaction item.
 pub(super) const NOT_SINGLE_ITEM: &str = "compaction-response-not-single-item";

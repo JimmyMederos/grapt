@@ -66,7 +66,7 @@ fn reported_terminal_usage() -> Result<TokenUsage, String> {
 /// Commits one more compaction state than the owner may retain.
 async fn commit_too_many_compaction_states(owner: &mut SummaryOwner) -> Result<(), String> {
     use grapt_provider::{AdapterState, BlockOrdinal};
-    for _ in 0..=super::compaction::MAX_COMPACTION_ITEMS {
+    for _ in 0..=super::retained::MAX_COMPACTION_ITEMS {
         owner
             .commit(DurableFact::Fragment {
                 fragment: Box::new(AttemptFragment::ReasoningClosed {
@@ -120,7 +120,7 @@ async fn rejected_summary_retains_bounded_content_and_reported_terminal_usage() 
     assert_eq!(owner.rejection, Some(Rejection::TooManyItems));
     assert_eq!(
         owner.compaction_states.len(),
-        super::compaction::MAX_COMPACTION_ITEMS
+        super::retained::MAX_COMPACTION_ITEMS
     );
     owner
         .commit(DurableFact::Fragment {

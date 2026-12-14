@@ -28,6 +28,7 @@ use context_error::{Bound, ContextError};
 mod effort;
 mod history_tool;
 mod mail;
+mod nested_terminal;
 pub(crate) mod output_recovery;
 mod queries;
 pub(super) use crate::application::orphaned_effects::{

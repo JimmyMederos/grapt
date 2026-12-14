@@ -9,6 +9,8 @@ pub(super) const MAX_SUMMARY_BYTES: u64 = 64 * 1024;
 /// The most a provider compaction artifact may hold: its items' retained
 /// states (each within the adapter state bound) and their framing.
 pub(super) const MAX_PROVIDER_SUMMARY_BYTES: u64 = 320 * 1024;
+/// The most compaction items one provider compaction may commit.
+pub(super) const MAX_COMPACTION_ITEMS: usize = 4;
 
 /// What a committed compaction left in place of the history it covered.
 pub(super) enum RetainedSummary {
@@ -410,7 +412,7 @@ fn provider_items(
     .ok()?;
     let value: serde_json::Value = serde_json::from_str(text.as_str()).ok()?;
     let states = value.get("items")?.as_array()?;
-    if states.is_empty() || states.len() > super::compaction::MAX_COMPACTION_ITEMS {
+    if states.is_empty() || states.len() > MAX_COMPACTION_ITEMS {
         return None;
     }
     states

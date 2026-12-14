@@ -184,7 +184,7 @@ impl SummaryOwner {
                     .and_then(|bytes| std::str::from_utf8(bytes).ok())
                     .filter(|text| text.contains("\"openai-compaction-v1\""))
                 {
-                    if self.compaction_states.len() >= super::compaction::MAX_COMPACTION_ITEMS {
+                    if self.compaction_states.len() >= retained::MAX_COMPACTION_ITEMS {
                         self.reject(Rejection::TooManyItems);
                         return Ok(());
                     }
