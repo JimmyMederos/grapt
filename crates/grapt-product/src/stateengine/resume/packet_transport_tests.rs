@@ -1,9 +1,9 @@
 //! Packet handshakes exercise the actual registry and continuity publication gate.
+use super::wire_peer::{self, Reply, Respond, Script, WirePeer};
 use super::*;
 use grapt_types::{IdToken, InstructionKey};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 #[derive(Debug, Default)]
 struct Ids(AtomicUsize);
@@ -78,42 +78,30 @@ impl Peer {
     }
 }
 
-async fn server(stream: tokio::io::DuplexStream, peer: Peer) -> Result<(), String> {
-    let (read, mut write) = tokio::io::split(stream);
-    let mut read = BufReader::new(read);
-    for _ in 0..8 {
-        let mut line = String::new();
-        let count = tokio::io::AsyncReadExt::take(&mut read, 8192)
-            .read_line(&mut line)
-            .await
-            .map_err(|error| error.to_string())?;
-        if count == 0 {
-            return Ok(());
-        }
-        let request: Value = serde_json::from_str(&line).map_err(|error| error.to_string())?;
-        let result = match request["method"].as_str() {
-            Some("initialize") => json!({"protocolVersion":grapt_mcp::PROTOCOL_VERSION,
-                "capabilities":{"tools":{}},"serverInfo":{"name":"stateengine","version":"packet-fixture"}}),
-            Some("notifications/initialized") => continue,
-            Some("tools/list") => {
-                let mut schema = json!({"type":"object","properties":{"since":{"type":"string"},"byte_budget":{"type":"integer"}}});
-                if !peer.mode.starts_with("identity-") {
-                    schema["properties"]["packet_id"] = json!({"type":"string"});
-                }
-                json!({"tools":[{"name":"stateengine_resume","inputSchema":schema}]})
+impl Script for Peer {
+    fn respond<'a>(&'a mut self, request: &'a Value) -> Respond<'a> {
+        Box::pin(async move {
+            if request.get("id").is_none() {
+                return Ok(Reply::Silent);
             }
-            Some("tools/call") => peer.reply(&request)?,
-            _ => return Err("unexpected fixture method".into()),
-        };
-        write
-            .write_all(
-                (json!({"jsonrpc":"2.0","id":request["id"],"result":result}).to_string() + "\n")
-                    .as_bytes(),
-            )
-            .await
-            .map_err(|error| error.to_string())?;
+            let result = match request["method"].as_str() {
+                Some("initialize") => json!({"protocolVersion":grapt_mcp::PROTOCOL_VERSION,
+                    "capabilities":{"tools":{}},"serverInfo":{"name":"stateengine","version":"packet-fixture"}}),
+                Some("tools/list") => {
+                    let mut schema = json!({"type":"object","properties":{"since":{"type":"string"},"byte_budget":{"type":"integer"}}});
+                    if !self.mode.starts_with("identity-") {
+                        schema["properties"]["packet_id"] = json!({"type":"string"});
+                    }
+                    json!({"tools":[{"name":"stateengine_resume","inputSchema":schema}]})
+                }
+                Some("tools/call") => self.reply(request)?,
+                _ => return Err("unexpected fixture method".into()),
+            };
+            Ok(Reply::Frame(
+                json!({"jsonrpc":"2.0","id":request["id"],"result":result}),
+            ))
+        })
     }
-    Err("fixture call bound reached".into())
 }
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -143,7 +131,7 @@ struct Wired {
     calls: Arc<AtomicUsize>,
     fixture: packet::tests::Fixture,
     registry: Arc<crate::mcp::McpRegistry>,
-    peer: tokio::task::JoinHandle<Result<(), String>>,
+    peer: WirePeer,
     _gateway: crate::application::test_gateway::TestGateway,
 }
 
@@ -185,36 +173,22 @@ async fn wire(mode: &'static str) -> TestResult<Wired> {
         grapt_store::SystemClock,
     ))?);
     let calls = Arc::new(AtomicUsize::new(0));
-    let (client, stream) = tokio::io::duplex(8192);
-    let peer = tokio::spawn(server(
-        stream,
+    let peer = wire_peer::serve(
         Peer {
             calls: Arc::clone(&calls),
             mode,
             inbox: inbox.clone(),
             session: session.clone(),
         },
-    ));
+        8,
+    )
+    .await?;
     let directory = "/packet-resume";
-    let declaration = crate::mcp::Declaration::Local {
-        command: vec!["fixture".into()],
-        cwd: directory.into(),
-        environment: BTreeMap::new(),
-        timeouts: crate::mcp::McpTimeouts::default(),
-    };
-    registry
-        .install_live_for_test(
-            directory,
-            "stateengine",
-            declaration.clone(),
-            client,
-            "fixture",
-        )
-        .await;
+    let declaration = wire_peer::declaration(&peer);
     let declared = BTreeMap::from([("stateengine".to_owned(), declaration)]);
     let published = Arc::new(
         registry
-            .with_status(directory, &declared, |entries| {
+            .with_status_at(directory, directory, &declared, |entries| {
                 crate::mcp::tool_definitions(entries, &[])
             })
             .await,
@@ -368,7 +342,7 @@ async fn packet_resume_requires_ack_and_reuses_verified_bytes_after_compaction()
         } = wired;
         drop(resume);
         drop(registry);
-        tokio::time::timeout(Duration::from_secs(2), peer).await???;
+        peer.finish().await?;
     }
     Ok(())
 }
