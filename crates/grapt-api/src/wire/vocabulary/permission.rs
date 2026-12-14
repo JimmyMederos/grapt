@@ -43,8 +43,12 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// A well-formed `source` decodes so the route can refuse it by name; the
+    /// refusal itself is the server's (witnessed over the wire by
+    /// `web_fetch_replay`). Open shapes never decode.
     #[test]
-    fn source_and_agent_are_closed_typed_inputs() -> Result<(), Box<dyn std::error::Error>> {
+    fn source_decodes_closed_for_the_route_to_refuse_and_agent_is_typed(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let valid: PermissionCreateRequestDto = serde_json::from_value(json!({
             "action": "write",
             "resources": ["/work/file"],
@@ -130,6 +134,11 @@ mod tests {
     }
 }
 
+// `source` stays in the published request shape and decodes closed, but
+// `POST /session/{id}/permission` refuses any client `source` with a 400 that
+// names the recovery: only the Session's tool runtime binds an ask to a tool
+// call. Decoding it, rather than rejecting an unknown field, is what lets the
+// route give that answer.
 closed_object! {
     pub struct PermissionCreateRequestDto => "Permission.Request" {
         optional id: WireId<grapt_types::PermissionId> => "id",

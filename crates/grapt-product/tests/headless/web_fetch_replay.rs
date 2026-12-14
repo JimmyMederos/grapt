@@ -38,10 +38,10 @@ fn an_answered_web_fetch_replays_into_the_next_step_and_the_snapshot() {
     let forged =
         serde_json::json!({"action": "webfetch", "resources": ["x"], "source": ask["source"]});
     let endpoint = format!("/api/session/{session}/permission");
-    assert_eq!(
-        request(address, "POST", &endpoint, &forged.to_string()).0,
-        400
-    );
+    let (status, body) = request(address, "POST", &endpoint, &forged.to_string());
+    let body = String::from_utf8_lossy(&body);
+    assert_eq!(status, 400, "{body}");
+    assert!(body.contains("create the ask without `source`"), "{body}");
 
     // The Session snapshot serves, and the second step was planned with the
     // answered fetch in its history.
