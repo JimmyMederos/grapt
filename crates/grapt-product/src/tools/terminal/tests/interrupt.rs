@@ -1,6 +1,19 @@
 //! Forced Ctrl-C: report the observed exit status, never an order or cause.
 use super::*;
 
+/// Pure check only: nothing here may signal, even with the guard removed.
+#[cfg(unix)]
+#[test]
+fn a_pid_at_or_below_one_never_names_a_signallable_group() {
+    for refused in [0, 1] {
+        assert!(matches!(
+            process::group_leader(refused),
+            Err(process::ControlError::InvalidPid)
+        ));
+    }
+    assert!(matches!(process::group_leader(2), Ok(2)));
+}
+
 #[test]
 fn a_forced_interrupt_is_reported_from_what_was_observed() {
     assert_eq!(interrupt_note(false, None), None);
