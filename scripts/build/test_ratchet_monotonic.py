@@ -205,7 +205,7 @@ class RatchetMonotonicTests(unittest.TestCase):
         law = (mono.ROOT / 'crates/grapt-types/tests/structural_laws.rs').read_text(encoding='utf-8')
         self.assertIn(f'std::env::var_os("{mono.LAW_ROOT}")', law)
         self.assertIn(f'println!("{mono.LAW_ROOT_LINE}{{}}", root.display());', law)
-        self.assertIn('Ok(tree) if !tree.starts_with(&own) => tree,', law)
+        self.assertIn('if set.is_some() && root.starts_with(&own) {', law)
         for source in mono.LAW_SOURCES:
             self.assertTrue(list(mono.ROOT.glob(source.removeprefix(f':(glob)'))), source)
         self.assertIn(f'fn {mono.LAW_TEST[-3]}()', law)

@@ -26,10 +26,6 @@ const RATCHET_PATH: &str = "crates/grapt-types/tests/legacy-expect-ratchet.json"
 type LintCounts = BTreeMap<String, usize>;
 type Inventory = BTreeMap<String, LintCounts>;
 
-fn workspace_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
 fn parse_ratchet(source: &str) -> Result<Inventory, String> {
     let document: Value =
         serde_json::from_str(source).map_err(|error| format!("{RATCHET_PATH}: {error}"))?;
@@ -207,7 +203,7 @@ fn evaluate(inventory: &Inventory, baseline: &Inventory) -> Result<(), Vec<Strin
 
 #[test]
 fn legacy_expect_markers_only_shrink() -> Result<(), Box<dyn Error>> {
-    let root = workspace_root();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let baseline = parse_ratchet(RATCHET)?;
     let inventory = legacy_expect_inventory(&root)?;
     evaluate(&inventory, &baseline).map_err(|failures| failures.join("\n").into())

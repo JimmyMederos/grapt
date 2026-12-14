@@ -172,20 +172,12 @@ fn production_source_obeys_structural_laws() -> Result<(), Box<dyn Error>> {
     // check does with a base commit. It must lie outside this workspace, so
     // an in-repo `.cargo` `[env]` entry cannot swap in a forged tree; the
     // ratchet check matches the printed root against the tree it asked for.
-    let own = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()?;
-    let root = match std::env::var_os("GRAPT_LAW_ROOT").map(PathBuf::from) {
-        None => own,
-        Some(tree) => match tree.canonicalize() {
-            Ok(tree) if !tree.starts_with(&own) => tree,
-            found => Err(format!(
-                "GRAPT_LAW_ROOT {}: not a tree outside {}: {found:?}",
-                tree.display(),
-                own.display()
-            ))?,
-        },
-    };
+    let own = fs::canonicalize(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))?;
+    let set = std::env::var_os("GRAPT_LAW_ROOT");
+    let root = set.clone().map_or(Ok(own.clone()), fs::canonicalize)?;
+    if set.is_some() && root.starts_with(&own) {
+        Err(format!("GRAPT_LAW_ROOT {root:?} lies inside {own:?}"))?;
+    }
     println!("law root: {}", root.display());
     let workspace = source_tree::load(&root)?;
     let laws = laws(&workspace)?;
