@@ -31,6 +31,7 @@ impl LiveExecutor {
             &parts.credential,
         )
         .map_err(ProviderGenerationError::Catalog)?;
+        let (bound, unbound) = parts.secondary_credentials.into_parts();
         let targets = Arc::new(PlatformTargets(parts.targets));
         targets.require_context()?;
         let (first, openers) = providers::open(
@@ -44,17 +45,13 @@ impl LiveExecutor {
                 ephemeral: false,
             },
             parts.credential,
-            parts.secondary_credentials,
+            bound,
         )?;
         Ok(crate::providers::generation::Generation {
             catalog,
-            live: Some(Arc::new(LiveProviders {
-                configured_provider: first.provider().clone(),
-                configured_model: first.model().clone(),
-                targets,
-                first_target: Mutex::new(Some(first)),
-                openers,
-            })),
+            live: Some(Arc::new(LiveProviders::new(
+                first, targets, openers, unbound,
+            ))),
         })
     }
 }

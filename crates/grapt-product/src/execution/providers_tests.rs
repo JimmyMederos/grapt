@@ -150,7 +150,7 @@ impl KeySlot<'_> {
                         ephemeral: false,
                     },
                     parts.credential,
-                    parts.secondary_credentials,
+                    parts.secondary_credentials.into_parts().0,
                 )
                 .map_err(std::io::Error::other)?;
                 Ok((target, removed_target, openers))

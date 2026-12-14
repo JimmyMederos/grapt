@@ -209,7 +209,8 @@ fn store_free_bootstrap_binds_accounts_without_a_database_and_refuses_renewal() 
             secondary_credentials: secondary,
         } = PreparedProviderInputs::prepare_for_build(&root, Some("build-a"))?.into_components()?;
         assert_eq!(build.as_str(), "build-a");
-        assert_eq!(secondary.len(), 1);
+        let (secondary, unbound) = secondary.into_parts();
+        assert_eq!((secondary.len(), unbound.len()), (1, 0));
         for (provider, credential) in
             std::iter::once((provider_id("openai"), primary)).chain(secondary)
         {
@@ -245,6 +246,49 @@ fn store_free_bootstrap_binds_accounts_without_a_database_and_refuses_renewal() 
         std::fs::read_to_string(root.join("provider.credential"))?,
         "sentinel-provider-secret\n"
     );
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+/// A signed-out additional account is left unbound and named; a primary that
+/// cannot load, or an additional source that is linked, still refuses.
+#[test]
+fn an_unavailable_secondary_account_is_skipped_and_named_never_the_primary() -> TestResult {
+    let root = scratch("unbound-secondary")?;
+    write_multi_account_config(&root)?;
+    for (signed_out, contents) in [(true, None), (false, Some("\n"))] {
+        let secondary = root.join("openrouter.credential");
+        match contents {
+            None => std::fs::remove_file(&secondary)?,
+            Some(contents) => std::fs::write(&secondary, contents)?,
+        }
+        let parts = PreparedProviderInputs::prepare_for_build(&root, None)?.into_components()?;
+        let (bound, unbound) = parts.secondary_credentials.into_parts();
+        assert!(bound.is_empty() && unbound.len() == 1, "{signed_out}");
+        let named = unbound[0].to_string();
+        assert!(
+            named.contains("openrouter") && named.contains("grapt login"),
+            "{named}"
+        );
+    }
+    #[cfg(unix)]
+    {
+        std::fs::remove_file(root.join("openrouter.credential"))?;
+        std::os::unix::fs::symlink(
+            root.join("provider.credential"),
+            root.join("openrouter.credential"),
+        )?;
+        assert!(matches!(
+            PreparedProviderInputs::prepare_for_build(&root, None),
+            Err(PlatformRefusal::Credential(CredentialRefusal::SourceLinked))
+        ));
+        std::fs::remove_file(root.join("openrouter.credential"))?;
+    }
+    std::fs::remove_file(root.join("provider.credential"))?;
+    assert!(matches!(
+        PreparedProviderInputs::prepare_for_build(&root, None),
+        Err(PlatformRefusal::Credential(CredentialRefusal::Absent))
+    ));
     std::fs::remove_dir_all(root)?;
     Ok(())
 }

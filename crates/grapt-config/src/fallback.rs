@@ -66,4 +66,15 @@ impl FallbackChain {
     pub fn targets(&self) -> &[FallbackTarget] {
         &self.0
     }
+
+    /// The same order without the targets whose provider `keep` rejects.
+    pub fn retaining(&self, keep: impl Fn(&ProviderId) -> bool) -> Self {
+        Self(
+            self.0
+                .iter()
+                .filter(|target| keep(&target.provider))
+                .cloned()
+                .collect(),
+        )
+    }
 }

@@ -435,7 +435,8 @@ mod tests {
             Err(error) => return Err(error.into()),
         };
         let mut parts = platform.into_provider_parts()?;
-        let secondary = parts.take_secondary_credentials();
+        let (secondary, unbound) = parts.take_secondary_credentials().into_parts();
+        assert!(unbound.is_empty());
         let (_store, targets, _, credential, _) = parts.into_components();
         let (dispatch, _samples) = grapt_provider::DispatchObserver::bounded(std::sync::Arc::new(
             grapt_store::SystemClock,

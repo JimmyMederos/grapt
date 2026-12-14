@@ -96,6 +96,8 @@ pub(crate) struct LiveProviders {
     pub(crate) targets: Arc<PlatformTargets>,
     pub(crate) first_target: Mutex<Option<ResolvedModelTarget>>,
     pub(crate) openers: BTreeMap<ProviderId, Arc<AttemptOpener>>,
+    /// Additional accounts this generation started without, and why.
+    unbound: Vec<grapt_platform::UnboundAccount>,
 }
 
 impl std::fmt::Debug for LiveProviders {
@@ -105,6 +107,51 @@ impl std::fmt::Debug for LiveProviders {
 }
 
 impl LiveProviders {
+    /// One generation's live providers. Each additional account it started
+    /// without is named in the server log once, with its recovery.
+    pub(crate) fn new(
+        first: ResolvedModelTarget,
+        targets: Arc<PlatformTargets>,
+        openers: BTreeMap<ProviderId, Arc<AttemptOpener>>,
+        unbound: Vec<grapt_platform::UnboundAccount>,
+    ) -> Self {
+        for account in &unbound {
+            crate::server_log::warn(account);
+        }
+        Self {
+            configured_provider: first.provider().clone(),
+            configured_model: first.model().clone(),
+            targets,
+            first_target: Mutex::new(Some(first)),
+            openers,
+            unbound,
+        }
+    }
+
+    fn unbound(&self, provider: &ProviderId) -> Option<&grapt_platform::UnboundAccount> {
+        self.unbound
+            .iter()
+            .find(|account| account.provider() == provider)
+    }
+
+    /// Why `provider` has no opener: the account it was left without, named
+    /// with its recovery, or a provider this generation never configured.
+    pub(crate) fn absent_opener(&self, provider: &ProviderId) -> String {
+        self.unbound(provider).map_or_else(
+            || "selected provider opener absent".to_owned(),
+            ToString::to_string,
+        )
+    }
+
+    /// The profile's fallback order without the accounts this generation
+    /// started without; every remaining target must still have an opener.
+    pub(crate) fn fallback_chain(&self) -> grapt_config::fallback::FallbackChain {
+        self.targets
+            .0
+            .fallback_chain()
+            .retaining(|provider| self.unbound(provider).is_none())
+    }
+
     pub(crate) fn selection_or_configured(
         &self,
         selected: Option<&serde_json::Value>,

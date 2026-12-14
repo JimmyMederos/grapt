@@ -1946,7 +1946,7 @@
   },
   {
    "file": "crates/grapt-product/src/execution/chain.rs",
-   "line": 167,
+   "line": 166,
    "function": "admit",
    "guard": "providers.first_target",
    "kind": "std-lock",
