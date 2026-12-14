@@ -144,8 +144,18 @@ fn denied_path(path: &std::path::Path) -> Result<String, SpawnFailure> {
 
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 
-/// A volume serial number and the file index within that volume.
-type Identity = (u64, u64);
+/// A volume serial number, the file index within that volume and the
+/// creation time. ReFS reports only the low 64 bits of its 128-bit file ID
+/// here, so the creation time keeps two such files from sharing one record.
+type Identity = (u64, u64, Option<u64>);
+
+fn identity(info: &winapi_util::file::Information) -> Identity {
+    (
+        info.volume_serial_number(),
+        info.file_index(),
+        info.creation_time(),
+    )
+}
 /// One directory entry: its parent directory's identity and stored name.
 type Entry = (Identity, OsString);
 
@@ -182,8 +192,8 @@ impl Carveouts {
             .file_name()
             .ok_or_else(|| SandboxError::Invalid("MXC protected file has no name".into()))?
             .to_owned();
-        let identity = (info.volume_serial_number(), info.file_index());
-        let entry = ((parent.volume_serial_number(), parent.file_index()), name);
+        let identity = identity(&info);
+        let entry = (self::identity(&parent), name);
         let relinked = |Relinked| {
             SandboxError::Invalid(format!(
                 "MXC protected file changed its hard links during the check: {}",
@@ -420,6 +430,7 @@ fn spawn_stdio(request: &ShellRequest, stdio: StdioMode) -> Result<Child, SpawnF
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     #[test]
     fn pinned_mxc_hidden_inherited_console_api_canary() {
@@ -431,7 +442,8 @@ mod tests {
 
     #[test]
     fn real_ntfs_links_must_stay_inside_their_carveouts() -> std::io::Result<()> {
-        let root = std::env::temp_dir().join(format!("grapt-mxc-links-{}", std::process::id()));
+        let temporary = tempfile::tempdir()?;
+        let root = temporary.path();
         let keys = root.join("gnupg").join("public-keys.d");
         let protected = root.join("hooks");
         let outside = root.join("outside");
@@ -441,27 +453,40 @@ mod tests {
         let lock = keys.join("pubring.db.lock");
         fs::write(&lock, "lock")?;
         fs::hard_link(&lock, keys.join(".#lk0x0000000a00006c90.host.11406"))?;
-        let policy = |protected_paths: Vec<std::path::PathBuf>| crate::Policy {
+        let policy = |protected_paths: Vec<PathBuf>, denied_paths: Vec<PathBuf>| crate::Policy {
             readable_roots: vec![],
             writable_roots: vec![],
             protected_paths,
-            denied_paths: vec![root.join("gnupg")],
+            denied_paths,
             network: NetworkAccess::Off,
             file_placeholders: Vec::new(),
         };
-        let internal = check_carveouts(&policy(vec![protected.clone()]));
-        let overlapping = check_carveouts(&policy(vec![keys.clone()]));
+        let denied = || vec![root.join("gnupg")];
+        // NTFS names are case-insensitive: both spellings reach the same entries.
+        let respelled = || vec![root.join("gnupg"), root.join("GNUPG")];
+        let internal = check_carveouts(&policy(vec![protected.clone()], denied()));
+        let overlapping = check_carveouts(&policy(vec![keys.clone()], denied()));
+        let respelled_internal = check_carveouts(&policy(vec![], respelled()));
         fs::hard_link(&lock, protected.join("leak"))?;
-        let into_protected = check_carveouts(&policy(vec![protected.clone()]));
+        let into_protected = check_carveouts(&policy(vec![protected.clone()], denied()));
         fs::remove_file(protected.join("leak"))?;
+        fs::hard_link(&lock, outside.join("leak"))?;
+        let denied_escaped = check_carveouts(&policy(vec![], denied()));
+        let respelled_escaped = check_carveouts(&policy(vec![], respelled()));
+        fs::remove_file(outside.join("leak"))?;
         let hook = protected.join("hook");
         fs::write(&hook, "hook")?;
         fs::hard_link(&hook, outside.join("hook"))?;
-        let escaped = check_carveouts(&policy(vec![protected.clone()]));
-        fs::remove_dir_all(&root)?;
-        assert!(internal.is_ok(), "{internal:?}");
-        assert!(overlapping.is_ok(), "{overlapping:?}");
-        for refused in [into_protected, escaped] {
+        let protected_escaped = check_carveouts(&policy(vec![protected.clone()], denied()));
+        for accepted in [internal, overlapping, respelled_internal] {
+            assert!(accepted.is_ok(), "{accepted:?}");
+        }
+        for refused in [
+            into_protected,
+            denied_escaped,
+            respelled_escaped,
+            protected_escaped,
+        ] {
             assert!(
                 refused
                     .as_ref()
