@@ -726,10 +726,14 @@ fn bounded_output_refuses_a_stdout_held_open_after_the_client_exits() -> Result<
     let mut client = Command::new("/bin/sh");
     client
         .arg("-c")
-        .arg("/usr/bin/sleep 5 & echo $! > \"$1\"; echo client-exited")
+        .arg("/usr/bin/sleep 30 & echo $! > \"$1\"; echo client-exited")
         .arg("sh")
         .arg(&holder_pid);
-    let bound = Duration::from_millis(300);
+    // The bound is the client's own exit budget: under parallel load its
+    // fork and exec alone can exceed a few hundred milliseconds, and a client
+    // still running at the bound is a different refusal. The holder outlives
+    // the bound by far, so the refusal still names a held stdout.
+    let bound = Duration::from_secs(2);
     let started = tokio::time::Instant::now();
     let held = bounded_output(client, bound, OUTPUT_BYTES);
     let elapsed = started.elapsed();

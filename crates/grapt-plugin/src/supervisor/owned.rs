@@ -282,6 +282,13 @@ impl GenerationHealth {
             .unwrap_or_default();
         for member in &members {
             member.access.live.store(false, Ordering::Release);
+            // Record the cause before the close: an in-flight host response
+            // the close interrupts fails afterwards, and that consequence
+            // must not become the violation every waiter reports. A poisoned
+            // record resurfaces from `terminate_for` below.
+            let _ = member
+                .control
+                .record_violation(ViolationKind::Other, reason.clone());
             member.channel.close(&reason);
         }
         for member in &members {
@@ -524,6 +531,11 @@ impl PluginProcess {
     /// processes in the generation keep serving.
     fn fail(&self, reason: String) {
         self.access.live.store(false, Ordering::Release);
+        // As in `GenerationHealth::invalidate`: the cause is recorded before
+        // the close can make any in-flight write fail and record its own.
+        let _ = self
+            .control
+            .record_violation(ViolationKind::Other, reason.clone());
         self.channel.close(&reason);
         if self
             .control
@@ -629,6 +641,11 @@ impl BridgeEndpoint for PluginProcess {
     fn corrupt_violation(&self, violation: BridgeError) {
         self.access.live.store(false, Ordering::Release);
         let reason = violation.to_string();
+        // As in `GenerationHealth::invalidate`: the cause is recorded before
+        // the close can make any in-flight write fail and record its own.
+        let _ = self
+            .control
+            .record_violation(ViolationKind::Other, reason.clone());
         self.channel
             .close_with(Closure::Violation(Arc::new(violation)));
         if self
