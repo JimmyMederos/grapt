@@ -14,6 +14,7 @@ testkit = []
 
 [dependencies]
 grapt-config = { path = "../grapt-config" }
+grapt-mcp = { path = "../grapt-mcp" }
 grapt-permission = { path = "../grapt-permission" }
 grapt-platform = { path = "../grapt-platform" }
 grapt-plugin = { path = "../grapt-plugin" }
@@ -21,14 +22,16 @@ grapt-provider = { path = "../grapt-provider" }
 grapt-sandbox = { path = "../grapt-sandbox" }
 grapt-session = { path = "../grapt-session", features = ["subagent"] }
 grapt-store = { path = "../grapt-store" }
-grapt-tools = { path = "../grapt-tools", features = ["web"] }
+grapt-tools = { path = "../grapt-tools", features = ["codemode", "web"] }
 grapt-types = { path = "../grapt-types" }
 globset = { workspace = true }
+processkit = { workspace = true, features = ["limits", "process-control"] }
+ring = { workspace = true }
 same-file = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = ["rt", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "rt-multi-thread", "sync", "time"] }
 url = { workspace = true }
 yaml-rust2 = { workspace = true }
 
@@ -40,7 +43,10 @@ winapi-util = { workspace = true }
 nix = { workspace = true, features = ["fs"] }
 
 [dev-dependencies]
+grapt-mcp = { path = "../grapt-mcp", features = ["loopback-testkit"] }
+rusqlite = { workspace = true }
 tempfile = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

@@ -3,9 +3,9 @@ use std::{collections::BTreeMap, sync::Weak};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::application::session_capabilities;
-use crate::permission_preset;
 use crate::plugin_runtime as plugins;
-use crate::{hooks, mcp};
+use crate::{hooks, permission_preset};
+use grapt_extensions::mcp;
 
 /// Coordinates and policy admitted for this execution's tool calls.
 pub(crate) struct ToolRunnerContext {
@@ -860,15 +860,15 @@ impl PermissionToolRunner {
             agent: self.agent.clone(),
             tool,
             principal: self.principal.clone(),
-            forms: crate::mcp::elicitation::FormProducer {
+            forms: mcp::elicitation::FormProducer {
                 gateway: self.gateway.clone(),
                 ids: Arc::clone(&self.ids),
                 clock: Arc::clone(&self.clock),
-                hub: Arc::clone(&self.hub),
-                hooks: self
-                    .hooks
-                    .as_ref()
-                    .map(|hooks| (self.session.clone(), Arc::clone(hooks))),
+                events: mcp_call::session_events(
+                    Arc::clone(&self.hub),
+                    self.session.clone(),
+                    self.hooks.clone(),
+                ),
             },
             attempt,
             approvals,

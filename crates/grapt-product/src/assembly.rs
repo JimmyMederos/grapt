@@ -27,7 +27,8 @@ use crate::{
     execution_types::ATTEMPT_RECEIPT_BYTES,
     prompt_driver, session_status,
 };
-use crate::{hooks, mcp, permission_view, startup_recovery};
+use crate::{hooks, permission_view, startup_recovery};
+use grapt_extensions::mcp;
 
 pub(crate) enum Mode {
     Persistent { external_host: bool },
@@ -63,7 +64,7 @@ impl InitializedProductionInbox {
             self.gateway.clone(),
             Arc::clone(&self.ids),
             Arc::clone(&self.clock),
-            Arc::clone(hub),
+            crate::mcp_events::HubEvents::location(Arc::clone(hub)),
         )
         .map(Arc::new)
         .map_err(|error| ServerRefusal::Mcp(Box::new(error)))

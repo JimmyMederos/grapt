@@ -75,7 +75,9 @@ async fn refused_refresh(
         .lock()
         .map_err(|_| "custody")?
         .put(session.clone(), "SCC_CAPABILITY")?;
-    let registry = Arc::new(crate::mcp::registry(Arc::new(grapt_store::SystemClock))?);
+    let registry = Arc::new(grapt_extensions::mcp::registry(Arc::new(
+        grapt_store::SystemClock,
+    ))?);
     let peer = wire_peer::serve(Refuse { wire, code }, 5).await?;
     let directory = "/capability-fixture";
     let declaration = wire_peer::declaration(&peer);
@@ -83,7 +85,7 @@ async fn refused_refresh(
     let published = Arc::new(
         registry
             .with_status_at(directory, directory, &declarations, |entries| {
-                crate::mcp::tool_definitions(entries, &[])
+                grapt_extensions::mcp::tool_definitions(entries, &[])
             })
             .await,
     );

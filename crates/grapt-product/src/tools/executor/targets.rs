@@ -444,7 +444,7 @@ impl Dispatch {
 
     async fn mcp(
         &self,
-        route: &crate::mcp::McpRoute,
+        route: &grapt_extensions::mcp::McpRoute,
         arguments: serde_json::Value,
         call: &CallInput,
     ) -> Result<Vec<u8>, mcp_call::EffectFailure> {
@@ -454,7 +454,7 @@ impl Dispatch {
             route,
             &call.call,
             arguments,
-            &self.forms,
+            &self.forms.erased(),
             mcp_call::McpCallContext {
                 attempt: self.attempt.as_ref(),
                 service: self.checkpoint_root.as_deref(),

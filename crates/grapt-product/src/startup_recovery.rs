@@ -26,7 +26,7 @@ use grapt_runtime::{recover_process_loss_attempts, Clock, EventIds};
 use grapt_store::{AttemptRecordCeiling, OsRandomIds, SystemClock};
 use grapt_types::SessionId;
 
-use crate::mcp::elicitation;
+use grapt_extensions::mcp::elicitation;
 
 use grapt_engine::auto_resume;
 

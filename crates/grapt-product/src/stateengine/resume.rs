@@ -3,9 +3,9 @@ use crate::continuity_packet as packet;
 #[cfg(test)]
 use crate::continuity_principal::verify;
 use crate::continuity_principal::{bounded_string, Principal};
-use crate::mcp::{LaunchIdentity, McpRegistry, PublishedTools};
 use crate::session_capability_store::SessionCapabilityStore;
 use grapt_api::wire::ContinuityAttentionInfo;
+use grapt_extensions::mcp::{LaunchIdentity, McpRegistry, PublishedTools};
 use grapt_provider::{CodexInputItem, InputMessage, MessageRole};
 use grapt_session::inbox::{Inbox, InboxGateway};
 use grapt_session::instruction::InstructionService;
@@ -22,8 +22,7 @@ mod reply;
 mod required_reads;
 mod route;
 
-pub(crate) const BOUND_RESUME_GUIDANCE: &str =
-    "Resume this Session's bound StateEngine continuity with stateengine_resume({}). Identity is supplied by the Session; omit agent_id and project_id even when the schema lists them.";
+pub(crate) use grapt_extensions::mcp::BOUND_RESUME_GUIDANCE;
 
 const MAX_CONTEXT: usize = 32_768;
 const MAX_REPLY: usize = 16_384;
@@ -455,8 +454,8 @@ impl ResumeContext {
             .map(|value| Secret::new(value.to_owned()))
             .collect();
         private.push(Secret::new(capability.expose().clone()));
-        let call = crate::mcp::ToolCall {
-            target: crate::mcp::CallTarget {
+        let call = grapt_extensions::mcp::ToolCall {
+            target: grapt_extensions::mcp::CallTarget {
                 location: &self.location,
                 server: &route.server,
                 tool: &route.tool,
@@ -471,11 +470,13 @@ impl ResumeContext {
         let outcome = self.mcp.call_with(call, None).await.map_err(|error| {
             diagnostic::report_call(&self.session, tool, &error, &private);
             match error {
-                crate::mcp::McpCallRefusal::TimedOut => E::TimedOut {
+                grapt_extensions::mcp::McpCallRefusal::TimedOut => E::TimedOut {
                     seconds: CONTINUITY_CALL_BUDGET.as_secs(),
                 },
                 // The native host refuses the capability before the tool.
-                crate::mcp::McpCallRefusal::Protocol(detail) if reply::refused_call(&detail) => {
+                grapt_extensions::mcp::McpCallRefusal::Protocol(detail)
+                    if reply::refused_call(&detail) =>
+                {
                     E::Capability
                 }
                 _ => E::Transport,

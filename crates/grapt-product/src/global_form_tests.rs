@@ -1,6 +1,7 @@
 //! Application boundary witness; network/retained witnesses remain separate.
 use super::*;
-use crate::mcp::{channel::ServerRequestHandler, elicitation::FormProducer};
+use grapt_extensions::mcp::{elicitation::FormProducer, sink::McpEventSink};
+use grapt_mcp::host::channel::ServerRequestHandler;
 use grapt_types::*;
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
@@ -85,19 +86,17 @@ async fn application_forms_validate_location_and_resume_the_originating_request(
         crate::plugin_runtime::PluginRuntime::empty(),
     )?;
     let producer = FormProducer {
-        hooks: None,
         gateway: app.inbox_gateway(),
         ids: Arc::clone(&app.ids),
         clock: Arc::clone(&app.clock),
-        hub,
+        events: crate::mcp_events::HubEvents::location(Arc::clone(&hub)) as Arc<dyn McpEventSink>,
     };
     let directory = root.0.to_str().ok_or("fixture path encoding")?;
     let query: ProjectCurrentLocationQueryDto =
         decode(json!({"location":{"directory":directory}}))?;
     let wrong: ProjectCurrentLocationQueryDto =
         decode(json!({"location":{"directory":other.0.to_str().ok_or("other path encoding")?}}))?;
-    let _ui =
-        crate::application::session_config::tests::ingress::form_approver(&producer.hub).await?;
+    let _ui = crate::application::session_config::tests::ingress::form_approver(&hub).await?;
     for cancelled in [false, true] {
         let mut live = producer.connect(directory, "greeter")?;
         let request = grapt_mcp::incoming::server_request(grapt_mcp::McpBounds::conservative()?,
@@ -210,16 +209,14 @@ async fn a_framing_call_reaches_the_durable_form_event_and_its_absence_is_absent
         crate::plugin_runtime::PluginRuntime::empty(),
     )?;
     let producer = FormProducer {
-        hooks: None,
         gateway: app.inbox_gateway(),
         ids: Arc::clone(&app.ids),
         clock: Arc::clone(&app.clock),
-        hub,
+        events: crate::mcp_events::HubEvents::location(Arc::clone(&hub)) as Arc<dyn McpEventSink>,
     };
     let directory = root.0.to_str().ok_or("fixture path encoding")?;
 
-    let _ui =
-        crate::application::session_config::tests::ingress::form_approver(&producer.hub).await?;
+    let _ui = crate::application::session_config::tests::ingress::form_approver(&hub).await?;
     for dispatch in [
         Some(CallDispatch {
             call: grapt_types::ToolCallId::new("call_carried").ok_or("call")?,
@@ -287,7 +284,7 @@ async fn auth_composition_preserves_provider_startup_with_a_fresh_profile() -> T
         crate::plugin_runtime::PluginRuntime::empty(),
     )?;
     assert!(profile.join("dogfood-artifacts").is_dir());
-    assert!(app.mcp.auth.is_some());
+    assert!(app.mcp.auth().is_some());
     drop(driver);
     drop(app);
     Ok(())

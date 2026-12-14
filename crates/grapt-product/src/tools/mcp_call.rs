@@ -54,11 +54,11 @@ impl From<&str> for EffectFailure {
 }
 
 fn refusal(
-    error: crate::mcp::McpCallRefusal,
+    error: grapt_extensions::mcp::McpCallRefusal,
     bound_stateengine: bool,
     machine: bool,
 ) -> EffectFailure {
-    use crate::mcp::McpCallRefusal;
+    use grapt_extensions::mcp::McpCallRefusal;
     let reason = match &error {
         McpCallRefusal::TimedOut
         | McpCallRefusal::Disconnected(_)
@@ -178,12 +178,12 @@ async fn call_binding(
 /// this execution agree on what "already ran" means. That is what makes a
 /// retry after an ambiguous outcome refuse rather than run the tool twice.
 pub(super) async fn run_mcp(
-    mcp: &crate::mcp::McpRegistry,
+    mcp: &grapt_extensions::mcp::McpRegistry,
     location: &str,
-    route: &crate::mcp::McpRoute,
+    route: &grapt_extensions::mcp::McpRoute,
     call: &ToolCallId,
     arguments: serde_json::Value,
-    forms: &crate::mcp::elicitation::FormProducer,
+    forms: &grapt_extensions::mcp::elicitation::FormProducer,
     context: McpCallContext<'_>,
 ) -> Result<Vec<u8>, EffectFailure> {
     let McpCallContext {
@@ -210,7 +210,7 @@ pub(super) async fn run_mcp(
         .map_err(|detail| {
             EffectFailure::from(super::mcp_failure::capture(
                 codemode::HostFailure::InvalidPlacement,
-                &detail,
+                &detail.to_string(),
                 machine.is_some(),
             ))
         })?;
@@ -236,7 +236,10 @@ pub(super) async fn run_mcp(
         .await;
     // NoSuchLocation is pre-dispatch: no exchange has begun. Re-admit once
     // through ordinary status admission; all other outcomes remain unreplayed.
-    if matches!(outcome, Err(crate::mcp::McpCallRefusal::NoSuchLocation(_))) {
+    if matches!(
+        outcome,
+        Err(grapt_extensions::mcp::McpCallRefusal::NoSuchLocation(_))
+    ) {
         outcome = match super::mcp_recovery::readmit(
             mcp,
             location,
@@ -259,7 +262,7 @@ pub(super) async fn run_mcp(
                         )
                         .await
                 }
-                None => Err(crate::mcp::McpCallRefusal::TimedOut),
+                None => Err(grapt_extensions::mcp::McpCallRefusal::TimedOut),
             },
             Err(error) => Err(error),
         };
@@ -284,9 +287,9 @@ pub(super) async fn run_mcp(
 
 /// One approved MCP call: the route, connection and identity it was admitted with.
 struct ApprovedCall<'a> {
-    mcp: &'a crate::mcp::McpRegistry,
+    mcp: &'a grapt_extensions::mcp::McpRegistry,
     location: &'a str,
-    route: &'a crate::mcp::McpRoute,
+    route: &'a grapt_extensions::mcp::McpRoute,
     call: &'a ToolCallId,
     attempt: Option<&'a grapt_types::PhysicalAttemptId>,
 }
@@ -296,13 +299,13 @@ impl ApprovedCall<'_> {
         &self,
         arguments: serde_json::Value,
         deadline: std::time::Duration,
-        forms: &mut crate::mcp::elicitation::LiveForms,
+        forms: &mut grapt_extensions::mcp::elicitation::LiveForms,
         metadata: Option<serde_json::Value>,
-    ) -> Result<grapt_mcp::ToolCallOutcome, crate::mcp::McpCallRefusal> {
+    ) -> Result<grapt_mcp::ToolCallOutcome, grapt_extensions::mcp::McpCallRefusal> {
         self.mcp
             .call_with(
-                crate::mcp::ToolCall {
-                    target: crate::mcp::CallTarget {
+                grapt_extensions::mcp::ToolCall {
+                    target: grapt_extensions::mcp::CallTarget {
                         location: self.location,
                         server: &self.route.server,
                         tool: &self.route.tool,
@@ -324,23 +327,23 @@ impl ApprovedCall<'_> {
 
 /// The server's own execution budget, falling back to its declared timeout.
 async fn execution_budget(
-    mcp: &crate::mcp::McpRegistry,
+    mcp: &grapt_extensions::mcp::McpRegistry,
     location: &str,
-    route: &crate::mcp::McpRoute,
+    route: &grapt_extensions::mcp::McpRoute,
 ) -> std::time::Duration {
     mcp.execution_budget(location, &route.server)
         .await
         .unwrap_or_else(|| match route.launch.declaration.as_ref() {
-            crate::mcp::Declaration::Local { timeouts, .. }
-            | crate::mcp::Declaration::Remote { timeouts, .. } => timeouts.execution,
-            crate::mcp::Declaration::Disabled => MCP_CALL_BUDGET,
+            grapt_extensions::mcp::Declaration::Local { timeouts, .. }
+            | grapt_extensions::mcp::Declaration::Remote { timeouts, .. } => timeouts.execution,
+            grapt_extensions::mcp::Declaration::Disabled => MCP_CALL_BUDGET,
         })
 }
 
 /// Turn a settled MCP call outcome into the tool terminal's bytes or failure.
 fn terminal_output(
-    outcome: Result<grapt_mcp::ToolCallOutcome, crate::mcp::McpCallRefusal>,
-    route: &crate::mcp::McpRoute,
+    outcome: Result<grapt_mcp::ToolCallOutcome, grapt_extensions::mcp::McpCallRefusal>,
+    route: &grapt_extensions::mcp::McpRoute,
     bound_stateengine: bool,
     private: Option<&[String]>,
     machine: Option<&BoundedArtifactWriter<FilesystemArtifactStore>>,
@@ -495,6 +498,30 @@ fn machine_value(outcome: &grapt_mcp::ToolCallOutcome) -> serde_json::Value {
 /// gone, in which case the call is about to be refused anyway.
 const MCP_CALL_BUDGET: std::time::Duration = std::time::Duration::from_secs(120);
 
+pub(super) fn session_events(
+    hub: Arc<grapt_api::DogfoodEventHub>,
+    session: grapt_types::SessionId,
+    hooks: Option<Arc<crate::hooks::HookRuntime>>,
+) -> Arc<crate::mcp_events::HubEvents> {
+    let on_waiting = hooks.map(|hooks| {
+        Arc::new(move || -> crate::mcp_events::WaitingFuture {
+            let hooks = Arc::clone(&hooks);
+            let session = session.clone();
+            Box::pin(async move {
+                if let Err(reason) = hooks
+                    .fire(crate::hooks::Event::WaitingForInput, &session, None)
+                    .await
+                {
+                    crate::diagnostics::report(format!(
+                        "session {session}: WaitingForInput hook failed after MCP form creation: {reason}"
+                    ));
+                }
+            })
+        }) as crate::mcp_events::WaitingHook
+    });
+    crate::mcp_events::HubEvents::with_waiting_hook(hub, on_waiting)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -529,7 +556,7 @@ mod tests {
     }
     #[test]
     fn uncertain_mcp_effects_keep_their_typed_classification() {
-        use crate::mcp::McpCallRefusal;
+        use grapt_extensions::mcp::McpCallRefusal;
         for error in [
             McpCallRefusal::TimedOut,
             McpCallRefusal::Disconnected("closed".into()),
@@ -560,7 +587,7 @@ mod tests {
     }
     #[test]
     fn producer_version_recovery_names_its_outcome_and_never_claims_replay_safety() {
-        use crate::mcp::McpCallRefusal;
+        use grapt_extensions::mcp::McpCallRefusal;
         let recovered = refusal(
             McpCallRefusal::ProducerVersionChanged { recovered: true },
             true,

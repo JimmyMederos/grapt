@@ -1,7 +1,7 @@
 //! Server prompt provenance is appended after the plugin/file command fold.
 use crate::application::{connections, session_catalog, ServerApplication};
-use crate::mcp::catalog_events::scope;
-use crate::mcp::content::prompt_command_name;
+use grapt_extensions::mcp::catalog_events::scope;
+use grapt_extensions::mcp::content::prompt_command_name;
 use grapt_mcp::content::CatalogKind;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -116,7 +116,7 @@ async fn prompt_catalogs(
     warnings: &mut Vec<String>,
 ) -> Vec<(
     String,
-    Result<Vec<Value>, crate::mcp::content::ContentError>,
+    Result<Vec<Value>, grapt_extensions::mcp::content::ContentError>,
 )> {
     let mut jobs = tokio::task::JoinSet::new();
     for (name, server) in application

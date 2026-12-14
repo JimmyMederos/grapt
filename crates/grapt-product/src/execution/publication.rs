@@ -14,8 +14,8 @@ use grapt_types::SessionId;
 
 use super::{registry_location, LiveExecutor};
 use crate::application::{connections, session_config};
-use crate::mcp;
 use crate::tools;
+use grapt_extensions::mcp;
 
 #[derive(Debug, thiserror::Error)]
 enum CapabilityReadError {

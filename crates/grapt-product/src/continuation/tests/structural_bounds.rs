@@ -44,7 +44,7 @@ fn plan_with_window(
         "use the tool".to_owned(),
         grapt_provider::PromptCacheKey::for_session(&fixture.session)
             .map_err(|error| error.to_string())?,
-        Arc::new(crate::mcp::PublishedTools::default()),
+        Arc::new(grapt_extensions::mcp::PublishedTools::default()),
         fixture.continuation(fixture.input.clone())?,
         StepNumber::new(1).ok_or("step")?,
     ))
@@ -722,7 +722,7 @@ async fn a_trimmed_retry_past_the_read_bounds_plans_instead_of_compacting() -> R
         "carry on".to_owned(),
         grapt_provider::PromptCacheKey::for_session(&fixture.session)
             .map_err(|error| error.to_string())?,
-        Arc::new(crate::mcp::PublishedTools::default()),
+        Arc::new(grapt_extensions::mcp::PublishedTools::default()),
         fixture
             .continuation(next)?
             .with_compaction_recovery(registry),

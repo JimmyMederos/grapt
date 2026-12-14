@@ -6,8 +6,8 @@ use crate::wire_dto::decode;
 #[path = "tests/codemode_defaults.rs"]
 mod codemode_defaults;
 
-fn withheld(server: &str, name: &str) -> crate::mcp::WithheldTool {
-    crate::mcp::WithheldTool {
+fn withheld(server: &str, name: &str) -> grapt_extensions::mcp::WithheldTool {
+    grapt_extensions::mcp::WithheldTool {
         server: server.to_owned(),
         name: name.to_owned(),
     }
@@ -32,10 +32,13 @@ fn every_emitted_server_row_decodes_as_the_closed_dto() {
         blocked: Vec::new(),
     };
     let mut entries = BTreeMap::new();
-    entries.insert("disabled-one".to_owned(), crate::mcp::ServerEntry::Disabled);
+    entries.insert(
+        "disabled-one".to_owned(),
+        grapt_extensions::mcp::ServerEntry::Disabled,
+    );
     entries.insert(
         "failed-one".to_owned(),
-        crate::mcp::ServerEntry::unusable(grapt_mcp::session::Unusable::TimedOut),
+        grapt_extensions::mcp::ServerEntry::unusable(grapt_mcp::session::Unusable::TimedOut),
     );
 
     for row in snapshot.servers(&entries) {
@@ -52,7 +55,7 @@ fn every_emitted_server_row_decodes_as_the_closed_dto() {
 /// of the two servers, or declare fewer of them.
 #[test]
 fn a_withheld_tool_is_reported_with_the_reason_it_was_withheld() {
-    let published = crate::mcp::PublishedTools {
+    let published = grapt_extensions::mcp::PublishedTools {
         shadowed: vec![withheld("srv", "srv_read")],
         ambiguous: vec![withheld("srv", "srv_dup")],
         unpublished: vec![withheld("srv", "srv_extra")],
@@ -73,7 +76,7 @@ fn a_withheld_tool_is_reported_with_the_reason_it_was_withheld() {
 /// operator reading a row must be reading about the server it names.
 #[test]
 fn one_servers_omissions_are_not_reported_against_another() {
-    let published = crate::mcp::PublishedTools {
+    let published = grapt_extensions::mcp::PublishedTools {
         ambiguous: vec![withheld("other", "other_dup")],
         ..Default::default()
     };
@@ -85,7 +88,7 @@ fn one_servers_omissions_are_not_reported_against_another() {
 /// with a space or a slash is not silently unreportable.
 #[test]
 fn a_sanitised_server_name_still_matches_its_own_withheld_tools() {
-    let published = crate::mcp::PublishedTools {
+    let published = grapt_extensions::mcp::PublishedTools {
         shadowed: vec![withheld("my server", "my_server_read")],
         ..Default::default()
     };
@@ -97,12 +100,14 @@ fn a_sanitised_server_name_still_matches_its_own_withheld_tools() {
 /// absent one is true when nothing was withheld.
 #[test]
 fn a_server_with_nothing_withheld_reports_no_omissions() {
-    assert!(super::omissions("srv", &crate::mcp::PublishedTools::default()).is_empty());
+    assert!(super::omissions("srv", &grapt_extensions::mcp::PublishedTools::default()).is_empty());
 }
 
 /// Read one `grapt.json` body and return the declarations, or the
 /// refusal, in an isolated project.
-fn declarations_from(body: &str) -> Result<BTreeMap<String, crate::mcp::Declaration>, String> {
+fn declarations_from(
+    body: &str,
+) -> Result<BTreeMap<String, grapt_extensions::mcp::Declaration>, String> {
     snapshot_from(body).map(|snapshot| snapshot.declared)
 }
 
@@ -128,11 +133,15 @@ fn snapshot_from(body: &str) -> Result<McpSnapshot, String> {
 }
 
 fn local_fields(
-    declared: &BTreeMap<String, crate::mcp::Declaration>,
+    declared: &BTreeMap<String, grapt_extensions::mcp::Declaration>,
     name: &str,
-) -> (String, BTreeMap<String, String>, crate::mcp::McpTimeouts) {
+) -> (
+    String,
+    BTreeMap<String, String>,
+    grapt_extensions::mcp::McpTimeouts,
+) {
     match declared.get(name) {
-        Some(crate::mcp::Declaration::Local {
+        Some(grapt_extensions::mcp::Declaration::Local {
             cwd,
             environment,
             timeouts,
@@ -489,7 +498,7 @@ async fn a_configured_server_is_actually_started_and_its_real_state_reported(
     let sources = CatalogSources::read(&project, CatalogEnvironment::isolated(&root))?;
     let snapshot = McpSnapshot::read(&sources, &project.to_string_lossy())?;
     assert_eq!(snapshot.declared.len(), 2);
-    let registry = crate::mcp::registry(std::sync::Arc::new(grapt_store::SystemClock))?;
+    let registry = grapt_extensions::mcp::registry(std::sync::Arc::new(grapt_store::SystemClock))?;
     let servers = registry
         .with_status_at(
             &project.to_string_lossy(),
@@ -584,14 +593,17 @@ fn native_inspection_preserves_closed_server_status_and_reports_tool_omissions(
         codemode_servers: Default::default(),
         blocked: Vec::new(),
     };
-    let entries = BTreeMap::from([("disabled".to_owned(), crate::mcp::ServerEntry::Disabled)]);
+    let entries = BTreeMap::from([(
+        "disabled".to_owned(),
+        grapt_extensions::mcp::ServerEntry::Disabled,
+    )]);
     let rows = snapshot.inspection(&entries)?;
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["server"]["status"]["status"], "disabled");
     assert_eq!(rows[0]["tools"], json!([]));
     let _: grapt_api::wire::McpInspectionServerDto = decode(rows[0].clone())?;
     let _: grapt_api::wire::McpServerDto = decode(rows[0]["server"].clone())?;
-    let published = crate::mcp::PublishedTools {
+    let published = grapt_extensions::mcp::PublishedTools {
         shadowed: vec![withheld("srv", "srv_read"), withheld("other", "other_read")],
         ..Default::default()
     };

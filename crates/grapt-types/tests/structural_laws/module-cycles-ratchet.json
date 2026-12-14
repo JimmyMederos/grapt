@@ -3,8 +3,6 @@
   "entries": {
     "grapt-product": {
       "continuation -> tools": 1,
-      "mcp -> stateengine": 1,
-      "stateengine -> mcp": 1,
       "tools -> continuation": 1
     }
   }

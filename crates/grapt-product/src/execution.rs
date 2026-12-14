@@ -195,7 +195,7 @@ struct LiveLocation {
     locations: crate::locations::SessionLocations,
     /// The same registry the executor snapshotted from, so a call reaches the
     /// connection the catalog was read from rather than a second copy of it.
-    mcp: Arc<crate::mcp::McpRegistry>,
+    mcp: Arc<grapt_extensions::mcp::McpRegistry>,
     plugins: Arc<crate::plugin_runtime::PluginRuntime>,
     session_capabilities: Arc<Mutex<crate::application::session_capabilities::SessionCapabilities>>,
     /// The route the subagent tool uses to run its child through the one
@@ -276,7 +276,7 @@ pub struct LiveExecutor {
     principals: Arc<PromptPrincipals>,
     active: Arc<LiveActiveExecutions>,
     wake_slots: Arc<wake_custody::WakeSlots>,
-    mcp: Arc<crate::mcp::McpRegistry>,
+    mcp: Arc<grapt_extensions::mcp::McpRegistry>,
     plugins: Arc<crate::plugin_runtime::PluginRuntime>,
     published: PublishedSnapshots,
     dispatch_samples: Mutex<grapt_provider::DispatchSamples>,
@@ -299,7 +299,7 @@ pub(crate) struct LiveDependencies {
     pub(crate) hub: Arc<DogfoodEventHub>,
     pub(crate) permissions: Arc<Mutex<PermissionHttpState>>,
     pub(crate) tool_permissions: Arc<ToolPermissionAuthority>,
-    pub(crate) mcp: Arc<crate::mcp::McpRegistry>,
+    pub(crate) mcp: Arc<grapt_extensions::mcp::McpRegistry>,
     pub(crate) plugins: Arc<crate::plugin_runtime::PluginRuntime>,
     pub(crate) session_capabilities:
         Arc<Mutex<crate::application::session_capabilities::SessionCapabilities>>,

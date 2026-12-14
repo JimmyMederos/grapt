@@ -51,7 +51,7 @@ pub(crate) struct ProductPlan {
     /// What this execution's configured MCP servers publish, snapshotted once
     /// before planning began. Held rather than re-read so every attempt in one
     /// execution offers the model the same catalog.
-    published: Arc<crate::mcp::PublishedTools>,
+    published: Arc<grapt_extensions::mcp::PublishedTools>,
     context: PlanContext,
     text_only: bool,
     initial_step: StepNumber,
@@ -233,7 +233,7 @@ impl ProductPlan {
         route: PlanRoute,
         prompt: String,
         cache_affinity: impl Into<CacheAffinity>,
-        published: Arc<crate::mcp::PublishedTools>,
+        published: Arc<grapt_extensions::mcp::PublishedTools>,
         continuation: DurableContinuation,
         initial_step: StepNumber,
     ) -> Self {
@@ -283,7 +283,7 @@ impl ProductPlan {
         route: PlanRoute,
         prompt: String,
         prompt_cache_key: PromptCacheKey,
-        published: Arc<crate::mcp::PublishedTools>,
+        published: Arc<grapt_extensions::mcp::PublishedTools>,
         context: Vec<grapt_provider::CodexInputItem>,
         initial_step: StepNumber,
     ) -> Self {

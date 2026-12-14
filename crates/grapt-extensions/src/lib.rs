@@ -16,6 +16,7 @@ pub mod claude_plugin;
 pub mod compaction_config;
 pub mod instructions;
 pub mod legacy_names;
+pub mod mcp;
 pub mod plugin_materialize;
 pub mod server_log;
 pub mod source_cache;

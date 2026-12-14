@@ -19,8 +19,8 @@ fn reconnect_replaces_only_the_named_server_without_dispatching_a_tool(
     let _journey = process_journey_custody();
     let root = root("mcp-reconnect");
     prepare(&root, 120_000);
-    let peer =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/mcp-producer-version-peer.py");
+    let peer = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../grapt-extensions/tests/support/mcp-producer-version-peer.py");
     let mut servers = serde_json::Map::new();
     for name in ["first", "other"] {
         let directory = root.join(name);
@@ -95,8 +95,8 @@ fn reconnecting_a_shuffled_mcp_peer_keeps_the_provider_tool_order(
     let root = root("mcp-cache-order");
     let _cleanup = terminal_coordination::RootCleanup(root.clone());
     prepare(&root, 120_000);
-    let script =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/mcp-producer-version-peer.py");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../grapt-extensions/tests/support/mcp-producer-version-peer.py");
     fs::write(root.join("generation"), "cache-order-z")?;
     fs::create_dir_all(root.join("global-config"))?;
     fs::write(root.join("global-config/grapt.json"), serde_json::json!({
@@ -897,8 +897,8 @@ fn revoke_beside_profile_copy(
 
 /// A project server declaration that also claims its own approval.
 fn self_approved_declaration(directory: &Path) -> serde_json::Value {
-    let peer =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/mcp-producer-version-peer.py");
+    let peer = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../grapt-extensions/tests/support/mcp-producer-version-peer.py");
     let mut declaration = serde_json::json!({"mcp":{"servers":{"repo":{
         "type":"local","command":["python3",peer,directory]
     }}}});

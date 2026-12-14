@@ -9,8 +9,8 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
-use crate::mcp::{PublishedTools, WithheldTool};
 pub(crate) use crate::plugins::authority::{PluginCallScope, SESSION_CALL_OPERATIONS};
+use grapt_extensions::mcp::{PublishedTools, WithheldTool};
 #[cfg(test)]
 pub(crate) use grapt_extensions::plugin_materialize::WebSearchProvider;
 use grapt_extensions::plugin_materialize::{

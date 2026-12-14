@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 
 const WORKSPACE: &[&str] = &[
     "grapt-config",
+    "grapt-mcp",
     "grapt-permission",
     "grapt-platform",
     "grapt-plugin",
@@ -18,6 +19,8 @@ const WORKSPACE: &[&str] = &[
 ];
 const REGISTRY: &[&str] = &[
     "globset",
+    "processkit",
+    "ring",
     "same-file",
     "serde",
     "serde_json",
@@ -26,6 +29,7 @@ const REGISTRY: &[&str] = &[
     "url",
     "yaml-rust2",
 ];
+const DEV: &[&str] = &["rusqlite", "tempfile", "tokio"];
 const PLATFORM: &[(&str, &str)] = &[
     ("fs_at", "cfg(windows)"),
     ("nix", "cfg(unix)"),
@@ -39,7 +43,11 @@ fn admit(edge: &Value, member: &Path) -> bool {
         return false;
     }
     match (edge["kind"].as_str(), edge["target"].as_str()) {
-        (Some("dev"), None) => name == "tempfile" && from_registry,
+        (Some("dev"), None) if WORKSPACE.contains(&name) => {
+            edge["source"].is_null()
+                && edge["path"].as_str().map(Path::new) == Some(&member.with_file_name(name))
+        }
+        (Some("dev"), None) => DEV.contains(&name) && from_registry,
         (None, None) if WORKSPACE.contains(&name) => {
             edge["source"].is_null()
                 && edge["path"].as_str().map(Path::new) == Some(&member.with_file_name(name))

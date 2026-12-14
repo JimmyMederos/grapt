@@ -21,7 +21,7 @@ fn format_protected(
     tool: &str,
     preparation: bool,
     raw: &str,
-    protection: Result<crate::mcp::stderr_tail::Tail, &'static str>,
+    protection: Result<grapt_extensions::mcp::stderr_tail::Tail, &'static str>,
 ) -> String {
     if !builtin(tool) {
         return raw.to_owned();
@@ -49,7 +49,7 @@ fn diagnostic(
     tool: &str,
     preparation: bool,
     raw: &str,
-    protection: &Result<crate::mcp::stderr_tail::Tail, &'static str>,
+    protection: &Result<grapt_extensions::mcp::stderr_tail::Tail, &'static str>,
     envelope: Option<serde_json::Value>,
 ) -> String {
     let class = if preparation {
@@ -219,7 +219,7 @@ fn tail(text: &str, bytes: usize) -> &str {
 }
 
 pub(super) struct Stderr {
-    protection: Result<crate::mcp::stderr_tail::Tail, &'static str>,
+    protection: Result<grapt_extensions::mcp::stderr_tail::Tail, &'static str>,
     observed: usize,
 }
 
@@ -262,7 +262,7 @@ mod tests {
     #[test]
     fn stderr_stream_redacts_before_eviction_and_keeps_the_actual_end() {
         let secret = format!("private-{}-end", "S".repeat(6000));
-        let mut private = crate::mcp::stderr_tail::Tail::default();
+        let mut private = grapt_extensions::mcp::stderr_tail::Tail::default();
         private.protect(&secret);
         let mut stderr = Stderr {
             protection: Ok(private),
@@ -278,7 +278,7 @@ mod tests {
         assert!(!text.contains("SSSS") && !text.contains("private-"));
         assert!(text.len() < 4200);
         let mut labelled = Stderr {
-            protection: Ok(crate::mcp::stderr_tail::Tail::default()),
+            protection: Ok(grapt_extensions::mcp::stderr_tail::Tail::default()),
             observed: 0,
         };
         labelled.push(b"api_key=");
@@ -294,7 +294,7 @@ mod tests {
             tool,
             false,
             raw,
-            Ok(crate::mcp::stderr_tail::Tail::default()),
+            Ok(grapt_extensions::mcp::stderr_tail::Tail::default()),
         )
     }
 

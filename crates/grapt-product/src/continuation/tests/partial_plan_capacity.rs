@@ -80,7 +80,7 @@ fn partial_plan_reader_contention_recovers_without_reissuing_its_initial_target(
         "inspect".into(),
         grapt_provider::PromptCacheKey::for_session(&fixture.session)
             .map_err(|error| error.to_string())?,
-        Arc::new(crate::mcp::PublishedTools::default()),
+        Arc::new(grapt_extensions::mcp::PublishedTools::default()),
         fixture.continuation(fixture.input.clone())?,
         step,
     );

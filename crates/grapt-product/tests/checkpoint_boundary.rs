@@ -63,7 +63,7 @@ const FORBIDDEN_PATH_TOKENS: &[&str] = &[
     "crate::connection_setup",
     "crate::connections",
     "crate::hooks",
-    "crate::mcp",
+    "grapt_extensions::mcp",
     "crate::plugins",
     "crate::providers",
     "crate::server",

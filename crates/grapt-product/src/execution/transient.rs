@@ -17,8 +17,8 @@ use crate::application::generation_patch::apply_generation_context_patch;
 use crate::execution_types::TransientContext;
 use crate::instructions::{EffectiveInstructions, InstructionRoots};
 use crate::locations::ResolvedLocation;
-use crate::mcp::PublishedTools;
 use crate::target_authority::ProductTargetAuthority;
+use grapt_extensions::mcp::PublishedTools;
 
 const IDLE_BUDGET: Duration = Duration::from_secs(60);
 const TOTAL_BUDGET: Duration = Duration::from_secs(180);
