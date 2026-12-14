@@ -57,7 +57,7 @@ pub struct Update {
     pub asks: Vec<grapt_client::PermissionAsk>,
     /// A usage read that settled since the last view.
     pub usage_history:
-        Option<Result<crate::usage::report::UsageHistory, crate::usage::report::UsageReadError>>,
+        Option<Result<crate::usage_report::UsageHistory, crate::usage_report::UsageReadError>>,
     /// Every command result settled since the last view, in order.
     pub outcomes: Vec<Settled>,
 }

@@ -2,10 +2,12 @@ use crate::transcript::{markdown::literal, palette::Palette, view::Transcript};
 use grapt_client::PermissionAsk;
 
 mod draw;
+pub(crate) mod hero;
 mod input;
 mod layout;
 mod notices;
 mod permissions;
+pub(crate) mod recovery;
 mod session;
 mod tracked;
 mod workspace;
@@ -35,7 +37,7 @@ pub struct Ui {
     pub switcher: crate::subagents::Switcher,
     pub status: String,
     /// What F4 reports.
-    pub usage: Tracked<crate::usage::report::Usage>,
+    pub usage: Tracked<crate::usage_report::Usage>,
     pub palette: Palette,
     pub navigation: crate::navigation::Navigation,
     /// Where this window works and the seats working there.
@@ -694,7 +696,7 @@ impl Ui {
         Vec<ratatui::text::Line<'static>>,
         crate::navigation::hero::Fit,
     ) {
-        let lines = crate::hero::lines(self, viewport, self.palette);
+        let lines = crate::ui::hero::lines(self, viewport, self.palette);
         // From the tail the hero shows only once the transcript, scrolled
         // by `scroll`, no longer fills the viewport: count that far.
         let scroll = if self.transcript.from_top {

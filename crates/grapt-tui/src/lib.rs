@@ -27,7 +27,6 @@ mod followups;
 mod forms;
 mod gap_notice;
 mod grants;
-mod hero;
 mod ids;
 mod images;
 mod input_bytes;
@@ -53,7 +52,6 @@ mod recall;
 mod record;
 #[cfg(any(windows, test))]
 mod record_input;
-mod recovery;
 mod selection;
 #[cfg(test)]
 mod selection_tests;
@@ -76,6 +74,7 @@ mod transcript_tests;
 mod ui;
 mod ui_ops;
 mod usage;
+mod usage_report;
 mod views;
 mod vim;
 

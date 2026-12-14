@@ -668,7 +668,7 @@ fn assert_stale_worktree_notice_keeps_draft(
         "failure details must use the wrapped/scrollable pane"
     );
     assert!(ui.notices.command_notice.is_some());
-    assert!(!crate::recovery::rows(&ui, 40).is_empty());
+    assert!(!crate::ui::recovery::rows(&ui, 40).is_empty());
     assert_eq!(crate::keys::draft(&ui), draft);
     assert_eq!(ui.input.pending.as_deref(), Some(draft));
     for code in [

@@ -52,7 +52,7 @@ impl Ui {
         if !self.selection.hold(frame.buffer_mut(), body_rect) {
             if visible_hero > 0 {
                 let rows = hero_lines.into_iter().skip(first).take(visible_hero);
-                crate::hero::draw_slice(rows.collect(), frame, hero_rect, p);
+                crate::ui::hero::draw_slice(rows.collect(), frame, hero_rect, p);
             }
             if retained {
                 self.transcript.paint_changed(frame, body_rect, p, previous);
@@ -117,7 +117,8 @@ impl Ui {
         }
         let (composer_rows, cursor_row) =
             crate::forms::editor::rows(&self.input.composer, area.width.saturating_sub(4), p);
-        let recovery = crate::recovery::rows(self, usize::from(crate::chrome::inner(area).width));
+        let recovery =
+            crate::ui::recovery::rows(self, usize::from(crate::chrome::inner(area).width));
         let policy = self.permissions.policy_banner();
         let policy_rows = usize::from(policy.is_some());
         let shown_seats = crate::subagents::seats::shown(&self.workspace.stateengine);

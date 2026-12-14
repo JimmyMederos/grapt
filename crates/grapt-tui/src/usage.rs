@@ -15,52 +15,10 @@ use ratatui::{
     Frame,
 };
 
-pub(crate) mod report;
 mod status;
 mod tabs;
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Tab {
-    #[default]
-    Status,
-    Usage,
-    Cache,
-    Stats,
-    Config,
-}
-
-impl Tab {
-    const ALL: [Self; 5] = [
-        Self::Status,
-        Self::Usage,
-        Self::Cache,
-        Self::Stats,
-        Self::Config,
-    ];
-
-    pub fn title(self) -> &'static str {
-        match self {
-            Self::Status => "Status",
-            Self::Usage => "Usage",
-            Self::Cache => "Cache",
-            Self::Stats => "Stats",
-            Self::Config => "Config",
-        }
-    }
-
-    fn index(self) -> usize {
-        Self::ALL.iter().position(|tab| *tab == self).unwrap_or(0)
-    }
-
-    fn step(self, forward: bool) -> Self {
-        let next = if forward {
-            (self.index() + 1) % Self::ALL.len()
-        } else {
-            (self.index() + Self::ALL.len() - 1) % Self::ALL.len()
-        };
-        Self::ALL[next]
-    }
-}
+use crate::usage_report as report;
+pub use crate::usage_report::Tab;
 
 /// How many days the Usage chart spans.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

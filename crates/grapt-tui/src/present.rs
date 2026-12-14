@@ -94,7 +94,7 @@ impl Presenter {
                 let area = composer::area(
                     frame.area(),
                     rows.len() + ui.input.images.len(),
-                    crate::recovery::rows(
+                    crate::ui::recovery::rows(
                         ui,
                         usize::from(crate::chrome::inner(frame.area()).width),
                     )

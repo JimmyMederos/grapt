@@ -20,7 +20,7 @@ pub(super) struct Holders<'a> {
     pub(super) roster: &'a mut Option<Vec<AgentRow>>,
     pub(super) models: &'a mut Option<Vec<ModelRow>>,
     pub(super) usage: &'a mut Option<
-        Result<crate::usage::report::UsageHistory, crate::usage::report::UsageReadError>,
+        Result<crate::usage_report::UsageHistory, crate::usage_report::UsageReadError>,
     >,
     pub(super) status: &'a mut String,
 }

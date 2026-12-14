@@ -333,5 +333,31 @@ impl Matcher {
     }
 }
 
+/// Every action with its binding and slash command, then the slash aliases.
+pub fn help(bindings: &Bindings) -> Vec<String> {
+    let mut rows = vec!["ACTIONS AND SHORTCUTS".into()];
+    rows.extend(crate::action_spec::SPECS.iter().map(|s| {
+        let command = s.slash.map(|name| format!("/{name}")).unwrap_or_default();
+        format!(
+            "{}{}{} — {}",
+            bindings.label(s.action),
+            if !command.is_empty() { " · " } else { "" },
+            command,
+            s.title
+        )
+    }));
+    rows.push("Slash aliases:".into());
+    rows.extend(
+        crate::action_spec::ALIASES
+            .iter()
+            .map(|(alias, target)| format!("/{alias} → /{target}")),
+    );
+    rows.push(format!(
+        "{} shows actions available in the current session; type to search.",
+        bindings.label(Action::Palette)
+    ));
+    rows
+}
+
 #[cfg(test)]
 mod tests;
