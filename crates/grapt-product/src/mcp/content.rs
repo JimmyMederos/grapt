@@ -17,7 +17,7 @@ pub(crate) struct ContentServer {
     pub prompts: bool,
     pub resources: bool,
     pub subscribes: bool,
-    emitter: Option<Arc<super::notifications::Emitter>>,
+    emitter: Option<Arc<super::catalog_events::Emitter>>,
     key: String,
 }
 

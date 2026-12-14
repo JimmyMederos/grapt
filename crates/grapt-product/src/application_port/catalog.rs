@@ -28,7 +28,7 @@ async fn resolve_transformed_catalog<Q: Serialize>(
     query: Q,
 ) -> Result<(Value, Value), CatalogApplicationError> {
     let plugins = application.plugins_runtime();
-    let draft = plugins::catalog_draft(&application)
+    let draft = catalog_draft(&application)
         .map_err(|error| CatalogApplicationError::InvalidRequest(invalid(error)))?;
     let query = serde_json::to_value(query)
         .map_err(|error| CatalogApplicationError::InvalidRequest(invalid(error)))?;
@@ -65,7 +65,96 @@ pub(super) fn plugin_list(
     application: &ServerApplication,
     query: ProjectCurrentLocationQueryDto,
 ) -> ApplicationFuture<PluginListResponseDto, InvalidRequestErrorDto> {
-    plugins::list(application, query)
+    active_plugins(application, query)
+}
+
+/// The plugins serving this location: active ones and every blocked declaration.
+fn active_plugins(
+    application: &crate::application::ServerApplication,
+    query: grapt_api::wire::ProjectCurrentLocationQueryDto,
+) -> grapt_api::wire::ApplicationFuture<
+    grapt_api::wire::PluginListResponseDto,
+    grapt_api::wire::InvalidRequestErrorDto,
+> {
+    let catalog = Arc::clone(&application.catalog_snapshot());
+    let plugins = Arc::clone(&application.plugins);
+    Box::pin(async move {
+        plugins
+            .refresh()
+            .await
+            .map_err(crate::application::support::invalid)?;
+        let location = crate::locations::resolve(&catalog, &query)
+            .await
+            .map_err(crate::application::support::invalid)?;
+        let mut data = plugins
+            .active()
+            .into_iter()
+            .map(|plugin| {
+                json!({
+                    "id": plugin.id,
+                    "exportedID": plugin.id,
+                    "declaredTarget": plugin.target,
+                    "origin": plugin.origin,
+                    "source": plugin.source,
+                    "status": plugin.status,
+                    "generation": plugin.generation.value(),
+                })
+            })
+            .collect::<Vec<_>>();
+        let project = plugins
+            .blocked_at(std::path::Path::new(&location.directory))
+            .map_err(crate::application::support::invalid)?;
+        data.extend(plugins.blocked().iter().chain(&project).map(|plugin| {
+            json!({
+                "id": plugin["target"],
+                "exportedID": plugin["target"],
+                "declaredTarget": plugin["target"],
+                "origin": plugin["origin"],
+                "source": plugin["source"],
+                "status": "blocked",
+                "reason": plugin["reason"],
+            })
+        }));
+        crate::application::support::decode(json!({"location": location.wire(), "data": data}))
+            .map_err(crate::application::support::invalid)
+    })
+}
+
+/// The provider catalog a plugin `catalog` transform starts from.
+fn catalog_draft(
+    application: &crate::application::ServerApplication,
+) -> Result<Value, plugins::PluginRuntimeError> {
+    let providers = crate::application::model_inventory::providers(&application.catalog_snapshot())
+        .as_array()
+        .cloned()
+        .ok_or(plugins::PluginRuntimeError::ProviderInventory)?;
+    let models = crate::application::model_inventory::models(&application.catalog_snapshot())
+        .as_array()
+        .cloned()
+        .ok_or(plugins::PluginRuntimeError::ModelInventory)?;
+    let records = providers
+        .into_iter()
+        .map(|provider| {
+            let id = provider.get("id").and_then(Value::as_str);
+            let owned = models
+                .iter()
+                .filter(|model| model.get("providerID").and_then(Value::as_str) == id)
+                .cloned()
+                .collect::<Vec<_>>();
+            json!({"provider":provider,"models":owned})
+        })
+        .collect::<Vec<_>>();
+    let default =
+        crate::application::model_inventory::default_model(&application.catalog_snapshot());
+    let selected = if default.is_null() {
+        Value::Null
+    } else {
+        json!({
+            "providerID":default.get("providerID"),
+            "modelID":default.get("id"),
+        })
+    };
+    Ok(json!({"providers":records,"default":selected}))
 }
 
 pub(super) fn workspace_diff(
@@ -88,7 +177,28 @@ pub(super) fn hook_import(
     query: ProjectCurrentLocationQueryDto,
     request: HookImportRequestDto,
 ) -> ApplicationFuture<HookImportResponseDto, InvalidRequestErrorDto> {
-    hook_import::request(application.clone(), query, request)
+    let application = application.clone();
+    Box::pin(async move {
+        let selection = crate::application::session_catalog::select(&application, &query)
+            .await
+            .map_err(invalid)?;
+        let (hooks, existing) =
+            hook_import::accepted(request.hooks.as_str(), &selection.sources.documents)?;
+        let environment = grapt_extensions::CatalogEnvironment::read(Path::new(
+            &application.catalog_snapshot().directory,
+        ))
+        .map_err(invalid)?;
+        selection
+            .validate_current(&application)
+            .await
+            .map_err(invalid)?;
+        let location = selection.location.directory;
+        tokio::task::spawn_blocking(move || {
+            hook_import::import(environment, &location, hooks, &existing, request.apply)
+        })
+        .await
+        .map_err(|_| invalid("hook import writer could not finish"))?
+    })
 }
 
 pub(super) fn question_request_list(

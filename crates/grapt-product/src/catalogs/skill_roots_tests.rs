@@ -1,4 +1,6 @@
 //! Skill discovery has a project boundary; explicit roots retain their scope.
+#[cfg(unix)]
+use super::host::host_containment;
 use super::*;
 use grapt_extensions::CatalogEnvironment;
 

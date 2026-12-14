@@ -2,41 +2,7 @@ use grapt_provider::ToolDefinition;
 
 pub(super) mod documents;
 
-/// Names reserved by the built-in catalog against configured tool shadowing.
-pub(crate) const BUILTIN_TOOL_NAMES: &[&str] = &[
-    super::READ_TOOL,
-    super::EDIT_TOOL,
-    super::SHELL_TOOL,
-    super::EXEC_COMMAND,
-    super::SANDBOX_ACCESS_TOOL,
-    super::WRITE_STDIN,
-    super::SUBAGENT_TOOL,
-    super::agents::LIST_AGENTS_TOOL,
-    super::skill::SKILL_TOOL,
-    super::HISTORY_TOOL,
-    super::read_history::TOOL,
-    super::memory::TOOL,
-    super::WRITE_TOOL,
-    super::GLOB_TOOL,
-    super::GREP_TOOL,
-    super::READ_LINES_TOOL,
-    super::diagnostics::navigation::TOOL,
-    super::LIST_TOOL,
-    super::PATCH_TOOL,
-    super::APPLY_PATCH_TOOL,
-    super::web::FETCH_TOOL,
-    super::image::TOOL,
-    documents::READ_PDF_TOOL,
-    documents::READ_NOTEBOOK_TOOL,
-    documents::EDIT_NOTEBOOK_TOOL,
-    super::agent_interrupt::INTERRUPT_AGENT_TOOL,
-    super::agent_spawn::SPAWN_AGENT_TOOL,
-    super::agent_wait::WAIT_AGENT_TOOL,
-    super::PLAN_TOOL,
-    super::ask::TOOL,
-    super::agent_message::SEND_MESSAGE_TOOL,
-    super::agent_followup::FOLLOWUP_TASK_TOOL,
-];
+pub(crate) use crate::tool_names::BUILTIN_TOOL_NAMES;
 
 use super::{
     tool_definition, EditArguments, HistoryArguments, ReadArguments, ShellArguments,

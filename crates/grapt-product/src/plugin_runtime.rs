@@ -1,5 +1,6 @@
 //! Composition boundary for authority-bound external plugin generations.
 
+mod catalog_host;
 mod command;
 mod generate;
 mod host;
@@ -34,7 +35,6 @@ use crate::application::{model_inventory, selection, ServerApplication};
 use crate::mcp::{PublishedTools, WithheldTool};
 pub(crate) use crate::plugins::authority::{PluginCallScope, SESSION_CALL_OPERATIONS};
 use grapt_extensions::{CatalogEnvironment, CatalogSources};
-use host::ProductPluginHost;
 use materialize::{materialize_commands, materialize_integrations, materialize_websearch, runtime};
 
 /// The plugin declarations one source set resolves to, each under its
@@ -73,95 +73,7 @@ pub(crate) fn project_blocked(
         .collect()
 }
 
-pub(crate) fn list(
-    application: &crate::application::ServerApplication,
-    query: grapt_api::wire::ProjectCurrentLocationQueryDto,
-) -> grapt_api::wire::ApplicationFuture<
-    grapt_api::wire::PluginListResponseDto,
-    grapt_api::wire::InvalidRequestErrorDto,
-> {
-    let catalog = Arc::clone(&application.catalog_snapshot());
-    let plugins = Arc::clone(&application.plugins);
-    Box::pin(async move {
-        plugins
-            .refresh()
-            .await
-            .map_err(crate::application::support::invalid)?;
-        let location = crate::locations::resolve(&catalog, &query)
-            .await
-            .map_err(crate::application::support::invalid)?;
-        let mut data = plugins
-            .active()
-            .into_iter()
-            .map(|plugin| {
-                json!({
-                    "id": plugin.id,
-                    "exportedID": plugin.id,
-                    "declaredTarget": plugin.target,
-                    "origin": plugin.origin,
-                    "source": plugin.source,
-                    "status": plugin.status,
-                    "generation": plugin.generation.value(),
-                })
-            })
-            .collect::<Vec<_>>();
-        let project = plugins
-            .blocked_at(std::path::Path::new(&location.directory))
-            .map_err(crate::application::support::invalid)?;
-        data.extend(plugins.blocked().iter().chain(&project).map(|plugin| {
-            json!({
-                "id": plugin["target"],
-                "exportedID": plugin["target"],
-                "declaredTarget": plugin["target"],
-                "origin": plugin["origin"],
-                "source": plugin["source"],
-                "status": "blocked",
-                "reason": plugin["reason"],
-            })
-        }));
-        crate::application::support::decode(json!({"location": location.wire(), "data": data}))
-            .map_err(crate::application::support::invalid)
-    })
-}
-
-pub(crate) fn catalog_draft(
-    application: &crate::application::ServerApplication,
-) -> Result<Value, PluginRuntimeError> {
-    let providers = crate::application::model_inventory::providers(&application.catalog_snapshot())
-        .as_array()
-        .cloned()
-        .ok_or(PluginRuntimeError::ProviderInventory)?;
-    let models = crate::application::model_inventory::models(&application.catalog_snapshot())
-        .as_array()
-        .cloned()
-        .ok_or(PluginRuntimeError::ModelInventory)?;
-    let records = providers
-        .into_iter()
-        .map(|provider| {
-            let id = provider.get("id").and_then(Value::as_str);
-            let owned = models
-                .iter()
-                .filter(|model| model.get("providerID").and_then(Value::as_str) == id)
-                .cloned()
-                .collect::<Vec<_>>();
-            json!({"provider":provider,"models":owned})
-        })
-        .collect::<Vec<_>>();
-    let default =
-        crate::application::model_inventory::default_model(&application.catalog_snapshot());
-    let selected = if default.is_null() {
-        Value::Null
-    } else {
-        json!({
-            "providerID":default.get("providerID"),
-            "modelID":default.get("id"),
-        })
-    };
-    Ok(json!({"providers":records,"default":selected}))
-}
-
-/// Plugin tool names reserved for product-internal host effects.
-pub(crate) const RESERVED_TOOL_NAMES: &[&str] = &[crate::tools::INTEGRATION_COMMAND_TOOL];
+pub(crate) use crate::tool_names::RESERVED_TOOL_NAMES;
 
 #[derive(Debug)]
 pub(crate) struct PluginRuntime {
@@ -723,24 +635,6 @@ impl PluginRuntime {
         )?)
     }
 
-    pub(crate) async fn transform_current(
-        self: &Arc<Self>,
-        domain: &str,
-        value: Value,
-    ) -> Result<Value, PluginRuntimeError> {
-        let Some(generation) = self.generation() else {
-            return Ok(value);
-        };
-        self.apply_callbacks(
-            (&generation, domain, "transform"),
-            value.clone(),
-            CallAuthority::Unscoped,
-            OnCallbackFailure::Skip,
-        )
-        .await
-        .map(|transformed| transformed.unwrap_or(value))
-    }
-
     /// Cancel one plugin call; other calls of the same generation continue.
     pub(crate) async fn cancel_call(
         &self,
@@ -756,6 +650,50 @@ impl PluginRuntime {
             .map_err(PluginRuntimeError::Supervisor)
     }
 }
+
+/// The product's plugin host: the application it serves, the runtime its
+/// callbacks run on, the events plugins subscribe to and integration state.
+/// Each domain it serves (`host`, `command`, `generate`, `integration`) adds
+/// its own behaviour.
+#[derive(Debug)]
+pub(crate) struct ProductPluginHost {
+    pub(crate) application: Weak<ServerApplication>,
+    pub(crate) handle: tokio::runtime::Handle,
+    subscriptions: Mutex<BTreeMap<u64, PluginEventSubscription>>,
+    next_subscription: Mutex<u64>,
+    pub(crate) integration: integration::IntegrationRuntime,
+}
+
+#[derive(Debug)]
+struct PluginEventSubscription {
+    generation: PluginGenerationId,
+    process: u64,
+    session: grapt_types::SessionId,
+    stream: Arc<grapt_api::DogfoodEventSubscription>,
+}
+
+impl ProductPluginHost {
+    pub(crate) fn new(
+        application: Weak<ServerApplication>,
+        handle: tokio::runtime::Handle,
+    ) -> Self {
+        Self {
+            application,
+            handle,
+            subscriptions: Mutex::new(BTreeMap::new()),
+            next_subscription: Mutex::new(1),
+            integration: integration::IntegrationRuntime::default(),
+        }
+    }
+
+    pub(crate) fn application(&self) -> Result<Arc<ServerApplication>, ApplicationUnavailable> {
+        self.application.upgrade().ok_or(ApplicationUnavailable)
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("plugin host application is no longer active")]
+pub(crate) struct ApplicationUnavailable;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum PluginRuntimeError {

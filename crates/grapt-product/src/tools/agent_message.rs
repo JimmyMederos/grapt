@@ -4,7 +4,7 @@
 
 use super::*;
 
-pub(super) const SEND_MESSAGE_TOOL: &str = "send_message";
+pub(super) use crate::tool_names::SEND_MESSAGE_TOOL;
 pub(super) const SEND_MESSAGE_DESCRIPTION: &str = "Send text (nonblank, ≤ 64 KiB) to a known family agent_id. Quoted delivery at a safe Step; idle agents stay idle.";
 
 tool_arguments! {

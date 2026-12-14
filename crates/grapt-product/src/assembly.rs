@@ -280,7 +280,12 @@ fn attach_live_hooks(
     // skipping it.
     let _bound = child_seam.set(Arc::downgrade(application));
     lifecycle::attach_notice(driver, application);
-    skills_watch::attach(driver, application);
+    driver.attach_skills(Arc::new(skills_watch::Drive::new(
+        application.skills_watch.clone(),
+        application.ids.clone(),
+        application.clock.clone(),
+        application.hub.clone(),
+    )));
     lifecycle::attach_close_grace(driver, application);
     if !ephemeral {
         driver.attach_session_ends(session_ends);

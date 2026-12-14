@@ -1,4 +1,6 @@
 use super::*;
+
+pub(super) mod remote;
 use grapt_api::wire::{
     ApplicationFuture, ClaudePluginRequestDto, ClaudePluginResponseDto, InvalidRequestErrorDto,
     ProjectCurrentLocationQueryDto,
@@ -147,7 +149,7 @@ pub(super) fn publish_with(
 ) -> Result<ClaudePluginResponseDto, InstallError> {
     crate::hook_import::check_origin(&environment, directory).map_err(InstallError::Origin)?;
     let activating = matches!(&request, ClaudePluginRequestDto::Install { .. });
-    crate::mcp::config::file::publish_typed(environment, move |before, config_path, environment| {
+    crate::user_config::file::publish_typed(environment, move |before, config_path, environment| {
         let document = grapt_config::decode(
             before,
             grapt_extensions::bounds().map_err(InstallError::ConfigBounds)?,
@@ -183,7 +185,7 @@ pub(super) fn publish_with(
         let encoded = serde_json::to_string(&registry).map_err(InstallError::ConfigEncode)?;
         let mut output =
             String::from_utf8(before.to_vec()).map_err(InstallError::ConfigEncoding)?;
-        crate::mcp::config::edit::change(
+        crate::user_config::edit::change(
             &mut output,
             &document,
             &["claudePlugins"],
@@ -329,7 +331,7 @@ pub(super) enum InstallError {
     #[error("{0}")]
     Catalog(#[from] CatalogError),
     #[error("{0}")]
-    Component(#[from] components::ComponentError),
+    Component(#[from] ComponentError),
     #[error("{0}")]
     Snapshot(#[from] SnapshotError),
     #[error("{0}")]
@@ -349,7 +351,7 @@ pub(super) enum InstallError {
     #[error("{0}")]
     Origin(String),
     #[error("{0}")]
-    Publication(#[source] crate::mcp::config::file::PublishError),
+    Publication(#[source] crate::user_config::file::PublishError),
     #[error("{0}")]
     ConfigBounds(grapt_extensions::CatalogError),
     #[error("{0}")]

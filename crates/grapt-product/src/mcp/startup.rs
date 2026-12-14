@@ -23,7 +23,7 @@ pub(crate) fn registry_with_forms(
     hub: std::sync::Arc<grapt_api::DogfoodEventHub>,
 ) -> Result<super::McpRegistry, super::RegistryInitError> {
     let mut registry = super::registry(clock.clone())?;
-    registry.catalog_emitter = Some(super::notifications::Emitter::new(
+    registry.catalog_emitter = Some(super::catalog_events::Emitter::new(
         ids.clone(),
         clock.clone(),
         hub.clone(),

@@ -2457,7 +2457,7 @@
   },
   {
    "file": "crates/grapt-product/src/mcp/subscriptions.rs",
-   "line": 46,
+   "line": 55,
    "function": "lock",
    "guard": "self.0",
    "kind": "std-lock",
@@ -2474,7 +2474,7 @@
   },
   {
    "file": "crates/grapt-product/src/mcp/subscriptions.rs",
-   "line": 262,
+   "line": 271,
    "function": "track_resources",
    "guard": "self.resource_states",
    "kind": "std-lock",
@@ -2491,7 +2491,7 @@
   },
   {
    "file": "crates/grapt-product/src/mcp/subscriptions.rs",
-   "line": 277,
+   "line": 286,
    "function": "end_resource_subscriptions",
    "guard": "self.resource_states",
    "kind": "std-lock",
@@ -2508,7 +2508,7 @@
   },
   {
    "file": "crates/grapt-product/src/mcp/subscriptions.rs",
-   "line": 297,
+   "line": 306,
    "function": "close_resource_subscriptions",
    "guard": "self.resource_states",
    "kind": "std-lock",
@@ -3153,7 +3153,7 @@
   },
   {
    "file": "crates/grapt-product/src/tools.rs",
-   "line": 108,
+   "line": 94,
    "function": "lock",
    "guard": "mutex",
    "kind": "std-lock",

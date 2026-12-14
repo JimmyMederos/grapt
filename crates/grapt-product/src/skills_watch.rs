@@ -492,6 +492,21 @@ pub(super) struct Drive {
     hub: Arc<grapt_api::DogfoodEventHub>,
 }
 impl Drive {
+    /// A drive publishing this watch's changes as skill refresh hints.
+    pub(crate) fn new(
+        watch: Arc<Watch>,
+        ids: Arc<grapt_store::OsRandomIds>,
+        clock: Arc<grapt_store::SystemClock>,
+        hub: Arc<grapt_api::DogfoodEventHub>,
+    ) -> Self {
+        Self {
+            watch,
+            ids,
+            clock,
+            hub,
+        }
+    }
+
     pub async fn run(&self) {
         loop {
             for location in self.watch.changed().await {
@@ -513,17 +528,6 @@ impl Drive {
             .map(|_| ())
             .map_err(WatchError::from)
     }
-}
-pub(super) fn attach(
-    driver: &mut crate::prompt_driver::PromptDriver,
-    app: &crate::application::ServerApplication,
-) {
-    driver.attach_skills(Arc::new(Drive {
-        watch: app.skills_watch.clone(),
-        ids: app.ids.clone(),
-        clock: app.clock.clone(),
-        hub: app.hub.clone(),
-    }));
 }
 
 #[cfg(test)]

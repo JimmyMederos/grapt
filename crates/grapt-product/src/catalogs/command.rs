@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use super::{check_catalog, skill_sources, skills_from_sources, yaml_json};
+use super::{check_catalog, skill_sources, skills_from_sources};
+use crate::catalog_yaml::yaml_json;
 use crate::plugins::claude::CatalogError;
 use grapt_extensions::catalog_markdown;
 use grapt_extensions::{config_json, CatalogSources, CommandSource};

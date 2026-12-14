@@ -12,7 +12,7 @@ const MAX_CONNECTION_BINDS: usize = 2;
 /// A private exchange abandoned mid-frame cannot lend its channel to the next
 /// call: the unconsumed reply still belongs to the abandoned request.
 struct PrivateExchange<'a, T> {
-    held: &'a channel::HeldIo<T>,
+    held: &'a super::HeldIo<T>,
     completed: bool,
 }
 impl<T> Drop for PrivateExchange<'_, T> {
@@ -175,7 +175,7 @@ impl McpRegistry {
 /// every hold on it before returning.
 async fn exchange(
     registry: &McpRegistry,
-    held: Arc<channel::HeldIo<super::LiveIo>>,
+    held: Arc<super::HeldIo<super::LiveIo>>,
     request: &CallRequest<'_>,
     arguments: &Value,
     handler: Option<&mut dyn channel::ServerRequestHandler>,
@@ -393,7 +393,7 @@ enum Exchange {
 /// The connection one binding resolved, cloned out from under the registry
 /// lock.
 struct Bound {
-    held: Arc<channel::HeldIo<super::LiveIo>>,
+    held: Arc<super::HeldIo<super::LiveIo>>,
     stderr: Option<super::stderr::Capture>,
     accepts_send_key: bool,
 }

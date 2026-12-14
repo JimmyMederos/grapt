@@ -37,15 +37,24 @@ impl OwnerToken {
 struct Book {
     closed: bool,
     resources: BTreeMap<String, Resource>,
-    hint: Option<(std::sync::Weak<super::notifications::Emitter>, String)>,
+    hint: Option<(std::sync::Weak<super::catalog_events::Emitter>, String)>,
 }
 #[derive(Debug, Default)]
 pub(crate) struct State(Mutex<Book>);
+
+/// A held connection whose resources are this subscription book.
+pub(crate) type HeldIo<T> = grapt_mcp::host::connection::HeldIo<T, State>;
+
+impl grapt_mcp::host::connection::ConnectionResources for State {
+    fn close(&self) {
+        State::close(self);
+    }
+}
 impl State {
     fn lock(&self) -> std::sync::MutexGuard<'_, Book> {
         self.0.lock().unwrap_or_else(|error| error.into_inner())
     }
-    pub(crate) fn hint(&self, emitter: &Arc<super::notifications::Emitter>, key: &str) {
+    pub(crate) fn hint(&self, emitter: &Arc<super::catalog_events::Emitter>, key: &str) {
         self.lock().hint = Some((Arc::downgrade(emitter), key.into()));
     }
     /// A cancelled acquisition rolls back only the interest it introduced.
@@ -247,7 +256,7 @@ impl Drop for Interest {
         }
     }
 }
-fn emit(hint: Option<(std::sync::Weak<super::notifications::Emitter>, String)>) {
+fn emit(hint: Option<(std::sync::Weak<super::catalog_events::Emitter>, String)>) {
     if let Some((weak, key)) = hint {
         if let Some(emitter) = weak.upgrade() {
             emitter.resource_changed(&key);
@@ -337,7 +346,7 @@ impl McpRegistry {
 
 /// Called only while owning the held channel's existing I/O mutex.
 pub(crate) async fn drain_one(
-    held: &super::HeldIo<super::LiveIo>,
+    held: &HeldIo<super::LiveIo>,
     io: &mut super::LiveIo,
 ) -> Result<(), super::ChannelError> {
     let Some(uri) = held.resources.pending() else {

@@ -7,7 +7,6 @@ mod git_command;
 mod git_tree;
 pub(crate) mod hooks;
 mod operation;
-mod remote;
 pub(crate) mod snapshot;
 #[cfg(test)]
 mod tests;
@@ -176,7 +175,7 @@ pub(crate) enum CatalogError {
     #[error("{0}")]
     Snapshot(#[from] snapshot::SnapshotError),
     #[error("{0}")]
-    Component(#[from] components::ComponentError),
+    Component(#[from] ComponentError),
     #[error("{0}")]
     Claude(#[from] grapt_plugin::ClaudeError),
     #[error("Claude plugin registry is malformed")]
@@ -225,6 +224,97 @@ pub(crate) enum CatalogError {
     EffectiveInstallBound,
     #[error("marketplace catalog must be a contained regular file")]
     MarketplaceFile,
+}
+
+/// Why one component of an installed package is refused.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ComponentError {
+    #[error("{0}")]
+    Claude(#[from] grapt_plugin::ClaudeError),
+    #[error("plugin Markdown is not UTF-8")]
+    MarkdownEncoding(#[source] std::str::Utf8Error),
+    #[error("plugin agent Markdown is not UTF-8")]
+    AgentEncoding(#[source] std::str::Utf8Error),
+    #[error("{0}")]
+    Markdown(#[from] grapt_extensions::catalog_markdown::ParseError),
+    #[error("{0}")]
+    Agent(String),
+    #[error("Claude plugin component {} is not supported by Grapt", .0.escape_debug())]
+    UnsupportedComponent(String),
+    #[error("Claude plugin frontmatter {} is not supported yet", .0.escape_debug())]
+    UnsupportedFrontmatter(String),
+    #[error("declared plugin component path does not exist")]
+    DeclaredPathMissing,
+    #[error("plugin Markdown source is missing")]
+    MarkdownMissing,
+    #[error("plugin Markdown exceeds 256 KiB")]
+    MarkdownSize,
+    #[error("plugin prompt exceeds 64 KiB")]
+    PromptSize,
+    #[error("plugin frontmatter must be an object")]
+    FrontmatterObject,
+    #[error("plugin frontmatter key must be a string")]
+    FrontmatterKey,
+    #[error("plugin frontmatter text has the wrong type")]
+    FrontmatterText,
+    #[error("plugin invocation flag must be boolean")]
+    InvocationFlag,
+    #[error("plugin prompt metadata exceeds 8192 bytes")]
+    MetadataSize,
+    #[error("skill metadata must be an object")]
+    MetadataObject,
+    #[error("plugin invocation metadata must be boolean")]
+    InvocationMetadata,
+    #[error("plugin shell interpolation is not supported yet")]
+    ShellInterpolation,
+    #[error("plugin body has an unclosed runtime variable")]
+    UnclosedVariable,
+    #[error("plugin body requires an unsupported runtime variable")]
+    UnsupportedVariable,
+    #[error("plugin contains duplicate skill names")]
+    DuplicateSkill,
+    #[error("plugin exceeds 128 skills")]
+    SkillLimit,
+    #[error("command has no name")]
+    CommandNameMissing,
+    #[error("command path escaped its root")]
+    CommandOutsideRoot,
+    #[error("command is not Markdown")]
+    CommandNotMarkdown,
+    #[error("plugin contains duplicate command names")]
+    DuplicateCommand,
+    #[error("plugin exceeds 128 commands")]
+    CommandLimit,
+    #[error("plugin path context is malformed")]
+    MalformedPaths,
+    #[error("expanded plugin content exceeds 64 KiB")]
+    ExpandedSize,
+    #[error("plugin exceeds 64 agents")]
+    AgentLimit,
+    #[error("declared plugin agent is not a file")]
+    AgentMissing,
+    #[error("plugin agent Markdown exceeds 256 KiB")]
+    AgentSize,
+    #[error("plugin agent namespace is missing")]
+    AgentNamespace,
+    #[error("plugin agent scoped name exceeds its bounded identifier contract")]
+    AgentNameBound,
+    #[error("plugin contains duplicate agent names")]
+    DuplicateAgent,
+    #[error("declared plugin hooks file is absent")]
+    HookFileMissing,
+    #[error("plugin hook file must be an object")]
+    HookFileObject,
+    #[error("plugin hook file contains an unsupported field")]
+    HookFileField,
+    #[error("plugin hook file requires a hooks wrapper")]
+    HookWrapper,
+    #[error("plugin hooks must be an event object")]
+    HookEventObject,
+    #[error("plugin tool hooks require a Claude tool payload adapter in a later slice")]
+    ToolHook,
+    #[error("plugin lifecycle matchers are not supported yet")]
+    LifecycleMatcher,
 }
 
 /// A catalog source refusal, as the plugin catalog reports it.

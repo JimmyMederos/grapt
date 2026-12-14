@@ -218,7 +218,7 @@ fn read(
             files::read_toml(path, total)?
         } else {
             let (metadata, body) = files::read_markdown(path, total)?;
-            let mut patch = crate::catalogs::yaml_json(&metadata)?;
+            let mut patch = crate::catalog_yaml::yaml_json(&metadata)?;
             if patch.is_null() {
                 patch = json!({});
             }

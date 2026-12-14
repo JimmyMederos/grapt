@@ -1,19 +1,18 @@
 //! User-config preflight and immutable provenance for remote installation.
-use super::operation::InstallError;
 use super::*;
 use grapt_api::wire::ClaudePluginRequestDto;
 use grapt_plugin::claude::{GitSource, PluginSource};
 
-pub(super) enum Kind {
+pub(in crate::plugins::claude) enum Kind {
     Marketplace(GitSource),
     Plugin(Market),
 }
-pub(super) struct Plan {
+pub(in crate::plugins::claude) struct Plan {
     source: GitSource,
     scratch: PathBuf,
     kind: Kind,
 }
-pub(super) struct Prepared {
+pub(in crate::plugins::claude) struct Prepared {
     pub kind: Kind,
     pub acquired: acquisition::Acquired,
 }
@@ -30,13 +29,13 @@ impl Plan {
         })
     }
 }
-pub(super) fn preflight(
+pub(in crate::plugins::claude) fn preflight(
     environment: CatalogEnvironment,
     directory: &str,
     request: &ClaudePluginRequestDto,
 ) -> Result<Option<Plan>, InstallError> {
     crate::hook_import::check_origin(&environment, directory).map_err(InstallError::Origin)?;
-    crate::mcp::config::file::publish_typed(environment, |before, _, environment| {
+    crate::user_config::file::publish_typed(environment, |before, _, environment| {
         let registry = operation::decode_registry(before)?;
         let candidate = match request {
             ClaudePluginRequestDto::MarketplaceAdd { source } => {
@@ -92,7 +91,10 @@ pub(super) fn preflight(
 }
 /// Existing explicit paths remain local. A missing relative directory is local
 /// only when the user made the path intent explicit, so owner/repo works as-is.
-pub(super) fn local_source(directory: &str, source: &str) -> Result<Option<PathBuf>, InstallError> {
+pub(in crate::plugins::claude) fn local_source(
+    directory: &str,
+    source: &str,
+) -> Result<Option<PathBuf>, InstallError> {
     if source.contains("://") || source.starts_with("git@") {
         return Ok(None);
     }
@@ -110,7 +112,7 @@ pub(super) fn local_source(directory: &str, source: &str) -> Result<Option<PathB
         Err(error) => Err(SnapshotError::Io(error).into()),
     }
 }
-pub(super) fn add_market(
+pub(in crate::plugins::claude) fn add_market(
     registry: &mut Registry,
     config: &Path,
     prepared: Prepared,
