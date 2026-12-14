@@ -11,7 +11,6 @@ mod backend;
 mod bridge;
 mod catalog_gate;
 mod checkpoints;
-mod chrome;
 mod clipboard;
 mod command_palette;
 mod command_pane;
@@ -27,7 +26,6 @@ mod followups;
 mod forms;
 mod gap_notice;
 mod grants;
-mod hero;
 mod ids;
 mod images;
 mod input_bytes;
@@ -53,7 +51,6 @@ mod recall;
 mod record;
 #[cfg(any(windows, test))]
 mod record_input;
-mod recovery;
 mod selection;
 #[cfg(test)]
 mod selection_tests;
@@ -76,10 +73,9 @@ mod transcript_tests;
 mod ui;
 mod ui_ops;
 mod usage;
+mod usage_report;
 mod views;
 mod vim;
-#[cfg(windows)]
-mod windows_input;
 
 #[cfg(test)]
 use backend::Command;
@@ -271,7 +267,7 @@ fn run(config: Config, access: &crate::console::Access) -> Result<(), RunError> 
     let console = crate::console::Listener::new(wake.clone())?;
     let backend = Backend::start(config.clone(), wake.clone()).map_err(RunError::Backend)?;
     #[cfg(windows)]
-    let _console_mode = windows_input::Mode::enter(access).map_err(RunError::Terminal)?;
+    let _console_mode = startup_input::windows::Mode::enter(access).map_err(RunError::Terminal)?;
     let _restore = crate::console::Restore::new(access, io::stdout());
     crate::console::enter(&mut io::stdout()).map_err(RunError::Terminal)?;
     let input = startup_input::start(wake.clone(), config.prompt.is_some())?;

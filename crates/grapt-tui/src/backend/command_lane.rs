@@ -207,7 +207,7 @@ struct Settled {
     selection: Option<CommandId>,
     roster: Option<Vec<AgentRow>>,
     models: Option<Vec<ModelRow>>,
-    usage: Option<Result<crate::usage::report::UsageHistory, crate::usage::report::UsageReadError>>,
+    usage: Option<Result<crate::usage_report::UsageHistory, crate::usage_report::UsageReadError>>,
     status: Option<String>,
 }
 
@@ -712,9 +712,9 @@ impl Lane {
                 self.status(client, &done);
             }
             Job::Usage => {
-                use crate::usage::report::UsageReadError;
+                use crate::usage_report::UsageReadError;
                 self.settled.usage = Some(match (done, client.usage_days()) {
-                    (Ok(_), Some(Ok(days))) => crate::usage::report::UsageHistory::from_wire(days),
+                    (Ok(_), Some(Ok(days))) => crate::usage_report::UsageHistory::from_wire(days),
                     (Ok(_), Some(Err(error))) => Err(UsageReadError::Refused(error.to_string())),
                     (Err(error), _) => Err(UsageReadError::Refused(error.to_string())),
                     (Ok(_), None) => Err(UsageReadError::NoDays),

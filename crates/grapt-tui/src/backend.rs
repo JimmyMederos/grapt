@@ -23,18 +23,18 @@ mod user_shell;
 use idle::{wait, wake_delay};
 mod publish;
 mod reads;
-pub use interrupt::StopError;
 pub use publish::{heartbeat, CommandId, Handoff, Link, QuitError, QuitReply, LAG_AFTER};
+mod failure;
 mod view;
-pub use driver::DriverError;
-pub use view::{Failure, Outcome, Settled, SubmissionSettlement, Submitted, Update};
+pub use failure::{Failure, StopError};
+mod ledger;
+pub use view::{Outcome, Settled, SubmissionSettlement, Submitted, Update};
 mod activity;
 mod sessions;
 #[cfg(test)]
 use activity::{selected_activity, selected_running};
-mod catalog;
 #[cfg(test)]
-pub(super) use catalog::CatalogRefresh;
+pub(super) use reads::CatalogRefresh;
 mod closing;
 mod command_lane;
 mod delivery;

@@ -148,13 +148,13 @@ pub(super) fn summary(
             && slice.tool_phase != Some(ToolPhase::Streaming)
         {
             rows.push(Line::styled(
-                tool_groups::fit(&format!("  {}", tool.argument), width),
+                prose::fit(&format!("  {}", tool.argument), width),
                 dim,
             ));
         }
         if failed {
             if let Some(error) = &tool.error {
-                let text = tool_groups::fit(error, width.saturating_sub(4));
+                let text = prose::fit(error, width.saturating_sub(4));
                 rows.push(Line::from(vec![
                     Span::styled("  │ ", palette.normal().fg(palette.faint())),
                     Span::styled(text, palette.normal().fg(palette.bad)),
@@ -164,7 +164,7 @@ pub(super) fn summary(
     }
     if failed && tool.is_none() {
         rows.push(Line::styled(
-            tool_groups::fit("  └ Tool failed: expand for details", width),
+            prose::fit("  └ Tool failed: expand for details", width),
             dim,
         ));
     }

@@ -1,16 +1,7 @@
 //! The protocol loop's wait between passes.
-use super::Handoff;
+use super::{failure::WakeError, Handoff};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::time::Duration;
-
-/// The loop's wake channel closed: nothing can wake the protocol loop again.
-#[derive(Debug, thiserror::Error)]
-pub enum WakeError {
-    #[error("{0}")]
-    Closed(#[source] mpsc::RecvError),
-    #[error("{0}")]
-    ClosedWhileTimed(#[source] mpsc::RecvTimeoutError),
-}
 
 /// One wait between passes. The loop's liveness reads as waiting for exactly
 /// its length; a command backlog does not sleep at all; and every start of a

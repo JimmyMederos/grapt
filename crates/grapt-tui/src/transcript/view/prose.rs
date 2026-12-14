@@ -2,6 +2,8 @@
 //! Copyright 2025 OpenAI. Modified by Grapt for its existing palette and cache.
 use crate::transcript::palette::Palette;
 use ratatui::text::{Line, Span};
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 // Keep one content column in tiny viewports; normal prose has a two-cell gutter.
 pub(super) fn width(width: u16) -> u16 {
@@ -45,4 +47,26 @@ impl super::Transcript {
             })
             .is_none_or(|cell| cell.slice.kind != grapt_client::SliceKind::Text)
     }
+}
+
+/// `text` within `width` cells, ending in `…` where it was cut.
+pub(super) fn fit(text: &str, width: u16) -> String {
+    let limit = usize::from(width);
+    if text.width() <= limit {
+        return text.to_owned();
+    }
+    if limit == 0 {
+        return String::new();
+    }
+    let mut shown = String::new();
+    let mut used = 0;
+    for grapheme in text.graphemes(true) {
+        if used + grapheme.width() >= limit {
+            break;
+        }
+        shown.push_str(grapheme);
+        used += grapheme.width();
+    }
+    shown.push('…');
+    shown
 }

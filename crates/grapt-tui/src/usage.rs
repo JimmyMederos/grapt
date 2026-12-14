@@ -15,52 +15,10 @@ use ratatui::{
     Frame,
 };
 
-pub(crate) mod report;
-mod status;
 mod tabs;
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Tab {
-    #[default]
-    Status,
-    Usage,
-    Cache,
-    Stats,
-    Config,
-}
-
-impl Tab {
-    const ALL: [Self; 5] = [
-        Self::Status,
-        Self::Usage,
-        Self::Cache,
-        Self::Stats,
-        Self::Config,
-    ];
-
-    pub fn title(self) -> &'static str {
-        match self {
-            Self::Status => "Status",
-            Self::Usage => "Usage",
-            Self::Cache => "Cache",
-            Self::Stats => "Stats",
-            Self::Config => "Config",
-        }
-    }
-
-    fn index(self) -> usize {
-        Self::ALL.iter().position(|tab| *tab == self).unwrap_or(0)
-    }
-
-    fn step(self, forward: bool) -> Self {
-        let next = if forward {
-            (self.index() + 1) % Self::ALL.len()
-        } else {
-            (self.index() + Self::ALL.len() - 1) % Self::ALL.len()
-        };
-        Self::ALL[next]
-    }
-}
+use crate::usage_report as report;
+pub use crate::usage_report::Tab;
+pub(crate) use tabs::tokens;
 
 /// How many days the Usage chart spans.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -374,16 +332,15 @@ impl<'a> Context<'a> {
     /// What the hub shows, from the parts it reads, so it is built while
     /// the hub itself is borrowed to draw.
     pub fn of(
-        session: &'a crate::ui::Session,
-        workspace: &'a crate::ui::Workspace,
-        permissions: &'a crate::ui::Permissions,
+        status: Vec<(&'static str, String)>,
+        policy: Option<&'a str>,
         usage: &'a report::Usage,
         transcript: &'a crate::transcript::view::Transcript,
         values: crate::settings::Values,
     ) -> Self {
         Self {
             snapshot: &usage.snapshot,
-            policy: permissions.policy.as_deref(),
+            policy,
             replies: transcript
                 .replies()
                 .into_iter()
@@ -392,32 +349,12 @@ impl<'a> Context<'a> {
                     footer,
                 })
                 .collect(),
-            status: status::rows(session, workspace, permissions),
+            status,
             values,
             history: usage.history.as_ref(),
             reading: &usage.reading,
         }
     }
-}
-
-/// Ask once for the recorded usage each time the hub opens, and forget the
-/// answer's standing once it closes, so the next opening reads afresh. True
-/// when what the hub shows changed.
-pub(crate) fn request_history(ui: &mut crate::ui::Ui, backend: &crate::backend::Backend) -> bool {
-    let open = matches!(ui.modal, Some(crate::ui::ActiveModal::Usage(_)));
-    ui.usage.update(|usage| {
-        usage.follow_hub(open, || {
-            crate::backend::send(backend, crate::backend::Command::UsageDays)
-        })
-    })
-}
-
-/// A usage read settled.
-pub(crate) fn read_settled(
-    ui: &mut crate::ui::Ui,
-    read: Result<report::UsageHistory, report::UsageReadError>,
-) {
-    ui.usage.edit().settle(read);
 }
 
 #[cfg(test)]

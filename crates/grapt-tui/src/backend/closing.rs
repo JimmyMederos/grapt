@@ -1,7 +1,7 @@
 //! Commands a quit discarded are refused, each with the settlement its kind
 //! gives any refusal, so no draft, picker or form waits on them if the
 //! terminal stays open.
-use super::{commands::Completion, view::Ledger, Command, CommandId, Outcome};
+use super::{commands::Completion, ledger::Ledger, Command, CommandId, Outcome};
 use crate::bridge::Bridge;
 use grapt_client::{
     wire::{AgentRow, ModelRow},
@@ -20,7 +20,7 @@ pub(super) struct Holders<'a> {
     pub(super) roster: &'a mut Option<Vec<AgentRow>>,
     pub(super) models: &'a mut Option<Vec<ModelRow>>,
     pub(super) usage: &'a mut Option<
-        Result<crate::usage::report::UsageHistory, crate::usage::report::UsageReadError>,
+        Result<crate::usage_report::UsageHistory, crate::usage_report::UsageReadError>,
     >,
     pub(super) status: &'a mut String,
 }

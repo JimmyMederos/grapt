@@ -2,17 +2,17 @@
 //! where, the agent and model answering, the approvals in force, context
 //! use, and how the service and StateEngine are reached.
 
-use super::tabs::tokens;
-use crate::ui::{Permissions, Session, Workspace};
+use super::{Permissions, Session, Workspace};
+use crate::usage::tokens;
 use grapt_client::wire::Spelled;
 
-pub(super) fn rows(
+pub(crate) fn rows(
     session: &Session,
     workspace: &Workspace,
     permissions: &Permissions,
 ) -> Vec<(&'static str, String)> {
     let mut rows = Vec::new();
-    let title = crate::chrome::title(&session.title);
+    let title = super::chrome::title(&session.title);
     rows.push((
         "Session",
         if title.is_empty() {

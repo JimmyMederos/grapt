@@ -89,7 +89,7 @@ impl Session {
     /// else the current agent's display name.
     pub fn active_agent_name(&self) -> Option<String> {
         let current = self.agents.iter().find(|agent| agent.current);
-        let seat = crate::chrome::title(&self.title);
+        let seat = crate::ui::chrome::title(&self.title);
         seat.strip_suffix(" · seat")
             .or_else(|| current.and_then(|agent| agent.display_name.as_deref()))
             .map(str::trim)

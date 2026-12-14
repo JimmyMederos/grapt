@@ -1,5 +1,8 @@
 //! One bounded input owner exposes parser state before startup can submit.
 pub(crate) mod batch;
+/// The Windows console reader that feeds this input owner.
+#[cfg(windows)]
+pub(crate) mod windows;
 use crossterm::event::Event;
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -327,7 +330,7 @@ async fn read(
 pub fn start(wake: SyncSender<()>, armed: bool) -> Result<Input, InputError> {
     let state = Arc::new(State::default());
     state.armed.store(armed, Ordering::Release);
-    let events = crate::windows_input::start(wake.clone(), state.clone())?;
+    let events = windows::start(wake.clone(), state.clone())?;
     Ok(Input {
         events: batch::Events::new(events),
         held: None,

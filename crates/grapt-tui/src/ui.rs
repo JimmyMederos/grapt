@@ -1,15 +1,20 @@
 use crate::transcript::{markdown::literal, palette::Palette, view::Transcript};
 use grapt_client::PermissionAsk;
 
+pub(crate) mod chrome;
 mod draw;
+pub(crate) mod hero;
 mod input;
 mod layout;
 mod notices;
 mod permissions;
+pub(crate) mod recovery;
 mod session;
+pub(crate) mod status;
 mod tracked;
-mod workspace;
+pub(crate) mod workspace;
 pub use input::Input;
+pub(crate) use layout::Grab;
 pub use layout::Layout;
 pub use notices::Notices;
 pub use permissions::Permissions;
@@ -35,7 +40,7 @@ pub struct Ui {
     pub switcher: crate::subagents::Switcher,
     pub status: String,
     /// What F4 reports.
-    pub usage: Tracked<crate::usage::report::Usage>,
+    pub usage: Tracked<crate::usage_report::Usage>,
     pub palette: Palette,
     pub navigation: crate::navigation::Navigation,
     /// Where this window works and the seats working there.
@@ -439,7 +444,7 @@ impl Ui {
             return false;
         }
         self.workspace.edit().stateengine = snapshot;
-        crate::subagents::seat_view::settle(self);
+        workspace::settle_seat_sends(self);
         true
     }
 
@@ -466,7 +471,7 @@ impl Ui {
             self.workspace.edit().mail_recovery = crate::mail_status::Recovery::default();
             self.activity = crate::activity::Activity::default();
             self.input.leave_session();
-            crate::mouse::cancel(self);
+            self.cancel_mouse();
             self.selection.clear();
             self.clipboard.reset();
             if matches!(
@@ -694,7 +699,7 @@ impl Ui {
         Vec<ratatui::text::Line<'static>>,
         crate::navigation::hero::Fit,
     ) {
-        let lines = crate::hero::lines(self, viewport, self.palette);
+        let lines = crate::ui::hero::lines(self, viewport, self.palette);
         // From the tail the hero shows only once the transcript, scrolled
         // by `scroll`, no longer fills the viewport: count that far.
         let scroll = if self.transcript.from_top {

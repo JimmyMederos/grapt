@@ -378,13 +378,13 @@ fn branch_seats_outbox_and_live_compaction_invalidate_retained_chrome(
     );
 
     let chrome = Chrome::capture(&ui, area);
-    crate::subagents::seat_view::open(&mut ui, &backend, &seat);
+    crate::ui_ops::seat_view::open(&mut ui, &backend, &seat);
     assert!(ui.workspace.seat_view.is_some());
     assert!(chrome != Chrome::capture(&ui, area), "opening a seat view");
 
     let chrome = Chrome::capture(&ui, area);
     let status = ui.status.clone();
-    crate::subagents::seat_view::submit(&mut ui, &backend, "hello");
+    crate::ui_ops::seat_view::submit(&mut ui, &backend, "hello");
     ui.status = status;
     assert!(
         chrome != Chrome::capture(&ui, area),
@@ -392,7 +392,7 @@ fn branch_seats_outbox_and_live_compaction_invalidate_retained_chrome(
     );
 
     let chrome = Chrome::capture(&ui, area);
-    assert!(crate::subagents::seat_view::close(&mut ui, &backend));
+    assert!(crate::ui_ops::seat_view::close(&mut ui, &backend));
     assert!(chrome != Chrome::capture(&ui, area), "closing a seat view");
 
     let chrome = Chrome::capture(&ui, area);

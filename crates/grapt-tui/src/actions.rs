@@ -1,34 +1,10 @@
 //! Fixed native actions own their displayed bindings and key dispatch together.
-pub use crate::action_spec::{canonical, command_name, key, slash, Action, ALIASES, SPECS};
+pub use crate::action_spec::{canonical, command_name, key, slash, Action};
 use crate::{
     backend::{send, Backend, Command, SendError},
     ui::{self, Ui},
 };
 
-pub fn help(bindings: &crate::keybindings::Bindings) -> Vec<String> {
-    let mut rows = vec!["ACTIONS AND SHORTCUTS".into()];
-    rows.extend(SPECS.iter().map(|s| {
-        let command = s.slash.map(|name| format!("/{name}")).unwrap_or_default();
-        format!(
-            "{}{}{} — {}",
-            bindings.label(s.action),
-            if !command.is_empty() { " · " } else { "" },
-            command,
-            s.title
-        )
-    }));
-    rows.push("Slash aliases:".into());
-    rows.extend(
-        ALIASES
-            .iter()
-            .map(|(alias, target)| format!("/{alias} → /{target}")),
-    );
-    rows.push(format!(
-        "{} shows actions available in the current session; type to search.",
-        bindings.label(Action::Palette)
-    ));
-    rows
-}
 /// A shortcut reports admission failures without handing terminal ownership away.
 pub fn activate(action: Action, ui: &mut Ui, backend: &Backend) -> bool {
     match run(action, ui, backend) {

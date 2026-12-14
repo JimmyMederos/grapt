@@ -71,7 +71,7 @@ impl TerminalLoop<'_> {
                 self.read_input()?
             };
             self.hand_off_draft();
-            self.dirty |= crate::usage::request_history(&mut self.ui, self.backend);
+            self.dirty |= crate::ui_ops::usage::request_history(&mut self.ui, self.backend);
             self.refresh_after_input();
             if !self.echo_input(&observed, previously_dirty) {
                 continue;
@@ -214,7 +214,7 @@ impl TerminalLoop<'_> {
             }
             Ok(Event::Paste(text)) => {
                 self.ui.chords.cancel();
-                mouse::cancel(&mut self.ui);
+                self.ui.cancel_mouse();
                 if self.ui.quit.waiting() {
                     return Ok(false);
                 }
@@ -228,14 +228,14 @@ impl TerminalLoop<'_> {
             }
             Ok(Event::FocusLost) => {
                 self.ui.chords.cancel();
-                mouse::cancel(&mut self.ui);
+                self.ui.cancel_mouse();
                 self.ui.selection.clear();
                 self.ui.clipboard.reset();
                 observed.other_input = true;
                 self.dirty = true;
             }
             Ok(Event::Resize(width, height)) => {
-                mouse::cancel(&mut self.ui);
+                self.ui.cancel_mouse();
                 self.ui.transcript.invalidate_hits();
                 self.ui.selection.clear();
                 self.presenter = present::Presenter::default();
@@ -266,7 +266,7 @@ impl TerminalLoop<'_> {
         key: KeyEvent,
         observed: &mut InputBatch,
     ) -> Result<bool, backend::SendError> {
-        mouse::cancel(&mut self.ui);
+        self.ui.cancel_mouse();
         if self.ui.selection.pressed() {
             self.ui.selection.clear();
             observed.other_input = true;
@@ -337,7 +337,7 @@ impl TerminalLoop<'_> {
         }
         self.presenter.capture_selection(&mut self.ui);
         if let Some(action) = self.ui.switcher.action.take() {
-            crate::ui_ops::subagents::perform(&mut self.ui, self.backend, action);
+            crate::ui_ops::crew::perform_agent_action(&mut self.ui, self.backend, action);
         }
     }
 

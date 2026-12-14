@@ -792,7 +792,7 @@ pub fn help_lines() -> Vec<String> {
     help_lines_for(&crate::keybindings::Bindings::default())
 }
 pub fn help_lines_for(bindings: &crate::keybindings::Bindings) -> Vec<String> {
-    let mut rows = crate::actions::help(bindings);
+    let mut rows = crate::keybindings::help(bindings);
     rows.push(String::new());
     rows.extend(HELP.lines().map(str::to_owned));
     rows

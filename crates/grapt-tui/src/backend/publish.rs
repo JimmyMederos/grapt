@@ -6,6 +6,7 @@
 //! state and its row diff is taken against what the UI last consumed, so a view
 //! the backend skips while the slot is full loses nothing: the next view it
 //! builds carries every change since the one the UI took.
+use super::failure::OccupiedHandoff;
 use super::{Failure, Update};
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
@@ -41,11 +42,6 @@ pub enum QuitError {
     #[error("Session stop was not confirmed; terminal kept open")]
     ReplyLost,
 }
-
-/// The backend built a view while the UI had not taken the last one.
-#[derive(Debug, thiserror::Error)]
-#[error("the view hand-off was still occupied")]
-pub struct OccupiedHandoff;
 
 /// Commands waiting at the backend above this depth are shown with the lag.
 pub const SHOWN_DEPTH: usize = 8;

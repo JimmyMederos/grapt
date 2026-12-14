@@ -500,7 +500,7 @@ fn composer_overlay_key(
     let switcher_first = !vim
         || (matches!(key.code, KeyCode::Down | KeyCode::Left | KeyCode::Right)
             && key.modifiers.contains(KeyModifiers::ALT));
-    if switcher_first && crate::ui_ops::subagents::key(key, ui, backend) {
+    if switcher_first && crate::ui_ops::crew::agent_key(key, ui, backend) {
         return Some(Ok(false));
     }
     if key.code == KeyCode::Char('o')
@@ -518,7 +518,7 @@ fn composer_overlay_key(
         }
     }
     if !ui.input.picking() && ui.transcript.tool_key(key) {
-        crate::ui_ops::reply_details::open(ui);
+        crate::ui_ops::usage::open(ui);
         return Some(Ok(false));
     }
     if ui.mentions_enabled() {
@@ -531,7 +531,7 @@ fn composer_overlay_key(
     // Focused attachments, switcher and disclosures answered above; Vim
     // reads the suggestion lists as this draft now shows them.
     if let Some(consumed) = vim_key(key, ui) {
-        if consumed || (!switcher_first && crate::ui_ops::subagents::key(key, ui, backend)) {
+        if consumed || (!switcher_first && crate::ui_ops::crew::agent_key(key, ui, backend)) {
             return Some(Ok(false));
         }
         // Normal mode's Esc interrupts a running turn or closes suggestions,
@@ -718,7 +718,7 @@ fn send_or_run_draft(ui: &mut Ui, backend: &Backend) -> Result<bool, SendError> 
             return Ok(false);
         }
     };
-    if crate::subagents::seat_view::refuse_command(ui, &text) {
+    if crate::ui_ops::seat_view::refuse_command(ui, &text) {
         return Ok(false);
     }
     if let Some(action) = crate::actions::slash(&text) {
@@ -763,7 +763,7 @@ fn send_or_run_draft(ui: &mut Ui, backend: &Backend) -> Result<bool, SendError> 
         if ui.input.images.len() > 0 {
             ui.status = "Images cannot be sent to a StateEngine seat; draft kept".into();
         } else {
-            crate::subagents::seat_view::submit(ui, backend, &text);
+            crate::ui_ops::seat_view::submit(ui, backend, &text);
         }
     } else if !ui.launch.readiness.can_submit() {
         ui.status = if ui.launch.readiness == crate::launch::Readiness::Paused {

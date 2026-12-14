@@ -32,7 +32,7 @@ pub(super) fn rows(slice: &Slice, width: u16, palette: Palette) -> Vec<Line<'sta
     )];
     if let Some(tail) = heading_tail.filter(|t| !t.is_empty()) {
         header.push(Span::styled(
-            tool_groups::fit(&markdown::literal(tail), width.saturating_sub(4)),
+            prose::fit(&markdown::literal(tail), width.saturating_sub(4)),
             palette.normal().fg(palette.muted),
         ));
     }

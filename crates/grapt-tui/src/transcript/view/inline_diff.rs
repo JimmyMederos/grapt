@@ -262,7 +262,7 @@ impl Diff {
                 rows.push(Line::from(vec![
                     Span::styled("  │ ", palette.normal().fg(palette.faint())),
                     Span::styled(
-                        tool_groups::fit(reason, diff_inner_w),
+                        prose::fit(reason, diff_inner_w),
                         palette.normal().fg(palette.bad),
                     ),
                 ]));
@@ -315,7 +315,7 @@ impl Diff {
                     )
                 };
                 rows.push(Line::styled(
-                    tool_groups::fit(&text, width),
+                    prose::fit(&text, width),
                     palette.normal().fg(palette.muted),
                 ));
             }
@@ -499,7 +499,7 @@ fn diff_line(
                 ));
             }
         } else {
-            let piece = tool_groups::fit(code, code_budget as u16);
+            let piece = prose::fit(code, code_budget as u16);
             used += piece.width();
             let fg = contrast::foreground(default_fg, background);
             spans.push(Span::styled(piece, palette.normal().fg(fg).bg(background)));

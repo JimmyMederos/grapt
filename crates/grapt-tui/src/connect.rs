@@ -23,6 +23,50 @@ mod worker;
 pub use worker::ConnectError;
 use worker::{Reply, Request, Worker};
 
+/// Why the connection dialog's input cannot be sent yet; each names the fix.
+#[derive(Debug, thiserror::Error)]
+enum InputError {
+    #[error("No provider selected")]
+    NoProvider,
+    #[error("Enter a connection label.")]
+    MissingLabel,
+    #[error("Type disconnect to confirm.")]
+    ConfirmDisconnect,
+    #[error("Connection dialog closed")]
+    DialogClosed,
+    #[error("Choose an option")]
+    ChooseOption,
+    #[error("Invalid sign-in answers")]
+    InvalidAnswers(#[source] serde_json::Error),
+    #[error("Enter the model ID that this context window belongs to.")]
+    ContextWithoutModel,
+    #[error("Enter the model's context window in tokens (512 to 16777216).")]
+    ContextWindow,
+    #[error("Enter the API base URL.")]
+    MissingBaseUrl,
+    #[error("Enter the protocol as chat, responses or anthropic.")]
+    Protocol,
+    #[error("Invalid connection input")]
+    InvalidInput(#[source] serde_json::Error),
+    /// The bounded DTO's refusal, which it reports only as text.
+    #[error("Invalid connection input")]
+    InvalidGatewayInput(&'static str),
+    #[error("Paste the service-account JSON key.")]
+    MissingServiceAccount,
+    #[error("Enter an API key.")]
+    MissingKey,
+    #[error("Enter a region and model ID.")]
+    BedrockFields,
+    #[error("Enter the workspace URL and model ID.")]
+    DatabricksFields,
+    #[error("Enter an Azure endpoint, catalog model and deployment name.")]
+    AzureFields,
+    #[error("Input is too long.")]
+    TooLong,
+    #[error("Enter a token, account ID, gateway ID and model provider.")]
+    GatewayFields,
+}
+
 #[derive(Default)]
 
 pub struct Connect {

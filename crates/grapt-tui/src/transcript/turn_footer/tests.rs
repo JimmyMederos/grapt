@@ -742,7 +742,7 @@ fn an_older_replys_cached_share_opens_that_replys_own_details(
         assert!(matches!(
             &ui.modal,
             Some(crate::ui::ActiveModal::Usage(pane))
-                if pane.tab == crate::usage::Tab::Cache
+                if pane.tab == crate::usage_report::Tab::Cache
                     && pane.reply.as_ref().map(|id| id.spelled()) == Some("msg_000000000002")
         ));
         let pane = screen(&mut ui, width, height)?.join("\n");

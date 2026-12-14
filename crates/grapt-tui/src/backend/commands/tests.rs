@@ -714,7 +714,7 @@ fn rename_and_rewind_use_saved_session_routes_and_reopen_without_sending() -> Te
             .as_deref()
             .is_some_and(|text| text.contains("files unchanged")));
     }
-    assert!(crate::recovery::rows(&ui, 160)
+    assert!(crate::ui::recovery::rows(&ui, 160)
         .join("\n")
         .contains("files unchanged"));
     let (backend, received, _) = crate::test_support::backend();

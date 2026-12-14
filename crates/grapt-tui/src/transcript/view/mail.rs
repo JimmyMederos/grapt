@@ -1,28 +1,6 @@
 //! Injected mail envelopes share the transcript's retained source and disclosure.
 use super::*;
 
-pub(super) fn envelope(slice: &Slice) -> Option<(&str, &str)> {
-    if !matches!(slice.kind, SliceKind::User | SliceKind::Automated) {
-        return None;
-    }
-    let (header, body) = slice.text.split_once('\n')?;
-    let sender = header
-        .trim_end_matches('\r')
-        .strip_prefix("INBOX MESSAGE RECEIVED from ")?;
-    let sender = match sender.rsplit_once(" (msg-") {
-        Some((name, id))
-            if id.ends_with(')')
-                && id[..id.len() - 1]
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)) =>
-        {
-            name
-        }
-        _ => sender,
-    };
-    (!sender.trim().is_empty()).then_some((sender, body))
-}
-
 fn body(source: &str, width: u16, expanded: bool, palette: Palette) -> Vec<Line<'static>> {
     let inset = if width > 2 { "  " } else { "" };
     let available = width.saturating_sub(inset.len() as u16).max(1);
@@ -67,7 +45,7 @@ fn body(source: &str, width: u16, expanded: bool, palette: Palette) -> Vec<Line<
 impl Transcript {
     pub(super) fn mail(&mut self, index: usize, width: u16, palette: Palette) -> bool {
         let cell = &self.cells[index];
-        let Some((sender, source)) = envelope(&cell.slice) else {
+        let Some((sender, source)) = disclosure::envelope(&cell.slice) else {
             return false;
         };
         let disclosure = if cell.expanded { "▾" } else { "▸" };
@@ -76,7 +54,7 @@ impl Transcript {
             style = style.add_modifier(Modifier::UNDERLINED);
         }
         let mut rows = vec![Line::styled(
-            tool_groups::fit(
+            prose::fit(
                 &format!(
                     "✉ Message received from {} {disclosure}",
                     markdown::literal(sender)
@@ -88,7 +66,7 @@ impl Transcript {
         rows.extend(body(source, width, cell.expanded, palette));
         if cell.slice.truncated_bytes > 0 {
             rows.push(Line::styled(
-                tool_groups::fit(
+                prose::fit(
                     &format!("[{} source bytes omitted]", cell.slice.truncated_bytes),
                     width,
                 ),

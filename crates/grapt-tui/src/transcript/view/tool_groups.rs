@@ -1,5 +1,6 @@
 //! Fold mechanics between prose blocks, following the old TUI's ExplorationSummary.
 //! Group disclosure is separate from each original tool's retained output.
+use super::prose::fit;
 use super::*;
 use grapt_client::wire::ToolCallWireId;
 use std::{
@@ -7,8 +8,6 @@ use std::{
     ops::Range,
     time::Duration,
 };
-use unicode_segmentation::UnicodeSegmentation;
-use unicode_width::UnicodeWidthStr;
 
 mod live;
 const MAX_CALLS: usize = 12;
@@ -447,27 +446,6 @@ fn summarize<'a>(slices: impl Iterator<Item = &'a Slice>) -> (String, bool, Opti
         first.make_ascii_uppercase();
     }
     (label, running, error)
-}
-
-pub(super) fn fit(text: &str, width: u16) -> String {
-    let limit = usize::from(width);
-    if text.width() <= limit {
-        return text.to_owned();
-    }
-    if limit == 0 {
-        return String::new();
-    }
-    let mut shown = String::new();
-    let mut used = 0;
-    for grapheme in text.graphemes(true) {
-        if used + grapheme.width() >= limit {
-            break;
-        }
-        shown.push_str(grapheme);
-        used += grapheme.width();
-    }
-    shown.push('…');
-    shown
 }
 
 #[cfg(test)]

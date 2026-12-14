@@ -123,7 +123,7 @@ pub(super) fn shorten(text: &str, room: usize, side: Shorten) -> String {
         return String::new();
     }
     match side {
-        Shorten::End => super::tool_groups::fit(text, u16::try_from(room).unwrap_or(u16::MAX)),
+        Shorten::End => super::prose::fit(text, u16::try_from(room).unwrap_or(u16::MAX)),
         Shorten::Start if room == 1 => "…".into(),
         Shorten::Start => format!("…{}", grapt_client::cells::tail(text, room - 1)),
     }

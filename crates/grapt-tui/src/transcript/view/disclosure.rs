@@ -60,7 +60,7 @@ impl Transcript {
             return Some(Focus::Cached(row.cell));
         }
         let cell = self.cells.get(row.cell)?;
-        if mail::envelope(&cell.slice).is_some() {
+        if envelope(&cell.slice).is_some() {
             return (row.row == 0).then_some(Focus::Mail(row.cell));
         }
         if let Some(info) = &cell.slice.compaction {
@@ -111,7 +111,7 @@ impl Transcript {
     pub fn toggle_tool(&mut self, index: usize) {
         if !self.cells.get(index).is_some_and(|cell| {
             cell.slice.kind == SliceKind::Tool
-                || mail::envelope(&cell.slice).is_some()
+                || envelope(&cell.slice).is_some()
                 || cell
                     .slice
                     .compaction
@@ -257,4 +257,28 @@ impl Transcript {
         self.clear_tool_focus();
         key.code == KeyCode::Esc
     }
+}
+
+/// The sender and body of an injected mail envelope, the one kind of user
+/// slice that discloses like a tool.
+pub(super) fn envelope(slice: &Slice) -> Option<(&str, &str)> {
+    if !matches!(slice.kind, SliceKind::User | SliceKind::Automated) {
+        return None;
+    }
+    let (header, body) = slice.text.split_once('\n')?;
+    let sender = header
+        .trim_end_matches('\r')
+        .strip_prefix("INBOX MESSAGE RECEIVED from ")?;
+    let sender = match sender.rsplit_once(" (msg-") {
+        Some((name, id))
+            if id.ends_with(')')
+                && id[..id.len() - 1]
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)) =>
+        {
+            name
+        }
+        _ => sender,
+    };
+    (!sender.trim().is_empty()).then_some((sender, body))
 }

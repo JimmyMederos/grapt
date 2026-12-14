@@ -1,7 +1,7 @@
 //! What one view carries to the UI, including every command result settled
 //! since the view before it. Results accumulate in order and are never
 //! overwritten while a view waits in the hand-off.
-use super::{commands, first_prompt, followups, Agent, CommandId, Link, Preview};
+use super::{commands, Agent, CommandId, Link, Preview};
 use grapt_client::{wire::SessionWireId, PermissionAsk, Slice};
 
 #[derive(Debug)]
@@ -57,7 +57,7 @@ pub struct Update {
     pub asks: Vec<grapt_client::PermissionAsk>,
     /// A usage read that settled since the last view.
     pub usage_history:
-        Option<Result<crate::usage::report::UsageHistory, crate::usage::report::UsageReadError>>,
+        Option<Result<crate::usage_report::UsageHistory, crate::usage_report::UsageReadError>>,
     /// Every command result settled since the last view, in order.
     pub outcomes: Vec<Settled>,
 }
@@ -85,24 +85,6 @@ pub struct ConnectionUpdate {
     pub link: Link,
     /// The client raised a live-event gap that its durable baseline has yet to heal.
     pub stream_gap: bool,
-}
-
-/// Why the protocol loop ended. The status line renders it; the typed cause
-/// travels with it across the thread hand-off.
-#[derive(Debug, thiserror::Error)]
-pub enum Failure {
-    /// Bridge initialization failed before any Session attachment could run.
-    #[error("{0}")]
-    Unattached(#[source] crate::bridge::OpenError),
-    #[error("{0}")]
-    Ended(#[source] super::DriverError),
-}
-
-impl Failure {
-    /// Whether no Session attachment ever ran, so a local exit is safe.
-    pub fn unattached(&self) -> bool {
-        matches!(self, Self::Unattached(_))
-    }
 }
 
 /// One command's result, with the command that started the work it settles.
@@ -140,63 +122,4 @@ pub enum Outcome {
     Model(bool),
     Form(crate::forms::Reply),
     Session(crate::sessions::Message),
-}
-
-/// The backend's side: results move here from the holders that produce them
-/// as soon as each command is handled, so a later one cannot replace them.
-/// Each holder carries the command that started its work, and keeps it
-/// through intermediate states until the work settles.
-#[derive(Default)]
-pub(super) struct Ledger {
-    settled: Vec<Settled>,
-}
-
-impl Ledger {
-    /// Move every settled result out of its holder, with its own origin.
-    pub(super) fn collect(
-        &mut self,
-        submissions: &mut first_prompt::Submissions,
-        followups: &mut followups::Submissions,
-        model_result: &mut Option<(CommandId, bool)>,
-    ) {
-        if let Some((id, custody)) = followups.result.take() {
-            self.push(id, Outcome::Followup(custody));
-        }
-        if let Some((id, settlement)) = submissions.image_result.take() {
-            self.push(id, Outcome::Image(settlement));
-        }
-        if let Some((id, (text, accepted, human))) = submissions.outcome.take() {
-            self.push(id, Outcome::Submission(text, accepted, human));
-        }
-        if let Some((id, done)) = submissions.command.take() {
-            self.push(id, Outcome::Command(Box::new(done)));
-        }
-        if let Some((id, accepted)) = model_result.take() {
-            self.push(id, Outcome::Model(accepted));
-        }
-    }
-
-    fn push(&mut self, id: CommandId, outcome: Outcome) {
-        self.settled.push(Settled { id, outcome });
-    }
-
-    /// Settle a command whose result did not pass through a holder.
-    pub(super) fn settle(&mut self, id: CommandId, outcome: Outcome) {
-        self.push(id, outcome);
-    }
-
-    /// Completions waiting for the next view, which a later selection may
-    /// still reshape before publication.
-    pub(super) fn completions(&mut self) -> impl Iterator<Item = &mut commands::Completion> {
-        self.settled
-            .iter_mut()
-            .filter_map(|settled| match &mut settled.outcome {
-                Outcome::Command(done) => Some(&mut **done),
-                _ => None,
-            })
-    }
-
-    pub(super) fn take(&mut self) -> Vec<Settled> {
-        std::mem::take(&mut self.settled)
-    }
 }
