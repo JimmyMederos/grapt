@@ -132,7 +132,6 @@ mod subagent;
 mod target_authority;
 mod tool_entry;
 mod tools;
-mod tools_local;
 mod undo_route;
 mod usage;
 mod wake_admission;

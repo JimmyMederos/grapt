@@ -55,10 +55,8 @@ impl PreparedFile {
         match &self.check {
             Check::Edit { requested, before } => {
                 if crate::tools::paths::resolve_existing_typed(root, requested, true)? != self.path
-                    || crate::tools_local::filesystem::read_bounded_typed(
-                        &self.path,
-                        FILE_EFFECT_MAX_BYTES,
-                    )? != *before
+                    || grapt_tools::local::read_bounded(&self.path, FILE_EFFECT_MAX_BYTES)?
+                        != *before
                 {
                     return Err(PatchError::Changed {
                         what: "edit target",

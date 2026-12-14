@@ -2,7 +2,7 @@
 use super::*;
 use crate::tools::terminal::windows_diagnostics::{log_failure, Context};
 use crate::tools::terminal::windows_job::ConfirmedJob;
-use crate::tools_local::terminal::shim_protocol::Evidence;
+use grapt_tools::local::terminal::shim_protocol::Evidence;
 use std::os::windows::io::{AsHandle, OwnedHandle};
 use std::sync::Arc;
 use windows_spawn::{Command, CreationFlags, Stdio};

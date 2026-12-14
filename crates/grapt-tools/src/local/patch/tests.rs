@@ -20,7 +20,7 @@ fn text_patch_headers_parse_multiple_files_and_move_with_context() -> Result<(),
     assert_eq!(path.to_str(), Some("from.rs"));
     assert_eq!(move_path.as_deref().and_then(|p| p.to_str()), Some("to.rs"));
     assert_eq!(
-        updated("fn work()\nold\nkeep\n", "from.rs", chunks)?,
+        updated("fn work()\nold\nkeep\n", "from.rs", chunks).map_err(|e| e.to_string())?,
         "fn work()\nnew\nkeep\n"
     );
     Ok(())
@@ -34,7 +34,7 @@ fn apply(source: &str, body: &str) -> Result<String, String> {
     let Some(Hunk::Update { chunks, .. }) = patch.hunks.first() else {
         return Err("update missing".into());
     };
-    updated(source, "file", chunks)
+    updated(source, "file", chunks).map_err(|e| e.to_string())
 }
 
 #[test]

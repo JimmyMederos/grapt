@@ -3,18 +3,18 @@
 //! Modified by Grapt: bounded matching and the existing governed patch executor.
 use std::path::PathBuf;
 
-use super::parser::Chunk;
-use super::parser::Hunk;
-use super::parser::ParseError;
-use super::parser::ADD_FILE_MARKER;
-use super::parser::BEGIN_PATCH_MARKER;
-use super::parser::CHANGE_CONTEXT_MARKER;
-use super::parser::DELETE_FILE_MARKER;
-use super::parser::EMPTY_CHANGE_CONTEXT_MARKER;
-use super::parser::END_PATCH_MARKER;
-use super::parser::EOF_MARKER;
-use super::parser::MOVE_TO_MARKER;
-use super::parser::UPDATE_FILE_MARKER;
+use super::Chunk;
+use super::Hunk;
+use super::ParseError;
+use super::ADD_FILE_MARKER;
+use super::BEGIN_PATCH_MARKER;
+use super::CHANGE_CONTEXT_MARKER;
+use super::DELETE_FILE_MARKER;
+use super::EMPTY_CHANGE_CONTEXT_MARKER;
+use super::END_PATCH_MARKER;
+use super::EOF_MARKER;
+use super::MOVE_TO_MARKER;
+use super::UPDATE_FILE_MARKER;
 
 use Hunk::*;
 use ParseError::*;

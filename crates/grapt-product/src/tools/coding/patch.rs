@@ -373,7 +373,7 @@ fn source_content(root: &Path, requested: &str) -> Result<(PathBuf, Vec<u8>), Pa
         });
     }
     let relative = relative_path(root, requested)?;
-    crate::tools_local::filesystem::reject_links_typed(root, relative)?;
+    grapt_tools::local::reject_links(root, relative)?;
     let path = crate::tools::paths::resolve_existing_typed(root, requested, true)?;
     let metadata = std::fs::symlink_metadata(&path)
         .map_err(PatchError::io("patch source metadata unavailable"))?;
@@ -383,7 +383,7 @@ fn source_content(root: &Path, requested: &str) -> Result<(PathBuf, Vec<u8>), Pa
     if metadata.len() > FILE_EFFECT_MAX_BYTES {
         return Err(PatchError::ByteBound("patch source file"));
     }
-    let bytes = crate::tools_local::filesystem::read_bounded_typed(&path, FILE_EFFECT_MAX_BYTES)
+    let bytes = grapt_tools::local::read_bounded(&path, FILE_EFFECT_MAX_BYTES)
         .map_err(PatchError::read("patch source"))?;
     if bytes.len() as u64 > FILE_EFFECT_MAX_BYTES {
         return Err(PatchError::ByteBound("patch source file"));
@@ -408,7 +408,7 @@ fn edited_content(
     if old_text.is_empty() {
         return Err(PatchError::EmptyOldText);
     }
-    let bytes = crate::tools_local::filesystem::read_bounded_typed(path, FILE_EFFECT_MAX_BYTES)
+    let bytes = grapt_tools::local::read_bounded(path, FILE_EFFECT_MAX_BYTES)
         .map_err(PatchError::read("patch update source"))?;
     if bytes.len() as u64 > FILE_EFFECT_MAX_BYTES || !sha256(&bytes).eq_ignore_ascii_case(expected)
     {
@@ -652,9 +652,7 @@ fn recheck_parent(root: &Path, path: &Path) -> Result<(), PatchError> {
     let parent = relative
         .parent()
         .ok_or(PatchError::NoParent("patch target"))?;
-    Ok(crate::tools_local::filesystem::reject_links_typed(
-        root, parent,
-    )?)
+    Ok(grapt_tools::local::reject_links(root, parent)?)
 }
 
 pub(in crate::tools::coding) fn mode(metadata: &std::fs::Metadata) -> u32 {

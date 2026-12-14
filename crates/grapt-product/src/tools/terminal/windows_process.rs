@@ -7,10 +7,10 @@
 use super::*;
 use crate::tools::sandbox::windows::{broker_directory, broker_environment};
 use crate::tools::terminal::{shim_protocol, windows_job, windows_shim};
-use crate::tools_local::terminal::stop::{
+use conpty_oxide::{blocking, ConPtyBackend, PtyController, SessionOptions, Size};
+use grapt_tools::local::terminal::stop::{
     Root, Step, Stop, StopError, StopKind, CONFIRM_BOUND, REPORT_GRACE,
 };
-use conpty_oxide::{blocking, ConPtyBackend, PtyController, SessionOptions, Size};
 use shim_protocol::{Evidence, ShellLaunch};
 use std::io::{Read, Write};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};

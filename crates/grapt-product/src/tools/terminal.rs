@@ -7,10 +7,10 @@ use super::supervise_shell;
 use super::{lock, mcp_call, path_text, sandbox, shell_environment, EffectTarget, PreparedEffect};
 use crate::execution_types::TerminalStopError;
 use crate::process_control::{ShellOwners, GLOBAL_RESOURCES, SESSION_RESOURCES};
-use crate::tools_local::terminal::state::{CleanupState, PipeState, ShellTerminal};
 use grapt_runtime::BoundedToolInput;
 use grapt_session::inbox::InboxGateway;
 use grapt_store::{OsRandomIds, SystemClock};
+use grapt_tools::local::terminal::state::{CleanupState, PipeState, ShellTerminal};
 #[cfg(windows)]
 use grapt_types::ClockAuthority;
 use grapt_types::OperationId;
@@ -29,7 +29,7 @@ mod grants;
 pub(super) use grants::GrantLease;
 mod command;
 mod observed;
-use crate::tools_local::terminal::output;
+use grapt_tools::local::terminal::output;
 mod process;
 #[cfg(windows)]
 pub(super) use process::{launch_path, shell_cwd, LaunchPathError};
@@ -42,16 +42,16 @@ pub(super) use shell_owners::cleanup_cause;
 pub(super) use shell_owners::ShellWorkFailure;
 mod shell_path;
 #[cfg(windows)]
-use crate::tools_local::terminal::shim_protocol;
+use grapt_tools::local::terminal::shim_protocol;
 #[cfg(windows)]
-pub(super) use crate::tools_local::terminal::stop;
+pub(super) use grapt_tools::local::terminal::stop;
 mod supervise;
 #[cfg(test)]
 mod tests;
 #[cfg(windows)]
 pub(super) mod windows_diagnostics;
 #[cfg(windows)]
-use crate::tools_local::terminal::windows_input;
+use grapt_tools::local::terminal::WindowsTtyInputNormalizer;
 #[cfg(windows)]
 pub(super) mod windows_job;
 #[cfg(windows)]
@@ -81,7 +81,7 @@ pub(crate) fn exec_description(environment: &shell_environment::Environment) -> 
 pub(super) const STDIN_DESCRIPTION: &str = "Poll exec_command or send chars (empty polls). Poll wait 5..300s; write 250..30000ms. Opaque. Pass back exactly the output_cursor from the most recent response to continue; do not add page lengths or compute it. Handles expire on eviction/restart: use history; never rerun. Failed/cancelled input stops process; never replay uncertain input. Windows Ctrl-C stops the owned job without PTY; tty=true sends console Ctrl-C.";
 
 const DRAIN_GRACE: Duration = Duration::from_secs(2);
-pub(super) use crate::tools_local::terminal::STOP_SETTLE_BOUND;
+pub(super) use grapt_tools::local::terminal::STOP_SETTLE_BOUND;
 /// How long a console Ctrl-C may take to end a Windows terminal command
 /// before its job is terminated instead.
 #[cfg(windows)]

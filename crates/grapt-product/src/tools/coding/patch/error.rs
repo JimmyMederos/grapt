@@ -68,7 +68,7 @@ pub(in crate::tools) enum PatchError {
     ReadBounded {
         what: &'static str,
         #[source]
-        source: crate::tools_local::filesystem::BoundedReadError,
+        source: grapt_tools::local::BoundedReadError,
     },
     #[error("patch before_sha256 must be 64 hexadecimal characters")]
     InvalidBeforeHash,
@@ -110,19 +110,19 @@ pub(in crate::tools) enum PatchError {
     #[error("{0}")]
     Io(#[from] std::io::Error),
     #[error("{0}")]
-    ParseText(#[from] crate::tools_local::patch::ParseError),
+    ParseText(#[from] grapt_tools::local::patch::ParseError),
     #[error("{0}")]
-    Read(#[from] crate::tools_local::filesystem::BoundedReadError),
+    Read(#[from] grapt_tools::local::BoundedReadError),
     #[error("{0}")]
     PathResolution(#[from] crate::tools::paths::ResolveError),
     #[error("{0}")]
-    PathWalk(#[from] crate::tools_local::filesystem::PathWalkError),
+    PathWalk(#[from] grapt_tools::local::PathWalkError),
     #[error("{0}")]
     CreateTarget(#[from] crate::tools::coding::WriteError),
     #[error("{0}")]
     RelativePath(#[from] RelativePathError),
     #[error("{0}")]
-    TextUpdate(String),
+    TextUpdate(#[from] grapt_tools::local::patch::PatchMatchError),
     #[error("{0}")]
     EditMetadata(String),
     #[error("patch operation {index} repeats path {}; each path may appear once", .path.display())]
@@ -181,7 +181,7 @@ impl PatchError {
     /// The failed bounded read of `what`, for `map_err`.
     pub(in crate::tools) fn read(
         what: &'static str,
-    ) -> impl FnOnce(crate::tools_local::filesystem::BoundedReadError) -> Self {
+    ) -> impl FnOnce(grapt_tools::local::BoundedReadError) -> Self {
         move |source| Self::ReadBounded { what, source }
     }
 }

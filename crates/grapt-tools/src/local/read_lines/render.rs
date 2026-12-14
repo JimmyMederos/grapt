@@ -3,10 +3,10 @@
 //! Apache-2.0; Modified by Grapt: retain lossless Unicode pagination,
 //! one file identity header, scoped instructions, and structured opt-in.
 use super::SourcePageError;
-use crate::tools_local::search::OUTPUT_BYTES;
+use crate::local::search::OUTPUT_BYTES;
 
 /// Encode a bounded compact or structured source page, including attached scoped metadata.
-pub(crate) fn encode_page(
+pub fn encode_page(
     page: &serde_json::Value,
     structured: bool,
     start_line: u64,

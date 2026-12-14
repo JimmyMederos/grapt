@@ -1,6 +1,6 @@
 //! Validate against the exact schema of the route made available to the model.
 
-pub(super) use crate::tools_local::schema::validate;
+pub(super) use grapt_tools::local::schema::validate;
 
 pub(super) fn validate_published(
     published: &crate::mcp::PublishedTools,

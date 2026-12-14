@@ -1,21 +1,36 @@
 //! Copyright 2025 OpenAI.
 //! Licensed under Apache-2.0; see licenses/openai-codex.
 //! Modified by Grapt: bounded matching and the existing governed patch executor.
-use super::parser::Chunk;
-use super::seek;
+use super::seek::{self, WorkExceeded};
 use super::text::{Replacement, SourceFile};
+use super::Chunk;
+
+/// Why parsed chunks could not be applied to a source text.
+#[derive(Debug, thiserror::Error)]
+pub enum PatchMatchError {
+    #[error("patch source exceeds 1 MiB")]
+    SourceBound,
+    #[error("patched file exceeds 1 MiB")]
+    ResultBound,
+    #[error(transparent)]
+    Work(#[from] WorkExceeded),
+    #[error("Failed to find context '{context}' in {path}")]
+    Context { context: String, path: String },
+    #[error("Failed to find expected lines in {path}:\n{}", .lines.join("\n"))]
+    Lines { path: String, lines: Vec<String> },
+}
 
 /// Apply parsed chunks with bounded matching work, retaining unchanged line endings.
-pub fn updated(source: &str, path: &str, chunks: &[Chunk]) -> Result<String, String> {
+pub fn updated(source: &str, path: &str, chunks: &[Chunk]) -> Result<String, PatchMatchError> {
     if source.len() > 1024 * 1024 {
-        return Err("patch source exceeds 1 MiB".into());
+        return Err(PatchMatchError::SourceBound);
     }
     let mut file = SourceFile::parse(source);
     let replacements = compute_replacements(&file.line_texts(), path, chunks)?;
     file.apply_replacements(&replacements);
     let result = file.into_contents();
     if result.len() > 1024 * 1024 {
-        return Err("patched file exceeds 1 MiB".into());
+        return Err(PatchMatchError::ResultBound);
     }
     Ok(result)
 }
@@ -24,7 +39,7 @@ fn compute_replacements(
     original_lines: &[String],
     path: &str,
     chunks: &[Chunk],
-) -> std::result::Result<Vec<Replacement>, String> {
+) -> Result<Vec<Replacement>, PatchMatchError> {
     let mut replacements: Vec<Replacement> = Vec::new();
     let mut line_index: usize = 0;
     let mut work = seek::WorkBudget::new();
@@ -42,7 +57,10 @@ fn compute_replacements(
             )? {
                 line_index = idx + 1;
             } else {
-                return Err(format!("Failed to find context '{ctx_line}' in {path}"));
+                return Err(PatchMatchError::Context {
+                    context: ctx_line.clone(),
+                    path: path.to_owned(),
+                });
             }
         }
 
@@ -121,11 +139,10 @@ fn compute_replacements(
             }
             line_index = start_idx + pattern.len();
         } else {
-            return Err(format!(
-                "Failed to find expected lines in {}:\n{}",
-                path,
-                chunk.old_lines.join("\n"),
-            ));
+            return Err(PatchMatchError::Lines {
+                path: path.to_owned(),
+                lines: chunk.old_lines.clone(),
+            });
         }
     }
 

@@ -7,27 +7,26 @@ pub fn list(
     directory: &Path,
     limit: u64,
     include_ignored: bool,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, SearchError> {
     let relative = directory
         .strip_prefix(root)
-        .map_err(|_| "list directory escaped workspace".to_owned())?;
+        .map_err(|_| SearchError::Refused("list directory escaped workspace"))?;
     reject_links(root, relative)?;
     let policy = super::scope_policy(root, directory, include_ignored, &mut 0, &mut 0)?;
     if let Some((path, reason)) = policy.exclusion {
         let path = path
             .strip_prefix(root)
-            .map_err(|_| "list scope escaped workspace")?;
+            .map_err(|_| SearchError::Refused("list scope escaped workspace"))?;
         return encode(&serde_json::json!({
             "entries":[], "ignoredCount":1, "truncated":false, "complete":false,
             "skipped":[{"path":path.to_string_lossy().replace('\\', "/"), "reason":reason}],
-        }));
+        }))
+        .map_err(output);
     }
     let rules = policy.rules;
-    let read = std::fs::read_dir(directory).map_err(|error| {
-        format!(
-            "list directory unavailable ({}): {error}",
-            directory.display()
-        )
+    let read = std::fs::read_dir(directory).map_err(|source| SearchError::ListUnavailable {
+        directory: directory.to_path_buf(),
+        source,
     })?;
     let mut entries = Vec::new();
     let mut skipped = Vec::new();
@@ -36,7 +35,9 @@ pub fn list(
     for entry in read {
         visited += 1;
         if visited > 10_000 {
-            return Err("list entry bound exceeded; narrow path".into());
+            return Err(SearchError::Refused(
+                "list entry bound exceeded; narrow path",
+            ));
         }
         let entry = match entry {
             Ok(entry) => entry,
@@ -80,18 +81,20 @@ pub fn list(
         };
         let workspace_path = path
             .strip_prefix(root)
-            .map_err(|_| "list entry escaped workspace".to_owned())?
+            .map_err(|_| SearchError::Refused("list entry escaped workspace"))?
             .to_str()
-            .ok_or("list path is not UTF-8")?
+            .ok_or(SearchError::Refused("list path is not UTF-8"))?
             .replace('\\', "/");
         if workspace_path.len() > PATH_BYTES {
-            return Err("list path byte bound exceeded".into());
+            return Err(SearchError::Refused("list path byte bound exceeded"));
         }
         entries.push(serde_json::json!({"path":workspace_path,"kind":kind}));
     }
     entries.sort_by(|left, right| left["path"].as_str().cmp(&right["path"].as_str()));
     let truncated = entries.len() as u64 > limit;
-    entries.truncate(usize::try_from(limit).map_err(|_| "list limit exceeds usize")?);
+    entries.truncate(
+        usize::try_from(limit).map_err(|_| SearchError::Refused("list limit exceeds usize"))?,
+    );
     encode(&serde_json::json!({
         "entries":entries,
         "ignoredCount":ignored_count,
@@ -99,4 +102,5 @@ pub fn list(
         "truncated":truncated,
         "complete":!truncated && skipped.is_empty(),
     }))
+    .map_err(output)
 }

@@ -740,7 +740,7 @@ pub(super) enum ProcessCleanup {
     Shim(#[source] Arc<crate::tools::terminal::windows_shim::ShimError>),
     #[cfg(windows)]
     #[error("{0}")]
-    CleanupReport(#[source] crate::tools_local::terminal::shim_protocol::ReportCleanupError),
+    CleanupReport(#[source] grapt_tools::local::terminal::shim_protocol::ReportCleanupError),
     #[cfg(windows)]
     #[error("terminal shim did not report job-wide exit; its capacity stays reserved")]
     ReportMissing,

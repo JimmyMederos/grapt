@@ -200,6 +200,7 @@
   },
   "grapt-tools": {
    "deps": [
+    "grapt-schema",
     "grapt-types"
    ],
    "dev": []

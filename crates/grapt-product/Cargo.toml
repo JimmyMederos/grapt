@@ -72,7 +72,7 @@ path = "examples/checkpoint_compatibility.rs"
 required-features = ["checkpoint-fixture"]
 
 [dependencies]
-grapt-tools = { path = "../grapt-tools", features = ["codemode", "lsp", "web"] }
+grapt-tools = { path = "../grapt-tools", features = ["codemode", "local", "lsp", "web"] }
 grapt-connections = { path = "../grapt-connections" }
 grapt-image = { path = "../grapt-image" }
 grapt-login = { path = "../grapt-login" }
@@ -80,7 +80,6 @@ grapt-worktree = { path = "../grapt-worktree" }
 base64 = { workspace = true }
 crc32fast = { workspace = true }
 globset = { workspace = true }
-ignore = { version = "=0.4.33", default-features = false }
 # Image viewing: decoder stays behind an exact dependency pin.
 image = { workspace = true, features = ["png", "jpeg", "gif", "webp"] }
 notify = { version = "=8.2.0", default-features = false, features = ["macos_fsevent"] }

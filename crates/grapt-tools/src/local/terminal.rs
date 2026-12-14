@@ -1,14 +1,33 @@
-//! ConPTY input for the native terminal.
-//! Copyright 2025 OpenAI. Apache-2.0; Modified by Grapt:
-//! private bounded writer integration and naming.
+//! Portable terminal output, input normalization, stop control and shim contracts.
+//!
+//! The application owns process adapters, authorization and durable observations.
+
+use std::time::Duration;
+
+pub mod output;
+#[cfg(any(windows, test))]
+pub mod shim_protocol;
+pub mod state;
+#[cfg(any(windows, test))]
+pub mod stop;
+
+/// How long the supervisor waits to observe a stopped terminal exiting
+/// before settling cleanup as unconfirmed. This outlasts the Windows stop
+/// chain, including the wait for its final report.
+pub const STOP_SETTLE_BOUND: Duration = Duration::from_millis(4000);
+
+// ConPTY input below: Copyright 2025 OpenAI. Apache-2.0; Modified by Grapt:
+// private bounded writer integration and naming.
 
 /// Enter is CR on ConPTY. Collapse CRLF even across separate stdin writes;
 /// keep UTF-8 and control bytes intact, and translate backspace to DEL.
+#[cfg(any(windows, test))]
 #[derive(Debug, Default)]
 pub struct WindowsTtyInputNormalizer {
     previous_was_cr: bool,
 }
 
+#[cfg(any(windows, test))]
 impl WindowsTtyInputNormalizer {
     pub fn normalise(&mut self, bytes: &[u8]) -> Vec<u8> {
         let mut normalized = Vec::with_capacity(bytes.len());

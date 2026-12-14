@@ -2,8 +2,8 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use crate::tools_local::terminal::STOP_SETTLE_BOUND;
 use grapt_runtime::ToolCancellation;
+use grapt_tools::local::terminal::STOP_SETTLE_BOUND;
 
 pub(crate) struct ShellControl {
     pub(crate) observed_ms: Option<u64>,

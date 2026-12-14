@@ -8,7 +8,7 @@
 //! Both handles below refer to the SAME job: the spawner assigns before resume,
 //! and the observer confirms that the contained tree has emptied.
 use crate::process_control::ShellCleanupError;
-use crate::tools_local::terminal::shim_protocol::{census_evidence, Evidence};
+use grapt_tools::local::terminal::shim_protocol::{census_evidence, Evidence};
 use std::os::windows::io::{AsRawHandle, RawHandle};
 use std::sync::Arc;
 use std::time::Duration;

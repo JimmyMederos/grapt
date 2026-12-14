@@ -91,7 +91,7 @@ pub(super) fn run(
     if !metadata.is_file() {
         return Err(ImageReplayError::NotRegular);
     }
-    let bytes = crate::tools_local::filesystem::read_bounded_typed(&target, 16 * 1024 * 1024)?;
+    let bytes = grapt_tools::local::read_bounded(&target, 16 * 1024 * 1024)?;
     if resolve_existing(root, args.path.as_str(), false)? != target {
         return Err(ImageReplayError::TargetChangedDuringRead);
     }
@@ -141,7 +141,7 @@ pub(crate) enum ImageReplayError {
     #[error("{0}")]
     Path(#[from] super::paths::ResolveError),
     #[error("{0}")]
-    Read(#[from] crate::tools_local::filesystem::BoundedReadError),
+    Read(#[from] grapt_tools::local::BoundedReadError),
     #[error("image metadata: {0}")]
     Metadata(#[source] std::io::Error),
     #[error("image receipt: {0}")]

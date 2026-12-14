@@ -4,7 +4,7 @@ use super::*;
 
 pub(super) fn read_target(root: &Path, requested: &str) -> Result<PathBuf, ReadLinesError> {
     let relative = relative_path(root, requested)?;
-    crate::tools_local::filesystem::reject_links_typed(root, relative)?;
+    grapt_tools::local::reject_links(root, relative)?;
     let path = crate::tools::paths::resolve_existing_typed(root, requested, false)?;
     let metadata =
         std::fs::symlink_metadata(&path).map_err(source_pages::SourcePageError::Metadata)?;
@@ -65,7 +65,7 @@ pub(in crate::tools) enum ReadLinesError {
     #[error("{0}")]
     RelativePath(#[from] RelativePathError),
     #[error("{0}")]
-    PathWalk(#[from] crate::tools_local::filesystem::PathWalkError),
+    PathWalk(#[from] grapt_tools::local::PathWalkError),
     #[error("{0}")]
     Resolve(#[from] crate::tools::paths::ResolveError),
     #[error("{0}")]
