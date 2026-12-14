@@ -2,9 +2,9 @@
 mod config;
 pub(super) mod navigation;
 mod process;
-mod protocol;
 use super::*;
 pub(super) use config::Settings;
+use grapt_tools::diagnostics::{Document, Version};
 use grapt_tools::local::WorkspaceRead;
 pub(super) use process::Pool;
 pub(crate) use process::ShutdownError;
@@ -14,16 +14,6 @@ use std::sync::atomic::{AtomicI32, Ordering};
 
 // Versions are process-local observations, not durable edit or checkpoint identities.
 static VERSION: AtomicI32 = AtomicI32::new(0);
-#[derive(Clone)]
-pub(super) struct Version(pub(super) i32);
-#[derive(Clone)]
-pub(super) struct Document {
-    path: PathBuf,
-    uri: url::Url,
-    text: String,
-    language: String,
-    version: Version,
-}
 
 /// What a language server may show the agent: existing files inside `root`
 /// once links resolve.

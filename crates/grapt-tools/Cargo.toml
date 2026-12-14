@@ -8,7 +8,7 @@ description = "Bounded diagnostics, document tools, local file and terminal tool
 [features]
 codemode = ["dep:grapt-types", "dep:rquickjs"]
 local = ["dep:fs_at", "dep:grapt-schema", "dep:ignore", "dep:nix", "dep:regex", "dep:ring", "dep:same-file", "dep:tokio"]
-lsp = ["dep:url"]
+lsp = ["dep:tokio", "dep:url"]
 toolchain = ["dep:grapt-types", "dep:sha2"]
 web = ["dep:htmd", "dep:markup5ever_rcdom", "dep:reqwest", "dep:rustls", "dep:rustls-platform-verifier", "dep:tokio", "dep:url"]
 
@@ -30,7 +30,7 @@ serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["raw_value"] }
 sha2 = { workspace = true, optional = true }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = ["time", "rt", "sync"], optional = true }
+tokio = { workspace = true, features = ["time", "rt", "sync", "io-util", "process", "macros"], optional = true }
 url = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dependencies]

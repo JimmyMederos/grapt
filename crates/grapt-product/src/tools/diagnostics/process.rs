@@ -1,8 +1,9 @@
 //! Workspace language servers owned by the service, with bounded request queues.
-use super::{config, protocol, Context, Document};
+use super::{config, Context};
 use crate::hooks::helper::{self, HelperError};
 use crate::shell_environment::{configured_program, Environment, EnvironmentError};
 use grapt_runtime::ToolCancellation;
+use grapt_tools::diagnostics::{protocol, Document};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;

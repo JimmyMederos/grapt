@@ -1,5 +1,6 @@
 use super::*;
 use crate::tools::diagnostics::document;
+use grapt_tools::diagnostics::protocol;
 use serde_json::json;
 use std::error::Error;
 
