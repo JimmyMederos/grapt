@@ -169,11 +169,24 @@ fn dump(dir: &Path, laws: &[Law], weights: &[(String, test_weight::Weight)]) -> 
 #[test]
 fn production_source_obeys_structural_laws() -> Result<(), Box<dyn Error>> {
     // `GRAPT_LAW_ROOT` weighs another tree by these laws, as the ratchet
-    // check does with a base commit.
-    let root = std::env::var_os("GRAPT_LAW_ROOT").map_or_else(
-        || Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
-        PathBuf::from,
-    );
+    // check does with a base commit. It must lie outside this workspace, so
+    // an in-repo `.cargo` `[env]` entry cannot swap in a forged tree; the
+    // ratchet check matches the printed root against the tree it asked for.
+    let own = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()?;
+    let root = match std::env::var_os("GRAPT_LAW_ROOT").map(PathBuf::from) {
+        None => own,
+        Some(tree) => match tree.canonicalize() {
+            Ok(tree) if !tree.starts_with(&own) => tree,
+            found => Err(format!(
+                "GRAPT_LAW_ROOT {}: not a tree outside {}: {found:?}",
+                tree.display(),
+                own.display()
+            ))?,
+        },
+    };
+    println!("law root: {}", root.display());
     let workspace = source_tree::load(&root)?;
     let laws = laws(&workspace)?;
     let weights = test_weight::weights(&workspace);

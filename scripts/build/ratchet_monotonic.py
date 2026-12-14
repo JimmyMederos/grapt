@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import tomllib
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -51,19 +52,32 @@ DENOMINATOR_CHANGES = frozenset({(None, 'shipped')})
 EXTRACTION_SOURCE = 'grapt-product'
 EXTRACTION_TARGETS = ('grapt-engine', 'grapt-extensions', 'grapt-tools')
 RATIO_KEY = 'test lines per 1000 production lines'
-# The law weighs the tree `GRAPT_LAW_ROOT` names and prints each crate's
-# weight; a test ties these to structural_laws.rs.
+# The law weighs the tree `GRAPT_LAW_ROOT` names (head's own tree when it is
+# unset), prints that tree's canonical root and each crate's weight; a test
+# ties these to structural_laws.rs. The law refuses an override inside its
+# own workspace, and `check_cargo_config` refuses one a repository `.cargo`
+# config would set, so head cannot point the law at a forged tree.
 LAW_ROOT = 'GRAPT_LAW_ROOT'
+LAW_ROOT_LINE = 'law root: '
+# A raise is weighed only by the law as base has it, so one change cannot
+# both raise the entry and weaken what weighs it.
+LAW_SOURCES = ('crates/grapt-types/Cargo.toml', 'crates/grapt-types/tests/structural_laws.rs',
+               f':(glob){STRUCTURAL_DIR}/**/*.rs')
+CARGO_CONFIG = re.compile(r'(^|/)\.cargo/config(\.toml)?$')
 LAW_TEST = ('cargo', 'test', '--locked', '-p', 'grapt-types', '--test', 'structural_laws', '--',
             'production_source_obeys_structural_laws', '--exact', '--nocapture')
 WEIGHT_LINE = re.compile(r'(\S+): (\d+) test / (\d+) production lines')
 
 
-def law_weights(root, tree):
-    """Return ({crate: (production, test)}, problem) as head's law weighs `tree`."""
+def law_weights(root, tree=None):
+    """Return ({crate: (production, test)}, problem) as head's law weighs
+    `tree`, or head itself, with no override, when `tree` is None."""
+    env = {name: value for name, value in os.environ.items() if name != LAW_ROOT}
+    if tree is not None:
+        env[LAW_ROOT] = str(tree)
+    wanted = str(Path(root if tree is None else tree).resolve())
     try:
-        run = subprocess.run(LAW_TEST, cwd=root, env={**os.environ, LAW_ROOT: str(tree)},
-                             capture_output=True, text=True, timeout=3600)
+        run = subprocess.run(LAW_TEST, cwd=root, env=env, capture_output=True, text=True, timeout=3600)
     except (OSError, subprocess.TimeoutExpired) as error:
         return None, f'{TEST_WEIGHT_RATCHET}: could not weigh {tree}: {error}'
     weights = {}
@@ -73,13 +87,55 @@ def law_weights(root, tree):
             weights[match[1]] = (int(match[3]), int(match[2]))
     if EXTRACTION_SOURCE not in weights:
         detail = run.stderr.strip()[-400:] or f'exit {run.returncode}'
-        return None, f'{TEST_WEIGHT_RATCHET}: weighing {tree} gave no {EXTRACTION_SOURCE} weight: {detail}'
+        return None, f'{TEST_WEIGHT_RATCHET}: weighing {wanted} gave no {EXTRACTION_SOURCE} weight: {detail}'
+    weighed = [line.strip()[len(LAW_ROOT_LINE):].removeprefix('\\\\?\\')
+               for line in run.stdout.splitlines() if line.strip().startswith(LAW_ROOT_LINE)]
+    if weighed != [wanted]:
+        return None, f'{TEST_WEIGHT_RATCHET}: asked to weigh {wanted}, the law weighed {weighed or "no stated root"}'
     return weights, None
 
 
+def law_changed(root, base):
+    """A problem when head's law differs from base's, else None."""
+    try:
+        run = subprocess.run(['git', 'diff', '--name-only', base, '--', *LAW_SOURCES], cwd=root,
+                             capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return f'{TEST_WEIGHT_RATCHET}: could not compare the law with base: {error}'
+    if run.returncode != 0:
+        return f'{TEST_WEIGHT_RATCHET}: could not compare the law with base: {run.stderr.strip()}'
+    changed = run.stdout.splitlines()
+    if changed:
+        return (f'{TEST_WEIGHT_RATCHET}: {EXTRACTION_SOURCE} may rise only under the law base has; '
+                f'land these changes separately first: {changed}')
+    return None
+
+
+def check_cargo_config(root):
+    """Problems for any tracked cargo config that would set the law's root."""
+    listing = subprocess.run(['git', 'ls-files', '-z'], cwd=root, capture_output=True, timeout=60)
+    if listing.returncode != 0:
+        return [f'could not list tracked files to find cargo configs: exit {listing.returncode}']
+    problems = []
+    for rel in filter(CARGO_CONFIG.search, listing.stdout.decode(errors='replace').split('\0')):
+        try:
+            env = tomllib.loads((Path(root) / rel).read_text(encoding='utf-8')).get('env', {})
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
+            problems.append(f'{rel}: unreadable cargo config: {error}')
+            continue
+        if not isinstance(env, dict) or any(name.upper() == LAW_ROOT for name in env):
+            problems.append(f'{rel}: a repository cargo config may not set {LAW_ROOT}; '
+                            'it would point the structural laws at another tree')
+    return problems
+
+
 def extraction_weights(root, base):
-    """Return ((base, head) weights, problem), both weighed by head's law."""
-    head, problem = law_weights(root, root)
+    """Return ((base, head) weights, problem), both weighed by head's law,
+    which must be base's own."""
+    problem = law_changed(root, base)
+    if problem is not None:
+        return None, problem
+    head, problem = law_weights(root)
     if problem is not None:
         return None, problem
     archive = subprocess.run(['git', 'archive', '--format=tar', base], cwd=root,
@@ -111,6 +167,11 @@ def check_extraction(base, head):
     if moved_to <= moved_from:
         problems.append(f'{prefix} no extraction target gained production lines '
                         f'({moved_from} -> {moved_to})')
+    # Extraction moves code, it does not delete it: at least 80% of the
+    # production lines grapt-product sheds must land in the targets.
+    elif (moved_to - moved_from) * 10 < (base_prod - head_prod) * 8:
+        problems.append(f'{prefix} it shed {base_prod - head_prod} production lines but the '
+                        f'extraction targets gained only {moved_to - moved_from}; at least 80% must land there')
     return problems
 
 
@@ -351,7 +412,7 @@ def check(root, base):
     if listing_error is not None:
         return [listing_error]
     moved = byte_identical_move(root, base)
-    problems = []
+    problems = check_cargo_config(root)
     for relpath, checker in (
         (INCLUDE_RATCHET, check_include_ratchet),
         (LEGACY_RATCHET, check_legacy_ratchet),
