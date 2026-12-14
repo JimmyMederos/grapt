@@ -23,13 +23,29 @@ pub struct EventLog {
     pub(in crate::persistence) conn: RefCell<Connection>,
 }
 
+/// The file a database path names, with a final file link resolved. SQLite
+/// reads and writes, its `-wal` and `-journal` sidecars and the backup must
+/// all use the real file: SQLite on Windows would otherwise put sidecars
+/// beside the link, where an open through the real path never finds them.
+/// An absent path stays as given, for initialization; any other failure to
+/// read the path is returned, never mistaken for a path without a link.
+pub(in crate::persistence) fn real_database_path(
+    path: &Path,
+) -> Result<std::path::PathBuf, std::io::Error> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => std::fs::canonicalize(path),
+        Ok(_) => Ok(path.to_path_buf()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(path.to_path_buf()),
+        Err(error) => Err(error),
+    }
+}
+
 impl EventLog {
     /// Open through the real file behind a final file link, so the view
     /// reads the same `-wal` the writer commits to. A link that cannot be
     /// resolved refuses; it is never opened as given.
     pub fn open_read_only(path: &Path) -> Result<Self, LogError> {
-        let real = crate::persistence::migration_engine::authority::real_database_path(path)
-            .map_err(LogError::Path)?;
+        let real = real_database_path(path).map_err(LogError::Path)?;
         let conn = Connection::open_with_flags(real, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         crate::persistence::temp_store::keep_in_memory(&conn)?;
         Ok(Self {

@@ -57,6 +57,16 @@ impl OsEntropy {
     }
 }
 
+/// A savepoint name no work can predict, for a transaction-ended witness.
+pub(in crate::persistence) fn savepoint_name() -> Result<String, getrandom::Error> {
+    let drawn = OsEntropy::draw_256()?;
+    let hex: String = drawn.expose()[..16]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    Ok(format!("grapt_gw_{hex}"))
+}
+
 fn fill_entropy(bytes: &mut [u8]) -> Result<(), getrandom::Error> {
     // The workspace's sole ambient-randomness call remains in this named
     // adapter; each invocation reads the OS rather than an identity counter.

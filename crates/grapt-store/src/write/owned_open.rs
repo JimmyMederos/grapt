@@ -1,11 +1,9 @@
 use super::{EventStore, ExistingOpenError, WriteError};
 use crate::persistence::migration_engine::authority::{
     apply_authorized_with_clock, preflight_bounded_observed, preflight_metadata_observed,
-    preflight_metadata_unheld, preflight_observed, DatabaseFileHandle,
+    preflight_metadata_unheld, preflight_observed, preflight_read_only, DatabaseFileHandle,
 };
-use crate::persistence::migration_engine::preflight::{
-    preflight_read_only, MigrationPlan, StoreReadiness,
-};
+use crate::persistence::migration_engine::preflight::{MigrationPlan, StoreReadiness};
 use crate::persistence::owned_open::{OwnedOpenAuthority, OwnedOpenError, OwnedOpenReceipt};
 use crate::{MigrationError, MigrationOutcome, OsRandomIds, ProductionMigrations, SystemClock};
 use grapt_types::{ClockAuthority, IdAuthority};
@@ -55,15 +53,14 @@ struct StorePath<'a> {
 
 impl<'a> StorePath<'a> {
     fn resolve(supplied: &'a Path) -> Result<Self, OwnedOpenError> {
-        let real = crate::persistence::migration_engine::authority::real_database_path(supplied)
+        let real = crate::persistence::log::real_database_path(supplied)
             .map_err(OwnedOpenError::FileIdentity)?;
         Ok(Self { supplied, real })
     }
 
     fn still_names(&self, handle: &DatabaseFileHandle) -> Result<(), OwnedOpenError> {
-        let real =
-            crate::persistence::migration_engine::authority::real_database_path(self.supplied)
-                .map_err(|_| OwnedOpenError::PathIdentityChanged)?;
+        let real = crate::persistence::log::real_database_path(self.supplied)
+            .map_err(|_| OwnedOpenError::PathIdentityChanged)?;
         let named = handle
             .identity()
             .named_by(self.supplied)

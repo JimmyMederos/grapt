@@ -101,6 +101,24 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 
+/// Built after readiness by `build_mailbox_scan_indexes`, so an open may
+/// find them absent; a present one must still have this shape. The wake
+/// scan's open-work read and delivery debt by SQL.
+pub(in crate::persistence) const DEFERRED_INDEXES: &[(&str, &str, &[&str], bool)] = &[
+    (
+        "mailbox_message",
+        "mailbox_message_open_idx",
+        &["recipient", "consumed", "admission_seq"],
+        false,
+    ),
+    (
+        "mailbox_message",
+        "mailbox_message_debt_idx",
+        &["recipient", "source_acknowledged", "admission_seq"],
+        false,
+    ),
+];
+
 /// The gate is lowered: every governed write is refused.
 ///
 /// Zero is deliberately the denial value, so a zeroed or freshly allocated gate
@@ -263,7 +281,7 @@ impl WriteGate {
         }
         // The deferred indexes are built after installation, so they are
         // governed by name whether or not they exist yet.
-        for (table, index, _, _) in crate::EventStore::DEFERRED_INDEXES {
+        for (table, index, _, _) in DEFERRED_INDEXES {
             if let Some(table) = GovernedTable::from_name(table) {
                 indexes.insert(index.to_ascii_lowercase(), table);
             }

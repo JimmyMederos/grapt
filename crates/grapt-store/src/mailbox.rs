@@ -70,8 +70,7 @@
 //! this workspace and this module fabricates none. Those are R3b/R3c and the
 //! separately admitted versioned adapter.
 
-mod decode_error;
-pub use decode_error::MailboxRecordError;
+pub use crate::persistence::write_error::MailboxRecordError;
 mod record;
 pub mod remote;
 
@@ -80,7 +79,7 @@ use crate::persistence::write_error::WriteError;
 use grapt_types::{
     MailboxAdmissionSeq, MailboxCursor, MailboxMessageId, SeatMailboxMessage, SeatRecipientId,
 };
-use record::{decode_record_checked, encode_record};
+use record::encode_record;
 
 /// The most messages one bounded page may return, whatever the caller asks for.
 ///
@@ -401,6 +400,18 @@ fn read_data_columns(r: &rusqlite::Row) -> Result<DataColumns, rusqlite::Error> 
 /// columns and the decoded bytes.
 fn decode_row(stored: &StoredRow) -> Result<(SeatMailboxMessage, MailboxAdmissionSeq), WriteError> {
     decode_row_checked(stored, remote::Check::Full)
+}
+
+/// A stored record of either kind: a remote-tagged one decodes at the
+/// caller's check depth, a local one through its own codec.
+fn decode_record_checked(
+    bytes: &[u8],
+    check: remote::Check,
+) -> Result<SeatMailboxMessage, MailboxRecordError> {
+    if bytes.starts_with(remote::TAG) {
+        return remote::decode_message_checked(bytes, check);
+    }
+    record::decode_record(bytes)
 }
 
 fn decode_row_checked(

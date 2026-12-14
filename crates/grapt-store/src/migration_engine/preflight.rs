@@ -62,17 +62,6 @@ enum PreflightFailure {
     Obstruction(Obstruction),
 }
 
-/// Inspect metadata and compatibility for an ordinary ready-store open.
-/// Historical pages are checked when read; this is not a whole-database audit.
-/// Initialization, migration and explicit full inspection retain page validation.
-pub fn preflight_metadata_read_only(path: &Path) -> StoreReadiness {
-    super::authority::preflight_metadata_unheld(path)
-}
-
-pub fn preflight_read_only(path: &Path) -> StoreReadiness {
-    super::authority::preflight_unheld(path)
-}
-
 /// The operations the launch classification may spend on its page walk.
 ///
 /// Exposed so a witness can pin that the launch path stays bounded: an unbounded
@@ -164,7 +153,7 @@ pub(in crate::persistence) fn preflight_unfenced(
     path: &Path,
     validation: Validation,
 ) -> StoreReadiness {
-    let real = match super::authority::real_database_path(path) {
+    let real = match crate::persistence::log::real_database_path(path) {
         Ok(real) => real,
         Err(error) => return StoreReadiness::Unreadable(Unreadable::Metadata(error)),
     };
@@ -252,7 +241,7 @@ pub(in crate::persistence) fn preflight_unfenced(
     }
     StoreReadiness::MigrationNeeded(MigrationPlan {
         pending,
-        backup: super::authority::future_backup(path, &metadata),
+        backup: future_backup(path, &metadata),
     })
 }
 
@@ -367,4 +356,49 @@ fn truncate_detail(detail: &str) -> String {
         .collect::<String>();
     bounded.push('~');
     bounded
+}
+
+/// The backup a migration of the file at `path` would need: where it would
+/// land, how much room it needs, and whether that directory admits it.
+pub(super) fn future_backup(path: &Path, metadata: &std::fs::Metadata) -> FutureBackup {
+    // `path` is the real file (see `real_database_path`), so the backup and
+    // its capacity check land on that file's filesystem.
+    let location = path.parent().map(Path::to_path_buf).unwrap_or_default();
+    let minimum_free_bytes = metadata.len();
+    let directory = match std::fs::read_dir(&location) {
+        Ok(_) => BackupDirectory::Readable,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => BackupDirectory::Absent,
+        Err(_) => BackupDirectory::Unreadable,
+    };
+    let directory_writable = std::fs::metadata(&location)
+        .map(|value| !value.permissions().readonly())
+        .unwrap_or(false);
+    let capacity = match directory {
+        BackupDirectory::Readable => match fs2::available_space(&location) {
+            Ok(available) if available >= minimum_free_bytes => BackupCapacity::Sufficient,
+            Ok(_) => BackupCapacity::Insufficient,
+            Err(_) => BackupCapacity::Unreadable,
+        },
+        BackupDirectory::Absent | BackupDirectory::Unreadable => BackupCapacity::Unreadable,
+    };
+    let create_file = if directory_writable {
+        CreateBackupFile::Authorized
+    } else {
+        CreateBackupFile::Refused
+    };
+    let write_file = if directory_writable {
+        WriteBackupFile::Authorized
+    } else {
+        WriteBackupFile::Refused
+    };
+    FutureBackup {
+        location,
+        minimum_free_bytes,
+        capacity,
+        directory,
+        permissions: BackupPermissions {
+            create_file,
+            write_file,
+        },
+    }
 }

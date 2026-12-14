@@ -5,6 +5,8 @@ use grapt_types::{IdAuthority, WriterEpoch};
 use rusqlite::Connection;
 use std::collections::HashMap;
 
+pub mod read_pool;
+
 /// Writable event store. Opening stamps the engine epoch (first-contact law):
 /// an oracle-era file becomes Rust-owned; a foreign epoch refuses.
 ///
@@ -28,7 +30,7 @@ use std::collections::HashMap;
 /// readers cannot reach.
 #[derive(Debug)]
 pub struct EventStore {
-    pub(in crate::persistence) readers: std::sync::OnceLock<Option<crate::read_pool::ReadPool>>,
+    pub(in crate::persistence) readers: std::sync::OnceLock<Option<read_pool::ReadPool>>,
     pub(in crate::persistence) timing:
         Option<std::sync::Arc<dyn grapt_types::timing::TimingObserver>>,
     pub(super) conn: Connection,
@@ -72,6 +74,25 @@ impl EventStore {
             commit_executor: None,
             file: FileBinding::Unbound("this store was not opened through a writer path"),
         })
+    }
+
+    /// Applies to election and domain transactions opened after installation.
+    /// Unconfigured stores execute inline, including current-thread test hosts.
+    pub fn install_commit_executor(
+        &mut self,
+        executor: std::sync::Arc<dyn crate::commit_executor::CommitExecutor>,
+    ) {
+        self.commit_executor = Some(executor);
+    }
+
+    /// Reconstructs before serving, then observes this store's governed commits.
+    /// A projection cannot refuse startup or a durable write on capacity grounds.
+    pub fn install_read_projection(
+        &mut self,
+        projection: std::sync::Arc<dyn crate::commit_projection::CommittedReadProjection>,
+    ) {
+        projection.prepare(self.connection()).publish();
+        self.read_projection = Some(projection);
     }
 }
 

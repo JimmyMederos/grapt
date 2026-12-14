@@ -287,7 +287,7 @@ pub fn record(
     // ONE append. The success path below has no second statement to split,
     // which is how "one atomic descriptor, never a marker plus a copy" is
     // carried here.
-    let appended = crate::EventStore::append_within(
+    let appended = crate::persistence::append::within(
         tx,
         AppendInput {
             id,

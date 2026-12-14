@@ -7,7 +7,7 @@ mod send_permit_contradiction;
 mod shared_terminal;
 
 use super::*;
-use crate::persistence::election::ElectionError;
+use crate::persistence::write_error::ElectionError;
 use crate::write::hostile_rows::{self, ForeignAttemptReceipt};
 use crate::EventStore;
 

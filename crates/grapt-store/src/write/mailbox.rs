@@ -231,7 +231,7 @@ impl EventStore {
         presentation::prepare_and_consume_presentation_within(
             tx, expected, binding, &input, ceiling,
         )?;
-        Self::append_captured_mail_within(tx, input)
+        crate::persistence::append::captured_mail_within(tx, input)
     }
 
     /// Explicit election before page writes. The protocol context never adopts
@@ -255,7 +255,10 @@ impl EventStore {
         &mut self,
         input: RecordMailPage<'_>,
     ) -> Result<Vec<DeliveryAdmissionAck>, WriteError> {
-        let aggregate = AggregateId::Mail(progress::stream_id(input.scope, input.protocol)?);
+        let aggregate = AggregateId::Mail(
+            progress::stream_id(input.scope, input.protocol)
+                .map_err(|e| WriteError::remote_mailbox(e.to_string()))?,
+        );
         let writer = self.fencing_token(&aggregate)?;
         let tx = self.governed_transaction()?;
         let result = Self::record_remote_mail_page_within(&tx, input, writer)?;

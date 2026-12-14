@@ -45,7 +45,6 @@ mod tests;
 
 pub use checkpoint::CheckpointStats;
 pub use job::project_read_only;
-pub(in crate::persistence) use job::savepoint_name;
 use job::{Exclusive, ExclusiveReply, Job, Write};
 pub use read::AdmittedReaders;
 use read::Readers;

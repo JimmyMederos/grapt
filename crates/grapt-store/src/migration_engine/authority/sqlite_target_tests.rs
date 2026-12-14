@@ -1,6 +1,7 @@
 //! Owned descriptor opens must remain writable and use the real file's sidecars.
 use super::*;
 use rusqlite::{Connection, OpenFlags, MAIN_DB};
+use std::path::PathBuf;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 

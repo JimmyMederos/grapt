@@ -2,7 +2,7 @@ use super::preflight::{FutureBackup, MigrationPlan, StoreReadiness, Unreadable};
 use super::{Migration, MigrationError, MigrationOutcome};
 use grapt_types::{ClockAuthority, MigrationId};
 use std::fs::File;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 #[cfg(all(unix, not(target_os = "macos")))]
 use std::os::fd::AsRawFd as _;
@@ -104,7 +104,7 @@ impl DatabaseFileHandle {
             let root = "/proc/self/fd";
             #[cfg(not(any(target_os = "linux", target_os = "android")))]
             let root = "/dev/fd";
-            PathBuf::from(format!("{root}/{descriptor}"))
+            std::path::PathBuf::from(format!("{root}/{descriptor}"))
         };
         #[cfg(windows)]
         let target = _display_path.to_path_buf();
@@ -127,21 +127,6 @@ impl DatabaseFileHandle {
             .validate(self.identity())
             .map_err(macos_binding::sqlite_error)?;
         Ok(conn)
-    }
-}
-
-/// The file a database path names, with a final file link resolved. SQLite
-/// reads and writes, its `-wal` and `-journal` sidecars and the backup must
-/// all use the real file: SQLite on Windows would otherwise put sidecars
-/// beside the link, where an open through the real path never finds them.
-/// An absent path stays as given, for initialization; any other failure to
-/// read the path is returned, never mistaken for a path without a link.
-pub(in crate::persistence) fn real_database_path(path: &Path) -> Result<PathBuf, std::io::Error> {
-    match std::fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.file_type().is_symlink() => std::fs::canonicalize(path),
-        Ok(_) => Ok(path.to_path_buf()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(path.to_path_buf()),
-        Err(error) => Err(error),
     }
 }
 
@@ -262,53 +247,6 @@ fn pending_identities(pending: &[usize], migrations: &[&dyn Migration]) -> Vec<M
         .collect()
 }
 
-pub(super) fn future_backup(path: &Path, metadata: &std::fs::Metadata) -> FutureBackup {
-    use super::preflight::{
-        BackupCapacity, BackupDirectory, BackupPermissions, CreateBackupFile, WriteBackupFile,
-    };
-
-    // `path` is the real file (see `real_database_path`), so the backup and
-    // its capacity check land on that file's filesystem.
-    let location = path.parent().map(Path::to_path_buf).unwrap_or_default();
-    let minimum_free_bytes = metadata.len();
-    let directory = match std::fs::read_dir(&location) {
-        Ok(_) => BackupDirectory::Readable,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => BackupDirectory::Absent,
-        Err(_) => BackupDirectory::Unreadable,
-    };
-    let directory_writable = std::fs::metadata(&location)
-        .map(|value| !value.permissions().readonly())
-        .unwrap_or(false);
-    let capacity = match directory {
-        BackupDirectory::Readable => match fs2::available_space(&location) {
-            Ok(available) if available >= minimum_free_bytes => BackupCapacity::Sufficient,
-            Ok(_) => BackupCapacity::Insufficient,
-            Err(_) => BackupCapacity::Unreadable,
-        },
-        BackupDirectory::Absent | BackupDirectory::Unreadable => BackupCapacity::Unreadable,
-    };
-    let create_file = if directory_writable {
-        CreateBackupFile::Authorized
-    } else {
-        CreateBackupFile::Refused
-    };
-    let write_file = if directory_writable {
-        WriteBackupFile::Authorized
-    } else {
-        WriteBackupFile::Refused
-    };
-    FutureBackup {
-        location,
-        minimum_free_bytes,
-        capacity,
-        directory,
-        permissions: BackupPermissions {
-            create_file,
-            write_file,
-        },
-    }
-}
-
 fn backup_is_authorized(backup: &FutureBackup) -> bool {
     use super::preflight::{BackupCapacity, BackupDirectory, CreateBackupFile, WriteBackupFile};
     matches!(backup.directory, BackupDirectory::Readable)
@@ -334,7 +272,7 @@ pub(super) fn validate_before_sqlite_open(
         return Err(MigrationError::PathIdentityChanged);
     }
     let metadata = path.metadata().map_err(MigrationError::FileIdentity)?;
-    let backup = future_backup(path, &metadata);
+    let backup = super::preflight::future_backup(path, &metadata);
     if backup != authorized.plan.backup {
         return Err(MigrationError::AuthorizedPlanStale);
     }
@@ -363,7 +301,7 @@ pub(super) fn validate_authorization(
         return Err(MigrationError::PathIdentityChanged);
     }
     let metadata = path.metadata().map_err(MigrationError::FileIdentity)?;
-    let observed_backup = future_backup(path, &metadata);
+    let observed_backup = super::preflight::future_backup(path, &metadata);
     if pending_identities(pending, migrations) != authorized.plan.pending
         || observed_backup != authorized.plan.backup
     {
@@ -383,6 +321,17 @@ pub(in crate::persistence) struct ReadinessObservation {
 
 pub(in crate::persistence) fn preflight_observed(path: &Path) -> ReadinessObservation {
     preflight_with_validation(path, super::preflight::Validation::WholeDatabase)
+}
+
+/// Inspect metadata and compatibility for an ordinary ready-store open.
+/// Historical pages are checked when read; this is not a whole-database audit.
+/// Initialization, migration and explicit full inspection retain page validation.
+pub fn preflight_metadata_read_only(path: &Path) -> StoreReadiness {
+    preflight_metadata_unheld(path)
+}
+
+pub fn preflight_read_only(path: &Path) -> StoreReadiness {
+    preflight_unheld(path)
 }
 
 /// A whole-database classification that retains no handle; see
@@ -529,7 +478,7 @@ mod tests {
     #[test]
     fn unreadable_paths_refuse_and_absent_paths_stay_as_given() -> Result<(), std::io::Error> {
         /// A directory this test created itself, removed on drop.
-        struct Created(PathBuf);
+        struct Created(std::path::PathBuf);
         impl Drop for Created {
             fn drop(&mut self) {
                 let _cleanup = std::fs::remove_dir_all(&self.0);
@@ -543,11 +492,12 @@ mod tests {
         let file = root.0.join("file");
         std::fs::write(&file, b"")?;
         assert_eq!(
-            real_database_path(&file.join("store.db")).map_err(|error| error.kind()),
+            crate::persistence::log::real_database_path(&file.join("store.db"))
+                .map_err(|error| error.kind()),
             Err(std::io::ErrorKind::NotADirectory)
         );
         assert_eq!(
-            real_database_path(&root.0.join("store.db"))?,
+            crate::persistence::log::real_database_path(&root.0.join("store.db"))?,
             root.0.join("store.db")
         );
         Ok(())

@@ -16,6 +16,7 @@ mod persistence {
     /// the injected byte ceiling; every WRITE stays behind
     /// [`write::EventStore`]'s governed methods, so there is no consumer route to
     /// the table's own statements.
+    mod append;
     pub mod attempt_receipt;
     pub mod audit;
     mod bound_database;
@@ -37,6 +38,7 @@ mod persistence {
     /// consumers to the reviewed fixture files; see the module for the law.
     pub mod fixture_rows;
     mod form_fact;
+    mod mail_fact;
     pub mod operation_mail;
     pub mod provider_attempt_accounting;
     pub use form_fact::DecodedFormFact;
@@ -81,7 +83,7 @@ mod persistence {
     pub mod projection;
     /// The between-migrations quarantine marker and its read-only inspection.
     pub mod quarantine;
-    pub mod read_pool;
+    pub use write::read_pool;
     pub mod read_snapshot;
     pub mod replay;
     mod retired_campaign;
@@ -111,7 +113,7 @@ mod persistence {
         carried_content_refs, session_content_refs, CarryEnumerationBounds, ContentRefsError,
     };
     pub use decode::{DecodeError, DecodedEvent};
-    pub use election::{Election, ElectionError, LostWriterState, WriterOwnerId};
+    pub use election::{Election, LostWriterState, WriterOwnerId};
     pub use epoch::{
         attribution_version_read_only, stamp_and_prepare, validate_read_only, EpochError,
         EpochOutcome,
@@ -168,7 +170,7 @@ mod persistence {
     pub use replay::{ConsistencyReport, ReplayFold};
     pub use write::owned_open::OwnedEventStore;
     pub use write::EventStore;
-    pub use write_error::{sqlite_storage_failure, ProjectorError, WriteError};
+    pub use write_error::{sqlite_storage_failure, ElectionError, ProjectorError, WriteError};
     pub use write_model::{AppendInput, Appended, CaughtUp, FencedWriter, HeldWriters, Projector};
 }
 

@@ -248,54 +248,12 @@ impl core::fmt::Display for FetchError {
 
 impl std::error::Error for FetchError {}
 
-/// What an admission-time carry check observed about one referenced
-/// artifact.
-///
-/// The reference's id, length and digest are CLAIMS. They are checked
-/// against the recorded metadata, which must vouch for itself (its id
-/// equals both the lookup key and the identity recomputed from kind,
-/// disposition, length and digest), against the object's recorded
-/// length, and - under the caller's explicit digest budget - against
-/// the object's actual bytes: the stored digest is re-derived by a
-/// bounded stream and compared, so a same-length byte flip is corrupt
-/// at admission rather than a surprise at fetch time.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CarryObservation {
-    /// The recorded metadata verifies against the reference, the object
-    /// stands the claimed length, and its actual bytes digest to the
-    /// recorded digest.
-    Complete,
-    /// The metadata or object file is missing: the carry lost the file.
-    Absent,
-    /// The file exists but cannot stand as a record: a directory, an
-    /// oversized record, or an I/O failure.
-    Unreadable,
-    /// The record, the object, or the object's actual bytes contradict
-    /// the reference's claims.
-    Corrupt,
-    /// The digest budget cannot carry this object's verification; the
-    /// carry is refused rather than admitted half-verified.
-    DigestBudgetExceeded,
-}
-
-impl core::fmt::Display for CarryObservation {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str(match self {
-            CarryObservation::Complete => "complete",
-            CarryObservation::Absent => "absent",
-            CarryObservation::Unreadable => "unreadable",
-            CarryObservation::Corrupt => "corrupt",
-            CarryObservation::DigestBudgetExceeded => "digest-budget-exceeded",
-        })
-    }
-}
-
 /// The explicit total byte budget for re-digesting carried objects
 /// during admission.
 ///
 /// Every verified object charges its full stored length against the
 /// budget. A carry whose objects do not fit is refused with
-/// [`CarryObservation::DigestBudgetExceeded`] rather than admitted
+/// [`crate::artifact::CarryObservation::DigestBudgetExceeded`] rather than admitted
 /// half-verified: an admission that skips verification is not an
 /// admission.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -306,7 +264,7 @@ pub struct CarryDigestBudget {
 
 impl CarryDigestBudget {
     /// A budget of zero verifies nothing, so every object is refused
-    /// with [`CarryObservation::DigestBudgetExceeded`].
+    /// with [`crate::artifact::CarryObservation::DigestBudgetExceeded`].
     pub fn new(total: u64) -> Self {
         Self {
             total,

@@ -1,10 +1,6 @@
 //! Permanent send-permit evidence, independent of reclaimable recovery receipts.
-use crate::attempt_receipt::{
-    decode_record, encode_record, AttemptReceiptRecord, AttemptRecordCeiling,
-};
-use crate::persistence::governed::GovernedTable;
+use crate::attempt_receipt::{decode_record, AttemptReceiptRecord, AttemptRecordCeiling};
 use crate::read_snapshot::ReadSnapshot;
-use crate::{GovernedTransaction, WriteError};
 use grapt_types::SessionId;
 
 #[cfg(test)]
@@ -40,33 +36,6 @@ pub(in crate::persistence) fn ensure_schema(
 
 pub(in crate::persistence) fn ensure_index(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
     tx.execute_batch("CREATE INDEX IF NOT EXISTS provider_attempt_accounting_session_idx ON provider_attempt_accounting(session_id, attempt_id);")
-}
-
-pub(in crate::persistence) fn retain(
-    tx: &GovernedTransaction<'_>,
-    record: &AttemptReceiptRecord,
-) -> Result<(), WriteError> {
-    let receipt = record.receipt();
-    let bytes = encode_record(record);
-    let existing: Option<Option<Vec<u8>>> = tx.query_row(
-        "SELECT CASE WHEN length(record_bytes)<=?2 THEN record_bytes END FROM provider_attempt_accounting WHERE attempt_id=?1",
-        rusqlite::params![receipt.attempt().as_str(), bytes.len() as i64], |row| row.get(0),
-    ).optional()?;
-    if let Some(existing) = existing {
-        if existing.as_deref() != Some(bytes.as_slice()) {
-            return Err(WriteError::ReceiptConflict {
-                attempt: receipt.attempt().as_str().into(),
-            });
-        }
-        return Ok(());
-    }
-    tx.gate().execute(tx, GovernedTable::ProviderAttemptAccounting,
-        "INSERT INTO provider_attempt_accounting(attempt_id, session_id, record_bytes) VALUES (?1,?2,?3)",
-        rusqlite::params![receipt.attempt().as_str(), receipt.session().as_str(), bytes])?;
-    tx.gate().execute(tx, GovernedTable::ProviderAttemptCoverage,
-        "INSERT INTO provider_attempt_coverage(session_id, complete) VALUES (?1,1) ON CONFLICT(session_id) DO NOTHING",
-        [receipt.session().as_str()])?;
-    Ok(())
 }
 
 use rusqlite::OptionalExtension;

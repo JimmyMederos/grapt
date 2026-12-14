@@ -6,7 +6,8 @@ use grapt_types::ArtifactRef;
 
 use super::FilesystemArtifactStore;
 use crate::artifact::carry_workers::CarryWorkers;
-use crate::artifact::store::{CarryDigestBudget, CarryObservation};
+use crate::artifact::store::CarryDigestBudget;
+use crate::artifact::CarryObservation;
 
 impl FilesystemArtifactStore {
     /// Writer admission's check: references in order, each re-digested under

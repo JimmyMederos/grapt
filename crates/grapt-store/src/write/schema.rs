@@ -127,32 +127,11 @@ impl EventStore {
         ),
     ];
 
-    /// Built after readiness by `build_mailbox_scan_indexes`, so an open may
-    /// find them absent; a present one must still have this shape. The wake
-    /// scan's open-work read and delivery debt by SQL.
-    pub(in crate::persistence) const DEFERRED_INDEXES: &'static [(
-        &'static str,
-        &'static str,
-        &'static [&'static str],
-        bool,
-    )] = &[
-        (
-            "mailbox_message",
-            "mailbox_message_open_idx",
-            &["recipient", "consumed", "admission_seq"],
-            false,
-        ),
-        (
-            "mailbox_message",
-            "mailbox_message_debt_idx",
-            &["recipient", "source_acknowledged", "admission_seq"],
-            false,
-        ),
-    ];
-
     pub(super) fn verify_index_shapes(conn: &Connection) -> Result<(), WriteError> {
         let required = Self::REQUIRED_INDEXES.iter().map(|entry| (entry, true));
-        let deferred = Self::DEFERRED_INDEXES.iter().map(|entry| (entry, false));
+        let deferred = crate::persistence::governed::DEFERRED_INDEXES
+            .iter()
+            .map(|entry| (entry, false));
         for ((table, index, expected, expected_unique), must_exist) in required.chain(deferred) {
             let mut listed = conn.prepare(&format!("PRAGMA index_list(\"{table}\")"))?;
             let unique = listed
