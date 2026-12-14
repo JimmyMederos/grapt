@@ -200,7 +200,7 @@ impl ProvisionCommand {
             .await
             .map_err(|error| {
                 CommandFailure::new(
-                    error.exit_class(),
+                    crate::ExitClass::from(&error),
                     "capability bind failed; repair the service binding before relaunching"
                         .to_owned(),
                 )

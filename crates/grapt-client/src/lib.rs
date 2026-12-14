@@ -46,6 +46,8 @@
 //! contract member rather than an inferred timeout.
 
 mod allowance;
+#[cfg(feature = "async-http")]
+pub mod api;
 pub mod bounds;
 pub mod cache;
 pub mod cells;

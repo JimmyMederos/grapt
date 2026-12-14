@@ -1,9 +1,7 @@
 //! Typed command and API failures with stable process status codes.
-use http::StatusCode;
 use serde::Serialize;
-use thiserror::Error;
 
-use crate::events::AdvisoryError;
+pub use grapt_client::api::ApiClientError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -39,88 +37,11 @@ impl ExitClass {
     }
 }
 
-#[derive(Debug, Error)]
-pub enum ApiClientError {
-    #[error("endpoint is not an admitted absolute root URL")]
-    InvalidEndpoint,
-    #[error("TLS client construction failed: {0}")]
-    Tls(String),
-    #[error("HTTP client construction failed: {0}")]
-    Build(String),
-    #[error("request body encoding failed")]
-    Encode,
-    #[error("request transport failed before a complete response: {0}")]
-    Transport(#[source] TransportFailure),
-    /// The service in this process gave no complete answer.
-    #[error("the in-process service gave no complete answer: {0}")]
-    Local(grapt_api::LocalError),
-    #[error(
-        "transport to {service} stalled after {failures} consecutive transport failures; last: {last}"
-    )]
-    TransportStalled {
-        failures: u32,
-        service: String,
-        last: String,
-    },
-    #[error("the embedded service exited with {status} before answering")]
-    EmbeddedServiceExited { status: std::process::ExitStatus },
-    #[error("server returned HTTP status {0}")]
-    Status(StatusCode),
-    #[error("server returned HTTP status {status}")]
-    LocalStatus {
-        status: StatusCode,
-        #[source]
-        source: grapt_api::LocalError,
-    },
-    #[error("the provider rejected this key")]
-    ProviderKeyRejected,
-    #[error("provider verification did not complete")]
-    ProviderVerificationFailed,
-    /// The service's own statement about an endpoint it could not connect.
-    #[error("{0}")]
-    EndpointRefused(String),
-    #[error("no provider is connected to this profile yet; connect one with grapt login <provider>, then retry")]
-    ProviderSetup,
-    #[error("{}", grapt_api::wire::INTEGRATION_GOOGLE_ADC_MESSAGE)]
-    GoogleAdcCredentials,
-    #[error("{}", grapt_api::wire::INTEGRATION_AWS_CREDENTIALS_MESSAGE)]
-    AwsCredentials,
-    #[error("{}", grapt_api::wire::INTEGRATION_AZURE_CREDENTIALS_MESSAGE)]
-    AzureCredentials,
-    #[error("{}", grapt_api::wire::INTEGRATION_AWS_PROFILE_MESSAGE)]
-    AwsProfileConfiguration,
-    #[error("server returned HTTP status {status}: {detail}")]
-    StatusDetail { status: StatusCode, detail: String },
-    #[error("response body exceeded its finite {maximum}-byte bound")]
-    ResponseTooLarge { maximum: usize },
-    #[error("response was not the expected versioned DTO")]
-    Decode,
-    #[error("prompt text violates the API bound")]
-    PromptBound,
-    #[error("typed session identity could not be represented on the wire")]
-    SessionWire,
-    #[error("the service sent `{value}`, which is not a valid {what}; nothing was sent back")]
-    InvalidIdentity { what: &'static str, value: String },
-    #[error("event stream did not return text/event-stream")]
-    EventContentType,
-    #[error("event stream ended before terminal durable truth")]
-    EventClosed,
-    #[error("event stream frame exceeded its finite {maximum}-byte bound")]
-    EventFrameTooLarge { maximum: usize },
-    #[error("event stream frame was refused: {0}")]
-    EventFrame(#[from] AdvisoryError),
-    #[error("event stream exceeded its finite {maximum}-event decoded queue bound")]
-    EventPendingBound { maximum: usize },
-    #[error("spawned child has no process identity")]
-    MissingChildPid,
-    #[error("spawned child pid {expected} does not own discovered service pid {found}")]
-    EmbeddedOwnerMismatch { expected: u32, found: u32 },
-}
-
-impl ApiClientError {
-    /// Stable process classification, independent of server diagnostic wording.
-    pub const fn exit_class(&self) -> ExitClass {
-        match self {
+/// The process status an API failure ends a command with: a stable
+/// classification, independent of server diagnostic wording.
+impl From<&ApiClientError> for ExitClass {
+    fn from(error: &ApiClientError) -> Self {
+        match error {
             ApiClientError::Status(status)
             | ApiClientError::LocalStatus { status, .. }
             | ApiClientError::StatusDetail { status, .. } => match status.as_u16() {
@@ -254,7 +175,7 @@ impl From<(ExitClass, String)> for CommandFailure {
 
 impl From<ApiClientError> for CommandFailure {
     fn from(error: ApiClientError) -> Self {
-        Self::caused_by(error.exit_class(), error)
+        Self::caused_by(ExitClass::from(&error), error)
     }
 }
 

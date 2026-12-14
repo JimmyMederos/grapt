@@ -44,7 +44,6 @@ pub use acp::{
     ACP_PROTOCOL_VERSION,
 };
 pub use bounds::{CliLimitValues, CliLimits, CliLimitsError};
-pub use client::stall::MAX_CONSECUTIVE_TRANSPORT_FAILURES;
 pub use client::terminal::{HostedTerminal, TerminalStart};
 pub use client::{ApiClient, ApiClientError, ClientEndpoint, ClientMode};
 pub use command::{
@@ -63,6 +62,7 @@ pub use executor::{
     run_with_cancellation,
 };
 pub use failure::{CommandFailure, HostFailure, TransportFailure};
+pub use grapt_client::api::stall::MAX_CONSECUTIVE_TRANSPORT_FAILURES;
 pub use host::{CliHost, Finished, Host, HostFuture, ServiceStart, StartPurpose};
 pub use output::{BoundedOutput, OutputError, OutputReceipt};
 pub use run::{

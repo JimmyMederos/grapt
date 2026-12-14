@@ -231,7 +231,7 @@ async fn a_run_whose_permission_poll_stalls_once_recovers_and_completes() -> Tes
     // Remote (12) — the D01 defect, measured twice.
     let (endpoint, server, shutdown) = spawn_stalling_permission_server().await?;
     let client = ApiClient::loopback_testkit_allowance(
-        ClientEndpoint::loopback_testkit(&endpoint)?,
+        ClientEndpoint::attributed_loopback(&endpoint)?,
         CliLimits::production(),
         STALL_REQUEST_ALLOWANCE,
         Duration::from_secs(60),

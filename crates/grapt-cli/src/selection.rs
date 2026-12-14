@@ -23,6 +23,13 @@ impl StartupSelection {
         self.agent.is_none() && self.model.is_none()
     }
 
+    /// The chosen model by its provider, as Session creation names it.
+    pub fn model_ref(&self) -> Option<(&ProviderId, &ModelId)> {
+        self.model
+            .as_ref()
+            .map(|model| (&model.provider, &model.model))
+    }
+
     pub(crate) fn set_agent(&mut self, value: &str) -> Result<(), CommandError> {
         if self.agent.is_some() {
             return Err(CommandError::Duplicate("--agent"));

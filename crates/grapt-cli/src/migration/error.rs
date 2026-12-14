@@ -43,7 +43,7 @@ pub(crate) enum ImportError {
 }
 
 impl ImportError {
-    pub const fn exit_class(&self) -> ExitClass {
+    pub fn exit_class(&self) -> ExitClass {
         match self {
             Self::HooksSource
             | Self::HooksService
@@ -56,7 +56,7 @@ impl ImportError {
             Self::Discovery(_) => ExitClass::Discovery,
             Self::Client(_) | Self::McpConfiguration(_) => ExitClass::Protocol,
             Self::HooksRequest(source) | Self::McpList(source) | Self::McpAdd { source, .. } => {
-                source.exit_class()
+                ExitClass::from(source)
             }
         }
     }

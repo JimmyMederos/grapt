@@ -593,7 +593,7 @@ fn partial_stdout_and_stderr_failures_preserve_honest_receipts() -> TestResult {
 
 fn client(endpoint: &str) -> Result<grapt_cli::ApiClient, grapt_cli::ApiClientError> {
     grapt_cli::ApiClient::loopback_testkit(
-        ClientEndpoint::loopback_testkit(endpoint)?,
+        ClientEndpoint::attributed_loopback(endpoint)?,
         CliLimits::production(),
     )
 }

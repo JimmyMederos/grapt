@@ -4,8 +4,9 @@
 //! read under the same bounds.
 use std::time::Duration;
 
-use grapt_client::contract::Operation;
-use grapt_client::transport::WireRequest;
+use crate::contract::Operation;
+use crate::transport::WireRequest;
+use grapt_api::LocalError;
 use http::StatusCode;
 use serde::de::DeserializeOwned;
 
@@ -13,7 +14,8 @@ use super::{ApiClient, ApiClientError, Backend, MAX_ERROR_BODY_BYTES, MAX_RESPON
 
 /// One request about to be sent, with the headers and allowance its call
 /// adds.
-pub(crate) struct Exchange<'a> {
+#[derive(Debug)]
+pub struct Exchange<'a> {
     client: &'a ApiClient,
     request: WireRequest,
     headers: Vec<(&'static str, String)>,
@@ -23,7 +25,8 @@ pub(crate) struct Exchange<'a> {
 }
 
 /// An answer's status and its body, still to be read under a bound.
-pub(crate) struct Reply {
+#[derive(Debug)]
+pub struct Reply {
     status: StatusCode,
     body: Body,
 }
@@ -31,6 +34,7 @@ pub(crate) struct Reply {
 #[derive(Debug)]
 pub(super) enum Body {
     Loopback(super::AsyncReply),
+    #[cfg(feature = "remote-tls")]
     Remote(super::TlsReply),
     /// Read whole by the host under the call's own bounds.
     Local(Option<Vec<u8>>),
@@ -40,7 +44,7 @@ pub(super) enum Body {
 impl ApiClient {
     /// `request`, ready to send, for a call that sets its own allowance,
     /// headers or response bound.
-    pub(crate) fn exchange(&self, request: &WireRequest) -> Exchange<'_> {
+    pub fn exchange(&self, request: &WireRequest) -> Exchange<'_> {
         Exchange {
             client: self,
             request: request.clone(),
@@ -75,8 +79,8 @@ impl ApiClient {
         }
     }
 
-    fn within_body_bound(&self, request: &WireRequest) -> Result<(), ApiClientError> {
-        let maximum = self.limits.values().stdin_bytes;
+    pub(super) fn within_body_bound(&self, request: &WireRequest) -> Result<(), ApiClientError> {
+        let maximum = self.body_bound;
         if request.body().map_or(0, <[u8]>::len) > maximum {
             return Err(ApiClientError::ResponseTooLarge { maximum });
         }
@@ -85,7 +89,7 @@ impl ApiClient {
 }
 
 impl Exchange<'_> {
-    pub(crate) fn header(mut self, name: &'static str, value: &str) -> Self {
+    pub fn header(mut self, name: &'static str, value: &str) -> Self {
         self.headers.push((name, value.to_owned()));
         self
     }
@@ -93,18 +97,18 @@ impl Exchange<'_> {
     /// Read at most `limit` bytes of the answer. A service in this process
     /// stops reading there, so an answer is never held past what its call
     /// reads; a socket's answer streams, bounded where the body is read.
-    pub(crate) fn limit(mut self, limit: usize) -> Self {
+    pub fn limit(mut self, limit: usize) -> Self {
         self.limit = limit;
         self
     }
 
     /// The whole exchange's allowance, in place of the client's own.
-    pub(crate) fn timeout(mut self, allowance: Duration) -> Self {
+    pub fn timeout(mut self, allowance: Duration) -> Self {
         self.timeout = Some(allowance);
         self
     }
 
-    pub(crate) async fn send(self) -> Result<Reply, ApiClientError> {
+    pub async fn send(self) -> Result<Reply, ApiClientError> {
         match &self.client.backend {
             Backend::Loopback(loopback) => {
                 let allowance = self.timeout.unwrap_or(self.client.request_allowance);
@@ -123,6 +127,7 @@ impl Exchange<'_> {
                     body: Body::Loopback(body),
                 })
             }
+            #[cfg(feature = "remote-tls")]
             Backend::Remote(remote) => {
                 let (status, body) = remote
                     .send(
@@ -147,7 +152,7 @@ impl Exchange<'_> {
                 let reply = local
                     .exchange(&self.request, &self.headers, bounds, allowance)
                     .await
-                    .map_err(super::in_process::refused)?;
+                    .map_err(refused)?;
                 Ok(Reply {
                     status: status(reply.status)?,
                     body: Body::Local(Some(reply.body)),
@@ -158,7 +163,7 @@ impl Exchange<'_> {
 }
 
 impl Reply {
-    pub(crate) fn status(&self) -> StatusCode {
+    pub fn status(&self) -> StatusCode {
         self.status
     }
 }
@@ -167,6 +172,7 @@ impl Body {
     pub(super) async fn chunk(&mut self) -> Result<Option<Vec<u8>>, ApiClientError> {
         match self {
             Body::Loopback(body) => body.chunk().await.map_err(ApiClientError::Transport),
+            #[cfg(feature = "remote-tls")]
             Body::Remote(body) => body.chunk().await.map_err(ApiClientError::Transport),
             Body::Local(body) => Ok(body.take()),
             Body::Events(events) => events.next().await.map_err(ApiClientError::Local),
@@ -221,9 +227,37 @@ pub(super) async fn json_response(reply: Reply) -> Result<Reply, ApiClientError>
     })
 }
 
+/// A status a service in this process refused with, as received.
+pub(super) fn status_error(status: u16) -> ApiClientError {
+    match StatusCode::from_u16(status) {
+        Ok(status) => ApiClientError::Status(status),
+        Err(_) => ApiClientError::Decode,
+    }
+}
+
+/// A local host outcome. A refusal past its bound or unreadable is still the refusal; a success
+/// past its bound is a response too large to read.
+pub(super) fn refused(error: LocalError) -> ApiClientError {
+    match error {
+        LocalError::RefusalUnread { status, source } => match StatusCode::from_u16(status) {
+            Ok(status) => ApiClientError::LocalStatus {
+                status,
+                source: *source,
+            },
+            Err(_) => ApiClientError::Decode,
+        },
+        LocalError::TooLarge { status, .. } if !(200..300).contains(&status) => {
+            status_error(status)
+        }
+        LocalError::TooLarge { bound, .. } => ApiClientError::ResponseTooLarge { maximum: bound },
+        other => ApiClientError::Local(other),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::error::Error;
 
     #[test]
     fn a_selection_is_allowed_the_services_whole_refresh_wait() {
@@ -231,5 +265,27 @@ mod tests {
             assert!(operation_allowance(operation)
                 .is_some_and(|allowance| allowance > grapt_api::wire::SESSION_MODEL_REFRESH_WAIT));
         }
+    }
+
+    #[test]
+    fn an_unreadable_refusal_keeps_its_cli_status_and_cause() {
+        let old = ApiClientError::Status(StatusCode::UNAUTHORIZED);
+        let err = refused(grapt_api::LocalError::RefusalUnread {
+            status: 401,
+            source: Box::new(grapt_api::LocalError::TimedOut),
+        });
+        assert_eq!(err.to_string(), old.to_string());
+        assert!(matches!(
+            err,
+            ApiClientError::LocalStatus {
+                status: StatusCode::UNAUTHORIZED,
+                ..
+            }
+        ));
+        assert_eq!(
+            err.source()
+                .and_then(|cause| cause.downcast_ref::<grapt_api::LocalError>()),
+            Some(&grapt_api::LocalError::TimedOut)
+        );
     }
 }

@@ -656,7 +656,7 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
         decision: PermissionDecision,
         message: Option<String>,
     ) -> Result<(), RunError> {
-        let Ok(permission) = crate::client::route::permission(&request_id) else {
+        let Ok(permission) = grapt_client::api::route::permission(&request_id) else {
             return emit_error(
                 self.output,
                 id.as_deref(),

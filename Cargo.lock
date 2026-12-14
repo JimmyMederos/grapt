@@ -1631,6 +1631,7 @@ dependencies = [
  "grapt-client",
  "grapt-schema",
  "grapt-types",
+ "http",
  "ignore",
  "nucleo",
  "reqwest",
@@ -1645,6 +1646,7 @@ dependencies = [
  "trybuild",
  "unicode-segmentation",
  "unicode-width",
+ "url",
 ]
 
 [[package]]

@@ -250,7 +250,7 @@ async fn configure(
         .await
         .map_err(|error| {
             (
-                error.exit_class(),
+                ExitClass::from(&error),
                 error.to_string().escape_debug().to_string(),
             )
         })?;
@@ -271,7 +271,7 @@ async fn list(
 ) -> Result<(), Failure> {
     let response = client.mcp_list(directory).await.map_err(|error| {
         (
-            error.exit_class(),
+            ExitClass::from(&error),
             error.to_string().escape_debug().to_string(),
         )
     })?;

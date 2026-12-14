@@ -209,7 +209,7 @@
       "reason": "the product owns credentials; the public CLI uses service discovery and its existing authenticated API transport",
       "evidence": [
         "test:crates/grapt-cli/src/command/mcp.rs::mcp_login_and_logout_use_the_public_command_grammar",
-        "test:crates/grapt-cli/src/client/mcp/tests.rs::mcp_auth_uses_existing_credentials_and_escapes_server_and_location",
+        "test:crates/grapt-cli/src/client/tests.rs::mcp_auth_uses_existing_credentials_and_escapes_server_and_location",
         "test:crates/grapt-cli/tests/mcp_commands.rs::mcp_public_binary_exposes_help_and_requires_an_explicit_service"
       ]
     },

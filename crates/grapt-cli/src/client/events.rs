@@ -1,9 +1,8 @@
 //! Advisory subscription and explicit Session-scoped approval attachment.
-use super::exchange::Body;
-use super::{route, AdvisoryStream, ApiClient, ApiClientError, Backend};
+use super::{AdvisoryStream, ApiClient, ApiClientError};
+use grapt_client::api::route;
 use grapt_client::contract::Operation;
-use grapt_client::local::LocalSubscription;
-use grapt_client::transport::WireRequest;
+use grapt_client::transport::{SseFramer, WireRequest};
 use grapt_types::SessionId;
 use std::collections::VecDeque;
 
@@ -43,79 +42,26 @@ impl ApiClient {
         self.subscribe(&request, None, &[]).await
     }
 
+    /// Open `request`'s event stream and decode it as advisories under this
+    /// command's limits.
     async fn subscribe(
         &self,
         request: &WireRequest,
         approver: Option<&SessionId>,
         approver_headers: &[(&'static str, String)],
     ) -> Result<AdvisoryStream, ApiClientError> {
-        let headers: Vec<(&'static str, String)> = approver
-            .map(|session| ("x-grapt-approver", session.as_str().to_owned()))
-            .into_iter()
-            .chain(approver_headers.iter().cloned())
-            .collect();
-        // A refusing status is refused before a byte is read, and a stream
-        // of any other media type is dropped, released, unread.
-        let body = match &self.backend {
-            Backend::Loopback(loopback) => {
-                let (head, events) = self
-                    .open_loopback(
-                        loopback,
-                        request,
-                        &headers,
-                        "text/event-stream",
-                        super::ReplyAllowance::Idle(self.event_idle),
-                    )
-                    .await?;
-                let status = super::exchange::status(head.status)?;
-                if !status.is_success() {
-                    return Err(ApiClientError::Status(status));
-                }
-                event_media(head.content_type.as_deref())?;
-                Body::Loopback(events)
-            }
-            Backend::Remote(remote) => {
-                let (status, content_type, body) = remote
-                    .subscribe(self.endpoint.locate(request)?, &headers)
-                    .await
-                    .map_err(ApiClientError::Transport)?;
-                if !status.is_success() {
-                    return Err(ApiClientError::Status(status));
-                }
-                event_media(content_type.as_deref())?;
-                Body::Remote(body)
-            }
-            Backend::InProcess(local) => {
-                let events = match local
-                    .subscribe(request, &headers, self.request_allowance)
-                    .await
-                    .map_err(super::in_process::refused)?
-                {
-                    LocalSubscription::Opened(events) => events,
-                    LocalSubscription::Refused(status) => {
-                        return Err(super::in_process::status_error(status))
-                    }
-                };
-                event_media(events.content_type())?;
-                Body::Events(events)
-            }
-        };
+        let body = self
+            .api
+            .subscribe(request, approver, approver_headers)
+            .await?;
         Ok(AdvisoryStream {
             body,
-            framer: super::SseFramer::new(self.limits.values().sse_frame_bytes),
+            framer: SseFramer::new(self.limits.values().sse_frame_bytes),
             pending: VecDeque::new(),
             limits: self.limits,
             skipped_kinds: 0,
             consecutive_skips: 0,
         })
-    }
-}
-
-/// Refuse an answer that is not an event stream.
-fn event_media(content_type: Option<&str>) -> Result<(), ApiClientError> {
-    match content_type.and_then(|value| value.split(';').next()) {
-        Some("text/event-stream") => Ok(()),
-        _ => Err(ApiClientError::EventContentType),
     }
 }
 

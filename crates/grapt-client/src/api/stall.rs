@@ -32,7 +32,7 @@ pub const MAX_TRANSPORT_STALL_TIME: Duration =
 /// Consecutive transport failures on one endpoint, shared by the durable
 /// re-reads that poll it. A successful re-read empties the streak.
 #[derive(Debug, Default)]
-pub(crate) struct TransportStreak {
+pub struct TransportStreak {
     failures: u32,
     time_spent: Duration,
     diagnostic_printed: bool,
@@ -43,7 +43,7 @@ impl TransportStreak {
     /// A reissue is allowed only while the full request allowance it may
     /// still need fits inside the total time budget. Checked before every
     /// attempt, so a budget-crossing attempt is never started.
-    pub(crate) fn may_reissue(&self) -> bool {
+    pub fn may_reissue(&self) -> bool {
         self.time_spent
             .checked_add(REQUEST_ALLOWANCE)
             .is_some_and(|total| total <= MAX_TRANSPORT_STALL_TIME)
@@ -59,7 +59,7 @@ impl TransportStreak {
     /// backoff. `error` is the transport's own description, kept for the
     /// stalled report. Returns the backoff to sleep before the reissue, and
     /// whether the streak has now stalled the client.
-    pub(crate) fn record_failure(
+    pub fn record_failure(
         &mut self,
         waited: Duration,
         is_timeout: bool,
@@ -91,14 +91,14 @@ impl TransportStreak {
     }
 
     /// A durable re-read completed: the streak is empty again.
-    pub(crate) fn reset(&mut self) {
+    pub fn reset(&mut self) {
         self.failures = 0;
         self.time_spent = Duration::ZERO;
         self.diagnostic_printed = false;
         self.last_error = None;
     }
 
-    pub(crate) fn diagnostic_due(&mut self) -> bool {
+    pub fn diagnostic_due(&mut self) -> bool {
         if self.diagnostic_printed {
             return false;
         }
@@ -106,18 +106,18 @@ impl TransportStreak {
         true
     }
 
-    pub(crate) const fn failures(&self) -> u32 {
+    pub const fn failures(&self) -> u32 {
         self.failures
     }
 
     /// The last transport error the streak recorded, for the stalled report.
-    pub(crate) fn last_error(&self) -> Option<&str> {
+    pub fn last_error(&self) -> Option<&str> {
         self.last_error.as_deref()
     }
 
     /// The request time plus backoff the streak has consumed so far.
     #[cfg(test)]
-    pub(crate) const fn time_spent(&self) -> Duration {
+    pub const fn time_spent(&self) -> Duration {
         self.time_spent
     }
 }

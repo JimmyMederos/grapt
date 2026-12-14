@@ -1,11 +1,11 @@
 use super::{route, ApiClient, ApiClientError};
+use crate::contract::Operation;
 use grapt_api::wire::{InstructionEntryPutDto, SessionCapabilityPutDto};
 use grapt_api::{SessionCreateRequestDto, SessionResponseDto};
-use grapt_client::contract::Operation;
 use grapt_types::SessionId;
 
 impl ApiClient {
-    pub(crate) async fn create_seat(
+    pub async fn create_seat(
         &self,
         body: &SessionCreateRequestDto,
     ) -> Result<SessionResponseDto, ApiClientError> {
@@ -16,7 +16,7 @@ impl ApiClient {
         .await
     }
 
-    pub(crate) async fn put_seat_entry(
+    pub async fn put_seat_entry(
         &self,
         session: &SessionId,
         key: &str,
@@ -29,7 +29,7 @@ impl ApiClient {
         .await
     }
 
-    pub(crate) async fn put_seat_capability(
+    pub async fn put_seat_capability(
         &self,
         session: &SessionId,
         body: &SessionCapabilityPutDto,

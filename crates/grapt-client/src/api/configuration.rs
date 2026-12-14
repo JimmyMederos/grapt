@@ -1,12 +1,17 @@
-//! MCP operator requests use the ordinary authenticated API transport.
+//! Project configuration requests: MCP servers, hook imports and Claude
+//! plugins, each through the ordinary authenticated API transport and the
+//! product's own validation and writer.
 use super::route;
 use super::{bounded_body, json_response, ApiClient, ApiClientError};
-use grapt_api::wire::{McpAuthRequestDto, McpAuthResponseDto, McpAuthState, McpListResponseDto};
-use grapt_client::contract::Operation;
+use crate::contract::Operation;
+use grapt_api::wire::{
+    ClaudePluginRequestDto, ClaudePluginResponseDto, HookImportRequestDto, HookImportResponseDto,
+    McpAuthRequestDto, McpAuthResponseDto, McpAuthState, McpListResponseDto,
+};
 use std::time::Duration;
 
 impl ApiClient {
-    pub(crate) async fn mcp_configuration_list(
+    pub async fn mcp_configuration_list(
         &self,
         directory: Option<&str>,
     ) -> Result<grapt_api::wire::McpConfigurationListResponseDto, ApiClientError> {
@@ -21,7 +26,7 @@ impl ApiClient {
         serde_json::from_slice(&body).map_err(|_| ApiClientError::Decode)
     }
 
-    pub(crate) async fn mcp_list(
+    pub async fn mcp_list(
         &self,
         directory: Option<&str>,
     ) -> Result<McpListResponseDto, ApiClientError> {
@@ -39,7 +44,7 @@ impl ApiClient {
         serde_json::from_slice(&body).map_err(|_| ApiClientError::Decode)
     }
 
-    pub(crate) async fn mcp_configuration(
+    pub async fn mcp_configuration(
         &self,
         server: &str,
         directory: Option<&str>,
@@ -69,7 +74,7 @@ impl ApiClient {
         }
     }
 
-    pub(crate) async fn mcp_auth(
+    pub async fn mcp_auth(
         &self,
         server: &str,
         directory: Option<&str>,
@@ -109,5 +114,44 @@ impl ApiClient {
     }
 }
 
-#[cfg(test)]
-mod tests;
+impl ApiClient {
+    pub async fn import_hooks(
+        &self,
+        directory: &str,
+        request: &HookImportRequestDto,
+    ) -> Result<HookImportResponseDto, ApiClientError> {
+        let request = route::json(
+            route::located(route::to(Operation::HookImport, None)?, Some(directory)),
+            request,
+        )?;
+        let response = self
+            .exchange(&request)
+            .limit(65_536)
+            .timeout(std::time::Duration::from_secs(30))
+            .send()
+            .await?;
+        let body = bounded_body(json_response(response).await?, 65_536).await?;
+        serde_json::from_slice(&body).map_err(|_| ApiClientError::Decode)
+    }
+}
+
+impl ApiClient {
+    pub async fn claude_plugin(
+        &self,
+        directory: &str,
+        request: &ClaudePluginRequestDto,
+    ) -> Result<ClaudePluginResponseDto, ApiClientError> {
+        let request = route::json(
+            route::to(Operation::ClaudePlugin, None)?.with_query("location[directory]", directory),
+            request,
+        )?;
+        let response = self
+            .exchange(&request)
+            .limit(65_536)
+            .timeout(grapt_api::wire::CLAUDE_PLUGIN_ALLOWANCE)
+            .send()
+            .await?;
+        let body = bounded_body(json_response(response).await?, 65536).await?;
+        serde_json::from_slice(&body).map_err(|_| ApiClientError::Decode)
+    }
+}

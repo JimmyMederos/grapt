@@ -157,8 +157,8 @@ class ExecutionTests(unittest.TestCase):
 
     def test_tui_composition_keeps_clippy_when_affected_gate_builds_cli(self):
         import gate_plan
-        lint = ['cargo', 'clippy', '--locked', '-p', 'grapt-client',
-                '--all-targets', '--', '-D', 'warnings']
+        lint = ['cargo', 'clippy', '--locked', '-p', 'grapt-client', '--all-targets',
+                '--features', 'grapt-client/loopback-testkit', '--', '-D', 'warnings']
         affected = [command for command in gate_plan.affected_commands(['grapt-client'])
                     if command[:2] != ['cargo', 'xwin']]
         self.assertEqual(affected[0], lint)
@@ -303,6 +303,7 @@ class ExecutionTests(unittest.TestCase):
         self.assertNotIn('-p', command)
         self.assertEqual(set(command[command.index('--features')+1].split(',')), {
             'grapt-cli/loopback-testkit',
+            'grapt-client/loopback-testkit',
             'grapt-connections/loopback-testkit',
             'grapt-login/loopback-testkit',
             'grapt-mcp/loopback-testkit',

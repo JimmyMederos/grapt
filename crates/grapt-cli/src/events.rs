@@ -1,11 +1,11 @@
 //! Typed, bounded advisory SSE decoding.
 
+pub use grapt_client::api::AdvisoryError;
 use std::collections::BTreeMap;
 
 use grapt_types::SessionId;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
-use thiserror::Error;
 
 use crate::{CliLimits, CursorRecord};
 
@@ -106,24 +106,6 @@ struct WireDurable {
     aggregate_id: String,
     seq: u64,
     version: u8,
-}
-
-#[derive(Debug, Error, Clone, PartialEq, Eq)]
-pub enum AdvisoryError {
-    #[error("SSE frame is empty or exceeds its finite {maximum}-byte bound")]
-    FrameBound { maximum: usize },
-    #[error("SSE frame is not the exact message/data envelope")]
-    FrameEnvelope,
-    #[error("SSE event is not the closed typed event envelope")]
-    EventEnvelope,
-    #[error("SSE event kind is outside the admitted closure")]
-    EventKind,
-    #[error("SSE event identity is invalid")]
-    EventIdentity,
-    #[error("SSE event session identity is missing or invalid")]
-    SessionIdentity,
-    #[error("SSE durable reference is invalid for its event kind")]
-    DurableReference,
 }
 
 impl AdvisoryEvent {

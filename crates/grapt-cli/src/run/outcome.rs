@@ -131,10 +131,10 @@ impl RunError {
         }))
     }
 
-    pub const fn exit_class(&self) -> ExitClass {
+    pub fn exit_class(&self) -> ExitClass {
         match self {
             Self::Output(_) => ExitClass::Output,
-            Self::Api(error) | Self::Fork { source: error, .. } => error.exit_class(),
+            Self::Api(error) | Self::Fork { source: error, .. } => ExitClass::from(error),
             Self::NoSession => ExitClass::NotFound,
             Self::WrongProject { .. } => ExitClass::Refused,
             Self::WorkingDirectory(_) | Self::RetryBound => ExitClass::Usage,

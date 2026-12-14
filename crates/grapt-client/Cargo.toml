@@ -24,10 +24,14 @@ name = "dependency_direction"
 path = "tests/dependency_direction.rs"
 
 [features]
-# The CLI drives cancellable sockets on its existing runtime.
-async-http = ["tokio/io-util", "tokio/net"]
+# The CLI drives cancellable sockets on its existing runtime, through the
+# asynchronous API client: endpoint URLs and HTTP status codes.
+async-http = ["tokio/io-util", "tokio/net", "dep:http", "dep:url"]
 # HTTPS is enabled by clients that connect to a remote server.
 remote-tls = ["dep:reqwest", "dep:rustls", "dep:rustls-platform-verifier"]
+# Connection refusals carry the service's own redacted diagnostic, for the
+# loopback witnesses only.
+loopback-testkit = []
 # The scripted contract double. Test builds only: a dev-dependency may
 # enable it, a normal dependency never does.
 test-double = []
@@ -43,6 +47,10 @@ grapt-schema = { path = "../grapt-schema" }
 reqwest = { workspace = true, features = ["rustls-no-provider"], optional = true }
 rustls = { workspace = true, features = ["ring", "std", "tls12"], optional = true }
 rustls-platform-verifier = { workspace = true, optional = true }
+
+# The asynchronous API client, behind the `async-http` feature.
+http = { version = "1", optional = true }
+url = { workspace = true, optional = true }
 
 # Frame-independent mention search, with the approved features and exact pins.
 nucleo = { version = "=0.5.0", default-features = false }
