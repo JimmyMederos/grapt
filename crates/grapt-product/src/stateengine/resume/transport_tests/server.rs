@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use grapt_types::SessionId;
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
+use crate::stateengine::resume::wire_peer::{Reply, Respond, Script as Serve};
 use crate::stateengine::resume::SessionCapabilities;
 
 /// How one connection's server answers.
@@ -21,38 +21,34 @@ pub(super) struct Script {
     pub(super) rebind: Option<(Arc<Mutex<SessionCapabilities>>, SessionId)>,
 }
 
-pub(super) async fn serve(stream: tokio::net::TcpStream, script: Script) -> Result<(), String> {
-    let (read, mut write) = tokio::io::split(stream);
-    let mut read = BufReader::new(read);
-    let calls = if script.mode == "rust-cache" { 56 } else { 12 };
-    for _ in 0..calls {
-        let mut line = String::new();
-        let count = tokio::io::AsyncReadExt::take(&mut read, 8192)
-            .read_line(&mut line)
-            .await
-            .map_err(|e| e.to_string())?;
-        if count == 0 {
-            return Ok(());
-        }
-        let request: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
-        let result = match request["method"].as_str() {
-            Some("initialize") => {
-                json!({"protocolVersion":grapt_mcp::PROTOCOL_VERSION,"capabilities":{"tools":{}},"serverInfo":{"name":"stateengine","version":"fixture-2"}})
-            }
-            Some("notifications/initialized") => continue,
-            Some("tools/list") => script.tools(),
-            Some("tools/call") => script.call(&request["params"]).await?,
-            _ => return Err("unexpected fixture method".into()),
-        };
-        write
-            .write_all(
-                (json!({"jsonrpc":"2.0","id":request["id"],"result":result}).to_string() + "\n")
-                    .as_bytes(),
-            )
-            .await
-            .map_err(|e| e.to_string())?;
+/// At most this many requests reach one connection's server.
+pub(super) fn bound(mode: &str) -> usize {
+    if mode == "rust-cache" {
+        56
+    } else {
+        12
     }
-    Err("fixture call bound reached".into())
+}
+
+impl Serve for Script {
+    fn respond<'a>(&'a mut self, request: &'a Value) -> Respond<'a> {
+        Box::pin(async move {
+            if request.get("id").is_none() {
+                return Ok(Reply::Silent);
+            }
+            let result = match request["method"].as_str() {
+                Some("initialize") => {
+                    json!({"protocolVersion":grapt_mcp::PROTOCOL_VERSION,"capabilities":{"tools":{}},"serverInfo":{"name":"stateengine","version":"fixture-2"}})
+                }
+                Some("tools/list") => self.tools(),
+                Some("tools/call") => self.call(&request["params"]).await?,
+                _ => return Err("unexpected fixture method".into()),
+            };
+            Ok(Reply::Frame(
+                json!({"jsonrpc":"2.0","id":request["id"],"result":result}),
+            ))
+        })
+    }
 }
 
 impl Script {

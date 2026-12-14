@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 mod server;
-use server::{rust_reply, serve, Script};
+use super::wire_peer::{self, WirePeer};
+use server::{bound, rust_reply, Script};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -127,7 +128,7 @@ struct Wired {
     session: SessionId,
     calls: Arc<AtomicUsize>,
     registry: Arc<McpRegistry>,
-    peer: tokio::task::JoinHandle<Result<(), String>>,
+    peer: WirePeer,
     _gateway: crate::application::test_gateway::TestGateway,
 }
 
@@ -188,11 +189,7 @@ async fn wire(
         grapt_store::SystemClock,
     ))?);
     let calls = Arc::new(AtomicUsize::new(0));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let client = tokio::net::TcpStream::connect(listener.local_addr()?).await?;
-    let (peer, _) = listener.accept().await?;
-    let peer = tokio::spawn(serve(
-        peer,
+    let peer = wire_peer::serve(
         Script {
             calls: Arc::clone(&calls),
             mode: mode.to_owned(),
@@ -200,26 +197,14 @@ async fn wire(
             shout: shout(mode)?,
             rebind: (mode == "rebind-during-io").then(|| (Arc::clone(&custody), session.clone())),
         },
-    ));
-    let declaration = crate::mcp::Declaration::Local {
-        command: vec!["fixture".into()],
-        cwd: directory.into(),
-        environment: BTreeMap::new(),
-        timeouts: crate::mcp::McpTimeouts::default(),
-    };
-    registry
-        .install_live_for_test(
-            directory,
-            "stateengine",
-            declaration.clone(),
-            client,
-            "fixture",
-        )
-        .await;
+        bound(mode),
+    )
+    .await?;
+    let declaration = wire_peer::declaration(&peer);
     let declared = BTreeMap::from([("stateengine".to_owned(), declaration)]);
     let published = Arc::new(
         registry
-            .with_status(directory, &declared, |entries| {
+            .with_status_at(directory, directory, &declared, |entries| {
                 crate::mcp::tool_definitions(entries, &[])
             })
             .await,
@@ -276,7 +261,7 @@ async fn exercise(modes: &[&str]) -> TestResult {
         } = wired;
         drop(resume);
         drop(registry);
-        tokio::time::timeout(Duration::from_secs(2), peer).await???;
+        peer.finish().await?;
     }
     Ok(())
 }
@@ -505,8 +490,7 @@ async fn a_stalled_resume_returns_before_the_step_watchdog(
     assert!(started.is_ok(), "the real MCP call never started");
     drop(resume);
     drop(registry);
-    peer.abort();
-    let closed = peer.await;
+    let closed = peer.abort().await;
     assert!(closed.is_err_and(|error| error.is_cancelled()));
     assert_eq!(
         calls.load(Ordering::SeqCst),
@@ -575,6 +559,6 @@ async fn evicted_checkpoints_keep_the_live_capability_principal_pinned() -> Test
     newest.refresh().await.map_err(|error| error.to_string())?;
     assert!(newest.take_input()?.is_some());
     assert_eq!(wired.calls.load(Ordering::SeqCst), 52);
-    wired.peer.abort();
+    drop(wired);
     Ok(())
 }

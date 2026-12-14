@@ -1,9 +1,9 @@
 //! Required-read interruption and reconnect use the actual registry and packet gate.
+use super::wire_peer::{self, Reply, Respond, Script, WirePeer};
 use super::*;
 use grapt_types::{IdToken, InstructionKey};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 const LOCATION: &str = "/seat-reconnect";
@@ -169,43 +169,27 @@ impl Server {
     }
 }
 
-async fn peer(
-    stream: tokio::io::DuplexStream,
-    mode: Mode,
-    calls: Arc<Mutex<Vec<Value>>>,
-) -> Result<(), String> {
-    let (read, mut write) = tokio::io::split(stream);
-    let mut read = BufReader::new(read);
-    let mut server = Server {
-        mode,
-        calls,
-        read_completed: false,
-    };
-    for _ in 0..12 {
-        let mut line = String::new();
-        if tokio::io::AsyncReadExt::take(&mut read, 8192)
-            .read_line(&mut line)
-            .await
-            .map_err(|error| error.to_string())?
-            == 0
-        {
-            return Ok(());
-        }
-        let request: Value = serde_json::from_str(&line).map_err(|error| error.to_string())?;
-        let result = match server.answer(&request)? {
-            Answer::Reply(result) => result,
-            Answer::Silent => continue,
-            Answer::Close => return Ok(()),
-        };
-        write
-            .write_all(
-                (json!({"jsonrpc":"2.0","id":request["id"],"result":result}).to_string() + "\n")
-                    .as_bytes(),
-            )
-            .await
-            .map_err(|error| error.to_string())?;
+/// The one StateEngine endpoint the fixture's declaration names. Each
+/// connection the test opens rescripts it, as a restarted server would be.
+struct Endpoint(Arc<Mutex<Server>>);
+
+impl Script for Endpoint {
+    fn respond<'a>(&'a mut self, request: &'a Value) -> Respond<'a> {
+        Box::pin(async move {
+            let answer = self
+                .0
+                .lock()
+                .map_err(|_| "fixture server")?
+                .answer(request)?;
+            Ok(match answer {
+                Answer::Reply(result) => {
+                    Reply::Frame(json!({"jsonrpc":"2.0","id":request["id"],"result":result}))
+                }
+                Answer::Silent => Reply::Silent,
+                Answer::Close => Reply::Close,
+            })
+        })
     }
-    Err("fixture request bound".into())
 }
 
 struct Fixture {
@@ -215,7 +199,8 @@ struct Fixture {
     registry: Arc<McpRegistry>,
     session: SessionId,
     calls: Arc<Mutex<Vec<Value>>>,
-    peers: Vec<tokio::task::JoinHandle<Result<(), String>>>,
+    server: Arc<Mutex<Server>>,
+    endpoint: Option<WirePeer>,
 }
 
 impl Fixture {
@@ -254,40 +239,49 @@ impl Fixture {
             custody: Arc::new(Mutex::new(custody)),
             registry: Arc::new(crate::mcp::registry(Arc::new(grapt_store::SystemClock))?),
             calls: Arc::new(Mutex::new(Vec::new())),
-            peers: Vec::new(),
+            server: Arc::new(Mutex::new(Server {
+                mode: Mode::Bootstrap,
+                calls: Arc::new(Mutex::new(Vec::new())),
+                read_completed: false,
+            })),
+            endpoint: None,
         })
     }
 
-    async fn connect(&mut self, mode: Mode) -> ResumeContext {
-        let (client, stream) = tokio::io::duplex(8192);
-        self.peers
-            .push(tokio::spawn(peer(stream, mode, self.calls.clone())));
-        let declaration = crate::mcp::Declaration::Local {
-            command: vec!["fixture".into()],
-            cwd: LOCATION.into(),
-            environment: BTreeMap::new(),
-            timeouts: crate::mcp::McpTimeouts::default(),
+    /// A fresh connection to a server scripted by `mode`.
+    async fn connect(&mut self, mode: Mode) -> Result<ResumeContext, Box<dyn std::error::Error>> {
+        *self.server.lock().map_err(|_| "fixture server")? = Server {
+            mode,
+            calls: self.calls.clone(),
+            read_completed: false,
         };
-        self.registry
-            .install_live_for_test(
-                LOCATION,
-                "stateengine",
-                declaration.clone(),
-                client,
-                "fixture",
-            )
-            .await;
+        let declaration = match &self.endpoint {
+            Some(endpoint) => {
+                // The registry restarts the same approved server, as it does
+                // after a fresh login, so this is a new incarnation of it.
+                self.registry
+                    .retire_server("stateengine", &endpoint.url)
+                    .await;
+                wire_peer::declaration(endpoint)
+            }
+            None => {
+                let endpoint = wire_peer::serve(Endpoint(Arc::clone(&self.server)), 64).await?;
+                let declaration = wire_peer::declaration(&endpoint);
+                self.endpoint = Some(endpoint);
+                declaration
+            }
+        };
         let declarations = BTreeMap::from([("stateengine".into(), declaration)]);
         let published = self
             .registry
-            .with_status(LOCATION, &declarations, |entries| {
+            .with_status_at(LOCATION, LOCATION, &declarations, |entries| {
                 crate::mcp::tool_definitions(entries, &[])
             })
             .await;
-        ResumeContext::new(
+        Ok(ResumeContext::new(
             (
                 self.session.clone(),
-                AgentId::new("fixture").unwrap_or_else(|| panic!("agent")),
+                AgentId::new("fixture").ok_or("agent")?,
                 LOCATION.into(),
             ),
             (
@@ -297,7 +291,7 @@ impl Fixture {
             ),
             Arc::new(published),
             Arc::new(Ids::default()),
-        )
+        ))
     }
 
     fn count(&self) -> Result<usize, Box<dyn std::error::Error>> {
@@ -306,8 +300,8 @@ impl Fixture {
 
     async fn close(self) -> TestResult {
         drop(self.registry);
-        for task in self.peers {
-            tokio::time::timeout(Duration::from_secs(2), task).await???;
+        if let Some(endpoint) = self.endpoint {
+            endpoint.finish().await?;
         }
         Ok(())
     }
@@ -327,7 +321,7 @@ fn text(resume: &mut ResumeContext) -> Result<String, Box<dyn std::error::Error>
 #[tokio::test]
 async fn required_inbox_disconnect_recovers_with_the_same_verified_packet() -> TestResult {
     let mut fixture = Fixture::new()?;
-    let mut failed = fixture.connect(Mode::DropRequiredRead).await;
+    let mut failed = fixture.connect(Mode::DropRequiredRead).await?;
     assert_eq!(
         failed.refresh().await,
         Err(ContinuityUnavailable::Transport)
@@ -349,7 +343,7 @@ async fn required_inbox_disconnect_recovers_with_the_same_verified_packet() -> T
     assert_eq!(failed.take_input(), Err(ContinuityUnavailable::Incomplete));
     assert_eq!(fixture.count()?, 2);
     drop(failed);
-    let mut restored = fixture.connect(Mode::Bootstrap).await;
+    let mut restored = fixture.connect(Mode::Bootstrap).await?;
     restored.refresh().await?;
     let content = text(&mut restored)?;
     assert_eq!(content.matches(READ_MAIL).count(), 1);
@@ -370,13 +364,13 @@ async fn required_inbox_disconnect_recovers_with_the_same_verified_packet() -> T
 async fn reconnect_refreshes_completed_bootstrap_without_reack_or_private_handle_resurrection(
 ) -> TestResult {
     let mut fixture = Fixture::new()?;
-    let mut initial = fixture.connect(Mode::Bootstrap).await;
+    let mut initial = fixture.connect(Mode::Bootstrap).await?;
     initial.refresh().await?;
     assert!(text(&mut initial)?.contains(READ_MAIL));
     assert_eq!(fixture.count()?, 3);
     drop(initial);
     std::fs::remove_file(&fixture.packet.path)?;
-    let mut reconnected = fixture.connect(Mode::Reconnected).await;
+    let mut reconnected = fixture.connect(Mode::Reconnected).await?;
     reconnected.refresh().await?;
     let content = text(&mut reconnected)?;
     assert!(content.contains("Restored current continuity"));
@@ -386,7 +380,7 @@ async fn reconnect_refreshes_completed_bootstrap_without_reack_or_private_handle
     assert_eq!(text(&mut reconnected)?, content);
     assert_eq!(fixture.count()?, 4);
     drop(reconnected);
-    let mut foreign = fixture.connect(Mode::WrongFingerprint).await;
+    let mut foreign = fixture.connect(Mode::WrongFingerprint).await?;
     assert_eq!(
         foreign.refresh().await,
         Err(ContinuityUnavailable::Principal)
@@ -444,12 +438,12 @@ fn only_committed_non_incognito_identity_requires_continuity_startup() -> TestRe
 #[tokio::test]
 async fn lost_cursor_recovers_cold_without_reacknowledging_the_packet() -> TestResult {
     let mut fixture = Fixture::new()?;
-    let mut initial = fixture.connect(Mode::Bootstrap).await;
+    let mut initial = fixture.connect(Mode::Bootstrap).await?;
     initial.refresh().await?;
     text(&mut initial)?;
     drop(initial);
     std::fs::remove_file(&fixture.packet.path)?;
-    let mut restored = fixture.connect(Mode::ColdCursor).await;
+    let mut restored = fixture.connect(Mode::ColdCursor).await?;
     restored.refresh().await?;
     let content = text(&mut restored)?;
     assert!(content.contains("Restored current continuity"));
@@ -475,11 +469,11 @@ async fn cold_resume_preserves_principal_and_refuses_repeated_or_other_errors() 
         (Mode::OtherRefusal, ContinuityUnavailable::Transport, 4),
     ] {
         let mut fixture = Fixture::new()?;
-        let mut initial = fixture.connect(Mode::Bootstrap).await;
+        let mut initial = fixture.connect(Mode::Bootstrap).await?;
         initial.refresh().await?;
         text(&mut initial)?;
         drop(initial);
-        let mut refused = fixture.connect(mode).await;
+        let mut refused = fixture.connect(mode).await?;
         assert_eq!(refused.refresh().await, Err(expected));
         assert_eq!(refused.take_input(), Err(ContinuityUnavailable::Incomplete));
         assert_eq!(fixture.count()?, count);
@@ -492,7 +486,7 @@ async fn cold_resume_preserves_principal_and_refuses_repeated_or_other_errors() 
 #[tokio::test]
 async fn lost_cursor_after_required_read_cannot_restart_partial_context() -> TestResult {
     let mut fixture = Fixture::new()?;
-    let mut partial = fixture.connect(Mode::PartialCold).await;
+    let mut partial = fixture.connect(Mode::PartialCold).await?;
     assert_eq!(
         partial.refresh().await,
         Err(ContinuityUnavailable::Transport)

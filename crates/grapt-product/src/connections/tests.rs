@@ -491,9 +491,12 @@ async fn a_configured_server_is_actually_started_and_its_real_state_reported(
     assert_eq!(snapshot.declared.len(), 2);
     let registry = crate::mcp::registry(std::sync::Arc::new(grapt_store::SystemClock))?;
     let servers = registry
-        .with_status(&project.to_string_lossy(), &snapshot.declared, |entries| {
-            snapshot.servers(entries)
-        })
+        .with_status_at(
+            &project.to_string_lossy(),
+            &project.to_string_lossy(),
+            &snapshot.declared,
+            |entries| snapshot.servers(entries),
+        )
         .await;
     assert_eq!(servers.len(), 2);
     // Declaration order is not status order; find each by name.

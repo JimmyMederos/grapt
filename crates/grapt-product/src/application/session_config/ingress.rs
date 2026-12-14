@@ -154,10 +154,10 @@ async fn open_approver(
     Err("approver response exceeded its header bound".into())
 }
 
-type PeerResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+pub(crate) type PeerResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 /// The bounded HTTP framing used by the existing MCP remote test peer.
-async fn peer_request(stream: &mut TcpStream) -> PeerResult<(bool, Value)> {
+pub(crate) async fn peer_request(stream: &mut TcpStream) -> PeerResult<(bool, Value)> {
     let mut bytes = Vec::new();
     let mut chunk = [0; 1024];
     loop {

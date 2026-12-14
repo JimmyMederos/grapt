@@ -874,3 +874,6 @@ mod reconnect_tests;
 
 #[cfg(test)]
 mod capability_refusal_tests;
+
+#[cfg(test)]
+mod wire_peer;
