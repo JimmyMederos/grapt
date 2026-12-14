@@ -2,7 +2,7 @@
   "purpose": "R2A, R3b-1, FC-1, R2b-3, R3c1 and R2 attempt/tool-durable runtime evidence. T01-T18 retain typed-terminal ownership; F01-F05 pin mailbox drain and dependency direction; FC01 pins the migration join; U01-U07 pin the Step-scoped durable failure settlement; Q01-Q12 pin the private bounded mailbox-advisory seam; TD01-TD28 pin governed tool execution, durable terminal truth, bounded coalescing/retry, sealed attempt admission, pre-commit call-limit refusal, and provider-failure task abort; PA01-PA12 pin the private physical-attempt owner. SE01 pins the L4a rule that a finish normalizing to a failure is classified before the attempt terminal is written, never after. Each entry names one load-bearing behaviour, the exact source edit that removes it, and the witness that must turn red once it is gone. SE05-SE06 pin L4a's durable half: the success terminal's dispatch to the store seam, and the write boundary's refusal of a failure-shaped finish. IGP01-IGP13 pin the U2 attempt vertical: custody deletion, both settlement halves, the visible-output retry guard, fabricated success from a forwarded provider failure, unbounded-channel resurrection, tool-terminal durable-write deletion, settle-before-terminal reorder, the opener's configured-route independence, post-custody refusal custody return, the single-transaction reserve-and-permit, the positional opening law, and the pre-stream typed-failure class.",
   "run": "python crates/grapt-runtime/mutations/run.py",
   "isolation": "Every mutation is applied inside its own disposable git worktree checked out at the exact candidate commit. No mutant is ever written into the calling worktree, so a restore step cannot silently leave a stale build behind.",
-  "scope_note": "T01-T18 and F01-F05 remain accounted in their existing residuals; FC01 remains the join-only migration law. U01 replaces the provisional StepFailed path, U02/U03 pin one pre-provider authority read, U04 keeps election out of terminal settlement, U05 preserves the accepted typed reason, U06 suppresses duplicate advisory on idempotent replay, and U07 pins the reviewed direct event dependency. Q01-Q12 pin exact private SEMADV1 metadata, UTF-8 byte accounting, independent key/byte caps, reserved sticky rescan, same-key phase convergence, durable ordering, sink-loss isolation, and durable-reread reconnect. PA01-PA12 use the fresh whole-token PA allocation: one injected mint and ceiling, reserve then durable permit before one private opener, fail-closed public composition, durable recovery classification, existing atomic process-loss settlement, distinct retry identities, and sealed public surfaces. Crash rollback remains carried by the accepted store chokepoint and its named R2b-2 witnesses rather than a fabricated runtime mutation row; R3c1 source-cursor, source-ack, ProtocolVersion, public wire, client, and transport remain explicit residuals in R2B3_RESIDUALS.md and R3C1_RESIDUALS.md. SE01 belongs to L4a and guards the attempt terminal arm only: ContentFilter and Error are the two oracle finishes that normalize to NormalizedFinish::Failed, and the arm that used to build the success terminal from the raw finish now classifies first. The workspace's other normalization (application.rs) reads report.result, which the Step driver returns only after committing the Step terminal, so it cannot carry this law; that is why the row targets the attempt arm and not the routing gate. SE05 and SE06 are the same lane's durable half: SE05 pins that the success terminal is dispatched to the store seam rather than delegated to the in-memory owner, and SE06 pins that the write boundary refuses a failure-shaped finish rather than encoding it as a disposition. SE01 and SE06 are deliberately the same rule at its two ends - classify before settling, and refuse to write what was not classified - because a rule stated at one end only leaves one place to get it wrong. IGP01-IGP13 use the whole-token IGP allocation, which a fresh recursive census over every manifest in this workspace confirms this manifest owns alone. IGP12 is the U2-ETA-R1-F1 correction's row and its anchor sits on the opening DECISION; IGP05 was re-anchored onto the POST-OPENING forward at the same time, so the two rows cannot reach each other's code: IGP05 can no longer touch the synthetic first-fragment refusal, and IGP12's mutant is the pre-correction permissive shape rather than a guard deletion, because the defect that was removed was tolerance of a first fragment that is not AttemptOpened. Both halves of IGP12's witness were shown to fail on their own: the permissive shape kills case 1, and a separate swallow-later-openings shape kills case 2 while case 1 still passes, so neither case is carrying the other. IGP13 is the U2-ETA-R1-F2 correction's row and the only cross-crate IGP entry: it mutates the provider's staged-Codex reader, whose law is observable only from the runtime that consumes it, so the row names the runtime package its witness lives in. Its mutant restores the pre-correction shape \u00e2\u20ac\u201d the failure yielded with no opening marker ahead of it \u00e2\u20ac\u201d rather than deleting a guard, because the defect removed was a MISSING emission. No existing row owned this law: IGP09 owns the endpoint's configured route identity and IGP10 owns custody return on a post-custody refusal, and IGP05 owns the POST-opening forward, which a pre-stream failure never reaches. The wrapper loops rather than awaiting the second fragment inside the opening arm: a direct await there would let the first content fragment bypass the single post-opening forward, which is IGP05's anchor, and IGP05 would survive its own mutant (the F2 mutation audit).",
+  "scope_note": "T01-T18 and F01-F05 remain accounted in their existing residuals; FC01 remains the join-only migration law. U01 replaces the provisional StepFailed path, U02/U03 pin one pre-provider authority read, U04 keeps election out of terminal settlement, U05 preserves the accepted typed reason, U06 suppresses duplicate advisory on idempotent replay, and U07 pins the reviewed direct event dependency. Q01-Q12 pin exact private SEMADV1 metadata, UTF-8 byte accounting, independent key/byte caps, reserved sticky rescan, same-key phase convergence, durable ordering, sink-loss isolation, and durable-reread reconnect. PA01-PA12 use the fresh whole-token PA allocation: one injected mint and ceiling, reserve then durable permit before one private opener, fail-closed public composition, durable recovery classification, existing atomic process-loss settlement, distinct retry identities, and sealed public surfaces. Crash rollback remains carried by the accepted store chokepoint and its named R2b-2 witnesses rather than a fabricated runtime mutation row; R3c1 source-cursor, source-ack, ProtocolVersion, public wire, client, and transport remain explicit residuals in R2B3_RESIDUALS.md and R3C1_RESIDUALS.md. SE01 belongs to L4a and guards the attempt terminal arm only: ContentFilter and Error are the two oracle finishes that normalize to NormalizedFinish::Failed, and the arm that used to build the success terminal from the raw finish now classifies first. The workspace's other normalization (application.rs) reads report.result, which the Step driver returns only after committing the Step terminal, so it cannot carry this law; that is why the row targets the attempt arm and not the routing gate. SE05 and SE06 are the same lane's durable half: SE05 pins that the success terminal is dispatched to the store seam rather than delegated to the in-memory owner, and SE06 pins that the write boundary refuses a failure-shaped finish rather than encoding it as a disposition. SE01 and SE06 are deliberately the same rule at its two ends - classify before settling, and refuse to write what was not classified - because a rule stated at one end only leaves one place to get it wrong. IGP01-IGP13 use the whole-token IGP allocation, which a fresh recursive census over every manifest in this workspace confirms this manifest owns alone. IGP12 is the U2-ETA-R1-F1 correction's row and its anchor sits on the opening DECISION; IGP05 was re-anchored onto the POST-OPENING forward at the same time, so the two rows cannot reach each other's code: IGP05 can no longer touch the synthetic first-fragment refusal, and IGP12's mutant is the pre-correction permissive shape rather than a guard deletion, because the defect that was removed was tolerance of a first fragment that is not AttemptOpened. Both halves of IGP12's witness were shown to fail on their own: the permissive shape kills case 1, and a separate swallow-later-openings shape kills case 2 while case 1 still passes, so neither case is carrying the other. IGP13 is the U2-ETA-R1-F2 correction's row and the only cross-crate IGP entry: it mutates the provider's staged-Codex reader, whose law is observable only from the runtime that consumes it, so the row names the runtime package its witness lives in. Its mutant restores the pre-correction shape â€” the failure yielded with no opening marker ahead of it â€” rather than deleting a guard, because the defect removed was a MISSING emission. No existing row owned this law: IGP09 owns the endpoint's configured route identity and IGP10 owns custody return on a post-custody refusal, and IGP05 owns the POST-opening forward, which a pre-stream failure never reaches. The wrapper loops rather than awaiting the second fragment inside the opening arm: a direct await there would let the first content fragment bypass the single post-opening forward, which is IGP05's anchor, and IGP05 would survive its own mutant (the F2 mutation audit).",
   "mutations": [
     {
       "id": "FC01",
@@ -20,8 +20,8 @@
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/src/mailbox.rs",
       "test": "mailbox_drain::a_handler_failure_leaves_that_message_actionable",
-      "old": "        handler\n            .handle(message)\n            .map_err(|source| MailboxDrainError::Handler {\n                message: message.id().clone(),\n                consumed_before_failure: consumed_messages,\n                source,\n            })?;\n        store\n            .consume_mailbox_message(recipient, message.id())\n            .map_err(|source| MailboxDrainError::Consume {\n                message: message.id().clone(),\n                consumed_before_failure: consumed_messages,\n                source,\n            })?;",
-      "new": "        store\n            .consume_mailbox_message(recipient, message.id())\n            .map_err(|source| MailboxDrainError::Consume {\n                message: message.id().clone(),\n                consumed_before_failure: consumed_messages,\n                source,\n            })?;\n        handler\n            .handle(message)\n            .map_err(|source| MailboxDrainError::Handler {\n                message: message.id().clone(),\n                consumed_before_failure: consumed_messages,\n                source,\n            })?;",
+      "old": "                handler\n                    .handle(message)\n                    .map_err(|source| MailboxDrainError::Handler {\n                        message: message.id().clone(),\n                        consumed_before_failure: consumed_messages,\n                        source,\n                    })?;\n                store\n                    .consume_mailbox_message(recipient, message.id())\n                    .map_err(|source| MailboxDrainError::Consume {\n                        message: message.id().clone(),\n                        consumed_before_failure: consumed_messages,\n                        source,\n                    })?;",
+      "new": "                store\n                    .consume_mailbox_message(recipient, message.id())\n                    .map_err(|source| MailboxDrainError::Consume {\n                        message: message.id().clone(),\n                        consumed_before_failure: consumed_messages,\n                        source,\n                    })?;\n                handler\n                    .handle(message)\n                    .map_err(|source| MailboxDrainError::Handler {\n                        message: message.id().clone(),\n                        consumed_before_failure: consumed_messages,\n                        source,\n                    })?;",
       "test_target": "integration"
     },
     {
@@ -30,8 +30,8 @@
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/src/mailbox.rs",
       "test": "mailbox_drain::one_invocation_handles_one_page_in_order_and_returns_its_exclusive_cursor",
-      "old": "    for message in &page.messages {",
-      "new": "    for message in page.messages.iter().rev() {",
+      "old": "    for entry in &page.entries {",
+      "new": "    for entry in page.entries.iter().rev() {",
       "test_target": "integration"
     },
     {
@@ -60,8 +60,8 @@
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/src/settlement.rs",
       "test": "attempt_admission::tests::session_application::runtime_and_harness::attempts_and_continuation::a_failed_step_uses_one_pre_attempt_context_across_physical_retries",
-      "old": "            DurableFact::StepFailed { failure } => self.commit_failure(failure),",
-      "new": "            DurableFact::StepFailed { .. } => self.inner.commit(fact),"
+      "old": "            DurableFact::StepFailed { failure } => self.commit_failure(failure).await,",
+      "new": "            DurableFact::StepFailed { .. } => self.inner.commit(fact).await,"
     },
     {
       "id": "U02",
@@ -87,8 +87,8 @@
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/src/settlement.rs",
       "test": "attempt_admission::tests::session_application::runtime_and_harness::attempts_and_continuation::a_transferred_epoch_refuses_step_settlement_without_self_election",
-      "old": "            let store = inbox.store_mut();\n            let tx = store.governed_transaction().map_err(|error| OwnerError {\n                reason: format!(\"StepFailedV2 transaction refused: {error}\"),\n            })?;\n            let appended = grapt_store::step_failed::record_observed(\n                &tx,\n                &self.context.session,\n                &self.context.event_id,\n                self.context.writer,",
-      "new": "            let store = inbox.store_mut();\n            let aggregate = grapt_store::AggregateId::Session(self.context.session.clone());\n            store.elect_writer(&aggregate).map_err(|error| OwnerError {\n                reason: format!(\"mutant terminal election refused: {error}\"),\n            })?;\n            let writer = store.fencing_token(&aggregate).map_err(|error| OwnerError {\n                reason: format!(\"mutant terminal token refused: {error}\"),\n            })?;\n            let tx = store.governed_transaction().map_err(|error| OwnerError {\n                reason: format!(\"StepFailedV2 transaction refused: {error}\"),\n            })?;\n            let appended = grapt_store::step_failed::record_observed(\n                &tx,\n                &self.context.session,\n                &self.context.event_id,\n                writer,"
+      "old": "        let (writer, created_ms) = (self.context.writer, self.context.created_ms);\n        let appended = self\n            .commit_terminal(\"StepFailedV2\", move |tx| {",
+      "new": "        let aggregate = grapt_store::AggregateId::Session(self.context.session.clone());\n        let writer = self\n            .gateway\n            .exclusive(move |inbox| {\n                let store = inbox.store_mut();\n                store.elect_writer(&aggregate)?;\n                store.fencing_token(&aggregate)\n            })\n            .await\n            .map_err(|error| OwnerError {\n                reason: format!(\"mutant terminal election unreachable: {error}\"),\n            })?\n            .map_err(|error| OwnerError {\n                reason: format!(\"mutant terminal election refused: {error}\"),\n            })?;\n        let created_ms = self.context.created_ms;\n        let appended = self\n            .commit_terminal(\"StepFailedV2\", move |tx| {"
     },
     {
       "id": "U05",
@@ -105,8 +105,8 @@
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/src/settlement.rs",
       "test": "settlement::tests::same_owner_replay_is_idempotent_and_suppresses_duplicate_advisory",
-      "old": "            // its named lossy disposition here, before the existing advisory.\n            notices.discard();\n            if let Some(receipts) = &self.receipts {\n                receipts.release(&settled);\n            }\n            appended\n        };\n\n        self.terminal_position = Some(grapt_session::CommittedPosition {\n            event: self.context.event_id.clone(),\n            created_ms: self.context.created_ms,\n            seq: match &appended {\n                Appended::Committed { seq } | Appended::Idempotent { seq } => *seq,\n            },\n        });\n        self.advisory = match appended {\n            Appended::Committed { .. } => StepTerminalAdvisory::NotifyCommitted,\n            Appended::Idempotent { .. } => StepTerminalAdvisory::SuppressIdempotent,",
-      "new": "            // its named lossy disposition here, before the existing advisory.\n            notices.discard();\n            if let Some(receipts) = &self.receipts {\n                receipts.release(&settled);\n            }\n            appended\n        };\n\n        self.terminal_position = Some(grapt_session::CommittedPosition {\n            event: self.context.event_id.clone(),\n            created_ms: self.context.created_ms,\n            seq: match &appended {\n                Appended::Committed { seq } | Appended::Idempotent { seq } => *seq,\n            },\n        });\n        self.advisory = match appended {\n            Appended::Committed { .. } => StepTerminalAdvisory::NotifyCommitted,\n            Appended::Idempotent { .. } => StepTerminalAdvisory::NotifyCommitted,"
+      "old": "            Appended::Idempotent { .. } => StepTerminalAdvisory::SuppressIdempotent,\n        };\n        Ok(())\n    }\n\n    /// Commit the Step SUCCESS terminal.",
+      "new": "            Appended::Idempotent { .. } => StepTerminalAdvisory::NotifyCommitted,\n        };\n        Ok(())\n    }\n\n    /// Commit the Step SUCCESS terminal."
     },
     {
       "id": "T01",
@@ -171,10 +171,10 @@
       "id": "T07",
       "law": "The driver's interrupt arm reports an INTERRUPT, not a stall: the two causes are chosen at the seam, not guessed downstream",
       "package": "grapt-runtime",
-      "file": "crates/grapt-runtime/src/step.rs",
-      "test": "attempt_admission::tests::step_policy::terminal_vocabulary_policy_defaults::an_interrupted_attempt_names_its_source",
-      "old": "                                    interrupt.interrupt(AttemptCancelCause::Interrupted { by });",
-      "new": "                                    let _ = by;\n                                    interrupt.interrupt(AttemptCancelCause::NoProgress);"
+      "file": "crates/grapt-runtime/src/step/driver.rs",
+      "test": "attempt_admission::tests::step_policy::tool_watchdog::rel14_a_completed_provider_does_not_disable_user_interruption_of_a_tool",
+      "old": "                                interrupt.interrupt(AttemptCancelCause::Interrupted { by });",
+      "new": "                                let _ = by;\n                                interrupt.interrupt(AttemptCancelCause::NoProgress);"
     },
     {
       "id": "T08",
@@ -191,8 +191,8 @@
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/src/application.rs",
       "test": "attempt_admission::tests::session_application::runtime_and_harness::finish_disposition::a_truncated_stream_is_not_settled_as_a_complete_drain",
-      "old": "                NormalizedFinish::Completed {\n                    completion: ProviderCompletionDisposition::Truncated,\n                } => Err(failure(format!(",
-      "new": "                NormalizedFinish::Completed {\n                    completion: ProviderCompletionDisposition::Truncated,\n                } => Ok(RunOutcome::Idle),\n                #[allow(unreachable_patterns)]\n                NormalizedFinish::Completed {\n                    completion: ProviderCompletionDisposition::Truncated,\n                } => Err(failure(format!("
+      "old": "                if !attempts.output_continuation(true) {\n                    return Err(failure(format!(",
+      "new": "                if !attempts.output_continuation(true) {\n                    let _ = &failure;\n                    return Ok(RunOutcome::Idle);\n                }\n                if false {\n                    return Err(failure(format!("
     },
     {
       "id": "T10",
@@ -243,37 +243,37 @@
       "id": "T15",
       "law": "A failed compaction is CompactionFailed, distinct from compaction that ran and reclaimed nothing",
       "package": "grapt-runtime",
-      "file": "crates/grapt-runtime/src/step.rs",
+      "file": "crates/grapt-runtime/src/step/compaction.rs",
       "test": "attempt_admission::tests::step_policy::admission_compaction_overflow::a_failed_compaction_opens_no_further_stream",
-      "old": "                        let (failure, reason) = error.into_terminal();",
-      "new": "                        let (_, reason) = error.into_terminal();\n                        let failure = ContextFailure::CompactionNoProgress;"
+      "old": "        Ok(Err(error)) => return Err(error.into_terminal()),",
+      "new": "        Ok(Err(error)) => {\n            let detail = error.detail().into_owned();\n            return Err(StepFailure::new(\n                StepTerminalReason::ContextFailure {\n                    failure: ContextFailure::CompactionNoProgress,\n                },\n                detail,\n            ));\n        }"
     },
     {
       "id": "T16",
       "law": "A reload that does not advance the generation is CompactionNoProgress, not a compaction failure",
       "package": "grapt-runtime",
-      "file": "crates/grapt-runtime/src/step.rs",
+      "file": "crates/grapt-runtime/src/step/compaction.rs",
       "test": "attempt_admission::tests::step_policy::generation_dropped_handle_timing::a_reload_that_does_not_advance_the_generation_opens_no_new_stream",
-      "old": "                                    failure: StepFailure::new(\n                                        StepTerminalReason::ContextFailure {\n                                            failure: ContextFailure::CompactionNoProgress,\n                                        },",
-      "new": "                                    failure: StepFailure::new(\n                                        StepTerminalReason::ContextFailure {\n                                            failure: ContextFailure::CompactionFailed,\n                                        },"
+      "old": "    if next <= generation {\n        return Err(StepFailure::new(\n            StepTerminalReason::ContextFailure {\n                failure: ContextFailure::CompactionNoProgress,\n            },",
+      "new": "    if next <= generation {\n        return Err(StepFailure::new(\n            StepTerminalReason::ContextFailure {\n                failure: ContextFailure::CompactionFailed,\n            },"
     },
     {
       "id": "T17",
       "law": "An interrupt during retry backoff is an interruption carrying its source, not a stall or a policy stop",
       "package": "grapt-runtime",
-      "file": "crates/grapt-runtime/src/step.rs",
+      "file": "crates/grapt-runtime/src/step/backoff.rs",
       "test": "attempt_admission::tests::step_policy::cancellation_watchdogs::an_interrupt_during_retry_backoff_completes_without_another_attempt",
-      "old": "                            failure: StepFailure::new(\n                                StepTerminalReason::Interrupted { by },\n                                \"interrupted during retry backoff\",\n                            ),",
-      "new": "                            failure: StepFailure::new(\n                                StepTerminalReason::ProviderFailure {\n                                    class: TerminalClass::NoProgressTimeout,\n                                },\n                                \"interrupted during retry backoff\",\n                            ),"
+      "old": "        Some(by) => Err(StepFailure::new(\n            StepTerminalReason::Interrupted { by },\n            \"interrupted during retry backoff\",",
+      "new": "        Some(by) => Err(StepFailure::new(\n            {\n                let _ = by;\n                StepTerminalReason::ProviderFailure {\n                    class: TerminalClass::NoProgressTimeout,\n                }\n            },\n            \"interrupted during retry backoff\","
     },
     {
       "id": "T18",
       "law": "An interrupt during compaction stops with its source named, distinct from a compaction that failed",
       "package": "grapt-runtime",
-      "file": "crates/grapt-runtime/src/step.rs",
+      "file": "crates/grapt-runtime/src/step/compaction.rs",
       "test": "attempt_admission::tests::step_policy::receipt_dedup_interrupt::an_interrupt_during_compaction_stops_before_reload_or_a_new_attempt",
-      "old": "                                failure: StepFailure::new(\n                                    StepTerminalReason::Interrupted { by },\n                                    \"interrupted during compaction\",\n                                ),",
-      "new": "                                failure: StepFailure::new(\n                                    StepTerminalReason::ContextFailure {\n                                        failure: ContextFailure::CompactionFailed,\n                                    },\n                                    \"interrupted during compaction\",\n                                ),"
+      "old": "        Err(by) => {\n            return Err(StepFailure::new(\n                StepTerminalReason::Interrupted { by },\n                \"interrupted during compaction\",",
+      "new": "        Err(by) => {\n            let _ = by;\n            return Err(StepFailure::new(\n                StepTerminalReason::ContextFailure {\n                    failure: ContextFailure::CompactionFailed,\n                },\n                \"interrupted during compaction\","
     },
     {
       "id": "Q01",
@@ -358,8 +358,8 @@
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/src/mailbox.rs",
       "test": "mailbox_advisory::consume_failure_never_offers_handled",
-      "old": "        store\n            .consume_mailbox_message(recipient, message.id())\n            .map_err(|source| MailboxDrainError::Consume {\n                message: message.id().clone(),\n                consumed_before_failure: consumed_messages,\n                source,\n            })?;\n        let _ = sink.offer(MailboxAdvisory::Handled {\n            recipient: message.recipient(),\n            message: message.id(),\n        });",
-      "new": "        let _ = sink.offer(MailboxAdvisory::Handled {\n            recipient: message.recipient(),\n            message: message.id(),\n        });\n        store\n            .consume_mailbox_message(recipient, message.id())\n            .map_err(|source| MailboxDrainError::Consume {\n                message: message.id().clone(),\n                consumed_before_failure: consumed_messages,\n                source,\n            })?;",
+      "old": "                store\n                    .consume_mailbox_message(recipient, message.id())\n                    .map_err(|source| MailboxDrainError::Consume {\n                        message: message.id().clone(),\n                        consumed_before_failure: consumed_messages,\n                        source,\n                    })?;\n                let _ = sink.offer(MailboxAdvisory::Handled {\n                    recipient: message.recipient(),\n                    message: message.id(),\n                });",
+      "new": "                let _ = sink.offer(MailboxAdvisory::Handled {\n                    recipient: message.recipient(),\n                    message: message.id(),\n                });\n                store\n                    .consume_mailbox_message(recipient, message.id())\n                    .map_err(|source| MailboxDrainError::Consume {\n                        message: message.id().clone(),\n                        consumed_before_failure: consumed_messages,\n                        source,\n                    })?;",
       "test_target": "integration"
     },
     {
@@ -378,8 +378,8 @@
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/src/mailbox.rs",
       "test": "mailbox_advisory::disconnected_sink_loss_never_changes_handler_or_consumption",
-      "old": "        let _ = sink.offer(MailboxAdvisory::Discovered {\n            recipient: message.recipient(),\n            message: message.id(),\n            sender: message.sender(),\n            kind: message.kind(),\n        });",
-      "new": "        if !matches!(\n            sink.offer(MailboxAdvisory::Discovered {\n                recipient: message.recipient(),\n                message: message.id(),\n                sender: message.sender(),\n                kind: message.kind(),\n            }),\n            crate::mailbox_advisory::MailboxAdvisoryOffer::Retained\n        ) {\n            continue;\n        }",
+      "old": "                let _ = sink.offer(MailboxAdvisory::Discovered {\n                    recipient: message.recipient(),\n                    message: message.id(),\n                    sender: message.sender(),\n                    kind: message.kind(),\n                });",
+      "new": "                if !matches!(\n                    sink.offer(MailboxAdvisory::Discovered {\n                        recipient: message.recipient(),\n                        message: message.id(),\n                        sender: message.sender(),\n                        kind: message.kind(),\n                    }),\n                    crate::mailbox_advisory::MailboxAdvisoryOffer::Retained\n                ) {\n                    continue;\n                }",
       "test_target": "integration"
     },
     {
@@ -398,7 +398,7 @@
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/src/supervisor/attempt_loop.rs",
       "test": "attempt_admission::tests::step::a_refused_tool_call_never_launches_the_tool",
-      "old": "        commit(\n            &mut self.owner,\n            DurableFact::Fragment {\n                fragment: Box::new(fragment),\n            },\n        )?;",
+      "old": "        commit(\n            &mut self.owner,\n            DurableFact::Fragment {\n                fragment: Box::new(fragment),\n            },\n        )\n        .await?;",
       "new": "        drop(fragment);"
     },
     {
@@ -407,8 +407,8 @@
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/src/tool_protocol.rs",
       "test": "tool_protocol::tests::public_runner_refuses_without_authority_and_invokes_zero_executor_calls",
-      "old": "        Box::pin(async {\n            ToolTerminalOutcome::Failed {\n                reason: ToolFailureReason::AuthorityUnavailable,\n                detail: None,\n            }\n        })",
-      "new": "        Box::pin(async {\n            ToolTerminalOutcome::Failed {\n                reason: ToolFailureReason::EffectFailed,\n                detail: None,\n            }\n        })"
+      "old": "                reason: ToolFailureReason::AuthorityUnavailable,\n                detail,\n            }",
+      "new": "                reason: ToolFailureReason::EffectFailed,\n                detail,\n            }"
     },
     {
       "id": "TD04",
@@ -461,8 +461,8 @@
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/src/supervisor/attempt_loop.rs",
       "test": "supervisor::attempt_loop::tests::fixture_7_local_tool_provider_failure_joins_and_settles_before_failure",
-      "old": "                    if let Err(error) = commit(&mut self.owner, DurableFact::ToolTerminal { call, outcome }) {\n                        self.owner_error = Some(error);\n                        break;\n                    }",
-      "new": "                    let _ = (call, outcome);"
+      "old": "                    if let Err(error) = commit(&mut self.owner, DurableFact::ToolTerminal { call: call.clone(), outcome }).await {\n                        self.ending.refuse(error);\n                        break;\n                    }",
+      "new": "                    let _ = outcome;"
     },
     {
       "id": "TD10",
@@ -506,8 +506,8 @@
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/src/tool_protocol.rs",
       "test": "tool_protocol::tests::private_continuation_accepts_only_writer_minted_artifact_provenance",
-      "old": "        ToolTerminalArtifact::new(captured.reference().clone(), captured.disposition())\n            .map(CapturedToolArtifact)\n            .ok_or(ToolFailureReason::CaptureFailed)",
-      "new": "        let _ = captured;\n        Err(ToolFailureReason::CaptureFailed)"
+      "old": "        ToolTerminalArtifact::new(captured.reference().clone(), captured.disposition())\n            .map(CapturedToolArtifact)\n            .ok_or(CaptureError::UnusableIdentity)",
+      "new": "        let _ = captured;\n        Err(CaptureError::UnusableIdentity)"
     },
     {
       "id": "TD15",
@@ -543,8 +543,8 @@
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/src/supervisor/attempt_loop.rs",
       "test": "supervisor::attempt_loop::tests::hosted_result_commits_fragment_before_exactly_one_terminal",
-      "old": "                commit(\n                    &mut self.owner,\n                    DurableFact::ToolTerminal {\n                        call,\n                        outcome: outcome.clone(),\n                    },\n                )?;",
-      "new": "                let _ = call;"
+      "old": "                commit(&mut self.owner, DurableFact::ToolTerminal { call, outcome }).await?;",
+      "new": "                let _ = (call, outcome);"
     },
     {
       "id": "TD19",
@@ -552,8 +552,8 @@
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/src/step.rs",
       "test": "step_policy::hostile_retry_after_is_capped_by_policy",
-      "old": "        desired.min(self.max_retry_delay)",
-      "new": "        desired",
+      "old": "        desired.min(ceiling)",
+      "new": "        let _ = ceiling;\n        desired",
       "test_target": "integration"
     },
     {
@@ -589,8 +589,8 @@
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/src/supervisor/task_drivers.rs",
       "test": "supervisor::attempt_loop::tests::same_block_provider_deltas_report_one_exact_coalesced_fragment",
-      "old": "                    shared\n                        .provider_fragments_coalesced\n                        .fetch_add(1, Ordering::Relaxed);",
-      "new": "                    shared\n                        .provider_fragments_coalesced\n                        .fetch_add(2, Ordering::Relaxed);"
+      "old": "                .provider_fragments_coalesced\n                .fetch_add(1, Ordering::Relaxed);",
+      "new": "                .provider_fragments_coalesced\n                .fetch_add(2, Ordering::Relaxed);"
     },
     {
       "id": "TD24",
@@ -805,8 +805,8 @@
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/src/settlement.rs",
       "test": "settlement::tests::a_successful_step_writes_a_durable_success_terminal",
-      "old": "            DurableFact::StepEnded { finish } => self.commit_ended(*finish),\n",
-      "new": "            DurableFact::StepEnded { .. } => self.inner.commit(fact),\n"
+      "old": "            DurableFact::StepEnded { finish } => self.commit_ended(*finish).await,\n",
+      "new": "            DurableFact::StepEnded { .. } => {\n                let _ = Self::commit_ended;\n                self.inner.commit(fact).await\n            }\n"
     },
     {
       "id": "SE06",
@@ -823,8 +823,8 @@
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/src/provider_source.rs",
       "test": "provider_source::tests::prepare_reserves_and_the_step_ended_commit_settles_and_releases",
-      "old": "        let (custody, reader) = opened.into_parts();\n        self.ledger.hold(attempt.clone(), custody);",
-      "new": "        let (custody, reader) = opened.into_parts();\n        drop(custody);"
+      "old": "        self.ledger.hold(attempt.clone(), custody);\n        self.unanswered = Some(attempt.clone());",
+      "new": "        drop(custody);\n        self.unanswered = Some(attempt.clone());"
     },
     {
       "id": "IGP02",
@@ -832,8 +832,8 @@
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/src/settlement.rs",
       "test": "provider_source::tests::a_clean_transcript_settles_receipt_and_custody_at_the_step_ended_commit",
-      "old": "            // Same discipline as the failure half: receipts settle in the\n            // terminal's own transaction, custody releases after its commit.\n            let settled = match &self.receipts {\n                Some(receipts) => receipts\n                    .settle_within(&tx, self.context.writer, self.context.clock.now_ms())\n                    .map_err(|error| OwnerError {\n                        reason: format!(\"attempt receipt settlement refused: {error}\"),\n                    })?,\n                None => Vec::new(),\n            };",
-      "new": "            let settled: Vec<PhysicalAttemptId> = Vec::new();"
+      "old": "        let receipts = self.receipts.clone();\n        let (writer, settled_at) = (self.context.writer, self.context.clock.now_ms());",
+      "new": "        let receipts = if label == \"StepEndedV2\" {\n            None\n        } else {\n            self.receipts.clone()\n        };\n        let (writer, settled_at) = (self.context.writer, self.context.clock.now_ms());"
     },
     {
       "id": "IGP03",
@@ -841,8 +841,8 @@
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/src/settlement.rs",
       "test": "provider_source::tests::visible_output_then_rate_limit_fails_without_a_second_provider_call",
-      "old": "            // Every reserved attempt receipt settles in the SAME transaction\n            // as the terminal it names â€” the store's atomic path. Custody is\n            // released only after the commit below succeeds.\n            let settled = match &self.receipts {\n                Some(receipts) => receipts\n                    .settle_within(&tx, self.context.writer, self.context.clock.now_ms())\n                    .map_err(|error| OwnerError {\n                        reason: format!(\"attempt receipt settlement refused: {error}\"),\n                    })?,\n                None => Vec::new(),\n            };",
-      "new": "            let settled: Vec<PhysicalAttemptId> = Vec::new();"
+      "old": "        let receipts = self.receipts.clone();\n        let (writer, settled_at) = (self.context.writer, self.context.clock.now_ms());",
+      "new": "        let receipts = if label == \"StepFailedV2\" {\n            None\n        } else {\n            self.receipts.clone()\n        };\n        let (writer, settled_at) = (self.context.writer, self.context.clock.now_ms());"
     },
     {
       "id": "IGP04",
@@ -878,8 +878,8 @@
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/src/settlement.rs",
       "test": "settlement::tests::reused_call_token_is_scoped_by_physical_attempt_and_same_pair_is_idempotent",
-      "old": "            DurableFact::ToolTerminal { call, outcome } => self.commit_tool_terminal(call, outcome),",
-      "new": "            DurableFact::ToolTerminal { .. } => {\n                let _ = Self::commit_tool_terminal;\n                self.inner.commit(fact)\n            }"
+      "old": "            DurableFact::ToolTerminal { call, outcome } => {\n                self.commit_tool_terminal(call, outcome).await\n            }",
+      "new": "            DurableFact::ToolTerminal { .. } => {\n                let _ = Self::commit_tool_terminal;\n                self.inner.commit(fact).await\n            }"
     },
     {
       "id": "IGP08",
@@ -887,8 +887,8 @@
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/src/settlement.rs",
       "test": "provider_source::tests::a_clean_transcript_settles_receipt_and_custody_at_the_step_ended_commit",
-      "old": "            let appended = grapt_store::step_ended::record_observed(\n                &tx,\n                &self.context.session,\n                &self.context.event_id,\n                self.context.writer,\n                self.context.created_ms,\n                &fact,\n                &mut [],\n            )\n            .map_err(|error| OwnerError {\n                reason: format!(\"StepEndedV2 append refused: {error}\"),\n            })?;\n            // Same discipline as the failure half: receipts settle in the\n            // terminal's own transaction, custody releases after its commit.\n            let settled = match &self.receipts {\n                Some(receipts) => receipts\n                    .settle_within(&tx, self.context.writer, self.context.clock.now_ms())\n                    .map_err(|error| OwnerError {\n                        reason: format!(\"attempt receipt settlement refused: {error}\"),\n                    })?,\n                None => Vec::new(),\n            };",
-      "new": "            let settled = match &self.receipts {\n                Some(receipts) => receipts\n                    .settle_within(&tx, self.context.writer, self.context.clock.now_ms())\n                    .map_err(|error| OwnerError {\n                        reason: format!(\"attempt receipt settlement refused: {error}\"),\n                    })?,\n                None => Vec::new(),\n            };\n            let appended = grapt_store::step_ended::record_observed(\n                &tx,\n                &self.context.session,\n                &self.context.event_id,\n                self.context.writer,\n                self.context.created_ms,\n                &fact,\n                &mut [],\n            )\n            .map_err(|error| OwnerError {\n                reason: format!(\"StepEndedV2 append refused: {error}\"),\n            })?;"
+      "old": "    let appended = record(tx).map_err(TerminalRefusal::Append)?;\n    let settled = match receipts {\n        Some(receipts) => receipts\n            .settle_within(tx, writer, settled_at)\n            .map_err(TerminalRefusal::Receipts)?,\n        None => Vec::new(),\n    };",
+      "new": "    let settled = match receipts {\n        Some(receipts) => receipts\n            .settle_within(tx, writer, settled_at)\n            .map_err(TerminalRefusal::Receipts)?,\n        None => Vec::new(),\n    };\n    let appended = record(tx).map_err(TerminalRefusal::Append)?;"
     },
     {
       "id": "IGP09",
@@ -912,10 +912,10 @@
       "id": "IGP11",
       "law": "Reserve and send permit are ONE transaction: a permit refusal after the reserve rolls the reservation back, so no durable receipt survives an admission-refused Step; a mutant that splits the commit leaves the reserved receipt behind and the permit-refusal witness refuses it",
       "package": "grapt-runtime",
-      "file": "crates/grapt-runtime/src/provider_source.rs",
+      "file": "crates/grapt-runtime/src/provider_source/reservation.rs",
       "test": "provider_source::tests::a_permit_refusal_after_reserve_leaves_no_receipt_and_no_provider_call",
-      "old": "        EventStore::permit_attempt_send_within(&tx, attempt, writer, self.ceiling, permit)",
-      "new": "        tx.commit().map_err(|error| format!(\"split reserve commit: {error}\"))?.discard();\n        let tx = store.governed_transaction().map_err(|error| format!(\"split permit transaction: {error}\"))?;\n        EventStore::permit_attempt_send_within(&tx, attempt, writer, self.ceiling, permit)"
+      "old": "    match gateway.write_full(move |tx| reservation.write(tx)).await {\n        Ok(committed) => {\n            // No feed owner at this base: the committed carrier's named lossy\n            // disposition.\n            committed.notices.discard();\n            Ok(())\n        }",
+      "new": "    let split = gateway\n        .write_full(move |tx| match reservation.write(tx) {\n            Err(ReservationWriteError::Permit(error)) => Ok(Err(error)),\n            Err(other) => Err(other),\n            Ok(()) => Ok(Ok(())),\n        })\n        .await;\n    match split {\n        Ok(committed) => {\n            committed.notices.discard();\n            committed\n                .value\n                .map_err(|error| ReserveFailure::Refused(ReservationWriteError::Permit(error)))\n        }"
     },
     {
       "id": "IGP12",
@@ -923,7 +923,7 @@
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/src/provider_source.rs",
       "test": "provider_source::tests::a_stream_that_does_not_open_first_is_refused_and_a_reopening_is_not_swallowed",
-      "old": "            self.opening_decided = true;\n            match fragment {\n                // `continue`, never a direct await of the next fragment: every\n                // fragment after the decision must leave through the ONE\n                // forward above, or a mutant of that forward is unreachable\n                // for the first content fragment and its row survives green.\n                Some(AttemptFragment::AttemptOpened) => continue,\n                Some(_) => {\n                    return Some(AttemptFragment::ProviderFailure {\n                        class: ProviderFailureClass::InvalidProviderOutput,\n                        classification: None,\n                        message:\n                            \"provider stream did not open: first fragment was not AttemptOpened\"\n                                .to_owned(),\n                        state: AdapterState::none(),\n                    })\n                }\n                None => return None,\n            }",
+      "old": "            self.opening_decided = true;\n            match fragment {\n                // `continue`, never a direct await of the next fragment: every\n                // fragment after the decision must leave through the ONE\n                // forward above, or a mutant of that forward is unreachable\n                // for the first content fragment and its row survives green.\n                Some(AttemptFragment::AttemptOpened) => continue,\n                Some(_) => {\n                    return Some(AttemptFragment::ProviderFailure {\n                        class: ProviderFailureClass::InvalidProviderOutput,\n                        classification: None,\n                        diagnostic: None,\n                        message:\n                            \"provider stream did not open: first fragment was not AttemptOpened\"\n                                .to_owned(),\n                        state: AdapterState::none(),\n                    })\n                }\n                None => return None,\n            }",
       "new": "            self.opening_decided = true;\n            match fragment {\n                Some(AttemptFragment::AttemptOpened) => continue,\n                other => return other,\n            }"
     },
     {
@@ -941,7 +941,7 @@
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/src/recovery.rs",
       "test": "recovery::tests::sent_attempt_restart_settles_without_replay_and_resurrection_cannot_duplicate",
-      "old": "            let mut projectors = [];\n            let settlement = settle_process_loss_recovery(\n                store,\n                &attempt,\n                ceiling,\n                SettledMarker::new(clock.now()),\n                &mut projectors,\n            )\n            .map_err(|error| ProcessLossRecoveryError::Attempt(error.to_string()))?;",
+      "old": "            let mut projectors = [];\n            let settlement = settle_process_loss_recovery(\n                store,\n                &attempt,\n                ceiling,\n                SettledMarker::new(clock.now()),\n                &mut projectors,\n            )\n            .map_err(|error| match error {\n                crate::physical_attempt_owner::PhysicalAttemptOwnerError::Store(write)\n                    if write.is_storage_failure() =>\n                {\n                    ProcessLossRecoveryError::Store(write)\n                }\n                other => ProcessLossRecoveryError::Attempt(Box::new(other)),\n            })?;",
       "new": "            let settlement = AttemptSettlement::AlreadySettled;"
     },
     {
@@ -969,8 +969,8 @@
       "test_target": "integration",
       "file": "crates/grapt-runtime/tests/d1_recovery_corpus.rs",
       "test": "d1_recovery_corpus::language_neutral_d1_scenarios_execute_and_match_durable_and_public_outcomes",
-      "old": "    let report = recover_process_loss_attempts(state.inbox.store_mut(), &clock, ceiling(row)?)\n        .map_err(|error| error.to_string())?;\n    state.recovery_reports.push(report);",
-      "new": "    state.provider_call_count = state.provider_call_count.saturating_add(1);\n    let report = recover_process_loss_attempts(state.inbox.store_mut(), &clock, ceiling(row)?)\n        .map_err(|error| error.to_string())?;\n    state.recovery_reports.push(report);"
+      "old": "    let report = recover_process_loss_attempts(\n        state.inbox.store_mut(),",
+      "new": "    state.provider_call_count = state.provider_call_count.saturating_add(1);\n    let report = recover_process_loss_attempts(\n        state.inbox.store_mut(),"
     },
     {
       "id": "DR05",

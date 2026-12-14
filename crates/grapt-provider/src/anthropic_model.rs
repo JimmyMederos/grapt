@@ -7,7 +7,7 @@ use grapt_types::ModelRef;
 
 /// Whether the native Claude API accepts chronological System text for this model.
 /// Unknown aliases keep the legacy prefix path. Sonnet 5 is explicitly unsupported.
-/// https://platform.claude.com/docs/en/build-with-claude/mid-conversation-system-messages
+/// <https://platform.claude.com/docs/en/build-with-claude/mid-conversation-system-messages>
 pub fn supports_anthropic_system_updates(model: &ModelRef) -> bool {
     named(model.provider().as_str(), model.model().as_str())
 }

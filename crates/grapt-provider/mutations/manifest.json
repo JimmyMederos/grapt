@@ -41,8 +41,8 @@
       "package": "grapt-provider",
       "file": "crates/grapt-provider/src/routes/body.rs",
       "test": "routes::body::tests::the_codex_body_has_no_output_token_key_under_any_name",
-      "old": "    body.insert(\"store\".to_owned(), serde_json::Value::Bool(false));\n    body.insert(\"stream\".to_owned(), serde_json::Value::Bool(true));\n    let tools = responses_tools(&request.tools);",
-      "new": "    body.insert(\"store\".to_owned(), serde_json::Value::Bool(false));\n    body.insert(\"stream\".to_owned(), serde_json::Value::Bool(true));\n    body.insert(\n        \"max_output_tokens\".to_owned(),\n        serde_json::Value::Number(4096.into()),\n    );\n    let tools = responses_tools(&request.tools);"
+      "old": "    body.insert(\"stream\".to_owned(), serde_json::Value::Bool(true));\n    let mut tools = responses_tools(&request.tools);",
+      "new": "    body.insert(\"stream\".to_owned(), serde_json::Value::Bool(true));\n    body.insert(\n        \"max_output_tokens\".to_owned(),\n        serde_json::Value::Number(4096.into()),\n    );\n    let mut tools = responses_tools(&request.tools);"
     },
     {
       "id": "Z02",
@@ -59,7 +59,7 @@
       "law": "Production client construction is unconditionally https-only and no path can select plaintext",
       "package": "grapt-provider",
       "file": "crates/grapt-provider/src/transport/client.rs",
-      "test": "codex::tests::production_client_refuses_plaintext",
+      "test": "codex::tests::support_and_units::production_client_refuses_plaintext",
       "old": "        .use_preconfigured_tls(tls)\n        .https_only(true)\n        .build()",
       "new": "        .use_preconfigured_tls(tls)\n        .build()"
     },
@@ -77,25 +77,25 @@
       "law": "The SSE reader refuses an oversized frame before it grows its buffer, not after",
       "package": "grapt-provider",
       "file": "crates/grapt-provider/src/transport/sse.rs",
-      "test": "codex::tests::the_sse_decoder_is_bounded_before_it_grows",
-      "old": "        if projected > AdapterState::MAX_BYTES {",
-      "new": "        if projected > AdapterState::MAX_BYTES * 1024 {"
+      "test": "codex::tests::support_and_units::the_sse_decoder_is_bounded_before_it_grows",
+      "old": "            let room = MAX_FRAME_BYTES - self.buffer.len() - self.carry.len();",
+      "new": "            let room = MAX_FRAME_BYTES * 1024 - self.buffer.len() - self.carry.len();"
     },
     {
       "id": "Z06",
       "law": "An authentication rejection is terminal for the attempt and is never reclassified into something the runtime would retry",
       "package": "grapt-provider",
-      "file": "crates/grapt-provider/src/transport/classify.rs",
-      "test": "codex::tests::a_401_is_terminal_and_issues_no_second_request",
-      "old": "        401 | 403 => ProviderFailureClass::Authentication,",
-      "new": "        401 | 403 => ProviderFailureClass::RateLimit { retry_after: None },"
+      "file": "crates/grapt-provider/src/classify.rs",
+      "test": "codex::tests::transport_stream::a_401_is_terminal_and_issues_no_second_request",
+      "old": "        401 | 403 | 498 => ProviderFailureClass::Authentication,",
+      "new": "        401 | 403 | 498 => ProviderFailureClass::RateLimit { retry_after: None },"
     },
     {
       "id": "Z07",
       "law": "A UTF-8 code point split across transport chunks is carried, not reported as malformed provider output",
       "package": "grapt-provider",
       "file": "crates/grapt-provider/src/transport/sse.rs",
-      "test": "codex::tests::a_code_point_split_across_chunks_is_decoded_not_refused",
+      "test": "codex::tests::utf8_and_framing::a_code_point_split_across_chunks_is_decoded_not_refused",
       "old": "                if error.error_len().is_some() {",
       "new": "                if true || error.error_len().is_some() {"
     },
@@ -104,7 +104,7 @@
       "law": "An incomplete code point still outstanding when the stream ends is a typed refusal, not a silently dropped byte",
       "package": "grapt-provider",
       "file": "crates/grapt-provider/src/transport/sse.rs",
-      "test": "codex::tests::an_incomplete_code_point_at_eof_is_refused",
+      "test": "codex::tests::utf8_and_framing::an_incomplete_code_point_at_eof_is_refused",
       "old": "        if !self.carry.is_empty() {\n            return Err(self.fail(SseDecodeError::NotUtf8));\n        }",
       "new": "        if false && !self.carry.is_empty() {\n            return Err(self.fail(SseDecodeError::NotUtf8));\n        }"
     },
@@ -113,7 +113,7 @@
       "law": "A standards-valid CRLF event delimiter frames an SSE event",
       "package": "grapt-provider",
       "file": "crates/grapt-provider/src/transport/sse.rs",
-      "test": "codex::tests::crlf_event_delimiters_are_recognized",
+      "test": "codex::tests::utf8_and_framing::crlf_event_delimiters_are_recognized",
       "old": "            Some(b'\\r') => match bytes.get(index + 1) {\n                Some(b'\\n') => Some(2),\n                Some(_) => Some(1),\n                // Undecided while more bytes may arrive; decided at EOF:\n                // nothing more can turn this CR into a CRLF, so a frame that\n                // ends with two carriage returns is complete and frames once.\n                None => at_eof.then_some(1),\n            },",
       "new": "            Some(b'\\r') => None,"
     },
@@ -122,7 +122,7 @@
       "law": "A text block and a reasoning block open at the same time keep distinct ordinals for their whole lives",
       "package": "grapt-provider",
       "file": "crates/grapt-provider/src/decode_sink/blocks.rs",
-      "test": "codex::tests::interleaved_text_and_reasoning_keep_distinct_ordinals",
+      "test": "codex::tests::ordinals_capacity_and_eof::interleaved_text_and_reasoning_keep_distinct_ordinals",
       "old": "    pub(crate) fn open_reasoning(&mut self) -> (BlockOrdinal, bool) {\n        match self.reasoning {\n            Some(ordinal) => (ordinal, false),\n            None => {\n                let ordinal = self.allocate();\n                self.reasoning = Some(ordinal);\n                (ordinal, true)",
       "new": "    pub(crate) fn open_reasoning(&mut self) -> (BlockOrdinal, bool) {\n        match self.reasoning {\n            Some(ordinal) => (ordinal, false),\n            None => {\n                let ordinal = self.text.unwrap_or_else(|| self.allocate());\n                self.reasoning = Some(ordinal);\n                (ordinal, true)"
     },
@@ -131,17 +131,17 @@
       "law": "The adapter refuses to open more concurrent attempts than its injected capacity",
       "package": "grapt-provider",
       "file": "crates/grapt-provider/src/transport/slot.rs",
-      "test": "codex::tests::the_active_registry_bounds_and_then_frees",
-      "old": "        if active.len() >= self.capacity {",
-      "new": "        if false && active.len() >= self.capacity {"
+      "test": "codex::tests::ordinals_capacity_and_eof::the_active_registry_bounds_and_then_frees",
+      "old": "        if !reserved && (registry.occupied() >= self.capacity || !registry.waiting.is_empty()) {",
+      "new": "        if false && !reserved && (registry.occupied() >= self.capacity || !registry.waiting.is_empty()) {"
     },
     {
       "id": "Z12",
       "law": "Drop remains the cancellation backstop: a stream abandoned before any terminal still releases its slot",
       "package": "grapt-provider",
       "file": "crates/grapt-provider/src/transport/slot.rs",
-      "test": "codex::tests::dropping_an_unterminated_stream_still_releases_capacity",
-      "old": "        self.registry.release(&self.attempt);",
+      "test": "codex::tests::ordinals_capacity_and_eof::dropping_an_unterminated_stream_still_releases_capacity",
+      "old": "        self.registry.release(Some(&self.attempt));",
       "new": "        let _ = &self.attempt;"
     },
     {
@@ -159,7 +159,7 @@
       "law": "A frame whose only delimiter is a pair of carriage returns at end of stream frames exactly once instead of being reported as a truncated stream",
       "package": "grapt-provider",
       "file": "crates/grapt-provider/src/transport/sse.rs",
-      "test": "codex::tests::a_lone_cr_delimited_frame_at_eof_frames_exactly_once",
+      "test": "codex::tests::ordinals_capacity_and_eof::a_lone_cr_delimited_frame_at_eof_frames_exactly_once",
       "old": "                None => at_eof.then_some(1),",
       "new": "                None => None,"
     },
@@ -168,18 +168,18 @@
       "law": "A successful terminal releases the attempt's capacity slot at the terminal, not when the caller drops the stream",
       "package": "grapt-provider",
       "file": "crates/grapt-provider/src/transport/stream.rs",
-      "test": "codex::tests::a_successful_terminal_releases_capacity_before_the_object_is_dropped",
-      "old": "            // A terminal frees capacity here, not when the caller\n            // eventually drops the object.\n            self.slot = None;\n            self.capture_finish(CaptureOutcome::Terminal);",
-      "new": "            // A terminal frees capacity here, not when the caller\n            // eventually drops the object.\n            self.capture_finish(CaptureOutcome::Terminal);"
+      "test": "codex::tests::ordinals_capacity_and_eof::a_successful_terminal_releases_capacity_before_the_object_is_dropped",
+      "old": "            // A terminal frees capacity here, not when the caller\n            // eventually drops the object.\n            self.slot = None;\n            self.timing = None;",
+      "new": "            // A terminal frees capacity here, not when the caller\n            // eventually drops the object.\n            self.timing = None;"
     },
     {
       "id": "Z16",
       "law": "An error terminal releases the attempt's capacity slot through its own path",
       "package": "grapt-provider",
       "file": "crates/grapt-provider/src/transport/stream.rs",
-      "test": "codex::tests::an_error_terminal_releases_capacity_before_the_object_is_dropped",
-      "old": "        if terminated {\n            self.finished = true;\n            self.response = None;\n            // A terminal frees capacity here, not when the caller\n            // eventually drops the object.\n            self.slot = None;\n            self.capture_finish(CaptureOutcome::Terminal);\n        }",
-      "new": "        if terminated {\n            self.finished = true;\n            self.response = None;\n            // A terminal frees capacity here, not when the caller\n            // eventually drops the object.\n            self.capture_finish(CaptureOutcome::Terminal);\n        }"
+      "test": "codex::tests::ordinals_capacity_and_eof::an_error_terminal_releases_capacity_before_the_object_is_dropped",
+      "old": "        if terminated {\n            self.finished = true;\n            self.response = None;\n            // A terminal frees capacity here, not when the caller\n            // eventually drops the object.\n            self.slot = None;\n            self.timing = None;",
+      "new": "        if terminated {\n            self.finished = true;\n            self.response = None;\n            // A terminal frees capacity here, not when the caller\n            // eventually drops the object.\n            self.timing = None;"
     },
     {
       "id": "Z17",
@@ -198,8 +198,8 @@
       "package": "grapt-provider",
       "file": "crates/grapt-provider/src/routes/compat.rs",
       "test": "routes::tests::compat_settles_every_open_tool_call_when_the_response_completes",
-      "old": "            self.settle_tool_calls(sink);",
-      "new": "            // MUTATED: response completion no longer settles tool calls."
+      "old": "                FinishReason::Stop | FinishReason::ToolCalls => self.settle_tool_calls(sink),",
+      "new": "                FinishReason::Stop | FinishReason::ToolCalls => if false { self.settle_tool_calls(sink) },"
     },
     {
       "id": "Z19",
@@ -208,8 +208,8 @@
       "package": "grapt-provider",
       "file": "crates/grapt-provider/src/routes/compat.rs",
       "test": "routes::tests::compat_settles_every_open_tool_call_when_the_response_completes",
-      "old": "        for index in std::mem::take(&mut self.open_tools) {",
-      "new": "        for index in std::mem::take(&mut self.open_tools).into_iter().rev().take(1) {"
+      "old": "        for index in std::mem::take(&mut self.open_tools).into_keys() {",
+      "new": "        for index in std::mem::take(&mut self.open_tools).into_keys().rev().take(1) {"
     },
     {
       "id": "Z20",
@@ -247,7 +247,7 @@
       "law": "The wire ProviderStream owns the tap whose Drop settles cancellation",
       "package": "grapt-provider",
       "file": "crates/grapt-provider/src/transport/stream.rs",
-      "test": "transport::fixtures::tests::cancelling_a_stream_settles_its_capture_incomplete",
+      "test": "transport::fixtures::tests::capture::cancelling_a_stream_settles_its_capture_incomplete",
       "old": "            slot: Some(slot),\n            capture,",
       "new": "            slot: Some(slot),\n            capture: None,"
     },
@@ -299,7 +299,7 @@
       "law": "Anthropic's auto, none, any and named tool choices remain distinct",
       "package": "grapt-provider",
       "file": "crates/grapt-provider/src/routes/body.rs",
-      "test": "routes::body::tests::anthropic_maps_each_tool_choice_to_its_own_wire_value",
+      "test": "routes::body::tests::anthropic_tools::anthropic_maps_each_tool_choice_to_its_own_wire_value",
       "old": "fn anthropic_tool_choice(choice: &ToolChoice) -> serde_json::Value {\n    match choice {\n        ToolChoice::Auto => serde_json::json!({ \"type\": \"auto\" }),\n        ToolChoice::None => serde_json::json!({ \"type\": \"none\" }),\n        ToolChoice::Required => serde_json::json!({ \"type\": \"any\" }),\n        ToolChoice::Named { tool } => serde_json::json!({ \"type\": \"tool\", \"name\": tool }),\n    }\n}",
       "new": "fn anthropic_tool_choice(choice: &ToolChoice) -> serde_json::Value {\n    let _ = choice;\n    serde_json::json!({ \"type\": \"none\" })\n}"
     },
@@ -309,7 +309,7 @@
       "law": "Anthropic omits tool_choice when no tools are offered",
       "package": "grapt-provider",
       "file": "crates/grapt-provider/src/routes/body.rs",
-      "test": "routes::body::tests::anthropic_omits_tool_choice_entirely_when_no_tools_are_offered",
+      "test": "routes::body::tests::anthropic_tools::anthropic_omits_tool_choice_entirely_when_no_tools_are_offered",
       "old": "    if tools_present {\n        if let Some(choice) = request.tool_choice.as_ref() {\n            body.insert(\"tool_choice\".to_owned(), anthropic_tool_choice(choice));\n        }\n    }",
       "new": "    if let Some(choice) = request.tool_choice.as_ref() {\n        body.insert(\"tool_choice\".to_owned(), anthropic_tool_choice(choice));\n    }"
     },
@@ -327,7 +327,7 @@
       "law": "A settled ProviderStream relinquishes the capture sender immediately so saturation cannot hide end-of-attempt",
       "package": "grapt-provider",
       "file": "crates/grapt-provider/src/transport/stream.rs",
-      "test": "transport::fixtures::tests::a_saturated_capture_reports_end_while_the_settled_stream_stays_alive",
+      "test": "transport::fixtures::tests::capture::a_saturated_capture_reports_end_while_the_settled_stream_stays_alive",
       "old": "        if let Some(mut capture) = self.capture.take() {",
       "new": "        if let Some(capture) = self.capture.as_mut() {"
     },
@@ -447,8 +447,8 @@
       "package": "grapt-provider",
       "file": "crates/grapt-provider/src/authority.rs",
       "expect_error": "error: public documentation for `ProviderAttemptCarrier` links to private item `Self::into_parts`",
-      "old": "/// receipt**: there is no public accessor for either, and `Self::into_parts` is",
-      "new": "/// receipt**: there is no public accessor for either, and [`Self::into_parts`] is"
+      "old": "/// either, and `Self::into_parts` is crate-private, so only the adapter that",
+      "new": "/// either, and [`Self::into_parts`] is crate-private, so only the adapter that"
     },
     {
       "id": "PR13",
