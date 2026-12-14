@@ -7,6 +7,7 @@ use grapt_types::Secret;
 use serde_json::json;
 use tokio::io::AsyncReadExt;
 
+use crate::command::provision::ConfigSelectorError;
 pub use crate::command::provision::ProvisionCommand;
 use crate::{ApiClient, CommandFailure};
 
@@ -17,10 +18,8 @@ const INPUT_WAIT: Duration = Duration::from_secs(30);
 enum SeatInputError {
     #[error("seat selection is invalid")]
     Selection(#[source] serde_json::Error),
-    #[error("Session config selector is not Unicode")]
-    ConfigNotUnicode,
-    #[error("Session config selector must be a bounded absolute path")]
-    ConfigPath,
+    #[error(transparent)]
+    Config(#[from] ConfigSelectorError),
     #[error("capability stdin timed out")]
     TimedOut(#[source] tokio::time::error::Elapsed),
     #[error("capability stdin is unreadable")]
@@ -40,9 +39,9 @@ impl SeatInputError {
 impl ProvisionCommand {
     fn create(&self) -> Result<SessionCreateRequestDto, SeatInputError> {
         serde_json::from_value(
-            json!({"id":self.session.as_str(),"agent":self.agent.as_str(),
-            "model":{"providerID":self.provider.as_str(),"id":self.model.as_str()},
-            "location":{"directory":self.location}}),
+            json!({"id":self.session().as_str(),"agent":self.agent().as_str(),
+            "model":{"providerID":self.provider().as_str(),"id":self.model().as_str()},
+            "location":{"directory":self.location()}}),
         )
         .map_err(SeatInputError::Selection)
     }
@@ -62,7 +61,7 @@ impl ProvisionCommand {
         }
         let (identity, packet) = self.entries().map_err(|_| "launch entries are invalid")?;
         let mut binding = json!({"capability":capability.expose()});
-        if let Some(path) = &self.config_path {
+        if let Some(path) = self.config_path() {
             binding["configPath"] = json!(path);
         }
         let capability: SessionCapabilityPutDto =
@@ -75,20 +74,20 @@ impl ProvisionCommand {
             )
             .await
             .map_err(|error| CommandFailure::from(error).context("session create failed"))?;
-        if created.data().get().id().get().as_inner() != &self.session {
+        if created.data().get().id().get().as_inner() != self.session() {
             return Err("created session differs from the requested launch identity".into());
         }
         client
-            .put_seat_entry(&self.session, "stateengine-packet", &packet)
+            .put_seat_entry(self.session(), "stateengine-packet", &packet)
             .await
             .map_err(|error| CommandFailure::from(error).context("packet entry failed"))?;
         client
-            .put_seat_entry(&self.session, "stateengine-identity", &identity)
+            .put_seat_entry(self.session(), "stateengine-identity", &identity)
             .await
             .map_err(|error| CommandFailure::from(error).context("identity entry failed"))?;
         // A hostile peer may reflect the submitted secret in its error body.
         client
-            .put_seat_capability(&self.session, &capability)
+            .put_seat_capability(self.session(), &capability)
             .await
             .map_err(|error| {
                 CommandFailure::new(
@@ -105,8 +104,12 @@ impl ProvisionCommand {
     /// Bind the Session config selector this launch names, before any
     /// service is contacted.
     pub(crate) fn select_config(&mut self) -> Result<(), CommandFailure> {
-        self.config_path = config_selector().map_err(SeatInputError::into_command_failure)?;
-        Ok(())
+        self.bind_config(
+            std::env::var_os("GRAPT_CONFIG")
+                .or_else(|| std::env::var_os(crate::branding_compat::PRE_RENAME_CONFIG_ENV)),
+            std::env::var_os(crate::branding_compat::LEGACY_CONFIG_ENV),
+        )
+        .map_err(|error| SeatInputError::from(error).into_command_failure())
     }
 
     /// Provision through `client` with the capability read from stdin.
@@ -119,38 +122,6 @@ impl ProvisionCommand {
             .map_err(SeatInputError::into_command_failure)?;
         self.provision(client, capability).await
     }
-}
-
-fn config_selector() -> Result<Option<String>, SeatInputError> {
-    selected_path(
-        std::env::var_os("GRAPT_CONFIG")
-            .or_else(|| std::env::var_os(crate::branding_compat::PRE_RENAME_CONFIG_ENV)),
-        std::env::var_os(crate::branding_compat::LEGACY_CONFIG_ENV),
-    )
-}
-
-fn selected_path(
-    modern: Option<std::ffi::OsString>,
-    legacy: Option<std::ffi::OsString>,
-) -> Result<Option<String>, SeatInputError> {
-    let selected = modern.or(legacy);
-    selected
-        .map(|raw| {
-            let value = raw
-                .into_string()
-                .map_err(|_| SeatInputError::ConfigNotUnicode)?;
-            if value.is_empty()
-                || value.len() > 4096
-                || value.chars().any(char::is_control)
-                || ![grapt_types::Platform::Posix, grapt_types::Platform::Windows]
-                    .into_iter()
-                    .any(|platform| grapt_types::LocationRef::on(platform, &value, None).is_ok())
-            {
-                return Err(SeatInputError::ConfigPath);
-            }
-            Ok(value)
-        })
-        .transpose()
 }
 
 async fn read_capability(

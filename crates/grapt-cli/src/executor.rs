@@ -206,17 +206,17 @@ async fn import(command: crate::command::import::ImportCommand, limits: CliLimit
 async fn provision_seat(mut command: crate::seat::ProvisionCommand) -> u8 {
     let result = async {
         command.select_config()?;
-        let client = connect(ConnectionChoice::Discover { service_root: command.service_root.clone() }, CliLimits::production())
-            .await.map_err(|(class, message)| CommandFailure::new(class, format!("service {} is unavailable: {message}; start the configured service before launching this seat", command.service_root.display())))?;
+        let client = connect(ConnectionChoice::Discover { service_root: command.service_root().to_path_buf() }, CliLimits::production())
+            .await.map_err(|(class, message)| CommandFailure::new(class, format!("service {} is unavailable: {message}; start the configured service before launching this seat", command.service_root().display())))?;
         command.provision_from_stdin(&client).await
     }.await;
     match result {
         Ok(()) => {
-            println!("provisioned {}", command.session);
+            println!("provisioned {}", command.session());
             0
         }
         Err(error) => {
-            eprintln!("grapt: seat {}: {error}", command.session);
+            eprintln!("grapt: seat {}: {error}", command.session());
             error.exit_class().code()
         }
     }

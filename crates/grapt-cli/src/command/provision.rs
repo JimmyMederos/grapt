@@ -1,7 +1,8 @@
 //! `session provision`: the launch a seat is provisioned from, validated
 //! when parsed so a malformed launch never reaches the service.
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 
 use grapt_api::wire::InstructionEntryPutDto;
 use grapt_types::{AgentId, ModelId, ProviderId, SessionId};
@@ -11,17 +12,26 @@ use crate::CommandError;
 
 pub(crate) const MAX_ENTRY: usize = 16_384;
 
+/// Why a Session config selector cannot bind to a launch.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ConfigSelectorError {
+    #[error("Session config selector is not Unicode")]
+    NotUnicode,
+    #[error("Session config selector must be a bounded absolute path")]
+    Path,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProvisionCommand {
-    pub(crate) service_root: PathBuf,
-    pub(crate) session: SessionId,
-    pub(crate) agent: AgentId,
-    pub(crate) provider: ProviderId,
-    pub(crate) model: ModelId,
-    pub(crate) location: String,
-    pub(crate) identity: String,
-    pub(crate) packet: String,
-    pub(crate) config_path: Option<String>,
+    service_root: PathBuf,
+    session: SessionId,
+    agent: AgentId,
+    provider: ProviderId,
+    model: ModelId,
+    location: String,
+    identity: String,
+    packet: String,
+    config_path: Option<String>,
 }
 
 impl ProvisionCommand {
@@ -90,6 +100,45 @@ impl ProvisionCommand {
         Ok(command)
     }
 
+    pub(crate) fn service_root(&self) -> &Path {
+        &self.service_root
+    }
+
+    pub(crate) fn session(&self) -> &SessionId {
+        &self.session
+    }
+
+    pub(crate) fn agent(&self) -> &AgentId {
+        &self.agent
+    }
+
+    pub(crate) fn provider(&self) -> &ProviderId {
+        &self.provider
+    }
+
+    pub(crate) fn model(&self) -> &ModelId {
+        &self.model
+    }
+
+    pub(crate) fn location(&self) -> &str {
+        &self.location
+    }
+
+    pub(crate) fn config_path(&self) -> Option<&str> {
+        self.config_path.as_deref()
+    }
+
+    /// Bind the Session config selector: the modern variable, else the
+    /// legacy one. Only a bounded absolute path ever binds.
+    pub(crate) fn bind_config(
+        &mut self,
+        modern: Option<OsString>,
+        legacy: Option<OsString>,
+    ) -> Result<(), ConfigSelectorError> {
+        self.config_path = selected_path(modern, legacy)?;
+        Ok(())
+    }
+
     pub(crate) fn entries(&self) -> Result<(InstructionEntryPutDto, InstructionEntryPutDto), ()> {
         // Decode with the instruction DTO before inspection: parsing through
         // Value first would erase duplicate fields and defeat its closed bounds.
@@ -117,4 +166,28 @@ impl ProvisionCommand {
         }
         Ok((identity_entry, packet_entry))
     }
+}
+
+pub(crate) fn selected_path(
+    modern: Option<OsString>,
+    legacy: Option<OsString>,
+) -> Result<Option<String>, ConfigSelectorError> {
+    let selected = modern.or(legacy);
+    selected
+        .map(|raw| {
+            let value = raw
+                .into_string()
+                .map_err(|_| ConfigSelectorError::NotUnicode)?;
+            if value.is_empty()
+                || value.len() > 4096
+                || value.chars().any(char::is_control)
+                || ![grapt_types::Platform::Posix, grapt_types::Platform::Windows]
+                    .into_iter()
+                    .any(|platform| grapt_types::LocationRef::on(platform, &value, None).is_ok())
+            {
+                return Err(ConfigSelectorError::Path);
+            }
+            Ok(value)
+        })
+        .transpose()
 }
