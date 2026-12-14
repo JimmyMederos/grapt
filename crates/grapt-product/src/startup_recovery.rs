@@ -28,7 +28,7 @@ use grapt_types::SessionId;
 
 use crate::mcp::elicitation;
 
-pub(crate) mod auto_resume;
+use crate::auto_resume;
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum StartupRecoveryError {
@@ -58,8 +58,8 @@ pub(super) fn recover(
     receipt_bytes: NonZeroU32,
 ) -> Result<(), StartupRecoveryError> {
     auto_resume::ensure_schema_if_missing(store)?;
-    let runtime_ids = crate::execution::RuntimeEventIds(Arc::clone(ids));
-    let runtime_clock = crate::execution::RuntimeClock(Arc::clone(clock));
+    let runtime_ids = crate::production_backing::RuntimeEventIds(Arc::clone(ids));
+    let runtime_clock = crate::production_backing::RuntimeClock(Arc::clone(clock));
     let mut attempt_first = |store: &mut grapt_store::EventStore, session: &SessionId| {
         settle_lost_tool_runs(service_root, store, session, &runtime_ids, &runtime_clock)
     };
@@ -131,7 +131,7 @@ fn settle_lost_tool_runs(
     if orphans.is_empty() {
         return Ok(());
     }
-    let artifacts = match crate::execution::artifacts::open_artifacts(service_root) {
+    let artifacts = match crate::production_backing::open_artifacts(service_root) {
         Ok(store) => Some(store),
         Err(error) => {
             grapt_extensions::server_log::warn(format_args!(

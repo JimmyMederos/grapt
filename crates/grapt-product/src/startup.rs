@@ -17,35 +17,9 @@ use grapt_types::service::{
 };
 
 use crate::product_refusal::ProductRefusal;
+use crate::ready::DeadPredecessor;
 
 const MAX_REGISTRATION_BYTES: u64 = 8_512;
-
-pub(crate) enum Admission {
-    Ordinary(Option<ElectedControllerAuthority>),
-    Handover(Box<crate::handover::Validated>),
-}
-
-impl Admission {
-    pub(crate) fn expected_build(&self) -> Option<&str> {
-        match self {
-            Self::Handover(proof) => Some(proof.expected_build()),
-            Self::Ordinary(_) => None,
-        }
-    }
-    pub(crate) fn prepare_platform(
-        self,
-        root: &Path,
-    ) -> Result<(grapt_platform::PlatformOwner, Self), ProductRefusal> {
-        let expected = self.expected_build();
-        let platform = grapt_platform::PlatformOwner::prepare_for_build(root, expected)
-            .map_err(crate::installation::platform_refusal)?;
-        let admission = match self {
-            Self::Handover(proof) => Self::Handover(Box::new(proof.measure_store(&platform)?)),
-            ordinary => ordinary,
-        };
-        Ok((platform, admission))
-    }
-}
 
 pub(crate) fn acquire(root: &Path) -> Result<ElectedControllerAuthority, ProductRefusal> {
     let policy =
@@ -194,7 +168,7 @@ impl StartupSnapshot {
             // held lock is itself the observed absence on every OS: a live
             // predecessor would hold the same election lock.
             let dead = DeadPredecessor::observed_dead(incumbent);
-            crate::handover::crash_boundary(crate::handover::CrashBoundary::Recovery);
+            crate::fixture_seam::crash_boundary(crate::fixture_seam::CrashBoundary::Recovery);
             // Remove only this dead predecessor's discovery receipt, before
             // the CAS. A crash on either side of the CAS therefore leaves an
             // absent receipt, never an older receipt blocking its successor.
@@ -217,11 +191,6 @@ impl StartupSnapshot {
         Ok(authority)
     }
 }
-
-/// No public constructor: the ready-file recovery path requires a
-/// predecessor observed dead through the service's own election, in
-/// addition to the controller's registration custody.
-pub(crate) struct DeadPredecessor(OwnerReceipt);
 
 /// Wait for a registered owner to actually go away, up to a bounded number of
 /// observations.
@@ -280,20 +249,7 @@ impl DeadPredecessor {
                 owner.pid().value()
             )));
         }
-        Ok(Self(owner))
-    }
-
-    /// The caller already holds this service's elected controller authority.
-    /// A live predecessor would hold the same election lock, so the held
-    /// authority is itself the observed absence; no second observation can
-    /// add a fact here, and /proc may say the opposite, because a pid is a
-    /// number the kernel recycles rather than an identity.
-    pub(crate) fn observed_dead(owner: OwnerReceipt) -> Self {
-        Self(owner)
-    }
-
-    pub(crate) fn owner(&self) -> &OwnerReceipt {
-        &self.0
+        Ok(Self::observed_dead(owner))
     }
 }
 

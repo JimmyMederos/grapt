@@ -12,10 +12,10 @@ use grapt_permission::{PermissionHttpState, ToolPermissionAuthority};
 use grapt_platform::{CredentialAuthority, CredentialResolutionRequest, ProviderTargetAuthority};
 use grapt_provider::{AttemptFragment, AttemptOpener, CodexDeadlines, CodexLimits, TokenUsage};
 use grapt_runtime::{
-    AttemptPlan, Clock, CommittedFactSink, DurableAttemptOwner, DurableFact, EventIds,
-    HistoryCursor, HistoryGeneration, LocationError, LocationRuntime, LocationServiceMap,
-    Promotion, ProviderAttemptSource, RuntimeApplication, SessionCoordinator, StepChain,
-    StepPolicy, WakeOutcome,
+    AttemptPlan, Clock, CommittedFactSink, DurableAttemptOwner, DurableFact, HistoryCursor,
+    HistoryGeneration, LocationError, LocationRuntime, LocationServiceMap, Promotion,
+    ProviderAttemptSource, RuntimeApplication, SessionCoordinator, StepChain, StepPolicy,
+    WakeOutcome,
 };
 use grapt_session::inbox::{Inbox, InboxGateway};
 use grapt_store::artifact::FilesystemArtifactStore;
@@ -40,9 +40,6 @@ use crate::providers::limits::ProductionProviderLimits;
 use crate::tools::{PermissionToolRunner, ToolRunnerContext, ToolRunnerServices};
 use durable_history::DurableHistory;
 
-pub(crate) mod artifacts;
-use artifacts::open_artifacts;
-mod authorities;
 mod block_events;
 mod calibration;
 mod chain;
@@ -80,18 +77,35 @@ use super::wake_custody;
 use super::wake_custody::WakeSlots;
 #[cfg(test)]
 mod workspace_custody_tests;
-pub(crate) use artifacts::open_checkpoint_artifacts;
 use wake_custody::WakeCustody;
 
-pub(crate) use self::authorities::{RuntimeClock, RuntimeEventIds};
-use self::location::{registry_location, SessionTargetError};
+use self::location::SessionTargetError;
 use self::principals::{PromptPrincipal, PromptPrincipals};
 pub(crate) use self::{
-    plugin::PluginEffectError,
-    transient::TransientGenerationError,
-    user_shell::{stopped as user_shell_stopped, UserShell, UserShellError},
+    plugin::PluginEffectError, transient::TransientGenerationError,
+    user_shell::stopped as user_shell_stopped,
 };
 use super::session_status::LiveActiveExecutions;
+use crate::production_backing::{open_artifacts, RuntimeClock, RuntimeEventIds};
+
+#[derive(Debug, thiserror::Error)]
+#[error("connect a provider before starting execution")]
+pub(crate) struct NoProvider;
+
+/// The key a Session's MCP connections are held under.
+///
+/// ONE DERIVATION, used by publication, the execution-budget lookup and
+/// dispatch. They previously derived it separately and disagreed: publication
+/// used the placement directory and dispatch canonicalized it, which on
+/// Windows is a verbatim path that never matches. A helper is not decoration
+/// here -- it is what makes the three sites incapable of drifting apart again.
+///
+/// It is NOT a normalisation. The placement directory is the Session's own
+/// recorded identity and is carried through unmodified; anything else would
+/// change what an approval binds.
+fn registry_location(placement: &grapt_types::LocationRef) -> String {
+    placement.directory().to_owned()
+}
 
 const MAX_PUBLICATION_REFUSALS: usize = 64;
 const MAX_TRANSIENT_GENERATION_BYTES: usize = 4 * 1024 * 1024;

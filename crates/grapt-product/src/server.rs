@@ -233,7 +233,7 @@ fn dispatch_command(command: Command) -> i32 {
             run_id,
             engine_version,
         } => match handover_request(&service_root, run_root, &run_id, engine_version) {
-            Ok(request) => report_launch(handover::serve_after_handover(&service_root, request)),
+            Ok(request) => report_launch(compose::serve_after_handover(&service_root, request)),
             Err(error) => refuse(&error),
         },
         Command::ServeConnections { service_root } => {

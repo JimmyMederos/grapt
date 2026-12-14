@@ -4,10 +4,6 @@ use crate::target_authority::TargetError;
 use super::inbox_access::InboxAccessError;
 
 #[derive(Debug, thiserror::Error)]
-#[error("connect a provider before starting execution")]
-pub(crate) struct NoProvider;
-
-#[derive(Debug, thiserror::Error)]
 pub(crate) enum SessionTargetError {
     #[error("{0}")]
     NoProvider(#[from] NoProvider),
@@ -41,21 +37,6 @@ pub(super) enum PreparationError {
     Agent(String),
     #[error("{0}")]
     Policy(#[source] crate::permission_preset::EffectivePolicyError),
-}
-
-/// The key a Session's MCP connections are held under.
-///
-/// ONE DERIVATION, used by publication, the execution-budget lookup and
-/// dispatch. They previously derived it separately and disagreed: publication
-/// used the placement directory and dispatch canonicalized it, which on
-/// Windows is a verbatim path that never matches. A helper is not decoration
-/// here -- it is what makes the three sites incapable of drifting apart again.
-///
-/// It is NOT a normalisation. The placement directory is the Session's own
-/// recorded identity and is carried through unmodified; anything else would
-/// change what an approval binds.
-pub(super) fn registry_location(placement: &grapt_types::LocationRef) -> String {
-    placement.directory().to_owned()
 }
 
 impl std::fmt::Debug for LiveLocation {

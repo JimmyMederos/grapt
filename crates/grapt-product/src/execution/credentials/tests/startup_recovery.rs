@@ -75,7 +75,7 @@ fn composition_preserves_the_sqlite_cause_of_a_recovery_refusal() -> TestResult 
     )?;
     tx.commit()?.discard();
     let capacity = std::num::NonZeroUsize::new(2).ok_or("provider capacity")?;
-    let error = crate::application_composition::open_production_application(
+    let error = crate::assembly::open_production_application(
         &profile.0,
         store,
         crate::assembly::ProviderWiring {

@@ -1,50 +1,25 @@
 //! A command a person types into their Session runs once, outside any turn,
 //! through the permission authority and governed shell effect provider tool
 //! calls use.
-use grapt_api::SealedPrincipal;
-use grapt_runtime::{BoundedToolInput, ToolCancellation};
+use grapt_runtime::BoundedToolInput;
 use grapt_session::shell::{ShellOutput, ShellResult, ShellStatus, MAX_OUTPUT_BYTES};
-use grapt_types::{
-    AgentId, IdAuthority, MessageId, SessionId, ToolCallId, ToolFailureReason, ToolTerminalOutcome,
-};
+use grapt_types::{IdAuthority, ToolCallId, ToolFailureReason, ToolTerminalOutcome};
 use std::sync::Arc;
 
 use super::plugin::{HookError, PluginEffectError};
 use super::{registry_location, LiveExecutor, ToolRunnerContext};
+use crate::execution_types::{UserShell, UserShellError};
 
-/// Why a typed command did not run, or ran without a readable result.
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum UserShellError {
-    #[error("{0}")]
-    Setup(#[from] PluginEffectError),
-    #[error("{0}")]
-    Hooks(#[from] HookError),
-    #[error("shell call identity is invalid")]
-    CallId,
-    #[error("{0}")]
-    Artifact(#[source] crate::continuation::ArtifactReadError),
-    #[error("{0}")]
-    Output(#[source] crate::tools::sandbox::CommandTextError),
-    /// Permission, plan mode, the sandbox or the effect refused; nothing ran.
-    #[error("{detail}")]
-    Refused {
-        reason: ToolFailureReason,
-        detail: String,
-    },
-    #[error("shell command result is missing")]
-    Missing,
+impl From<PluginEffectError> for UserShellError {
+    fn from(error: PluginEffectError) -> Self {
+        Self::Failed(Box::new(error))
+    }
 }
 
-/// What one typed command is: who runs it, where, and its stop signal.
-pub(crate) struct UserShell {
-    pub session: SessionId,
-    pub message: MessageId,
-    pub agent: AgentId,
-    pub principal: SealedPrincipal,
-    pub command: String,
-    /// Fired to stop the command; its process group is reaped before the
-    /// run returns.
-    pub cancellation: ToolCancellation,
+impl From<HookError> for UserShellError {
+    fn from(error: HookError) -> Self {
+        Self::Failed(Box::new(error))
+    }
 }
 
 impl LiveExecutor {
@@ -115,7 +90,7 @@ impl LiveExecutor {
                 let receipt = self.text(&output)?;
                 crate::tools::sandbox::command_text(&receipt)
                     .map(result)
-                    .map_err(UserShellError::Output)
+                    .map_err(|error| UserShellError::Failed(Box::new(error)))
             }
             ToolTerminalOutcome::Failed { reason, detail } => {
                 let raw = match detail {
@@ -137,7 +112,7 @@ impl LiveExecutor {
             "direct shell command output",
         )
         .map(|text| text.as_str().to_owned())
-        .map_err(UserShellError::Artifact)
+        .map_err(|error| UserShellError::Failed(Box::new(error)))
     }
 }
 

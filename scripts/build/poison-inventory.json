@@ -1841,7 +1841,7 @@
   },
   {
    "file": "crates/grapt-product/src/connection_setup/install.rs",
-   "line": 469,
+   "line": 468,
    "function": "publish_generation",
    "guard": "self.application",
    "kind": "std-lock",
@@ -1858,7 +1858,7 @@
   },
   {
    "file": "crates/grapt-product/src/connection_setup/install.rs",
-   "line": 473,
+   "line": 472,
    "function": "publish_generation",
    "guard": "self.driver",
    "kind": "std-lock",
@@ -3050,7 +3050,7 @@
   },
   {
    "file": "crates/grapt-product/src/shell_route.rs",
-   "line": 42,
+   "line": 43,
    "function": "run_user_shell",
    "guard": null,
    "kind": "unresolved",
@@ -3547,7 +3547,7 @@
   },
   {
    "file": "crates/grapt-product/src/undo_route.rs",
-   "line": 67,
+   "line": 66,
    "function": "session_undo_preview",
    "guard": null,
    "kind": "unresolved",
@@ -3565,7 +3565,7 @@
   },
   {
    "file": "crates/grapt-product/src/undo_route.rs",
-   "line": 83,
+   "line": 82,
    "function": "session_undo",
    "guard": null,
    "kind": "unresolved",
@@ -3583,7 +3583,7 @@
   },
   {
    "file": "crates/grapt-product/src/undo_route.rs",
-   "line": 99,
+   "line": 98,
    "function": "session_redo_preview",
    "guard": null,
    "kind": "unresolved",
@@ -3601,7 +3601,7 @@
   },
   {
    "file": "crates/grapt-product/src/undo_route.rs",
-   "line": 115,
+   "line": 114,
    "function": "session_redo",
    "guard": null,
    "kind": "unresolved",
@@ -3619,7 +3619,7 @@
   },
   {
    "file": "crates/grapt-product/src/undo_route.rs",
-   "line": 143,
+   "line": 142,
    "function": "session_reconcile",
    "guard": null,
    "kind": "unresolved",

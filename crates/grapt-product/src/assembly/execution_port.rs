@@ -13,11 +13,12 @@ use crate::providers::{
     endpoint::LiveEndpoint, generation::Generation, limits::ProductionProviderLimits,
 };
 use crate::{
-    execution::{
-        LiveExecutor, PluginEffectError, TransientGenerationError, UserShell, UserShellError,
-    },
+    execution::{LiveExecutor, PluginEffectError, TransientGenerationError},
     execution_port::{ExecutionPort, ExecutionPortError, ExecutionRequest},
-    execution_types::{ProcessStopError, RunningWriteGrant, StopReason, TransientContext},
+    execution_types::{
+        ProcessStopError, RunningWriteGrant, StopReason, TransientContext, UserShell,
+        UserShellError,
+    },
     session_status::ActiveExecutionError,
 };
 

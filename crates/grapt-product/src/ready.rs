@@ -16,6 +16,26 @@ const MAX_READY_RECEIPT_BYTES: usize = 8_192;
 const CUSTODY_ATTEMPTS: usize = 50;
 const CUSTODY_INTERVAL: std::time::Duration = std::time::Duration::from_millis(20);
 
+/// No public constructor: the ready-file recovery path requires a
+/// predecessor observed dead through the service's own election, in
+/// addition to the controller's registration custody.
+pub(crate) struct DeadPredecessor(OwnerReceipt);
+
+impl DeadPredecessor {
+    /// The caller already holds this service's elected controller authority.
+    /// A live predecessor would hold the same election lock, so the held
+    /// authority is itself the observed absence; no second observation can
+    /// add a fact here, and /proc may say the opposite, because a pid is a
+    /// number the kernel recycles rather than an identity.
+    pub(crate) fn observed_dead(owner: OwnerReceipt) -> Self {
+        Self(owner)
+    }
+
+    pub(crate) fn owner(&self) -> &OwnerReceipt {
+        &self.0
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum ReadyReceiptRefusal {
     #[error("ready receipt encoding failed: {0}")]
@@ -148,7 +168,7 @@ fn read_receipt(path: &Path) -> Result<Option<ReadyReceipt>, ReadyReceiptRefusal
 /// tuple is checked read-only for launcher advice; this does not retire custody.
 pub(crate) fn check_dead_predecessor(
     service_root: &Path,
-    predecessor: &crate::startup::DeadPredecessor,
+    predecessor: &DeadPredecessor,
 ) -> Result<(), ReadyReceiptRefusal> {
     let path = service_root.join(READY_RECEIPT_FILE);
     if let Some(existing) = read_receipt(&path)? {
@@ -169,7 +189,7 @@ pub(crate) fn check_dead_predecessor(
 /// are taken from the receipt read while this same custody lock is held.
 pub(crate) fn retire_dead_predecessor(
     service_root: &Path,
-    predecessor: &crate::startup::DeadPredecessor,
+    predecessor: &DeadPredecessor,
 ) -> Result<bool, ReadyReceiptRefusal> {
     let _lock = CustodyLock::acquire(service_root)?;
     let path = service_root.join(READY_RECEIPT_FILE);

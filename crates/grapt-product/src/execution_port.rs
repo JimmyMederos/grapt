@@ -17,7 +17,10 @@ use crate::providers::{
 use crate::stateengine::native_notice_fence::ExternalNoticeFence;
 use crate::{
     execution_started::Started,
-    execution_types::{ProcessStopError, RunningWriteGrant, StopReason, TransientContext},
+    execution_types::{
+        ProcessStopError, RunningWriteGrant, StopReason, TransientContext, UserShell,
+        UserShellError,
+    },
     session_status::ActiveExecutionError,
     wake_custody::{WakeCompletion, WakeCustody},
 };
@@ -110,8 +113,8 @@ pub(crate) trait ExecutionPort: Send + Sync {
     /// Run a command a person typed, once, outside any turn.
     fn user_shell(
         &self,
-        shell: super::execution::UserShell,
-    ) -> BoxFuture<'_, Result<grapt_session::shell::ShellResult, super::execution::UserShellError>>;
+        shell: UserShell,
+    ) -> BoxFuture<'_, Result<grapt_session::shell::ShellResult, UserShellError>>;
     fn plugin_integration_command(
         &self,
         session: SessionId,
