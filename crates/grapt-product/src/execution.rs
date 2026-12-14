@@ -214,7 +214,7 @@ struct LiveLocation {
     session_capabilities: Arc<Mutex<crate::application::session_capabilities::SessionCapabilities>>,
     /// The route the subagent tool uses to run its child through the one
     /// execution owner.
-    child_seam: super::subagent::ChildSeam,
+    child_seam: crate::application::tool_seam::ChildSeam,
 }
 
 impl LocationRuntime for LiveLocation {
@@ -318,7 +318,7 @@ pub(crate) struct LiveDependencies {
     pub(crate) session_capabilities:
         Arc<Mutex<crate::application::session_capabilities::SessionCapabilities>>,
     /// The late-bound route back to the application, for the subagent tool.
-    pub(crate) child_seam: super::subagent::ChildSeam,
+    pub(crate) child_seam: crate::application::tool_seam::ChildSeam,
 }
 
 impl LiveExecutor {

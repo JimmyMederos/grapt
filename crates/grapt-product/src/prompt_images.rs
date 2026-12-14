@@ -1,14 +1,46 @@
 //! Explicit user pixels: prepare, capture durably, then bind references in inbox admission.
 use base64::Engine as _;
-use grapt_store::artifact::{ArtifactKind, ArtifactStore, CaptureBound, Sensitivity};
+use grapt_store::artifact::{
+    ArtifactKind, ArtifactStore, CaptureBound, FilesystemArtifactStore, Sensitivity,
+};
 use grapt_types::ArtifactRef;
+use serde::Serialize;
 use serde_json::Value;
 
-use crate::application::ServerApplication;
-use crate::tools;
+#[derive(Serialize)]
+struct InputReceipt {
+    kind: &'static str,
+    data: String,
+    mime: &'static str,
+    width: u32,
+    height: u32,
+    detail: &'static str,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ImagePrepareError {
+    #[error("{0}")]
+    InvalidPixels(#[from] grapt_image::ImageError),
+    #[error("user image receipt: {0}")]
+    Receipt(#[from] serde_json::Error),
+}
+
+/// Explicitly supplied user bytes reuse preparation and the immutable receipt format.
+pub(crate) fn prepare_receipt(bytes: Vec<u8>) -> Result<Vec<u8>, ImagePrepareError> {
+    let image = grapt_image::prepare(bytes, grapt_image::Detail::High)?;
+    serde_json::to_vec(&InputReceipt {
+        kind: "secode-image-v1",
+        data: base64::engine::general_purpose::STANDARD.encode(image.bytes),
+        mime: image.media.mime(),
+        width: image.width,
+        height: image.height,
+        detail: "high",
+    })
+    .map_err(ImagePrepareError::Receipt)
+}
 
 pub(crate) fn capture(
-    app: &ServerApplication,
+    artifacts: &FilesystemArtifactStore,
     request: &Value,
 ) -> Result<Vec<ArtifactRef>, String> {
     let files = request
@@ -45,11 +77,9 @@ pub(crate) fn capture(
             .decode(data)
             .map_err(|_| "image attachment base64 is invalid")?;
         // Decode the actual bytes rather than trusting the declared MIME header.
-        let receipt = tools::image::prepare_input(bytes).map_err(|error| error.to_string())?;
+        let receipt = prepare_receipt(bytes).map_err(|error| error.to_string())?;
         let bound = CaptureBound::new(1024 * 1024, 8192).ok_or("image capture bound is invalid")?;
-        let captured = app
-            .executor
-            .artifacts()
+        let captured = artifacts
             .capture(
                 std::io::Cursor::new(receipt),
                 bound,

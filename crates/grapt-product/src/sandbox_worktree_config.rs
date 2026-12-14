@@ -4,15 +4,21 @@
 //! Copyright 2025 OpenAI. Apache-2.0; see licenses/openai-codex/
 use std::path::{Path, PathBuf};
 
-use grapt_api::wire::{ApplicationFuture, SessionLookupApplicationError};
+use grapt_api::wire::SessionLookupApplicationError;
 use grapt_types::SessionId;
 use serde_json::json;
 
-use crate::application::{context, ServerApplication};
 use crate::wire_dto::{decode, invalid};
-use crate::{locations, sandbox_worktree_notices::SandboxWorktreeNotices, tools};
+use crate::{locations, sandbox_worktree_notices::SandboxWorktreeNotices};
 
 pub(crate) const WARNING: &str = "Windows sandbox Git worktree config warning: extensions.worktreeConfig=true needs a config.worktree file, but it is missing. The sandbox will not create it and Git may fail with Permission denied. Create an empty config.worktree outside the sandbox yourself (find its path with git rev-parse --git-path config.worktree), or preview /sandbox worktree-config and explicitly consent with /sandbox worktree-config create confirm. The deny policy is unchanged.";
+
+/// Whether Windows sandbox isolation is enabled for a session root.
+pub(crate) enum WindowsSandboxCheck {
+    Disabled,
+    Enabled,
+    Unavailable(String),
+}
 
 /// Ask Git, rather than parsing config syntax, includes, booleans or worktree
 /// pointers ourselves. No hooks, shell source, network or mutating Git command.
@@ -87,15 +93,16 @@ fn notice_text(inspection: Result<Option<PathBuf>, String>) -> Option<String> {
     }
 }
 
-pub(crate) async fn observe(application: &ServerApplication, session: &SessionId, root: &Path) {
-    let inspection = inspect(root, Path::new(&application.catalog_snapshot().directory)).await;
-    let recorded = match application.ensure_session_writer(session) {
-        Ok(()) => {
-            application
-                .sandbox_worktree_notices
-                .record(session, notice_text(inspection))
-                .await
-        }
+pub(crate) async fn observe_with(
+    notices: &SandboxWorktreeNotices,
+    session: &SessionId,
+    root: &Path,
+    sandbox: WindowsSandboxCheck,
+    writer_ready: Result<(), crate::writer_refusal::WriterRefusal>,
+) {
+    let inspection = inspect_with(root, sandbox).await;
+    let recorded = match writer_ready {
+        Ok(()) => notices.record(session, notice_text(inspection)).await,
         Err(error) => Err(error.to_string()),
     };
     if let Err(error) = recorded {
@@ -109,14 +116,18 @@ fn report_failure(session: &SessionId, error: &str) {
     ));
 }
 
-async fn inspect(root: &Path, service: &Path) -> Result<Option<PathBuf>, String> {
-    if !tools::sandbox::windows_enabled(root, service).map_err(|error| error.to_string())? {
-        return Ok(None);
+pub(crate) async fn inspect_with(
+    root: &Path,
+    sandbox: WindowsSandboxCheck,
+) -> Result<Option<PathBuf>, String> {
+    match sandbox {
+        WindowsSandboxCheck::Disabled => Ok(None),
+        WindowsSandboxCheck::Unavailable(error) => Err(error),
+        WindowsSandboxCheck::Enabled => missing(root).await,
     }
-    missing(root).await
 }
 
-fn response(
+pub(crate) fn response(
     path: Option<PathBuf>,
     text: &str,
 ) -> Result<grapt_api::wire::SandboxWorktreeConfigResponseDto, SessionLookupApplicationError> {
@@ -133,30 +144,7 @@ fn response(
         .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))
 }
 
-pub(crate) fn get(
-    application: ServerApplication,
-    session: SessionId,
-) -> ApplicationFuture<
-    grapt_api::wire::SandboxWorktreeConfigResponseDto,
-    SessionLookupApplicationError,
-> {
-    Box::pin(async move {
-        let record = context::session_record(&application, &session)?;
-        let root = Path::new(record.placement.directory());
-        let path = inspect(root, Path::new(&application.catalog_snapshot().directory))
-            .await
-            .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))?;
-        observe(&application, &session, root).await;
-        let text = if path.is_some() {
-            WARNING
-        } else {
-            "No missing config.worktree warning for this session's current sandbox configuration."
-        };
-        response(path, text)
-    })
-}
-
-async fn create_missing(
+pub(crate) async fn create_missing(
     root: &Path,
     request: grapt_api::wire::SandboxWorktreeConfigRequestDto,
 ) -> Result<(), String> {
@@ -186,35 +174,6 @@ async fn create_missing(
         );
     }
     Ok(())
-}
-
-pub(crate) fn create(
-    application: ServerApplication,
-    session: SessionId,
-    request: grapt_api::wire::SandboxWorktreeConfigRequestDto,
-) -> ApplicationFuture<
-    grapt_api::wire::SandboxWorktreeConfigResponseDto,
-    SessionLookupApplicationError,
-> {
-    Box::pin(async move {
-        let record = context::session_record(&application, &session)?;
-        let root = Path::new(record.placement.directory());
-        if !tools::sandbox::windows_enabled(
-            root,
-            Path::new(&application.catalog_snapshot().directory),
-        )
-        .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))?
-        {
-            return Err(SessionLookupApplicationError::InvalidRequest(invalid(
-                "Windows sandbox is not enabled for this session",
-            )));
-        }
-        create_missing(root, request)
-            .await
-            .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))?;
-        observe(&application, &session, root).await;
-        response(None, "Created empty config.worktree outside the sandbox after explicit consent and re-checked it. The deny policy is unchanged.")
-    })
 }
 
 #[cfg(test)]

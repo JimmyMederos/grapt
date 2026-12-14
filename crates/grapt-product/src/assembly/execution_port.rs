@@ -255,6 +255,20 @@ impl ExecutionPort for LiveExecutor {
         LiveExecutor::prepare_provider_generation(self, inputs, endpoint, limits)
             .map_err(|error| error.to_string())
     }
+
+    fn windows_sandbox_check(
+        &self,
+        root: &std::path::Path,
+        service: &std::path::Path,
+    ) -> crate::sandbox_worktree_config::WindowsSandboxCheck {
+        match crate::tools::sandbox::windows_enabled(root, service) {
+            Ok(true) => crate::sandbox_worktree_config::WindowsSandboxCheck::Enabled,
+            Ok(false) => crate::sandbox_worktree_config::WindowsSandboxCheck::Disabled,
+            Err(error) => {
+                crate::sandbox_worktree_config::WindowsSandboxCheck::Unavailable(error.to_string())
+            }
+        }
+    }
 }
 
 fn transient_port_error(error: TransientGenerationError) -> ExecutionPortError {

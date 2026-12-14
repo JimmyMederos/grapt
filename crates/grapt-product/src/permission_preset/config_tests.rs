@@ -394,7 +394,12 @@ fn read_only_and_plan_agents_deny_memory_write_while_author_asks() -> Result<(),
         })
     };
 
-    let default_author = resolve(&service, &make_record("default", "author")?)?;
+    let default_author = crate::agent_definitions::effective_policy(
+        &service,
+        &make_record("default", "author")?,
+        |_| Err(EffectivePolicyError::Cycle),
+    )
+    .map_err(|error| error.to_string())?;
     assert_eq!(
         decide(&default_author, "memory.read", "MEMORY"),
         Effect::Allow
@@ -406,12 +411,22 @@ fn read_only_and_plan_agents_deny_memory_write_while_author_asks() -> Result<(),
     assert!(!default_author.denies_memory_write());
 
     for agent in ["explorer", "reviewer", "plan"] {
-        let ro_author = resolve(&service, &make_record(agent, "author")?)?;
+        let ro_author = crate::agent_definitions::effective_policy(
+            &service,
+            &make_record(agent, "author")?,
+            |_| Err(EffectivePolicyError::Cycle),
+        )
+        .map_err(|error| error.to_string())?;
         assert_eq!(decide(&ro_author, "memory.read", "MEMORY"), Effect::Allow);
         assert_eq!(decide(&ro_author, "memory.write", "MEMORY"), Effect::Deny);
         assert!(ro_author.denies_memory_write());
 
-        let ro_bypass = resolve(&service, &make_record(agent, "bypass")?)?;
+        let ro_bypass = crate::agent_definitions::effective_policy(
+            &service,
+            &make_record(agent, "bypass")?,
+            |_| Err(EffectivePolicyError::Cycle),
+        )
+        .map_err(|error| error.to_string())?;
         assert!(ro_bypass.denies_memory_write());
     }
     Ok(())

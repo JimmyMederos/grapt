@@ -81,7 +81,7 @@ impl LiveLocation {
                 mcp: Arc::clone(&self.mcp),
                 plugins: Arc::clone(&self.plugins),
                 session_capabilities: Arc::clone(&self.session_capabilities),
-                child_seam: Arc::clone(&self.child_seam),
+                child_seam: self.child_seam.clone(),
                 worker_registry: Arc::clone(&self.codemode_workers),
                 terminals: Arc::clone(&self.terminals),
             },

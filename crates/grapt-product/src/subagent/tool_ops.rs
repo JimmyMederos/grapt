@@ -1,0 +1,293 @@
+//! Tool-triggered subagent operations executed above `tools` via the assembly tool port.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use grapt_api::wire::WireId;
+use grapt_api::SealedPrincipal;
+use grapt_runtime::ToolCancellation;
+use grapt_session::subagent::{
+    OperationStatus, SubagentCancelReason, SubagentMode, SubagentTerminal,
+};
+use grapt_types::{AgentId, SessionId, SubagentOperationId, ToolCallId};
+
+use super::{
+    admit, admit_with_options, completed, interrupt_target_context, run_child, settle,
+    ChildAdmissionError, ChildControlError, ChildOptions, ChildOutcome, ServerApplication,
+    SettleOnDrop, SpawnCustodyError,
+};
+use crate::application::tool_seam::SpawnAgentTask;
+
+/// A child that exceeds this finite budget fails and is cancelled.
+const SUBAGENT_BUDGET: Duration = Duration::from_secs(300);
+
+fn subagent_budget() -> Duration {
+    #[cfg(feature = "loopback-provider-testkit")]
+    if let Some(raw) = std::env::var_os("GRAPT_SUBAGENT_BUDGET_MS") {
+        if let Some(ms) = raw.to_str().and_then(|value| value.parse::<u64>().ok()) {
+            return Duration::from_millis(ms).min(SUBAGENT_BUDGET);
+        }
+    }
+    SUBAGENT_BUDGET
+}
+
+pub(crate) async fn run_spawn(
+    application: Arc<ServerApplication>,
+    parent: &SessionId,
+    agent: &AgentId,
+    principal: &SealedPrincipal,
+    call: &ToolCallId,
+    task: &SpawnAgentTask,
+) -> Result<Vec<u8>, SpawnOpError> {
+    let request = serde_json::from_value(serde_json::json!({
+        "text": task.message,
+        "delivery": "steer",
+        "resume": true,
+    }))
+    .map_err(SpawnOpError::Request)?;
+    let mut options = ChildOptions::new(SubagentMode::Background);
+    if task.fork_history {
+        options = options.with_history_before(call.clone());
+    }
+    let (mut custody, options) =
+        SettleOnDrop::begin(application.clone(), parent.clone(), options, task.worktree)
+            .await
+            .map_err(SpawnOpError::Custody)?;
+    let admitted = admit_with_options(
+        &application,
+        parent,
+        task.agent_type.as_ref().unwrap_or(agent),
+        &task.task_name,
+        Some(call.clone()),
+        &options,
+    )
+    .map_err(SpawnOpError::Admission)?;
+    custody.admitted(admitted.operation.clone());
+    let directory = task
+        .worktree
+        .then(|| application.get_record(&admitted.session))
+        .transpose()
+        .map_err(SpawnOpError::ChildRecord)?
+        .map(|record| record.placement.directory().to_owned());
+    let child = WireId::parse(admitted.session.as_str().to_owned())
+        .ok_or(SpawnOpError::InvalidChildAddress)?;
+    let execution = application
+        .mint_execution()
+        .map_err(SpawnOpError::ExecutionId)?;
+    if let Err(error) = application
+        .submit_child_prompt(principal.clone(), child, request, execution)
+        .await
+    {
+        let error = SpawnOpError::Submission(error);
+        custody
+            .fail(SubagentTerminal::Failed {
+                error: error.to_string(),
+            })
+            .await
+            .map_err(SpawnOpError::Settlement)?;
+        return Err(error);
+    }
+    custody.release();
+    let mut result = serde_json::json!({
+        "agent_id": admitted.session.as_str(),
+        "operation_id": admitted.operation.as_str(),
+    });
+    if let Some(directory) = directory {
+        result["directory"] = directory.into();
+    }
+    serde_json::to_vec(&result).map_err(SpawnOpError::Json)
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum SpawnOpError {
+    #[error("the admitted child has an invalid address")]
+    InvalidChildAddress,
+    #[error("{0}")]
+    Request(#[source] serde_json::Error),
+    #[error("{0}")]
+    Custody(#[source] SpawnCustodyError),
+    #[error("{0}")]
+    Admission(#[source] ChildAdmissionError),
+    #[error("{0}")]
+    ChildRecord(#[source] crate::application::WriterRefusal),
+    #[error("{0}")]
+    ExecutionId(String),
+    #[error("{0}")]
+    Settlement(#[source] SpawnCustodyError),
+    #[error("{0}")]
+    Json(#[source] serde_json::Error),
+    #[error("the background child could not start: {0:?}")]
+    Submission(grapt_api::wire::SessionPromptApplicationError),
+}
+
+pub(crate) async fn run_delegation(
+    application: Arc<ServerApplication>,
+    parent: &SessionId,
+    agent: &AgentId,
+    principal: &SealedPrincipal,
+    call: &ToolCallId,
+    task: &str,
+    cancellation: &ToolCancellation,
+) -> Result<Vec<u8>, DelegationOpError> {
+    let admitted = admit(&application, parent, agent, task, Some(call.clone()))
+        .map_err(DelegationOpError::Admission)?;
+
+    let settlement = SettleDelegationOnDrop {
+        application: &application,
+        operation: &admitted.operation,
+        armed: std::cell::Cell::new(true),
+    };
+
+    let outcome = run_child(
+        &application,
+        principal.clone(),
+        parent,
+        &admitted.session,
+        task,
+        subagent_budget(),
+        cancellation,
+    )
+    .await;
+
+    let terminal = match &outcome {
+        ChildOutcome::Answered(answer) => {
+            completed(&application, answer).unwrap_or_else(|error| SubagentTerminal::Failed {
+                error: error.to_string(),
+            })
+        }
+        unfinished => unfinished_terminal(unfinished),
+    };
+    let is_completed = matches!(terminal, SubagentTerminal::Completed { .. });
+    settle(&application, &admitted.operation, &terminal).map_err(DelegationOpError::Settlement)?;
+    settlement.disarm();
+
+    let ChildOutcome::Answered(answer) = outcome else {
+        return Err(DelegationOpError::ChildUnfinished(
+            outcome.reason().to_owned(),
+        ));
+    };
+    if !is_completed {
+        return Err(DelegationOpError::OutputUnrecorded);
+    }
+    Ok(answer.into_bytes())
+}
+
+fn unfinished_terminal(outcome: &ChildOutcome) -> SubagentTerminal {
+    match outcome {
+        ChildOutcome::Cancelled(_) | ChildOutcome::Budget(_) => {
+            SubagentTerminal::Cancelled(SubagentCancelReason::Interrupted)
+        }
+        ChildOutcome::Failed(error) => SubagentTerminal::Failed {
+            error: error.clone(),
+        },
+        ChildOutcome::Answered(answer) => SubagentTerminal::Failed {
+            error: format!("an answered child reached the unfinished terminal: {answer}"),
+        },
+    }
+}
+
+struct SettleDelegationOnDrop<'a> {
+    application: &'a ServerApplication,
+    operation: &'a SubagentOperationId,
+    armed: std::cell::Cell<bool>,
+}
+
+impl SettleDelegationOnDrop<'_> {
+    fn disarm(&self) {
+        self.armed.set(false);
+    }
+}
+
+impl Drop for SettleDelegationOnDrop<'_> {
+    fn drop(&mut self) {
+        if !self.armed.get() {
+            return;
+        }
+        let terminal = SubagentTerminal::Cancelled(SubagentCancelReason::Interrupted);
+        let _settled = settle(self.application, self.operation, &terminal);
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum DelegationOpError {
+    #[error("the child answered but its output could not be recorded")]
+    OutputUnrecorded,
+    #[error("{0}")]
+    Admission(#[source] ChildAdmissionError),
+    #[error("{0}")]
+    Settlement(#[source] crate::execution_types::SpawnSettlementWriteError),
+    #[error("{0}")]
+    ChildUnfinished(String),
+}
+
+pub(crate) fn run_interrupt(
+    application: &ServerApplication,
+    parent: &SessionId,
+    child: &SessionId,
+) -> Result<Vec<u8>, InterruptOpError> {
+    let context =
+        interrupt_target_context(application, parent, child).map_err(InterruptOpError::Context)?;
+    application.agent_activity.send_replace(());
+    let previous_status = match &context.status {
+        OperationStatus::Admitted => "admitted",
+        OperationStatus::Running(_) => {
+            let execution = application
+                .executor
+                .active_executions()
+                .into_iter()
+                .find(|(session, _)| session == child)
+                .map(|(_, execution)| execution)
+                .ok_or(InterruptOpError::ExecutionChanging)?;
+            application
+                .executor
+                .interrupt(child, Some(&execution))
+                .map_err(InterruptOpError::Interrupt)?;
+            "running"
+        }
+        OperationStatus::Terminal(terminal) => terminal.status_str(),
+        OperationStatus::ExternallyAmbiguous(_) => "externally-ambiguous",
+    };
+    serde_json::to_vec(&serde_json::json!({
+        "agent_id": child.as_str(),
+        "previous_status": previous_status,
+    }))
+    .map_err(InterruptOpError::Json)
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum InterruptOpError {
+    #[error("the child's execution is changing; retry after its next status update")]
+    ExecutionChanging,
+    #[error("{0}")]
+    Context(#[source] ChildControlError),
+    #[error("{0}")]
+    Interrupt(#[source] crate::session_status::ActiveExecutionError),
+    #[error("{0}")]
+    Json(#[source] serde_json::Error),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cancelled_child_is_recorded_as_cancelled_and_not_as_a_failure() {
+        for cancelled in [
+            ChildOutcome::Cancelled("the parent was interrupted (User)".to_owned()),
+            ChildOutcome::Cancelled("the parent's execution ended before its child did".to_owned()),
+            ChildOutcome::Budget("the child did not settle within its budget".to_owned()),
+        ] {
+            assert_eq!(
+                unfinished_terminal(&cancelled),
+                SubagentTerminal::Cancelled(SubagentCancelReason::Interrupted),
+                "{cancelled:?}"
+            );
+        }
+        assert_eq!(
+            unfinished_terminal(&ChildOutcome::Failed("provider refused".to_owned())),
+            SubagentTerminal::Failed {
+                error: "provider refused".to_owned(),
+            }
+        );
+    }
+}

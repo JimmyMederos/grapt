@@ -106,11 +106,17 @@ impl ProductPluginHost {
         let record = application
             .control_record(&created.session)
             .map_err(HostError::Lookup)?;
+        let root = Path::new(record.placement.directory());
+        let sandbox = application
+            .executor
+            .windows_sandbox_check(root, Path::new(&application.catalog_snapshot().directory));
         self.handle
-            .block_on(crate::sandbox_worktree_config::observe(
-                application,
+            .block_on(crate::sandbox_worktree_config::observe_with(
+                &application.sandbox_worktree_notices,
                 &created.session,
-                Path::new(record.placement.directory()),
+                root,
+                sandbox,
+                application.ensure_session_writer(&created.session),
             ));
         Ok(Self::encode(
             application

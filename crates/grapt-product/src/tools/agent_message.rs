@@ -49,7 +49,7 @@ pub(super) fn prepare(
 }
 
 pub(super) async fn run(
-    seam: &crate::subagent::ChildSeam,
+    seam: &crate::application::tool_seam::ChildSeam,
     sender: &SessionId,
     target: &SessionId,
     call: &ToolCallId,
@@ -204,7 +204,9 @@ mod tests {
         )?)?;
         let call = ToolCallId::new("call_mail").ok_or("tool call")?;
         let entered = seed_send_manifest(&app, session.clone(), call.clone())?;
-        let seam = Arc::new(std::sync::OnceLock::from(Arc::downgrade(&app)));
+        let seam = crate::application::tool_seam::ChildSeam::new();
+        seam.bind_application(Arc::downgrade(&app))
+            .map_err(|_| "seam already set")?;
         let (cancel, cancellation) = ToolCancellation::channel();
         let lock = competitor.governed_transaction()?;
         let runtime = tokio::runtime::Builder::new_current_thread()

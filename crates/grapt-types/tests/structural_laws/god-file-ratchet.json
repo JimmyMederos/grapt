@@ -89,7 +89,7 @@
       "production lines": 704
     },
     "crates/grapt-product/src/tools/runner.rs": {
-      "production lines": 1151
+      "production lines": 1150
     },
     "crates/grapt-product/src/tools/terminal.rs": {
       "production lines": 945

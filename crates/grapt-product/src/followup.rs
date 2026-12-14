@@ -23,10 +23,6 @@ use crate::{background_child, subagent, wake_custody};
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum FollowupError {
-    #[error("the agent execution seam was never bound")]
-    SeamUnbound,
-    #[error("the application is gone; agent followup is unavailable")]
-    ApplicationGone,
     #[error("{0}")]
     Gateway(#[from] grapt_store::gateway::GatewayError),
     #[error("{0}")]
@@ -104,15 +100,8 @@ impl RunIds {
     }
 }
 
-pub(crate) fn receipt_json(receipt: &FollowupReceipt) -> Value {
-    let (status, operation, reason) = match &receipt.state {
-        FollowupState::Queued => ("queued", None, None),
-        FollowupState::Started(operation) => ("started", Some(operation.as_str()), None),
-        FollowupState::Consumed => ("delivered", None, None),
-        FollowupState::Cancelled(reason) => ("cancelled", None, Some(reason.as_str())),
-    };
-    json!({"message_id":receipt.message.as_str(),"status":status,
-        "operation_id":operation,"reason":reason})
+fn receipt_json(receipt: &FollowupReceipt) -> Value {
+    crate::wire_dto::followup_receipt_json(receipt)
 }
 
 fn response(child: &SessionId, receipt: &FollowupReceipt) -> Result<Vec<u8>, FollowupError> {
@@ -711,7 +700,7 @@ async fn drive(
                 new_input,
             } => {
                 let background = background_child::BackgroundChild::for_followup(
-                    app,
+                    crate::prompt_submission::background_host(app),
                     &run,
                     cancelled.clone(),
                     wake_cancelled,

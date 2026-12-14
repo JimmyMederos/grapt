@@ -29,6 +29,7 @@ mod side_route;
 pub(crate) mod synthetic_input;
 #[cfg(test)]
 pub(crate) mod test_provider;
+pub(crate) mod tool_seam;
 pub(crate) mod usage_days;
 #[cfg(test)]
 pub(crate) fn open_production_providers_for_test(
@@ -85,6 +86,7 @@ pub(crate) use grapt_api::DogfoodEventHub;
 use grapt_permission::{PermissionHttpState, ToolPermissionAuthority};
 use grapt_runtime::SessionPorts;
 use grapt_session::inbox::{Inbox, InboxGateway, InboxGatewayOwner};
+#[cfg(test)]
 use grapt_session::AssistantMessage;
 #[cfg(test)]
 use grapt_session::SessionSeed;
@@ -401,6 +403,7 @@ impl ServerApplication {
             })
     }
 
+    #[cfg(test)]
     pub(crate) fn message_history(
         &self,
         session: &SessionId,

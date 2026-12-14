@@ -13,6 +13,7 @@ use crate::application::ServerApplication;
 mod index;
 mod omitted;
 mod page_bytes;
+pub(crate) mod read_tool;
 pub(crate) use omitted::OmittedItems;
 
 #[derive(Debug)]

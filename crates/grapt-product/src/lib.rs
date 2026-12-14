@@ -118,6 +118,7 @@ mod stateengine_seat;
 mod step_events;
 mod stream_diagnostics;
 mod subagent;
+mod subagent_lifecycle;
 mod target_authority;
 mod tool_entry;
 mod tools;

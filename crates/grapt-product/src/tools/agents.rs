@@ -59,7 +59,7 @@ pub(super) fn prepare_list(
 }
 
 pub(super) async fn run_list(
-    seam: &crate::subagent::ChildSeam,
+    seam: &crate::application::tool_seam::ChildSeam,
     parent: &SessionId,
     after: Option<&SubagentOperationId>,
     cancellation: &ToolCancellation,
@@ -104,7 +104,7 @@ fn list_on(
                 "status": child.status,
                 "mode": child.mode.as_str(),
                 "queued_followups": queued,
-                "latest_followup": latest.as_ref().map(crate::followup::receipt_json),
+                "latest_followup": latest.as_ref().map(crate::wire_dto::followup_receipt_json),
             }))
         })
         .collect::<Result<Vec<_>, AgentListError>>()?;

@@ -1,5 +1,6 @@
 //! Construct the live execution services and bind them to the application.
 mod execution_port;
+mod tool_port;
 
 use std::num::NonZeroU32;
 use std::path::Path;
@@ -21,9 +22,10 @@ use crate::providers::{endpoint::LiveEndpoint, limits::ProductionProviderLimits}
 use crate::sandbox_worktree_notices::SandboxWorktreeNotices;
 use crate::skills_watch;
 use crate::{
+    application::tool_seam::ChildSeam,
     execution::{LiveDependencies, LiveExecutor},
     execution_types::ATTEMPT_RECEIPT_BYTES,
-    prompt_driver, session_status, subagent, wake_custody,
+    prompt_driver, session_status, wake_custody,
 };
 use crate::{hooks, mcp, permission_view, startup_recovery};
 
@@ -158,7 +160,7 @@ pub(crate) fn open(
     let session_capabilities = Arc::new(Mutex::new(
         session_capabilities::SessionCapabilities::default(),
     ));
-    let child_seam: subagent::ChildSeam = Arc::new(std::sync::OnceLock::new());
+    let child_seam = ChildSeam::new();
     let wake_slots = Arc::new(wake_custody::WakeSlots::default());
     let executor = open_live_executor(
         service_root,
@@ -176,7 +178,7 @@ pub(crate) fn open(
             mcp: Arc::clone(&mcp),
             plugins: Arc::clone(&plugins),
             session_capabilities: Arc::clone(&session_capabilities),
-            child_seam: Arc::clone(&child_seam),
+            child_seam: child_seam.clone(),
         },
         wiring,
     )?;
@@ -236,7 +238,7 @@ fn claim_store(
     ),
     ServerRefusal,
 > {
-    let generation = subagent::adopt_runtime(gateway, clock.now().as_millis())
+    let generation = crate::subagent_lifecycle::adopt_runtime(gateway, clock.now().as_millis())
         .map_err(|error| ServerRefusal::Compose(error.to_string()))?;
     let view = permission_view::PermissionView::attach(gateway).map_err(ServerRefusal::Compose)?;
     Ok((generation, view))
@@ -268,7 +270,7 @@ fn open_live_executor(
 fn attach_live_hooks(
     driver: &mut prompt_driver::PromptDriver,
     application: &Arc<ServerApplication>,
-    child_seam: &subagent::ChildSeam,
+    child_seam: &ChildSeam,
     session_ends: Arc<hooks::session_end::SessionEnds>,
     ephemeral: bool,
 ) {
@@ -278,7 +280,10 @@ fn attach_live_hooks(
     // owns. `set` cannot fail here — this is the only writer — and a seam
     // that were somehow left empty refuses the child loudly rather than
     // skipping it.
-    let _bound = child_seam.set(Arc::downgrade(application));
+    let _bound = child_seam.bind(
+        Arc::downgrade(application),
+        Arc::new(tool_port::LiveToolPort::new(Arc::downgrade(application))),
+    );
     lifecycle::attach_notice(driver, application);
     driver.attach_skills(Arc::new(skills_watch::Drive::new(
         application.skills_watch.clone(),

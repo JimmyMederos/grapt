@@ -330,7 +330,7 @@ impl LiveExecutor {
         &self,
         record: &grapt_session::SessionRecord,
     ) -> Result<crate::permission_preset::ResolvedPolicy, PluginEffectError> {
-        crate::permission_preset::effective(&self.location.service_root, record, |id| {
+        crate::agent_definitions::effective_policy(&self.location.service_root, record, |id| {
             self.location
                 .access
                 .record_blocking(id)

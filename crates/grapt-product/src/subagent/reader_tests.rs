@@ -37,8 +37,8 @@ async fn waiting_tools_read_committed_state_while_wal_readers_are_held(
             Ok::<_, String>(())
         })??;
     }
-    let seam = ChildSeam::default();
-    seam.set(Arc::downgrade(&app))
+    let seam = crate::application::tool_seam::ChildSeam::default();
+    seam.bind_application(Arc::downgrade(&app))
         .map_err(|_| "seam already set")?;
     let (_cancel, cancellation) = grapt_runtime::ToolCancellation::channel();
     let _held = HeldReaders::new(pool)?;

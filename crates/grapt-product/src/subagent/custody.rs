@@ -8,12 +8,12 @@ use grapt_session::subagent::{
     service as subagent_service, SubagentCancelReason, SubagentTerminal,
 };
 use grapt_types::{CasOutcome, ClockAuthority, SessionId, SubagentOperationId};
-use tokio::sync::{oneshot, watch, Mutex};
-use tokio::task::JoinSet;
+use tokio::sync::{oneshot, watch};
 
 use super::{ChildOptions, ServerApplication};
 
-use crate::execution_types::{SpawnCloseError, SpawnSettlementError, SpawnSettlementWriteError};
+use crate::execution_types::{SpawnSettlementError, SpawnSettlementWriteError};
+use crate::subagent_lifecycle::SpawnStartError;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum SpawnCustodyError {
@@ -36,61 +36,6 @@ pub(crate) enum SpawnCustodyError {
 impl From<SpawnCustodyError> for String {
     fn from(error: SpawnCustodyError) -> Self {
         error.to_string()
-    }
-}
-
-/// Bounds unsettled spawns and joins them after shutdown has drained the
-/// prompt tasks that hold their tool-side handles.
-pub(crate) struct SpawnCustody {
-    tasks: Mutex<Option<JoinSet<Result<(), SpawnSettlementError>>>>,
-    closing: watch::Sender<bool>,
-}
-
-impl SpawnCustody {
-    pub(crate) fn new() -> Self {
-        Self {
-            tasks: Mutex::new(Some(JoinSet::new())),
-            closing: watch::channel(false).0,
-        }
-    }
-
-    async fn start(
-        &self,
-        work: impl std::future::Future<Output = Result<(), SpawnSettlementError>> + Send + 'static,
-    ) -> Result<(), SpawnCustodyError> {
-        let mut held = self.tasks.lock().await;
-        let tasks = held.as_mut().ok_or(SpawnCustodyError::Shutdown)?;
-        while let Some(outcome) = tasks.try_join_next() {
-            if let Err(error) = outcome
-                .map_err(SpawnCloseError::Join)
-                .and_then(|done| done.map_err(SpawnCloseError::Settlement))
-            {
-                crate::diagnostics::report(error.to_string());
-            }
-        }
-        if tasks.len() >= crate::wake_custody::MAX_ACTIVE_EXECUTIONS {
-            return Err(SpawnCustodyError::Capacity);
-        }
-        tasks.spawn(work);
-        Ok(())
-    }
-
-    pub(crate) async fn close(&self) -> Result<(), SpawnCloseError> {
-        let Some(mut tasks) = self.tasks.lock().await.take() else {
-            return Ok(());
-        };
-        self.closing.send_replace(true);
-        let mut result = Ok(());
-        while let Some(outcome) = tasks.join_next().await {
-            if let Err(error) = outcome
-                .map_err(SpawnCloseError::Join)
-                .and_then(|done| done.map_err(SpawnCloseError::Settlement))
-            {
-                crate::diagnostics::report(error.to_string());
-                result = Err(error);
-            }
-        }
-        result
     }
 }
 
@@ -124,7 +69,7 @@ impl SettleOnDrop {
             operation: None,
         };
         let owner = &application.prompt_mailbox.spawn_custody;
-        let closing = owner.closing.subscribe();
+        let closing = owner.subscribe_closing();
         let app = Arc::clone(&application);
         owner
             .start(async move {
@@ -149,7 +94,11 @@ impl SettleOnDrop {
                 let _ = prepared.send(Ok(options));
                 finish(&app, removal, disposition.await, closing).await
             })
-            .await?;
+            .await
+            .map_err(|error| match error {
+                SpawnStartError::Shutdown => SpawnCustodyError::Shutdown,
+                SpawnStartError::Capacity => SpawnCustodyError::Capacity,
+            })?;
         let options = placement
             .await
             .map_err(SpawnCustodyError::PreparationClosed)??;

@@ -21,7 +21,7 @@ use crate::backend_result;
 use crate::continuation;
 use crate::sandbox_worktree_config;
 use crate::wire_dto::{conflict, decode, invalid, not_found, ready};
-use crate::{background_child, prompt_driver, prompt_images, subagent};
+use crate::{background_child, prompt_driver, prompt_images, subagent_lifecycle};
 
 pub(crate) mod auto_resume;
 mod owned;
@@ -114,10 +114,16 @@ impl ServerApplication {
                     .as_ref()
                     .and_then(|parent| application.executor.active_spend_budget(parent)),
             };
-            sandbox_worktree_config::observe(
-                &application,
+            let root = Path::new(record.placement.directory());
+            let sandbox = application
+                .executor
+                .windows_sandbox_check(root, Path::new(&application.catalog_snapshot().directory));
+            sandbox_worktree_config::observe_with(
+                &application.sandbox_worktree_notices,
                 session,
-                Path::new(record.placement.directory()),
+                root,
+                sandbox,
+                application.ensure_session_writer(session),
             )
             .await;
             application
@@ -235,12 +241,27 @@ impl ServerApplication {
         ),
         SessionPromptApplicationError,
     > {
-        let images = prompt_images::capture(self, request)
+        let images = prompt_images::capture(self.executor.artifacts(), request)
             .map_err(|error| SessionPromptApplicationError::InvalidRequest(invalid(error)))?;
         let claim = if child_execution.is_some() {
-            subagent::claim_single_prompt(self, session)
+            subagent_lifecycle::claim_single_prompt(
+                &self.control_gateway(),
+                &self.clock,
+                self.runtime_generation,
+                session,
+            )
         } else {
-            subagent::allow_human_prompt(self, session)
+            let live = self
+                .executor
+                .active_executions()
+                .into_iter()
+                .any(|(held, _)| &held == session);
+            subagent_lifecycle::allow_human_prompt(
+                &self.control_gateway(),
+                self.runtime_generation,
+                live,
+                session,
+            )
         };
         claim.map_err(|error| SessionPromptApplicationError::Conflict(conflict(error)))?;
         let reservation = self
@@ -549,7 +570,7 @@ pub(crate) fn schedule_admitted(
     let stop_waiter = cancel.clone();
     let background = match &child_execution {
         Some(child) => background_child::BackgroundChild::for_execution(
-            app,
+            background_host(app),
             &session,
             seq,
             &child.id,
@@ -630,4 +651,25 @@ pub(crate) fn schedule_admitted(
         failed,
     );
     Ok(accepted)
+}
+
+pub(crate) fn background_host(app: &ServerApplication) -> background_child::BackgroundHost {
+    let executor = Arc::clone(&app.executor);
+    let render_app = app.clone();
+    background_child::BackgroundHost {
+        gateway: app.inbox_gateway(),
+        clock: Arc::clone(&app.clock),
+        ids: Arc::clone(&app.ids),
+        hub: Arc::clone(&app.hub),
+        agent_activity: app.agent_activity.clone(),
+        runtime_generation: app.runtime_generation,
+        capture_output: Arc::new(move |answer| {
+            subagent_lifecycle::completed(executor.artifacts(), answer)
+        }),
+        render_assistant: Arc::new(move |child, candidate| {
+            render_app
+                .assistant_json(child, candidate)
+                .map_err(subagent_lifecycle::ChildOutcome::Failed)
+        }),
+    }
 }

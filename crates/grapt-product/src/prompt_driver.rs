@@ -75,7 +75,7 @@ pub(crate) struct PromptMailbox {
     capacity: Arc<Semaphore>,
     controls: Arc<Semaphore>,
     admission: Admission,
-    pub(crate) spawn_custody: Arc<super::subagent::SpawnCustody>,
+    pub(crate) spawn_custody: Arc<crate::subagent_lifecycle::SpawnCustody>,
 }
 
 pub(crate) struct Reservation {
@@ -102,7 +102,7 @@ pub(crate) struct PromptDriver {
     admission: Admission,
     capacity: Arc<Semaphore>,
     tasks: JoinSet<Option<ExecutionId>>,
-    spawn_custody: Arc<super::subagent::SpawnCustody>,
+    spawn_custody: Arc<crate::subagent_lifecycle::SpawnCustody>,
     cancellations: Vec<TaskCustody>,
 }
 
@@ -127,7 +127,7 @@ impl PromptMailbox {
         let (sender, receiver) = mpsc::channel(2 * crate::wake_custody::MAX_ACTIVE_EXECUTIONS);
         let capacity = Arc::new(Semaphore::new(crate::wake_custody::MAX_ACTIVE_EXECUTIONS));
         let admission = Arc::new(Mutex::new(None));
-        let spawn_custody = Arc::new(super::subagent::SpawnCustody::new());
+        let spawn_custody = Arc::new(crate::subagent_lifecycle::SpawnCustody::new());
         (
             Self {
                 sender,

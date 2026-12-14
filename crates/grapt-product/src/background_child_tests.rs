@@ -65,9 +65,9 @@ impl Fixture {
     }
 }
 
-fn wait_seam(fixture: &Fixture) -> Result<ChildSeam, String> {
-    let seam = Arc::new(std::sync::OnceLock::new());
-    seam.set(Arc::downgrade(&fixture.app))
+fn wait_seam(fixture: &Fixture) -> Result<crate::application::tool_seam::ChildSeam, String> {
+    let seam = crate::application::tool_seam::ChildSeam::new();
+    seam.bind_application(Arc::downgrade(&fixture.app))
         .map_err(|_| "fixture child seam was bound twice")?;
     Ok(seam)
 }
@@ -78,8 +78,13 @@ async fn a_wait_ignores_unrelated_advice_and_wakes_for_a_durable_child_result() 
     let fixture = Fixture::new(SubagentMode::Background)?;
     claim_single_prompt(&fixture.app, &fixture.child)?;
     let (_child_cancel, receiver) = tokio::sync::watch::channel(false);
-    let guard = BackgroundChild::for_prompt(&fixture.app, &fixture.child, 1, receiver)?
-        .ok_or("missing custody")?;
+    let guard = BackgroundChild::for_prompt(
+        crate::prompt_submission::background_host(&fixture.app),
+        &fixture.child,
+        1,
+        receiver,
+    )?
+    .ok_or("missing custody")?;
     let seam = wait_seam(&fixture)?;
     let (_cancel, cancellation) = grapt_runtime::ToolCancellation::channel();
     let mut wait = Box::pin(crate::tools::agent_wait::run(
@@ -115,8 +120,13 @@ async fn a_result_that_precedes_wait_subscription_is_not_missed() -> TestResult 
     let fixture = Fixture::new(SubagentMode::Background)?;
     claim_single_prompt(&fixture.app, &fixture.child)?;
     let (_child_cancel, receiver) = tokio::sync::watch::channel(false);
-    let guard = BackgroundChild::for_prompt(&fixture.app, &fixture.child, 1, receiver)?
-        .ok_or("missing custody")?;
+    let guard = BackgroundChild::for_prompt(
+        crate::prompt_submission::background_host(&fixture.app),
+        &fixture.child,
+        1,
+        receiver,
+    )?
+    .ok_or("missing custody")?;
     drop(guard);
     let seam = wait_seam(&fixture)?;
     let (_cancel, cancellation) = grapt_runtime::ToolCancellation::channel();
@@ -162,8 +172,13 @@ fn a_wait_stopped_behind_the_writer_cannot_publish_mail_after_returning() -> Tes
         claim_single_prompt(&fixture.app, &fixture.child)?;
         let (_child_cancel, receiver) = tokio::sync::watch::channel(false);
         drop(
-            BackgroundChild::for_prompt(&fixture.app, &fixture.child, 1, receiver)?
-                .ok_or("custody")?,
+            BackgroundChild::for_prompt(
+                crate::prompt_submission::background_host(&fixture.app),
+                &fixture.child,
+                1,
+                receiver,
+            )?
+            .ok_or("custody")?,
         );
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -338,7 +353,15 @@ fn settled_mail_on_disk() -> Result<(Fixture, std::path::PathBuf), Box<dyn std::
     let fixture = Fixture::with_store(root, store, SubagentMode::Background)?;
     claim_single_prompt(&fixture.app, &fixture.child)?;
     let (_child_cancel, receiver) = tokio::sync::watch::channel(false);
-    drop(BackgroundChild::for_prompt(&fixture.app, &fixture.child, 1, receiver)?.ok_or("custody")?);
+    drop(
+        BackgroundChild::for_prompt(
+            crate::prompt_submission::background_host(&fixture.app),
+            &fixture.child,
+            1,
+            receiver,
+        )?
+        .ok_or("custody")?,
+    );
     Ok((fixture, path))
 }
 
@@ -376,7 +399,13 @@ fn drop_wait_at(
 fn background_custody_requires_a_running_admission() -> TestResult {
     let fixture = Fixture::new(SubagentMode::Background)?;
     let (_cancel, receiver) = tokio::sync::watch::channel(false);
-    assert!(BackgroundChild::for_prompt(&fixture.app, &fixture.child, 1, receiver).is_err());
+    assert!(BackgroundChild::for_prompt(
+        crate::prompt_submission::background_host(&fixture.app),
+        &fixture.child,
+        1,
+        receiver
+    )
+    .is_err());
     assert_eq!(fixture.status()?, OperationStatus::Admitted);
     Ok(())
 }
@@ -386,8 +415,13 @@ fn abandoned_background_custody_records_failure_without_leaving_live_work() -> T
     let fixture = Fixture::new(SubagentMode::Background)?;
     claim_single_prompt(&fixture.app, &fixture.child)?;
     let (_cancel, receiver) = tokio::sync::watch::channel(false);
-    let guard = BackgroundChild::for_prompt(&fixture.app, &fixture.child, 1, receiver)?
-        .ok_or("missing custody")?;
+    let guard = BackgroundChild::for_prompt(
+        crate::prompt_submission::background_host(&fixture.app),
+        &fixture.child,
+        1,
+        receiver,
+    )?
+    .ok_or("missing custody")?;
     drop(guard);
     assert!(
         matches!(fixture.status()?, OperationStatus::Terminal(SubagentTerminal::Failed { error })
@@ -401,8 +435,13 @@ fn shutdown_records_cancellation_instead_of_process_loss() -> TestResult {
     let fixture = Fixture::new(SubagentMode::Background)?;
     claim_single_prompt(&fixture.app, &fixture.child)?;
     let (cancel, receiver) = tokio::sync::watch::channel(false);
-    let guard = BackgroundChild::for_prompt(&fixture.app, &fixture.child, 1, receiver)?
-        .ok_or("missing custody")?;
+    let guard = BackgroundChild::for_prompt(
+        crate::prompt_submission::background_host(&fixture.app),
+        &fixture.child,
+        1,
+        receiver,
+    )?
+    .ok_or("missing custody")?;
     cancel.send_replace(true);
     drop(guard);
     assert_eq!(
@@ -420,8 +459,13 @@ fn published_execution_failure_is_preserved_after_custody_drops() -> TestResult 
         let fixture = Fixture::new(SubagentMode::Background)?;
         claim_single_prompt(&fixture.app, &fixture.child)?;
         let (cancel, receiver) = tokio::sync::watch::channel(false);
-        let mut guard = BackgroundChild::for_prompt(&fixture.app, &fixture.child, 1, receiver)?
-            .ok_or("missing custody")?;
+        let mut guard = BackgroundChild::for_prompt(
+            crate::prompt_submission::background_host(&fixture.app),
+            &fixture.child,
+            1,
+            receiver,
+        )?
+        .ok_or("missing custody")?;
         if late_interrupt {
             cancel.send_replace(true);
         }
@@ -441,7 +485,13 @@ fn published_execution_failure_is_preserved_after_custody_drops() -> TestResult 
 fn foreground_children_keep_their_tool_owned_settlement() -> TestResult {
     let fixture = Fixture::new(SubagentMode::Foreground)?;
     let (_cancel, receiver) = tokio::sync::watch::channel(false);
-    assert!(BackgroundChild::for_prompt(&fixture.app, &fixture.child, 1, receiver)?.is_none());
+    assert!(BackgroundChild::for_prompt(
+        crate::prompt_submission::background_host(&fixture.app),
+        &fixture.child,
+        1,
+        receiver
+    )?
+    .is_none());
     assert_eq!(fixture.status()?, OperationStatus::Admitted);
     Ok(())
 }
@@ -530,8 +580,13 @@ fn successful_background_work_can_complete_without_a_text_answer() -> TestResult
         Err(ChildOutcome::Failed(_))
     ));
     let (_cancel, receiver) = tokio::sync::watch::channel(false);
-    let mut guard = BackgroundChild::for_prompt(&fixture.app, &fixture.child, 0, receiver)?
-        .ok_or("missing custody")?;
+    let mut guard = BackgroundChild::for_prompt(
+        crate::prompt_submission::background_host(&fixture.app),
+        &fixture.child,
+        0,
+        receiver,
+    )?
+    .ok_or("missing custody")?;
     guard.finish(&Ok(()))?;
     drop(guard);
     match fixture.status()? {
@@ -552,8 +607,13 @@ async fn queued_messages_do_not_hold_back_a_new_child_result() -> TestResult {
     let fixture = Fixture::new(SubagentMode::Background)?;
     claim_single_prompt(&fixture.app, &fixture.child)?;
     let (_cancel, receiver) = tokio::sync::watch::channel(false);
-    let guard =
-        BackgroundChild::for_prompt(&fixture.app, &fixture.child, 1, receiver)?.ok_or("custody")?;
+    let guard = BackgroundChild::for_prompt(
+        crate::prompt_submission::background_host(&fixture.app),
+        &fixture.child,
+        1,
+        receiver,
+    )?
+    .ok_or("custody")?;
     let call = ToolCallId::new("call_queued_update").ok_or("call")?;
     let (child, parent, ids) = (
         fixture.child.clone(),

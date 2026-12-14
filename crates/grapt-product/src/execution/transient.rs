@@ -102,14 +102,17 @@ impl LiveExecutor {
             self.refresh_published_tools(&session).await;
         }
         let record = self.location.access.record(&session).await?;
-        let policy =
-            crate::permission_preset::effective(&self.location.service_root, &record, |id| {
+        let policy = crate::agent_definitions::effective_policy(
+            &self.location.service_root,
+            &record,
+            |id| {
                 self.location
                     .access
                     .record_blocking(id)
                     .map_err(crate::permission_preset::EffectivePolicyError::ancestor)
-            })
-            .map_err(TransientGenerationError::Policy)?;
+            },
+        )
+        .map_err(TransientGenerationError::Policy)?;
         let providers = self.location.provider_snapshot()?;
         let selected = record.model.clone().unwrap_or_else(|| {
             serde_json::json!({
