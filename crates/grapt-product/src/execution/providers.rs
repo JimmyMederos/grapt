@@ -298,7 +298,7 @@ impl LiveLocation {
             self.ceiling,
             plan,
         )
-        .with_fallback_chain(providers.targets.0.fallback_chain(), &providers.openers)?
+        .with_fallback_chain(&providers.fallback_chain(), &providers.openers)?
         .with_capacity_observer(Arc::new(move |waiting| {
             retry_feedback.provider_slot(waiting)
         }));

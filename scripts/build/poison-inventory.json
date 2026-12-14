@@ -847,7 +847,7 @@
   },
   {
    "file": "crates/grapt-login/src/vault/sealed_file.rs",
-   "line": 525,
+   "line": 519,
    "function": "seal_entry",
    "guard": null,
    "kind": "unresolved",
@@ -1946,7 +1946,7 @@
   },
   {
    "file": "crates/grapt-product/src/execution/chain.rs",
-   "line": 167,
+   "line": 166,
    "function": "admit",
    "guard": "providers.first_target",
    "kind": "std-lock",

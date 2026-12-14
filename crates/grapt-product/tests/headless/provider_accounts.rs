@@ -62,6 +62,51 @@ fn selected_secondary_account_crosses_production_composition_and_restart(
     Ok(())
 }
 
+/// A signed-out fallback account named by `fallback_chain` neither stops the
+/// start nor the primary's turns, and the server log names it with recovery.
+#[test]
+fn a_signed_out_fallback_account_leaves_the_primary_serving(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let _journey = process_journey_custody();
+    let root = root("unbound-fallback-account");
+    let _cleanup = terminal_coordination::RootCleanup(root.clone());
+    prepare(&root, 120_000);
+    prepare_secondary_account(&root)?;
+    let mut config: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join("grapt.jsonc"))?)?;
+    config["fallback_chain"] =
+        serde_json::json!([{"provider":"openrouter", "model":"vendor-model-a"}]);
+    fs::write(root.join("grapt.jsonc"), serde_json::to_vec(&config)?)?;
+    fs::remove_file(root.join("openrouter.credential"))?;
+    let provider = ProviderFixture::start(vec![Script::Success]);
+    let mut child = spawn(&root, provider.address);
+    let address = await_ready(&root, &mut child);
+    let session = create(address);
+    json(
+        address,
+        "POST",
+        &format!("/api/session/{session}/prompt"),
+        r#"{"id":"msg_unbound_fallback","text":"hello","delivery":"queue","resume":true}"#,
+    );
+    permission_residuals::wait_session_idle(address, &session);
+    let body: serde_json::Value = serde_json::from_str(&locked(&provider.bodies)[0])?;
+    assert_eq!(body["model"], "gpt-live");
+    child.stop_after_witness(&root);
+    let mut logged = String::new();
+    for entry in fs::read_dir(&root)? {
+        let path = entry?.path();
+        if path.to_string_lossy().contains("product-stderr-") {
+            logged.push_str(&fs::read_to_string(path)?);
+        }
+    }
+    assert!(
+        logged.contains("the openrouter connection is not available")
+            && logged.contains("grapt login"),
+        "the skipped account was not named: {logged}"
+    );
+    Ok(())
+}
+
 fn prepare_secondary_account(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let mut config: serde_json::Value =
         serde_json::from_slice(&fs::read(root.join("grapt.jsonc"))?)?;

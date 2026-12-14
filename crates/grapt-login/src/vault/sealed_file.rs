@@ -411,14 +411,8 @@ impl SealedFileVault {
 fn incomplete_stage(error: &VaultError) -> bool {
     matches!(
         error,
-        VaultError::Corrupt
-            | VaultError::LegacyImportRequired
-            | VaultError::Unavailable(StorageFailure {
-                operation: StorageOperation::OpenEnvelope,
-                kind: io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof,
-                ..
-            })
-    )
+        VaultError::Corrupt | VaultError::LegacyImportRequired
+    ) || matches!(error, VaultError::Unavailable(failure) if failure.is_damage())
 }
 
 fn unrecoverable_stage(error: &VaultError) -> bool {

@@ -16,6 +16,7 @@ mod integration;
 mod model_inventory;
 pub mod profile_configuration;
 mod provider_inputs;
+mod secondary_accounts;
 mod store;
 
 #[cfg(test)]
@@ -43,6 +44,7 @@ pub use model_inventory::{
     ModelInventory,
 };
 pub use provider_inputs::{PreparedProviderInputs, ProviderInputParts};
+pub use secondary_accounts::{SecondaryAccounts, UnboundAccount};
 pub use store::{FirstContactKind, PlatformFirstContact, PlatformStoreRefusal};
 
 #[derive(Debug, thiserror::Error)]
@@ -65,10 +67,11 @@ pub struct PlatformOwner {
     store: grapt_store::OwnedEventStore,
     config: PublishedConfig,
     credential: CredentialCustody,
-    /// One held custody per ADDITIONAL configured account, in configuration
-    /// order. Each was bound against a target issued for its own provider, so
-    /// no secondary account is holding the primary's proof.
-    secondary_credentials: Vec<(grapt_types::ProviderId, CredentialCustody)>,
+    /// One held custody per ADDITIONAL configured account whose credential
+    /// loaded, in configuration order, and the reason for each that did not.
+    /// Each was bound against a target issued for its own provider, so no
+    /// secondary account is holding the primary's proof.
+    secondary_credentials: SecondaryAccounts,
     first_contact: FirstContactKind,
 }
 
@@ -86,7 +89,7 @@ pub struct PlatformProviderParts {
     targets: ProviderTargetAuthority,
     build: BuildAttribution,
     credential: CredentialAuthority,
-    secondary_credentials: Vec<(grapt_types::ProviderId, CredentialAuthority)>,
+    secondary_credentials: SecondaryAccounts,
     first_contact: FirstContactKind,
 }
 
@@ -127,9 +130,7 @@ impl PlatformProviderParts {
     /// Take the additional accounts' held custodies. Consuming, like the
     /// primary: a custody that could be taken twice would be a capability that
     /// could be released twice.
-    pub fn take_secondary_credentials(
-        &mut self,
-    ) -> Vec<(grapt_types::ProviderId, CredentialAuthority)> {
+    pub fn take_secondary_credentials(&mut self) -> SecondaryAccounts {
         std::mem::take(&mut self.secondary_credentials)
     }
 }
@@ -146,34 +147,6 @@ impl PlatformSettlement {
     pub fn credential(&self) -> &CredentialSettlement {
         &self.credential
     }
-}
-
-/// Bind one held credential custody per ADDITIONAL configured account.
-///
-/// Each is loaded against a target issued for its OWN provider, because a
-/// credential is released only after a live catalog-issued target agrees with
-/// every grant coordinate. Binding a second account with the primary's target
-/// would be precisely the cross-account substitution that check exists to stop.
-fn bind_secondary_credentials(
-    service_root: &Path,
-    config: &PublishedConfig,
-) -> Result<Vec<(grapt_types::ProviderId, CredentialCustody)>, PlatformRefusal> {
-    let primary = config.credentials().provider().clone();
-    let mut bound = Vec::new();
-    for provider in config.configured_providers() {
-        if provider == primary {
-            continue;
-        }
-        let Some(grant) = config.credentials_for(&provider) else {
-            continue;
-        };
-        let issuance = config.issue_target_for(&provider)?;
-        bound.push((
-            provider,
-            CredentialCustody::load(service_root, grant, issuance)?,
-        ));
-    }
-    Ok(bound)
 }
 
 fn load_primary_credential(
@@ -199,7 +172,7 @@ pub struct PreparedPlatformInputs {
     store: store::PreparedStoreOpen,
     config: PublishedConfig,
     credential: CredentialCustody,
-    secondary_credentials: Vec<(grapt_types::ProviderId, CredentialCustody)>,
+    secondary_credentials: SecondaryAccounts,
 }
 
 impl PreparedPlatformInputs {
@@ -336,11 +309,7 @@ impl PlatformOwner {
         } = self;
         let build = config.build().clone();
         let credential = credential.settle();
-        // Every additional account settles too. A held custody that outlived
-        // the platform would be a capability with no owner.
-        for (_, held) in secondary_credentials {
-            drop(held.settle());
-        }
+        secondary_credentials.settle();
         drop(store);
         drop(config);
         PlatformSettlement {

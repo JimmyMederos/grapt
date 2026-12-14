@@ -114,7 +114,7 @@ impl LiveExecutor {
         dependencies: LiveDependencies,
         targets: ProviderTargetAuthority,
         credential: CredentialAuthority,
-        secondary_credentials: Vec<(ProviderId, CredentialAuthority)>,
+        secondary_credentials: grapt_platform::SecondaryAccounts,
         endpoint: LiveEndpoint,
         limits: ProductionProviderLimits,
     ) -> Result<Self, ExecutionRefusal> {
@@ -134,7 +134,7 @@ impl LiveExecutor {
         dependencies: LiveDependencies,
         targets: ProviderTargetAuthority,
         credential: CredentialAuthority,
-        secondary_credentials: Vec<(ProviderId, CredentialAuthority)>,
+        secondary_credentials: grapt_platform::SecondaryAccounts,
         endpoint: LiveEndpoint,
         limits: ProductionProviderLimits,
     ) -> Result<Self, ExecutionRefusal> {
@@ -207,7 +207,7 @@ impl LiveExecutor {
 /// attempt openers from.
 struct ProviderSeed {
     credential: CredentialAuthority,
-    secondary_credentials: Vec<(ProviderId, CredentialAuthority)>,
+    secondary_credentials: grapt_platform::SecondaryAccounts,
     endpoint: LiveEndpoint,
     limits: ProductionProviderLimits,
 }
@@ -224,6 +224,7 @@ struct ProviderStack {
     observers: ProviderObservers,
     first_target: ResolvedModelTarget,
     openers: BTreeMap<ProviderId, Arc<AttemptOpener>>,
+    unbound: Vec<grapt_platform::UnboundAccount>,
 }
 
 /// What composing the location leaves for the runtime wiring that follows.
@@ -284,17 +285,17 @@ impl Owners<'_> {
             observers,
             first_target,
             openers,
+            unbound,
         } = self.providers(&targets.0, seed, &clock)?;
         let (timing, tail_samples) = self.timing(&clock, &gateway)?;
         let providers = crate::providers::generation::Publication::new(
             catalog,
-            Some(Arc::new(LiveProviders {
-                configured_provider: first_target.provider().clone(),
-                configured_model: first_target.model().clone(),
-                targets: Arc::new(targets),
-                first_target: Mutex::new(Some(first_target)),
+            Some(Arc::new(LiveProviders::new(
+                first_target,
+                Arc::new(targets),
                 openers,
-            })),
+                unbound,
+            ))),
         );
         let artifacts = Arc::new(self.artifacts()?);
         let location = Arc::new(LiveLocation {
@@ -395,6 +396,7 @@ impl Owners<'_> {
             limits,
         } = seed;
         let clock = Arc::clone(clock) as Arc<dyn ClockAuthority + Send + Sync>;
+        let (bound, unbound) = secondary_credentials.into_parts();
         let (first_target, openers) = providers::open(
             &providers::Opening {
                 targets,
@@ -406,7 +408,7 @@ impl Owners<'_> {
                 ephemeral: self.ephemeral,
             },
             credential,
-            secondary_credentials,
+            bound,
         )?;
         Ok(ProviderStack {
             observers: ProviderObservers {
@@ -416,6 +418,7 @@ impl Owners<'_> {
             },
             first_target,
             openers,
+            unbound,
         })
     }
 

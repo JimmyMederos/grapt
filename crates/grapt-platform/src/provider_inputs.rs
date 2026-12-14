@@ -1,11 +1,9 @@
 //! Configured provider bootstrap independent of persistent store preparation.
 use std::path::Path;
 
-use grapt_types::ProviderId;
-
 use crate::{
-    bind_secondary_credentials, load_primary_credential, BuildAttribution, ConfigPublicationError,
-    CredentialAuthority, PlatformRefusal, ProviderTargetAuthority, PublishedConfig,
+    load_primary_credential, BuildAttribution, ConfigPublicationError, CredentialAuthority,
+    PlatformRefusal, ProviderTargetAuthority, PublishedConfig, SecondaryAccounts,
 };
 
 /// Existing configured provider inputs prepared without inspecting or opening
@@ -33,7 +31,7 @@ use crate::{
 pub struct PreparedProviderInputs {
     pub(super) config: PublishedConfig,
     pub(super) credential: CredentialAuthority,
-    pub(super) secondary_credentials: Vec<(ProviderId, CredentialAuthority)>,
+    pub(super) secondary_credentials: SecondaryAccounts,
 }
 
 /// Store-free provider authorities and configuration metadata for composition.
@@ -45,7 +43,7 @@ pub struct ProviderInputParts {
     pub targets: ProviderTargetAuthority,
     pub build: BuildAttribution,
     pub credential: CredentialAuthority,
-    pub secondary_credentials: Vec<(ProviderId, CredentialAuthority)>,
+    pub secondary_credentials: SecondaryAccounts,
 }
 
 impl PreparedProviderInputs {
@@ -72,9 +70,7 @@ impl PreparedProviderInputs {
     ) -> Result<Self, PlatformRefusal> {
         let mut inputs = Self::load_for_build(service_root, expected_build)?;
         inputs.credential.disable_renewal();
-        for (_, credential) in &mut inputs.secondary_credentials {
-            credential.disable_renewal();
-        }
+        inputs.secondary_credentials.disable_renewal();
         Ok(inputs)
     }
 
@@ -91,7 +87,7 @@ impl PreparedProviderInputs {
     fn from_config(service_root: &Path, config: PublishedConfig) -> Result<Self, PlatformRefusal> {
         let issuance = config.issue_target()?;
         let credential = load_primary_credential(service_root, &config, issuance)?;
-        let secondary_credentials = bind_secondary_credentials(service_root, &config)?;
+        let secondary_credentials = SecondaryAccounts::bind(service_root, &config)?;
         Ok(Self {
             config,
             credential,

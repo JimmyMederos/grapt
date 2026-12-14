@@ -78,12 +78,11 @@ impl LiveLocation {
             first_target.model_ref().variant().cloned(),
         );
         let sink = self.live_sink(&opening, &first_target)?;
-        let opener = opening
-            .admitted
-            .providers
+        let providers = &opening.admitted.providers;
+        let opener = providers
             .openers
             .get(first_target.provider())
-            .ok_or_else(|| refusal("selected provider opener absent".into()))?;
+            .ok_or_else(|| refusal(providers.absent_opener(first_target.provider())))?;
         let diagnosis = DiagnosisSlot::default();
         let continuation = self.continuation(&opening, &diagnosis).await?;
         let retry_feedback = RetryFeedback::new(

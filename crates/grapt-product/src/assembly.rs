@@ -123,7 +123,7 @@ fn initialize_production_inbox(
 pub(crate) struct ProviderWiring {
     pub(crate) targets: ProviderTargetAuthority,
     pub(crate) credential: CredentialAuthority,
-    pub(crate) secondary_credentials: Vec<(grapt_types::ProviderId, CredentialAuthority)>,
+    pub(crate) secondary_credentials: grapt_platform::SecondaryAccounts,
     pub(crate) endpoint: LiveEndpoint,
     pub(crate) limits: ProductionProviderLimits,
 }
