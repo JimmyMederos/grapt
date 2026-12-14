@@ -168,7 +168,17 @@ fn dump(dir: &Path, laws: &[Law], weights: &[(String, test_weight::Weight)]) -> 
 
 #[test]
 fn production_source_obeys_structural_laws() -> Result<(), Box<dyn Error>> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    // `GRAPT_LAW_ROOT` weighs another tree by these laws, as the ratchet
+    // check does with a base commit. It must lie outside this workspace, so
+    // an in-repo `.cargo` `[env]` entry cannot swap in a forged tree; the
+    // ratchet check matches the printed root against the tree it asked for.
+    let own = fs::canonicalize(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))?;
+    let set = std::env::var_os("GRAPT_LAW_ROOT");
+    let root = set.clone().map_or(Ok(own.clone()), fs::canonicalize)?;
+    if set.is_some() && root.starts_with(&own) {
+        Err(format!("GRAPT_LAW_ROOT {root:?} lies inside {own:?}"))?;
+    }
+    println!("law root: {}", root.display());
     let workspace = source_tree::load(&root)?;
     let laws = laws(&workspace)?;
     let weights = test_weight::weights(&workspace);
@@ -193,10 +203,7 @@ fn production_source_obeys_structural_laws() -> Result<(), Box<dyn Error>> {
             law.ledger, law.name, law.remedy, &law.found, &recorded,
         ));
     }
-    for (owner, weight) in weights
-        .iter()
-        .filter(|(o, _)| o == test_weight::WORKSPACE_KEY)
-    {
+    for (owner, weight) in &weights {
         println!(
             "{owner}: {} test / {} production lines",
             weight.test, weight.production
