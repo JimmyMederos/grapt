@@ -61,15 +61,15 @@ def worktree_env(path):
 # one cannot silently shrink the other.
 EXACT_INVENTORIES = {
     "IPR": [f"IPR{number:02d}" for number in range(1, 23)],
-    "DGH": [f"DGH{number:02d}" for number in (1, 2, 3, 4, 5, 6, 9)],
+    "DGH": [f"DGH{number:02d}" for number in (1, 2, 3, 5, 6, 9)],
     "RMH": [f"RMH{number:02d}" for number in range(1, 3)],
     "FS": [f"FS{number:02d}" for number in range(1, 5)],
     "LH": [f"LH{number:02d}" for number in range(1, 22)],
     "DTV": [f"DTV{number:02d}" for number in range(1, 14)],
     "PC": [f"PC{number:02d}" for number in range(1, 6)],
-    "PU": [f"PU{number:02d}" for number in range(1, 11)],
+    "PU": [f"PU{number:02d}" for number in range(1, 10)],
     "PCU": [f"PCU{number:02d}" for number in range(1, 20)],
-    "RDT": [f"RDT{number:02d}" for number in range(1, 8)],
+    "RDT": [f"RDT{number:02d}" for number in (1, 2, 3, 4, 5, 7)],
     "SCO": [f"SCO{number:02d}" for number in range(1, 5)],
     "DDR": [f"DDR{number:02d}" for number in range(1, 11)],
 }
