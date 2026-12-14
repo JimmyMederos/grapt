@@ -4,11 +4,10 @@
 //! credential failures always refuse. An additional account is optional
 //! capacity: when its credential is simply not there to use (signed out,
 //! missing, unreadable, its keystore unavailable) Grapt starts without it and
-//! says so. A refusal that suggests the credential source was substituted or
+//! says so. A credential that was altered, is malformed, was substituted, or
 //! does not match its grant still refuses the whole start, for every account.
 use std::path::Path;
 
-use grapt_login::vault::VaultError;
 use grapt_types::ProviderId;
 
 use crate::{
@@ -53,8 +52,9 @@ impl std::fmt::Display for UnboundAccount {
         write!(
             formatter,
             "the {} connection is not available ({}); Grapt started without it. \
-             Sign in to it again with grapt login, or remove it with grapt logout; \
-             grapt auth status shows its state",
+             Sign in to it again with grapt login, or remove it with grapt logout \
+             and drop it from fallback_chain in grapt.jsonc; grapt auth status \
+             shows its state",
             self.provider.as_str(),
             self.cause,
         )
@@ -127,7 +127,7 @@ fn is_unavailable(cause: &CredentialRefusal) -> bool {
         | CredentialRefusal::Read(_)
         | CredentialRefusal::TooLarge { .. }
         | CredentialRefusal::GoogleAdc(_) => true,
-        CredentialRefusal::Vault(error) => vault_unavailable(error),
+        CredentialRefusal::Vault(error) => error.is_only_unavailable(),
         CredentialRefusal::RootNotAbsolute
         | CredentialRefusal::RootMetadata(_)
         | CredentialRefusal::RootNotDirectory
@@ -152,22 +152,5 @@ fn is_unavailable(cause: &CredentialRefusal) -> bool {
         | CredentialRefusal::RenewalExhausted
         | CredentialRefusal::RenewalDisabled
         | CredentialRefusal::Capability(_) => false,
-    }
-}
-
-/// A sealed credential that cannot be opened is unavailable; one sealed for
-/// another connection is a substitution, and a malformed request a defect.
-fn vault_unavailable(error: &VaultError) -> bool {
-    match error {
-        VaultError::Busy
-        | VaultError::Locked
-        | VaultError::Unavailable(_)
-        | VaultError::Corrupt
-        | VaultError::LegacyImportRequired
-        | VaultError::KeyMissing
-        | VaultError::KeystoreUnavailable
-        | VaultError::KeystoreBus(_)
-        | VaultError::Protection(_) => true,
-        VaultError::InvalidInput | VaultError::BindingMismatch => false,
     }
 }

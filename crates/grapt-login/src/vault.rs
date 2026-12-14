@@ -51,6 +51,32 @@ pub enum VaultError {
     KeystoreBus(crate::profile_security::BusRefusal),
 }
 
+impl VaultError {
+    /// Whether the stored credential is only out of reach, so a caller that
+    /// can go on without it may. Bytes that were altered or sealed under
+    /// another key, a malformed document, a credential bound elsewhere, and a
+    /// refusal from the file's own protection are integrity facts, never
+    /// "signed out".
+    pub fn is_only_unavailable(&self) -> bool {
+        match self {
+            // The store is held, or the keystore that seals it is down.
+            Self::Busy | Self::Locked | Self::KeystoreUnavailable | Self::KeystoreBus(_) => true,
+            // The sealing key is gone. Altering the key identity can reach
+            // this too, but so can deleting the file: neither yields a
+            // credential, and both are repaired by signing in again.
+            Self::KeyMissing => true,
+            // A file from before sealing, waiting for its explicit import.
+            Self::LegacyImportRequired => true,
+            Self::Unavailable(failure) => !failure.is_damage(),
+            // On Windows these come from the file's protection (DPAPI open,
+            // owner, ACL, foreign writer, verification): each says the file
+            // is not as Grapt protected it, so none is safe to step past.
+            Self::Protection(_) => false,
+            Self::Corrupt | Self::BindingMismatch | Self::InvalidInput => false,
+        }
+    }
+}
+
 /// A finite storage boundary; never a caller-supplied path or request label.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StorageOperation {
@@ -85,6 +111,15 @@ pub struct StorageFailure {
     protection: &'static str,
 }
 impl StorageFailure {
+    /// The sealed bytes failed authentication or ended early: they were
+    /// altered, cut short, or sealed under another key.
+    fn is_damage(&self) -> bool {
+        self.operation == StorageOperation::OpenEnvelope
+            && matches!(
+                self.kind,
+                std::io::ErrorKind::InvalidData | std::io::ErrorKind::UnexpectedEof
+            )
+    }
     fn capture(operation: StorageOperation, error: &std::io::Error) -> Self {
         Self {
             operation,

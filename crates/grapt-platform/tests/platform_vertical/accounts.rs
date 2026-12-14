@@ -293,6 +293,62 @@ fn an_unavailable_secondary_account_is_skipped_and_named_never_the_primary() -> 
     Ok(())
 }
 
+/// A sealed additional credential with one altered ciphertext byte is an
+/// integrity failure, not a signed-out account: the whole start refuses, so
+/// the primary is never served either.
+#[test]
+fn a_tampered_sealed_secondary_credential_refuses_the_whole_start() -> TestResult {
+    use grapt_connections::store::{CredentialFormat, Store};
+    use grapt_login::vault::{
+        ApiDestination, CredentialVault, DestinationBinding, SealedFileVault, VaultKey, VaultSecret,
+    };
+    let root = scratch("tampered-secondary")?;
+    grapt_login::profile_security::protect_directory(&root)?;
+    grapt_login::profile_security::isolate_test_keystore()?;
+    write_multi_account_config(&root)?;
+    let config = std::fs::read(root.join("grapt.jsonc"))?;
+    let mut records = Store::open(&root)?.migrate(&config)?;
+    let secondary = records
+        .connections
+        .iter_mut()
+        .find(|connection| connection.id.as_str() == "openrouter")
+        .ok_or("openrouter connection")?;
+    let binding = DestinationBinding::key(ApiDestination::parse("https://openrouter.ai")?);
+    secondary.credential_format = CredentialFormat::Vault {
+        binding: binding.clone(),
+    };
+    let file = secondary.credential_file.clone();
+    let key = VaultKey::new(secondary.id.clone(), &file)?;
+    let sealed = root.join(&file);
+    std::fs::remove_file(&sealed)?;
+    SealedFileVault::open(&root)?.put(
+        &key,
+        &binding,
+        VaultSecret::api_key("sentinel-openrouter-secret".to_owned().into())?,
+        grapt_types::Timestamp::from_millis(10),
+    )?;
+    Store::open(&root)?.save(&records)?;
+    let parts = PreparedProviderInputs::prepare_for_build(&root, None)?.into_components()?;
+    let (bound, unbound) = parts.secondary_credentials.into_parts();
+    assert_eq!((bound.len(), unbound.len()), (1, 0));
+    drop((parts.credential, bound));
+
+    let mut bytes = std::fs::read(&sealed)?;
+    let body = bytes.len().checked_sub(20).ok_or("sealed file too short")?;
+    if let Some(byte) = bytes.get_mut(body) {
+        *byte ^= 0x01;
+    }
+    grapt_login::profile_security::replace_private_file(&root, &file, &bytes)?;
+    let Err(PlatformRefusal::Credential(CredentialRefusal::Vault(error))) =
+        PreparedProviderInputs::prepare_for_build(&root, None)
+    else {
+        return Err("a tampered secondary credential did not refuse the start".into());
+    };
+    assert!(!error.is_only_unavailable(), "{error}");
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
 #[test]
 fn a_second_configured_account_is_connected_and_issues_through_its_own_coordinates() -> TestResult {
     let root = scratch("multi-account-positive")?;
