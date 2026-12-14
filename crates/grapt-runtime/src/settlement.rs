@@ -108,7 +108,7 @@ pub(crate) struct StepSettlementOwner<O> {
     /// durable attempt receipt the Step reserved settles INSIDE the terminal
     /// transaction below, and its custody is released only after that commit —
     /// "settles before release".
-    receipts: Option<crate::provider_source::ProviderReceiptSettlement>,
+    receipts: Option<crate::receipt_custody::ProviderReceiptSettlement>,
 }
 
 impl<O: AttemptOwner> StepSettlementOwner<O> {
@@ -131,7 +131,7 @@ impl<O: AttemptOwner> StepSettlementOwner<O> {
     /// commit. `None` — a source that reserves nothing — changes nothing.
     pub(crate) fn with_receipts(
         mut self,
-        receipts: Option<crate::provider_source::ProviderReceiptSettlement>,
+        receipts: Option<crate::receipt_custody::ProviderReceiptSettlement>,
     ) -> Self {
         self.receipts = receipts;
         self
@@ -369,7 +369,7 @@ impl<O: AttemptOwner> StepSettlementOwner<O> {
 fn settle_terminal(
     tx: &GovernedTransaction<'_>,
     record: impl FnOnce(&GovernedTransaction<'_>) -> Result<Appended, WriteError>,
-    receipts: Option<&crate::provider_source::ProviderReceiptSettlement>,
+    receipts: Option<&crate::receipt_custody::ProviderReceiptSettlement>,
     writer: FencedWriter,
     settled_at: i64,
 ) -> Result<(Appended, Vec<PhysicalAttemptId>), TerminalRefusal> {

@@ -46,9 +46,6 @@
     "crates/grapt-connections/src/catalog.rs": {
       "production lines": 761
     },
-    "crates/grapt-login/src/chatgpt.rs": {
-      "production lines": 709
-    },
     "crates/grapt-permission/src/command_safety.rs": {
       "production lines": 969
     },
@@ -56,10 +53,10 @@
       "production lines": 830
     },
     "crates/grapt-platform/src/config.rs": {
-      "production lines": 740
+      "production lines": 701
     },
     "crates/grapt-platform/src/config/derive.rs": {
-      "production lines": 901
+      "production lines": 793
     },
     "crates/grapt-product/src/catalogs.rs": {
       "production lines": 747
@@ -118,14 +115,11 @@
     "crates/grapt-runtime/src/durable_owner.rs": {
       "production lines": 802
     },
-    "crates/grapt-runtime/src/provider_source.rs": {
-      "production lines": 702
-    },
     "crates/grapt-runtime/src/supervisor/attempt_loop.rs": {
       "production lines": 728
     },
     "crates/grapt-session/src/inbox/admission.rs": {
-      "production lines": 1078
+      "production lines": 1077
     },
     "crates/grapt-session/src/notice.rs": {
       "production lines": 746

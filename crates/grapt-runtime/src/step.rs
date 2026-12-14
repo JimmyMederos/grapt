@@ -689,7 +689,7 @@ pub trait AttemptSource {
     /// The receipt-settlement hook the settlement owner joins at the terminal
     /// commit, if this source reserves durable attempt receipts. Defaulted to
     /// `None` for sources that do not.
-    fn receipt_settlement(&self) -> Option<crate::provider_source::ProviderReceiptSettlement> {
+    fn receipt_settlement(&self) -> Option<crate::receipt_custody::ProviderReceiptSettlement> {
         None
     }
 }

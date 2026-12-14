@@ -1,5 +1,59 @@
-//! Compose connection-owned listings with catalog-owned model metadata.
+//! Compose connection-owned listings with catalog-owned model metadata, and
+//! the table of catalog pairs the platform composes.
 use super::*;
+
+/// A catalog source the platform composes: the provider id and protocol
+/// family it serves, and the shape of that account's discovery snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ComposedCatalog {
+    pub provider: &'static str,
+    pub source: &'static str,
+    pub family: &'static str,
+    pub(crate) shape: DiscoveryShape,
+}
+
+/// Every composed catalog pair (J01): the single source for composition and,
+/// through [`composed_catalogs_advice`], for its refusal text.
+pub const COMPOSED_CATALOGS: [ComposedCatalog; 3] = [
+    ComposedCatalog {
+        provider: "openai",
+        source: "models.dev-chatgpt",
+        family: "chatgpt-codex",
+        shape: DiscoveryShape::Codex,
+    },
+    ComposedCatalog {
+        provider: "anthropic",
+        source: "models.dev-anthropic",
+        family: "anthropic-messages",
+        shape: DiscoveryShape::ProviderList,
+    },
+    ComposedCatalog {
+        provider: "openai",
+        source: "models.dev-openai",
+        family: "openai-responses",
+        shape: DiscoveryShape::ProviderList,
+    },
+];
+
+/// What a composition refusal advises: every [`COMPOSED_CATALOGS`] row, read
+/// from the table itself so the advice cannot drift from what composes. It
+/// quotes no configured value, so the terminal can show it; its length is
+/// bounded by the table's fixed size.
+pub fn composed_catalogs_advice() -> String {
+    let pairs: Vec<String> = COMPOSED_CATALOGS
+        .iter()
+        .map(|pair| {
+            format!(
+                "provider id {:?} with catalog source {:?} (protocol family {})",
+                pair.provider, pair.source, pair.family
+            )
+        })
+        .collect();
+    format!(
+        "composed pairs: {}; use one of those, or remove catalog.source and declare your models in provider.variants",
+        pairs.join(", ")
+    )
+}
 
 impl ModelInventory {
     pub(super) fn compose_with_aliases(

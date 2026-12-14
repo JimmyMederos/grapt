@@ -15,7 +15,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use super::projection::{
+use super::decode::{
     decode_compaction_ended, decode_compaction_ended_v2, decode_event_delta, decode_fork,
     decode_moved, decode_revert_committed,
 };

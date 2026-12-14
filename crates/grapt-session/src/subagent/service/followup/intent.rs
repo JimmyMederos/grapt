@@ -93,7 +93,7 @@ pub(super) fn read(
             source,
         })?;
     let mail = AgentMessage::decode(&data).map_err(SubagentError::FollowupMessageDecode)?;
-    let source = crate::subagent::service::message::source(conn, &sender, &call, "followup_task")?;
+    let source = crate::subagent::service::sender::source(conn, &sender, &call, "followup_task")?;
     if mail.session != child
         || mail.sender != sender
         || mail.call != call

@@ -30,7 +30,7 @@ use grapt_types::{
     ArtifactDigest, ArtifactId, ArtifactRef, DeliveryClaimId, DeliveryMode, EventId, EventVersion,
     MessageId, OperationId, RuntimeGeneration, SessionId, SubagentOperationId,
 };
-use rusqlite::Transaction;
+use rusqlite::{OptionalExtension as _, Transaction};
 use serde_json::{json, Value};
 
 // JSON can expand an 8 MiB admitted prompt sixfold, plus its envelope.
@@ -58,11 +58,12 @@ pub use compaction::{
     CompactionAdmission, CompactionAdmitRequest, CompactionFailRequest, CompactionFailure,
     PendingCompaction,
 };
+pub use existing::PromotedInputKind;
 pub use external_notice::ExternalNoticeAdmission;
-pub use native_mail_state::NativeMailResume;
+pub use native_mail_state::{NativeMailResume, SEAT_MAIL_WAKE};
 pub use pending::PendingInput;
-pub use seat_mail::{SeatMailWake, SEAT_MAIL_WAKE};
-pub use synthetic::{PromotedInputKind, SyntheticAdmitRequest};
+pub use seat_mail::SeatMailWake;
+pub use synthetic::SyntheticAdmitRequest;
 
 #[derive(Debug, thiserror::Error)]
 pub enum InboxError {
@@ -820,7 +821,6 @@ impl Inbox {
         session: &SessionId,
         input: &str,
     ) -> Result<Option<u64>, InboxError> {
-        use rusqlite::OptionalExtension as _;
         let origin: Option<i64> = conn
             .query_row(
                 "SELECT turn_origin_seq FROM session_resume_input
@@ -844,7 +844,6 @@ impl Inbox {
         session: &SessionId,
         candidate: &PendingInput,
     ) -> Result<bool, InboxError> {
-        use rusqlite::OptionalExtension as _;
         if candidate.kind != PromotedInputKind::Synthetic {
             return Ok(true);
         }

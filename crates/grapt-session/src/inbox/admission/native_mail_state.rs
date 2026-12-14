@@ -3,6 +3,11 @@ use super::*;
 use crate::inbox::event::native_mail::{decode_state, validate_state, NativeMailState};
 use rusqlite::OptionalExtension;
 
+/// The metadata key that marks a seat's mail wake and names its notice.
+/// Caller-controlled, so it may only ever restrict an input: one carrying it
+/// waits out a stop's hold, and is never driven again once promoted.
+pub const SEAT_MAIL_WAKE: &str = "stateengine_mail_wake";
+
 /// Explicit host authority releases only the exact observed stop generation.
 #[derive(Debug)]
 pub struct NativeMailResume<'a> {
@@ -223,7 +228,7 @@ impl Inbox {
         Ok(input.delivery == DeliveryMode::Queue
             && native_wake_admission(connection, session, input)?.is_some()
             && latest(connection, session)?.1.human_resumed
-            && super::native_mail::native_wake_held(connection, session, &input.input)?)
+            && native_wake_held(connection, session, &input.input)?)
     }
 
     /// Called in the same transaction that promotes a selected human input.
@@ -265,7 +270,7 @@ impl Inbox {
     ) -> Result<bool, InboxError> {
         // A seat's mail wake waits out a stop's hold, however early it was
         // admitted; its user's own input lifts the hold.
-        if super::seat_mail::marks_seat_mail_wake(input) {
+        if marks_seat_mail_wake(input) {
             return Ok(!latest(connection, session)?.1.held);
         }
         let Some(data) = native_wake_admission(connection, session, input)? else {
@@ -273,8 +278,7 @@ impl Inbox {
         };
         let (_, state) = latest(connection, session)?;
         if !state.available()
-            || (!state.human_resumed
-                && super::native_mail::native_wake_held(connection, session, &input.input)?)
+            || (!state.human_resumed && native_wake_held(connection, session, &input.input)?)
         {
             return Ok(false);
         }
@@ -422,7 +426,7 @@ fn has_held_native_input(
 ) -> Result<bool, InboxError> {
     for pending in Inbox::pending_inputs_within(connection, session)? {
         if pending.kind == PromotedInputKind::Synthetic
-            && super::native_mail::native_wake_held(connection, session, &pending.input)?
+            && native_wake_held(connection, session, &pending.input)?
             && native_wake_admission(connection, session, &pending)?.is_some()
         {
             return Ok(true);
@@ -455,4 +459,57 @@ pub(super) fn native_wake_admission(
     let data: Value = serde_json::from_str(&raw)
         .map_err(|_| InboxError::PendingBound("native mail admission encoding"))?;
     Ok((data.pointer("/input/nativeMailWake") == Some(&Value::Bool(true))).then_some(data))
+}
+
+pub(super) fn native_hold_id(input: &MessageId) -> Result<EventId, InboxError> {
+    if input.as_str().len() > 512 {
+        return Err(InboxError::PendingBound("native wake hold identity"));
+    }
+    // Input IDs are globally unique. A reserved deterministic event ID gives
+    // bounded exact-key recovery without a second table or history scan.
+    format!("evt_native_wake_hold_{}", input.as_str())
+        .parse()
+        .map_err(|_| InboxError::PendingBound("native wake hold identity"))
+}
+
+pub(super) fn native_wake_held(
+    connection: &rusqlite::Connection,
+    session: &SessionId,
+    input: &MessageId,
+) -> Result<bool, InboxError> {
+    let event = native_hold_id(input)?;
+    let record: Option<(String, String, String, String)> = connection
+        .query_row(
+            "SELECT aggregate_family, aggregate_id, type,
+                CASE WHEN length(CAST(data AS BLOB))<=4096 THEN data END
+         FROM event WHERE id=?1",
+            [event.as_str()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()?;
+    let Some((family, owner, kind, raw)) = record else {
+        return Ok(false);
+    };
+    let data: Value = serde_json::from_str(&raw)
+        .map_err(|_| InboxError::PendingBound("native wake hold provenance"))?;
+    if family != "session"
+        || owner != session.as_str()
+        || kind != "session.input.native-wake-held.1"
+        || data != json!({"sessionID":session.as_str(),"inputID":input.as_str()})
+    {
+        return Err(InboxError::Corruption {
+            input: input.clone(),
+            reason: "native wake hold coordinates disagree".into(),
+        });
+    }
+    Ok(true)
+}
+
+/// Whether `input` is a seat's mail wake.
+fn marks_seat_mail_wake(input: &PendingInput) -> bool {
+    input.kind == PromotedInputKind::Synthetic
+        && input
+            .metadata
+            .as_ref()
+            .is_some_and(|metadata| metadata.get(SEAT_MAIL_WAKE).is_some())
 }

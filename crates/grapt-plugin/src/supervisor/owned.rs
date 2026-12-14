@@ -4,7 +4,7 @@ use std::sync::atomic::AtomicU64;
 use std::sync::{Condvar, OnceLock, Weak};
 
 use super::process::{settle_stream_end_classification, StreamEnd, ViolationKind};
-use super::transport::{Channel, Closure, HostQueues, HostRequestError};
+use super::transport::{BridgeEndpoint, Channel, Closure, HostQueues, HostRequestError};
 use super::*;
 use crate::error::{BridgeError, NetworkError};
 use crate::protocol::HostRequest;
@@ -368,7 +368,7 @@ impl PluginProcess {
         let output = spawned.output;
         thread::Builder::new()
             .name(format!("plugin-bridge-{}-{instance}", generation.value()))
-            .spawn(move || super::transport::read_bridge_output(output, reader))
+            .spawn(move || super::transport::read_bridge_output(output, reader.as_ref()))
             .map_err(|error| PluginError::Spawn(error.to_string()))?;
         Ok(process)
     }
@@ -379,28 +379,12 @@ impl PluginProcess {
         }
     }
 
-    pub(super) fn generation(&self) -> PluginGenerationId {
-        self.generation
-    }
-
     pub(super) fn bind_plugin(&self, plugin: &str, owner: &str) -> Result<(), PluginError> {
         self.plugin
             .set((Arc::from(plugin), Arc::from(owner)))
             .map_err(|_| {
                 PluginError::Registration("plugin process identity was already bound".to_owned())
             })
-    }
-
-    pub(super) fn channel(&self) -> &Channel {
-        &self.channel
-    }
-
-    pub(super) fn frame_bytes(&self) -> usize {
-        self.limits.frame_bytes
-    }
-
-    pub(super) fn host_queues(&self) -> Option<&HostQueues> {
-        self.queues.get()
     }
 
     /// Exchange one request; a deadline or broken transport ends this
@@ -508,7 +492,97 @@ impl PluginProcess {
         Err(PluginError::Timeout("plugin call cancellation"))
     }
 
-    pub(super) fn serve_host_request(&self, request: HostRequest) {
+    fn host_context(&self, authority: Option<u64>) -> Result<PluginHostContext, BridgeError> {
+        let (plugin, owner) = self
+            .plugin
+            .get()
+            .cloned()
+            .ok_or(BridgeError::HostIdentityMissing)?;
+        let grant = match authority {
+            None => None,
+            Some(id) => Some(
+                self.calls
+                    .live(id, self.instance)
+                    .ok_or(BridgeError::HostAuthorityNotLive)?,
+            ),
+        };
+        Ok(PluginHostContext {
+            generation: self.generation,
+            process: self.instance,
+            plugin,
+            owner,
+            grant,
+        })
+    }
+
+    pub(super) fn corrupt(&self, reason: String) {
+        self.fail(reason);
+    }
+
+    /// End this process alone: settle its exchanges with `reason` and
+    /// terminate it. Whatever one plugin does to its own bridge, its sibling
+    /// processes in the generation keep serving.
+    fn fail(&self, reason: String) {
+        self.access.live.store(false, Ordering::Release);
+        self.channel.close(&reason);
+        if self
+            .control
+            .terminate_for(ViolationKind::Other, reason)
+            .is_ok()
+        {
+            self.release_budget();
+        }
+    }
+
+    pub(super) fn is_running(&self) -> bool {
+        self.health.violation().is_none()
+            && self.control.violation().is_none()
+            && self.control.has_exited().is_ok_and(|exited| !exited)
+    }
+
+    pub(super) fn shutdown(&self) -> Result<(), PluginError> {
+        self.access.live.store(false, Ordering::Release);
+        let cleanup = if self.health.violation().is_none() && self.channel.closed_reason().is_none()
+        {
+            self.channel.exchange(
+                "cleanup",
+                Value::Null,
+                Duration::from_millis(self.limits.cleanup_millis),
+                "cleanup",
+            )
+        } else {
+            Ok(Value::Null)
+        };
+        self.channel.close("plugin generation was retired");
+        let terminated = self.control.terminate();
+        if terminated.is_ok() {
+            self.release_budget();
+        }
+        match (cleanup, terminated) {
+            (Err(error), _) | (Ok(_), Err(error)) => Err(error),
+            (Ok(_), Ok(())) => Ok(()),
+        }
+    }
+}
+
+impl BridgeEndpoint for PluginProcess {
+    fn generation(&self) -> PluginGenerationId {
+        self.generation
+    }
+
+    fn channel(&self) -> &Channel {
+        &self.channel
+    }
+
+    fn frame_bytes(&self) -> usize {
+        self.limits.frame_bytes
+    }
+
+    fn host_queues(&self) -> Option<&HostQueues> {
+        self.queues.get()
+    }
+
+    fn serve_host_request(&self, request: HostRequest) {
         let outcome = if request.operation == HostOperation::NetworkFetch {
             // Top-level module evaluation may fetch before the exported plugin
             // identity is bound. Authority is already fixed by this process's
@@ -548,38 +622,11 @@ impl PluginProcess {
         }
     }
 
-    fn host_context(&self, authority: Option<u64>) -> Result<PluginHostContext, BridgeError> {
-        let (plugin, owner) = self
-            .plugin
-            .get()
-            .cloned()
-            .ok_or(BridgeError::HostIdentityMissing)?;
-        let grant = match authority {
-            None => None,
-            Some(id) => Some(
-                self.calls
-                    .live(id, self.instance)
-                    .ok_or(BridgeError::HostAuthorityNotLive)?,
-            ),
-        };
-        Ok(PluginHostContext {
-            generation: self.generation,
-            process: self.instance,
-            plugin,
-            owner,
-            grant,
-        })
-    }
-
-    pub(super) fn corrupt(&self, reason: String) {
-        self.fail(reason);
-    }
-
     /// Corrupt this process with a typed bridge violation: the recorded
     /// violation and every settlement keep the violation's exact
     /// diagnostic, and every waiting and later exchange walks `source()`
     /// to the violation's real cause.
-    pub(super) fn corrupt_violation(&self, violation: BridgeError) {
+    fn corrupt_violation(&self, violation: BridgeError) {
         self.access.live.store(false, Ordering::Release);
         let reason = violation.to_string();
         self.channel
@@ -593,26 +640,11 @@ impl PluginProcess {
         }
     }
 
-    /// End this process alone: settle its exchanges with `reason` and
-    /// terminate it. Whatever one plugin does to its own bridge, its sibling
-    /// processes in the generation keep serving.
-    fn fail(&self, reason: String) {
-        self.access.live.store(false, Ordering::Release);
-        self.channel.close(&reason);
-        if self
-            .control
-            .terminate_for(ViolationKind::Other, reason)
-            .is_ok()
-        {
-            self.release_budget();
-        }
-    }
-
     /// Settle every pending exchange when the bridge output stream ends.
     /// The launcher's exit is observed within the stated bound before the
     /// outcome is named; a stream error is classified against that
     /// observed state, never before it.
-    pub(super) fn settle_stream_end(&self, stream_error: Option<BridgeError>) {
+    fn settle_stream_end(&self, stream_error: Option<BridgeError>) {
         self.access.live.store(false, Ordering::Release);
         let recorded = self.control.recorded_violation();
         let outcome = settle_stream_end_classification(
@@ -626,36 +658,6 @@ impl PluginProcess {
                 self.channel.close(&reason)
             }
             StreamEnd::Corrupt(violation) => self.corrupt_violation(violation),
-        }
-    }
-
-    pub(super) fn is_running(&self) -> bool {
-        self.health.violation().is_none()
-            && self.control.violation().is_none()
-            && self.control.has_exited().is_ok_and(|exited| !exited)
-    }
-
-    pub(super) fn shutdown(&self) -> Result<(), PluginError> {
-        self.access.live.store(false, Ordering::Release);
-        let cleanup = if self.health.violation().is_none() && self.channel.closed_reason().is_none()
-        {
-            self.channel.exchange(
-                "cleanup",
-                Value::Null,
-                Duration::from_millis(self.limits.cleanup_millis),
-                "cleanup",
-            )
-        } else {
-            Ok(Value::Null)
-        };
-        self.channel.close("plugin generation was retired");
-        let terminated = self.control.terminate();
-        if terminated.is_ok() {
-            self.release_budget();
-        }
-        match (cleanup, terminated) {
-            (Err(error), _) | (Ok(_), Err(error)) => Err(error),
-            (Ok(_), Ok(())) => Ok(()),
         }
     }
 }

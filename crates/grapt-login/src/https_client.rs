@@ -1,5 +1,6 @@
 //! The bounded HTTP client sign-in exchanges use: platform-verified TLS,
-//! 30-second limits, no proxy, no redirects and no idle connections.
+//! 30-second limits, no proxy, no redirects and no idle connections; and the
+//! form encoding their token requests send.
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -38,4 +39,24 @@ pub(crate) fn bounded_with(
         .use_preconfigured_tls(tls)
         .build()
         .map_err(|_| Unavailable)
+}
+
+/// `application/x-www-form-urlencoded`, percent-encoding everything outside
+/// the unreserved set.
+pub(crate) fn form(pairs: &[(&str, &str)]) -> String {
+    let encode = |text: &str| {
+        text.bytes()
+            .map(|byte| match byte {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                    char::from(byte).to_string()
+                }
+                byte => format!("%{byte:02X}"),
+            })
+            .collect::<String>()
+    };
+    pairs
+        .iter()
+        .map(|(key, value)| format!("{}={}", encode(key), encode(value)))
+        .collect::<Vec<_>>()
+        .join("&")
 }

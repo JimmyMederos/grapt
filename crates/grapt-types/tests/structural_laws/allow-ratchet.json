@@ -148,9 +148,6 @@
     "crates/grapt-types/src/checkpoint/restore_admission.rs": {
       "clippy::too_many_arguments": 1
     },
-    "crates/grapt-types/src/checkpoint/restore_plan.rs": {
-      "unused_imports": 1
-    },
     "crates/grapt-types/src/id.rs": {
       "attribute from a macro variable: $doc": 2
     },

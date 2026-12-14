@@ -2,9 +2,6 @@ use super::{
     CheckpointFidelity, CheckpointLaneId, CheckpointOperationId, CheckpointProviderVersion,
     CheckpointRestorePlanId, WorkspaceCheckpointRef,
 };
-#[cfg(doc)]
-#[allow(unused_imports)]
-use super::{RestoreApplicationAdmission, RestoreRefusalReason, RestoreRefusalReceipt};
 use crate::authority::{DeterministicAuthorities, Timestamp};
 use crate::capability::{CheckpointRestoreCapabilityId, RealizedEnforcement};
 use crate::recovery::{RecoveryAnchor, RecoveryAnchorId, WorktreeIdentity};
@@ -324,7 +321,7 @@ pub enum RestoreRescueEvidence {
 ///
 /// Each value is bound to one plan id, so a rescue proven for a cheap plan
 /// cannot admit an expensive one — [`SettledRestorePlan::apply`] refuses with
-/// [`RestoreRefusalReason::RescueProvenForAnotherPlan`].
+/// [`RestoreRefusalReason::RescueProvenForAnotherPlan`](super::RestoreRefusalReason::RescueProvenForAnotherPlan).
 #[derive(Debug)]
 pub struct RestoreRescue {
     pub(super) plan: CheckpointRestorePlanId,

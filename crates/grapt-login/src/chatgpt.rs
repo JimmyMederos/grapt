@@ -31,6 +31,7 @@ pub use discovery::{
     FETCHED_AT_FIELD,
 };
 mod client;
+use crate::https_client::form;
 pub(crate) use client::bounded_client;
 #[cfg(feature = "loopback-testkit")]
 pub use client::loopback_client;
@@ -416,26 +417,6 @@ async fn bounded(
         bytes.extend_from_slice(&chunk);
     }
     Ok(bytes)
-}
-
-/// `application/x-www-form-urlencoded`, percent-encoding everything outside
-/// the unreserved set.
-pub(crate) fn form(pairs: &[(&str, &str)]) -> String {
-    let encode = |text: &str| {
-        text.bytes()
-            .map(|byte| match byte {
-                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                    char::from(byte).to_string()
-                }
-                byte => format!("%{byte:02X}"),
-            })
-            .collect::<String>()
-    };
-    pairs
-        .iter()
-        .map(|(key, value)| format!("{}={}", encode(key), encode(value)))
-        .collect::<Vec<_>>()
-        .join("&")
 }
 
 /// Store `tokens` as the profile's sign-in generation, then derive the

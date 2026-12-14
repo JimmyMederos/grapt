@@ -80,23 +80,7 @@ pub fn child_context_on(
     store: &EventStore,
     child: &SessionId,
 ) -> Result<Option<ChildOperationContext>, SubagentError> {
-    child_context_within(store.connection(), child)
-}
-
-pub(super) fn child_context_within(
-    connection: &rusqlite::Connection,
-    child: &SessionId,
-) -> Result<Option<ChildOperationContext>, SubagentError> {
-    let installed: bool = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master
-             WHERE type = 'table' AND name = 'subagent_operation')",
-        [],
-        |row| row.get(0),
-    )?;
-    if !installed {
-        return Ok(None);
-    }
-    Ok(followup::read_chain(connection, child)?.map(|chain| chain.current))
+    followup::child_context_within(store.connection(), child)
 }
 
 /// Strictly decode the remaining persisted admission identities — model

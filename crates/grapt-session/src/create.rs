@@ -17,7 +17,7 @@
 //! refusal naming the field, or a `WriteError` naming a projector string. This
 //! module makes it the former by validating through the SAME rules the
 //! projector applies, reached through
-//! `crate::list::validate_location` rather than restated here: two
+//! `LocationRef::durable` rather than restated here: two
 //! normalizers for one directory is the defect the ratified `PathIdentity` row
 //! exists to forbid, and a create path that agreed with the projector only by
 //! coincidence would drift on the first change to either.
@@ -182,11 +182,9 @@ impl SessionSeed {
         // Placement is canonicalized through the projector's own rule. A
         // directory that will not form a `LocationRef` is refused BEFORE the
         // transaction, with the field named.
-        crate::list::validate_location(&directory, None).map_err(|reason| {
-            SessionCreateError::Seed {
-                field: "directory",
-                reason: reason.to_string(),
-            }
+        LocationRef::durable(&directory, None).map_err(|reason| SessionCreateError::Seed {
+            field: "directory",
+            reason: reason.to_string(),
         })?;
         Ok(Self {
             requested_id: None,
@@ -217,7 +215,7 @@ impl SessionSeed {
     /// inside a workspace. Validating only at [`Self::new`] would let that
     /// refusal arrive as a projector string instead of a typed field.
     pub fn with_workspace(mut self, workspace: WorkspaceId) -> Result<Self, SessionCreateError> {
-        crate::list::validate_location(&self.directory, Some(&workspace)).map_err(|reason| {
+        LocationRef::durable(&self.directory, Some(workspace.clone())).map_err(|reason| {
             SessionCreateError::Seed {
                 field: "workspaceID",
                 reason: reason.to_string(),
@@ -304,7 +302,7 @@ impl SessionSeed {
     /// canonicalization and no second copy that could disagree with the bytes
     /// actually written.
     pub fn placement(&self) -> Result<LocationRef, SessionCreateError> {
-        crate::list::location_of(&self.directory, self.workspace.as_ref()).map_err(|reason| {
+        LocationRef::durable(&self.directory, self.workspace.clone()).map_err(|reason| {
             SessionCreateError::Seed {
                 field: "directory",
                 reason: reason.to_string(),

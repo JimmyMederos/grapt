@@ -64,7 +64,7 @@ pub(crate) fn decode_v1(data: &Value) -> Result<SessionId, DeletionError> {
     let workspace = optional_string(info, "workspaceID")?
         .map(|raw| WorkspaceId::new(raw).ok_or(DeletionError::EmptyWorkspace))
         .transpose()?;
-    crate::list::location_of(string(info, "directory")?, workspace.as_ref())
+    grapt_types::LocationRef::durable(string(info, "directory")?, workspace)
         .map_err(DeletionError::Location)?;
     if let Some(parent) = optional_string(info, "parentID")? {
         parent

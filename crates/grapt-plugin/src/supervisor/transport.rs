@@ -9,7 +9,6 @@ use std::collections::BTreeMap;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{SyncSender, TrySendError};
 
-use super::owned::PluginProcess;
 use super::*;
 use crate::error::BridgeError;
 use crate::protocol::{HostRequest, Response};
@@ -400,13 +399,32 @@ pub(super) fn read_line<R: BufRead>(
     }
 }
 
+/// What the transport needs from the bridge process it serves: its frame
+/// bound and identity, where host requests go, and how a broken or ended
+/// stream settles that process alone.
+pub(super) trait BridgeEndpoint: Send + Sync + 'static {
+    fn generation(&self) -> PluginGenerationId;
+    fn channel(&self) -> &Channel;
+    fn frame_bytes(&self) -> usize;
+    fn host_queues(&self) -> Option<&HostQueues>;
+    /// Answer one admitted host request on this process's channel.
+    fn serve_host_request(&self, request: HostRequest);
+    /// Corrupt this process with a typed bridge violation.
+    fn corrupt_violation(&self, violation: BridgeError);
+    /// Settle every pending exchange when the bridge output stream ends.
+    fn settle_stream_end(&self, stream_error: Option<BridgeError>);
+}
+
 pub(super) struct HostQueues {
     general: SyncSender<HostRequest>,
     events: SyncSender<HostRequest>,
 }
 
 impl HostQueues {
-    pub(super) fn start(process: &Arc<PluginProcess>, workers: usize) -> Result<Self, PluginError> {
+    pub(super) fn start<P: BridgeEndpoint>(
+        process: &Arc<P>,
+        workers: usize,
+    ) -> Result<Self, PluginError> {
         let (general, general_requests) = mpsc::sync_channel(workers);
         let (events, event_requests) = mpsc::sync_channel(workers);
         let general_requests = Arc::new(Mutex::new(general_requests));
@@ -461,7 +479,7 @@ impl HostQueues {
 
 /// Own one bridge output stream until it closes or corrupts the transport.
 /// The first line names the channel prefix; only prefixed lines are frames.
-pub(super) fn read_bridge_output<R: Read>(output: R, process: Arc<PluginProcess>) {
+pub(super) fn read_bridge_output<R: Read>(output: R, process: &impl BridgeEndpoint) {
     let mut reader = BufReader::new(output);
     let mut line = Vec::new();
     let prefix = match read_line(&mut reader, process.frame_bytes(), b"", &mut line) {
@@ -498,7 +516,7 @@ pub(super) fn read_bridge_output<R: Read>(output: R, process: Arc<PluginProcess>
         };
         let violation = match frame {
             Ok(BridgeFrame::Response(response)) => process.channel().deliver(response).err(),
-            Ok(BridgeFrame::HostRequest(request)) => process.accept_host_request(request).err(),
+            Ok(BridgeFrame::HostRequest(request)) => accept_host_request(process, request).err(),
             Err(error) => Some(error),
         };
         if let Some(violation) = violation {
@@ -508,25 +526,27 @@ pub(super) fn read_bridge_output<R: Read>(output: R, process: Arc<PluginProcess>
     }
 }
 
-impl PluginProcess {
-    fn accept_host_request(&self, request: HostRequest) -> Result<(), BridgeError> {
-        if request.kind != HostFrameKind::HostRequest
-            || request.version != PROTOCOL_VERSION
-            || request.generation != self.generation().value()
-        {
-            return Err(BridgeError::HostRequestIdentity);
-        }
-        let refused = match self.host_queues() {
-            Some(queues) => queues.submit(request).err(),
-            None => Some(request),
-        };
-        if let Some(request) = refused {
-            self.channel()
-                .write_host_response(request.correlation, Err(HostRequestError::QueueBound))
-                .map_err(|error| BridgeError::HostResponse(Box::new(error)))?;
-        }
-        Ok(())
+fn accept_host_request(
+    process: &impl BridgeEndpoint,
+    request: HostRequest,
+) -> Result<(), BridgeError> {
+    if request.kind != HostFrameKind::HostRequest
+        || request.version != PROTOCOL_VERSION
+        || request.generation != process.generation().value()
+    {
+        return Err(BridgeError::HostRequestIdentity);
     }
+    let refused = match process.host_queues() {
+        Some(queues) => queues.submit(request).err(),
+        None => Some(request),
+    };
+    if let Some(request) = refused {
+        process
+            .channel()
+            .write_host_response(request.correlation, Err(HostRequestError::QueueBound))
+            .map_err(|error| BridgeError::HostResponse(Box::new(error)))?;
+    }
+    Ok(())
 }
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]

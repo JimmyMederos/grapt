@@ -4,8 +4,8 @@ use crate::receipt::{AttachmentRefusal, ProbeOutcome};
 use crate::registration::{RegistrationDecodeError, RegistrationRecord};
 
 use super::refusal::ControlRefusal;
-use super::registration::ServiceController;
 use super::transition::{EnsureOutcome, ReplacementReason};
+use super::ServiceController;
 /// What the caller observed about one service instance.
 ///
 /// `declared` is what the instance says it is; `probe` is what a health check

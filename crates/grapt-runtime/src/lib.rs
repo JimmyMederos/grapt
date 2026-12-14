@@ -48,6 +48,7 @@ pub mod nested_reconcile;
 pub mod owner;
 mod physical_attempt_owner;
 pub mod provider_source;
+mod receipt_custody;
 pub mod recovery;
 pub mod residency;
 pub mod session_ports;

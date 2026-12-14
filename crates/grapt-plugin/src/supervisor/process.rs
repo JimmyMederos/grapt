@@ -69,14 +69,6 @@ impl BridgeInput {
     }
 }
 
-pub(super) const NODE_ARGUMENTS: [&str; 5] = [
-    "--permission",
-    "--disable-proto=throw",
-    "--no-addons",
-    "--max-old-space-size=128",
-    "--max-semi-space-size=8",
-];
-
 #[cfg(target_os = "linux")]
 pub(super) fn spawn_bridge(
     _runtime: &VerifiedRuntime,

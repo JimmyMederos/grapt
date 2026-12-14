@@ -3,6 +3,16 @@ use super::*;
 use crate::PluginAccess;
 use grapt_sandbox::{NetworkAccess, Policy, ProcessRequest};
 
+/// Node's own guest restrictions, on top of the OS sandbox: the permission
+/// model, no prototype mutation, no native addons and bounded heaps.
+const NODE_ARGUMENTS: [&str; 5] = [
+    "--permission",
+    "--disable-proto=throw",
+    "--no-addons",
+    "--max-old-space-size=128",
+    "--max-semi-space-size=8",
+];
+
 pub(super) struct ProcessAccess {
     pub(super) permissions: PluginAccess,
     pub(super) live: Arc<std::sync::atomic::AtomicBool>,
@@ -62,7 +72,7 @@ impl ProcessAccess {
             network: NetworkAccess::Off,
             file_placeholders: Vec::new(),
         };
-        let mut arguments = super::process::NODE_ARGUMENTS
+        let mut arguments = NODE_ARGUMENTS
             .iter()
             .map(|argument| (*argument).to_owned())
             .collect::<Vec<_>>();

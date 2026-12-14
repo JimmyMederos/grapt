@@ -27,9 +27,8 @@ use std::path::Path;
 use grapt_types::{ClockAuthority, IdAuthority, ResolvedModelTarget};
 
 pub use config::{
-    composed_catalogs_advice, BuildAttribution, ComposedCatalog, ConfigPublicationError,
-    CredentialGrant, ProviderTargetAuthority, PublishedConfig, PublishedReload, COMPOSED_CATALOGS,
-    MAX_CATALOG_ROWS,
+    BuildAttribution, ConfigPublicationError, CredentialGrant, ProviderTargetAuthority,
+    PublishedConfig, PublishedReload, MAX_CATALOG_ROWS,
 };
 pub use credential::{
     CredentialAuthority, CredentialCustody, CredentialRefusal, CredentialResolutionRequest,
@@ -43,6 +42,7 @@ pub use model_inventory::{
     catalog_model, offered_variants, AnthropicThinkingMode, ConnectedModel, InventoryError,
     ModelInventory,
 };
+pub use model_inventory::{composed_catalogs_advice, ComposedCatalog, COMPOSED_CATALOGS};
 pub use provider_inputs::{PreparedProviderInputs, ProviderInputParts};
 pub use secondary_accounts::{SecondaryAccounts, UnboundAccount};
 pub use store::{FirstContactKind, PlatformFirstContact, PlatformStoreRefusal};

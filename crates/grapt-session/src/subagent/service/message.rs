@@ -3,129 +3,19 @@
 // Modified by Grapt: durable inbox admission and bounded family validation.
 
 use super::*;
-use grapt_store::{agent_message::AgentMessage, session_tool_identity};
+use grapt_store::agent_message::AgentMessage;
 use grapt_store::{AggregateId, AppendInput, Appended, GovernedTransaction, HeldWriters};
-use grapt_types::{EventVersion, ToolExecution};
+use grapt_types::EventVersion;
 use rusqlite::OptionalExtension;
 
-const MAX_STORED_MAIL_BYTES: i64 = 397_312;
+use super::sender::{refused, source, validate_request, AgentMessageRequest};
 
-#[derive(Debug)]
-pub struct AgentMessageRequest<'a> {
-    pub sender: &'a SessionId,
-    pub target: &'a SessionId,
-    pub call: &'a ToolCallId,
-    pub text: &'a str,
-    pub created_ms: i64,
-}
+const MAX_STORED_MAIL_BYTES: i64 = 397_312;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentMessageReceipt {
     pub input: MessageId,
     pub seq: u64,
-}
-
-fn refused(reason: impl Into<String>) -> SubagentError {
-    SubagentError::AgentMessage {
-        reason: reason.into(),
-    }
-}
-
-fn root(conn: &rusqlite::Connection, session: &SessionId) -> Result<SessionId, SubagentError> {
-    let mut current = session.clone();
-    let mut seen = std::collections::BTreeSet::new();
-    for _ in 0..32 {
-        if current.as_str().len() > 512 || !seen.insert(current.clone()) {
-            return Err(refused("agent family has an oversized address or a cycle"));
-        }
-        match reads::child_context_within(conn, &current)? {
-            Some(context) => current = context.parent,
-            None => return Ok(current),
-        }
-    }
-    Err(refused("agent family exceeds 32 levels"))
-}
-
-pub(super) fn authorize(
-    conn: &rusqlite::Connection,
-    sender: &SessionId,
-    target: &SessionId,
-) -> Result<(), SubagentError> {
-    if root(conn, sender)? != root(conn, target)? {
-        return Err(refused("the target is outside this agent family"));
-    }
-    Ok(())
-}
-
-pub(super) fn source(
-    conn: &rusqlite::Connection,
-    sender: &SessionId,
-    call: &ToolCallId,
-    tool: &str,
-) -> Result<EventId, SubagentError> {
-    if call.as_str().len() > 512 {
-        return Err(refused("sender call exceeds 512 bytes"));
-    }
-    let mut query = conn.prepare(
-        "SELECT CASE WHEN length(CAST(id AS BLOB))<=480 THEN id END,
-            CASE WHEN length(CAST(type AS BLOB))<=256 THEN type END,
-            CASE WHEN length(CAST(data AS BLOB))<=16384 THEN data END
-         FROM event WHERE aggregate_family='session' AND aggregate_id=?1
-            AND type LIKE 'session.tool.input.started.%'
-            AND CASE WHEN json_valid(data) THEN json_extract(data,'$.callID')=?2 ELSE 1 END
-         ORDER BY seq LIMIT 2",
-    )?;
-    let mut rows = query.query((sender.as_str(), call.as_str()))?;
-    let row = rows
-        .next()?
-        .ok_or_else(|| refused("the sender call has no canonical manifest"))?;
-    let id: Option<String> = row.get(0)?;
-    let kind: Option<String> = row.get(1)?;
-    let raw: Option<String> = row.get(2)?;
-    let version = match kind.as_deref() {
-        Some("session.tool.input.started.1") => 1,
-        Some("session.tool.input.started.2") => 2,
-        _ => return Err(refused("the sender manifest has an unknown version")),
-    };
-    let data =
-        serde_json::from_str(&raw.ok_or_else(|| refused("sender manifest exceeds its bound"))?)
-            .map_err(|source| SubagentError::AgentMessageJson {
-                context: "sender manifest JSON: ",
-                source,
-            })?;
-    let identity = session_tool_identity::decode(version, &data)
-        .map_err(SubagentError::AgentMessageManifest)?;
-    if identity.session != *sender
-        || identity.call != *call
-        || identity.tool.as_str() != tool
-        || identity.execution != ToolExecution::Local
-    {
-        return Err(refused(
-            "sender manifest does not name this local message call",
-        ));
-    }
-    if rows.next()?.is_some() {
-        return Err(refused("the sender call has repeated manifests"));
-    }
-    id.ok_or_else(|| refused("sender manifest identity exceeds its bound"))?
-        .parse()
-        .map_err(|source| SubagentError::AgentMessageIdentity {
-            context: "sender manifest identity",
-            source,
-        })
-}
-
-pub(super) fn validate_request(request: &AgentMessageRequest<'_>) -> Result<(), SubagentError> {
-    if request.text.len() > grapt_store::agent_message::MAX_TEXT_BYTES
-        || request.text.trim().is_empty()
-        || request.sender.as_str().len() > 512
-        || request.target.as_str().len() > 512
-        || request.call.as_str().len() > 512
-        || request.created_ms < 0
-    {
-        return Err(SubagentError::InvalidAgentMessage);
-    }
-    Ok(())
 }
 
 /// A read-only check before the product elects the recipient's writer.
@@ -135,7 +25,7 @@ pub fn authorize_message_on(
     sender: &SessionId,
     target: &SessionId,
 ) -> Result<(), SubagentError> {
-    authorize(store.connection(), sender, target)
+    followup::authorize(store.connection(), sender, target)
 }
 
 /// Queue one non-user message and refuse cancelled mail, including cancellation while SQLite admits the
@@ -170,7 +60,7 @@ pub(super) fn admit_message_within(
     let writer = held
         .token(&aggregate)
         .map_err(SubagentError::AgentMessageWrite)?;
-    authorize(tx, request.sender, request.target)?;
+    followup::authorize(tx, request.sender, request.target)?;
     let source = source(tx, request.sender, request.call, tool)?;
     let input: MessageId = format!("msg_agent_mail_{}", source.as_str())
         .parse()

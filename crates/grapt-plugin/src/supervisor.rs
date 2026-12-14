@@ -39,7 +39,7 @@ pub use owned::{ActiveGrant, CallAuthority, GrantScope};
 use owned::{GenerationHealth, OwnedGeneration, PluginProcess};
 #[cfg(unix)]
 #[doc(hidden)]
-pub use process::journal::RecordedGroup;
+pub use process::signal::RecordedGroup;
 use process::{spawn_bridge, BridgeInput, ProcessControl};
 use runtime::{validate_pin, VerifiedRuntime};
 use validation::child_path;
