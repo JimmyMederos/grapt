@@ -1,9 +1,12 @@
 //! The first successful connection installs the application exactly once.
+use super::routes::{ApplicationBinding, PendingApplication};
 use super::{
     ApplicationPort, CaptureApplicationPort, DogfoodEventHub, DogfoodRouteRegistrationError,
 };
 use crate::{ApiRefusal, ApiRouterBuilder, RouteMethod, RoutePath};
 use axum::{body::Body, http::Request};
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
 
 #[derive(Default)]
@@ -72,7 +75,7 @@ pub fn register_pending_capture_event_route(
                         )
                         .await
                     }
-                    None => super::routes::unavailable_response(
+                    None => super::response::unavailable_response(
                         super::ApplicationUnavailable::try_new("provider-setup"),
                     ),
                 }
@@ -91,7 +94,7 @@ enum SetupResponse {
     DefaultModel,
 }
 
-pub(super) async fn dispatch_setup(
+async fn dispatch_setup(
     owner: Option<&dyn super::IntegrationApplicationPort>,
     principal: crate::SealedPrincipal,
     request: super::ApplicationRequest,
@@ -100,7 +103,7 @@ pub(super) async fn dispatch_setup(
     use axum::http::StatusCode;
     use grapt_schema::{Nullable, Required};
     let unavailable =
-        || routes::unavailable_response(ApplicationUnavailable::try_new("provider-setup"));
+        || response::unavailable_response(ApplicationUnavailable::try_new("provider-setup"));
     let Some(owner) = owner else {
         return unavailable();
     };
@@ -117,30 +120,30 @@ pub(super) async fn dispatch_setup(
         _ => return unavailable(),
     };
     let Ok(query) = query else {
-        return routes::invalid_request_response("invalid setup location");
+        return response::invalid_request_response("invalid setup location");
     };
     let location = match owner.location(principal, query).await {
         Ok(location) => location,
-        Err(error) => return routes::json(StatusCode::BAD_REQUEST, &error),
+        Err(error) => return response::json(StatusCode::BAD_REQUEST, &error),
     };
     match kind {
-        SetupResponse::Location => routes::json(StatusCode::OK, &location),
-        SetupResponse::Project => routes::json(StatusCode::OK, location.project().get()),
+        SetupResponse::Location => response::json(StatusCode::OK, &location),
+        SetupResponse::Project => response::json(StatusCode::OK, location.project().get()),
         SetupResponse::Providers => match BoundedVec::try_new(Vec::new()) {
-            Ok(rows) => routes::json(
+            Ok(rows) => response::json(
                 StatusCode::OK,
                 &ProviderListResponseDto::new(Required::new(location), Required::new(rows)),
             ),
             Err(_) => unavailable(),
         },
         SetupResponse::Models => match BoundedVec::try_new(Vec::new()) {
-            Ok(rows) => routes::json(
+            Ok(rows) => response::json(
                 StatusCode::OK,
                 &ModelListResponseDto::new(Required::new(location), Required::new(rows)),
             ),
             Err(_) => unavailable(),
         },
-        SetupResponse::DefaultModel => routes::json(
+        SetupResponse::DefaultModel => response::json(
             StatusCode::OK,
             &ModelDefaultResponseDto::new(Required::new(location), Nullable::null()),
         ),
@@ -153,24 +156,24 @@ fn location_query<T: serde::Serialize>(
     serde_json::from_value(serde_json::to_value(query)?)
 }
 
-pub(super) struct RouteState {
-    pub(super) application: ApplicationBinding,
+/// Ordinary routes registered before the first connection installs the
+/// application; provider-independent discovery is answered by setup.
+struct PendingRoutes {
+    slot: Arc<ApplicationSlot>,
+    setup: Option<Arc<dyn super::IntegrationApplicationPort>>,
 }
 
-pub(super) enum ApplicationBinding {
-    Fixed(Arc<dyn ApplicationPort>),
-    Pending(
-        Arc<super::ApplicationSlot>,
-        Option<Arc<dyn super::IntegrationApplicationPort>>,
-    ),
-}
+impl PendingApplication for PendingRoutes {
+    fn installed(&self) -> Option<Arc<dyn ApplicationPort>> {
+        self.slot.application()
+    }
 
-impl core::fmt::Debug for RouteState {
-    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        formatter
-            .debug_struct("RouteState")
-            .field("application", &"<typed application port>")
-            .finish()
+    fn before_install(
+        &self,
+        principal: crate::SealedPrincipal,
+        request: super::ApplicationRequest,
+    ) -> Pin<Box<dyn Future<Output = axum::response::Response> + Send + '_>> {
+        Box::pin(dispatch_setup(self.setup.as_deref(), principal, request))
     }
 }
 
@@ -182,9 +185,13 @@ pub fn register_pending_dogfood_routes(
     integrations: Option<Arc<dyn super::IntegrationApplicationPort>>,
 ) -> Result<(), DogfoodRouteRegistrationError> {
     let integration_owned = integrations.is_some();
+    let pending = PendingRoutes {
+        slot,
+        setup: integrations.clone(),
+    };
     super::routes::register_binding(
         builder,
-        ApplicationBinding::Pending(slot, integrations.clone()),
+        ApplicationBinding::Pending(Arc::new(pending)),
         super::routes::Endpoint::ALL
             .iter()
             .copied()

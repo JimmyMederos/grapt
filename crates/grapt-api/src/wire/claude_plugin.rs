@@ -48,7 +48,7 @@ async fn handle(
         .get::<crate::SealedPrincipal>()
         .cloned()
     else {
-        return super::routes::unauthorized_response();
+        return super::response::unauthorized_response();
     };
     if !request
         .extensions()
@@ -59,15 +59,15 @@ async fn handle(
     }
     let query = match super::query::mcp_catalog(request.uri().query()) {
         Ok(query) => query,
-        Err(_) => return super::routes::invalid_request_response("invalid plugin location"),
+        Err(_) => return super::response::invalid_request_response("invalid plugin location"),
     };
-    let body = match super::routes::request_body::body::<ClaudePluginRequestDto>(request).await {
+    let body = match super::request_body::body::<ClaudePluginRequestDto>(request).await {
         Ok(body) => body,
         Err(error) => return error,
     };
     match owner.install(principal, query, body).await {
-        Ok(value) => super::routes::json(StatusCode::OK, &value),
-        Err(error) => super::routes::json(StatusCode::BAD_REQUEST, &error),
+        Ok(value) => super::response::json(StatusCode::OK, &value),
+        Err(error) => super::response::json(StatusCode::BAD_REQUEST, &error),
     }
 }
 #[cfg(test)]

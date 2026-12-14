@@ -53,9 +53,10 @@ use hyper::service::Service;
 use hyper_util::service::TowerToHyperService;
 use tower_http::limit::RequestBodyLimit;
 
-use crate::auth::{AuthenticatedSeatPrincipal, PresentedCredential, SeatTrustBoundary};
+use crate::auth::{PresentedCredential, SeatTrustBoundary};
 use crate::deadline::{header_read_timeout, HostTimer};
 use crate::limits::{ApiHostLimits, MaxRequestBodyBytes};
+pub use crate::principal::SealedPrincipal;
 use crate::router::ApiRouter;
 
 mod local;
@@ -83,33 +84,6 @@ pub const AUTHORIZATION_HEADER: &str = "authorization";
 pub const DESKTOP_RENDERER_ORIGIN: &str = "http://tauri.localhost";
 /// The packaged Electron renderer origin.
 pub const ELECTRON_RENDERER_ORIGIN: &str = "oc://renderer";
-
-/// The server-derived principal, as a route sees it.
-///
-/// A route reads this out of the request extensions and can read it nowhere
-/// else. The constructor is crate-private, so this type is unforgeable outside
-/// the crate for the same reason the principal inside it is — and being a
-/// distinct type means the extension key itself is H-owned, so no dependent can
-/// insert a look-alike.
-///
-/// `Clone` is on the handle, never on the principal. `http::Extensions` requires
-/// `Clone`, and [`AuthenticatedSeatPrincipal`] deliberately is not: one
-/// verification mints one principal. An `Arc` hands out additional REFERENCES to
-/// that one principal, which is a different thing from minting a second, and the
-/// generation check still governs every use.
-#[derive(Debug, Clone)]
-pub struct SealedPrincipal(Arc<AuthenticatedSeatPrincipal>);
-
-impl SealedPrincipal {
-    pub(crate) fn seal(principal: AuthenticatedSeatPrincipal) -> Self {
-        Self(Arc::new(principal))
-    }
-
-    /// The principal this boundary derived.
-    pub fn principal(&self) -> &AuthenticatedSeatPrincipal {
-        &self.0
-    }
-}
 
 /// How a credential becomes a verified subject.
 ///

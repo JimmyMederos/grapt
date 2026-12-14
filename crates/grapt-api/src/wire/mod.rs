@@ -1,6 +1,12 @@
 //! Handwritten bounded Dogfood-0 API contract.
 
-pub(crate) use routes::{host_stopped_response, unauthorized_response};
+pub(crate) use response::{host_stopped_response, unauthorized_response};
+
+/// Whether a request opens one of the event streams, which hold a stream
+/// permit instead of an ordinary request slot.
+pub(crate) fn is_event_stream(method: &axum::http::Method, path: &str) -> bool {
+    *method == axum::http::Method::GET && matches!(path, DOGFOOD_EVENT_PATH | CAPTURE_EVENT_PATH)
+}
 
 mod application;
 mod capture;
@@ -8,6 +14,7 @@ mod capture_wire;
 #[path = "vocabulary/catalog.rs"]
 mod catalog;
 pub mod codec;
+mod outcome;
 pub use codec::ToolInputObject;
 #[path = "vocabulary/connections.rs"]
 mod connections;
@@ -78,6 +85,8 @@ pub use crate::window_lease::{
     STALL_TICK,
 };
 mod query;
+mod request_body;
+mod response;
 mod routes;
 #[path = "vocabulary/shell.rs"]
 mod shell;
@@ -106,21 +115,13 @@ pub use session_state::*;
 mod session_context;
 pub use session_context::*;
 
-pub use application::{
-    ApplicationFuture, ApplicationPort, ApplicationRequest, ApplicationUnavailable,
-    ApplicationUnavailableError, CaptureApplicationPort, CatalogApplicationError,
-    FormCancelApplicationError, FormCreateApplicationError, FormLookupApplicationError,
-    FormReplyApplicationError, MessageListView, PermissionApplicationError,
-    SessionActiveApplicationError, SessionCompactApplicationError, SessionCreateApplicationError,
-    SessionEditApplicationPort, SessionListApplicationError, SessionLookupApplicationError,
-    SessionMessageApplicationError, SessionMessagesApplicationError, SessionPromptApplicationError,
-    SessionReconcileApplicationError, SessionRewindApplicationError, SessionShellApplicationError,
-    SessionUndoApplicationError,
-};
+pub use application::{ApplicationPort, ApplicationRequest, SessionEditApplicationPort};
+pub use capture::CaptureApplicationPort;
 pub use capture::{
     register_capture_event_route, CapturePage, CapturePageError, CapturePageRow,
-    CaptureStreamTerminal, CAPTURE_EVENT_PATH, CAPTURE_PROTOCOL_VERSION,
+    CAPTURE_PROTOCOL_VERSION,
 };
+pub use capture_wire::{CaptureStreamTerminal, CAPTURE_EVENT_PATH};
 pub use catalog::*;
 pub use codec::{
     decode_image_prompt, decode_page, decode_request, encode_page, Base64Dto, BoundedMap,
@@ -144,6 +145,17 @@ pub use events::{
 pub use form::*;
 pub use limits::{WireLimitValues, WireLimits, WireLimitsError, WIRE_PRODUCTION_LIMITS};
 pub use operations::*;
+pub use outcome::{
+    ApplicationFuture, ApplicationUnavailable, ApplicationUnavailableError,
+    CatalogApplicationError, FormCancelApplicationError, FormCreateApplicationError,
+    FormLookupApplicationError, FormReplyApplicationError, PermissionApplicationError,
+    SessionActiveApplicationError, SessionCompactApplicationError, SessionCreateApplicationError,
+    SessionListApplicationError, SessionLookupApplicationError, SessionMessageApplicationError,
+    SessionMessagesApplicationError, SessionPromptApplicationError,
+    SessionReconcileApplicationError, SessionRewindApplicationError, SessionShellApplicationError,
+    SessionUndoApplicationError,
+};
+pub use query::MessageListView;
 pub use shell::*;
 pub use usage::*;
 pub use utf16_text::{Utf16Text, Utf16TextPublic};

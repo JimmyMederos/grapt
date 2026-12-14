@@ -4,9 +4,6 @@
     "crates/grapt-api/src/wire/image_prompt.rs": {
       "super::super": 2
     },
-    "crates/grapt-api/src/wire/routes_dispatch.rs": {
-      "super::super": 1
-    },
     "crates/grapt-api/src/wire/routes_launch_header.rs": {
       "super::super": 1
     },

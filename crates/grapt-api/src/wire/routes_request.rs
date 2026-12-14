@@ -4,8 +4,8 @@ use axum::body::Body;
 use axum::http::Request;
 use axum::response::Response;
 
-use super::request_body::{body, fork_body, image_prompt_body};
 use super::{invalid_request_response, launch_header, location_headers, Endpoint};
+use crate::wire::request_body::{body, fork_body, image_prompt_body};
 use crate::wire::{
     self as wire,
     application::ApplicationRequest,

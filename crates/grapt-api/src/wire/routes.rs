@@ -1,12 +1,7 @@
 //! Authenticated non-SSE Dogfood-0 routes over one typed application port.
 
-#[path = "routes_request_body.rs"]
-pub(super) mod request_body;
-
 #[path = "routes_dispatch.rs"]
 mod dispatch;
-#[path = "routes_encoding.rs"]
-mod encoding;
 #[path = "routes_request.rs"]
 mod request;
 use request::request_for;
@@ -14,36 +9,33 @@ use request::request_for;
 mod launch_header;
 #[path = "routes_location_headers.rs"]
 mod location_headers;
-use encoding::bounded_literal;
-pub(super) use encoding::json;
+use super::response::{
+    invalid_request_response, json, unauthorized_response, unavailable_response,
+};
 
-use super::pending_application::{ApplicationBinding, RouteState};
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use axum::response::{IntoResponse, Response};
-use grapt_schema::{OptionalNullable, Required};
+use axum::response::Response;
 use thiserror::Error;
 
 use crate::{ApiRefusal, ApiRouterBuilder, RouteMethod, RoutePath, SealedPrincipal};
 
-use super::application::{ApplicationPort, ApplicationUnavailable};
+use super::{ApplicationPort, ApplicationRequest, ApplicationUnavailable};
 #[cfg(test)]
-use super::application::{
-    ApplicationRequest, CatalogApplicationError, FormCancelApplicationError,
-    FormCreateApplicationError, FormLookupApplicationError, FormReplyApplicationError,
-    PermissionApplicationError, SessionListApplicationError, SessionLookupApplicationError,
-    SessionMessagesApplicationError, SessionPromptApplicationError,
+use super::{
+    CatalogApplicationError, FormCancelApplicationError, FormCreateApplicationError,
+    FormLookupApplicationError, FormReplyApplicationError, PermissionApplicationError,
+    SessionListApplicationError, SessionLookupApplicationError, SessionMessagesApplicationError,
+    SessionPromptApplicationError,
 };
 #[cfg(test)]
 use super::{
     InterruptRequestDto, PermissionCreateRequestDto, PermissionReplyRequestDto,
     SessionCreateRequestDto, WireId,
-};
-use super::{
-    InvalidRequestErrorDto, InvalidRequestErrorDtoTag, ServiceUnavailableErrorDto,
-    ServiceUnavailableErrorDtoTag, UnauthorizedErrorDto, UnauthorizedErrorDtoTag,
 };
 #[cfg(test)]
 use dispatch::{
@@ -255,6 +247,39 @@ fn register_selected(
     register_binding(builder, ApplicationBinding::Fixed(application), endpoints)
 }
 
+/// Where a registered route finds the application that serves it.
+pub(super) enum ApplicationBinding {
+    /// One application, bound at registration.
+    Fixed(Arc<dyn ApplicationPort>),
+    /// An application installed later; until then the pending owner answers.
+    Pending(Arc<dyn PendingApplication>),
+}
+
+/// An application a later connection installs, and the answer a route gives
+/// before it is there.
+pub(super) trait PendingApplication: Send + Sync {
+    fn installed(&self) -> Option<Arc<dyn ApplicationPort>>;
+
+    fn before_install(
+        &self,
+        principal: SealedPrincipal,
+        request: ApplicationRequest,
+    ) -> Pin<Box<dyn Future<Output = Response> + Send + '_>>;
+}
+
+struct RouteState {
+    application: ApplicationBinding,
+}
+
+impl core::fmt::Debug for RouteState {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter
+            .debug_struct("RouteState")
+            .field("application", &"<typed application port>")
+            .finish()
+    }
+}
+
 pub(super) fn register_binding(
     builder: &mut ApiRouterBuilder,
     application: ApplicationBinding,
@@ -285,79 +310,12 @@ async fn handle(state: Arc<RouteState>, endpoint: Endpoint, request: Request<Bod
     };
     let application = match &state.application {
         ApplicationBinding::Fixed(application) => Arc::clone(application),
-        ApplicationBinding::Pending(slot, setup) => match slot.application() {
+        ApplicationBinding::Pending(pending) => match pending.installed() {
             Some(application) => application,
-            None => {
-                return super::pending_application::dispatch_setup(
-                    setup.as_deref(),
-                    principal,
-                    application_request,
-                )
-                .await
-            }
+            None => return pending.before_install(principal, application_request).await,
         },
     };
     dispatch::execute_application(application.as_ref(), principal, application_request).await
-}
-
-pub(super) fn invalid_request_response(message: &'static str) -> Response {
-    let Some(message) = bounded_literal(message) else {
-        return StatusCode::BAD_REQUEST.into_response();
-    };
-    let body = InvalidRequestErrorDto::new(
-        Required::new(InvalidRequestErrorDtoTag::InvalidRequestError),
-        Required::new(message),
-        OptionalNullable::absent(),
-        OptionalNullable::absent(),
-    );
-    json(StatusCode::BAD_REQUEST, &body)
-}
-
-pub(crate) fn unauthorized_response() -> Response {
-    let Some(message) = bounded_literal("authentication required") else {
-        return StatusCode::UNAUTHORIZED.into_response();
-    };
-    let body = UnauthorizedErrorDto::new(
-        Required::new(UnauthorizedErrorDtoTag::UnauthorizedError),
-        Required::new(message),
-    );
-    json(StatusCode::UNAUTHORIZED, &body)
-}
-
-/// The answer to an in-process request after its host closed local ingress.
-pub(crate) fn host_stopped_response() -> Response {
-    let (Some(message), Some(service)) = (
-        bounded_literal("host stopped"),
-        bounded_literal("embedded host"),
-    ) else {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    };
-    let body = ServiceUnavailableErrorDto::new(
-        Required::new(ServiceUnavailableErrorDtoTag::ServiceUnavailableError),
-        Required::new(message),
-        OptionalNullable::value(service),
-    );
-    json(StatusCode::SERVICE_UNAVAILABLE, &body)
-}
-
-pub(super) fn unavailable_response(
-    unavailable: Result<ApplicationUnavailable, super::ApplicationUnavailableError>,
-) -> Response {
-    let Ok(unavailable) = unavailable else {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    };
-    let Some(message) = bounded_literal("service unavailable") else {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    };
-    let Some(service) = bounded_literal(unavailable.service()) else {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    };
-    let body = ServiceUnavailableErrorDto::new(
-        Required::new(ServiceUnavailableErrorDtoTag::ServiceUnavailableError),
-        Required::new(message),
-        OptionalNullable::value(service),
-    );
-    json(StatusCode::SERVICE_UNAVAILABLE, &body)
 }
 
 #[cfg(test)]
