@@ -125,12 +125,13 @@ impl LiveLocation {
         if !tool_root.is_dir() {
             return Err(PreparationError::NotDirectory);
         }
-        let policy = crate::permission_preset::effective(&self.service_root, &record, |id| {
-            self.access
-                .record_blocking(id)
-                .map_err(crate::permission_preset::EffectivePolicyError::ancestor)
-        })
-        .map_err(PreparationError::Policy)?;
+        let policy =
+            crate::agent_definitions::effective_policy(&self.service_root, &record, |id| {
+                self.access
+                    .record_blocking(id)
+                    .map_err(crate::permission_preset::EffectivePolicyError::ancestor)
+            })
+            .map_err(PreparationError::Policy)?;
         Ok(Preflight {
             providers,
             record,

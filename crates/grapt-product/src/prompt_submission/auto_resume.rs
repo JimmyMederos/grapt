@@ -29,7 +29,7 @@ pub(crate) enum AutoResumeAdmissionError {
     #[error("session agent identity is invalid")]
     AgentIdentity,
     #[error("{0}")]
-    ChildClaim(#[source] subagent::ChildControlError),
+    ChildClaim(#[source] subagent_lifecycle::ChildControlError),
     #[error("{0}")]
     Reservation(#[from] prompt_driver::PromptAdmissionError),
     #[error("{0}")]
@@ -77,7 +77,13 @@ pub(crate) async fn submit_auto_resume(
     let agent = grapt_types::AgentId::new(record.agent.unwrap_or_else(|| "default".to_owned()))
         .ok_or(AutoResumeAdmissionError::AgentIdentity)?;
     app.ensure_session_writer(&session)?;
-    subagent::claim_single_prompt(app, &session).map_err(AutoResumeAdmissionError::ChildClaim)?;
+    subagent_lifecycle::claim_single_prompt(
+        &app.control_gateway(),
+        &app.clock,
+        app.runtime_generation,
+        &session,
+    )
+    .map_err(AutoResumeAdmissionError::ChildClaim)?;
     let reservation = app.prompt_mailbox.reserve()?;
     let wake = app
         .wake_slots

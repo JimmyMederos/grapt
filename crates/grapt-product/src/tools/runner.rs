@@ -5,7 +5,6 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use crate::application::session_capabilities;
 use crate::permission_preset;
 use crate::plugin_runtime as plugins;
-use crate::subagent;
 use crate::{hooks, mcp};
 
 /// Coordinates and policy admitted for this execution's tool calls.
@@ -35,7 +34,7 @@ pub(crate) struct ToolRunnerServices {
     pub mcp: Arc<mcp::McpRegistry>,
     pub plugins: Arc<plugins::PluginRuntime>,
     pub session_capabilities: Arc<Mutex<session_capabilities::SessionCapabilities>>,
-    pub child_seam: subagent::ChildSeam,
+    pub child_seam: crate::application::tool_seam::ChildSeam,
     pub worker_registry: Arc<WorkerRegistry>,
     pub terminals: Arc<TerminalRegistry>,
 }
@@ -855,7 +854,7 @@ impl PermissionToolRunner {
             location: self.location.clone(),
             root: self.root.clone(),
             target: Mutex::new(Some((target, diagnostics::Consent(self.policy.clone())))),
-            child_seam: Arc::clone(&self.child_seam),
+            child_seam: self.child_seam.clone(),
             parent: self.session.clone(),
             message: self.message.clone(),
             agent: self.agent.clone(),

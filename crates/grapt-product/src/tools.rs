@@ -295,7 +295,7 @@ struct ProjectToolExecutor {
     /// Everything a subagent call needs: the route back to the one execution
     /// owner, and the parent coordinates the child inherits its lineage and
     /// authority from.
-    child_seam: crate::subagent::ChildSeam,
+    child_seam: crate::application::tool_seam::ChildSeam,
     parent: SessionId,
     message: MessageId,
     agent: AgentId,
@@ -367,7 +367,7 @@ pub(crate) struct PermissionToolRunner {
     location: String,
     /// The route a subagent tool call uses to run its child through the one
     /// execution owner.
-    child_seam: crate::subagent::ChildSeam,
+    child_seam: crate::application::tool_seam::ChildSeam,
     /// The trust level this Session's calls are decided under.
     policy: crate::permission_preset::ResolvedPolicy,
     /// Calls currently awaiting human approval that have NOT yet been dispatched
@@ -447,7 +447,7 @@ impl PermissionToolRunner {
         let pending = crate::application::read_projection::blocking(|| {
             self.gateway.exclusive_blocking(move |inbox| {
                 let mut permissions = lock(&runner.permissions);
-                let owner = crate::permission::permission_owner(&runner.principal);
+                let owner = crate::permission_view::permission_owner(&runner.principal);
                 let pending = runner
                     .hub
                     .with_permission_approval(
@@ -553,7 +553,7 @@ impl PendingDecision {
         let now = self.clock.now().as_millis();
         let cancelled = crate::application::read_projection::blocking(|| {
             self.gateway.exclusive_blocking(move |inbox| {
-                let owner = crate::permission::permission_owner(&principal);
+                let owner = crate::permission_view::permission_owner(&principal);
                 let committed = lock(&permissions)
                     .cancel_tool_because(
                         inbox.store_mut(),

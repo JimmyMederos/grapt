@@ -113,17 +113,14 @@ pub(super) fn run(
 }
 
 /// Explicitly supplied user bytes reuse preparation and the immutable receipt format.
+#[cfg(test)]
 pub(crate) fn prepare_input(bytes: Vec<u8>) -> Result<Vec<u8>, ImageReplayError> {
-    let image = prepare_image::prepare(bytes, Detail::High)?;
-    serde_json::to_vec(&Receipt {
-        kind: "secode-image-v1".into(),
-        data: base64::engine::general_purpose::STANDARD.encode(image.bytes),
-        mime: image.media.mime().into(),
-        width: image.width,
-        height: image.height,
-        detail: Detail::High,
+    crate::prompt_images::prepare_receipt(bytes).map_err(|error| match error {
+        crate::prompt_images::ImagePrepareError::InvalidPixels(error) => {
+            ImageReplayError::InvalidPixels(error)
+        }
+        crate::prompt_images::ImagePrepareError::Receipt(error) => ImageReplayError::Receipt(error),
     })
-    .map_err(ImageReplayError::InputReceipt)
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -146,8 +143,6 @@ pub(crate) enum ImageReplayError {
     Metadata(#[source] std::io::Error),
     #[error("image receipt: {0}")]
     Receipt(#[source] serde_json::Error),
-    #[error("user image receipt: {0}")]
-    InputReceipt(#[source] serde_json::Error),
     #[error("image receipt exceeds its byte bound")]
     ReceiptBound,
     #[error("image receipt is corrupt: {0}")]

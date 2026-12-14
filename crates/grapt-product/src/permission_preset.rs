@@ -94,14 +94,23 @@ impl EffectivePolicyError {
     }
 }
 
-pub(crate) fn effective(
+/// Specialist tool restrictions and protected definition roots supplied by the
+/// agent catalog for one policy layer.
+pub(crate) struct AgentPolicy {
+    pub(crate) tools: Option<std::collections::BTreeSet<String>>,
+    pub(crate) roots: Vec<std::path::PathBuf>,
+    pub(crate) plan_tools: Option<std::collections::BTreeSet<String>>,
+}
+
+pub(crate) fn effective_with_agent(
     service_root: &Path,
     record: &grapt_session::SessionRecord,
     mut parent_record: impl FnMut(
         &grapt_types::SessionId,
     ) -> Result<grapt_session::SessionRecord, EffectivePolicyError>,
+    mut load_agent: impl FnMut(&CatalogSources, &str) -> Result<AgentPolicy, EffectivePolicyError>,
 ) -> Result<ResolvedPolicy, EffectivePolicyError> {
-    let mut policy = resolve(service_root, record).map_err(EffectivePolicyError::Configuration)?;
+    let mut policy = resolve(service_root, record, &mut load_agent)?;
     let mut configured_rules = policy
         .configured
         .iter()
@@ -117,8 +126,7 @@ pub(crate) fn effective(
             return Err(EffectivePolicyError::Cycle);
         }
         let ancestor = parent_record(&id)?;
-        let inherited =
-            resolve(service_root, &ancestor).map_err(EffectivePolicyError::Configuration)?;
+        let inherited = resolve(service_root, &ancestor, &mut load_agent)?;
         configured_rules += inherited
             .configured
             .iter()
@@ -176,14 +184,16 @@ fn owner_paths(
 fn resolve(
     service_root: &Path,
     record: &grapt_session::SessionRecord,
-) -> Result<ResolvedPolicy, String> {
+    load_agent: &mut impl FnMut(&CatalogSources, &str) -> Result<AgentPolicy, EffectivePolicyError>,
+) -> Result<ResolvedPolicy, EffectivePolicyError> {
     let sources = CatalogSources::discover(service_root, Path::new(record.placement.directory()))
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| EffectivePolicyError::Configuration(error.to_string()))?;
     let selection = grapt_permission::session_mode::Selection::read(record.preset.as_deref());
     let selected = selection
         .preset
         .map(|name| parse(name, "the Session's permission preset"))
-        .transpose()?;
+        .transpose()
+        .map_err(EffectivePolicyError::Configuration)?;
     let mut preset = DEFAULT_PRESET;
     if selected == Some(Preset::Bypass) || (record.parent.is_none() && selected.is_some()) {
         // Explicit bypass applies to children too; effective() still narrows
@@ -195,11 +205,14 @@ fn resolve(
             let Some(value) = document.value.get(KEY) else {
                 continue;
             };
-            let name = value
-                .value()
-                .as_str()
-                .ok_or_else(|| format!("{}: {KEY} must be a string", document.source))?;
-            let named = parse(name, &document.source)?;
+            let name = value.value().as_str().ok_or_else(|| {
+                EffectivePolicyError::Configuration(format!(
+                    "{}: {KEY} must be a string",
+                    document.source
+                ))
+            })?;
+            let named =
+                parse(name, &document.source).map_err(EffectivePolicyError::Configuration)?;
             if user_owned(document.origin) {
                 preset = named;
             } else {
@@ -207,16 +220,17 @@ fn resolve(
             }
         }
         if let Some(name) = crate::input::read_permission_preset(&service_root.join("service.conf"))
-            .map_err(|error| error.to_string())?
+            .map_err(|error| EffectivePolicyError::Configuration(error.to_string()))?
         {
-            let named = parse(&name, "service.conf")?;
+            let named =
+                parse(&name, "service.conf").map_err(EffectivePolicyError::Configuration)?;
             let origin = grapt_extensions::source_origin(
                 &service_root.join("service.conf"),
                 grapt_plugin::PluginOrigin::UserGlobal,
                 Path::new(record.placement.directory()),
                 service_root,
             )
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| EffectivePolicyError::Configuration(error.to_string()))?;
             if user_owned(origin) {
                 preset = named;
             } else {
@@ -233,41 +247,38 @@ fn resolve(
             preset = preset.strictest(selected);
         }
     }
-    let mut configured = config::layers(
-        &sources.documents,
-        record.agent.as_deref().unwrap_or("default"),
-    )?;
-    let agents = crate::agent_definitions::Catalog::from_sources(&sources)?;
-    let mut agent_tools: Vec<_> = agents
-        .selected(record.agent.as_deref().unwrap_or("default"))?
-        .and_then(|agent| agent.tools.clone())
-        .into_iter()
-        .collect();
     let selected_agent = record.agent.as_deref().unwrap_or("default");
+    let mut configured = config::layers(&sources.documents, selected_agent)
+        .map_err(EffectivePolicyError::Configuration)?;
+    let agent_policy = load_agent(&sources, selected_agent)?;
+    let mut agent_tools: Vec<_> = agent_policy.tools.into_iter().collect();
     let read_only_agent = matches!(selected_agent, "explorer" | "reviewer");
-    let plan_agent = selected_agent == crate::agent_definitions::PLAN_AGENT;
+    let plan_agent = agent_policy.plan_tools.is_some();
     if read_only_agent {
         configured.push(config::ConfiguredLayer::read_only_memory());
     }
-    if plan_agent {
+    if let Some(plan_tools) = agent_policy.plan_tools {
         let workspace = resolved_path(Path::new(record.placement.directory()))
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| EffectivePolicyError::Configuration(error.to_string()))?;
         let plans = Path::new(&workspace).join("plans");
         configured.push(config::ConfiguredLayer::planning(
             plans
                 .to_str()
-                .ok_or("plan directory is not UTF-8")?
+                .ok_or_else(|| {
+                    EffectivePolicyError::Configuration("plan directory is not UTF-8".to_owned())
+                })?
                 .to_owned(),
         ));
-        agent_tools.push(crate::agent_definitions::planning_tools());
+        agent_tools.push(plan_tools);
     }
-    let agent_roots = agents
+    let agent_roots = agent_policy
         .roots
         .iter()
         .map(|path| resolved_path(path))
         .collect::<Result<_, _>>()
-        .map_err(|error| error.to_string())?;
-    let owner_paths = owner_paths(service_root, sources)?;
+        .map_err(|error| EffectivePolicyError::Configuration(error.to_string()))?;
+    let owner_paths =
+        owner_paths(service_root, sources).map_err(EffectivePolicyError::Configuration)?;
     Ok(ResolvedPolicy {
         preset,
         mode: selection.mode,

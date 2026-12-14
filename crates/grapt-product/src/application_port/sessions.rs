@@ -216,7 +216,7 @@ pub(super) fn session_create(
                 .await
                 .map_err(|error| bad(invalid(format!("session create task failed: {error}"))))?
                 .map_err(create_refusal)?;
-        sandbox_worktree_config::observe(
+        observe_sandbox_worktree_config(
             &application,
             &created.record.session,
             Path::new(created.record.placement.directory()),
@@ -233,11 +233,47 @@ pub(super) fn session_get(
     application.read_session(session_id.into_inner())
 }
 
+async fn observe_sandbox_worktree_config(
+    application: &ServerApplication,
+    session: &SessionId,
+    root: &Path,
+) {
+    let sandbox = application
+        .executor
+        .windows_sandbox_check(root, Path::new(&application.catalog_snapshot().directory));
+    sandbox_worktree_config::observe_with(
+        &application.sandbox_worktree_notices,
+        session,
+        root,
+        sandbox,
+        application.ensure_session_writer(session),
+    )
+    .await;
+}
+
 pub(super) fn session_sandbox_worktree_config_get(
     application: &ServerApplication,
     session: WireId<SessionId>,
 ) -> ApplicationFuture<SandboxWorktreeConfigResponseDto, SessionLookupApplicationError> {
-    sandbox_worktree_config::get(application.clone(), session.into_inner())
+    let application = application.clone();
+    let session = session.into_inner();
+    Box::pin(async move {
+        let record = context::session_record(&application, &session)?;
+        let root = Path::new(record.placement.directory());
+        let sandbox = application
+            .executor
+            .windows_sandbox_check(root, Path::new(&application.catalog_snapshot().directory));
+        let path = sandbox_worktree_config::inspect_with(root, sandbox)
+            .await
+            .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))?;
+        observe_sandbox_worktree_config(&application, &session, root).await;
+        let text = if path.is_some() {
+            sandbox_worktree_config::WARNING
+        } else {
+            "No missing config.worktree warning for this session's current sandbox configuration."
+        };
+        sandbox_worktree_config::response(path, text)
+    })
 }
 
 pub(super) fn session_sandbox_worktree_config_create(
@@ -245,7 +281,36 @@ pub(super) fn session_sandbox_worktree_config_create(
     session: WireId<SessionId>,
     request: SandboxWorktreeConfigRequestDto,
 ) -> ApplicationFuture<SandboxWorktreeConfigResponseDto, SessionLookupApplicationError> {
-    sandbox_worktree_config::create(application.clone(), session.into_inner(), request)
+    let application = application.clone();
+    let session = session.into_inner();
+    Box::pin(async move {
+        let record = context::session_record(&application, &session)?;
+        let root = Path::new(record.placement.directory());
+        match application
+            .executor
+            .windows_sandbox_check(root, Path::new(&application.catalog_snapshot().directory))
+        {
+            sandbox_worktree_config::WindowsSandboxCheck::Enabled => {}
+            sandbox_worktree_config::WindowsSandboxCheck::Disabled => {
+                return Err(SessionLookupApplicationError::InvalidRequest(invalid(
+                    "Windows sandbox is not enabled for this session",
+                )));
+            }
+            sandbox_worktree_config::WindowsSandboxCheck::Unavailable(error) => {
+                return Err(SessionLookupApplicationError::InvalidRequest(invalid(
+                    error,
+                )));
+            }
+        }
+        sandbox_worktree_config::create_missing(root, request)
+            .await
+            .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))?;
+        observe_sandbox_worktree_config(&application, &session, root).await;
+        sandbox_worktree_config::response(
+            None,
+            "Created empty config.worktree outside the sandbox after explicit consent and re-checked it. The deny policy is unchanged.",
+        )
+    })
 }
 
 pub(super) fn session_delete(

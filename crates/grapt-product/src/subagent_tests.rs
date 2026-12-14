@@ -248,7 +248,7 @@ fn project_child_inherits_the_model_and_cannot_widen_ancestor_tools() -> TestRes
     let worker = AgentId::new("worker").ok_or("worker")?;
     let grandchild = admit(&app, &child.session, &worker, "nested task", None)?;
     let record = app.get_record(&grandchild.session)?;
-    let policy = crate::permission_preset::effective(&root.0, &record, |id| {
+    let policy = crate::agent_definitions::effective_policy(&root.0, &record, |id| {
         app.get_record(id)
             .map_err(crate::permission_preset::EffectivePolicyError::ancestor)
     })?;
@@ -275,7 +275,8 @@ fn project_child_inherits_the_model_and_cannot_widen_ancestor_tools() -> TestRes
     let error = app
         .inbox_gateway()
         .exclusive_blocking(move |inbox| {
-            use crate::permission_preset::{effective, EffectivePolicyError};
+            use crate::agent_definitions::effective_policy as effective;
+            use crate::permission_preset::EffectivePolicyError;
             effective(&directory, &read, |id| {
                 grapt_session::SessionStore::over(inbox.store())
                     .record(id)

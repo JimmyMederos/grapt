@@ -78,3 +78,15 @@ pub(crate) fn active_read_failure(detail: &str) -> SessionActiveApplicationError
         SessionActiveApplicationError::InvalidRequest(invalid(detail))
     }
 }
+
+pub(crate) fn followup_receipt_json(receipt: &grapt_session::subagent::FollowupReceipt) -> Value {
+    use grapt_session::subagent::FollowupState;
+    let (status, operation, reason) = match &receipt.state {
+        FollowupState::Queued => ("queued", None, None),
+        FollowupState::Started(operation) => ("started", Some(operation.as_str()), None),
+        FollowupState::Consumed => ("delivered", None, None),
+        FollowupState::Cancelled(reason) => ("cancelled", None, Some(reason.as_str())),
+    };
+    json!({"message_id":receipt.message.as_str(),"status":status,
+        "operation_id":operation,"reason":reason})
+}

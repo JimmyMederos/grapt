@@ -3,9 +3,10 @@
 // Modified by Grapt: existing bounded prompt custody and durable run claims.
 use super::agent_message::AgentMessageInputError;
 use super::*;
+use crate::application::tool_seam::FollowupToolError;
 
 pub(super) use grapt_extensions::tool_names::FOLLOWUP_TASK_TOOL;
-pub(super) const FOLLOWUP_TASK_DESCRIPTION:&str="Assign work (nonblank, ≤ 64 KiB) to a family child. Idle children wake; active ones get quoted mail at a safe Step. Root refused; results return to the original parent.";
+pub(super) const FOLLOWUP_TASK_DESCRIPTION: &str = "Assign work (nonblank, ≤ 64 KiB) to a family child. Idle children wake; active ones get quoted mail at a safe Step. Root refused; results return to the original parent.";
 
 tool_arguments! {
     pub(super) struct FollowupTaskArguments => FOLLOWUP_TASK_TOOL {
@@ -49,29 +50,25 @@ pub(super) fn prepare(
 }
 
 pub(super) fn run(
-    seam: &crate::subagent::ChildSeam,
+    seam: &crate::application::tool_seam::ChildSeam,
     sender: &SessionId,
     target: &SessionId,
     principal: &SealedPrincipal,
     call: &ToolCallId,
     text: &str,
-) -> Result<Vec<u8>, SubmissionError> {
-    let application = seam
-        .get()
-        .ok_or(FollowupError::SeamUnbound)?
-        .upgrade()
-        .ok_or(FollowupError::ApplicationGone)?;
-    crate::followup::submit(&application, sender, target, principal, call, text)
+) -> Result<Vec<u8>, FollowupToolError> {
+    let port = seam.port().ok_or(FollowupToolError::Unbound)?;
+    port.submit_followup(sender, target, principal, call, text)
 }
 
-use crate::followup::{FollowupError, SubmissionError};
-
-impl From<SubmissionError> for mcp_call::EffectFailure {
-    fn from(failure: SubmissionError) -> Self {
+impl From<FollowupToolError> for mcp_call::EffectFailure {
+    fn from(failure: FollowupToolError) -> Self {
         let reason = match &failure {
-            SubmissionError::Refused(_) => ToolFailureReason::EffectFailed,
+            FollowupToolError::Unbound
+            | FollowupToolError::ApplicationGone
+            | FollowupToolError::Refused(_) => ToolFailureReason::EffectFailed,
             // A followup that may be queued is never reported as failed.
-            SubmissionError::Unconfirmed(_) => ToolFailureReason::EffectUnknown,
+            FollowupToolError::Unconfirmed(_) => ToolFailureReason::EffectUnknown,
         };
         Self::from_source(reason, failure)
     }

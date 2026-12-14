@@ -1,17 +1,43 @@
 //! Background terminals belong to the existing service-owned prompt future.
 
-use crate::application::ServerApplication;
-use crate::backend_result::ExecutionFailure;
-use crate::subagent;
+use std::sync::Arc;
+
+use grapt_api::DogfoodEventHub;
+use grapt_session::inbox::InboxGateway;
 use grapt_session::subagent::{
     service as subagent_service, OperationStatus, SubagentCancelReason, SubagentMode,
     SubagentTerminal,
 };
-use grapt_types::{ExecutionId, SessionId, SubagentOperationId};
+use grapt_store::{OsRandomIds, SystemClock};
+use grapt_types::{ExecutionId, RuntimeGeneration, SessionId, SubagentOperationId};
 use tokio::sync::watch;
 
+use crate::backend_result::ExecutionFailure;
+use crate::subagent_lifecycle::{self, ChildOutcome, ChildOutputError};
+
+pub(crate) type CaptureOutputFn =
+    Arc<dyn Fn(&str) -> Result<SubagentTerminal, ChildOutputError> + Send + Sync>;
+pub(crate) type RenderAssistantFn = Arc<
+    dyn Fn(&SessionId, &grapt_session::AssistantMessage) -> Result<String, ChildOutcome>
+        + Send
+        + Sync,
+>;
+
+/// Narrow durable-store and notification handles needed to settle one
+/// background subagent without holding a `ServerApplication` cycle.
+pub(crate) struct BackgroundHost {
+    pub(crate) gateway: InboxGateway,
+    pub(crate) clock: Arc<SystemClock>,
+    pub(crate) ids: Arc<OsRandomIds>,
+    pub(crate) hub: Arc<DogfoodEventHub>,
+    pub(crate) agent_activity: watch::Sender<()>,
+    pub(crate) runtime_generation: RuntimeGeneration,
+    pub(crate) capture_output: CaptureOutputFn,
+    pub(crate) render_assistant: RenderAssistantFn,
+}
+
 pub(crate) struct BackgroundChild {
-    application: ServerApplication,
+    host: BackgroundHost,
     operation: SubagentOperationId,
     child: SessionId,
     admitted_seq: u64,
@@ -23,14 +49,14 @@ pub(crate) struct BackgroundChild {
 
 impl BackgroundChild {
     pub(crate) fn for_prompt(
-        application: &ServerApplication,
+        host: BackgroundHost,
         child: &SessionId,
         admitted_seq: u64,
         cancellation: watch::Receiver<bool>,
     ) -> Result<Option<Self>, String> {
         let target = child.clone();
-        let context = application
-            .inbox_gateway()
+        let context = host
+            .gateway
             .exclusive_blocking(move |inbox| {
                 subagent_service::child_context_on(inbox.store(), &target)
                     .map_err(|error| error.to_string())
@@ -40,14 +66,14 @@ impl BackgroundChild {
         else {
             return Ok(None);
         };
-        if !matches!(context.status, OperationStatus::Running(generation) if generation == application.runtime_generation)
+        if !matches!(context.status, OperationStatus::Running(generation) if generation == host.runtime_generation)
         {
             return Err(
                 "the background child has no running admission owned by this runtime".into(),
             );
         }
         Ok(Some(Self {
-            application: application.clone(),
+            host,
             operation: context.operation,
             child: child.clone(),
             admitted_seq,
@@ -59,13 +85,13 @@ impl BackgroundChild {
     }
 
     pub(crate) fn for_execution(
-        application: &ServerApplication,
+        host: BackgroundHost,
         child: &SessionId,
         admitted_seq: u64,
         execution: &ExecutionId,
         cancellation: watch::Receiver<bool>,
     ) -> Result<Option<Self>, String> {
-        let mut owner = Self::for_prompt(application, child, admitted_seq, cancellation)?;
+        let mut owner = Self::for_prompt(host, child, admitted_seq, cancellation)?;
         if let Some(owner) = &mut owner {
             owner.execution = Some(execution.clone());
         }
@@ -75,13 +101,13 @@ impl BackgroundChild {
     /// The atomic claim already validated this new background run. Construct
     /// its drop owner before the next await can abandon the claimed operation.
     pub(crate) fn for_followup(
-        application: &ServerApplication,
+        host: BackgroundHost,
         run: &grapt_session::subagent::FollowupRun,
         cancellation: watch::Receiver<bool>,
         wake_cancellation: watch::Receiver<bool>,
     ) -> Self {
         Self {
-            application: application.clone(),
+            host,
             operation: run.operation.clone(),
             child: run.child.clone(),
             admitted_seq: run.admitted_seq,
@@ -104,43 +130,57 @@ impl BackgroundChild {
         &mut self,
         execution: &Result<(), ExecutionFailure>,
     ) -> Result<(), String> {
-        use subagent::ChildOutcome;
+        let render = Arc::clone(&self.host.render_assistant);
         let outcome = match &self.execution {
-            Some(execution) => {
-                subagent::child_output_for_execution(&self.application, &self.child, execution)
-            }
-            None => subagent::child_output(
-                &self.application,
+            Some(execution) => subagent_lifecycle::child_output_for_execution(
+                &self.host.gateway,
+                &self.host.clock,
+                &self.host.ids,
+                &self.child,
+                execution,
+                |child, candidate| render(child, candidate),
+            ),
+            None => subagent_lifecycle::child_output(
+                &self.host.gateway,
+                &self.host.clock,
+                &self.host.ids,
                 &self.child,
                 self.admitted_seq,
                 SubagentMode::Background,
+                |child, candidate| render(child, candidate),
             ),
         };
-        let terminal =
-            match (execution, outcome) {
-                (Ok(()), Ok(answer)) => subagent::completed(&self.application, &answer)
-                    .unwrap_or_else(|error| SubagentTerminal::Failed {
-                        error: error.to_string(),
-                    }),
-                (_, Err(ChildOutcome::Cancelled(_) | ChildOutcome::Budget(_))) => {
-                    SubagentTerminal::Cancelled(SubagentCancelReason::Interrupted)
-                }
-                (Err(ExecutionFailure::Published(error)), _) => SubagentTerminal::Failed {
+        let terminal = match (execution, outcome) {
+            (Ok(()), Ok(answer)) => (self.host.capture_output)(&answer).unwrap_or_else(|error| {
+                SubagentTerminal::Failed {
                     error: error.to_string(),
-                },
-                _ if self.was_cancelled() => {
-                    SubagentTerminal::Cancelled(SubagentCancelReason::Interrupted)
                 }
-                (Err(ExecutionFailure::Unpublished(error)), _) => SubagentTerminal::Failed {
-                    error: error.to_string(),
-                },
-                (Ok(()), Err(outcome)) => SubagentTerminal::Failed {
-                    error: outcome.reason().to_owned(),
-                },
-            };
-        subagent::settle(&self.application, &self.operation, &terminal)
-            .map_err(|error| error.to_string())?;
-        self.application.agent_activity.send_replace(());
+            }),
+            (_, Err(ChildOutcome::Cancelled(_) | ChildOutcome::Budget(_))) => {
+                SubagentTerminal::Cancelled(SubagentCancelReason::Interrupted)
+            }
+            (Err(ExecutionFailure::Published(error)), _) => SubagentTerminal::Failed {
+                error: error.to_string(),
+            },
+            _ if self.was_cancelled() => {
+                SubagentTerminal::Cancelled(SubagentCancelReason::Interrupted)
+            }
+            (Err(ExecutionFailure::Unpublished(error)), _) => SubagentTerminal::Failed {
+                error: error.to_string(),
+            },
+            (Ok(()), Err(outcome)) => SubagentTerminal::Failed {
+                error: outcome.reason().to_owned(),
+            },
+        };
+        subagent_lifecycle::settle(
+            &self.host.gateway,
+            &self.host.clock,
+            &self.host.agent_activity,
+            &self.operation,
+            &terminal,
+        )
+        .map_err(|error| error.to_string())?;
+        self.host.agent_activity.send_replace(());
         self.armed = false;
         Ok(())
     }
@@ -158,8 +198,14 @@ impl Drop for BackgroundChild {
                 error: "the owned background execution was abandoned".into(),
             }
         };
-        if let Err(error) = subagent::settle(&self.application, &self.operation, &terminal) {
-            self.application.hub.invalidate_session_because(
+        if let Err(error) = subagent_lifecycle::settle(
+            &self.host.gateway,
+            &self.host.clock,
+            &self.host.agent_activity,
+            &self.operation,
+            &terminal,
+        ) {
+            self.host.hub.invalidate_session_because(
                 &self.child,
                 &format!(
                     "session {}: background settlement failed: {error}",
@@ -167,6 +213,6 @@ impl Drop for BackgroundChild {
                 ),
             );
         }
-        self.application.agent_activity.send_replace(());
+        self.host.agent_activity.send_replace(());
     }
 }

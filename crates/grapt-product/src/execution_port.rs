@@ -137,4 +137,9 @@ pub(crate) trait ExecutionPort: Send + Sync {
         endpoint: &LiveEndpoint,
         limits: ProductionProviderLimits,
     ) -> Result<Generation, String>;
+    fn windows_sandbox_check(
+        &self,
+        root: &std::path::Path,
+        service: &std::path::Path,
+    ) -> crate::sandbox_worktree_config::WindowsSandboxCheck;
 }

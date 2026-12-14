@@ -22,6 +22,7 @@ use grapt_types::{
 use serde_json::{json, Value};
 
 use crate::application::ServerApplication;
+use crate::permission_view::{include_preview, permission_owner};
 use crate::wire_dto::{decode, invalid, ready, static_dto, unknown};
 
 pub(crate) fn saved(
@@ -116,7 +117,7 @@ fn create_now(
         .ok_or_else(|| invalid_request("permission action is absent"))?;
     let agent =
         permission_agent(value.get("agent"), record.agent.as_deref()).map_err(invalid_request)?;
-    let policy = crate::permission_preset::effective(
+    let policy = crate::agent_definitions::effective_policy(
         std::path::Path::new(&application.catalog_snapshot().directory),
         &record,
         |id| {
@@ -560,13 +561,6 @@ fn configured_agent_allows(agent: &AgentId, action: &str) -> bool {
     crate::application::selection::FIXTURE_AGENT_IDS.contains(&agent.as_str()) && action == "write"
 }
 
-pub(crate) fn permission_owner(principal: &SealedPrincipal) -> PermissionOwner<'_> {
-    PermissionOwner {
-        subject: principal.principal().receipt().subject().as_str(),
-        client: principal.principal().client(),
-    }
-}
-
 fn json_strings(value: Option<&Value>) -> Result<Vec<String>, String> {
     let Some(values) = value.and_then(Value::as_array) else {
         return Err("permission resources must be an array".to_owned());
@@ -622,22 +616,6 @@ pub(crate) fn permission_json(row: &PermissionHttpRequest) -> Value {
 /// HTTP, live SSE and capture replay expose the same stored display context.
 /// Legacy metadata was arbitrary: a malformed display value must not make an
 /// otherwise valid stored permission impossible to answer.
-pub(crate) fn include_preview(value: &mut Value) {
-    if let Some(preview) = value.pointer("/metadata/request/approvalPreview").cloned() {
-        value["preview"] = if serde_json::from_value::<grapt_api::wire::PermissionPreviewDto>(
-            preview.clone(),
-        )
-        .is_ok()
-            && serde_json::to_vec(&preview)
-                .is_ok_and(|bytes| bytes.len() <= grapt_api::wire::MAX_PERMISSION_PREVIEW_BYTES)
-        {
-            preview
-        } else {
-            json!({"type":"unavailable", "reason":"Stored approval preview is invalid; inspect the requested resources."})
-        };
-    }
-}
-
 fn map_permission_error(
     error: PermissionHttpError,
     request: Option<&PermissionId>,

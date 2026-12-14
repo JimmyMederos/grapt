@@ -558,3 +558,37 @@ pub(super) fn planning_tools() -> BTreeSet<String> {
     );
     tools
 }
+
+/// Resolve the effective permission policy for `record` and its ancestors,
+/// applying each layer's specialist tool restrictions and definition roots.
+pub(crate) fn effective_policy(
+    service_root: &Path,
+    record: &grapt_session::SessionRecord,
+    parent_record: impl FnMut(
+        &grapt_types::SessionId,
+    ) -> Result<
+        grapt_session::SessionRecord,
+        crate::permission_preset::EffectivePolicyError,
+    >,
+) -> Result<crate::permission_preset::ResolvedPolicy, crate::permission_preset::EffectivePolicyError>
+{
+    crate::permission_preset::effective_with_agent(
+        service_root,
+        record,
+        parent_record,
+        |sources, selected_agent| {
+            let agents = Catalog::from_sources(sources)
+                .map_err(crate::permission_preset::EffectivePolicyError::Configuration)?;
+            let tools = agents
+                .selected(selected_agent)
+                .map_err(crate::permission_preset::EffectivePolicyError::Configuration)?
+                .and_then(|agent| agent.tools.clone());
+            let plan_tools = (selected_agent == PLAN_AGENT).then(planning_tools);
+            Ok(crate::permission_preset::AgentPolicy {
+                tools,
+                roots: agents.roots,
+                plan_tools,
+            })
+        },
+    )
+}

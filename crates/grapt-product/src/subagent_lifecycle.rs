@@ -1,0 +1,512 @@
+//! Durable subagent lifecycle primitives shared below `application` and `subagent`.
+
+use std::sync::Arc;
+
+use grapt_session::subagent::{
+    service as subagent_service, ChildOperationContext, OperationStatus, SubagentCancelReason,
+    SubagentMode, SubagentTerminal,
+};
+use grapt_store::artifact::{
+    ArtifactKind, ArtifactStore, CaptureBound, FilesystemArtifactStore, Sensitivity,
+};
+use grapt_store::{OsRandomIds, SystemClock};
+use grapt_types::{
+    CasOutcome, ClockAuthority, DeterministicAuthorities, ExecutionId, RuntimeGeneration,
+    SessionId, SubagentOperationId,
+};
+use tokio::sync::{watch, Mutex};
+use tokio::task::JoinSet;
+
+use crate::execution_types::{SpawnCloseError, SpawnSettlementError, SpawnSettlementWriteError};
+
+/// Characters kept in the durable projection. Deliberately below
+/// [`MAX_PROJECTION_BYTES`] so a multi-byte answer cannot exceed the byte bound
+/// the verifier enforces.
+const MAX_PROJECTION_CHARS: usize = 2_000;
+
+/// The model-facing projection ceiling for one child's answer.
+///
+/// The whole answer is in the artifact; this bounds only the summary the
+/// operation row carries, so a large child answer cannot grow a durable row
+/// without limit.
+const MAX_PROJECTION_BYTES: u64 = 8 * 1_024;
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ChildControlError {
+    #[error("{0}")]
+    Gateway(#[from] grapt_store::gateway::GatewayError),
+    #[error("{0}")]
+    Store(#[from] subagent_service::SubagentError),
+    #[error("subagent operation {} already has its initial prompt", .0.as_str())]
+    InitialPromptClaimed(SubagentOperationId),
+    #[error("subagent operation {} disappeared between reading and claiming it", .0.as_str())]
+    OperationDisappeared(SubagentOperationId),
+    #[error("the subagent outcome is ambiguous; resolve it before prompting")]
+    Ambiguous,
+    #[error("the subagent was lost with its runtime; start a successor instead")]
+    ProcessLost,
+    #[error("the subagent is starting; retry once it is running")]
+    Starting,
+    #[error("the subagent belongs to an earlier runtime; resume it before prompting")]
+    EarlierRuntime,
+    #[error("the subagent is starting or settling; retry once its status changes")]
+    ExecutionAbsent,
+    #[error("the target is not a direct child of this session")]
+    NotDirectChild,
+    #[error("the child's cancellation could not be recorded")]
+    CancellationNotRecorded,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ChildOutputError {
+    #[error("the child output capture bound is zero")]
+    ZeroCaptureBound,
+    #[error("the child's output could not be captured: {0:?}")]
+    Capture(#[source] grapt_store::artifact::CaptureError),
+    #[error("the child's output did not verify: {0:?}")]
+    Verify(#[source] grapt_session::subagent::OutputVerificationError),
+}
+
+/// What a child run BECAME, as a value rather than as a sentence.
+#[derive(Debug)]
+pub(crate) enum ChildOutcome {
+    /// The child settled `Ended` and said something.
+    Answered(String),
+    /// The parent stopped: interrupted, or its execution ended under it.
+    Cancelled(String),
+    /// The child outlived its budget and was cancelled for it.
+    Budget(String),
+    /// Anything else â€” the child's own failure, an unsettled Step, a refusal.
+    Failed(String),
+}
+
+impl ChildOutcome {
+    /// The reason text, for the tool's own failure detail.
+    pub(crate) fn reason(&self) -> &str {
+        match self {
+            Self::Answered(text) => text,
+            Self::Cancelled(reason) | Self::Budget(reason) | Self::Failed(reason) => reason,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) enum SpawnStartError {
+    Shutdown,
+    Capacity,
+}
+
+/// Bounds unsettled spawns and joins them after shutdown has drained the
+/// prompt tasks that hold their tool-side handles.
+pub(crate) struct SpawnCustody {
+    tasks: Mutex<Option<JoinSet<Result<(), SpawnSettlementError>>>>,
+    closing: watch::Sender<bool>,
+}
+
+impl SpawnCustody {
+    pub(crate) fn new() -> Self {
+        Self {
+            tasks: Mutex::new(Some(JoinSet::new())),
+            closing: watch::channel(false).0,
+        }
+    }
+
+    pub(crate) fn subscribe_closing(&self) -> watch::Receiver<bool> {
+        self.closing.subscribe()
+    }
+
+    pub(crate) async fn start(
+        &self,
+        work: impl std::future::Future<Output = Result<(), SpawnSettlementError>> + Send + 'static,
+    ) -> Result<(), SpawnStartError> {
+        let mut held = self.tasks.lock().await;
+        let tasks = held.as_mut().ok_or(SpawnStartError::Shutdown)?;
+        while let Some(outcome) = tasks.try_join_next() {
+            if let Err(error) = outcome
+                .map_err(SpawnCloseError::Join)
+                .and_then(|done| done.map_err(SpawnCloseError::Settlement))
+            {
+                crate::diagnostics::report(error.to_string());
+            }
+        }
+        if tasks.len() >= crate::wake_custody::MAX_ACTIVE_EXECUTIONS {
+            return Err(SpawnStartError::Capacity);
+        }
+        tasks.spawn(work);
+        Ok(())
+    }
+
+    pub(crate) async fn close(&self) -> Result<(), SpawnCloseError> {
+        let Some(mut tasks) = self.tasks.lock().await.take() else {
+            return Ok(());
+        };
+        self.closing.send_replace(true);
+        let mut result = Ok(());
+        while let Some(outcome) = tasks.join_next().await {
+            if let Err(error) = outcome
+                .map_err(SpawnCloseError::Join)
+                .and_then(|done| done.map_err(SpawnCloseError::Settlement))
+            {
+                crate::diagnostics::report(error.to_string());
+                result = Err(error);
+            }
+        }
+        result
+    }
+}
+
+/// Take this process's runtime generation, and settle what the last one left.
+pub(crate) fn adopt_runtime(
+    gateway: &grapt_session::inbox::InboxGateway,
+    now_ms: i64,
+) -> Result<RuntimeGeneration, ChildControlError> {
+    gateway.exclusive_blocking(move |inbox| {
+        subagent_service::ensure_schema_on(inbox.store())?;
+        let generation = subagent_service::next_generation_on(inbox.store())?;
+        subagent_service::settle_dead_generation_on(inbox.store_mut(), generation, now_ms)?;
+        subagent_service::cancel_stale_followups_on(inbox.store_mut(), generation, now_ms)?;
+        Ok(generation)
+    })?
+}
+
+/// Only the initial tool submission claims the operation. Its answer and
+/// cancellation are bound to the execution minted by that caller.
+pub(crate) fn claim_single_prompt(
+    gateway: &grapt_session::inbox::InboxGateway,
+    clock: &SystemClock,
+    generation: RuntimeGeneration,
+    session: &SessionId,
+) -> Result<(), ChildControlError> {
+    let now = clock.now().as_millis();
+    let session = session.clone();
+    gateway.exclusive_blocking(move |inbox| {
+        let Some((operation, _status)) =
+            subagent_service::child_operation_on(inbox.store(), &session)?
+        else {
+            return Ok(());
+        };
+        // Claim under this process's generation so a restart can
+        // distinguish live operations from those a dead runtime left.
+        match subagent_service::start_on(inbox.store_mut(), &operation, generation, now)? {
+            CasOutcome::Applied => Ok(()),
+            CasOutcome::AlreadyTerminal => Err(ChildControlError::InitialPromptClaimed(operation)),
+            CasOutcome::NotLive => Err(ChildControlError::OperationDisappeared(operation)),
+        }
+    })?
+}
+
+/// Human input uses the normal Session inbox once initial custody is claimed.
+/// Never let it race the tool for the operation's first execution.
+pub(crate) fn allow_human_prompt(
+    gateway: &grapt_session::inbox::InboxGateway,
+    runtime_generation: RuntimeGeneration,
+    has_live_execution: bool,
+    session: &SessionId,
+) -> Result<(), ChildControlError> {
+    let target = session.clone();
+    let context = gateway.exclusive_blocking(move |inbox| {
+        subagent_service::child_context_on(inbox.store(), &target)
+    })??;
+    match context.map(|context| context.status) {
+        Some(OperationStatus::ExternallyAmbiguous(_)) => Err(ChildControlError::Ambiguous),
+        Some(OperationStatus::Terminal(SubagentTerminal::Cancelled(
+            SubagentCancelReason::ProcessLoss,
+        ))) => Err(ChildControlError::ProcessLost),
+        Some(OperationStatus::Admitted) => Err(ChildControlError::Starting),
+        Some(OperationStatus::Running(generation)) if generation != runtime_generation => {
+            Err(ChildControlError::EarlierRuntime)
+        }
+        Some(OperationStatus::Running(_)) if !has_live_execution => {
+            Err(ChildControlError::ExecutionAbsent)
+        }
+        Some(OperationStatus::Running(_) | OperationStatus::Terminal(_)) | None => Ok(()),
+    }
+}
+
+/// Resolve a direct child for interruption, cancelling an unclaimed prompt
+/// while the same writer excludes `claim_single_prompt`.
+pub(crate) fn interrupt_target_context(
+    gateway: &grapt_session::inbox::InboxGateway,
+    clock: &Arc<SystemClock>,
+    wake_slots: &Arc<crate::wake_custody::WakeSlots>,
+    parent: &SessionId,
+    child: &SessionId,
+) -> Result<ChildOperationContext, ChildControlError> {
+    let clock = Arc::clone(clock);
+    let wake_slots = Arc::clone(wake_slots);
+    let parent = parent.clone();
+    let child = child.clone();
+    gateway.exclusive_blocking(move |inbox| {
+        let context = subagent_service::child_context_on(inbox.store(), &child)?
+            .filter(|context| context.parent == parent)
+            .ok_or(ChildControlError::NotDirectChild)?;
+        // The writer orders this cancellation against every followup claim.
+        subagent_service::cancel_child_followups_on(
+            inbox.store_mut(),
+            &child,
+            clock.now().as_millis(),
+        )?;
+        wake_slots.cancel_waiters(&child);
+        if context.status == OperationStatus::Admitted {
+            let now = clock.now().as_millis();
+            let settled = subagent_service::settle_admitted_on(
+                inbox.store_mut(),
+                &context.operation,
+                &SubagentTerminal::Cancelled(SubagentCancelReason::Interrupted),
+                now,
+            )?;
+            if settled != CasOutcome::Applied {
+                return Err(ChildControlError::CancellationNotRecorded);
+            }
+        }
+        Ok(context)
+    })?
+}
+
+/// Record what the child's run actually became.
+pub(crate) fn settle(
+    gateway: &grapt_session::inbox::InboxGateway,
+    clock: &SystemClock,
+    agent_activity: &watch::Sender<()>,
+    operation: &SubagentOperationId,
+    terminal: &SubagentTerminal,
+) -> Result<(), SpawnSettlementWriteError> {
+    let now = clock.now().as_millis();
+    let operation = operation.clone();
+    let terminal = terminal.clone();
+    gateway
+        .exclusive_blocking(move |inbox| {
+            subagent_service::settle_on(inbox.store_mut(), &operation, &terminal, now)
+                .map_err(SpawnSettlementWriteError::Store)?;
+            Ok::<_, SpawnSettlementWriteError>(())
+        })
+        .map_err(SpawnSettlementWriteError::Gateway)??;
+    agent_activity.send_replace(());
+    Ok(())
+}
+
+/// The verified, artifact-backed terminal for a child that answered.
+pub(crate) fn completed(
+    store: &FilesystemArtifactStore,
+    answer: &str,
+) -> Result<SubagentTerminal, ChildOutputError> {
+    let bound = CaptureBound::new(grapt_runtime::MAX_BLOCK_CAPTURE_BYTES, 64 * 1_024)
+        .ok_or(ChildOutputError::ZeroCaptureBound)?;
+    let captured = store
+        .capture(
+            std::io::Cursor::new(answer.as_bytes().to_vec()),
+            bound,
+            ArtifactKind::CapturedOutput,
+            Sensitivity::Ordinary,
+        )
+        .map_err(ChildOutputError::Capture)?;
+
+    let projection: String = answer.chars().take(MAX_PROJECTION_CHARS).collect();
+    let output = grapt_session::subagent::ArtifactBackedOutput::verify(
+        store,
+        captured.reference().clone(),
+        captured.disposition(),
+        projection,
+        MAX_PROJECTION_BYTES,
+    )
+    .map_err(ChildOutputError::Verify)?;
+    Ok(SubagentTerminal::Completed { output })
+}
+
+pub(crate) fn child_output_for_execution(
+    gateway: &grapt_session::inbox::InboxGateway,
+    clock: &Arc<SystemClock>,
+    ids: &Arc<OsRandomIds>,
+    child: &SessionId,
+    execution: &ExecutionId,
+    render_assistant: impl FnOnce(
+        &SessionId,
+        &grapt_session::AssistantMessage,
+    ) -> Result<String, ChildOutcome>,
+) -> Result<String, ChildOutcome> {
+    let (owner, closed) = (child.clone(), execution.clone());
+    let observations = gateway
+        .exclusive_blocking(move |inbox| {
+            grapt_session::execution::read(inbox.store().connection(), &owner, &closed)
+        })
+        .map_err(|error| ChildOutcome::Failed(error.to_string()))?
+        .map_err(|error| ChildOutcome::Failed(error.to_string()))?;
+    let [started, terminal] = observations.as_slice() else {
+        return Err(ChildOutcome::Failed(
+            "the child has no closed execution observation".into(),
+        ));
+    };
+    if terminal.outcome == Some(grapt_session::execution::Outcome::Interrupted) {
+        return Err(ChildOutcome::Cancelled(
+            "the child execution was interrupted".into(),
+        ));
+    }
+    let candidate = message_history(gateway, clock, ids, child)?
+        .into_iter()
+        .rfind(|message| {
+            message.opened_at_seq > started.position.seq
+                && message.opened_at_seq < terminal.position.seq
+        });
+    if let Some(grapt_session::StepTerminal::Failed { reason }) = candidate
+        .as_ref()
+        .and_then(|message| message.terminal.as_ref())
+    {
+        let detail = format!("the child did not succeed: {reason:?}");
+        return Err(
+            if matches!(reason, grapt_types::StepTerminalReason::Interrupted { .. }) {
+                ChildOutcome::Cancelled(detail)
+            } else {
+                ChildOutcome::Failed(detail)
+            },
+        );
+    }
+    match terminal.outcome {
+        Some(grapt_session::execution::Outcome::Succeeded) => {}
+        Some(grapt_session::execution::Outcome::Interrupted) => {
+            return Err(ChildOutcome::Cancelled(
+                "the child execution was interrupted".into(),
+            ))
+        }
+        Some(grapt_session::execution::Outcome::Failed) => {
+            return Err(ChildOutcome::Failed(
+                terminal
+                    .failure
+                    .as_ref()
+                    .map_or("the child execution failed", |failure| {
+                        failure.message.as_str()
+                    })
+                    .to_owned(),
+            ))
+        }
+        None => {
+            return Err(ChildOutcome::Failed(
+                "the child execution never settled".into(),
+            ))
+        }
+    }
+    let candidate = candidate.ok_or_else(|| {
+        ChildOutcome::Failed("the child opened no Step in its own execution".into())
+    })?;
+    if !matches!(
+        &candidate.terminal,
+        Some(grapt_session::StepTerminal::Ended { .. })
+    ) {
+        return Err(ChildOutcome::Failed(
+            "the child's final Step did not end successfully".into(),
+        ));
+    }
+    let rendered = render_assistant(child, &candidate)?;
+    let value = serde_json::from_str(&rendered)
+        .map_err(|error| ChildOutcome::Failed(format!("child answer: {error}")))?;
+    Ok(assistant_text(&value))
+}
+
+/// What the child said, read from its own durable history.
+pub(crate) fn child_output(
+    gateway: &grapt_session::inbox::InboxGateway,
+    clock: &Arc<SystemClock>,
+    ids: &Arc<OsRandomIds>,
+    child: &SessionId,
+    admitted_seq: u64,
+    mode: SubagentMode,
+    render_assistant: impl FnOnce(
+        &SessionId,
+        &grapt_session::AssistantMessage,
+    ) -> Result<String, ChildOutcome>,
+) -> Result<String, ChildOutcome> {
+    if let Some(reason) = capacity_failure_after_admission(gateway, child, admitted_seq)? {
+        return Err(ChildOutcome::Failed(reason));
+    }
+    let candidate = message_history(gateway, clock, ids, child)?
+        .into_iter()
+        .rfind(|message| message.opened_at_seq > admitted_seq);
+    let Some(candidate) = candidate else {
+        return Err(ChildOutcome::Failed(format!(
+            "the child opened no Step after admission {admitted_seq}"
+        )));
+    };
+    match &candidate.terminal {
+        Some(grapt_session::StepTerminal::Ended { .. }) => {}
+        Some(grapt_session::StepTerminal::Failed { reason }) => {
+            let detail = format!("the child did not succeed: {reason:?}");
+            return Err(
+                if matches!(reason, grapt_types::StepTerminalReason::Interrupted { .. }) {
+                    ChildOutcome::Cancelled(detail)
+                } else {
+                    ChildOutcome::Failed(detail)
+                },
+            );
+        }
+        None => {
+            return Err(ChildOutcome::Failed(format!(
+                "the child's Step {} never settled",
+                candidate.message.as_str()
+            )))
+        }
+    }
+    let rendered = render_assistant(child, &candidate)?;
+    let row: serde_json::Value =
+        serde_json::from_str(&rendered).map_err(|error| ChildOutcome::Failed(error.to_string()))?;
+    let text = assistant_text(&row);
+    if mode == SubagentMode::Foreground && text.trim().is_empty() {
+        return Err(ChildOutcome::Failed(format!(
+            "the child's Step {} settled without producing an answer",
+            candidate.message.as_str()
+        )));
+    }
+    Ok(text)
+}
+
+fn capacity_failure_after_admission(
+    gateway: &grapt_session::inbox::InboxGateway,
+    child: &SessionId,
+    admitted_seq: u64,
+) -> Result<Option<String>, ChildOutcome> {
+    let owner = child.clone();
+    let failures = gateway
+        .exclusive_blocking(move |inbox| {
+            grapt_session::execution::failures(inbox.store().connection(), &owner)
+        })
+        .map_err(|error| ChildOutcome::Failed(error.to_string()))?
+        .map_err(|error| ChildOutcome::Failed(error.to_string()))?;
+    Ok(failures
+        .into_iter()
+        .rev()
+        .filter(|row| row.position.seq > admitted_seq)
+        .filter_map(|row| row.failure)
+        .find(|failure| matches!(failure.name.as_str(), "ProviderCapacity" | "ContextLimit"))
+        .map(|failure| failure.message))
+}
+
+fn message_history(
+    gateway: &grapt_session::inbox::InboxGateway,
+    clock: &Arc<SystemClock>,
+    ids: &Arc<OsRandomIds>,
+    child: &SessionId,
+) -> Result<Vec<grapt_session::AssistantMessage>, ChildOutcome> {
+    let (clock, ids, owner) = (Arc::clone(clock), Arc::clone(ids), child.clone());
+    gateway
+        .exclusive_blocking(move |inbox| {
+            let authorities = DeterministicAuthorities::new(&*clock, &*ids);
+            grapt_runtime::SessionPorts::new(inbox, &authorities)
+                .history(&owner)
+                .map_err(|error| error.to_string())
+        })
+        .map_err(|error| ChildOutcome::Failed(error.to_string()))?
+        .map_err(ChildOutcome::Failed)
+}
+
+/// The TEXT parts of one assistant row, joined.
+pub(crate) fn assistant_text(row: &serde_json::Value) -> String {
+    row.get("content")
+        .and_then(serde_json::Value::as_array)
+        .map(|parts| {
+            parts
+                .iter()
+                .filter(|part| part.get("type").and_then(serde_json::Value::as_str) == Some("text"))
+                .filter_map(|part| part.get("text").and_then(serde_json::Value::as_str))
+                .collect::<Vec<_>>()
+                .join("")
+        })
+        .unwrap_or_default()
+}

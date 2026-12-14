@@ -3,10 +3,15 @@
 //! Admission selects empty or forked conversation with parent lineage. Foreground operations
 //! deliver tool results; background operations deliver typed inbox facts.
 
+#[cfg(test)]
 use std::sync::Arc;
 
-use grapt_session::subagent::{service as subagent_service, SubagentMode};
-use grapt_types::{AgentId, ClockAuthority, SessionId, SubagentOperationId, ToolCallId};
+#[cfg(test)]
+use grapt_session::subagent::service as subagent_service;
+use grapt_session::subagent::SubagentMode;
+#[cfg(test)]
+use grapt_types::ClockAuthority;
+use grapt_types::{AgentId, SessionId, SubagentOperationId, ToolCallId};
 
 use crate::application::{
     writer_observation::{Observation, ObservationLimit, Stop, WriterObservationError},
@@ -18,93 +23,10 @@ mod custody;
 mod placement;
 #[cfg(test)]
 mod reader_tests;
-mod run_output;
+pub(crate) mod tool_ops;
+pub(crate) use crate::subagent_lifecycle::{ChildControlError, ChildOutcome, ChildOutputError};
 pub(crate) use admission::{admit_with_options, ChildAdmissionError, ChildOptions};
-pub(crate) use custody::{SettleOnDrop, SpawnCustody, SpawnCustodyError};
-pub(crate) use run_output::child_output_for_execution;
-
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum ChildControlError {
-    #[error("{0}")]
-    Gateway(#[from] grapt_store::gateway::GatewayError),
-    #[error("{0}")]
-    Store(#[from] subagent_service::SubagentError),
-    #[error("subagent operation {} already has its initial prompt", .0.as_str())]
-    InitialPromptClaimed(SubagentOperationId),
-    #[error("subagent operation {} disappeared between reading and claiming it", .0.as_str())]
-    OperationDisappeared(SubagentOperationId),
-    #[error("the subagent outcome is ambiguous; resolve it before prompting")]
-    Ambiguous,
-    #[error("the subagent was lost with its runtime; start a successor instead")]
-    ProcessLost,
-    #[error("the subagent is starting; retry once it is running")]
-    Starting,
-    #[error("the subagent belongs to an earlier runtime; resume it before prompting")]
-    EarlierRuntime,
-    #[error("the subagent is starting or settling; retry once its status changes")]
-    ExecutionAbsent,
-    #[error("the target is not a direct child of this session")]
-    NotDirectChild,
-    #[error("the child's cancellation could not be recorded")]
-    CancellationNotRecorded,
-}
-
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum ChildOutputError {
-    #[error("the child output capture bound is zero")]
-    ZeroCaptureBound,
-    #[error("the child's output could not be captured: {0:?}")]
-    Capture(#[source] grapt_store::artifact::CaptureError),
-    #[error("the child's output did not verify: {0:?}")]
-    Verify(#[source] grapt_session::subagent::OutputVerificationError),
-}
-
-/// What a child run BECAME, as a value rather than as a sentence.
-///
-/// The caller has to turn this into a durable terminal, and it used to do that
-/// by asking whether the error string contained "budget". That is a classifier
-/// built on prose: the parent-interrupted and parent-gone paths say neither
-/// "budget" nor anything else it looked for, so both settled `Failed` when what
-/// actually happened was a cancellation. A reader of the operation row could not
-/// tell an interrupted child from a child that broke.
-///
-/// Each variant carries the reason it will be recorded with, so the mapping in
-/// `run_subagent` is a match on a type and cannot drift from the words.
-#[derive(Debug)]
-pub(crate) enum ChildOutcome {
-    /// The child settled `Ended` and said something.
-    Answered(String),
-    /// The parent stopped: interrupted, or its execution ended under it.
-    Cancelled(String),
-    /// The child outlived its budget and was cancelled for it.
-    Budget(String),
-    /// Anything else — the child's own failure, an unsettled Step, a refusal.
-    Failed(String),
-}
-
-impl ChildOutcome {
-    /// The reason text, for the tool's own failure detail.
-    pub(crate) fn reason(&self) -> &str {
-        match self {
-            Self::Answered(text) => text,
-            Self::Cancelled(reason) | Self::Budget(reason) | Self::Failed(reason) => reason,
-        }
-    }
-}
-
-/// The late-bound route from the synchronous tool seam back to the execution
-/// owner.
-///
-/// The application builds the executor, which builds the location, which builds
-/// the tool runner — so the runner cannot simply be handed the application. The
-/// seam is created before any of them, threaded down, and populated with a
-/// `Weak` immediately after the application is in its `Arc`.
-///
-/// It holds a `Weak` on purpose: the tool runner outlives nothing, but the
-/// application owns the executor that owns this, and an `Arc` here would be a
-/// cycle that never drops. A seam that cannot be upgraded means the application
-/// is gone, which is a refusal, never a silently skipped child.
-pub(crate) type ChildSeam = Arc<std::sync::OnceLock<std::sync::Weak<ServerApplication>>>;
+pub(crate) use custody::{SettleOnDrop, SpawnCustodyError};
 
 /// One admitted subagent operation and the Session it will run in.
 #[derive(Debug, Clone)]
@@ -177,222 +99,72 @@ fn child_routing(
     Ok(ChildRouting { selection, target })
 }
 
-/// Take this process's runtime generation, and settle what the last one left.
-///
-/// Called once at composition, before anything can run. An operation left
-/// `running` by a process that is gone, or `admitted` by one that died before
-/// starting it, has lost its execution owner, so nothing will ever settle it;
-/// a reconcile would read it as work still to do, and the parent's automatic
-/// resume would wait on it forever. It settles `Cancelled(ProcessLoss)` —
-/// never replayed, because a child that may already have spoken to a provider
-/// must not be silently run a second time.
-///
-/// The generation is one past the highest ever recorded, so this process cannot
-/// be mistaken for its predecessor and cannot settle its OWN live operations.
-pub(crate) fn adopt_runtime(
-    gateway: &grapt_session::inbox::InboxGateway,
-    now_ms: i64,
-) -> Result<grapt_types::RuntimeGeneration, ChildControlError> {
-    gateway.exclusive_blocking(move |inbox| {
-        subagent_service::ensure_schema_on(inbox.store())?;
-        let generation = subagent_service::next_generation_on(inbox.store())?;
-        subagent_service::settle_dead_generation_on(inbox.store_mut(), generation, now_ms)?;
-        subagent_service::cancel_stale_followups_on(inbox.store_mut(), generation, now_ms)?;
-        Ok(generation)
-    })?
-}
-
-/// Only the initial tool submission claims the operation. Its answer and
-/// cancellation are bound to the execution minted by that caller.
+#[cfg(test)]
 pub(crate) fn claim_single_prompt(
     application: &ServerApplication,
     session: &SessionId,
 ) -> Result<(), ChildControlError> {
-    use grapt_types::CasOutcome;
-
-    let now = application.clock.now().as_millis();
-    let session = session.clone();
-    let generation = application.runtime_generation;
-    application
-        .control_gateway()
-        .exclusive_blocking(move |inbox| {
-            let Some((operation, _status)) =
-                subagent_service::child_operation_on(inbox.store(), &session)?
-            else {
-                return Ok(());
-            };
-            // Claim under this process's generation so a restart can
-            // distinguish live operations from those a dead runtime left.
-            match subagent_service::start_on(inbox.store_mut(), &operation, generation, now)? {
-                CasOutcome::Applied => Ok(()),
-                CasOutcome::AlreadyTerminal => {
-                    Err(ChildControlError::InitialPromptClaimed(operation))
-                }
-                CasOutcome::NotLive => Err(ChildControlError::OperationDisappeared(operation)),
-            }
-        })?
+    crate::subagent_lifecycle::claim_single_prompt(
+        &application.control_gateway(),
+        &application.clock,
+        application.runtime_generation,
+        session,
+    )
 }
 
-/// Human input uses the normal Session inbox once initial custody is claimed.
-/// Never let it race the tool for the operation's first execution.
-pub(crate) fn allow_human_prompt(
-    application: &ServerApplication,
-    session: &SessionId,
-) -> Result<(), ChildControlError> {
-    use grapt_session::subagent::OperationStatus;
-    let target = session.clone();
-    let context = application
-        .control_gateway()
-        .exclusive_blocking(move |inbox| {
-            subagent_service::child_context_on(inbox.store(), &target)
-        })??;
-    match context.map(|context| context.status) {
-        Some(OperationStatus::ExternallyAmbiguous(_)) => Err(ChildControlError::Ambiguous),
-        Some(OperationStatus::Terminal(grapt_session::subagent::SubagentTerminal::Cancelled(
-            grapt_session::subagent::SubagentCancelReason::ProcessLoss,
-        ))) => Err(ChildControlError::ProcessLost),
-        Some(OperationStatus::Admitted) => Err(ChildControlError::Starting),
-        Some(OperationStatus::Running(generation))
-            if generation != application.runtime_generation =>
-        {
-            Err(ChildControlError::EarlierRuntime)
-        }
-        Some(OperationStatus::Running(_)) if live_execution(application, session).is_none() => {
-            Err(ChildControlError::ExecutionAbsent)
-        }
-        Some(OperationStatus::Running(_) | OperationStatus::Terminal(_)) | None => Ok(()),
-    }
-}
-
-/// Resolve a direct child for interruption, cancelling an unclaimed prompt
-/// while the same writer excludes `claim_single_prompt`.
 pub(crate) fn interrupt_target_context(
     application: &ServerApplication,
     parent: &SessionId,
     child: &SessionId,
 ) -> Result<grapt_session::subagent::ChildOperationContext, ChildControlError> {
-    use grapt_session::subagent::{OperationStatus, SubagentCancelReason, SubagentTerminal};
-    use grapt_types::CasOutcome;
-
-    let app = application.clone();
-    let parent = parent.clone();
-    let child = child.clone();
-    application
-        .control_gateway()
-        .exclusive_blocking(move |inbox| {
-            let context = subagent_service::child_context_on(inbox.store(), &child)?
-                .filter(|context| context.parent == parent)
-                .ok_or(ChildControlError::NotDirectChild)?;
-            // The writer orders this cancellation against every followup claim.
-            subagent_service::cancel_child_followups_on(
-                inbox.store_mut(),
-                &child,
-                app.clock.now().as_millis(),
-            )?;
-            app.wake_slots.cancel_waiters(&child);
-            if context.status == OperationStatus::Admitted {
-                let now = app.clock.now().as_millis();
-                let settled = subagent_service::settle_admitted_on(
-                    inbox.store_mut(),
-                    &context.operation,
-                    &SubagentTerminal::Cancelled(SubagentCancelReason::Interrupted),
-                    now,
-                )?;
-                if settled != CasOutcome::Applied {
-                    return Err(ChildControlError::CancellationNotRecorded);
-                }
-            }
-            Ok(context)
-        })?
+    crate::subagent_lifecycle::interrupt_target_context(
+        &application.control_gateway(),
+        &application.clock,
+        &application.wake_slots,
+        parent,
+        child,
+    )
 }
 
-/// Record what the child's run actually became.
-///
-/// The caller decides the terminal, because only the caller knows whether the
-/// answer could be captured — `Completed` carries a verified artifact and
-/// cannot be minted here from a bare string.
-///
-/// The execution already owns the running operation.
 pub(crate) fn settle(
     application: &ServerApplication,
     operation: &SubagentOperationId,
     terminal: &grapt_session::subagent::SubagentTerminal,
 ) -> Result<(), super::execution_types::SpawnSettlementWriteError> {
-    use super::execution_types::SpawnSettlementWriteError;
-    let now = application.clock.now().as_millis();
-    let operation = operation.clone();
-    let terminal = terminal.clone();
-    application
-        .control_gateway()
-        .exclusive_blocking(move |inbox| {
-            subagent_service::settle_on(inbox.store_mut(), &operation, &terminal, now)
-                .map_err(SpawnSettlementWriteError::Store)?;
-            Ok::<_, SpawnSettlementWriteError>(())
-        })
-        .map_err(SpawnSettlementWriteError::Gateway)??;
-    application.agent_activity.send_replace(());
-    Ok(())
+    crate::subagent_lifecycle::settle(
+        &application.control_gateway(),
+        &application.clock,
+        &application.agent_activity,
+        operation,
+        terminal,
+    )
 }
 
-/// The verified, artifact-backed terminal for a child that answered.
-///
-/// `Completed` carries an `ArtifactBackedOutput`, which VERIFIES: it stats the
-/// artifact, checks its reference, disposition and kind, and re-reads it whole.
-/// So the answer has to be captured before the operation can be settled as
-/// completed — which is why the capture happens in the tool's own bounded
-/// writer first and this is called with what that produced, rather than the
-/// settlement trying to manufacture an artifact of its own.
-/// The operation's output is captured HERE rather than borrowed from the tool's
-/// own terminal artifact. `CapturedToolArtifact` deliberately seals its
-/// writer-minted provenance — an executor may name a terminal class but may not
-/// mint artifact provenance — and reaching across that seal to reuse the
-/// reference would defeat exactly the guarantee it exists for. The operation's
-/// durable output and the tool's terminal artifact are two different facts with
-/// two different owners, so each captures its own.
 pub(crate) fn completed(
     application: &ServerApplication,
     answer: &str,
 ) -> Result<grapt_session::subagent::SubagentTerminal, ChildOutputError> {
-    use grapt_store::artifact::{ArtifactKind, ArtifactStore, CaptureBound, Sensitivity};
-
-    let store = application.executor.artifacts();
-    let bound = CaptureBound::new(crate::application::ARTIFACT_READ_BYTES, 64 * 1_024)
-        .ok_or(ChildOutputError::ZeroCaptureBound)?;
-    let captured = store
-        .capture(
-            std::io::Cursor::new(answer.as_bytes().to_vec()),
-            bound,
-            ArtifactKind::CapturedOutput,
-            Sensitivity::Ordinary,
-        )
-        .map_err(ChildOutputError::Capture)?;
-
-    // The projection is BOUNDED separately from the artifact. The whole answer
-    // lives in the artifact; this is the summary the durable row carries, and
-    // a large child answer must not be able to grow that row without limit.
-    let projection: String = answer.chars().take(MAX_PROJECTION_CHARS).collect();
-    let output = grapt_session::subagent::ArtifactBackedOutput::verify(
-        store,
-        captured.reference().clone(),
-        captured.disposition(),
-        projection,
-        MAX_PROJECTION_BYTES,
-    )
-    .map_err(ChildOutputError::Verify)?;
-    Ok(grapt_session::subagent::SubagentTerminal::Completed { output })
+    crate::subagent_lifecycle::completed(application.executor.artifacts(), answer)
 }
 
-/// Characters kept in the durable projection. Deliberately below
-/// [`MAX_PROJECTION_BYTES`] so a multi-byte answer cannot exceed the byte bound
-/// the verifier enforces.
-const MAX_PROJECTION_CHARS: usize = 2_000;
-
-/// The model-facing projection ceiling for one child's answer.
-///
-/// The whole answer is in the artifact; this bounds only the summary the
-/// operation row carries, so a large child answer cannot grow a durable row
-/// without limit.
-const MAX_PROJECTION_BYTES: u64 = 8 * 1_024;
+pub(crate) fn child_output_for_execution(
+    application: &ServerApplication,
+    child: &SessionId,
+    execution: &grapt_types::ExecutionId,
+) -> Result<String, ChildOutcome> {
+    crate::subagent_lifecycle::child_output_for_execution(
+        &application.inbox_gateway(),
+        &application.clock,
+        &application.ids,
+        child,
+        execution,
+        |child, candidate| {
+            application
+                .assistant_json(child, candidate)
+                .map_err(ChildOutcome::Failed)
+        },
+    )
+}
 
 /// How often the child's liveness is re-read while waiting for its terminal.
 const CHILD_POLL: std::time::Duration = std::time::Duration::from_millis(20);
@@ -601,121 +373,26 @@ async fn settled_execution(
         .await
 }
 
-/// What the child said, read from its own durable history.
-///
-/// The child's transcript is the product's record, not something this tool
-/// accumulates while watching: a result assembled from live frames would be a
-/// second transcript that could disagree with the one the child actually has.
+#[cfg(test)]
 pub(crate) fn child_output(
     application: &ServerApplication,
     child: &SessionId,
     admitted_seq: u64,
     mode: SubagentMode,
 ) -> Result<String, ChildOutcome> {
-    // ABSENCE FROM THE ACTIVE MAP IS LIVENESS, NOT SUCCESS.
-    //
-    // This is the correction that matters most here. Waiting for the child to
-    // stop running says only that it stopped — it says nothing about HOW. A
-    // child that was cancelled, that failed, or whose Step never settled at all
-    // would still leave that map, and reading the transcript at that point
-    // would hand the parent whatever text happened to be there and call it an
-    // answer. So the output is gated on the durable Step TERMINAL.
-    //
-    // `terminal: None` is an unsettled Step and is explicitly NOT a success.
-    // `Failed` is not a success. Only `Ended` is, and only then is any text
-    // read at all.
-    // Bound to THIS admission by durable position: the answer must have opened
-    // after the prompt this call admitted. That holds whether or not the live
-    // interval was ever observed, which is what makes the fast-child race safe
-    // rather than merely unlikely.
-    // ONE SELECTION, and the text comes from the message that selection
-    // validated.
-    //
-    // This used to be two independent selections: a terminal was proved on the
-    // newest settled message, and then the newest ASSISTANT ROW was rendered
-    // from a separate history read with nothing tying the two together. Because
-    // the emitted text never depended on the validated message, a later partial
-    // result could borrow an earlier success — and mutating the terminal gate
-    // changed no observable behaviour at all, which is exactly how the gate came
-    // to have a surviving mutant.
-    //
-    // The message is chosen once, validated, and then rendered BY IDENTITY.
-    if let Some(reason) =
-        run_output::capacity_failure_after_admission(application, child, admitted_seq)?
-    {
-        return Err(ChildOutcome::Failed(reason));
-    }
-    let candidate = application
-        .message_history(child)
-        .map_err(ChildOutcome::Failed)?
-        .into_iter()
-        .rfind(|message| message.opened_at_seq > admitted_seq);
-    let Some(candidate) = candidate else {
-        return Err(ChildOutcome::Failed(format!(
-            "the child opened no Step after admission {admitted_seq}"
-        )));
-    };
-
-    // History projections select by the admission floor; operation owners
-    // select a closed execution instead.
-    match &candidate.terminal {
-        Some(grapt_session::StepTerminal::Ended { .. }) => {}
-        Some(grapt_session::StepTerminal::Failed { reason }) => {
-            let detail = format!("the child did not succeed: {reason:?}");
-            return Err(
-                if matches!(reason, grapt_types::StepTerminalReason::Interrupted { .. }) {
-                    ChildOutcome::Cancelled(detail)
-                } else {
-                    ChildOutcome::Failed(detail)
-                },
-            );
-        }
-        // An unsettled Step. Distinct from `Failed` because the two say
-        // different things to a reader: one ran and lost, the other never
-        // finished. Neither is a success.
-        None => {
-            return Err(ChildOutcome::Failed(format!(
-                "the child's Step {} never settled",
-                candidate.message.as_str()
-            )))
-        }
-    }
-
-    let rendered = application
-        .assistant_json(child, &candidate)
-        .map_err(ChildOutcome::Failed)?;
-    let row: serde_json::Value =
-        serde_json::from_str(&rendered).map_err(|error| ChildOutcome::Failed(error.to_string()))?;
-    let text = assistant_text(&row);
-    if mode == SubagentMode::Foreground && text.trim().is_empty() {
-        // A foreground tool needs an answer to return. A background task may
-        // finish through tools alone; its durable success remains a success.
-        return Err(ChildOutcome::Failed(format!(
-            "the child's Step {} settled without producing an answer",
-            candidate.message.as_str()
-        )));
-    }
-    Ok(text)
-}
-
-/// The TEXT parts of one assistant row, joined.
-///
-/// Reasoning and tool parts are deliberately dropped: what the parent asked for
-/// is the child's answer, and folding a child's private reasoning into a tool
-/// result would put it in the parent's transcript where the user never asked
-/// for it.
-fn assistant_text(row: &serde_json::Value) -> String {
-    row.get("content")
-        .and_then(serde_json::Value::as_array)
-        .map(|parts| {
-            parts
-                .iter()
-                .filter(|part| part.get("type").and_then(serde_json::Value::as_str) == Some("text"))
-                .filter_map(|part| part.get("text").and_then(serde_json::Value::as_str))
-                .collect::<Vec<_>>()
-                .join("")
-        })
-        .unwrap_or_default()
+    crate::subagent_lifecycle::child_output(
+        &application.inbox_gateway(),
+        &application.clock,
+        &application.ids,
+        child,
+        admitted_seq,
+        mode,
+        |child, candidate| {
+            application
+                .assistant_json(child, candidate)
+                .map_err(ChildOutcome::Failed)
+        },
+    )
 }
 
 #[cfg(test)]

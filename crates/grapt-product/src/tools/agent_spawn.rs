@@ -36,14 +36,7 @@ impl ToolArguments for SpawnAgentArguments {
     }
 }
 
-#[derive(Debug, Clone)]
-pub(super) struct SpawnTask {
-    task_name: String,
-    message: String,
-    worktree: bool,
-    fork_history: bool,
-    agent_type: Option<AgentId>,
-}
+pub(super) use crate::application::tool_seam::SpawnAgentTask as SpawnTask;
 
 pub(super) fn prepare(
     root: &Path,
@@ -109,81 +102,17 @@ pub(super) fn prepare(
 }
 
 pub(super) async fn run(
-    seam: &crate::subagent::ChildSeam,
+    seam: &crate::application::tool_seam::ChildSeam,
     parent: &SessionId,
     agent: &AgentId,
     principal: &SealedPrincipal,
     call: &ToolCallId,
     task: &SpawnTask,
 ) -> Result<Vec<u8>, AgentSpawnError> {
-    use crate::subagent::{admit_with_options, ChildOptions, SettleOnDrop};
-    use grapt_api::wire::WireId;
-
-    let application = seam
-        .get()
-        .ok_or(AgentSpawnError::Unbound)?
-        .upgrade()
-        .ok_or(AgentSpawnError::ApplicationGone)?;
-    let request = serde_json::from_value(serde_json::json!({
-        "text": task.message,
-        "delivery": "steer",
-        "resume": true,
-    }))
-    .map_err(AgentSpawnError::Request)?;
-    let mut options = ChildOptions::new(grapt_session::subagent::SubagentMode::Background);
-    if task.fork_history {
-        options = options.with_history_before(call.clone());
-    }
-    let (mut custody, options) =
-        SettleOnDrop::begin(application.clone(), parent.clone(), options, task.worktree)
-            .await
-            .map_err(AgentSpawnError::Custody)?;
-    let admitted = admit_with_options(
-        &application,
-        parent,
-        task.agent_type.as_ref().unwrap_or(agent),
-        &task.task_name,
-        Some(call.clone()),
-        &options,
-    )
-    .map_err(AgentSpawnError::Admission)?;
-    custody.admitted(admitted.operation.clone());
-    let directory = task
-        .worktree
-        .then(|| application.get_record(&admitted.session))
-        .transpose()
-        .map_err(AgentSpawnError::ChildRecord)?
-        .map(|record| record.placement.directory().to_owned());
-    let child = WireId::parse(admitted.session.as_str().to_owned())
-        .ok_or(AgentSpawnError::InvalidChildAddress)?;
-    // Submission claims the child and transfers the owned future to the bounded
-    // prompt driver before awaiting custody. Dropping this tool after that
-    // claim leaves that owner responsible for the child and its terminal.
-    let execution = application
-        .mint_execution()
-        .map_err(AgentSpawnError::ExecutionId)?;
-    if let Err(error) = application
-        .submit_child_prompt(principal.clone(), child, request, execution)
+    let port = seam.port().ok_or(AgentSpawnError::Unbound)?;
+    port.spawn_agent(parent, agent, principal, call, task)
         .await
-    {
-        let error = AgentSpawnError::Submission(error);
-        custody
-            .fail(grapt_session::subagent::SubagentTerminal::Failed {
-                error: error.to_string(),
-            })
-            .await
-            .map_err(AgentSpawnError::Settlement)?;
-        return Err(error);
-    }
-    custody.release();
-    let mut result = serde_json::json!({
-        "agent_id": admitted.session.as_str(),
-        "operation_id": admitted.operation.as_str(),
-    });
-    if let Some(directory) = directory {
-        result["directory"] = directory.into();
-    }
-    serde_json::to_vec(&result).map_err(AgentSpawnError::Json)
+        .map_err(AgentSpawnError::Port)
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -200,28 +129,10 @@ pub(super) enum AgentSpawnError {
     InvalidAgentType,
     #[error("the child execution seam was never bound")]
     Unbound,
-    #[error("the application is gone; no child can be started")]
-    ApplicationGone,
-    #[error("the admitted child has an invalid address")]
-    InvalidChildAddress,
     #[error("{0}")]
     Input(#[from] ToolInputError),
     #[error("{0}")]
-    Request(#[source] serde_json::Error),
-    #[error("{0}")]
-    Custody(#[source] crate::subagent::SpawnCustodyError),
-    #[error("{0}")]
-    Admission(#[source] crate::subagent::ChildAdmissionError),
-    #[error("{0}")]
-    ChildRecord(#[source] crate::application::WriterRefusal),
-    #[error("{0}")]
-    ExecutionId(String),
-    #[error("{0}")]
-    Settlement(#[source] crate::subagent::SpawnCustodyError),
-    #[error("{0}")]
-    Json(#[source] serde_json::Error),
-    #[error("the background child could not start: {0:?}")]
-    Submission(grapt_api::wire::SessionPromptApplicationError),
+    Port(#[from] crate::application::tool_seam::ToolPortError),
 }
 
 #[cfg(test)]

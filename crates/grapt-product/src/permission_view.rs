@@ -271,3 +271,26 @@ fn build(connection: &Connection) -> Result<Option<Generation>, String> {
         allocation_bytes,
     }))
 }
+
+pub(crate) fn permission_owner(principal: &grapt_api::SealedPrincipal) -> PermissionOwner<'_> {
+    PermissionOwner {
+        subject: principal.principal().receipt().subject().as_str(),
+        client: principal.principal().client(),
+    }
+}
+
+pub(crate) fn include_preview(value: &mut serde_json::Value) {
+    if let Some(preview) = value.pointer("/metadata/request/approvalPreview").cloned() {
+        value["preview"] = if serde_json::from_value::<grapt_api::wire::PermissionPreviewDto>(
+            preview.clone(),
+        )
+        .is_ok()
+            && serde_json::to_vec(&preview)
+                .is_ok_and(|bytes| bytes.len() <= grapt_api::wire::MAX_PERMISSION_PREVIEW_BYTES)
+        {
+            preview
+        } else {
+            serde_json::json!({"type":"unavailable", "reason":"Stored approval preview is invalid; inspect the requested resources."})
+        };
+    }
+}

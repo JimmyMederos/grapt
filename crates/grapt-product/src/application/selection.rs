@@ -14,7 +14,6 @@ use super::{
     wire_dto::{decode, invalid, not_found},
     CatalogProjection, ServerApplication,
 };
-use crate::permission_preset;
 
 /// Composed identities accepted by explicit ID, not the default selection.
 pub(crate) const PRODUCTION_AGENT_IDS: &[&str] = &["agt_live_headless1"];
@@ -254,13 +253,16 @@ pub(crate) fn preset_get(
     application.read_projection(
         move |read| {
             let selected = super::context::projected_record(read, &session)?;
-            let policy =
-                permission_preset::effective(read.app().plugins.service_root(), &selected, |id| {
+            let policy = crate::agent_definitions::effective_policy(
+                read.app().plugins.service_root(),
+                &selected,
+                |id| {
                     SessionStore::over(read.inbox().store())
                         .record(id)
                         .map_err(crate::permission_preset::EffectivePolicyError::ancestor)
-                })
-                .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))?;
+                },
+            )
+            .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))?;
             let selection = Selection::read(selected.preset.as_deref());
             decode(json!({"data":{"selected":selection.preset,"effective":policy.preset.name()}}))
                 .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))

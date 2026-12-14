@@ -3,7 +3,6 @@
 // Modified by Grapt: direct-child routing through the durable operation owner.
 
 use super::*;
-use grapt_session::subagent::OperationStatus;
 
 pub(super) use grapt_extensions::tool_names::INTERRUPT_AGENT_TOOL;
 pub(super) const INTERRUPT_AGENT_DESCRIPTION: &str = "Interrupt a direct child by agent_id; returns prior durable status. Running interruption is asynchronous; settled children stay settled.";
@@ -45,42 +44,13 @@ pub(super) fn prepare(
 }
 
 pub(super) fn run(
-    seam: &crate::subagent::ChildSeam,
+    seam: &crate::application::tool_seam::ChildSeam,
     parent: &SessionId,
     child: &SessionId,
 ) -> Result<Vec<u8>, AgentInterruptError> {
-    let application = seam
-        .get()
-        .ok_or(AgentInterruptError::Unbound)?
-        .upgrade()
-        .ok_or(AgentInterruptError::ApplicationGone)?;
-    let context = crate::subagent::interrupt_target_context(&application, parent, child)
-        .map_err(AgentInterruptError::Context)?;
-    application.agent_activity.send_replace(());
-    let previous_status = match &context.status {
-        OperationStatus::Admitted => "admitted",
-        OperationStatus::Running(_) => {
-            let execution = application
-                .executor
-                .active_executions()
-                .into_iter()
-                .find(|(session, _)| session == child)
-                .map(|(_, execution)| execution)
-                .ok_or(AgentInterruptError::ExecutionChanging)?;
-            application
-                .executor
-                .interrupt(child, Some(&execution))
-                .map_err(AgentInterruptError::Interrupt)?;
-            "running"
-        }
-        OperationStatus::Terminal(terminal) => terminal.status_str(),
-        OperationStatus::ExternallyAmbiguous(_) => "externally-ambiguous",
-    };
-    serde_json::to_vec(&serde_json::json!({
-        "agent_id": child.as_str(),
-        "previous_status": previous_status,
-    }))
-    .map_err(AgentInterruptError::Json)
+    let port = seam.port().ok_or(AgentInterruptError::Unbound)?;
+    port.interrupt_agent(parent, child)
+        .map_err(AgentInterruptError::Port)
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -89,20 +59,12 @@ pub(super) enum AgentInterruptError {
     TargetTooLong,
     #[error("the child execution seam was never bound")]
     Unbound,
-    #[error("the application is gone; the child cannot be interrupted")]
-    ApplicationGone,
-    #[error("the child's execution is changing; retry after its next status update")]
-    ExecutionChanging,
     #[error("{0}")]
     Input(#[from] ToolInputError),
     #[error("invalid child agent id: {0}")]
     InvalidChild(#[source] <SessionId as std::str::FromStr>::Err),
     #[error("{0}")]
-    Context(#[source] crate::subagent::ChildControlError),
-    #[error("{0}")]
-    Interrupt(#[source] crate::session_status::ActiveExecutionError),
-    #[error("{0}")]
-    Json(#[from] serde_json::Error),
+    Port(#[from] crate::application::tool_seam::ToolPortError),
 }
 
 #[cfg(test)]
