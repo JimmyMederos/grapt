@@ -80,6 +80,24 @@ struct RetainedParts {
 }
 
 impl DurableContinuation {
+    fn refuse_declared_overflow<S: grapt_session::inbox::ExposedStore>(
+        &self,
+        inbox: &Inbox<S>,
+        from: Option<grapt_types::EventSeq>,
+        until: Option<grapt_types::EventSeq>,
+    ) -> Result<(), ContextError> {
+        let over = structural::declared_bytes_over(inbox, &self.session, from, until)?;
+        match over {
+            Some(_) => Err(ContextError::over_bytes(
+                Bound::Conversation,
+                MAX_CONTEXT_BYTES + 1,
+            )),
+            None => Ok(()),
+        }
+    }
+}
+
+impl DurableContinuation {
     /// `provider_summaries`: whether a provider compaction may stand for the
     /// history it covered. Grapt's own summarizer, which needs text, and a target
     /// that cannot redeem it rebuild from that durable history instead.

@@ -1,4 +1,5 @@
 //! One bounded render batch, using the existing per-call decoder owners.
+use super::error::BatchFault;
 use super::*;
 use grapt_store::session_event_queries::batch;
 
@@ -138,36 +139,6 @@ fn read_pages(
             let fault = BatchFault::Page(Arc::new(error));
             let pages = targets.iter().map(|_| Err(fault.clone().into())).collect();
             Some((pages, Some(fault)))
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub(crate) enum BatchFault {
-    Page(Arc<grapt_session::HistoryReadError>),
-    Query(Arc<grapt_store::session_event_queries::SessionQueryError>),
-    ReusedIdentities(Arc<ToolHistoryError>),
-}
-
-impl std::fmt::Display for BatchFault {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Page(error) => write!(
-                formatter,
-                "tool continuation history is unreadable: {error}"
-            ),
-            Self::Query(error) => error.fmt(formatter),
-            Self::ReusedIdentities(error) => error.fmt(formatter),
-        }
-    }
-}
-
-impl std::error::Error for BatchFault {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Page(error) => Some(error.as_ref()),
-            Self::Query(error) => Some(error.as_ref()),
-            Self::ReusedIdentities(error) => Some(error.as_ref()),
         }
     }
 }

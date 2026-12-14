@@ -576,7 +576,7 @@ fn a_summary_history_fills_what_the_calibrated_charge_admits() -> Result<(), Str
     let slot = DiagnosisSlot::default();
     assert_eq!(
         slot.summary_bytes(500_000),
-        500_000 - crate::continuation::summarization::SUMMARY_RESERVE
+        500_000 - DiagnosisSlot::SUMMARY_RESERVE
     );
     Ok(())
 }

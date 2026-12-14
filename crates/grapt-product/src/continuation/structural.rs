@@ -83,24 +83,6 @@ impl DurableContinuation {
     }
 }
 
-impl DurableContinuation {
-    pub(super) fn refuse_declared_overflow<S: grapt_session::inbox::ExposedStore>(
-        &self,
-        inbox: &Inbox<S>,
-        from: Option<grapt_types::EventSeq>,
-        until: Option<grapt_types::EventSeq>,
-    ) -> Result<(), ContextError> {
-        let over = declared_bytes_over(inbox, &self.session, from, until)?;
-        match over {
-            Some(_) => Err(ContextError::over_bytes(
-                Bound::Conversation,
-                MAX_CONTEXT_BYTES + 1,
-            )),
-            None => Ok(()),
-        }
-    }
-}
-
 impl ContinuationRead<'_, '_> {
     fn structural_boundary(&self) -> Result<Option<grapt_types::EventSeq>, StructuralReadError> {
         Ok(self.structural_admission()?.map(|admission| admission.seq))
@@ -303,7 +285,7 @@ impl ContinuationRead<'_, '_> {
 /// synthetic input at its text. It reads no artifact: a window past it is
 /// refused before its payloads are held, where the request's own byte bound
 /// applied only after.
-fn declared_bytes_over<S: grapt_session::inbox::ExposedStore>(
+pub(super) fn declared_bytes_over<S: grapt_session::inbox::ExposedStore>(
     inbox: &Inbox<S>,
     session: &SessionId,
     from: Option<grapt_types::EventSeq>,

@@ -68,10 +68,10 @@
       "production lines": 719
     },
     "crates/grapt-product/src/continuation/history_tool.rs": {
-      "production lines": 873
+      "production lines": 782
     },
     "crates/grapt-product/src/continuation/summarization.rs": {
-      "production lines": 960
+      "production lines": 959
     },
     "crates/grapt-product/src/hooks/mod.rs": {
       "production lines": 705

@@ -7,7 +7,6 @@ use grapt_store::gateway::GatewayError;
 const SCAN_RESULTS: usize = 64;
 const KEEP_COMMANDS: usize = 8;
 const NOTICE_BYTES: usize = 16 * 1024;
-const EXACT_ROWS: usize = 2;
 
 struct Candidate {
     call: ToolCallId,
@@ -85,7 +84,8 @@ fn notice_on(
     for candidate in candidates.into_iter().take(SCAN_RESULTS) {
         let call = candidate.call;
         let output = if candidate.nested {
-            let Some(output) = nested_output(store, artifacts, session, &call)? else {
+            let Some(output) = super::nested_terminal::output(store, artifacts, session, &call)?
+            else {
                 continue;
             };
             output
@@ -185,79 +185,6 @@ fn candidates(
     Ok(calls)
 }
 
-/// An exact, session-scoped native nested result with our recovery marker.
-/// Ordinary nested/MCP results remain the parent's responsibility. No input
-/// artifact is read, and terminal identity/attempt/uniqueness are verified.
-pub(in crate::continuation) fn nested_output(
-    store: &EventStore,
-    artifacts: &FilesystemArtifactStore,
-    session: &SessionId,
-    call: &ToolCallId,
-) -> Result<Option<String>, BackgroundRecoveryError> {
-    let starts = scoped_rows(
-        store,
-        session,
-        "session.tool.nested.started.1",
-        None,
-        None,
-        Scope::Call(Some(call), "$.call"),
-        EXACT_ROWS,
-    )?;
-    let mut start = None;
-    for (_, raw) in starts {
-        let value = serde_json::from_str(&raw)
-            .map_err(BackgroundRecoveryError::InvalidNestedAdmissionJson)?;
-        let fact = grapt_store::event::session_tool_nested::decode(&value)
-            .map_err(BackgroundRecoveryError::CorruptNestedAdmission)?;
-        if fact.call() != call || start.replace(fact).is_some() {
-            return Err(BackgroundRecoveryError::NestedAdmissionMismatch);
-        }
-    }
-    let Some(start) = start else { return Ok(None) };
-    if !matches!(
-        start.tool().as_str(),
-        "exec_command" | "write_stdin" | "request_sandbox_access"
-    ) {
-        return Ok(None);
-    }
-    let mut output = None;
-    let mut found = false;
-    for ScopedTerminal { terminal: raw, .. } in scoped_terminals(
-        store,
-        session,
-        None,
-        None,
-        Scope::Call(Some(call), "$.call"),
-        EXACT_ROWS,
-    )? {
-        let StoredTerminal::Readable(fact) = raw else {
-            continue;
-        };
-        if found || fact.call() != call || fact.attempt() != start.attempt() {
-            return Err(BackgroundRecoveryError::NestedResultMismatch);
-        }
-        found = true;
-        if let ToolTerminalOutcome::Completed {
-            output: Some(artifact),
-        } = fact.outcome()
-        {
-            output = Some(artifact.clone());
-        }
-    }
-    let Some(artifact) = output else {
-        return Ok(None);
-    };
-    let text = artifact_reads::read_output_text(
-        artifacts,
-        artifact.reference(),
-        artifact.disposition(),
-        "nested terminal recovery result",
-    )?
-    .as_str()
-    .to_owned();
-    Ok(Record::decode(call, &text)?.map(|_| text))
-}
-
 fn render(
     records: Vec<Record>,
     scanned_out: bool,
@@ -294,24 +221,14 @@ pub(crate) enum BackgroundRecoveryError {
     CorruptNestedIdentity(#[source] grapt_store::event::session_tool_terminal::PayloadError),
     #[error("terminal recovery identity is corrupt")]
     CorruptIdentity(#[source] grapt_store::event::session_tool_identity::IdentityError),
-    #[error("nested terminal admission is not JSON")]
-    InvalidNestedAdmissionJson(#[source] serde_json::Error),
-    #[error("nested terminal admission is corrupt")]
-    CorruptNestedAdmission(#[source] grapt_store::event::session_tool_terminal::PayloadError),
     #[error("terminal recovery identity exceeds 32 KiB")]
     IdentityTooLarge,
     #[error("terminal recovery identity belongs to another session")]
     ForeignIdentity,
-    #[error("nested terminal admission identity repeated or mismatched")]
-    NestedAdmissionMismatch,
-    #[error("nested terminal result identity repeated or mismatched")]
-    NestedResultMismatch,
     #[error("terminal recovery notice exceeds 16 KiB")]
     NoticeTooLarge,
     #[error("{0}")]
-    QueryFailed(#[from] grapt_store::session_event_queries::SessionQueryError),
-    #[error("{0}")]
-    UnreadableArtifact(#[from] crate::continuation::artifact_reads::ArtifactReadError),
+    NestedOutputUnreadable(#[from] super::nested_terminal::NestedOutputError),
     #[error("{0}")]
     UnreadableToolHistory(#[from] super::history_tool::ToolHistoryError),
     #[error("{0}")]

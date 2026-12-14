@@ -2,6 +2,9 @@
 use super::*;
 
 impl DiagnosisSlot {
+    /// Tokens of a window a summary request leaves for its output and framing.
+    pub(crate) const SUMMARY_RESERVE: u64 = 16_384;
+
     /// Why `request`, a summary request, does not fit `budget` with the
     /// summary's output reserve, or `None` when it does. It is counted as its
     /// own payload is sized: local units at the same-target calibration's
@@ -99,8 +102,7 @@ impl DiagnosisSlot {
     /// a payload that fills it (SC-COMPACT-01: one byte per token held the
     /// summary to about a fifth of the window on row A).
     pub(crate) fn summary_bytes(&self, context_tokens: u64) -> u64 {
-        let tokens =
-            context_tokens.saturating_sub(crate::continuation::summarization::SUMMARY_RESERVE);
+        let tokens = context_tokens.saturating_sub(Self::SUMMARY_RESERVE);
         crate::continuation::lock(&self.0)
             .calibration
             .as_ref()

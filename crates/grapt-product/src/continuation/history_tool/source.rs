@@ -88,7 +88,7 @@ impl Source for SessionHistory<'_> {
             }
             Err(HistorySourceError::UnsettledCall(call.clone()))
         } else {
-            crate::continuation::background::nested_output(store, artifacts, session, call)?
+            crate::continuation::nested_terminal::output(store, artifacts, session, call)?
                 .ok_or_else(|| HistorySourceError::UnknownCall(call.clone()))
         }
     }
@@ -326,7 +326,7 @@ pub(crate) enum HistorySourceError {
     #[error("{0}")]
     WindowUnreadable(#[from] recent::WindowError),
     #[error("{0}")]
-    NestedOutputUnreadable(#[from] crate::continuation::background::BackgroundRecoveryError),
+    NestedOutputUnreadable(#[from] crate::continuation::nested_terminal::NestedOutputError),
 }
 
 #[cfg(test)]
