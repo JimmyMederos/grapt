@@ -1,7 +1,8 @@
 //! Ordered command results through the protocol loop and their UI consumers.
 use crate::backend::tests::boundary_fixture::{Fixture, Result};
 use crate::backend::{
-    commands, first_prompt, followups, view::Ledger, Command, CommandId, Handoff, Outcome, Settled,
+    commands, first_prompt, followups, ledger::Ledger, Command, CommandId, Handoff, Outcome,
+    Settled,
 };
 use crate::ui::{ActiveModal, Ui};
 use grapt_client::{

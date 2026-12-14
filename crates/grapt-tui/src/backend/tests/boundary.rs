@@ -17,9 +17,9 @@ fn review_boundary_keeps_occupied_views_and_orders_failure_after_them() -> Resul
     let next = fixture.take()?;
     assert!(slot.put(next).is_err());
     let ended = std::io::Error::other("fixture ended");
-    slot.fail(Failure::Ended(crate::backend::DriverError::ReadWorker(
-        ended,
-    )));
+    slot.fail(Failure::Ended(
+        crate::backend::failure::DriverError::ReadWorker(ended),
+    ));
     assert!(matches!(slot.take(), Some(Ok(_))));
     assert!(matches!(
         slot.take(),

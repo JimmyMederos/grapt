@@ -3,13 +3,14 @@ mod commands;
 mod projection;
 mod startup;
 use super::{
-    closing, command_lane, diff_labels, family, first_prompt, followups, forms, git_branch, idle,
-    import, interrupt, pages,
+    closing, command_lane, diff_labels,
+    failure::DriverError,
+    family, first_prompt, followups, forms, git_branch, idle, import, interrupt,
+    ledger::Ledger,
+    pages,
     reads::{self, CatalogRefresh},
     rows::RowSync,
-    setup, user_shell,
-    view::{Failure, Ledger},
-    Backend, Command, CommandId, Handoff, QuitReply,
+    setup, user_shell, Backend, Command, CommandId, Failure, Handoff, QuitReply,
 };
 use crate::{bridge::Bridge, config::Config, launch::Readiness};
 use grapt_client::{
@@ -22,17 +23,6 @@ use std::sync::{
     mpsc::{self, Receiver, SyncSender},
 };
 use tokio::time::Instant;
-
-/// Why the protocol loop ended after its bridge opened.
-#[derive(Debug, thiserror::Error)]
-pub enum DriverError {
-    #[error("{0}")]
-    Handoff(#[from] super::publish::OccupiedHandoff),
-    #[error("{0}")]
-    Wake(#[from] idle::WakeError),
-    #[error("{0}")]
-    ReadWorker(#[source] std::io::Error),
-}
 
 impl Backend {
     pub fn start(config: Config, ui_wake: SyncSender<()>) -> Result<Self, std::io::Error> {
@@ -367,7 +357,7 @@ impl Driver<'_> {
         }
     }
 
-    fn pause(&self) -> Result<(), idle::WakeError> {
+    fn pause(&self) -> Result<(), super::failure::WakeError> {
         let paint = (self.publish && self.updates.vacant())
             .then(|| crate::FRAME_INTERVAL.saturating_sub(self.published.elapsed()));
         // Refreshes held behind a pending resume keep their due times but must

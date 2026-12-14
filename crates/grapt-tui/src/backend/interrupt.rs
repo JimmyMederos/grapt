@@ -1,5 +1,5 @@
 //! Bounded stop ownership keeps slow cleanup off the protocol loop.
-use super::Command;
+use super::{Command, StopError};
 use crate::bridge::{Bridge, StopPeer};
 use grapt_client::{
     wire::{ExecutionWireId, SessionWireId, Spelled},
@@ -11,30 +11,7 @@ use std::sync::{
 };
 
 const MAX_STOPS: usize = 4;
-/// The service's refusal when a fenced stop's execution is no longer running.
-const ENDED: &str = "the active execution identity changed";
 type Reply = super::QuitReply;
-
-/// Why a session stop was not confirmed.
-#[derive(Debug, Clone, thiserror::Error)]
-pub enum StopError {
-    /// The service or its connection refused the stop. Shared, because the
-    /// one refusal answers both the stop's own reply and a quit waiting on it.
-    #[error("{0}")]
-    Refused(#[source] Arc<ClientError>),
-    #[error("Session stop worker ended without confirmation; retry stop.")]
-    WorkerEnded,
-}
-
-impl StopError {
-    /// Only a fenced stop can learn that its execution already ended.
-    fn execution_ended(&self) -> bool {
-        match self {
-            Self::Refused(error) => error.to_string().contains(ENDED),
-            Self::WorkerEnded => false,
-        }
-    }
-}
 
 pub(super) fn submission_refused() -> ClientError {
     ClientError::InvalidInput(
