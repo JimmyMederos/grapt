@@ -53,9 +53,12 @@ async fn captured_image_pixels_replay_fully_but_recent_prose_contains_only_the_d
     )?;
     let head = max_session_seq(&raw_conn(&fixture)?, &fixture.session)?;
     let recent = on_fixture(&fixture, move |inbox, artifacts, session| {
-        prepare_recent(inbox, artifacts, session, head)
+        prepare_recent(inbox, artifacts, &DurableToolRows, session, head)
+            .map_err(|error| error.to_string())
     })??;
-    let text = recent.as_str().ok_or("recent image context is not text")?;
+    let text = String::from_utf16(&recent)
+        .ok()
+        .ok_or("recent image context is not text")?;
     assert!(text.contains("Viewed 8x6 image/png image."), "{text}");
     assert!(!text.contains("secode-image-v1"));
     assert!(!text.contains(&encoded[..64]));
@@ -106,9 +109,12 @@ async fn malformed_native_image_receipts_degrade_in_recent_context_but_legacy_mc
         )?;
         let head = max_session_seq(&raw_conn(&fixture)?, &fixture.session)?;
         let recent = on_fixture(&fixture, move |inbox, artifacts, session| {
-            prepare_recent(inbox, artifacts, session, head)
+            prepare_recent(inbox, artifacts, &DurableToolRows, session, head)
+                .map_err(|error| error.to_string())
         })??;
-        let text = recent.as_str().ok_or("recent text absent")?;
+        let text = String::from_utf16(&recent)
+            .ok()
+            .ok_or("recent text absent")?;
         if degrades {
             assert!(text.contains("unavailable or corrupt"), "{text}");
             assert!(
@@ -162,9 +168,12 @@ async fn hosted_image_name_collision_remains_provider_data_in_all_history_views(
     )?;
     let head = max_session_seq(&raw_conn(&fixture)?, &fixture.session)?;
     let recent = on_fixture(&fixture, move |inbox, artifacts, session| {
-        prepare_recent(inbox, artifacts, session, head)
+        prepare_recent(inbox, artifacts, &DurableToolRows, session, head)
+            .map_err(|error| error.to_string())
     })??;
-    let text = recent.as_str().ok_or("hosted recent context absent")?;
+    let text = String::from_utf16(&recent)
+        .ok()
+        .ok_or("hosted recent context absent")?;
     assert!(text.contains("HOSTED_RESULT"));
     Ok(())
 }

@@ -5,11 +5,10 @@
 //! past the bound it keeps its newest text behind a visible marker.
 
 use super::super::recent::{
-    prepare_recent, select_recent, serialize_assistant, ConversationEntry, Part,
+    prepare_recent, select_recent, serialize_assistant, ConversationEntry, Part, SelectedRecent,
 };
 use super::recent::on_fixture;
 use super::*;
-use grapt_api::wire::Utf16Text;
 
 fn entry(seq: u64, user: bool, text: &str) -> ConversationEntry {
     ConversationEntry {
@@ -42,14 +41,21 @@ fn a_discarded_head_past_the_dto_bound_still_selects() -> Result<(), String> {
         entry(1, false, &second),
         entry(2, true, "[User]: c"),
     ];
-    let (head, recent, public) = select_recent(&entries, 8_000, &Utf16Text::empty())?;
+    let SelectedRecent {
+        head,
+        recent,
+        public,
+    } = select_recent(&entries, 8_000, &[]).map_err(|error| error.to_string())?;
     assert_eq!(
         head.len(),
         131_072 + 2 + 131_071,
         "the head is the whole discard"
     );
     assert_eq!(utf16(&recent).as_deref(), Some("[User]: c"));
-    assert_eq!(public.as_str().as_deref(), Some("[User]: c"));
+    assert_eq!(
+        String::from_utf16(&public).ok().as_deref(),
+        Some("[User]: c")
+    );
     Ok(())
 }
 
@@ -79,11 +85,11 @@ fn a_window_whose_head_is_past_the_dto_bound_projects() -> Result<(), String> {
         })??;
     }
     let recent = on_fixture(&fixture, move |inbox, artifacts, session| {
-        prepare_recent(inbox, artifacts, session, 12)
+        prepare_recent(inbox, artifacts, &DurableToolRows, session, 12)
     })?
     .map_err(|error| format!("a head past the DTO bound refused: {error}"))?;
     assert_eq!(
-        recent.as_str().as_deref(),
+        String::from_utf16(&recent).ok().as_deref(),
         Some(format!("[User]: 12{}", "a".repeat(25_000)).as_str()),
         "the projection publishes the final entry"
     );
@@ -145,10 +151,13 @@ fn a_synthetic_entry_past_the_dto_bound_projects() -> Result<(), String> {
         })??;
     }
     let recent = on_fixture(&fixture, move |inbox, artifacts, session| {
-        prepare_recent(inbox, artifacts, session, 1)
+        prepare_recent(inbox, artifacts, &DurableToolRows, session, 1)
     })?
     .map_err(|error| format!("a synthetic entry past the DTO bound refused: {error}"))?;
-    assert_eq!(recent.as_str().as_deref(), Some("[User]: latest"));
+    assert_eq!(
+        String::from_utf16(&recent).ok().as_deref(),
+        Some("[User]: latest")
+    );
     Ok(())
 }
 
@@ -168,9 +177,10 @@ fn a_recent_half_past_the_dto_bound_publishes_its_newest_text() -> Result<(), St
         entry(2, true, &user),
         entry(3, false, &tail),
     ];
-    let (_, recent, public) = select_recent(&entries, 8_000, &Utf16Text::empty())?;
+    let SelectedRecent { recent, public, .. } =
+        select_recent(&entries, 8_000, &[]).map_err(|error| error.to_string())?;
     assert_eq!(recent.len(), 200 + 2 + 262_000, "the half itself is whole");
-    let text = public.as_str().unwrap_or_default();
+    let text = String::from_utf16(&public).ok().unwrap_or_default();
     assert!(
         text.starts_with(super::super::recent::RECENT_CLIPPED_MARKER),
         "the clip is visible"
@@ -189,15 +199,20 @@ fn a_recent_half_past_the_dto_bound_publishes_its_newest_text() -> Result<(), St
     // A surrogate pair is never split at the cut.
     let emoji = "\u{1F600}".repeat(70_000);
     let pairs = vec![entry(0, true, "[User]: old"), entry(1, true, &emoji)];
-    let (_, _, public) = select_recent(&pairs, 1, &Utf16Text::empty())?;
+    let public = select_recent(&pairs, 1, &[])
+        .map_err(|error| error.to_string())?
+        .public;
     let marker = super::super::recent::RECENT_CLIPPED_MARKER
         .encode_utf16()
         .count();
-    let first = public.units().get(marker).copied().unwrap_or_default();
+    let first = public.as_slice().get(marker).copied().unwrap_or_default();
     assert!(
         !(0xDC00..=0xDFFF).contains(&first),
         "the cut split a surrogate pair"
     );
-    assert!(public.as_str().is_some(), "no lone surrogate was published");
+    assert!(
+        String::from_utf16(&public).ok().is_some(),
+        "no lone surrogate was published"
+    );
     Ok(())
 }

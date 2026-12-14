@@ -9,7 +9,6 @@ use super::super::recent::{
 };
 use super::recent::{on_fixture, raw_conn};
 use super::*;
-use grapt_api::wire::Utf16Text;
 
 /// 25_000 characters a row: 340 rows breach the budget, 320 fit it.
 const ROW: usize = 25_000;
@@ -44,8 +43,10 @@ fn user_rows(fixture: &Fixture, count: i64) -> Result<Vec<ConversationEntry>, St
 }
 
 /// What the unbounded oracle publishes for the whole window.
-fn oracle(entries: &[ConversationEntry]) -> Result<Utf16Text, String> {
-    Ok(select_recent(entries, 8_000, &Utf16Text::empty())?.2)
+fn oracle(entries: &[ConversationEntry]) -> Result<Vec<u16>, String> {
+    Ok(select_recent(entries, 8_000, &[])
+        .map_err(|error| error.to_string())?
+        .public)
 }
 
 #[test]
@@ -53,12 +54,13 @@ fn a_window_just_over_the_budget_publishes_what_the_whole_window_would() -> Resu
     let fixture = Fixture::new("rel10-over")?;
     let entries = user_rows(&fixture, 340)?;
     let recent = on_fixture(&fixture, move |inbox, artifacts, session| {
-        prepare_recent(inbox, artifacts, session, 339)
+        prepare_recent(inbox, artifacts, &DurableToolRows, session, 339)
+            .map_err(|error| error.to_string())
     })??;
     assert_eq!(recent, oracle(&entries)?);
     assert!(
-        recent
-            .as_str()
+        String::from_utf16(&recent)
+            .ok()
             .is_some_and(|text| text.starts_with("[User]: 00339")),
         "the newest turn must be published"
     );
@@ -70,7 +72,8 @@ fn a_window_under_the_budget_is_read_whole() -> Result<(), String> {
     let fixture = Fixture::new("rel10-under")?;
     let entries = user_rows(&fixture, 320)?;
     let recent = on_fixture(&fixture, move |inbox, artifacts, session| {
-        prepare_recent(inbox, artifacts, session, 319)
+        prepare_recent(inbox, artifacts, &DurableToolRows, session, 319)
+            .map_err(|error| error.to_string())
     })??;
     assert_eq!(recent, oracle(&entries)?);
     Ok(())
@@ -127,12 +130,13 @@ fn a_recent_half_opening_on_the_read_start_is_published_whole() -> Result<(), St
     rows.extend((0..4).map(|_| ("synthetic", "s".repeat(ROW))));
     let entries = promoted(&fixture, &rows)?;
     let recent = on_fixture(&fixture, move |inbox, artifacts, session| {
-        prepare_recent(inbox, artifacts, session, 6)
+        prepare_recent(inbox, artifacts, &DurableToolRows, session, 6)
+            .map_err(|error| error.to_string())
     })??;
     assert_eq!(recent, oracle(&entries)?);
     assert!(
-        recent
-            .as_str()
+        String::from_utf16(&recent)
+            .ok()
             .is_some_and(|text| text.starts_with("[User]: go\n\n")),
         "the recent half must open on the read start"
     );
@@ -167,7 +171,7 @@ fn a_latest_exchange_past_the_budget_alone_is_refused() -> Result<(), String> {
         })??;
     }
     let error = on_fixture(&fixture, move |inbox, artifacts, session| {
-        prepare_recent(inbox, artifacts, session, 349)
+        prepare_recent(inbox, artifacts, &DurableToolRows, session, 349)
     })?
     .err()
     .ok_or("an exchange past the budget was published")?;
@@ -250,7 +254,8 @@ async fn an_input_promoted_inside_an_exchange_is_no_window_start() -> Result<(),
             u64::try_from(seq).map_err(|error| error.to_string())
         };
         let (steer, next) = (seq_of(&steer)?, seq_of(&next)?);
-        let starts = user_inputs_after(inbox.store(), session, 0, next)?;
+        let starts = user_inputs_after(inbox.store(), session, 0, next)
+            .map_err(|error| error.to_string())?;
         Ok::<_, String>((steer, next, starts))
     })??;
     assert!(starts.contains(&next), "{starts:?} lost {next}");
@@ -272,7 +277,7 @@ fn a_walk_that_reaches_the_read_start_is_refused() -> Result<(), String> {
         ],
     )?;
     let error = on_fixture(&fixture, move |inbox, artifacts, session| {
-        prepare_recent(inbox, artifacts, session, 2)
+        prepare_recent(inbox, artifacts, &DurableToolRows, session, 2)
     })?
     .err()
     .ok_or("a walk past the read start was published")?;
@@ -329,7 +334,7 @@ fn starts_over_row(
         .map_err(|error| error.to_string())?;
     }
     on_fixture(&fixture, |inbox, _, session| {
-        user_inputs_after(inbox.store(), session, 0, 1).map_err(String::from)
+        user_inputs_after(inbox.store(), session, 0, 1).map_err(|error| error.to_string())
     })
 }
 

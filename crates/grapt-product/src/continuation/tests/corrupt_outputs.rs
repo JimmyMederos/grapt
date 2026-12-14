@@ -119,10 +119,12 @@ async fn corrupt_outputs_and_receipts_degrade_in_history_and_the_next_request() 
                     until: None,
                     max_rows: MAX_CONTINUATION_ROWS,
                 };
-                let calls = stored_calls_for(store, &session, artifacts, window, None, None)?;
+                let calls = stored_calls_for(store, &session, artifacts, window, None, None)
+                    .map_err(|error| error.to_string())?;
                 let mut room = 1 << 20;
                 let budget = Some((&mut room, calls.as_slice()));
-                let outputs = stored_outputs_for(store, &session, artifacts, window, None, budget)?;
+                let outputs = stored_outputs_for(store, &session, artifacts, window, None, budget)
+                    .map_err(|error| error.to_string())?;
                 assert!(
                     outputs.iter().all(|output| output.error.is_some()),
                     "{tool}"
@@ -228,10 +230,12 @@ async fn a_corrupt_image_tail_after_a_verified_first_chunk_degrades() -> Result<
             until: None,
             max_rows: MAX_CONTINUATION_ROWS,
         };
-        let calls = stored_calls_for(store, &session, artifacts, window, None, None)?;
+        let calls = stored_calls_for(store, &session, artifacts, window, None, None)
+            .map_err(|error| error.to_string())?;
         let mut room = 1 << 20;
         let budget = Some((&mut room, calls.as_slice()));
-        let outputs = stored_outputs_for(store, &session, artifacts, window, None, budget)?;
+        let outputs = stored_outputs_for(store, &session, artifacts, window, None, budget)
+            .map_err(|error| error.to_string())?;
         assert!(outputs.iter().all(|output| output.error.is_some()));
         Ok(())
     })??;
@@ -358,10 +362,12 @@ async fn a_malformed_image_receipt_degrades_to_a_failed_output() -> Result<(), S
                     until: None,
                     max_rows: MAX_CONTINUATION_ROWS,
                 };
-                let calls = stored_calls_for(store, &session, artifacts, window, None, None)?;
+                let calls = stored_calls_for(store, &session, artifacts, window, None, None)
+                    .map_err(|error| error.to_string())?;
                 let mut room = 1 << 20;
                 let budget = Some((&mut room, calls.as_slice()));
-                let outputs = stored_outputs_for(store, &session, artifacts, window, None, budget)?;
+                let outputs = stored_outputs_for(store, &session, artifacts, window, None, budget)
+                    .map_err(|error| error.to_string())?;
                 assert!(outputs.iter().all(|output| output.error.is_some()));
                 Ok(())
             })??;

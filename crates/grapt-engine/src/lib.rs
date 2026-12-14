@@ -17,12 +17,15 @@ pub mod cache_accounting;
 pub mod call_repair;
 pub mod checkpoint;
 /// What a continuation request reads back from durable history: captured
-/// artifacts, the retained compaction boundary, output-truncation recovery
-/// and unknown-effect notices.
+/// artifacts, the retained compaction boundary, the public recent value,
+/// output-truncation recovery, unknown-effect notices and the durable tool
+/// rows those reads share.
 pub mod continuation {
     pub mod artifact_reads;
     pub mod output_recovery;
+    pub mod recent;
     pub mod retained;
+    pub mod rows;
     pub mod unknown_effects;
 }
 /// Pure execution-side projections and terminal interrupt truth below wire publication.

@@ -2352,7 +2352,7 @@
   },
   {
    "file": "crates/grapt-product/src/continuation.rs",
-   "line": 585,
+   "line": 552,
    "function": "lock",
    "guard": "mutex",
    "kind": "std-lock",
@@ -2387,7 +2387,7 @@
   },
   {
    "file": "crates/grapt-product/src/continuation/tests/recent/image.rs",
-   "line": 182,
+   "line": 191,
    "function": "an_unpermitted_explicit_image_receipt_renders_its_description",
    "guard": null,
    "kind": "unresolved",

@@ -291,7 +291,7 @@ impl DurableContinuation {
                 .map_err(SummaryReadError::QueryFailed)?
                 .ok_or(SummaryReadError::MissingSourceHead)?;
         let head = source_head.value();
-        let recent = recent::prepare_recent(inbox, &self.artifacts, &self.session, head)
+        let recent = public_recent::prepare(inbox, &self.artifacts, &self.session, head)
             .map_err(SummaryReadError::UnreadableRecent)?;
         let current = inbox
             .promoted_input(&self.session, &self.input)

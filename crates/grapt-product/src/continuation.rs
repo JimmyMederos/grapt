@@ -29,7 +29,9 @@ mod effort;
 mod history_tool;
 mod mail;
 mod nested_terminal;
+pub(crate) mod public_recent;
 pub(crate) use grapt_engine::continuation::output_recovery;
+pub(crate) use public_recent::DurableToolRows;
 mod queries;
 pub(super) use crate::application::orphaned_effects::{
     orphaned_nested, require_resolved_effects, OrphanScan,
@@ -37,7 +39,7 @@ pub(super) use crate::application::orphaned_effects::{
 use queries::effect_withheld;
 pub(crate) mod files;
 pub(crate) mod progress;
-pub(crate) mod recent;
+pub(crate) use grapt_engine::continuation::recent;
 mod recovery_reference;
 mod repetition;
 mod request_context;
@@ -62,16 +64,21 @@ use history_tool::history;
 #[cfg(test)]
 use history_tool::stored_outputs;
 #[cfg(test)]
+use history_tool::stored_outputs_for;
+#[cfg(test)]
 use history_tool::tool_projection;
 pub(crate) use history_tool::{history_snapshot, project_tool, ToolHistoryError};
-use history_tool::{stored_calls, stored_calls_for, stored_outputs_for, stored_outputs_projected};
+use history_tool::{stored_calls, stored_calls_for, stored_outputs_projected};
 #[cfg(test)]
 pub(super) use test_support::promote_test_input;
 #[cfg(test)]
 pub(super) use test_support::TestContinuationScratch;
 
-// Structural bounds are a safety net behind token admission.
-const MAX_CONTINUATION_ROWS: usize = grapt_session::MAX_TOOL_CALL_PAGE_ROWS;
+pub(crate) use grapt_engine::continuation::rows::LocalImageRead;
+pub(super) use grapt_engine::continuation::rows::MAX_CONTEXT_BYTES;
+use grapt_engine::continuation::rows::{
+    BoundedWindow, StoredCall, StoredOutput, MAX_CONTEXT_ITEMS, MAX_CONTINUATION_ROWS,
+};
 /// The most Responses reasoning one request carries back. Items are kept
 /// oldest first, so a request's reasoning prefix never changes; past the
 /// bound a newer item is not replayed.
@@ -82,33 +89,6 @@ struct PermissionCall {
     input: MessageId,
     call: ToolCallId,
     tool: ToolName,
-}
-
-#[derive(Debug)]
-struct StoredCall {
-    seq: u64,
-    message: MessageId,
-    call: ToolCallId,
-    tool: Option<ToolName>,
-    permission_tool: Option<ToolName>,
-    arguments: CodexToolText,
-    execution: grapt_types::ToolExecution,
-    image_read: Option<LocalImageRead>,
-}
-
-/// Read provenance for public image causes, derived from durable identities.
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum LocalImageRead {
-    Permission,
-    ExplicitLocalIdentity,
-}
-
-#[derive(Debug)]
-struct StoredOutput {
-    seq: u64,
-    call: ToolCallId,
-    output: CodexToolText,
-    error: Option<String>,
 }
 
 pub(crate) type ToolProjections =
@@ -326,9 +306,6 @@ impl DurableContinuation {
     }
 }
 
-// A context that exceeds these bounds is refused, never silently shortened.
-const MAX_CONTEXT_ITEMS: usize = 4 * MAX_CONTINUATION_ROWS;
-
 /// Whether retained rows, the facts item and the summary's own items (one
 /// for a text summary, each committed item for a provider compaction) exceed
 /// the request's item bound.
@@ -384,7 +361,6 @@ pub(crate) fn provider_compaction_notice(
     }
 }
 
-pub(super) const MAX_CONTEXT_BYTES: usize = 4 * 1024 * 1024;
 fn context_item_bytes(item: &CodexInputItem) -> usize {
     match item {
         CodexInputItem::EffortUpdate(value) => value.as_str().len(),
@@ -568,15 +544,6 @@ fn tool_identities(
         identities = history_tool::merge_identities(identities, decoded, max_rows)?;
     }
     Ok(identities)
-}
-
-/// The explicit bounds one bounded history read admits: the sequence range
-/// and the row ceiling of that read.
-#[derive(Clone, Copy)]
-struct BoundedWindow {
-    from: Option<grapt_types::EventSeq>,
-    until: Option<grapt_types::EventSeq>,
-    max_rows: usize,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

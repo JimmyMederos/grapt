@@ -181,7 +181,8 @@ async fn codemode_failure_budget_charges_exact_framing_with_and_without_artifact
                 until: None,
                 max_rows: MAX_CONTINUATION_ROWS,
             };
-            let calls = stored_calls_for(inbox.store(), &session, &artifacts, window, None, None)?;
+            let calls = stored_calls_for(inbox.store(), &session, &artifacts, window, None, None)
+                .map_err(|error| error.to_string())?;
             let cause = crate::tools::codemode_failure::public(
                 grapt_types::ToolFailureReason::EffectFailed,
                 detail.as_deref().unwrap_or(""),
@@ -197,7 +198,8 @@ async fn codemode_failure_budget_charges_exact_framing_with_and_without_artifact
                 window,
                 None,
                 Some((&mut fitting, &calls)),
-            )?;
+            )
+            .map_err(|error| error.to_string())?;
             assert_eq!(outputs.len(), 1);
             assert_eq!(outputs[0].output.as_str(), expected);
             assert_eq!(fitting, 0, "materialized framing was not fully charged");
