@@ -16,7 +16,7 @@ pub(super) struct PrefixRule {
 
 pub(super) fn parse(value: &ConfigValue, rules: &mut Vec<PrefixRule>) -> Result<(), String> {
     let entries = value.as_array().ok_or("execpolicy must be a rule array")?;
-    if entries.len() > super::config::MAX_RULES.saturating_sub(rules.len()) {
+    if entries.len() > super::MAX_RULES.saturating_sub(rules.len()) {
         return Err("permission configuration exceeds 1024 rules".into());
     }
     for entry in entries {
@@ -30,7 +30,7 @@ pub(super) fn parse(value: &ConfigValue, rules: &mut Vec<PrefixRule>) -> Result<
         {
             return Err("execution rule accepts only pattern and decision".into());
         }
-        let effect = super::config::effect(
+        let effect = super::effect(
             entry
                 .get("decision")
                 .ok_or("execution rule decision is absent")?
