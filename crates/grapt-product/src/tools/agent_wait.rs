@@ -7,7 +7,7 @@ use crate::application::writer_observation::{
     Observation, ObservationLimit, Stop, WriterObservationError,
 };
 
-pub(super) use crate::tool_names::WAIT_AGENT_TOOL;
+pub(super) use grapt_extensions::tool_names::WAIT_AGENT_TOOL;
 pub(super) const WAIT_AGENT_DESCRIPTION: &str = "Wait for mail, input or timeout_ms (default 30000, range 1000–60000). Results/messages arrive automatically.";
 
 tool_arguments! {

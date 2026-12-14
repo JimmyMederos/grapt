@@ -5,7 +5,7 @@
 use super::*;
 use grapt_session::subagent::OperationStatus;
 
-pub(super) use crate::tool_names::INTERRUPT_AGENT_TOOL;
+pub(super) use grapt_extensions::tool_names::INTERRUPT_AGENT_TOOL;
 pub(super) const INTERRUPT_AGENT_DESCRIPTION: &str = "Interrupt a direct child by agent_id; returns prior durable status. Running interruption is asynchronous; settled children stay settled.";
 
 tool_arguments! {

@@ -57,7 +57,8 @@ pub(crate) fn parse(
                     .iter()
                     .filter(|native| {
                         *native == &name
-                            || crate::tool_names::claude_aliases(native).contains(&name.as_str())
+                            || grapt_extensions::tool_names::claude_aliases(native)
+                                .contains(&name.as_str())
                     })
                     .cloned()
                     .collect();

@@ -4,7 +4,7 @@
 
 use super::*;
 
-pub(super) use crate::tool_names::SPAWN_AGENT_TOOL;
+pub(super) use grapt_extensions::tool_names::SPAWN_AGENT_TOOL;
 pub(super) const SPAWN_AGENT_DESCRIPTION: &str = "Background child; returns agent_id. agent_type names a role; omitted inherits a child-capable parent; primary agents must name a child role. Permissions inherit. task_name: 1..64 [a-z0-9_]. worktree=true isolates HEAD (no parent edits), else shares cwd. fork_turns: all (default), positive count or none.";
 
 #[derive(Debug, Deserialize, PartialEq, Eq)]

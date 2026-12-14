@@ -2,7 +2,7 @@
 use super::*;
 use grapt_api::wire::WireId;
 
-pub(super) use crate::tool_names::READ_HISTORY_TOOL as TOOL;
+pub(super) use grapt_extensions::tool_names::READ_HISTORY_TOOL as TOOL;
 pub(super) const DESCRIPTION: &str =
     "Messages: {} lists; cursor pages; message reads JSON at offset=nextOffset.";
 const CHUNK_BYTES: usize = 8 * 1024;

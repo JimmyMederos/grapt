@@ -2,22 +2,53 @@
 use grapt_config::{ConfigValue, Spanned};
 use serde_json::Value;
 
-use grapt_extensions::{bounds, DOCUMENT_BYTES};
+use crate::{bounds, CatalogError, DOCUMENT_BYTES};
 
-pub(crate) fn approval(
+/// Why an MCP declaration edit refused; the document on disk is unchanged.
+#[derive(Debug, thiserror::Error)]
+pub enum EditError {
+    #[error("{0}")]
+    Bounds(#[from] CatalogError),
+    #[error("{0}")]
+    Decode(#[from] grapt_config::JsoncError),
+    #[error("MCP configuration is not UTF-8")]
+    NotUtf8,
+    #[error("MCP {0} cannot be encoded")]
+    Encode(&'static str),
+    #[error("MCP configuration exceeds its document bound")]
+    DocumentBound,
+    #[error("MCP project approvals must be an object")]
+    ApprovalsShape,
+    #[error("MCP project approvals exceed their project/server bounds")]
+    ApprovalsBound,
+    #[error("MCP declaration does not exist in user config")]
+    MissingDeclaration,
+    #[error("MCP declaration must be an object")]
+    DeclarationShape,
+    #[error("MCP catalog exceeds 256 servers")]
+    CatalogBound,
+    #[error("MCP configuration path must be an object")]
+    PathShape,
+    #[error("MCP configuration edit has no key")]
+    EmptyPath,
+}
+
+fn decode(bytes: &[u8]) -> Result<Spanned<ConfigValue>, EditError> {
+    Ok(grapt_config::decode(bytes, bounds()?)?)
+}
+
+pub fn approval(
     bytes: &[u8],
     location: &str,
     name: &str,
     value: Option<&Value>,
-) -> Result<Vec<u8>, String> {
-    let document = grapt_config::decode(bytes, bounds().map_err(|error| error.to_string())?)
-        .map_err(|error| error.to_string())?;
-    let mut output =
-        String::from_utf8(bytes.to_vec()).map_err(|_| "MCP configuration is not UTF-8")?;
+) -> Result<Vec<u8>, EditError> {
+    let document = decode(bytes)?;
+    let mut output = String::from_utf8(bytes.to_vec()).map_err(|_| EditError::NotUtf8)?;
     let encoded = value
         .map(serde_json::to_string)
         .transpose()
-        .map_err(|_| "MCP approval cannot be encoded")?;
+        .map_err(|_| EditError::Encode("approval"))?;
     change(
         &mut output,
         &document,
@@ -25,18 +56,14 @@ pub(crate) fn approval(
         encoded.as_deref(),
     )?;
     if output.len() > DOCUMENT_BYTES {
-        return Err("MCP configuration exceeds its document bound".into());
+        return Err(EditError::DocumentBound);
     }
-    let updated = grapt_config::decode(
-        output.as_bytes(),
-        bounds().map_err(|error| error.to_string())?,
-    )
-    .map_err(|error| error.to_string())?;
+    let updated = decode(output.as_bytes())?;
     if let Some(projects) = updated.value().get("mcpProjectApprovals") {
         let projects = projects
             .value()
             .as_object()
-            .ok_or("MCP project approvals must be an object")?;
+            .ok_or(EditError::ApprovalsShape)?;
         if projects.len() > 256
             || projects.iter().any(|(_, servers)| {
                 servers
@@ -45,33 +72,32 @@ pub(crate) fn approval(
                     .is_none_or(|servers| servers.len() > 256)
             })
         {
-            return Err("MCP project approvals exceed their project/server bounds".into());
+            return Err(EditError::ApprovalsBound);
         }
     }
     Ok(output.into_bytes())
 }
 
-pub(crate) fn enabled(bytes: &[u8], name: &str, enabled: bool) -> Result<Vec<u8>, String> {
-    let document = grapt_config::decode(bytes, bounds().map_err(|error| error.to_string())?)
-        .map_err(|error| error.to_string())?;
+pub fn enabled(bytes: &[u8], name: &str, enabled: bool) -> Result<Vec<u8>, EditError> {
+    let document = decode(bytes)?;
     let mcp = document
         .value()
         .get("mcp")
-        .ok_or("MCP declaration does not exist in user config")?;
+        .ok_or(EditError::MissingDeclaration)?;
     let flat = mcp.value().get("servers").is_none() && mcp.value().get("timeout").is_none();
     let servers = if flat {
         mcp
     } else {
         mcp.value()
             .get("servers")
-            .ok_or("MCP declaration does not exist in user config")?
+            .ok_or(EditError::MissingDeclaration)?
     };
     let declaration = servers
         .value()
         .get(name)
-        .ok_or("MCP declaration does not exist in user config")?;
+        .ok_or(EditError::MissingDeclaration)?;
     if declaration.value().as_object().is_none() {
-        return Err("MCP declaration must be an object".into());
+        return Err(EditError::DeclarationShape);
     }
     let legacy = declaration.value().get("enabled").is_some();
     let mut path = if flat {
@@ -80,8 +106,7 @@ pub(crate) fn enabled(bytes: &[u8], name: &str, enabled: bool) -> Result<Vec<u8>
         vec!["mcp", "servers", name]
     };
     path.push("disabled");
-    let mut output =
-        String::from_utf8(bytes.to_vec()).map_err(|_| "MCP configuration is not UTF-8")?;
+    let mut output = String::from_utf8(bytes.to_vec()).map_err(|_| EditError::NotUtf8)?;
     change(
         &mut output,
         &document,
@@ -89,11 +114,7 @@ pub(crate) fn enabled(bytes: &[u8], name: &str, enabled: bool) -> Result<Vec<u8>
         Some(if enabled { "false" } else { "true" }),
     )?;
     if legacy {
-        let document = grapt_config::decode(
-            output.as_bytes(),
-            bounds().map_err(|error| error.to_string())?,
-        )
-        .map_err(|error| error.to_string())?;
+        let document = decode(output.as_bytes())?;
         path.pop();
         path.push("enabled");
         change(
@@ -104,18 +125,13 @@ pub(crate) fn enabled(bytes: &[u8], name: &str, enabled: bool) -> Result<Vec<u8>
         )?;
     }
     if output.len() > DOCUMENT_BYTES {
-        return Err("MCP configuration exceeds its document bound".into());
+        return Err(EditError::DocumentBound);
     }
     Ok(output.into_bytes())
 }
 
-pub(crate) fn server(
-    bytes: &[u8],
-    name: &str,
-    replacement: Option<&Value>,
-) -> Result<Vec<u8>, String> {
-    let document = grapt_config::decode(bytes, bounds().map_err(|error| error.to_string())?)
-        .map_err(|error| error.to_string())?;
+pub fn server(bytes: &[u8], name: &str, replacement: Option<&Value>) -> Result<Vec<u8>, EditError> {
+    let document = decode(bytes)?;
     let mcp = document.value().get("mcp");
     // Keep the legacy flat map readable; new documents use the documented shape.
     let flat = mcp.is_some_and(|value| {
@@ -129,18 +145,13 @@ pub(crate) fn server(
     let replacement = replacement
         .map(serde_json::to_string_pretty)
         .transpose()
-        .map_err(|_| "MCP declaration cannot be encoded")?;
-    let mut output =
-        String::from_utf8(bytes.to_vec()).map_err(|_| "MCP configuration is not UTF-8")?;
+        .map_err(|_| EditError::Encode("declaration"))?;
+    let mut output = String::from_utf8(bytes.to_vec()).map_err(|_| EditError::NotUtf8)?;
     change(&mut output, &document, &path, replacement.as_deref())?;
     if output.len() > DOCUMENT_BYTES {
-        return Err("MCP configuration exceeds its document bound".into());
+        return Err(EditError::DocumentBound);
     }
-    let updated = grapt_config::decode(
-        output.as_bytes(),
-        bounds().map_err(|error| error.to_string())?,
-    )
-    .map_err(|error| error.to_string())?;
+    let updated = decode(output.as_bytes())?;
     if let Some(mcp) = updated.value().get("mcp") {
         let servers = if flat {
             Some(mcp)
@@ -151,24 +162,21 @@ pub(crate) fn server(
             .and_then(|value| value.value().as_object())
             .is_some_and(|servers| servers.len() > 256)
         {
-            return Err("MCP catalog exceeds 256 servers".into());
+            return Err(EditError::CatalogBound);
         }
     }
     Ok(output.into_bytes())
 }
 
-pub(crate) fn change(
+pub fn change(
     text: &mut String,
     object: &Spanned<ConfigValue>,
     path: &[&str],
     replacement: Option<&str>,
-) -> Result<(), String> {
-    let members = object
-        .value()
-        .as_object()
-        .ok_or("MCP configuration path must be an object")?;
+) -> Result<(), EditError> {
+    let members = object.value().as_object().ok_or(EditError::PathShape)?;
     let Some((key, remaining)) = path.split_first() else {
-        return Err("MCP configuration edit has no key".into());
+        return Err(EditError::EmptyPath);
     };
     let index = members
         .iter()
@@ -222,8 +230,8 @@ pub(crate) fn change(
     }
 }
 
-fn encode_key(key: &str) -> Result<String, String> {
-    serde_json::to_string(key).map_err(|_| "MCP configuration key cannot be encoded".into())
+fn encode_key(key: &str) -> Result<String, EditError> {
+    serde_json::to_string(key).map_err(|_| EditError::Encode("configuration key"))
 }
 
 /// Only trivia separates a parsed value from the next key/closing brace.

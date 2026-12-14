@@ -73,7 +73,7 @@ pub(crate) fn project_blocked(
         .collect()
 }
 
-pub(crate) use crate::tool_names::RESERVED_TOOL_NAMES;
+use grapt_extensions::tool_names::RESERVED_TOOL_NAMES;
 
 #[derive(Debug)]
 pub(crate) struct PluginRuntime {
@@ -463,7 +463,7 @@ impl PluginRuntime {
                     server: format!("plugin:{}", registration.plugin_id),
                     name: tool.name.clone(),
                 };
-                if crate::tools::BUILTIN_TOOL_NAMES.contains(&tool.name.as_str())
+                if grapt_extensions::tool_names::BUILTIN_TOOL_NAMES.contains(&tool.name.as_str())
                     || RESERVED_TOOL_NAMES.contains(&tool.name.as_str())
                 {
                     published.shadowed.push(withheld);

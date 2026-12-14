@@ -35,7 +35,7 @@ pub(in crate::plugins::claude) fn preflight(
     request: &ClaudePluginRequestDto,
 ) -> Result<Option<Plan>, InstallError> {
     crate::hook_import::check_origin(&environment, directory).map_err(InstallError::Origin)?;
-    crate::user_config::file::publish_typed(environment, |before, _, environment| {
+    grapt_extensions::user_config::file::publish_typed(environment, |before, _, environment| {
         let registry = operation::decode_registry(before)?;
         let candidate = match request {
             ClaudePluginRequestDto::MarketplaceAdd { source } => {

@@ -1,7 +1,7 @@
-//! Read-only configuration inputs for retained frontend catalogs: the
-//! user's and the repository's configuration sources, their legacy names,
-//! and the contained reads every catalog makes. Domain metadata folds
-//! consume these ordered documents; this is not a policy mint.
+//! Extension configuration inputs, locked user-configuration publishing,
+//! catalog YAML parsing, hook decisions and matchers, and shared built-in
+//! tool names for retained frontends. Domain metadata folds consume these
+//! ordered documents; this crate does not mint policy authority.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -10,11 +10,27 @@ pub use origin::source_origin;
 
 pub mod authority_path;
 pub mod catalog_markdown;
+pub mod catalog_yaml;
 pub mod compaction_config;
 pub mod legacy_names;
 pub mod server_log;
 pub mod source_cache;
 pub mod source_file;
+pub mod tool_names;
+/// User-owned configuration on disk: edits that keep comments, and bounded
+/// publication serialized across service processes. MCP declarations, hook
+/// imports and plugin installs all write through it.
+pub mod user_config {
+    pub mod edit;
+    pub mod file;
+}
+
+/// Hook-output decisions and tool-name matchers: the pure half of the hook
+/// planner, with no process execution.
+pub mod hooks {
+    pub mod decision;
+    pub mod matcher;
+}
 
 use grapt_config::{
     ConfigBounds, ConfigSourcePath, ConfigValue, MaxAncestorDepth, MaxDocumentBytes,

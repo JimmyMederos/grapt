@@ -5,7 +5,7 @@
 use super::*;
 use grapt_types::SubagentOperationId;
 
-pub(super) use crate::tool_names::LIST_AGENTS_TOOL;
+pub(super) use grapt_extensions::tool_names::LIST_AGENTS_TOOL;
 pub(super) const LIST_AGENTS_DESCRIPTION: &str = "List self/parent IDs and direct children, including settled states; no transcripts. Pages ≤ 64; pass next_cursor as cursor.";
 
 #[derive(Debug, Deserialize, PartialEq, Eq)]

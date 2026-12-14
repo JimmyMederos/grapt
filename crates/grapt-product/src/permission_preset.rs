@@ -522,7 +522,7 @@ fn withheld_under(tool: &str, layers: &[Layer]) -> bool {
 /// `tools::prepare_effect` names them. Any other tool (MCP, plugin) is
 /// decided under its own name.
 fn tool_actions(tool: &str) -> Vec<&str> {
-    use crate::tools::{APPLY_PATCH_TOOL, EDIT_TOOL, PATCH_TOOL, WRITE_TOOL};
+    use grapt_extensions::tool_names::{APPLY_PATCH_TOOL, EDIT_TOOL, PATCH_TOOL, WRITE_TOOL};
     match tool {
         "exec_command" => vec!["shell"],
         "request_sandbox_access" => vec![grapt_permission::SANDBOX_WRITE_ACTION, "shell"],
@@ -533,7 +533,7 @@ fn tool_actions(tool: &str) -> Vec<&str> {
         WRITE_TOOL => vec!["fs.create", "fs.overwrite"],
         PATCH_TOOL => vec!["fs.create", "fs.modify", "fs.delete", "fs.move"],
         "web_fetch" => vec!["webfetch"],
-        crate::tools::MEMORY_TOOL => vec!["memory.read", "memory.write"],
+        grapt_extensions::tool_names::MEMORY_TOOL => vec!["memory.read", "memory.write"],
         APPLY_PATCH_TOOL => vec![
             "fs.create",
             "fs.modify",
@@ -548,7 +548,7 @@ fn tool_actions(tool: &str) -> Vec<&str> {
 #[cfg(test)]
 mod withholding_tests {
     use super::*;
-    use crate::tools::{
+    use grapt_extensions::tool_names::{
         APPLY_PATCH_TOOL, EDIT_TOOL, PATCH_TOOL, READ_TOOL, SHELL_TOOL, WRITE_TOOL,
     };
 

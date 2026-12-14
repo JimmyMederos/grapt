@@ -8,9 +8,12 @@ use serde_json::Value;
 
 #[path = "legacy.rs"]
 mod legacy;
+#[cfg(test)]
+#[path = "decision_tests.rs"]
+mod tests;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum PermissionDecision {
+pub enum PermissionDecision {
     #[default]
     Default,
     Allow,
@@ -18,7 +21,7 @@ pub(crate) enum PermissionDecision {
 }
 
 impl PermissionDecision {
-    pub(super) fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::Default => "Default",
             Self::Allow => "Allow",
@@ -28,7 +31,7 @@ impl PermissionDecision {
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct HookResult {
+pub struct HookResult {
     pub notes: Vec<String>,
     pub permission: PermissionDecision,
     pub input: Option<Value>,
@@ -37,7 +40,7 @@ pub(crate) struct HookResult {
 
 /// Structured classification of a hook's explicit refusal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RefusalKind {
+pub enum RefusalKind {
     /// Exit code 2 with stderr feedback (eligible to trigger `Stop` continuation).
     Exit2,
     /// Top-level JSON `decision: "block"` with `reason` (eligible to trigger `Stop` continuation).
@@ -51,7 +54,7 @@ pub(crate) enum RefusalKind {
 
 /// Explicit refusal returned by a hook, preserving both typed metadata and display message.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct HookRefusal {
+pub struct HookRefusal {
     pub kind: RefusalKind,
     pub reason: Option<String>,
     pub message: String,
@@ -59,7 +62,7 @@ pub(crate) struct HookRefusal {
 
 /// Why a hook produced no decision to apply.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum HookError {
+pub enum HookError {
     /// The hook's own refusal (exit 2, deny, block, or `continue: false`). It
     /// always stands.
     Refused(HookRefusal),
@@ -143,7 +146,7 @@ struct RequestDecision {
     extra: std::collections::BTreeMap<String, Value>,
 }
 
-pub(super) fn parse(stdout: &str, controls: bool) -> Result<HookResult, HookError> {
+pub fn parse(stdout: &str, controls: bool) -> Result<HookResult, HookError> {
     if !controls {
         return Ok(HookResult {
             notes: legacy::notes(stdout)?,
@@ -245,7 +248,7 @@ pub(super) fn parse(stdout: &str, controls: bool) -> Result<HookResult, HookErro
 /// A refusal the hook stated explicitly, read from the raw JSON before typed
 /// decoding so that a malformed reason or other field never weakens it into a
 /// skippable failure. `nested` admits the PermissionRequest `decision.behavior`.
-pub(super) fn explicit_refusal(text: &str, nested: bool) -> Option<HookError> {
+fn explicit_refusal(text: &str, nested: bool) -> Option<HookError> {
     fn field<'a>(owner: Option<&'a Value>, key: &str) -> Option<&'a Value> {
         owner.and_then(|owner| owner.get(key))
     }
