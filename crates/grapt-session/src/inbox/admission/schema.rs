@@ -65,8 +65,7 @@ impl Inbox {
             )?
         };
         if existing_delivery_table == 1 && has_settlement == 0 {
-            conn.execute_batch("BEGIN IMMEDIATE")?;
-            let migrated = (|| -> Result<(), rusqlite::Error> {
+            Self::atomically(conn, || {
                 conn.execute_batch(
                     "ALTER TABLE session_operation_delivery_pending
                      RENAME TO session_operation_delivery_completed_audit;",
@@ -82,15 +81,8 @@ impl Inbox {
                             projection, projection_bytes, admitted_seq
                      FROM session_operation_delivery_completed_audit;",
                 )?;
-                Ok(())
-            })();
-            match migrated {
-                Ok(()) => conn.execute_batch("COMMIT")?,
-                Err(error) => {
-                    let _rollback_result = conn.execute_batch("ROLLBACK");
-                    return Err(InboxError::Sqlite(error));
-                }
-            }
+                Ok::<(), rusqlite::Error>(())
+            })?;
         }
         // Read-only first: a settled schema needs no transaction and takes no
         // write lock at all.
@@ -100,20 +92,32 @@ impl Inbox {
         // One transaction for the whole current schema. In autocommit every
         // statement below would commit, and sync, on its own: creating the
         // tables on a fresh database cost a separate durable commit per
-        // statement, none of which carries a guarantee the others lack. A
-        // caller that already holds a transaction keeps it.
+        // statement, none of which carries a guarantee the others lack.
+        Self::atomically(conn, || Self::ensure_current_tables(conn))
+    }
+
+    /// Run `body` as one transaction. A caller that already holds one keeps
+    /// it, and with it the commit or rollback: a nested `BEGIN` would refuse
+    /// and the caller's own work would be stranded.
+    fn atomically<E>(
+        conn: &rusqlite::Connection,
+        body: impl FnOnce() -> Result<(), E>,
+    ) -> Result<(), InboxError>
+    where
+        InboxError: From<E>,
+    {
         if !conn.is_autocommit() {
-            return Self::ensure_current_tables(conn);
+            return Ok(body()?);
         }
         conn.execute_batch("BEGIN IMMEDIATE")?;
-        match Self::ensure_current_tables(conn) {
+        match body() {
             Ok(()) => {
                 conn.execute_batch("COMMIT")?;
                 Ok(())
             }
             Err(error) => {
                 let _rollback_result = conn.execute_batch("ROLLBACK");
-                Err(error)
+                Err(error.into())
             }
         }
     }
@@ -244,6 +248,45 @@ impl Inbox {
              DELETE FROM session_pending
              WHERE id IN (SELECT input_id FROM inbox_legacy_synthetic_audit);",
         )?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A predecessor delivery table (no `settlement`) migrated inside a
+    /// caller's governed transaction joins it instead of beginning another.
+    #[test]
+    fn the_legacy_delivery_migration_joins_a_held_transaction(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mut store = grapt_store::EventStore::open_in_memory()?;
+        let legacy = CREATE_OPERATION_DELIVERY_PENDING
+            .replace(
+                "settlement TEXT NOT NULL CHECK (settlement IN ('completed', 'failed', 'quarantined')),",
+                "",
+            )
+            .replace(
+                "CHECK ((settlement = 'completed') = (artifact_id IS NOT NULL)),",
+                "",
+            );
+        assert!(!legacy.contains("settlement"), "{legacy}");
+        let held = store.governed_transaction()?;
+        held.execute_batch(&legacy)?;
+        Inbox::ensure_tables(&held)?;
+        assert!(
+            !held.is_autocommit(),
+            "the caller still owns its transaction"
+        );
+        held.commit()?.discard();
+        let audit: i64 = store.connection().query_row(
+            "SELECT COUNT(*) FROM sqlite_master
+             WHERE name = 'session_operation_delivery_completed_audit'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(audit, 1);
         Ok(())
     }
 }

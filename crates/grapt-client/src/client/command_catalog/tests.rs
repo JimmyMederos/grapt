@@ -18,6 +18,23 @@ struct Peer {
     resource_updated: Option<bool>,
     inspections: usize,
 }
+impl Peer {
+    /// A peer whose catalog reads stay pending until a test releases them.
+    fn blocked() -> Self {
+        Self {
+            inner: ContractDouble::new(),
+            request: None,
+            blocked: true,
+            wrong: false,
+            starts: 0,
+            frame: None,
+            startup: None,
+            human_wait: false,
+            resource_updated: None,
+            inspections: 0,
+        }
+    }
+}
 impl Transport for Peer {
     fn call(&mut self, request: &WireRequest) -> Result<WireResponse, TransportError> {
         if let Some((location, id)) = &self.startup {
@@ -115,21 +132,7 @@ impl Connection for Peer {
 #[test]
 fn delayed_commands_keep_quiet_stream_awake_and_fence_wrong_locations(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let mut client = Client::new(
-        Peer {
-            inner: ContractDouble::new(),
-            request: None,
-            blocked: true,
-            wrong: false,
-            starts: 0,
-            frame: None,
-            startup: None,
-            human_wait: false,
-            resource_updated: None,
-            inspections: 0,
-        },
-        Bounds::PRODUCTION,
-    );
+    let mut client = Client::new(Peer::blocked(), Bounds::PRODUCTION);
     client.refresh_projects()?;
     let project = client.projects().first().cloned().ok_or("project")?;
     client.select_project(&project)?;
@@ -224,21 +227,7 @@ fn delayed_commands_keep_quiet_stream_awake_and_fence_wrong_locations(
 #[test]
 fn command_discovery_accounts_only_its_new_startup_question(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let mut client = Client::new(
-        Peer {
-            inner: ContractDouble::new(),
-            request: None,
-            blocked: true,
-            wrong: false,
-            starts: 0,
-            frame: None,
-            startup: None,
-            human_wait: false,
-            resource_updated: None,
-            inspections: 0,
-        },
-        Bounds::PRODUCTION,
-    );
+    let mut client = Client::new(Peer::blocked(), Bounds::PRODUCTION);
     client.refresh_projects()?;
     let project = client.projects().first().cloned().ok_or("project")?;
     client.select_project(&project)?;
@@ -285,16 +274,9 @@ fn a_resource_hint_refreshes_only_metadata_and_session_selection_hides_old_inter
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut client = Client::new(
         Peer {
-            inner: ContractDouble::new(),
-            request: None,
             blocked: false,
-            wrong: false,
-            starts: 0,
-            frame: None,
-            startup: None,
-            human_wait: false,
             resource_updated: Some(false),
-            inspections: 0,
+            ..Peer::blocked()
         },
         Bounds::PRODUCTION,
     );
@@ -337,21 +319,7 @@ fn a_resource_hint_refreshes_only_metadata_and_session_selection_hides_old_inter
 #[test]
 fn only_a_global_providers_advisory_asks_for_a_catalog_revalidation(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let mut client = Client::new(
-        Peer {
-            inner: ContractDouble::new(),
-            request: None,
-            blocked: true,
-            wrong: false,
-            starts: 0,
-            frame: None,
-            startup: None,
-            human_wait: false,
-            resource_updated: None,
-            inspections: 0,
-        },
-        Bounds::PRODUCTION,
-    );
+    let mut client = Client::new(Peer::blocked(), Bounds::PRODUCTION);
     client.refresh_projects()?;
     let project = client.projects().first().cloned().ok_or("project")?;
     client.select_project(&project)?;

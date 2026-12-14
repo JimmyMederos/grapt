@@ -75,7 +75,12 @@ fn a_discovered_local_effort_reaches_the_request() -> Result<(), Box<dyn std::er
     let invalid = run("made-up");
     assert_eq!(invalid.code, Some(4), "{}", invalid.stderr);
     assert!(
-        invalid.stderr.contains("unknown reasoning effort"),
+        invalid
+            .stderr
+            .contains("unknown reasoning effort 'made-up' for qwen3.8-27b")
+            && invalid
+                .stderr
+                .contains("choose one of none, minimal, low, medium, high"),
         "{}",
         invalid.stderr
     );

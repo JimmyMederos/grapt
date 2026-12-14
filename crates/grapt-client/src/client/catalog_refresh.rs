@@ -167,11 +167,12 @@ impl<C: Connection> Client<C> {
         std::mem::take(&mut self.catalog_refresh.providers_changed)
     }
 
-    /// A `providers.changed` advisory: global, live, and without data.
+    /// A `providers.changed` advisory: live and without data. Empty data is
+    /// also what makes it global: an envelope's session is read from
+    /// `data.sessionID`, so no session-scoped frame passes this check.
     pub(super) fn providers_changed(&mut self, envelope: &EventEnvelope) -> bool {
         let advisory = envelope.created.is_some()
             && envelope.durable.is_none()
-            && envelope.session_id.is_none()
             && envelope
                 .data
                 .as_object()
