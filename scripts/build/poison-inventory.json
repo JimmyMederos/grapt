@@ -3332,7 +3332,7 @@
   },
   {
    "file": "crates/grapt-product/src/tools/effects.rs",
-   "line": 844,
+   "line": 840,
    "function": "lock",
    "guard": "mutex",
    "kind": "std-lock",
@@ -3421,7 +3421,7 @@
   },
   {
    "file": "crates/grapt-product/src/tools/shell_environment.rs",
-   "line": 327,
+   "line": 326,
    "function": "prepare_shell_with_environment",
    "guard": null,
    "kind": "unresolved",
@@ -3439,7 +3439,7 @@
   },
   {
    "file": "crates/grapt-product/src/tools/terminal/arguments.rs",
-   "line": 134,
+   "line": 132,
    "function": "decode_exec",
    "guard": null,
    "kind": "unresolved",
@@ -3457,7 +3457,7 @@
   },
   {
    "file": "crates/grapt-product/src/tools/terminal/arguments.rs",
-   "line": 153,
+   "line": 151,
    "function": "decode_stdin",
    "guard": null,
    "kind": "unresolved",

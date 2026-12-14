@@ -11,7 +11,7 @@ fn sec03_shell_alias_cannot_change_the_default_programs_argument_contract() -> R
             .map_err(|error| error.to_string())?;
         let prepared = prepare_effect(
             &scratch.0,
-            terminal::EXEC_COMMAND,
+            EXEC_COMMAND,
             &input(
                 &serde_json::json!({"cmd":"echo prefix-controlled","shell":alias,"login":false})
                     .to_string(),
@@ -39,7 +39,7 @@ fn sec03_terminal_prefix_grants_require_the_default_nonlogin_shell() -> Result<(
     for login in [false, true] {
         let prepared = prepare_effect(
             &scratch.0,
-            terminal::EXEC_COMMAND,
+            EXEC_COMMAND,
             &input(&serde_json::json!({"cmd":"echo prefix-controlled","login":login}).to_string())?,
             &no_routes(),
         )?;
@@ -63,7 +63,7 @@ fn sec03_terminal_prefix_grants_require_the_default_nonlogin_shell() -> Result<(
     }
     let prepared = prepare_effect(
         &scratch.0,
-        terminal::EXEC_COMMAND,
+        EXEC_COMMAND,
         &input(
             &serde_json::json!({"cmd":"echo prefix-controlled","shell":shell,"login":false})
                 .to_string(),

@@ -22,7 +22,7 @@ impl ToolArguments for Arguments {
 }
 
 pub(in crate::tools) fn definition() -> grapt_provider::ToolDefinition {
-    let mut definition = crate::tools::catalog::tool_definition::<Arguments>(DESCRIPTION);
+    let mut definition = crate::tools::arguments::tool_definition::<Arguments>(DESCRIPTION);
     definition.input_format = grapt_provider::ToolInputFormat::Text {
         grammar: grapt_tools::local::patch::GRAMMAR.into(),
     };

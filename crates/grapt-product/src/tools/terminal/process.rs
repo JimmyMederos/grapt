@@ -14,56 +14,7 @@ use std::time::Duration;
 #[cfg(windows)]
 #[path = "windows_process.rs"]
 mod windows;
-/// OS creation APIs can fail after a child has run but before handles return.
-#[derive(Debug, thiserror::Error)]
-#[error("{detail}")]
-pub(in crate::tools) struct SpawnFailure {
-    pub detail: String,
-    pub effects_uncertain: bool,
-    #[source]
-    pub(super) source: Option<Box<dyn std::error::Error + Send + Sync>>,
-    #[cfg(windows)]
-    pub diagnostic: Option<serde_json::Value>,
-}
-impl SpawnFailure {
-    #[cfg(any(windows, unix, test))]
-    pub fn uncertain(detail: String) -> Self {
-        Self {
-            detail,
-            effects_uncertain: true,
-            source: None,
-            #[cfg(windows)]
-            diagnostic: None,
-        }
-    }
-}
-impl From<String> for SpawnFailure {
-    fn from(detail: String) -> Self {
-        Self {
-            detail,
-            effects_uncertain: false,
-            source: None,
-            #[cfg(windows)]
-            diagnostic: None,
-        }
-    }
-}
-impl From<&str> for SpawnFailure {
-    fn from(detail: &str) -> Self {
-        detail.to_owned().into()
-    }
-}
-impl SpawnFailure {
-    pub(super) fn caused_by(
-        detail: String,
-        source: impl std::error::Error + Send + Sync + 'static,
-    ) -> Self {
-        Self {
-            source: Some(Box::new(source)),
-            ..Self::from(detail)
-        }
-    }
-}
+pub(in crate::tools) use super::spawn_failure::SpawnFailure;
 
 #[cfg(not(windows))]
 use std::io::{Read, Write};

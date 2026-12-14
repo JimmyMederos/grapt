@@ -1,10 +1,8 @@
-use super::{
-    prepare_session, prepare_shell, sandbox, sandbox_access, terminal, Environment,
-    FilteredEnvironment,
-};
+use super::{prepare_session, prepare_shell, sandbox, terminal, Environment, FilteredEnvironment};
 use crate::tools::{
-    effects::{path_text, run_shell, shell_program},
-    EffectTarget, TerminalRegistry,
+    effects::{run_shell, shell_program},
+    paths::path_text,
+    EffectTarget, TerminalRegistry, EXEC_COMMAND, SANDBOX_ACCESS_TOOL,
 };
 use grapt_runtime::BoundedToolInput;
 use grapt_types::SessionId;
@@ -48,7 +46,7 @@ fn file_grant_cannot_fall_back_to_an_msys_shell() -> Result<(), String> {
     let ordinary = prepare_session(
         &service,
         &workspace,
-        terminal::EXEC_COMMAND,
+        EXEC_COMMAND,
         &input(&arguments)?,
         &[],
         &session,
@@ -61,7 +59,7 @@ fn file_grant_cannot_fall_back_to_an_msys_shell() -> Result<(), String> {
         let refusal = prepare_session(
             &service,
             &workspace,
-            sandbox_access::TOOL,
+            SANDBOX_ACCESS_TOOL,
             &input(&arguments)?,
             &[],
             &session,
@@ -280,7 +278,7 @@ async fn agent_commands_default_to_noninteractive_and_allow_explicit_overrides(
             let prepared = prepare_session(
                 &scratch.0,
                 &scratch.0,
-                terminal::EXEC_COMMAND,
+                EXEC_COMMAND,
                 &input,
                 &[],
                 &session,

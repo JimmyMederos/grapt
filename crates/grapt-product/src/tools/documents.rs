@@ -14,7 +14,7 @@ use super::catalog::documents::{
     CellType, EditNotebookArguments, Operation, ReadNotebookArguments, ReadPdfArguments,
 };
 pub(super) use super::catalog::documents::{EDIT_NOTEBOOK_TOOL, READ_NOTEBOOK_TOOL, READ_PDF_TOOL};
-use super::target::Readable;
+use super::Readable;
 
 /// A rendered page of cells or PDF text, sized under the capture bound.
 const RENDERED_BYTES: usize = 256 * 1024;

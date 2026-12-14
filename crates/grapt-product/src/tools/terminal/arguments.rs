@@ -1,7 +1,5 @@
 use crate::tools::*;
 
-pub(in crate::tools) const EXEC_COMMAND: &str = "exec_command";
-pub(in crate::tools) const WRITE_STDIN: &str = "write_stdin";
 const MAX_LIFETIME_MS: u64 = 24 * 60 * 60 * 1000;
 
 tool_arguments! {

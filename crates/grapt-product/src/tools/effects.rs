@@ -22,10 +22,10 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 
 use super::terminal::{self, ShellWorkFailure};
 use super::{
-    coding, decode_input, decode_tool_input, native_failure, protected_paths, resolve_existing,
-    sandbox, shell_environment, BoundedU64, EditArguments, EffectTarget, PreparedEffect,
-    ShellArguments, FILE_EFFECT_MAX_BYTES, INTEGRATION_COMMAND_TOOL, SHELL_DEFAULT_TIMEOUT_MS,
-    SHELL_STREAM_MAX_BYTES,
+    coding, decode_input, decode_tool_input, native_failure, path_text, protected_paths,
+    resolve_existing, sandbox, shell_environment, BoundedU64, EditArguments, EffectTarget,
+    PreparedEffect, ShellArguments, FILE_EFFECT_MAX_BYTES, INTEGRATION_COMMAND_TOOL,
+    SHELL_DEFAULT_TIMEOUT_MS, SHELL_STREAM_MAX_BYTES,
 };
 use crate::process_control::{CleanupResult, ShellCleanup, ShellCleanupError, ShellControl};
 #[cfg(test)]
@@ -805,10 +805,6 @@ fn notice_suffix(notices: &[String]) -> String {
             }
         })
         .collect()
-}
-
-pub(super) fn path_text(path: &Path) -> String {
-    path.to_string_lossy().into_owned()
 }
 
 #[cfg(windows)]

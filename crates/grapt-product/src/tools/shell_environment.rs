@@ -11,9 +11,8 @@ use grapt_types::{
 use super::{
     decode_input, decode_tool_input, path_text, protected_paths, sandbox, sandbox_access,
     shell_program, terminal, EffectTarget, PreparationError, PreparedEffect, ShellArguments,
-    SHELL_TOOL,
+    EXEC_COMMAND, SANDBOX_ACCESS_TOOL, SHELL_TOOL,
 };
-pub(super) use crate::shell_environment::secret_name;
 use crate::shell_environment::Environment as FilteredEnvironment;
 use grapt_extensions::CatalogSources;
 
@@ -246,7 +245,7 @@ pub(super) fn prepare_session(
             .map_err(PreparationError::native)?
             .msys_unconfined
             .unwrap_or(false),
-        terminal::EXEC_COMMAND => decode_tool_input::<terminal::ExecArguments>(input)
+        EXEC_COMMAND => decode_tool_input::<terminal::ExecArguments>(input)
             .map_err(PreparationError::native)?
             .msys_unconfined
             .unwrap_or(false),
@@ -258,10 +257,10 @@ pub(super) fn prepare_session(
     let mut prepared = match tool {
         SHELL_TOOL => prepare_shell_with_environment(root, input, environment)
             .map_err(PreparationError::Existing),
-        terminal::EXEC_COMMAND => {
+        EXEC_COMMAND => {
             terminal::prepare_exec(root, input, environment).map_err(PreparationError::native)
         }
-        sandbox_access::TOOL => sandbox_access::prepare(root, input, environment),
+        SANDBOX_ACCESS_TOOL => sandbox_access::prepare(root, input, environment),
         _ => Err(PreparationError::NotSessionShellTool),
     }?;
     let environment = match &mut prepared.target {

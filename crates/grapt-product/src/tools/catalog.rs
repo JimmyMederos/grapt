@@ -7,9 +7,9 @@ pub(crate) const BUILTIN_TOOL_NAMES: &[&str] = &[
     super::READ_TOOL,
     super::EDIT_TOOL,
     super::SHELL_TOOL,
-    super::terminal::EXEC_COMMAND,
-    super::sandbox_access::TOOL,
-    super::terminal::WRITE_STDIN,
+    super::EXEC_COMMAND,
+    super::SANDBOX_ACCESS_TOOL,
+    super::WRITE_STDIN,
     super::SUBAGENT_TOOL,
     super::agents::LIST_AGENTS_TOOL,
     super::skill::SKILL_TOOL,
@@ -39,8 +39,8 @@ pub(crate) const BUILTIN_TOOL_NAMES: &[&str] = &[
 ];
 
 use super::{
-    EditArguments, HistoryArguments, ReadArguments, ShellArguments, SubagentArguments,
-    ToolArguments,
+    tool_definition, EditArguments, HistoryArguments, ReadArguments, ShellArguments,
+    SubagentArguments,
 };
 
 pub(super) const READ_DESCRIPTION: &str = "Read numbered UTF-8; prefixes are not content. offset is 1-based; limit=2000 lines. Pages end near 50 KB; long lines truncate. Continue at returned offset. Scans ≤ 16 MiB; files ≤ 1 MiB include patch SHA-256.";
@@ -108,13 +108,4 @@ pub(super) fn definitions() -> Vec<ToolDefinition> {
         tool_definition::<super::read_history::Arguments>(super::read_history::DESCRIPTION),
         tool_definition::<super::memory::Arguments>(super::memory::DESCRIPTION),
     ]
-}
-
-pub(super) fn tool_definition<T: ToolArguments>(description: &str) -> ToolDefinition {
-    ToolDefinition {
-        input_format: grapt_provider::ToolInputFormat::Json,
-        name: T::TOOL_NAME.to_owned(),
-        description: Some(description.to_owned()),
-        input_schema: T::provider_schema(),
-    }
 }

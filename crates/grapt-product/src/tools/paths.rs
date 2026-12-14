@@ -5,7 +5,6 @@ use grapt_types::{
     RealizedEnforcement, ResolvedCapability,
 };
 
-use super::path_text;
 use grapt_extensions::legacy_names::{is_project_directory, PROJECT_DIRECTORIES};
 
 pub(super) fn filesystem_capability(
@@ -171,4 +170,9 @@ pub(super) fn validate_spelling(path: &Path) -> Result<(), SpellingError> {
     #[cfg(not(windows))]
     let _ = path;
     Ok(())
+}
+
+/// A path as text, lossily, for receipts and diagnostics.
+pub(super) fn path_text(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
 }

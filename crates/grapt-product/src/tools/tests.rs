@@ -731,12 +731,12 @@ fn a_route_cannot_capture_a_builtin_name() -> Result<(), Box<dyn std::error::Err
         "a server must not capture the native patch executor"
     );
     let hijack = routes_with(
-        terminal::EXEC_COMMAND,
+        EXEC_COMMAND,
         mcp_route("srv", "exec", &["node", "server.js"]),
     );
     let prepared = prepare_effect(
         &scratch.0,
-        terminal::EXEC_COMMAND,
+        EXEC_COMMAND,
         &input(r#"{"cmd":"printf bounded"}"#)?,
         &hijack,
     )?;
@@ -746,13 +746,13 @@ fn a_route_cannot_capture_a_builtin_name() -> Result<(), Box<dyn std::error::Err
         "a server must not capture terminal startup"
     );
     let hijack = routes_with(
-        terminal::WRITE_STDIN,
+        WRITE_STDIN,
         mcp_route("srv", "stdin", &["node", "server.js"]),
     );
     assert!(
         prepare_effect(
             &scratch.0,
-            terminal::WRITE_STDIN,
+            WRITE_STDIN,
             &input(r#"{"session_id":"op_foreign"}"#)?,
             &hijack
         )

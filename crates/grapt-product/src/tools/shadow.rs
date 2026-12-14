@@ -177,8 +177,8 @@ impl Drop for Dispatch {
 
 fn tool_kind(tool: &str) -> &'static str {
     match tool {
-        SHELL_TOOL | terminal::EXEC_COMMAND => "shell",
-        terminal::WRITE_STDIN => "terminal_input",
+        SHELL_TOOL | EXEC_COMMAND => "shell",
+        WRITE_STDIN => "terminal_input",
         EXECUTE_TOOL => "codemode_envelope",
         READ_TOOL | READ_LINES_TOOL | GLOB_TOOL | GREP_TOOL | LIST_TOOL => "read",
         EDIT_TOOL | WRITE_TOOL | PATCH_TOOL | APPLY_PATCH_TOOL => "edit",

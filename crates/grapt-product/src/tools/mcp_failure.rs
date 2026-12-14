@@ -108,7 +108,7 @@ pub(super) fn routed(
         Declaration::Disabled => {}
     }
     let safe = if complete {
-        super::native_failure::sanitise(raw, &private)
+        super::redaction::sanitise(raw, &private)
     } else {
         "MCP diagnostic withheld: private argument bound".to_owned()
     };

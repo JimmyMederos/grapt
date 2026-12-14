@@ -164,7 +164,7 @@ impl Dispatch {
         let result = self.effect(target, owner, &call, &mut records).await;
         if matches!(
             self.tool.as_str(),
-            terminal::EXEC_COMMAND | terminal::WRITE_STDIN | sandbox_access::TOOL
+            EXEC_COMMAND | WRITE_STDIN | SANDBOX_ACCESS_TOOL
         ) {
             let raw = match &result {
                 Ok(output) => std::str::from_utf8(output).ok(),
@@ -297,10 +297,7 @@ impl Dispatch {
         };
         // A plugin may edit rendered terminal text. The registry still owns
         // the operation identity, cursor, status and other receipt fields.
-        let terminal = matches!(
-            self.tool.as_str(),
-            terminal::EXEC_COMMAND | terminal::WRITE_STDIN
-        );
+        let terminal = matches!(self.tool.as_str(), EXEC_COMMAND | WRITE_STDIN);
         let receipt;
         let value = if terminal {
             let Some(mut original) = encoded else {
