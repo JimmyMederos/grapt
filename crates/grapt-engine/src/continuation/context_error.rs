@@ -10,12 +10,24 @@
 //! `Display` keeps every message byte-identical to the strings these
 //! producers returned before, so the refusal a user reads is unchanged.
 
-use super::*;
 use std::fmt;
+
+use grapt_provider::CodexInputItem;
+
+use super::artifact_reads::ArtifactReadError;
+use super::mail::MailReplayError;
+use super::output_recovery::OutputRecoveryError;
+use super::recovery_reference::RecoveryReferenceError;
+use super::retained::RetainedError;
+use super::retained_users::{self, RetainedUsersError};
+use super::rows::{context_item_bytes, exceeds_item_bound, MAX_CONTEXT_BYTES, MAX_CONTEXT_ITEMS};
+use super::structural::StructuralReadError;
+use super::unknown_effects::UnknownEffectsError;
+use super::user_input::UserInputError;
 
 /// The bound a request context exceeded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Bound {
+pub enum Bound {
     /// The assembled conversation itself, in bytes or items.
     Conversation,
     /// Rows plus response-group boundaries, before efforts are counted.
@@ -28,14 +40,14 @@ pub(crate) enum Bound {
 
 /// The unit a [`Capacity`] counts in. Bytes and items are never mixed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Unit {
+pub enum Unit {
     Bytes,
     Items,
 }
 
 /// A refusal compaction can answer: `observed` exceeded `limit`, both in `unit`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Capacity {
+pub struct Capacity {
     pub bound: Bound,
     pub unit: Unit,
     pub observed: u64,
@@ -43,47 +55,47 @@ pub(crate) struct Capacity {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum ContextError {
+pub enum ContextError {
     #[error("{0}")]
     Capacity(Capacity),
     #[error("{0}")]
     Failed(String),
     #[error("{0}")]
-    RetainedUnreadable(#[from] retained::RetainedError),
+    RetainedUnreadable(#[from] RetainedError),
     #[error("{0}")]
     UnreadableInput(#[from] grapt_session::inbox::InboxError),
     #[error("{0}")]
-    UserImageUnreadable(#[from] user_input::UserInputError),
+    UserImageUnreadable(#[from] UserInputError),
     #[error("{0}")]
-    StructuralReadFailed(#[from] structural::StructuralReadError),
+    StructuralReadFailed(#[from] StructuralReadError),
     #[error("{0}")]
-    ToolHistoryUnreadable(#[from] history_tool::ToolHistoryError),
+    ToolHistoryUnreadable(#[source] Box<dyn std::error::Error + Send + Sync + 'static>),
     #[error("{0}")]
     MalformedAssistantHistory(#[from] grapt_session::HistoryError),
     #[error("{0}")]
-    MailUnreadable(#[from] mail::MailReplayError),
+    MailUnreadable(#[from] MailReplayError),
     #[error("{0}")]
     CapturedMailUnreadable(#[from] grapt_session::inbox::operation_mail::OperationMailError),
     #[error("{0}")]
-    RecoveryAdvisoryUnreadable(#[from] output_recovery::OutputRecoveryError),
+    RecoveryAdvisoryUnreadable(#[from] OutputRecoveryError),
     #[error("{0}")]
-    RetainedUsersUnreadable(#[from] retained_users::RetainedUsersError),
+    RetainedUsersUnreadable(#[from] RetainedUsersError),
     #[error("{0}")]
-    RecoveryReferenceUnreadable(#[from] recovery_reference::RecoveryReferenceError),
+    RecoveryReferenceUnreadable(#[from] RecoveryReferenceError),
     #[error("{0}")]
-    ArtifactUnreadable(#[from] crate::continuation::artifact_reads::ArtifactReadError),
+    ArtifactUnreadable(#[from] ArtifactReadError),
     #[error("{0}")]
     ReplayInvalid(#[from] grapt_provider::ReplayError),
     #[error("{0}")]
     OutputTextTooLarge(#[from] grapt_provider::CodexToolTextTooLarge),
     #[error("{0}")]
-    ShellPreviewFailed(#[from] shell_preview::ShellPreviewError),
+    ShellPreviewFailed(#[source] Box<dyn std::error::Error + Send + Sync + 'static>),
     #[error("{0}")]
-    UnknownEffectsUnreadable(#[from] unknown_effects::UnknownEffectsError),
+    UnknownEffectsUnreadable(#[from] UnknownEffectsError),
     #[error("{0}")]
     ForkOriginUnreadable(#[from] grapt_session::SessionStoreError),
     #[error("{0}")]
-    SubagentContextUnreadable(#[from] grapt_session::subagent::service::SubagentError),
+    SubagentContextUnreadable(#[source] Box<dyn std::error::Error + Send + Sync + 'static>),
     #[error("{0}")]
     Sqlite(#[from] rusqlite::Error),
     #[error("{0}")]
@@ -94,6 +106,10 @@ pub(crate) enum ContextError {
     AssistantHistoryUnreadable(#[source] grapt_session::HistoryReadError),
     #[error("tool input association is unreadable: {0}")]
     ToolInputAssociationUnreadable(#[source] grapt_session::inbox::InboxError),
+    #[error("{0}")]
+    ExecutionStartUnreadable(#[from] grapt_store::session_event_queries::SessionQueryError),
+    #[error("tool execution input is unreadable: {0}")]
+    ExecutionInputUnreadable(#[source] grapt_session::inbox::InboxError),
     #[error("current input delivery is unreadable: {0}")]
     CurrentInputDeliveryUnreadable(#[source] rusqlite::Error),
     #[error("local execution has a negative sequence")]
@@ -117,21 +133,21 @@ impl ContextError {
 
     /// `observed` bytes past the request's byte bound.
     pub(crate) fn over_bytes(bound: Bound, observed: usize) -> Self {
-        Self::capacity(bound, Unit::Bytes, observed, super::MAX_CONTEXT_BYTES)
+        Self::capacity(bound, Unit::Bytes, observed, MAX_CONTEXT_BYTES)
     }
 
     /// `observed` items past the request's item bound.
     pub(crate) fn over_items(bound: Bound, observed: usize) -> Self {
-        Self::capacity(bound, Unit::Items, observed, super::MAX_CONTEXT_ITEMS)
+        Self::capacity(bound, Unit::Items, observed, MAX_CONTEXT_ITEMS)
     }
 
     /// The compaction this refusal asks for; `None` for every other failure.
-    pub(crate) fn compaction_trigger(&self) -> Option<grapt_types::CompactionTrigger> {
+    pub fn compaction_trigger(&self) -> Option<grapt_types::CompactionTrigger> {
         self.capacity_bound()
             .map(|_| grapt_types::CompactionTrigger::StructuralBound)
     }
 
-    pub(crate) fn capacity_bound(&self) -> Option<Capacity> {
+    pub fn capacity_bound(&self) -> Option<Capacity> {
         match self {
             Self::Capacity(capacity) => Some(*capacity),
             Self::Failed(_)
@@ -158,41 +174,62 @@ impl ContextError {
             | Self::UserHistoryUnreadable(_)
             | Self::AssistantHistoryUnreadable(_)
             | Self::ToolInputAssociationUnreadable(_)
+            | Self::ExecutionStartUnreadable(_)
+            | Self::ExecutionInputUnreadable(_)
             | Self::CurrentInputDeliveryUnreadable(_)
             | Self::NegativeExecutionSequence(_) => None,
         }
     }
 }
 
+pub(crate) fn push_context(
+    rows: &mut Vec<(u64, CodexInputItem)>,
+    bytes: &mut usize,
+    seq: u64,
+    item: CodexInputItem,
+) -> Result<(), ContextError> {
+    let length = context_item_bytes(&item);
+    let next = bytes
+        .checked_add(length)
+        .ok_or("conversation byte count overflowed")?;
+    if next > MAX_CONTEXT_BYTES {
+        return Err(ContextError::over_bytes(Bound::Conversation, next));
+    }
+    if rows.len() >= MAX_CONTEXT_ITEMS {
+        return Err(ContextError::over_items(
+            Bound::Conversation,
+            rows.len().saturating_add(1),
+        ));
+    }
+    *bytes = next;
+    rows.push((seq, item));
+    Ok(())
+}
+
 /// The retained summary, its facts and the history after the cut, within both
 /// bounds: a summary-plus-retained overflow in the unit it exceeds.
-pub(super) fn retained_fit(
+fn retained_fit_inner(
     bytes: usize,
     items: usize,
-    prefix: &[super::CodexInputItem],
+    prefix: &[CodexInputItem],
     summary: Option<&str>,
-    provider: &[super::CodexInputItem],
+    provider: &[CodexInputItem],
     original_users: bool,
 ) -> Result<(), ContextError> {
     let summary_bytes = summary.map_or_else(
-        || {
-            provider
-                .iter()
-                .map(super::context_item_bytes)
-                .sum::<usize>()
-        },
-        |summary| super::retained_users::labelled_summary(summary, original_users).len(),
+        || provider.iter().map(context_item_bytes).sum::<usize>(),
+        |summary| retained_users::labelled_summary(summary, original_users).len(),
     );
     let retained_bytes = bytes
         .saturating_add(summary_bytes)
-        .saturating_add(prefix.iter().map(super::context_item_bytes).sum::<usize>());
-    if retained_bytes > super::MAX_CONTEXT_BYTES {
+        .saturating_add(prefix.iter().map(context_item_bytes).sum::<usize>());
+    if retained_bytes > MAX_CONTEXT_BYTES {
         return Err(ContextError::over_bytes(
             Bound::SummaryAndRetained,
             retained_bytes,
         ));
     }
-    if super::exceeds_item_bound(items, prefix.len(), summary, provider) {
+    if exceeds_item_bound(items, prefix.len(), summary, provider) {
         let retained = retained_items(items, prefix.len(), summary, provider);
         return Err(ContextError::over_items(
             Bound::SummaryAndRetained,
@@ -202,13 +239,37 @@ pub(super) fn retained_fit(
     Ok(())
 }
 
+#[cfg(feature = "testkit")]
+pub fn retained_fit(
+    bytes: usize,
+    items: usize,
+    prefix: &[CodexInputItem],
+    summary: Option<&str>,
+    provider: &[CodexInputItem],
+    original_users: bool,
+) -> Result<(), ContextError> {
+    retained_fit_inner(bytes, items, prefix, summary, provider, original_users)
+}
+
+#[cfg(not(feature = "testkit"))]
+pub(crate) fn retained_fit(
+    bytes: usize,
+    items: usize,
+    prefix: &[CodexInputItem],
+    summary: Option<&str>,
+    provider: &[CodexInputItem],
+    original_users: bool,
+) -> Result<(), ContextError> {
+    retained_fit_inner(bytes, items, prefix, summary, provider, original_users)
+}
+
 /// Retained rows plus the facts item and the summary's own items (one for a
 /// text summary, each committed item for a provider compaction).
-pub(super) fn retained_items(
+pub(crate) fn retained_items(
     rows: usize,
     prefix_items: usize,
     summary: Option<&str>,
-    provider: &[super::CodexInputItem],
+    provider: &[CodexInputItem],
 ) -> usize {
     let summary_items = if summary.is_some() { 1 } else { provider.len() };
     rows.saturating_add(prefix_items)
@@ -257,6 +318,7 @@ impl From<grapt_session::inbox::operation_mail::PresentedRowsError> for ContextE
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl From<ContextError> for String {
     fn from(error: ContextError) -> Self {
         error.to_string()
@@ -264,5 +326,4 @@ impl From<ContextError> for String {
 }
 
 #[cfg(test)]
-#[path = "context_error_tests.rs"]
 mod tests;

@@ -1,14 +1,26 @@
 //! Rebuild a promoted user input and replay its stored image receipts.
+
+use grapt_provider::{CodexInputItem, CodexToolText, InputImages, InputMessage, MessageRole};
+use grapt_session::inbox::{PromotedInputKind, PromotedMessage};
+use grapt_store::artifact::FilesystemArtifactStore;
 use grapt_types::CaptureDisposition;
 
-use crate::tools;
+use super::artifact_reads::{self, ArtifactReadError};
 
-pub(super) fn input(
-    artifacts: &grapt_store::artifact::FilesystemArtifactStore,
-    user: &grapt_session::inbox::PromotedMessage,
-) -> Result<grapt_provider::CodexInputItem, UserInputError> {
-    use grapt_provider::{CodexInputItem, CodexToolText, InputImages, InputMessage, MessageRole};
-    let refs = if user.kind == grapt_session::inbox::PromotedInputKind::User {
+/// Product-owned decoder for stored image receipts attached to user inputs.
+pub trait UserImageReplay {
+    fn replay_user_image(
+        &self,
+        receipt: &str,
+    ) -> Result<InputImages, Box<dyn std::error::Error + Send + Sync + 'static>>;
+}
+
+pub(crate) fn input(
+    artifacts: &FilesystemArtifactStore,
+    user: &PromotedMessage,
+    image_replay: &dyn UserImageReplay,
+) -> Result<CodexInputItem, UserInputError> {
+    let refs = if user.kind == PromotedInputKind::User {
         grapt_session::inbox::user_image_references(user.metadata.as_ref())
             .map_err(UserInputError::InvalidImageReferences)?
     } else {
@@ -22,13 +34,15 @@ pub(super) fn input(
     }
     let mut images = Vec::new();
     for reference in refs {
-        let receipt = super::read_artifact_text(
+        let receipt = artifact_reads::read_text(
             artifacts,
             &reference,
             CaptureDisposition::Complete,
             "user image",
         )?;
-        let (_, one) = tools::image::replay(receipt.as_str())?;
+        let one = image_replay
+            .replay_user_image(receipt.as_str())
+            .map_err(UserInputError::InvalidImageReceipt)?;
         images.extend_from_slice(one.items());
     }
     Ok(CodexInputItem::ImageUser {
@@ -38,15 +52,15 @@ pub(super) fn input(
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum UserInputError {
+pub enum UserInputError {
     #[error("{0}")]
     InvalidImageReferences(#[source] grapt_session::inbox::ImageReferenceError),
     #[error("{0}")]
     TextTooLarge(#[source] grapt_provider::CodexToolTextTooLarge),
     #[error("{0}")]
-    UnreadableReceipt(#[from] crate::continuation::artifact_reads::ArtifactReadError),
+    UnreadableReceipt(#[from] ArtifactReadError),
     #[error("{0}")]
-    InvalidImageReceipt(#[from] tools::image::ImageReplayError),
+    InvalidImageReceipt(#[source] Box<dyn std::error::Error + Send + Sync + 'static>),
     #[error("{0}")]
     InvalidImageBatch(&'static str),
 }

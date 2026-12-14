@@ -17,8 +17,9 @@ fn retained(first: &str, later: &[&str]) -> Result<Vec<CodexInputItem>, String> 
         super::super::retained_users::prefix(
             inbox,
             &artifacts,
-            &session,
-            &current,
+            &super::super::DurableToolRows,
+            &super::super::ProductContinuationHost,
+            (&session, &current),
             grapt_types::EventSeq::new(1_000_000),
             true,
         )
@@ -76,8 +77,9 @@ fn original_prefix(
         let prefix = super::super::retained_users::prefix(
             inbox,
             &artifacts,
-            &session,
-            &current,
+            &super::super::DurableToolRows,
+            &super::super::ProductContinuationHost,
+            (&session, &current),
             grapt_types::EventSeq::new(cut),
             true,
         )?;
@@ -254,7 +256,7 @@ fn lifetime_history_beyond_one_page_continues_after_compacted_restart() -> Resul
             role: MessageRole::User,
             content: "current objective".to_owned(),
         })],
-        recent: grapt_api::wire::Utf16Text::empty(),
+        recent: Vec::new(),
         previous_generation: None,
         source_epoch: grapt_types::ContextEpoch::FIRST,
         removed_bytes: 30_000,

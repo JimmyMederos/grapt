@@ -176,7 +176,11 @@ async fn durable_parallel_results_follow_all_response_content_after_reopen() -> 
                     < raw.iter().position(|s| s == "result:call-b")
             );
         }
-        let before = context.into_input();
+        let before: Vec<_> = context
+            .into_positioned_input()
+            .into_iter()
+            .map(|(_, item)| item)
+            .collect();
         assert_coding_final_turn(&before);
         let mut expected = vec!["User:inspect", "response", "call:call-a", "call:call-b"];
         expected.insert(2 + text_at, "Assistant:response text");

@@ -8,7 +8,7 @@
 //! provider's id; each earlier one reads as `{id}_{seq}`, after the sequence
 //! its identity was recorded at. Every reader labels the same way, so a call
 //! still pairs with its own permission, identity and terminal.
-use super::ToolHistoryError;
+
 use std::collections::HashMap;
 
 use grapt_session::SessionHistoryStore;
@@ -18,19 +18,24 @@ use grapt_store::EventStore;
 use grapt_types::{EventSeq, SessionId, ToolCallId};
 
 #[derive(Debug, Default)]
-pub(in crate::continuation) struct ReusedCalls {
+pub struct ReusedCalls {
     /// Each reused id's identity sequences, ascending.
     starts: HashMap<ToolCallId, Vec<u64>>,
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum ReusedCallsError {
+    #[error("reused tool call identities are unreadable: {0}")]
+    ReusedIdentities(#[source] grapt_session::HistoryReadError),
+    #[error("{0}")]
+    QueryFailed(#[from] grapt_store::session_event_queries::SessionQueryError),
+}
+
 impl ReusedCalls {
-    pub(in crate::continuation) fn read(
-        store: &EventStore,
-        session: &SessionId,
-    ) -> Result<Self, ToolHistoryError> {
+    pub fn read(store: &EventStore, session: &SessionId) -> Result<Self, ReusedCallsError> {
         let rows = SessionHistoryStore::over(store)
             .reused_calls(session)
-            .map_err(ToolHistoryError::ReusedIdentities)?;
+            .map_err(ReusedCallsError::ReusedIdentities)?;
         let mut starts: HashMap<ToolCallId, Vec<u64>> = HashMap::new();
         for (call, seq) in rows {
             starts.entry(call).or_default().push(seq);
@@ -39,7 +44,7 @@ impl ReusedCalls {
     }
 
     /// The identity history shows for a row naming `call` at `seq`.
-    pub(in crate::continuation) fn label(&self, call: &ToolCallId, seq: u64) -> ToolCallId {
+    pub fn label(&self, call: &ToolCallId, seq: u64) -> ToolCallId {
         let Some(starts) = self.starts.get(call) else {
             return call.clone();
         };
@@ -56,7 +61,7 @@ impl ReusedCalls {
 
     /// The recorded id a shown identity was read from: an earlier call's
     /// label names its provider id, and any other identity is its own.
-    pub(in crate::continuation) fn recorded(&self, shown: &ToolCallId) -> ToolCallId {
+    pub fn recorded(&self, shown: &ToolCallId) -> ToolCallId {
         self.starts
             .iter()
             .find(|(call, starts)| {
@@ -68,7 +73,7 @@ impl ReusedCalls {
     }
 
     /// Whether `shown` is, or reads from, an id the Session recorded twice.
-    pub(in crate::continuation) fn involves(&self, shown: &ToolCallId) -> bool {
+    pub fn involves(&self, shown: &ToolCallId) -> bool {
         self.starts.contains_key(&self.recorded(shown))
     }
 
@@ -90,13 +95,13 @@ impl ReusedCalls {
 
 /// The model's tool terminals in a window, or of one shown call, each naming
 /// the recorded call it belongs to.
-pub(in crate::continuation) fn model_terminals(
+pub fn model_terminals(
     store: &EventStore,
     session: &SessionId,
     (from, until): (Option<EventSeq>, Option<EventSeq>),
     target: Option<&ToolCallId>,
     max_rows: usize,
-) -> Result<Vec<ScopedTerminal>, ToolHistoryError> {
+) -> Result<Vec<ScopedTerminal>, ReusedCallsError> {
     let reused = ReusedCalls::read(store, session)?;
     let recorded = target.map(|target| reused.recorded(target));
     let mut rows = scoped_terminals(

@@ -107,9 +107,9 @@ fn a_retried_response_groups_with_the_content_that_supplied_it() -> Result<(), S
         .continuation(next)?
         .request_context("next input", false, None, true)?;
     let rendered: Vec<_> = context
-        .into_input()
+        .into_positioned_input()
         .iter()
-        .map(|item| match item {
+        .map(|(_, item)| match item {
             CodexInputItem::AssistantResponseStart => "response".to_owned(),
             CodexInputItem::Message(message) => format!("{:?}:{}", message.role, message.content),
             other => format!("other:{other:?}"),

@@ -155,7 +155,8 @@ impl Source for SessionHistory<'_> {
             (None, None),
             Some(target),
             MAX_CONTINUATION_ROWS,
-        )?;
+        )
+        .map_err(ToolHistoryError::from)?;
         let mut terminal = None;
         let mut unreadable = false;
         for row in rows {
@@ -181,7 +182,7 @@ impl Source for SessionHistory<'_> {
             return Ok(None);
         };
 
-        let reused = ReusedCalls::read(self.store, session)?;
+        let reused = ReusedCalls::read(self.store, session).map_err(ToolHistoryError::from)?;
         let recorded = reused.recorded(target);
         let identities = tool_identities(
             self.store,
@@ -236,7 +237,8 @@ fn names_unreadable_terminal(
         (None, None),
         Some(target),
         MAX_CONTINUATION_ROWS,
-    )?;
+    )
+    .map_err(ToolHistoryError::from)?;
     Ok(rows
         .iter()
         .any(|row| row.names_target && matches!(row.terminal, StoredTerminal::Unreadable { .. })))

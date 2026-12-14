@@ -16,8 +16,6 @@ pub(crate) enum ToolHistoryError {
     #[error("tool identity conflicts with its permission action")]
     IdentityPermissionConflict,
     #[error("{0}")]
-    OutputTooLarge(#[source] grapt_provider::CodexToolTextTooLarge),
-    #[error("{0}")]
     ProgressUnreadable(#[from] crate::continuation::progress::ProgressError),
     #[error("{0}")]
     AttachmentsUnreadable(#[from] crate::continuation::files::AttachmentError),
@@ -28,19 +26,13 @@ pub(crate) enum ToolHistoryError {
     #[error("{0}")]
     ArtifactUnreadable(#[from] crate::continuation::artifact_reads::ArtifactReadError),
     #[error("{0}")]
-    PreviewTooLarge(#[from] crate::continuation::shell_preview::ShellPreviewError),
-    #[error("reused tool call identities are unreadable: {0}")]
-    ReusedIdentities(#[source] grapt_session::HistoryReadError),
+    ReusedCalls(#[from] grapt_engine::continuation::reused::ReusedCallsError),
+    #[error("{0}")]
+    OutputAssembly(#[from] grapt_engine::continuation::tool_outputs::ToolOutputAssemblyError),
     #[error("tool continuation history is unreadable: {0}")]
     UnreadablePage(#[source] grapt_session::HistoryReadError),
     #[error("{0}")]
     SharedReadFailed(#[from] BatchFault),
-    #[error("CodeMode cause read bound invalid")]
-    InvalidCodeModeReadBudget,
-    #[error("{label} artifact read bound is zero")]
-    ZeroArtifactBudget { label: String },
-    #[error("tool output artifact is not UTF-8")]
-    InvalidOutputUtf8(#[source] std::str::Utf8Error),
     #[error("permission ask is not JSON: {0}")]
     AskJson(#[source] serde_json::Error),
     #[error("permission ask is corrupt: {0}")]
@@ -53,8 +45,6 @@ pub(crate) enum ToolHistoryError {
     IdentityJson(#[source] serde_json::Error),
     #[error("{0}")]
     IdentityDecode(#[source] grapt_store::event::session_tool_identity::IdentityError),
-    #[error("tool execution input is unreadable: {0}")]
-    UnreadableExecutionInput(#[source] grapt_session::inbox::InboxError),
     #[error("permission source messageID is invalid")]
     InvalidSourceMessage(#[source] grapt_types::IdError),
     #[error("permission.asked.2 was not decoded")]

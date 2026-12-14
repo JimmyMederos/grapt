@@ -1,9 +1,10 @@
 //! A summary that cannot advance differs from an unreadable summary source.
+
 use super::SummaryReadError;
-use crate::continuation::{context_error::ContextError, ReadFailure};
+use crate::continuation::context_error::ContextError;
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum PreparationError {
+pub enum PreparationError {
     #[error("{0}")]
     NoProgress(#[source] NoProgress),
     #[error("{0}")]
@@ -11,7 +12,7 @@ pub(crate) enum PreparationError {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum NoProgress {
+pub enum NoProgress {
     #[error("no complete history prefix fits the summary budget")]
     NoPrefix,
     #[error("{0}")]
@@ -23,7 +24,7 @@ impl PreparationError {
         Self::NoProgress(NoProgress::NoPrefix)
     }
 
-    pub(crate) fn into_failure(self) -> grapt_runtime::CompactionFailure {
+    pub fn into_failure(self) -> grapt_runtime::CompactionFailure {
         match self {
             Self::NoProgress(reason @ NoProgress::ContextCapacity(_)) => {
                 grapt_runtime::CompactionFailure::no_progress_source(reason)
@@ -48,13 +49,7 @@ impl From<ContextError> for PreparationError {
     }
 }
 
-impl ReadFailure for PreparationError {
-    fn read_failed(error: grapt_store::gateway::GatewayError) -> Self {
-        Self::Failed(SummaryReadError::GatewayFailed(error))
-    }
-}
-
-#[cfg(test)]
+#[cfg(any(test, feature = "testkit"))]
 impl From<PreparationError> for String {
     fn from(error: PreparationError) -> Self {
         error.to_string()
@@ -64,12 +59,11 @@ impl From<PreparationError> for String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::continuation::context_error::{Bound, Capacity, Unit};
+    use std::error::Error;
 
     #[test]
     fn compaction_no_progress_preserves_the_capacity_coordinates() {
-        use crate::continuation::context_error::{Bound, Capacity, Unit};
-        use std::error::Error;
-
         let error = PreparationError::from(ContextError::capacity(
             Bound::ResponseGroups,
             Unit::Items,

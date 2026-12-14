@@ -71,7 +71,7 @@ impl ToolProjection {
         let reused = match ReusedCalls::read(store, session) {
             Ok(reused) => reused,
             Err(error) => {
-                let fault = BatchFault::ReusedIdentities(Arc::new(error));
+                let fault = BatchFault::ReusedIdentities(Arc::new(error.into()));
                 return targets
                     .into_iter()
                     .map(|target| (target, Err(fault.clone().into())))
@@ -262,7 +262,8 @@ fn project_target(
         MAX_CONTINUATION_ROWS,
     )?;
     let calls = assemble_calls(page, permissions, identities, artifacts, None, reused)?;
-    let outputs = assemble_raw_outputs(
+    let outputs = tool_outputs::assemble_raw_outputs(
+        &ProductToolOutputHost,
         reads
             .output
             .ok_or(ToolHistoryError::MissingOutputPage)??

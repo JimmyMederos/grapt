@@ -593,3 +593,68 @@ impl From<RetainedError> for String {
 
 #[cfg(test)]
 mod tests;
+
+/// Public path label; the stored summary stays unchanged for model replay.
+pub fn se_summary_notice(text: &str) -> String {
+    format!("[Compacted with Grapt summary.]\n{text}")
+}
+
+/// The public text of a provider compaction: the fact and its counts, never
+/// its opaque content.
+pub fn provider_notice(items: usize, tokens: (Option<u64>, Option<u64>)) -> String {
+    let count = |tokens: Option<u64>| {
+        tokens.map_or_else(|| "unreported".to_owned(), |count| count.to_string())
+    };
+    format!(
+        "[Compacted by the provider: {items} opaque item(s) from {} input tokens, {} output tokens. The history it covered is kept and recoverable with the history tool.]",
+        count(tokens.0),
+        count(tokens.1)
+    )
+}
+
+/// The public fact, item count and usage of a committed provider compaction.
+pub fn provider_compaction_notice(
+    artifacts: &FilesystemArtifactStore,
+    descriptor: &grapt_types::CompactionDescriptor,
+) -> Result<String, ProviderCompactionNoticeError> {
+    let grapt_types::RetainedHistory::DeterministicSelection {
+        descriptor: selection,
+    } = descriptor.retained()
+    else {
+        return Err(ProviderCompactionNoticeError::MissingSelection);
+    };
+    if selection.length() > MAX_SELECTION_BYTES {
+        return Err(ProviderCompactionNoticeError::SelectionTooLarge);
+    }
+    let text = super::artifact_reads::read_text(
+        artifacts,
+        selection,
+        grapt_types::CaptureDisposition::Complete,
+        "selection",
+    )?;
+    match Selection::decode(text.as_str())?.server {
+        Some(ServerOutcome::Committed {
+            items,
+            input_tokens,
+            output_tokens,
+            ..
+        }) => Ok(provider_notice(items, (input_tokens, output_tokens))),
+        Some(ServerOutcome::Fallback { .. }) | None => {
+            Err(ProviderCompactionNoticeError::MissingCommittedRecord)
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ProviderCompactionNoticeError {
+    #[error("provider compaction has no deterministic selection")]
+    MissingSelection,
+    #[error("provider compaction selection exceeds its bound")]
+    SelectionTooLarge,
+    #[error("provider compaction has no committed record")]
+    MissingCommittedRecord,
+    #[error("{0}")]
+    ArtifactUnreadable(#[from] super::artifact_reads::ArtifactReadError),
+    #[error("{0}")]
+    InvalidSelection(#[from] SelectionDecodeError),
+}
