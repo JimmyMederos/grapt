@@ -1160,9 +1160,9 @@
       "features": [],
       "test_target": "lib",
       "test": "event::session_message::tests::v2_neither_encodes_nor_decodes_the_legacy_input_coordinate",
-      "file": "crates/grapt-store/src/event/session_message.rs",
-      "old": "fn encode_usage(usage: &AttemptUsage) -> Value {\n    let mut out = Map::new();",
-      "new": "fn encode_usage(usage: &AttemptUsage) -> Value {\n    let mut out = Map::new();\n    out.insert(\"legacyInputTokens\".to_owned(), Value::from(0));",
+      "file": "crates/grapt-store/src/event/session_message/usage.rs",
+      "old": "pub(super) fn encode_usage(usage: &AttemptUsage) -> Value {\n    let mut out = Map::new();",
+      "new": "pub(super) fn encode_usage(usage: &AttemptUsage) -> Value {\n    let mut out = Map::new();\n    out.insert(\"legacyInputTokens\".to_owned(), Value::from(0));",
       "red": "v2 encoder authored legacyInputTokens"
     },
     {
@@ -1171,7 +1171,7 @@
       "features": [],
       "test_target": "lib",
       "test": "event::session_message::tests::v2_neither_encodes_nor_decodes_the_legacy_input_coordinate",
-      "file": "crates/grapt-store/src/event/session_message.rs",
+      "file": "crates/grapt-store/src/event/session_message/usage.rs",
       "old": "        OBSERVED_V2_USAGE,\n        &[\n            \"inputTotalTokens\",",
       "new": "        OBSERVED_V2_USAGE,\n        &[\n            \"legacyInputTokens\",\n            \"inputTotalTokens\",",
       "red": "v2 decoder accepted legacyInputTokens"
@@ -1194,8 +1194,8 @@
       "test_target": "lib",
       "test": "cache_accounting::tests::atomic::every_checked_overflow_refuses_with_a_byte_identical_scorecard",
       "file": "crates/grapt-engine/src/cache_accounting.rs",
-      "old": "        let held_profile = self\n            .profiles",
-      "new": "        self.attempts = next_attempts; // MUTATED: commit before later checked deltas.\n        let held_profile = self\n            .profiles",
+      "old": "        let next_profile = self\n            .profiles",
+      "new": "        self.attempts = next_attempts; // MUTATED: commit before later checked deltas.\n        let next_profile = self\n            .profiles",
       "red": "the scorecard changed before the profile-attempts refusal"
     },
     {
