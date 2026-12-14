@@ -47,3 +47,13 @@ fn a_synthetic_input_does_not_disconnect_other_sessions_live_subscribers(
     );
     Ok(())
 }
+
+#[test]
+fn valid_native_and_unrelated_metadata_stay_exact() {
+    for metadata in [
+        serde_json::json!({"native_mail_wake":1,"messages":[{"source_message":"one"}]}),
+        serde_json::json!({"messages":[{"source_message":"one"}],"other":"value"}),
+    ] {
+        assert_eq!(public_metadata(metadata.clone()), metadata);
+    }
+}

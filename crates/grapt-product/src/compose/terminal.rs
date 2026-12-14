@@ -151,10 +151,10 @@ pub(super) async fn until(
         }
     ));
     let reason = match &lifetime {
-        Lifetime::Window => crate::application::lifecycle::StopReason::ServeWindowExpired,
-        Lifetime::Service => crate::application::lifecycle::StopReason::ServiceStopped,
+        Lifetime::Window => crate::execution_types::StopReason::ServeWindowExpired,
+        Lifetime::Service => crate::execution_types::StopReason::ServiceStopped,
         Lifetime::Terminal { .. } | Lifetime::Embedded(_) => {
-            crate::application::lifecycle::StopReason::TerminalClosed
+            crate::execution_types::StopReason::TerminalClosed
         }
     };
     let mut control_refusal = None;

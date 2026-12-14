@@ -15,7 +15,7 @@ struct Prompt {
     slash: bool,
     autoinvoke: bool,
 }
-pub(super) fn validate(snapshot: &Snapshot, entry: &Value) -> Result<Manifest, ComponentError> {
+pub(crate) fn validate(snapshot: &Snapshot, entry: &Value) -> Result<Manifest, ComponentError> {
     for path in snapshot.files.keys().chain(snapshot.directories.iter()) {
         let first = path.split('/').next().unwrap_or("");
         if ["output-styles", "themes", "monitors", "bin", "workflows"].contains(&first)
@@ -33,7 +33,7 @@ pub(super) fn validate(snapshot: &Snapshot, entry: &Value) -> Result<Manifest, C
     let _ = super::hooks::documents(snapshot, &manifest)?;
     let _ = skill_prompts(snapshot, &manifest)?;
     let _ = command_prompts(snapshot, &manifest)?;
-    crate::agent_definitions::installed::validate(snapshot, &manifest)?;
+    validate_agents(snapshot, &manifest)?;
     Ok(manifest)
 }
 fn markdown(snapshot: &Snapshot, path: &str, name: String) -> Result<Prompt, ComponentError> {
@@ -418,4 +418,79 @@ pub(super) fn activate_skill_from_sources(
         }
     }
     Ok(None)
+}
+
+pub(crate) fn agent_definitions(
+    snapshot: &Snapshot,
+    manifest: &Manifest,
+    aliases: &BTreeMap<String, String>,
+    paths: Option<&Value>,
+) -> Result<BTreeMap<String, (crate::agent_spec::Definition, Vec<String>)>, ComponentError> {
+    let paths_to_read: std::collections::BTreeSet<_> = match &manifest.agents {
+        Some(paths) => paths
+            .iter()
+            .map(|path| path.to_string_lossy().replace('\\', "/"))
+            .collect(),
+        None => snapshot
+            .files
+            .keys()
+            .filter(|path| path.starts_with("agents/") && path.ends_with(".md"))
+            .cloned()
+            .collect(),
+    };
+    if paths_to_read.len() > 64 {
+        return Err(ComponentError::AgentLimit);
+    }
+    let mut definitions = BTreeMap::new();
+    for path in paths_to_read {
+        let bytes = snapshot.bytes(&path).ok_or(ComponentError::AgentMissing)?;
+        if bytes.len() > 256 * 1024 {
+            return Err(ComponentError::AgentSize);
+        }
+        let text = std::str::from_utf8(bytes).map_err(ComponentError::AgentEncoding)?;
+        let document = catalog_markdown::parse(text)?;
+        validate_body(&document.content)?;
+        let body = match paths {
+            Some(paths) => expand(&document.content, paths)?,
+            None => document.content,
+        };
+        let (mut definition, notes) = crate::agent_spec::claude_plugin::parse(
+            &document.metadata,
+            &body,
+            Path::new(&path),
+            manifest.name.as_str(),
+            aliases,
+        )
+        .map_err(ComponentError::Agent)?;
+        if manifest.agents.is_none() {
+            if let Some((folders, _)) = path
+                .strip_prefix("agents/")
+                .and_then(|path| path.rsplit_once('/'))
+            {
+                let leaf = definition
+                    .name
+                    .strip_prefix(&format!("{}:", manifest.name.as_str()))
+                    .ok_or(ComponentError::AgentNamespace)?;
+                definition.name = format!(
+                    "{}:{}:{leaf}",
+                    manifest.name.as_str(),
+                    folders.replace('/', ":")
+                );
+                if !crate::agent_spec::valid_name(&definition.name) {
+                    return Err(ComponentError::AgentNameBound);
+                }
+            }
+        }
+        if definitions
+            .insert(definition.name.clone(), (definition, notes))
+            .is_some()
+        {
+            return Err(ComponentError::DuplicateAgent);
+        }
+    }
+    Ok(definitions)
+}
+
+fn validate_agents(snapshot: &Snapshot, manifest: &Manifest) -> Result<(), ComponentError> {
+    agent_definitions(snapshot, manifest, &BTreeMap::new(), None).map(|_| ())
 }

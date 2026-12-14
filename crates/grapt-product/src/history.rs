@@ -740,7 +740,7 @@ impl<'a, 's> History<'a, 's> {
             grapt_session::inbox::PromotedInputKind::Synthetic => {
                 let metadata = promoted
                     .metadata
-                    .map(crate::application::input_metadata::public_metadata)
+                    .map(crate::input_events::public_metadata)
                     .map(|value| serde_json::to_string(&value))
                     .transpose()
                     .map_err(|error| error.to_string())?

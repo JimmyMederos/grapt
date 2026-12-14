@@ -3,11 +3,8 @@ pub(crate) mod carry;
 pub(crate) mod context;
 pub(crate) mod context_trim_notice;
 pub(crate) mod generation_patch;
-pub(crate) mod host_control;
-pub(crate) mod input_events;
-pub(crate) mod input_metadata;
+pub(crate) use crate::input_events;
 pub(crate) mod launch_mode;
-pub(crate) mod lifecycle;
 pub(crate) mod list;
 mod list_metadata;
 pub(crate) mod metadata_bound;
@@ -157,7 +154,7 @@ pub struct ServerApplication {
     pub(crate) service_root: PathBuf,
     pub(crate) wake_slots: Arc<crate::wake_custody::WakeSlots>,
     pub(crate) verified_carries: Arc<carry::VerifiedSessions>,
-    pub(crate) prompt_mailbox: crate::prompt_driver::PromptMailbox,
+    pub(crate) prompt_mailbox: crate::prompt_mailbox::PromptMailbox,
     pub(crate) agent_activity: tokio::sync::watch::Sender<()>,
     pub(crate) writer_observations: writer_observation::WriterObservations,
     pub(crate) hub: Arc<DogfoodEventHub>,

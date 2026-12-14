@@ -207,7 +207,7 @@ impl<'request> PreparedNotice<'request> {
                 drop(held);
                 // The admission is durable. A projection failure invalidates
                 // advisory streams and cannot undo this notice.
-                let event = crate::application::input_events::project(inbox, &session, sequence);
+                let event = crate::input_events::project(inbox, &session, sequence);
                 let fence = pending.then(|| ExternalNoticeFence {
                     gateway: fence_gateway,
                     custody,

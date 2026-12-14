@@ -6,7 +6,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-pub(in crate::plugins::claude) struct Parent {
+pub(crate) struct Parent {
     _pins: Vec<File>,
     path: PathBuf,
 }
@@ -26,7 +26,7 @@ fn pin(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 impl Parent {
-    pub(in crate::plugins::claude) fn open(path: &Path, create: bool) -> io::Result<Self> {
+    pub(crate) fn open(path: &Path, create: bool) -> io::Result<Self> {
         if !path.is_absolute() || path.as_os_str().len() > 4096 {
             return Err(io::Error::other("plugin path must be absolute and bounded"));
         }

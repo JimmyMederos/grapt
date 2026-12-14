@@ -30,7 +30,7 @@ pub(crate) enum FollowupError {
     #[error("{0}")]
     SessionRead(#[from] crate::application::read_projection::WriterSessionRecordError),
     #[error("{0}")]
-    PromptAdmission(#[from] super::prompt_driver::PromptAdmissionError),
+    PromptAdmission(#[from] super::prompt_mailbox::PromptAdmissionError),
     #[error("{0}")]
     Wake(#[from] wake_custody::WakeError),
     #[error("{0}")]
@@ -237,7 +237,7 @@ impl OwnedMessage {
 struct Admission {
     receipt: FollowupReceipt,
     claim: Option<wake_custody::FollowupWakeClaim>,
-    reservation: super::prompt_driver::Reservation,
+    reservation: super::prompt_mailbox::Reservation,
     wake: wake_custody::WakeReservation,
     ids: RunIds,
 }
@@ -393,7 +393,7 @@ impl OwnedRun {
     fn on_shutdown(
         self,
         cancel: watch::Sender<bool>,
-    ) -> Arc<dyn Fn(crate::application::lifecycle::StopReason) + Send + Sync> {
+    ) -> Arc<dyn Fn(crate::execution_types::StopReason) + Send + Sync> {
         Arc::new(move |reason| {
             let _settled = self
                 .app

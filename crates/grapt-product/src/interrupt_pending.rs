@@ -15,7 +15,7 @@ use crate::wire_dto::{invalid, not_found, ready};
 #[derive(Debug, thiserror::Error)]
 enum StopRequestError {
     #[error("{0}")]
-    Admission(#[from] super::prompt_driver::PromptAdmissionError),
+    Admission(#[from] super::prompt_mailbox::PromptAdmissionError),
     #[error("{0}")]
     Interrupt(#[source] crate::session_status::ActiveExecutionError),
 }

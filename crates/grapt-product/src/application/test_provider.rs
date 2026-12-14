@@ -114,7 +114,7 @@ pub(crate) fn open_in_mode(
         mode,
     )?;
     binding
-        .bind(&app)
+        .bind(crate::plugin_host::binding(&app))
         .map_err(|error| failure(error.to_string()))?;
     app._test_provider
         .set(server)

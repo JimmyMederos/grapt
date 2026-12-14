@@ -24,7 +24,7 @@ const MAX_ALIAS_MAPPINGS: usize = 64;
 /// The user's mapping from a Claude alias to a provider/model. Only
 /// user-owned configuration may name it: a repository document can narrow
 /// tools, not choose the model a Claude file inherits.
-pub(super) fn model_aliases(sources: &CatalogSources) -> Result<BTreeMap<String, String>, String> {
+pub(crate) fn model_aliases(sources: &CatalogSources) -> Result<BTreeMap<String, String>, String> {
     let mut aliases = BTreeMap::new();
     for document in &sources.documents {
         if !user_owned(document.origin) {
@@ -61,7 +61,7 @@ pub(super) fn model_aliases(sources: &CatalogSources) -> Result<BTreeMap<String,
 
 /// The two Claude roots, lowest layer first: the user's home, then the
 /// project's own directory.
-pub(super) fn roots(sources: &CatalogSources) -> Result<Vec<std::path::PathBuf>, String> {
+pub(crate) fn roots(sources: &CatalogSources) -> Result<Vec<std::path::PathBuf>, String> {
     let mut roots = vec![sources.environment.home.join(".claude").join("agents")];
     let resolve = grapt_extensions::authority_path::resolve;
     if sources.directory != sources.environment.config
@@ -88,7 +88,7 @@ pub(super) fn roots(sources: &CatalogSources) -> Result<Vec<std::path::PathBuf>,
     Ok(roots)
 }
 
-pub(super) fn read(
+pub(crate) fn read(
     path: &Path,
     total: &mut usize,
     aliases: &BTreeMap<String, String>,

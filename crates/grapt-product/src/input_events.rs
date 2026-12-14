@@ -88,7 +88,7 @@ pub(crate) fn project<S: ExposedStore>(
     {
         return Err("committed input event has invalid identity or time".into());
     }
-    let id = super::decode(serde_json::json!(id))?;
+    let id = crate::wire_dto::decode(serde_json::json!(id))?;
     let created = FiniteF64::try_new(created as f64)?;
     let aggregate = AggregateIdDto::try_new(session.as_str())?;
     let envelope = Envelope {
@@ -156,7 +156,7 @@ impl Envelope {
         self,
         value: serde_json::Value,
     ) -> Result<DurableEvent<D>, String> {
-        Ok(self.carrying(super::decode(value)?))
+        Ok(self.carrying(crate::wire_dto::decode(value)?))
     }
 }
 
@@ -248,17 +248,17 @@ pub(crate) fn admitted_data(
             }
         }
         if let Some(metadata) = data.get_mut("metadata") {
-            *metadata = super::input_metadata::public_metadata(std::mem::take(metadata));
+            *metadata = public_metadata(std::mem::take(metadata));
         }
-        InputAdmittedMessageDto::Synthetic(Box::new(super::decode(public)?))
+        InputAdmittedMessageDto::Synthetic(Box::new(crate::wire_dto::decode(public)?))
     } else {
-        InputAdmittedMessageDto::User(Box::new(super::decode(raw.clone())?))
+        InputAdmittedMessageDto::User(Box::new(crate::wire_dto::decode(raw.clone())?))
     };
     Ok(InputAdmittedData::new(
-        Required::new(super::decode(
+        Required::new(crate::wire_dto::decode(
             value.get("sessionID").cloned().ok_or("session absent")?,
         )?),
-        Required::new(super::decode(
+        Required::new(crate::wire_dto::decode(
             value
                 .get("inputID")
                 .cloned()
@@ -266,4 +266,32 @@ pub(crate) fn admitted_data(
         )?),
         Required::new(input),
     ))
+}
+
+/// Public input views summarize oversized native provenance; durable input stays exact.
+pub(crate) fn public_metadata(mut value: serde_json::Value) -> serde_json::Value {
+    if value
+        .get("native_mail_wake")
+        .and_then(serde_json::Value::as_u64)
+        != Some(1)
+        || serde_json::from_value::<grapt_api::wire::OpenObject>(value.clone()).is_ok()
+    {
+        return value;
+    }
+    // A native wake may contain a full mailbox page of exact admission/digest
+    // references. Its text already lists the source IDs; copying every reference
+    // into open public metadata exceeds that DTO's aggregate key/scalar bounds.
+    let Some(count) = value
+        .get("messages")
+        .and_then(serde_json::Value::as_array)
+        .map(Vec::len)
+    else {
+        return value;
+    };
+    if let Some(object) = value.as_object_mut() {
+        object.remove("messages");
+        object.insert("messageCount".into(), serde_json::json!(count));
+        object.insert("provenanceProjection".into(), serde_json::json!("summary"));
+    }
+    value
 }

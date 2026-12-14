@@ -1,6 +1,18 @@
-use super::*;
+use std::path::{Path, PathBuf};
 
-pub(super) mod remote;
+use grapt_extensions::{CatalogEnvironment, CatalogSources};
+use grapt_plugin::claude::PluginId;
+
+use crate::plugins::claude::{
+    acquisition, components, data_path, destination, read_market, registry, snapshot,
+    snapshot::Snapshot, snapshot::SnapshotError, CatalogError, ComponentError, Installation,
+    Market, Registry,
+};
+
+#[cfg(test)]
+pub(crate) mod remote;
+#[cfg(not(test))]
+mod remote;
 use grapt_api::wire::{
     ApplicationFuture, ClaudePluginRequestDto, ClaudePluginResponseDto, InvalidRequestErrorDto,
     ProjectCurrentLocationQueryDto,
@@ -27,9 +39,8 @@ impl grapt_api::wire::ClaudePluginApplicationPort for Installer {
         Box::pin(async move {
             let location = crate::locations::resolve_default(&root.to_string_lossy(), &query)
                 .await
-                .map_err(crate::application::support::invalid)?;
-            let environment =
-                CatalogEnvironment::read(&root).map_err(crate::application::support::invalid)?;
+                .map_err(crate::wire_dto::invalid)?;
+            let environment = CatalogEnvironment::read(&root).map_err(crate::wire_dto::invalid)?;
             let directory = location.directory;
             let (environment, directory, request, plan) = tokio::task::spawn_blocking(move || {
                 let plan = remote::preflight(environment.clone(), &directory, &request)?;
@@ -37,14 +48,10 @@ impl grapt_api::wire::ClaudePluginApplicationPort for Installer {
             })
             .await
             .map_err(InstallError::PreflightTask)
-            .map_err(crate::application::support::invalid)?
-            .map_err(crate::application::support::invalid)?;
+            .map_err(crate::wire_dto::invalid)?
+            .map_err(crate::wire_dto::invalid)?;
             let prepared = match plan {
-                Some(plan) => Some(
-                    plan.acquire()
-                        .await
-                        .map_err(crate::application::support::invalid)?,
-                ),
+                Some(plan) => Some(plan.acquire().await.map_err(crate::wire_dto::invalid)?),
                 None => None,
             };
             tokio::task::spawn_blocking(move || {
@@ -52,14 +59,14 @@ impl grapt_api::wire::ClaudePluginApplicationPort for Installer {
             })
             .await
             .map_err(InstallError::InstallTask)
-            .map_err(crate::application::support::invalid)?
-            .map_err(crate::application::support::invalid)
+            .map_err(crate::wire_dto::invalid)?
+            .map_err(crate::wire_dto::invalid)
         })
     }
 }
 
 #[cfg(test)]
-pub(super) fn perform_with(
+pub(crate) fn perform_with(
     environment: CatalogEnvironment,
     directory: &str,
     request: ClaudePluginRequestDto,
@@ -141,7 +148,7 @@ fn validate_activation(
     Ok(())
 }
 
-pub(super) fn publish_with(
+pub(crate) fn publish_with(
     environment: CatalogEnvironment,
     directory: &str,
     request: ClaudePluginRequestDto,
@@ -308,7 +315,7 @@ fn install(
     Ok(format!("Plugin {id} installed"))
 }
 
-pub(super) fn decode_registry(before: &[u8]) -> Result<Registry, InstallError> {
+pub(crate) fn decode_registry(before: &[u8]) -> Result<Registry, InstallError> {
     let document = grapt_config::decode(
         before,
         grapt_extensions::bounds().map_err(InstallError::ConfigBounds)?,
@@ -326,7 +333,7 @@ pub(super) fn decode_registry(before: &[u8]) -> Result<Registry, InstallError> {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum InstallError {
+pub(crate) enum InstallError {
     #[error("plugin preflight could not finish")]
     PreflightTask(#[source] tokio::task::JoinError),
     #[error("plugin installer could not finish")]

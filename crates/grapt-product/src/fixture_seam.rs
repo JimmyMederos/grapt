@@ -9,6 +9,13 @@
 //! process's stderr from the decoded registration. Neither is a shutdown
 //! protocol: an ordinary build has no selector, no stdin read and no line.
 
+/// Test-kit witness agent IDs, compiled only under `loopback-provider-testkit`.
+/// The shipped product never publishes or accepts them.
+#[cfg(feature = "loopback-provider-testkit")]
+pub(crate) const TESTKIT_AGENT_IDS: &[&str] = &["agt_dogfood_allow"];
+#[cfg(not(feature = "loopback-provider-testkit"))]
+pub(crate) const TESTKIT_AGENT_IDS: &[&str] = &[];
+
 #[derive(Clone, Copy)]
 pub(crate) enum HoldPoint {
     /// Before readiness is published; used only by the harness budget witness.

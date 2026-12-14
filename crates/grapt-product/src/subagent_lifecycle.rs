@@ -200,27 +200,27 @@ pub(crate) fn claim_single_prompt(
 pub(crate) fn allow_human_prompt(
     gateway: &grapt_session::inbox::InboxGateway,
     runtime_generation: RuntimeGeneration,
-    has_live_execution: bool,
+    has_live_execution: impl FnOnce() -> bool + Send + 'static,
     session: &SessionId,
 ) -> Result<(), ChildControlError> {
     let target = session.clone();
-    let context = gateway.exclusive_blocking(move |inbox| {
-        subagent_service::child_context_on(inbox.store(), &target)
-    })??;
-    match context.map(|context| context.status) {
-        Some(OperationStatus::ExternallyAmbiguous(_)) => Err(ChildControlError::Ambiguous),
-        Some(OperationStatus::Terminal(SubagentTerminal::Cancelled(
-            SubagentCancelReason::ProcessLoss,
-        ))) => Err(ChildControlError::ProcessLost),
-        Some(OperationStatus::Admitted) => Err(ChildControlError::Starting),
-        Some(OperationStatus::Running(generation)) if generation != runtime_generation => {
-            Err(ChildControlError::EarlierRuntime)
+    gateway.exclusive_blocking(move |inbox| {
+        let context = subagent_service::child_context_on(inbox.store(), &target)?;
+        match context.map(|context| context.status) {
+            Some(OperationStatus::ExternallyAmbiguous(_)) => Err(ChildControlError::Ambiguous),
+            Some(OperationStatus::Terminal(SubagentTerminal::Cancelled(
+                SubagentCancelReason::ProcessLoss,
+            ))) => Err(ChildControlError::ProcessLost),
+            Some(OperationStatus::Admitted) => Err(ChildControlError::Starting),
+            Some(OperationStatus::Running(generation)) if generation != runtime_generation => {
+                Err(ChildControlError::EarlierRuntime)
+            }
+            Some(OperationStatus::Running(_)) if !has_live_execution() => {
+                Err(ChildControlError::ExecutionAbsent)
+            }
+            Some(OperationStatus::Running(_) | OperationStatus::Terminal(_)) | None => Ok(()),
         }
-        Some(OperationStatus::Running(_)) if !has_live_execution => {
-            Err(ChildControlError::ExecutionAbsent)
-        }
-        Some(OperationStatus::Running(_) | OperationStatus::Terminal(_)) | None => Ok(()),
-    }
+    })?
 }
 
 /// Resolve a direct child for interruption, cancelling an unclaimed prompt

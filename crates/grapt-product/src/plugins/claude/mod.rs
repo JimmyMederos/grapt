@@ -1,17 +1,16 @@
 //! Installed Claude packages compose into the existing catalogs, never the JS supervisor.
-mod acquisition;
+pub(crate) mod acquisition;
 mod acquisition_guard;
 pub(crate) mod components;
-mod destination;
+pub(crate) mod destination;
 mod git_command;
 mod git_tree;
 pub(crate) mod hooks;
-mod operation;
 pub(crate) mod snapshot;
 #[cfg(test)]
 mod tests;
 
-use grapt_extensions::{CatalogEnvironment, CatalogSources};
+use grapt_extensions::CatalogSources;
 use grapt_plugin::claude::{Manifest, Marketplace, Name, PluginId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -20,38 +19,37 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 pub(crate) use components::{activate_skill, commands, skills};
-pub(crate) use operation::Installer;
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Registry {
+pub(crate) struct Registry {
     #[serde(default)]
-    marketplaces: BTreeMap<Name, Market>,
+    pub(crate) marketplaces: BTreeMap<Name, Market>,
     #[serde(default)]
-    installed: BTreeMap<PluginId, Installation>,
+    pub(crate) installed: BTreeMap<PluginId, Installation>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Market {
-    root: PathBuf,
-    digest: String,
+pub(crate) struct Market {
+    pub(crate) root: PathBuf,
+    pub(crate) digest: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    remote: Option<RemoteMarket>,
+    pub(crate) remote: Option<RemoteMarket>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RemoteMarket {
-    source: grapt_plugin::claude::GitSource,
-    commit: String,
+pub(crate) struct RemoteMarket {
+    pub(crate) source: grapt_plugin::claude::GitSource,
+    pub(crate) commit: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Installation {
     pub(crate) root: PathBuf,
-    digest: String,
-    namespace: Name,
-    bytes: usize,
-    entry: Value,
+    pub(crate) digest: String,
+    pub(crate) namespace: Name,
+    pub(crate) bytes: usize,
+    pub(crate) entry: Value,
 }
 pub(crate) struct Loaded {
     pub(crate) installation: Installation,
@@ -59,7 +57,7 @@ pub(crate) struct Loaded {
     pub(crate) manifest: Manifest,
     data: PathBuf,
 }
-fn registry(value: Option<&Value>) -> Result<Registry, CatalogError> {
+pub(crate) fn registry(value: Option<&Value>) -> Result<Registry, CatalogError> {
     let registry: Registry = match value {
         Some(value) => {
             serde_json::from_value(value.clone()).map_err(CatalogError::RegistryDecode)?
@@ -79,7 +77,7 @@ fn registry(value: Option<&Value>) -> Result<Registry, CatalogError> {
     }
     Ok(registry)
 }
-fn data_path(config: &Path, selector: &str) -> PathBuf {
+pub(crate) fn data_path(config: &Path, selector: &str) -> PathBuf {
     // A full selector hash avoids the upstream sanitization alias between IDs.
     let digest =
         grapt_plugin::claude::tree_digest(std::iter::once((selector, b"".as_slice(), false)));
@@ -142,7 +140,7 @@ pub(crate) fn loaded(sources: &CatalogSources) -> Result<Vec<Loaded>, CatalogErr
     }
     Ok(result)
 }
-fn read_market(root: &Path) -> Result<(Marketplace, String), CatalogError> {
+pub(crate) fn read_market(root: &Path) -> Result<(Marketplace, String), CatalogError> {
     let relative = Path::new(".claude-plugin/marketplace.json");
     let opened =
         grapt_extensions::source_file::open_contained(root, relative).map_err(SnapshotError::Io)?;
@@ -159,7 +157,7 @@ fn read_market(root: &Path) -> Result<(Marketplace, String), CatalogError> {
         .map_err(SnapshotError::Io)?;
     parse_market(&bytes)
 }
-fn parse_market(bytes: &[u8]) -> Result<(Marketplace, String), CatalogError> {
+pub(crate) fn parse_market(bytes: &[u8]) -> Result<(Marketplace, String), CatalogError> {
     let marketplace = Marketplace::parse(bytes)?;
     let digest =
         grapt_plugin::claude::tree_digest(std::iter::once(("marketplace.json", bytes, false)));

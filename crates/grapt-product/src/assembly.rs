@@ -14,8 +14,8 @@ use grapt_store::{OsRandomIds, SystemClock};
 use grapt_types::ClockAuthority;
 
 use crate::application::{
-    carry, launch_mode, lifecycle, provider_catalog::CatalogProjection, schemas,
-    session_capabilities, MetricsBound, ServerApplication, ServerRefusal,
+    carry, launch_mode, provider_catalog::CatalogProjection, schemas, session_capabilities,
+    MetricsBound, ServerApplication, ServerRefusal,
 };
 use crate::plugin_runtime as plugins;
 use crate::providers::{endpoint::LiveEndpoint, limits::ProductionProviderLimits};
@@ -182,7 +182,7 @@ pub(crate) fn open(
         },
         wiring,
     )?;
-    let (prompt_mailbox, mut driver) = prompt_driver::PromptMailbox::new();
+    let (prompt_mailbox, mut driver) = prompt_driver::PromptDriver::new();
     let (runtime_generation, permission_view) = claim_store(&gateway, &clock)?;
     let session_ends = executor.session_ends();
     driver.attach_terminals(executor.terminals());
@@ -284,14 +284,14 @@ fn attach_live_hooks(
         Arc::downgrade(application),
         Arc::new(tool_port::LiveToolPort::new(Arc::downgrade(application))),
     );
-    lifecycle::attach_notice(driver, application);
+    driver.attach_notice(application);
     driver.attach_skills(Arc::new(skills_watch::Drive::new(
         application.skills_watch.clone(),
         application.ids.clone(),
         application.clock.clone(),
         application.hub.clone(),
     )));
-    lifecycle::attach_close_grace(driver, application);
+    driver.attach_application_close_grace(application);
     if !ephemeral {
         driver.attach_session_ends(session_ends);
         driver.attach_auto_resume_app(Arc::clone(application));
@@ -324,6 +324,6 @@ pub(crate) fn open_production_application(
         Mode::Persistent { external_host },
     )
     .map_err(crate::product_refusal::ProductRefusal::application_composition)?;
-    plugins.bind(&application)?;
+    plugins.bind(crate::plugin_host::binding(&application))?;
     Ok((application, driver, plugins))
 }

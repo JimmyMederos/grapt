@@ -79,7 +79,7 @@ impl LiveActiveExecutions {
                 let state = match (released.cancelled, released.shutdown) {
                     (true, shutdown) => {
                         let (reason, message) = match shutdown {
-                            Some(crate::application::lifecycle::StopReason::ServeWindowExpired) =>
+                            Some(crate::execution_types::StopReason::ServeWindowExpired) =>
                                 (Reason::WindowClosed, "The serving window closed; the prompt and work so far are kept."),
                             Some(_) => (Reason::Shutdown, "The service stopped this execution; the prompt and work so far are kept."),
                             None => (Reason::User, "The execution was interrupted; the prompt and work so far are kept."),

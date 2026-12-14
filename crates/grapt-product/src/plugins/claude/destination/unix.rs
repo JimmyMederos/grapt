@@ -8,7 +8,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-pub(in crate::plugins::claude) struct Parent {
+pub(crate) struct Parent {
     chain: Vec<OwnedFd>,
     names: Vec<OsString>,
     leaf: OsString,
@@ -76,7 +76,7 @@ impl Parent {
         // operation cannot follow a replacement link or traverse its target.
         unlinkat(parent, name.as_os_str(), UnlinkatFlags::RemoveDir).map_err(io::Error::from)
     }
-    pub(in crate::plugins::claude) fn open(path: &Path, create: bool) -> io::Result<Self> {
+    pub(crate) fn open(path: &Path, create: bool) -> io::Result<Self> {
         if !path.is_absolute() || path.as_os_str().len() > 4096 {
             return Err(io::Error::other("plugin path must be absolute and bounded"));
         }

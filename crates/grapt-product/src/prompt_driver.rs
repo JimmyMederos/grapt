@@ -1,37 +1,16 @@
 //! Service-owned, bounded execution custody, independent of HTTP lifetimes.
-use grapt_types::ExecutionId;
+use grapt_types::{ClockAuthority, ExecutionId, IdAuthority};
 use std::future::Future;
-use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::{mpsc, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{mpsc, Semaphore};
 use tokio::task::{Id, JoinSet};
 
 mod close_grace;
 use close_grace::{CloseGraceDrive, CloseStop};
 
-type Work = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
-type Cancel = Arc<dyn Fn() + Send + Sync>;
-type Shutdown = Arc<dyn Fn(crate::application::lifecycle::StopReason) + Send + Sync>;
-type Admission = Arc<Mutex<Option<crate::application::lifecycle::StopReason>>>;
-
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum PromptAdmissionError {
-    #[error("prompt execution capacity is unavailable")]
-    ExecutionCapacity(#[source] tokio::sync::TryAcquireError),
-    #[error("prompt execution owner is unavailable")]
-    ExecutionOwner(#[source] mpsc::error::TrySendError<()>),
-    #[error("Session stop capacity is unavailable; retry after another stop completes")]
-    StopCapacity(#[source] tokio::sync::TryAcquireError),
-    #[error("Session stop owner is unavailable; restart the service")]
-    StopOwner(#[source] mpsc::error::TrySendError<()>),
-}
-
-impl From<PromptAdmissionError> for String {
-    fn from(error: PromptAdmissionError) -> Self {
-        error.to_string()
-    }
-}
+use crate::execution_types::StopReason;
+use crate::prompt_mailbox::{Admission, Cancel, ChannelParts, Job, PromptMailbox, Shutdown};
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum PromptDriverError {
@@ -59,29 +38,6 @@ enum ScanIndexError {
     Gateway(#[source] grapt_store::gateway::GatewayError),
     #[error("{0}")]
     Build(#[source] grapt_store::WriteError),
-}
-
-struct Job {
-    execution: Option<ExecutionId>,
-    work: Work,
-    cancel: Shutdown,
-    failed: Cancel,
-    capacity: OwnedSemaphorePermit,
-}
-
-#[derive(Clone)]
-pub(crate) struct PromptMailbox {
-    sender: mpsc::Sender<Job>,
-    capacity: Arc<Semaphore>,
-    controls: Arc<Semaphore>,
-    admission: Admission,
-    pub(crate) spawn_custody: Arc<crate::subagent_lifecycle::SpawnCustody>,
-}
-
-pub(crate) struct Reservation {
-    permit: mpsc::OwnedPermit<Job>,
-    capacity: OwnedSemaphorePermit,
-    admission: Admission,
 }
 
 pub(crate) struct PromptDriver {
@@ -122,21 +78,20 @@ fn build_scan_indexes(gateway: &grapt_session::inbox::InboxGateway) {
     }
 }
 
-impl PromptMailbox {
-    pub(crate) fn new() -> (Self, PromptDriver) {
-        let (sender, receiver) = mpsc::channel(2 * crate::wake_custody::MAX_ACTIVE_EXECUTIONS);
-        let capacity = Arc::new(Semaphore::new(crate::wake_custody::MAX_ACTIVE_EXECUTIONS));
-        let admission = Arc::new(Mutex::new(None));
-        let spawn_custody = Arc::new(crate::subagent_lifecycle::SpawnCustody::new());
-        (
-            Self {
-                sender,
-                capacity: Arc::clone(&capacity),
-                controls: Arc::new(Semaphore::new(crate::wake_custody::MAX_ACTIVE_EXECUTIONS)),
-                admission: Arc::clone(&admission),
-                spawn_custody: Arc::clone(&spawn_custody),
+impl PromptDriver {
+    pub(crate) fn new() -> (PromptMailbox, Self) {
+        let (
+            mailbox,
+            ChannelParts {
+                receiver,
+                admission,
+                capacity,
+                spawn_custody,
             },
-            PromptDriver {
+        ) = PromptMailbox::channel();
+        (
+            mailbox,
+            Self {
                 shutdown_notice: None,
                 skills: None,
                 session_ends: None,
@@ -156,106 +111,41 @@ impl PromptMailbox {
         )
     }
 
-    /// Reserve before durable admission. The permit covers queued AND running
-    /// executions and remains held until the owned future has ended.
-    pub(crate) fn reserve(&self) -> Result<Reservation, PromptAdmissionError> {
-        let capacity = Arc::clone(&self.capacity)
-            .try_acquire_owned()
-            .map_err(PromptAdmissionError::ExecutionCapacity)?;
-        let permit = self
-            .sender
-            .clone()
-            .try_reserve_owned()
-            .map_err(|error| PromptAdmissionError::ExecutionOwner(reservation_error(error)))?;
-        Ok(Reservation {
-            permit,
-            capacity,
-            admission: Arc::clone(&self.admission),
-        })
+    pub(crate) fn attach_notice(&mut self, application: &crate::application::ServerApplication) {
+        let ids = application.ids.clone();
+        let clock = application.clock.clone();
+        let hub = application.hub.clone();
+        self.attach_shutdown_notice(Arc::new(move |reason| {
+            announce_shutdown(ids.as_ref(), clock.as_ref(), &hub, reason);
+        }));
     }
 
-    /// Control work remains available even when all prompt slots are occupied.
-    pub(crate) fn reserve_control(&self) -> Result<Reservation, PromptAdmissionError> {
-        let capacity = Arc::clone(&self.controls)
-            .try_acquire_owned()
-            .map_err(PromptAdmissionError::StopCapacity)?;
-        let permit = self
-            .sender
-            .clone()
-            .try_reserve_owned()
-            .map_err(|error| PromptAdmissionError::StopOwner(reservation_error(error)))?;
-        Ok(Reservation {
-            permit,
-            capacity,
-            admission: Arc::clone(&self.admission),
-        })
-    }
-}
-
-fn reservation_error<T>(error: mpsc::error::TrySendError<T>) -> mpsc::error::TrySendError<()> {
-    match error {
-        mpsc::error::TrySendError::Full(_) => mpsc::error::TrySendError::Full(()),
-        mpsc::error::TrySendError::Closed(_) => mpsc::error::TrySendError::Closed(()),
-    }
-}
-
-impl Reservation {
-    #[cfg(test)]
-    pub(crate) fn submit(self, execution: ExecutionId, work: Work, cancel: Cancel, failed: Cancel) {
-        self.submit_shutdown(execution, work, Arc::new(move |_| cancel()), failed);
-    }
-    pub(crate) fn submit_shutdown(
-        self,
-        execution: ExecutionId,
-        work: Work,
-        cancel: Shutdown,
-        failed: Cancel,
+    /// Stop a Session's turn because its last window is gone.
+    ///
+    /// A Session launched headless is exempt: its launch said it may run with
+    /// no window, so a window that attached and left must not stop it.
+    pub(crate) fn attach_application_close_grace(
+        &mut self,
+        application: &Arc<crate::application::ServerApplication>,
     ) {
-        Self::submit_job(
-            self.permit,
-            &self.admission,
-            Job {
-                execution: Some(execution),
-                work,
-                cancel,
-                failed,
-                capacity: self.capacity,
-            },
+        let weak = Arc::downgrade(application);
+        let windows = Arc::clone(application.hub.windows());
+        self.attach_close_grace(
+            windows,
+            Arc::new(move |session: grapt_types::SessionId| {
+                let weak = weak.clone();
+                Box::pin(async move {
+                    let Some(application) = weak.upgrade() else {
+                        return;
+                    };
+                    if application.launches.is_headless(&session) {
+                        return;
+                    }
+                    application.close_after_last_window(&session).await;
+                })
+            }),
         );
     }
-
-    pub(crate) fn submit_control(self, work: Work) {
-        Self::submit_job(
-            self.permit,
-            &self.admission,
-            Job {
-                execution: None,
-                work,
-                cancel: Arc::new(|_| {}),
-                failed: Arc::new(|| {}),
-                capacity: self.capacity,
-            },
-        );
-    }
-
-    fn submit_job(permit: mpsc::OwnedPermit<Job>, admission: &Admission, job: Job) {
-        let held = match admission.lock() {
-            Ok(held) => held,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        if let Some(reason) = *held {
-            drop(held);
-            (job.cancel)(reason);
-            // Dropping control work closes its reply instead of enqueuing
-            // through a permit that outlived the driver's final drain.
-            drop(job);
-        } else {
-            permit.send(job);
-        }
-    }
-}
-
-impl PromptDriver {
     pub(crate) fn attach_terminals(&mut self, terminals: Arc<crate::tools::TerminalRegistry>) {
         self.terminals = Some(terminals);
     }
@@ -314,18 +204,18 @@ impl PromptDriver {
     pub(crate) async fn run_until(&mut self, stop: impl Future<Output = ()>) -> Result<(), String> {
         self.run_until_shutdown(async {
             stop.await;
-            crate::application::lifecycle::StopReason::ServiceStopped
+            StopReason::ServiceStopped
         })
         .await
         .map_err(|error| error.to_string())
     }
     pub(crate) async fn run_until_shutdown(
         &mut self,
-        stop: impl Future<Output = crate::application::lifecycle::StopReason>,
+        stop: impl Future<Output = StopReason>,
     ) -> Result<(), PromptDriverError> {
         tokio::pin!(stop);
         let auto_resume_task = self.start_after_readiness();
-        let mut stopping = crate::application::lifecycle::StopReason::ServiceStopped;
+        let mut stopping = StopReason::ServiceStopped;
         let skills = self.skills.clone();
         let skills_work = async {
             if let Some(skills) = skills {
@@ -449,7 +339,7 @@ impl PromptDriver {
     }
 
     /// Refuse new work, then cancel queued and running work with the reason.
-    fn close_admission(&mut self, stopping: crate::application::lifecycle::StopReason) {
+    fn close_admission(&mut self, stopping: StopReason) {
         self.capacity.close();
         {
             let mut admission = match self.admission.lock() {
@@ -514,10 +404,46 @@ impl PromptDriver {
     }
 }
 
+fn announce_shutdown(
+    ids: &dyn IdAuthority,
+    clock: &dyn ClockAuthority,
+    hub: &grapt_api::DogfoodEventHub,
+    reason: StopReason,
+) {
+    let event = (|| -> Result<_, String> {
+        let event: grapt_types::EventId = format!("evt_{}", ids.mint().as_str())
+            .parse()
+            .map_err(|_| "shutdown notice identity was refused")?;
+        let id = grapt_api::wire::WireId::parse(event.as_str().to_owned())
+            .ok_or("shutdown notice identity was refused")?;
+        let created = grapt_api::wire::FiniteF64::try_new(clock.now().as_millis() as f64)
+            .map_err(|error| error.to_string())?;
+        let reason = grapt_api::wire::BoundedString::try_new(reason.as_str().to_owned())
+            .map_err(|error| error.to_string())?;
+        Ok(grapt_api::wire::DogfoodEvent::ServerStopping(
+            grapt_api::wire::LiveEvent::new(
+                id,
+                created,
+                grapt_api::wire::ServerStoppingData { reason },
+            ),
+        ))
+    })();
+    if let Err(error) = event.and_then(|event| {
+        hub.publish(&event)
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }) {
+        crate::diagnostics::report(format!(
+            "service shutdown notice could not be published: {error}"
+        ));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::execution_started::Started;
+    use crate::prompt_mailbox::PromptAdmissionError;
     use tokio::sync::oneshot;
 
     fn execution() -> Result<ExecutionId, String> {
@@ -528,7 +454,7 @@ mod tests {
     fn closed_mailbox_keeps_the_channel_refusal_and_diagnostic() -> Result<(), String> {
         use std::error::Error;
 
-        let (mailbox, driver) = PromptMailbox::new();
+        let (mailbox, driver) = PromptDriver::new();
         drop(driver);
         let error = mailbox
             .reserve()
@@ -548,7 +474,7 @@ mod tests {
 
     #[test]
     fn reserved_capacity_covers_unstarted_jobs_and_recovers_after_release() -> Result<(), String> {
-        let (mailbox, _driver) = PromptMailbox::new();
+        let (mailbox, _driver) = PromptDriver::new();
         let mut held = Vec::new();
         for _ in 0..64 {
             held.push(mailbox.reserve()?);
@@ -568,7 +494,7 @@ mod tests {
 
     #[tokio::test]
     async fn dropped_http_receiver_does_not_cancel_owned_execution() -> Result<(), String> {
-        let (mailbox, mut driver) = PromptMailbox::new();
+        let (mailbox, mut driver) = PromptDriver::new();
         let (started, http) = Started::channel();
         let (entered_tx, entered) = oneshot::channel();
         let (continue_tx, proceed) = oneshot::channel();
@@ -617,7 +543,7 @@ mod tests {
     #[tokio::test]
     async fn failed_jobs_release_custody_without_cancelling_a_healthy_neighbor(
     ) -> Result<(), String> {
-        let (mailbox, mut driver) = PromptMailbox::new();
+        let (mailbox, mut driver) = PromptDriver::new();
         let (entered_tx, entered) = oneshot::channel();
         let (release_tx, release) = oneshot::channel();
         let (finished_tx, finished) = oneshot::channel();
@@ -702,7 +628,7 @@ mod tests {
 
     #[tokio::test]
     async fn shutdown_interrupts_and_joins_started_work() -> Result<(), String> {
-        let (mailbox, mut driver) = PromptMailbox::new();
+        let (mailbox, mut driver) = PromptDriver::new();
         let (cancel, mut cancelled) = tokio::sync::watch::channel(false);
         let (entered_tx, entered) = oneshot::channel();
         let (ended_tx, ended) = oneshot::channel();

@@ -61,7 +61,7 @@
       "inline fn double_quoted": 1
     },
     "crates/grapt-product/src/application/selection.rs": {
-      "inline const FIXTURE_AGENT_IDS": 2,
+      "inline const FIXTURE_AGENT_IDS": 1,
       "inline fn fixture_agents": 2
     },
     "crates/grapt-product/src/checkpoint_fixture.rs": {

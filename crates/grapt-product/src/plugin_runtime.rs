@@ -1,41 +1,27 @@
 //! Composition boundary for authority-bound external plugin generations.
 
 mod catalog_host;
-mod command;
-mod generate;
-mod host;
-mod integration;
 mod materialize;
 #[cfg(test)]
 mod sources_tests;
-mod websearch;
 pub(crate) use crate::plugins::callback_chain::{CallbackCheckError, OnCallbackFailure};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, RwLock, Weak};
+use std::sync::{Arc, Mutex, RwLock};
 
-use grapt_plugin::{
-    resolve_declarations, ActivePlugin, BridgeRuntime, CallAuthority, CandidateGeneration,
-    ConfigDocument, HostOperation, PluginGeneration, PluginGenerationId, PluginHost,
-    PluginHostContext, PluginSupervisor, PluginToolRoute, RuntimeIdentity, RuntimePin,
-    DEFAULT_BRIDGE_LIMITS,
-};
-use grapt_provider::ToolDefinition;
-use serde::Deserialize;
-use serde_json::{json, Value};
-
-use grapt_api::wire::ApplicationPort as _;
-
-use grapt_runtime::SessionPorts;
-use grapt_session::SessionSeed;
-use grapt_types::DeterministicAuthorities;
-
-use crate::application::{model_inventory, selection, ServerApplication};
 use crate::mcp::{PublishedTools, WithheldTool};
 pub(crate) use crate::plugins::authority::{PluginCallScope, SESSION_CALL_OPERATIONS};
 use grapt_extensions::{CatalogEnvironment, CatalogSources};
+use grapt_plugin::{
+    resolve_declarations, ActivePlugin, BridgeRuntime, CallAuthority, CandidateGeneration,
+    ConfigDocument, PluginGeneration, PluginGenerationId, PluginHost, PluginSupervisor,
+    PluginToolRoute, RuntimeIdentity, RuntimePin, DEFAULT_BRIDGE_LIMITS,
+};
+use grapt_provider::ToolDefinition;
 use materialize::{materialize_commands, materialize_integrations, materialize_websearch, runtime};
+use serde::Deserialize;
+use serde_json::{json, Value};
 
 /// The plugin declarations one source set resolves to, each under its
 /// document's origin.
@@ -75,13 +61,20 @@ pub(crate) fn project_blocked(
 
 use grapt_extensions::tool_names::RESERVED_TOOL_NAMES;
 
+/// Narrow bridge from [`PluginRuntime`] to the application-backed plugin host
+/// without pulling `application` beneath `plugin_runtime`.
+pub(crate) trait PluginHostBinding: Send + Sync + std::fmt::Debug {
+    fn host(&self, handle: tokio::runtime::Handle) -> Arc<dyn PluginHost>;
+    fn command_draft(&self) -> Result<Value, PluginRuntimeError>;
+}
+
 #[derive(Debug)]
 pub(crate) struct PluginRuntime {
     service_root: PathBuf,
     ephemeral: bool,
     state: RwLock<PluginState>,
     refresh: Mutex<()>,
-    application: RwLock<Weak<crate::application::ServerApplication>>,
+    binding: RwLock<Option<Arc<dyn PluginHostBinding>>>,
 }
 
 #[derive(Debug, Default)]
@@ -98,26 +91,26 @@ struct PluginState {
 }
 
 #[derive(Debug, Clone, Default)]
-struct WebSearchRegistry {
-    providers: Vec<WebSearchProvider>,
-    default: Option<String>,
+pub(crate) struct WebSearchRegistry {
+    pub(crate) providers: Vec<WebSearchProvider>,
+    pub(crate) default: Option<String>,
 }
 
 #[derive(Debug, Clone)]
-struct WebSearchProvider {
-    id: String,
-    name: String,
-    plugin_id: String,
-    callback: u64,
+pub(crate) struct WebSearchProvider {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) plugin_id: String,
+    pub(crate) callback: u64,
 }
 
 #[derive(Debug, Clone, Default)]
-struct IntegrationRegistry {
-    methods: Vec<IntegrationMethod>,
+pub(crate) struct IntegrationRegistry {
+    pub(crate) methods: Vec<IntegrationMethod>,
 }
 
 #[derive(Debug, Clone)]
-enum IntegrationMethod {
+pub(crate) enum IntegrationMethod {
     Key {
         integration_id: String,
     },
@@ -135,15 +128,15 @@ enum IntegrationMethod {
 }
 
 #[derive(Debug, Clone, Default)]
-struct CommandRegistry {
-    commands: BTreeMap<String, CommandDefinition>,
+pub(crate) struct CommandRegistry {
+    pub(crate) commands: BTreeMap<String, CommandDefinition>,
 }
 
 #[derive(Debug, Clone)]
-struct CommandDefinition {
-    template: String,
-    agent: Option<String>,
-    model: Option<Value>,
+pub(crate) struct CommandDefinition {
+    pub(crate) template: String,
+    pub(crate) agent: Option<String>,
+    pub(crate) model: Option<Value>,
 }
 
 struct Materialized {
@@ -161,7 +154,7 @@ impl PluginRuntime {
             ephemeral: false,
             state: RwLock::new(PluginState::default()),
             refresh: Mutex::new(()),
-            application: RwLock::new(Weak::new()),
+            binding: RwLock::new(None),
         })
     }
 
@@ -171,7 +164,7 @@ impl PluginRuntime {
             ephemeral: false,
             state: RwLock::new(PluginState::default()),
             refresh: Mutex::new(()),
-            application: RwLock::new(Weak::new()),
+            binding: RwLock::new(None),
         })
     }
 
@@ -185,19 +178,19 @@ impl PluginRuntime {
             ephemeral: true,
             state: RwLock::new(PluginState::default()),
             refresh: Mutex::new(()),
-            application: RwLock::new(Weak::new()),
+            binding: RwLock::new(None),
         })
     }
 
     pub(crate) fn bind(
         &self,
-        application: &Arc<crate::application::ServerApplication>,
+        binding: Arc<dyn PluginHostBinding>,
     ) -> Result<(), crate::product_refusal::PluginBindingError> {
         let mut bound = self
-            .application
+            .binding
             .write()
             .map_err(|_| crate::product_refusal::PluginBindingError)?;
-        *bound = Arc::downgrade(application);
+        *bound = Some(binding);
         Ok(())
     }
 
@@ -230,7 +223,7 @@ impl PluginRuntime {
             .map_err(|_| PluginRuntimeError::StatePoisoned)
     }
 
-    fn supervisor(&self) -> Result<Arc<PluginSupervisor>, PluginRuntimeError> {
+    pub(crate) fn supervisor(&self) -> Result<Arc<PluginSupervisor>, PluginRuntimeError> {
         self.state()?
             .supervisor
             .as_ref()
@@ -278,14 +271,15 @@ impl PluginRuntime {
             self.retire_generation(existing.as_ref(), blocked)?;
             return Ok(true);
         }
-        let application = self
-            .application
+        let binding = self
+            .binding
             .read()
             .map_err(|_| PluginRuntimeError::BindingPoisoned)?
-            .clone();
+            .clone()
+            .ok_or(PluginRuntimeError::ApplicationUnavailable)?;
         let supervisor = match existing {
             Some(supervisor) => supervisor,
-            None => self.start_supervisor(&application, handle)?,
+            None => self.start_supervisor(binding.as_ref(), handle)?,
         };
         let candidate = supervisor
             .prepare(
@@ -293,10 +287,7 @@ impl PluginRuntime {
                 json!({"name":"Grapt", "version":env!("CARGO_PKG_VERSION")}),
             )
             .map_err(PluginRuntimeError::Supervisor)?;
-        let materialized = application
-            .upgrade()
-            .ok_or(PluginRuntimeError::ApplicationUnavailable)
-            .and_then(|application| Self::materialize(&candidate, &application));
+        let materialized = Self::materialize(&candidate, binding.as_ref());
         let materialized = match materialized {
             Ok(materialized) => materialized,
             Err(error) => {
@@ -350,14 +341,14 @@ impl PluginRuntime {
     /// reuses.
     fn start_supervisor(
         &self,
-        application: &Weak<crate::application::ServerApplication>,
+        binding: &dyn PluginHostBinding,
         handle: tokio::runtime::Handle,
     ) -> Result<Arc<PluginSupervisor>, PluginRuntimeError> {
         let supervisor = Arc::new(
             PluginSupervisor::with_host(
                 runtime(&self.service_root)?,
                 DEFAULT_BRIDGE_LIMITS,
-                Arc::new(ProductPluginHost::new(application.clone(), handle)),
+                binding.host(handle),
             )
             .map_err(PluginRuntimeError::Supervisor)?,
         );
@@ -370,17 +361,13 @@ impl PluginRuntime {
 
     fn materialize(
         candidate: &CandidateGeneration,
-        application: &crate::application::ServerApplication,
+        binding: &dyn PluginHostBinding,
     ) -> Result<Materialized, PluginRuntimeError> {
         Ok(Materialized {
             skipped: candidate.skipped().to_vec(),
             websearch: materialize_websearch(candidate)?,
             integrations: materialize_integrations(candidate)?,
-            commands: materialize_commands(
-                candidate,
-                crate::catalogs::command_draft(&application.catalog_snapshot())
-                    .map_err(PluginRuntimeError::CommandCatalog)?,
-            )?,
+            commands: materialize_commands(candidate, binding.command_draft()?)?,
         })
     }
 
@@ -422,15 +409,15 @@ impl PluginRuntime {
             .and_then(|state| state.generation.as_ref().map(Arc::clone))
     }
 
-    fn websearch_registry(&self) -> Result<WebSearchRegistry, PluginRuntimeError> {
+    pub(crate) fn websearch_registry(&self) -> Result<WebSearchRegistry, PluginRuntimeError> {
         self.state().map(|state| state.websearch.clone())
     }
 
-    fn integration_registry(&self) -> Result<IntegrationRegistry, PluginRuntimeError> {
+    pub(crate) fn integration_registry(&self) -> Result<IntegrationRegistry, PluginRuntimeError> {
         self.state().map(|state| state.integrations.clone())
     }
 
-    fn command_registry(&self) -> Result<CommandRegistry, PluginRuntimeError> {
+    pub(crate) fn command_registry(&self) -> Result<CommandRegistry, PluginRuntimeError> {
         self.state().map(|state| state.commands.clone())
     }
 
@@ -650,50 +637,6 @@ impl PluginRuntime {
             .map_err(PluginRuntimeError::Supervisor)
     }
 }
-
-/// The product's plugin host: the application it serves, the runtime its
-/// callbacks run on, the events plugins subscribe to and integration state.
-/// Each domain it serves (`host`, `command`, `generate`, `integration`) adds
-/// its own behaviour.
-#[derive(Debug)]
-pub(crate) struct ProductPluginHost {
-    pub(crate) application: Weak<ServerApplication>,
-    pub(crate) handle: tokio::runtime::Handle,
-    subscriptions: Mutex<BTreeMap<u64, PluginEventSubscription>>,
-    next_subscription: Mutex<u64>,
-    pub(crate) integration: integration::IntegrationRuntime,
-}
-
-#[derive(Debug)]
-struct PluginEventSubscription {
-    generation: PluginGenerationId,
-    process: u64,
-    session: grapt_types::SessionId,
-    stream: Arc<grapt_api::DogfoodEventSubscription>,
-}
-
-impl ProductPluginHost {
-    pub(crate) fn new(
-        application: Weak<ServerApplication>,
-        handle: tokio::runtime::Handle,
-    ) -> Self {
-        Self {
-            application,
-            handle,
-            subscriptions: Mutex::new(BTreeMap::new()),
-            next_subscription: Mutex::new(1),
-            integration: integration::IntegrationRuntime::default(),
-        }
-    }
-
-    pub(crate) fn application(&self) -> Result<Arc<ServerApplication>, ApplicationUnavailable> {
-        self.application.upgrade().ok_or(ApplicationUnavailable)
-    }
-}
-
-#[derive(Debug, thiserror::Error)]
-#[error("plugin host application is no longer active")]
-pub(crate) struct ApplicationUnavailable;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum PluginRuntimeError {

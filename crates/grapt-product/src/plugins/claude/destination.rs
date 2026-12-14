@@ -4,8 +4,8 @@
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]
-pub(super) use unix::Parent;
+pub(crate) use unix::Parent;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub(super) use windows::Parent;
+pub(crate) use windows::Parent;

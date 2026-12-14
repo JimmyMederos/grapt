@@ -613,9 +613,6 @@ pub(crate) fn permission_json(row: &PermissionHttpRequest) -> Value {
     value
 }
 
-/// HTTP, live SSE and capture replay expose the same stored display context.
-/// Legacy metadata was arbitrary: a malformed display value must not make an
-/// otherwise valid stored permission impossible to answer.
 fn map_permission_error(
     error: PermissionHttpError,
     request: Option<&PermissionId>,

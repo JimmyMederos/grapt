@@ -36,7 +36,7 @@ pub(crate) fn production_composition(
     let capture = Arc::clone(&application);
     let mut composition =
         ServerComposition::ready(application.clone(), capture, Arc::clone(&hub), Some(driver));
-    composition.installer = Some(Arc::new(crate::plugins::claude::Installer::new(
+    composition.installer = Some(Arc::new(crate::plugin_install::Installer::new(
         service_root,
     )));
     let integrations = crate::connection_setup::ConnectionSetup::configured(
