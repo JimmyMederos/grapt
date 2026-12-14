@@ -117,94 +117,46 @@ async fn run_planned(
     .await
 }
 
-pub(in crate::tools) async fn run_formatted(
-    context: Option<FileContext<'_>>,
-    root: &Path,
-    plan: &patch::PatchPlan,
-    input: &grapt_runtime::BoundedToolInput,
-    formatter: crate::tools::formatting::Context<'_>,
-    diagnostics: crate::tools::diagnostics::Context<'_>,
-) -> Result<Vec<u8>, EffectFailure> {
-    let planned = patch::planned_files(root, plan, input)?;
-    run_planned_formatted(
-        context,
-        root,
-        &planned,
-        |modes| patch::run_observed(root, plan, input, modes),
-        formatter,
-        diagnostics,
-    )
-    .await
-}
-
-pub(in crate::tools) async fn run_file_formatted(
-    context: Option<FileContext<'_>>,
-    root: &Path,
-    file: super::file_effects::PreparedFile,
-    formatter: crate::tools::formatting::Context<'_>,
-    diagnostics: crate::tools::diagnostics::Context<'_>,
-) -> Result<Vec<u8>, EffectFailure> {
-    let planned = file.planned(root)?;
-    run_planned_formatted(
-        context,
-        root,
-        &planned,
-        |modes| file.run(root, modes),
-        formatter,
-        diagnostics,
-    )
-    .await
-}
-
-async fn run_planned_formatted(
+/// Run `effect` under the publication owner, let `settle` rewrite what it
+/// wrote before the receipt commits, and hand back the receipt beside
+/// whatever `settle` observed. A failure before the effect ran is the outer error.
+pub(in crate::tools) async fn publish<T>(
     context: Option<FileContext<'_>>,
     root: &Path,
     planned: &patch::PlannedSteps,
     effect: impl FnOnce(
         Option<&std::collections::BTreeMap<std::path::PathBuf, u32>>,
     ) -> Result<patch::FileExecution, patch::PatchError>,
-    formatter: crate::tools::formatting::Context<'_>,
-    diagnostics: crate::tools::diagnostics::Context<'_>,
-) -> Result<Vec<u8>, EffectFailure> {
-    // Prepare formatting before mutation. Diagnostics run after the receipt settles.
-    let formatter = formatter.prepare(planned).await;
-    let (result, images) = {
-        let publication = reserve_publication().await?;
-        let captured = context
-            .as_ref()
-            .map(|context| capture(context, root, planned))
-            .transpose()?;
-        let modes = captured
-            .as_ref()
-            .and_then(|result| result.as_ref().ok())
-            .map(|(_, _, _, _, modes)| modes);
-        let mut execution = effect(modes)?;
-        let formatted = formatter.apply(root, planned, &mut execution);
-        let images = crate::tools::diagnostics::Images::published(
-            planned,
-            &formatted,
-            &diagnostics.settings,
-        );
-        let result = match (context, captured) {
-            (Some(context), Some(captured)) => {
-                finish(
-                    context,
-                    planned,
-                    execution,
-                    captured,
-                    &formatted,
-                    publication,
-                )
-                .await
-            }
-            _ => execution.output.map_err(EffectFailure::from),
-        };
-        (result, images)
+    settle: impl FnOnce(
+        &mut patch::FileExecution,
+    ) -> (std::collections::BTreeMap<std::path::PathBuf, Vec<u8>>, T),
+) -> Result<(Result<Vec<u8>, EffectFailure>, T), EffectFailure> {
+    let publication = reserve_publication().await?;
+    let captured = context
+        .as_ref()
+        .map(|context| capture(context, root, planned))
+        .transpose()?;
+    let modes = captured
+        .as_ref()
+        .and_then(|result| result.as_ref().ok())
+        .map(|(_, _, _, _, modes)| modes);
+    let mut execution = effect(modes)?;
+    let (formatted, observed) = settle(&mut execution);
+    let result = match (context, captured) {
+        (Some(context), Some(captured)) => {
+            finish(
+                context,
+                planned,
+                execution,
+                captured,
+                &formatted,
+                publication,
+            )
+            .await
+        }
+        _ => execution.output.map_err(EffectFailure::from),
     };
-    match result {
-        Ok(output) => Ok(diagnostics.annotate(output, images).await),
-        Err(failure) => Err(failure),
-    }
+    Ok((result, observed))
 }
 
 async fn reserve_publication() -> Result<SemaphorePermit<'static>, EffectFailure> {

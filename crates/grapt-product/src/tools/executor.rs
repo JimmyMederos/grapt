@@ -1,6 +1,7 @@
 use super::*;
 use crate::hooks::Event;
 
+mod formatted;
 mod targets;
 
 impl GovernedToolExecutor<FilesystemArtifactStore> for ProjectToolExecutor {

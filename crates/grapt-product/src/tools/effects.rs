@@ -116,7 +116,7 @@ pub(super) fn prepare_edit(
         ));
     }
     let after = before.replace(&old, &new_text);
-    let file = edit_file_metadata(&args.path, &before, &old, &new_text)?;
+    let file = coding::file_effects::edit_file_metadata(&args.path, &before, &old, &new_text)?;
     let output = serde_json::json!({
         "path": path_text(&target),
         "beforeBytes": before.len(),
@@ -133,63 +133,6 @@ pub(super) fn prepare_edit(
         after.into_bytes(),
         output,
     ))
-}
-
-pub(super) fn edit_file_metadata(
-    path: &str,
-    before: &str,
-    old: &str,
-    new: &str,
-) -> Result<serde_json::Value, String> {
-    // run_edit proves at least one old-text match and replaces every one it
-    // writes; a single hunk from the first to the last occurrence describes it.
-    let start = before
-        .find(old)
-        .ok_or("edit receipt lost its exact match")?;
-    let end = before
-        .rfind(old)
-        .ok_or("edit receipt lost its exact match")?
-        + old.len();
-    let line_start = before[..start].rfind('\n').map_or(0, |index| index + 1);
-    let line_end = before[end..]
-        .find('\n')
-        .map_or(before.len(), |index| end + index + 1);
-    let removed = &before[line_start..line_end];
-    let added = format!(
-        "{}{}{}",
-        &before[line_start..start],
-        before[start..end].replace(old, new),
-        &before[end..line_end]
-    );
-    let first_line = before[..line_start]
-        .bytes()
-        .filter(|byte| *byte == b'\n')
-        .count()
-        + 1;
-    let deletions = removed.lines().count();
-    let additions = added.lines().count();
-    // A display diff is bounded independently of the governed file effect.
-    // Its absence is explicit; the durable edit result still names the file.
-    let omitted = removed.len().saturating_add(added.len()) > 16 * 1024;
-    let mut patch = String::new();
-    if !omitted {
-        patch = format!(
-            "--- {path}\n+++ {path}\n@@ -{first_line},{deletions} +{first_line},{additions} @@\n"
-        );
-        for (sign, value) in [('-', removed), ('+', added.as_str())] {
-            for line in value.split_inclusive('\n') {
-                patch.push(sign);
-                patch.push_str(line);
-                if !line.ends_with('\n') {
-                    patch.push_str("\n\\ No newline at end of file\n");
-                }
-            }
-        }
-    }
-    Ok(
-        serde_json::json!({"type":"update","relativePath":path,"filePath":path,
-        "patch":patch,"additions":additions,"deletions":deletions,"patchOmitted":omitted}),
-    )
 }
 
 #[cfg(test)]
