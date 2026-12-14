@@ -4,12 +4,12 @@
 //! still change it. A multi-link file is accepted only when every one of its
 //! links lies inside the protected trees, as with a build tool's uplifted
 //! binary and its hashed twin in one protected directory.
-use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
+use crate::links::{Census, Relinked};
 use crate::SandboxError;
 
 #[cfg(target_os = "linux")]
@@ -46,14 +46,7 @@ pub(super) struct Install<'a> {
 /// repeated roots all reach the same key.
 type Entry = (u64, u64, OsString);
 
-/// The links seen inside the protected trees for one multi-link inode.
-struct Links {
-    count: u64,
-    seen: BTreeSet<Entry>,
-    first: PathBuf,
-}
-
-type Linked = BTreeMap<(u64, u64), Links>;
+type Linked = Census<(u64, u64), Entry>;
 
 pub(super) fn check(
     paths: &[PathBuf],
@@ -131,7 +124,13 @@ fn check_links(
             }
             // A target link only counts once the walk reaches it under its own name.
             if target_metadata.is_file() && target_metadata.nlink() != 1 {
-                links(&mut linked, &target_metadata, &path)?;
+                linked
+                    .expect(
+                        (target_metadata.dev(), target_metadata.ino()),
+                        target_metadata.nlink(),
+                        &path,
+                    )
+                    .map_err(|Relinked| relinked(&path))?;
             }
         }
         if !metadata.is_dir() {
@@ -156,14 +155,11 @@ fn check_links(
             pending.push((entry.path(), depth + 1));
         }
     }
-    match linked
-        .into_values()
-        .find(|links| u64::try_from(links.seen.len()).map_or(true, |seen| seen < links.count))
-    {
-        Some(links) => Err(SandboxError::Invalid(format!(
+    match linked.escaped() {
+        Some(first) => Err(SandboxError::Invalid(format!(
             "sandbox protected file has hard-link aliases outside protected paths: {}. \
              Remove the other hard links, or install a copy instead of a link.",
-            links.first.display()
+            first.display()
         ))),
         None => Ok(()),
     }
@@ -277,27 +273,13 @@ fn no_root_above(existing: &Path, roots: &[&Path]) -> bool {
     })
 }
 
-/// The record for one multi-link inode. A link count that changes during
-/// the walk means the tree is being relinked, so the check refuses.
-fn links<'a>(
-    linked: &'a mut Linked,
-    metadata: &fs::Metadata,
-    path: &Path,
-) -> Result<&'a mut Links, SandboxError> {
-    let links = linked
-        .entry((metadata.dev(), metadata.ino()))
-        .or_insert_with(|| Links {
-            count: metadata.nlink(),
-            seen: BTreeSet::new(),
-            first: path.to_path_buf(),
-        });
-    if links.count != metadata.nlink() {
-        return Err(SandboxError::Invalid(format!(
-            "sandbox protected file changed its hard links during the check: {}",
-            path.display()
-        )));
-    }
-    Ok(links)
+/// A link count that changes during the walk means the tree is being
+/// relinked, so the check refuses.
+fn relinked(path: &Path) -> SandboxError {
+    SandboxError::Invalid(format!(
+        "sandbox protected file changed its hard links during the check: {}",
+        path.display()
+    ))
 }
 
 /// Count one directory entry once, however many protected roots reach it.
@@ -317,10 +299,14 @@ fn record(linked: &mut Linked, metadata: &fs::Metadata, path: &Path) -> Result<(
         .file_name()
         .ok_or_else(|| SandboxError::Invalid("sandbox protected file has no name".into()))?
         .to_owned();
-    links(linked, metadata, path)?
-        .seen
-        .insert((parent.dev(), parent.ino(), name));
-    Ok(())
+    linked
+        .record(
+            (metadata.dev(), metadata.ino()),
+            metadata.nlink(),
+            (parent.dev(), parent.ino(), name),
+            path,
+        )
+        .map_err(|Relinked| relinked(path))
 }
 
 #[cfg(test)]

@@ -28,6 +28,7 @@ pub use write_target::WriteTarget;
 
 #[cfg(unix)]
 mod aliases;
+mod links;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(windows)]

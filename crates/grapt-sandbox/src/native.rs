@@ -3,6 +3,7 @@
 //! Apache-2.0. Modified: safe exact-pinned SDK, native-only refusal and bounded
 //! inputs; terminal/process-tree lifetime remains owned by the caller.
 use super::{NetworkAccess, ShellRequest, SpawnFailure};
+use crate::links::{Census, Relinked};
 use crate::SandboxError;
 use mxc_sdk::mxc_common::{
     filesystem_object::normalize_object_conflicts,
@@ -11,6 +12,7 @@ use mxc_sdk::mxc_common::{
     sandbox_process::{SandboxBackend, SandboxProcess, StdioMode},
 };
 use mxc_sdk::process_container_common::base_container_runner::BaseContainerRunner;
+use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
@@ -142,12 +144,115 @@ fn denied_path(path: &std::path::Path) -> Result<String, SpawnFailure> {
 
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 
+/// A volume serial number and the file index within that volume.
+type Identity = (u64, u64);
+/// One directory entry: its parent directory's identity and stored name.
+type Entry = (Identity, OsString);
+
+/// Native carve-outs cover names. Every link of a multi-link file under a
+/// denied tree must lie in the denied trees, or another name could read it;
+/// every link of one under a protected tree must lie in the protected or
+/// denied trees, or a writable name could change it.
+struct Carveouts {
+    denied: Census<Identity, Entry>,
+    covered: Census<Identity, Entry>,
+}
+
+impl Carveouts {
+    fn record(&mut self, path: &Path, denied: bool) -> Result<(), SandboxError> {
+        let Some(info) = attributes(path)? else {
+            return Ok(());
+        };
+        if info.file_attributes() & u64::from(FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return Err(alias(path));
+        }
+        let count = info.number_of_links();
+        if count == 1 {
+            return Ok(());
+        }
+        let parent = path
+            .parent()
+            .ok_or_else(|| SandboxError::Invalid("MXC protected file has no directory".into()))?;
+        let parent = attributes(parent)?.ok_or_else(|| {
+            SandboxError::Invalid("MXC protected directory is unavailable".into())
+        })?;
+        // The resolved path carries the stored spelling and long name.
+        let name = fs::canonicalize(path)
+            .map_err(|e| SandboxError::Invalid(format!("MXC protected file is unavailable: {e}")))?
+            .file_name()
+            .ok_or_else(|| SandboxError::Invalid("MXC protected file has no name".into()))?
+            .to_owned();
+        let identity = (info.volume_serial_number(), info.file_index());
+        let entry = ((parent.volume_serial_number(), parent.file_index()), name);
+        let relinked = |Relinked| {
+            SandboxError::Invalid(format!(
+                "MXC protected file changed its hard links during the check: {}",
+                path.display()
+            ))
+        };
+        if denied {
+            self.denied
+                .record(identity, count, entry.clone(), path)
+                .map_err(relinked)?;
+        }
+        self.covered
+            .record(identity, count, entry, path)
+            .map_err(relinked)
+    }
+
+    fn finish(&self) -> Result<(), SandboxError> {
+        match self.denied.escaped().or_else(|| self.covered.escaped()) {
+            Some(path) => Err(alias(path)),
+            None => Ok(()),
+        }
+    }
+}
+
+fn alias(path: &Path) -> SandboxError {
+    SandboxError::Invalid(format!(
+        "MXC protected file has an alias: {}. Remove the other hard links, or move \
+         the file out of the protected path.",
+        path.display()
+    ))
+}
+
+/// The handle information of an existing object, without following a final
+/// reparse point. Attribute-only access is not subject to sharing checks, so
+/// a file another process holds exclusively still answers.
+fn attributes(path: &Path) -> Result<Option<winapi_util::file::Information>, SandboxError> {
+    const FILE_READ_ATTRIBUTES: u32 = 0x80;
+    const FILE_SHARE_ALL: u32 = 0x7;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    let file = match OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_ALL)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+    {
+        Ok(file) => file,
+        // A lockfile released during the walk is absent, not an alias.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(SandboxError::Invalid(format!(
+                "MXC protected file is unavailable: {e}"
+            )))
+        }
+    };
+    winapi_util::file::information(&file)
+        .map(Some)
+        .map_err(|e| {
+            SandboxError::Invalid(format!("MXC protected file identity is unavailable: {e}"))
+        })
+}
+
 fn check_carveouts(policy: &crate::Policy) -> Result<(), SpawnFailure> {
-    let paths = policy.protected_paths.iter().chain(&policy.denied_paths);
+    let roots = (policy.protected_paths.iter().map(|path| (path, false)))
+        .chain(policy.denied_paths.iter().map(|path| (path, true)));
     let result = (|| -> Result<(), SandboxError> {
         let mut pending = Vec::new();
         let mut remaining = 65_536_usize;
-        for path in paths {
+        for (path, denied) in roots {
             for ancestor in path.ancestors().take(65) {
                 remaining = remaining.checked_sub(1).ok_or_else(|| {
                     SandboxError::Invalid("MXC path check exceeds its entry budget".into())
@@ -159,9 +264,13 @@ fn check_carveouts(policy: &crate::Policy) -> Result<(), SpawnFailure> {
                     "MXC protected path exceeds 64 ancestors".into(),
                 ));
             }
-            pending.push(path.clone());
+            pending.push((path.clone(), denied));
         }
-        while let Some(path) = pending.pop() {
+        let mut carveouts = Carveouts {
+            denied: Census::new(),
+            covered: Census::new(),
+        };
+        while let Some((path, denied)) = pending.pop() {
             remaining = remaining.checked_sub(1).ok_or_else(|| {
                 SandboxError::Invalid("MXC path check exceeds its entry budget".into())
             })?;
@@ -169,28 +278,7 @@ fn check_carveouts(policy: &crate::Policy) -> Result<(), SpawnFailure> {
                 continue;
             };
             if metadata.is_file() {
-                const FILE_READ_ATTRIBUTES: u32 = 0x80;
-                const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-                let file = OpenOptions::new()
-                    .access_mode(FILE_READ_ATTRIBUTES)
-                    .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-                    .open(&path)
-                    .map_err(|e| {
-                        SandboxError::Invalid(format!("MXC protected file is unavailable: {e}"))
-                    })?;
-                let info = winapi_util::file::information(&file).map_err(|e| {
-                    SandboxError::Invalid(format!(
-                        "MXC protected file identity is unavailable: {e}"
-                    ))
-                })?;
-                if info.file_attributes() & u64::from(FILE_ATTRIBUTE_REPARSE_POINT) != 0
-                    || info.number_of_links() != 1
-                {
-                    return Err(SandboxError::Invalid(format!(
-                        "MXC protected file has an alias: {}",
-                        path.display()
-                    )));
-                }
+                carveouts.record(&path, denied)?;
             } else if metadata.is_dir() {
                 let entries = fs::read_dir(&path).map_err(|e| {
                     SandboxError::Invalid(format!("MXC protected directory is unavailable: {e}"))
@@ -204,11 +292,11 @@ fn check_carveouts(policy: &crate::Policy) -> Result<(), SpawnFailure> {
                     let entry = entry.map_err(|e| {
                         SandboxError::Invalid(format!("MXC protected entry is unavailable: {e}"))
                     })?;
-                    pending.push(entry.path());
+                    pending.push((entry.path(), denied));
                 }
             }
         }
-        Ok(())
+        carveouts.finish()
     })();
     result.map_err(|error| SpawnFailure::refused(error.to_string(), false))
 }
@@ -339,5 +427,48 @@ mod tests {
         needs_backend::<BaseContainerRunner>();
         let _: StdioMode = StdioMode::Inherit;
         let _: BaseContainerRunner = BaseContainerRunner::new();
+    }
+
+    #[test]
+    fn real_ntfs_links_must_stay_inside_their_carveouts() -> std::io::Result<()> {
+        let root = std::env::temp_dir().join(format!("grapt-mxc-links-{}", std::process::id()));
+        let keys = root.join("gnupg").join("public-keys.d");
+        let protected = root.join("hooks");
+        let outside = root.join("outside");
+        for directory in [&keys, &protected, &outside] {
+            fs::create_dir_all(directory)?;
+        }
+        let lock = keys.join("pubring.db.lock");
+        fs::write(&lock, "lock")?;
+        fs::hard_link(&lock, keys.join(".#lk0x0000000a00006c90.host.11406"))?;
+        let policy = |protected_paths: Vec<std::path::PathBuf>| crate::Policy {
+            readable_roots: vec![],
+            writable_roots: vec![],
+            protected_paths,
+            denied_paths: vec![root.join("gnupg")],
+            network: NetworkAccess::Off,
+            file_placeholders: Vec::new(),
+        };
+        let internal = check_carveouts(&policy(vec![protected.clone()]));
+        let overlapping = check_carveouts(&policy(vec![keys.clone()]));
+        fs::hard_link(&lock, protected.join("leak"))?;
+        let into_protected = check_carveouts(&policy(vec![protected.clone()]));
+        fs::remove_file(protected.join("leak"))?;
+        let hook = protected.join("hook");
+        fs::write(&hook, "hook")?;
+        fs::hard_link(&hook, outside.join("hook"))?;
+        let escaped = check_carveouts(&policy(vec![protected.clone()]));
+        fs::remove_dir_all(&root)?;
+        assert!(internal.is_ok(), "{internal:?}");
+        assert!(overlapping.is_ok(), "{overlapping:?}");
+        for refused in [into_protected, escaped] {
+            assert!(
+                refused
+                    .as_ref()
+                    .is_err_and(|failure| failure.reason.contains("has an alias")),
+                "{refused:?}"
+            );
+        }
+        Ok(())
     }
 }
