@@ -392,3 +392,21 @@ impl<S: InboxStore> Inbox<S> {
         Ok(delivery)
     }
 }
+
+/// Which promoted input an admission row holds: a typed user input, or
+/// authorized synthetic work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromotedInputKind {
+    User,
+    Synthetic,
+}
+
+impl PromotedInputKind {
+    pub(super) fn from_str(raw: &str) -> Option<Self> {
+        match raw {
+            "user" => Some(Self::User),
+            "synthetic" => Some(Self::Synthetic),
+            _ => None,
+        }
+    }
+}

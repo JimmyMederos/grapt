@@ -66,11 +66,15 @@
     reason = "the accepted module docs bind the landed probe vocabulary link"
 )]
 use crate::receipt::ProbeOutcome;
+use grapt_types::authority::ClockAuthority;
+use grapt_types::service::{EnvironmentReceipt, ServiceSlotId};
 #[expect(
     unused_imports,
     reason = "the accepted module docs bind these dependency-owned vocabulary links"
 )]
 use grapt_types::service::{OwnerReceipt, ServiceGeneration};
+
+use crate::store::ElectedControllerAuthority;
 
 mod discovery;
 mod refusal;
@@ -80,7 +84,16 @@ mod transition;
 pub use discovery::{Discovered, Observation, SlotState};
 pub use refusal::{ControlRefusal, UpgradeTransitionRefusal};
 pub use registration::{
-    PreparedCandidate, PreparedUpgrade, RollbackReceipt, ServiceController, SwitchReceipt,
-    UpgradeReceipt,
+    PreparedCandidate, PreparedUpgrade, RollbackReceipt, SwitchReceipt, UpgradeReceipt,
 };
 pub use transition::{EnsureOutcome, Provenance, ReplacementReason, Retirement, StopOutcome};
+
+/// The elected controller for one registration slot in one environment.
+/// Built in `registration`; `discovery` observes the slot through it.
+#[derive(Debug)]
+pub struct ServiceController<'a> {
+    slot: ServiceSlotId,
+    environment: EnvironmentReceipt,
+    authority: &'a ElectedControllerAuthority,
+    clock: &'a dyn ClockAuthority,
+}

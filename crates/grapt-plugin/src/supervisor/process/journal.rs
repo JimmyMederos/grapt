@@ -31,8 +31,10 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use super::signal::{self, Identity, Own, Probe, Seen, Signals, Target};
+pub(in crate::supervisor) mod recorded_group;
+use super::signal::{self, Identity, Own, Probe, Seen, Signals, LAUNCHD};
 use super::PluginError;
+use recorded_group::{fits_parent, RecordedGroup};
 
 pub(super) const RECORD_VERSION: u32 = 1;
 pub(super) const MAX_RECORD_BYTES: u64 = 4096;
@@ -40,7 +42,6 @@ const LOCK_FILE: &str = "reclaim.lock";
 const RECORD_SUFFIX: &str = ".json";
 /// argv[0] of every sentinel; the nonce follows it.
 pub(super) const SENTINEL_TAG: &str = "secode-plugin-sentinel-";
-const LAUNCHD: u32 = 1;
 
 /// A recorded process: its PID and start time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,27 +78,6 @@ pub(super) fn valid_nonce(nonce: &str) -> bool {
         && nonce
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
-}
-
-/// The authority to signal one recorded sentinel's group after a crash.
-/// Its fields are private and its only constructor is `decide`, after the
-/// record verified, so no other code path can build one; the gate re-reads
-/// every condition before the one `killpg` it allows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RecordedGroup {
-    group: u32,
-    sentinel: Identity,
-    owner: Recorded,
-}
-
-impl RecordedGroup {
-    pub(super) fn group(&self) -> u32 {
-        self.group
-    }
-
-    pub(super) fn sentinel(&self) -> Identity {
-        self.sentinel
-    }
 }
 
 /// What the process table can say beyond one process.
@@ -189,16 +169,16 @@ pub(super) fn decide(record: &Record, census: &impl Census, own: Own) -> Decisio
             if signal::bridge_id(sentinel.pid, own).is_err() {
                 return unverified("its sentinel is not a bridge process ID");
             }
-            Decision::Reclaim(RecordedGroup {
-                group: sentinel.pid,
-                sentinel: Identity {
+            Decision::Reclaim(RecordedGroup::verified(
+                Identity {
                     pid: sentinel.pid,
                     started: sentinel.started,
                     parent: parent.filter(|parent| *parent != LAUNCHD),
                     parent_started: None,
                 },
-                owner: record.owner,
-            })
+                record.owner.pid,
+                record.owner.started,
+            ))
         }
     }
 }
@@ -215,10 +195,6 @@ fn started_by(started: u64, intent_millis: i64) -> bool {
         return false;
     };
     started_millis >= intent_millis
-}
-
-fn fits_parent(parent: Option<u32>, owner: u32) -> bool {
-    parent == Some(LAUNCHD) || parent == Some(owner)
 }
 
 /// A gone sentinel is stale only if no member of its group is left: those
@@ -239,26 +215,6 @@ fn stale_unless_members(record: &Record, group: Option<u32>, census: &impl Censu
             record.nonce
         )),
     }
-}
-
-/// The gate's check for a reclaim target, re-read just before the signal:
-/// the owner is still gone (absent, or its PID reused), and the sentinel
-/// still leads the group under its recorded identity and an expected parent.
-pub(super) fn holds(target: &RecordedGroup, census: &impl Probe) -> bool {
-    let sentinel = target.sentinel;
-    let owner_gone = match census.observe(target.owner.pid) {
-        Seen::Gone => true,
-        Seen::Alive { started, .. } => started != target.owner.started,
-        Seen::Unreadable => false,
-    };
-    owner_gone
-        && sentinel.pid == target.group
-        && matches!(
-            census.observe(sentinel.pid),
-            Seen::Alive { started, parent }
-                if started == sentinel.started && fits_parent(parent, target.owner.pid)
-        )
-        && census.group_of(sentinel.pid) == Some(target.group)
 }
 
 /// The journal directory: ours alone, or refused.
@@ -715,23 +671,21 @@ pub(super) fn reclaim(
                 )),
             },
             Decision::Unverified(why) => report.unverified.push(why),
-            Decision::Reclaim(target) => {
-                match signal::signal(Target::RecordedGroup(target), own, census, signals) {
-                    Ok(_) => match ended_within(&record, &target, census, reap) {
-                        Some(proof) => {
-                            journal.retire_record(proof)?;
-                            report.reclaimed.push(record.nonce);
-                        }
-                        None => report.unverified.push(format!(
-                            "{}: its group did not end within the reap bound",
-                            record.nonce
-                        )),
-                    },
-                    Err(refusal) => report
-                        .unverified
-                        .push(format!("{}: {refusal}", record.nonce)),
-                }
-            }
+            Decision::Reclaim(target) => match target.signal(own, census, signals) {
+                Ok(_) => match ended_within(&record, &target, census, reap) {
+                    Some(proof) => {
+                        journal.retire_record(proof)?;
+                        report.reclaimed.push(record.nonce);
+                    }
+                    None => report.unverified.push(format!(
+                        "{}: its group did not end within the reap bound",
+                        record.nonce
+                    )),
+                },
+                Err(refusal) => report
+                    .unverified
+                    .push(format!("{}: {refusal}", record.nonce)),
+            },
         }
     }
     Ok(report)
@@ -748,8 +702,8 @@ fn ended_within(
 ) -> Option<Ended> {
     let observed = Record {
         sentinel: Some(Recorded {
-            pid: target.sentinel.pid,
-            started: target.sentinel.started,
+            pid: target.sentinel().pid,
+            started: target.sentinel().started,
         }),
         ..record.clone()
     };

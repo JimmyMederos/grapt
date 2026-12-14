@@ -7,7 +7,7 @@ use crate::store::PostCommitUnlockWarning;
     unused_imports,
     reason = "the accepted responsibility docs bind controller and generation links"
 )]
-use super::registration::ServiceController;
+use super::ServiceController;
 #[expect(
     unused_imports,
     reason = "the accepted responsibility docs bind the first-generation link"

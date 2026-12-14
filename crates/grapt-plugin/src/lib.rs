@@ -37,13 +37,15 @@ pub use supervisor::{
 
 /// Exists only for this compile-time witness (SC-MAC-02b): the authority to
 /// signal a crashed supervisor's bridge group cannot be forged. The type can
-/// be named, but outside the journal no code can construct it.
+/// be named, but outside the supervisor's process control no code can
+/// construct it.
 ///
 /// ```compile_fail,E0451
 /// let _ = grapt_plugin::reclaim_witness::RecordedGroup {
 ///     group: 2,
 ///     sentinel: unimplemented!(),
-///     owner: 3,
+///     owner_pid: 3,
+///     owner_started: 4,
 /// };
 /// ```
 ///

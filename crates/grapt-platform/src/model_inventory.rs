@@ -13,6 +13,7 @@ use grapt_types::{
 use serde_json::Value;
 
 mod compose;
+pub use compose::{composed_catalogs_advice, ComposedCatalog, COMPOSED_CATALOGS};
 mod reasoning;
 
 /// The reasoning variants a listing row offers for one model of a catalog
@@ -370,7 +371,7 @@ impl ModelInventory {
         source: &str,
         family: &str,
     ) -> Result<Self, InventoryError> {
-        let pair = crate::COMPOSED_CATALOGS
+        let pair = COMPOSED_CATALOGS
             .iter()
             .find(|pair| {
                 pair.provider == provider && pair.source == source && pair.family == family

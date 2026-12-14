@@ -71,11 +71,8 @@ async fn a_dropped_terminal_caller_keeps_receipt_custody_until_commit() {
         panic!("the commit gate must install: {error}");
     }
 
-    let receipts = ProviderReceiptSettlement {
-        ledger: AttemptCustodyLedger::new(),
-        ceiling: ceiling(),
-    };
-    let custody = Arc::downgrade(&receipts.ledger.entries);
+    let receipts = ProviderReceiptSettlement::new(AttemptCustodyLedger::new(), ceiling());
+    let custody = receipts.custody_witness();
     let Some(step) = StepNumber::new(1) else {
         panic!("Step 1 must be positive")
     };

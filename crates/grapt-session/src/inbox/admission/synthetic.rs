@@ -14,22 +14,6 @@ pub struct SyntheticAdmitRequest<'a> {
     pub created_ms: i64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PromotedInputKind {
-    User,
-    Synthetic,
-}
-
-impl PromotedInputKind {
-    pub(super) fn from_str(raw: &str) -> Option<Self> {
-        match raw {
-            "user" => Some(Self::User),
-            "synthetic" => Some(Self::Synthetic),
-            _ => None,
-        }
-    }
-}
-
 impl Inbox {
     /// Admit native work inside its owner's existing transaction, so an
     /// authorized followup can bind its operation and input atomically.

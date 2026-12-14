@@ -1,5 +1,4 @@
 use super::keyset::{self, After, Segment};
-use super::projection::location_of;
 use super::request::{
     BoundaryKey, KeyDigest, ParentFilter, SessionListCriteria, SessionListDegradedRow,
     SessionListDirection, SessionListError, SessionListItem, SessionListOrder, SessionListPage,
@@ -278,7 +277,7 @@ impl Query<'_> {
                     Ok(match context.get_raw(0) {
                         ValueRef::Text(bytes) if bytes.len() <= max_bytes => {
                             std::str::from_utf8(bytes).ok().and_then(|directory| {
-                                location_of(directory, None)
+                                grapt_types::LocationRef::durable(directory, None)
                                     .ok()
                                     .map(|location| location.directory().to_owned())
                             })

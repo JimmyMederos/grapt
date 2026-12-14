@@ -57,27 +57,6 @@
       "projection::tool_summary -> projection::cell": 1,
       "projection::tool_summary -> projection::read": 1
     },
-    "grapt-login": {
-      "chatgpt -> vault": 1,
-      "vault -> vertex": 1,
-      "vault -> watsonx": 1,
-      "vertex -> chatgpt": 1,
-      "watsonx -> chatgpt": 1
-    },
-    "grapt-platform": {
-      "config -> model_inventory": 1,
-      "config::connections -> config::derive": 1,
-      "config::derive -> config::connections": 1,
-      "model_inventory -> config": 1
-    },
-    "grapt-plugin": {
-      "supervisor::isolation -> supervisor::process": 1,
-      "supervisor::owned -> supervisor::transport": 1,
-      "supervisor::process -> supervisor::isolation": 1,
-      "supervisor::process::journal -> supervisor::process::signal": 1,
-      "supervisor::process::signal -> supervisor::process::journal": 1,
-      "supervisor::transport -> supervisor::owned": 1
-    },
     "grapt-product": {
       "agent_definitions -> application": 1,
       "agent_definitions -> catalogs": 1,
@@ -494,58 +473,6 @@
       "tools::web -> tools::target": 1,
       "wake_custody -> writer_refusal": 1,
       "writer_refusal -> application": 1
-    },
-    "grapt-runtime": {
-      "attempt_planning -> step": 1,
-      "provider_source -> attempt_planning": 1,
-      "provider_source -> settlement": 1,
-      "provider_source -> step": 1,
-      "settlement -> provider_source": 1,
-      "step -> provider_source": 1
-    },
-    "grapt-service": {
-      "controller::discovery -> controller::registration": 1,
-      "controller::discovery -> controller::transition": 1,
-      "controller::registration -> controller::discovery": 1,
-      "controller::registration -> controller::transition": 1,
-      "controller::transition -> controller::registration": 1
-    },
-    "grapt-session": {
-      "deletion -> list": 1,
-      "inbox::admission::existing -> inbox::admission::synthetic": 1,
-      "inbox::admission::native_mail -> inbox::admission::native_mail_state": 1,
-      "inbox::admission::native_mail -> inbox::admission::synthetic": 1,
-      "inbox::admission::native_mail_state -> inbox::admission::native_mail": 1,
-      "inbox::admission::native_mail_state -> inbox::admission::seat_mail": 1,
-      "inbox::admission::native_mail_state -> inbox::admission::synthetic": 1,
-      "inbox::admission::pending -> inbox::admission::synthetic": 1,
-      "inbox::admission::seat_mail -> inbox::admission::native_mail_state": 1,
-      "inbox::admission::seat_mail -> inbox::admission::synthetic": 1,
-      "inbox::admission::synthetic -> inbox::admission::existing": 1,
-      "inbox::admission::synthetic -> inbox::admission::native_mail_state": 1,
-      "inbox::admission::synthetic -> inbox::admission::pending": 1,
-      "instruction::service::history -> instruction::service::projection": 1,
-      "instruction::service::projection -> instruction::service::history": 1,
-      "interrupted_turn -> notice": 1,
-      "list -> deletion": 1,
-      "list -> store": 1,
-      "notice -> interrupted_turn": 1,
-      "store -> deletion": 1,
-      "subagent::service::followup -> subagent::service::message": 1,
-      "subagent::service::message -> subagent::service::reads": 1,
-      "subagent::service::reads -> subagent::service::followup": 1
-    },
-    "grapt-types": {
-      "checkpoint::restore_admission -> checkpoint::restore_plan": 1,
-      "checkpoint::restore_plan -> checkpoint::restore_admission": 1,
-      "model::catalog -> model::issuance": 1,
-      "model::issuance -> model::catalog": 1,
-      "model::issuance -> model::reference": 1,
-      "model::issuance -> model::target": 1,
-      "model::reference -> model::catalog": 1,
-      "model::reference -> model::issuance": 1,
-      "model::target -> model::issuance": 1,
-      "model::target -> model::reference": 1
     }
   }
 }

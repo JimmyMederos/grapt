@@ -5,10 +5,7 @@
 use super::*;
 use rusqlite::OptionalExtension;
 
-/// The metadata key that marks a seat's mail wake and names its notice.
-/// Caller-controlled, so it may only ever restrict an input: one carrying it
-/// waits out a stop's hold, and is never driven again once promoted.
-pub const SEAT_MAIL_WAKE: &str = "stateengine_mail_wake";
+use super::native_mail_state::SEAT_MAIL_WAKE;
 
 /// The JSON path of [`SEAT_MAIL_WAKE`] in an input's metadata.
 const MARKER_PATH: &str = "$.stateengine_mail_wake";
@@ -33,15 +30,6 @@ pub enum SeatMailWake {
     Pending { input: MessageId, seq: u64 },
     /// This notice's wake was admitted and has been taken: nothing to drive.
     Settled,
-}
-
-/// Whether `input` is a seat's mail wake.
-pub(super) fn marks_seat_mail_wake(input: &PendingInput) -> bool {
-    input.kind == PromotedInputKind::Synthetic
-        && input
-            .metadata
-            .as_ref()
-            .is_some_and(|metadata| metadata.get(SEAT_MAIL_WAKE).is_some())
 }
 
 impl<S: InboxStore> Inbox<S> {

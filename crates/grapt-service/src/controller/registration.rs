@@ -14,6 +14,7 @@ use crate::store::{CasOutcome, ElectedControllerAuthority, PostCommitUnlockWarni
 use super::discovery::{Discovered, Observation, SlotState};
 use super::refusal::{ControlRefusal, UpgradeTransitionRefusal};
 use super::transition::{Provenance, Retirement, StopOutcome};
+use super::ServiceController;
 /// A candidate proven ready, and not yet committed.
 ///
 /// The only value that can be rolled back, and the value
@@ -247,15 +248,6 @@ impl SwitchReceipt {
             ..self
         })
     }
-}
-
-/// The elected controller for one registration slot in one environment.
-#[derive(Debug)]
-pub struct ServiceController<'a> {
-    pub(super) slot: ServiceSlotId,
-    pub(super) environment: EnvironmentReceipt,
-    pub(super) authority: &'a ElectedControllerAuthority,
-    clock: &'a dyn ClockAuthority,
 }
 
 impl<'a> ServiceController<'a> {

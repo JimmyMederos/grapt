@@ -104,7 +104,7 @@ use grapt_store::{AggregateId, EventStore};
 use grapt_types::{DeterministicAuthorities, ExecutionId, MessageId, SessionId};
 use serde::{Deserialize, Serialize};
 
-use crate::interrupted_turn::INTERRUPTED_TURN;
+pub(crate) mod interrupted_turn;
 
 mod provider_error_detail;
 use provider_error_detail::PROVIDER_ERROR_DETAIL;
@@ -639,7 +639,7 @@ pub struct NoticeRead {
     pub lifecycle_hook: Vec<LifecycleHookNotice>,
     pub sandbox_worktree_config: Vec<SandboxWorktreeConfigNotice>,
     /// Turns a service stop cut short, newest last.
-    pub interrupted_turn: Vec<crate::interrupted_turn::InterruptedTurn>,
+    pub interrupted_turn: Vec<interrupted_turn::InterruptedTurn>,
     /// Definitions a request had to leave out, newest last.
     pub tool_excluded: Vec<ToolExcludedNotice>,
 }
@@ -663,7 +663,7 @@ pub fn read_notices(
         step_failure: step_failure_notices(connection, session)?,
         lifecycle_hook: lifecycle_hook_notices(connection, session)?,
         sandbox_worktree_config: sandbox_worktree_config::at(connection, session, None)?,
-        interrupted_turn: crate::interrupted_turn::interrupted_turns(connection, session)?,
+        interrupted_turn: interrupted_turn::interrupted_turns(connection, session)?,
         tool_excluded: tool_excluded::at(connection, session, None)?,
     })
 }
@@ -703,7 +703,7 @@ fn skipped(
             LIFECYCLE_HOOK,
             SANDBOX_WORKTREE_CONFIG,
             CONTEXT_TRIMMED,
-            INTERRUPTED_TURN,
+            interrupted_turn::INTERRUPTED_TURN,
             TOKEN_CALIBRATION,
         ),
         |row| {
@@ -805,7 +805,7 @@ pub fn public_notice_predicate(data: &str) -> String {
         LIFECYCLE_HOOK,
         SANDBOX_WORKTREE_CONFIG,
         CONTEXT_TRIMMED,
-        INTERRUPTED_TURN,
+        interrupted_turn::INTERRUPTED_TURN,
         tool_excluded::TOOL_EXCLUDED,
     ]
     .map(|kind| format!("'{kind}'"))
@@ -866,9 +866,9 @@ pub fn read_notice_at(
             notices.sandbox_worktree_config =
                 sandbox_worktree_config::at(connection, session, Some(sequence))?
         }
-        Some(INTERRUPTED_TURN) => {
+        Some(interrupted_turn::INTERRUPTED_TURN) => {
             notices.interrupted_turn =
-                crate::interrupted_turn::interrupted_turns_at(connection, session, Some(sequence))?
+                interrupted_turn::interrupted_turns_at(connection, session, Some(sequence))?
         }
         Some(tool_excluded::TOOL_EXCLUDED) => {
             notices.tool_excluded = tool_excluded::at(connection, session, Some(sequence))?

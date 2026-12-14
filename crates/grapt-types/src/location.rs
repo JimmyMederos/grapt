@@ -121,6 +121,25 @@ impl LocationRef {
         Self::on(Platform::host(), directory, workspace)
     }
 
+    /// The placement a durable `directory` string names, its platform read
+    /// from the string: a POSIX-absolute directory is unambiguous, and a log
+    /// folded on another machine has no ambient platform to consult.
+    ///
+    /// The create path, every durable reader and the legacy deletion decoder
+    /// all place a stored directory through this one rule, so no two of them
+    /// can canonicalize the same bytes differently.
+    pub fn durable(
+        directory: &str,
+        workspace: Option<WorkspaceId>,
+    ) -> Result<Self, LocationRefError> {
+        let platform = if directory.starts_with('/') {
+            Platform::Posix
+        } else {
+            Platform::Windows
+        };
+        Self::on(platform, directory, workspace)
+    }
+
     /// Validate and canonicalize under an explicit [`Platform`].
     ///
     /// Canonicalization is exactly the oracle's: on Windows the directory

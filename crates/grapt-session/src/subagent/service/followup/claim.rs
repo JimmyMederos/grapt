@@ -59,7 +59,7 @@ pub fn claim_followup_on(
     if stored.generation != request.generation {
         return Err(refused("followup wake belongs to another runtime"));
     }
-    crate::subagent::service::message::authorize(&tx, &stored.sender, &stored.child)?;
+    super::authorize(&tx, &stored.sender, &stored.child)?;
     if intent::captured(&tx, &stored)? {
         tx.execute(
             "UPDATE subagent_followup SET state='consumed',time_updated=?2

@@ -68,10 +68,10 @@ pub fn existing_followup_on(
     store: &EventStore,
     message: &AgentMessageRequest<'_>,
 ) -> Result<Option<FollowupReceipt>, SubagentError> {
-    crate::subagent::service::message::validate_request(message)?;
+    crate::subagent::service::sender::validate_request(message)?;
     let conn = store.connection();
-    crate::subagent::service::message::authorize(conn, message.sender, message.target)?;
-    let source = crate::subagent::service::message::source(
+    super::authorize(conn, message.sender, message.target)?;
+    let source = crate::subagent::service::sender::source(
         conn,
         message.sender,
         message.call,
@@ -112,15 +112,15 @@ pub fn queue_followup_on(
     message: &AgentMessageRequest<'_>,
     generation: RuntimeGeneration,
 ) -> Result<FollowupReceipt, SubagentError> {
-    crate::subagent::service::message::validate_request(message)?;
+    crate::subagent::service::sender::validate_request(message)?;
     let generation = generation_to_i64(generation)?;
     if generation <= 0 {
         return Err(refused("followup requires a runtime generation"));
     }
     let held = store.held_writers();
     let tx = store.governed_transaction()?;
-    crate::subagent::service::message::authorize(&tx, message.sender, message.target)?;
-    let source = crate::subagent::service::message::source(
+    super::authorize(&tx, message.sender, message.target)?;
+    let source = crate::subagent::service::sender::source(
         &tx,
         message.sender,
         message.call,

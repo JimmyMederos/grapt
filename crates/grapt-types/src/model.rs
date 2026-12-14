@@ -147,10 +147,9 @@ mod issuance;
 mod reference;
 pub(crate) mod target;
 
-pub use catalog::{ModelCatalog, ModelCatalogEntry, ModelCatalogRecord};
+pub use catalog::{CatalogGeneration, ModelCatalog, ModelCatalogEntry, ModelCatalogRecord};
 pub use issuance::{
-    CatalogGeneration, CatalogReissuanceReceipt, IncapableContract, IssuanceRefusal, ModelRegistry,
-    RoutingRequest,
+    CatalogReissuanceReceipt, IncapableContract, IssuanceRefusal, ModelRegistry, RoutingRequest,
 };
 pub use reference::ModelRef;
 pub use target::ResolvedModelTarget;

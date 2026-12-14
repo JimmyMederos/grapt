@@ -22,13 +22,10 @@ use grapt_provider::{
     ProviderFailureClass,
 };
 use grapt_session::inbox::InboxGateway;
-use grapt_store::{
-    AttemptRecordCeiling, EventStore, FencedWriter, GovernedTransaction, TerminalCoordinates,
-    WriteError,
-};
+use grapt_store::{AttemptRecordCeiling, FencedWriter, TerminalCoordinates};
 use grapt_types::{
     AttemptOrdinal, BoundedAttemptId, BoundedSessionId, DurableAttemptReceipt, IdAuthority,
-    PhysicalAttemptId, ReservedMarker, SessionId, SettledMarker, StepNumber, Timestamp,
+    PhysicalAttemptId, ReservedMarker, SessionId, StepNumber, Timestamp,
 };
 
 use crate::application::Clock;
@@ -47,112 +44,9 @@ pub use crate::attempt_planning::{
     AttemptPlan, ContextAdmissionRefusal, ContextPreparationFailure, PlanRefusal, PlanRefusalCause,
     PlannedAttempt,
 };
+pub use crate::receipt_custody::{AttemptCustodyLedger, ProviderReceiptSettlement};
 use compaction::CompactionBinding;
 pub use compaction::{ProviderCompactionCall, SummaryRefusal, MAX_SUMMARY_CALLS};
-
-/// One reserved attempt's custody, held from reserve until its receipt settles.
-struct CustodyEntry {
-    attempt: PhysicalAttemptId,
-    custody: AttemptCustody,
-}
-
-/// The custody ledger the source fills at reserve and the settlement owner
-/// drains at the Step-terminal commit, pairing "receipt reserved" with "custody
-/// held": an entry exists exactly while a durable receipt awaits its terminal,
-/// and its custody is released only after the settling commit.
-#[derive(Clone)]
-pub struct AttemptCustodyLedger {
-    entries: Arc<Mutex<Vec<CustodyEntry>>>,
-}
-
-impl core::fmt::Debug for AttemptCustodyLedger {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        let held = match self.entries.lock() {
-            Ok(entries) => entries.len(),
-            Err(poisoned) => poisoned.into_inner().len(),
-        };
-        f.debug_struct("AttemptCustodyLedger")
-            .field("held", &held)
-            .finish()
-    }
-}
-
-impl AttemptCustodyLedger {
-    fn new() -> Self {
-        Self {
-            entries: Arc::new(Mutex::new(Vec::new())),
-        }
-    }
-
-    fn lock(&self) -> MutexGuard<'_, Vec<CustodyEntry>> {
-        match self.entries.lock() {
-            Ok(entries) => entries,
-            Err(poisoned) => poisoned.into_inner(),
-        }
-    }
-
-    fn hold(&self, attempt: PhysicalAttemptId, custody: AttemptCustody) {
-        self.lock().push(CustodyEntry { attempt, custody });
-    }
-
-    /// Drop the custody of an attempt whose admission committed nothing.
-    fn forget(&self, attempt: &PhysicalAttemptId) {
-        self.lock().retain(|entry| &entry.attempt != attempt);
-    }
-
-    /// How many custodies are currently held. Witness surface.
-    pub fn held(&self) -> usize {
-        self.lock().len()
-    }
-}
-
-/// The settlement owner's half of the ledger: settle every held receipt inside
-/// the Step-terminal transaction, then release custody after that commit.
-#[derive(Debug, Clone)]
-pub struct ProviderReceiptSettlement {
-    ledger: AttemptCustodyLedger,
-    ceiling: AttemptRecordCeiling,
-}
-
-impl ProviderReceiptSettlement {
-    /// Settle every held attempt's durable receipt INSIDE `tx`, the transaction
-    /// carrying the Step terminal append. Returns the attempts settled, which
-    /// the caller reports to [`Self::release`] only after the commit. Custody
-    /// stays in the ledger across this call on purpose: if the commit fails the
-    /// receipts are unsettled and the custody is still held, which is true.
-    pub(crate) fn settle_within(
-        &self,
-        tx: &GovernedTransaction<'_>,
-        writer: grapt_store::FencedWriter,
-        settled_at_ms: i64,
-    ) -> Result<Vec<PhysicalAttemptId>, WriteError> {
-        let _settle = tx.timing_span(grapt_types::timing::TimingStage::ReceiptSettle);
-        let entries = self.ledger.lock();
-        let mut settled = Vec::with_capacity(entries.len());
-        for entry in entries.iter() {
-            // Custody must cover the attempt whose receipt is settled: the
-            // pairing made at reserve is re-asserted here, so a ledger holding
-            // a foreign custody refuses rather than settling against it.
-            debug_assert_eq!(entry.custody.attempt(), &entry.attempt);
-            EventStore::settle_attempt_ordinary_terminal_within(
-                tx,
-                &entry.attempt,
-                writer,
-                self.ceiling,
-                SettledMarker::new(Timestamp::from_millis(settled_at_ms)),
-            )?;
-            settled.push(entry.attempt.clone());
-        }
-        Ok(settled)
-    }
-
-    /// Drop the custody of every settled attempt. Called only after the
-    /// settling transaction committed — this is "settles before release".
-    pub(crate) fn release(&self, settled: &[PhysicalAttemptId]) {
-        let mut entries = self.ledger.lock();
-        entries.retain(|entry| !settled.contains(&entry.attempt));
-    }
-}
 
 /// Product-owned observer of one volatile 4xx detail, before its failure is forwarded.
 /// The reader awaits it without holding any store or Session lock.
@@ -766,10 +660,10 @@ impl<P: AttemptPlan> AttemptSource for ProviderAttemptSource<P> {
     }
 
     fn receipt_settlement(&self) -> Option<ProviderReceiptSettlement> {
-        Some(ProviderReceiptSettlement {
-            ledger: self.ledger.clone(),
-            ceiling: self.ceiling,
-        })
+        Some(ProviderReceiptSettlement::new(
+            self.ledger.clone(),
+            self.ceiling,
+        ))
     }
 }
 

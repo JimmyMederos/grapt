@@ -202,7 +202,7 @@ async fn exchange_at(
         "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion={}",
         assertion.as_str()
     ));
-    let client = crate::chatgpt::bounded_client(endpoint.starts_with("https://"))
+    let client = crate::https_client::bounded(endpoint.starts_with("https://"))
         .map_err(|_| VertexError::Unavailable)?;
     let mut response = client
         .post(endpoint)

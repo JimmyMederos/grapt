@@ -148,7 +148,7 @@ fn insert_created(
             .map_err(ListProjectionError::CreateParentId)?;
     }
     let directory = object_string(info, "directory")?;
-    validate_location(&directory, workspace_id.as_ref())?;
+    LocationRef::durable(&directory, workspace_id.clone())?;
     let title = object_string(info, "title")?;
     let updated = info
         .get("time")
@@ -197,7 +197,7 @@ fn move_session(
     let directory = object_string(location, "directory")?;
     let workspace = object_optional_string(location, "workspaceID")?;
     let workspace_id = validate_workspace(workspace.as_deref(), "session.moved workspaceID")?;
-    validate_location(&directory, workspace_id.as_ref())?;
+    LocationRef::durable(&directory, workspace_id.clone())?;
     let project = optional_string(&event.data, "projectID")?;
     if let Some(project) = &project {
         ProjectId::new(project.clone()).ok_or(ListProjectionError::InvalidField(
@@ -428,36 +428,4 @@ fn validate_workspace(
             .ok_or_else(|| ListProjectionError::Empty(field.to_owned()))
     })
     .transpose()
-}
-
-pub(crate) fn validate_location(
-    directory: &str,
-    workspace: Option<&WorkspaceId>,
-) -> Result<(), grapt_types::LocationRefError> {
-    location_of(directory, workspace).map(|_| ())
-}
-
-/// The ONE canonicalization of a durable `directory` string.
-///
-/// `validate_location` used to hold this body and discard the result. The
-/// create path needs the `LocationRef` itself, and a second derivation there —
-/// even one copied line for line — would be a second normalizer for the same
-/// bytes: the exact defect the ratified `PathIdentity` row forbids, and one
-/// that would drift the first time either copy changed. So the value-returning
-/// form is the owner and the validating form is its `map(|_| ())`.
-///
-/// Platform is inferred from the string rather than injected because that is
-/// what the durable row offers: a projector folding a log written on another
-/// machine has no ambient platform to consult, and a POSIX-absolute directory
-/// is unambiguous.
-pub(crate) fn location_of(
-    directory: &str,
-    workspace: Option<&WorkspaceId>,
-) -> Result<LocationRef, grapt_types::LocationRefError> {
-    let platform = if directory.starts_with('/') {
-        grapt_types::Platform::Posix
-    } else {
-        grapt_types::Platform::Windows
-    };
-    LocationRef::on(platform, directory, workspace.cloned())
 }

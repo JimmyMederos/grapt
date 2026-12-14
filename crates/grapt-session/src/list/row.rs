@@ -1,12 +1,11 @@
 //! Decoding one session-list row. A row that breaks the projection law is
 //! reported as corrupt here; the page decides to skip it rather than fail.
 use super::keyset::After;
-use super::projection::validate_location;
 use super::request::{
     KeyDigest, NonNegativeMs, SessionListBoundary, SessionListError, SessionListItem,
     SessionListKey, SessionListProvenance,
 };
-use grapt_types::{ProjectId, SessionId, WorkspaceId};
+use grapt_types::{LocationRef, ProjectId, SessionId, WorkspaceId};
 use rusqlite::types::{Type, ValueRef};
 use rusqlite::{Connection, OptionalExtension};
 
@@ -66,7 +65,7 @@ pub(super) fn decode(
             })
         })
         .transpose()?;
-    validate_location(&directory, workspace_id.as_ref()).map_err(|reason| {
+    LocationRef::durable(&directory, workspace_id.clone()).map_err(|reason| {
         SessionListError::ProjectionCorrupt {
             reason: format!("session {session_raw} location: {reason}"),
         }

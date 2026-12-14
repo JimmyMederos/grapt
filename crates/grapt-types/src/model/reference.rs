@@ -130,7 +130,7 @@ impl ModelRef {
     /// generation is an ordinal naming which release made the claim, never what
     /// the claim was. It cannot be combined with anything public to answer a
     /// family question.
-    pub fn issuance_generation(&self) -> super::issuance::CatalogGeneration {
+    pub fn issuance_generation(&self) -> super::catalog::CatalogGeneration {
         self.snapshot.generation()
     }
 

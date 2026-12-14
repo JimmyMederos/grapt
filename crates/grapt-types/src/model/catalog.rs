@@ -19,11 +19,11 @@
 //! which is the reachability those items already had — the parent and its
 //! descendants — and not one caller wider.
 
-use super::issuance::{CatalogGeneration, CatalogLineage};
 use super::{
     BaseModelId, ModelCatalogVersion, ModelFamilyId, ModelId, ModelVariantId, ProviderId, Sealed,
 };
 use core::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 /// Process-local identity of ONE loaded catalog snapshot.
@@ -424,4 +424,90 @@ impl ModelCatalogEntry {
     // genuine target and then author a rogue row that matches it. The entry
     // exists to be CONSUMED by `ModelRef::from_catalog`, not to be read, and a
     // crate-private accessor nobody calls would only be a misleading stub.
+}
+
+/// The monotonic generation of one catalog lineage.
+///
+/// # Why this is not an `opaque_id!`
+///
+/// Every other identity in this module is an `opaque_id!`, and this one
+/// deliberately is not. That macro derives `PartialOrd`/`Ord` over the inner
+/// `String`, which is a LEXICOGRAPHIC order: under it `"10"` sorts before
+/// `"9"`, so generation ten would compare older than generation nine and a
+/// superseded release would read as current. A generation whose whole job is a
+/// monotonic comparison cannot be carried by a type whose ordering is textual.
+///
+/// It is `Copy` because it is a number, and comparing two is not an authority
+/// question: it says which release is newer, never which family a target is in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CatalogGeneration(u64);
+
+impl CatalogGeneration {
+    /// The generation every freshly loaded lineage starts at.
+    pub const FIRST: Self = Self(1);
+
+    /// The next generation, or `None` at the ceiling.
+    ///
+    /// Saturating would silently stop advancing and make every later release
+    /// compare equal to the last, which is the one failure this type exists to
+    /// prevent. Overflow is therefore an explicit absence.
+    pub fn succ(self) -> Option<Self> {
+        self.0.checked_add(1).map(Self)
+    }
+
+    /// The ordinal, for display and receipts. Not a construction route.
+    pub fn get(self) -> u64 {
+        self.0
+    }
+}
+
+impl fmt::Display for CatalogGeneration {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+/// The live lineage a sequence of catalog releases belongs to.
+///
+/// This is the piece pointer identity could not supply. `Arc::ptr_eq`
+/// distinguishes two snapshots, but every issued target holds a STRONG clone of
+/// the one it was minted from, so dropping the `ModelCatalog` retires nothing: a
+/// release withdrawn for bad family data keeps satisfying `is_same_snapshot` and
+/// keeps answering `same_family` for the life of the process. Identity can say
+/// "not the same release"; only a lineage can say "no longer the current one".
+///
+/// The current generation is shared, so superseding is observable from every
+/// outstanding issuance without the holder having to consult the registry it
+/// came from — which it cannot, since a target may outlive any particular
+/// borrow of one.
+///
+/// Process-local by ruling (R2 §1, on the attended ruling *"I want
+/// things to close when the gui and tui close"*): never serialized, never
+/// reconstructed from persisted bytes.
+pub(super) struct CatalogLineage {
+    current: AtomicU64,
+}
+
+impl CatalogLineage {
+    pub(super) fn started_at(generation: CatalogGeneration) -> Self {
+        Self {
+            current: AtomicU64::new(generation.get()),
+        }
+    }
+
+    pub(super) fn current(&self) -> CatalogGeneration {
+        CatalogGeneration(self.current.load(Ordering::SeqCst))
+    }
+
+    /// Publish a new current generation. Monotonic by construction: the caller
+    /// derives `next` with [`CatalogGeneration::succ`].
+    pub(super) fn advance_to(&self, next: CatalogGeneration) {
+        self.current.store(next.get(), Ordering::SeqCst);
+    }
+}
+
+impl fmt::Debug for CatalogLineage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "CatalogLineage(current={})", self.current())
+    }
 }

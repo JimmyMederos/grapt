@@ -2,7 +2,8 @@
 use super::*;
 #[cfg(test)]
 use grapt_store::RemoteMailWakeClaim;
-use rusqlite::OptionalExtension;
+
+use super::native_mail_state::{native_hold_id, native_wake_held};
 
 #[cfg(test)]
 #[path = "native_mail_query_tests.rs"]
@@ -136,48 +137,4 @@ impl<S: InboxStore> Inbox<S> {
         tx.commit()?.discard();
         Ok(count)
     }
-}
-
-fn native_hold_id(input: &MessageId) -> Result<EventId, InboxError> {
-    if input.as_str().len() > 512 {
-        return Err(InboxError::PendingBound("native wake hold identity"));
-    }
-    // Input IDs are globally unique. A reserved deterministic event ID gives
-    // bounded exact-key recovery without a second table or history scan.
-    format!("evt_native_wake_hold_{}", input.as_str())
-        .parse()
-        .map_err(|_| InboxError::PendingBound("native wake hold identity"))
-}
-
-pub(super) fn native_wake_held(
-    connection: &rusqlite::Connection,
-    session: &SessionId,
-    input: &MessageId,
-) -> Result<bool, InboxError> {
-    let event = native_hold_id(input)?;
-    let record: Option<(String, String, String, String)> = connection
-        .query_row(
-            "SELECT aggregate_family, aggregate_id, type,
-                CASE WHEN length(CAST(data AS BLOB))<=4096 THEN data END
-         FROM event WHERE id=?1",
-            [event.as_str()],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-        )
-        .optional()?;
-    let Some((family, owner, kind, raw)) = record else {
-        return Ok(false);
-    };
-    let data: Value = serde_json::from_str(&raw)
-        .map_err(|_| InboxError::PendingBound("native wake hold provenance"))?;
-    if family != "session"
-        || owner != session.as_str()
-        || kind != "session.input.native-wake-held.1"
-        || data != json!({"sessionID":session.as_str(),"inputID":input.as_str()})
-    {
-        return Err(InboxError::Corruption {
-            input: input.clone(),
-            reason: "native wake hold coordinates disagree".into(),
-        });
-    }
-    Ok(true)
 }

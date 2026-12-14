@@ -21,6 +21,9 @@
 //! recorded parent, within the same second and between the re-read and the
 //! signal, would be signalled.
 //!
+//! A crashed supervisor's sentinel group is signalled only through the
+//! journal's sealed authority (`RecordedGroup`), behind the same refusals.
+//!
 //! Killing an unreaped `std::process::Child` through its own handle needs no
 //! gate: the kernel holds that identity until the reap.
 
@@ -43,9 +46,6 @@ pub(super) enum Target {
     /// A whole group, authorized by `holder`: an unreaped child of ours whose
     /// current group must be `group`. The caller holds that child unreaped.
     Group { group: u32, holder: u32 },
-    /// A crashed supervisor's sentinel group, authorized only by a verified
-    /// journal record (`journal::RecordedGroup`, constructible nowhere else).
-    RecordedGroup(super::journal::RecordedGroup),
 }
 
 /// The supervisor itself, which is never a target.
@@ -97,7 +97,7 @@ pub(super) trait Probe {
 }
 
 /// launchd adopts every orphan on macOS.
-const LAUNCHD: u32 = 1;
+pub(super) const LAUNCHD: u32 = 1;
 
 /// The kernel's refusal to deliver a kill, carried as the typed errno the
 /// kernel reported. Only the macOS backend signals processes directly, so
@@ -252,17 +252,6 @@ pub(super) fn signal(
                 .kill(pid)
                 .map(|()| Sent::Signalled)
                 .map_err(|error| Refusal::Failed(identity.pid, error))
-        }
-        Target::RecordedGroup(target) => {
-            let id = bridge_id(target.group(), own)?;
-            bridge_id(target.sentinel().pid, own)?;
-            if !super::journal::holds(&target, probe) {
-                return Err(Refusal::Unverified(target.group()));
-            }
-            signals
-                .kill_group(id)
-                .map(|()| Sent::Signalled)
-                .map_err(|error| Refusal::Failed(target.group(), error))
         }
         Target::Group { group, holder } => {
             let id = bridge_id(group, own)?;

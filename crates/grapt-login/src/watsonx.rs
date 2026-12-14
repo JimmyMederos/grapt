@@ -97,12 +97,12 @@ pub async fn exchange(
     if now <= 0 {
         return Err(WatsonxError::Invalid);
     }
-    let body = Zeroizing::new(crate::chatgpt::form(&[
+    let body = Zeroizing::new(crate::https_client::form(&[
         ("grant_type", "urn:ibm:params:oauth:grant-type:apikey"),
         ("apikey", key),
     ]));
     let endpoint = token_endpoint()?;
-    let client = crate::chatgpt::bounded_client(endpoint.starts_with("https://"))
+    let client = crate::https_client::bounded(endpoint.starts_with("https://"))
         .map_err(|_| WatsonxError::Unavailable)?;
     let mut response = client
         .post(endpoint)

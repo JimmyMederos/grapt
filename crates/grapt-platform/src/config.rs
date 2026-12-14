@@ -8,6 +8,8 @@ use grapt_config::{
     MaxValueDepth, Resolution, SourceBounds, SourceReader,
 };
 use grapt_provider::{CredentialPlacement, ProtocolFamily};
+
+use crate::model_inventory::{composed_catalogs_advice, COMPOSED_CATALOGS};
 use grapt_types::{
     AccountId, BaseModelId, CredentialRecordId, CredentialStorageMode, CredentialVersion,
     ModelCatalog, ModelCatalogRecord, ModelCatalogVersion, ModelFamilyId, ModelId, ModelRegistry,
@@ -230,59 +232,6 @@ pub enum ConfigPublicationError {
     UnconfiguredProvider(String),
     #[error("account {0:?} speaks a protocol with no default endpoint and configures none")]
     EndpointRequired(String),
-}
-
-/// A catalog source the platform composes: the provider id and protocol
-/// family it serves, and the shape of that account's discovery snapshot.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ComposedCatalog {
-    pub provider: &'static str,
-    pub source: &'static str,
-    pub family: &'static str,
-    pub(crate) shape: crate::model_inventory::DiscoveryShape,
-}
-
-/// Every composed catalog pair (J01): the single source for composition and,
-/// through [`composed_catalogs_advice`], for its refusal text.
-pub const COMPOSED_CATALOGS: [ComposedCatalog; 3] = [
-    ComposedCatalog {
-        provider: "openai",
-        source: "models.dev-chatgpt",
-        family: "chatgpt-codex",
-        shape: crate::model_inventory::DiscoveryShape::Codex,
-    },
-    ComposedCatalog {
-        provider: "anthropic",
-        source: "models.dev-anthropic",
-        family: "anthropic-messages",
-        shape: crate::model_inventory::DiscoveryShape::ProviderList,
-    },
-    ComposedCatalog {
-        provider: "openai",
-        source: "models.dev-openai",
-        family: "openai-responses",
-        shape: crate::model_inventory::DiscoveryShape::ProviderList,
-    },
-];
-
-/// What a composition refusal advises: every [`COMPOSED_CATALOGS`] row, read
-/// from the table itself so the advice cannot drift from what composes. It
-/// quotes no configured value, so the terminal can show it; its length is
-/// bounded by the table's fixed size.
-pub fn composed_catalogs_advice() -> String {
-    let pairs: Vec<String> = COMPOSED_CATALOGS
-        .iter()
-        .map(|pair| {
-            format!(
-                "provider id {:?} with catalog source {:?} (protocol family {})",
-                pair.provider, pair.source, pair.family
-            )
-        })
-        .collect();
-    format!(
-        "composed pairs: {}; use one of those, or remove catalog.source and declare your models in provider.variants",
-        pairs.join(", ")
-    )
 }
 
 /// One configured provider connection: who it reaches, how it authenticates,
@@ -948,6 +897,8 @@ impl PublishedConfig {
 mod derive;
 use derive::*;
 mod connections;
+mod source;
+use source::{derive_spec, derive_spec_with_connections, load_inventory};
 
 #[cfg(test)]
 mod publication_error_tests;

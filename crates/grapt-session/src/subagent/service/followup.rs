@@ -32,6 +32,59 @@ pub(super) fn read_chain(
     chain::read(conn, child)
 }
 
+/// The child's durable context through its validated run chain; none
+/// before any operation was admitted.
+pub(super) fn child_context_within(
+    connection: &rusqlite::Connection,
+    child: &SessionId,
+) -> Result<Option<ChildOperationContext>, SubagentError> {
+    let installed: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master
+             WHERE type = 'table' AND name = 'subagent_operation')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !installed {
+        return Ok(None);
+    }
+    Ok(read_chain(connection, child)?.map(|chain| chain.current))
+}
+
+/// The root Session of `session`'s agent family, walked up through each
+/// child's validated run chain.
+fn family_root(
+    conn: &rusqlite::Connection,
+    session: &SessionId,
+) -> Result<SessionId, SubagentError> {
+    let mut current = session.clone();
+    let mut seen = std::collections::BTreeSet::new();
+    for _ in 0..32 {
+        if current.as_str().len() > 512 || !seen.insert(current.clone()) {
+            return Err(super::sender::refused(
+                "agent family has an oversized address or a cycle",
+            ));
+        }
+        match child_context_within(conn, &current)? {
+            Some(context) => current = context.parent,
+            None => return Ok(current),
+        }
+    }
+    Err(super::sender::refused("agent family exceeds 32 levels"))
+}
+
+pub(super) fn authorize(
+    conn: &rusqlite::Connection,
+    sender: &SessionId,
+    target: &SessionId,
+) -> Result<(), SubagentError> {
+    if family_root(conn, sender)? != family_root(conn, target)? {
+        return Err(super::sender::refused(
+            "the target is outside this agent family",
+        ));
+    }
+    Ok(())
+}
+
 pub(super) const MAX_RUNS: usize = 1024;
 pub(super) const MAX_PENDING: i64 = 4;
 

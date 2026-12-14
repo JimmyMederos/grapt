@@ -3,7 +3,7 @@
 //! Why this type carries no derived traits, and why its capability accessor is
 //! sealed, is stated once in the parent module and is not restated here.
 
-use super::issuance::CatalogGeneration;
+use super::catalog::CatalogGeneration;
 use super::reference::ModelRef;
 use super::{ModelId, ModelRouteId, ProviderId};
 use crate::credential::{AccountId, CredentialVersion};
