@@ -19,6 +19,37 @@ use grapt_types::service::{
 use crate::product_refusal::ProductRefusal;
 use crate::ready::DeadPredecessor;
 
+#[derive(Clone, Copy)]
+pub(crate) enum CrashBoundary {
+    BeforeRetirement,
+    AfterRetirement,
+    BeforeCommit,
+    AfterCommit,
+    Recovery,
+}
+
+/// Fixture builds terminate without destructors at a named boundary. The
+/// environment selector and exit call do not exist in an ordinary build.
+pub(crate) fn crash_boundary(boundary: CrashBoundary) {
+    #[cfg(feature = "handover-crash-fixture")]
+    {
+        let name = match boundary {
+            CrashBoundary::BeforeRetirement => "before-retirement",
+            CrashBoundary::AfterRetirement => "after-retirement",
+            CrashBoundary::BeforeCommit => "before-commit",
+            CrashBoundary::AfterCommit => "after-commit",
+            CrashBoundary::Recovery => "recovery",
+        };
+        if std::env::var_os("GRAPT_HANDOVER_CRASH_AT").as_deref()
+            == Some(std::ffi::OsStr::new(name))
+        {
+            std::process::exit(86);
+        }
+    }
+    #[cfg(not(feature = "handover-crash-fixture"))]
+    let _ = boundary;
+}
+
 const MAX_REGISTRATION_BYTES: u64 = 8_512;
 
 pub(crate) fn acquire(root: &Path) -> Result<ElectedControllerAuthority, ProductRefusal> {
@@ -168,7 +199,7 @@ impl StartupSnapshot {
             // held lock is itself the observed absence on every OS: a live
             // predecessor would hold the same election lock.
             let dead = DeadPredecessor::observed_dead(incumbent);
-            crate::fixture_seam::crash_boundary(crate::fixture_seam::CrashBoundary::Recovery);
+            crash_boundary(CrashBoundary::Recovery);
             // Remove only this dead predecessor's discovery receipt, before
             // the CAS. A crash on either side of the CAS therefore leaves an
             // absent receipt, never an older receipt blocking its successor.

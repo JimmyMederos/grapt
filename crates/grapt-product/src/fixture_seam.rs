@@ -1,5 +1,5 @@
 //! Test-owned lifecycle seams at existing boundaries, compiled only under the
-//! `handover-crash-fixture` feature beside [`crash_boundary`], or the
+//! `handover-crash-fixture` feature beside [`crate::startup::crash_boundary`], or the
 //! loopback testkit feature.
 //!
 //! A hold blocks at a serve boundary until EOF on the process's own stdin, then
@@ -8,37 +8,6 @@
 //! the kernel releases it if that test dies. An announce writes one line to this
 //! process's stderr from the decoded registration. Neither is a shutdown
 //! protocol: an ordinary build has no selector, no stdin read and no line.
-
-#[derive(Clone, Copy)]
-pub(crate) enum CrashBoundary {
-    BeforeRetirement,
-    AfterRetirement,
-    BeforeCommit,
-    AfterCommit,
-    Recovery,
-}
-
-/// Fixture builds terminate without destructors at a named boundary. The
-/// environment selector and exit call do not exist in an ordinary build.
-pub(crate) fn crash_boundary(boundary: CrashBoundary) {
-    #[cfg(feature = "handover-crash-fixture")]
-    {
-        let name = match boundary {
-            CrashBoundary::BeforeRetirement => "before-retirement",
-            CrashBoundary::AfterRetirement => "after-retirement",
-            CrashBoundary::BeforeCommit => "before-commit",
-            CrashBoundary::AfterCommit => "after-commit",
-            CrashBoundary::Recovery => "recovery",
-        };
-        if std::env::var_os("GRAPT_HANDOVER_CRASH_AT").as_deref()
-            == Some(std::ffi::OsStr::new(name))
-        {
-            std::process::exit(86);
-        }
-    }
-    #[cfg(not(feature = "handover-crash-fixture"))]
-    let _ = boundary;
-}
 
 #[derive(Clone, Copy)]
 pub(crate) enum HoldPoint {
