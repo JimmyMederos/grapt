@@ -35,6 +35,7 @@ pub(super) fn handle(event: MouseEvent, ui: &mut Ui) -> bool {
             }
             if ui.preferences.values.copy_on_select {
                 if let Some(text) = crate::forms::editor::selected_text(&ui.input.composer) {
+                    ui.input.composer.mark_selection_copied();
                     crate::ui_ops::clipboard::copy_draft(ui, text);
                 }
             }

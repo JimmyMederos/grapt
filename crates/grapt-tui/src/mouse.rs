@@ -122,6 +122,7 @@ pub fn handle(event: MouseEvent, ui: &mut crate::ui::Ui) -> bool {
                 if let Some(text) = text {
                     if ui.preferences.values.copy_on_select {
                         ui.clipboard.request(crate::clipboard::Action::Copy(text));
+                        ui.selection.mark_copied();
                     }
                 } else if !dragged
                     && !ui.navigation.loading()

@@ -34,6 +34,8 @@ pub struct Editor<'a> {
     limit: usize,
     /// The undo depth where a modal insert began; its edits undo as one.
     group: Option<usize>,
+    /// Copy-on-select already copied the active selection on mouse release.
+    selection_copied: bool,
 }
 impl Default for Editor<'_> {
     fn default() -> Self {
@@ -58,6 +60,7 @@ impl<'a> Editor<'a> {
             redo: VecDeque::new(),
             limit: MAX_EDITS,
             group: None,
+            selection_copied: false,
         }
     }
     pub fn set_max_histories(&mut self, limit: usize) {
@@ -69,12 +72,22 @@ impl<'a> Editor<'a> {
     pub fn set_wrap_mode(&mut self, mode: WrapMode) {
         self.area.set_wrap_mode(mode);
     }
+    /// Record that copy-on-select copied the active selection, so Ctrl+C
+    /// dismisses it rather than copying it again.
+    pub fn mark_selection_copied(&mut self) {
+        self.selection_copied = self.area.is_selecting();
+    }
+    pub fn selection_copied(&self) -> bool {
+        self.selection_copied && self.area.is_selecting()
+    }
     pub fn move_cursor(&mut self, movement: CursorMove) {
+        self.selection_copied = false;
         self.area.move_cursor(movement);
     }
     /// Put the cursor at `(row, column)`. `extend` keeps, or begins where
     /// the cursor was, a selection; otherwise any selection ends.
     pub fn point(&mut self, at: (usize, usize), extend: bool) {
+        self.selection_copied = false;
         if !extend {
             self.area.cancel_selection();
         } else if !self.area.is_selecting() {
@@ -83,6 +96,7 @@ impl<'a> Editor<'a> {
         goto(&mut self.area, at);
     }
     pub fn edit(&mut self, apply: impl FnOnce(&mut TextArea<'a>)) -> bool {
+        self.selection_copied = false;
         let before = Snapshot::capture(&self.area);
         apply(&mut self.area);
         if self
@@ -195,6 +209,7 @@ impl<'a> Editor<'a> {
         }
     }
     fn restore(&mut self, state: Snapshot) -> Snapshot {
+        self.selection_copied = false;
         let current = Snapshot::capture(&self.area);
         // Keep configuration and kill/yank state; text history owns only text/cursor.
         let yank = self.area.yank_text();
