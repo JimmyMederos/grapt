@@ -217,7 +217,7 @@ impl Dispatch {
         let contexts = self.file_contexts(call, true).await;
         let output = match effects::prepare_edit(&self.root, expected, &call.input) {
             Ok(file) => {
-                coding::checkpoints::run_file_formatted(
+                super::formatted::run_file_formatted(
                     contexts.checkpoint,
                     &self.root,
                     file,
@@ -243,7 +243,7 @@ impl Dispatch {
         let contexts = self.file_contexts(call, true).await;
         let output = match documents::prepare_edit(&self.root, expected, &call.input) {
             Ok(file) => {
-                coding::checkpoints::run_file_formatted(
+                super::formatted::run_file_formatted(
                     contexts.checkpoint,
                     &self.root,
                     file,
@@ -275,7 +275,7 @@ impl Dispatch {
         let output = match expected {
             coding::CodingTarget::Patch(plan) => {
                 let contexts = self.file_contexts(call, mutation).await;
-                coding::checkpoints::run_formatted(
+                super::formatted::run_formatted(
                     contexts.checkpoint,
                     &self.root,
                     plan,
@@ -289,7 +289,7 @@ impl Dispatch {
                 let contexts = self.file_contexts(call, mutation).await;
                 match coding::file_effects::prepare_write(&self.root, expected, &call.input) {
                     Ok(file) => {
-                        coding::checkpoints::run_file_formatted(
+                        super::formatted::run_file_formatted(
                             contexts.checkpoint,
                             &self.root,
                             file,
@@ -387,31 +387,30 @@ impl Dispatch {
         let shell_root = self.root.clone();
         let shell_input = call.input.clone();
         let shell_credentials = self.credential_environment.clone();
-        let result = self
-            .terminals
-            .run_shell_owned(
-                self.parent.clone(),
-                call.call.clone(),
-                if cfg!(windows) {
-                    u64::try_from(self.forms.clock.now().as_millis()).ok()
-                } else {
-                    None
-                },
-                call.cancellation.clone(),
-                move |control| async move {
-                    effects::run_shell_cancellable(
-                        &shell_root,
-                        &command,
-                        &program,
-                        &environment,
-                        &shell_input,
-                        &shell_credentials,
-                        control,
-                    )
-                    .await
-                },
-            )
-            .await;
+        let result = effects::run_shell_owned(
+            &self.terminals,
+            self.parent.clone(),
+            call.call.clone(),
+            if cfg!(windows) {
+                u64::try_from(self.forms.clock.now().as_millis()).ok()
+            } else {
+                None
+            },
+            call.cancellation.clone(),
+            move |control| async move {
+                effects::run_shell_cancellable(
+                    &shell_root,
+                    &command,
+                    &program,
+                    &environment,
+                    &shell_input,
+                    &shell_credentials,
+                    control,
+                )
+                .await
+            },
+        )
+        .await;
         match result {
             Ok(outcome) => {
                 records.receipt = Some(sandbox::Receipt::started(outcome.enforcement.clone()));

@@ -1,7 +1,5 @@
 use crate::tools::*;
 
-pub(in crate::tools) const EXEC_COMMAND: &str = "exec_command";
-pub(in crate::tools) const WRITE_STDIN: &str = "write_stdin";
 const MAX_LIFETIME_MS: u64 = 24 * 60 * 60 * 1000;
 
 tool_arguments! {
@@ -247,6 +245,27 @@ pub(in crate::tools) enum TerminalInputError {
     Workdir(#[source] crate::tools::paths::ResolveError),
     #[error("{0}")]
     Command(#[from] super::command::CommandError),
+}
+
+impl ExecSpec {
+    /// A command prefix does not authorize startup profiles or another executable.
+    pub(in crate::tools) fn prefix_grants(&self) -> bool {
+        let native_arguments = if cfg!(windows) {
+            self.arguments
+                .iter()
+                .map(String::as_str)
+                .eq(["/D", "/S", "/C", self.command.as_str()])
+        } else {
+            self.arguments
+                .iter()
+                .map(String::as_str)
+                .eq(["-c", self.command.as_str()])
+        };
+        let native_invocation = native_arguments && self.cmd_shell == cfg!(windows);
+        native_invocation
+            && crate::tools::shell_environment::shell_program()
+                .is_ok_and(|program| program == self.program)
+    }
 }
 
 #[cfg(test)]

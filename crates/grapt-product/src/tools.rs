@@ -4,6 +4,7 @@ mod approval_preview;
 pub(crate) mod ask;
 mod call_input;
 pub(crate) mod codemode_failure;
+mod contained;
 mod decision_wait;
 mod failure_detail;
 mod formatting;
@@ -16,6 +17,7 @@ pub(crate) mod native_failure;
 mod paths;
 mod permission_hooks;
 mod plan;
+mod redaction;
 pub(crate) mod sandbox;
 mod schema;
 mod selection;
@@ -25,7 +27,7 @@ pub(crate) use call_input::context_call;
 pub(crate) use catalog::BUILTIN_TOOL_NAMES;
 #[cfg(test)]
 use catalog::{
-    tool_definition, EDIT_DESCRIPTION, HISTORY_DESCRIPTION, READ_DESCRIPTION, SHELL_DESCRIPTION,
+    EDIT_DESCRIPTION, HISTORY_DESCRIPTION, READ_DESCRIPTION, SHELL_DESCRIPTION,
     SUBAGENT_DESCRIPTION,
 };
 #[cfg(test)]
@@ -33,14 +35,16 @@ use failure_detail::EARLY_FAILURE_DETAIL_BYTES;
 use failure_detail::{captured_failure, failed_with_detail};
 pub(crate) use history::HistoryArguments;
 use mcp_call::run_mcp;
-use paths::{filesystem_capability, protected_paths, resolve_existing_typed as resolve_existing};
+use paths::{
+    filesystem_capability, path_text, protected_paths, resolve_existing_typed as resolve_existing,
+};
 pub(crate) use selection::{ephemeral_definitions, offered_definitions};
 pub(crate) use skill::public_missing_detail as public_missing_skill_detail;
 pub(crate) use terminal::exec_description;
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use super::sandbox_worktree_notices::SandboxWorktreeNotices;
@@ -78,6 +82,9 @@ pub(crate) const LIST_TOOL: &str = "list";
 pub(crate) const PATCH_TOOL: &str = "patch";
 pub(crate) const APPLY_PATCH_TOOL: &str = "apply_patch";
 pub(crate) const SHELL_TOOL: &str = "shell";
+pub(crate) const EXEC_COMMAND: &str = "exec_command";
+pub(crate) const WRITE_STDIN: &str = "write_stdin";
+pub(crate) const SANDBOX_ACCESS_TOOL: &str = "request_sandbox_access";
 /// Product-internal effect a plugin integration command method runs through.
 /// It is never published to a model and a plugin tool cannot claim the name.
 pub(crate) const INTEGRATION_COMMAND_TOOL: &str = grapt_permission::INTEGRATION_COMMAND_ACTION;
@@ -93,26 +100,13 @@ pub(crate) fn composition_definition(
     codemode::definition(published).map_err(|error| error.to_string())
 }
 
-/// A child that exceeds this finite budget fails and is cancelled.
-const SUBAGENT_BUDGET: Duration = Duration::from_secs(300);
-
-/// The budget this composition will actually enforce.
-///
-/// Ordinary builds always answer [`SUBAGENT_BUDGET`]. The override exists under
-/// the same named testkit feature the loopback provider endpoint uses, and for
-/// the same reason: a five-minute budget cannot be reached inside a gate, so
-/// without it the timeout path would be the one branch here with no witness —
-/// asserted by reading the code rather than by running it. It narrows the
-/// budget only; it cannot widen it, so no test can grant a child more time than
-/// production allows.
-fn subagent_budget() -> Duration {
-    #[cfg(feature = "loopback-provider-testkit")]
-    if let Some(raw) = std::env::var_os("GRAPT_SUBAGENT_BUDGET_MS") {
-        if let Some(ms) = raw.to_str().and_then(|value| value.parse::<u64>().ok()) {
-            return Duration::from_millis(ms).min(SUBAGENT_BUDGET);
-        }
+/// A guard on `mutex`, recovered if a panicking holder poisoned it: every
+/// value these locks guard stays valid across a holder's panic.
+pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    match mutex.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
     }
-    SUBAGENT_BUDGET
 }
 
 /// The furthest line a read may start at.
@@ -123,165 +117,12 @@ const SHELL_STREAM_MAX_BYTES: usize = 512 * 1_024;
 const SHELL_DEFAULT_TIMEOUT_MS: u64 = 30_000;
 const SHELL_MAX_TIMEOUT_MS: u64 = 120_000;
 
-/// The widest integer bound an advertised schema may carry: 2^53 - 1, the
-/// largest integer an IEEE 754 double represents exactly. Serving backends
-/// reject requests advertising wider bounds, so every published bound is
-/// capped here while the runtime decoders keep accepting the full u64 range.
-pub(crate) const JSON_SAFE_INTEGER_MAX: u64 = 9_007_199_254_740_991;
-
-trait ProviderFieldSchema {
-    fn provider_schema() -> serde_json::Value;
-}
-
-impl ProviderFieldSchema for String {
-    fn provider_schema() -> serde_json::Value {
-        serde_json::json!({"type": "string"})
-    }
-}
-
-impl ProviderFieldSchema for u64 {
-    fn provider_schema() -> serde_json::Value {
-        serde_json::json!({"type": "integer", "minimum": 0,
-            "maximum": JSON_SAFE_INTEGER_MAX})
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct BoundedU64<const MIN: u64, const MAX: u64>(u64);
-
-impl<const MIN: u64, const MAX: u64> BoundedU64<MIN, MAX> {
-    const fn get(self) -> u64 {
-        self.0
-    }
-}
-
-impl<'de, const MIN: u64, const MAX: u64> Deserialize<'de> for BoundedU64<MIN, MAX> {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let value = u64::deserialize(deserializer)?;
-        if value < MIN || value > MAX {
-            return Err(D::Error::custom(format_args!(
-                "integer must be between {MIN} and {MAX} inclusive"
-            )));
-        }
-        Ok(Self(value))
-    }
-}
-
-impl<const MIN: u64, const MAX: u64> ProviderFieldSchema for BoundedU64<MIN, MAX> {
-    fn provider_schema() -> serde_json::Value {
-        serde_json::json!({"type": "integer", "minimum": MIN.min(JSON_SAFE_INTEGER_MAX),
-            "maximum": MAX.min(JSON_SAFE_INTEGER_MAX)})
-    }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct NonEmptyString(String);
-
-impl NonEmptyString {
-    fn as_str(&self) -> &str {
-        &self.0
-    }
-
-    fn into_inner(self) -> String {
-        self.0
-    }
-}
-
-impl<'de> Deserialize<'de> for NonEmptyString {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let value = String::deserialize(deserializer)?;
-        if value.is_empty() {
-            return Err(D::Error::custom("string must not be empty"));
-        }
-        Ok(Self(value))
-    }
-}
-
-impl ProviderFieldSchema for NonEmptyString {
-    fn provider_schema() -> serde_json::Value {
-        serde_json::json!({"type": "string", "minLength": 1})
-    }
-}
-
-trait ToolArguments {
-    const TOOL_NAME: &'static str;
-
-    fn provider_schema() -> String;
-}
-
-fn deserialize_present_non_null<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    T::deserialize(deserializer).map(Some)
-}
-
-macro_rules! tool_arguments {
-    (
-        $visibility:vis struct $name:ident => $tool_name:ident {
-            $(required $required_field:ident: $required_type:ty,)*
-            $(optional $optional_field:ident: $optional_type:ty,)*
-            $(nullable $nullable_field:ident: $nullable_type:ty,)*
-        }
-    ) => {
-        #[derive(Debug, Deserialize, PartialEq, Eq)]
-        #[serde(deny_unknown_fields)]
-        $visibility struct $name {
-            $($visibility $required_field: $required_type,)*
-            $(
-                #[serde(default, deserialize_with = "deserialize_present_non_null")]
-                $visibility $optional_field: Option<$optional_type>,
-            )*
-            $(
-                #[serde(default)]
-                $visibility $nullable_field: Option<$nullable_type>,
-            )*
-        }
-
-        impl ToolArguments for $name {
-            const TOOL_NAME: &'static str = $tool_name;
-
-            fn provider_schema() -> String {
-                let mut properties = serde_json::Map::new();
-                $(
-                    properties.insert(
-                        stringify!($required_field).to_owned(),
-                        <$required_type as ProviderFieldSchema>::provider_schema(),
-                    );
-                )*
-                $(
-                    properties.insert(
-                        stringify!($optional_field).to_owned(),
-                        <$optional_type as ProviderFieldSchema>::provider_schema(),
-                    );
-                )*
-                $(
-                    properties.insert(
-                        stringify!($nullable_field).to_owned(),
-                        serde_json::json!({"anyOf": [
-                            <$nullable_type as ProviderFieldSchema>::provider_schema(),
-                            {"type": "null"}
-                        ]}),
-                    );
-                )*
-                serde_json::json!({
-                    "type": "object",
-                    "additionalProperties": false,
-                    "properties": properties,
-                    "required": [$(stringify!($required_field)),*],
-                })
-                .to_string()
-            }
-        }
-    };
-}
+#[macro_use]
+mod arguments;
+use arguments::{
+    deserialize_present_non_null, tool_definition, ProviderFieldSchema, ToolArguments,
+};
+pub(crate) use arguments::{BoundedU64, NonEmptyString, JSON_SAFE_INTEGER_MAX};
 
 mod agents;
 mod catalog;
@@ -330,13 +171,101 @@ pub(crate) fn definitions() -> Vec<ToolDefinition> {
 }
 
 pub(crate) fn needs_interactive_approver(tool: &str) -> bool {
-    matches!(tool, ask::TOOL | sandbox_access::TOOL)
+    matches!(tool, ask::TOOL | SANDBOX_ACCESS_TOOL)
 }
 
 mod plan_mode;
 mod sandbox_access;
-mod target;
-use target::{EffectTarget, PreparedEffect};
+/// Prepared built-in effects, bound to the values checked before authorization.
+/// Every tool's preparation produces one and the runner dispatches on it.
+#[derive(Debug, Clone)]
+pub(in crate::tools) enum EffectTarget {
+    Plan,
+    PlanGit(grapt_permission::session_mode::GitInspection),
+    Ask(ask::Arguments),
+    AgentFollowup {
+        target: SessionId,
+        text: String,
+    },
+    AgentMessage {
+        target: SessionId,
+        text: String,
+    },
+    WebFetch(grapt_tools::web::WebUrl),
+    AgentWait {
+        timeout_ms: u64,
+    },
+    AgentList {
+        after: Option<grapt_types::SubagentOperationId>,
+    },
+    CodeMode {
+        request: grapt_tools::codemode::ExecuteRequest,
+        nested: grapt_runtime::NestedTools,
+    },
+    Read(PathBuf),
+    Lsp(diagnostics::navigation::Query),
+    Image(PathBuf),
+    Document(Readable),
+    NotebookEdit(PathBuf),
+    Edit(PathBuf),
+    Coding(coding::CodingTarget),
+    TerminalExec(terminal::ExecSpec),
+    TerminalStdin(terminal::StdinSpec),
+    Shell {
+        command: String,
+        program: PathBuf,
+        environment: shell_environment::Environment,
+    },
+    /// A child Session that answers one question and settles.
+    Subagent {
+        task: String,
+    },
+    AgentSpawn(agent_spawn::SpawnTask),
+    AgentInterrupt {
+        child: SessionId,
+    },
+    /// Discover installed metadata, or load one skill/resource by id.
+    Skill(skill::Request),
+    ReadHistory(read_history::Request),
+    Memory(memory::Request),
+    History {
+        call: Option<ToolCallId>,
+        cursor: Option<u64>,
+        offset: Option<u64>,
+    },
+    /// A call on a configured MCP server, bound to the exact route it was
+    /// published from rather than to the qualified name a model produced.
+    Mcp {
+        route: crate::mcp::McpRoute,
+        arguments: serde_json::Value,
+    },
+    Plugin {
+        route: grapt_plugin::PluginToolRoute,
+        arguments: serde_json::Value,
+    },
+    /// One integration command method's exact argv, run without a shell.
+    IntegrationCommand {
+        argv: Vec<String>,
+    },
+}
+
+#[derive(Debug)]
+pub(in crate::tools) struct PreparedEffect {
+    pub(in crate::tools) target: EffectTarget,
+    pub(in crate::tools) capability: CapabilityId,
+    /// What the user is asked to approve. A `String` rather than a static
+    /// name because an MCP action is the qualified tool name, which is
+    /// discovered rather than compiled in.
+    pub(in crate::tools) action: String,
+    pub(in crate::tools) resource: String,
+}
+
+/// Which document a read names, fixed at authorization.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::tools) enum Readable {
+    Pdf(PathBuf),
+    Notebook(PathBuf),
+}
 
 struct ToolRunOptions {
     machine_output: bool,
@@ -460,23 +389,6 @@ pub(crate) struct PermissionToolRunner {
     /// `governed.run_effect` begins, so a provider-aborted pending approval is
     /// classified as `EffectFailed` while any dispatched call remains `EffectUnknown`.
     unexecuted_approvals: UnexecutedApprovals,
-}
-
-/// A command prefix does not authorize startup profiles or another executable.
-fn terminal_prefix_grants(spec: &terminal::ExecSpec) -> bool {
-    let native_arguments = if cfg!(windows) {
-        spec.arguments
-            .iter()
-            .map(String::as_str)
-            .eq(["/D", "/S", "/C", spec.command.as_str()])
-    } else {
-        spec.arguments
-            .iter()
-            .map(String::as_str)
-            .eq(["-c", spec.command.as_str()])
-    };
-    let native_invocation = native_arguments && spec.cmd_shell == cfg!(windows);
-    native_invocation && shell_program().is_ok_and(|program| program == spec.program)
 }
 
 struct PermissionStartFailure {
@@ -838,24 +750,22 @@ fn prepare_effect_inner(
         HISTORY_TOOL => history::prepare(root, input).map_err(PreparationError::native),
         read_history::TOOL => read_history::prepare(root, input).map_err(PreparationError::native),
         memory::TOOL => memory::prepare(root, input, false),
-        sandbox_access::TOOL => sandbox_access::prepare(
+        SANDBOX_ACCESS_TOOL => sandbox_access::prepare(
             root,
             input,
             shell_environment::Environment::read(service, root, credential_environment)
                 .map_err(PreparationError::Existing)?,
         ),
-        terminal::EXEC_COMMAND => terminal::prepare_exec(
+        EXEC_COMMAND => terminal::prepare_exec(
             root,
             input,
             shell_environment::Environment::read(service, root, credential_environment)
                 .map_err(PreparationError::Existing)?,
         )
         .map_err(PreparationError::native),
-        terminal::WRITE_STDIN => Err(PreparationError::StdinRequiresRegistry),
-        SHELL_TOOL => {
-            shell_environment::prepare_shell(root, service, input, credential_environment)
-                .map_err(PreparationError::Existing)
-        }
+        WRITE_STDIN => Err(PreparationError::StdinRequiresRegistry),
+        SHELL_TOOL => contained::prepare_shell(root, service, input, credential_environment)
+            .map_err(PreparationError::Existing),
         _ => Err(PreparationError::UnknownTool),
     }
 }

@@ -1,19 +1,11 @@
-//! Shell tool preparation with its sandbox and write-target custody.
+//! The environment a shell-family command runs in: its filtered variables,
+//! sandbox plan, MSYS mode and write-target custody, and the host shell.
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-use grapt_runtime::BoundedToolInput;
-use grapt_types::{
-    CapabilityId, EffectClass, FilesystemAuthority, PathIdentity, ProgramIdentity,
-    RealizedEnforcement, ResolvedCapability, SessionId,
-};
+use grapt_types::{RealizedEnforcement, SessionId};
 
-use super::{
-    decode_input, decode_tool_input, path_text, protected_paths, sandbox, sandbox_access,
-    shell_program, terminal, EffectTarget, PreparationError, PreparedEffect, ShellArguments,
-    SHELL_TOOL,
-};
-pub(super) use crate::shell_environment::secret_name;
+use super::sandbox;
 use crate::shell_environment::Environment as FilteredEnvironment;
 use grapt_extensions::CatalogSources;
 
@@ -53,7 +45,7 @@ impl Environment {
         Ok(Self(filtered, plan, None, Vec::new()))
     }
 
-    fn with_session(mut self, session: &SessionId) -> Result<Self, String> {
+    pub(in crate::tools) fn with_session(mut self, session: &SessionId) -> Result<Self, String> {
         self.0 = self.0.with_session(session)?;
         Ok(self)
     }
@@ -120,7 +112,7 @@ impl Environment {
         }
     }
 
-    fn prepare_msys(
+    pub(in crate::tools) fn prepare_msys(
         &mut self,
         command: &str,
         program: &Path,
@@ -156,7 +148,7 @@ impl Environment {
                     session_granted,
                 })
             } else {
-                sandbox::msys::prepare(command, program, arguments, cmd_shell, self)
+                sandbox::msys::prepare(command, program, arguments, cmd_shell, &self.0)
                     .map_err(|error| error.to_string())?
                     .map(|launch| sandbox::msys::Mode {
                         launch,
@@ -173,13 +165,9 @@ impl Environment {
         Ok(())
     }
 
-    /// A configured helper's own environment under `plan`, with no file
-    /// grants or MSYS degradation of its own.
-    pub(in crate::tools) fn contained(
-        environment: FilteredEnvironment,
-        plan: sandbox::Plan,
-    ) -> Self {
-        Self(environment, Some(plan), None, Vec::new())
+    /// The filtered variables a contained command receives.
+    pub(in crate::tools) fn vars(&self) -> &FilteredEnvironment {
+        &self.0
     }
 
     pub(in crate::tools) fn write_targets(&self) -> &[grapt_sandbox::WriteTarget] {
@@ -223,148 +211,28 @@ impl Environment {
     }
 }
 
-pub(super) fn prepare_shell(
-    root: &Path,
-    service: &Path,
-    input: &BoundedToolInput,
-    credentials: &[String],
-) -> Result<PreparedEffect, String> {
-    prepare_shell_with_environment(root, input, Environment::read(service, root, credentials)?)
+/// The shell that runs a command line on this host.
+#[cfg(windows)]
+pub(in crate::tools) fn shell_program() -> Result<PathBuf, ShellProgramError> {
+    let root = std::env::var_os("SystemRoot").ok_or(ShellProgramError::MissingSystemRoot)?;
+    std::fs::canonicalize(PathBuf::from(root).join("System32/cmd.exe"))
+        .map_err(ShellProgramError::Windows)
 }
 
-pub(super) fn prepare_session(
-    root: &Path,
-    service: &Path,
-    tool: &str,
-    input: &BoundedToolInput,
-    credentials: &[String],
-    session: &SessionId,
-    msys_session_granted: bool,
-) -> Result<PreparedEffect, PreparationError> {
-    let requested = match tool {
-        SHELL_TOOL => decode_tool_input::<ShellArguments>(input)
-            .map_err(PreparationError::native)?
-            .msys_unconfined
-            .unwrap_or(false),
-        terminal::EXEC_COMMAND => decode_tool_input::<terminal::ExecArguments>(input)
-            .map_err(PreparationError::native)?
-            .msys_unconfined
-            .unwrap_or(false),
-        _ => false,
-    };
-    let environment = Environment::read(service, root, credentials)
-        .and_then(|environment| environment.with_session(session))
-        .map_err(PreparationError::Existing)?;
-    let mut prepared = match tool {
-        SHELL_TOOL => prepare_shell_with_environment(root, input, environment)
-            .map_err(PreparationError::Existing),
-        terminal::EXEC_COMMAND => {
-            terminal::prepare_exec(root, input, environment).map_err(PreparationError::native)
-        }
-        sandbox_access::TOOL => sandbox_access::prepare(root, input, environment),
-        _ => Err(PreparationError::NotSessionShellTool),
-    }?;
-    let environment = match &mut prepared.target {
-        EffectTarget::Shell {
-            command,
-            program,
-            environment,
-        } => {
-            // Legacy Windows execution always uses cmd.exe. The fallback
-            // parses its one literal command, not cmd's raw argument framing.
-            environment
-                .prepare_msys(command, program, &[], true, msys_session_granted, requested)
-                .map_err(PreparationError::Existing)?;
-            prepared.capability = shell_capability(root, command, program, environment);
-            environment
-        }
-        EffectTarget::TerminalExec(spec) => {
-            spec.environment
-                .prepare_msys(
-                    &spec.command,
-                    &spec.program,
-                    &spec.arguments,
-                    spec.cmd_shell,
-                    msys_session_granted,
-                    requested,
-                )
-                .map_err(PreparationError::Existing)?;
-            if let Some(launch) = spec.environment.msys_launch() {
-                spec.program = launch.program.clone();
-                spec.arguments = launch.arguments.clone();
-                spec.cmd_shell = false;
-            }
-            prepared.capability = terminal::process_capability(root, spec);
-            &mut spec.environment
-        }
-        _ => return Err(PreparationError::NotSessionShellEffect),
-    };
-    if !environment.msys_executables().is_empty() {
-        prepared.action = grapt_permission::SANDBOX_MSYS_ACTION.into();
-    }
-    Ok(prepared)
+#[cfg(not(windows))]
+pub(in crate::tools) fn shell_program() -> Result<PathBuf, ShellProgramError> {
+    std::fs::canonicalize("/bin/sh").map_err(ShellProgramError::Posix)
 }
 
-fn prepare_shell_with_environment(
-    root: &Path,
-    input: &BoundedToolInput,
-    environment: Environment,
-) -> Result<PreparedEffect, String> {
-    let args: ShellArguments = decode_input(input)?;
-    if args.command.as_str().trim().is_empty() {
-        return Err("shell command must not be empty".into());
-    }
-    let program = shell_program().map_err(|error| error.to_string())?;
-    let capability = shell_capability(root, args.command.as_str(), &program, &environment);
-    Ok(PreparedEffect {
-        target: EffectTarget::Shell {
-            command: args.command.as_str().to_owned(),
-            program,
-            environment,
-        },
-        capability,
-        action: "shell".into(),
-        resource: args.command.into_inner(),
-    })
-}
-
-fn shell_capability(
-    root: &Path,
-    command: &str,
-    program: &Path,
-    environment: &Environment,
-) -> CapabilityId {
-    let root_text = path_text(root);
-    let resolved = ResolvedCapability::new(
-        EffectClass::ProcessSpawn,
-        Some(ProgramIdentity::new(
-            PathIdentity::canonical(path_text(
-                environment
-                    .msys_launch()
-                    .map_or(program, |launch| launch.program.as_path()),
-            )),
-            environment.msys_launch().map_or_else(
-                || vec![command.to_owned()],
-                |launch| launch.arguments.clone(),
-            ),
-            PathIdentity::canonical(root_text.clone()),
-            environment.names(),
-        )),
-        environment
-            .sandbox()
-            .map(sandbox::Plan::filesystem)
-            .unwrap_or_else(|| {
-                FilesystemAuthority::new(
-                    vec![PathIdentity::canonical(root_text.clone())],
-                    vec![PathIdentity::canonical(root_text)],
-                    protected_paths(root),
-                )
-            }),
-        environment
-            .sandbox()
-            .map(sandbox::Plan::egress)
-            .unwrap_or_default(),
-        environment.intended(),
-    );
-    CapabilityId::derive(&resolved)
+#[derive(Debug, thiserror::Error)]
+pub(in crate::tools) enum ShellProgramError {
+    #[cfg(windows)]
+    #[error("SystemRoot is unavailable for the shell adapter")]
+    MissingSystemRoot,
+    #[cfg(windows)]
+    #[error("Windows shell could not be resolved: {0}")]
+    Windows(#[source] std::io::Error),
+    #[cfg(not(windows))]
+    #[error("POSIX shell could not be resolved: {0}")]
+    Posix(#[source] std::io::Error),
 }

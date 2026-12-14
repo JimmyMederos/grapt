@@ -2,11 +2,10 @@
 //! Apache-2.0, Copyright OpenAI.
 use super::*;
 
-pub(super) const TOOL: &str = "request_sandbox_access";
 pub(super) const DESCRIPTION: &str = "Request narrow access for a contained command retry: supply exactly one of path (existing absolute file or directory) or host. New files require requesting their parent explicitly. cmd runs only after consent; earlier effects may repeat. Protected paths cannot be granted. Host grants currently return an explicit cannot-enforce refusal. Stderr never authorizes access.";
 
 tool_arguments! {
-    pub(super) struct Arguments => TOOL {
+    pub(super) struct Arguments => SANDBOX_ACCESS_TOOL {
         required cmd: NonEmptyString,
         optional description: ToolDescription,
         optional workdir: NonEmptyString,

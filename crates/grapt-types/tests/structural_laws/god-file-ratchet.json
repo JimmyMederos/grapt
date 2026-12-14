@@ -83,7 +83,7 @@
       "production lines": 852
     },
     "crates/grapt-product/src/tools.rs": {
-      "production lines": 854
+      "production lines": 784
     },
     "crates/grapt-product/src/tools/codemode/worker.rs": {
       "production lines": 797
@@ -92,13 +92,13 @@
       "production lines": 976
     },
     "crates/grapt-product/src/tools/effects.rs": {
-      "production lines": 779
+      "production lines": 704
     },
     "crates/grapt-product/src/tools/runner.rs": {
-      "production lines": 1154
+      "production lines": 1151
     },
     "crates/grapt-product/src/tools/terminal.rs": {
-      "production lines": 949
+      "production lines": 945
     },
     "crates/grapt-product/src/wake_custody.rs": {
       "production lines": 874

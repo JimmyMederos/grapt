@@ -1,4 +1,5 @@
 //! Builtin failure diagnostics: redact before bounding and keep the cause first.
+use super::redaction::{protection, redact, redact_with};
 use super::*;
 
 pub(crate) const MAX_BYTES: usize = 2048;
@@ -8,11 +9,7 @@ const STDERR_BYTES: usize = 1024;
 fn builtin(tool: &str) -> bool {
     matches!(
         tool,
-        SHELL_TOOL
-            | READ_TOOL
-            | terminal::EXEC_COMMAND
-            | terminal::WRITE_STDIN
-            | sandbox_access::TOOL
+        SHELL_TOOL | READ_TOOL | EXEC_COMMAND | WRITE_STDIN | SANDBOX_ACCESS_TOOL
     )
 }
 
@@ -162,15 +159,10 @@ pub(crate) fn public_detail<'a>(
     }
     let owned = match (tool, action) {
         (READ_TOOL, Some("read" | "list"))
-        | (
-            SHELL_TOOL | terminal::EXEC_COMMAND | terminal::WRITE_STDIN | sandbox_access::TOOL,
-            Some("shell"),
-        )
-        | (terminal::WRITE_STDIN, Some("shell.poll"))
-        | (SHELL_TOOL | terminal::EXEC_COMMAND, Some(grapt_permission::SANDBOX_MSYS_ACTION)) => {
-            true
-        }
-        (sandbox_access::TOOL, Some(grapt_permission::SANDBOX_WRITE_ACTION)) => true,
+        | (SHELL_TOOL | EXEC_COMMAND | WRITE_STDIN | SANDBOX_ACCESS_TOOL, Some("shell"))
+        | (WRITE_STDIN, Some("shell.poll"))
+        | (SHELL_TOOL | EXEC_COMMAND, Some(grapt_permission::SANDBOX_MSYS_ACTION)) => true,
+        (SANDBOX_ACCESS_TOOL, Some(grapt_permission::SANDBOX_WRITE_ACTION)) => true,
         // Auto-allow does not create a permission-question fact. Dispatch owns
         // these reserved builtin names before considering plugin/MCP routes.
         (_, None) => true,
@@ -181,7 +173,7 @@ pub(crate) fn public_detail<'a>(
     }
     if matches!(
         tool,
-        SHELL_TOOL | terminal::EXEC_COMMAND | terminal::WRITE_STDIN | sandbox_access::TOOL
+        SHELL_TOOL | EXEC_COMMAND | WRITE_STDIN | SANDBOX_ACCESS_TOOL
     ) && sandbox::receipt(detail).is_some()
     {
         return Some(detail);
@@ -226,27 +218,6 @@ fn tail(text: &str, bytes: usize) -> &str {
     &text[start..]
 }
 
-fn protection(credentials: &[String]) -> Result<crate::mcp::stderr_tail::Tail, &'static str> {
-    let mut protection = crate::mcp::stderr_tail::Tail::default();
-    let mut bytes = 0usize;
-    for (index, (name, value)) in std::env::vars_os().enumerate() {
-        bytes = bytes.saturating_add(name.len()).saturating_add(value.len());
-        if index >= 1024 || bytes > 256 * 1024 {
-            return Err("[diagnostic withheld: environment bound]");
-        }
-        if name
-            .to_str()
-            .is_some_and(|name| shell_environment::secret_name(name, credentials))
-        {
-            let Some(value) = value.to_str() else {
-                return Err("[diagnostic withheld: private value encoding]");
-            };
-            protection.protect(value);
-        }
-    }
-    Ok(protection)
-}
-
 pub(super) struct Stderr {
     protection: Result<crate::mcp::stderr_tail::Tail, &'static str>,
     observed: usize,
@@ -281,50 +252,6 @@ impl Stderr {
                 }
             }
         }
-    }
-}
-
-pub(super) fn sanitise(text: &str, private: &[&str]) -> String {
-    let mut protection = protection(&[]);
-    if let Ok(tail) = &mut protection {
-        for value in private {
-            tail.protect(value);
-        }
-    }
-    redact_with(text, &protection, true)
-}
-
-fn redact(text: &str, protection: &Result<crate::mcp::stderr_tail::Tail, &'static str>) -> String {
-    redact_with(text, protection, false)
-}
-
-fn redact_with(
-    text: &str,
-    protection: &Result<crate::mcp::stderr_tail::Tail, &'static str>,
-    prefix: bool,
-) -> String {
-    let protection = match protection {
-        Ok(protection) => protection,
-        Err(reason) => return (*reason).to_owned(),
-    };
-    // Mask unknown but labelled/token-shaped credentials too. Each input is
-    // already limited by the tool adapter; replacement precedes tail eviction.
-    let mut safe = text.to_owned();
-    for pattern in [
-        r#"(?i)\b[a-z0-9_-]*(?:authorization|api[_-]?key|token|password|secret|credential|cookie)[a-z0-9_-]*[\s"']*[:=][\s"']*[^\r\n,}\]]+"#,
-        r"(?i)\b(?:bearer|basic)\s+[^\s\r\n,}\]]+",
-        r"(?i)\b(?:sk-|sk_|ghp_|github_pat_|xox[baprs]-)[a-z0-9_\\-]+",
-        r"://[^/\s:@]+:[^/@\s]+@",
-    ] {
-        let Ok(pattern) = regex::Regex::new(pattern) else {
-            return "[diagnostic withheld: redaction unavailable]".into();
-        };
-        safe = pattern.replace_all(&safe, "[private]").into_owned();
-    }
-    if prefix {
-        protection.sanitise_prefix(&safe)
-    } else {
-        protection.sanitise_lines(&safe)
     }
 }
 
@@ -378,8 +305,8 @@ mod tests {
         assert!(detail.contains(&format!("({class})")) && detail.contains(cause));
         let actions: &[&str] = match tool {
             READ_TOOL => &["read", "list"],
-            terminal::EXEC_COMMAND => &["shell", grapt_permission::SANDBOX_MSYS_ACTION],
-            terminal::WRITE_STDIN => &["shell", "shell.poll"],
+            EXEC_COMMAND => &["shell", grapt_permission::SANDBOX_MSYS_ACTION],
+            WRITE_STDIN => &["shell", "shell.poll"],
             _ => &["shell"],
         };
         for action in actions.iter().copied().map(Some).chain([None]) {
@@ -468,7 +395,7 @@ mod tests {
         ] {
             assert_census_case(tool, raw, class, cause);
         }
-        for tool in [terminal::EXEC_COMMAND, terminal::WRITE_STDIN] {
+        for tool in [EXEC_COMMAND, WRITE_STDIN] {
             let cause = "executable unavailable";
             assert_census_case(
                 tool,

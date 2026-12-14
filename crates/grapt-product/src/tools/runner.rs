@@ -667,7 +667,7 @@ impl PermissionToolRunner {
                 &self.session,
                 lock(&self.permissions).msys_session_granted(&self.session),
             )
-        } else if tool == terminal::WRITE_STDIN {
+        } else if tool == WRITE_STDIN {
             self.terminals
                 .prepare_stdin(&self.root, &self.session, input)
                 .await
@@ -676,11 +676,8 @@ impl PermissionToolRunner {
             self.prepare_lsp(input).await
         } else if tool == EXECUTE_TOOL {
             codemode::prepare(&self.published, input, nested).map_err(PreparationError::native)
-        } else if matches!(
-            tool,
-            SHELL_TOOL | terminal::EXEC_COMMAND | sandbox_access::TOOL
-        ) {
-            shell_environment::prepare_session(
+        } else if matches!(tool, SHELL_TOOL | EXEC_COMMAND | SANDBOX_ACCESS_TOOL) {
+            contained::prepare_session(
                 &self.root,
                 self.plugins.service_root(),
                 tool,

@@ -15,17 +15,19 @@ pub(super) mod windows_shell;
 pub(super) use unix_shell::supervise as supervise_shell;
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::Arc;
 
 use grapt_runtime::BoundedToolInput;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
-use super::terminal::{self, ShellWorkFailure};
+#[cfg(windows)]
+use super::terminal;
+mod owned;
 use super::{
-    coding, decode_input, decode_tool_input, native_failure, protected_paths, resolve_existing,
-    sandbox, shell_environment, BoundedU64, EditArguments, EffectTarget, PreparedEffect,
-    ShellArguments, FILE_EFFECT_MAX_BYTES, INTEGRATION_COMMAND_TOOL, SHELL_DEFAULT_TIMEOUT_MS,
-    SHELL_STREAM_MAX_BYTES,
+    coding, decode_input, decode_tool_input, native_failure, path_text, protected_paths,
+    resolve_existing, sandbox, shell_environment, BoundedU64, EditArguments, EffectTarget,
+    PreparedEffect, ShellArguments, FILE_EFFECT_MAX_BYTES, INTEGRATION_COMMAND_TOOL,
+    SHELL_DEFAULT_TIMEOUT_MS, SHELL_STREAM_MAX_BYTES,
 };
 use crate::process_control::{CleanupResult, ShellCleanup, ShellCleanupError, ShellControl};
 #[cfg(test)]
@@ -34,6 +36,10 @@ use grapt_types::{
     CapabilityId, EffectClass, EgressAuthority, FilesystemAuthority, PathIdentity, ProgramIdentity,
     RealizedEnforcement, ResolvedCapability,
 };
+#[cfg(not(windows))]
+use owned::cleanup_cause;
+pub(super) use owned::run_shell_owned;
+use owned::ShellWorkFailure;
 #[cfg(not(windows))]
 use std::process::Stdio;
 use std::time::Duration;
@@ -110,7 +116,7 @@ pub(super) fn prepare_edit(
         ));
     }
     let after = before.replace(&old, &new_text);
-    let file = edit_file_metadata(&args.path, &before, &old, &new_text)?;
+    let file = coding::file_effects::edit_file_metadata(&args.path, &before, &old, &new_text)?;
     let output = serde_json::json!({
         "path": path_text(&target),
         "beforeBytes": before.len(),
@@ -127,63 +133,6 @@ pub(super) fn prepare_edit(
         after.into_bytes(),
         output,
     ))
-}
-
-pub(super) fn edit_file_metadata(
-    path: &str,
-    before: &str,
-    old: &str,
-    new: &str,
-) -> Result<serde_json::Value, String> {
-    // run_edit proves at least one old-text match and replaces every one it
-    // writes; a single hunk from the first to the last occurrence describes it.
-    let start = before
-        .find(old)
-        .ok_or("edit receipt lost its exact match")?;
-    let end = before
-        .rfind(old)
-        .ok_or("edit receipt lost its exact match")?
-        + old.len();
-    let line_start = before[..start].rfind('\n').map_or(0, |index| index + 1);
-    let line_end = before[end..]
-        .find('\n')
-        .map_or(before.len(), |index| end + index + 1);
-    let removed = &before[line_start..line_end];
-    let added = format!(
-        "{}{}{}",
-        &before[line_start..start],
-        before[start..end].replace(old, new),
-        &before[end..line_end]
-    );
-    let first_line = before[..line_start]
-        .bytes()
-        .filter(|byte| *byte == b'\n')
-        .count()
-        + 1;
-    let deletions = removed.lines().count();
-    let additions = added.lines().count();
-    // A display diff is bounded independently of the governed file effect.
-    // Its absence is explicit; the durable edit result still names the file.
-    let omitted = removed.len().saturating_add(added.len()) > 16 * 1024;
-    let mut patch = String::new();
-    if !omitted {
-        patch = format!(
-            "--- {path}\n+++ {path}\n@@ -{first_line},{deletions} +{first_line},{additions} @@\n"
-        );
-        for (sign, value) in [('-', removed), ('+', added.as_str())] {
-            for line in value.split_inclusive('\n') {
-                patch.push(sign);
-                patch.push_str(line);
-                if !line.ends_with('\n') {
-                    patch.push_str("\n\\ No newline at end of file\n");
-                }
-            }
-        }
-    }
-    Ok(
-        serde_json::json!({"type":"update","relativePath":path,"filePath":path,
-        "patch":patch,"additions":additions,"deletions":deletions,"patchOmitted":omitted}),
-    )
 }
 
 #[cfg(test)]
@@ -223,7 +172,7 @@ pub(super) async fn run_shell_cancellable(
     input: &BoundedToolInput,
     credentials: &[String],
     control: ShellControl,
-) -> Result<ShellOutcome, terminal::ShellWorkFailure> {
+) -> Result<ShellOutcome, ShellWorkFailure> {
     if control.cancellation.cancelled_by().is_some() {
         return Err(ShellWorkFailure::CancelledBeforeLaunch);
     }
@@ -278,10 +227,7 @@ struct ShellLaunch<'a> {
 
 impl ShellLaunch<'_> {
     #[cfg(not(windows))]
-    async fn supervise(
-        &self,
-        control: ShellControl,
-    ) -> Result<ShellOutcome, terminal::ShellWorkFailure> {
+    async fn supervise(&self, control: ShellControl) -> Result<ShellOutcome, ShellWorkFailure> {
         let Self {
             root,
             program,
@@ -308,11 +254,18 @@ impl ShellLaunch<'_> {
                 .map(Into::into)
                 .collect::<Vec<_>>();
             let line = command_line(program.as_os_str(), &arguments)?;
-            let pending = Pending::prepare(plan, line, root.into(), environment, timeout_ms)?;
+            let pending = Pending::prepare(
+                plan,
+                line,
+                root.into(),
+                environment.vars(),
+                environment.write_targets(),
+                timeout_ms,
+            )?;
             // The installed helper starts before isolation: never load a
             // dynamic linker or shell hook from the command environment here.
             command = tokio::process::Command::new(
-                std::env::current_exe().map_err(terminal::ShellWorkFailure::Helper)?,
+                std::env::current_exe().map_err(ShellWorkFailure::Helper)?,
             );
             command
                 .args(pending.arguments())
@@ -340,10 +293,7 @@ impl ShellLaunch<'_> {
     }
 
     #[cfg(windows)]
-    async fn supervise(
-        &self,
-        control: ShellControl,
-    ) -> Result<ShellOutcome, terminal::ShellWorkFailure> {
+    async fn supervise(&self, control: ShellControl) -> Result<ShellOutcome, ShellWorkFailure> {
         let Self {
             root,
             program,
@@ -379,11 +329,12 @@ impl ShellLaunch<'_> {
                 plan,
                 line,
                 terminal::shell_cwd(root, true)?,
-                environment,
+                environment.vars(),
+                environment.write_targets(),
                 timeout_ms,
             )
             .map_err(ShellWorkFailure::prepare_windows_sandbox)?;
-            let image = std::env::current_exe().map_err(terminal::ShellWorkFailure::Helper)?;
+            let image = std::env::current_exe().map_err(ShellWorkFailure::Helper)?;
             command = windows_spawn::Command::new(&image);
             command
                 .args(pending.arguments())
@@ -420,7 +371,7 @@ pub(super) enum ShellWaitError {
     #[error("{0}")]
     Observe(#[from] std::io::Error),
     #[cfg(not(windows))]
-    #[error("{}", terminal::cleanup_cause(.0))]
+    #[error("{}", cleanup_cause(.0))]
     Reap(#[source] Arc<ShellCleanupError>),
     #[cfg(not(windows))]
     #[error("shell root reap was not confirmed")]
@@ -807,22 +758,6 @@ fn notice_suffix(notices: &[String]) -> String {
         .collect()
 }
 
-pub(super) fn path_text(path: &Path) -> String {
-    path.to_string_lossy().into_owned()
-}
-
-#[cfg(windows)]
-pub(super) fn shell_program() -> Result<PathBuf, ShellProgramError> {
-    let root = std::env::var_os("SystemRoot").ok_or(ShellProgramError::MissingSystemRoot)?;
-    std::fs::canonicalize(PathBuf::from(root).join("System32/cmd.exe"))
-        .map_err(ShellProgramError::Windows)
-}
-
-#[cfg(not(windows))]
-pub(super) fn shell_program() -> Result<PathBuf, ShellProgramError> {
-    std::fs::canonicalize("/bin/sh").map_err(ShellProgramError::Posix)
-}
-
 #[cfg(not(windows))]
 pub(super) fn shell_arguments(command: &str) -> Vec<&str> {
     vec!["-c", command]
@@ -836,13 +771,6 @@ pub(super) fn isolated_environment_names() -> Vec<String> {
 #[cfg(not(windows))]
 pub(super) fn isolated_environment_names() -> Vec<String> {
     Vec::new()
-}
-
-pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    match mutex.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    }
 }
 
 /// Prepare the exact-argv effect for one plugin integration command method.
@@ -893,17 +821,4 @@ pub(super) fn prepare_integration_command(
         // standing shell approval never covers it.
         action: INTEGRATION_COMMAND_TOOL.to_owned(),
     })
-}
-
-#[derive(Debug, thiserror::Error)]
-pub(super) enum ShellProgramError {
-    #[cfg(windows)]
-    #[error("SystemRoot is unavailable for the shell adapter")]
-    MissingSystemRoot,
-    #[cfg(windows)]
-    #[error("Windows shell could not be resolved: {0}")]
-    Windows(#[source] std::io::Error),
-    #[cfg(not(windows))]
-    #[error("POSIX shell could not be resolved: {0}")]
-    Posix(#[source] std::io::Error),
 }

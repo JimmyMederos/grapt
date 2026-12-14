@@ -13,10 +13,9 @@ use grapt_store::{OsRandomIds, SystemClock};
 use grapt_tools::local::terminal::state::{CleanupState, PipeState, ShellTerminal};
 #[cfg(windows)]
 use grapt_types::ClockAuthority;
-use grapt_types::OperationId;
 use grapt_types::{
-    CapabilityId, EffectClass, EgressAuthority, FilesystemAuthority, RealizedEnforcement,
-    ResolvedCapability, SessionId, ToolFailureReason,
+    CapabilityId, EffectClass, EgressAuthority, FilesystemAuthority, OperationId,
+    RealizedEnforcement, ResolvedCapability, SessionId, ToolFailureReason,
 };
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -36,11 +35,8 @@ pub(super) use process::{launch_path, shell_cwd, LaunchPathError};
 pub(crate) mod recovery;
 mod report;
 mod session_stop;
-mod shell_owners;
-#[cfg(not(windows))]
-pub(super) use shell_owners::cleanup_cause;
-pub(super) use shell_owners::ShellWorkFailure;
 mod shell_path;
+pub(super) mod spawn_failure;
 #[cfg(windows)]
 use grapt_tools::local::terminal::shim_protocol;
 #[cfg(windows)]
@@ -60,7 +56,7 @@ mod windows_msys;
 pub(super) mod windows_shim;
 pub(super) use arguments::{
     permission_resource, prepare_exec, process_capability, ExecArguments, ExecSpec, InputLine,
-    StdinArguments, StdinSpec, EXEC_COMMAND, WRITE_STDIN,
+    StdinArguments, StdinSpec,
 };
 #[cfg(windows)]
 pub(crate) use windows_shim::shim_main;

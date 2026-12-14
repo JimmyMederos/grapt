@@ -345,7 +345,8 @@ fn sandbox_launch(
         plan,
         line,
         cwd.to_path_buf(),
-        &spec.environment,
+        spec.environment.vars(),
+        spec.environment.write_targets(),
         spec.timeout_ms,
     )
     .map_err(|error| SpawnFailure::caused_by(error.to_string(), error))?;

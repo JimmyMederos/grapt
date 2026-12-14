@@ -142,7 +142,8 @@ impl Pending {
         plan: &Plan,
         command_line: String,
         directory: PathBuf,
-        environment: &crate::tools::shell_environment::Environment,
+        environment: &crate::shell_environment::Environment,
+        write_targets: &[grapt_sandbox::WriteTarget],
         timeout_ms: u64,
     ) -> Result<Self, PrepareError> {
         let request = Request {
@@ -150,8 +151,7 @@ impl Pending {
             directory,
             timeout_ms: timeout_ms.try_into().map_err(PrepareError::TimeoutBound)?,
             plan: plan.clone(),
-            write_targets: environment
-                .write_targets()
+            write_targets: write_targets
                 .iter()
                 .map(|target| target.path().to_path_buf())
                 .collect(),
@@ -193,7 +193,7 @@ impl Pending {
             path,
             identity: (metadata.dev(), metadata.ino()),
             plan: plan.clone(),
-            targets: environment.write_targets().to_vec(),
+            targets: write_targets.to_vec(),
         };
         std::fs::set_permissions(&result.path, std::fs::Permissions::from_mode(0o600))
             .map_err(PrepareError::Permissions)?;
@@ -472,7 +472,7 @@ pub(in crate::tools) fn failed_cleanup(reason: &str, cleanup: &str) -> String {
 }
 
 pub(in crate::tools) async fn settle(plan: &Plan) -> Result<(), SandboxSettleError> {
-    let deadline = tokio::time::Instant::now() + crate::tools::terminal::STOP_SETTLE_BOUND;
+    let deadline = tokio::time::Instant::now() + grapt_tools::local::terminal::STOP_SETTLE_BOUND;
     // Denied credential stores hold placeholders too, not just protected slots.
     let paths = std::sync::Arc::new(
         plan.protected
@@ -762,12 +762,14 @@ mod tests {
             protected_scratch_anchor: None,
             config_fences: Vec::new(),
         };
-        let environment = crate::tools::shell_environment::Environment::parent()?;
+        let environment =
+            crate::shell_environment::Environment::parent().map_err(|e| e.to_string())?;
         let pending = Pending::prepare(
             &plan,
             "printf SHOULD_NOT_RUN".into(),
             root,
             &environment,
+            &[],
             1000,
         )
         .map_err(|e| e.to_string())?;

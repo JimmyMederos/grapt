@@ -56,7 +56,7 @@ impl PermissionToolRunner {
         let mut layers = match &prepared.target {
             EffectTarget::TerminalExec(spec) => {
                 self.policy
-                    .terminal_layers(&checks, &spec.command, terminal_prefix_grants(spec))
+                    .terminal_layers(&checks, &spec.command, spec.prefix_grants())
             }
             _ => self.policy.layers(None, &checks),
         };

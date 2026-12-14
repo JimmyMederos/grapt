@@ -25,7 +25,7 @@ fn shell_preview_uses_the_prepared_command_program_and_workdir_without_running(
             scratch.0.clone(),
         ),
         (
-            terminal::EXEC_COMMAND,
+            EXEC_COMMAND,
             json!({"cmd":"echo approval-preview", "workdir":"nested"}),
             scratch.0.join("nested"),
         ),

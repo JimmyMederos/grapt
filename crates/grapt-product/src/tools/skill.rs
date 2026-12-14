@@ -90,7 +90,7 @@ pub(super) fn prepare(root: &Path, input: &BoundedToolInput) -> Result<PreparedE
         {
             return Err("skill query must contain text and fit 256 bytes".to_owned());
         }
-        let cursor = usize::try_from(args.cursor.map_or(0, |cursor| cursor.0))
+        let cursor = usize::try_from(args.cursor.map_or(0, |cursor| cursor.get()))
             .map_err(|_| "skill cursor is not addressable")?;
         (
             Request::Discover { query, cursor },

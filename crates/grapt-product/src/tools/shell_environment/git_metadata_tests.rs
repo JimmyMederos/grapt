@@ -1,4 +1,7 @@
 use super::*;
+use crate::tools::contained::prepare_session;
+use crate::tools::{EffectTarget, EXEC_COMMAND, SHELL_TOOL};
+use grapt_runtime::BoundedToolInput;
 
 #[test]
 fn saved_msys_grant_cannot_remove_git_metadata_protection() -> Result<(), String> {
@@ -23,11 +26,11 @@ fn saved_msys_grant_cannot_remove_git_metadata_protection() -> Result<(), String
         for (tool, arguments) in [
             (SHELL_TOOL, serde_json::json!({"command":"echo contained"})),
             (
-                terminal::EXEC_COMMAND,
+                EXEC_COMMAND,
                 serde_json::json!({"cmd":"echo contained","tty":false}),
             ),
             (
-                terminal::EXEC_COMMAND,
+                EXEC_COMMAND,
                 serde_json::json!({"cmd":"echo contained","tty":true}),
             ),
         ] {
@@ -78,7 +81,7 @@ fn explicit_msys_request_refuses_before_a_git_protected_command_runs() -> Result
     let session: SessionId = "ses_git_msys_request"
         .parse()
         .map_err(|error| format!("{error}"))?;
-    for tool in [SHELL_TOOL, terminal::EXEC_COMMAND] {
+    for tool in [SHELL_TOOL, EXEC_COMMAND] {
         let key = if tool == SHELL_TOOL { "command" } else { "cmd" };
         let input = BoundedToolInput::new(
             serde_json::to_vec(&serde_json::json!({

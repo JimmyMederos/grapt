@@ -86,7 +86,7 @@ fn supervise(
 ) -> (u32, Cleanup, Option<serde_json::Value>) {
     let failed = |reason: String| (1, Cleanup::Unconfirmed(reason), None);
     // Held until this process exits, before the shell can receive anything.
-    let _interrupts = match hold_interrupts() {
+    let _interrupts = match crate::tools::sandbox::windows::hold_interrupts() {
         Ok(held) => held,
         Err(reason) => return failed(reason.to_string()),
     };
@@ -246,33 +246,6 @@ fn finish(job: &ConfirmedJob, exit: u32) -> (u32, Cleanup, Option<serde_json::Va
         Err(reason) => Cleanup::Unconfirmed(reason.to_string()),
     };
     (exit, cleanup, None)
-}
-
-/// Console interrupts reach every process on the console, this shim included.
-/// The default handler would end the shim before it could confirm and report,
-/// so the shim takes Ctrl-C and Ctrl-Break itself: a live listener makes the
-/// handler report them handled. The shell's own handling is unchanged; it
-/// still receives each interrupt through the shared console.
-pub(in crate::tools) struct Interrupts {
-    _ctrl_c: tokio::signal::windows::CtrlC,
-    _ctrl_break: tokio::signal::windows::CtrlBreak,
-    _runtime: tokio::runtime::Runtime,
-}
-
-pub(in crate::tools) fn hold_interrupts() -> Result<Interrupts, ShimError> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(ShimError::Runtime)?;
-    let entered = runtime.enter();
-    let ctrl_c = tokio::signal::windows::ctrl_c().map_err(ShimError::InterruptHandler)?;
-    let ctrl_break = tokio::signal::windows::ctrl_break().map_err(ShimError::InterruptHandler)?;
-    drop(entered);
-    Ok(Interrupts {
-        _ctrl_c: ctrl_c,
-        _ctrl_break: ctrl_break,
-        _runtime: runtime,
-    })
 }
 
 /// Standard input, output and error on this process's console.
@@ -455,10 +428,6 @@ pub(super) fn arguments(pipe: &OsStr, launch: &ShellLaunch) -> Vec<OsString> {
 pub(in crate::tools) enum ShimError {
     #[error("{0}")]
     ForwardedCommand(#[source] Box<dyn std::error::Error + Send + Sync>),
-    #[error("terminal shim runtime unavailable: {0}")]
-    Runtime(#[source] std::io::Error),
-    #[error("terminal shim interrupt handler unavailable: {0}")]
-    InterruptHandler(#[source] std::io::Error),
     #[error("terminal shim never connected: {0}")]
     Connect(#[source] std::io::Error),
     #[error("terminal shim report was not received: {0}")]
