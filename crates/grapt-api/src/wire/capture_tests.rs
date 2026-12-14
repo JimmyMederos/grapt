@@ -2,6 +2,7 @@ use super::*;
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::future::poll_fn;
+use std::sync::Mutex;
 
 use serde::Serialize;
 
@@ -14,8 +15,8 @@ use crate::wire::{
     MAX_SSE_FRAME_BYTES,
 };
 use grapt_types::{
-    ClockAuthority, DeterministicAuthorities, IdAuthority, IdToken, LocationRef, SeatRecipientId,
-    Timestamp,
+    ClockAuthority, DeterministicAuthorities, EventFencing, EventSeq, IdAuthority, IdToken,
+    LocationRef, SeatRecipientId, SessionId, Timestamp,
 };
 
 // -----------------------------------------------------------------------

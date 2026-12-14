@@ -464,6 +464,13 @@ pub fn session_list(raw: Option<&str>) -> Result<SessionListQueryDto, QueryError
     })
 }
 
+/// Durable history is stable across restart; live cache evidence is opt-in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MessageListView {
+    Durable,
+    LiveCache,
+}
+
 pub fn message_list(
     raw: Option<&str>,
 ) -> Result<(MessageListQueryDto, MessageListView), QueryError> {

@@ -5,7 +5,7 @@ use axum::response::{IntoResponse, Response};
 
 use crate::SealedPrincipal;
 
-use super::super::application::{
+use crate::wire::{
     ApplicationPort, ApplicationRequest, CatalogApplicationError, FormCancelApplicationError,
     FormCreateApplicationError, FormLookupApplicationError, FormReplyApplicationError,
     PermissionApplicationError, SessionActiveApplicationError, SessionCompactApplicationError,

@@ -1,18 +1,51 @@
-//! The application boundary's typed outcomes, one variant per answer a route owes.
+//! The application boundary's typed outcomes, one variant per answer a route owes,
+//! and the future and unavailable refusal every application port returns.
 //!
-//! These sat inside the port module until they pushed it past its hard ceiling.
-//! They are a vocabulary, not behaviour: naming each outcome here keeps the port
-//! file about the contract, and makes the set of things a route may answer
-//! visible in one place. A busy reader is `Busy`, not a bad request, and that
+//! Every port (the application, capture, host control, session snapshots and
+//! integrations) and every route answers in this vocabulary, so it sits below
+//! all of them. It is a vocabulary, not behaviour: naming each outcome here keeps
+//! the port files about their contracts, and makes the set of things a route may
+//! answer visible in one place. A busy reader is `Busy`, not a bad request, and that
 //! distinction is only legible where the whole vocabulary sits together.
 
-use super::ApplicationUnavailable;
+use std::future::Future;
+use std::pin::Pin;
+
 use crate::wire::{
     ConflictErrorDto, DtoString, FormAlreadySettledErrorDto, FormInvalidAnswerErrorDto,
     FormNotFoundErrorDto, InvalidCursorErrorDto, InvalidRequestErrorDto, InvalidRequestErrorDtoTag,
     MessageNotFoundErrorDto, PermissionNotFoundErrorDto, PermissionNotLiveErrorDto,
     SessionNotFoundErrorDto, UnknownErrorDto,
 };
+
+pub type ApplicationFuture<T, E> = Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'static>>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ApplicationUnavailable {
+    service: &'static str,
+}
+
+impl ApplicationUnavailable {
+    pub fn try_new(service: &'static str) -> Result<Self, ApplicationUnavailableError> {
+        if service.is_empty() {
+            return Err(ApplicationUnavailableError::Empty);
+        }
+        if service.len() > 128 {
+            return Err(ApplicationUnavailableError::TooLong);
+        }
+        Ok(Self { service })
+    }
+
+    pub fn service(self) -> &'static str {
+        self.service
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApplicationUnavailableError {
+    Empty,
+    TooLong,
+}
 
 #[derive(Debug)]
 pub enum CatalogApplicationError {

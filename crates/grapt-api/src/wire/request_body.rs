@@ -1,4 +1,4 @@
-//! Bounded request body decoding for authenticated Dogfood routes.
+//! Bounded request body decoding for authenticated routes.
 
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
@@ -6,7 +6,8 @@ use axum::response::{IntoResponse, Response};
 use grapt_schema::{OptionalNullable, Required};
 use serde::de::DeserializeOwned;
 
-use super::{unavailable_response, ApplicationUnavailable};
+use super::response::{bounded_literal, json, unavailable_response};
+use super::ApplicationUnavailable;
 use crate::wire::limits::MAX_REQUEST_DTO_BYTES;
 use crate::wire::{
     decode_image_prompt, decode_request, InvalidRequestError1Dto, InvalidRequestError1DtoTag,
@@ -14,7 +15,7 @@ use crate::wire::{
 };
 
 fn invalid_body_response(message: &'static str) -> Response {
-    let Some(message) = super::bounded_literal(message) else {
+    let Some(message) = bounded_literal(message) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
     let body = InvalidRequestError1Dto::new(
@@ -23,7 +24,7 @@ fn invalid_body_response(message: &'static str) -> Response {
         OptionalNullable::absent(),
         OptionalNullable::absent(),
     );
-    super::json(StatusCode::BAD_REQUEST, &body)
+    json(StatusCode::BAD_REQUEST, &body)
 }
 
 pub(super) async fn image_prompt_body(

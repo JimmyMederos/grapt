@@ -1,35 +1,21 @@
 //! Typed seam between authenticated transport and externally owned product law.
 
-use std::future::Future;
-use std::pin::Pin;
-
 use crate::SealedPrincipal;
 
-mod outcome;
-pub use outcome::*;
-use outcome::{sandbox_worktree_config_unsupported, usage_days_unsupported};
+use super::outcome::*;
 
 use super::{
     AgentListResponseDto, CompactRequestDto, CompactResponseDto, InterruptRequestDto,
-    InvalidRequestErrorDto, LocationInfoDto, MessageListQueryDto, ModelDefaultLocationQueryDto,
-    ModelDefaultResponseDto, ModelListResponseDto, ModelLocationQueryDto, NoContent,
-    PermissionCreateRequestDto, PermissionCreateResponseDto, PermissionGlobalListResponseDto,
-    PermissionListResponseDto, PermissionLocationQueryDto, PermissionReplyRequestDto,
-    PermissionResponseDto, PluginListResponseDto, ProjectCurrentDto,
+    InvalidRequestErrorDto, LocationInfoDto, MessageListQueryDto, MessageListView,
+    ModelDefaultLocationQueryDto, ModelDefaultResponseDto, ModelListResponseDto,
+    ModelLocationQueryDto, NoContent, PermissionCreateRequestDto, PermissionCreateResponseDto,
+    PermissionGlobalListResponseDto, PermissionListResponseDto, PermissionLocationQueryDto,
+    PermissionReplyRequestDto, PermissionResponseDto, PluginListResponseDto, ProjectCurrentDto,
     ProjectCurrentLocationQueryDto, ProjectListResponseDto, PromptRequestDto, PromptResponseDto,
     ProviderListResponseDto, ProviderLocationQueryDto, SessionActiveResponseDto,
     SessionCreateRequestDto, SessionListQueryDto, SessionMessagesResponseDto, SessionResponseDto,
     SessionsResponseDto, WireId,
 };
-
-pub type ApplicationFuture<T, E> = Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'static>>;
-
-/// Durable history is stable across restart; live cache evidence is opt-in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MessageListView {
-    Durable,
-    LiveCache,
-}
 
 #[derive(Debug)]
 pub enum ApplicationRequest {
@@ -270,33 +256,6 @@ pub enum ApplicationRequest {
         request_id: WireId<grapt_types::PermissionId>,
         request: PermissionReplyRequestDto,
     },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ApplicationUnavailable {
-    service: &'static str,
-}
-
-impl ApplicationUnavailable {
-    pub fn try_new(service: &'static str) -> Result<Self, ApplicationUnavailableError> {
-        if service.is_empty() {
-            return Err(ApplicationUnavailableError::Empty);
-        }
-        if service.len() > 128 {
-            return Err(ApplicationUnavailableError::TooLong);
-        }
-        Ok(Self { service })
-    }
-
-    pub fn service(self) -> &'static str {
-        self.service
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ApplicationUnavailableError {
-    Empty,
-    TooLong,
 }
 
 /// Explicit native conversation and file recovery commands.
@@ -885,25 +844,4 @@ pub trait ApplicationPort:
         request_id: WireId<grapt_types::PermissionId>,
         request: PermissionReplyRequestDto,
     ) -> ApplicationFuture<NoContent, PermissionApplicationError>;
-}
-
-pub trait CaptureApplicationPort: Send + Sync + 'static {
-    fn capture_page(
-        &self,
-        principal: SealedPrincipal,
-        interest: grapt_types::CaptureInterest,
-        cursor: grapt_types::CaptureCursor,
-    ) -> ApplicationFuture<super::capture::CapturePage, super::capture::CapturePageError>;
-
-    /// The width probe: how many distinct durable aggregates the
-    /// interest can see. It runs once, before the first page and before
-    /// any sink exists, so an interest wider than the cursor's
-    /// coordinate bound refuses up front with a named outcome instead
-    /// of wedging mid-replay. The probe is not a page call: it consumes
-    /// no rows and advances no cursor.
-    fn count_capture_aggregates(
-        &self,
-        principal: SealedPrincipal,
-        interest: grapt_types::CaptureInterest,
-    ) -> ApplicationFuture<u64, super::capture::CapturePageError>;
 }

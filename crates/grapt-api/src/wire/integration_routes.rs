@@ -254,7 +254,7 @@ async fn handle(
     request: Request<Body>,
 ) -> Response {
     let Some(principal) = request.extensions().get::<SealedPrincipal>().cloned() else {
-        return super::routes::unauthorized_response();
+        return super::response::unauthorized_response();
     };
     if !matches!(operation, Operation::List | Operation::Get)
         && !request
@@ -265,7 +265,7 @@ async fn handle(
         return StatusCode::FORBIDDEN.into_response();
     }
     let Ok(query) = super::query::project_current(request.uri().query()) else {
-        return super::routes::invalid_request_response("invalid integration location");
+        return super::response::invalid_request_response("invalid integration location");
     };
     match operation {
         Operation::AuthenticationStatus => {
@@ -276,7 +276,7 @@ async fn handle(
     }
     let id = match parse_integration_id(request.uri().path()) {
         Ok(id) => id,
-        Err(message) => return super::routes::invalid_request_response(message),
+        Err(message) => return super::response::invalid_request_response(message),
     };
     let ctx = IntegrationContext {
         owner,
@@ -298,7 +298,7 @@ async fn handle(
         | Operation::OAuthCancel
         | Operation::OAuthChallenge => handle_oauth_attempt(ctx, operation, request).await,
         Operation::AuthenticationStatus | Operation::List => {
-            super::routes::invalid_request_response("invalid integration operation")
+            super::response::invalid_request_response("invalid integration operation")
         }
     }
 }
@@ -356,15 +356,14 @@ fn parse_connection_header(
 }
 
 async fn handle_command_connect(ctx: IntegrationContext, request: Request<Body>) -> Response {
-    let body =
-        match super::routes::request_body::body::<super::IntegrationCommandConnectRequestDto>(
-            request,
-        )
-        .await
-        {
-            Ok(body) => body,
-            Err(err_response) => return err_response,
-        };
+    let body = match super::request_body::body::<super::IntegrationCommandConnectRequestDto>(
+        request,
+    )
+    .await
+    {
+        Ok(body) => body,
+        Err(err_response) => return err_response,
+    };
     response(
         ctx.owner
             .connect_command(ctx.principal, ctx.id, ctx.query, body)
@@ -379,7 +378,7 @@ async fn handle_command_attempt(
 ) -> Response {
     let attempt = match parse_attempt_id(path, "invalid command attempt identity") {
         Ok(attempt) => attempt,
-        Err(message) => return super::routes::invalid_request_response(message),
+        Err(message) => return super::response::invalid_request_response(message),
     };
     if matches!(operation, Operation::CommandStatus) {
         response(
@@ -403,11 +402,11 @@ async fn handle_connect(
 ) -> Response {
     let connection = match parse_connection_header(request.headers()) {
         Ok(connection) => connection,
-        Err(message) => return super::routes::invalid_request_response(message),
+        Err(message) => return super::response::invalid_request_response(message),
     };
     match operation {
         Operation::Environment => {
-            let body = match super::routes::request_body::body::<
+            let body = match super::request_body::body::<
                 super::IntegrationEnvironmentConnectRequestDto,
             >(request)
             .await
@@ -422,10 +421,8 @@ async fn handle_connect(
             )
         }
         Operation::OAuth => {
-            let body = match super::routes::request_body::body::<IntegrationOAuthConnectRequestDto>(
-                request,
-            )
-            .await
+            let body = match super::request_body::body::<IntegrationOAuthConnectRequestDto>(request)
+                .await
             {
                 Ok(body) => body,
                 Err(err_response) => return err_response,
@@ -438,9 +435,7 @@ async fn handle_connect(
         }
         _ => {
             let body =
-                match super::routes::request_body::body::<IntegrationKeyConnectRequestDto>(request)
-                    .await
-                {
+                match super::request_body::body::<IntegrationKeyConnectRequestDto>(request).await {
                     Ok(body) => body,
                     Err(err_response) => return err_response,
                 };
@@ -460,7 +455,7 @@ async fn handle_oauth_attempt(
 ) -> Response {
     let attempt = match parse_attempt_id(request.uri().path(), "invalid OAuth attempt identity") {
         Ok(attempt) => attempt,
-        Err(message) => return super::routes::invalid_request_response(message),
+        Err(message) => return super::response::invalid_request_response(message),
     };
     match operation {
         Operation::OAuthChallenge => response(
@@ -479,15 +474,14 @@ async fn handle_oauth_attempt(
                 .await,
         ),
         _ => {
-            let body =
-                match super::routes::request_body::body::<IntegrationOAuthCompleteRequestDto>(
-                    request,
-                )
-                .await
-                {
-                    Ok(body) => body,
-                    Err(err_response) => return err_response,
-                };
+            let body = match super::request_body::body::<IntegrationOAuthCompleteRequestDto>(
+                request,
+            )
+            .await
+            {
+                Ok(body) => body,
+                Err(err_response) => return err_response,
+            };
             no_content(
                 ctx.owner
                     .complete_oauth(ctx.principal, ctx.id, ctx.query, attempt, body)
@@ -500,14 +494,14 @@ async fn handle_oauth_attempt(
 fn no_content(result: Result<NoContent, InvalidRequestErrorDto>) -> Response {
     match result {
         Ok(_) => StatusCode::NO_CONTENT.into_response(),
-        Err(error) => super::routes::json(StatusCode::BAD_REQUEST, &error),
+        Err(error) => super::response::json(StatusCode::BAD_REQUEST, &error),
     }
 }
 
 fn response<T: serde::Serialize>(result: Result<T, InvalidRequestErrorDto>) -> Response {
     match result {
-        Ok(value) => super::routes::json(StatusCode::OK, &value),
-        Err(error) => super::routes::json(StatusCode::BAD_REQUEST, &error),
+        Ok(value) => super::response::json(StatusCode::OK, &value),
+        Err(error) => super::response::json(StatusCode::BAD_REQUEST, &error),
     }
 }
 
@@ -521,7 +515,7 @@ async fn credential(
     request: Request<Body>,
 ) -> Response {
     let Some(principal) = request.extensions().get::<SealedPrincipal>().cloned() else {
-        return super::routes::unauthorized_response();
+        return super::response::unauthorized_response();
     };
     if !request
         .extensions()
@@ -532,7 +526,7 @@ async fn credential(
     }
     let query = match super::query::project_current(request.uri().query()) {
         Ok(query) => query,
-        Err(_) => return super::routes::invalid_request_response("invalid credential location"),
+        Err(_) => return super::response::invalid_request_response("invalid credential location"),
     };
     let id = request
         .uri()
@@ -541,14 +535,12 @@ async fn credential(
         .and_then(|raw| super::query::percent_decode(raw).ok())
         .and_then(|raw| super::CredentialIdDto::try_new(raw).ok());
     let Some(id) = id else {
-        return super::routes::invalid_request_response("invalid credential identity");
+        return super::response::invalid_request_response("invalid credential identity");
     };
     if request.method() == axum::http::Method::DELETE {
         return no_content(owner.remove_credential(principal, id, query).await);
     }
-    let body = match super::routes::request_body::body::<super::CredentialUpdateRequestDto>(request)
-        .await
-    {
+    let body = match super::request_body::body::<super::CredentialUpdateRequestDto>(request).await {
         Ok(body) => body,
         Err(response) => return response,
     };

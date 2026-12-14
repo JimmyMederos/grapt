@@ -1,5 +1,6 @@
 //! The sealed transport principal, the verified subject it is minted from, and
-//! the credential adapter that is the only route to either.
+//! the credential adapter that is the only route to either; with the sealed
+//! handle a route reads and the transport peer a request arrived from.
 //!
 //! ## What "sealed" has to mean, exactly
 //!
@@ -39,6 +40,7 @@
 //! typed reason, ahead of and distinctly from the generic credential refusal.
 
 use core::fmt;
+use std::sync::Arc;
 
 use grapt_types::{AuthenticatedClientId, SeatRecipientId};
 
@@ -449,5 +451,69 @@ impl CredentialAdapter {
     #[cfg(test)]
     pub(crate) fn verify_fixture(&self, subject: SubjectId) -> VerifiedSubject {
         VerifiedSubject::mint(subject, self.policy.clone())
+    }
+}
+
+/// The server-derived principal, as a route sees it.
+///
+/// A route reads this out of the request extensions and can read it nowhere
+/// else. The constructor is crate-private, so this type is unforgeable outside
+/// the crate for the same reason the principal inside it is — and being a
+/// distinct type means the extension key itself is H-owned, so no dependent can
+/// insert a look-alike.
+///
+/// `Clone` is on the handle, never on the principal. `http::Extensions` requires
+/// `Clone`, and [`AuthenticatedSeatPrincipal`] deliberately is not: one
+/// verification mints one principal. An `Arc` hands out additional REFERENCES to
+/// that one principal, which is a different thing from minting a second, and the
+/// generation check still governs every use.
+#[derive(Debug, Clone)]
+pub struct SealedPrincipal(Arc<AuthenticatedSeatPrincipal>);
+
+impl SealedPrincipal {
+    pub(crate) fn seal(principal: AuthenticatedSeatPrincipal) -> Self {
+        Self(Arc::new(principal))
+    }
+
+    /// The principal this boundary derived.
+    pub fn principal(&self) -> &AuthenticatedSeatPrincipal {
+        &self.0
+    }
+}
+
+/// Where a request came from, as the transport observed it: never derived
+/// from forwarded HTTP headers or from anything a caller supplies.
+#[derive(Debug, Clone, Copy)]
+pub struct TransportPeer(Peer);
+
+#[derive(Debug, Clone, Copy)]
+enum Peer {
+    /// The address an accepted socket reported.
+    Socket(std::net::SocketAddr),
+    /// A request served in this process, with no socket at all.
+    InProcess,
+}
+
+impl TransportPeer {
+    /// Whether the request came from this machine: a loopback socket, or a
+    /// caller inside this process, which cannot be anywhere else.
+    pub fn is_local(self) -> bool {
+        match self.0 {
+            Peer::Socket(address) => address.ip().is_loopback(),
+            Peer::InProcess => true,
+        }
+    }
+
+    pub(crate) fn socket(address: std::net::SocketAddr) -> Self {
+        Self(Peer::Socket(address))
+    }
+
+    pub(crate) fn in_process() -> Self {
+        Self(Peer::InProcess)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture(address: std::net::SocketAddr) -> Self {
+        Self(Peer::Socket(address))
     }
 }

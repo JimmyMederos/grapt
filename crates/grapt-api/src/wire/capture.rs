@@ -21,11 +21,10 @@
 //! - Honest failure: every end is a typed `capture.terminated` frame, then
 //!   EOF; absent is not unreadable, unreadable is not corrupt.
 
-use std::collections::BTreeMap;
 use std::io;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use axum::body::{Body, Bytes};
@@ -39,24 +38,22 @@ use tokio::sync::mpsc;
 
 use crate::{ApiRefusal, ApiRouterBuilder, RouteMethod, RoutePath, SealedPrincipal};
 
-use super::application::{ApplicationFuture, ApplicationUnavailable, CaptureApplicationPort};
 use super::capture_wire::{
-    capture_query, coordinate_dto, ConnectedFrame, CursorFrame, InterestEcho, ReplayEventFrame,
-    SkippedFrame, TerminatedFrame,
+    capture_query, coordinate_dto, CaptureLiveState, CaptureStreamTerminal, ConnectedFrame,
+    CursorFrame, InterestEcho, PresentOutcome, ReplayEventFrame, SkippedFrame, TerminatedFrame,
+    CAPTURE_EVENT_PATH,
 };
 use super::events::DogfoodEvent;
-use super::routes::{invalid_request_response, json, unauthorized_response, unavailable_response};
+use super::outcome::{ApplicationFuture, ApplicationUnavailable};
+use super::response::{
+    invalid_request_response, json, unauthorized_response, unavailable_response,
+};
 use super::sse::{encode_sse, sse_response, DogfoodEventHub, SseLimits};
 use super::{ConflictErrorDto, ConflictErrorDtoTag, DtoString};
 use grapt_types::{
-    CaptureCoordinate, CaptureCursor, CaptureCursorError, CaptureInterest, EventFencing, EventSeq,
-    SessionId, MAX_CAPTURE_CURSOR_COORDINATES,
+    CaptureCoordinate, CaptureCursor, CaptureCursorError, CaptureInterest,
+    MAX_CAPTURE_CURSOR_COORDINATES,
 };
-
-/// The new authenticated capture stream. Additive: it does not enter the
-/// frozen non-SSE route inventory and is not described by the frozen OpenAPI
-/// document, which stays byte-identical.
-pub const CAPTURE_EVENT_PATH: &str = "/api/capture/v1/events";
 
 // ---------------------------------------------------------------------------
 // The application seam: one bounded page of durable truth under one
@@ -150,177 +147,26 @@ impl std::fmt::Display for CapturePageError {
 
 impl std::error::Error for CapturePageError {}
 
-/// How a capture stream ends. Every end is a typed wire frame, never a bare
-/// connection close: the client must learn the reason and its final cursor.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CaptureStreamTerminal {
-    /// A live frame arrived with no queue room; resume from the final cursor.
-    Overflow,
-    /// A failed projection closed the advisory stream; reconnect and hydrate
-    /// durable truth.
-    Invalidated,
-    /// A committed reconciliation boundary ended the stream; queued frames
-    /// remain valid and drain before this frame.
-    Reconciled,
-    /// A replay page refused a corrupt row.
-    CorruptRow,
-    /// A replay page could not read the store.
-    UnreadableStore,
-    /// The fence reached the cursor's coordinate cap before the row could be
-    /// presented; no honest resume token exists beyond it.
-    CoordinateBound,
-    /// A replay row did not fit one SSE frame; the fence did not advance,
-    /// so a reconnect re-lists the row from the final cursor.
-    FrameBound,
-    /// The port's continuation was refused by the cursor law; the stream
-    /// ends on the last honest token, naming the lying port.
-    CursorRefused,
-}
+/// The durable replay a capture stream pages through, as the product serves it.
+pub trait CaptureApplicationPort: Send + Sync + 'static {
+    fn capture_page(
+        &self,
+        principal: SealedPrincipal,
+        interest: grapt_types::CaptureInterest,
+        cursor: grapt_types::CaptureCursor,
+    ) -> ApplicationFuture<CapturePage, CapturePageError>;
 
-impl CaptureStreamTerminal {
-    pub fn wire_reason(self) -> &'static str {
-        match self {
-            Self::Overflow => "overflow",
-            Self::Invalidated => "invalidated",
-            Self::Reconciled => "reconciled",
-            Self::CorruptRow => "corrupt-row",
-            Self::UnreadableStore => "unreadable-store",
-            Self::CoordinateBound => "coordinate-bound",
-            Self::FrameBound => "frame-bound",
-            Self::CursorRefused => "cursor-refused",
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// The shared live state: one honest view of "what this stream has presented".
-// ---------------------------------------------------------------------------
-
-/// The result of trying to present one coordinate to the fence.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum PresentOutcome {
-    Presented,
-    AlreadyHeld,
-    CoordinateBound,
-}
-
-/// The per-stream fence and first-wins terminal, shared by the hub's capture
-/// sink (queue protection) and the stream body (the authoritative
-/// exactly-once gate). The fence only moves forward; a poisoned lock hands
-/// back its guard rather than dying in the stream.
-pub(super) struct CaptureLiveState {
-    fence: Mutex<BTreeMap<SessionId, EventSeq>>,
-    terminal: Mutex<Option<CaptureStreamTerminal>>,
-}
-
-impl std::fmt::Debug for CaptureLiveState {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("CaptureLiveState")
-            .field("fence", &self.lock_fence().len())
-            .field("terminal", &self.terminal())
-            .finish()
-    }
-}
-
-impl CaptureLiveState {
-    pub(super) fn new() -> Self {
-        Self {
-            fence: Mutex::new(BTreeMap::new()),
-            terminal: Mutex::new(None),
-        }
-    }
-
-    /// Seed the fence from the start cursor. Max-only advance: seeding never
-    /// moves a held sequence backward.
-    pub(super) fn seed(&self, start: &CaptureCursor) {
-        let mut fence = self.lock_fence();
-        for coordinate in start.coordinates() {
-            if let Some(held) = fence.get_mut(&coordinate.aggregate) {
-                if *held < coordinate.seq {
-                    *held = coordinate.seq;
-                }
-            } else {
-                fence.insert(coordinate.aggregate.clone(), coordinate.seq);
-            }
-        }
-    }
-
-    /// Whether the fence has already served this aggregate at or beyond this
-    /// sequence.
-    pub(super) fn holds(&self, aggregate: &SessionId, seq: EventSeq) -> bool {
-        fence_holds(&self.lock_fence(), aggregate, seq)
-    }
-
-    /// Present one coordinate. A duplicate is fenced, a new aggregate past
-    /// the cursor's coordinate cap is refused before it poisons the fence,
-    /// and anything else advances the fence and is presented.
-    pub(super) fn try_present(&self, aggregate: &SessionId, seq: EventSeq) -> PresentOutcome {
-        let mut fence = self.lock_fence();
-        if fence_holds(&fence, aggregate, seq) {
-            return PresentOutcome::AlreadyHeld;
-        }
-        if fence.get(aggregate).is_none() && fence.len() >= MAX_CAPTURE_CURSOR_COORDINATES {
-            return PresentOutcome::CoordinateBound;
-        }
-        fence.insert(aggregate.clone(), seq);
-        PresentOutcome::Presented
-    }
-
-    /// Arm the stream terminal; the first arm wins and later arms are inert.
-    pub(super) fn arm_terminal(&self, terminal: CaptureStreamTerminal) {
-        let mut held = self
-            .terminal
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if held.is_none() {
-            *held = Some(terminal);
-        }
-    }
-
-    pub(super) fn terminal(&self) -> Option<CaptureStreamTerminal> {
-        *self
-            .terminal
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
-    /// Mint the honest resume token from the fence: every held aggregate at
-    /// its held sequence. Live and replay rows carry no writer epoch on this
-    /// surface, so the minted coordinates are `LegacyUnfenced` — the store's
-    /// read excludes by sequence only, so the fencing is inert there.
-    pub(super) fn mint_cursor(&self, interest: &CaptureInterest) -> Option<CaptureCursor> {
-        let fence = self.lock_fence();
-        let coordinates = fence
-            .iter()
-            .map(|(aggregate, seq)| CaptureCoordinate {
-                aggregate: aggregate.clone(),
-                seq: *seq,
-                fencing: EventFencing::LegacyUnfenced,
-            })
-            .collect();
-        CaptureCursor::new(interest.clone(), coordinates).ok()
-    }
-
-    fn lock_fence(&self) -> MutexGuard<'_, BTreeMap<SessionId, EventSeq>> {
-        self.fence
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-}
-
-/// The exactly-once comparison: the held value is the last sequence presented
-/// for its aggregate, so any sequence at or below it is already served. EVR3
-/// pins this one line; mutating it resurrects duplicates on replay and on the
-/// live join.
-fn fence_holds(
-    fence: &BTreeMap<SessionId, EventSeq>,
-    aggregate: &SessionId,
-    seq: EventSeq,
-) -> bool {
-    fence
-        .get(aggregate)
-        .is_some_and(|held_seq| *held_seq >= seq)
+    /// The width probe: how many distinct durable aggregates the
+    /// interest can see. It runs once, before the first page and before
+    /// any sink exists, so an interest wider than the cursor's
+    /// coordinate bound refuses up front with a named outcome instead
+    /// of wedging mid-replay. The probe is not a page call: it consumes
+    /// no rows and advances no cursor.
+    fn count_capture_aggregates(
+        &self,
+        principal: SealedPrincipal,
+        interest: grapt_types::CaptureInterest,
+    ) -> ApplicationFuture<u64, CapturePageError>;
 }
 
 /// Resolve the stream's start position: an absent cursor is the start of the

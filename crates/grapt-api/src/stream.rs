@@ -17,14 +17,6 @@ pub(crate) use transport::StreamIo;
 
 const HEARTBEAT: Duration = Duration::from_secs(15);
 
-pub(crate) fn is_event_stream(method: &axum::http::Method, path: &str) -> bool {
-    *method == axum::http::Method::GET
-        && matches!(
-            path,
-            crate::wire::DOGFOOD_EVENT_PATH | crate::wire::CAPTURE_EVENT_PATH
-        )
-}
-
 /// The connection owner releases the stream permit after transport teardown.
 /// A body ending alone does not prove its buffered bytes have been written.
 pub(crate) struct StreamConnection {

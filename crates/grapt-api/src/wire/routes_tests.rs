@@ -12,11 +12,13 @@ use super::super::{
     SessionMessagesResponseDto, SessionNotFoundErrorDto, SessionNotFoundErrorDtoTag,
     SessionResponseDto, SessionsResponseDto, UnknownErrorDto, UnknownErrorDtoTag,
 };
+use super::super::{InvalidRequestErrorDto, InvalidRequestErrorDtoTag};
 use super::*;
 use crate::wire::limits::MAX_REQUEST_DTO_BYTES;
 use crate::MaxRouterModules;
 use axum::body::to_bytes;
 use axum::http::header::CONTENT_TYPE;
+use grapt_schema::{OptionalNullable, Required};
 
 #[path = "routes_tests/route_census.rs"]
 mod route_census;
