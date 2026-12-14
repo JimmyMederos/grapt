@@ -47,27 +47,27 @@
     {
       "id": "S08",
       "law": "The idempotency/divergence pre-check routes the stored row through the closed decoder BEFORE comparing, so a row the replay path refuses can never settle as Idempotent",
-      "file": "crates/grapt-store/src/write/event_log.rs",
-      "test": "write::tests::a_stored_row_the_replay_path_refuses_cannot_settle_as_idempotent",
+      "file": "crates/grapt-store/src/append.rs",
+      "test": "persistence::write::tests::append_and_replay::a_stored_row_the_replay_path_refuses_cannot_settle_as_idempotent",
       "mutation_note": "Removes ONLY the kind-level closure: a refused kind falls back to a legal one while the negative-sequence, oversized and unparseable refusals still fire through the second call. The witness can therefore go red for the named reason and no other.",
-      "old": "            let stored = decode_row(\n                input.id.as_str(),\n                agg.as_str(),\n                seq,\n                created,\n                &stored_type,\n                &stored_data,\n            )?;",
-      "new": "            let stored = match decode_row(\n                input.id.as_str(),\n                agg.as_str(),\n                seq,\n                created,\n                &stored_type,\n                &stored_data,\n            ) {\n                Ok(decoded) => decoded,\n                Err(_) => decode_row(\n                    input.id.as_str(),\n                    agg.as_str(),\n                    seq,\n                    created,\n                    \"session.input.admitted.1\",\n                    &stored_data,\n                )?,\n            };"
+      "old": "        let stored = decode_fact(\n            input.id.as_str(),\n            &stored_family,\n            agg.as_str(),\n            seq,\n            created,\n            &stored_type,\n            &stored_data,\n        )?;",
+      "new": "        let stored = match decode_fact(\n            input.id.as_str(),\n            &stored_family,\n            agg.as_str(),\n            seq,\n            created,\n            &stored_type,\n            &stored_data,\n        ) {\n            Ok(decoded) => decoded,\n            Err(_) => decode_fact(\n                input.id.as_str(),\n                &stored_family,\n                agg.as_str(),\n                seq,\n                created,\n                \"session.input.admitted.1\",\n                &stored_data,\n            )?,\n        };"
     },
     {
       "id": "B01",
       "law": "A stale writer is refused at append: the fence is consulted, not merely available",
-      "file": "crates/grapt-store/src/write/event_log.rs",
-      "test": "write::tests::a_stale_writer_is_refused_before_any_sequence_is_consumed",
-      "old": "        crate::persistence::election::fence(tx, &input.aggregate, input.writer.epoch)?;",
-      "new": "        let _ = input.writer.epoch();"
+      "file": "crates/grapt-store/src/append.rs",
+      "test": "persistence::write::tests::fencing_and_projection::a_stale_writer_is_refused_before_any_sequence_is_consumed",
+      "old": "    crate::persistence::election::fence(tx, &input.aggregate, input.writer.epoch)?;",
+      "new": "    let _ = input.writer.epoch();"
     },
     {
       "id": "B02",
       "law": "The fence decides BEFORE the stored row is read, so a writer with no authority over the aggregate is told it is stale rather than handed a diagnostic about that row",
-      "file": "crates/grapt-store/src/write/event_log.rs",
-      "test": "write::tests::a_stale_writer_is_refused_before_the_stored_row_is_read",
-      "old": "        crate::persistence::election::fence(tx, &input.aggregate, input.writer.epoch)?;",
-      "new": "        {\n            let probe: Option<(String, i64, i64, String, String)> = tx\n                .query_row(\n                    \"SELECT aggregate_id, seq, created, type, data FROM event WHERE id = ?1\",\n                    [input.id.as_str()],\n                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),\n                )\n                .ok();\n            if let Some((agg, seq, created, stored_type, stored_data)) = probe {\n                decode_row(\n                    input.id.as_str(),\n                    agg.as_str(),\n                    seq,\n                    created,\n                    &stored_type,\n                    &stored_data,\n                )?;\n            }\n        }\n        crate::persistence::election::fence(tx, &input.aggregate, input.writer.epoch)?;"
+      "file": "crates/grapt-store/src/append.rs",
+      "test": "persistence::write::tests::fencing_and_projection::a_stale_writer_is_refused_before_the_stored_row_is_read",
+      "old": "    crate::persistence::election::fence(tx, &input.aggregate, input.writer.epoch)?;",
+      "new": "    {\n        let probe: Option<(String, String, i64, i64, String, String)> = tx\n            .query_row(\n                \"SELECT aggregate_family, aggregate_id, seq, created, type, data FROM event WHERE id = ?1\",\n                [input.id.as_str()],\n                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),\n            )\n            .ok();\n        if let Some((fam, agg, seq, created, stored_type, stored_data)) = probe {\n            decode_fact(\n                input.id.as_str(),\n                &fam,\n                agg.as_str(),\n                seq,\n                created,\n                &stored_type,\n                &stored_data,\n            )?;\n        }\n    }\n    crate::persistence::election::fence(tx, &input.aggregate, input.writer.epoch)?;"
     },
     {
       "id": "B03",
@@ -113,7 +113,7 @@
       "id": "B08",
       "law": "A second connection opened for an EXISTING owner keeps that identity, so one writer cannot fence itself by opening another handle",
       "file": "crates/grapt-store/src/write/open.rs",
-      "test": "write::tests::two_connections_of_one_owner_do_not_fence_each_other",
+      "test": "persistence::write::tests::fencing_and_projection::two_connections_of_one_owner_do_not_fence_each_other",
       "old": "        store.owner = owner.clone();",
       "new": "        let _ = owner;"
     },
@@ -121,31 +121,31 @@
       "id": "B09",
       "law": "The no-new-v1 gate is enforced by the database, so an unfenced row cannot enter through a statement that never touched the append path",
       "file": "crates/grapt-store/src/write/schema.rs",
-      "test": "write::tests::a_new_unfenced_row_is_refused_by_the_database",
+      "test": "persistence::write::tests::fencing_and_projection::a_new_unfenced_row_is_refused_by_the_database",
       "old": "            \"CREATE TRIGGER IF NOT EXISTS event_refuses_new_unfenced_write\n             BEFORE INSERT ON event\n             WHEN NEW.writer_epoch IS NULL\n             BEGIN\n                 SELECT RAISE(ABORT, 'no new v1 write: a new event row must carry its elected writer epoch');\n             END;\n",
       "new": "            \"\n"
     },
     {
       "id": "B10",
       "law": "The committed row records the epoch it was actually written under, not a constant",
-      "file": "crates/grapt-store/src/write/event_log.rs",
-      "test": "write::tests::the_committed_row_carries_its_elected_epoch",
-      "old": "                data_text,\n                epoch_db\n            ],",
-      "new": "                data_text,\n                7i64\n            ],"
+      "file": "crates/grapt-store/src/append.rs",
+      "test": "persistence::write::tests::fencing_and_projection::the_committed_row_carries_its_elected_epoch",
+      "old": "            data_text,\n            epoch_db\n        ],",
+      "new": "            data_text,\n            7i64\n        ],"
     },
     {
       "id": "B11",
       "law": "The writer epoch is part of replay identity, so the same event id under a different epoch diverges instead of reconciling",
-      "file": "crates/grapt-store/src/write/event_log.rs",
-      "test": "write::tests::a_replay_under_a_different_epoch_diverges",
-      "old": "                && stored_epoch == Some(epoch_db)\n",
+      "file": "crates/grapt-store/src/append.rs",
+      "test": "persistence::write::tests::fencing_and_projection::a_replay_under_a_different_epoch_diverges",
+      "old": "            && stored_epoch == Some(epoch_db)\n",
       "new": ""
     },
     {
       "id": "B12",
       "law": "The sequence cursor is keyed by family AND identity, so two aggregates whose identity strings collide do not share one cursor",
-      "file": "crates/grapt-store/src/write.rs",
-      "test": "write::tests::the_store_key_is_family_scoped",
+      "file": "crates/grapt-store/src/append.rs",
+      "test": "persistence::write::tests::fencing_and_projection::the_store_key_is_family_scoped",
       "repin_note": "Re-pinned by F3B4b. The bare SELECT line this row used to pin became AMBIGUOUS (3 matches) the moment read_sequence_cursor and its test-side ruler stored_cursor were added: both contain the same SQL text, and the manifest matches SUBSTRINGS, so a more deeply indented copy still contains the 8-space-prefixed pin. The snippet now includes allocate_sequence's preceding `let next_seq` line, which is unique to the read-and-increment path this row has always been about. The MUTATION is unchanged - the family predicate is still what gets dropped - and the witness and its law are untouched. Re-pinned rather than deleted, per the runner's own preflight guidance.",
       "old": "    let next_seq: u64 = match tx.query_row(\n        \"SELECT seq FROM event_sequence WHERE aggregate_family = ?1 AND aggregate_id = ?2\",",
       "new": "    let next_seq: u64 = match tx.query_row(\n        \"SELECT seq FROM event_sequence WHERE aggregate_id = ?2\","
@@ -154,17 +154,17 @@
       "id": "B14",
       "law": "A store that was never elected holds no token; the absent epoch is a typed refusal, never a default",
       "file": "crates/grapt-store/src/write_model.rs",
-      "test": "write::tests::an_unelected_store_cannot_obtain_a_fencing_token",
+      "test": "persistence::write::tests::fencing_and_projection::an_unelected_store_cannot_obtain_a_fencing_token",
       "old": "        match self.0.get(aggregate) {\n            Some(&epoch) => Ok(FencedWriter { epoch }),",
       "new": "        match self.0.get(aggregate).copied().or(Some(WriterEpoch::FIRST)) {\n            Some(epoch) => Ok(FencedWriter { epoch }),"
     },
     {
       "id": "B15",
       "law": "Append never elects on a caller's behalf; a writer that took ownership on its way past the fence could never be stale",
-      "file": "crates/grapt-store/src/write/event_log.rs",
-      "test": "write::tests::an_unelected_aggregate_refuses_a_fabricated_token",
-      "old": "        crate::persistence::election::fence(tx, &input.aggregate, input.writer.epoch)?;",
-      "new": "        if crate::persistence::election::current(tx, &input.aggregate)?.is_none() {\n            crate::persistence::election::elect(tx, tx.gate(), &input.aggregate, &crate::persistence::election::WriterOwnerId::mint(&crate::ids::OsRandomIds::seed()?))?;\n        }\n        crate::persistence::election::fence(tx, &input.aggregate, input.writer.epoch)?;",
+      "file": "crates/grapt-store/src/append.rs",
+      "test": "persistence::write::tests::fencing_and_projection::an_unelected_aggregate_refuses_a_fabricated_token",
+      "old": "    crate::persistence::election::fence(tx, &input.aggregate, input.writer.epoch)?;",
+      "new": "    if crate::persistence::election::current(tx, &input.aggregate)?.is_none() {\n        crate::persistence::election::elect(\n            tx,\n            tx.gate(),\n            &input.aggregate,\n            &crate::persistence::election::WriterOwnerId::mint(&crate::ids::OsRandomIds::seed()?),\n        )?;\n    }\n    crate::persistence::election::fence(tx, &input.aggregate, input.writer.epoch)?;",
       "repin_note": "Re-pinned by F3B4a: `WriterOwnerId::mint` now takes an injected IdAuthority, so the previous zero-argument call no longer compiled and this entry scored a COMPILE KILL instead of firing its witness. Re-pinned rather than deleted — a mutation that stops compiling silently retires the law it was attributing."
     },
     {
@@ -179,7 +179,7 @@
       "id": "B17",
       "law": "The COLUMN CHECK is what refuses a pre-fencing database. The unique index and the trigger also name the fencing columns, so the shape is verified before either is built and the witness asserts which refusal fired -- otherwise this law would score green on another mechanism's error",
       "file": "crates/grapt-store/src/write/schema.rs",
-      "test": "write::tests::open_refuses_a_pre_fencing_event_table",
+      "test": "persistence::write::tests::reconciliation_and_schema::open_refuses_a_pre_fencing_event_table",
       "old": "        Self::verify_columns(\n            conn,\n            \"event_sequence\",\n            &[\"aggregate_family\", \"aggregate_id\", \"seq\"],\n        )?;\n        Self::verify_columns(\n            conn,\n            \"aggregate_writer\",\n            &[\"aggregate_family\", \"aggregate_id\", \"owner_id\", \"epoch\"],\n        )?;\n        Self::verify_columns(\n            conn,\n            \"projection_watermark\",\n            &[\"projection\", \"aggregate_family\", \"aggregate_id\", \"seq\"],\n        )?;\n        Self::verify_columns(\n            conn,\n            \"event\",\n            &[\n                \"id\",\n                \"aggregate_family\",\n                \"aggregate_id\",\n                \"seq\",\n                \"created\",\n                \"type\",\n                \"data\",\n                \"writer_epoch\",\n                \"envelope_bytes\",\n                \"campaign_transition_id\",\n            ],\n        )?;",
       "new": "        Self::verify_columns(\n            conn,\n            \"event_sequence\",\n            &[\"aggregate_id\", \"seq\"],\n        )?;\n        Self::verify_columns(\n            conn,\n            \"aggregate_writer\",\n            &[\"aggregate_family\", \"aggregate_id\", \"owner_id\", \"epoch\"],\n        )?;\n        Self::verify_columns(\n            conn,\n            \"projection_watermark\",\n            &[\"projection\", \"aggregate_family\", \"aggregate_id\", \"seq\"],\n        )?;\n        Self::verify_columns(\n            conn,\n            \"event\",\n            &[\"id\", \"aggregate_id\", \"seq\", \"created\", \"type\"],\n        )?;",
       "repin_note": "Re-pinned by F3B3. The `event` required-column list gained `envelope_bytes` and `campaign_transition_id`, which rotted the original snippet. The mutation still strips the fencing coordinates from BOTH the event_sequence AND the event checks, because `ensure_schema` verifies event_sequence FIRST: weakening only that one hands first refusal to the `event` check, which emits the SAME 'missing column aggregate_family' message the witness asserts, and the witness would stay GREEN on another site's error. Same fencing-coordinate law, same red, updated text."
@@ -199,8 +199,8 @@
       "file": "crates/grapt-store/src/write/store.rs",
       "test": "governed_writes::the_fact_log_refuses_a_consumer_insert",
       "test_target": "integration",
-      "old": "    pub(super) fn guarded(mut conn: Connection, ids: &dyn IdAuthority) -> Result<Self, WriteError> {\n        let gate = WriteGate::new();\n        gate.install(&mut conn)?;",
-      "new": "    pub(super) fn guarded(conn: Connection, ids: &dyn IdAuthority) -> Result<Self, WriteError> {\n        let gate = WriteGate::new();"
+      "old": "    pub(in crate::persistence) fn guarded(\n        mut conn: Connection,\n        ids: &dyn IdAuthority,\n    ) -> rusqlite::Result<Self> {\n        let gate = WriteGate::new();\n        gate.install(&mut conn)?;",
+      "new": "    pub(in crate::persistence) fn guarded(\n        conn: Connection,\n        ids: &dyn IdAuthority,\n    ) -> rusqlite::Result<Self> {\n        let gate = WriteGate::new();"
     },
     {
       "id": "C02",
@@ -218,8 +218,8 @@
       "file": "crates/grapt-store/src/governed.rs",
       "test": "governed_writes::the_sequence_cursor_refuses_a_consumer_insert",
       "test_target": "integration",
-      "old": "        AuthAction::Insert { table_name } => table_name,\n",
-      "new": ""
+      "old": "        AuthAction::Insert { table_name }\n        | AuthAction::Update { table_name, .. }",
+      "new": "        AuthAction::Update { table_name, .. }"
     },
     {
       "id": "C04",
@@ -227,7 +227,7 @@
       "file": "crates/grapt-store/src/governed.rs",
       "test": "governed_writes::the_fact_log_refuses_a_consumer_update",
       "test_target": "integration",
-      "old": "        AuthAction::Update { table_name, .. } => table_name,\n",
+      "old": "        | AuthAction::Update { table_name, .. }\n",
       "new": ""
     },
     {
@@ -236,7 +236,7 @@
       "file": "crates/grapt-store/src/governed.rs",
       "test": "governed_writes::the_sequence_cursor_refuses_a_consumer_delete",
       "test_target": "integration",
-      "old": "        AuthAction::Delete { table_name } => table_name,\n",
+      "old": "        | AuthAction::Delete { table_name }\n",
       "new": ""
     },
     {
@@ -246,8 +246,8 @@
       "test": "governed_writes::the_raw_read_seam_cannot_write_a_governed_table",
       "test_target": "integration",
       "mutation_note": "The stand-in keeps the array's arity so the edit is a governance change, not a type change. Re-pinned by R3a: the governed set grew 6 -> 7 when mailbox_message joined it, which moved this exact snippet. The mutation itself is unchanged.",
-      "old": "    pub(crate) const ALL: [GovernedTable; 9] = [\n        GovernedTable::Event,\n        GovernedTable::EventSequence,\n        GovernedTable::AggregateWriter,\n        GovernedTable::EngineEpoch,\n        GovernedTable::ProjectionWatermark,\n        GovernedTable::PlanReadReceipt,\n        GovernedTable::MailboxMessage,\n        GovernedTable::AttemptReceipt,\n        GovernedTable::AttemptReceiptQuarantine,\n    ];",
-      "new": "    pub(crate) const ALL: [GovernedTable; 9] = [\n        GovernedTable::EventSequence,\n        GovernedTable::EventSequence,\n        GovernedTable::AggregateWriter,\n        GovernedTable::EngineEpoch,\n        GovernedTable::ProjectionWatermark,\n        GovernedTable::PlanReadReceipt,\n        GovernedTable::MailboxMessage,\n        GovernedTable::AttemptReceipt,\n        GovernedTable::AttemptReceiptQuarantine,\n    ];"
+      "old": "    pub(in crate::persistence) const ALL: [GovernedTable; 13] = [\n        GovernedTable::Event,\n        GovernedTable::EventSequence,\n        GovernedTable::AggregateWriter,\n        GovernedTable::EngineEpoch,\n        GovernedTable::ProjectionWatermark,\n        GovernedTable::PlanReadReceipt,\n        GovernedTable::MailboxMessage,\n        GovernedTable::AttemptReceipt,\n        GovernedTable::AttemptReceiptQuarantine,\n        GovernedTable::McpOAuthCredential,\n        GovernedTable::ProviderAttemptAccounting,\n        GovernedTable::ProviderAttemptCoverage,\n        GovernedTable::CampaignPlanArtifact,\n    ];",
+      "new": "    pub(in crate::persistence) const ALL: [GovernedTable; 13] = [\n        GovernedTable::EventSequence,\n        GovernedTable::EventSequence,\n        GovernedTable::AggregateWriter,\n        GovernedTable::EngineEpoch,\n        GovernedTable::ProjectionWatermark,\n        GovernedTable::PlanReadReceipt,\n        GovernedTable::MailboxMessage,\n        GovernedTable::AttemptReceipt,\n        GovernedTable::AttemptReceiptQuarantine,\n        GovernedTable::McpOAuthCredential,\n        GovernedTable::ProviderAttemptAccounting,\n        GovernedTable::ProviderAttemptCoverage,\n        GovernedTable::CampaignPlanArtifact,\n    ];"
     },
     {
       "id": "C07",
@@ -255,8 +255,8 @@
       "file": "crates/grapt-store/src/governed.rs",
       "test": "governed_writes::the_sequence_cursor_refuses_a_consumer_update",
       "test_target": "integration",
-      "old": "    pub(crate) const ALL: [GovernedTable; 9] = [\n        GovernedTable::Event,\n        GovernedTable::EventSequence,\n        GovernedTable::AggregateWriter,\n        GovernedTable::EngineEpoch,\n        GovernedTable::ProjectionWatermark,\n        GovernedTable::PlanReadReceipt,\n        GovernedTable::MailboxMessage,\n        GovernedTable::AttemptReceipt,\n        GovernedTable::AttemptReceiptQuarantine,\n    ];",
-      "new": "    pub(crate) const ALL: [GovernedTable; 9] = [\n        GovernedTable::Event,\n        GovernedTable::Event,\n        GovernedTable::AggregateWriter,\n        GovernedTable::EngineEpoch,\n        GovernedTable::ProjectionWatermark,\n        GovernedTable::PlanReadReceipt,\n        GovernedTable::MailboxMessage,\n        GovernedTable::AttemptReceipt,\n        GovernedTable::AttemptReceiptQuarantine,\n    ];",
+      "old": "    pub(in crate::persistence) const ALL: [GovernedTable; 13] = [\n        GovernedTable::Event,\n        GovernedTable::EventSequence,\n        GovernedTable::AggregateWriter,\n        GovernedTable::EngineEpoch,\n        GovernedTable::ProjectionWatermark,\n        GovernedTable::PlanReadReceipt,\n        GovernedTable::MailboxMessage,\n        GovernedTable::AttemptReceipt,\n        GovernedTable::AttemptReceiptQuarantine,\n        GovernedTable::McpOAuthCredential,\n        GovernedTable::ProviderAttemptAccounting,\n        GovernedTable::ProviderAttemptCoverage,\n        GovernedTable::CampaignPlanArtifact,\n    ];",
+      "new": "    pub(in crate::persistence) const ALL: [GovernedTable; 13] = [\n        GovernedTable::Event,\n        GovernedTable::Event,\n        GovernedTable::AggregateWriter,\n        GovernedTable::EngineEpoch,\n        GovernedTable::ProjectionWatermark,\n        GovernedTable::PlanReadReceipt,\n        GovernedTable::MailboxMessage,\n        GovernedTable::AttemptReceipt,\n        GovernedTable::AttemptReceiptQuarantine,\n        GovernedTable::McpOAuthCredential,\n        GovernedTable::ProviderAttemptAccounting,\n        GovernedTable::ProviderAttemptCoverage,\n        GovernedTable::CampaignPlanArtifact,\n    ];",
       "mutation_note": "Re-pinned by R3a: the governed set grew 6 -> 7 when mailbox_message joined it, which moved this exact snippet. The mutation itself is unchanged."
     },
     {
@@ -265,8 +265,8 @@
       "file": "crates/grapt-store/src/governed.rs",
       "test": "governed_writes::the_election_row_refuses_a_consumer_update",
       "test_target": "integration",
-      "old": "    pub(crate) const ALL: [GovernedTable; 9] = [\n        GovernedTable::Event,\n        GovernedTable::EventSequence,\n        GovernedTable::AggregateWriter,\n        GovernedTable::EngineEpoch,\n        GovernedTable::ProjectionWatermark,\n        GovernedTable::PlanReadReceipt,\n        GovernedTable::MailboxMessage,\n        GovernedTable::AttemptReceipt,\n        GovernedTable::AttemptReceiptQuarantine,\n    ];",
-      "new": "    pub(crate) const ALL: [GovernedTable; 9] = [\n        GovernedTable::Event,\n        GovernedTable::EventSequence,\n        GovernedTable::EventSequence,\n        GovernedTable::EngineEpoch,\n        GovernedTable::ProjectionWatermark,\n        GovernedTable::PlanReadReceipt,\n        GovernedTable::MailboxMessage,\n        GovernedTable::AttemptReceipt,\n        GovernedTable::AttemptReceiptQuarantine,\n    ];",
+      "old": "    pub(in crate::persistence) const ALL: [GovernedTable; 13] = [\n        GovernedTable::Event,\n        GovernedTable::EventSequence,\n        GovernedTable::AggregateWriter,\n        GovernedTable::EngineEpoch,\n        GovernedTable::ProjectionWatermark,\n        GovernedTable::PlanReadReceipt,\n        GovernedTable::MailboxMessage,\n        GovernedTable::AttemptReceipt,\n        GovernedTable::AttemptReceiptQuarantine,\n        GovernedTable::McpOAuthCredential,\n        GovernedTable::ProviderAttemptAccounting,\n        GovernedTable::ProviderAttemptCoverage,\n        GovernedTable::CampaignPlanArtifact,\n    ];",
+      "new": "    pub(in crate::persistence) const ALL: [GovernedTable; 13] = [\n        GovernedTable::Event,\n        GovernedTable::EventSequence,\n        GovernedTable::EventSequence,\n        GovernedTable::EngineEpoch,\n        GovernedTable::ProjectionWatermark,\n        GovernedTable::PlanReadReceipt,\n        GovernedTable::MailboxMessage,\n        GovernedTable::AttemptReceipt,\n        GovernedTable::AttemptReceiptQuarantine,\n        GovernedTable::McpOAuthCredential,\n        GovernedTable::ProviderAttemptAccounting,\n        GovernedTable::ProviderAttemptCoverage,\n        GovernedTable::CampaignPlanArtifact,\n    ];",
       "mutation_note": "Re-pinned by R3a: the governed set grew 6 -> 7 when mailbox_message joined it, which moved this exact snippet. The mutation itself is unchanged."
     },
     {
@@ -275,8 +275,8 @@
       "file": "crates/grapt-store/src/governed.rs",
       "test": "governed_writes::the_engine_epoch_stamp_refuses_a_consumer_update",
       "test_target": "integration",
-      "old": "    pub(crate) const ALL: [GovernedTable; 9] = [\n        GovernedTable::Event,\n        GovernedTable::EventSequence,\n        GovernedTable::AggregateWriter,\n        GovernedTable::EngineEpoch,\n        GovernedTable::ProjectionWatermark,\n        GovernedTable::PlanReadReceipt,\n        GovernedTable::MailboxMessage,\n        GovernedTable::AttemptReceipt,\n        GovernedTable::AttemptReceiptQuarantine,\n    ];",
-      "new": "    pub(crate) const ALL: [GovernedTable; 9] = [\n        GovernedTable::Event,\n        GovernedTable::EventSequence,\n        GovernedTable::AggregateWriter,\n        GovernedTable::AggregateWriter,\n        GovernedTable::ProjectionWatermark,\n        GovernedTable::PlanReadReceipt,\n        GovernedTable::MailboxMessage,\n        GovernedTable::AttemptReceipt,\n        GovernedTable::AttemptReceiptQuarantine,\n    ];",
+      "old": "    pub(in crate::persistence) const ALL: [GovernedTable; 13] = [\n        GovernedTable::Event,\n        GovernedTable::EventSequence,\n        GovernedTable::AggregateWriter,\n        GovernedTable::EngineEpoch,\n        GovernedTable::ProjectionWatermark,\n        GovernedTable::PlanReadReceipt,\n        GovernedTable::MailboxMessage,\n        GovernedTable::AttemptReceipt,\n        GovernedTable::AttemptReceiptQuarantine,\n        GovernedTable::McpOAuthCredential,\n        GovernedTable::ProviderAttemptAccounting,\n        GovernedTable::ProviderAttemptCoverage,\n        GovernedTable::CampaignPlanArtifact,\n    ];",
+      "new": "    pub(in crate::persistence) const ALL: [GovernedTable; 13] = [\n        GovernedTable::Event,\n        GovernedTable::EventSequence,\n        GovernedTable::AggregateWriter,\n        GovernedTable::AggregateWriter,\n        GovernedTable::ProjectionWatermark,\n        GovernedTable::PlanReadReceipt,\n        GovernedTable::MailboxMessage,\n        GovernedTable::AttemptReceipt,\n        GovernedTable::AttemptReceiptQuarantine,\n        GovernedTable::McpOAuthCredential,\n        GovernedTable::ProviderAttemptAccounting,\n        GovernedTable::ProviderAttemptCoverage,\n        GovernedTable::CampaignPlanArtifact,\n    ];",
       "mutation_note": "Re-pinned by R3a: the governed set grew 6 -> 7 when mailbox_message joined it, which moved this exact snippet. The mutation itself is unchanged."
     },
     {
@@ -325,7 +325,7 @@
     {
       "id": "C16",
       "law": "Projectors run with the denial ON: the append lifts per statement, never across the foreign code it invokes",
-      "file": "crates/grapt-store/src/write/event_log.rs",
+      "file": "crates/grapt-store/src/append.rs",
       "test": "governed_writes::a_projector_runs_with_the_denial_on",
       "test_target": "integration",
       "mutation_note": "This is the exact regression the per-statement lift exists to prevent - one lift held across the projector loop, which reads like a harmless hoist.",
@@ -364,10 +364,10 @@
       "id": "C20",
       "law": "The per-crate call-site count is EXACT, so a call site leaving the chokepoint cannot pass as a smaller footprint",
       "file": "crates/grapt-session/src/instruction/service.rs",
-      "test": "every_measured_call_site_moved_to_the_chokepoint",
+      "test": "only_the_store_may_open_a_transaction",
       "test_target": "write_chokepoint",
-      "old": "    pub fn ensure_tables(store: &mut EventStore) -> Result<(), InstructionError> {\n        let tx = store.governed_transaction()?;",
-      "new": "    pub fn ensure_tables(store: &mut EventStore) -> Result<(), InstructionError> {\n        let tx = store.connection().unchecked_transaction()?;"
+      "old": "        let tx = store.governed_transaction()?;\n        ensure_tables(&tx)?;\n        tx.commit()?.discard();",
+      "new": "        let tx = store.connection().unchecked_transaction()?;\n        ensure_tables(&tx)?;\n        tx.commit()?;"
     },
     {
       "id": "C21",
@@ -391,7 +391,7 @@
     {
       "id": "P01",
       "law": "Every authoritative projection's watermark advances in the SAME transaction as the fact and its projected rows",
-      "file": "crates/grapt-store/src/write/event_log.rs",
+      "file": "crates/grapt-store/src/append.rs",
       "test": "projection_watermark::every_projector_advances_its_own_watermark_with_the_fact",
       "test_target": "integration",
       "old": "        crate::projection::advance(tx, projection, aggregate, next_seq)?;",
@@ -464,20 +464,20 @@
     {
       "id": "P10",
       "law": "An idempotent replay names no second notice: the fact became observable once",
-      "file": "crates/grapt-store/src/write/event_log.rs",
+      "file": "crates/grapt-store/src/append.rs",
       "test": "projection_watermark::an_exact_retry_advances_no_watermark_and_names_no_second_notice",
       "test_target": "integration",
-      "old": "                return Ok(Some(Appended::Idempotent { seq }));",
-      "new": "                tx.push_notice(DurableNotice::new(\n                    input.id.clone(),\n                    input.aggregate.clone(),\n                    seq,\n                    stored.kind(),\n                    input.writer.epoch,\n                ));\n                return Ok(Some(Appended::Idempotent { seq }));"
+      "old": "            return Ok(Some(Appended::Idempotent { seq }));",
+      "new": "            tx.push_notice(DurableNotice::new(\n                input.id.clone(),\n                input.aggregate.clone(),\n                seq,\n                stored.kind(),\n                input.writer.epoch,\n            ));\n            return Ok(Some(Appended::Idempotent { seq }));"
     },
     {
       "id": "P11",
       "law": "A notice names the exact coordinate of the fact that was written, not a neighbouring one",
-      "file": "crates/grapt-store/src/write/event_log.rs",
+      "file": "crates/grapt-store/src/append.rs",
       "test": "projection_watermark::a_notice_names_exactly_the_fact_that_was_written",
       "test_target": "integration",
-      "old": "            next_seq,\n            event.kind,\n            input.writer.epoch,\n        ));",
-      "new": "            next_seq + 1,\n            event.kind,\n            input.writer.epoch,\n        ));"
+      "old": "        next_seq,\n        event.kind(),\n        input.writer.epoch,\n    ));",
+      "new": "        next_seq + 1,\n        event.kind(),\n        input.writer.epoch,\n    ));"
     },
     {
       "id": "P12",
@@ -485,8 +485,8 @@
       "file": "crates/grapt-store/src/governed.rs",
       "test": "projection_watermark::a_failed_commit_publishes_nothing_and_leaves_nothing_durable",
       "test_target": "integration",
-      "old": "        tx.commit()?;\n        Ok(pending.into_committed())",
-      "new": "        let _ = tx.commit();\n        Ok(pending.into_committed())"
+      "old": "        tx.commit()?;\n        drop(commit_span);",
+      "new": "        let _ = tx.commit();\n        drop(commit_span);"
     },
     {
       "id": "P13",
@@ -494,8 +494,8 @@
       "file": "crates/grapt-store/src/governed.rs",
       "test": "projection_watermark::a_published_notice_names_a_fact_a_foreign_connection_can_already_read",
       "test_target": "integration",
-      "old": "        let pending = notices.into_inner();\n        tx.commit()?;",
-      "new": "        let pending = notices.into_inner();\n        drop(tx);"
+      "old": "        let pending = notices.into_inner();\n        if cancelled() {\n            tx.rollback()?;\n            return Ok(None);\n        }\n        tx.commit()?;",
+      "new": "        let pending = notices.into_inner();\n        if cancelled() {\n            tx.rollback()?;\n            return Ok(None);\n        }\n        drop(tx);"
     },
     {
       "id": "P14",
@@ -539,15 +539,15 @@
       "file": "crates/grapt-store/src/governed.rs",
       "test": "governed_writes::the_projection_watermark_refuses_a_consumer_write",
       "test_target": "integration",
-      "old": "    pub(crate) const ALL: [GovernedTable; 9] = [\n        GovernedTable::Event,\n        GovernedTable::EventSequence,\n        GovernedTable::AggregateWriter,\n        GovernedTable::EngineEpoch,\n        GovernedTable::ProjectionWatermark,\n        GovernedTable::PlanReadReceipt,\n        GovernedTable::MailboxMessage,\n        GovernedTable::AttemptReceipt,\n        GovernedTable::AttemptReceiptQuarantine,\n    ];",
-      "new": "    pub(crate) const ALL: [GovernedTable; 9] = [\n        GovernedTable::Event,\n        GovernedTable::EventSequence,\n        GovernedTable::AggregateWriter,\n        GovernedTable::EngineEpoch,\n        GovernedTable::EngineEpoch,\n        GovernedTable::PlanReadReceipt,\n        GovernedTable::MailboxMessage,\n        GovernedTable::AttemptReceipt,\n        GovernedTable::AttemptReceiptQuarantine,\n    ];",
+      "old": "    pub(in crate::persistence) const ALL: [GovernedTable; 13] = [\n        GovernedTable::Event,\n        GovernedTable::EventSequence,\n        GovernedTable::AggregateWriter,\n        GovernedTable::EngineEpoch,\n        GovernedTable::ProjectionWatermark,\n        GovernedTable::PlanReadReceipt,\n        GovernedTable::MailboxMessage,\n        GovernedTable::AttemptReceipt,\n        GovernedTable::AttemptReceiptQuarantine,\n        GovernedTable::McpOAuthCredential,\n        GovernedTable::ProviderAttemptAccounting,\n        GovernedTable::ProviderAttemptCoverage,\n        GovernedTable::CampaignPlanArtifact,\n    ];",
+      "new": "    pub(in crate::persistence) const ALL: [GovernedTable; 13] = [\n        GovernedTable::Event,\n        GovernedTable::EventSequence,\n        GovernedTable::AggregateWriter,\n        GovernedTable::EngineEpoch,\n        GovernedTable::EngineEpoch,\n        GovernedTable::PlanReadReceipt,\n        GovernedTable::MailboxMessage,\n        GovernedTable::AttemptReceipt,\n        GovernedTable::AttemptReceiptQuarantine,\n        GovernedTable::McpOAuthCredential,\n        GovernedTable::ProviderAttemptAccounting,\n        GovernedTable::ProviderAttemptCoverage,\n        GovernedTable::CampaignPlanArtifact,\n    ];",
       "mutation_note": "Re-pinned by R3a: the governed set grew 6 -> 7 when mailbox_message joined it, which moved this exact snippet. The mutation itself is unchanged."
     },
     {
       "id": "P19",
       "law": "An incompatible preexisting `projection_watermark` refuses the open; CREATE IF NOT EXISTS would accept any shape",
       "file": "crates/grapt-store/src/write/schema.rs",
-      "test": "write::tests::open_refuses_an_incompatible_preexisting_watermark_table",
+      "test": "persistence::write::tests::fencing_and_projection::open_refuses_an_incompatible_preexisting_watermark_table",
       "old": "        Self::verify_columns(\n            conn,\n            \"projection_watermark\",\n            &[\"projection\", \"aggregate_family\", \"aggregate_id\", \"seq\"],\n        )?;\n",
       "new": ""
     },
@@ -555,7 +555,7 @@
       "id": "P20",
       "law": "Recovery consults the lead check: a leading watermark refuses rather than selecting no rows and reading as caught up",
       "file": "crates/grapt-store/src/write/event_log.rs",
-      "test": "write::tests::catch_up_refuses_a_leading_watermark_instead_of_reporting_it_caught_up",
+      "test": "persistence::write::tests::fencing_and_projection::catch_up_refuses_a_leading_watermark_instead_of_reporting_it_caught_up",
       "old": "        let from = crate::projection::status(&tx, projection, aggregate)?.watermark();",
       "new": "        let from = crate::projection::read(&tx, projection, aggregate)?;"
     },
@@ -671,21 +671,12 @@
       "new": "        // the whole-log watermark advance this mutation removes"
     },
     {
-      "id": "K03",
-      "law": "Transition identity is unique within its campaign: the partial unique index refuses a second event recording one transition, and it is the SOLE carrier for that law",
-      "file": "crates/grapt-store/src/write/schema.rs",
-      "test": "one_transition_identity_cannot_be_recorded_by_two_events",
-      "test_target": "campaign_append",
-      "old": "             CREATE UNIQUE INDEX IF NOT EXISTS event_campaign_transition_idx",
-      "new": "             CREATE INDEX IF NOT EXISTS event_campaign_transition_idx"
-    },
-    {
       "id": "W01",
       "law": "The writer-owner instance token is drawn from OS randomness, so it is unique over TIME and not merely among concurrently live processes",
       "file": "crates/grapt-store/src/ids.rs",
       "test": "persistence::ids::tests::two_independently_seeded_adapters_do_not_share_an_instance_token",
-      "old": "        #[allow(clippy::disallowed_methods)]\n        getrandom::fill(&mut bytes)?;",
-      "new": "        #[allow(clippy::disallowed_methods)]\n        getrandom::fill(&mut bytes)?;\n        bytes = [0u8; 16];",
+      "old": "        let mut bytes = [0u8; 16];\n        fill_entropy(&mut bytes)?;",
+      "new": "        let mut bytes = [0u8; 16];\n        fill_entropy(&mut bytes)?;\n        bytes = [0u8; 16];",
       "observed_red": "assertion `left != right` failed: two seeded adapters share an instance token, so a restarted process could reproduce a dead instance's writer identity -- left and right both \"00000000000000000000000000000000\"",
       "collateral_note": "This mutation also reddens the W02 test, but on its PRECONDITION assert (the two identities are equal) rather than on the election arm, plus two pre-existing tests that depend on two instances being two owners. Distinct evidence from W02 is therefore the reason both entries exist; see attribution_note."
     },
@@ -702,7 +693,7 @@
       "id": "W03",
       "law": "WriterOwnerId::mint CONSUMES the injected IdAuthority token; the identity is not re-derived from a process-global counter",
       "file": "crates/grapt-store/src/election.rs",
-      "test": "write::tests::both_store_seams_carry_the_injected_identity_token_into_the_owner",
+      "test": "persistence::write::tests::append_and_replay::both_store_seams_carry_the_injected_identity_token_into_the_owner",
       "old": "    pub(in crate::persistence) fn mint(ids: &dyn IdAuthority) -> Self {\n        WriterOwnerId(format!(\n            \"store-{}-{}\",\n            std::process::id(),\n            ids.mint().as_str()\n        ))\n    }",
       "new": "    pub(in crate::persistence) fn mint(_ids: &dyn IdAuthority) -> Self {\n        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);\n        let ordinal = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);\n        WriterOwnerId(format!(\"store-{}-{ordinal}\", std::process::id()))\n    }",
       "observed_red": "open_with_ids did not consume the injected token: owner store-44320-0 carries no witness-token-alpha",
@@ -723,15 +714,15 @@
       "file": "crates/grapt-store/src/governed.rs",
       "test": "governed_writes::the_plan_read_table_refuses_a_consumer_write",
       "test_target": "integration",
-      "old": "    pub(crate) const ALL: [GovernedTable; 9] = [\n        GovernedTable::Event,\n        GovernedTable::EventSequence,\n        GovernedTable::AggregateWriter,\n        GovernedTable::EngineEpoch,\n        GovernedTable::ProjectionWatermark,\n        GovernedTable::PlanReadReceipt,\n        GovernedTable::MailboxMessage,\n        GovernedTable::AttemptReceipt,\n        GovernedTable::AttemptReceiptQuarantine,\n    ];",
-      "new": "    pub(crate) const ALL: [GovernedTable; 9] = [\n        GovernedTable::Event,\n        GovernedTable::EventSequence,\n        GovernedTable::AggregateWriter,\n        GovernedTable::EngineEpoch,\n        GovernedTable::ProjectionWatermark,\n        GovernedTable::ProjectionWatermark,\n        GovernedTable::MailboxMessage,\n        GovernedTable::AttemptReceipt,\n        GovernedTable::AttemptReceiptQuarantine,\n    ];",
+      "old": "    pub(in crate::persistence) const ALL: [GovernedTable; 13] = [\n        GovernedTable::Event,\n        GovernedTable::EventSequence,\n        GovernedTable::AggregateWriter,\n        GovernedTable::EngineEpoch,\n        GovernedTable::ProjectionWatermark,\n        GovernedTable::PlanReadReceipt,\n        GovernedTable::MailboxMessage,\n        GovernedTable::AttemptReceipt,\n        GovernedTable::AttemptReceiptQuarantine,\n        GovernedTable::McpOAuthCredential,\n        GovernedTable::ProviderAttemptAccounting,\n        GovernedTable::ProviderAttemptCoverage,\n        GovernedTable::CampaignPlanArtifact,\n    ];",
+      "new": "    pub(in crate::persistence) const ALL: [GovernedTable; 13] = [\n        GovernedTable::Event,\n        GovernedTable::EventSequence,\n        GovernedTable::AggregateWriter,\n        GovernedTable::EngineEpoch,\n        GovernedTable::ProjectionWatermark,\n        GovernedTable::ProjectionWatermark,\n        GovernedTable::MailboxMessage,\n        GovernedTable::AttemptReceipt,\n        GovernedTable::AttemptReceiptQuarantine,\n        GovernedTable::McpOAuthCredential,\n        GovernedTable::ProviderAttemptAccounting,\n        GovernedTable::ProviderAttemptCoverage,\n        GovernedTable::CampaignPlanArtifact,\n    ];",
       "mutation_note": "Re-pinned by R3a: the governed set grew 6 -> 7 when mailbox_message joined it, which moved this exact snippet. The mutation itself is unchanged."
     },
     {
       "id": "G13",
       "law": "The plan-read table's shape is verified at open: CREATE IF NOT EXISTS honours a wrong-shaped namesake silently",
       "file": "crates/grapt-store/src/write/schema.rs",
-      "test": "write::tests::open_refuses_a_wrong_shaped_plan_read_table",
+      "test": "persistence::write::tests::reconciliation_and_schema::open_refuses_a_wrong_shaped_plan_read_table",
       "old": "        Self::verify_columns(\n            conn,\n            \"plan_read_receipt\",\n            &[\"receipt_id\", \"campaign_id\", \"recorded\", \"record_bytes\"],\n        )?;\n",
       "new": ""
     },
@@ -739,7 +730,7 @@
       "id": "R01",
       "law": "The store's own foreign-key initializer EXISTS: it re-enables and verifies PRAGMA foreign_keys on a connection whose driver default was explicitly turned off first, so the event -> event_sequence constraint does not rest on rusqlite's default",
       "file": "crates/grapt-store/src/write/open.rs",
-      "test": "write::tests::the_store_enables_foreign_keys_on_a_connection_whose_default_was_off",
+      "test": "persistence::write::tests::reconciliation_and_schema::the_store_enables_foreign_keys_on_a_connection_whose_default_was_off",
       "old": "        Self::enforce_foreign_keys(&conn)?;\n",
       "new": "        // R01: the store no longer enables foreign keys for itself.\n",
       "observed_red": "assertion `left == right` failed: the store's own initializer must re-enable foreign-key enforcement",
@@ -749,9 +740,9 @@
       "id": "R02",
       "law": "A diagnostic inspection allocates nothing: the lost-writer pass READS the sequence cursor and never advances it",
       "file": "crates/grapt-store/src/write/event_log.rs",
-      "test": "write::tests::inspecting_a_lost_writer_consumes_no_sequence_number",
+      "test": "persistence::write::tests::reconciliation_and_schema::inspecting_a_lost_writer_consumes_no_sequence_number",
       "old": "        let cursor = read_sequence_cursor(&tx, family, identity)?;\n",
-      "new": "        let cursor = Some(allocate_sequence(&tx, family, identity)?);\n",
+      "new": "        let cursor = {\n            let next = read_sequence_cursor(&tx, family, identity)?.map_or(0, |last| last + 1);\n            tx.gate().execute(\n                &tx,\n                crate::persistence::governed::GovernedTable::EventSequence,\n                \"INSERT INTO event_sequence (aggregate_family, aggregate_id, seq) VALUES (?1, ?2, ?3) ON CONFLICT(aggregate_family, aggregate_id) DO UPDATE SET seq = excluded.seq\",\n                rusqlite::params![family, identity, next as i64],\n            )?;\n            Some(next)\n        };\n",
       "observed_red": "assertion `left == right` failed: a diagnostic inspection must allocate nothing: the cursor moved from Some(5) to Some(6), and that sequence number is now lost to the aggregate forever",
       "attribution_note": "The edit is the realistic reuse mistake rather than an invented defect: allocate_sequence already contains this exact SELECT and differs only by writing the incremented value back, so reaching for it here is the obvious shortcut. It does not restate K02, which covers the CAMPAIGN APPEND path through grapt_event::campaign::apply at its call site; neither edit reaches the other's witness. The witness measures the cursor with a raw SELECT of its own rather than through read_sequence_cursor, so a mutation inside the store's read path cannot also move the ruler. inspect_lost_writer COMMITS rather than rolling back for this reason: a rollback would discard the mutant's write and hide the regression."
     },
@@ -759,7 +750,7 @@
       "id": "R03",
       "law": "An aggregate whose cursor and durable head agree is reported Settled; a healthy aggregate is never reported as needing reconciliation",
       "file": "crates/grapt-store/src/election.rs",
-      "test": "write::tests::an_aggregate_whose_cursor_matches_its_head_is_settled",
+      "test": "persistence::write::tests::reconciliation_and_schema::an_aggregate_whose_cursor_matches_its_head_is_settled",
       "old": "        (Some(cursor), Some(head_seq)) if cursor == head_seq => LostWriterState::Settled {\n            epoch,\n            head: Some(head_seq),\n        },\n",
       "new": "        (Some(cursor), Some(head_seq)) if cursor == head_seq => {\n            LostWriterState::ReconciliationRequired {\n                epoch,\n                cursor: Some(cursor),\n                head: Some(head_seq),\n            }\n        }\n",
       "observed_red": "an aggregate whose last append committed is Settled, not ReconciliationRequired { epoch: WriterEpoch(1), cursor: Some(0), head: Some(0) }",
@@ -769,7 +760,7 @@
       "id": "R04",
       "law": "An allocated sequence with no durable event behind it requires reconciliation and is never reported as settled",
       "file": "crates/grapt-store/src/election.rs",
-      "test": "write::tests::an_allocated_sequence_with_no_durable_event_requires_reconciliation",
+      "test": "persistence::write::tests::reconciliation_and_schema::an_allocated_sequence_with_no_durable_event_requires_reconciliation",
       "old": "        _ => LostWriterState::ReconciliationRequired {\n            epoch,\n            cursor,\n            head,\n        },\n",
       "new": "        _ => LostWriterState::Settled { epoch, head },\n",
       "observed_red": "a cursor with no durable event behind it must require reconciliation, got Settled { epoch: WriterEpoch(1), head: None }",
@@ -789,7 +780,7 @@
       "id": "M02",
       "law": "TypeScript-era aggregates are back-filled to the session family",
       "file": "crates/grapt-store/src/migrations.rs",
-      "test": "production_migration::migrates_a_typescript_era_database_and_a_real_store_opens_it",
+      "test": "production_migration::typescript_rebuild::migrates_a_typescript_era_database_and_a_real_store_opens_it",
       "test_target": "integration",
       "old": "pub(in crate::persistence) const LEGACY_FAMILY: &str = \"session\";",
       "new": "pub(in crate::persistence) const LEGACY_FAMILY: &str = \"legacy\";",
@@ -809,7 +800,7 @@
       "id": "M04",
       "law": "Imported rows stay LegacyUnfenced: the migration never mints a writer epoch for history it did not write",
       "file": "crates/grapt-store/src/migrations.rs",
-      "test": "production_migration::migrates_a_typescript_era_database_and_a_real_store_opens_it",
+      "test": "production_migration::typescript_rebuild::migrates_a_typescript_era_database_and_a_real_store_opens_it",
       "test_target": "integration",
       "old": "            source.column_or_null(\"writer_epoch\"),",
       "new": "            \"1\",",
@@ -819,7 +810,7 @@
       "id": "M05",
       "law": "Legacy payloads are copied VERBATIM: no re-encode, no re-hash, no normalisation, because imported v1 events retain their original canonical bytes and hashes",
       "file": "crates/grapt-store/src/migrations.rs",
-      "test": "production_migration::legacy_payload_bytes_and_sequence_gaps_survive_the_rebuild",
+      "test": "production_migration::typescript_rebuild::legacy_payload_bytes_and_sequence_gaps_survive_the_rebuild",
       "test_target": "integration",
       "old": "                    data, {}, {}, {}",
       "new": "                    json(data), {}, {}, {}",
@@ -829,7 +820,7 @@
       "id": "M06",
       "law": "The no-new-v1 trigger is created AFTER the data move: every imported row carries a NULL writer_epoch, which is exactly the INSERT the trigger aborts",
       "file": "crates/grapt-store/src/migrations.rs",
-      "test": "production_migration::migrates_a_typescript_era_database_and_a_real_store_opens_it",
+      "test": "production_migration::typescript_rebuild::migrates_a_typescript_era_database_and_a_real_store_opens_it",
       "test_target": "integration",
       "old": "    FOREIGN KEY (aggregate_family, aggregate_id)\n        REFERENCES event_sequence_rebuilt (aggregate_family, aggregate_id) ON DELETE CASCADE\n);\";",
       "new": "    FOREIGN KEY (aggregate_family, aggregate_id)\n        REFERENCES event_sequence_rebuilt (aggregate_family, aggregate_id) ON DELETE CASCADE\n);\nCREATE TRIGGER event_refuses_new_unfenced_write\n    BEFORE INSERT ON event_rebuilt\n    WHEN NEW.writer_epoch IS NULL\n    BEGIN\n        SELECT RAISE(ABORT, 'no new v1 write: a new event row must carry its elected writer epoch');\n    END;\";",
@@ -839,7 +830,7 @@
       "id": "M07",
       "law": "The rebuilt indexes carry the aggregate_family column, so the surviving UNIQUE index enforces family-scoped uniqueness rather than the TypeScript era's family-blind law",
       "file": "crates/grapt-store/src/migrations.rs",
-      "test": "production_migration::the_rebuild_destroys_the_family_blind_indexes_and_recreates_the_target_shapes",
+      "test": "production_migration::typescript_rebuild::the_rebuild_destroys_the_family_blind_indexes_and_recreates_the_target_shapes",
       "test_target": "integration",
       "old": "const REBUILT_INDEXES: &str = \"CREATE UNIQUE INDEX event_aggregate_seq_idx\n    ON event (aggregate_family, aggregate_id, seq);",
       "new": "const REBUILT_INDEXES: &str = \"CREATE UNIQUE INDEX event_aggregate_seq_idx\n    ON event (aggregate_id, seq);",
@@ -849,7 +840,7 @@
       "id": "M08",
       "law": "Every open verifies index COLUMN SHAPE, because CREATE ... INDEX IF NOT EXISTS silently honours a same-named index over the wrong columns and PRAGMA table_info cannot see an index at all",
       "file": "crates/grapt-store/src/write/open.rs",
-      "test": "production_migration::an_open_refuses_a_same_named_index_over_the_wrong_columns",
+      "test": "production_migration::typescript_rebuild::an_open_refuses_a_same_named_index_over_the_wrong_columns",
       "test_target": "integration",
       "old": "        Self::verify_index_shapes(&conn)?;",
       "new": "        // M08: the open no longer checks what the index actually indexes.",
@@ -886,7 +877,7 @@
       "id": "M12",
       "law": "The durable migration journal timestamp comes from the injected ClockAuthority, not from SQL's ambient strftime('%s','now')",
       "file": "crates/grapt-store/src/migration_engine.rs",
-      "test": "production_migration::the_run_is_idempotent_and_journals_all_migrations_from_the_injected_clock",
+      "test": "production_migration::typescript_rebuild::the_run_is_idempotent_and_journals_all_migrations_from_the_injected_clock",
       "test_target": "integration",
       "old": "            \"INSERT INTO rust_migration (id, time_completed) VALUES (?1, ?2)\",\n            rusqlite::params![migration.id().as_str(), clock.now().as_millis()],",
       "new": "            \"INSERT INTO rust_migration (id, time_completed) VALUES (?1, strftime('%s','now') * 1000)\",\n            rusqlite::params![migration.id().as_str()],",
@@ -919,7 +910,7 @@
       "id": "M15",
       "law": "The rebuild PRESERVES an aggregate_family it finds instead of refiling every row as a session",
       "file": "crates/grapt-store/src/migrations.rs",
-      "test": "production_migration::the_rebuild_preserves_a_family_it_finds_rather_than_refiling_it",
+      "test": "production_migration::retired_campaign_rows_survive_migration_beside_a_live_session",
       "test_target": "integration",
       "old": "    fn family_expr(&self) -> String {\n        if self.has(\"aggregate_family\") {\n            \"aggregate_family\".to_owned()\n        } else {\n            format!(\"'{LEGACY_FAMILY}'\")\n        }\n    }",
       "new": "    fn family_expr(&self) -> String {\n        format!(\"'{LEGACY_FAMILY}'\")\n    }",
@@ -977,7 +968,7 @@
       "file": "crates/grapt-store/src/mailbox.rs",
       "test": "mailbox::a_consumed_message_is_excluded_but_reconciles_by_exact_id",
       "test_target": "integration",
-      "old": "           AND m.consumed = 0\n",
+      "old": "               AND consumed = 0\n",
       "new": ""
     },
     {
@@ -986,7 +977,7 @@
       "file": "crates/grapt-store/src/mailbox.rs",
       "test": "mailbox::a_superseded_message_is_no_longer_actionable",
       "test_target": "integration",
-      "old": "           AND NOT EXISTS (\n                SELECT 1 FROM mailbox_message s\n                WHERE s.recipient = m.recipient AND s.supersedes = m.message_id\n           )\n",
+      "old": "            if is_superseded_verified(conn, recipient.as_str(), &stored.message_id)? {\n                continue;\n            }\n",
       "new": ""
     },
     {
@@ -995,8 +986,8 @@
       "file": "crates/grapt-store/src/mailbox.rs",
       "test": "mailbox::the_page_cursor_is_exclusive_and_ascending",
       "test_target": "integration",
-      "old": "           AND m.admission_seq > ?2",
-      "new": "           AND m.admission_seq >= ?2"
+      "old": "               AND admission_seq > ?2",
+      "new": "               AND admission_seq >= ?2"
     },
     {
       "id": "X09",
@@ -1013,8 +1004,8 @@
       "file": "crates/grapt-store/src/mailbox.rs",
       "test": "mailbox::the_page_is_capped_at_two_hundred_fifty_six_kibibytes_of_decoded_bodies",
       "test_target": "integration",
-      "old": "        if next_bytes > MAX_MAILBOX_PAGE_BYTES && !messages.is_empty() {",
-      "new": "        if false {"
+      "old": "                    if next_bytes > MAX_MAILBOX_PAGE_BYTES && !entries.is_empty() {",
+      "new": "                    if false {"
     },
     {
       "id": "X11",
@@ -1030,7 +1021,7 @@
       "id": "X12",
       "law": "A stored row whose indexed KIND column disagrees with its decoded bytes refuses the page",
       "file": "crates/grapt-store/src/mailbox.rs",
-      "test": "mailbox::a_hostile_row_refuses_the_page_rather_than_vanishing_from_it",
+      "test": "mailbox::a_hostile_row_is_named_in_the_page_and_the_page_keeps_answering",
       "test_target": "integration",
       "old": "    if message.kind().as_str() != stored.kind {\n        return Err(undecodable(format!(\n            \"stored bytes decode to kind {:?}, not the row's kind column {:?}\",\n            message.kind().as_str(),\n            stored.kind\n        )));\n    }\n",
       "new": ""
@@ -1038,8 +1029,8 @@
     {
       "id": "X13",
       "law": "A record with bytes appended after it is refused, never decoded as the record it claims to be",
-      "file": "crates/grapt-store/src/mailbox.rs",
-      "test": "mailbox::a_hostile_row_refuses_the_page_rather_than_vanishing_from_it",
+      "file": "crates/grapt-store/src/mailbox/record.rs",
+      "test": "mailbox::a_row_with_trailing_record_bytes_is_named_unreadable",
       "test_target": "integration",
       "mutation_note": "Distinct from X12: X12 removes a column/bytes agreement check and X13 removes the decoder's trailing-byte refusal. The witness stages both corruptions and each edit reddens its own named assertion.",
       "old": "        if self.at == self.bytes.len() {\n            Ok(())\n        } else {",
@@ -1062,8 +1053,8 @@
       "test": "mailbox::a_consumer_cannot_write_the_mailbox_table",
       "test_target": "integration",
       "mutation_note": "The stand-in keeps the array's arity so the edit is a governance change, not a type change - the same shape C06-C09 use.",
-      "old": "        GovernedTable::MailboxMessage,\n        GovernedTable::AttemptReceipt,\n        GovernedTable::AttemptReceiptQuarantine,\n    ];",
-      "new": "        GovernedTable::PlanReadReceipt,\n        GovernedTable::AttemptReceipt,\n        GovernedTable::AttemptReceiptQuarantine,\n    ];"
+      "old": "    pub(in crate::persistence) const ALL: [GovernedTable; 13] = [\n        GovernedTable::Event,\n        GovernedTable::EventSequence,\n        GovernedTable::AggregateWriter,\n        GovernedTable::EngineEpoch,\n        GovernedTable::ProjectionWatermark,\n        GovernedTable::PlanReadReceipt,\n        GovernedTable::MailboxMessage,\n        GovernedTable::AttemptReceipt,\n        GovernedTable::AttemptReceiptQuarantine,\n        GovernedTable::McpOAuthCredential,\n        GovernedTable::ProviderAttemptAccounting,\n        GovernedTable::ProviderAttemptCoverage,\n        GovernedTable::CampaignPlanArtifact,\n    ];",
+      "new": "    pub(in crate::persistence) const ALL: [GovernedTable; 13] = [\n        GovernedTable::Event,\n        GovernedTable::EventSequence,\n        GovernedTable::AggregateWriter,\n        GovernedTable::EngineEpoch,\n        GovernedTable::ProjectionWatermark,\n        GovernedTable::PlanReadReceipt,\n        GovernedTable::PlanReadReceipt,\n        GovernedTable::AttemptReceipt,\n        GovernedTable::AttemptReceiptQuarantine,\n        GovernedTable::McpOAuthCredential,\n        GovernedTable::ProviderAttemptAccounting,\n        GovernedTable::ProviderAttemptCoverage,\n        GovernedTable::CampaignPlanArtifact,\n    ];"
     },
     {
       "id": "X16",
@@ -1079,7 +1070,7 @@
       "law": "SeatRecipientId admits at most 256 UTF-8 bytes",
       "file": "crates/grapt-types/src/mailbox.rs",
       "package": "grapt-types",
-      "test": "mailbox::tests::a_seat_recipient_at_its_bound_is_exact_and_one_byte_over_refuses",
+      "test": "mailbox::tests::identities_at_their_bound_are_exact_and_one_byte_over_refuses",
       "old": "pub const MAX_SEAT_RECIPIENT_ID_BYTES: usize = 256;",
       "new": "pub const MAX_SEAT_RECIPIENT_ID_BYTES: usize = 257;"
     },
@@ -1088,7 +1079,7 @@
       "law": "MailboxMessageId admits at most 256 UTF-8 bytes",
       "file": "crates/grapt-types/src/mailbox.rs",
       "package": "grapt-types",
-      "test": "mailbox::tests::a_message_id_at_its_bound_is_exact_and_one_byte_over_refuses",
+      "test": "mailbox::tests::identities_at_their_bound_are_exact_and_one_byte_over_refuses",
       "old": "pub const MAX_MAILBOX_MESSAGE_ID_BYTES: usize = 256;",
       "new": "pub const MAX_MAILBOX_MESSAGE_ID_BYTES: usize = 257;"
     },
@@ -1106,7 +1097,7 @@
       "law": "An over-bound mailbox identity is refused rather than truncated into a value",
       "file": "crates/grapt-types/src/mailbox.rs",
       "package": "grapt-types",
-      "test": "mailbox::tests::an_over_bound_identity_is_never_truncated_into_a_value",
+      "test": "mailbox::tests::identities_at_their_bound_are_exact_and_one_byte_over_refuses",
       "old": "                if bytes > $max {\n                    return Err(MailboxIdentityError::TooLarge { bytes, max: $max });\n                }",
       "new": "                if bytes > $max {\n                    return Ok(Self(\n                        raw.as_bytes()[..$max].iter().map(|byte| char::from(*byte)).collect(),\n                    ));\n                }"
     },
@@ -1122,11 +1113,11 @@
     {
       "id": "Y06",
       "law": "Strict stored-row decode reports the over-bound field and exact bytes/max instead of hiding or mislabelling it",
-      "file": "crates/grapt-store/src/mailbox.rs",
+      "file": "crates/grapt-store/src/mailbox/record.rs",
       "test": "mailbox::existing_rows_over_an_identity_bound_refuse_with_field_bytes_and_max",
       "test_target": "integration",
-      "old": "        MailboxIdentityError::TooLarge { bytes, max } => format!(\n            \"{field} is {bytes} UTF-8 bytes, above the {max}-byte bound; \\\n             the stored row is refused, never truncated\"\n        ),",
-      "new": "        MailboxIdentityError::TooLarge { .. } => format!(\"{field} is empty\"),"
+      "old": "        MailboxIdentityError::TooLarge { bytes, max } => MailboxRecordError::IdentityBound {\n            field,\n            bytes,\n            max,\n            cause,\n        },",
+      "new": "        MailboxIdentityError::TooLarge { .. } => MailboxRecordError::EmptyIdentity { field, cause },"
     },
     {
       "id": "Y07",
@@ -1169,12 +1160,12 @@
     {
       "id": "SC04",
       "law": "equal-time keysets retain the binary SessionId tie-break in their anchor predicate",
-      "file": "crates/grapt-session/src/list/query.rs",
+      "file": "crates/grapt-session/src/list/keyset.rs",
       "package": "grapt-session",
       "test": "session_list_keyset::sc04_session_id_tie_break_is_load_bearing",
       "test_target": "integration",
-      "old": "                   OR (updated_ms = {time} AND session_id COLLATE BINARY {comparison} {id}))",
-      "new": "                   OR 0)"
+      "old": "                    terms.push_str(&format!(\n                        \" AND session_id COLLATE BINARY {comparison} {key}\"\n                    ));",
+      "new": "                    let _ = key;\n                    terms.push_str(\" AND 0\");"
     },
     {
       "id": "SC05",
@@ -1183,8 +1174,8 @@
       "package": "grapt-session",
       "test": "session_list_keyset::sc05_anchor_comparisons_are_strict",
       "test_target": "integration",
-      "old": "            SessionListOrder::Ascending => \">\",",
-      "new": "            SessionListOrder::Ascending => \">=\","
+      "old": "    let (order_sql, comparison) = if descending(criteria) {\n        (\"DESC\", \"<\")\n    } else {\n        (\"ASC\", \">\")\n    };",
+      "new": "    let (order_sql, comparison) = if descending(criteria) {\n        (\"DESC\", \"<\")\n    } else {\n        (\"ASC\", \">=\")\n    };"
     },
     {
       "id": "SC06",
@@ -1193,8 +1184,8 @@
       "package": "grapt-session",
       "test": "session_list_keyset::sc06_timestamp_and_id_share_one_direction",
       "test_target": "integration",
-      "old": "            \" ORDER BY updated_ms {order_sql}, session_id COLLATE BINARY {order_sql} LIMIT {limit}\"",
-      "new": "            \" ORDER BY updated_ms {order_sql}, session_id COLLATE BINARY DESC LIMIT {limit}\""
+      "old": "        \" ORDER BY updated_ms {order_sql}, session_id COLLATE BINARY {order_sql},\n           rowid {order_sql} LIMIT {limit}\"",
+      "new": "        \" ORDER BY updated_ms {order_sql}, session_id COLLATE BINARY DESC,\n           rowid {order_sql} LIMIT {limit}\""
     },
     {
       "id": "SC07",
@@ -1203,8 +1194,8 @@
       "package": "grapt-session",
       "test": "session_list_keyset::sc07_previous_inverts_physical_order",
       "test_target": "integration",
-      "old": "            (SessionListOrder::Descending, SessionListDirection::Next)\n            | (SessionListOrder::Ascending, SessionListDirection::Previous) => {\n                SessionListOrder::Descending\n            }",
-      "new": "            (SessionListOrder::Descending, SessionListDirection::Next)\n            | (SessionListOrder::Ascending, SessionListDirection::Previous) => {\n                SessionListOrder::Ascending\n            }"
+      "old": "        (SessionListOrder::Descending, SessionListDirection::Next)\n            | (SessionListOrder::Ascending, SessionListDirection::Previous)",
+      "new": "        (SessionListOrder::Descending, SessionListDirection::Next)\n            | (SessionListOrder::Descending, SessionListDirection::Previous)"
     },
     {
       "id": "SC08",
@@ -1223,8 +1214,8 @@
       "package": "grapt-session",
       "test": "session_list_keyset::sc09_previous_uses_its_own_anchor_predicate",
       "test_target": "integration",
-      "old": "        let comparison = match physical {",
-      "new": "        let comparison = match criteria.order {"
+      "old": "    let (order_sql, comparison) = if descending(criteria) {\n        (\"DESC\", \"<\")\n    } else {\n        (\"ASC\", \">\")\n    };",
+      "new": "    let order_sql = if descending(criteria) { \"DESC\" } else { \"ASC\" };\n    let comparison = match criteria.order {\n        SessionListOrder::Descending => \"<\",\n        SessionListOrder::Ascending => \">\",\n    };"
     },
     {
       "id": "SC10",
@@ -1233,8 +1224,8 @@
       "package": "grapt-session",
       "test": "session_list_keyset::sc10_filters_compose_as_conjunctions",
       "test_target": "integration",
-      "old": "            sql.push_str(&format!(\" AND instr(title, {parameter}) > 0\"));",
-      "new": "            sql.push_str(&format!(\" OR instr(title, {parameter}) > 0\"));"
+      "old": "            \" AND instr(CASE WHEN typeof(title) = 'text' AND octet_length(title) <= ?1\n                   THEN title END, {parameter}) > 0\"",
+      "new": "            \" OR instr(CASE WHEN typeof(title) = 'text' AND octet_length(title) <= ?1\n                   THEN title END, {parameter}) > 0\""
     },
     {
       "id": "SC11",
@@ -1243,8 +1234,8 @@
       "package": "grapt-session",
       "test": "session_list_keyset::sc11_root_is_not_any_parent",
       "test_target": "integration",
-      "old": "            ParentFilter::Root => sql.push_str(\" AND parent_id IS NULL\"),",
-      "new": "            ParentFilter::Root => {}"
+      "old": "        ParentFilter::Root => sql.push_str(\" AND parent_id IS NULL\"),",
+      "new": "        ParentFilter::Root => {}"
     },
     {
       "id": "SC12",
@@ -1263,8 +1254,8 @@
       "package": "grapt-session",
       "test": "session_list_keyset::sc13_directory_uses_canonical_location_ownership",
       "test_target": "integration",
-      "old": "                let parameter = push(SqlValue::Text(location.directory().to_owned()));",
-      "new": "                let parameter = push(SqlValue::Text(location.canonical_id().as_str().to_owned()));"
+      "old": "            let parameter = push(SqlValue::Text(location.directory().to_owned()));",
+      "new": "            let parameter = push(SqlValue::Text(location.canonical_id().as_str().to_owned()));"
     },
     {
       "id": "SC14",
@@ -1273,8 +1264,8 @@
       "package": "grapt-session",
       "test": "session_list_keyset::sc14_sql_limit_is_structural",
       "test_target": "integration",
-      "old": "            \" ORDER BY updated_ms {order_sql}, session_id COLLATE BINARY {order_sql} LIMIT {limit}\"",
-      "new": "            \" ORDER BY updated_ms {order_sql}, session_id COLLATE BINARY {order_sql}\""
+      "old": "    let limit = push(SqlValue::Integer(i64::try_from(limit).map_err(|_| {\n        SessionListError::InvalidCriteria {\n            reason: \"page size does not fit SQLite INTEGER\".to_owned(),\n        }\n    })?));\n    sql.push_str(&format!(\n        // SQLite sorts NULL keys first ascending and last descending, the\n        // keyset's own order, so the key index serves every segment directly.\n        \" ORDER BY updated_ms {order_sql}, session_id COLLATE BINARY {order_sql},\n           rowid {order_sql} LIMIT {limit}\"\n    ));",
+      "new": "    let _ = limit;\n    sql.push_str(&format!(\n        // SQLite sorts NULL keys first ascending and last descending, the\n        // keyset's own order, so the key index serves every segment directly.\n        \" ORDER BY updated_ms {order_sql}, session_id COLLATE BINARY {order_sql},\n           rowid {order_sql}\"\n    ));"
     },
     {
       "id": "SC15",
@@ -1289,12 +1280,12 @@
     {
       "id": "SC16",
       "law": "stored text bounds are detected in SQLite before Rust String decode allocation",
-      "file": "crates/grapt-session/src/list/query.rs",
+      "file": "crates/grapt-session/src/list/row.rs",
       "package": "grapt-session",
       "test": "session_list_keyset::sc16_text_bounds_fire_before_decode_allocation",
       "test_target": "integration",
-      "old": "            if oversized != 0 {",
-      "new": "            if oversized == 0 {"
+      "old": "    if oversized != 0 {",
+      "new": "    if oversized == 0 {"
     },
     {
       "id": "SC17",
@@ -1404,7 +1395,7 @@
       "file": "crates/grapt-store/src/step_failed.rs",
       "test": "step_failed_fact::the_failure_uses_the_exact_v2_kind_payload_and_caller_coordinates",
       "test_target": "integration",
-      "old": "    let payload = session_step_failed::encode(fact);",
+      "old": "    let payload = session_step_failed::encode(fact)?;",
       "new": "    let payload = serde_json::json!({\"step\": fact.step().value(), \"reason\": {\"kind\": \"durability-failure\"}});"
     },
     {
@@ -1413,8 +1404,8 @@
       "file": "crates/grapt-store/src/step_failed.rs",
       "test": "step_failed_fact::the_failure_uses_the_exact_v2_kind_payload_and_caller_coordinates",
       "test_target": "integration",
-      "old": "    let version = match EventVersion::new(2) {\n        Some(version) => version,\n        None => unreachable!(\"2 is a non-zero version\"),\n    };\n\n    crate::EventStore::append_within(\n        tx,\n        AppendInput {\n            id,\n            aggregate,\n            writer,\n            kind_name: STEP_FAILED,\n            version,\n            created_ms,\n            data: &payload,\n        },\n        projectors,\n    )",
-      "new": "    let version = match EventVersion::new(2) {\n        Some(version) => version,\n        None => unreachable!(\"2 is a non-zero version\"),\n    };\n\n    crate::EventStore::append_within(\n        tx,\n        AppendInput {\n            id,\n            aggregate,\n            writer,\n            kind_name: STEP_FAILED,\n            version,\n            created_ms: created_ms.saturating_add(1),\n            data: &payload,\n        },\n        projectors,\n    )"
+      "old": "    let version = match EventVersion::new(2) {\n        Some(version) => version,\n        None => unreachable!(\"2 is a non-zero version\"),\n    };\n\n    crate::persistence::append::within(\n        tx,\n        AppendInput {\n            id,\n            aggregate,\n            writer,\n            kind_name: STEP_FAILED,\n            version,\n            created_ms,\n            data: &payload,\n        },\n        projectors,\n    )",
+      "new": "    let version = match EventVersion::new(2) {\n        Some(version) => version,\n        None => unreachable!(\"2 is a non-zero version\"),\n    };\n\n    crate::persistence::append::within(\n        tx,\n        AppendInput {\n            id,\n            aggregate,\n            writer,\n            kind_name: STEP_FAILED,\n            version,\n            created_ms: created_ms.saturating_add(1),\n            data: &payload,\n        },\n        projectors,\n    )"
     },
     {
       "id": "D05",
@@ -1422,8 +1413,8 @@
       "file": "crates/grapt-store/src/step_failed.rs",
       "test": "step_failed_fact::the_step_failure_runs_its_projector_and_watermark_in_the_same_transaction",
       "test_target": "integration",
-      "old": "    let version = match EventVersion::new(2) {\n        Some(version) => version,\n        None => unreachable!(\"2 is a non-zero version\"),\n    };\n\n    crate::EventStore::append_within(\n        tx,\n        AppendInput {\n            id,\n            aggregate,\n            writer,\n            kind_name: STEP_FAILED,\n            version,\n            created_ms,\n            data: &payload,\n        },\n        projectors,\n    )",
-      "new": "    let version = match EventVersion::new(2) {\n        Some(version) => version,\n        None => unreachable!(\"2 is a non-zero version\"),\n    };\n\n    crate::EventStore::append_within(\n        tx,\n        AppendInput {\n            id,\n            aggregate,\n            writer,\n            kind_name: STEP_FAILED,\n            version,\n            created_ms,\n            data: &payload,\n        },\n        &mut [] as &mut [&mut dyn Projector],\n    )"
+      "old": "    let version = match EventVersion::new(2) {\n        Some(version) => version,\n        None => unreachable!(\"2 is a non-zero version\"),\n    };\n\n    crate::persistence::append::within(\n        tx,\n        AppendInput {\n            id,\n            aggregate,\n            writer,\n            kind_name: STEP_FAILED,\n            version,\n            created_ms,\n            data: &payload,\n        },\n        projectors,\n    )",
+      "new": "    let version = match EventVersion::new(2) {\n        Some(version) => version,\n        None => unreachable!(\"2 is a non-zero version\"),\n    };\n\n    crate::persistence::append::within(\n        tx,\n        AppendInput {\n            id,\n            aggregate,\n            writer,\n            kind_name: STEP_FAILED,\n            version,\n            created_ms,\n            data: &payload,\n        },\n        &mut [] as &mut [&mut dyn Projector],\n    )"
     },
     {
       "id": "SC26",
@@ -1461,8 +1452,8 @@
       "file": "crates/grapt-session/src/list/query.rs",
       "test": "session_list_keyset::a_hostile_large_clean_projection_is_bounded_and_costs_no_whole_table_scan",
       "test_target": "integration",
-      "old": "        verify_schema_shape(self.conn).map_err(map_schema)?;",
-      "new": "        grapt_store::session_list::verify_schema(self.conn).map_err(map_schema)?;",
+      "old": "    fn bounded_list(\n        &self,\n        criteria: &SessionListCriteria,\n    ) -> Result<SessionListPage, SessionListError> {\n        verify_schema_shape(self.conn).map_err(map_schema)?;",
+      "new": "    fn bounded_list(\n        &self,\n        criteria: &SessionListCriteria,\n    ) -> Result<SessionListPage, SessionListError> {\n        grapt_store::session_list::verify_schema(self.conn).map_err(map_schema)?;",
       "attribution_note": "Putting the whole-table scan back on the request path makes a bounded page over a large CLEAN projection exhaust its budget - a clean projection is the expensive case because the scan's WHERE matches no healthy row and therefore reads all of them.",
       "observed_red": "0 passed / 1 failed with Error: QueryBudgetExceeded on the arm that must be served",
       "package": "grapt-session"
@@ -1506,7 +1497,7 @@
       "id": "PS01",
       "law": "The attempt-receipt table is CHAINED into ensure_schema, so a database cannot be Rust-owned while missing the place its process-loss evidence lands",
       "file": "crates/grapt-store/src/write/schema.rs",
-      "test": "attempt_receipt::tests::a_receipt_round_trips_through_its_columns_and_its_bytes",
+      "test": "persistence::attempt_receipt::tests::lifecycle::a_receipt_round_trips_through_its_columns_and_its_bytes",
       "old": "        crate::attempt_receipt::ensure_schema(conn)?;",
       "new": "        // MUTANT: the schema chain call removed"
     },
@@ -1514,7 +1505,7 @@
       "id": "PS02",
       "law": "Open-time COLUMN verification refuses a wrong-shaped attempt_receipt namesake and NAMES the missing column",
       "file": "crates/grapt-store/src/write/schema.rs",
-      "test": "write::tests::open_refuses_a_wrong_shaped_attempt_receipt_table",
+      "test": "persistence::write::tests::reconciliation_and_schema::open_refuses_a_wrong_shaped_attempt_receipt_table",
       "old": "                \"attempt_id\",\n                \"session_id\",\n                \"step\",\n                \"ordinal\",\n                \"writer_epoch\",\n                \"terminal_event_id\",\n                \"terminal_created_ms\",\n                \"reserved_ms\",\n                \"request_sent_ms\",\n                \"settled_ms\",\n                \"record_bytes\",\n            ],\n        )?;\n        Self::verify_columns(",
       "new": "                \"attempt_id\",\n                \"step\",\n                \"ordinal\",\n                \"writer_epoch\",\n                \"terminal_event_id\",\n                \"terminal_created_ms\",\n                \"reserved_ms\",\n                \"request_sent_ms\",\n                \"settled_ms\",\n                \"record_bytes\",\n            ],\n        )?;\n        Self::verify_columns("
     },
@@ -1522,7 +1513,7 @@
       "id": "PS03",
       "law": "H3: the RECOVERY index's exact column order is verified at every open; a same-named namesake in any other shape would be honoured silently",
       "file": "crates/grapt-store/src/write/schema.rs",
-      "test": "write::tests::open_refuses_a_same_named_recovery_index_over_the_wrong_columns",
+      "test": "persistence::write::tests::reconciliation_and_schema::open_refuses_a_same_named_recovery_index_over_the_wrong_columns",
       "old": "            &[\"session_id\", \"attempt_id\"],\n            false,\n        ),\n    ];",
       "new": "            &[\"settled_ms\", \"session_id\", \"attempt_id\"],\n            false,\n        ),\n    ];",
       "repin_note": "Re-pinned AND re-stated. H3 renamed the index and changed its columns, so both the anchor and the law's wording moved. The law itself -- a required index's shape is verified at open rather than assumed from its name -- is unchanged. Scope: this row witnesses the VERIFICATION half only, and that is now a division of labour rather than a gap. The USE half is PS47, which resurrects the old index consistently across both files so the shape check passes and only the EXPLAIN-plan witness objects. The earlier wording said the two-file mutation was not expressible as a manifest row and recorded it as a hand experiment in the receipt; the runner now carries a multi-edit shape, so it is a row."
@@ -1540,7 +1531,7 @@
       "id": "PS05",
       "law": "The injected whole-record byte ceiling is APPLIED at reserve, not merely accepted",
       "file": "crates/grapt-store/src/attempt_receipt.rs",
-      "test": "attempt_receipt::tests::an_oversize_record_refuses_at_reserve_before_any_row_exists",
+      "test": "persistence::attempt_receipt::tests::lifecycle::an_oversize_record_refuses_at_reserve_before_any_row_exists",
       "old": "    if bytes.len() > input.ceiling.as_bytes() {",
       "new": "    if bytes.len() > usize::MAX {"
     },
@@ -1548,7 +1539,7 @@
       "id": "PS06",
       "law": "Reserve reconciles ONLY byte-identical canonical data; a different record under a used attempt id refuses instead of being absorbed as an idempotent retry",
       "file": "crates/grapt-store/src/attempt_receipt.rs",
-      "test": "attempt_receipt::tests::an_exact_reserve_retry_reconciles_and_a_conflicting_one_refuses",
+      "test": "persistence::attempt_receipt::tests::lifecycle::an_exact_reserve_retry_reconciles_and_a_conflicting_one_refuses",
       "old": "        if stored.record_bytes == bytes {",
       "new": "        if true {"
     },
@@ -1556,7 +1547,7 @@
       "id": "PS07",
       "law": "A marker CONFLICT writes nothing: A0's outcome decides, and the held instant survives in the row as well as in the type",
       "file": "crates/grapt-store/src/attempt_receipt.rs",
-      "test": "attempt_receipt::tests::an_exact_permit_retry_is_idempotent_and_a_different_instant_conflicts",
+      "test": "persistence::attempt_receipt::tests::lifecycle::an_exact_permit_retry_is_idempotent_and_a_different_instant_conflicts",
       "old": "        MarkerOutcome::ExactRetry | MarkerOutcome::Conflict { .. } => return Ok(outcome),",
       "new": "        MarkerOutcome::ExactRetry => return Ok(outcome),\n        MarkerOutcome::Conflict { .. } => {}"
     },
@@ -1591,7 +1582,7 @@
       "id": "PS11",
       "law": "An UNSETTLED receipt is never deleted: it is the only evidence an external call may still be outstanding",
       "file": "crates/grapt-store/src/attempt_receipt/lifecycle.rs",
-      "test": "attempt_receipt::tests::an_unsettled_receipt_refuses_deletion",
+      "test": "persistence::attempt_receipt::tests::lifecycle::an_unsettled_receipt_refuses_deletion",
       "old": "    if record.receipt.settled_at().is_none() {",
       "new": "    if false {"
     },
@@ -1599,7 +1590,7 @@
       "id": "PS12",
       "law": "A reclaim requires the terminal Step fact to be READ BACK inside the deleting transaction",
       "file": "crates/grapt-store/src/attempt_receipt/lifecycle.rs",
-      "test": "attempt_receipt::tests::a_reclaim_refuses_when_the_named_terminal_is_absent",
+      "test": "persistence::attempt_receipt::tests::quarantine_and_terminal::a_reclaim_refuses_when_the_named_terminal_is_absent",
       "old": "    // The read-back, on THIS transaction. Its result is the delete's\n    // precondition; there is no route to the database from here that is not\n    // this transaction.\n    prove_terminal_within(tx, &record)?;",
       "new": "    // MUTANT: the terminal read-back precondition removed"
     },
@@ -1607,7 +1598,7 @@
       "id": "PS13",
       "law": "The terminal read-back binds the receipt's own SESSION, so another session's terminal cannot authorise this deletion",
       "file": "crates/grapt-store/src/attempt_receipt/lifecycle.rs",
-      "test": "attempt_receipt::tests::a_terminal_from_another_session_cannot_prove_this_receipt",
+      "test": "persistence::attempt_receipt::tests::quarantine_and_terminal::a_terminal_from_another_session_cannot_prove_this_receipt",
       "old": "    if aggregate != record.receipt.session().as_str() {",
       "new": "    if false {"
     },
@@ -1615,7 +1606,7 @@
       "id": "PS14",
       "law": "The terminal read-back binds the receipt's own STEP, so another Step's terminal cannot authorise this deletion",
       "file": "crates/grapt-store/src/attempt_receipt/lifecycle.rs",
-      "test": "attempt_receipt::tests::a_terminal_for_another_step_cannot_prove_this_receipt",
+      "test": "persistence::attempt_receipt::tests::quarantine_and_terminal::a_terminal_for_another_step_cannot_prove_this_receipt",
       "old": "    if step != record.receipt.step() {",
       "new": "    if false {"
     },
@@ -1631,7 +1622,7 @@
       "id": "PS16",
       "law": "An already-absent receipt is typed IDEMPOTENCE, so a reclaim pass that crashed after its delete committed can re-run",
       "file": "crates/grapt-store/src/attempt_receipt/lifecycle.rs",
-      "test": "attempt_receipt::tests::reclaiming_an_absent_receipt_is_idempotent",
+      "test": "persistence::attempt_receipt::tests::lifecycle::reclaiming_an_absent_receipt_is_idempotent",
       "old": "        None => return Ok(AttemptReceiptReclaimed::AlreadyAbsent),",
       "new": "        None => {\n            return Err(WriteError::ReceiptNotReserved {\n                attempt: attempt.as_str().to_owned(),\n            })\n        }"
     },
@@ -1639,7 +1630,7 @@
       "id": "PS17",
       "law": "The writer_epoch COLUMN is checked against the decoded bytes — the column that exists only because the record carries the epoch",
       "file": "crates/grapt-store/src/attempt_receipt.rs",
-      "test": "attempt_receipt::tests::every_indexed_column_is_checked_against_the_decoded_bytes",
+      "test": "persistence::attempt_receipt::tests::corruption_and_recovery::every_indexed_column_is_checked_against_the_decoded_bytes",
       "old": "    if i64::from(record.writer_epoch.value()) != stored.writer_epoch {",
       "new": "    if false {"
     },
@@ -1647,7 +1638,7 @@
       "id": "PS18",
       "law": "The request-sent MARKER column is checked against the decoded bytes, so a column and its bytes cannot disagree about the ambiguity window",
       "file": "crates/grapt-store/src/attempt_receipt.rs",
-      "test": "attempt_receipt::tests::every_indexed_column_is_checked_against_the_decoded_bytes",
+      "test": "persistence::attempt_receipt::tests::corruption_and_recovery::every_indexed_column_is_checked_against_the_decoded_bytes",
       "old": "    if receipt.request_sent_at().map(Timestamp::as_millis) != stored.request_sent_ms {",
       "new": "    if false {"
     },
@@ -1663,7 +1654,7 @@
       "id": "PS20",
       "law": "The strict decoder refuses TRAILING bytes: a record with something appended is not the record it claims to be",
       "file": "crates/grapt-store/src/attempt_receipt/record.rs",
-      "test": "attempt_receipt::tests::the_strict_decoder_refuses_every_malformed_record",
+      "test": "persistence::attempt_receipt::tests::corruption_and_recovery::the_strict_decoder_refuses_every_malformed_record",
       "old": "        if self.at == self.bytes.len() {",
       "new": "        if true {"
     },
@@ -1671,7 +1662,7 @@
       "id": "PS21",
       "law": "Marker instants that run backwards are refused on read, which only a foreign writer or corruption can produce",
       "file": "crates/grapt-store/src/attempt_receipt.rs",
-      "test": "attempt_receipt::tests::markers_that_run_backwards_are_refused",
+      "test": "persistence::attempt_receipt::tests::corruption_and_recovery::markers_that_run_backwards_are_refused",
       "old": "    verify_marker_order(&record)?;\n    Ok(record)",
       "new": "    Ok(record)"
     },
@@ -1679,7 +1670,7 @@
       "id": "PS22",
       "law": "Both optional markers are FIXED WIDTH, which is what makes the reserve-time ceiling budget every later marker write structurally",
       "file": "crates/grapt-store/src/attempt_receipt/record.rs",
-      "test": "attempt_receipt::tests::encoded_len_is_marker_invariant",
+      "test": "persistence::attempt_receipt::tests::lifecycle::encoded_len_is_marker_invariant",
       "old": "            out.push(0);\n            out.extend_from_slice(&0i64.to_be_bytes());",
       "new": "            out.push(0);"
     },
@@ -1687,7 +1678,7 @@
       "id": "PS23",
       "law": "The send permit updates the COLUMN and the BYTES in one statement, so it cannot commit a row that disagrees with itself",
       "file": "crates/grapt-store/src/attempt_receipt.rs",
-      "test": "attempt_receipt::tests::a_receipt_round_trips_through_its_columns_and_its_bytes",
+      "test": "persistence::attempt_receipt::tests::lifecycle::a_receipt_round_trips_through_its_columns_and_its_bytes",
       "old": "        \"UPDATE attempt_receipt SET request_sent_ms = ?2, record_bytes = ?3\n           WHERE attempt_id = ?1\",",
       "new": "        \"UPDATE attempt_receipt SET request_sent_ms = ?2\n           WHERE attempt_id = ?1 AND ?3 IS NOT NULL\","
     },
@@ -1695,7 +1686,7 @@
       "id": "PS24",
       "law": "The recovery cursor refuses an oversize row from its DECLARED size, before the blob is materialized",
       "file": "crates/grapt-store/src/attempt_receipt/lifecycle.rs",
-      "test": "attempt_receipt::tests::an_oversize_row_is_refused_from_its_declared_size_without_being_fetched",
+      "test": "persistence::attempt_receipt::tests::corruption_and_recovery::an_oversize_row_is_refused_from_its_declared_size_without_being_fetched",
       "old": "    if declared > ceiling.as_bytes() {",
       "new": "    if false {"
     },
@@ -1703,7 +1694,7 @@
       "id": "PS28",
       "law": "A row the decoder cannot read is reported as UNDECODABLE quarantine work, not as some other reason",
       "file": "crates/grapt-store/src/attempt_receipt/lifecycle.rs",
-      "test": "attempt_receipt::tests::a_corrupt_row_is_reported_as_untrustworthy_not_skipped",
+      "test": "persistence::attempt_receipt::tests::corruption_and_recovery::a_corrupt_row_is_reported_as_untrustworthy_not_skipped",
       "old": "            declared_bytes: declared,\n            reason: QuarantineReason::Undecodable,\n        },",
       "new": "            declared_bytes: declared,\n            reason: QuarantineReason::OverCeiling,\n        },"
     },
@@ -1711,7 +1702,7 @@
       "id": "PS29",
       "law": "The Step's exact terminal coordinates are PERSISTED in the record, so a fresh process can prove or reproduce the terminal it never saw",
       "file": "crates/grapt-store/src/attempt_receipt/record.rs",
-      "test": "attempt_receipt::tests::every_indexed_column_is_checked_against_the_decoded_bytes",
+      "test": "persistence::attempt_receipt::tests::corruption_and_recovery::every_indexed_column_is_checked_against_the_decoded_bytes",
       "old": "    push_field(&mut out, terminal.event.as_str().as_bytes());",
       "new": "    push_field(&mut out, \"\".as_bytes());"
     },
@@ -1719,7 +1710,7 @@
       "id": "PS30",
       "law": "The persisted terminal INSTANT is part of the record too, so a column and its bytes cannot disagree about which terminal this receipt settles into",
       "file": "crates/grapt-store/src/attempt_receipt/record.rs",
-      "test": "attempt_receipt::tests::every_indexed_column_is_checked_against_the_decoded_bytes",
+      "test": "persistence::attempt_receipt::tests::corruption_and_recovery::every_indexed_column_is_checked_against_the_decoded_bytes",
       "old": "    out.extend_from_slice(&terminal.created_ms.to_be_bytes());",
       "new": "    out.extend_from_slice(&0i64.to_be_bytes());"
     },
@@ -1727,7 +1718,7 @@
       "id": "PS31",
       "law": "Settlement APPENDS the exact terminal; a settled marker never becomes durable without one",
       "file": "crates/grapt-store/src/attempt_receipt/lifecycle.rs",
-      "test": "attempt_receipt::tests::settlement_appends_the_exact_terminal_and_fills_settled_together",
+      "test": "persistence::attempt_receipt::tests::lifecycle::settlement_appends_the_exact_terminal_and_fills_settled_together",
       "old": "    crate::step_failed::record(\n        tx,\n        record.receipt.session(),\n        &record.terminal.event,\n        current,\n        record.terminal.created_ms,\n        &fact,\n        projectors,\n    )?;",
       "new": "    // MUTANT: the terminal append removed, leaving a standalone settled marker"
     },
@@ -1735,7 +1726,7 @@
       "id": "PS32",
       "law": "Settlement reuses the RESERVED terminal identity rather than minting a replacement, so a restart cannot produce a second terminal",
       "file": "crates/grapt-store/src/attempt_receipt/lifecycle.rs",
-      "test": "attempt_receipt::tests::settlement_appends_the_exact_terminal_and_fills_settled_together",
+      "test": "persistence::attempt_receipt::tests::lifecycle::settlement_appends_the_exact_terminal_and_fills_settled_together",
       "old": "        &record.terminal.event,\n        current,\n        record.terminal.created_ms,",
       "new": "        &match \"evt_0000000fresh\".parse() {\n            Ok(fresh) => fresh,\n            Err(_) => record.terminal.event.clone(),\n        },\n        current,\n        record.terminal.created_ms,"
     },
@@ -1743,7 +1734,7 @@
       "id": "PS33",
       "law": "Settlement fills the settled marker in the SAME transaction as the terminal, so neither is durable alone",
       "file": "crates/grapt-store/src/attempt_receipt/lifecycle.rs",
-      "test": "attempt_receipt::tests::a_receipt_round_trips_through_its_columns_and_its_bytes",
+      "test": "persistence::attempt_receipt::tests::lifecycle::a_receipt_round_trips_through_its_columns_and_its_bytes",
       "old": "    write_settled_marker(tx, &record, settled_at)?;\n    Ok(AttemptSettlement::Settled)",
       "new": "    Ok(AttemptSettlement::Settled)"
     },
@@ -1751,7 +1742,7 @@
       "id": "PS34",
       "law": "An already-settled receipt must PROVE its exact terminal before reporting idempotence, so a settled-without-terminal row cannot pass as complete",
       "file": "crates/grapt-store/src/attempt_receipt/lifecycle.rs",
-      "test": "attempt_receipt::tests::a_settled_row_without_its_terminal_refuses",
+      "test": "persistence::attempt_receipt::tests::lifecycle::a_settled_row_without_its_terminal_refuses",
       "old": "    if record.receipt.settled_at().is_some() {\n        prove_terminal_within(tx, &record)?;",
       "new": "    if record.receipt.settled_at().is_some() {"
     },
@@ -1768,7 +1759,7 @@
       "id": "PS36",
       "law": "A receipt reserved under an epoch NEWER than the current election is corruption, not lineage",
       "file": "crates/grapt-store/src/attempt_receipt/lifecycle.rs",
-      "test": "attempt_receipt::tests::a_receipt_reserved_under_a_future_epoch_refuses_settlement",
+      "test": "persistence::attempt_receipt::tests::quarantine_and_terminal::a_receipt_reserved_under_a_future_epoch_refuses_settlement",
       "old": "    if record.writer_epoch > current.epoch() {",
       "new": "    if false {"
     },
@@ -1776,7 +1767,7 @@
       "id": "PS37",
       "law": "The recovery cursor refuses a row beyond the caller's remaining byte budget WITHOUT fetching it, and without moving the cursor",
       "file": "crates/grapt-store/src/attempt_receipt/lifecycle.rs",
-      "test": "attempt_receipt::tests::a_row_beyond_the_remaining_budget_does_not_move_the_cursor",
+      "test": "persistence::attempt_receipt::tests::corruption_and_recovery::a_row_beyond_the_remaining_budget_does_not_move_the_cursor",
       "old": "    if declared > remaining_bytes {",
       "new": "    if false {"
     },
@@ -1784,7 +1775,7 @@
       "id": "PS38",
       "law": "The recovery scan enumerates SETTLED rows too, so a receipt whose reclaim never ran is still discoverable",
       "file": "crates/grapt-store/src/attempt_receipt/lifecycle.rs",
-      "test": "attempt_receipt::tests::the_recovery_cursor_returns_one_row_at_a_time_and_includes_settled_leaks",
+      "test": "persistence::attempt_receipt::tests::corruption_and_recovery::the_recovery_cursor_returns_one_row_at_a_time_and_includes_settled_leaks",
       "old": "               FROM attempt_receipt\n              WHERE session_id = ?1 AND attempt_id > ?2",
       "new": "               FROM attempt_receipt\n              WHERE settled_ms IS NULL AND session_id = ?1 AND attempt_id > ?2",
       "repin_note": "Re-pinned, not re-scoped. H2 folded the size admission and the blob read into ONE statement, so the WHERE clause this row mutates moved into it. The law -- recovery enumerates settled rows too -- is unchanged."
@@ -1793,7 +1784,7 @@
       "id": "PS40",
       "law": "A CONFLICTING quarantine record refuses loudly rather than overwriting the first durable report of a corruption",
       "file": "crates/grapt-store/src/attempt_receipt.rs",
-      "test": "attempt_receipt::tests::quarantine_is_idempotent_and_a_conflict_refuses",
+      "test": "persistence::attempt_receipt::tests::quarantine_and_terminal::quarantine_is_idempotent_and_a_conflict_refuses",
       "old": "    if identical == 0 {",
       "new": "    if false {"
     },
@@ -1801,7 +1792,7 @@
       "id": "PS41",
       "law": "The quarantine carries the exact raw record, so the corrupt bytes stay independently auditable",
       "file": "crates/grapt-store/src/attempt_receipt.rs",
-      "test": "attempt_receipt::tests::quarantine_moves_the_row_and_preserves_the_raw_record",
+      "test": "persistence::attempt_receipt::tests::quarantine_and_terminal::quarantine_moves_the_row_and_preserves_the_raw_record",
       "old": "const QUARANTINE_CARRIED: &str = \"attempt_id, session_id, step, ordinal, writer_epoch,\n     terminal_event_id, terminal_created_ms, reserved_ms, request_sent_ms,\n     settled_ms, record_bytes\";",
       "new": "const QUARANTINE_CARRIED: &str = \"attempt_id, session_id, step, ordinal, writer_epoch,\n     terminal_event_id, terminal_created_ms, reserved_ms, request_sent_ms,\n     settled_ms, x'00' AS record_bytes\";"
     },
@@ -1809,7 +1800,7 @@
       "id": "PS42",
       "law": "The persisted terminal INSTANT is a read-back binding: a lone event id is not the coordinate the receipt reserved",
       "file": "crates/grapt-store/src/attempt_receipt/lifecycle.rs",
-      "test": "attempt_receipt::tests::a_terminal_at_a_different_instant_cannot_prove_this_receipt",
+      "test": "persistence::attempt_receipt::tests::quarantine_and_terminal::a_terminal_at_a_different_instant_cannot_prove_this_receipt",
       "old": "    if created != record.terminal.created_ms {",
       "new": "    if false {"
     },
@@ -1817,7 +1808,7 @@
       "id": "PS43",
       "law": "H1: a quarantine retry compares the reason even once the source row is gone",
       "file": "crates/grapt-store/src/attempt_receipt.rs",
-      "test": "attempt_receipt::tests::a_retry_after_the_source_is_absent_still_compares_the_reason",
+      "test": "persistence::attempt_receipt::tests::quarantine_and_terminal::a_retry_after_the_source_is_absent_still_compares_the_reason",
       "old": "            if held != reason.as_str() {",
       "new": "            if false {",
       "note": "Restores the fault review found: with the live row gone -- the state a COMPLETED move leaves -- the branch returned AlreadyQuarantined for any offered reason. PS40 could not see it because that test re-stages a live row before every retry."
@@ -1826,7 +1817,7 @@
       "id": "PS45",
       "law": "H2: the bounded read yields the record it just admitted",
       "file": "crates/grapt-store/src/attempt_receipt/lifecycle.rs",
-      "test": "attempt_receipt::tests::the_recovery_cursor_returns_one_row_at_a_time_and_includes_settled_leaks",
+      "test": "persistence::attempt_receipt::tests::corruption_and_recovery::the_recovery_cursor_returns_one_row_at_a_time_and_includes_settled_leaks",
       "old": "\n                    CASE WHEN length(record_bytes) <= ?3 THEN record_bytes ELSE NULL END",
       "new": "\n                    CASE WHEN length(record_bytes) <= 0 THEN record_bytes ELSE NULL END",
       "note": "Breaks the single statement's blob arm while leaving both Rust bound checks intact, so a row that passed both admissions comes back with no record. Anchored with its leading newline: the EXPLAIN QUERY PLAN witness quotes the same SQL at deeper indentation, and without the newline the anchor matched BOTH."
@@ -1834,7 +1825,7 @@
     {
       "id": "PS47",
       "law": "H3: the recovery index must SERVE the corrected scan. A shape check proves the index is what was declared, never that the declaration matches the query.",
-      "test": "attempt_receipt::tests::the_recovery_scan_uses_its_index_rather_than_scanning",
+      "test": "persistence::attempt_receipt::tests::quarantine_and_terminal::the_recovery_scan_uses_its_index_rather_than_scanning",
       "edits": [
         {
           "file": "crates/grapt-store/src/attempt_receipt.rs",
@@ -1871,7 +1862,7 @@
       "id": "LB03",
       "law": "The roster binds the exact (name, version) pair, so the frozen oracle's session.step.ended.1 is not this contract and cannot prove a receipt",
       "file": "crates/grapt-store/src/attempt_receipt/lifecycle.rs",
-      "test": "attempt_receipt::tests::the_oracle_v1_success_name_is_not_a_durable_step_terminal",
+      "test": "persistence::attempt_receipt::tests::quarantine_and_terminal::the_oracle_v1_success_name_is_not_a_durable_step_terminal",
       "old": "const STEP_ENDED_TERMINAL: &str = \"session.step.ended.2\";",
       "new": "const STEP_ENDED_TERMINAL: &str = \"session.step.ended.1\";"
     },
@@ -1887,7 +1878,7 @@
       "id": "LTS01",
       "law": "Ordinary settlement proves the receipt's exact terminal identity before it writes the trusted marker or erases the receipt",
       "file": "crates/grapt-store/src/attempt_receipt/lifecycle.rs",
-      "test": "attempt_receipt::tests::ordinary_settlement_refuses_a_missing_terminal_before_the_marker",
+      "test": "persistence::attempt_receipt::tests::lifecycle::ordinary_settlement_refuses_a_missing_terminal_before_the_marker",
       "old": "    prove_terminal_within(tx, &record)?;\n    write_settled_marker(tx, &record, settled_at)?;",
       "new": "    write_settled_marker(tx, &record, settled_at)?;",
       "mutation_note": "One guard, one consequence: deleting only terminal read-back lets the missing-terminal fixture reach marker-plus-delete and return success. The witness reds on the lost ReceiptTerminalUnproven route, so it attributes the terminal proof rather than a compound exact-once story."
@@ -1896,7 +1887,7 @@
       "id": "LTS02",
       "law": "Ordinary settlement fences the offered writer against the live aggregate election; agreement with the receipt's older reserve epoch is not current authority",
       "file": "crates/grapt-store/src/attempt_receipt/lifecycle.rs",
-      "test": "attempt_receipt::tests::a_lost_writer_cannot_settle_an_ordinary_terminal",
+      "test": "persistence::attempt_receipt::tests::lifecycle::a_lost_writer_cannot_settle_an_ordinary_terminal",
       "old": "    let Some(stored) = read_row(tx, attempt.as_str())? else {\n        return Ok(AttemptReceiptReclaimed::AlreadyAbsent);\n    };\n    let record = decode_row(&stored, ceiling)?;\n    fence_against_election(tx, record.receipt.session(), writer)?;",
       "new": "    let Some(stored) = read_row(tx, attempt.as_str())? else {\n        return Ok(AttemptReceiptReclaimed::AlreadyAbsent);\n    };\n    let record = decode_row(&stored, ceiling)?;",
       "mutation_note": "The two-owner witness reserves and appends under epoch 1, transfers the aggregate to epoch 2, then offers the lost owner's epoch-1 token. Deleting only the election fence leaves the row-lineage check satisfied because token and receipt both carry epoch 1; the call wrongly settles instead of routing to ElectionError::StaleWriter."
@@ -1904,50 +1895,50 @@
     {
       "id": "IAB01",
       "law": "READY is earned only by a bounded SQLite integrity verdict of ok",
-      "file": "crates/grapt-store/src/migration_engine.rs",
-      "test": "migration::readiness_tests::a_bounded_integrity_failure_is_never_ready",
-      "old": "        Ok(Some(result)) if result == \"ok\" => Ok(()),",
-      "new": "        Ok(Some(_)) => Ok(()),"
+      "file": "crates/grapt-store/src/migration_engine/preflight.rs",
+      "test": "persistence::migration_engine::readiness_tests::a_bounded_integrity_failure_is_never_ready",
+      "old": "        Ok(Some(result)) if result == \"ok\" => WalkOutcome::Finished(DatabaseWalk::Clean),",
+      "new": "        Ok(Some(_)) => WalkOutcome::Finished(DatabaseWalk::Clean),"
     },
     {
       "id": "IAB02",
       "law": "A missing database remains ABSENT and is never manufactured or collapsed into another state",
-      "file": "crates/grapt-store/src/migration_engine.rs",
-      "test": "migration::readiness_tests::absent_and_unreadable_paths_never_create_or_repair",
-      "old": "            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {\n                return StoreReadiness::Absent;\n            }",
-      "new": "            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {\n                return StoreReadiness::Unreadable(Unreadable::Metadata(error));\n            }"
+      "file": "crates/grapt-store/src/migration_engine/preflight.rs",
+      "test": "persistence::migration_engine::readiness_tests::absent_and_unreadable_paths_never_create_or_repair",
+      "old": "        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {\n            return StoreReadiness::Absent;\n        }",
+      "new": "        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {\n            return StoreReadiness::Unreadable(Unreadable::Metadata(error));\n        }"
     },
     {
       "id": "IAB03",
       "law": "A non-file path is UNREADABLE rather than silently treated as missing database state",
-      "file": "crates/grapt-store/src/migration_engine.rs",
-      "test": "migration::readiness_tests::absent_and_unreadable_paths_never_create_or_repair",
+      "file": "crates/grapt-store/src/migration_engine/preflight.rs",
+      "test": "persistence::migration_engine::readiness_tests::absent_and_unreadable_paths_never_create_or_repair",
       "old": "        Ok(_) => return StoreReadiness::Unreadable(Unreadable::NotAFile),",
       "new": "        Ok(_) => return StoreReadiness::Absent,"
     },
     {
       "id": "IAB04",
       "law": "MIGRATION_NEEDED comes from the production set's own read-only pending plan",
-      "file": "crates/grapt-store/src/migration_engine.rs",
-      "test": "migration::readiness_tests::migration_needed_names_the_plan_and_does_not_write",
-      "old": "        let pending = match super::plan_read_only(connection, migrations.as_slice().as_slice()) {\n            Ok(pending) => pending,\n            Err(error) => {\n                return StoreReadiness::QuarantinedOrCorrupt(Obstruction::Migration(error))\n            }\n        };",
-      "new": "        let _ = migrations;\n        let pending = Vec::new();"
+      "file": "crates/grapt-store/src/migration_engine/preflight.rs",
+      "test": "persistence::migration_engine::readiness_tests::migration_needed_names_the_plan_and_does_not_write",
+      "old": "    let pending = match super::plan_read_only(connection, migrations.as_slice().as_slice()) {\n        Ok(pending) => pending,\n        Err(error) => return StoreReadiness::QuarantinedOrCorrupt(Obstruction::Migration(error)),\n    };",
+      "new": "    let _ = migrations;\n    let pending = Vec::new();"
     },
     {
       "id": "IAB05",
       "law": "An unfinished migration run is quarantined before the readiness caller sees READY",
-      "file": "crates/grapt-store/src/migration_engine.rs",
-      "test": "migration::readiness_tests::a_quarantine_marker_refuses_before_migration_planning",
-      "old": "            Ok(Some(quarantine)) => {\n                return StoreReadiness::QuarantinedOrCorrupt(Obstruction::Quarantine(quarantine));\n            }",
-      "new": "            Ok(Some(_)) => {}"
+      "file": "crates/grapt-store/src/migration_engine/preflight.rs",
+      "test": "persistence::migration_engine::readiness_tests::a_quarantine_marker_refuses_before_migration_planning",
+      "old": "        Ok(Some(quarantine)) => {\n            return StoreReadiness::QuarantinedOrCorrupt(Obstruction::Quarantine(quarantine));\n        }",
+      "new": "        Ok(Some(_)) => {}"
     },
     {
       "id": "IAB06",
       "law": "The readiness store opens SQLite READ_ONLY; a writable-open resurrection must fail its absence witness",
       "file": "crates/grapt-store/src/log.rs",
-      "test": "migration::readiness_tests::absent_and_unreadable_paths_never_create_or_repair",
-      "old": "        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;",
-      "new": "        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE)?;"
+      "test": "persistence::migration_engine::readiness_tests::absent_and_unreadable_paths_never_create_or_repair",
+      "old": "        let conn = Connection::open_with_flags(real, OpenFlags::SQLITE_OPEN_READ_ONLY)?;",
+      "new": "        let conn = Connection::open_with_flags(real, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE)?;"
     }
   ],
   "c4_2_boundary_correction": "Recorded in-tree by ruling R1. The F3 release initially required F3 to author AND execute the whole C4.2 row; that was over-broad and was corrected. The frozen C4 plan assigns F3 transition identity, stale-state refusal and replay, and assigns R2 account/attempt/spend. So F3 owns the scenario/harness shape plus the duplicate-transition/different-evidence and canonical-queue mutations and the F3 crash/replay cuts expressible over opaque receipts. The other four plan mutations — execute-before-reserve, charge the reservation, reuse attempt identity, backfill missing spend — and the unused-reserve/fallback/charge semantics remain explicit R2-owned residuals. F3 must NOT claim the full C4.2 row closed. None of this is in F3A; it is recorded here so the boundary survives message history.",
@@ -2033,6 +2024,14 @@
       "retired_test": "the_gate_catches_every_bypass_form",
       "reason": "The per-crate dependency gate this row mutated was replaced by the workspace crate-graph law (crates/grapt-types/tests/crate_graph.rs), which reads Cargo's own resolution, so no manifest spelling can hide an edge and the bypass parsing this row targeted no longer exists.",
       "superseded_by": "crates/grapt-types/tests/crate_graph.rs (workspace_dependencies_match_the_reviewed_graph)"
+    },
+    {
+      "id": "K03",
+      "retired_law": "Transition identity is unique within its campaign: the partial unique index refuses a second event recording one transition, and it is the SOLE carrier for that law",
+      "retired_file": "crates/grapt-store/src/write/schema.rs",
+      "retired_test": "campaign_append::one_transition_identity_cannot_be_recorded_by_two_events",
+      "reason": "Campaign-transition append and the campaign_append test binary were retired alongside campaign drafting; the partial unique index DDL and REQUIRED_INDEXES open-time shape check remain in place while retired campaign row preservation is witnessed by M15.",
+      "superseded_by": "Retired campaign-append workflow (retired row preservation witnessed by M15)"
     }
   ],
   "r2c5a1_retired_rows": "PS25, PS26 and PS27 are RETIRED, not re-anchored, because the laws they pinned no longer exist after the R2C5I composition correction. PS25 and PS26 pinned the injected ReconciliationPage and ReconciliationCeiling row bounds, which moved to the cursor when ruling 6 replaced the Vec page with a one-row cursor carrying a remaining-byte budget; this crate no longer names either type. PS27 pinned the scan's EXCLUSION of settled rows, which ruling 4 reversed into a deliberate INCLUSION so an after-terminal, before-reclaim leak is discoverable at all. Re-anchoring any of the three to a nearby line would have recorded a law this lane no longer holds. Their replacements are PS37 (the byte budget, which is the bound that actually bounds memory) and PS38 (settled-row enumeration).",

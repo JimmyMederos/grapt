@@ -6,7 +6,7 @@
     {
       "id": "M01",
       "law": "Nullable separates a missing field from an explicit null",
-      "file": "src/presence.rs",
+      "file": "crates/grapt-schema/src/presence.rs",
       "target": "test",
       "test_target": "strict_boundary",
       "test": "a_derived_container_still_separates_a_missing_nullable_from_an_explicit_null",
@@ -16,7 +16,7 @@
     {
       "id": "M02",
       "law": "Required reports a missing field at its own path",
-      "file": "src/presence.rs",
+      "file": "crates/grapt-schema/src/presence.rs",
       "target": "test",
       "test_target": "strict_boundary",
       "test": "a_derived_container_reports_a_missing_required_field_at_its_own_path",
@@ -26,7 +26,7 @@
     {
       "id": "M03",
       "law": "An absent field is omitted, never serialized as null",
-      "file": "src/presence.rs",
+      "file": "crates/grapt-schema/src/presence.rs",
       "target": "test",
       "test_target": "strict_boundary",
       "test": "serializing_an_absent_field_fails_loudly_instead_of_emitting_null",
@@ -36,7 +36,7 @@
     {
       "id": "M04",
       "law": "An opted-in path segment is truncated to its advertised budget",
-      "file": "src/decode.rs",
+      "file": "crates/grapt-schema/src/decode.rs",
       "target": "test",
       "test_target": "strict_boundary",
       "test": "an_opted_in_segment_is_truncated_to_its_advertised_budget",
@@ -46,7 +46,7 @@
     {
       "id": "M05",
       "law": "The advertised total path bound includes its ellipsis",
-      "file": "src/decode.rs",
+      "file": "crates/grapt-schema/src/decode.rs",
       "target": "test",
       "test_target": "strict_boundary",
       "test": "a_rendered_path_stays_within_its_advertised_total_bound",
@@ -56,7 +56,7 @@
     {
       "id": "M61",
       "law": "The default policy redacts a document-derived map key",
-      "file": "src/decode.rs",
+      "file": "crates/grapt-schema/src/decode.rs",
       "target": "test",
       "test_target": "strict_boundary",
       "test": "the_default_boundary_never_echoes_a_document_derived_key",
@@ -66,7 +66,7 @@
     {
       "id": "M62",
       "law": "The default policy redacts a document-derived enum variant",
-      "file": "src/decode.rs",
+      "file": "crates/grapt-schema/src/decode.rs",
       "target": "test",
       "test_target": "strict_boundary",
       "test": "the_default_boundary_never_echoes_a_document_derived_enum_variant",
@@ -76,7 +76,7 @@
     {
       "id": "M63",
       "law": "A boundary that names no policy redacts rather than reveals",
-      "file": "src/decode.rs",
+      "file": "crates/grapt-schema/src/decode.rs",
       "target": "test",
       "test_target": "strict_boundary",
       "test": "revealing_a_named_segment_requires_an_explicit_opt_in",
@@ -86,7 +86,7 @@
     {
       "id": "M64",
       "law": "A zero reveal budget resolves to redaction, not an unbounded reveal",
-      "file": "src/decode.rs",
+      "file": "crates/grapt-schema/src/decode.rs",
       "target": "test",
       "test_target": "strict_boundary",
       "test": "a_zero_reveal_budget_resolves_to_redaction",
@@ -96,7 +96,7 @@
     {
       "id": "M65",
       "law": "No public surface reports a position inside the rejected input",
-      "file": "src/decode.rs",
+      "file": "crates/grapt-schema/src/decode.rs",
       "target": "test",
       "test_target": "strict_boundary",
       "test": "no_public_surface_reports_a_position_in_the_rejected_input",
@@ -106,7 +106,7 @@
     {
       "id": "M66",
       "law": "An oversized input does not report its own observed length",
-      "file": "src/decode.rs",
+      "file": "crates/grapt-schema/src/decode.rs",
       "target": "test",
       "test_target": "strict_boundary",
       "test": "an_oversized_input_does_not_report_its_own_length",
@@ -116,7 +116,7 @@
     {
       "id": "M67",
       "law": "The schema-derived missing-field name survives redaction",
-      "file": "src/decode.rs",
+      "file": "crates/grapt-schema/src/decode.rs",
       "target": "test",
       "test_target": "strict_boundary",
       "test": "required_rejects_both_missing_and_explicit_null",
