@@ -128,7 +128,7 @@ async fn fetch_inner(
         let addresses = resolve(&url).await?;
         let client = client(&url, addresses)?;
         let mut response = client.get(url.as_str())
-            .header(header::USER_AGENT, "SE-Code/0.1")
+            .header(header::USER_AGENT, concat!("grapt/", env!("CARGO_PKG_VERSION")))
             .header(header::ACCEPT, "text/markdown,text/html,application/xhtml+xml,text/plain;q=0.9,application/json;q=0.8")
             .header(header::ACCEPT_ENCODING, "identity")
             .send().await.map_err(|_| FetchError::Transport)?;

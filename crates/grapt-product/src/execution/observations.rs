@@ -157,7 +157,7 @@ pub(super) fn record_mcp_notice(
     });
 }
 
-/// Name each config key this turn's settings were given that SE does not
+/// Name each config key this turn's settings were given that Grapt does not
 /// apply, once per Session. Advisory as an MCP notice is: one that cannot be
 /// written never costs the user the turn.
 pub(super) fn record_config_notices(

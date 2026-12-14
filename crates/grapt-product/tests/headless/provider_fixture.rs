@@ -251,7 +251,7 @@ impl Script {
 pub(super) struct ProviderFixture {
     queue: Arc<Mutex<VecDeque<Script>>>,
     pub(super) address: SocketAddr,
-    /// Scripted coding/SE-summary calls; unsupported compactions are separate.
+    /// Scripted coding/Grapt-summary calls; unsupported compactions are separate.
     pub(super) calls: Arc<AtomicUsize>,
     pub(super) unsupported_compactions: Arc<Mutex<Vec<String>>>,
     pub(super) heads: Arc<Mutex<Vec<String>>>,

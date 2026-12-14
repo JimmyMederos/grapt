@@ -164,6 +164,10 @@ impl AsyncHookHandle {
 
     /// Stop `session`'s running hooks after an interrupt or deletion. Each
     /// still reaps its helper and records why it stopped.
+    ///
+    /// Only hooks registered when the lock is taken are stopped: one the
+    /// interrupted turn fires after that (while it settles) is not, and runs
+    /// to its own completion or timeout like any other async hook.
     pub(crate) fn cancel_session(&self, session: &SessionId) {
         let Ok(tasks) = self.state.tasks.lock() else {
             crate::diagnostics::report(format!(

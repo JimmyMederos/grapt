@@ -138,14 +138,14 @@ fn cq_the_suffix_is_judged_at_the_confirmed_ratio_and_never_above_bytes() -> Res
     // A ratio above one half would count more than a byte per unit; the
     // byte bound caps it. Here the provider confirmed fewer tokens than the
     // local estimate, so neither count reaches its units. The packing bound
-    // still applies its margin, because SE is filling a budget there, not
+    // still applies its margin, because Grapt is filling a budget there, not
     // judging a request.
     let dense = Calibration::new(TargetKey::new(&target), 3000, raw).ok_or("calibration")?;
     assert_eq!(dense.tokens(suffix), Ok((suffix * 3000).div_ceil(raw)));
     assert_eq!(dense.charge(suffix), Ok(suffix));
     assert_eq!(dense.tokens(0), Ok(0));
     assert_eq!(dense.charge(0), Ok(0));
-    // A provider confirming more tokens than SE estimated caps both at the
+    // A provider confirming more tokens than Grapt estimated caps both at the
     // units, so calibration never counts above the byte bound.
     let sparse = Calibration::new(TargetKey::new(&target), 4000, 1000).ok_or("calibration")?;
     assert_eq!(sparse.tokens(500), Ok(500));
@@ -499,7 +499,7 @@ fn cq_pinned_corpus_is_never_under_counted_and_is_counted_closer() -> Result<(),
                 _ => (estimated, estimated, estimated),
             };
             // The packing bound is the conservative one: it never under-counts,
-            // so content SE fills a budget with cannot overflow it.
+            // so content Grapt fills a budget with cannot overflow it.
             assert!(
                 charged >= measured,
                 "{case} ordinal {}: packed {charged} below measured {measured}",

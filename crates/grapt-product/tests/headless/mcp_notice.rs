@@ -336,7 +336,7 @@ fn a_server_that_misses_its_startup_budget_is_named_with_the_phase() {
     );
 }
 
-/// A cloned repository may not make SE run a command (ruling
+/// A cloned repository may not make Grapt run a command (ruling
 /// Q2): its local server is never started, and the turn names it.
 #[cfg(unix)]
 #[test]

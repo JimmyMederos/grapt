@@ -328,10 +328,10 @@ Acceptance describes an observable check, not a request to build another harness
 | **PAR-29b** — Voice input/output (T14) | L / **no** for capture/playback lifecycle | New optional audio adapters, TUI action and existing prompt submission/tool integration. First slice push-to-talk transcription; speech playback a separate M slice. | Explicit recording becomes an editable draft once; cancel sends nothing; recording indicator and resource release survive errors; audio is not stored without the specified retention policy. |
 | **PAR-30** — Scheduled prompts (I04) | L / **no**, durable scheduling | Existing session/inbox execution and injected clock plus new scheduler owner. First slice local one-shot and finite recurring jobs, list/pause/cancel; external platform delivery separately. | Restart recovers a due job exactly once; cancellation prevents later admission; missed intervals follow a specified finite catch-up policy; no unbounded queue or ambient-clock shortcut. Tier 1 for durable scheduling. |
 | **PAR-31a** — Remote browser/mobile control (I03) | L / **no** for authentication; client-only view **yes** | Existing authenticated API/event stream plus new supported web client. First slice session read/steer/approval without public pairing or cloud hosting. | A second authenticated client can observe and steer the selected session; expired credentials fail closed; reconnect restores cursor/draft without duplicate admission. Tier 1 at auth boundary. |
-| **PAR-31b** — Hosted job handoff (I03) | L / **no** | Existing remote service/session/worktree owners and a new explicit remote-run adapter. Start with a user-configured remote SE service, not an invented hosted fleet. | Submit a task to that service, reconnect to its session and retrieve a reviewable diff with provenance; failed transfer never silently runs locally. |
+| **PAR-31b** — Hosted job handoff (I03) | L / **no** | Existing remote service/session/worktree owners and a new explicit remote-run adapter. Start with a user-configured remote Grapt service, not an invented hosted fleet. | Submit a task to that service, reconnect to its session and retrieve a reviewable diff with provenance; failed transfer never silently runs locally. |
 | **PAR-38** — Supported desktop client for the Rust product (V2-05) | L / **no**, packaging/update boundary | Retained renderer integration and existing product/server/release packaging; identify its current supported build before adding code. First slice package the existing API-backed renderer, not redesign the UI. | Fresh install starts the Rust engine and can connect, prompt, inspect a diff and resume after app restart. Existing update/rollback and credential boundaries hold. Post-0.1; not a release gate. |
 | **PAR-32** — Shared team task dependencies (S09) | L / **no** | Existing subagent/session/mail owners; new minimal shared task assignment state only if the parked campaign owner cannot supply it. First slice bounded task IDs, assignee and prerequisites; no campaign-control redesign. | Two workers cannot both claim one ready task; a dependency blocks launch until committed completion; parent/child visibility and cancellation remain scoped. Tier 1 for new durable claims. |
-| **PAR-33** — MCP facade for an existing SE session (M09) | M / **no** for access boundary; protocol adapter **yes** | New `cli` MCP server adapter over the existing authenticated session API. First slice inspect/history/submit; no tool that bypasses normal permission checks. | An MCP client can list authorized sessions and submit one idempotent prompt; foreign session IDs refuse; no side-channel transcript or credential access. |
+| **PAR-33** — MCP facade for an existing Grapt session (M09) | M / **no** for access boundary; protocol adapter **yes** | New `cli` MCP server adapter over the existing authenticated session API. First slice inspect/history/submit; no tool that bypasses normal permission checks. | An MCP client can list authorized sessions and submit one idempotent prompt; foreign session IDs refuse; no side-channel transcript or credential access. |
 | **PAR-44** — Minimal / screen-reader terminal presentation (V2-06) | M / **yes** for presentation with fixed accessibility spec | Existing TUI transcript/backend and CLI text renderer; small alternate presentation entry, sharing execution/session owners. | Flat text has stable labels and no decorative animation; prompt, interrupt, permission and question flows remain usable through an actual terminal/screen-reader check. No duplicate engine. |
 
 ### Dependency and admission notes
@@ -354,7 +354,7 @@ immutable OpenCode citations describe V1. These V2 observations are separately
 retrieved from the live official [V2 documentation][O2-intro], so V1 omissions are
 not silently treated as the current product boundary.
 
-| ID / feature | V2 competitor behavior | SE evidence and resulting ticket |
+| ID / feature | V2 competitor behavior | Grapt evidence and resulting ticket |
 | --- | --- | --- |
 | V2-01 Compaction retention | Configurable recent tail plus token/percentage buffer [O2-compact] | Tail setting is accepted/ignored, numeric buffer only `dogfood/compaction_config.rs:1`: PAR-39 includes percentage parsing as a separate S adapter after the retained-state contract. |
 | V2-02 Idle cache warming | Opt-in finite idle warming window [O2-warm] | Ordinary provider calls only; no warming owner in product/provider inventory `provider/opener.rs:1`: PAR-41. Socket keepalive is not prompt-cache warming. |
@@ -385,7 +385,7 @@ remote-surface tickets rather than requiring a copy of every vendor command name
 ## Additional public command outcomes
 
 This table records distinct advertised outcomes that would be lost by grouping
-all slash commands under “commands supported.” It does not require SE to adopt
+all slash commands under “commands supported.” It does not require Grapt to adopt
 vendor spelling or account-specific billing commands. `product/`, `cli/` and
 `tui/` paths follow the ticket shorthand above.
 
@@ -413,7 +413,7 @@ The [Codex command reference][C-commands], [Claude CLI reference][A-cli],
 inventories. These mappings identify the affected behavior; aliases that reach
 the same supported behavior do not create extra tickets.
 
-| Flags / family | SE outcome or ticket |
+| Flags / family | Grapt outcome or ticket |
 | --- | --- |
 | Help/version; repository/path; profile; local/remote/private server | Implemented by terminal command and `ConnectionChoice` (`cli/command/terminal.rs:23`, `cli/command.rs:41`); vendor flag spelling differs. |
 | Session ID, continue/resume, fork, title, background, worktree, ephemeral | Implemented with documented combination restrictions (`cli/command/help.rs:159`). A new unsupported combination needs a concrete user journey, not an automatic alias ticket. |

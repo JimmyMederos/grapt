@@ -398,7 +398,7 @@ fn swr_j03_promoted_and_event_bounds_each_run_the_actual_compactor() {
     };
     for index in 0..PROMOTED_INPUTS - 1 {
         // Persisted admission counts must survive restarts. Keep each native
-        // process within its unchanged serve window on a busy workstation.
+        // process within its unchanged serve window on a busy host.
         if index > 0 && index % 256 == 0 {
             child.stop_after_witness(&root);
             drop(child);

@@ -1,6 +1,6 @@
 # Nightly gates and automatic reverts
 
-Install the accepted controller from the Linux workstation:
+Install the accepted controller from the Linux build host:
 
 ```sh
 control="$HOME/.local/lib/secode-release-snapshots/$(git rev-parse HEAD)"

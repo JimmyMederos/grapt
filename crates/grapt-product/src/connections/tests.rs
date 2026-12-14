@@ -525,7 +525,7 @@ async fn a_configured_server_is_actually_started_and_its_real_state_reported(
     Ok(())
 }
 
-/// A cloned repository may not make SE spawn a command (ruling
+/// A cloned repository may not make Grapt spawn a command (ruling
 /// Q2): a local server its configuration declares, or redeclares over the
 /// user's, is validated and then not started, and is named for the
 /// Session's notice. Project-declared remote servers are blocked too; the

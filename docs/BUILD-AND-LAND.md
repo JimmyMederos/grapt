@@ -488,7 +488,7 @@ sweep without changing records.
 
 ## Nightly full gate
 
-After the scripts have landed, install the user timers on the workstation:
+After the scripts have landed, install the user timers on the build host:
 
 ```sh
 control="$HOME/.local/lib/secode-release-snapshots/$(git rev-parse HEAD)"
@@ -503,7 +503,7 @@ Pass `--last-green <commit>` on first installation when a known full-green
 ancestor is available. It is rechecked before attributing a failure.
 
 The installer creates a dedicated `/home/example/grapt/worktrees/nightly` clone of canonical Windows
-`main` and installs its supervisor in the fresh versioned controller directory; it refuses to take over an existing unmarked checkout. At 02:00 workstation
+`main` and installs its supervisor in the fresh versioned controller directory; it refuses to take over an existing unmarked checkout. At 02:00 build-host
 time, the nightly service fetches `main` and runs `scripts/gate.sh full --nightly` under the
 heavy lock, including all nightly-only slow tests. Results and logs are in `/home/example/grapt/logs/nightly` and the user
 journal. Owned logs retain at most 16 attempts and 512 MiB, preserving the current

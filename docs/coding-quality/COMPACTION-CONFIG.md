@@ -1,6 +1,6 @@
 # `compaction` config (CODING-QUALITY-01, ruling 2026-10-07)
 
-SE reads the oracle's `compaction` key from opencode.jsonc
+Grapt reads the oracle's `compaction` key from opencode.jsonc
 (`core/src/config/compaction.ts`): `{ auto?: boolean, buffer?: non-negative int,
 keep?: { tokens?: non-negative int } }`, folded over the ordered config documents with
 a later document winning per key (`session/compaction.ts` `settings`). The service root's
@@ -65,12 +65,12 @@ A second pending request with different instructions returns a conflict.
   guard: `input + output reserve + buffer < budget`. It cannot delay the 90%
   usage trigger. The budget comes from the account inventory's effective model
   context window. Output reserves remain provider-specific. The rebuilt request
-  must fit independently; without new history, SE avoids summarizing the same
+  must fit independently; without new history, Grapt avoids summarizing the same
   summary repeatedly.
 - Both the projected-input guard and the recorded coding-request count are
   judged in tokens at the target's own observed confirmed-per-estimated ratio.
   That is the rate the provider charged for the same bytes. The conservative
-  double-ratio margin bounds only content SE packs into a budget it chooses to
+  double-ratio margin bounds only content Grapt packs into a budget it chooses to
   fill (a summary payload, a working set, a rebuilt request); it never stands
   in as a request's size. Judging at the margin compacted sessions at about
   half their real usage and refused a summary that fit. An under-count reaches
@@ -86,16 +86,16 @@ A second pending request with different instructions returns a conflict.
   OpenAI Responses and ChatGPT/Codex always try provider compaction first; other
   protocols use Grapt summary. OpenAI compaction sends a fitting coding request with
 a trailing `compaction_trigger`, matching the current Responses V2 path.
-  If a new tool result makes that request too large, SE can use the last sent
+  If a new tool result makes that request too large, Grapt can use the last sent
   prefix while retaining the unseen tail exactly. The opaque item is committed
   as a `ProviderBound` summary and redeemed only by its producing target.
-  An unsupported request, transient failure or unusable item falls back to SE
+  An unsupported request, transient failure or unusable item falls back to Grapt
   summary in the same Step. Authentication, credit and deterministic context
   failures stop before that fallback. Existing attempt bounds still apply.
   TUI markers and logs distinguish provider compaction from Grapt summary, and the
   log records the provider fallback reason.
 - `keep` is ACCEPTED AND IGNORED (named divergence). In the oracle `keep.tokens` sizes
-  the one tail that is both retained and published as `recent`. In SE it could only
+  the one tail that is both retained and published as `recent`. In Grapt it could only
   size the published `recent`, which history replay recomputes per compaction from a
   constant, so honouring it needs the value recorded per compaction first (backlog,
   Tier 1).
@@ -103,7 +103,7 @@ a trailing `compaction_trigger`, matching the current Responses V2 path.
   oracle sends its summary as one fresh user message with no tools
   (`session/compaction.ts`: `messages: [Message.user(buildPrompt(...))], tools: []`), so
   nothing in it is cached. Codex instead re-sends the conversation and appends its
-  summary task, and SE now does the same. The first summary call is the coding request
+  summary task, and Grapt now does the same. The first summary call is the coding request
   that asked to compact, with its instructions, tools and input unchanged, and one last
   user message: the template and the task restated. OpenAI-family routes (Responses,
   ChatGPT/Codex, OpenAI-compatible) send `tool_choice: none`. Anthropic keeps the coding
@@ -140,7 +140,7 @@ admitted untrimmed and compacts again. All summary calls, including the existing
 within the owning Step's physical-attempt budget. The last failure per Session is
 process-memory state for at most 256 Sessions; a restart forgets it.
 
-After a client-written compaction, SE keeps the newest whole original user
+After a client-written compaction, Grapt keeps the newest whole original user
 messages within an approximate 4096-token budget, then presents them in their
 original order before the unchanged summary, up to the 1280-message structural
 bound. Selection reads the newest inputs regardless of Session lifetime. This retention

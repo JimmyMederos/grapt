@@ -364,7 +364,7 @@ fn a_refused_default_provider_compaction_falls_back_and_the_turn_completes() {
     assert!(journey.bodies[1].contains("compaction_trigger"));
     assert!(
         journey.bodies[2].contains(SUMMARY_REQUEST),
-        "SE did not fall back"
+        "Grapt did not fall back"
     );
     assert_eq!(journey.compactions.len(), 1);
     assert_eq!(journey.compactions[0].0, "clientReadable");

@@ -61,7 +61,7 @@ async fn scc_summary_shares_receipt_custody_without_reusing_attempt_ordinals(
     assert_eq!(harness.source.ledger().held(), 3);
     assert_summary_receipt(&harness, &fallback.attempt, 3).await?;
     assert_ne!(fallback.attempt, summary.attempt);
-    // The SE fallback may need one repair, with its own receipt.
+    // The Grapt fallback may need one repair, with its own receipt.
     let repair = run_summary(&mut port, &mut summary_planner, &context, 4).await?;
     assert_eq!(harness.source.ledger().held(), 4);
     // A fourth summary call, the last the compaction may make.

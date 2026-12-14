@@ -11,7 +11,7 @@ pub(super) struct CompactionBinding {
     pub alternate: Option<(grapt_provider::fallback::FallbackTarget, Arc<AttemptOpener>)>,
     pub terminal: Option<StepTerminalHandoff>,
     pub generation: Option<HistoryGeneration>,
-    /// Calls this compaction has made: provider, SE fallback, and SE repair.
+    /// Calls this compaction has made: provider, Grapt fallback, and Grapt repair.
     pub calls: u32,
     /// The Session's latest committed descriptor when the first call began.
     /// A fallback is allowed only while it is unchanged: the first call
