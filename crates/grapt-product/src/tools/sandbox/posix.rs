@@ -566,9 +566,117 @@ mod tests {
             policy: credential_plan(&root).policy(),
         };
         let _running = Bwrap::new(root.join("helper")).spawn(&request)?;
+        // Host procfs names the launcher by its host PID; a PID read inside
+        // the sandbox would be namespace-local and must never be signalled.
+        let mut launcher = None;
+        for _ in 0..200 {
+            let children = host_children("self")?;
+            if let [pid] = children.as_slice() {
+                if is_bwrap(*pid) {
+                    launcher = Some(*pid);
+                    break;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let launcher = launcher.ok_or("the owner's only child never became bwrap")?;
+        std::fs::write(root.join("bwrap.pid"), launcher.to_string())?;
         std::fs::write(root.join("running"), "")?;
         std::thread::sleep(std::time::Duration::from_secs(60));
         Ok(())
+    }
+
+    /// Host PIDs of every thread's children of `pid` ("self" for this process).
+    fn host_children(pid: &str) -> std::io::Result<Vec<i32>> {
+        let mut children = Vec::new();
+        for task in std::fs::read_dir(format!("/proc/{pid}/task"))? {
+            let listed = std::fs::read_to_string(task?.path().join("children"))?;
+            for child in listed.split_whitespace() {
+                children.push(child.parse().map_err(std::io::Error::other)?);
+            }
+        }
+        Ok(children)
+    }
+
+    fn is_bwrap(pid: i32) -> bool {
+        std::fs::read(format!("/proc/{pid}/cmdline"))
+            .is_ok_and(|line| line.starts_with(b"/usr/bin/bwrap\0"))
+    }
+
+    /// One host process, named by PID and start time so a reused PID never
+    /// stands in for it.
+    #[derive(Debug)]
+    struct HostProcess {
+        pid: i32,
+        parent: i32,
+        group: i32,
+        started: u64,
+    }
+
+    impl HostProcess {
+        fn read(pid: i32) -> Result<Self, Box<dyn std::error::Error>> {
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat"))?;
+            // Fields after the parenthesised command: state, ppid, pgrp, ...
+            let (_, fields) = stat.rsplit_once(") ").ok_or("malformed stat")?;
+            let fields = fields.split_whitespace().collect::<Vec<_>>();
+            let field = |index: usize| fields.get(index).ok_or("short stat");
+            Ok(Self {
+                pid,
+                parent: field(1)?.parse()?,
+                group: field(2)?.parse()?,
+                started: field(19)?.parse()?,
+            })
+        }
+
+        fn alive(&self) -> bool {
+            Self::read(self.pid).is_ok_and(|now| now.started == self.started)
+        }
+    }
+
+    /// Kill the owner's host bwrap groups after proving the recorded PID is
+    /// that launcher; returns the sandbox's host process tree.
+    fn stop_sandbox(
+        root: &Path,
+        owner: u32,
+    ) -> Result<Vec<HostProcess>, Box<dyn std::error::Error>> {
+        let raw_pid: i32 = std::fs::read_to_string(root.join("bwrap.pid"))?
+            .trim()
+            .parse()?;
+        assert!(raw_pid > 1, "refusing to signal process group <= 1");
+        let self_pid = i32::try_from(std::process::id())?;
+        assert_ne!(raw_pid, self_pid);
+        let owner = i32::try_from(owner)?;
+        assert_ne!(raw_pid, owner);
+        let launcher = HostProcess::read(raw_pid)?;
+        assert_eq!(launcher.parent, owner, "bwrap.pid is not the owner's child");
+        assert_eq!(launcher.group, raw_pid, "bwrap does not lead its group");
+        assert!(is_bwrap(raw_pid), "bwrap.pid does not name bwrap");
+        let mut tree = vec![launcher];
+        let mut next = 0;
+        while let Some(process) = tree.get(next) {
+            for child in host_children(&process.pid.to_string())? {
+                tree.push(HostProcess::read(child)?);
+            }
+            next += 1;
+        }
+        // bwrap's --new-session child leads a group of its own, so each group
+        // led by a tree member is killed, deepest first and the launcher last.
+        // A live leader still holds its PID; the owner holds the launcher's.
+        for leader in tree
+            .iter()
+            .rev()
+            .filter(|process| process.group == process.pid)
+        {
+            assert!(leader.pid > 1, "refusing to signal process group <= 1");
+            assert!(leader.pid != self_pid && leader.pid != owner);
+            if leader.alive() {
+                nix::sys::signal::killpg(
+                    nix::unistd::Pid::from_raw(leader.pid),
+                    nix::sys::signal::Signal::SIGKILL,
+                )?;
+            }
+        }
+        Ok(tree)
     }
 
     /// A helper killed while its command ran leaves its denied credential
@@ -605,9 +713,22 @@ mod tests {
             waited += 1;
         }
         let running = root.join("running").exists() && netrc.is_file();
+        // The live owner keeps a killed launcher unreaped, so its PID and
+        // group cannot be reused before the owner itself is killed.
+        let sandbox = running.then(|| stop_sandbox(&root, owner.id())).transpose();
         owner.kill()?;
         owner.wait()?;
         assert!(running, "the contained command never held its placeholder");
+        let sandbox = sandbox?.ok_or("the contained command never ran")?;
+        let mut polls = 0;
+        while sandbox.iter().any(|process| process.alive()) && polls < 500 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            polls += 1;
+        }
+        assert!(
+            !sandbox.iter().any(|process| process.alive()),
+            "the killed owner's sandbox outlived the test"
+        );
         assert!(
             netrc.is_file(),
             "the killed owner's placeholder was not stranded"

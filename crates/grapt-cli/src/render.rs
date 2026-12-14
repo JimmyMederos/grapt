@@ -95,7 +95,7 @@ impl TextRendering {
 
 /// A durable notice row's id and text: an MCP notice, a not-run-yet one,
 /// why an execution stopped on a repeating, full context or an unusable
-/// summary, or a config key SE accepts but does not apply.
+/// summary, or a config key Grapt accepts but does not apply.
 fn mcp_notice(row: &SessionMessageInfoDto) -> Option<(String, &str)> {
     let SessionMessageInfoDto::System(system) = row else {
         return None;

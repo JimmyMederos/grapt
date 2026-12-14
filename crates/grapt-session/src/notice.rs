@@ -4,7 +4,7 @@
 //! before it began (it stays queued for the Session's next turn); an
 //! execution that stopped because the model kept repeating what its context
 //! already summarized until the context was full; and a config key the
-//! Session's configuration sets that SE accepts but does not apply, named
+//! Session's configuration sets that Grapt accepts but does not apply, named
 //! once per Session per key.
 //!
 //! A notice is recorded only when the set CHANGES from the Session's last
@@ -487,7 +487,7 @@ fn execution_notices(
         .collect()
 }
 
-/// A config key the Session's configuration sets that SE accepts, so the
+/// A config key the Session's configuration sets that Grapt accepts, so the
 /// configuration loads, but does not apply.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigIgnored {
@@ -495,7 +495,7 @@ pub struct ConfigIgnored {
     pub execution: ExecutionId,
     /// The dotted key, as the configuration spells it.
     pub key: String,
-    /// What SE does instead, product-authored.
+    /// What Grapt does instead, product-authored.
     pub reason: String,
 }
 
@@ -510,7 +510,7 @@ struct ConfigIgnoredData {
     reason: String,
 }
 
-/// Record that the Session's configuration sets `key`, which SE accepts but
+/// Record that the Session's configuration sets `key`, which Grapt accepts but
 /// does not apply, unless the Session was already told. `None` when it was:
 /// a key is named once per Session, however many turns or restarts follow.
 pub fn record_config_ignored(

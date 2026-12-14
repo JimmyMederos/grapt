@@ -5,7 +5,7 @@ use super::*;
 pub(super) const TOKEN_BUDGET: u64 = 8_000;
 
 /// Newest-first bounded retention (Apache-2.0).
-/// SE retains whole exchanges so calls keep their outputs.
+/// Grapt retains whole exchanges so calls keep their outputs.
 pub(super) fn cut<S: grapt_session::inbox::ExposedStore>(
     (inbox, session): (&Inbox<S>, &SessionId),
     context: &RequestContext,

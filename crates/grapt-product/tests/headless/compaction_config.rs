@@ -301,7 +301,7 @@ fn journey_sized(
     let bodies = locked(&provider.bodies).clone();
     assert_thread_header_policy(&provider, &session);
     let triggers = triggers(&root);
-    // This helper exercises SE text summaries after an explicit unsupported
+    // This helper exercises Grapt text summaries after an explicit unsupported
     // provider-compaction response; those physical calls remain durable.
     let summary_calls = summary_calls(&root)
         .checked_sub(locked(&provider.unsupported_compactions).len())

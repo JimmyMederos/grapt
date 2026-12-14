@@ -188,7 +188,7 @@ fn compaction_failed_message(
     }))
 }
 
-/// A config key the Session's configuration sets that SE accepts but does
+/// A config key the Session's configuration sets that Grapt accepts but does
 /// not apply, as a system row: named once per Session per key.
 fn config_ignored_message(
     id: &str,

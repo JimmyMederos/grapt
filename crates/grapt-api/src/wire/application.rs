@@ -364,6 +364,11 @@ pub trait SessionEditApplicationPort {
     ) -> ApplicationFuture<super::SessionReconcileResponseDto, SessionReconcileApplicationError>;
 }
 
+/// Every operation the HTTP routes reach. Each method takes the request's
+/// [`SealedPrincipal`] even where it does not read it: only a verified request
+/// can mint one, so holding it is the proof that the caller was
+/// authenticated, and any code reaching these methods must carry that proof.
+/// An unread principal is this capability token, not dead weight.
 pub trait ApplicationPort:
     SessionEditApplicationPort
     + super::HostControlApplicationPort

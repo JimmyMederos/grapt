@@ -83,7 +83,7 @@ impl CompactionSettings {
         )
     }
 
-    /// The keys these settings were given that SE does not apply.
+    /// The keys these settings were given that Grapt does not apply.
     pub(super) fn ignored(&self) -> impl Iterator<Item = IgnoredKey> {
         self.keep_tokens
             .then_some(KEEP_TOKENS)

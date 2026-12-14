@@ -333,7 +333,7 @@ impl DiagnosisSlot {
 }
 
 /// The margin on a target's observed confirmed-per-estimated ratio, used only
-/// to bound how much content SE packs into a budget it chooses to fill.
+/// to bound how much content Grapt packs into a budget it chooses to fill.
 ///
 /// Measured on the pinned cohort corpus (`fixtures/context-quality/`): scaling
 /// by the last observed ratio alone under-counted 116 of 222 coding requests,
@@ -436,7 +436,7 @@ impl Calibration {
     /// `estimated` local units at [`CALIBRATION_MARGIN`] times the observed
     /// ratio, rounded up and never more than the uncalibrated estimate.
     ///
-    /// This bounds content SE packs into a budget it chooses to fill
+    /// This bounds content Grapt packs into a budget it chooses to fill
     /// (a summary payload, a working set, a rebuilt request), and is the exact
     /// inverse of [`Self::within`]. It is never a request's admission size:
     /// that is [`Self::tokens`].
@@ -447,7 +447,7 @@ impl Calibration {
     /// The most local units whose marginal charge at [`CALIBRATION_MARGIN`]
     /// times the observed ratio stays within `tokens`, and never fewer than
     /// `tokens`, as that charge never exceeds its estimate. Used only to size
-    /// content SE chooses to pack, never to judge a request the provider
+    /// content Grapt chooses to pack, never to judge a request the provider
     /// already accounted for.
     pub(crate) fn within(&self, tokens: u64) -> u64 {
         let units = u128::from(tokens)

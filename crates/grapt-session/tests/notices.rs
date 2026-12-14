@@ -471,7 +471,7 @@ fn a_context_repeated_notice_reads_back_and_an_older_reader_skips_it(
     Ok(())
 }
 
-/// A config key SE accepts but does not apply is named once per Session per
+/// A config key Grapt accepts but does not apply is named once per Session per
 /// key, however many executions read the same configuration.
 #[test]
 fn an_ignored_config_key_is_named_once_per_session() -> Result<(), Box<dyn std::error::Error>> {
