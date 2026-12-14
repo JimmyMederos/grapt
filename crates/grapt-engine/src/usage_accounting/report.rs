@@ -5,6 +5,21 @@ use grapt_types::StepNumber;
 use serde::Serialize;
 use serde_json::{json, Value};
 
+/// Why durable facts could not be reported as observed.
+#[derive(Debug, thiserror::Error)]
+pub enum ReportError {
+    #[error("{0}")]
+    Price(#[from] super::pricing::PriceError),
+    #[error("derived report cannot claim billed cost")]
+    BilledClaim,
+    #[error("durable latency endpoint {end} precedes its start {start}")]
+    LatencyBackwards { start: i64, end: i64 },
+    #[error("latency arithmetic overflow")]
+    LatencyOverflow,
+    #[error("{0}")]
+    TokenSum(#[source] grapt_types::TokenCountError),
+}
+
 #[derive(Debug, Serialize)]
 pub struct AccountingReport {
     schema: &'static str,
@@ -22,7 +37,7 @@ pub struct AccountingReport {
 pub fn report(
     snapshot: AccountingSnapshot,
     policy: Option<(&PricePolicy, &str)>,
-) -> Result<AccountingReport, String> {
+) -> Result<AccountingReport, ReportError> {
     let mut attempts = Vec::with_capacity(snapshot.attempts.len());
     for attempt in &snapshot.attempts {
         let usage = &attempt.usage;
@@ -52,7 +67,7 @@ pub fn report(
                     "terminal_usage":attempt.terminal_observed && super::pricing::final_usage(usage)})
             }
             CostTruth::Unavailable => json!({"status":"unavailable","reason":reason}),
-            CostTruth::Billed(_) => return Err("derived report cannot claim billed cost".into()),
+            CostTruth::Billed(_) => return Err(ReportError::BilledClaim),
         };
         let latency = elapsed(opened_ms, first_output_ms)?;
         let completion = attempt.completed_at.map(|at| at.as_millis());
@@ -135,7 +150,7 @@ fn provenance(value: &grapt_types::UsageProvenance) -> Value {
     }
 }
 
-fn subtotals(snapshot: &AccountingSnapshot) -> Result<Value, String> {
+fn subtotals(snapshot: &AccountingSnapshot) -> Result<Value, ReportError> {
     let mut result = serde_json::Map::new();
     let names = [
         "input_total",
@@ -166,7 +181,7 @@ fn subtotals(snapshot: &AccountingSnapshot) -> Result<Value, String> {
                 sum = Some(match sum {
                     Some(prior) => prior
                         .checked_add(field.count())
-                        .map_err(|e| e.to_string())?,
+                        .map_err(ReportError::TokenSum)?,
                     None => field.count(),
                 });
                 observed += 1;
@@ -183,18 +198,16 @@ fn subtotals(snapshot: &AccountingSnapshot) -> Result<Value, String> {
 /// These endpoints are neither dispatch nor first output, so `LatencySample`'s
 /// prompt-phase boundaries would mislabel them. Its rules are kept: a backwards
 /// pair is refused rather than clamped, and so is arithmetic overflow.
-fn elapsed(start: Option<i64>, end: Option<i64>) -> Result<Option<i64>, String> {
+fn elapsed(start: Option<i64>, end: Option<i64>) -> Result<Option<i64>, ReportError> {
     let (Some(start), Some(end)) = (start, end) else {
         return Ok(None);
     };
     if end < start {
-        return Err(format!(
-            "durable latency endpoint {end} precedes its start {start}"
-        ));
+        return Err(ReportError::LatencyBackwards { start, end });
     }
     end.checked_sub(start)
         .map(Some)
-        .ok_or_else(|| "latency arithmetic overflow".to_owned())
+        .ok_or(ReportError::LatencyOverflow)
 }
 
 #[cfg(test)]
@@ -206,7 +219,8 @@ mod tests {
     };
 
     #[test]
-    fn lua_report_keeps_absent_fields_and_missing_timing_absent() -> Result<(), String> {
+    fn lua_report_keeps_absent_fields_and_missing_timing_absent(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let observation = AttemptUsage::observed(
             UsageField::ABSENT,
             UsageField::ABSENT,
@@ -262,7 +276,7 @@ mod tests {
 
     #[test]
     fn summary_usage_is_visible_without_inventing_model_cost_or_total_coverage(
-    ) -> Result<(), String> {
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let field = |count| {
             TokenCount::new(count)
                 .map(UsageField::reported)

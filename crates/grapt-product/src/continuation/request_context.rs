@@ -338,7 +338,8 @@ impl DurableContinuation {
             &rows,
             &history.messages,
             &response_order::Calls(&history.calls),
-        )?;
+        )
+        .map_err(|error| error.to_string())?;
         let grouped = rows
             .len()
             .saturating_add(response_order.boundaries())

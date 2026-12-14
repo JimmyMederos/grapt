@@ -1066,7 +1066,7 @@ mod hosted;
 #[test]
 fn a_forked_childs_turn_starts_before_its_prompts_effort_update() -> Result<(), String> {
     struct NoCalls;
-    impl crate::context::response_order::CallPositions for NoCalls {
+    impl grapt_engine::response_order::CallPositions for NoCalls {
         fn sequence(&self, _: &grapt_types::ToolCallId) -> Option<grapt_types::EventSeq> {
             None
         }
@@ -1078,7 +1078,8 @@ fn a_forked_childs_turn_starts_before_its_prompts_effort_update() -> Result<(), 
         })
     };
     let rows = vec![(3, user("parent ask")), (7, user("child prompt"))];
-    let response_order = response_order::ResponseOrder::prepare(&rows, &[], &NoCalls)?;
+    let response_order = response_order::ResponseOrder::prepare(&rows, &[], &NoCalls)
+        .map_err(|error| error.to_string())?;
     let context = RequestContext {
         current_input: 7,
         child_input: Some(7),

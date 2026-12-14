@@ -1,7 +1,12 @@
-use super::{pricing::PricePolicy, report};
+//! Read-only operator accounting from durable session facts.
+pub mod pricing;
+mod report;
+mod totals;
 use grapt_session::history::{accounting::AccountingError, SessionHistoryStore};
 use grapt_store::{log::LogError, read_snapshot::ReadSnapshotError};
 use grapt_types::SessionId;
+use pricing::{PriceError, PricePolicy};
+pub use report::{report, AccountingReport, ReportError};
 use std::io::{Read, Write};
 use std::path::Path;
 
@@ -34,9 +39,11 @@ pub enum AccountingCommandError {
     #[error("price policy read failed")]
     PolicyRead(#[source] std::io::Error),
     #[error("{0}")]
-    Policy(String),
+    Policy(#[source] PriceError),
     #[error("{0}")]
-    Report(String),
+    PinnedPolicy(#[source] &'static PriceError),
+    #[error("{0}")]
+    Report(#[source] ReportError),
     #[error("accounting output exceeds 16 MiB or cannot be encoded")]
     Output(#[source] serde_json::Error),
     #[error("accounting output encoding failed")]
@@ -53,7 +60,7 @@ pub fn run(
         .parse::<SessionId>()
         .map_err(AccountingCommandError::SessionId)?;
     let prices = price_path.map(read_policy).transpose()?;
-    let pinned_digest = super::pricing::pinned_digest();
+    let pinned_digest = pricing::pinned_digest();
     let path = service.join("database.sqlite3");
     let metadata = std::fs::metadata(&path).map_err(|error| match error.kind() {
         std::io::ErrorKind::NotFound => AccountingCommandError::DatabaseAbsent(error),
@@ -70,7 +77,7 @@ pub fn run(
         Some(match prices.as_ref() {
             Some((policy, digest)) => (policy, digest.as_str()),
             None => (
-                super::pricing::pinned().map_err(AccountingCommandError::Policy)?,
+                pricing::pinned().map_err(AccountingCommandError::PinnedPolicy)?,
                 pinned_digest.as_str(),
             ),
         }),
@@ -104,7 +111,7 @@ fn read_policy(path: &Path) -> Result<(PricePolicy, String), AccountingCommandEr
         return Err(AccountingCommandError::PolicyNotFile);
     }
     let mut bytes = Vec::new();
-    file.take(super::pricing::MAX_POLICY_BYTES as u64 + 1)
+    file.take(pricing::MAX_POLICY_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(AccountingCommandError::PolicyRead)?;
     let policy = PricePolicy::decode(&bytes).map_err(AccountingCommandError::Policy)?;

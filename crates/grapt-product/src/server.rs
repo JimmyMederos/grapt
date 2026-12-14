@@ -182,17 +182,19 @@ fn dispatch_command(command: Command) -> i32 {
             service_root,
             session,
             prices,
-        } => match crate::usage_accounting::run(&service_root, &session, prices.as_deref()) {
-            Ok(report) => {
-                println!("{report}");
-                0
+        } => {
+            match grapt_engine::usage_accounting::run(&service_root, &session, prices.as_deref()) {
+                Ok(report) => {
+                    println!("{report}");
+                    0
+                }
+                Err(error) => refuse_as(
+                    "secode.session-accounting.v1",
+                    "session accounting",
+                    &error.to_string(),
+                ),
             }
-            Err(error) => refuse_as(
-                "secode.session-accounting.v1",
-                "session accounting",
-                &error.to_string(),
-            ),
-        },
+        }
         Command::InitEmptyProfile { service_root } => {
             match crate::connection_setup::first_use::initialize_empty_profile(&service_root) {
                 Ok(receipt) => {

@@ -1,5 +1,5 @@
 //! API-equivalent estimates for this capture, never subscription charges.
-use crate::{cache_accounting::CostTruth, usage_accounting::pricing};
+use grapt_engine::{cache_accounting::CostTruth, usage_accounting::pricing};
 use grapt_types::{ModelRef, MoneyUsd, ReconciledUsage};
 
 pub(super) struct Totals {
@@ -32,19 +32,19 @@ impl Totals {
             super::add(&mut self.missing_pricing, 1, &mut self.overflow);
             return;
         };
-        let estimate = pricing::pinned().and_then(|policy| {
+        let estimate = pricing::pinned().map(|policy| {
             policy.estimate(model.provider().as_str(), model.model().as_str(), usage)
         });
         match estimate {
-            Ok((CostTruth::Estimated { amount, .. }, _)) => {
+            Ok(Ok((CostTruth::Estimated { amount, .. }, _))) => {
                 super::add(&mut self.priced, 1, &mut self.overflow);
                 match self.usd.checked_add(amount) {
                     Ok(usd) => self.usd = usd,
                     Err(_) => self.overflow = true,
                 }
             }
-            Ok(_) => super::add(&mut self.missing_pricing, 1, &mut self.overflow),
-            Err(_) => super::add(&mut self.errors, 1, &mut self.overflow),
+            Ok(Ok(_)) => super::add(&mut self.missing_pricing, 1, &mut self.overflow),
+            Ok(Err(_)) | Err(_) => super::add(&mut self.errors, 1, &mut self.overflow),
         }
     }
 

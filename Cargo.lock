@@ -1679,6 +1679,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "grapt-engine"
+version = "0.1.0"
+dependencies = [
+ "grapt-config",
+ "grapt-connections",
+ "grapt-provider",
+ "grapt-session",
+ "grapt-store",
+ "grapt-types",
+ "ring",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.20",
+]
+
+[[package]]
 name = "grapt-extensions"
 version = "0.1.0"
 dependencies = [
@@ -1841,6 +1859,7 @@ dependencies = [
  "grapt-client",
  "grapt-config",
  "grapt-connections",
+ "grapt-engine",
  "grapt-extensions",
  "grapt-image",
  "grapt-login",

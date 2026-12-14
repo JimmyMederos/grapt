@@ -22,6 +22,17 @@ struct Position {
 }
 
 /// Stable grouping of request items by their originating assistant response.
+/// A request item whose durable response position cannot be found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum OrderError {
+    #[error("tool result has no originating response content")]
+    OrphanResult,
+    #[error("request item has no durable assistant response position")]
+    Unpositioned,
+    #[error("retried response has no committed content")]
+    RetryWithoutContent,
+}
+
 #[derive(Debug)]
 pub struct ResponseOrder(BTreeMap<u64, Position>);
 
@@ -31,7 +42,7 @@ impl ResponseOrder {
         rows: &[(u64, CodexInputItem)],
         messages: &[AssistantMessage],
         calls: &impl CallPositions,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, OrderError> {
         let mut positions = BTreeMap::new();
         for (seq, item) in rows {
             if matches!(item, CodexInputItem::ImageUser { .. })
@@ -47,7 +58,7 @@ impl ResponseOrder {
             let content_seq = match result_call {
                 Some(call) => calls
                     .sequence(call)
-                    .ok_or("tool result has no originating response content")?
+                    .ok_or(OrderError::OrphanResult)?
                     .value(),
                 None => *seq,
             };
@@ -58,7 +69,7 @@ impl ResponseOrder {
                         (held.committed.as_ref()?.seq == content_seq).then_some((message, held))
                     })
                 })
-                .ok_or("request item has no durable assistant response position")?;
+                .ok_or(OrderError::Unpositioned)?;
             // A pre-visibility retry reuses the Step's message opening, but
             // consumes a later request (including its recovered cue and mail).
             // Group its content after that request's context, preserving the
@@ -73,7 +84,7 @@ impl ResponseOrder {
                     .flat_map(|content| content.items())
                     .filter_map(|held| held.committed.as_ref().map(|position| position.seq))
                     .min()
-                    .ok_or("retried response has no committed content")?
+                    .ok_or(OrderError::RetryWithoutContent)?
             };
             positions.insert(
                 *seq,

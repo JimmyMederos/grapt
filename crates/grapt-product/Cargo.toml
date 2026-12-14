@@ -92,6 +92,7 @@ same-file = { workspace = true }
 tempfile = { workspace = true }
 grapt-api = { path = "../grapt-api" }
 grapt-config = { path = "../grapt-config" }
+grapt-engine = { path = "../grapt-engine" }
 grapt-mcp = { path = "../grapt-mcp" }
 grapt-platform = { path = "../grapt-platform" }
 grapt-plugin = { path = "../grapt-plugin" }

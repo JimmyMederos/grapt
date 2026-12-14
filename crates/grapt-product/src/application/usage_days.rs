@@ -153,7 +153,7 @@ impl Fold {
             row.usd += usd;
         }
         let usage = &attempt.usage;
-        if !crate::usage_accounting::pricing::final_usage(usage) {
+        if !grapt_engine::usage_accounting::pricing::final_usage(usage) {
             row.missing_usage += 1;
             return;
         }

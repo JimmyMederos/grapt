@@ -412,6 +412,20 @@
     "crates/grapt-connections/src/store.rs": {
       "impl Store::fn migrate": 1
     },
+    "crates/grapt-engine/src/cache_accounting.rs": {
+      "impl CacheProfileScore::fn fresh_tokens": 1,
+      "impl CacheProfileScore::fn read_tokens": 1,
+      "impl CacheProfileScore::fn verified_hits": 1,
+      "impl CacheProfileScore::fn write_tokens": 1,
+      "impl CacheScorecard::fn billed_costs": 1,
+      "impl CacheScorecard::fn estimated_costs": 1,
+      "impl CacheScorecard::fn misses": 1,
+      "impl CacheScorecard::fn profile": 1,
+      "impl CacheScorecard::fn unattributed_positive_reads": 1,
+      "impl CacheScorecard::fn unavailable_costs": 1,
+      "impl CacheScorecard::fn unavailable_reads": 1,
+      "impl CacheScorecard::fn verified_hits": 1
+    },
     "crates/grapt-login/src/chatgpt.rs": {
       "fn complete_sign_in": 1
     },
@@ -483,20 +497,6 @@
     },
     "crates/grapt-product/src/bin/cache_usage_benchmark.rs": {
       "fn main": 1
-    },
-    "crates/grapt-product/src/cache_accounting.rs": {
-      "impl CacheProfileScore::fn fresh_tokens": 1,
-      "impl CacheProfileScore::fn read_tokens": 1,
-      "impl CacheProfileScore::fn verified_hits": 1,
-      "impl CacheProfileScore::fn write_tokens": 1,
-      "impl CacheScorecard::fn billed_costs": 1,
-      "impl CacheScorecard::fn estimated_costs": 1,
-      "impl CacheScorecard::fn misses": 1,
-      "impl CacheScorecard::fn profile": 1,
-      "impl CacheScorecard::fn unattributed_positive_reads": 1,
-      "impl CacheScorecard::fn unavailable_costs": 1,
-      "impl CacheScorecard::fn unavailable_reads": 1,
-      "impl CacheScorecard::fn verified_hits": 1
     },
     "crates/grapt-product/src/checkpoint.rs": {
       "impl WorkspaceCheckpointProduct::fn negotiate": 1
