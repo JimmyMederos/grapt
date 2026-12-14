@@ -222,11 +222,7 @@ impl Control {
 
     #[cfg(unix)]
     fn owned_process_group(&mut self) -> Result<nix::unistd::Pid, ControlError> {
-        let pid = i32::try_from(self.pid).map_err(ControlError::PidBound)?;
-        // killpg(1) or killpg(0) would reach init's or this server's group.
-        if pid <= 1 {
-            return Err(ControlError::InvalidPid);
-        }
+        let pid = group_leader(self.pid)?;
         // A zombie still reserves the group. A missing child revokes the
         // numeric identity before any cancellation or interrupt can use it.
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -392,6 +388,17 @@ impl Control {
             group.signal_error.clone().map(ProcessCleanup::GroupSignal),
         ))
     }
+}
+
+/// A child PID usable as a process group: killpg(0) or killpg(1) would reach
+/// this server's own group or every process the user may signal.
+#[cfg(unix)]
+pub(super) fn group_leader(pid: u32) -> Result<i32, ControlError> {
+    let pid = i32::try_from(pid).map_err(ControlError::PidBound)?;
+    if pid <= 1 {
+        return Err(ControlError::InvalidPid);
+    }
+    Ok(pid)
 }
 
 #[cfg(not(windows))]

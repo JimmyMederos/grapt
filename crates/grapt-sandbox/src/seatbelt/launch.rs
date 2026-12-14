@@ -126,7 +126,9 @@ impl Child {
 
     pub fn kill(&mut self) -> io::Result<()> {
         match self.pid {
-            Some(pid) => kill(pid, Signal::SIGKILL).map_err(Into::into),
+            Some(pid) => {
+                kill(crate::process::signallable(pid)?, Signal::SIGKILL).map_err(Into::into)
+            }
             None => Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "Seatbelt child is no longer owned",

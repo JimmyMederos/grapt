@@ -1,5 +1,6 @@
 //! Child-only descriptor inheritance for bubblewrap's --bind-fd. Parent pins
 //! stay close-on-exec, including while other threads launch unrelated tools.
+use crate::process::signallable;
 use crate::WriteTarget;
 use nix::fcntl::OFlag;
 use nix::spawn::{posix_spawn, PosixSpawnAttr, PosixSpawnFileActions, PosixSpawnFlags};
@@ -84,18 +85,6 @@ fn launch(command: &Command, actions: &PosixSpawnFileActions) -> io::Result<Proc
         pid: Some(pid),
         exit: None,
     })
-}
-
-/// A spawned child is never PID 1 or below; signalling such a number would
-/// reach init's group, the caller's group, or every permitted process.
-fn signallable(pid: Pid) -> io::Result<Pid> {
-    if pid.as_raw() > 1 {
-        Ok(pid)
-    } else {
-        Err(io::Error::other(
-            "Sandbox child PID does not name a signallable process",
-        ))
-    }
 }
 
 impl Process {
@@ -203,5 +192,14 @@ mod tests {
         assert_eq!(child.try_wait()?, Some(23));
         child.kill()?;
         Ok(())
+    }
+
+    /// Pure check only: nothing here may signal, even with the guard removed.
+    #[test]
+    fn pids_at_or_below_one_are_never_signallable() {
+        for refused in [0, 1, -1] {
+            assert!(signallable(Pid::from_raw(refused)).is_err(), "{refused}");
+        }
+        assert!(signallable(Pid::from_raw(2)).is_ok_and(|pid| pid.as_raw() == 2));
     }
 }
