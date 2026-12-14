@@ -696,7 +696,7 @@ fn the_gate_refuses_a_reclaim_whose_sentinel_changed_after_the_decision() {
         World::default().with(SENTINEL, 100, 55, SENTINEL, Some(&tag())),
     ] {
         let mut kills = Kills(Rc::clone(&after.killed));
-        let refused = signal::signal(Target::RecordedGroup(target), OWN, &after, &mut kills);
+        let refused = target.signal(OWN, &after, &mut kills);
         assert_eq!(refused, Err(signal::Refusal::Unverified(SENTINEL)));
         assert!(
             after.killed.borrow().is_empty(),
@@ -704,7 +704,7 @@ fn the_gate_refuses_a_reclaim_whose_sentinel_changed_after_the_decision() {
         );
     }
     let mut kills = Kills(Rc::clone(&before.killed));
-    assert!(signal::signal(Target::RecordedGroup(target), OWN, &before, &mut kills).is_ok());
+    assert!(target.signal(OWN, &before, &mut kills).is_ok());
 }
 
 #[test]
@@ -769,7 +769,7 @@ fn the_gate_refuses_a_reclaim_whose_owner_is_back_or_unreadable() {
     );
     for after in [back, unreadable] {
         let mut kills = Kills(Rc::clone(&after.killed));
-        let refused = signal::signal(Target::RecordedGroup(target), OWN, &after, &mut kills);
+        let refused = target.signal(OWN, &after, &mut kills);
         assert_eq!(refused, Err(signal::Refusal::Unverified(SENTINEL)));
         assert!(after.killed.borrow().is_empty());
     }

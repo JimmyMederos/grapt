@@ -31,10 +31,10 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use super::signal::{
-    self, fits_parent, Identity, Own, Probe, RecordedGroup, Seen, Signals, Target,
-};
+pub(in crate::supervisor) mod recorded_group;
+use super::signal::{self, Identity, Own, Probe, Seen, Signals, LAUNCHD};
 use super::PluginError;
+use recorded_group::{fits_parent, RecordedGroup};
 
 pub(super) const RECORD_VERSION: u32 = 1;
 pub(super) const MAX_RECORD_BYTES: u64 = 4096;
@@ -42,7 +42,6 @@ const LOCK_FILE: &str = "reclaim.lock";
 const RECORD_SUFFIX: &str = ".json";
 /// argv[0] of every sentinel; the nonce follows it.
 pub(super) const SENTINEL_TAG: &str = "secode-plugin-sentinel-";
-const LAUNCHD: u32 = 1;
 
 /// A recorded process: its PID and start time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -672,23 +671,21 @@ pub(super) fn reclaim(
                 )),
             },
             Decision::Unverified(why) => report.unverified.push(why),
-            Decision::Reclaim(target) => {
-                match signal::signal(Target::RecordedGroup(target), own, census, signals) {
-                    Ok(_) => match ended_within(&record, &target, census, reap) {
-                        Some(proof) => {
-                            journal.retire_record(proof)?;
-                            report.reclaimed.push(record.nonce);
-                        }
-                        None => report.unverified.push(format!(
-                            "{}: its group did not end within the reap bound",
-                            record.nonce
-                        )),
-                    },
-                    Err(refusal) => report
-                        .unverified
-                        .push(format!("{}: {refusal}", record.nonce)),
-                }
-            }
+            Decision::Reclaim(target) => match target.signal(own, census, signals) {
+                Ok(_) => match ended_within(&record, &target, census, reap) {
+                    Some(proof) => {
+                        journal.retire_record(proof)?;
+                        report.reclaimed.push(record.nonce);
+                    }
+                    None => report.unverified.push(format!(
+                        "{}: its group did not end within the reap bound",
+                        record.nonce
+                    )),
+                },
+                Err(refusal) => report
+                    .unverified
+                    .push(format!("{}: {refusal}", record.nonce)),
+            },
         }
     }
     Ok(report)

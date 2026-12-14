@@ -21,6 +21,9 @@
 //! recorded parent, within the same second and between the re-read and the
 //! signal, would be signalled.
 //!
+//! A crashed supervisor's sentinel group is signalled only through the
+//! journal's sealed authority (`RecordedGroup`), behind the same refusals.
+//!
 //! Killing an unreaped `std::process::Child` through its own handle needs no
 //! gate: the kernel holds that identity until the reap.
 
@@ -43,70 +46,6 @@ pub(super) enum Target {
     /// A whole group, authorized by `holder`: an unreaped child of ours whose
     /// current group must be `group`. The caller holds that child unreaped.
     Group { group: u32, holder: u32 },
-    /// A crashed supervisor's sentinel group, authorized only by a verified
-    /// journal record.
-    RecordedGroup(RecordedGroup),
-}
-
-/// The authority to signal one recorded sentinel's group after a crash.
-/// Its fields are private and it is built only by the journal's `decide`,
-/// after the record verified; the gate re-reads every condition (`holds`)
-/// before the one `killpg` it allows, so a target built from facts that no
-/// longer hold is refused, never signalled.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RecordedGroup {
-    group: u32,
-    sentinel: Identity,
-    owner_pid: u32,
-    owner_started: u64,
-}
-
-impl RecordedGroup {
-    /// The sentinel's group, owned by the recorded supervisor `owner_pid`
-    /// that started at `owner_started`. The sentinel leads its group, so the
-    /// group ID is the sentinel's PID.
-    pub(super) fn verified(sentinel: Identity, owner_pid: u32, owner_started: u64) -> Self {
-        Self {
-            group: sentinel.pid,
-            sentinel,
-            owner_pid,
-            owner_started,
-        }
-    }
-
-    pub(super) fn group(&self) -> u32 {
-        self.group
-    }
-
-    pub(super) fn sentinel(&self) -> Identity {
-        self.sentinel
-    }
-
-    /// The gate's check, re-read just before the signal: the owner is still
-    /// gone (absent, or its PID reused), and the sentinel still leads the
-    /// group under its recorded identity and an expected parent.
-    fn holds(&self, census: &impl Probe) -> bool {
-        let sentinel = self.sentinel;
-        let owner_gone = match census.observe(self.owner_pid) {
-            Seen::Gone => true,
-            Seen::Alive { started, .. } => started != self.owner_started,
-            Seen::Unreadable => false,
-        };
-        owner_gone
-            && sentinel.pid == self.group
-            && matches!(
-                census.observe(sentinel.pid),
-                Seen::Alive { started, parent }
-                    if started == sentinel.started && fits_parent(parent, self.owner_pid)
-            )
-            && census.group_of(sentinel.pid) == Some(self.group)
-    }
-}
-
-/// Whether a recorded sentinel's parent is one it may have: launchd, which
-/// adopted it, or the supervisor that recorded it.
-pub(super) fn fits_parent(parent: Option<u32>, owner: u32) -> bool {
-    parent == Some(LAUNCHD) || parent == Some(owner)
 }
 
 /// The supervisor itself, which is never a target.
@@ -158,7 +97,7 @@ pub(super) trait Probe {
 }
 
 /// launchd adopts every orphan on macOS.
-const LAUNCHD: u32 = 1;
+pub(super) const LAUNCHD: u32 = 1;
 
 /// The kernel's refusal to deliver a kill, carried as the typed errno the
 /// kernel reported. Only the macOS backend signals processes directly, so
@@ -313,17 +252,6 @@ pub(super) fn signal(
                 .kill(pid)
                 .map(|()| Sent::Signalled)
                 .map_err(|error| Refusal::Failed(identity.pid, error))
-        }
-        Target::RecordedGroup(target) => {
-            let id = bridge_id(target.group(), own)?;
-            bridge_id(target.sentinel().pid, own)?;
-            if !target.holds(probe) {
-                return Err(Refusal::Unverified(target.group()));
-            }
-            signals
-                .kill_group(id)
-                .map(|()| Sent::Signalled)
-                .map_err(|error| Refusal::Failed(target.group(), error))
         }
         Target::Group { group, holder } => {
             let id = bridge_id(group, own)?;
