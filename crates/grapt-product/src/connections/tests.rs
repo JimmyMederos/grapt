@@ -602,3 +602,49 @@ fn native_inspection_preserves_closed_server_status_and_reports_tool_omissions(
     let _: grapt_api::wire::McpInspectionToolDto = decode(tools[0].clone())?;
     Ok(())
 }
+
+/// A launcher config inside another repository is that repository's file:
+/// its server stays blocked until the config is relocated outside it.
+#[test]
+fn launcher_mcp_config_under_another_repository_stays_blocked_until_relocated() -> Result<(), String>
+{
+    let root = std::env::temp_dir().join(format!(
+        "grapt-launch-mcp-snapshot-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let project = root.join("worktree");
+    let repository = root.join("engine-repository");
+    let inside = repository.join(".stateengine/seat.json");
+    let outside = root.join("home/seat.json");
+    for directory in [
+        &project,
+        &repository.join(".git"),
+        &repository.join(".stateengine"),
+        &root.join("home"),
+        &root.join("service"),
+    ] {
+        std::fs::create_dir_all(directory).map_err(|error| error.to_string())?;
+    }
+    let result = (|| {
+        let content = br#"{"mcp":{"stateengine":{"type":"local","command":["fixture"]}}}"#;
+        for path in [&inside, &outside] {
+            std::fs::write(path, content).map_err(|error| error.to_string())?;
+        }
+        for (path, blocked) in [(&inside, true), (&outside, false)] {
+            let mut environment = CatalogEnvironment::isolated(&root);
+            environment.explicit = Some(path.clone());
+            let sources =
+                CatalogSources::read(&project, environment).map_err(|error| error.to_string())?;
+            let snapshot = McpSnapshot::read(
+                &sources,
+                project.to_str().ok_or("fixture path is not UTF-8")?,
+            )?;
+            assert_eq!(snapshot.blocked == ["stateengine"], blocked);
+            assert_eq!(snapshot.declared.contains_key("stateengine"), !blocked);
+        }
+        Ok(())
+    })();
+    std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
+    result
+}
