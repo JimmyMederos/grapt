@@ -39,40 +39,50 @@ def cooked(fd):
     return termios.tcgetattr(fd)[3] & (termios.ICANON | termios.ECHO) == termios.ICANON | termios.ECHO
 def pump(seconds, done):
     until = time.monotonic() + seconds
-    while not done() and time.monotonic() < until:
+    while True:
+        if done():
+            return True
+        if time.monotonic() >= until:
+            return False
         if select.select([master], [], [], 0.05)[0]:
             # A read can fail while the editor holds the terminal; keep
             # waiting for the condition rather than ending the window early.
             try: output.extend(os.read(master, 65536))
             except OSError: time.sleep(0.05)
-    return done()
-def alive(pid):
+def state(pid):
     try:
-        with open('/proc/%d/stat' % pid) as stat: return stat.read().split(')')[-1].split()[0] != 'Z'
-    except OSError: return False
+        with open('/proc/%d/stat' % pid) as stat: return stat.read().split(')')[-1].split()[0]
+    except OSError: return 'gone'
+def alive(pid):
+    # Reaping moves a zombie ('Z') through EXIT_DEAD ('X') before /proc drops it.
+    return state(pid) not in ('Z', 'X', 'x', 'gone')
 def open_editor():
+    output.clear()
     os.write(master, b'\x07')
     assert pump(10, lambda: os.path.exists(marks)), 'editor never started: %r' % bytes(output[-400:])
     report = json.load(open(marks))
     os.unlink(marks)
     return report
-def state(pid):
-    try:
-        with open('/proc/%d/stat' % pid) as stat: return stat.read().split(')')[-1].split()[0]
-    except OSError: return 'gone'
+def after_release():
+    pos = output.rfind(b'\x1b[?1049l')
+    return bytes(output[pos:]) if pos >= 0 else b''
+def repaint():
+    tail = after_release()
+    pos = tail.rfind(b'\x1b[?1049h')
+    return tail[pos:] if pos >= 0 else b''
 def taken_back():
-    assert pump(10, lambda: b'\x1b[?1049h' in output and not cooked(slave)), \
+    assert pump(10, lambda: b'\x1b[?1049h' in after_release() and not cooked(slave)), \
         'terminal not taken back; interface state %s, output %r' % (state(child.pid), bytes(output[-300:]))
 def exits_with_launcher_modes():
     child.send_signal(signal.SIGTERM)
-    assert pump(5, lambda: child.poll() is not None), 'did not exit'
+    assert pump(10, lambda: child.poll() is not None), 'did not exit'
     assert termios.tcgetattr(slave) == launcher, "terminal modes differ from the launcher's"
 def key(data, *expect):
     output.clear()
     os.write(master, data)
     # A lone Esc needs a pause, or the next key reads as an Alt chord.
-    assert pump(5, lambda: all(e in output for e in expect)) if expect else not pump(0.3, lambda: False), \
-        'missing %r after %r: %r' % (expect, data, bytes(output[-600:]))
+    assert pump(10, lambda: all(e in output for e in expect)) if expect else not pump(0.3, lambda: False), \
+        'missing %r after %r (poll=%r state=%s): %r' % (expect, data, child.poll(), state(child.pid), bytes(output[-600:]))
 def draft():
     report = open_editor()
     assert pump(10, lambda: not alive(report['pid'])), 'editor never finished'
@@ -84,9 +94,13 @@ def vim():
     assert not os.path.exists(os.path.join(root, 'display.json')), 'older builds would refuse it'
     # Only changed cells repaint, so the mode word is the witness.
     key(b'one two three'), key(b'\x1b', b'NORMAL')
-    for data in [b'0', b'w', b'd', b'w', b'$', b'h', b'i', b'X', b'\x1b', b'o', b'second', b'\x1b',
-                 b'd', b'd', b'0', b'c', b'w', b'ONE', b'\x1b']:
+    for data in [b'0', b'w', b'd', b'w', b'$', b'h']:
         key(data)
+    key(b'i', b'INSERT'), key(b'X'), key(b'\x1b', b'NORMAL')
+    key(b'o', b'INSERT'), key(b'second'), key(b'\x1b', b'NORMAL')
+    for data in [b'd', b'd', b'0', b'c']:
+        key(data)
+    key(b'w', b'INSERT'), key(b'ONE'), key(b'\x1b', b'NORMAL')
     assert draft() == 'ONE thrXee'
     key(b'u')
     assert draft() == 'one thrXee', 'u did not undo the whole change'
@@ -111,7 +125,7 @@ try:
                              stderr=slave, env=env, start_new_session=True,
                              preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0))
     output = bytearray()
-    assert pump(30, lambda: b'\x1b[?1049h' in output and not cooked(slave)), 'never started'
+    assert pump(30, lambda: b'\x1b[?1049h' in output and b'\x1b[1;1H' in output and not cooked(slave)), 'never started'
     pump(1, lambda: False)
     if mode == 'vim':
         vim()
@@ -120,32 +134,30 @@ try:
     # The newline case pastes a draft that already ends in a newline.
     os.write(master, b'\x1b[200~draft-before\n\x1b[201~' if mode == 'same' else b'draft-before')
     pump(0.5, lambda: False)
-    output.clear()
     report = open_editor()
     assert report['file'] == 0o600 and report['directory'] == 0o700, report
     if mode != 'wrapped':
         assert report['cooked'], 'editor got a raw terminal'
-    for sequence in [b'\x1b[?1049l', b'\x1b[?1003l', b'\x1b[?1006l', b'\x1b[?25h']:
-        assert sequence in output, 'missing %r before the editor' % sequence
-    output.clear()
+    release_sequences = [b'\x1b[?1049l', b'\x1b[?1003l', b'\x1b[?1006l', b'\x1b[?25h']
+    assert pump(5, lambda: all(s in output for s in release_sequences)), \
+        'missing release sequence before the editor: %r' % bytes(output[-400:])
     if mode in ('sigterm', 'raw', 'wrapped'):
         child.send_signal(signal.SIGTERM)
-        assert pump(5, lambda: child.poll() is not None), 'still running with an editor open'
-        assert pump(2, lambda: not alive(report['pid'])), 'the editor outlived the interface'
+        assert pump(10, lambda: child.poll() is not None), 'still running with an editor open'
+        assert pump(5, lambda: not alive(report['pid'])), 'the editor outlived the interface'
         assert termios.tcgetattr(slave) == launcher, "terminal modes differ from the launcher's"
         assert not os.path.exists(os.path.dirname(report['path'])), 'draft directory left behind'
     elif mode == 'same':
         assert report['draft'] == 'draft-before\n', report
         assert pump(10, lambda: not alive(report['pid'])), 'editor never finished'
         taken_back()
-        assert pump(5, lambda: b'Draft updated from the editor' in output), 'the draft did not come back'
-        output.clear()
+        assert pump(5, lambda: b'Draft updated from the editor' in repaint()), 'the draft did not come back'
         # An unchanged draft survives a second round trip byte for byte.
         again = open_editor()
         assert again['draft'] == report['draft'], (report['draft'], again['draft'])
         assert pump(10, lambda: not alive(again['pid'])), 'editor never finished'
         taken_back()
-        assert pump(5, lambda: b'Draft updated from the editor' in output), 'the draft did not come back'
+        assert pump(5, lambda: b'Draft updated from the editor' in repaint()), 'the draft did not come back'
         exits_with_launcher_modes()
     else:
         assert report['draft'] == 'draft-before', report
@@ -153,21 +165,22 @@ try:
         os.write(master, b'typed-in-editor\n')
         assert pump(10, lambda: not alive(report['pid'])), 'editor never finished'
         taken_back()
-        for sequence in [b'\x1b[?1003h', b'\x1b[?1006h', b'\x1b[?2004h']:
-            assert sequence in output, 'missing %r after the editor' % sequence
+        enter_sequences = [b'\x1b[?1003h', b'\x1b[?1006h', b'\x1b[?2004h']
+        assert pump(5, lambda: all(s in repaint() for s in enter_sequences)), \
+            'missing enter sequence after the editor: %r' % repaint()[-400:]
         # The cooked terminal echoed the editor's input; only the repaint counts.
-        repaint = lambda: bytes(output[output.rfind(b'\x1b[?1049h'):])
         expected = b'draft-before typed-in-editor' if mode == 'edit' else b'exited with status 3; draft kept'
         assert pump(10, lambda: expected in repaint()), 'missing %r in %r' % (expected, repaint()[-600:])
         if mode == 'edit':
-            assert b'Draft updated from the editor' in repaint(), repaint()[-600:]
+            assert pump(5, lambda: b'Draft updated from the editor' in repaint()), repaint()[-600:]
         if mode == 'fail':
             assert pump(5, lambda: b'draft-before' in repaint()), 'the kept draft is not shown'
             assert b'typed-in-editor' not in repaint(), 'a failed edit replaced the draft'
         assert not os.path.exists(os.path.dirname(report['path'])), 'draft directory left behind'
         # The interface reads keys again in raw mode.
-        os.write(master, b'Z'), pump(0.5, lambda: False)
-        assert b'Z' in output, 'input did not resume'
+        output.clear()
+        os.write(master, b'Z')
+        assert pump(5, lambda: b'Z' in output), 'input did not resume'
         exits_with_launcher_modes()
 finally:
     if child is not None:

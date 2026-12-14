@@ -276,6 +276,18 @@ async fn read(
             .min();
         let events = tokio::select! {
             biased;
+            // Park before draining further tty reads or resizes so a pending
+            // editor handoff cannot be starved or stall on a full output slot.
+            hold = control.held.recv() => {
+                let Some(hold) = hold else { return Err(InputError::ControlClosed); };
+                let _ = hold.parked.send(());
+                // Either a resume or a dropped guard ends the hold.
+                let _ = hold.resume.await;
+                // Bytes the child left half-read are not this parser's input.
+                parser = crate::input_bytes::Parser::new();
+                let (width, height) = crossterm::terminal::size()?;
+                vec![Ok(Event::Resize(width, height))]
+            }
             ready = source.readable() => {
                 let mut ready = ready?;
                 let count = match ready.try_io(|inner| {
@@ -297,16 +309,6 @@ async fn read(
             request = control.requests.recv(), if state.observing() => {
                 if request.is_none() { return Err(InputError::ControlClosed); }
                 continue;
-            }
-            hold = control.held.recv() => {
-                let Some(hold) = hold else { return Err(InputError::ControlClosed); };
-                let _ = hold.parked.send(());
-                // Either a resume or a dropped guard ends the hold.
-                let _ = hold.resume.await;
-                // Bytes the child left half-read are not this parser's input.
-                parser = crate::input_bytes::Parser::new();
-                let (width, height) = crossterm::terminal::size()?;
-                vec![Ok(Event::Resize(width, height))]
             }
             _ = timer(wait) => {
                 let events = parser.expire(started.elapsed());
