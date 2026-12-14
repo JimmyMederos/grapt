@@ -499,13 +499,12 @@
       "oracle": [
         "flag:run:--file"
       ],
-      "class": "refused",
+      "class": "implemented",
       "typescript": "`-f/--file` attachments",
-      "rust": "refused",
+      "rust": "`grapt run --file <path>` includes bounded UTF-8 text or a supported image in the prompt and accepts up to four attachments",
       "evidence": [
-        "test:crates/grapt-cli/tests/public_seams/compatibility.rs::every_typescript_surface_outside_the_contract_is_refused_by_name"
-      ],
-      "refusal": "--file"
+        "test:crates/grapt-app/tests/app/autonomous.rs::file_attachments_and_schema_reach_the_provider"
+      ]
     },
     {
       "id": "CCM-RUN-09",

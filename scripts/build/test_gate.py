@@ -479,7 +479,9 @@ class ExecutionTests(unittest.TestCase):
             with patch.object(gate.time, "monotonic", side_effect=[10, 12.5]), patch.object(
                     heavy, "UnreapedProcess", return_value=process) as launch, patch.object(
                     heavy, 'stop_group'), patch.object(heavy, 'wait_owned',
-                    side_effect=lambda child, timeout: child.wait(timeout=timeout)):
+                    side_effect=lambda child, timeout: child.wait(timeout=timeout)), \
+                    patch.object(heavy, 'inherited_fds', return_value=()):
+                # A heavy.py job's own lease descriptors are not this fixture's.
                 if code:
                     with self.assertRaises(subprocess.CalledProcessError) as failure:
                         gate.execute(["fixture"], log, 20, cwd="/fixture")
