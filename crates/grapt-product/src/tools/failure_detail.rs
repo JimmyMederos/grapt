@@ -52,7 +52,7 @@ pub(super) fn captured_failure(
             ToolTerminalArtifact::new(captured.reference().clone(), captured.disposition())
         }
         Err(error) => {
-            crate::server_log::warn(format_args!(
+            grapt_extensions::server_log::warn(format_args!(
                 "tool failure detail artifact capture failed reason={reason:?}: {error}"
             ));
             None

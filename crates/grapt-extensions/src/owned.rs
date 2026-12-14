@@ -10,15 +10,13 @@ use std::io::Read;
 use std::path::Path;
 
 /// The user's own documents, profile first; `None` without a catalog home.
-pub(crate) fn user_documents(
-    service_root: &Path,
-) -> Result<Option<Vec<CatalogDocument>>, CatalogError> {
+pub fn user_documents(service_root: &Path) -> Result<Option<Vec<CatalogDocument>>, CatalogError> {
     CatalogEnvironment::configured(service_root)?
         .map(|environment| documents_in(&environment))
         .transpose()
 }
 
-pub(crate) fn documents_in(
+pub fn documents_in(
     environment: &CatalogEnvironment,
 ) -> Result<Vec<CatalogDocument>, CatalogError> {
     let mut documents = Vec::new();
@@ -58,7 +56,7 @@ fn read_bound(
     // either one inside a repository makes the document the repository's.
     let mut origin = PluginOrigin::UserGlobal;
     for spelling in [path, resolved.as_path()] {
-        let found = crate::catalog_origin::source_origin_below(
+        let found = super::origin::source_origin_below(
             spelling,
             PluginOrigin::UserGlobal,
             &environment.service_root,
@@ -70,7 +68,7 @@ fn read_bound(
         }
     }
     let ceiling = environment.isolation_ceiling();
-    if crate::catalog_origin::written_inside_repository(path, ceiling)? {
+    if super::origin::written_inside_repository(path, ceiling)? {
         origin = PluginOrigin::Project;
     }
     if same_file::Handle::from_path(&resolved).map_err(kind)? != opened {

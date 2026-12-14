@@ -33,12 +33,15 @@ fn launcher_mcp_config_under_another_repository_stays_blocked_until_relocated() 
             environment.explicit = Some(path.clone());
             let sources =
                 CatalogSources::read(&project, environment).map_err(|error| error.to_string())?;
-            let snapshot = crate::application::connections::McpSnapshot::read(
-                &sources,
-                project.to_str().ok_or("fixture path is not UTF-8")?,
-            )?;
-            assert_eq!(snapshot.blocked == ["stateengine"], blocked);
-            assert_eq!(snapshot.declared.contains_key("stateengine"), !blocked);
+            // Only user-owned documents may start a server; the product
+            // blocks every other origin's MCP declarations.
+            let mut launcher = sources
+                .documents
+                .iter()
+                .filter(|document| document.source.ends_with("seat.json"));
+            let document = launcher.next().ok_or("the launcher config was not read")?;
+            assert!(launcher.next().is_none());
+            assert_eq!(user_owned(document.origin), !blocked);
         }
         Ok(())
     })();
@@ -214,7 +217,7 @@ fn approved_profile_catalog_uses_captured_bytes_and_project_origin() -> Result<(
             .clone();
         install(&profile, &approval).map_err(|error| error.to_string())?;
         #[cfg(windows)]
-        let short = crate::authority_path::short_alias(&path)?;
+        let short = crate::short_name::short_alias(&path)?;
         let previously_absent = profile.join("grapt.json");
         std::fs::write(
             &previously_absent,

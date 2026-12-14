@@ -1,6 +1,6 @@
 //! Read-only policy inspection before creating a service or Session.
 use super::*;
-use crate::catalog_config::CatalogEnvironment;
+use grapt_extensions::CatalogEnvironment;
 
 const SCHEMA: &str = "grapt.sandbox-policy.v1";
 const CAPABILITIES: [&str; 1] = ["git_metadata_read_only/v1"];
@@ -11,7 +11,7 @@ pub(crate) enum PreflightError {
     #[error("sandbox policy requires absolute service and workspace paths")]
     RelativePaths,
     #[error("{0}")]
-    Catalog(crate::catalog_config::CatalogError),
+    Catalog(grapt_extensions::CatalogError),
     #[error("{0}")]
     Config(#[from] SandboxConfigError),
     #[error("usage: sandbox-policy --capabilities | sandbox-policy --service <absolute-root> --directory <absolute-workspace>")]

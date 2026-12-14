@@ -86,7 +86,7 @@ pub(crate) fn log_omissions(
             continue;
         }
         logged = logged.saturating_add(1);
-        crate::server_log::warn(format_args!(
+        grapt_extensions::server_log::warn(format_args!(
             "session {session}: omitted unreadable history at seq {} kind {:?} class {}: {}",
             omission.seq,
             omission.kind,

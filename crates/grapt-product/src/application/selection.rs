@@ -342,7 +342,9 @@ pub(crate) fn model(
     let model = serde_json::to_value(request.model().get())
         .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))?;
     let model = resolve_model(application, &model).map_err(|error| {
-        crate::server_log::warn(format_args!("session model selection refused: {error}"));
+        grapt_extensions::server_log::warn(format_args!(
+            "session model selection refused: {error}"
+        ));
         SessionLookupApplicationError::InvalidRequest(invalid(error))
     })?;
     commit_selection(application, session, move |store, authorities, session| {

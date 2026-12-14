@@ -1,8 +1,8 @@
 use super::*;
-use crate::catalog_config::{CatalogEnvironment, CatalogSources};
+use crate::{CatalogEnvironment, CatalogSources};
 use grapt_plugin::PluginOrigin;
 
-use crate::catalog_config::fixture_diagnostics;
+use crate::fixture_diagnostics;
 
 struct Fixture(PathBuf);
 impl Fixture {

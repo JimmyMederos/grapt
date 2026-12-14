@@ -31,7 +31,7 @@ pub(crate) enum SandboxConfigError {
     },
     /// An authority path that resolution refused.
     #[error("{0}")]
-    Resolve(crate::authority_path::AuthorityPathError),
+    Resolve(grapt_extensions::authority_path::AuthorityPathError),
     #[error("sandbox policy exceeds {} paths", grapt_sandbox::MAX_POLICY_PATHS)]
     PathBudget,
     #[error(
@@ -255,7 +255,7 @@ const HOME_CREDENTIALS: [(&str, Option<&[u8]>); 12] = [
 
 /// The service state and credential stores are never workspace authority.
 pub(crate) fn private_paths(
-    environment: &crate::catalog_config::CatalogEnvironment,
+    environment: &grapt_extensions::CatalogEnvironment,
 ) -> Result<(PathBuf, Vec<PathBuf>), SandboxConfigError> {
     let [profile_slot, profile_target] = slot_and_target(environment.service_root())?;
     if profile_target.parent().is_none() {
@@ -272,7 +272,7 @@ pub(crate) fn private_paths(
 
 /// The denied credential files and the bytes that hold each absent one.
 fn credential_files(
-    environment: &crate::catalog_config::CatalogEnvironment,
+    environment: &grapt_extensions::CatalogEnvironment,
 ) -> Result<Vec<(PathBuf, Vec<u8>)>, SandboxConfigError> {
     let mut files = Vec::new();
     for (name, contents) in HOME_CREDENTIALS {
@@ -403,7 +403,7 @@ fn protected_roots(
     let protected_scratch_anchor =
         maybe_protect_unix_scratch_anchor(&mut protected, canonical_temp, writable_overlaps_temp)?;
     protected.extend(
-        crate::legacy_names::PROJECT_DIRECTORIES
+        grapt_extensions::legacy_names::PROJECT_DIRECTORIES
             .iter()
             .map(|name| root.join(name)),
     );
@@ -497,7 +497,7 @@ fn unread_config_spellings(sources: &CatalogSources) -> Vec<PathBuf> {
         .document_paths
         .iter()
         .filter_map(|path| path.parent())
-        .flat_map(crate::legacy_names::every_config_file)
+        .flat_map(grapt_extensions::legacy_names::every_config_file)
         .collect()
 }
 

@@ -1679,6 +1679,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "grapt-extensions"
+version = "0.1.0"
+dependencies = [
+ "fs_at",
+ "grapt-config",
+ "grapt-platform",
+ "grapt-plugin",
+ "grapt-provider",
+ "grapt-sandbox",
+ "grapt-session",
+ "grapt-store",
+ "grapt-tools",
+ "grapt-types",
+ "nix 0.30.1",
+ "same-file",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.20",
+ "yaml-rust2",
+]
+
+[[package]]
 name = "grapt-image"
 version = "0.1.0"
 dependencies = [
@@ -1819,6 +1841,7 @@ dependencies = [
  "grapt-client",
  "grapt-config",
  "grapt-connections",
+ "grapt-extensions",
  "grapt-image",
  "grapt-login",
  "grapt-mcp",

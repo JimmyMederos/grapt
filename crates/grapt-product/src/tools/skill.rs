@@ -12,9 +12,9 @@
 //! reaches exactly that skill's directory and nothing beside it.
 
 use super::*;
-use crate::source_file::open_contained;
+use grapt_extensions::source_file::open_contained;
 #[cfg(all(test, unix))]
-use crate::source_file::NONBLOCK;
+use grapt_extensions::source_file::NONBLOCK;
 mod discovery;
 mod recovery;
 pub(crate) use recovery::public_detail as public_missing_detail;

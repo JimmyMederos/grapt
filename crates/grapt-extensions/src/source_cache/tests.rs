@@ -127,7 +127,7 @@ fn decoded_documents_obey_new_parse_bounds_and_do_not_keep_invalid_replacements(
     let root = Scratch::new()?;
     let path = root.0.join("grapt.json");
     std::fs::write(&path, r#"{"a":{"b":1}}"#)?;
-    let bounds = crate::catalog_config::bounds()?;
+    let bounds = crate::bounds()?;
     let first = document(&path, bounds)?.ok_or("document")?;
     assert_eq!(document(&path, bounds)?.ok_or("document")?, first);
     let strict = ConfigBounds::new(

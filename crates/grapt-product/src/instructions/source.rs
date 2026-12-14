@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use grapt_config::{ConfigSourcePath, MaxPathBytes};
 
 use super::MAX_FILE_BYTES;
-use crate::source_file::{is_symlink_refusal, open_contained, open_contained_nofollow};
+use grapt_extensions::source_file::{is_symlink_refusal, open_contained, open_contained_nofollow};
 
 pub(super) struct InstructionFile {
     pub(super) path: PathBuf,
@@ -116,7 +116,7 @@ pub(super) fn read_file(
 fn finish_read(
     target: PathBuf,
     scope: PathBuf,
-    opened: crate::source_file::OpenedResource,
+    opened: grapt_extensions::source_file::OpenedResource,
 ) -> Result<Option<InstructionFile>, String> {
     let outside = || "instruction source resolves outside the directory it governs".to_owned();
     let unreadable = |error| format!("instruction source is unreadable: {error}");

@@ -143,19 +143,19 @@ impl SessionStatusEmitter {
         ) {
             Ok(recovery) => recovery,
             Err(error) => {
-                crate::server_log::warn(format_args!(
+                grapt_extensions::server_log::warn(format_args!(
                     "Session status restart reconciliation could not list active sessions: {error}; unresolved owners remain unconfirmed."
                 ));
                 return;
             }
         };
         for warning in &recovery.warnings {
-            crate::server_log::warn(format_args!(
+            grapt_extensions::server_log::warn(format_args!(
                 "Session status restart reconciliation skipped {warning}; it remains unconfirmed."
             ));
         }
         if recovery.warnings_omitted > 0 {
-            crate::server_log::warn(format_args!(
+            grapt_extensions::server_log::warn(format_args!(
                 "Session status restart reconciliation skipped {} more sessions not listed.",
                 recovery.warnings_omitted
             ));

@@ -54,7 +54,7 @@ impl ServerApplication {
                     match execution::artifacts::open_artifacts(&root) {
                         Ok(store) => Some(store),
                         Err(error) => {
-                            crate::server_log::warn(format_args!(
+                            grapt_extensions::server_log::warn(format_args!(
                                 "reconcile warning reason=artifact-store-unavailable detail=session {owner}: {error}"
                             ));
                             None

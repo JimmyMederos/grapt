@@ -1,6 +1,6 @@
 //! Native search is an explicit user-owned provider-network choice. Repository
 //! configuration can narrow that choice; it can never turn network access on.
-use crate::catalog_config::{user_owned, CatalogSources};
+use grapt_extensions::{user_owned, CatalogSources};
 use grapt_provider::{WebSearchAccess, WebSearchSpec};
 use std::path::Path;
 
@@ -53,7 +53,7 @@ fn resolve(sources: &CatalogSources) -> Result<Option<WebSearchSpec>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalog_config::CatalogEnvironment;
+    use grapt_extensions::CatalogEnvironment;
     type TestResult = Result<(), Box<dyn std::error::Error>>;
     struct Scratch(std::path::PathBuf);
     impl Drop for Scratch {

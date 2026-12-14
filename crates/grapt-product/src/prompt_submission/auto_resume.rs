@@ -175,7 +175,7 @@ pub(crate) async fn drive(application: Arc<ServerApplication>, principal: Sealed
             Ok(rows) if rows.is_empty() => break,
             Ok(rows) => rows,
             Err(error) => {
-                crate::server_log::warn(format_args!(
+                grapt_extensions::server_log::warn(format_args!(
                     "startup automatic resume scan stopped: {error}"
                 ));
                 break;
@@ -217,14 +217,14 @@ fn settle_drive_outcome(
     let retired = match retired {
         Ok(retired) => retired,
         Err(ResumeWriterError::Recovery(error)) => {
-            crate::server_log::warn(format_args!(
+            grapt_extensions::server_log::warn(format_args!(
                 "session {}: automatic resume outcome was not recorded: {error}",
                 row.session
             ));
             return;
         }
         Err(ResumeWriterError::Gateway(error)) => {
-            crate::server_log::warn(format_args!(
+            grapt_extensions::server_log::warn(format_args!(
                 "session {}: automatic resume outcome is unconfirmed: {error}",
                 row.session
             ));
@@ -256,7 +256,7 @@ async fn drive_one(
         Ok(ClaimOutcome::Launch { attempt, budget }) => (attempt, budget),
         Ok(ClaimOutcome::Skip) => return,
         Err(error) => {
-            crate::server_log::warn(format_args!(
+            grapt_extensions::server_log::warn(format_args!(
                 "session {}: automatic resume claim failed: {error}",
                 row.session
             ));
@@ -267,7 +267,7 @@ async fn drive_one(
         match recovery::synthetic_message_id(&row.session, row.turn_origin_seq, attempt) {
             Ok(id) => id,
             Err(error) => {
-                crate::server_log::warn(format_args!(
+                grapt_extensions::server_log::warn(format_args!(
                     "session {}: automatic resume message id failed: {error}",
                     row.session
                 ));
@@ -303,21 +303,21 @@ async fn drive_one(
     .await;
     match outcome {
         Ok(AutoResumeAdmission::Submitted) => {
-            crate::server_log::info(format_args!(
+            grapt_extensions::server_log::info(format_args!(
                 "session {}: automatic resume started origin_seq={} attempt={attempt}/{MAX_AUTO_RESUME_ATTEMPTS}",
                 row.session, row.turn_origin_seq
             ));
         }
         Ok(AutoResumeAdmission::Superseded(reason)) => {
             settle_drive_outcome(application, &row, attempt, ResumeState::Completed, reason);
-            crate::server_log::info(format_args!(
+            grapt_extensions::server_log::info(format_args!(
                 "session {}: automatic resume superseded before admission reason={reason}",
                 row.session
             ));
         }
         Ok(AutoResumeAdmission::Unconfirmed(error)) => {
             // Left running: the next claim reads back whether it was admitted.
-            crate::server_log::warn(format_args!(
+            grapt_extensions::server_log::warn(format_args!(
                 "session {}: automatic resume admission is unconfirmed: {error}",
                 row.session
             ));
@@ -330,7 +330,7 @@ async fn drive_one(
                 ResumeState::Stopped,
                 "resume_submission_failed",
             );
-            crate::server_log::warn(format_args!(
+            grapt_extensions::server_log::warn(format_args!(
                 "session {}: automatic resume submission failed: {error}",
                 row.session
             ));
@@ -435,7 +435,7 @@ fn carried_budget(
             updated_at: now_ms,
         },
     )?;
-    crate::server_log::warn(format_args!(
+    grapt_extensions::server_log::warn(format_args!(
         "session {session}: automatic resume stopped reason={} cause={refusal:?}",
         refusal.reason()
     ));

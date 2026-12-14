@@ -8,7 +8,7 @@ use grapt_types::SessionId;
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 
-use crate::catalog_config::CatalogDocument;
+use grapt_extensions::CatalogDocument;
 
 mod agent;
 mod config;
@@ -23,7 +23,7 @@ pub(crate) enum EnvironmentError {
     #[error("SystemRoot is unavailable for the shell adapter")]
     MissingSystemRoot,
     #[error("{0}")]
-    CatalogDiscovery(crate::catalog_config::CatalogError),
+    CatalogDiscovery(grapt_extensions::CatalogError),
     #[error("{0}")]
     RepositoryAssignment(String),
     #[error("shell_environment_policy.{0} must be an array of globs")]
@@ -31,7 +31,7 @@ pub(crate) enum EnvironmentError {
     #[error("shell environment glob could not be compiled")]
     GlobCompilation(#[source] regex::Error),
     #[error("{0}")]
-    WorkspacePath(#[from] crate::authority_path::RelativePathError),
+    WorkspacePath(#[from] grapt_extensions::authority_path::RelativePathError),
     #[error("{0} executable must be absolute or a PATH name")]
     InvalidExecutableName(String),
     #[error("{0} PATH is unavailable; configure an absolute executable")]

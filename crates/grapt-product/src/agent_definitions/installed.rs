@@ -1,9 +1,9 @@
 //! Captured agent files feed the existing role catalog, never a second runtime.
 use super::{claude_plugin, Definition};
-use crate::catalog_config::CatalogSources;
 use crate::plugins::claude::components::{self, ComponentError};
 use crate::plugins::claude::snapshot::Snapshot;
 use crate::plugins::claude::{loaded, CatalogError};
+use grapt_extensions::CatalogSources;
 use grapt_plugin::claude::Manifest;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -42,7 +42,7 @@ fn definitions(
             return Err(ComponentError::AgentSize);
         }
         let text = std::str::from_utf8(bytes).map_err(ComponentError::AgentEncoding)?;
-        let document = crate::catalog_markdown::parse(text)?;
+        let document = grapt_extensions::catalog_markdown::parse(text)?;
         components::validate_body(&document.content)?;
         let body = match paths {
             Some(paths) => components::expand(&document.content, paths)?,

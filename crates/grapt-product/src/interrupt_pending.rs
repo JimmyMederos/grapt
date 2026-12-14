@@ -85,7 +85,7 @@ impl ServerApplication {
         // rather than dropped: the turn is still stopped, but the next mail
         // signal may start it again.
         if let Err(error) = self.hold_after_stop(session) {
-            crate::server_log::warn(format_args!(
+            grapt_extensions::server_log::warn(format_args!(
                 "close grace warning reason=native-wake-hold-unrecorded detail={error}"
             ));
         }
@@ -93,7 +93,7 @@ impl ServerApplication {
         // claim; the Session stays resumable either way, and the hold is what a
         // later wake must respect.
         if let Err(error) = self.executor.close(session).await {
-            crate::server_log::warn(format_args!(
+            grapt_extensions::server_log::warn(format_args!(
                 "close grace warning reason=interrupt-unaddressed detail={error}"
             ));
         }

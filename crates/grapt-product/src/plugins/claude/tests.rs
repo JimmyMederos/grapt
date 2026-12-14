@@ -57,7 +57,7 @@ impl Fixture {
         self.operation(json!({"action":"marketplace-add","source":self.market}))?;
         Ok(())
     }
-    fn sources(&self) -> Result<CatalogSources, crate::catalog_config::CatalogError> {
+    fn sources(&self) -> Result<CatalogSources, grapt_extensions::CatalogError> {
         CatalogSources::read(&self.workspace, self.environment.clone())
     }
     /// Publish `request` with an already acquired snapshot of `tree` at
@@ -251,7 +251,9 @@ fn install_preserves_yaml_decoder_sources() -> Result<(), Box<dyn std::error::Er
             .ok_or("component cause is absent")?;
         let markdown = component
             .source()
-            .and_then(|source| source.downcast_ref::<crate::catalog_markdown::ParseError>())
+            .and_then(|source| {
+                source.downcast_ref::<grapt_extensions::catalog_markdown::ParseError>()
+            })
             .ok_or("Markdown cause is absent")?;
         assert!(markdown
             .source()

@@ -1,5 +1,5 @@
 //! Bounded, deterministic capture. Missing roots are normal; unreadable inputs fail.
-use crate::authority_path::linked;
+use grapt_extensions::authority_path::linked;
 use std::fs::{self, File, OpenOptions};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -159,7 +159,7 @@ pub(super) fn read_markdown(
     total: &mut usize,
 ) -> Result<(yaml_rust2::Yaml, String), String> {
     let text = read_text(path, total)?;
-    let markdown = crate::catalog_markdown::parse(&text)
+    let markdown = grapt_extensions::catalog_markdown::parse(&text)
         .map_err(|error| format!("{}: invalid agent Markdown: {error}", path.display()))?;
     Ok((markdown.metadata, markdown.content))
 }

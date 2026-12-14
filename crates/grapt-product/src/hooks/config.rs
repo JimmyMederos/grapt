@@ -21,7 +21,7 @@ use grapt_config::ConfigValue;
 #[path = "inline.rs"]
 mod inline;
 
-use crate::catalog_config::{user_owned, CatalogDocument, CatalogEnvironment, CatalogSources};
+use grapt_extensions::{user_owned, CatalogDocument, CatalogEnvironment, CatalogSources};
 
 const MAX_HOOKS_PER_EVENT: usize = 16;
 const MAX_COMMANDS: usize = MAX_HOOKS_PER_EVENT * Event::ALL.len();
@@ -37,7 +37,7 @@ pub(crate) use grapt_session::notice::LifecycleEvent as Event;
 pub(crate) enum HookSettingsError {
     /// The catalog source reader still reports text.
     #[error("{0}")]
-    Sources(crate::catalog_config::CatalogError),
+    Sources(grapt_extensions::CatalogError),
     #[error("{0}")]
     Plugins(#[from] crate::plugins::claude::CatalogError),
     #[error("{refusal}")]

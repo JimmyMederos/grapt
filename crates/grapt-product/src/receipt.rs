@@ -64,6 +64,6 @@ pub(crate) fn refuse_as(schema: &'static str, label: &str, reason: &str) -> i32 
         Ok(encoded) => println!("{encoded}"),
         Err(_) => println!("{{\"schema\":\"{schema}\",\"outcome\":\"refused\"}}"),
     }
-    crate::server_log::error(format_args!("{label} refused: {reason}"));
+    grapt_extensions::server_log::error(format_args!("{label} refused: {reason}"));
     2
 }

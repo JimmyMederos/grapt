@@ -64,7 +64,7 @@ pub(crate) async fn renew(
             .await
             .map_err(|error| ProductRefusal::Platform(error.to_string()))?
         {
-            crate::server_log::warn(format_args!(
+            grapt_extensions::server_log::warn(format_args!(
                 "grapt: ChatGPT renewal deferred; continuing with the current sign-in ({error})"
             ));
         }

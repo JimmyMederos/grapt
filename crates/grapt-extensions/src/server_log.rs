@@ -15,15 +15,15 @@ use grapt_types::ClockAuthority;
 const MIN_RFC3339_MS: i64 = -62_167_219_200_000; // 0000-01-01T00:00:00.000Z
 const MAX_RFC3339_MS: i64 = 253_402_300_799_999; // 9999-12-31T23:59:59.999Z
 
-pub(crate) fn info(message: impl Display) {
+pub fn info(message: impl Display) {
     emit("INFO", message);
 }
 
-pub(crate) fn warn(message: impl Display) {
+pub fn warn(message: impl Display) {
     emit("WARN", message);
 }
 
-pub(crate) fn error(message: impl Display) {
+pub fn error(message: impl Display) {
     emit("ERROR", message);
 }
 
@@ -53,7 +53,7 @@ pub fn install_log_file(file: File) -> io::Result<()> {
 /// occupies exactly one structured line. Timestamps outside years `0000..=9999`
 /// use a fixed non-digit token (`timestamp-out-of-range`) so log scanners never
 /// mistake them for a 13-digit epoch millisecond timestamp.
-pub(crate) fn format_line(unix_ms: i64, level: &str, message: impl Display) -> String {
+pub fn format_line(unix_ms: i64, level: &str, message: impl Display) -> String {
     let timestamp = format_timestamp(unix_ms);
     let single_line = escape_line_delimiters(&message.to_string());
     format!("{timestamp} {level} {single_line}")

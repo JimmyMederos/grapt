@@ -39,7 +39,7 @@ mod lifecycle_hooks;
 #[path = "support/shipped_cli.rs"]
 mod shipped_cli;
 
-#[path = "support/catalog_boundary.rs"]
+#[path = "../../grapt-extensions/tests/support/catalog_boundary.rs"]
 mod catalog_boundary;
 
 #[path = "headless/background_session.rs"]

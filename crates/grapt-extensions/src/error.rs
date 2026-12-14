@@ -6,7 +6,7 @@ use std::io::ErrorKind;
 use std::path::PathBuf;
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum CatalogError {
+pub enum CatalogError {
     /// `reason`, then the document it refused: "<reason>: <directories>/<file>".
     #[error("{}", super::refusal_text(&.reason.to_string(), .path))]
     Document {
@@ -77,7 +77,7 @@ pub(crate) enum CatalogError {
 
 impl CatalogError {
     /// This refusal, naming the document at `path` after it.
-    pub(crate) fn in_document(self, path: impl Into<PathBuf>) -> Self {
+    pub fn in_document(self, path: impl Into<PathBuf>) -> Self {
         Self::Document {
             reason: Box::new(self),
             path: path.into(),

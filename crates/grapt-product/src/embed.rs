@@ -194,7 +194,9 @@ impl Drop for EmbeddedHost {
     fn drop(&mut self) {
         if let Some(owner) = self.owner.take() {
             if owner.stop(DROP_STOP_ALLOWANCE).is_err() {
-                crate::server_log::error("embedded host did not stop cleanly when dropped");
+                grapt_extensions::server_log::error(
+                    "embedded host did not stop cleanly when dropped",
+                );
             }
         }
     }

@@ -8,8 +8,8 @@ use crate::application::{
     session_catalog,
     support::invalid,
 };
-use crate::catalog_config::CatalogSources;
 use grapt_api::wire::{BoundedString, McpApprovalPreviewDto};
+use grapt_extensions::CatalogSources;
 use grapt_types::Secret;
 
 fn selected(

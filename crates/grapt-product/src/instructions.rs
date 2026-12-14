@@ -179,7 +179,7 @@ impl InstructionRoots {
         agent: &str,
         recorded: Option<(&InboxGateway, &SessionId)>,
     ) -> Result<Self, String> {
-        let environment = crate::catalog_config::CatalogEnvironment::read(plugins.service_root())
+        let environment = grapt_extensions::CatalogEnvironment::read(plugins.service_root())
             .map_err(|error| error.to_string())?;
         let directory = PathBuf::from(&location.directory);
         let (skills, skill_warnings) =
@@ -418,7 +418,7 @@ pub(crate) fn snapshot<S: ExposedStore>(
 /// Name each journal row the instruction fold left out; the turn goes on.
 pub(crate) fn warn_skipped(skipped: &[grapt_session::instruction::SkippedInstructionEvent]) {
     for row in skipped {
-        crate::server_log::warn(format!(
+        grapt_extensions::server_log::warn(format!(
             "instruction warning reason=undecodable-journal-row detail={row}"
         ));
     }

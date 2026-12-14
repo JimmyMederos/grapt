@@ -15,7 +15,7 @@ impl Scratch {
         }
         Ok(Self(root))
     }
-    fn read(&self) -> Result<CatalogSources, crate::catalog_config::CatalogError> {
+    fn read(&self) -> Result<CatalogSources, grapt_extensions::CatalogError> {
         CatalogSources::read(&self.0.join("work"), CatalogEnvironment::isolated(&self.0))
     }
 }

@@ -13,7 +13,7 @@ use tokio::sync::Notify;
 #[derive(Debug, thiserror::Error)]
 pub(super) enum WatchError {
     #[error("{0}")]
-    CatalogWalk(#[from] crate::catalog_markdown::CatalogWalkError),
+    CatalogWalk(#[from] grapt_extensions::catalog_markdown::CatalogWalkError),
     #[error("skill watch task did not finish: {0}")]
     Task(#[source] tokio::task::JoinError),
     #[error("{0}")]
@@ -222,7 +222,7 @@ impl Watch {
                 }
                 // Reuse the bounded catalog walk, installing each watch before
                 // enumerating its children rather than registering a stale plan.
-                crate::catalog_markdown::watch_directories(root, &mut |path| {
+                grapt_extensions::catalog_markdown::watch_directories(root, &mut |path| {
                     let mut scopes = lock(&self.signals.scopes);
                     if let Some((_, matched)) = scopes.get_mut(id) {
                         if !matched.iter().any(|root| path.starts_with(root)) {

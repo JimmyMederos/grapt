@@ -6,7 +6,7 @@ use grapt_types::{
 };
 
 use super::path_text;
-use crate::legacy_names::{is_project_directory, PROJECT_DIRECTORIES};
+use grapt_extensions::legacy_names::{is_project_directory, PROJECT_DIRECTORIES};
 
 pub(super) fn filesystem_capability(
     class: EffectClass,
@@ -84,7 +84,7 @@ pub(crate) enum ResolveError {
     OutsideWorkspace,
     #[cfg(windows)]
     #[error("{0}")]
-    RootIdentity(#[source] crate::authority_path::RelativePathError),
+    RootIdentity(#[source] grapt_extensions::authority_path::RelativePathError),
     #[error("tool path names protected control metadata")]
     ProtectedMetadata,
 }
@@ -108,7 +108,7 @@ pub(super) fn resolve_existing_typed(
             source,
         }
     })?;
-    use crate::authority_path::{relative_checked, RelativePathError};
+    use grapt_extensions::authority_path::{relative_checked, RelativePathError};
     let relative = relative_checked(root, &target).map_err(|error| match error {
         RelativePathError::Outside => ResolveError::OutsideWorkspace,
         #[cfg(windows)]

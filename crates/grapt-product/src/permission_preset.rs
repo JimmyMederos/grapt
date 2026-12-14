@@ -9,14 +9,14 @@
 mod config;
 mod execution;
 
-pub(crate) use crate::authority_path::resolve as resolved_path;
 pub(crate) use config::validate_agent_scopes;
+pub(crate) use grapt_extensions::authority_path::resolve as resolved_path;
 
 use std::path::Path;
 
 use grapt_permission::preset::{Compose, Effect, Layer, LayerName, Preset, Rule, DEFAULT_PRESET};
 
-use crate::catalog_config::{user_owned, CatalogSources};
+use grapt_extensions::{user_owned, CatalogSources};
 
 /// The configuration key that names a preset.
 const KEY: &str = "permission_preset";
@@ -146,8 +146,10 @@ fn owner_paths(
         .document_paths
         .into_iter()
         .chain([service_root.join("service.conf")])
-        .chain(crate::legacy_names::every_config_file(service_root))
-        .chain(crate::legacy_names::every_config_file(
+        .chain(grapt_extensions::legacy_names::every_config_file(
+            service_root,
+        ))
+        .chain(grapt_extensions::legacy_names::every_config_file(
             &sources.environment.config,
         ))
     {
@@ -196,7 +198,7 @@ fn resolve(
             .map_err(|error| error.to_string())?
         {
             let named = parse(&name, "service.conf")?;
-            let origin = crate::catalog_config::source_origin(
+            let origin = grapt_extensions::source_origin(
                 &service_root.join("service.conf"),
                 grapt_plugin::PluginOrigin::UserGlobal,
                 Path::new(record.placement.directory()),

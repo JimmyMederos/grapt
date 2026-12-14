@@ -1,5 +1,5 @@
 use super::*;
-use crate::catalog_config::CatalogEnvironment;
+use grapt_extensions::CatalogEnvironment;
 
 #[test]
 fn isolation_defaults_on_and_user_disable_turns_it_off() -> Result<(), String> {

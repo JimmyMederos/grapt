@@ -88,7 +88,7 @@ impl Approvals {
         let mut selected = std::collections::BTreeMap::new();
         let mut decisions = std::collections::BTreeMap::new();
         for document in &sources.documents {
-            if !crate::catalog_config::user_owned(document.origin) {
+            if !grapt_extensions::user_owned(document.origin) {
                 continue;
             }
             let Some(approvals) = document.value.get("mcpProjectApprovals") else {
@@ -130,9 +130,10 @@ impl Approvals {
                 let source = std::path::Path::new(&document.source);
                 // Only the spelling in use is ever read, so either spelling
                 // here is the file the MCP writer edits.
-                let writable = crate::legacy_names::every_config_file(&sources.environment.config)
-                    .iter()
-                    .any(|path| source == path);
+                let writable =
+                    grapt_extensions::legacy_names::every_config_file(&sources.environment.config)
+                        .iter()
+                        .any(|path| source == path);
                 if writable {
                     decisions.insert(name.clone(), approval);
                 } else {

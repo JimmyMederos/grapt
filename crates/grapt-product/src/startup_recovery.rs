@@ -70,12 +70,12 @@ pub(super) fn recover(
         &mut attempt_first,
     )?;
     for warning in &attempts.warnings {
-        crate::server_log::warn(format_args!(
+        grapt_extensions::server_log::warn(format_args!(
             "startup warning reason=attempt-recovery-skipped detail={warning}"
         ));
     }
     if attempts.warnings_omitted > 0 {
-        crate::server_log::warn(format_args!(
+        grapt_extensions::server_log::warn(format_args!(
             "startup warning reason=attempt-recovery-skipped detail={} more not listed",
             attempts.warnings_omitted
         ));
@@ -84,7 +84,7 @@ pub(super) fn recover(
     let mut forms = crate::tools::ask::recover(store, ids.as_ref(), clock.as_ref())?;
     forms.extend(elicitation::recover(store, ids.as_ref(), clock.as_ref())?);
     for warning in &forms {
-        crate::server_log::warn(format_args!(
+        grapt_extensions::server_log::warn(format_args!(
             "startup warning reason=form-recovery-skipped detail={warning}"
         ));
     }
@@ -118,7 +118,7 @@ fn settle_lost_tool_runs(
     let orphans = match crate::continuation::orphaned_nested(store, session) {
         Ok(orphans) => orphans,
         Err(crate::continuation::OrphanScan::Unsettleable(reason)) => {
-            crate::server_log::warn(format_args!(
+            grapt_extensions::server_log::warn(format_args!(
                 "startup warning reason=lost-tool-runs-unsettleable detail=session {session}: \
                  {reason}; neither restart nor /reconcile can record them"
             ));
@@ -134,7 +134,7 @@ fn settle_lost_tool_runs(
     let artifacts = match crate::execution::artifacts::open_artifacts(service_root) {
         Ok(store) => Some(store),
         Err(error) => {
-            crate::server_log::warn(format_args!(
+            grapt_extensions::server_log::warn(format_args!(
                 "startup warning reason=lost-tool-runs-artifact-store-unavailable detail=session {session}: {error}"
             ));
             None
@@ -148,7 +148,7 @@ fn settle_lost_tool_runs(
         clock,
         artifacts.as_ref(),
     )?;
-    crate::server_log::info(format_args!(
+    grapt_extensions::server_log::info(format_args!(
         "session {session}: recorded {} tool runs lost at restart as unknown",
         orphans.len()
     ));

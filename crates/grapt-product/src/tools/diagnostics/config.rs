@@ -1,7 +1,7 @@
 //! Installed language-server declarations. Repository documents can only disable them.
-use crate::catalog_config::config_json;
-use crate::catalog_config::{user_owned, CatalogDocument, CatalogSources};
 use grapt_config::ConfigValue;
+use grapt_extensions::config_json;
+use grapt_extensions::{user_owned, CatalogDocument, CatalogSources};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -363,7 +363,7 @@ pub(in crate::tools) enum ValidationError {
     #[error("lsp initialization exceeds 16 KiB")]
     InitializationBound,
     #[error("{0}")]
-    InitializationConversion(crate::catalog_config::CatalogError),
+    InitializationConversion(grapt_extensions::CatalogError),
     #[error("lsp initialization cannot be serialized")]
     InitializationEncoding(#[source] serde_json::Error),
 }
@@ -373,7 +373,7 @@ pub(in crate::tools) enum SettingsError {
     #[error("LSP configuration reader stopped")]
     ReadTask(#[source] tokio::task::JoinError),
     #[error("{0}")]
-    Catalog(crate::catalog_config::CatalogError),
+    Catalog(grapt_extensions::CatalogError),
     #[error("{message}")]
     Document {
         message: String,

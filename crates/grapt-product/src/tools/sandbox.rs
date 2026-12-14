@@ -1,6 +1,6 @@
 //! Prepared shell isolation. Configuration selects policy; only the native
 //! child reports what actually enforced it. MSYS degradation needs its own grant.
-use crate::catalog_config::{user_owned, CatalogSources};
+use grapt_extensions::{user_owned, CatalogSources};
 use grapt_types::RealizedEnforcement;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -52,7 +52,7 @@ pub(super) fn unsupported_platform_refusal() -> String {
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum EnablementError {
     #[error("{0}")]
-    Catalog(crate::catalog_config::CatalogError),
+    Catalog(grapt_extensions::CatalogError),
     #[error("{0}")]
     Config(#[from] SandboxConfigError),
 }
@@ -231,7 +231,7 @@ impl Plan {
     /// The plan the user's and the workspace's configuration select for
     /// processes started in `root`; `None` when isolation is off.
     pub(super) fn configured(root: &Path, service: &Path) -> Result<Option<Self>, EnablementError> {
-        let environment = crate::catalog_config::CatalogEnvironment::read(service)
+        let environment = grapt_extensions::CatalogEnvironment::read(service)
             .map_err(EnablementError::Catalog)?;
         let sources = CatalogSources::read(root, environment).map_err(EnablementError::Catalog)?;
         Ok(Self::read(root, &sources)?)

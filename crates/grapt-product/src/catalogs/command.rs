@@ -6,10 +6,8 @@ use serde_json::{json, Value};
 
 use super::{check_catalog, skill_sources, skills_from_sources, yaml_json};
 use crate::plugins::claude::CatalogError;
-use crate::{
-    catalog_config::{config_json, CatalogSources, CommandSource},
-    catalog_markdown,
-};
+use grapt_extensions::catalog_markdown;
+use grapt_extensions::{config_json, CatalogSources, CommandSource};
 
 // Built-ins retain their meaning on every frontend, including commands R handles locally.
 const RESERVED: &[&str] = &[
@@ -53,7 +51,7 @@ const RESERVED: &[&str] = &[
 ];
 fn safe_name(name: &str, origin: grapt_plugin::PluginOrigin) -> String {
     if RESERVED.contains(&name) || name.contains(':') {
-        let prefix = if crate::catalog_config::user_owned(origin) {
+        let prefix = if grapt_extensions::user_owned(origin) {
             "user"
         } else {
             "project"
@@ -148,7 +146,7 @@ pub(crate) fn commands_with_source(
                             "template".to_owned(),
                             Value::String(doc.content.trim().to_owned()),
                         );
-                    let origin = crate::catalog_config::source_origin(
+                    let origin = grapt_extensions::source_origin(
                         &file,
                         grapt_plugin::PluginOrigin::UserGlobal,
                         Path::new(project),
@@ -209,7 +207,7 @@ fn skill_commands(
         let source = skill["location"]
             .as_str()
             .ok_or_else(|| "skill command has no file source".to_owned())?;
-        let origin = crate::catalog_config::source_origin(
+        let origin = grapt_extensions::source_origin(
             Path::new(source),
             grapt_plugin::PluginOrigin::UserGlobal,
             Path::new(project),
@@ -288,7 +286,7 @@ fn merge_command(
     let (origin, source) = source;
     held.insert(
         "_origin".into(),
-        json!(if crate::catalog_config::user_owned(origin) {
+        json!(if grapt_extensions::user_owned(origin) {
             "user"
         } else {
             "project"

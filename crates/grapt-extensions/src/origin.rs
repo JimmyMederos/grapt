@@ -1,12 +1,12 @@
 //! Source provenance stays separate from catalog selection and precedence.
 use std::path::{Path, PathBuf};
 
-use crate::catalog_config::{CatalogError, DOCUMENT_BYTES, MAX_ANCESTORS};
+use crate::{CatalogError, DOCUMENT_BYTES, MAX_ANCESTORS};
 
 /// Selection and ordering do not promote repository bytes to user authority.
 /// In particular a service root or explicitly selected file under `.grapt`
 /// retains Project origin before the plugin/MCP and permission folds see it.
-pub(crate) fn source_origin(
+pub fn source_origin(
     path: &Path,
     origin: grapt_plugin::PluginOrigin,
     directory: &Path,
@@ -16,7 +16,7 @@ pub(crate) fn source_origin(
     source_origin_below(path, origin, directory, service_root, ceiling.as_deref())
 }
 
-pub(super) fn source_origin_below(
+pub fn source_origin_below(
     path: &Path,
     origin: grapt_plugin::PluginOrigin,
     directory: &Path,
@@ -115,7 +115,7 @@ pub(super) fn source_origin_below(
 
 /// Only testkit builds read `GRAPT_TEST_CATALOG_ROOT`. A normal server always
 /// walks through the filesystem root, regardless of Git's ambient discovery ceilings.
-pub(crate) fn catalog_ceiling(
+pub fn catalog_ceiling(
     service_root: &std::path::Path,
 ) -> Result<Option<std::path::PathBuf>, CatalogError> {
     #[cfg(feature = "loopback-provider-testkit")]
@@ -179,7 +179,7 @@ mod tests;
 /// Whether `path`, read as written rather than resolved, lies inside a
 /// repository checkout: a link inside a checkout that points out of it still
 /// belongs to the checkout.
-pub(super) fn written_inside_repository(
+pub fn written_inside_repository(
     path: &Path,
     ceiling: Option<&Path>,
 ) -> Result<bool, CatalogError> {
@@ -209,7 +209,7 @@ pub(super) fn written_inside_repository(
 }
 
 /// `path` as written, with `.` dropped and `..` applied, never resolved.
-pub(super) fn written(path: &Path) -> PathBuf {
+pub fn written(path: &Path) -> PathBuf {
     let mut written = PathBuf::new();
     for part in path.components() {
         match part {

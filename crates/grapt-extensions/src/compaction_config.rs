@@ -24,32 +24,32 @@ use std::path::Path;
 
 use grapt_config::ConfigValue;
 
-use crate::catalog_config::CatalogSources;
+use crate::CatalogSources;
 
 /// A compatibility key Grapt accepts without applying, with an explanation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct IgnoredKey {
+pub struct IgnoredKey {
     pub key: &'static str,
     pub reason: &'static str,
 }
 
-pub(super) const SERVER_SIDE: IgnoredKey = IgnoredKey {
+pub const SERVER_SIDE: IgnoredKey = IgnoredKey {
     key: "compaction.server_side",
     reason: "OpenAI uses provider compaction; other providers use Grapt summaries",
 };
 
-pub(super) const BUFFER: IgnoredKey = IgnoredKey {
+pub const BUFFER: IgnoredKey = IgnoredKey {
     key: "compaction.buffer",
     reason: "Grapt compacts at 90% of the context window",
 };
 
-pub(super) const KEEP_TOKENS: IgnoredKey = IgnoredKey {
+pub const KEEP_TOKENS: IgnoredKey = IgnoredKey {
     key: "compaction.keep.tokens",
     reason: "Grapt uses its own recent-context retention",
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct CompactionSettings {
+pub struct CompactionSettings {
     pub auto: bool,
     pub buffer: Option<u64>,
     /// Optional earlier ceiling on provider-reported context tokens.
@@ -75,7 +75,7 @@ impl Default for CompactionSettings {
 impl CompactionSettings {
     /// Provider-first for OpenAI, Grapt summaries for every other protocol. The
     /// legacy server_side key still parses but cannot override this policy.
-    pub(super) fn server_side_on(&self, family: grapt_provider::ProtocolFamily) -> bool {
+    pub fn server_side_on(&self, family: grapt_provider::ProtocolFamily) -> bool {
         matches!(
             family,
             grapt_provider::ProtocolFamily::OpenAiResponses
@@ -84,7 +84,7 @@ impl CompactionSettings {
     }
 
     /// The keys these settings were given that Grapt does not apply.
-    pub(super) fn ignored(&self) -> impl Iterator<Item = IgnoredKey> {
+    pub fn ignored(&self) -> impl Iterator<Item = IgnoredKey> {
         self.keep_tokens
             .then_some(KEEP_TOKENS)
             .into_iter()
@@ -100,15 +100,12 @@ impl CompactionSettings {
     /// winning per key. Only an ABSENT setting takes the default: a source
     /// that cannot be read is refused, as the catalogs refuse it; a
     /// `compaction` value of the wrong shape is refused by name.
-    pub(super) fn read(
-        service_root: &Path,
-        directory: &Path,
-    ) -> Result<Self, CompactionConfigError> {
+    pub fn read(service_root: &Path, directory: &Path) -> Result<Self, CompactionConfigError> {
         let sources = CatalogSources::discover(service_root, directory)?;
         Self::fold(sources.documents.iter().map(|document| &document.value))
     }
 
-    pub(super) fn fold<'a>(
+    pub fn fold<'a>(
         documents: impl IntoIterator<Item = &'a ConfigValue>,
     ) -> Result<Self, CompactionConfigError> {
         let mut settings = Self::default();
@@ -187,9 +184,9 @@ fn non_negative(value: &ConfigValue, key: &'static str) -> Result<u64, Compactio
 
 /// Why the compaction settings that apply to a Session were refused.
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum CompactionConfigError {
+pub enum CompactionConfigError {
     #[error("{0}")]
-    Catalog(#[from] crate::catalog_config::CatalogError),
+    Catalog(#[from] crate::CatalogError),
     #[error("config model_auto_compact_token_limit must be positive")]
     ZeroLimit,
     /// `key` holds a value of the wrong kind.

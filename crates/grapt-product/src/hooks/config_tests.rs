@@ -18,7 +18,7 @@ fn source(origin: PluginOrigin, value: Value) -> Result<CatalogDocument, String>
     let bytes = serde_json::to_vec(&value).map_err(|error| error.to_string())?;
     let value = grapt_config::decode(
         &bytes,
-        crate::catalog_config::bounds().map_err(|error| error.to_string())?,
+        grapt_extensions::bounds().map_err(|error| error.to_string())?,
     )
     .map_err(|error| error.to_string())?
     .into_value();

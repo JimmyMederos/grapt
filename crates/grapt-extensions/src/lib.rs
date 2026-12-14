@@ -1,11 +1,20 @@
-//! Read-only configuration inputs for retained frontend catalogs. Domain
-//! metadata folds consume these ordered documents; this is not a policy mint.
+//! Read-only configuration inputs for retained frontend catalogs: the
+//! user's and the repository's configuration sources, their legacy names,
+//! and the contained reads every catalog makes. Domain metadata folds
+//! consume these ordered documents; this is not a policy mint.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-pub(super) use crate::catalog_origin::source_origin;
-use crate::legacy_names;
+pub use origin::source_origin;
+
+pub mod authority_path;
+pub mod catalog_markdown;
+pub mod compaction_config;
+pub mod legacy_names;
+pub mod server_log;
+pub mod source_cache;
+pub mod source_file;
 
 use grapt_config::{
     ConfigBounds, ConfigSourcePath, ConfigValue, MaxAncestorDepth, MaxDocumentBytes,
@@ -14,26 +23,30 @@ use grapt_config::{
 use grapt_types::profile_names::Spelling;
 use serde_json::Value;
 
-pub(crate) const MAX_ANCESTORS: usize = 64;
+pub const MAX_ANCESTORS: usize = 64;
 
 #[cfg(test)]
 mod boundary_tests;
 mod error;
-pub(crate) use error::CatalogError;
+pub use error::CatalogError;
 #[cfg(test)]
 #[path = "../tests/support/catalog_boundary.rs"]
-pub(crate) mod fixture_diagnostics;
+pub mod fixture_diagnostics;
+pub mod origin;
 mod owned;
-#[cfg(test)]
-pub(crate) use owned::documents_in;
-pub(crate) use owned::user_documents;
+#[cfg(all(windows, test))]
+#[path = "../tests/support/short_name.rs"]
+mod short_name;
+#[cfg(any(test, feature = "testkit"))]
+pub use owned::documents_in;
+pub use owned::user_documents;
 const MAX_DOCUMENTS: usize = 256;
-pub(crate) const DOCUMENT_BYTES: usize = 64 * 1024;
+pub const DOCUMENT_BYTES: usize = 64 * 1024;
 const TOTAL_BYTES: usize = 4 * 1024 * 1024;
 const PATH_BYTES: usize = 4096;
 
-#[derive(Clone)]
-pub(crate) struct CatalogEnvironment {
+#[derive(Clone, Debug)]
+pub struct CatalogEnvironment {
     pub home: PathBuf,
     pub config: PathBuf,
     pub repositories: PathBuf,
@@ -42,7 +55,7 @@ pub(crate) struct CatalogEnvironment {
     service_root: PathBuf,
     explicit: Option<PathBuf>,
     inline: Option<InlineConfig>,
-    #[cfg(any(test, feature = "loopback-provider-testkit"))]
+    #[cfg(any(test, feature = "testkit", feature = "loopback-provider-testkit"))]
     isolation_ceiling: Option<PathBuf>,
 }
 
@@ -54,9 +67,19 @@ const REPOS: &str = "repos";
 /// Configuration content given inline in the launch environment, and the
 /// variable that carried it.
 #[derive(Clone)]
-pub(crate) struct InlineConfig {
+pub struct InlineConfig {
     text: String,
     variable: &'static str,
+}
+
+/// Names the variable and the size, never the content.
+impl std::fmt::Debug for InlineConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InlineConfig")
+            .field("variable", &self.variable)
+            .field("bytes", &self.text.len())
+            .finish()
+    }
 }
 
 impl From<&str> for InlineConfig {
@@ -74,52 +97,48 @@ impl From<&str> for InlineConfig {
 /// of 2026-10-07, project config is narrow-only). Every reader that must tell
 /// the two apart asks this.
 /// It is the plugin gate's own test, so the two cannot drift apart.
-pub(crate) fn user_owned(origin: grapt_plugin::PluginOrigin) -> bool {
+pub fn user_owned(origin: grapt_plugin::PluginOrigin) -> bool {
     origin.permits_executable()
 }
 
 impl CatalogEnvironment {
-    pub(crate) fn clear_explicit(&mut self) {
+    pub fn clear_explicit(&mut self) {
         self.explicit = None;
         self.inline = None;
     }
-    pub(crate) fn service_root(&self) -> &Path {
+    pub fn service_root(&self) -> &Path {
         &self.service_root
     }
 
-    #[cfg(test)]
-    pub(crate) fn isolated(root: &Path) -> Self {
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn isolated(root: &Path) -> Self {
+        Self::isolated_launch(root, None)
+    }
+
+    /// An environment confined to `root`, launched with `explicit` as its
+    /// launch document when one is given.
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn isolated_launch(root: &Path, explicit: Option<PathBuf>) -> Self {
         Self {
             home: root.join("home"),
             config: root.join("config"),
             repositories: root.join("repos"),
             service_root: root.join("service"),
-            explicit: None,
+            explicit,
             inline: None,
             isolation_ceiling: Some(root.to_path_buf()),
         }
     }
 
-    /// Isolate `service_root` to [`Self::isolated`] under `root` for the life of
-    /// the returned guard, so in-process tests never inherit host `~/.config` or
-    /// `XDG_CONFIG_HOME` without mutating process-wide environment variables.
-    #[cfg(test)]
-    pub(crate) fn isolate_service(
-        service_root: &Path,
-        root: &Path,
-    ) -> test_isolation::IsolatedServiceGuard {
-        test_isolation::register(service_root, root)
-    }
-
     /// The process environment's sources, under the profile at `service_root`.
-    pub(crate) fn read(service_root: &Path) -> Result<Self, CatalogError> {
+    pub fn read(service_root: &Path) -> Result<Self, CatalogError> {
         Self::configured(service_root)?.ok_or(CatalogError::HomeUnset)
     }
 
     /// Startup can remain available without a catalog home; execution still
     /// requires it through `read`. Invalid configured sources remain errors.
-    pub(crate) fn configured(service_root: &Path) -> Result<Option<Self>, CatalogError> {
-        #[cfg(test)]
+    pub fn configured(service_root: &Path) -> Result<Option<Self>, CatalogError> {
+        #[cfg(any(test, feature = "testkit"))]
         if let Some(environment) = test_isolation::environment(service_root) {
             return Ok(Some(environment));
         }
@@ -163,8 +182,8 @@ impl CatalogEnvironment {
             service_root: service_root.to_path_buf(),
             explicit: renamed("GRAPT_CONFIG", legacy_names::LEGACY_CONFIG)?.map(PathBuf::from),
             inline,
-            #[cfg(any(test, feature = "loopback-provider-testkit"))]
-            isolation_ceiling: crate::catalog_origin::catalog_ceiling(service_root)?,
+            #[cfg(any(test, feature = "testkit", feature = "loopback-provider-testkit"))]
+            isolation_ceiling: origin::catalog_ceiling(service_root)?,
         };
         for path in [
             &value.home,
@@ -177,19 +196,20 @@ impl CatalogEnvironment {
         Ok(Some(value))
     }
 
-    pub(crate) fn isolation_ceiling(&self) -> Option<&Path> {
-        #[cfg(any(test, feature = "loopback-provider-testkit"))]
+    pub fn isolation_ceiling(&self) -> Option<&Path> {
+        #[cfg(any(test, feature = "testkit", feature = "loopback-provider-testkit"))]
         {
             self.isolation_ceiling.as_deref()
         }
-        #[cfg(not(any(test, feature = "loopback-provider-testkit")))]
+        #[cfg(not(any(test, feature = "testkit", feature = "loopback-provider-testkit")))]
         {
             None
         }
     }
 }
 
-pub(crate) struct CatalogDocument {
+#[derive(Debug)]
+pub struct CatalogDocument {
     pub directory: PathBuf,
     pub source: String,
     pub origin: grapt_plugin::PluginOrigin,
@@ -199,12 +219,13 @@ pub(crate) struct CatalogDocument {
 impl CatalogDocument {
     /// `reason`, naming this document as every document refusal does:
     /// "<reason>: <directories>/<file>" ([`refusal_text`]).
-    pub(crate) fn refusal(&self, reason: &str) -> String {
+    pub fn refusal(&self, reason: &str) -> String {
         refusal_text(reason, Path::new(&self.source))
     }
 }
 
-pub(crate) struct CatalogSources {
+#[derive(Debug)]
+pub struct CatalogSources {
     pub directory: PathBuf,
     pub documents: Vec<CatalogDocument>,
     pub document_paths: Vec<PathBuf>,
@@ -213,7 +234,8 @@ pub(crate) struct CatalogSources {
     pub environment: CatalogEnvironment,
 }
 
-pub(crate) enum CommandSource {
+#[derive(Debug)]
+pub enum CommandSource {
     Document(usize),
     Directory(PathBuf),
 }
@@ -228,7 +250,7 @@ enum Input {
 
 impl CatalogSources {
     /// The sources that apply in `directory` for the service rooted at `service`.
-    pub(crate) fn discover(
+    pub fn discover(
         service: impl AsRef<Path>,
         directory: impl AsRef<Path>,
     ) -> Result<Self, CatalogError> {
@@ -238,10 +260,7 @@ impl CatalogSources {
         )
     }
 
-    pub(crate) fn read(
-        directory: &Path,
-        environment: CatalogEnvironment,
-    ) -> Result<Self, CatalogError> {
+    pub fn read(directory: &Path, environment: CatalogEnvironment) -> Result<Self, CatalogError> {
         checked_path(directory)?;
         let ancestors = ancestors(directory, &environment)?;
         let mut directories = vec![environment.config.clone()];
@@ -281,7 +300,7 @@ impl CatalogSources {
                     if total > TOTAL_BYTES {
                         return Err(CatalogError::AggregateBound);
                     }
-                    let origin = crate::catalog_origin::source_origin_below(
+                    let origin = origin::source_origin_below(
                         &path,
                         origin,
                         directory,
@@ -474,11 +493,10 @@ fn append_documents(
 
 /// The longest prefix a Session notice puts before a refusal ("they could
 /// not be refreshed: "); every notice caller's prefix fits it.
-pub(crate) const NOTICE_PREFIX_BYTES: usize = 32;
+pub const NOTICE_PREFIX_BYTES: usize = 32;
 /// A refusal's whole text: with any notice prefix it stays inside the
 /// notice's 256-byte reason, so the notice never cuts it.
-pub(crate) const REFUSAL_BYTES: usize =
-    grapt_session::notice::MAX_NOTICE_TEXT_BYTES - NOTICE_PREFIX_BYTES;
+pub const REFUSAL_BYTES: usize = grapt_session::notice::MAX_NOTICE_TEXT_BYTES - NOTICE_PREFIX_BYTES;
 
 /// A document refusal, "<reason>: <directories>/<file>", within
 /// [`REFUSAL_BYTES`]. Priority: the file name is always
@@ -486,7 +504,7 @@ pub(crate) const REFUSAL_BYTES: usize =
 /// it (so always well above 40 bytes); the directories are elided from the
 /// middle, kept nearest-first, and give way first. No character is ever
 /// split.
-pub(crate) fn refusal_text(reason: &str, path: &Path) -> String {
+pub fn refusal_text(reason: &str, path: &Path) -> String {
     let file = file_name_shown(
         &path
             .file_name()
@@ -664,7 +682,7 @@ fn decode(bytes: &[u8], bounds: ConfigBounds) -> Result<ConfigValue, CatalogErro
     Ok(value)
 }
 
-pub(crate) fn bounds() -> Result<ConfigBounds, CatalogError> {
+pub fn bounds() -> Result<ConfigBounds, CatalogError> {
     Ok(ConfigBounds::new(
         MaxDocumentBytes::try_new(DOCUMENT_BYTES)?,
         MaxAncestorDepth::try_new(MAX_ANCESTORS)?,
@@ -677,7 +695,7 @@ pub(crate) fn bounds() -> Result<ConfigBounds, CatalogError> {
 #[cfg(test)]
 mod sources_tests;
 
-pub(crate) fn config_json(value: &ConfigValue) -> Result<Value, CatalogError> {
+pub fn config_json(value: &ConfigValue) -> Result<Value, CatalogError> {
     match value {
         ConfigValue::Null => Ok(Value::Null),
         ConfigValue::Bool(value) => Ok(Value::Bool(*value)),
@@ -698,15 +716,16 @@ pub(crate) fn config_json(value: &ConfigValue) -> Result<Value, CatalogError> {
     }
 }
 
-#[cfg(test)]
-pub(crate) mod test_isolation {
+#[cfg(any(test, feature = "testkit"))]
+pub mod test_isolation {
     use std::collections::HashMap;
     use std::path::{Path, PathBuf};
     use std::sync::{Mutex, OnceLock};
 
     static ISOLATED_SERVICES: OnceLock<Mutex<HashMap<PathBuf, PathBuf>>> = OnceLock::new();
 
-    pub(crate) struct IsolatedServiceGuard {
+    #[derive(Debug)]
+    pub struct IsolatedServiceGuard {
         keys: Vec<PathBuf>,
     }
 
@@ -720,7 +739,11 @@ pub(crate) mod test_isolation {
         }
     }
 
-    pub(crate) fn register(service_root: &Path, root: &Path) -> IsolatedServiceGuard {
+    /// Isolate `service_root` to [`super::CatalogEnvironment::isolated`]
+    /// under `root` for the life of the returned guard, so in-process tests
+    /// never inherit host `~/.config` or `XDG_CONFIG_HOME` without mutating
+    /// process-wide environment variables.
+    pub fn register(service_root: &Path, root: &Path) -> IsolatedServiceGuard {
         let mut keys = vec![service_root.to_path_buf()];
         if let Ok(canonical) = std::fs::canonicalize(service_root) {
             if canonical != service_root {
@@ -735,7 +758,7 @@ pub(crate) mod test_isolation {
         IsolatedServiceGuard { keys }
     }
 
-    pub(crate) fn environment(service_root: &Path) -> Option<super::CatalogEnvironment> {
+    pub fn environment(service_root: &Path) -> Option<super::CatalogEnvironment> {
         let map = ISOLATED_SERVICES.get()?.lock().ok()?;
         let root = map.get(service_root).cloned().or_else(|| {
             std::fs::canonicalize(service_root)

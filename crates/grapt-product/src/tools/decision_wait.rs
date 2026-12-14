@@ -31,7 +31,9 @@ impl DecisionWait {
 impl Drop for DecisionWait {
     fn drop(&mut self) {
         if let Err(error) = self.waiting.end(self.kind) {
-            crate::server_log::warn(format_args!("human input wait release failed: {error}"));
+            grapt_extensions::server_log::warn(format_args!(
+                "human input wait release failed: {error}"
+            ));
         }
         if let Some(feedback) = &self.feedback {
             feedback.input_changed();

@@ -75,7 +75,7 @@ pub(crate) fn spawn_embedded(
 
 /// The full reason goes to the host's log; the owner shows the repair.
 fn embedded_refusal(error: ProductRefusal) -> embedded::Refusal {
-    crate::server_log::error(format_args!("embedded host refused: {error}"));
+    grapt_extensions::server_log::error(format_args!("embedded host refused: {error}"));
     embedded::Refusal {
         contended: matches!(error, ProductRefusal::Contended(_)),
         reason: terminal::redact(error).to_string(),
@@ -333,7 +333,7 @@ fn attach_auto_resume(
     let presented = grapt_api::PresentedCredential::new(format!("Basic {encoded}"));
     match service.authenticate_credential(&presented) {
         Ok(principal) => driver.attach_auto_resume_principal(principal),
-        Err(error) => crate::server_log::warn(format_args!(
+        Err(error) => grapt_extensions::server_log::warn(format_args!(
             "startup warning reason=auto-resume-principal-refused detail={error:?}"
         )),
     }
