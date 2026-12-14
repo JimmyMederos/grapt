@@ -741,3 +741,7 @@ pub(super) enum ProcessCleanup {
     #[error("descendant cleanup after exit is unavailable on this platform")]
     Unsupported,
 }
+
+#[cfg(all(test, not(windows)))]
+#[path = "process_tests.rs"]
+mod tests;

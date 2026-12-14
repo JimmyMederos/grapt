@@ -149,3 +149,16 @@ pub fn spawn_piped(request: &ProcessRequest) -> Result<PipedProcess, SpawnFailur
         .map_err(|reason| SpawnFailure::refused(reason, false))?;
     crate::native::spawn_piped(&shell).map(PipedProcess)
 }
+
+/// A spawned child is never PID 1 or below; signalling such a number would
+/// reach init's group, the caller's group, or every permitted process.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn signallable(pid: nix::unistd::Pid) -> std::io::Result<nix::unistd::Pid> {
+    if pid.as_raw() > 1 {
+        Ok(pid)
+    } else {
+        Err(std::io::Error::other(
+            "Sandbox child PID does not name a signallable process",
+        ))
+    }
+}

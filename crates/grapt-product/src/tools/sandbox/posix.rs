@@ -642,15 +642,17 @@ mod tests {
         let raw_pid: i32 = std::fs::read_to_string(root.join("bwrap.pid"))?
             .trim()
             .parse()?;
-        assert!(raw_pid > 1, "refusing to signal process group <= 1");
+        // Refusals are errors, not panics: the caller still kills and reaps
+        // the owner before reporting them, and nothing unverified is signalled.
         let self_pid = i32::try_from(std::process::id())?;
-        assert_ne!(raw_pid, self_pid);
         let owner = i32::try_from(owner)?;
-        assert_ne!(raw_pid, owner);
+        if raw_pid <= 1 || raw_pid == self_pid || raw_pid == owner {
+            return Err(format!("refusing to signal process group {raw_pid}").into());
+        }
         let launcher = HostProcess::read(raw_pid)?;
-        assert_eq!(launcher.parent, owner, "bwrap.pid is not the owner's child");
-        assert_eq!(launcher.group, raw_pid, "bwrap does not lead its group");
-        assert!(is_bwrap(raw_pid), "bwrap.pid does not name bwrap");
+        if launcher.parent != owner || launcher.group != raw_pid || !is_bwrap(raw_pid) {
+            return Err(format!("bwrap.pid {raw_pid} is not the owner's bwrap leader").into());
+        }
         let mut tree = vec![launcher];
         let mut next = 0;
         while let Some(process) = tree.get(next) {
@@ -667,8 +669,9 @@ mod tests {
             .rev()
             .filter(|process| process.group == process.pid)
         {
-            assert!(leader.pid > 1, "refusing to signal process group <= 1");
-            assert!(leader.pid != self_pid && leader.pid != owner);
+            if leader.pid <= 1 || leader.pid == self_pid || leader.pid == owner {
+                return Err(format!("refusing to signal process group {}", leader.pid).into());
+            }
             if leader.alive() {
                 nix::sys::signal::killpg(
                     nix::unistd::Pid::from_raw(leader.pid),
