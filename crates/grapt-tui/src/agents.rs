@@ -13,10 +13,7 @@ use grapt_client::{
 use ratatui::{
     layout::Rect,
     text::Line,
-    widgets::{
-        Block, Borders, Clear, List, ListItem, ListState, Paragraph, Scrollbar,
-        ScrollbarOrientation, ScrollbarState,
-    },
+    widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph},
     Frame,
 };
 
@@ -40,6 +37,7 @@ pub struct Picker {
     detail_lines: Vec<String>,
     detail_band: usize,
     detail_scroll: usize,
+    bar: crate::list_bar::ListBar,
 }
 impl Picker {
     pub fn new(rows: Vec<AgentRow>) -> Self {
@@ -52,7 +50,27 @@ impl Picker {
             detail_lines: Vec::new(),
             detail_band: 0,
             detail_scroll: 0,
+            bar: crate::list_bar::ListBar::default(),
         }
+    }
+
+    /// A wheel turn, or a pointer on the roster's scrollbar, moves the
+    /// selection; whether the event was the roster's.
+    pub fn pointer(&mut self, event: crossterm::event::MouseEvent, wheel: usize) -> bool {
+        let entries = self.entries();
+        let current = entries
+            .iter()
+            .position(|&index| index == self.selected)
+            .unwrap_or(0);
+        let Some(next) = self.bar.pointer(event, current, wheel) else {
+            return false;
+        };
+        if let Some(&selected) = entries.get(next).filter(|&&row| row != self.selected) {
+            // A new selection starts its diagnostic at the first line.
+            self.selected = selected;
+            self.detail_scroll = 0;
+        }
+        true
     }
 
     fn entries(&self) -> Vec<usize> {
@@ -152,6 +170,7 @@ impl Picker {
     }
 
     pub fn draw(&mut self, frame: &mut Frame<'_>, area: Rect, palette: Palette) {
+        self.bar.hide();
         frame.render_widget(Clear, area);
         let block = Block::default()
             .borders(Borders::ALL)
@@ -259,17 +278,13 @@ impl Picker {
             &mut ListState::default().with_selected(Some(selected_pos)),
         );
         if show_scroll {
-            draw_scrollbar(
+            self.bar.draw(
                 frame,
                 Rect {
-                    x: body.right().saturating_sub(1),
-                    y: body.y,
-                    width: 1,
                     height: list_height,
+                    ..body
                 },
-                entries.len(),
-                usize::from(list_height),
-                selected_pos,
+                (entries.len(), usize::from(list_height), selected_pos),
                 palette,
             );
         }
@@ -307,28 +322,6 @@ fn format_agent_row(row: &AgentRow) -> String {
         }
         _ => name,
     }
-}
-
-fn draw_scrollbar(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    total: usize,
-    viewport: usize,
-    position: usize,
-    palette: Palette,
-) {
-    let mut sb = ScrollbarState::new(total)
-        .viewport_content_length(viewport)
-        .position(position);
-    frame.render_stateful_widget(
-        Scrollbar::new(ScrollbarOrientation::VerticalRight)
-            .begin_symbol(None)
-            .end_symbol(None)
-            .track_style(palette.normal().bg(palette.panel).fg(palette.rule()))
-            .thumb_style(palette.normal().bg(palette.panel).fg(palette.muted)),
-        area,
-        &mut sb,
-    );
 }
 
 /// Only a row the product loaded from a Claude-format agent file gets the badge:

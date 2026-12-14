@@ -34,6 +34,7 @@ mod input_bytes;
 mod keybindings;
 mod keys;
 mod launch;
+mod list_bar;
 mod mail_status;
 mod mentions;
 mod models;

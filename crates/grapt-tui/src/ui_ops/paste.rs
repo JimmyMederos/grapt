@@ -65,7 +65,6 @@ pub(crate) fn paste(text: &str, ui: &mut Ui) -> bool {
             path,
             text: text.into(),
         });
-        ui.status = "Reading image…".into();
         return true;
     }
     insert_paste(text, ui)

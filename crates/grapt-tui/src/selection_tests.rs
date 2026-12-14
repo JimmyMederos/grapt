@@ -63,3 +63,126 @@ fn a_press_from_before_a_resize_selects_nothing_after_it() {
     report(b"\x1b[<0;6;3m", &mut ui);
     assert!(ui.clipboard.take_request().is_none());
 }
+
+/// A drag across the draft copies only draft text, inclusive of both end
+/// cells, and paints it selected; the prompt chevron is not text.
+#[test]
+fn a_draft_drag_copies_only_draft_text_and_paints_it() -> crate::test_support::Result {
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+    let mut ui = Ui::new(false);
+    ui.input.composer.insert_str("hello world");
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, 12))?;
+    terminal.draw(|frame| ui.draw(frame))?;
+    let text = ui.layout.composer_text;
+    let mut pointer = |kind, column| {
+        let event = MouseEvent {
+            kind,
+            column,
+            row: text.y,
+            modifiers: KeyModifiers::NONE,
+        };
+        mouse::handle(event, &mut ui)
+    };
+    pointer(MouseEventKind::Down(MouseButton::Left), text.x - 2);
+    pointer(MouseEventKind::Down(MouseButton::Left), text.x + 6);
+    pointer(MouseEventKind::Drag(MouseButton::Left), text.x + 1);
+    pointer(MouseEventKind::Up(MouseButton::Left), text.x + 1);
+    let Some(Action::Copy(copied)) = ui.clipboard.take_request() else {
+        return Err("a draft drag did not copy".into());
+    };
+    assert_eq!(copied, "ello w");
+    terminal.draw(|frame| ui.draw(frame))?;
+    let buffer = terminal.backend().buffer();
+    let painted: String = (text.x..text.right())
+        .filter(|x| buffer[(*x, text.y)].bg == ui.palette.selection())
+        .map(|x| buffer[(x, text.y)].symbol())
+        .collect();
+    // The cursor keeps its own cell at the selection's start.
+    assert_eq!(painted, "llo w");
+    assert_eq!(ui.input.composer.lines(), ["hello world"]);
+    Ok(())
+}
+
+/// Shift+arrows select draft text and Ctrl+C copies it, leaving the draft;
+/// without a selection Ctrl+C still clears the draft and arms quit.
+#[test]
+fn ctrl_c_copies_a_selection_and_otherwise_keeps_its_meaning() -> crate::test_support::Result {
+    use crossterm::event::{KeyCode, KeyEvent};
+    let mut ui = Ui::new(false);
+    let (backend, _received, _ready) = crate::test_support::backend();
+    ui.input.composer.insert_str("send this");
+    for _ in 0..4 {
+        let left = KeyEvent::new(KeyCode::Left, KeyModifiers::SHIFT);
+        crate::keys::handle_key(left, &mut ui, &backend)?;
+    }
+    let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+    let press = |ui: &mut Ui, at| crate::ui_ops::quit::key(ctrl_c, ui, &backend, at);
+    assert_eq!(press(&mut ui, std::time::Duration::ZERO), Some(false));
+    assert!(matches!(ui.clipboard.take_request(), Some(Action::Copy(text)) if text == "this"));
+    assert_eq!(ui.input.composer.lines(), ["send this"]);
+    assert!(!ui.input.composer.is_selecting());
+    assert_eq!(
+        press(&mut ui, std::time::Duration::from_secs(5)),
+        Some(false)
+    );
+    assert!(ui.clipboard.take_request().is_none());
+    assert_eq!(ui.input.composer.lines(), [""]);
+    assert_eq!(
+        press(&mut ui, std::time::Duration::from_secs(5)),
+        Some(true)
+    );
+    Ok(())
+}
+
+/// Backspace at the start of the draft removes the last attachment, as it
+/// would a character there; a selected draft is deleted instead.
+#[test]
+fn backspace_at_the_draft_start_removes_the_last_image() -> crate::test_support::Result {
+    use crossterm::event::{KeyCode, KeyEvent};
+    let mut ui = Ui::new(false);
+    let (backend, _received, _ready) = crate::test_support::backend();
+    for name in ["a.png", "b.png"] {
+        let image = grapt_image::prepare_rgba(2, 2, vec![255; 16])?;
+        ui.input
+            .images
+            .add(crate::images::prepared(name.into(), image)?)?;
+    }
+    let backspace = KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE);
+    crate::keys::handle_key(backspace, &mut ui, &backend)?;
+    assert_eq!(ui.input.images.len(), 1);
+    ui.input.composer.insert_str("x");
+    ui.input.composer.point((0, 0), true);
+    crate::keys::handle_key(backspace, &mut ui, &backend)?;
+    assert_eq!(
+        (ui.input.images.len(), ui.input.composer.lines()),
+        (1, &[String::new()][..])
+    );
+    Ok(())
+}
+
+/// A pasted image path reads with a passing footer hint, and the service
+/// notice never keeps "Reading image…" once the image is attached.
+#[test]
+fn reading_an_image_never_sticks_as_a_service_notice() -> crate::test_support::Result {
+    use std::time::Duration;
+    let directory = std::env::temp_dir().join(format!("grapt-reading-{}", std::process::id()));
+    std::fs::create_dir_all(&directory)?;
+    let path = directory.join("pixel.png");
+    std::fs::write(&path, grapt_image::prepare_rgba(2, 2, vec![255; 16])?.bytes)?;
+    let (wake, woken) = std::sync::mpsc::sync_channel(1);
+    let mut worker = crate::clipboard::Worker::start(wake)?;
+    let mut ui = Ui::new(false);
+    crate::ui_ops::paste::paste(&path.to_string_lossy(), &mut ui);
+    crate::ui_ops::clipboard::poll(&mut worker, &mut ui, Duration::ZERO);
+    assert_eq!(ui.clipboard.hint(), Some("Reading image…"));
+    woken.recv_timeout(Duration::from_secs(10))?;
+    crate::ui_ops::clipboard::poll(&mut worker, &mut ui, Duration::ZERO);
+    std::fs::remove_dir_all(&directory)?;
+    assert_eq!(ui.input.images.len(), 1);
+    assert!(!ui.status.contains("Reading image"), "{}", ui.status);
+    assert_eq!(
+        ui.clipboard.hint(),
+        Some("Image attached; Backspace at start removes it")
+    );
+    Ok(())
+}

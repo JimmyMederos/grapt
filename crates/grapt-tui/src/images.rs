@@ -235,6 +235,12 @@ impl Images {
             self.revision = self.revision.wrapping_add(1);
             return true;
         }
+        // The attachments sit before the draft: Backspace at its start
+        // removes the last one, as it would a character there.
+        if at_start && key.code == KeyCode::Backspace {
+            self.remove(self.items.len() - 1);
+            return true;
+        }
         false
     }
     pub fn click(&mut self, column: u16, row: u16) -> bool {

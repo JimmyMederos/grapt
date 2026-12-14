@@ -110,7 +110,8 @@ impl Selection {
         )
     }
 
-    fn text(&self) -> Option<String> {
+    /// The selected text, once a drag has selected any.
+    pub fn text(&self) -> Option<String> {
         let (first, last) = self.ordered()?;
         let canvas = self.canvas.as_ref()?;
         let mut result = String::new();

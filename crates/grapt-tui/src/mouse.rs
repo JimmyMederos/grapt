@@ -6,6 +6,7 @@
 use crossterm::event::{Event, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
 
+mod draft;
 mod scrollbar;
 pub(crate) use scrollbar::{tick, ticking, Grab};
 
@@ -95,11 +96,18 @@ pub fn handle(event: MouseEvent, ui: &mut crate::ui::Ui) -> bool {
     {
         return true;
     }
-    // Modal views and native Shift-selection own input before either pointer region.
-    if ui.input_owned() || event.modifiers.contains(KeyModifiers::SHIFT) {
+    // Modal views and native Shift-selection own input before either pointer
+    // region; an open picker's list takes its own wheel and scrollbar.
+    let native = event.modifiers.contains(KeyModifiers::SHIFT);
+    if ui.input_owned() || native {
         cancel(ui);
         let cleared = ui.selection.clear();
-        return cleared || event.kind != MouseEventKind::Moved;
+        let listed = !native && picker(event, ui);
+        return listed || cleared || event.kind != MouseEventKind::Moved;
+    }
+    // A press in the draft keeps ownership until release.
+    if ui.layout.composer_grab.is_some() && draft::handle(event, ui) {
+        return true;
     }
     let point = Position::new(event.column, event.row);
     // A transcript grab keeps ownership across switcher rows until release.
@@ -149,34 +157,11 @@ pub fn handle(event: MouseEvent, ui: &mut crate::ui::Ui) -> bool {
             }
             return true;
         }
-        _ => {
-            if event.kind == MouseEventKind::Down(MouseButton::Left) {
-                ui.selection.clear();
-                if ui.mentions_enabled() && ui.input.images.click(event.column, event.row) {
-                    return true;
-                }
-                if ui.layout.scrollbar_grab.is_none()
-                    && ui
-                        .switcher
-                        .click(&ui.session.agents, event.column, event.row)
-                {
-                    ui.launch.cancel();
-                    return true;
-                }
-                if ui.layout.scrollbar_grab.is_none()
-                    && ui.layout.transcript_area.contains(point)
-                    && !ui.navigation.loading()
-                    && !ui.input.mentions.visible()
-                    && !ui.input.slash.visible()
-                {
-                    ui.launch.cancel();
-                    ui.selection.start(point);
-                    return true;
-                }
-                ui.transcript.clear_tool_focus();
-            }
+        MouseEventKind::Down(MouseButton::Left) => {
+            press(event, ui, point);
             return true;
         }
+        _ => return true,
     };
     ui.selection.clear();
     cancel(ui);
@@ -188,9 +173,75 @@ pub fn handle(event: MouseEvent, ui: &mut crate::ui::Ui) -> bool {
     true
 }
 
+/// A left press outside the scrollbar: an attachment, the draft, an agent
+/// row, or the start of a transcript selection, in that order.
+fn press(event: MouseEvent, ui: &mut crate::ui::Ui, point: Position) {
+    ui.selection.clear();
+    let popup = ui.input.mentions.visible() || ui.input.slash.visible();
+    if ui.mentions_enabled() && ui.input.images.click(event.column, event.row) {
+        return;
+    }
+    if ui.mentions_enabled() && !popup && draft::handle(event, ui) {
+        ui.launch.cancel();
+        return;
+    }
+    if ui.layout.scrollbar_grab.is_none()
+        && ui
+            .switcher
+            .click(&ui.session.agents, event.column, event.row)
+    {
+        ui.launch.cancel();
+        return;
+    }
+    if ui.layout.scrollbar_grab.is_none()
+        && ui.layout.transcript_area.contains(point)
+        && !ui.navigation.loading()
+        && !popup
+    {
+        ui.launch.cancel();
+        // One selection at a time: Ctrl+C copies whichever is shown.
+        let ratatui_textarea::DataCursor(row, column) = ui.input.composer.cursor();
+        ui.input.composer.point((row, column), false);
+        ui.selection.start(point);
+        return;
+    }
+    ui.transcript.clear_tool_focus();
+}
+
 pub fn cancel(ui: &mut crate::ui::Ui) {
     ui.layout.scrollbar_grab = None;
+    ui.layout.composer_grab = None;
     ui.transcript.end_scrollbar_drag();
+}
+
+/// A pointer on the open picker's list, when the picker owns input; whether
+/// it moved the list. Nothing here reaches the transcript behind it.
+fn picker(event: MouseEvent, ui: &mut crate::ui::Ui) -> bool {
+    if ui.connect.visible()
+        || ui.permissions.permission.is_some()
+        || ui.forms.focused
+        || ui.input.recall.searching()
+    {
+        return false;
+    }
+    let wheel = usize::from(ui.preferences.values.wheel_rows);
+    match &mut ui.modal {
+        Some(crate::ui::ActiveModal::Models(picker)) => picker.pointer(event, wheel),
+        Some(crate::ui::ActiveModal::Agents(picker)) => picker.pointer(event, wheel),
+        Some(
+            crate::ui::ActiveModal::Palette(_)
+            | crate::ui::ActiveModal::Shortcuts(_)
+            | crate::ui::ActiveModal::Settings(_)
+            | crate::ui::ActiveModal::Grants(_)
+            | crate::ui::ActiveModal::Usage(_)
+            | crate::ui::ActiveModal::Crew(_)
+            | crate::ui::ActiveModal::Command { .. }
+            | crate::ui::ActiveModal::Checkpoints(_)
+            | crate::ui::ActiveModal::Sessions(_)
+            | crate::ui::ActiveModal::Projects(_),
+        )
+        | None => false,
+    }
 }
 
 #[cfg(windows)]

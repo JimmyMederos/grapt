@@ -31,11 +31,39 @@ pub fn poll(worker: &mut Worker, ui: &mut Ui, now: Duration) -> bool {
                 if let Some(draft) = draft {
                     ui.input.replace_draft_if_unchanged(&draft, "");
                 }
-                state.notice("Image attached; Up at start selects it", now);
+                state.notice("Image attached; Backspace at start removes it", now);
             }
             Err(error) => state.notice(error, now),
         },
     });
     ui.clipboard = state;
     changed
+}
+
+/// Copy the draft's selection, else the transcript's, and end it. Whether
+/// there was a selection to copy.
+pub(crate) fn copy_selection(ui: &mut Ui) -> bool {
+    if let Some(text) = crate::forms::editor::selected_text(&ui.input.composer) {
+        let ratatui_textarea::DataCursor(row, column) = ui.input.composer.cursor();
+        ui.input.composer.point((row, column), false);
+        copy_draft(ui, text);
+        return true;
+    }
+    let Some(text) = ui.selection.text() else {
+        return false;
+    };
+    ui.selection.clear();
+    ui.clipboard.request(crate::clipboard::Action::Copy(text));
+    true
+}
+
+/// Copy draft text as it would be sent: a whole folded paste copies its
+/// content, and a partly selected one its visible label.
+pub(crate) fn copy_draft(ui: &mut Ui, text: String) {
+    let text = ui
+        .input
+        .pastes
+        .expand_checked(&text)
+        .unwrap_or_else(|_| crate::paste_fold::strip_sentinels(&text));
+    ui.clipboard.request(crate::clipboard::Action::Copy(text));
 }
