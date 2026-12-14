@@ -116,7 +116,7 @@ impl LiveProviders {
         unbound: Vec<grapt_platform::UnboundAccount>,
     ) -> Self {
         for account in &unbound {
-            crate::server_log::warn(account);
+            grapt_extensions::server_log::warn(account);
         }
         Self {
             configured_provider: first.provider().clone(),
