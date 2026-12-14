@@ -597,7 +597,7 @@ mod withholding_tests {
         assert!(!withheld_under(APPLY_PATCH_TOOL, &layers));
         assert_eq!(
             grapt_permission::preset::decide("fs.overwrite", &["/repo/existing"], &layers).effect,
-            Effect::Ask
+            Effect::Allow
         );
     }
 
@@ -663,11 +663,11 @@ mod withholding_tests {
         assert_eq!(decide("fs.delete", "/repo/old.rs"), Effect::Deny);
         assert_eq!(decide("fs.modify", "/repo/main.rs"), Effect::Allow);
         assert_eq!(decide("shell", "rm -rf build"), Effect::Deny);
-        assert_eq!(decide("shell", "cargo test"), Effect::Ask);
+        assert_eq!(decide("shell", "cargo test"), Effect::Allow);
     }
 
-    /// Under Maintainer, shell commands ask rather than running unasked,
-    /// including both workspace-local and out-of-workspace writes.
+    /// Under Maintainer, ordinary commands and workspace-local writes run in
+    /// the sandbox unasked; writes outside the session directory ask.
     #[test]
     fn the_session_directory_bounds_destructive_shell_writes() {
         let policy = ResolvedPolicy {
@@ -684,10 +684,10 @@ mod withholding_tests {
         let layers = policy.layers(None, &[]);
         let decide =
             |command: &str| grapt_permission::preset::decide("shell", &[command], &layers).effect;
-        assert_eq!(decide("echo x > /repo/out.txt"), Effect::Ask);
+        assert_eq!(decide("echo x > /repo/out.txt"), Effect::Allow);
         assert_eq!(decide("echo x > /etc/hosts"), Effect::Ask);
         assert_eq!(decide("rm -rf build"), Effect::Ask);
-        assert_eq!(decide("cargo test"), Effect::Ask);
+        assert_eq!(decide("cargo test"), Effect::Allow);
     }
 
     /// Definition directories protect their own files: a write into an

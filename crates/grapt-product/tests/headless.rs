@@ -759,6 +759,8 @@ mod compatible_cache;
 #[path = "headless/reused_call_id.rs"]
 mod reused_call_id;
 
+#[path = "headless/web_fetch_replay.rs"]
+mod web_fetch_replay;
 #[path = "headless/write_overwrite.rs"]
 mod write_overwrite;
 

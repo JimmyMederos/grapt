@@ -88,3 +88,87 @@ pub(in crate::continuation) fn merge_identities(
     }
     Ok(local)
 }
+
+/// The identity and the ask recorded for one call must name the same tool.
+pub(super) fn ensure_paired(
+    identity: Option<&ToolIdentity>,
+    permission: Option<&PermissionCall>,
+) -> Result<(), ToolHistoryError> {
+    match identity.zip(permission) {
+        Some((identity, ask)) if !tool_matches_permission(&identity.tool, &ask.tool) => {
+            Err(ToolHistoryError::IdentityPermissionConflict)
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Whether a recorded ask belongs to the tool call it names: its own name, or
+/// an action `tools::prepare_effect` asks its calls under, read back by
+/// `continuation::tool_name` (`fs.modify` reads as `edit`; a missing path asks
+/// as a `list` of its parent). A missing pair refuses every replay of the call.
+fn tool_matches_permission(tool: &ToolName, action: &ToolName) -> bool {
+    use grapt_permission::SANDBOX_MSYS_ACTION as MSYS;
+    tool == action
+        || matches!(
+            (tool.as_str(), action.as_str()),
+            ("read_history", "history")
+                | ("view_image" | "read_pdf" | "read_notebook", "read")
+                | ("read" | "read_lines" | "glob" | "grep", "list")
+                | ("apply_patch", "patch")
+                | ("edit_notebook", "edit")
+                | ("web_fetch", "webfetch")
+                | ("memory", "memory.read" | "memory.write")
+                | ("exec_command", "shell")
+                | ("request_sandbox_access", "sandbox.write")
+                | ("exec_command" | "shell" | "request_sandbox_access", MSYS)
+                | ("write_stdin", "shell" | "shell.poll")
+        )
+}
+
+#[cfg(test)]
+mod permission_pair_tests {
+    use super::tool_matches_permission;
+    use crate::continuation::ToolName;
+
+    /// Every action a native tool asks under replays; foreign or crossed
+    /// pairs stay a conflict.
+    #[test]
+    fn every_native_ask_replays_and_foreign_pairs_conflict() -> Result<(), String> {
+        let msys = grapt_permission::SANDBOX_MSYS_ACTION;
+        for (tool, action, expected) in [
+            ("web_fetch", "webfetch", true),
+            ("memory", "memory.read", true),
+            ("memory", "memory.write", true),
+            ("edit_notebook", "edit", true),
+            ("grep", "list", true),
+            ("read", "list", true),
+            ("request_sandbox_access", msys, true),
+            ("apply_patch", "patch", true),
+            ("read_history", "history", true),
+            ("write_stdin", "shell.poll", true),
+            ("exec_command", "shell", true),
+            ("shell", "read", false),
+            ("web_fetch", "read", false),
+            ("mcp.web_fetch", "webfetch", false),
+            ("memory", "edit", false),
+            ("list", "read", false),
+            ("exec_command", "shell.poll", false),
+            ("mcp.apply_patch", "patch", false),
+            ("plugin.apply_patch", "patch", false),
+            ("apply_patch", "read", false),
+            ("write_stdin", "read", false),
+            ("mcp_stdio", "shell.poll", false),
+            ("read_history", "read", false),
+            ("mcp.read_history", "history", false),
+        ] {
+            let name = ToolName::new(tool).ok_or("tool")?;
+            let action = ToolName::new(action).ok_or("action")?;
+            assert_eq!(
+                tool_matches_permission(&name, &action),
+                expected,
+                "{tool} {action:?}"
+            );
+        }
+        Ok(())
+    }
+}

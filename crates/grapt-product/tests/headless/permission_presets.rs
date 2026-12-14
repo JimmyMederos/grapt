@@ -1,10 +1,13 @@
 //! A Session's permission preset decides which calls need a person: the
-//! default `maintainer` asks before running commands (failing closed when
-//! headless and running when approved), `author` refuses them in its own
-//! words, and a profile may choose its own default.
+//! default `maintainer` runs ordinary commands in the sandbox and asks before
+//! destructive ones (failing closed when headless and running when approved),
+//! `author` refuses commands in its own words, and a profile may choose its
+//! own default.
 use super::*;
 
 const CALL: &str = "call_preset_shell";
+const ORDINARY: &str = "echo preset-ok";
+const DESTRUCTIVE: &str = "rm -rf preset-scratch && echo preset-ok";
 
 fn tool_output(body: &str) -> String {
     let request: serde_json::Value = serde_json::from_str(body)
@@ -63,6 +66,7 @@ fn prepare_preset_fixture(
 /// output the model was shown, and the permission rows left pending.
 fn command_turn(
     label: &str,
+    command_line: &str,
     preset: Option<&str>,
     profile_default: Option<&str>,
     global_default: Option<&str>,
@@ -83,7 +87,7 @@ fn command_turn(
         Script::ToolInput {
             call: CALL,
             tool: "shell",
-            arguments: serde_json::json!({"command":"echo preset-ok","timeout_ms":20_000}),
+            arguments: serde_json::json!({"command":command_line,"timeout_ms":20_000}),
         },
         Script::SuccessText("the turn ended"),
     ]);
@@ -242,26 +246,62 @@ fn assert_approved_default_sandbox_outcome(output: &str, context: &str) {
 }
 
 #[test]
-fn the_default_asks_before_running_a_command() {
-    let (output, pending) = command_turn("preset-default-headless", None, None, None, None, false);
+fn the_default_runs_ordinary_commands_and_asks_before_destructive_ones() {
+    let (output, pending) = command_turn(
+        "preset-default-ordinary",
+        ORDINARY,
+        None,
+        None,
+        None,
+        None,
+        false,
+    );
+    assert_approved_default_sandbox_outcome(&output, "default maintainer ordinary");
+    assert_eq!(pending, 0, "an ordinary command was asked");
+
+    let (output, pending) = command_turn(
+        "preset-default-headless",
+        DESTRUCTIVE,
+        None,
+        None,
+        None,
+        None,
+        false,
+    );
     assert!(
         output.contains("ApprovalUnavailable"),
-        "headless default did not refuse unapproved command: {output}"
+        "headless default did not refuse a destructive command: {output}"
     );
     assert!(
         !output.contains("preset-ok"),
-        "an unapproved command ran under default maintainer: {output}"
+        "an unapproved destructive command ran under default maintainer: {output}"
     );
     assert_eq!(pending, 0, "headless refusal left a pending prompt");
 
-    let (output, pending) = command_turn("preset-default-approved", None, None, None, None, true);
-    assert_approved_default_sandbox_outcome(&output, "default maintainer");
+    let (output, pending) = command_turn(
+        "preset-default-approved",
+        DESTRUCTIVE,
+        None,
+        None,
+        None,
+        None,
+        true,
+    );
+    assert_approved_default_sandbox_outcome(&output, "default maintainer approved");
     assert_eq!(pending, 0, "approved command left a pending prompt");
 }
 
 #[test]
 fn an_author_session_is_refused_a_command_in_its_own_words() {
-    let (output, pending) = command_turn("preset-author", Some("author"), None, None, None, false);
+    let (output, pending) = command_turn(
+        "preset-author",
+        ORDINARY,
+        Some("author"),
+        None,
+        None,
+        None,
+        false,
+    );
     assert!(
         output.contains("shell is denied by this Session's author permission preset"),
         "{output}"
@@ -275,7 +315,15 @@ fn an_author_session_is_refused_a_command_in_its_own_words() {
 
 #[test]
 fn the_profile_default_applies_to_a_session_without_its_own() {
-    let (output, _) = command_turn("preset-profile", None, Some("author"), None, None, false);
+    let (output, _) = command_turn(
+        "preset-profile",
+        ORDINARY,
+        None,
+        Some("author"),
+        None,
+        None,
+        false,
+    );
     assert!(
         output.contains("denied by this Session's author permission preset"),
         "{output}"
@@ -283,11 +331,12 @@ fn the_profile_default_applies_to_a_session_without_its_own() {
     // The Session's own choice outranks the profile's default.
     let (output, _) = command_turn(
         "preset-override",
+        ORDINARY,
         Some("maintainer"),
         Some("author"),
         None,
         None,
-        true,
+        false,
     );
     assert_approved_default_sandbox_outcome(&output, "maintainer override");
 }
@@ -296,6 +345,7 @@ fn the_profile_default_applies_to_a_session_without_its_own() {
 fn a_project_cannot_raise_the_global_default() {
     let (output, pending) = command_turn(
         "preset-project-raise",
+        ORDINARY,
         None,
         None,
         Some("author"),
@@ -317,6 +367,7 @@ fn a_project_cannot_raise_the_global_default() {
 fn a_project_can_narrow_the_global_default() {
     let (output, pending) = command_turn(
         "preset-project-narrow",
+        ORDINARY,
         None,
         None,
         Some("maintainer"),
@@ -338,6 +389,7 @@ fn a_project_can_narrow_the_global_default() {
 fn the_profile_default_wins_over_global_and_looser_project_config() {
     let (output, pending) = command_turn(
         "preset-profile-global",
+        ORDINARY,
         None,
         Some("author"),
         Some("maintainer"),

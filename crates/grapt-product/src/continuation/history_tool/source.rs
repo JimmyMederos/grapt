@@ -204,14 +204,7 @@ impl Source for SessionHistory<'_> {
             return Err(ToolHistoryError::IdentityOutOfOrder.into());
         }
         let permission = permissions.iter().find(|held| held.call == *target);
-        if identity
-            .zip(permission)
-            .is_some_and(|(identity, permission)| {
-                !tool_matches_permission(&identity.tool, &permission.tool)
-            })
-        {
-            return Err(ToolHistoryError::IdentityPermissionConflict.into());
-        }
+        super::decoded::ensure_paired(identity, permission)?;
         let name = identity
             .map(|held| held.tool.as_str())
             .or_else(|| permission.map(|held| held.tool.as_str()))

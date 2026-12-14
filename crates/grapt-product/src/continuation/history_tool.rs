@@ -14,23 +14,6 @@ pub(super) use decoded::{
 };
 pub(super) use reused::{model_terminals, ReusedCalls};
 
-fn tool_matches_permission(tool: &ToolName, action: &ToolName) -> bool {
-    tool == action
-        || matches!(
-            (tool.as_str(), action.as_str()),
-            ("read_history", "history")
-                | ("view_image" | "read_pdf" | "read_notebook", "read")
-                | ("apply_patch", "patch")
-                | ("exec_command", "shell")
-                | ("request_sandbox_access", "sandbox.write")
-                | (
-                    "exec_command" | "shell",
-                    grapt_permission::SANDBOX_MSYS_ACTION
-                )
-                | ("write_stdin", "shell" | "shell.poll")
-        )
-}
-
 /// An unknown effect no longer quarantines the Session, so its model-visible
 /// line carries the warning that replaces the quarantine.
 const UNKNOWN_EFFECT_NOTICE: &str = "Tool failed: EffectUnknown. Its effect state is unknown: it may have partly applied or may still be running. Verify the current state before continuing; do not repeat it blindly.";
@@ -303,14 +286,7 @@ fn assemble_calls(
             return Err(ToolHistoryError::IdentityOutOfOrder.into());
         }
         let permission = permissions_by_call.get(call).copied();
-        if identity
-            .zip(permission)
-            .is_some_and(|(identity, permission)| {
-                !tool_matches_permission(&identity.tool, &permission.tool)
-            })
-        {
-            return Err(ToolHistoryError::IdentityPermissionConflict.into());
-        }
+        decoded::ensure_paired(identity, permission)?;
         let tool = identity
             .map(|held| held.tool.clone())
             .or_else(|| permission.map(|held| held.tool.clone()));
@@ -981,49 +957,5 @@ pub(crate) enum ToolHistoryError {
 impl From<ToolHistoryError> for String {
     fn from(error: ToolHistoryError) -> Self {
         error.to_string()
-    }
-}
-
-#[cfg(test)]
-mod apply_patch_alias_tests {
-    use super::*;
-
-    #[test]
-    fn native_patch_action_replays_without_accepting_foreign_pairs() -> Result<(), String> {
-        let tool = ToolName::new("apply_patch").ok_or("patch tool")?;
-        let action = ToolName::new("patch").ok_or("patch action")?;
-        assert!(tool_matches_permission(&tool, &action));
-        for name in ["mcp.apply_patch", "plugin.apply_patch", "read"] {
-            let foreign = ToolName::new(name).ok_or("foreign tool")?;
-            assert!(!tool_matches_permission(&foreign, &action));
-        }
-        let wrong = ToolName::new("read").ok_or("wrong action")?;
-        assert!(!tool_matches_permission(&tool, &wrong));
-        Ok(())
-    }
-}
-
-#[cfg(test)]
-mod terminal_alias_tests {
-    use super::*;
-    #[test]
-    fn owned_process_and_poll_actions_replay_without_admitting_foreign_aliases(
-    ) -> Result<(), String> {
-        for (name, action, expected) in [
-            ("exec_command", "shell", true),
-            ("write_stdin", "shell", true),
-            ("write_stdin", "shell.poll", true),
-            ("exec_command", "shell.poll", false),
-            ("write_stdin", "read", false),
-            ("mcp_stdio", "shell.poll", false),
-            ("read_history", "history", true),
-            ("read_history", "read", false),
-            ("mcp.read_history", "history", false),
-        ] {
-            let name = ToolName::new(name).ok_or("tool")?;
-            let action = ToolName::new(action).ok_or("action")?;
-            assert_eq!(tool_matches_permission(&name, &action), expected);
-        }
-        Ok(())
     }
 }

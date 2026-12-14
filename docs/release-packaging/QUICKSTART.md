@@ -185,11 +185,13 @@ timeout. Half-open detection on Windows uses TCP keepalive and is best-effort.
 ### Permissions and presets
 
 Every Session runs at a permission preset: how much the agent may do without
-asking you. Maintainer is the default. It allows read-only inspection and
-workspace file creates/edits (`fs.create`, `fs.modify`), and asks before:
+asking you. Maintainer is the default. It allows read-only inspection, every
+workspace file operation (`fs.create`, `fs.modify`, `fs.overwrite`, `fs.move`,
+`fs.delete`) and ordinary shell commands, which run in the OS sandbox. It asks
+before:
 
-- shell commands (whether ordinary or destructive);
-- file overwrites, moves, and deletes (`fs.overwrite`, `fs.move`, `fs.delete`);
+- destructive shell commands, and widening the sandbox;
+- web fetches and memory writes;
 - the `external_directory` action, access to a directory outside the project;
 - MCP, plugin, or unknown tools;
 - creating, editing, moving or deleting the permission authority files: the
