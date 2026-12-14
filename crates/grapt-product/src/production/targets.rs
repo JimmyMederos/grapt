@@ -247,6 +247,14 @@ impl PlatformTargets {
             .0
             .protocol_family_for(&provider)
             .ok_or(TargetError::Connection)?;
+        let inventory = self.0.inventory();
+        let row = inventory.as_deref().and_then(|inventory| {
+            inventory
+                .available()
+                .iter()
+                .find(|row| row.provider() == &provider && row.id() == &model)
+        });
+        offered_variant(&model, row.map(|row| row.variants()), variant.as_ref())?;
         let selected = SelectedTargets {
             platform: Arc::clone(self),
             provider,
@@ -261,6 +269,23 @@ impl PlatformTargets {
             });
         }
         Ok(Arc::new(selected))
+    }
+}
+
+/// A variant the model's inventory row no longer lists is refused, not run
+/// at the provider default. Without a row there is nothing to check against.
+fn offered_variant(
+    model: &grapt_types::ModelId,
+    offered: Option<&[grapt_types::ModelVariantId]>,
+    variant: Option<&grapt_types::ModelVariantId>,
+) -> Result<(), TargetError> {
+    match (offered, variant) {
+        (Some(offered), Some(variant)) if !offered.contains(variant) => Err(TargetError::Variant {
+            model: model.clone(),
+            variant: variant.clone(),
+            offered: offered.to_vec(),
+        }),
+        _ => Ok(()),
     }
 }
 
@@ -398,4 +423,18 @@ fn encoding(
         targets.cloudflare_for(provider).cloned(),
         targets.watsonx_project_for(provider).cloned(),
     )
+}
+
+#[cfg(test)]
+#[test]
+fn a_stale_effort_is_refused_naming_the_offered_ones() -> Result<(), Box<dyn std::error::Error>> {
+    let id = |raw| grapt_types::ModelVariantId::new(raw).ok_or("variant");
+    let model = grapt_types::ModelId::new("model").ok_or("model")?;
+    let offered = [id("low")?, id("high")?];
+    let refusal = offered_variant(&model, Some(&offered), Some(&id("ultra")?)).err();
+    let refusal = refusal.ok_or("a stale effort ran at the provider default")?;
+    assert!(refusal.to_string().contains("'ultra'") && refusal.to_string().contains("low, high"));
+    assert!(offered_variant(&model, Some(&offered), Some(&id("high")?)).is_ok());
+    assert!(offered_variant(&model, None, Some(&id("ultra")?)).is_ok());
+    Ok(())
 }

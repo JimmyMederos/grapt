@@ -151,7 +151,14 @@ fn create_now(
             "saved approval must name an exact requested resource",
         ));
     }
-    let source = permission_source(value.get("source")).map_err(invalid_request)?;
+    // Only the Session's own tool runtime binds an ask to a tool call. A client
+    // ask naming one would replay as a second or foreign ask for that call.
+    if value.get("source").is_some() {
+        return Err(invalid_request(
+            "a tool permission source is recorded only by the Session's tool runtime; \
+             create the ask without `source`",
+        ));
+    }
     let event = application.mint_event().map_err(invalid_request)?;
     let owner = permission_owner(principal);
     let created_ms = application.clock.now().as_millis();
@@ -170,7 +177,7 @@ fn create_now(
             &resources,
             save.as_deref(),
             value.get("metadata"),
-            source.as_ref(),
+            None,
             created_ms,
         );
         if matches!(result, Ok(PermissionCreateEffect::Ask)) {
@@ -572,33 +579,6 @@ fn json_strings(value: Option<&Value>) -> Result<Vec<String>, String> {
                 .ok_or_else(|| "permission resource must be a string".to_owned())
         })
         .collect()
-}
-
-fn permission_source(value: Option<&Value>) -> Result<Option<PermissionHttpSource>, String> {
-    let Some(value) = value else {
-        return Ok(None);
-    };
-    let kind = value
-        .get("type")
-        .and_then(Value::as_str)
-        .ok_or_else(|| "permission source type is absent".to_owned())?;
-    if kind != "tool" {
-        return Err(format!(
-            "permission source {kind:?} is outside the closed vocabulary"
-        ));
-    }
-    let message_id = value
-        .get("messageID")
-        .and_then(Value::as_str)
-        .ok_or_else(|| "permission source messageID is absent".to_owned())?;
-    let call_id = value
-        .get("callID")
-        .and_then(Value::as_str)
-        .ok_or_else(|| "permission source callID is absent".to_owned())?;
-    Ok(Some(PermissionHttpSource::Tool {
-        message_id: message_id.to_owned(),
-        call_id: call_id.to_owned(),
-    }))
 }
 
 pub(crate) fn permission_json(row: &PermissionHttpRequest) -> Value {

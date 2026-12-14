@@ -1,6 +1,7 @@
 //! A native fetch asks under `webfetch`, not its tool name. Once answered,
 //! the call must replay into the next step and the Session snapshot rather
-//! than read as a tool identity that conflicts with its permission.
+//! than read as a tool identity that conflicts with its permission, and no
+//! client-made ask may claim that call.
 use super::*;
 
 #[test]
@@ -33,6 +34,14 @@ fn an_answered_web_fetch_replays_into_the_next_step_and_the_snapshot() {
     assert_eq!(ask["action"], "webfetch", "{ask}");
     write_overwrite::reply(address, &session, &ask, "once");
     permission_residuals::wait_session_idle(address, &session);
+    // A client cannot record a second ask for the Session's own call.
+    let forged =
+        serde_json::json!({"action": "webfetch", "resources": ["x"], "source": ask["source"]});
+    let endpoint = format!("/api/session/{session}/permission");
+    assert_eq!(
+        request(address, "POST", &endpoint, &forged.to_string()).0,
+        400
+    );
 
     // The Session snapshot serves, and the second step was planned with the
     // answered fetch in its history.
