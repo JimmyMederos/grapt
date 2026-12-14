@@ -57,6 +57,37 @@ impl From<MailProgressError> for String {
 }
 
 pub const MAX_MAIL_PROGRESS_BYTES: usize = 262_144;
+/// Supplied separately from an incoming row by the authenticated binding owner.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteMailboxScope {
+    pub projects: ProjectPair,
+    pub principal: SourcePrincipalId,
+    pub recipient: SeatRecipientId,
+}
+
+/// The identity of one receiving relationship under one protocol: a digest
+/// of its length-prefixed fields, so a page fact names the stream it was
+/// recorded for.
+pub fn stream_id(
+    scope: &RemoteMailboxScope,
+    protocol: MailTransportVersion,
+) -> Result<MailStreamId, IdentityError> {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    for value in [
+        "secode-mail-stream/1",
+        scope.projects.source().as_str(),
+        scope.projects.target().as_str(),
+        scope.principal.as_str(),
+        scope.recipient.as_str(),
+        protocol.as_str(),
+    ] {
+        hash.update((value.len() as u64).to_be_bytes());
+        hash.update(value.as_bytes());
+    }
+    MailStreamId::try_new(format!("mail-{:x}", hash.finalize()))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MailStream {
     pub projects: ProjectPair,

@@ -107,11 +107,12 @@ use grapt_types::{
 #[cfg(test)]
 use std::num::NonZeroU32;
 
-pub(in crate::persistence) mod decode_error;
 mod lifecycle;
 mod record;
 
-pub use decode_error::{AttemptReceiptDecodeError, TerminalEvidenceError, TerminalPayloadError};
+pub use crate::persistence::write_error::{
+    AttemptReceiptDecodeError, TerminalEvidenceError, TerminalPayloadError,
+};
 pub(in crate::persistence) use lifecycle::{
     next_recovery_row, read_one, reclaim_within, settle_ordinary_terminal_within,
     settle_process_loss_within,
@@ -614,7 +615,7 @@ fn apply_send_permit(
     // offered: a caller supplying a settled instant before its own reserve is
     // refused here rather than persisted and refused on the next read.
     verify_marker_order(&updated)?;
-    crate::provider_attempt_accounting::retain(tx, &updated)?;
+    lifecycle::retain_accounting(tx, &updated)?;
     let bytes = encode_record(&updated);
     // Column AND bytes in ONE statement. Two statements could commit a row whose
     // column moved and whose bytes did not, which is the exact disagreement the

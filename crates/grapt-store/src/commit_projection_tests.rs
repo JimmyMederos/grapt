@@ -5,6 +5,7 @@ use crate::persistence::governed::{GovernedTransaction, WriteGate};
 use grapt_types::{SessionId, WriterEpoch};
 use rusqlite::Connection;
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+use std::sync::Arc;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 

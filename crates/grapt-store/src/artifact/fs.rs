@@ -56,9 +56,10 @@ use grapt_types::{ArtifactDigest, ArtifactId, ArtifactRef, CaptureDisposition, C
 use crate::artifact::capture::{drain_bounded, CaptureSink};
 use crate::artifact::digest::{chunk_map_of, chunk_size_for, digest_of, RollingDigest, Streamed};
 use crate::artifact::store::{
-    ArtifactKind, ArtifactMetadata, ArtifactStore, CarryDigestBudget, CarryObservation, FetchError,
-    ReadBudget, ReadPage, StatError, Verified,
+    ArtifactKind, ArtifactMetadata, ArtifactStore, CarryDigestBudget, FetchError, ReadBudget,
+    ReadPage, StatError, Verified,
 };
+use crate::artifact::CarryObservation;
 use crate::artifact::{CaptureBound, CaptureError, CapturedArtifact, Sensitivity};
 
 /// The hard bound on a metadata record, applied BEFORE the bytes are read.
@@ -346,12 +347,14 @@ impl FilesystemArtifactStore {
         if meta.length > budget.remaining() {
             return CarryObservation::DigestBudgetExceeded;
         }
-        match crate::artifact::digest::streamed_digest_of(
-            &object_path,
-            meta.length,
-            meta.sensitivity,
-            &self.key,
-        ) {
+        match open_regular(&object_path).and_then(|file| {
+            crate::artifact::digest::streamed_digest_of(
+                file,
+                meta.length,
+                meta.sensitivity,
+                &self.key,
+            )
+        }) {
             Err(_) => CarryObservation::Unreadable,
             Ok(actual) => {
                 budget.charge(meta.length);

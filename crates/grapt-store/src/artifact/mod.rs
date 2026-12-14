@@ -52,8 +52,8 @@ pub use capture::{CaptureError, CapturedArtifact};
 pub use carry_workers::CarryWorkers;
 pub use fs::FilesystemArtifactStore;
 pub use store::{
-    ArtifactKind, ArtifactMetadata, ArtifactStore, CarryDigestBudget, CarryObservation, FetchError,
-    ReadBudget, ReadPage, StatError, Verified,
+    ArtifactKind, ArtifactMetadata, ArtifactStore, CarryDigestBudget, FetchError, ReadBudget,
+    ReadPage, StatError, Verified,
 };
 
 /// Whether a capture may contain secret-derived material.
@@ -147,5 +147,47 @@ mod tests {
             "a zero read buffer cannot make progress"
         );
         assert!(CaptureBound::new(1, 1).is_some());
+    }
+}
+
+/// What an admission-time carry check observed about one referenced
+/// artifact.
+///
+/// The reference's id, length and digest are CLAIMS. They are checked
+/// against the recorded metadata, which must vouch for itself (its id
+/// equals both the lookup key and the identity recomputed from kind,
+/// disposition, length and digest), against the object's recorded
+/// length, and - under the caller's explicit digest budget - against
+/// the object's actual bytes: the stored digest is re-derived by a
+/// bounded stream and compared, so a same-length byte flip is corrupt
+/// at admission rather than a surprise at fetch time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CarryObservation {
+    /// The recorded metadata verifies against the reference, the object
+    /// stands the claimed length, and its actual bytes digest to the
+    /// recorded digest.
+    Complete,
+    /// The metadata or object file is missing: the carry lost the file.
+    Absent,
+    /// The file exists but cannot stand as a record: a directory, an
+    /// oversized record, or an I/O failure.
+    Unreadable,
+    /// The record, the object, or the object's actual bytes contradict
+    /// the reference's claims.
+    Corrupt,
+    /// The digest budget cannot carry this object's verification; the
+    /// carry is refused rather than admitted half-verified.
+    DigestBudgetExceeded,
+}
+
+impl core::fmt::Display for CarryObservation {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            CarryObservation::Complete => "complete",
+            CarryObservation::Absent => "absent",
+            CarryObservation::Unreadable => "unreadable",
+            CarryObservation::Corrupt => "corrupt",
+            CarryObservation::DigestBudgetExceeded => "digest-budget-exceeded",
+        })
     }
 }

@@ -115,6 +115,6 @@ impl EventStore {
                 "operation mail exceeds its per-Step presentation bound",
             ));
         }
-        Self::append_captured_mail_within(tx, input)
+        crate::persistence::append::captured_mail_within(tx, input)
     }
 }

@@ -186,16 +186,15 @@ pub(in crate::artifact) fn digest_of(bytes: &[u8], sensitivity: Sensitivity, key
 }
 
 /// The digest of a stored object by bounded streaming: exactly `length`
-/// bytes are read from `path` and digested the way [`digest_of`] digests
+/// bytes are read from `file` and digested the way [`digest_of`] digests
 /// them in memory. The payload is never held whole, and a file that ends
 /// short of `length` is an error rather than a silent under-read.
 pub(in crate::artifact) fn streamed_digest_of(
-    path: &std::path::Path,
+    mut file: std::fs::File,
     length: u64,
     sensitivity: Sensitivity,
     key: &[u8],
 ) -> Result<String, std::io::Error> {
-    let mut file = crate::artifact::fs::open_regular(path)?;
     let mut hasher = keyed_hasher(sensitivity.is_secret_bearing().then_some(key));
     let mut buffer = vec![0_u8; 64 * 1024];
     let mut remaining = length;

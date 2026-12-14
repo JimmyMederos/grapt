@@ -1,5 +1,13 @@
 use crate::decode::DecodeError;
-use crate::persistence::election::ElectionError;
+mod election_error;
+mod mailbox_record_error;
+mod receipt_decode_error;
+
+pub use election_error::ElectionError;
+pub use mailbox_record_error::MailboxRecordError;
+pub use receipt_decode_error::{
+    AttemptReceiptDecodeError, TerminalEvidenceError, TerminalPayloadError,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum WriteError {
@@ -172,7 +180,7 @@ pub enum WriteError {
     MailboxUndecodable {
         message: String,
         #[source]
-        reason: Box<crate::mailbox::MailboxRecordError>,
+        reason: Box<MailboxRecordError>,
     },
     /// Acknowledging or consuming a message this seat never durably admitted.
     /// Local admission comes FIRST, and this refusal is that ordering.
@@ -230,7 +238,7 @@ pub enum WriteError {
     ReceiptUndecodable {
         attempt: String,
         #[source]
-        reason: Box<crate::attempt_receipt::AttemptReceiptDecodeError>,
+        reason: Box<AttemptReceiptDecodeError>,
     },
     /// A stored receipt's indexed columns disagree with its decoded bytes.
     /// Every indexed column has a bytes counterpart, so this covers all seven.
@@ -280,7 +288,7 @@ pub enum WriteError {
         attempt: String,
         terminal: String,
         #[source]
-        detail: Box<crate::attempt_receipt::TerminalEvidenceError>,
+        detail: Box<TerminalEvidenceError>,
     },
     /// The whole record exceeds the injected byte ceiling. Raised at RESERVE,
     /// before any I/O and before any external call — never by a marker write,

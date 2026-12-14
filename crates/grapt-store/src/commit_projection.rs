@@ -6,7 +6,6 @@
 //! unavailable accelerator, and retain no connection or transaction borrow.
 
 use std::fmt::Debug;
-use std::sync::Arc;
 
 use crate::event::EventKind;
 /// The borrowed connection already exposed by the store's query interface.
@@ -26,13 +25,4 @@ mod tests;
 pub trait CommittedReadProjection: Debug + Send + Sync {
     fn affected(&self, kind: EventKind) -> bool;
     fn prepare(&self, connection: &ProjectionConnection) -> Box<dyn PreparedReadProjection>;
-}
-
-impl crate::EventStore {
-    /// Reconstructs before serving, then observes this store's governed commits.
-    /// A projection cannot refuse startup or a durable write on capacity grounds.
-    pub fn install_read_projection(&mut self, projection: Arc<dyn CommittedReadProjection>) {
-        projection.prepare(self.connection()).publish();
-        self.read_projection = Some(projection);
-    }
 }

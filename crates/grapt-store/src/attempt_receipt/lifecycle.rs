@@ -10,6 +10,7 @@ use grapt_types::{
     ExternalEffectState, LostEffect, PhysicalAttemptId, ReceiptDisposition, SessionId,
     SettledMarker,
 };
+use rusqlite::OptionalExtension;
 mod partial_text;
 mod recovery_terminal;
 /// The durable name of the Rust-native Step FAILURE terminal.
@@ -654,4 +655,34 @@ pub(in crate::persistence) fn next_recovery_row(
         next_after: attempt,
         bytes_charged: stored.record_bytes.len(),
     })
+}
+
+/// Copies a settled receipt into `provider_attempt_accounting`, the permanent
+/// send-permit evidence that outlives reclaimable recovery receipts. Part of
+/// settlement, so the copy commits with the marker it records.
+pub(super) fn retain_accounting(
+    tx: &GovernedTransaction<'_>,
+    record: &AttemptReceiptRecord,
+) -> Result<(), WriteError> {
+    let receipt = record.receipt();
+    let bytes = encode_record(record);
+    let existing: Option<Option<Vec<u8>>> = tx.query_row(
+        "SELECT CASE WHEN length(record_bytes)<=?2 THEN record_bytes END FROM provider_attempt_accounting WHERE attempt_id=?1",
+        rusqlite::params![receipt.attempt().as_str(), bytes.len() as i64], |row| row.get(0),
+    ).optional()?;
+    if let Some(existing) = existing {
+        if existing.as_deref() != Some(bytes.as_slice()) {
+            return Err(WriteError::ReceiptConflict {
+                attempt: receipt.attempt().as_str().into(),
+            });
+        }
+        return Ok(());
+    }
+    tx.gate().execute(tx, GovernedTable::ProviderAttemptAccounting,
+        "INSERT INTO provider_attempt_accounting(attempt_id, session_id, record_bytes) VALUES (?1,?2,?3)",
+        rusqlite::params![receipt.attempt().as_str(), receipt.session().as_str(), bytes])?;
+    tx.gate().execute(tx, GovernedTable::ProviderAttemptCoverage,
+        "INSERT INTO provider_attempt_coverage(session_id, complete) VALUES (?1,1) ON CONFLICT(session_id) DO NOTHING",
+        [receipt.session().as_str()])?;
+    Ok(())
 }

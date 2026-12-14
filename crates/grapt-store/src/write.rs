@@ -19,7 +19,7 @@
 //! decision can never settle a row the replay path refuses.
 
 use crate::persistence::election::WriterOwnerId;
-use crate::persistence::governed::{GovernedTable, GovernedTransaction};
+use crate::persistence::governed::GovernedTransaction;
 use rusqlite::Connection;
 
 #[cfg(test)]
@@ -27,9 +27,11 @@ use crate::decode::DecodedEvent;
 #[cfg(test)]
 use crate::event::AggregateId;
 #[cfg(test)]
-use crate::persistence::election::{Election, ElectionError, LostWriterState};
+use crate::persistence::election::{Election, LostWriterState};
 #[cfg(test)]
 use crate::persistence::governed::WriteGate;
+#[cfg(test)]
+use crate::persistence::write_error::ElectionError;
 #[cfg(test)]
 use crate::projection::ProjectionId;
 #[cfg(test)]
@@ -45,6 +47,7 @@ mod open;
 pub(in crate::persistence) mod owned_open;
 mod schema;
 mod store;
+pub use store::read_pool;
 
 pub use crate::persistence::write_error::{sqlite_storage_failure, ProjectorError, WriteError};
 pub use crate::persistence::write_model::{
@@ -54,55 +57,9 @@ pub(in crate::persistence) use open::{ExistingOpenError, FreshBoundary, FreshOpe
 pub use store::EventStore;
 pub(in crate::persistence) use store::FileBinding;
 
-/// Allocates the next sequence for one aggregate and stores the cursor.
-///
-/// Per-aggregate cursor: zero-based, `event_sequence.seq == MAX(event.seq)`.
-/// Corrupt (negative) and exhausted cursors are typed refusals, never wraps or
-/// sentinels (review round 2, item B).
-///
-/// Shared by the session and campaign append paths so there is exactly one
-/// place a sequence can be minted. A campaign-local copy would be a second
-/// allocator, and "no second canonical write route" would then be true only
-/// of the INSERT and not of the cursor it depends on.
-pub(in crate::persistence) fn allocate_sequence(
-    tx: &GovernedTransaction<'_>,
-    family: &str,
-    identity: &str,
-) -> Result<u64, WriteError> {
-    let next_seq: u64 = match tx.query_row(
-        "SELECT seq FROM event_sequence WHERE aggregate_family = ?1 AND aggregate_id = ?2",
-        rusqlite::params![family, identity],
-        |r| r.get::<_, i64>(0),
-    ) {
-        Ok(last) => {
-            let last = u64::try_from(last).map_err(|_| WriteError::CorruptSequence {
-                aggregate: identity.to_owned(),
-                value: last,
-            })?;
-            last.checked_add(1)
-                .ok_or_else(|| WriteError::SequenceExhausted {
-                    aggregate: identity.to_owned(),
-                })?
-        }
-        Err(rusqlite::Error::QueryReturnedNoRows) => 0,
-        Err(e) => return Err(e.into()),
-    };
-    let next_seq_db = i64::try_from(next_seq).map_err(|_| WriteError::SequenceExhausted {
-        aggregate: identity.to_owned(),
-    })?;
-    tx.gate().execute(
-        tx,
-        GovernedTable::EventSequence,
-        "INSERT INTO event_sequence (aggregate_family, aggregate_id, seq) VALUES (?1, ?2, ?3)
-         ON CONFLICT(aggregate_family, aggregate_id) DO UPDATE SET seq = excluded.seq",
-        rusqlite::params![family, identity, next_seq_db],
-    )?;
-    Ok(next_seq)
-}
-
 /// The allocated sequence cursor, READ and never advanced.
 ///
-/// Deliberately not [`allocate_sequence`], which is read-AND-increment and
+/// Deliberately not the append path's `allocate_sequence`, which is read-AND-increment and
 /// already contains this exact `SELECT`. Reaching for it here is the obvious
 /// reuse and it is the defect: a purely diagnostic inspection would consume a
 /// sequence number, and the consumed number would then be missing from that
@@ -446,6 +403,7 @@ impl EventStore {
 #[cfg(test)]
 pub(in crate::persistence) mod hostile_rows {
     use super::*;
+    use crate::persistence::governed::GovernedTable;
 
     /// One stored event row, staged verbatim.
     ///

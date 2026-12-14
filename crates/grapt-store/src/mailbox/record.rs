@@ -130,18 +130,9 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// A local record. A remote-tagged one is decoded by
+/// [`super::decode_record_checked`], which dispatches on the tag.
 pub(super) fn decode_record(bytes: &[u8]) -> Result<SeatMailboxMessage, MailboxRecordError> {
-    decode_record_checked(bytes, super::remote::Check::Full)
-}
-
-/// A remote-tagged record decodes at the caller's check depth.
-pub(super) fn decode_record_checked(
-    bytes: &[u8],
-    check: super::remote::Check,
-) -> Result<SeatMailboxMessage, MailboxRecordError> {
-    if bytes.starts_with(super::remote::TAG) {
-        return super::remote::decode_message_checked(bytes, check);
-    }
     let mut reader = Reader::new(bytes)?;
     let protocol = reader.field("protocol")?;
     let id = reader.field("message id")?;

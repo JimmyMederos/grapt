@@ -18,13 +18,7 @@ pub(super) const TAG: &[u8; 6] = b"SEMRM2";
 /// A corrupted record cannot allocate an unbounded receipt or reference list.
 pub const MAX_REMOTE_MAIL_RECORD_BYTES: usize = 4_194_304;
 
-/// Supplied separately from an incoming row by the authenticated binding owner.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RemoteMailboxScope {
-    pub projects: ProjectPair,
-    pub principal: SourcePrincipalId,
-    pub recipient: SeatRecipientId,
-}
+pub use crate::event::mail_progress::RemoteMailboxScope;
 impl RemoteMailboxScope {
     /// Preserve the authenticated target and recipient while qualifying a row
     /// by its provider-verified original source project.

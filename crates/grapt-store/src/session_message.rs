@@ -184,7 +184,7 @@ fn append(
         Some(version) => version,
         None => unreachable!("owned session-message versions are non-zero"),
     };
-    crate::EventStore::append_within(
+    crate::persistence::append::within(
         tx,
         AppendInput {
             id,

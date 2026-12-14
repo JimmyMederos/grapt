@@ -131,7 +131,7 @@
       "production lines": 746
     },
     "crates/grapt-store/src/mailbox/remote.rs": {
-      "production lines": 731
+      "production lines": 726
     },
     "crates/grapt-tui/src/backend/command_lane.rs": {
       "production lines": 742

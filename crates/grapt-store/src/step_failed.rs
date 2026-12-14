@@ -46,7 +46,7 @@ pub fn record(
         None => unreachable!("2 is a non-zero version"),
     };
 
-    crate::EventStore::append_within(
+    crate::persistence::append::within(
         tx,
         AppendInput {
             id,
@@ -78,7 +78,7 @@ pub fn record_observed(
         None => unreachable!("3 is a non-zero version"),
     };
 
-    crate::EventStore::append_within(
+    crate::persistence::append::within(
         tx,
         AppendInput {
             id,

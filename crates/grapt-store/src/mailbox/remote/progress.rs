@@ -5,22 +5,16 @@ use super::{
     read_budget::RecordByteBudget, refusal, require_bound_budgeted, RemoteMailboxInput,
     RemoteMailboxScope,
 };
-use crate::decode::DecodeError;
+pub use crate::event::mail_progress::stream_id;
 use crate::event::{mail_progress::*, AggregateId};
 use crate::persistence::governed::GovernedTransaction;
+pub use crate::persistence::mail_fact::DecodedMailProgress;
 use crate::persistence::write_error::WriteError;
 use crate::persistence::write_model::FencedWriter;
 use grapt_types::remote_mail::{ack::DeliveryAdmissionAck, progress::*, *};
 use grapt_types::{EventId, EventSeq, EventVersion};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
-#[derive(Debug)]
-pub struct DecodedMailProgress {
-    pub seq: EventSeq,
-    pub data: Value,
-    pub fact: MailPageRecorded,
-}
 #[derive(Debug)]
 pub struct MailProgressPage {
     pub recorded: DecodedMailProgress,
@@ -45,91 +39,6 @@ pub struct RecordMailPage<'a> {
     pub gaps: &'a [RefusedMailRow],
     pub decode_failures: &'a [MailDecodeFailure],
     pub created_ms: i64,
-}
-fn stream(scope: &RemoteMailboxScope, protocol: MailTransportVersion) -> MailStream {
-    MailStream {
-        projects: scope.projects.clone(),
-        principal: scope.principal.clone(),
-        recipient: scope.recipient.clone(),
-        protocol,
-    }
-}
-pub fn stream_id(
-    scope: &RemoteMailboxScope,
-    protocol: MailTransportVersion,
-) -> Result<MailStreamId, WriteError> {
-    let mut hash = Sha256::new();
-    for value in [
-        "secode-mail-stream/1",
-        scope.projects.source().as_str(),
-        scope.projects.target().as_str(),
-        scope.principal.as_str(),
-        scope.recipient.as_str(),
-        protocol.as_str(),
-    ] {
-        hash.update((value.len() as u64).to_be_bytes());
-        hash.update(value.as_bytes());
-    }
-    MailStreamId::try_new(format!("mail-{:x}", hash.finalize())).map_err(|e| refusal(e.to_string()))
-}
-pub(in crate::persistence) fn bound_input(value: &Value) -> Result<(), DecodeError> {
-    struct Counter(usize);
-    impl std::io::Write for Counter {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            if bytes.len() > MAX_MAIL_PROGRESS_BYTES.saturating_sub(self.0) {
-                return Err(std::io::Error::other("mail progress byte bound"));
-            }
-            self.0 += bytes.len();
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    serde_json::to_writer(Counter(0), value)
-        .map_err(|_| DecodeError::MailProgress("payload byte bound"))
-}
-pub(in crate::persistence) fn decode_fact(
-    id: &str,
-    aggregate: &str,
-    seq: i64,
-    _created: i64,
-    kind: &str,
-    data: &str,
-) -> Result<DecodedMailProgress, DecodeError> {
-    let bad = DecodeError::MailProgress;
-    if kind != "mail.page.recorded.1" || data.len() > MAX_MAIL_PROGRESS_BYTES {
-        return Err(bad("unsupported kind or byte bound"));
-    }
-    let _: EventId = id.parse().map_err(DecodeError::MailProgressIdentity)?;
-    let text = data;
-    let data: Value = serde_json::from_str(text).map_err(DecodeError::MailProgressJson)?;
-    if crate::event::canonical_string(&data) != text {
-        return Err(bad("noncanonical mail progress"));
-    }
-    if id != format!("evt_{}", crate::event::canonical_hash_hex(&data)) {
-        return Err(bad(
-            "mail progress event identity does not match canonical payload",
-        ));
-    }
-    let fact = MailPageRecorded::decode(&data).map_err(DecodeError::MailProgressFact)?;
-    let scope = RemoteMailboxScope {
-        projects: fact.stream.projects.clone(),
-        principal: fact.stream.principal.clone(),
-        recipient: fact.stream.recipient.clone(),
-    };
-    if stream_id(&scope, fact.stream.protocol)
-        .map_err(|_| bad("stream identity"))?
-        .as_str()
-        != aggregate
-    {
-        return Err(bad("payload receiving authority differs from aggregate"));
-    }
-    Ok(DecodedMailProgress {
-        seq: EventSeq::new(u64::try_from(seq).map_err(|_| bad("negative sequence"))?),
-        data,
-        fact,
-    })
 }
 fn validate_references(
     conn: &rusqlite::Connection,
@@ -169,12 +78,21 @@ pub(in crate::persistence) enum PreparedMailPage {
     },
 }
 
+fn stream(scope: &RemoteMailboxScope, protocol: MailTransportVersion) -> MailStream {
+    MailStream {
+        projects: scope.projects.clone(),
+        principal: scope.principal.clone(),
+        recipient: scope.recipient.clone(),
+        protocol,
+    }
+}
+
 pub(in crate::persistence) fn validate_mail_progress_context(
     conn: &rusqlite::Connection,
     scope: &RemoteMailboxScope,
     protocol: MailTransportVersion,
 ) -> Result<MailStreamId, WriteError> {
-    let id = stream_id(scope, protocol)?;
+    let id = stream_id(scope, protocol).map_err(|e| refusal(e.to_string()))?;
     let other = stream_id(
         scope,
         if protocol == MailTransportVersion::V1 {
@@ -182,7 +100,8 @@ pub(in crate::persistence) fn validate_mail_progress_context(
         } else {
             MailTransportVersion::V1
         },
-    )?;
+    )
+    .map_err(|e| refusal(e.to_string()))?;
     let conflicting: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM event WHERE aggregate_family='mail' AND aggregate_id=?1)",
         [other.as_str()],
@@ -215,7 +134,7 @@ pub(in crate::persistence) fn require_v1_mail_context(
     conn: &rusqlite::Connection,
     scope: &RemoteMailboxScope,
 ) -> Result<(), WriteError> {
-    let id = stream_id(scope, MailTransportVersion::V2)?;
+    let id = stream_id(scope, MailTransportVersion::V2).map_err(|e| refusal(e.to_string()))?;
     let found: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM event WHERE aggregate_family='mail' AND aggregate_id=?1)",
         [id.as_str()],
@@ -232,7 +151,9 @@ pub(in crate::persistence) fn prepare_mail_page_within(
     input: RecordMailPage<'_>,
     writer: FencedWriter,
 ) -> Result<PreparedMailPage, WriteError> {
-    let aggregate = AggregateId::Mail(stream_id(input.scope, input.protocol)?);
+    let aggregate = AggregateId::Mail(
+        stream_id(input.scope, input.protocol).map_err(|e| refusal(e.to_string()))?,
+    );
     crate::persistence::election::fence(tx, &aggregate, writer.epoch())?;
     if input.protocol != MailTransportVersion::V2
         || input
@@ -258,7 +179,7 @@ pub(in crate::persistence) fn prepare_mail_page_within(
             "mail checkpoint does not name an emitted page entry",
         ));
     }
-    let id = stream_id(input.scope, input.protocol)?;
+    let id = stream_id(input.scope, input.protocol).map_err(|e| refusal(e.to_string()))?;
     let head = read_head(tx, input.scope, input.protocol)?;
     let duplicate = head
         .as_ref()
@@ -291,7 +212,7 @@ pub(in crate::persistence) fn prepare_mail_page_within(
     )
     .map_err(WriteError::remote_mail_undecodable)?;
     let data = fact.encode();
-    bound_input(&data)?;
+    crate::persistence::mail_fact::bound_input(&data)?;
     if duplicate {
         if head.as_ref() != Some(&fact) {
             return Err(refusal(
@@ -325,7 +246,7 @@ pub(in crate::persistence) fn remote_mail_progress_page(
     if max_bytes == 0 || max_entries == 0 {
         return Err(WriteError::RemoteMailProgressBudget);
     }
-    let id = stream_id(scope, protocol)?;
+    let id = stream_id(scope, protocol).map_err(|e| refusal(e.to_string()))?;
     let mut statement=conn.prepare("SELECT CASE WHEN length(CAST(id AS BLOB))<=256 THEN id END,seq,created,CASE WHEN length(CAST(type AS BLOB))<=256 THEN type END,CASE WHEN length(CAST(data AS BLOB))<=262144 THEN data END,writer_epoch FROM event WHERE aggregate_family='mail' AND aggregate_id=?1 AND seq>?2 ORDER BY seq LIMIT 2")?;
     let lower = match after {
         None => -1,
@@ -345,7 +266,7 @@ pub(in crate::persistence) fn remote_mail_progress_page(
     if raw.len() > max_bytes {
         return Err(WriteError::RemoteMailProgressBudget);
     }
-    let fact = decode_fact(
+    let fact = crate::persistence::mail_fact::decode_mail_fact(
         &row.get::<_, String>(0)?,
         id.as_str(),
         row.get(1)?,
@@ -394,13 +315,13 @@ fn read_head(
     protocol: MailTransportVersion,
 ) -> Result<Option<MailPageRecorded>, WriteError> {
     use rusqlite::OptionalExtension;
-    let id = stream_id(scope, protocol)?;
+    let id = stream_id(scope, protocol).map_err(|e| refusal(e.to_string()))?;
     let row:Option<ProgressHead>=conn.query_row("SELECT CASE WHEN length(CAST(id AS BLOB))<=256 THEN id END,seq,created,CASE WHEN length(CAST(type AS BLOB))<=256 THEN type END,CASE WHEN length(CAST(data AS BLOB))<=262144 THEN data END,writer_epoch FROM event WHERE aggregate_family='mail' AND aggregate_id=?1 ORDER BY seq DESC LIMIT 1",[id.as_str()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).optional()?;
     row.map(|(event, seq, created, kind, raw, epoch)| {
         if epoch.is_none_or(|e| e <= 0 || e > i64::from(u32::MAX)) {
             return Err(refusal("mail progress has no valid writer epoch"));
         }
-        let fact = decode_fact(
+        let fact = crate::persistence::mail_fact::decode_mail_fact(
             &event,
             id.as_str(),
             seq,
@@ -417,23 +338,3 @@ fn read_head(
 
 #[cfg(test)]
 mod aux_tests;
-
-#[cfg(test)]
-mod error_tests {
-    use super::*;
-    use std::error::Error;
-
-    #[test]
-    fn malformed_progress_json_keeps_the_parser_cause_and_diagnostic() -> Result<(), Box<dyn Error>>
-    {
-        let error = decode_fact("evt_progress", "mailbox", 1, 0, "mail.page.recorded.1", "{")
-            .err()
-            .ok_or("invalid JSON was admitted")?;
-        assert!(matches!(error, DecodeError::MailProgressJson(_)));
-        assert_eq!(error.to_string(), "mail progress is invalid: payload JSON");
-        assert!(error
-            .source()
-            .is_some_and(|source| source.is::<serde_json::Error>()));
-        Ok(())
-    }
-}

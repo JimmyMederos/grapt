@@ -524,9 +524,10 @@ mod tests;
 
 #[cfg(test)]
 mod readiness_tests {
+    use super::authority::preflight_read_only;
     use super::preflight::{
-        preflight_read_only, BackupPermissions, CreateBackupFile, MigrationPlan, Obstruction,
-        StoreReadiness, Unreadable, WriteBackupFile,
+        BackupPermissions, CreateBackupFile, MigrationPlan, Obstruction, StoreReadiness,
+        Unreadable, WriteBackupFile,
     };
     use crate::{apply_migrations, EventLog, ProductionMigrations};
     use rusqlite::Connection;
