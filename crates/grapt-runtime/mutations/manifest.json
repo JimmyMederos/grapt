@@ -896,8 +896,8 @@
       "package": "grapt-provider",
       "file": "crates/grapt-provider/src/opener.rs",
       "test": "opener::tests::an_opener_configured_for_another_route_refuses_the_binding",
-      "old": "        // Issued from the opener's own CONFIGURED route â€” the independent\n        // identity the carrier's route check compares against the target's.\n        let endpoint = self.issue_endpoint()?;",
-      "new": "        let endpoint = {\n            let _ = Self::issue_endpoint;\n            match &self.base {\n                OpenerBase::Https(base) => EndpointConfig::new()\n                    .with_attempt_override(base)\n                    .resolve(self.family)?\n                    .bind(self.family, authority.model().route().clone()),\n                #[cfg(any(test, feature = \"loopback-testkit\"))]\n                OpenerBase::Loopback(base) => ProviderEndpoint::loopback(\n                    base,\n                    self.family,\n                    authority.model().route().clone(),\n                ),\n            }\n        };"
+      "old": "        let endpoint = self\n            .issue_endpoint()?\n            .with_watsonx_project(self.watsonx_project.clone());",
+      "new": "        let endpoint = match &self.base {\n            OpenerBase::Configured(endpoint) => endpoint\n                .resolve(self.family)?\n                .bind(self.family, authority.model().route().clone()),\n            #[cfg(any(test, feature = \"loopback-testkit\"))]\n            OpenerBase::Loopback(base) => ProviderEndpoint::loopback(\n                base,\n                self.family,\n                authority.model().route().clone(),\n            ),\n        };\n        let endpoint = endpoint.with_watsonx_project(self.watsonx_project.clone());"
     },
     {
       "id": "IGP10",
@@ -932,8 +932,8 @@
       "package": "grapt-runtime",
       "file": "crates/grapt-provider/src/opener.rs",
       "test": "provider_source::tests::a_pre_stream_transport_failure_keeps_its_class_and_still_retries",
-      "old": "                        self.state = ReaderState::Failing(Box::new(fragment));\n                        return Some(AttemptFragment::AttemptOpened);",
-      "new": "                        self.state = ReaderState::Failing(Box::new(fragment));"
+      "old": "drop arrive terminal.\n                            self.state = ReaderState::Failing(fragment);\n                            return Some(AttemptFragment::AttemptOpened);",
+      "new": "drop arrive terminal.\n                            self.state = ReaderState::Failing(fragment);"
     },
     {
       "id": "DR01",

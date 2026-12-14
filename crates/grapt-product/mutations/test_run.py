@@ -18,17 +18,17 @@ RUNNER = Path(__file__).with_name("run.py")
 # be exercising a runner the governed route never uses.
 RULED_INVENTORIES = {
     "IPR": {"lane": "IA0-1R", "rows": 22},
-    "DGH": {"lane": "DOGFOOD-1", "rows": 7},
+    "DGH": {"lane": "DOGFOOD-1", "rows": 6},
     "RMH": {"lane": "REAL-MODEL-HEADLESS-1", "rows": 2},
     "FS": {"lane": "FSR1", "rows": 4},
     "LH": {"lane": "LIVE-HEADLESS-1", "rows": 21},
     "DTV": {"lane": "D2A-RUST-TOOL-VERTICAL", "rows": 13},
     "PC": {"lane": "PC1-PROMPT-CACHE-ROUTING", "rows": 5},
-    "PU": {"lane": "PC2-USAGE-TRUTH", "rows": 10},
+    "PU": {"lane": "PC2-USAGE-TRUTH", "rows": 9},
     "PCU": {"lane": "PC2-CACHE-USAGE-PRODUCT-CLOSURE", "rows": 19},
-    "RDT": {"lane": "RETAINED-TUI-RUST-DOGFOOD-01", "rows": 7},
+    "RDT": {"lane": "RETAINED-TUI-RUST-DOGFOOD-01", "rows": 6},
     "SCO": {"lane": "RETAINED-TUI-RUST-DOGFOOD-01", "rows": 4},
-    "DDR": {"lane": "RETAINED-DESKTOP-DOGFOOD-D4-D5", "rows": 5},
+    "DDR": {"lane": "RETAINED-DESKTOP-DOGFOOD-D4-D5", "rows": 10},
 }
 
 
@@ -149,12 +149,12 @@ class ExactInventoryTest(unittest.TestCase):
     def test_dgh_inventory_is_exact_and_names_each_counterexample(self):
         self.assertEqual(
             self.runner.EXACT_INVENTORIES["DGH"],
-            [f"DGH{number:02d}" for number in (1, 2, 3, 4, 5, 6, 9)],
+            [f"DGH{number:02d}" for number in (1, 2, 3, 5, 6, 9)],
         )
         rows = self.runner.load_rows("DGH")
         self.assertEqual(
             [row["id"] for row in rows],
-            [f"DGH{number:02d}" for number in (1, 2, 3, 4, 5, 6, 9)],
+            [f"DGH{number:02d}" for number in (1, 2, 3, 5, 6, 9)],
         )
         for row in rows:
             self.assertTrue(row["red"], row["id"])
@@ -240,7 +240,8 @@ class ExactInventoryTest(unittest.TestCase):
             self.runner.command(rows[10]),
             [
                 "cargo", "test", "-p", "grapt-session",
-                "--lib", "history::tests::terminal_commit_is_projected_without_an_assistant_message",
+                "--lib",
+                "history::tests::fold_witnesses::terminal_commit_is_projected_without_an_assistant_message",
                 "--no-fail-fast",
             ],
         )
@@ -249,7 +250,7 @@ class ExactInventoryTest(unittest.TestCase):
             [
                 "cargo", "test", "-p", "grapt-types",
                 "--test", "direct_include_format",
-                "every_direct_include_carrier_is_pinned_rustfmt_clean",
+                "workspace_contains_no_direct_include_sites",
                 "--no-fail-fast",
             ],
         )
@@ -257,8 +258,8 @@ class ExactInventoryTest(unittest.TestCase):
             self.runner.command(rows[12]),
             [
                 "cargo", "test", "-p", "grapt-types",
-                "--test", "no_god_files",
-                "rust_sources_do_not_create_or_grow_god_files",
+                "--test", "structural_laws",
+                "production_source_obeys_structural_laws",
                 "--no-fail-fast",
             ],
         )
@@ -332,12 +333,12 @@ class ExactInventoryTest(unittest.TestCase):
     def test_pu_inventory_is_exact_and_names_usage_truth_counterexamples(self):
         self.assertEqual(
             self.runner.EXACT_INVENTORIES["PU"],
-            [f"PU{number:02d}" for number in range(1, 11)],
+            [f"PU{number:02d}" for number in range(1, 10)],
         )
         rows = self.runner.load_rows("PU")
         self.assertEqual(
             [row["id"] for row in rows],
-            [f"PU{number:02d}" for number in range(1, 11)],
+            [f"PU{number:02d}" for number in range(1, 10)],
         )
         for row in rows:
             self.assertEqual(row["package"], "grapt-provider", row["id"])
@@ -348,16 +349,12 @@ class ExactInventoryTest(unittest.TestCase):
             target = Path(self.runner.ROOT) / row["file"]
             text = target.read_text(encoding="utf-8").replace("\r\n", "\n")
             self.assertEqual(text.count(row["old"]), 1, row["id"])
-        for row in rows[:9]:
+        for row in rows:
             self.assertEqual(
                 row["test"],
-                "usage::tests::language_neutral_normalization_corpus_executes_every_route",
+                "usage::normalization_tests::language_neutral_normalization_corpus_executes_every_route",
                 row["id"],
             )
-        self.assertEqual(
-            rows[9]["test"],
-            "routes::tests::malformed_present_usage_terminates_every_decoder_route",
-        )
 
     def test_pcu_inventory_is_exact_and_every_anchor_is_live(self):
         rows = self.runner.load_rows("PCU")
@@ -737,6 +734,13 @@ class GovernedMainDispatchTest(unittest.TestCase):
             coverage_calls.append(dict(executed))
             return real_coverage(executed)
 
+        def fake_inventory(args, **options):
+            # main() lists candidate sources for its marker sweep; the fixture
+            # root is an empty temp directory, not a checkout.
+            if list(args[:2]) != ["git", "ls-files"]:
+                raise AssertionError(f"unexpected subprocess {args!r}")
+            return subprocess.CompletedProcess(args, 0, b"", b"")
+
         runner.run = fake_run
         runner.run_family = fake_run_family
         runner.residue_backstop = fake_residue
@@ -746,7 +750,8 @@ class GovernedMainDispatchTest(unittest.TestCase):
             stdout, stderr = io.StringIO(), io.StringIO()
             code = None
             with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-                with unittest.mock.patch.object(sys, "argv", ["run.py"] + argv):
+                with unittest.mock.patch.object(sys, "argv", ["run.py"] + argv), \
+                        unittest.mock.patch.object(runner.subprocess, "run", fake_inventory):
                     try:
                         runner.main()
                     except SystemExit as exit_signal:
@@ -829,17 +834,17 @@ class GovernedMainDispatchTest(unittest.TestCase):
             [
                 {
                     "IPR": 22,
-                    "DGH": 7,
+                    "DGH": 6,
                     "RMH": 2,
                     "FS": 4,
                     "LH": 21,
                     "DTV": 13,
                     "PC": 5,
-                    "PU": 10,
+                    "PU": 9,
                     "PCU": 19,
-                    "RDT": 7,
+                    "RDT": 6,
                     "SCO": 4,
-                    "DDR": 5,
+                    "DDR": 10,
                 }
             ],
             "main must submit what it actually executed to the coverage guard",
