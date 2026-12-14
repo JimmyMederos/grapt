@@ -1,5 +1,8 @@
 //! Exercise native aliases after tool preparation, using synthetic targets only.
 use super::*;
+
+#[path = "../../../../grapt-extensions/tests/support/short_name.rs"]
+mod short_name;
 use grapt_permission::preset::{Compose, Effect, Layer, LayerName, Preset, Rule};
 
 fn aliases(target: &Path) -> Result<Vec<(&'static str, String)>, String> {
@@ -16,7 +19,7 @@ fn aliases(target: &Path) -> Result<Vec<(&'static str, String)>, String> {
         ("trailing-space", format!("{ordinary} ")),
         ("default-stream", format!("{ordinary}::$DATA")),
     ];
-    if let Some(short) = grapt_extensions::authority_path::short_alias(target)? {
+    if let Some(short) = short_name::short_alias(target)? {
         paths.push(("short-file", short.to_string_lossy().into_owned()));
     }
     let base = std::fs::canonicalize(std::env::temp_dir()).map_err(|e| e.to_string())?;

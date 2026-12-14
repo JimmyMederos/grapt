@@ -34,6 +34,9 @@ pub use error::CatalogError;
 pub mod fixture_diagnostics;
 pub mod origin;
 mod owned;
+#[cfg(all(windows, test))]
+#[path = "../tests/support/short_name.rs"]
+mod short_name;
 #[cfg(any(test, feature = "testkit"))]
 pub use owned::documents_in;
 pub use owned::user_documents;
