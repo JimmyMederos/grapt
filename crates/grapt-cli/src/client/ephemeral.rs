@@ -1,11 +1,8 @@
 //! Process-only endpoint and credential construction; no service discovery.
 
-use super::{
-    ApiClient, ApiClientError, ClientEndpoint, ClientMode, EmbeddedChild, EVENT_IDLE_ALLOWANCE,
-    REQUEST_ALLOWANCE,
-};
+use super::{ApiClient, ApiClientError, ClientEndpoint};
 use crate::CliLimits;
-use std::sync::Arc;
+use grapt_client::api::{EVENT_IDLE_ALLOWANCE, REQUEST_ALLOWANCE};
 
 impl ApiClient {
     /// Hands the child back on refusal for explicit bounded kill and reap.
@@ -34,8 +31,7 @@ impl ApiClient {
             {
                 return Err(ApiClientError::Decode);
             }
-            let mut endpoint = ClientEndpoint::attributed_loopback(endpoint)?;
-            endpoint.mode = ClientMode::Embedded;
+            let endpoint = ClientEndpoint::attributed_loopback(endpoint)?;
             Self::loopback_within(
                 endpoint,
                 Some((&username, &secret)),
@@ -45,13 +41,7 @@ impl ApiClient {
             )
         };
         match build() {
-            Ok(mut client) => {
-                client.embedded = Some(Arc::new(EmbeddedChild {
-                    child: tokio::sync::Mutex::new(Some(child)),
-                    stderr: std::sync::Mutex::new(None),
-                }));
-                Ok(client)
-            }
+            Ok(client) => Ok(client.owning(child)),
             Err(error) => Err((error, child)),
         }
     }

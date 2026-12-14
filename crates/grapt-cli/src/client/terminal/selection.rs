@@ -60,7 +60,8 @@ pub(super) async fn choose<'a>(
     let created = client
         .create_session_at_selected(
             directory,
-            &command.selection,
+            command.selection.agent.as_ref(),
+            command.selection.model_ref(),
             grapt_types::SessionLaunch::Interactive,
         )
         .await

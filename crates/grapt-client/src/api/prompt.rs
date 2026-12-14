@@ -1,16 +1,17 @@
 //! One non-idempotent prompt admission, including explicit prepared images.
 use super::route;
 use super::{bounded_body, json_response, ApiClient, ApiClientError, MAX_RESPONSE_BODY_BYTES};
+use crate::contract::Operation;
 use grapt_api::wire::PromptInputFileAttachmentDto;
-use grapt_api::{PromptRequestDto, PromptResponseDto, PromptText};
-use grapt_client::contract::Operation;
+use grapt_api::{PromptRequestDto, PromptResponseDto, PromptText, WireId};
 use grapt_schema::{Optional, OptionalNullable, Required};
 use grapt_types::SessionId;
 
-pub(crate) struct PromptOptions<'a> {
-    pub(crate) max_steps: Option<std::num::NonZeroU32>,
-    pub(crate) max_budget_usd: Option<grapt_types::UsdLimit>,
-    pub(crate) input_id: Option<&'a grapt_types::MessageId>,
+#[derive(Debug)]
+pub struct PromptOptions<'a> {
+    pub max_steps: Option<std::num::NonZeroU32>,
+    pub max_budget_usd: Option<grapt_types::UsdLimit>,
+    pub input_id: Option<&'a grapt_types::MessageId>,
 }
 
 impl ApiClient {
@@ -36,26 +37,6 @@ impl ApiClient {
         .await
     }
 
-    pub async fn prompt_with_files(
-        &self,
-        session: &SessionId,
-        text: String,
-        files: &[PromptInputFileAttachmentDto],
-    ) -> Result<PromptResponseDto, ApiClientError> {
-        self.prompt_with_limits(session, text, files, None).await
-    }
-
-    pub async fn prompt_with_limits(
-        &self,
-        session: &SessionId,
-        text: String,
-        files: &[PromptInputFileAttachmentDto],
-        maximum: Option<std::num::NonZeroU32>,
-    ) -> Result<PromptResponseDto, ApiClientError> {
-        self.prompt_with_input_id(session, text, files, maximum, None)
-            .await
-    }
-
     /// Submit once with an optional caller-owned identity. Transport uncertainty
     /// is returned to the caller, never resolved by automatically replaying input.
     pub async fn prompt_with_input_id(
@@ -79,7 +60,7 @@ impl ApiClient {
         .await
     }
 
-    pub(crate) async fn prompt_with_options(
+    pub async fn prompt_with_options(
         &self,
         session: &SessionId,
         text: String,
@@ -123,11 +104,16 @@ impl ApiClient {
         let bytes = bounded_body(response, MAX_RESPONSE_BODY_BYTES).await?;
         let accepted: PromptResponseDto =
             serde_json::from_slice(&bytes).map_err(|_| ApiClientError::Decode)?;
-        if input_id.is_some_and(|id| {
-            accepted.data().get().id().get().as_inner() != id
-                || accepted.data().get().session_id().get().as_inner() != session
-        }) {
-            return Err(ApiClientError::Decode);
+        if let Some(id) = input_id {
+            // The answer must echo the input and Session this prompt named,
+            // compared as typed wire identities.
+            let echoed = WireId::parse(id.as_str().to_owned());
+            let session = WireId::parse(session.to_string());
+            if echoed.as_ref() != Some(accepted.data().get().id().get())
+                || session.as_ref() != Some(accepted.data().get().session_id().get())
+            {
+                return Err(ApiClientError::Decode);
+            }
         }
         Ok(accepted)
     }

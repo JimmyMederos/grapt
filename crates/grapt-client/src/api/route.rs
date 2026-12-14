@@ -4,17 +4,17 @@
 //! path and method come from the table every client reads, never from a
 //! hand-typed string here. The request stays bytes, so whichever transport
 //! carries it, a socket or an in-process host, sends the same request.
+use crate::contract::Operation;
+use crate::transport::WireRequest;
+use crate::wire::{self, FormWireId, PermissionWireId, SessionWireId, Spelled, WireError};
 use grapt_api::wire::{CredentialIdDto, IntegrationAttemptIdDto, IntegrationIdDto};
-use grapt_client::contract::Operation;
-use grapt_client::transport::WireRequest;
-use grapt_client::wire::{self, FormWireId, PermissionWireId, SessionWireId, Spelled, WireError};
 use grapt_types::SessionId;
 use serde::Serialize;
 
 use super::{ApiClient, ApiClientError};
 
 /// Address `operation`, optionally scoped to `session`.
-pub(crate) fn to(
+pub fn to(
     operation: Operation,
     session: Option<&SessionId>,
 ) -> Result<WireRequest, ApiClientError> {
@@ -25,7 +25,7 @@ pub(crate) fn to(
 /// Address `operation` for the server or entry `name` it names, optionally
 /// scoped to `session`. A name the contract cannot place in one path segment
 /// is refused before anything is sent.
-pub(crate) fn named(
+pub fn named(
     operation: Operation,
     session: Option<&SessionId>,
     name: &str,
@@ -37,7 +37,7 @@ pub(crate) fn named(
 
 /// Address `operation` on one connection's integration, and on its sign-in
 /// `attempt` where the route names one.
-pub(crate) fn integration(
+pub fn integration(
     operation: Operation,
     integration: &IntegrationIdDto,
     attempt: Option<&IntegrationAttemptIdDto>,
@@ -46,7 +46,7 @@ pub(crate) fn integration(
 }
 
 /// Address `operation` on one stored credential.
-pub(crate) fn credential(
+pub fn credential(
     operation: Operation,
     credential: &CredentialIdDto,
 ) -> Result<WireRequest, ApiClientError> {
@@ -54,18 +54,18 @@ pub(crate) fn credential(
 }
 
 /// Address one durable message of `session`, by the id the service gave it.
-pub(crate) fn message(session: &SessionId, message: &str) -> Result<WireRequest, ApiClientError> {
+pub fn message(session: &SessionId, message: &str) -> Result<WireRequest, ApiClientError> {
     let message = wire::message_id(message).map_err(refused)?;
     typed(Operation::SessionMessageGet, session, &message)
 }
 
 /// Address `session`'s durable history.
-pub(crate) fn history(session: &SessionId) -> Result<WireRequest, ApiClientError> {
+pub fn history(session: &SessionId) -> Result<WireRequest, ApiClientError> {
     WireRequest::durable_messages(&wire_session(session)?).map_err(|_| ApiClientError::Encode)
 }
 
 /// Scope `request` to the project location at `directory`, when there is one.
-pub(crate) fn located(request: WireRequest, directory: Option<&str>) -> WireRequest {
+pub fn located(request: WireRequest, directory: Option<&str>) -> WireRequest {
     match directory {
         Some(directory) => request.with_query("location[directory]", directory),
         None => request,
@@ -73,17 +73,17 @@ pub(crate) fn located(request: WireRequest, directory: Option<&str>) -> WireRequ
 }
 
 /// Parse a permission request id received from the service.
-pub(crate) fn permission(value: &str) -> Result<PermissionWireId, ApiClientError> {
+pub fn permission(value: &str) -> Result<PermissionWireId, ApiClientError> {
     wire::permission_id(value).map_err(refused)
 }
 
 /// Parse a form id received from the service.
-pub(crate) fn form(value: &str) -> Result<FormWireId, ApiClientError> {
+pub fn form(value: &str) -> Result<FormWireId, ApiClientError> {
     wire::form_id(value).map_err(refused)
 }
 
 /// Address the reply to one permission request of `session`.
-pub(crate) fn permission_reply(
+pub fn permission_reply(
     session: &SessionId,
     permission: &PermissionWireId,
 ) -> Result<WireRequest, ApiClientError> {
@@ -91,10 +91,7 @@ pub(crate) fn permission_reply(
 }
 
 /// Address the cancellation of one form of `session`.
-pub(crate) fn form_cancel(
-    session: &SessionId,
-    form: &FormWireId,
-) -> Result<WireRequest, ApiClientError> {
+pub fn form_cancel(session: &SessionId, form: &FormWireId) -> Result<WireRequest, ApiClientError> {
     typed(Operation::SessionFormCancel, session, form)
 }
 
@@ -119,7 +116,7 @@ fn refused(error: WireError) -> ApiClientError {
 }
 
 /// Attach `body` as the request's JSON bytes.
-pub(crate) fn json(
+pub fn json(
     request: WireRequest,
     body: &(impl Serialize + ?Sized),
 ) -> Result<WireRequest, ApiClientError> {

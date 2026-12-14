@@ -24,7 +24,7 @@ pub(crate) fn client(
     })?;
     let local = LocalHost::on(service.clone(), runtime);
     ApiClient::in_process(local, credential, CliLimits::production()).map_err(|error| HostFailure {
-        class: error.exit_class(),
+        class: ExitClass::from(&error),
         message: error.to_string(),
     })
 }

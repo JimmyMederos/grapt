@@ -16,7 +16,7 @@ path = "src/main.rs"
 [features]
 default = []
 # The ChatGPT sign-in fixture client lives behind the same feature in grapt-login.
-loopback-testkit = ["grapt-login/loopback-testkit"]
+loopback-testkit = ["grapt-login/loopback-testkit", "grapt-client/loopback-testkit"]
 
 [[test]]
 name = "integration"

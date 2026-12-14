@@ -57,13 +57,13 @@ async fn repeated_images_reach_prompt_admission_in_order_and_stay_bounded() -> T
     let client = client(&endpoint)?;
     let session: grapt_types::SessionId = "ses_a".parse()?;
     client
-        .prompt_with_files(&session, "describe".into(), &files)
+        .prompt_with_input_id(&session, "describe".into(), &files, None, None)
         .await?;
     server.await??;
     let too_many = vec![files[0].clone(); 5];
     assert!(matches!(
         client
-            .prompt_with_files(&session, "kept".into(), &too_many)
+            .prompt_with_input_id(&session, "kept".into(), &too_many, None, None)
             .await,
         Err(grapt_cli::ApiClientError::PromptBound)
     ));

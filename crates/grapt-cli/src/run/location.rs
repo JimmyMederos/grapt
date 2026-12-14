@@ -30,7 +30,8 @@ pub(super) async fn create(runner: &Runner) -> Result<(SessionId, u32), RunError
         .client
         .create_session_at_selected(
             directory,
-            &runner.selection,
+            runner.selection.agent.as_ref(),
+            runner.selection.model_ref(),
             grapt_types::SessionLaunch::Headless,
         )
         .await?;

@@ -13,7 +13,7 @@ use super::backfill::chunks;
 use super::events::{remote, tool_content, tool_kind};
 use super::session_state::AttachedSession;
 use super::{AcpService, RpcFault};
-use crate::client::route;
+use grapt_client::api::route;
 
 /// The step-finish `_meta` key from before the product rename.
 const LEGACY_FINISH_META: &str = "secode/finish"; // grapt-rename: keep

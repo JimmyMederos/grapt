@@ -2,20 +2,28 @@
 
 use super::route;
 use super::{bounded_body, json_response, ApiClient, ApiClientError, MAX_RESPONSE_BODY_BYTES};
-use crate::StartupSelection;
+use crate::contract::Operation;
 use grapt_api::wire::{DtoString, LocationRefDto, ModelRefDto};
 use grapt_api::SessionCreateRequestDto;
 use grapt_api::{SessionResponseDto, WireId};
-use grapt_client::contract::Operation;
 use grapt_schema::tri_state_ledger::WireSessionCreateLocation;
 use grapt_schema::{Optional, OptionalNullable, Required};
+use grapt_types::{AgentId, ModelId, ProviderId};
 use serde::Serialize;
+
+/// The agent and model a new Session starts with; none names the service's
+/// own defaults.
+#[derive(Default, Clone, Copy)]
+struct Choice<'a> {
+    agent: Option<&'a AgentId>,
+    model: Option<(&'a ProviderId, &'a ModelId)>,
+}
 
 impl ApiClient {
     pub async fn create_session(&self) -> Result<SessionResponseDto, ApiClientError> {
         self.create_session_with(
             OptionalNullable::absent(),
-            &StartupSelection::default(),
+            Choice::default(),
             grapt_types::SessionLaunch::Headless,
         )
         .await
@@ -26,48 +34,49 @@ impl ApiClient {
         &self,
         directory: DtoString,
     ) -> Result<SessionResponseDto, ApiClientError> {
-        self.create_session_at_selected(
-            directory,
-            &StartupSelection::default(),
-            grapt_types::SessionLaunch::Headless,
-        )
-        .await
+        self.create_session_at_selected(directory, None, None, grapt_types::SessionLaunch::Headless)
+            .await
     }
 
-    /// The server validates both choices before creating the Session.
-    /// `launch` is how the Session will be driven: a launcher that opens the
-    /// terminal interface states `interactive`, a headless run `headless`.
+    /// The server validates both choices, the `agent` and the `model` by its
+    /// provider, before creating the Session. `launch` is how the Session
+    /// will be driven: a launcher that opens the terminal interface states
+    /// `interactive`, a headless run `headless`.
     pub async fn create_session_at_selected(
         &self,
         directory: DtoString,
-        selection: &StartupSelection,
+        agent: Option<&AgentId>,
+        model: Option<(&ProviderId, &ModelId)>,
         launch: grapt_types::SessionLaunch,
     ) -> Result<SessionResponseDto, ApiClientError> {
         let location = LocationRefDto::new(Required::new(directory), Optional::absent());
-        self.create_session_with(OptionalNullable::value(location), selection, launch)
-            .await
+        self.create_session_with(
+            OptionalNullable::value(location),
+            Choice { agent, model },
+            launch,
+        )
+        .await
     }
 
     async fn create_session_with(
         &self,
         location: OptionalNullable<LocationRefDto, WireSessionCreateLocation>,
-        selection: &StartupSelection,
+        selection: Choice<'_>,
         launch: grapt_types::SessionLaunch,
     ) -> Result<SessionResponseDto, ApiClientError> {
-        let agent = match &selection.agent {
+        let agent = match selection.agent {
             Some(agent) => OptionalNullable::value(
                 WireId::parse(agent.as_str().to_owned()).ok_or(ApiClientError::Encode)?,
             ),
             None => OptionalNullable::absent(),
         };
-        let model = match &selection.model {
-            Some(model) => OptionalNullable::value(ModelRefDto::new(
+        let model = match selection.model {
+            Some((provider, model)) => OptionalNullable::value(ModelRefDto::new(
                 Required::new(
-                    WireId::parse(model.model.as_str().to_owned()).ok_or(ApiClientError::Encode)?,
+                    WireId::parse(model.as_str().to_owned()).ok_or(ApiClientError::Encode)?,
                 ),
                 Required::new(
-                    WireId::parse(model.provider.as_str().to_owned())
-                        .ok_or(ApiClientError::Encode)?,
+                    WireId::parse(provider.as_str().to_owned()).ok_or(ApiClientError::Encode)?,
                 ),
                 Optional::absent(),
             )),
@@ -96,9 +105,9 @@ impl ApiClient {
         B: Serialize + ?Sized,
     {
         let bytes = serde_json::to_vec(body).map_err(|_| ApiClientError::Encode)?;
-        if bytes.len() > self.limits.values().stdin_bytes {
+        if bytes.len() > self.body_bound {
             return Err(ApiClientError::ResponseTooLarge {
-                maximum: self.limits.values().stdin_bytes,
+                maximum: self.body_bound,
             });
         }
         let request = self

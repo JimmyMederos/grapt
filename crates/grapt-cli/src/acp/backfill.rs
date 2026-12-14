@@ -14,7 +14,7 @@ use super::events::{newest_history, remote, settle_page, SettlePage, MAX_SETTLE_
 use super::prompt_rows::PromptRows;
 use super::session_state::AttachedSession;
 use super::{AcpService, RpcFault};
-use crate::client::route;
+use grapt_client::api::route;
 
 impl AcpService {
     /// After a gap in the live stream, send the client the assistant text of

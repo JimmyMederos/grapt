@@ -107,7 +107,8 @@ async fn selected_and_default_session_creation_preserve_other_defaults() -> Test
     client
         .create_session_at_selected(
             grapt_api::wire::DtoString::try_new("/w")?,
-            &model,
+            model.agent.as_ref(),
+            model.model_ref(),
             grapt_types::SessionLaunch::Headless,
         )
         .await?;

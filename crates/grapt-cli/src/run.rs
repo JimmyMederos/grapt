@@ -33,7 +33,7 @@ pub const CANCELLATION_HANDOFF: std::time::Duration = TERMINAL_POLL_INTERVAL;
 /// ends within one request allowance, and an idle loop issues a request within
 /// one terminal-poll interval. See `docs/cli-server-loss/CONTRACT.md`.
 pub const SERVER_LOSS_EXIT_BOUND: std::time::Duration =
-    TERMINAL_POLL_INTERVAL.saturating_add(crate::client::REQUEST_ALLOWANCE);
+    TERMINAL_POLL_INTERVAL.saturating_add(grapt_client::api::REQUEST_ALLOWANCE);
 /// The longest a run stays alive once its service stops answering: the
 /// first stalled request ends within one request allowance of one idle
 /// tick, and each of the reissued durable reads ends within one request
@@ -41,7 +41,7 @@ pub const SERVER_LOSS_EXIT_BOUND: std::time::Duration =
 /// bounds itself by, so the run's bound is the policy's total time plus
 /// the run loop's own tick. See `docs/cli-server-loss/CONTRACT.md`.
 pub const TRANSPORT_STALL_EXIT_BOUND: std::time::Duration =
-    TERMINAL_POLL_INTERVAL.saturating_add(crate::client::stall::MAX_TRANSPORT_STALL_TIME);
+    TERMINAL_POLL_INTERVAL.saturating_add(grapt_client::api::stall::MAX_TRANSPORT_STALL_TIME);
 const MAX_CANCELLATION_POLLS: u8 = 8;
 const CANCELLATION_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(25);
 
@@ -649,7 +649,7 @@ impl Runner {
             if row["status"] != "pending" {
                 continue;
             }
-            let permission = crate::client::route::permission(id)?;
+            let permission = grapt_client::api::route::permission(id)?;
             let reply = if auto_reply_for(action, self.auto, row.get("metadata")) == "reject" {
                 let resources: Vec<&str> = row["resources"]
                     .as_array()

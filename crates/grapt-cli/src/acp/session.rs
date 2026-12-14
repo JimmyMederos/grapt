@@ -9,7 +9,7 @@ use super::catalog::{Catalog, ModelRef};
 use super::session_state::{AttachedSession, McpRegistration};
 use super::window::Lease;
 use super::{AcpService, RpcFault};
-use crate::client::route;
+use grapt_client::api::route;
 use grapt_client::contract::Operation;
 
 impl AcpService {
@@ -747,7 +747,7 @@ fn remote(error: crate::ApiClientError) -> RpcFault {
 #[cfg(test)]
 mod tests {
     use super::mcp_servers;
-    use crate::client::route;
+    use grapt_client::api::route;
     use grapt_client::contract::Operation;
     use serde_json::json;
 

@@ -14,11 +14,16 @@ use std::path::PathBuf;
 
 use toml::Value;
 
+/// The optional asynchronous API client set, enabled only by `async-http`.
+const ASYNC_API: &[&str] = &["http", "url"];
+
 /// The optional remote-HTTPS dependency set, enabled only by `remote-tls`.
 const TLS: &[&str] = &["reqwest", "rustls", "rustls-platform-verifier"];
 
 /// Every external name this crate may name, in any dependency table.
 const ALLOWED: &[&str] = &[
+    // Status codes and endpoint URLs of the asynchronous API client.
+    "http",
     // Frame-independent mention finder.
     "ignore",
     "nucleo",
@@ -35,6 +40,7 @@ const ALLOWED: &[&str] = &[
     "trybuild",
     "unicode-segmentation",
     "unicode-width",
+    "url",
 ];
 
 /// Shared Unicode layout helpers stay pinned with default features off.
@@ -189,10 +195,19 @@ fn tokio_is_pinned_and_scoped_to_a_clock() {
     };
     assert_eq!(
         features.keys().map(String::as_str).collect::<Vec<_>>(),
-        ["async-http", "remote-tls", "test-double"],
-        "only the socket, TLS and test-double feature sets are admitted"
+        [
+            "async-http",
+            "loopback-testkit",
+            "remote-tls",
+            "test-double"
+        ],
+        "only the socket, TLS, loopback-witness and test-double feature sets are admitted"
     );
-    assert_eq!(enabled("async-http"), ["tokio/io-util", "tokio/net"]);
+    assert_eq!(
+        enabled("async-http"),
+        ["tokio/io-util", "tokio/net", "dep:http", "dep:url"]
+    );
+    assert!(enabled("loopback-testkit").is_empty());
     assert_eq!(
         enabled("remote-tls"),
         TLS.iter()
@@ -200,7 +215,7 @@ fn tokio_is_pinned_and_scoped_to_a_clock() {
             .collect::<Vec<_>>()
     );
     assert!(enabled("test-double").is_empty());
-    for name in TLS {
+    for name in TLS.iter().chain(ASYNC_API) {
         assert_eq!(
             manifest["dependencies"][name]["optional"].as_bool(),
             Some(true)

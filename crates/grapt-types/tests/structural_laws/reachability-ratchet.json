@@ -41,12 +41,7 @@
       "impl AdvisoryStream::fn skipped_kinds": 1,
       "impl ApiClient::fn in_process_allowance": 1,
       "impl ApiClient::fn loopback_testkit": 1,
-      "impl ApiClient::fn loopback_testkit_allowance": 1,
-      "impl ClientEndpoint::fn loopback_testkit": 1
-    },
-    "crates/grapt-cli/src/client/prompt.rs": {
-      "impl ApiClient::fn prompt_with_files": 1,
-      "impl ApiClient::fn prompt_with_limits": 1
+      "impl ApiClient::fn loopback_testkit_allowance": 1
     },
     "crates/grapt-cli/src/convergence.rs": {
       "impl CursorConvergence::fn admit_page": 1,

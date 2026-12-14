@@ -1,22 +1,22 @@
 //! Connection operators use the existing authenticated local API transport.
 use super::{route, ApiClient, ApiClientError, ClientMode};
+use crate::contract::Operation;
+use crate::transport::WireRequest;
 use grapt_api::wire::{
     CredentialIdDto, IntegrationAttemptIdDto, IntegrationIdDto, IntegrationKeyConnectRequestDto,
     IntegrationOAuthConnectRequestDto, IntegrationOAuthConnectResponseDto,
     IntegrationOAuthStatusResponseDto,
 };
-use grapt_client::contract::Operation;
-use grapt_client::transport::WireRequest;
 
 /// The service's own provider checks bound a connect: its model list and the
 /// completion check on a loading local model, with room for the reads after.
 const CONNECT_ALLOWANCE: std::time::Duration = grapt_api::wire::INTEGRATION_KEY_CONNECT_WAIT;
 
 impl ApiClient {
-    pub(crate) async fn authentication_status(
+    pub async fn authentication_status(
         &self,
     ) -> Result<grapt_api::wire::AuthenticationStatusResponseDto, ApiClientError> {
-        let request = self.loopback(route::to(Operation::AuthStatus, None)?)?;
+        let request = self.local_only(route::to(Operation::AuthStatus, None)?)?;
         self.send_wire(&request).await
     }
 
@@ -27,12 +27,8 @@ impl ApiClient {
         connection: Option<&str>,
         body: &B,
     ) -> Result<super::exchange::Exchange<'_>, ApiClientError> {
-        let request = route::json(self.loopback(request)?, body)?;
-        if request.body().map_or(0, <[u8]>::len) > self.limits.values().stdin_bytes {
-            return Err(ApiClientError::ResponseTooLarge {
-                maximum: self.limits.values().stdin_bytes,
-            });
-        }
+        let request = route::json(self.local_only(request)?, body)?;
+        self.within_body_bound(&request)?;
         // A connect checks a completion on the provider before it answers,
         // and a server on this machine may load the model first: the
         // ordinary request allowance would cut that answer off.
@@ -139,14 +135,14 @@ impl ApiClient {
         }
     }
     /// Keys and sign-in attempts never leave the attributed loopback service.
-    fn loopback(&self, request: WireRequest) -> Result<WireRequest, ApiClientError> {
+    fn local_only(&self, request: WireRequest) -> Result<WireRequest, ApiClientError> {
         if self.endpoint.mode == ClientMode::RemoteTls {
             return Err(ApiClientError::InvalidEndpoint);
         }
         Ok(request)
     }
 
-    pub(crate) async fn integration_key(
+    pub async fn integration_key(
         &self,
         provider: &IntegrationIdDto,
         connection: Option<&str>,
@@ -157,7 +153,7 @@ impl ApiClient {
             .await
     }
 
-    pub(crate) async fn integration_environment(
+    pub async fn integration_environment(
         &self,
         provider: &IntegrationIdDto,
         connection: Option<&str>,
@@ -168,12 +164,12 @@ impl ApiClient {
             .await
     }
 
-    pub(crate) async fn integration_oauth_challenge(
+    pub async fn integration_oauth_challenge(
         &self,
         provider: &IntegrationIdDto,
         attempt: &IntegrationAttemptIdDto,
     ) -> Result<grapt_api::wire::IntegrationOAuthChallengeResponseDto, ApiClientError> {
-        let request = self.loopback(route::integration(
+        let request = self.local_only(route::integration(
             Operation::IntegrationOAuthChallenge,
             provider,
             Some(attempt),
@@ -181,7 +177,7 @@ impl ApiClient {
         self.send_wire(&request).await
     }
 
-    pub(crate) async fn integration_oauth(
+    pub async fn integration_oauth(
         &self,
         provider: &IntegrationIdDto,
         connection: Option<&str>,
@@ -197,12 +193,12 @@ impl ApiClient {
         serde_json::from_slice(&bytes).map_err(|_| ApiClientError::Decode)
     }
 
-    pub(crate) async fn integration_oauth_status(
+    pub async fn integration_oauth_status(
         &self,
         provider: &IntegrationIdDto,
         attempt: &IntegrationAttemptIdDto,
     ) -> Result<IntegrationOAuthStatusResponseDto, ApiClientError> {
-        let request = self.loopback(route::integration(
+        let request = self.local_only(route::integration(
             Operation::IntegrationOAuthStatus,
             provider,
             Some(attempt),
@@ -210,12 +206,12 @@ impl ApiClient {
         self.send_wire(&request).await
     }
 
-    pub(crate) async fn integration_oauth_cancel(
+    pub async fn integration_oauth_cancel(
         &self,
         provider: &IntegrationIdDto,
         attempt: &IntegrationAttemptIdDto,
     ) -> Result<(), ApiClientError> {
-        let request = self.loopback(route::integration(
+        let request = self.local_only(route::integration(
             Operation::IntegrationOAuthCancel,
             provider,
             Some(attempt),
@@ -223,11 +219,12 @@ impl ApiClient {
         self.send_wire_empty(&request).await
     }
 
-    pub(crate) async fn credential_remove(
+    pub async fn credential_remove(
         &self,
         credential: &CredentialIdDto,
     ) -> Result<(), ApiClientError> {
-        let request = self.loopback(route::credential(Operation::CredentialRemove, credential)?)?;
+        let request =
+            self.local_only(route::credential(Operation::CredentialRemove, credential)?)?;
         self.send_wire_empty(&request).await
     }
 }

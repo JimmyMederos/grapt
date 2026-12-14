@@ -1261,7 +1261,7 @@ pub fn command_error_exit(error: &impl core::fmt::Display) -> u8 {
 }
 
 fn remote(error: crate::ApiClientError) -> (ExitClass, String) {
-    (error.exit_class(), error.to_string())
+    (ExitClass::from(&error), error.to_string())
 }
 
 fn output_sink(mode: OutputMode, limits: CliLimits) -> BoundedOutput<io::Stdout, io::Stderr> {

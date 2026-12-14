@@ -68,7 +68,7 @@ impl Runner {
                     session,
                     prompt,
                     &self.images,
-                    crate::client::prompt::PromptOptions {
+                    grapt_client::api::prompt::PromptOptions {
                         max_steps: self.max_steps,
                         max_budget_usd: Some(limit),
                         input_id: self.input_id.as_ref(),
