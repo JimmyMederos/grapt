@@ -50,15 +50,16 @@ pub(super) fn title(action: StdinAction, command: Option<&str>) -> String {
     }
 }
 
-pub(super) fn resolve_title(summary: &mut ToolSummary, slices: &[super::super::Slice]) {
+pub(super) fn resolve_title<'a>(
+    summary: &mut ToolSummary,
+    earlier: impl DoubleEndedIterator<Item = &'a ToolSummary>,
+) {
     let Some(action) = summary.stdin else {
         return;
     };
     let command = summary.terminal_session.as_ref().and_then(|session| {
-        slices
-            .iter()
+        earlier
             .rev()
-            .filter_map(|slice| slice.tool_summary.as_ref())
             .find(|tool| {
                 matches!(
                     tool.name.as_str(),

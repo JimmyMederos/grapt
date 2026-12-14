@@ -6,6 +6,25 @@
 use super::{Client, ClientError, Connection, Operation, Page, SessionSearch, WireRequest};
 use crate::wire::{PermissionWireId, SessionWireId};
 
+/// The prompt a chooser showed for a rewind position. The rewind cuts
+/// nothing unless the service selects that same prompt; `whole` is false
+/// when the shown text was only the prompt's beginning.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShownPrompt {
+    pub text: String,
+    pub whole: bool,
+}
+
+/// Which way a file restore goes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Direction {
+    /// Back to the files before the last turn's edits.
+    #[default]
+    Undo,
+    /// Forward again, to the files the last undo replaced.
+    Redo,
+}
+
 /// One step of a command: send `request`, then hand its answer to
 /// [`Client::accept`].
 #[derive(Debug)]
@@ -98,18 +117,14 @@ pub(super) enum Step {
     Reconcile,
     /// `/rewind`: the preview read in the Session and selection it began
     /// in, then the cut.
-    RewindPreview(
-        SessionWireId,
-        SelectionStamp,
-        Option<super::rewind::ShownPrompt>,
-    ),
+    RewindPreview(SessionWireId, SelectionStamp, Option<ShownPrompt>),
     Rewind(Box<Cut>),
     /// `/fork n`: the preview read in the parent, then the fork.
     ForkPreview(SessionWireId, SelectionStamp),
     Fork(Box<Branch>),
     /// `/undo`: the preview read in the Session and selection it began in,
     /// then the restore `/undo apply` sends.
-    UndoPreview(SessionWireId, SelectionStamp, super::undo::Direction),
+    UndoPreview(SessionWireId, SelectionStamp, Direction),
     Undo(Box<Restore>),
     /// `/permissions`: the preset selection, or the readback of the
     /// effective policy.
@@ -171,7 +186,7 @@ pub(super) struct Restore {
     pub(super) stamp: SelectionStamp,
     /// The one exact retry was already sent.
     pub(super) retried: bool,
-    pub(super) direction: super::undo::Direction,
+    pub(super) direction: Direction,
 }
 
 /// A preset step: the Session, selection and preset read generation it was

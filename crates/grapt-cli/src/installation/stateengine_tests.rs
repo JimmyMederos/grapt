@@ -7,7 +7,7 @@ fn launcher_publication_retains_identity_and_rejects_content_or_mode_changes() -
     let temporary = scratch.0.join("launcher.new");
     let published = scratch.0.join("launcher");
     std::fs::write(&temporary, b"verified launcher")?;
-    let (_, _, _, stamp) = super::super::package::fingerprint(&temporary, 1024)?;
+    let (_, _, _, stamp) = crate::installation::fingerprint::fingerprint(&temporary, 1024)?;
     std::fs::rename(&temporary, &published)?;
     let stamp = stamp.after_rename(&published)?;
     stamp.recheck(&published)?;
@@ -18,7 +18,7 @@ fn launcher_publication_retains_identity_and_rejects_content_or_mode_changes() -
         "same bytes are not the retained inode"
     );
     for change_mode in [false, true] {
-        let (_, _, _, stamp) = super::super::package::fingerprint(&published, 1024)?;
+        let (_, _, _, stamp) = crate::installation::fingerprint::fingerprint(&published, 1024)?;
         if change_mode {
             std::fs::set_permissions(&published, std::fs::Permissions::from_mode(0o700))?;
         } else {

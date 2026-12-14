@@ -17,7 +17,10 @@ mod files;
 mod graph;
 mod hooks;
 mod instructions;
+mod mcp;
+mod mcp_source;
 mod metadata;
+mod plan;
 mod rules;
 mod skills;
 
@@ -32,7 +35,7 @@ pub fn files(command: ImportCommand) -> Result<Vec<String>, MigrationError> {
     let directory = std::fs::canonicalize(directory)
         .map_err(MigrationError::io("import directory cannot be resolved"))?;
     let home = home()?;
-    let mut plan = files::Plan::default();
+    let mut plan = plan::Plan::default();
     match command.kind {
         ImportKind::Instructions => {
             instructions::discover(&directory, &home, command.source, &mut plan)?
@@ -88,7 +91,7 @@ pub(crate) async fn run_typed(
         return Err(ImportError::HooksSource);
     }
     match command.kind {
-        ImportKind::Mcp => crate::executor::import::report(command, limits).await,
+        ImportKind::Mcp => mcp::report(command, limits).await,
         ImportKind::Hooks => hooks::run(command, limits).await,
         ImportKind::Instructions | ImportKind::Skills => {
             tokio::task::spawn_blocking(move || files(command))

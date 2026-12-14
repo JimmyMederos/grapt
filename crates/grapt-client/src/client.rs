@@ -298,7 +298,7 @@ struct UndoState {
     review_open: bool,
     preview: Option<crate::wire::UndoSelection>,
     /// Whether the preview is an undo or a redo.
-    direction: undo::Direction,
+    direction: prepared::Direction,
 }
 
 /// The controller.
@@ -980,7 +980,7 @@ mod presets;
 mod status;
 
 mod rewind;
-pub use rewind::ShownPrompt;
+pub use prepared::ShownPrompt;
 mod sandbox_worktree_config;
 mod undo;
 

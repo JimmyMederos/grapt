@@ -15,6 +15,8 @@ mod bundled;
 #[cfg(any(target_os = "linux", windows))]
 mod commands;
 #[cfg(any(target_os = "linux", windows))]
+mod fingerprint;
+#[cfg(any(target_os = "linux", windows))]
 mod inventory;
 #[cfg(target_os = "linux")]
 mod io;
@@ -140,6 +142,45 @@ mod recovery;
 /// The product also takes its own guard, independent of its CLI parent's life.
 #[cfg(any(target_os = "linux", windows))]
 pub use start::prepare;
+
+/// Create the missing directories of an installation prefix, one owned
+/// component at a time; an existing link or non-directory refuses.
+#[cfg(any(target_os = "linux", windows))]
+fn prefix_directory(path: &std::path::Path) -> Result<(), InstallationError> {
+    #[cfg(unix)]
+    use std::os::unix::fs::DirBuilderExt;
+    #[cfg(windows)]
+    io::direct_path(path)?;
+    // Create only missing ancestors. Inspect each component before any lock or
+    // installation effect; a symlink is not treated as a directory.
+    let mut current = std::path::PathBuf::new();
+    for part in path.components() {
+        current.push(part);
+        #[cfg(windows)]
+        if matches!(part, std::path::Component::Prefix(_)) {
+            continue;
+        }
+        match std::fs::symlink_metadata(&current) {
+            Ok(_) => io::directory(&current)?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                #[cfg(unix)]
+                let mut builder = std::fs::DirBuilder::new();
+                #[cfg(not(unix))]
+                let builder = std::fs::DirBuilder::new();
+                #[cfg(unix)]
+                builder.mode(0o700);
+                builder
+                    .create(&current)
+                    .map_err(InstallCommandError::CreateDirectory)?;
+                if let Some(parent) = current.parent() {
+                    io::sync_directory(parent)?;
+                }
+            }
+            Err(error) => return Err(InstallCommandError::DirectoryUnreadable(error).into()),
+        }
+    }
+    Ok(())
+}
 
 /// Shared durable namespace publication for per-user records.
 pub(crate) fn sync_directory(path: &std::path::Path) -> Result<(), InstallationError> {

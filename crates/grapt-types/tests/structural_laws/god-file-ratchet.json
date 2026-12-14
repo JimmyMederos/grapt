@@ -26,13 +26,13 @@
       "production lines": 934
     },
     "crates/grapt-cli/src/command.rs": {
-      "production lines": 896
+      "production lines": 895
     },
     "crates/grapt-cli/src/executor.rs": {
-      "production lines": 1237
+      "production lines": 1175
     },
     "crates/grapt-cli/src/executor/connections.rs": {
-      "production lines": 734
+      "production lines": 712
     },
     "crates/grapt-cli/src/installation/error.rs": {
       "production lines": 791

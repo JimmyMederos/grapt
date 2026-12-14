@@ -95,9 +95,14 @@ pub(super) fn summarize(tool: &DurableTool) -> ToolSummary {
     }
 }
 
-pub(super) fn for_view(tool: &DurableTool, slices: &[super::Slice]) -> ToolSummary {
+/// The summary of `tool` as the view shows it, titled against the summaries
+/// of the tools shown before it.
+pub(super) fn for_view<'a>(
+    tool: &DurableTool,
+    earlier: impl DoubleEndedIterator<Item = &'a ToolSummary>,
+) -> ToolSummary {
     let mut summary = summarize(tool);
-    terminal::resolve_title(&mut summary, slices);
+    terminal::resolve_title(&mut summary, earlier);
     summary
 }
 

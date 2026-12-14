@@ -187,7 +187,7 @@ pub(super) fn prepare_bundled(
 pub(super) fn install(prefix: &Path, bundled: bool) -> Result<String, InstallationError> {
     let home = home(prefix)?;
     let bin = home.join(".local/bin");
-    super::commands::prefix_directory(&bin)?;
+    crate::installation::prefix_directory(&bin)?;
     safe_bin(&home)?;
     let mut record = aliases(prefix, &home)?;
 
@@ -350,7 +350,7 @@ mod tests {
     fn foreign_alias_collision_prevents_both_publications() -> Result<(), String> {
         let root = Scratch::new()?;
         let bin = home(&root.0)?.join(".local/bin");
-        super::super::commands::prefix_directory(&bin)?;
+        crate::installation::prefix_directory(&bin)?;
         std::fs::write(bin.join("se"), b"foreign command").map_err(|error| error.to_string())?;
         assert!(install(&root.0, true).is_err());
         assert!(std::fs::symlink_metadata(bin.join("grapt")).is_err());
@@ -369,7 +369,7 @@ mod tests {
         let root = Scratch::new()?;
         let home = home(&root.0)?;
         let bin = home.join(".local/bin");
-        super::super::commands::prefix_directory(&bin)?;
+        crate::installation::prefix_directory(&bin)?;
         let record = serde_json::to_vec(&Aliases {
             schema: "secode.install.aliases.v1".into(),
             home: home.clone(),
@@ -414,7 +414,7 @@ mod tests {
             std::fs::create_dir(&fresh).map_err(fail)?;
             let home = home(&fresh)?;
             let bin = home.join(".local/bin");
-            super::super::commands::prefix_directory(&bin)?;
+            crate::installation::prefix_directory(&bin)?;
             std::fs::create_dir(legacy.join("bin")).map_err(fail)?;
             let owned = legacy.join("bin/se");
             let record_path = legacy.join("launchers.json");
@@ -477,7 +477,7 @@ mod tests {
         std::fs::create_dir(&fresh).map_err(fail)?;
         let home = home(&fresh)?;
         let bin = home.join(".local/bin");
-        super::super::commands::prefix_directory(&bin)?;
+        crate::installation::prefix_directory(&bin)?;
         std::fs::create_dir(legacy.join("bin")).map_err(fail)?;
         let owned = legacy.join("bin/se");
         std::os::unix::fs::symlink(&owned, bin.join("se")).map_err(fail)?;
@@ -501,7 +501,7 @@ mod tests {
         let root = Scratch::new()?;
         let home = home(&root.0)?;
         let bin = home.join(".local/bin");
-        super::super::commands::prefix_directory(&bin)?;
+        crate::installation::prefix_directory(&bin)?;
         let target = root.0.join("current/bin/grapt");
         std::os::unix::fs::symlink(&target, bin.join("grapt"))
             .map_err(|error| error.to_string())?;
@@ -546,7 +546,7 @@ mod permission_tests {
             std::env::temp_dir().join(format!("grapt-alias-permissions-{}", std::process::id()));
         std::fs::create_dir(&root).map_err(|error| error.to_string())?;
         let bin = home(&root)?.join(".local/bin");
-        super::super::commands::prefix_directory(&bin)?;
+        crate::installation::prefix_directory(&bin)?;
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o777))
             .map_err(|error| error.to_string())?;
         assert!(install(&root, true).is_err());

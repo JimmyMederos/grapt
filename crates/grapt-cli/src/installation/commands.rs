@@ -1,8 +1,6 @@
 //! Prepare under writer exclusion; activate under the prefix guard.
 
 use crate::installation::{error::InstallCommandError, InstallationError};
-#[cfg(unix)]
-use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -59,40 +57,6 @@ fn legacy_prefix_notice(prefix: &Path) -> Option<String> {
         super::display_path(&legacy),
         super::display_path(prefix)
     ))
-}
-
-pub(super) fn prefix_directory(path: &Path) -> Result<(), InstallationError> {
-    #[cfg(windows)]
-    io::direct_path(path)?;
-    // Create only missing ancestors. Inspect each component before any lock or
-    // installation effect; a symlink is not treated as a directory.
-    let mut current = PathBuf::new();
-    for part in path.components() {
-        current.push(part);
-        #[cfg(windows)]
-        if matches!(part, std::path::Component::Prefix(_)) {
-            continue;
-        }
-        match std::fs::symlink_metadata(&current) {
-            Ok(_) => io::directory(&current)?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                #[cfg(unix)]
-                let mut builder = std::fs::DirBuilder::new();
-                #[cfg(not(unix))]
-                let builder = std::fs::DirBuilder::new();
-                #[cfg(unix)]
-                builder.mode(0o700);
-                builder
-                    .create(&current)
-                    .map_err(InstallCommandError::CreateDirectory)?;
-                if let Some(parent) = current.parent() {
-                    io::sync_directory(parent)?;
-                }
-            }
-            Err(error) => return Err(InstallCommandError::DirectoryUnreadable(error).into()),
-        }
-    }
-    Ok(())
 }
 
 struct InstallOptions<'a> {
@@ -222,7 +186,7 @@ pub(super) async fn run(arguments: &[String]) -> Result<String, InstallationErro
     if command == "uninstall" {
         io::directory(&prefix)?;
     }
-    prefix_directory(&prefix)?;
+    super::prefix_directory(&prefix)?;
     #[cfg(target_os = "linux")]
     let prefix =
         std::fs::canonicalize(&prefix).map_err(InstallationError::ResolveInstallationPrefix)?;

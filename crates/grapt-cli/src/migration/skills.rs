@@ -1,11 +1,11 @@
-use super::{display, files, roots, ImportSource, Path};
+use super::{display, files, plan, roots, ImportSource, Path};
 use crate::migration::MigrationError;
 
 pub(super) fn discover(
     directory: &Path,
     home: &Path,
     source: ImportSource,
-    plan: &mut files::Plan,
+    plan: &mut plan::Plan,
 ) -> Result<(), MigrationError> {
     for (vendor, scope) in roots(directory, home, source) {
         let root = vendor.join("skills");

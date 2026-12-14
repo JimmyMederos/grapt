@@ -17,10 +17,7 @@
       "super::super": 1
     },
     "crates/grapt-client/src/projection/tool_summary/preview.rs": {
-      "super::super": 5
-    },
-    "crates/grapt-client/src/projection/tool_summary/terminal.rs": {
-      "super::super": 1
+      "super::super": 4
     },
     "crates/grapt-login/src/chatgpt/files/generation.rs": {
       "super::super": 1

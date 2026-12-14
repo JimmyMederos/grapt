@@ -5,8 +5,13 @@ pub(super) fn build(tool: &DurableTool, output: &str) -> (Vec<String>, usize) {
     if let Some(changes) = changes(tool) {
         return changes;
     }
-    if let Some(read) = super::super::read::tool_preview(tool) {
-        return read;
+    if let Some(rows) = crate::projection::read::tool_rows(tool) {
+        let shown = rows
+            .iter()
+            .take(3)
+            .map(|(number, text)| format!("{number}: {}", compact(text, 500)))
+            .collect();
+        return (shown, rows.len().saturating_sub(3));
     }
     let value: Option<Value> = serde_json::from_str(output).ok();
     let text = value.as_ref().and_then(output_text);

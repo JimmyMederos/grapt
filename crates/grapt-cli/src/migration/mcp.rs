@@ -5,40 +5,18 @@
 //! through the existing `mcp add` writer. Secrets travel in the write
 //! payload and nowhere else: no report line ever carries an environment
 //! value, a header value or a full URL. The file reads and entry parsing
-//! live in `import_source`.
+//! live in `mcp_source`.
 use crate::command::import::{ImportCommand, ImportSource};
-use crate::{ApiClient, CliLimits, ExitClass, ServiceDiscovery};
+use crate::{ApiClient, CliLimits, ServiceDiscovery};
 use grapt_api::wire::McpConfigurationRequestDto;
 use std::collections::BTreeSet;
 
-use super::import_source::{read_source, Imported, McpImportError};
+use super::mcp_source::{read_source, Imported, McpImportError};
 
 #[cfg(test)]
-use super::import_source::remote_entry;
+use super::mcp_source::remote_entry;
 
-use crate::migration::ImportError;
-
-pub(super) async fn execute(command: ImportCommand, limits: CliLimits) -> u8 {
-    let result = tokio::select! {
-        result = crate::migration::run_typed(command, limits) => result,
-        _signal = super::termination_signal() => return ExitClass::Cancelled.code(),
-    };
-    let (class, rows) = match result {
-        Ok(rows) => (ExitClass::Success, rows),
-        Err(error) => (error.exit_class(), vec![format!("grapt: {error}")]),
-    };
-    for row in rows {
-        let diagnostic = class != ExitClass::Success || row.starts_with("refused ");
-        let emitted = tokio::select! {
-            result = super::emit(row, diagnostic, limits) => result,
-            _signal = super::termination_signal() => return ExitClass::Cancelled.code(),
-        };
-        if emitted.is_err() {
-            return ExitClass::Output.code();
-        }
-    }
-    class.code()
-}
+use super::ImportError;
 
 pub(crate) async fn report(
     command: ImportCommand,

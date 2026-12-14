@@ -11,7 +11,6 @@ use serde_json::{json, Value};
 use tokio::sync::{Mutex, OnceCell, Semaphore};
 
 use super::peer::{AcpConnectionError, Peer};
-use super::session::session_id;
 use super::session_state::AttachedSession;
 use super::timing;
 use super::wire::{RpcFault, ACP_PROTOCOL_VERSION};
@@ -76,21 +75,6 @@ impl AcpService {
             }
             self.handle_request(&method, params).await
         }
-    }
-
-    async fn register_prompt(
-        &self,
-        params: &Value,
-    ) -> Result<(AttachedSession, super::turns::PromptIntent), RpcFault> {
-        if !self.is_initialized() {
-            return Err(RpcFault::invalid_request(
-                "initialize must be the first ACP request",
-            ));
-        }
-        let session = session_id(params)?;
-        let state = self.require_session(&session).await?;
-        let intent = self.prompt_gates.get(&session).await.register();
-        Ok((state, intent))
     }
 
     async fn handle_request(&self, method: &str, params: Value) -> Result<Value, RpcFault> {

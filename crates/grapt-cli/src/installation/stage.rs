@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 
 use super::{
     io,
-    package::{self, Input, Package},
+    package::{Input, Package},
     progress,
 };
 
@@ -346,7 +346,7 @@ pub(super) fn materialize(verified: &Package) -> Result<(), InstallationError> {
                 .into())
             }
         }
-        let (sha, bytes, executable, stamp) = package::fingerprint(&path, input.bytes)?;
+        let (sha, bytes, executable, stamp) = super::fingerprint::fingerprint(&path, input.bytes)?;
         drop(stamp);
         if !sha.eq_ignore_ascii_case(&input.sha256) || bytes != input.bytes || !executable {
             return Err(ActivationError::CompatibilityAliasDiffersSignedTarget(

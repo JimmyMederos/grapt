@@ -46,7 +46,12 @@ impl SessionView {
                 },
             },
         };
-        let mut summary = tool_summary::for_view(tool, &self.slices);
+        let mut summary = tool_summary::for_view(
+            tool,
+            self.slices
+                .iter()
+                .filter_map(|slice| slice.tool_summary.as_ref()),
+        );
         if let Some(message) = self.live_progress.get(&tool.id) {
             summary.result.clone_from(message);
         }

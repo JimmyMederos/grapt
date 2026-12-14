@@ -35,7 +35,8 @@ impl Prepared {
 }
 
 fn verify(path: &Path, receipt: &Receipt) -> Result<Stamp, InstallationError> {
-    let (sha, bytes, _executable, stamp) = package::fingerprint(path, BYTES)?;
+    let (sha, bytes, _executable, stamp) =
+        crate::installation::fingerprint::fingerprint(path, BYTES)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
