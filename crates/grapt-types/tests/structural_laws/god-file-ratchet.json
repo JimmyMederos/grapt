@@ -86,7 +86,7 @@
       "production lines": 852
     },
     "crates/grapt-product/src/tools.rs": {
-      "production lines": 789
+      "production lines": 788
     },
     "crates/grapt-product/src/tools/codemode/worker.rs": {
       "production lines": 797

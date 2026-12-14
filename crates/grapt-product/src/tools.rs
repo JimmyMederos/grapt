@@ -4,6 +4,7 @@ mod approval_preview;
 pub(crate) mod ask;
 mod call_input;
 pub(crate) mod codemode_failure;
+mod contained;
 mod decision_wait;
 mod failure_detail;
 mod formatting;
@@ -776,10 +777,8 @@ fn prepare_effect_inner(
         )
         .map_err(PreparationError::native),
         WRITE_STDIN => Err(PreparationError::StdinRequiresRegistry),
-        SHELL_TOOL => {
-            shell_environment::prepare_shell(root, service, input, credential_environment)
-                .map_err(PreparationError::Existing)
-        }
+        SHELL_TOOL => contained::prepare_shell(root, service, input, credential_environment)
+            .map_err(PreparationError::Existing),
         _ => Err(PreparationError::UnknownTool),
     }
 }

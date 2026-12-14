@@ -39,7 +39,7 @@ pub(super) fn prepare(
     if tool == SHELL_TOOL {
         // Configuration is read-only; bounded shell output remains in pipes.
         // Do not enter the terminal registry or its background process lifetime.
-        return shell_environment::prepare_session(
+        return contained::prepare_session(
             root,
             service,
             tool,

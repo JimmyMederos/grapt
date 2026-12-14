@@ -677,7 +677,7 @@ impl PermissionToolRunner {
         } else if tool == EXECUTE_TOOL {
             codemode::prepare(&self.published, input, nested).map_err(PreparationError::native)
         } else if matches!(tool, SHELL_TOOL | EXEC_COMMAND | SANDBOX_ACCESS_TOOL) {
-            shell_environment::prepare_session(
+            contained::prepare_session(
                 &self.root,
                 self.plugins.service_root(),
                 tool,

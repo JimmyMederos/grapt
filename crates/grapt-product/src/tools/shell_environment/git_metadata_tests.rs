@@ -1,4 +1,7 @@
 use super::*;
+use crate::tools::contained::prepare_session;
+use crate::tools::{EffectTarget, EXEC_COMMAND, SHELL_TOOL};
+use grapt_runtime::BoundedToolInput;
 
 #[test]
 fn saved_msys_grant_cannot_remove_git_metadata_protection() -> Result<(), String> {

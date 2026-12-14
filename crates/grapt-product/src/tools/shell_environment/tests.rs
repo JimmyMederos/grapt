@@ -1,4 +1,6 @@
-use super::{prepare_session, prepare_shell, sandbox, terminal, Environment, FilteredEnvironment};
+use super::{sandbox, Environment, FilteredEnvironment};
+use crate::tools::contained::{prepare_session, prepare_shell};
+use crate::tools::terminal;
 use crate::tools::{
     effects::run_shell, paths::path_text, shell_environment::shell_program, EffectTarget,
     TerminalRegistry, EXEC_COMMAND, SANDBOX_ACCESS_TOOL,
