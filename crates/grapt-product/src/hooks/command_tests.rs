@@ -1,6 +1,6 @@
 //! Real argv subprocess witnesses; no process-wide environment mutation.
 use super::{Environment, HookCommand, MAX_STREAM_BYTES};
-use crate::catalog_config::CatalogDocument;
+use grapt_extensions::CatalogDocument;
 use grapt_types::IdAuthority;
 use serde_json::json;
 use std::path::PathBuf;
@@ -67,7 +67,7 @@ impl Fixture {
         });
         let value = grapt_config::decode(
             &serde_json::to_vec(&value).map_err(|error| error.to_string())?,
-            crate::catalog_config::bounds().map_err(|error| error.to_string())?,
+            grapt_extensions::bounds().map_err(|error| error.to_string())?,
         )
         .map_err(|error| error.to_string())?
         .into_value();

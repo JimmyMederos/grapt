@@ -1,7 +1,7 @@
 //! Session-owned MCP configuration. No capability or process environment is persisted.
 //! Refresh snapshots.
 // Copyright 2025 OpenAI. Modified by Grapt; see licenses/openai-codex/.
-use crate::catalog_config::{self, CatalogDocument, CatalogEnvironment, CatalogSources};
+use grapt_extensions::{CatalogDocument, CatalogEnvironment, CatalogSources};
 use grapt_session::config_binding::{self, ConfigBinding, Selection};
 use grapt_session::instruction::InstructionService;
 use grapt_types::SessionId;
@@ -108,9 +108,9 @@ pub(crate) fn document(
     }
     let origin = grapt_plugin::PluginOrigin::LaunchExplicit;
     let check_origin = || {
-        let origin = crate::catalog_origin::source_origin(path, origin, directory, service)
+        let origin = grapt_extensions::source_origin(path, origin, directory, service)
             .map_err(|error| error.to_string())?;
-        if !catalog_config::user_owned(origin) {
+        if !grapt_extensions::user_owned(origin) {
             return Err(
                 "Session config must be outside repositories and .grapt ancestry".to_owned(),
             );
@@ -119,9 +119,9 @@ pub(crate) fn document(
             std::fs::canonicalize(path).map_err(|_| "Session config cannot be resolved")?;
         if canonical
             .ancestors()
-            .take(catalog_config::MAX_ANCESTORS + 1)
+            .take(grapt_extensions::MAX_ANCESTORS + 1)
             .count()
-            > catalog_config::MAX_ANCESTORS
+            > grapt_extensions::MAX_ANCESTORS
         {
             return Err("Session config origin exceeds its ancestor bound".to_owned());
         }
@@ -129,7 +129,7 @@ pub(crate) fn document(
     };
     let before = check_origin()?;
     let bytes =
-        grapt_login::profile_security::read_owner_only_file(path, catalog_config::DOCUMENT_BYTES)
+        grapt_login::profile_security::read_owner_only_file(path, grapt_extensions::DOCUMENT_BYTES)
             .map_err(|_| "Session config is unreadable or lacks owner-only file protection")?;
     if check_origin()? != before {
         return Err("Session config changed origin while reading".into());
@@ -149,11 +149,11 @@ pub(crate) fn document(
     }
     let value = grapt_config::decode(
         &bytes,
-        catalog_config::bounds().map_err(|error| error.to_string())?,
+        grapt_extensions::bounds().map_err(|error| error.to_string())?,
     )
     .map_err(|_| "Session config JSON is invalid")?
     .into_value();
-    let json = crate::catalog_config::config_json(&value).map_err(|error| error.to_string())?;
+    let json = grapt_extensions::config_json(&value).map_err(|error| error.to_string())?;
     let environment = &json["mcp"]["stateengine"]["environment"];
     if environment["STATEENGINE_PROJECT_ID"].as_str() != Some(binding.project.as_str())
         || environment["STATEENGINE_AGENT_ID"].as_str() != Some(binding.agent.as_str())

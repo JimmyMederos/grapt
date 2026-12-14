@@ -1,5 +1,5 @@
 //! User-owned child concurrency, with project configuration allowed only to narrow.
-use crate::catalog_config::{user_owned, CatalogEnvironment, CatalogSources};
+use grapt_extensions::{user_owned, CatalogEnvironment, CatalogSources};
 use std::num::NonZeroUsize;
 use std::path::Path;
 

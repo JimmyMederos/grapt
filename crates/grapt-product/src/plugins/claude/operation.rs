@@ -117,7 +117,7 @@ fn validate_activation(
         .map_err(InstallError::Activation)?;
     let value = grapt_config::decode(
         output.as_bytes(),
-        crate::catalog_config::bounds().map_err(InstallError::ConfigBounds)?,
+        grapt_extensions::bounds().map_err(InstallError::ConfigBounds)?,
     )
     .map_err(InstallError::ProposedConfig)?
     .into_value();
@@ -126,14 +126,12 @@ fn validate_activation(
     }) {
         document.value = value;
     } else {
-        sources
-            .documents
-            .push(crate::catalog_config::CatalogDocument {
-                directory: environment.config.clone(),
-                source: config_path.to_string_lossy().into_owned(),
-                origin: grapt_plugin::PluginOrigin::UserGlobal,
-                value,
-            });
+        sources.documents.push(grapt_extensions::CatalogDocument {
+            directory: environment.config.clone(),
+            source: config_path.to_string_lossy().into_owned(),
+            origin: grapt_plugin::PluginOrigin::UserGlobal,
+            value,
+        });
     }
     crate::catalogs::validate_prompt_catalog(&sources)?;
     crate::agent_definitions::Catalog::from_sources_typed(&sources)?;
@@ -152,14 +150,14 @@ pub(super) fn publish_with(
     crate::mcp::config::file::publish_typed(environment, move |before, config_path, environment| {
         let document = grapt_config::decode(
             before,
-            crate::catalog_config::bounds().map_err(InstallError::ConfigBounds)?,
+            grapt_extensions::bounds().map_err(InstallError::ConfigBounds)?,
         )
         .map_err(InstallError::ConfigDecode)?;
         let mut registry = registry(
             document
                 .value()
                 .get("claudePlugins")
-                .map(|v| crate::catalog_config::config_json(v.value()))
+                .map(|v| grapt_extensions::config_json(v.value()))
                 .transpose()
                 .map_err(InstallError::ConfigValue)?
                 .as_ref(),
@@ -192,12 +190,12 @@ pub(super) fn publish_with(
             Some(&encoded),
         )
         .map_err(InstallError::ConfigEdit)?;
-        if output.len() > crate::catalog_config::DOCUMENT_BYTES {
+        if output.len() > grapt_extensions::DOCUMENT_BYTES {
             return Err(InstallError::ConfigSize);
         }
         grapt_config::decode(
             output.as_bytes(),
-            crate::catalog_config::bounds().map_err(InstallError::ConfigBounds)?,
+            grapt_extensions::bounds().map_err(InstallError::ConfigBounds)?,
         )
         .map_err(InstallError::UpdatedConfig)?;
         if activating {
@@ -308,14 +306,14 @@ fn install(
 pub(super) fn decode_registry(before: &[u8]) -> Result<Registry, InstallError> {
     let document = grapt_config::decode(
         before,
-        crate::catalog_config::bounds().map_err(InstallError::ConfigBounds)?,
+        grapt_extensions::bounds().map_err(InstallError::ConfigBounds)?,
     )
     .map_err(InstallError::ConfigDecode)?;
     Ok(registry(
         document
             .value()
             .get("claudePlugins")
-            .map(|value| crate::catalog_config::config_json(value.value()))
+            .map(|value| grapt_extensions::config_json(value.value()))
             .transpose()
             .map_err(InstallError::ConfigValue)?
             .as_ref(),
@@ -353,13 +351,13 @@ pub(super) enum InstallError {
     #[error("{0}")]
     Publication(#[source] crate::mcp::config::file::PublishError),
     #[error("{0}")]
-    ConfigBounds(crate::catalog_config::CatalogError),
+    ConfigBounds(grapt_extensions::CatalogError),
     #[error("{0}")]
-    ConfigValue(crate::catalog_config::CatalogError),
+    ConfigValue(grapt_extensions::CatalogError),
     #[error("{0}")]
     ConfigEdit(String),
     #[error("{0}")]
-    Activation(crate::catalog_config::CatalogError),
+    Activation(grapt_extensions::CatalogError),
     #[error("remote marketplace requires acquisition before publication")]
     MarketplaceNeedsAcquisition,
     #[error("local marketplace source must be a directory")]

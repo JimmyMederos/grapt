@@ -1,6 +1,6 @@
 //! Skill discovery has a project boundary; explicit roots retain their scope.
 use super::*;
-use crate::catalog_config::CatalogEnvironment;
+use grapt_extensions::CatalogEnvironment;
 
 #[test]
 fn repository_skills_exclude_ancestors_and_keep_pinned_and_explicit_sources(

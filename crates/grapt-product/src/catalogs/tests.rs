@@ -1,5 +1,5 @@
 use super::*;
-use crate::catalog_config::CatalogEnvironment;
+use grapt_extensions::CatalogEnvironment;
 
 #[test]
 fn command_model_variant_is_separate_and_malformed_selection_is_refused() {

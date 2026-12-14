@@ -25,7 +25,7 @@ fn threshold_plan(
         StepNumber::new(1).ok_or("step")?,
     )
     .with_admission_diagnosis(slot.clone())
-    .with_compaction(crate::compaction_config::CompactionSettings {
+    .with_compaction(grapt_extensions::compaction_config::CompactionSettings {
         auto,
         model_auto_compact_token_limit: limit,
         server_side: Some(false),

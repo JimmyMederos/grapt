@@ -124,7 +124,7 @@ impl<H: SeatHost> Publisher<H> {
         match outcome {
             Ok(()) if self.degraded => {
                 self.degraded = false;
-                crate::server_log::info("stateengine seat recovered");
+                grapt_extensions::server_log::info("stateengine seat recovered");
             }
             Ok(()) => {}
             Err(reason) if !self.degraded => {

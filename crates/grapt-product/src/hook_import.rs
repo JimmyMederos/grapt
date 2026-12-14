@@ -2,12 +2,12 @@
 //! Source-event filtering applies to imported hooks.
 //! Copyright 2025 OpenAI. Apache-2.0 (licenses/openai-codex/).
 use crate::application::ServerApplication;
-use crate::catalog_config::{CatalogDocument, CatalogEnvironment};
 use crate::{hooks::HookSettings, mcp::config::file};
 use grapt_api::wire::{
     ApplicationFuture, HookImportRequestDto, HookImportResponseDto, InvalidRequestErrorDto,
     ProjectCurrentLocationQueryDto,
 };
+use grapt_extensions::{CatalogDocument, CatalogEnvironment};
 use serde_json::{Map, Value};
 use std::{collections::BTreeSet, path::Path};
 
@@ -54,7 +54,7 @@ pub(crate) fn request(
             validate(
                 &serde_json::to_vec(&serde_json::json!({"hooks":additions}))
                     .map_err(|_| "cannot encode hooks")?,
-                &crate::legacy_names::config_jsonc(&environment.config),
+                &grapt_extensions::legacy_names::config_jsonc(&environment.config),
                 &environment,
             )?;
             if !request.apply {
@@ -93,7 +93,7 @@ fn partition(
 pub(crate) fn check_origin(environment: &CatalogEnvironment, location: &str) -> Result<(), String> {
     if environment.config.components().any(|part| {
         let part = part.as_os_str().to_string_lossy();
-        crate::legacy_names::PROJECT_DIRECTORIES
+        grapt_extensions::legacy_names::PROJECT_DIRECTORIES
             .iter()
             .any(|name| part.eq_ignore_ascii_case(name))
     }) {
@@ -104,14 +104,14 @@ pub(crate) fn check_origin(environment: &CatalogEnvironment, location: &str) -> 
         .ancestors()
         .find(|path| path.exists())
         .ok_or("hook import config parent is unavailable")?;
-    let origin = crate::catalog_origin::source_origin(
+    let origin = grapt_extensions::source_origin(
         existing,
         grapt_plugin::PluginOrigin::UserGlobal,
         Path::new(location),
         environment.service_root(),
     )
     .map_err(|error| error.to_string())?;
-    if !crate::catalog_config::user_owned(origin) {
+    if !grapt_extensions::user_owned(origin) {
         return Err(
             "hook imports require user configuration outside the project and its repositories"
                 .into(),
@@ -123,7 +123,7 @@ pub(crate) fn check_origin(environment: &CatalogEnvironment, location: &str) -> 
 fn validate(bytes: &[u8], path: &Path, environment: &CatalogEnvironment) -> Result<(), String> {
     let value = grapt_config::decode(
         bytes,
-        crate::catalog_config::bounds().map_err(|error| error.to_string())?,
+        grapt_extensions::bounds().map_err(|error| error.to_string())?,
     )
     .map_err(|_| "hook import configuration is malformed")?
     .into_value();
@@ -158,7 +158,7 @@ fn edit(before: &[u8], hooks: Map<String, Value>) -> Result<Edited, String> {
     for (event, groups) in hooks {
         let document = grapt_config::decode(
             output.as_bytes(),
-            crate::catalog_config::bounds().map_err(|error| error.to_string())?,
+            grapt_extensions::bounds().map_err(|error| error.to_string())?,
         )
         .map_err(|_| "user config is malformed")?;
         if document
@@ -178,7 +178,7 @@ fn edit(before: &[u8], hooks: Map<String, Value>) -> Result<Edited, String> {
             &["hooks", &event],
             Some(&encoded),
         )?;
-        if output.len() > crate::catalog_config::DOCUMENT_BYTES {
+        if output.len() > grapt_extensions::DOCUMENT_BYTES {
             return Err("hook import exceeds the user config document bound".into());
         }
         imported.push(event);

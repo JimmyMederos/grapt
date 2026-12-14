@@ -175,7 +175,7 @@ impl<'a> Checks<'a> {
             for ancestor in path.ancestors() {
                 match std::fs::symlink_metadata(ancestor) {
                     Ok(metadata) => {
-                        if crate::authority_path::linked(&metadata) {
+                        if grapt_extensions::authority_path::linked(&metadata) {
                             return false;
                         }
                     }

@@ -14,13 +14,14 @@ const MAX_FRONTMATTER_BYTES: usize = 32 * 1024;
 const MAX_SCAN_ENTRIES: usize = 2048;
 const MAX_SCAN_DEPTH: usize = 16;
 
-pub(crate) struct Markdown {
+#[derive(Debug)]
+pub struct Markdown {
     pub metadata: Yaml,
     pub content: String,
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum ParseError {
+pub enum ParseError {
     #[error("catalog frontmatter exceeds 32 KiB")]
     ByteLimit,
     #[error("catalog frontmatter has no closing delimiter")]
@@ -47,7 +48,7 @@ pub(crate) enum ParseError {
 
 /// Why a catalog Markdown file or its containment refused to be read.
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum MarkdownError {
+pub enum MarkdownError {
     #[error("catalog Markdown open failed: {0}")]
     Open(#[source] std::io::Error),
     #[cfg(target_os = "linux")]
@@ -82,7 +83,7 @@ pub(crate) enum MarkdownError {
 /// Read one catalog Markdown file. With a `containment`, the file is opened
 /// so that the bytes read are bound to a location inside it, whatever links
 /// the path holds or gains between the scan and this read.
-pub(super) fn read(path: &Path, containment: Option<&Path>) -> Result<Markdown, MarkdownError> {
+pub fn read(path: &Path, containment: Option<&Path>) -> Result<Markdown, MarkdownError> {
     let file = match containment {
         Some(root) => open_contained(path, root)?,
         None => File::open(path).map_err(MarkdownError::Open)?,
@@ -226,7 +227,7 @@ fn regular(file: File) -> Result<File, MarkdownError> {
     }
 }
 
-pub(crate) fn parse(text: &str) -> Result<Markdown, ParseError> {
+pub fn parse(text: &str) -> Result<Markdown, ParseError> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut lines = text.split_inclusive('\n');
     let first = lines.next().unwrap_or("");
@@ -302,7 +303,7 @@ pub(crate) fn parse(text: &str) -> Result<Markdown, ParseError> {
 /// Catalog Markdown under `root`. With a `containment`, every directory and
 /// file must resolve inside it: a repository link to a host file or directory
 /// outside the repository refuses the scan instead of being read.
-pub(super) fn scan(
+pub fn scan(
     root: &Path,
     skills: bool,
     containment: Option<&Path>,
@@ -328,7 +329,7 @@ pub(super) fn scan(
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum CatalogWalkError {
+pub enum CatalogWalkError {
     #[error("{}", escaped(.0))]
     Escaped(PathBuf),
     #[error("catalog directory resolution failed: {0}")]
@@ -349,7 +350,7 @@ pub(super) enum CatalogWalkError {
     DepthBudget,
 }
 
-pub(super) fn watch_directories<E: From<CatalogWalkError>>(
+pub fn watch_directories<E: From<CatalogWalkError>>(
     root: &Path,
     before_scan: &mut impl FnMut(&Path) -> Result<(), E>,
 ) -> Result<(), E> {

@@ -125,7 +125,9 @@ pub(super) fn load(
                 // A project directory that is itself a link would load
                 // definitions from wherever it points.
                 match std::fs::symlink_metadata(directory) {
-                    Ok(metadata) if narrow && crate::authority_path::linked(&metadata) => {
+                    Ok(metadata)
+                        if narrow && grapt_extensions::authority_path::linked(&metadata) =>
+                    {
                         return Err(format!(
                             "{}: linked agent directory in the project is not loaded; use a regular directory",
                             directory.display()
@@ -164,14 +166,14 @@ pub(super) fn load(
                         if name == "modelAliases" {
                             continue;
                         }
-                        let patch = crate::catalog_config::config_json(value.value())
+                        let patch = grapt_extensions::config_json(value.value())
                             .map_err(|error| error.to_string())?;
                         let definition = apply(name, patch, catalog.definitions.get(name))
                             .map_err(|reason| document.refusal(&reason))?;
                         layer.insert(name.to_owned(), (definition, Vec::new()));
                     }
                 }
-                let narrow = !crate::catalog_config::user_owned(document.origin);
+                let narrow = !grapt_extensions::user_owned(document.origin);
                 (
                     layer,
                     if narrow {

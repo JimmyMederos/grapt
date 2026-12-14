@@ -1,7 +1,7 @@
 //! Ordered user rules and repository narrowing over existing permission inputs.
 use super::*;
-use crate::catalog_config::CatalogDocument;
 use grapt_config::ConfigValue;
+use grapt_extensions::CatalogDocument;
 
 pub(super) const MAX_RULES: usize = 1024;
 const MAX_PATTERN_BYTES: usize = 4096;

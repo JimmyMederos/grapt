@@ -498,8 +498,8 @@ fn calibrated_threshold_plan(
     ),
     String,
 > {
-    use crate::compaction_config::CompactionSettings;
     use crate::continuation::admission::{estimate, Accounting, SessionCalibrations};
+    use grapt_extensions::compaction_config::CompactionSettings;
     let target = concrete.issue().map_err(|error| error.to_string())?;
     let owner: grapt_types::SessionId = format!("ses_{}", label.replace('-', "_"))
         .parse()

@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::catalog_config::{CatalogEnvironment, CatalogSources, CommandSource};
+use grapt_extensions::{CatalogEnvironment, CatalogSources, CommandSource};
 
 const MAX_AGENTS: usize = 64;
 pub(super) const PLAN_AGENT: &str = "plan";

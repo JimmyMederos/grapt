@@ -381,7 +381,7 @@ pub(in crate::tools) enum RelativePathError {
     OutsideWorkspace(PathBuf),
     #[cfg(windows)]
     #[error("{0}")]
-    WorkspaceIdentity(#[source] crate::authority_path::RelativePathError),
+    WorkspaceIdentity(#[source] grapt_extensions::authority_path::RelativePathError),
     #[error("coding path is not UTF-8")]
     NotUtf8,
     #[error("coding path must stay within the workspace")]
@@ -399,7 +399,9 @@ fn relative_path<'a>(root: &Path, requested: &'a str) -> Result<&'a Path, Relati
         return Err(RelativePathError::BoundOrTraversal);
     }
     let path = if path.is_absolute() {
-        use crate::authority_path::{relative_checked, RelativePathError as AuthorityPathError};
+        use grapt_extensions::authority_path::{
+            relative_checked, RelativePathError as AuthorityPathError,
+        };
         relative_checked(root, path).map_err(|source| match source {
             AuthorityPathError::Outside => RelativePathError::OutsideWorkspace(root.to_owned()),
             #[cfg(windows)]

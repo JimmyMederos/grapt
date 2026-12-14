@@ -1,0 +1,40 @@
+[package]
+name = "grapt-extensions"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Extension catalog configuration: user and repository sources, legacy names, and contained reads"
+
+[features]
+# Mirrors grapt-product's loopback harness: a catalog may be isolated below a
+# test ceiling.
+loopback-provider-testkit = []
+# Isolation hooks grapt-product's own tests use; never enabled in a shipped build.
+testkit = []
+
+[dependencies]
+grapt-config = { path = "../grapt-config" }
+grapt-platform = { path = "../grapt-platform" }
+grapt-plugin = { path = "../grapt-plugin" }
+grapt-provider = { path = "../grapt-provider" }
+grapt-sandbox = { path = "../grapt-sandbox" }
+grapt-session = { path = "../grapt-session", features = ["subagent"] }
+grapt-store = { path = "../grapt-store" }
+grapt-tools = { path = "../grapt-tools" }
+grapt-types = { path = "../grapt-types" }
+same-file = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+yaml-rust2 = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+fs_at = "=0.2.1"
+
+[target.'cfg(unix)'.dependencies]
+nix = { workspace = true, features = ["fs"] }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

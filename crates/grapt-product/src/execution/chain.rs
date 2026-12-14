@@ -12,7 +12,7 @@ use grapt_runtime::ProviderCompactionCall;
 struct Admitted {
     providers: Arc<LiveProviders>,
     record: grapt_session::SessionRecord,
-    compaction: crate::compaction_config::CompactionSettings,
+    compaction: grapt_extensions::compaction_config::CompactionSettings,
     targets: Arc<dyn crate::target_authority::ProductTargetAuthority>,
     tool_root: PathBuf,
     policy: crate::permission_preset::ResolvedPolicy,

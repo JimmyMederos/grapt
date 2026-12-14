@@ -33,12 +33,15 @@ fn launcher_mcp_config_under_another_repository_stays_blocked_until_relocated() 
             environment.explicit = Some(path.clone());
             let sources =
                 CatalogSources::read(&project, environment).map_err(|error| error.to_string())?;
-            let snapshot = crate::application::connections::McpSnapshot::read(
-                &sources,
-                project.to_str().ok_or("fixture path is not UTF-8")?,
-            )?;
-            assert_eq!(snapshot.blocked == ["stateengine"], blocked);
-            assert_eq!(snapshot.declared.contains_key("stateengine"), !blocked);
+            // Only user-owned documents may start a server; the product
+            // blocks every other origin's MCP declarations.
+            let mut launcher = sources
+                .documents
+                .iter()
+                .filter(|document| document.source.ends_with("seat.json"));
+            let document = launcher.next().ok_or("the launcher config was not read")?;
+            assert!(launcher.next().is_none());
+            assert_eq!(user_owned(document.origin), !blocked);
         }
         Ok(())
     })();

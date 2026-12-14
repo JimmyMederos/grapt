@@ -36,7 +36,7 @@ pub(super) enum PreparationError {
     #[error("{0}")]
     SessionConfig(String),
     #[error("{0}")]
-    Compaction(crate::compaction_config::CompactionConfigError),
+    Compaction(grapt_extensions::compaction_config::CompactionConfigError),
     #[error("{0}")]
     Agent(String),
     #[error("{0}")]
@@ -116,7 +116,7 @@ impl LiveLocation {
             )
             .map_err(PreparationError::SessionConfig)?;
         }
-        let compaction = crate::compaction_config::CompactionSettings::read(
+        let compaction = grapt_extensions::compaction_config::CompactionSettings::read(
             &self.service_root,
             Path::new(record.placement.directory()),
         )

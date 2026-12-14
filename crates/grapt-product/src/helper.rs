@@ -64,7 +64,7 @@ fn codemode_worker() -> i32 {
     match grapt_tools::codemode::run_worker(&mut io::stdin().lock(), &mut io::stdout().lock()) {
         Ok(()) => 0,
         Err(_) => {
-            crate::server_log::error("CodeMode worker protocol failed");
+            grapt_extensions::server_log::error("CodeMode worker protocol failed");
             2
         }
     }

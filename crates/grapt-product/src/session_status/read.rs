@@ -48,13 +48,13 @@ fn error_value(session: &SessionId, error: ReadError) -> Value {
     use grapt_api::wire::SessionStateErrorCode as Code;
     let (code, message) = match error {
         ReadError::Unreadable(detail) => {
-            crate::server_log::warn(format_args!(
+            grapt_extensions::server_log::warn(format_args!(
                 "session {session}: status read unavailable: {detail}"
             ));
             (Code::Unreadable, "The committed session status is unreadable; reconnect to retry after the service recovers.")
         }
         ReadError::Encoding(detail) => {
-            crate::server_log::warn(format_args!(
+            grapt_extensions::server_log::warn(format_args!(
                 "session {session}: status encoding unavailable: {detail}"
             ));
             (

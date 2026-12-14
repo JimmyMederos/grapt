@@ -55,7 +55,7 @@ const BARRIER_ALLOWANCE: Duration = Duration::from_secs(30);
 #[path = "support/shipped_cli.rs"]
 mod shipped_cli;
 
-#[path = "support/catalog_boundary.rs"]
+#[path = "../../grapt-extensions/tests/support/catalog_boundary.rs"]
 mod catalog_boundary;
 
 #[allow(dead_code)]

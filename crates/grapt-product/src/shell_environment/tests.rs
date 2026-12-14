@@ -8,7 +8,7 @@ fn policy(raws: &[&str]) -> Result<Policy, Box<dyn std::error::Error>> {
         .map(|raw| {
             grapt_config::decode(
                 raw.as_bytes(),
-                crate::catalog_config::bounds().map_err(|error| error.to_string())?,
+                grapt_extensions::bounds().map_err(|error| error.to_string())?,
             )
             .map(|value| value.into_value())
             .map_err(|error| error.to_string())

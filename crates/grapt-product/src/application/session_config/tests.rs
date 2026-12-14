@@ -18,7 +18,7 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 struct Root {
     path: PathBuf,
-    _isolated: catalog_config::test_isolation::IsolatedServiceGuard,
+    _isolated: grapt_extensions::test_isolation::IsolatedServiceGuard,
 }
 impl Root {
     fn new() -> TestResult<Self> {
@@ -31,7 +31,7 @@ impl Root {
         for name in ["service", "project", "private", "home", "config", "repos"] {
             std::fs::create_dir_all(path.join(name))?;
         }
-        let isolated = CatalogEnvironment::isolate_service(&path.join("service"), &path);
+        let isolated = grapt_extensions::test_isolation::register(&path.join("service"), &path);
         Ok(Self {
             path,
             _isolated: isolated,
@@ -330,7 +330,7 @@ async fn configured_bad_paths_and_file_protection_refuse_before_binding() -> Tes
     {
         let name = format!(
             "private/{}config.json",
-            "x/".repeat(catalog_config::MAX_ANCESTORS)
+            "x/".repeat(grapt_extensions::MAX_ANCESTORS)
         );
         let deep = root.config(&name, &alice, "alice")?;
         bind(&app, &alice, &deep, false).await?;

@@ -253,7 +253,7 @@ impl LocationRuntime for LiveLocation {
 struct Preflight {
     providers: Arc<LiveProviders>,
     record: grapt_session::SessionRecord,
-    compaction: crate::compaction_config::CompactionSettings,
+    compaction: grapt_extensions::compaction_config::CompactionSettings,
     targets: Arc<dyn crate::target_authority::ProductTargetAuthority>,
     issued: ResolvedModelTarget,
     tool_root: PathBuf,

@@ -5,6 +5,8 @@ mod generate;
 mod host;
 mod integration;
 mod materialize;
+#[cfg(test)]
+mod sources_tests;
 mod websearch;
 pub(crate) use crate::plugins::callback_chain::{CallbackCheckError, OnCallbackFailure};
 
@@ -29,9 +31,9 @@ use grapt_session::SessionSeed;
 use grapt_types::DeterministicAuthorities;
 
 use crate::application::{model_inventory, selection, ServerApplication};
-use crate::catalog_config::{CatalogEnvironment, CatalogSources};
 use crate::mcp::{PublishedTools, WithheldTool};
 pub(crate) use crate::plugins::authority::{PluginCallScope, SESSION_CALL_OPERATIONS};
+use grapt_extensions::{CatalogEnvironment, CatalogSources};
 use host::ProductPluginHost;
 use materialize::{materialize_commands, materialize_integrations, materialize_websearch, runtime};
 
@@ -48,7 +50,7 @@ pub(crate) fn resolve_sources(
                 directory: document.directory.clone(),
                 source: document.source.clone(),
                 origin: document.origin,
-                value: crate::catalog_config::config_json(&document.value)
+                value: grapt_extensions::config_json(&document.value)
                     .map_err(PluginRuntimeError::Configuration)?,
             })
         })
@@ -65,7 +67,7 @@ pub(crate) fn project_blocked(
     resolved
         .blocked
         .iter()
-        .filter(|entry| !crate::catalog_config::user_owned(entry.origin))
+        .filter(|entry| !grapt_extensions::user_owned(entry.origin))
         .map(|entry| serde_json::to_value(entry).map_err(PluginRuntimeError::Provenance))
         .filter(|entry| entry.as_ref().map_or(true, |entry| !listed.contains(entry)))
         .collect()
@@ -782,7 +784,7 @@ pub(crate) enum PluginRuntimeError {
     #[error("plugin cancellation task was lost: {0}")]
     CancellationTask(#[source] tokio::task::JoinError),
     #[error("{0}")]
-    Configuration(crate::catalog_config::CatalogError),
+    Configuration(grapt_extensions::CatalogError),
     #[error("{0}")]
     CommandCatalog(#[source] crate::plugins::claude::CatalogError),
     #[error("provider inventory is malformed")]

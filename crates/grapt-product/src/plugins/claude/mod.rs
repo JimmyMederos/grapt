@@ -12,7 +12,7 @@ pub(crate) mod snapshot;
 #[cfg(test)]
 mod tests;
 
-use crate::catalog_config::{CatalogEnvironment, CatalogSources};
+use grapt_extensions::{CatalogEnvironment, CatalogSources};
 use grapt_plugin::claude::{Manifest, Marketplace, Name, PluginId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -92,14 +92,13 @@ pub(crate) fn loaded(sources: &CatalogSources) -> Result<Vec<Loaded>, CatalogErr
         let Some(value) = document.value.get("claudePlugins") else {
             continue;
         };
-        if !crate::catalog_config::user_owned(document.origin) {
+        if !grapt_extensions::user_owned(document.origin) {
             return Err(CatalogError::InstallOrigin(document.refusal(
                 "Claude plugin installs require user-owned configuration",
             )));
         }
         for (key, record) in registry(Some(
-            &crate::catalog_config::config_json(value.value())
-                .map_err(CatalogError::Configuration)?,
+            &grapt_extensions::config_json(value.value()).map_err(CatalogError::Configuration)?,
         ))?
         .installed
         {
@@ -146,7 +145,8 @@ pub(crate) fn loaded(sources: &CatalogSources) -> Result<Vec<Loaded>, CatalogErr
 }
 fn read_market(root: &Path) -> Result<(Marketplace, String), CatalogError> {
     let relative = Path::new(".claude-plugin/marketplace.json");
-    let opened = crate::source_file::open_contained(root, relative).map_err(SnapshotError::Io)?;
+    let opened =
+        grapt_extensions::source_file::open_contained(root, relative).map_err(SnapshotError::Io)?;
     let metadata = opened.file.metadata().map_err(SnapshotError::Io)?;
     snapshot::unlinked(&metadata)?;
     if !metadata.is_file() || !opened.inside(root).map_err(SnapshotError::Io)? {
@@ -186,15 +186,15 @@ pub(crate) enum CatalogError {
     #[error("plugin hook configuration exceeds the catalog bounds")]
     HookBounds(#[source] grapt_config::JsoncError),
     #[error("{0}")]
-    Configuration(crate::catalog_config::CatalogError),
+    Configuration(grapt_extensions::CatalogError),
     #[error("{0}")]
     InstallOrigin(String),
     #[error("{0}")]
     Project(String),
     #[error("{0}")]
-    Bounds(crate::catalog_config::CatalogError),
+    Bounds(grapt_extensions::CatalogError),
     #[error("{0}")]
-    Markdown(#[from] crate::catalog_markdown::MarkdownError),
+    Markdown(#[from] grapt_extensions::catalog_markdown::MarkdownError),
     #[error("{0}")]
     PromptExpansion(#[source] grapt_plugin::claude::prompt::ExpansionError),
     #[error("plugin command name or description exceeds the command catalog contract")]
@@ -228,8 +228,8 @@ pub(crate) enum CatalogError {
 }
 
 /// A catalog source refusal, as the plugin catalog reports it.
-impl From<crate::catalog_config::CatalogError> for CatalogError {
-    fn from(error: crate::catalog_config::CatalogError) -> Self {
+impl From<grapt_extensions::CatalogError> for CatalogError {
+    fn from(error: grapt_extensions::CatalogError) -> Self {
         Self::Configuration(error)
     }
 }

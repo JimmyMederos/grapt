@@ -1,8 +1,8 @@
 //! Real configured argv regressions for lifecycle planning, without provider I/O.
-use crate::catalog_config::CatalogDocument;
 use crate::hooks::config::HookSettings;
 use crate::hooks::{plan::LifecyclePlan, Event, HookRuntime};
 use crate::shell_environment::Environment;
+use grapt_extensions::CatalogDocument;
 use grapt_types::IdAuthority;
 use grapt_types::SessionId;
 use serde_json::json;
@@ -70,7 +70,7 @@ impl Fixture {
         let bytes = serde_json::to_vec(&value).map_err(|error| error.to_string())?;
         let value = grapt_config::decode(
             &bytes,
-            crate::catalog_config::bounds().map_err(|error| error.to_string())?,
+            grapt_extensions::bounds().map_err(|error| error.to_string())?,
         )
         .map_err(|error| error.to_string())?
         .into_value();
@@ -323,7 +323,7 @@ fn warning_runtime(fixture: &Fixture, value: &serde_json::Value) -> Result<Warne
     let bytes = serde_json::to_vec(value).map_err(|error| error.to_string())?;
     let value = grapt_config::decode(
         &bytes,
-        crate::catalog_config::bounds().map_err(|error| error.to_string())?,
+        grapt_extensions::bounds().map_err(|error| error.to_string())?,
     )
     .map_err(|error| error.to_string())?
     .into_value();

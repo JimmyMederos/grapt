@@ -4,11 +4,11 @@
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
-use crate::catalog_config::config_json;
-#[cfg(test)]
-use crate::catalog_config::CatalogEnvironment;
-use crate::catalog_config::CatalogSources;
 use crate::mcp::McpTimeouts;
+use grapt_extensions::config_json;
+#[cfg(test)]
+use grapt_extensions::CatalogEnvironment;
+use grapt_extensions::CatalogSources;
 pub(crate) use grapt_mcp::host::declaration::runtime_declaration;
 
 pub(crate) mod project_approval;
@@ -21,7 +21,7 @@ pub(crate) enum ConfigScope {
 }
 
 fn scope_of(origin: grapt_plugin::PluginOrigin) -> ConfigScope {
-    if crate::catalog_config::user_owned(origin) {
+    if grapt_extensions::user_owned(origin) {
         ConfigScope::User
     } else {
         ConfigScope::Project
@@ -59,7 +59,7 @@ type RawDeclarations = BTreeMap<
 /// Read one document's `mcp` node into `declarations`, layering its global
 /// timeouts over `global`.
 fn read_document(
-    document: &crate::catalog_config::CatalogDocument,
+    document: &grapt_extensions::CatalogDocument,
     index: usize,
     declarations: &mut RawDeclarations,
     global: &mut McpTimeouts,
@@ -210,7 +210,7 @@ impl Admitted {
         // Validated like any other, then not started when a project
         // declared it: a malformed one still refuses.
         if !matches!(declaration, crate::mcp::Declaration::Disabled)
-            && !crate::catalog_config::user_owned(origin)
+            && !grapt_extensions::user_owned(origin)
             && !approved
         {
             self.codemode_servers.remove(&name);
@@ -247,7 +247,7 @@ impl McpSnapshot {
         let approvals = project_approval::Approvals::read(sources, location)?;
         let mut project_servers = BTreeMap::new();
         for (name, (mut fields, origin, index)) in declarations {
-            let approved = if !crate::catalog_config::user_owned(origin) {
+            let approved = if !grapt_extensions::user_owned(origin) {
                 let mut preview = project_approval::preview(
                     location,
                     &sources.documents[index].source,

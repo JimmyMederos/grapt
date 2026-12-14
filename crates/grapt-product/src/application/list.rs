@@ -302,7 +302,7 @@ pub(crate) fn response(
         }
     };
     if !degraded.is_empty() {
-        crate::server_log::warn(format!(
+        grapt_extensions::server_log::warn(format!(
             "session list warning reason=degraded-rows count={} detail={}",
             degraded.len(),
             degraded.join("; ")

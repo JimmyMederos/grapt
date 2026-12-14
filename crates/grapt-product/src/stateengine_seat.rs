@@ -445,7 +445,7 @@ fn observe(
 }
 
 fn warn(reason: &str, detail: &str) {
-    crate::server_log::warn(format!(
+    grapt_extensions::server_log::warn(format!(
         "stateengine seat warning reason={reason} detail={detail}"
     ));
 }

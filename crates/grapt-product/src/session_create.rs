@@ -22,10 +22,10 @@ use grapt_types::SessionId;
 use serde_json::{json, Value};
 
 use crate::application::{selection, ServerApplication};
-use crate::catalog_config::CatalogEnvironment;
 use crate::locations;
 use crate::tools::sandbox::private_paths;
 use crate::wire_dto::{decode, invalid};
+use grapt_extensions::CatalogEnvironment;
 
 /// Everything a validated create request needs, plus what it asked to record.
 pub(crate) struct PreparedCreate {

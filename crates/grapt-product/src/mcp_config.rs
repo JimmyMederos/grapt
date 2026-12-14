@@ -3,12 +3,12 @@ mod approval;
 pub(crate) use approval::preview;
 
 use crate::application::{session_catalog, support::invalid, ServerApplication};
-use crate::catalog_config::CatalogEnvironment;
 use crate::mcp::config::{edit, file};
 use grapt_api::wire::{
     ApplicationFuture, InvalidRequestErrorDto, McpConfigurationRequestDto, NoContent,
     ProjectCurrentLocationQueryDto,
 };
+use grapt_extensions::CatalogEnvironment;
 use std::path::Path;
 
 pub(crate) enum Edit {
@@ -119,7 +119,7 @@ fn validate(
     environment: CatalogEnvironment,
     location: &str,
 ) -> Result<(), String> {
-    use crate::catalog_config::{bounds, CatalogDocument, CatalogSources};
+    use grapt_extensions::{bounds, CatalogDocument, CatalogSources};
     let value = grapt_config::decode(bytes, bounds().map_err(|error| error.to_string())?)
         .map_err(|error| error.to_string())?
         .into_value();

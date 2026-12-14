@@ -243,7 +243,7 @@ pub(super) fn enqueue_if_eligible(
             && row.reason.as_deref() == Some("pending_approval_or_form")
             && row.interrupted_execution_id == execution.as_str()
     }) {
-        crate::server_log::info(format_args!(
+        grapt_extensions::server_log::info(format_args!(
             "session {session}: automatic resume skipped reason=pending-approval-or-form-fenced"
         ));
         return Ok(());
@@ -271,7 +271,7 @@ pub(super) fn enqueue_if_eligible(
                 updated_at: now_ms,
             },
         )?;
-        crate::server_log::info(format_args!(
+        grapt_extensions::server_log::info(format_args!(
             "session {session}: automatic resume skipped reason={reason}"
         ));
         return Ok(());
@@ -291,12 +291,12 @@ pub(super) fn enqueue_if_eligible(
             },
         )?;
         if let Err(error) = record_cap_status(store, clock, ids, session) {
-            crate::server_log::warn(format_args!(
+            grapt_extensions::server_log::warn(format_args!(
                 "session {session}: failed to record automatic resume cap status: {error}"
             ));
             return Err(error);
         }
-        crate::server_log::warn(format_args!(
+        grapt_extensions::server_log::warn(format_args!(
             "session {session}: automatic resume stopped after {attempts} attempts (cap={MAX_AUTO_RESUME_ATTEMPTS})"
         ));
         return Ok(());
@@ -314,7 +314,7 @@ pub(super) fn enqueue_if_eligible(
             updated_at: now_ms,
         },
     )?;
-    crate::server_log::info(format_args!(
+    grapt_extensions::server_log::info(format_args!(
         "session {session}: queued interrupted turn for automatic resume origin_seq={turn_origin_seq} attempts={attempts}/{MAX_AUTO_RESUME_ATTEMPTS}"
     ));
     Ok(())

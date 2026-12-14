@@ -175,7 +175,7 @@ fn spent_since(
     origin: &Origin,
 ) -> Result<MoneyUsd, BudgetRefusal> {
     let snapshots = pooled_accounting(application, sessions).map_err(|error| {
-        crate::server_log::warn(format_args!(
+        grapt_extensions::server_log::warn(format_args!(
             "session {}: turn spend unreadable detail={error}",
             sessions.first().map_or("", SessionId::as_str)
         ));

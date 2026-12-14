@@ -41,7 +41,7 @@ impl Discovery {
             return;
         }
         // The repository's project directory: `.grapt`, else a legacy one.
-        let rules = crate::legacy_names::project_directory(directory).join("rules");
+        let rules = grapt_extensions::legacy_names::project_directory(directory).join("rules");
         let paths = match self.paths(&rules) {
             Ok(paths) => paths,
             Err(error) => {
@@ -121,8 +121,8 @@ impl Discovery {
         if self.bytes > MAX_INSTRUCTION_BYTES {
             return Err("rule source input exceeds 1 MiB".into());
         }
-        let rule =
-            crate::catalog_markdown::parse(&source.text).map_err(|error| error.to_string())?;
+        let rule = grapt_extensions::catalog_markdown::parse(&source.text)
+            .map_err(|error| error.to_string())?;
         let metadata = match (&rule.metadata["paths"], &rule.metadata["globs"]) {
             (paths, Yaml::BadValue) => paths,
             (Yaml::BadValue, globs) => globs,

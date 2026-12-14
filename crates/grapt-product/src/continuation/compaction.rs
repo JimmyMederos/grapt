@@ -290,7 +290,7 @@ impl ProductCompactor {
                 .targets
                 .fallback_target(&target)
                 .map_err(CompactionFailure::failed_source)?;
-            self.server_side = crate::compaction_config::CompactionSettings::default()
+            self.server_side = grapt_extensions::compaction_config::CompactionSettings::default()
                 .server_side_on(self.targets.protocol_family());
         }
         self.manual_instructions = if context.trigger == CompactionTrigger::UserRequested {

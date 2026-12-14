@@ -235,7 +235,7 @@ fn fifo_watchdog(
                 Err(RecvTimeoutError::Timeout)
             ) && std::fs::OpenOptions::new()
                 .write(true)
-                .custom_flags(crate::source_file::NONBLOCK)
+                .custom_flags(grapt_extensions::source_file::NONBLOCK)
                 .open(target)
                 .is_ok()
         }),

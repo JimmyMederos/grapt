@@ -26,7 +26,7 @@ enum CapabilityReadError {
 }
 
 /// The notice prefixes before a source refusal; each fits
-/// catalog_config::NOTICE_PREFIX_BYTES, so the refusal is never cut.
+/// grapt_extensions::NOTICE_PREFIX_BYTES, so the refusal is never cut.
 const PLUGINS_REFUSED: &str = "they could not be refreshed: ";
 const CONFIG_UNREADABLE: &str = "it could not be read: ";
 const CONFIG_REFUSED: &str = "it was refused: ";
@@ -430,7 +430,7 @@ mod prefix_tests {
             super::CONFIG_REFUSED,
         ] {
             assert!(
-                prefix.len() <= crate::catalog_config::NOTICE_PREFIX_BYTES,
+                prefix.len() <= grapt_extensions::NOTICE_PREFIX_BYTES,
                 "{prefix:?}"
             );
         }

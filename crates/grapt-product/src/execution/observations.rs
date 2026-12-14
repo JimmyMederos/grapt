@@ -164,7 +164,7 @@ pub(super) fn record_config_notices(
     location: &LiveLocation,
     session: &SessionId,
     execution: &ExecutionId,
-    compaction: &crate::compaction_config::CompactionSettings,
+    compaction: &grapt_extensions::compaction_config::CompactionSettings,
 ) {
     let ignored: Vec<_> = compaction
         .ignored()
@@ -350,7 +350,7 @@ impl LiveExecutor {
                 .map(drop)
             });
         if let Err(error) = recorded {
-            crate::server_log::warn(format_args!(
+            grapt_extensions::server_log::warn(format_args!(
                 "session {session}: stopped turn {execution} was not recorded as resumable: {error}"
             ));
             return;

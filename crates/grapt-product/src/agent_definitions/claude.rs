@@ -14,8 +14,8 @@ use std::path::Path;
 use yaml_rust2::Yaml;
 
 use super::{provider_model, Definition};
-use crate::catalog_config::{user_owned, CatalogSources};
 use crate::catalogs::yaml_field;
+use grapt_extensions::{user_owned, CatalogSources};
 
 /// Model spellings for Claude aliases, plus the explicit inherit.
 const CLAUDE_MODEL_ALIASES: &[&str] = &["sonnet", "opus", "haiku", "inherit"];
@@ -63,7 +63,7 @@ pub(super) fn model_aliases(sources: &CatalogSources) -> Result<BTreeMap<String,
 /// project's own directory.
 pub(super) fn roots(sources: &CatalogSources) -> Result<Vec<std::path::PathBuf>, String> {
     let mut roots = vec![sources.environment.home.join(".claude").join("agents")];
-    let resolve = crate::authority_path::resolve;
+    let resolve = grapt_extensions::authority_path::resolve;
     if sources.directory != sources.environment.config
         && resolve(&sources.directory).map_err(|error| error.to_string())?
             != resolve(&sources.environment.home).map_err(|error| error.to_string())?
@@ -72,7 +72,7 @@ pub(super) fn roots(sources: &CatalogSources) -> Result<Vec<std::path::PathBuf>,
         let project = family.join("agents");
         for component in [&family, &project] {
             match std::fs::symlink_metadata(component) {
-                Ok(metadata) if crate::authority_path::linked(&metadata) => {
+                Ok(metadata) if grapt_extensions::authority_path::linked(&metadata) => {
                     return Err(format!(
                         "{}: linked agent directory in the project is not loaded; use a regular directory",
                         component.display()

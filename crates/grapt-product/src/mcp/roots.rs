@@ -3,9 +3,9 @@
 // Copyright 2025 OpenAI. Modified by Grapt; see licenses/openai-codex/.
 use super::{Declaration, McpRegistry};
 mod authority;
-use crate::catalog_config::{user_owned, CatalogDocument, CatalogSources};
 pub(super) use authority::Authority;
 pub(crate) use authority::{EditGuard, Revision};
+use grapt_extensions::{user_owned, CatalogDocument, CatalogSources};
 use grapt_mcp::host::RootsError;
 use serde_json::{json, Value};
 use std::{

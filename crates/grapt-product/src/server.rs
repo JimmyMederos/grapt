@@ -168,7 +168,9 @@ fn serve_ephemeral(args: &[String]) -> i32 {
         Err(reason) => {
             // Readiness stdout is a private, single-line protocol. Refusals
             // must not resemble a readiness record or print its credential.
-            crate::server_log::error(format_args!("ephemeral service refused: {reason}"));
+            grapt_extensions::server_log::error(format_args!(
+                "ephemeral service refused: {reason}"
+            ));
             2
         }
     }
@@ -321,7 +323,9 @@ fn activate_toolchain(root: PathBuf, target: crate::toolchain::TargetTriple, pin
         }
         Err(refusal) => {
             println!("{}", refusal.receipt_json());
-            crate::server_log::error(format_args!("toolchain activation refused: {refusal}"));
+            grapt_extensions::server_log::error(format_args!(
+                "toolchain activation refused: {refusal}"
+            ));
             2
         }
     }

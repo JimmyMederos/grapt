@@ -1,5 +1,5 @@
 use super::*;
-use crate::catalog_config::CatalogEnvironment;
+use grapt_extensions::CatalogEnvironment;
 
 // Exact write-grant handles are implemented only on these two platforms.
 #[cfg(any(target_os = "linux", windows))]

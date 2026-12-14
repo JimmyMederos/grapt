@@ -73,7 +73,7 @@ pub(crate) struct ProductPlan {
     context_hook: Option<ContextHook>,
     lifecycle: Option<crate::hooks::plan::LifecyclePlan>,
     /// The Session's `compaction` config: threshold on/off and headroom.
-    compaction: crate::compaction_config::CompactionSettings,
+    compaction: grapt_extensions::compaction_config::CompactionSettings,
     /// This execution's Codex sticky-routing token, shared by its requests.
     codex_turn: grapt_provider::CodexTurn,
     /// The Session's permission policy: a tool it withholds is never offered.
@@ -272,7 +272,7 @@ impl ProductPlan {
             window_floor: None,
             context_hook: None,
             lifecycle: None,
-            compaction: crate::compaction_config::CompactionSettings::default(),
+            compaction: grapt_extensions::compaction_config::CompactionSettings::default(),
             policy: None,
             shell_description: None,
             output_continuation: output_continuation::State::default(),
@@ -322,7 +322,7 @@ impl ProductPlan {
             window_floor: None,
             context_hook: None,
             lifecycle: None,
-            compaction: crate::compaction_config::CompactionSettings::default(),
+            compaction: grapt_extensions::compaction_config::CompactionSettings::default(),
             policy: None,
             shell_description: None,
             output_continuation: output_continuation::State::default(),
@@ -360,7 +360,7 @@ impl ProductPlan {
 
     pub(crate) fn with_compaction(
         mut self,
-        compaction: crate::compaction_config::CompactionSettings,
+        compaction: grapt_extensions::compaction_config::CompactionSettings,
     ) -> Self {
         self.compaction = compaction;
         self

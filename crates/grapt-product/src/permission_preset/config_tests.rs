@@ -1,5 +1,5 @@
 use super::*;
-use crate::catalog_config::{bounds, CatalogDocument};
+use grapt_extensions::{bounds, CatalogDocument};
 use grapt_plugin::PluginOrigin;
 
 pub(super) fn document(raw: &str, origin: PluginOrigin) -> Result<CatalogDocument, String> {

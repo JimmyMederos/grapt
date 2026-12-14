@@ -11,11 +11,11 @@ use yaml_rust2::Yaml;
 
 use crate::application::support::{decode, invalid};
 use crate::application::CatalogProjection;
-use crate::catalog_config::{config_json, CatalogSources};
-use crate::catalog_markdown;
-use crate::legacy_names::{LEGACY_SKILL_AUTOINVOKE, LEGACY_SKILL_SLASH};
 use crate::locations;
 use crate::plugins::claude::CatalogError;
+use grapt_extensions::catalog_markdown;
+use grapt_extensions::legacy_names::{LEGACY_SKILL_AUTOINVOKE, LEGACY_SKILL_SLASH};
+use grapt_extensions::{config_json, CatalogSources};
 
 #[cfg(test)]
 mod tests;
@@ -278,7 +278,7 @@ fn skill_sources_with_installs(
                 .value()
                 .as_array()
                 .ok_or_else(|| "configured skills must be an array".to_owned())?;
-            let user = crate::catalog_config::user_owned(doc.origin);
+            let user = grapt_extensions::user_owned(doc.origin);
             for path in paths {
                 let path = path
                     .value()
@@ -294,7 +294,7 @@ fn skill_sources_with_installs(
                     .ok_or_else(|| "skill source path is not UTF-8".to_owned())?;
                 if user {
                     values.push(directory_source(text, None)?);
-                } else if crate::catalog_origin::written(&path).starts_with(workspace) {
+                } else if grapt_extensions::origin::written(&path).starts_with(workspace) {
                     values.push(directory_source(text, Some(workspace))?);
                 } else {
                     values.push(json!({"type":"refused","path":text}));

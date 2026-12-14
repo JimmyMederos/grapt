@@ -118,7 +118,9 @@ impl Control {
             let reason = refusal
                 .clone()
                 .unwrap_or_else(|| "prompt driver ended without a stop request".to_owned());
-            crate::server_log::error(format_args!("embedded host driver ended: {reason}"));
+            grapt_extensions::server_log::error(format_args!(
+                "embedded host driver ended: {reason}"
+            ));
             let _owner_gone = events.try_send(Event::Ended(
                 "the host stopped running prompts; stop it and start it again, and keep its log if this repeats".to_owned(),
             ));

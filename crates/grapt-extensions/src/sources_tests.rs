@@ -97,7 +97,6 @@ fn the_profile_document_heads_the_sources_of_a_project_outside_it() -> Result<()
     assert!(!settings.auto);
     Ok(())
 }
-
 /// A service root inside a project (test and bench roots under a repo): the
 /// service root's own document is the user's, the project's stays the
 /// project's, read once each.
@@ -126,82 +125,6 @@ fn a_service_root_inside_a_project_does_not_promote_the_project() -> Result<(), 
         origin_of(&root.join("grapt.json")),
         vec![PluginOrigin::Project]
     );
-    Ok(())
-}
-
-/// The plugins of that layout: the service root's own plugin resolves; the
-/// project's is blocked, by the executable gate, and is listed as blocked.
-#[test]
-fn a_project_plugin_beside_a_service_root_stays_blocked() -> Result<(), String> {
-    let root = scratch("plugins");
-    let service = root.join("service");
-    write(&service.join("plugin.js"), "export default {}\n")?;
-    write(
-        &service.join("grapt.jsonc"),
-        r#"{"plugins":["./plugin.js"]}"#,
-    )?;
-    write(&root.join("plugin.js"), "export default {}\n")?;
-    write(&root.join("grapt.json"), r#"{"plugins":["./plugin.js"]}"#)?;
-    let resolved = CatalogSources::read(&service, CatalogEnvironment::isolated(&root))
-        .map_err(|error| error.to_string())
-        .and_then(|sources| {
-            crate::plugin_runtime::resolve_sources(&sources).map_err(|error| error.to_string())
-        });
-    let _ = std::fs::remove_dir_all(&root);
-    let resolved = resolved?;
-    assert_eq!(resolved.active.len(), 1, "{resolved:?}");
-    assert_eq!(resolved.active[0].origin, PluginOrigin::UserGlobal);
-    assert_eq!(resolved.blocked.len(), 1, "{resolved:?}");
-    assert_eq!(resolved.blocked[0].origin, PluginOrigin::Project);
-    assert!(
-        resolved.blocked[0]
-            .reason
-            .contains("user-global or launch-explicit"),
-        "{}",
-        resolved.blocked[0].reason
-    );
-    Ok(())
-}
-
-/// A Session's plugin list: the project's blocked declaration is added to
-/// the service's own list once; the profile's plugin is never among them.
-#[test]
-fn a_project_plugin_is_listed_as_blocked_once() -> Result<(), String> {
-    let root = scratch("listed");
-    let project = root.join("repos").join("work");
-    write(
-        &root.join("service").join("plugin.js"),
-        "export default {}\n",
-    )?;
-    write(
-        &root.join("service").join("grapt.jsonc"),
-        r#"{"plugins":["./plugin.js"]}"#,
-    )?;
-    write(&project.join("plugin.js"), "export default {}\n")?;
-    write(
-        &project.join("grapt.json"),
-        r#"{"plugins":["./plugin.js"]}"#,
-    )?;
-    let resolved = CatalogSources::read(&project, CatalogEnvironment::isolated(&root))
-        .map_err(|error| error.to_string())
-        .and_then(|sources| {
-            crate::plugin_runtime::resolve_sources(&sources).map_err(|error| error.to_string())
-        });
-    let _ = std::fs::remove_dir_all(&root);
-    let resolved = resolved?;
-    assert_eq!(resolved.active.len(), 1, "{resolved:?}");
-    let listed = crate::plugin_runtime::project_blocked(&resolved, &[])
-        .map_err(|error| error.to_string())?;
-    assert_eq!(listed.len(), 1, "{listed:?}");
-    assert!(
-        listed[0]["source"]
-            .as_str()
-            .is_some_and(|source| Path::new(source).starts_with(&project)),
-        "{listed:?}"
-    );
-    assert!(crate::plugin_runtime::project_blocked(&resolved, &listed)
-        .map_err(|error| error.to_string())?
-        .is_empty());
     Ok(())
 }
 

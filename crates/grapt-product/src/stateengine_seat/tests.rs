@@ -1,8 +1,8 @@
 use super::config::from_documents;
 use super::publisher::{Body, Command, Desired, Publisher, SeatHost, SeatSession, SeatTurn};
 use super::turns::{Report, Tracker};
-use crate::catalog_config::{documents_in, CatalogEnvironment};
 use grapt_api::DogfoodEventSubscription;
+use grapt_extensions::{documents_in, CatalogEnvironment};
 use grapt_stateengine_ipc::{Activity, AgentId, AgentSelector, SessionId, Sha256Hex};
 use serde_json::json;
 use sha2::{Digest, Sha256};

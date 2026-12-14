@@ -4,7 +4,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::catalog_config::DOCUMENT_BYTES;
+use grapt_extensions::DOCUMENT_BYTES;
 
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
@@ -96,11 +96,11 @@ impl Drop for Temporary {
 /// The existing user-config lock, origin fence and atomic publisher also own
 /// explicit hook imports. Domain validation happens before publication.
 pub(crate) fn publish<T>(
-    environment: crate::catalog_config::CatalogEnvironment,
+    environment: grapt_extensions::CatalogEnvironment,
     transform: impl FnOnce(
         &[u8],
         &Path,
-        crate::catalog_config::CatalogEnvironment,
+        grapt_extensions::CatalogEnvironment,
     ) -> Result<(Vec<u8>, T), String>,
 ) -> Result<T, String> {
     publish_typed(environment, transform).map_err(|error| error.to_string())?
@@ -108,11 +108,11 @@ pub(crate) fn publish<T>(
 
 /// Keep the transform's domain error intact across the publication lock.
 pub(crate) fn publish_typed<T, E>(
-    environment: crate::catalog_config::CatalogEnvironment,
+    environment: grapt_extensions::CatalogEnvironment,
     transform: impl FnOnce(
         &[u8],
         &Path,
-        crate::catalog_config::CatalogEnvironment,
+        grapt_extensions::CatalogEnvironment,
     ) -> Result<(Vec<u8>, T), E>,
 ) -> Result<Result<T, E>, PublishError> {
     let root = &environment.config;
@@ -144,7 +144,7 @@ pub(crate) fn publish_typed<T, E>(
     lock.try_lock().map_err(PublishError::Lock)?;
     // Write where the catalog reads: a legacy user config stays legacy, and
     // a new one is created under the current name.
-    let [json_path, jsonc_path] = crate::legacy_names::config_files(&root);
+    let [json_path, jsonc_path] = grapt_extensions::legacy_names::config_files(&root);
     let json = read(&json_path)?;
     let jsonc = read(&jsonc_path)?;
     // Refuse ambiguity rather than remove a declaration only to reveal an older
