@@ -28,7 +28,9 @@
     "grapt-permission": {
       "files of 1 to 25 production lines": 1
     },
-    "grapt-product": 33,
+    "grapt-product": {
+      "files of 1 to 25 production lines": 33
+    },
     "grapt-provider": {
       "files of 1 to 25 production lines": 9
     },

@@ -25,8 +25,8 @@ use grapt_types::service::{
 };
 use grapt_types::{DatabaseFingerprint, MigrationEligibility, MigrationId};
 
-use crate::startup::{crash_boundary, CrashBoundary};
 use crate::product_refusal::ProductRefusal;
+use crate::startup::{crash_boundary, CrashBoundary};
 
 /// Everything the operation needs, supplied by the caller that owns the paths.
 ///
