@@ -390,7 +390,8 @@ pub(super) fn spawn(spec: &ExecSpec) -> Result<Spawned, SpawnFailure> {
             plan,
             line,
             spec.cwd.clone(),
-            &spec.environment,
+            spec.environment.vars(),
+            spec.environment.write_targets(),
             spec.timeout_ms,
         )
         .map_err(|error| error.to_string())?;

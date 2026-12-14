@@ -5,7 +5,6 @@
 use super::Launch;
 use crate::tools::sandbox;
 #[cfg(any(target_os = "linux", windows))]
-use crate::tools::shell_environment::Environment;
 use std::path::Path;
 use std::process::Stdio;
 use tokio::process::Command;
@@ -60,12 +59,13 @@ fn prepare(
     let arguments: Vec<_> = launch.argv.iter().skip(1).map(Into::into).collect();
     let line = sandbox::posix::command_line(launch.program.as_os_str(), &arguments)?;
     command.current_dir(&launch.root);
-    let environment = Environment::contained(launch.environment.clone(), plan.clone());
+    // A configured helper's own environment, with no file grants of its own.
     Ok(Pending::prepare(
         plan,
         line,
         launch.root.clone(),
-        &environment,
+        &launch.environment,
+        &[],
         lifetime_ms,
     )?)
 }
@@ -87,12 +87,13 @@ fn prepare(
     command
         .current_dir(broker_directory(image)?)
         .envs(broker_environment());
-    let environment = Environment::contained(launch.environment.clone(), plan.clone());
+    // A configured helper's own environment, with no file grants of its own.
     Ok(Pending::prepare(
         plan,
         line,
         launch.root.clone(),
-        &environment,
+        &launch.environment,
+        &[],
         lifetime_ms,
     )?)
 }

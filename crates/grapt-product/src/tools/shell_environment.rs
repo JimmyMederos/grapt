@@ -9,9 +9,9 @@ use grapt_types::{
 };
 
 use super::{
-    decode_input, decode_tool_input, path_text, protected_paths, sandbox, sandbox_access,
-    shell_program, terminal, EffectTarget, PreparationError, PreparedEffect, ShellArguments,
-    EXEC_COMMAND, SANDBOX_ACCESS_TOOL, SHELL_TOOL,
+    decode_input, decode_tool_input, path_text, protected_paths, sandbox, sandbox_access, terminal,
+    EffectTarget, PreparationError, PreparedEffect, ShellArguments, EXEC_COMMAND,
+    SANDBOX_ACCESS_TOOL, SHELL_TOOL,
 };
 use crate::shell_environment::Environment as FilteredEnvironment;
 use grapt_extensions::CatalogSources;
@@ -155,7 +155,7 @@ impl Environment {
                     session_granted,
                 })
             } else {
-                sandbox::msys::prepare(command, program, arguments, cmd_shell, self)
+                sandbox::msys::prepare(command, program, arguments, cmd_shell, &self.0)
                     .map_err(|error| error.to_string())?
                     .map(|launch| sandbox::msys::Mode {
                         launch,
@@ -172,13 +172,9 @@ impl Environment {
         Ok(())
     }
 
-    /// A configured helper's own environment under `plan`, with no file
-    /// grants or MSYS degradation of its own.
-    pub(in crate::tools) fn contained(
-        environment: FilteredEnvironment,
-        plan: sandbox::Plan,
-    ) -> Self {
-        Self(environment, Some(plan), None, Vec::new())
+    /// The filtered variables a contained command receives.
+    pub(in crate::tools) fn vars(&self) -> &FilteredEnvironment {
+        &self.0
     }
 
     pub(in crate::tools) fn write_targets(&self) -> &[grapt_sandbox::WriteTarget] {
@@ -220,6 +216,32 @@ impl Environment {
     pub(in crate::tools) fn iter(&self) -> impl Iterator<Item = (&OsStr, &OsStr)> {
         self.0.iter()
     }
+}
+
+/// The shell that runs a command line on this host.
+#[cfg(windows)]
+pub(in crate::tools) fn shell_program() -> Result<PathBuf, ShellProgramError> {
+    let root = std::env::var_os("SystemRoot").ok_or(ShellProgramError::MissingSystemRoot)?;
+    std::fs::canonicalize(PathBuf::from(root).join("System32/cmd.exe"))
+        .map_err(ShellProgramError::Windows)
+}
+
+#[cfg(not(windows))]
+pub(in crate::tools) fn shell_program() -> Result<PathBuf, ShellProgramError> {
+    std::fs::canonicalize("/bin/sh").map_err(ShellProgramError::Posix)
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::tools) enum ShellProgramError {
+    #[cfg(windows)]
+    #[error("SystemRoot is unavailable for the shell adapter")]
+    MissingSystemRoot,
+    #[cfg(windows)]
+    #[error("Windows shell could not be resolved: {0}")]
+    Windows(#[source] std::io::Error),
+    #[cfg(not(windows))]
+    #[error("POSIX shell could not be resolved: {0}")]
+    Posix(#[source] std::io::Error),
 }
 
 pub(super) fn prepare_shell(

@@ -46,7 +46,7 @@ pub(in crate::tools) fn prepare(
     program: &Path,
     arguments: &[String],
     cmd_shell: bool,
-    environment: &crate::tools::shell_environment::Environment,
+    environment: &crate::shell_environment::Environment,
 ) -> Result<Option<Launch>, MsysError> {
     // An explicitly selected MSYS shell is the root of all the approved
     // source. A command-only grant covers its children; Session command-tree
@@ -88,10 +88,7 @@ pub(in crate::tools) fn prepare(
 }
 
 #[cfg(any(windows, test))]
-fn resolve(
-    name: &str,
-    environment: &crate::tools::shell_environment::Environment,
-) -> Option<PathBuf> {
+fn resolve(name: &str, environment: &crate::shell_environment::Environment) -> Option<PathBuf> {
     if name.len() > 8192 || name.contains('\0') {
         return None;
     }
@@ -159,7 +156,8 @@ mod tests {
         let program = root.join("bash.exe");
         std::fs::write(&program, b"fixture; never executed")?;
         std::fs::write(root.join("msys-2.0.dll"), b"fixture; never loaded")?;
-        let environment = crate::tools::shell_environment::Environment::parent()?;
+        let environment =
+            crate::shell_environment::Environment::parent().map_err(|e| e.to_string())?;
         let source = format!("\"{}\" -c true", program.display());
         let native_shell = std::env::current_exe()?;
         let launch = prepare(&source, &native_shell, &[], true, &environment)?

@@ -91,7 +91,7 @@ enum HelperError {
     #[error("sandbox policy is malformed")]
     PolicyMalformed(#[source] serde_json::Error),
     #[error("{0}")]
-    InterruptsUnavailable(#[source] crate::tools::terminal::windows_shim::ShimError),
+    InterruptsUnavailable(#[source] InterruptsError),
     #[error("Sandbox write target count exceeds bound")]
     WriteTargetCountExceedsBound,
     #[error("sandbox process observation failed: {0}")]
@@ -145,7 +145,8 @@ impl Pending {
         plan: &Plan,
         command_line: String,
         directory: PathBuf,
-        environment: &crate::tools::shell_environment::Environment,
+        environment: &crate::shell_environment::Environment,
+        write_targets: &[grapt_sandbox::WriteTarget],
         timeout_ms: u64,
     ) -> Result<Self, WindowsSandboxError> {
         let request = Request {
@@ -167,8 +168,7 @@ impl Pending {
                 .try_into()
                 .map_err(WindowsSandboxError::TimeoutExceedsNativeBound)?,
             plan: plan.clone(),
-            write_targets: environment
-                .write_targets()
+            write_targets: write_targets
                 .iter()
                 .map(|target| target.path().to_path_buf())
                 .collect(),
@@ -199,7 +199,7 @@ impl Pending {
             server,
             request,
             name,
-            _write_targets: environment.write_targets().to_vec(),
+            _write_targets: write_targets.to_vec(),
         })
     }
 
@@ -367,8 +367,7 @@ fn run(mut channel: std::fs::File) -> Result<i32, HelperError> {
         .read_exact(&mut bytes)
         .map_err(HelperError::PolicyIncomplete)?;
     let request: Request = serde_json::from_slice(&bytes).map_err(HelperError::PolicyMalformed)?;
-    let _interrupts = crate::tools::terminal::windows_shim::hold_interrupts()
-        .map_err(HelperError::InterruptsUnavailable)?;
+    let _interrupts = hold_interrupts().map_err(HelperError::InterruptsUnavailable)?;
     if request.write_targets.len() > grapt_sandbox::MAX_POLICY_PATHS {
         return Err(HelperError::WriteTargetCountExceedsBound);
     }
@@ -537,6 +536,43 @@ pub(in crate::tools) fn quote(argument: &OsStr) -> Result<String, QuoteError> {
     Ok(out)
 }
 
+/// Console interrupts reach every process on the console, the terminal shim
+/// and this sandbox helper included. The default handler would end either
+/// before it could confirm and report, so each takes Ctrl-C and Ctrl-Break itself: a live listener makes the
+/// handler report them handled. The shell's own handling is unchanged; it
+/// still receives each interrupt through the shared console.
+pub(in crate::tools) struct Interrupts {
+    _ctrl_c: tokio::signal::windows::CtrlC,
+    _ctrl_break: tokio::signal::windows::CtrlBreak,
+    _runtime: tokio::runtime::Runtime,
+}
+
+pub(in crate::tools) fn hold_interrupts() -> Result<Interrupts, InterruptsError> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(InterruptsError::Runtime)?;
+    let entered = runtime.enter();
+    let ctrl_c = tokio::signal::windows::ctrl_c().map_err(InterruptsError::InterruptHandler)?;
+    let ctrl_break =
+        tokio::signal::windows::ctrl_break().map_err(InterruptsError::InterruptHandler)?;
+    drop(entered);
+    Ok(Interrupts {
+        _ctrl_c: ctrl_c,
+        _ctrl_break: ctrl_break,
+        _runtime: runtime,
+    })
+}
+
+/// Why console interrupts could not be held.
+#[derive(Debug, thiserror::Error)]
+pub(in crate::tools) enum InterruptsError {
+    #[error("terminal shim runtime unavailable: {0}")]
+    Runtime(#[source] std::io::Error),
+    #[error("terminal shim interrupt handler unavailable: {0}")]
+    InterruptHandler(#[source] std::io::Error),
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -557,12 +593,14 @@ mod tests {
             protected_scratch_anchor: None,
             config_fences: Vec::new(),
         };
-        let environment = crate::tools::shell_environment::Environment::parent()?;
+        let environment =
+            crate::shell_environment::Environment::parent().map_err(|e| e.to_string())?;
         let pending = Pending::prepare(
             &plan,
             "cmd.exe /D /C echo refused".into(),
             root,
             &environment,
+            &[],
             1000,
         )
         .map_err(|e| e.to_string())?;

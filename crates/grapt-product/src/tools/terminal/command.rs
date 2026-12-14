@@ -19,7 +19,7 @@ pub(super) fn resolve(
             (path, name)
         }
         None => (
-            shell_program().map_err(CommandError::Default)?,
+            crate::tools::shell_environment::shell_program().map_err(CommandError::Default)?,
             if cfg!(windows) { "cmd" } else { "sh" }.into(),
         ),
     };
@@ -62,7 +62,7 @@ pub(in crate::tools) enum CommandError {
     #[error("shell {path:?} is unsupported; use sh, bash, zsh, dash, pwsh, powershell or cmd; available shells: {available}")]
     Unsupported { path: PathBuf, available: String },
     #[error("{0}")]
-    Default(#[source] crate::tools::effects::ShellProgramError),
+    Default(#[source] crate::tools::shell_environment::ShellProgramError),
     #[error("{0}")]
     Resolve(#[from] super::shell_path::ShellPathError),
 }

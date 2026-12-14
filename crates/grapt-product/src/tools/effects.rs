@@ -308,7 +308,14 @@ impl ShellLaunch<'_> {
                 .map(Into::into)
                 .collect::<Vec<_>>();
             let line = command_line(program.as_os_str(), &arguments)?;
-            let pending = Pending::prepare(plan, line, root.into(), environment, timeout_ms)?;
+            let pending = Pending::prepare(
+                plan,
+                line,
+                root.into(),
+                environment.vars(),
+                environment.write_targets(),
+                timeout_ms,
+            )?;
             // The installed helper starts before isolation: never load a
             // dynamic linker or shell hook from the command environment here.
             command = tokio::process::Command::new(
@@ -379,7 +386,8 @@ impl ShellLaunch<'_> {
                 plan,
                 line,
                 terminal::shell_cwd(root, true)?,
-                environment,
+                environment.vars(),
+                environment.write_targets(),
                 timeout_ms,
             )
             .map_err(ShellWorkFailure::prepare_windows_sandbox)?;
@@ -807,18 +815,6 @@ fn notice_suffix(notices: &[String]) -> String {
         .collect()
 }
 
-#[cfg(windows)]
-pub(super) fn shell_program() -> Result<PathBuf, ShellProgramError> {
-    let root = std::env::var_os("SystemRoot").ok_or(ShellProgramError::MissingSystemRoot)?;
-    std::fs::canonicalize(PathBuf::from(root).join("System32/cmd.exe"))
-        .map_err(ShellProgramError::Windows)
-}
-
-#[cfg(not(windows))]
-pub(super) fn shell_program() -> Result<PathBuf, ShellProgramError> {
-    std::fs::canonicalize("/bin/sh").map_err(ShellProgramError::Posix)
-}
-
 #[cfg(not(windows))]
 pub(super) fn shell_arguments(command: &str) -> Vec<&str> {
     vec!["-c", command]
@@ -889,17 +885,4 @@ pub(super) fn prepare_integration_command(
         // standing shell approval never covers it.
         action: INTEGRATION_COMMAND_TOOL.to_owned(),
     })
-}
-
-#[derive(Debug, thiserror::Error)]
-pub(super) enum ShellProgramError {
-    #[cfg(windows)]
-    #[error("SystemRoot is unavailable for the shell adapter")]
-    MissingSystemRoot,
-    #[cfg(windows)]
-    #[error("Windows shell could not be resolved: {0}")]
-    Windows(#[source] std::io::Error),
-    #[cfg(not(windows))]
-    #[error("POSIX shell could not be resolved: {0}")]
-    Posix(#[source] std::io::Error),
 }

@@ -1,8 +1,7 @@
 use super::{prepare_session, prepare_shell, sandbox, terminal, Environment, FilteredEnvironment};
 use crate::tools::{
-    effects::{run_shell, shell_program},
-    paths::path_text,
-    EffectTarget, TerminalRegistry, EXEC_COMMAND, SANDBOX_ACCESS_TOOL,
+    effects::run_shell, paths::path_text, shell_environment::shell_program, EffectTarget,
+    TerminalRegistry, EXEC_COMMAND, SANDBOX_ACCESS_TOOL,
 };
 use grapt_runtime::BoundedToolInput;
 use grapt_types::SessionId;

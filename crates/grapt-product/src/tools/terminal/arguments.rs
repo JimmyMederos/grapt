@@ -247,6 +247,27 @@ pub(in crate::tools) enum TerminalInputError {
     Command(#[from] super::command::CommandError),
 }
 
+impl ExecSpec {
+    /// A command prefix does not authorize startup profiles or another executable.
+    pub(in crate::tools) fn prefix_grants(&self) -> bool {
+        let native_arguments = if cfg!(windows) {
+            self.arguments
+                .iter()
+                .map(String::as_str)
+                .eq(["/D", "/S", "/C", self.command.as_str()])
+        } else {
+            self.arguments
+                .iter()
+                .map(String::as_str)
+                .eq(["-c", self.command.as_str()])
+        };
+        let native_invocation = native_arguments && self.cmd_shell == cfg!(windows);
+        native_invocation
+            && crate::tools::shell_environment::shell_program()
+                .is_ok_and(|program| program == self.program)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

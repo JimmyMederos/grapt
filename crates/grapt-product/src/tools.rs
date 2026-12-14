@@ -403,23 +403,6 @@ pub(crate) struct PermissionToolRunner {
     unexecuted_approvals: UnexecutedApprovals,
 }
 
-/// A command prefix does not authorize startup profiles or another executable.
-fn terminal_prefix_grants(spec: &terminal::ExecSpec) -> bool {
-    let native_arguments = if cfg!(windows) {
-        spec.arguments
-            .iter()
-            .map(String::as_str)
-            .eq(["/D", "/S", "/C", spec.command.as_str()])
-    } else {
-        spec.arguments
-            .iter()
-            .map(String::as_str)
-            .eq(["-c", spec.command.as_str()])
-    };
-    let native_invocation = native_arguments && spec.cmd_shell == cfg!(windows);
-    native_invocation && shell_program().is_ok_and(|program| program == spec.program)
-}
-
 struct PermissionStartFailure {
     reason: ToolFailureReason,
     detail: String,

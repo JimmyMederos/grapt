@@ -7,8 +7,11 @@ fn sec03_shell_alias_cannot_change_the_default_programs_argument_contract() -> R
     let scratch = Scratch::new()?;
     for name in ["cmd", "powershell"] {
         let alias = scratch.0.join(name);
-        std::os::unix::fs::symlink(shell_program().map_err(|error| error.to_string())?, &alias)
-            .map_err(|error| error.to_string())?;
+        std::os::unix::fs::symlink(
+            shell_environment::shell_program().map_err(|error| error.to_string())?,
+            &alias,
+        )
+        .map_err(|error| error.to_string())?;
         let prepared = prepare_effect(
             &scratch.0,
             EXEC_COMMAND,
@@ -23,10 +26,10 @@ fn sec03_shell_alias_cannot_change_the_default_programs_argument_contract() -> R
         };
         assert_eq!(
             spec.program,
-            shell_program().map_err(|error| error.to_string())?
+            shell_environment::shell_program().map_err(|error| error.to_string())?
         );
         assert!(
-            !terminal_prefix_grants(&spec),
+            !spec.prefix_grants(),
             "aliased shell startup argv received a command-only prefix grant: {name}"
         );
     }
@@ -48,7 +51,7 @@ fn sec03_terminal_prefix_grants_require_the_default_nonlogin_shell() -> Result<(
         };
         // Native cmd always uses /D; login never enables an AutoRun profile.
         assert_eq!(
-            terminal_prefix_grants(&spec),
+            spec.prefix_grants(),
             !login || cfg!(windows),
             "login startup received a command-only prefix grant"
         );
@@ -74,7 +77,7 @@ fn sec03_terminal_prefix_grants_require_the_default_nonlogin_shell() -> Result<(
         return Err("terminal preparation changed effect class".into());
     };
     assert!(
-        !terminal_prefix_grants(&spec),
+        !spec.prefix_grants(),
         "selected executable received a command-only prefix grant"
     );
     Ok(())
