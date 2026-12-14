@@ -8,7 +8,7 @@ use ratatui::layout::{Position, Rect};
 
 mod draft;
 mod scrollbar;
-pub(crate) use scrollbar::{tick, ticking, Grab};
+pub(crate) use scrollbar::{tick, ticking};
 
 /// Why a terminal mouse report was dropped.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -100,7 +100,7 @@ pub fn handle(event: MouseEvent, ui: &mut crate::ui::Ui) -> bool {
     // region; an open picker's list takes its own wheel and scrollbar.
     let native = event.modifiers.contains(KeyModifiers::SHIFT);
     if ui.input_owned() || native {
-        cancel(ui);
+        ui.cancel_mouse();
         let cleared = ui.selection.clear();
         let listed = !native && picker(event, ui);
         return listed || cleared || event.kind != MouseEventKind::Moved;
@@ -129,7 +129,7 @@ pub fn handle(event: MouseEvent, ui: &mut crate::ui::Ui) -> bool {
                     && !ui.input.slash.visible()
                 {
                     ui.transcript.click_tool(event.column, event.row);
-                    crate::ui_ops::reply_details::open(ui);
+                    crate::ui_ops::usage::open(ui);
                 }
                 // Resolve against the painted disclosure before changing focus.
                 ui.transcript.clear_tool_focus();
@@ -149,7 +149,7 @@ pub fn handle(event: MouseEvent, ui: &mut crate::ui::Ui) -> bool {
         MouseEventKind::ScrollUp => i64::from(ui.preferences.values.wheel_rows),
         MouseEventKind::ScrollDown => -i64::from(ui.preferences.values.wheel_rows),
         MouseEventKind::Down(MouseButton::Right) => {
-            cancel(ui);
+            ui.cancel_mouse();
             ui.selection.clear();
             if ui.mentions_enabled() {
                 ui.launch.cancel();
@@ -164,7 +164,7 @@ pub fn handle(event: MouseEvent, ui: &mut crate::ui::Ui) -> bool {
         _ => return true,
     };
     ui.selection.clear();
-    cancel(ui);
+    ui.cancel_mouse();
     ui.launch.cancel();
     match &mut ui.workspace.edit().seat_view {
         Some(view) => view.scroll(rows),
@@ -206,12 +206,6 @@ fn press(event: MouseEvent, ui: &mut crate::ui::Ui, point: Position) {
         return;
     }
     ui.transcript.clear_tool_focus();
-}
-
-pub fn cancel(ui: &mut crate::ui::Ui) {
-    ui.layout.scrollbar_grab = None;
-    ui.layout.composer_grab = None;
-    ui.transcript.end_scrollbar_drag();
 }
 
 /// A pointer on the open picker's list, when the picker owns input; whether

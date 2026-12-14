@@ -619,20 +619,6 @@ fn gone() -> String {
         .into()
 }
 
-/// Who the composer sends to now: a viewed seat or helper, else the lead.
-/// A viewed seat is named by the view itself, whatever the title says.
-pub fn recipient(session: &crate::ui::Session, workspace: &crate::ui::Workspace) -> String {
-    if let Some(seat) = workspace.viewed_seat() {
-        return seat.to_owned();
-    }
-    let active = session.active_agent_name();
-    if let Some((helper, _)) = crate::subagents::viewing_helper(&session.agents, active.as_deref())
-    {
-        return helper;
-    }
-    crate::subagents::lead_name(&session.agents, active.as_deref())
-}
-
 /// Move a selection by identity through `rows` with ↑↓.
 fn pick(rows: &[Key], selected: Option<&Key>, code: KeyCode) -> Option<Key> {
     let at = selected.and_then(|key| rows.iter().position(|row| row == key));

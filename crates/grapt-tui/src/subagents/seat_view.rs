@@ -2,15 +2,12 @@
 //! read from StateEngine's history: no terminal of the seat is embedded.
 //! Messages typed while viewing go to the seat; `esc` returns to the lead.
 use crate::backend::stateengine::{
-    Role, Seat, SeatEntry, SeatTranscript, StateEngineRequest, StateEngineSnapshot, ToolOutcome,
-    SEND_QUEUE,
+    Role, Seat, SeatEntry, SeatTranscript, StateEngineSnapshot, ToolOutcome,
 };
-use crate::backend::{send, Backend, Command};
 use crate::transcript::{
     markdown::{literal, wrap, Incremental, Markdown},
     palette::Palette,
 };
-use crate::ui::Ui;
 use grapt_client::{
     cells::{cells, cut},
     wire::SessionWireId,
@@ -32,38 +29,38 @@ pub struct SeatView {
     pub name: String,
     pub provider: String,
     /// The local session the seat was opened over; leaving it closes the view.
-    session: Option<SessionWireId>,
+    pub(crate) session: Option<SessionWireId>,
     /// The latest send outcome for this seat, shown until newer history.
-    notice: Option<Notice>,
+    pub(crate) notice: Option<Notice>,
     /// Rows scrolled up from the newest; 0 follows new history.
     from_bottom: usize,
     renderer: Markdown,
 }
 
 /// A send outcome shown under the history it settled against.
-struct Notice {
-    text: String,
-    refused: bool,
+pub(crate) struct Notice {
+    pub(crate) text: String,
+    pub(crate) refused: bool,
     /// The newest entry when it settled; newer history retires the notice.
-    after: Option<SeatEntry>,
+    pub(crate) after: Option<SeatEntry>,
 }
 
 /// Messages sent to seats whose outcome has not arrived. Each keeps its text,
 /// so a refused one can be given back to the user.
 #[derive(Default)]
 pub struct Outbox {
-    next: u64,
-    pending: BTreeMap<u64, Pending>,
+    pub(crate) next: u64,
+    pub(crate) pending: BTreeMap<u64, Pending>,
 }
 
-struct Pending {
-    agent_id: String,
-    name: String,
-    text: String,
+pub(crate) struct Pending {
+    pub(crate) agent_id: String,
+    pub(crate) name: String,
+    pub(crate) text: String,
 }
 
 impl SeatView {
-    fn new(project_id: String, seat: &Seat, session: Option<SessionWireId>) -> Self {
+    pub(crate) fn new(project_id: String, seat: &Seat, session: Option<SessionWireId>) -> Self {
         Self {
             project_id,
             agent_id: seat.id.clone(),
@@ -214,186 +211,6 @@ fn rail(text: &str, width: u16, p: Palette) -> Vec<Line<'static>> {
             Line::from(spans)
         })
         .collect()
-}
-
-/// Open `seat`'s conversation in place of the local one.
-pub fn open(ui: &mut Ui, backend: &Backend, seat: &Seat) {
-    let Some(project) = ui.workspace.stateengine.active_project.as_ref() else {
-        return;
-    };
-    let view = SeatView::new(
-        project.id.clone(),
-        seat,
-        ui.input.recall.selected().cloned(),
-    );
-    let request = StateEngineRequest::ViewSeat {
-        project_id: view.project_id.clone(),
-        agent_id: view.agent_id.clone(),
-    };
-    match send(backend, Command::StateEngine(request)) {
-        Ok(()) => {
-            ui.switcher.viewing_seat = Some(view.agent_id.clone());
-            ui.workspace.edit().seat_view = Some(view);
-        }
-        Err(error) => ui.status = error.to_string(),
-    }
-}
-
-/// Return to the local conversation; `true` when a seat was being viewed.
-pub fn close(ui: &mut Ui, backend: &Backend) -> bool {
-    ui.switcher.viewing_seat = None;
-    if ui.workspace.edit().seat_view.take().is_none() {
-        return false;
-    }
-    if let Err(error) = send(
-        backend,
-        Command::StateEngine(StateEngineRequest::CloseSeatView),
-    ) {
-        ui.status = error.to_string();
-    }
-    true
-}
-
-/// Close the seat view once the local session under it is no longer shown.
-pub fn follow_session(ui: &mut Ui, backend: &Backend) {
-    if ui
-        .workspace
-        .seat_view
-        .as_ref()
-        .is_some_and(|view| view.session.as_ref() != ui.input.recall.selected())
-    {
-        close(ui, backend);
-    }
-}
-
-/// Refuse a slash command typed while a seat is viewed: it would act on the
-/// hidden local session. `true` when `text` was one; the draft stays.
-pub fn refuse_command(ui: &mut Ui, text: &str) -> bool {
-    let Some(command) = text
-        .trim_start()
-        .strip_prefix('/')
-        .map(|rest| rest.split_whitespace().next().unwrap_or_default())
-    else {
-        return false;
-    };
-    if ui.workspace.seat_view.is_none() {
-        return false;
-    }
-    let active = ui.session.active_agent_name();
-    let lead = crate::subagents::lead_name(&ui.session.agents, active.as_deref());
-    ui.status = format!(
-        "Press Esc to return to {lead} before running /{}; draft kept",
-        literal(command)
-    );
-    true
-}
-
-/// Send a submitted draft to the viewed seat. Empty drafts stay put, and so
-/// does any draft that cannot be queued.
-pub fn submit(ui: &mut Ui, backend: &Backend, text: &str) {
-    let Some(view) = &ui.workspace.seat_view else {
-        return;
-    };
-    if text.trim().is_empty() {
-        return;
-    }
-    if ui.workspace.seat_outbox.pending.len() >= SEND_QUEUE {
-        ui.status = format!(
-            "{} messages to seats are still sending; draft kept",
-            ui.workspace.seat_outbox.pending.len()
-        );
-        return;
-    }
-    if text.len() > grapt_cli::stateengine_runtime::INPUT_BYTES {
-        ui.status = format!(
-            "A message to a seat is limited to {} KiB",
-            grapt_cli::stateengine_runtime::INPUT_BYTES / 1024
-        );
-        return;
-    }
-    let send_id = ui.workspace.seat_outbox.next;
-    let request = StateEngineRequest::SendSeatMessage {
-        send_id,
-        project_id: view.project_id.clone(),
-        agent_id: view.agent_id.clone(),
-        text: text.to_owned(),
-    };
-    let pending = Pending {
-        agent_id: view.agent_id.clone(),
-        name: view.name.clone(),
-        text: text.to_owned(),
-    };
-    match send(backend, Command::StateEngine(request)) {
-        Ok(()) => {
-            ui.status = format!("Sending to {}…", pending.name);
-            ui.workspace.edit().seat_outbox.next = send_id.wrapping_add(1);
-            ui.workspace
-                .edit()
-                .seat_outbox
-                .pending
-                .insert(send_id, pending);
-            ui.input.replace_draft_if_unchanged(text, "");
-        }
-        Err(error) => ui.status = format!("{error}; draft kept"),
-    }
-}
-
-/// Report every send the bridge settled, wherever the user now is. A refused
-/// message comes back to an empty prompt, or is named when the prompt is busy.
-pub fn settle(ui: &mut Ui) {
-    let workspace = ui.workspace.edit();
-    let settled: Vec<_> = workspace
-        .stateengine
-        .sent
-        .iter()
-        .filter_map(|outcome| {
-            let pending = workspace.seat_outbox.pending.remove(&outcome.send_id)?;
-            Some((pending, outcome.result.clone()))
-        })
-        .collect();
-    for (pending, result) in settled {
-        let (shown, refused) = match &result {
-            Ok(()) => (format!("Sent to {}", pending.name), false),
-            Err(reason) => (
-                format!(
-                    "Message to {} not sent: {}",
-                    pending.name,
-                    literal(&reason.to_string())
-                ),
-                true,
-            ),
-        };
-        let notice = match &result {
-            Ok(()) => shown.clone(),
-            Err(_)
-                if crate::ui::draft(ui).is_empty()
-                    && ui.input.replace_draft_if_unchanged("", &pending.text) =>
-            {
-                format!("{shown} (draft restored)")
-            }
-            Err(_) => format!("{shown} (the prompt holds new text, so it was not restored)"),
-        };
-        let after = ui
-            .workspace
-            .stateengine
-            .seat_view
-            .as_ref()
-            .and_then(|transcript| transcript.entries.last().cloned());
-        if let Some(view) = ui
-            .workspace
-            .edit()
-            .seat_view
-            .as_mut()
-            .filter(|view| view.agent_id == pending.agent_id)
-        {
-            view.notice = Some(Notice {
-                text: shown,
-                refused,
-                after,
-            });
-        }
-        ui.notices.edit().service(notice);
-    }
 }
 
 impl super::Switcher {

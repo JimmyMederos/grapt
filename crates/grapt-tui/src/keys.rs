@@ -518,7 +518,7 @@ fn composer_overlay_key(
         }
     }
     if !ui.input.picking() && ui.transcript.tool_key(key) {
-        crate::ui_ops::reply_details::open(ui);
+        crate::ui_ops::usage::open(ui);
         return Some(Ok(false));
     }
     if ui.mentions_enabled() {
@@ -718,7 +718,7 @@ fn send_or_run_draft(ui: &mut Ui, backend: &Backend) -> Result<bool, SendError> 
             return Ok(false);
         }
     };
-    if crate::subagents::seat_view::refuse_command(ui, &text) {
+    if crate::ui_ops::seat_view::refuse_command(ui, &text) {
         return Ok(false);
     }
     if let Some(action) = crate::actions::slash(&text) {
@@ -763,7 +763,7 @@ fn send_or_run_draft(ui: &mut Ui, backend: &Backend) -> Result<bool, SendError> 
         if ui.input.images.len() > 0 {
             ui.status = "Images cannot be sent to a StateEngine seat; draft kept".into();
         } else {
-            crate::subagents::seat_view::submit(ui, backend, &text);
+            crate::ui_ops::seat_view::submit(ui, backend, &text);
         }
     } else if !ui.launch.readiness.can_submit() {
         ui.status = if ui.launch.readiness == crate::launch::Readiness::Paused {

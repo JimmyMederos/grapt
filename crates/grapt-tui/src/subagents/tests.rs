@@ -895,7 +895,7 @@ fn slash_commands_wait_for_the_lead_and_a_session_switch_closes_the_seat(
 
     // The local session changing under the view closes it.
     ui.session_update(Some(grapt_client::wire::session_id("ses_other")?), false);
-    crate::subagents::seat_view::follow_session(&mut ui, &backend);
+    crate::ui_ops::seat_view::follow_session(&mut ui, &backend);
     assert!(ui.workspace.seat_view.is_none());
     assert!(ui.switcher.viewing_seat.is_none());
     assert!(matches!(

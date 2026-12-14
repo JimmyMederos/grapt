@@ -1,27 +1,14 @@
 // Copyright 2023-2026 SpaceXAI. Licensed under Apache-2.0.
 // . Grapt adds bounded end repeat.
 use super::{MouseButton, MouseEvent, MouseEventKind, Position, Rect};
-use crate::ui::Ui;
+use crate::ui::{Grab, Ui};
 use std::time::Duration;
-
-pub(crate) enum Grab {
-    Thumb {
-        area: Rect,
-        offset: u16,
-    },
-    Step {
-        area: Rect,
-        point: Position,
-        rows: i64,
-        next: Option<Duration>,
-    },
-}
 
 pub(super) fn handle(event: MouseEvent, ui: &mut Ui) -> bool {
     let point = Position::new(event.column, event.row);
     if event.kind == MouseEventKind::Up(MouseButton::Left) {
         let grabbed = ui.layout.scrollbar_grab.is_some();
-        super::cancel(ui);
+        ui.cancel_mouse();
         return grabbed;
     }
     if event.kind == MouseEventKind::Drag(MouseButton::Left) {
@@ -31,7 +18,7 @@ pub(super) fn handle(event: MouseEvent, ui: &mut Ui) -> bool {
         match grab {
             Grab::Step { point: held, .. } => {
                 if *held != point {
-                    super::cancel(ui);
+                    ui.cancel_mouse();
                 }
             }
             Grab::Thumb { area, offset } => {
@@ -39,7 +26,7 @@ pub(super) fn handle(event: MouseEvent, ui: &mut Ui) -> bool {
                     ui.launch.cancel();
                     ui.transcript.drag_scrollbar(*area, event.row, *offset);
                 } else {
-                    super::cancel(ui);
+                    ui.cancel_mouse();
                 }
             }
         }
@@ -59,12 +46,12 @@ pub(super) fn handle(event: MouseEvent, ui: &mut Ui) -> bool {
         bar.area.height,
     );
     if !zone.contains(point) {
-        super::cancel(ui);
+        ui.cancel_mouse();
         return false;
     }
     ui.launch.cancel();
     ui.selection.clear();
-    super::cancel(ui);
+    ui.cancel_mouse();
     let on_thumb = event.row >= bar.thumb.y && event.row < bar.thumb.bottom();
     if ui.navigation.loading() && !on_thumb {
         return true;
@@ -111,7 +98,7 @@ pub(crate) fn tick(ui: &mut Ui, now: Duration) -> bool {
                 .scrollbar_geometry(ui.layout.scrollbar_area)
                 .is_none())
     {
-        super::cancel(ui);
+        ui.cancel_mouse();
         return false;
     }
     let Some(Grab::Step {
@@ -121,7 +108,7 @@ pub(crate) fn tick(ui: &mut Ui, now: Duration) -> bool {
         return false;
     };
     if *area != ui.layout.scrollbar_area {
-        super::cancel(ui);
+        ui.cancel_mouse();
         return false;
     }
     let Some(deadline) = *next else {

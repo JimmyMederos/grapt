@@ -4,7 +4,7 @@
 //! notice and nothing is sent. Agent keys and clicks switch between the lead
 //! and its helpers, or open the hub.
 use crate::backend::{send, stateengine::StateEngineRequest, Backend, Command};
-use crate::crew::roster::{Key, Roster};
+use crate::crew::roster::Key;
 use crate::crew::{Act, Pane};
 use crate::subagents::{family, Action};
 use crate::ui::{ActiveModal, Ui};
@@ -18,7 +18,7 @@ pub fn key(key: crossterm::event::KeyEvent, ui: &mut Ui, backend: &Backend) -> O
     else {
         return None;
     };
-    pane.refresh(Roster::of(ui));
+    pane.refresh(ui.roster());
     match pane.key(key) {
         crate::crew::Outcome::Close => {}
         crate::crew::Outcome::Kept => ui.modal = Some(ActiveModal::Crew(pane)),
@@ -36,13 +36,13 @@ pub fn key(key: crossterm::event::KeyEvent, ui: &mut Ui, backend: &Backend) -> O
 /// Open the hub on `view`, keeping nothing of a previous opening.
 pub fn open(ui: &mut Ui, view: crate::crew::View) {
     let mut pane = Pane::at(view);
-    pane.refresh(Roster::of(ui));
+    pane.refresh(ui.roster());
     ui.modal = Some(ActiveModal::Crew(Box::new(pane)));
 }
 
 /// What became of the action, for the hub's notice line.
 pub fn perform(act: Act, ui: &mut Ui, backend: &Backend) -> Option<String> {
-    let roster = Roster::of(ui);
+    let roster = ui.roster();
     let gone = || Some("That helper is no longer listed; nothing was sent.".to_owned());
     match act {
         Act::Open(key) => {
@@ -58,7 +58,7 @@ pub fn perform(act: Act, ui: &mut Ui, backend: &Backend) -> Option<String> {
                         .into_iter()
                         .find(|seat| seat.id == id)?;
                     ui.modal = None;
-                    crate::subagents::seat_view::open(ui, backend, &seat);
+                    crate::ui_ops::seat_view::open(ui, backend, &seat);
                     None
                 }
             }
@@ -118,7 +118,7 @@ pub fn perform_agent_action(ui: &mut Ui, backend: &Backend, action: Action) {
     let result = match action {
         Action::View(id) => {
             // Choosing a local agent leaves a viewed seat for it.
-            crate::subagents::seat_view::close(ui, backend);
+            crate::ui_ops::seat_view::close(ui, backend);
             crate::ui_ops::views::select_view(ui, backend, id)
         }
         Action::Hub => {
@@ -161,7 +161,7 @@ pub fn agent_key(key: KeyEvent, ui: &mut Ui, backend: &Backend) -> bool {
 
     if key.code == KeyCode::Esc
         && crate::ui::draft(ui).is_empty()
-        && crate::subagents::seat_view::close(ui, backend)
+        && crate::ui_ops::seat_view::close(ui, backend)
     {
         return true;
     }

@@ -535,27 +535,6 @@
       "subagent::service::message -> subagent::service::reads": 1,
       "subagent::service::reads -> subagent::service::followup": 1
     },
-    "grapt-tui": {
-      "chrome -> subagents": 1,
-      "chrome -> ui": 1,
-      "crew -> subagents": 1,
-      "crew -> ui": 1,
-      "mouse -> ui": 1,
-      "mouse -> ui_ops": 1,
-      "subagents -> ui": 1,
-      "ui -> chrome": 1,
-      "ui -> crew": 1,
-      "ui -> mouse": 1,
-      "ui -> subagents": 1,
-      "ui -> usage": 1,
-      "ui_ops -> crew": 1,
-      "ui_ops -> subagents": 1,
-      "ui_ops -> ui": 1,
-      "ui_ops -> usage": 1,
-      "usage -> chrome": 1,
-      "usage -> subagents": 1,
-      "usage -> ui": 1
-    },
     "grapt-types": {
       "checkpoint::restore_admission -> checkpoint::restore_plan": 1,
       "checkpoint::restore_plan -> checkpoint::restore_admission": 1,

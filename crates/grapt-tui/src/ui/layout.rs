@@ -2,7 +2,8 @@
 //! these rects without laying the screen out again, and mouse input hit
 //! tests against them, so each is only ever set from one frame's layout.
 
-use ratatui::layout::Rect;
+use ratatui::layout::{Position, Rect};
+use std::time::Duration;
 
 #[derive(Default)]
 pub struct Layout {
@@ -19,7 +20,7 @@ pub struct Layout {
     pub(super) footer_area: Rect,
     pub(crate) scrollbar_area: Rect,
     /// A scrollbar drag in progress.
-    pub(crate) scrollbar_grab: Option<crate::mouse::Grab>,
+    pub(crate) scrollbar_grab: Option<Grab>,
     /// Where the draft's rows were painted, and the first wrapped row shown.
     pub(crate) composer_text: Rect,
     pub(crate) composer_top: usize,
@@ -72,5 +73,30 @@ impl Layout {
                 .saturating_sub(self.conversation_area.y),
             ..self.conversation_area
         }
+    }
+}
+
+/// A scrollbar drag in progress: the thumb held at an offset, or an arrow
+/// stepping the transcript while it is held.
+pub(crate) enum Grab {
+    Thumb {
+        area: Rect,
+        offset: u16,
+    },
+    Step {
+        area: Rect,
+        point: Position,
+        rows: i64,
+        next: Option<Duration>,
+    },
+}
+
+impl super::Ui {
+    /// End every mouse drag: the scrollbar's, the draft's, and the
+    /// transcript's own.
+    pub(crate) fn cancel_mouse(&mut self) {
+        self.layout.scrollbar_grab = None;
+        self.layout.composer_grab = None;
+        self.transcript.end_scrollbar_drag();
     }
 }

@@ -190,28 +190,6 @@ pub struct Roster {
 }
 
 impl Roster {
-    pub fn of(ui: &crate::ui::Ui) -> Self {
-        Self::of_parts(&ui.session, &ui.workspace, &ui.permissions, &ui.switcher)
-    }
-
-    /// The roster from the parts it reads, so it can be built while the
-    /// open modal is borrowed.
-    pub fn of_parts(
-        session: &crate::ui::Session,
-        workspace: &crate::ui::Workspace,
-        permissions: &crate::ui::Permissions,
-        switcher: &crate::subagents::Switcher,
-    ) -> Self {
-        let lead = session.active_agent_name();
-        Self::build(Sources {
-            agents: &session.agents,
-            stateengine: &workspace.stateengine,
-            asks: &permissions.asks,
-            lead_fallback: lead.as_deref(),
-            elapsed: &|id| switcher.elapsed(id),
-        })
-    }
-
     pub fn build(sources: Sources<'_>) -> Self {
         let family = subagents::family(sources.agents);
         let lead = subagents::lead_name(sources.agents, sources.lead_fallback);

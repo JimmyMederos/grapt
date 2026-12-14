@@ -506,7 +506,10 @@ fn the_recipient_stays_visible_and_the_hub_never_redirects_input() -> Result {
         agent.current = Some(agent.row.id.clone()) == session_id("ses_a").ok();
     }
     let mut ui = world.ui();
-    assert_eq!(super::recipient(&ui.session, &ui.workspace), "alpha");
+    assert_eq!(
+        crate::ui::workspace::recipient(&ui.session, &ui.workspace),
+        "alpha"
+    );
     let (backend, received, _) = crate::test_support::backend();
     crate::keys::handle_key(
         KeyEvent::new(KeyCode::Down, KeyModifiers::ALT),
@@ -536,9 +539,12 @@ fn a_viewed_seat_is_the_recipient_whatever_the_title_says() -> Result {
     let mut ui = world.ui();
     let (backend, _received, _) = crate::test_support::backend();
     let seat = world.stateengine.seats.first().cloned().ok_or("no seat")?;
-    crate::subagents::seat_view::open(&mut ui, &backend, &seat);
+    crate::ui_ops::seat_view::open(&mut ui, &backend, &seat);
     assert!(!ui.session.title.ends_with(" · seat"));
-    assert_eq!(super::recipient(&ui.session, &ui.workspace), "reviewer");
+    assert_eq!(
+        crate::ui::workspace::recipient(&ui.session, &ui.workspace),
+        "reviewer"
+    );
     crate::keys::handle_key(
         KeyEvent::new(KeyCode::Down, KeyModifiers::ALT),
         &mut ui,

@@ -1,6 +1,7 @@
 use crate::transcript::{markdown::literal, palette::Palette, view::Transcript};
 use grapt_client::PermissionAsk;
 
+pub(crate) mod chrome;
 mod draw;
 pub(crate) mod hero;
 mod input;
@@ -9,9 +10,11 @@ mod notices;
 mod permissions;
 pub(crate) mod recovery;
 mod session;
+pub(crate) mod status;
 mod tracked;
-mod workspace;
+pub(crate) mod workspace;
 pub use input::Input;
+pub(crate) use layout::Grab;
 pub use layout::Layout;
 pub use notices::Notices;
 pub use permissions::Permissions;
@@ -441,7 +444,7 @@ impl Ui {
             return false;
         }
         self.workspace.edit().stateengine = snapshot;
-        crate::subagents::seat_view::settle(self);
+        workspace::settle_seat_sends(self);
         true
     }
 
@@ -468,7 +471,7 @@ impl Ui {
             self.workspace.edit().mail_recovery = crate::mail_status::Recovery::default();
             self.activity = crate::activity::Activity::default();
             self.input.leave_session();
-            crate::mouse::cancel(self);
+            self.cancel_mouse();
             self.selection.clear();
             self.clipboard.reset();
             if matches!(

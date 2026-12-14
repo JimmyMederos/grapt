@@ -172,7 +172,7 @@ pub struct Switcher {
     stamp: u64,
     pub action: Option<Action>,
     /// The StateEngine seat shown in place of the local conversation.
-    viewing_seat: Option<String>,
+    pub(crate) viewing_seat: Option<String>,
 }
 
 impl Switcher {

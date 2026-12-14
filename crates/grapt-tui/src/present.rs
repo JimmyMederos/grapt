@@ -96,7 +96,7 @@ impl Presenter {
                     rows.len() + ui.input.images.len(),
                     crate::ui::recovery::rows(
                         ui,
-                        usize::from(crate::chrome::inner(frame.area()).width),
+                        usize::from(crate::ui::chrome::inner(frame.area()).width),
                     )
                     .len()
                         + usize::from(ui.permissions.policy_banner().is_some()),
@@ -106,7 +106,7 @@ impl Presenter {
                         frame.area().height,
                     ),
                     ui.activity.active(),
-                    crate::chrome::footer_height(ui, frame.area().width),
+                    crate::ui::chrome::footer_height(ui, frame.area().width),
                 );
                 if canvas.area == frame.area() && area == self.composer {
                     copy_canvas(frame.buffer_mut(), canvas);
@@ -246,7 +246,7 @@ impl Chrome {
         Self {
             surround: Surround::of(ui),
             area,
-            footer_height: crate::chrome::footer_height(ui, area.width),
+            footer_height: crate::ui::chrome::footer_height(ui, area.width),
             palette: ui.palette,
             notices: ui.notices.revision(),
             usage: ui.usage.revision(),

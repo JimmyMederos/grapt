@@ -47,7 +47,7 @@ fn kv(key: &str, value: String, width: usize, p: Palette) -> Line<'static> {
     Line::from(vec![muted(format!("{key:<13} "), p), Span::raw(value)])
 }
 
-pub(super) fn tokens(count: u64) -> String {
+pub(crate) fn tokens(count: u64) -> String {
     grapt_client::format::count(count)
 }
 

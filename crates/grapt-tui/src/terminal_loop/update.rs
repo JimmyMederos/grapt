@@ -92,7 +92,7 @@ impl TerminalLoop<'_> {
             self.dirty |= self.ui.roster_update(roster);
         }
         if let Some(read) = update.usage_history.take() {
-            crate::usage::read_settled(&mut self.ui, read);
+            self.ui.usage.edit().settle(read);
             self.dirty = true;
         }
         self.dirty |= self
@@ -100,7 +100,7 @@ impl TerminalLoop<'_> {
             .session_update(update.selected.clone(), update.activity.running);
         // A seat view belongs to the local session it was opened over.
         let viewing = self.ui.workspace.seat_view.is_some();
-        crate::subagents::seat_view::follow_session(&mut self.ui, self.backend);
+        crate::ui_ops::seat_view::follow_session(&mut self.ui, self.backend);
         self.dirty |= viewing != self.ui.workspace.seat_view.is_some();
         self.ui.session.set(
             |part| &mut part.live_execution,

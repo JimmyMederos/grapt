@@ -270,10 +270,10 @@ fn review_boundary_refreshes_coalesce_and_heartbeat_uses_only_link_and_loop_live
 fn review_boundary_footer_hides_connected_and_leads_with_the_connection_notice() {
     let mut ui = crate::ui::Ui::new(false);
     ui.session.edit().heartbeat = "connected".into();
-    assert!(!crate::chrome::footer(&ui, 200)[0].contains("connected"));
+    assert!(!crate::ui::chrome::footer(&ui, 200)[0].contains("connected"));
     ui.session.edit().heartbeat = "lagged".into();
     ui.session.edit().gap_notice.advance(true);
-    let row = &crate::chrome::footer(&ui, 200)[0];
+    let row = &crate::ui::chrome::footer(&ui, 200)[0];
     assert!(row.starts_with("lagged · Live view refreshing"), "{row}");
 }
 

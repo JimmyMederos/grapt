@@ -406,7 +406,7 @@ fn permission_footer_preserves_quit_confirmation_and_stop_feedback() -> Result {
             None
         };
         let hint = ui.quit.hint().ok_or("quit feedback missing")?;
-        assert!(crate::chrome::footer(&ui, 80)[0].starts_with(hint));
+        assert!(crate::ui::chrome::footer(&ui, 80)[0].starts_with(hint));
         assert!(ui.permissions.permission.is_some());
         if let Some(reply) = reply {
             assert!(crate::ui_ops::quit::poll(&mut ui.quit, &backend, now).is_none());

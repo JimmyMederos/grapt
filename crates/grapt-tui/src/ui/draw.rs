@@ -102,14 +102,14 @@ impl Ui {
             && !self.session.agents.iter().any(|agent| agent.current)
         {
             self.connect.draw(frame, center_compact(area, 72, 22), p);
-            crate::chrome::draw_bypass(
+            crate::ui::chrome::draw_bypass(
                 self,
                 frame,
                 Rect {
                     y: area
                         .bottom()
-                        .saturating_sub(crate::chrome::footer_height(self, area.width)),
-                    height: crate::chrome::footer_height(self, area.width).min(area.height),
+                        .saturating_sub(crate::ui::chrome::footer_height(self, area.width)),
+                    height: crate::ui::chrome::footer_height(self, area.width).min(area.height),
                     ..area
                 },
             );
@@ -118,7 +118,7 @@ impl Ui {
         let (composer_rows, cursor_row) =
             crate::forms::editor::rows(&self.input.composer, area.width.saturating_sub(4), p);
         let recovery =
-            crate::ui::recovery::rows(self, usize::from(crate::chrome::inner(area).width));
+            crate::ui::recovery::rows(self, usize::from(crate::ui::chrome::inner(area).width));
         let policy = self.permissions.policy_banner();
         let policy_rows = usize::from(policy.is_some());
         let shown_seats = crate::subagents::seats::shown(&self.workspace.stateengine);
@@ -132,13 +132,13 @@ impl Ui {
             switcher_rows,
             self.activity.active(),
             self.question_band_height(area.height),
-            crate::chrome::footer_height(self, area.width),
+            crate::ui::chrome::footer_height(self, area.width),
         );
         if let Some(policy) = policy {
             frame.render_widget(
                 Paragraph::new(grapt_client::cells::cut(
                     &literal(policy).replace('\n', " "),
-                    usize::from(crate::chrome::inner(area).width),
+                    usize::from(crate::ui::chrome::inner(area).width),
                 ))
                 .style(p.normal().fg(if policy.starts_with("BYPASS") {
                     p.bad
@@ -148,7 +148,7 @@ impl Ui {
                 Rect {
                     y: area.y,
                     height: regions.banner.height.min(1),
-                    ..crate::chrome::inner(regions.banner)
+                    ..crate::ui::chrome::inner(regions.banner)
                 },
             );
         }
@@ -171,7 +171,7 @@ impl Ui {
                 Rect {
                     y: area.y.saturating_add(policy_rows as u16),
                     height: regions.banner.height.saturating_sub(policy_rows as u16),
-                    ..crate::chrome::inner(regions.banner)
+                    ..crate::ui::chrome::inner(regions.banner)
                 },
             );
         }
@@ -368,7 +368,7 @@ impl Ui {
             }
         }
         self.connect.draw(frame, center_compact(area, 72, 22), p);
-        crate::chrome::draw_bypass(self, frame, self.layout.footer_area);
+        crate::ui::chrome::draw_bypass(self, frame, self.layout.footer_area);
     }
 
     fn draw_active_modal(&mut self, frame: &mut Frame<'_>, area: Rect) {
@@ -406,9 +406,8 @@ impl Ui {
             let mut values = self.preferences.values;
             values.light = self.palette.light;
             let context = crate::usage::Context::of(
-                &self.session,
-                &self.workspace,
-                &self.permissions,
+                super::status::rows(&self.session, &self.workspace, &self.permissions),
+                self.permissions.policy.as_deref(),
                 &self.usage,
                 &self.transcript,
                 values,
@@ -417,7 +416,7 @@ impl Ui {
         } else if let Some(ActiveModal::Crew(pane)) = &mut self.modal {
             // The hub reads the live roster as it draws.
             let (session, workspace) = (&self.session, &self.workspace);
-            pane.refresh(crate::crew::roster::Roster::of_parts(
+            pane.refresh(super::workspace::roster(
                 session,
                 workspace,
                 &self.permissions,
@@ -426,7 +425,7 @@ impl Ui {
             pane.draw(
                 frame,
                 center(area, 94, 90),
-                &crate::crew::recipient(session, workspace),
+                &super::workspace::recipient(session, workspace),
                 p,
             );
         } else if let Some(ActiveModal::Command { pane, .. }) = &mut self.modal {
@@ -464,7 +463,7 @@ impl Ui {
     }
 
     fn draw_footer(&self, frame: &mut Frame<'_>, area: Rect) {
-        crate::chrome::draw_footer(self, frame, area);
+        crate::ui::chrome::draw_footer(self, frame, area);
     }
 }
 
