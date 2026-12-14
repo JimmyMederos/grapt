@@ -21,6 +21,14 @@ pub(crate) enum TargetError {
     ModelId,
     #[error("selected variant identity is invalid")]
     VariantId,
+    /// A saved effort the model no longer offers would otherwise run at the
+    /// provider's default without saying so.
+    #[error("reasoning effort '{variant}' is no longer offered for {model}; {}", recover(.offered))]
+    Variant {
+        model: grapt_types::ModelId,
+        variant: grapt_types::ModelVariantId,
+        offered: Vec<grapt_types::ModelVariantId>,
+    },
     #[error("{}", missing_context(.provider.as_str(), .model.as_str()))]
     Context {
         provider: grapt_types::ProviderId,
@@ -29,6 +37,17 @@ pub(crate) enum TargetError {
     #[cfg(test)]
     #[error("{0}")]
     Fixture(String),
+}
+
+fn recover(offered: &[grapt_types::ModelVariantId]) -> String {
+    if offered.is_empty() {
+        return "select the model again without a reasoning effort".to_owned();
+    }
+    let offered: Vec<&str> = offered.iter().map(|variant| variant.as_str()).collect();
+    format!(
+        "choose one of {} or select the model again without a reasoning effort",
+        offered.join(", ")
+    )
 }
 
 fn missing_context(provider: &str, model: &str) -> String {

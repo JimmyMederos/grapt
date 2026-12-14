@@ -85,10 +85,22 @@ fn effort_refusal(catalog: &CatalogProjection, resolved: &Value, effort: &Value)
             offered.join(", ")
         )
     };
+    let effort = shown_effort(effort);
+    format!("unknown reasoning effort '{effort}' for {model}; {recovery}")
+}
+
+/// The refused effort as the refusal echoes it: a bounded prefix, because the
+/// request body may carry any JSON value here, up to its own size limit.
+fn shown_effort(effort: &Value) -> String {
+    const SHOWN_CHARS: usize = 64;
     let effort = effort
         .as_str()
         .map_or_else(|| effort.to_string(), str::to_owned);
-    format!("unknown reasoning effort '{effort}' for {model}; {recovery}")
+    let mut shown: String = effort.chars().take(SHOWN_CHARS).collect();
+    if shown.len() < effort.len() {
+        shown.push('…');
+    }
+    shown
 }
 
 /// How long a selection that names no composed model waits for an announced
@@ -453,4 +465,14 @@ fn mode_refusal_distinguishes_service_capacity_from_session_activity(
         Some("session-mode-busy")
     );
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn a_refused_effort_is_echoed_as_a_bounded_prefix() {
+    let huge = serde_json::json!({"effort": "x".repeat(100_000)});
+    let shown = shown_effort(&huge);
+    assert_eq!(shown.chars().count(), 65);
+    assert!(shown.ends_with('…'));
+    assert_eq!(shown_effort(&serde_json::json!("high")), "high");
 }

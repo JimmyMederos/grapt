@@ -11,6 +11,9 @@ for unattended work.
 | `maintainer` (default) | allowed | allowed | allowed in the sandbox; destructive asks | allowed | asks |
 | `bypass` (explicit only) | allowed | allowed | allowed | allowed | allowed |
 
+If you set `sandbox.enabled` to `false`, `maintainer` still runs ordinary
+commands without asking, but they then run with no OS containment.
+
 Creating, editing, moving or deleting a permission authority source asks under
 `author` and `maintainer`. This includes `service.conf`, `grapt.json(c)` and the resolved
 `GRAPT_CONFIG` path, whatever its filename. Every path in a patch is checked;

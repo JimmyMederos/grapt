@@ -2543,7 +2543,7 @@
   },
   {
    "file": "crates/grapt-product/src/permission.rs",
-   "line": 199,
+   "line": 206,
    "function": "session_list",
    "guard": null,
    "kind": "unresolved",
@@ -2561,7 +2561,7 @@
   },
   {
    "file": "crates/grapt-product/src/permission.rs",
-   "line": 208,
+   "line": 215,
    "function": "get",
    "guard": null,
    "kind": "unresolved",
@@ -2579,7 +2579,7 @@
   },
   {
    "file": "crates/grapt-product/src/permission.rs",
-   "line": 209,
+   "line": 216,
    "function": "get",
    "guard": null,
    "kind": "unresolved",
@@ -2597,7 +2597,7 @@
   },
   {
    "file": "crates/grapt-product/src/permission.rs",
-   "line": 235,
+   "line": 242,
    "function": "reply",
    "guard": null,
    "kind": "unresolved",
@@ -2615,7 +2615,7 @@
   },
   {
    "file": "crates/grapt-product/src/permission.rs",
-   "line": 236,
+   "line": 243,
    "function": "reply",
    "guard": null,
    "kind": "unresolved",
@@ -2633,7 +2633,7 @@
   },
   {
    "file": "crates/grapt-product/src/permission.rs",
-   "line": 363,
+   "line": 370,
    "function": "lock_permissions",
    "guard": "self.permissions",
    "kind": "std-lock",

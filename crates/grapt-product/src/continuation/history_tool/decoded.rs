@@ -105,7 +105,8 @@ pub(super) fn ensure_paired(
 /// Whether a recorded ask belongs to the tool call it names: its own name, or
 /// an action `tools::prepare_effect` asks its calls under, read back by
 /// `continuation::tool_name` (`fs.modify` reads as `edit`; a missing path asks
-/// as a `list` of its parent). A missing pair refuses every replay of the call.
+/// as a `list` of its parent; plan mode asks its read-only Git `shell` as
+/// `read`). A missing pair refuses every replay of the call.
 fn tool_matches_permission(tool: &ToolName, action: &ToolName) -> bool {
     use grapt_permission::SANDBOX_MSYS_ACTION as MSYS;
     tool == action
@@ -119,6 +120,7 @@ fn tool_matches_permission(tool: &ToolName, action: &ToolName) -> bool {
                 | ("web_fetch", "webfetch")
                 | ("memory", "memory.read" | "memory.write")
                 | ("exec_command", "shell")
+                | ("shell", "read")
                 | ("request_sandbox_access", "sandbox.write")
                 | ("exec_command" | "shell" | "request_sandbox_access", MSYS)
                 | ("write_stdin", "shell" | "shell.poll")
@@ -147,7 +149,8 @@ mod permission_pair_tests {
             ("read_history", "history", true),
             ("write_stdin", "shell.poll", true),
             ("exec_command", "shell", true),
-            ("shell", "read", false),
+            ("shell", "read", true),
+            ("exec_command", "read", false),
             ("web_fetch", "read", false),
             ("mcp.web_fetch", "webfetch", false),
             ("memory", "edit", false),
