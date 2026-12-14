@@ -133,10 +133,12 @@ pub(super) fn required(value: Option<String>) -> Result<String, EvidenceError> {
     value.ok_or(EvidenceError::MissingOrOversizedCell)
 }
 
-pub(super) fn scan(
+/// Every session's evidence from its event history, with family retention
+/// applied. Operational-table evidence is the caller's next pass.
+pub(super) fn gather(
     source: &Source<'_>,
     command: &CleanupCommand,
-) -> Result<CleanupReport, EvidenceError> {
+) -> Result<BTreeMap<SessionId, SessionEvidence>, EvidenceError> {
     let mut sessions: BTreeMap<SessionId, SessionEvidence> = BTreeMap::new();
     source.select(
         "SELECT CASE WHEN length(CAST(aggregate_id AS BLOB))<=512 THEN aggregate_id END,
@@ -209,7 +211,14 @@ pub(super) fn scan(
             state.retain(RetentionReason::Family);
         }
     }
-    super::tables::protect(source, &mut sessions, command.cutoff.as_millis())?;
+    Ok(sessions)
+}
+
+/// Each session's disposition once every evidence pass has run.
+pub(super) fn decide(
+    sessions: BTreeMap<SessionId, SessionEvidence>,
+    command: &CleanupCommand,
+) -> CleanupReport {
     let sessions = sessions
         .into_iter()
         .map(|(session, state)| {
@@ -232,10 +241,10 @@ pub(super) fn scan(
             }
         })
         .collect();
-    Ok(CleanupReport {
+    CleanupReport {
         applied: false,
         sessions,
-    })
+    }
 }
 
 pub(super) fn protect_session(

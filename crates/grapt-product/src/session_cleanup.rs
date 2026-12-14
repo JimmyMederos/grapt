@@ -193,8 +193,7 @@ impl CleanupCommand {
         &self,
         connection: &ProjectionConnection,
     ) -> Result<CleanupReport, CleanupError> {
-        evidence::scan(&evidence::Source::connection(connection), self)
-            .map_err(CleanupError::Evidence)
+        scan(&evidence::Source::connection(connection), self).map_err(CleanupError::Evidence)
     }
 
     /// Run synchronously before any normal startup side effects. `engine_version`
@@ -241,10 +240,8 @@ impl CleanupCommand {
         }
         let mut report = {
             let log = EventLog::open_read_only(&database).map_err(refused)?;
-            log.read_snapshot(|snapshot| {
-                evidence::scan(&evidence::Source::snapshot(snapshot), self)
-            })?
-            .map_err(CleanupError::Evidence)?
+            log.read_snapshot(|snapshot| scan(&evidence::Source::snapshot(snapshot), self))?
+                .map_err(CleanupError::Evidence)?
         };
         if !self.apply
             || !report
@@ -299,6 +296,17 @@ impl CleanupCommand {
         report.applied = true;
         Ok(report)
     }
+}
+
+/// Event-history evidence first, then the operational tables that can only
+/// add retention, then one decision per session.
+fn scan(
+    source: &evidence::Source<'_>,
+    command: &CleanupCommand,
+) -> Result<CleanupReport, EvidenceError> {
+    let mut sessions = evidence::gather(source, command)?;
+    tables::protect(source, &mut sessions, command.cutoff.as_millis())?;
+    Ok(evidence::decide(sessions, command))
 }
 
 fn refused(error: impl Error + Send + Sync + 'static) -> CleanupError {
