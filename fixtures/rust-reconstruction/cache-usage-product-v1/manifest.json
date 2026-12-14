@@ -33,7 +33,7 @@
   },
   "evidence": [
     {
-      "path": "crates/grapt-product/src/cache_accounting.rs",
+      "path": "crates/grapt-engine/src/cache_accounting.rs",
       "test": "cache_accounting::tests::language_neutral_acceptance_corpus_executes_every_truth_class",
       "claim": "Every corpus row is executed through the production scorecard; corrupt rows refuse without changing accumulated state."
     }

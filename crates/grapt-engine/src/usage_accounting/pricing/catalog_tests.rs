@@ -1,5 +1,6 @@
 use super::*;
 use grapt_types::{AttemptUsage, TokenCount, UsageField, UsageObservationPhase};
+use serde_json::{json, Value};
 
 fn usage(fresh: u64, write: u64, read: u64, output: u64) -> Result<ReconciledUsage, String> {
     let field = |value| {
@@ -25,7 +26,7 @@ fn metadata() -> Value {
         "tiers":[{"tier":{"type":"context","size":100000},"input":0.5,"output":2.5,"cache_read":0.05,"cache_write":0.625}]}})
 }
 
-fn amount(metadata: &Value, usage: &ReconciledUsage) -> Result<f64, String> {
+fn amount(metadata: &Value, usage: &ReconciledUsage) -> Result<f64, Box<dyn std::error::Error>> {
     match catalog_cost("anthropic", "claude-haiku-5-5", metadata, usage)? {
         (CostTruth::Estimated { amount, .. }, _) => Ok(amount.amount()),
         _ => Err("catalog estimate unavailable".into()),
@@ -33,7 +34,8 @@ fn amount(metadata: &Value, usage: &ReconciledUsage) -> Result<f64, String> {
 }
 
 #[test]
-fn actual_haiku_usage_reconciles_to_catalog_cost_without_billing_inference() -> Result<(), String> {
+fn actual_haiku_usage_reconciles_to_catalog_cost_without_billing_inference(
+) -> Result<(), Box<dyn std::error::Error>> {
     let cost = amount(&metadata(), &usage(4, 3604, 0, 50)?)?
         + amount(&metadata(), &usage(2, 131, 3604, 24)?)?;
     assert!((cost - 0.000540515).abs() < 1e-12);
@@ -41,8 +43,8 @@ fn actual_haiku_usage_reconciles_to_catalog_cost_without_billing_inference() -> 
 }
 
 #[test]
-fn context_tiers_apply_above_the_threshold_and_never_guess_unsupported_bands() -> Result<(), String>
-{
+fn context_tiers_apply_above_the_threshold_and_never_guess_unsupported_bands(
+) -> Result<(), Box<dyn std::error::Error>> {
     assert!((amount(&metadata(), &usage(100000, 0, 0, 0)?)? - 0.01).abs() < 1e-12);
     assert!((amount(&metadata(), &usage(100001, 0, 0, 0)?)? - 0.0500005).abs() < 1e-12);
     let mut invalid = metadata();
@@ -67,7 +69,8 @@ fn context_tiers_apply_above_the_threshold_and_never_guess_unsupported_bands() -
 }
 
 #[test]
-fn missing_and_invalid_catalog_rates_do_not_become_zero() -> Result<(), String> {
+fn missing_and_invalid_catalog_rates_do_not_become_zero() -> Result<(), Box<dyn std::error::Error>>
+{
     let counts = usage(4, 0, 0, 1)?;
     for value in [json!({}), json!({"cost":{"input":0.1,"output":0.5}})] {
         assert!(matches!(

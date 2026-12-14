@@ -6,10 +6,48 @@ use std::collections::BTreeSet;
 
 pub const MAX_POLICY_BYTES: usize = 65_536;
 const MAX_MODELS: usize = 128;
-mod catalog;
 mod pinned;
-pub use catalog::catalog_cost;
 pub use pinned::{assistant as assistant_cost, pinned, pinned_digest};
+
+/// Why a price policy was refused or an estimate could not be made. An
+/// unavailable price is not an error: it is `CostTruth::Unavailable`.
+#[derive(Debug, thiserror::Error)]
+pub enum PriceError {
+    #[error("price policy exceeds 65536 bytes")]
+    TooLarge,
+    #[error("price policy is not valid closed-schema JSON")]
+    NotJson(#[source] serde_json::Error),
+    #[error("unsupported price policy schema")]
+    Schema,
+    #[error("price identity must be 1..128 bytes without control characters")]
+    Identity,
+    #[error("price policy requires 1..128 model entries")]
+    ModelCount,
+    #[error("price policy has ambiguous duplicate model rates")]
+    DuplicateModel,
+    #[error("price rates must be finite nonnegative USD per million tokens")]
+    Rate,
+    #[error("required usage coordinate disappeared")]
+    CoordinateGone,
+    #[error("required price rate disappeared")]
+    RateGone,
+    #[error("estimated cost arithmetic overflow")]
+    CostOverflow(#[source] grapt_types::MoneyError),
+    #[error("estimated cost arithmetic underflow")]
+    CostUnderflow,
+    #[error("estimated cost sum overflow")]
+    SumOverflow(#[source] grapt_types::MoneyError),
+    #[error("invalid price policy version")]
+    Version,
+    #[error("{0}")]
+    CatalogBand(#[source] grapt_connections::catalog::pricing::CatalogPriceError),
+    #[error("{0}")]
+    CatalogEncode(#[source] serde_json::Error),
+    #[error("{0}")]
+    Usage(#[source] grapt_types::usage::UsageReconciliationError),
+    #[error("{0}")]
+    Pinned(#[source] &'static PriceError),
+}
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -41,31 +79,28 @@ enum OutputBasis {
 }
 
 impl PricePolicy {
-    pub fn decode(bytes: &[u8]) -> Result<Self, String> {
+    pub fn decode(bytes: &[u8]) -> Result<Self, PriceError> {
         if bytes.len() > MAX_POLICY_BYTES {
-            return Err("price policy exceeds 65536 bytes".into());
+            return Err(PriceError::TooLarge);
         }
-        let policy: Self = serde_json::from_slice(bytes)
-            .map_err(|_| "price policy is not valid closed-schema JSON".to_owned())?;
+        let policy: Self = serde_json::from_slice(bytes).map_err(PriceError::NotJson)?;
         if policy.schema != "secode.price-policy.v1" {
-            return Err("unsupported price policy schema".into());
+            return Err(PriceError::Schema);
         }
         identity(&policy.version)?;
         if policy.models.is_empty() || policy.models.len() > MAX_MODELS {
-            return Err("price policy requires 1..128 model entries".into());
+            return Err(PriceError::ModelCount);
         }
         let mut seen = BTreeSet::new();
         for model in &policy.models {
             identity(&model.provider)?;
             identity(&model.model)?;
             if !seen.insert((&model.provider, &model.model)) {
-                return Err("price policy has ambiguous duplicate model rates".into());
+                return Err(PriceError::DuplicateModel);
             }
             for rate in model.rates().into_iter().flatten() {
                 if !rate.is_finite() || rate.is_sign_negative() {
-                    return Err(
-                        "price rates must be finite nonnegative USD per million tokens".into(),
-                    );
+                    return Err(PriceError::Rate);
                 }
             }
         }
@@ -81,7 +116,7 @@ impl PricePolicy {
         provider: &str,
         model: &str,
         usage: &ReconciledUsage,
-    ) -> Result<(CostTruth, Option<&'static str>), String> {
+    ) -> Result<(CostTruth, Option<&'static str>), PriceError> {
         let Some(price) = self
             .models
             .iter()
@@ -113,19 +148,16 @@ impl PricePolicy {
         }
         let mut total = MoneyUsd::ZERO;
         for (field, rate) in fields.into_iter().zip(price.rates()) {
-            let field = field.ok_or("required usage coordinate disappeared")?;
-            let rate = rate.ok_or("required price rate disappeared")?;
+            let field = field.ok_or(PriceError::CoordinateGone)?;
+            let rate = rate.ok_or(PriceError::RateGone)?;
             let amount = MoneyUsd::new(field.count().value() as f64 * rate / 1_000_000.0)
-                .map_err(|_| "estimated cost arithmetic overflow".to_owned())?;
+                .map_err(PriceError::CostOverflow)?;
             if amount == MoneyUsd::ZERO && field.count().value() != 0 && rate != 0.0 {
-                return Err("estimated cost arithmetic underflow".into());
+                return Err(PriceError::CostUnderflow);
             }
-            total = total
-                .checked_add(amount)
-                .map_err(|_| "estimated cost sum overflow".to_owned())?;
+            total = total.checked_add(amount).map_err(PriceError::SumOverflow)?;
         }
-        let policy =
-            PolicyVersion::new(self.version.clone()).ok_or("invalid price policy version")?;
+        let policy = PolicyVersion::new(self.version.clone()).ok_or(PriceError::Version)?;
         Ok((
             CostTruth::Estimated {
                 amount: total,
@@ -147,11 +179,38 @@ impl ModelPrice {
     }
 }
 
-fn identity(value: &str) -> Result<(), String> {
+fn identity(value: &str) -> Result<(), PriceError> {
     if value.is_empty() || value.len() > 128 || value.chars().any(char::is_control) {
-        return Err("price identity must be 1..128 bytes without control characters".into());
+        return Err(PriceError::Identity);
     }
     Ok(())
+}
+
+/// Price an exact model's reconciled usage through the existing estimator,
+/// from imported public catalog rates: USD per million, not observed billing.
+/// Unsupported or ambiguous catalog tiers refuse instead of using a cheaper band.
+pub fn catalog_cost(
+    provider: &str,
+    model: &str,
+    metadata: &serde_json::Value,
+    usage: &ReconciledUsage,
+) -> Result<(CostTruth, Option<&'static str>), PriceError> {
+    let Some(base) = metadata.get("cost").filter(|value| value.is_object()) else {
+        return Ok((CostTruth::Unavailable, Some("catalog-price-unavailable")));
+    };
+    let selected = grapt_connections::catalog::pricing::price_band(
+        base,
+        usage.input_total().map(|field| field.count().value()),
+    )
+    .map_err(PriceError::CatalogBand)?;
+    let policy = serde_json::json!({"schema":"secode.price-policy.v1","version":"imported-catalog-usd-per-million",
+        "models":[{"provider":provider,"model":model,"output_basis":"includes-reasoning",
+            "usd_per_million_fresh_input":selected.get("input"),
+            "usd_per_million_cache_read":selected.get("cache_read"),
+            "usd_per_million_cache_write":selected.get("cache_write"),
+            "usd_per_million_output":selected.get("output")}]});
+    PricePolicy::decode(&serde_json::to_vec(&policy).map_err(PriceError::CatalogEncode)?)?
+        .estimate(provider, model, usage)
 }
 
 /// Final cost coverage is stricter than an estimate over the observed subtotal.
@@ -173,6 +232,9 @@ pub fn final_usage(usage: &ReconciledUsage) -> bool {
         })
     })
 }
+
+#[cfg(test)]
+mod catalog_tests;
 
 #[cfg(test)]
 mod tests {
@@ -209,7 +271,8 @@ mod tests {
     }
 
     #[test]
-    fn lua_estimate_prices_disjoint_coordinates_and_never_claims_billing() -> Result<(), String> {
+    fn lua_estimate_prices_disjoint_coordinates_and_never_claims_billing(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let policy = PricePolicy::decode(&policy(1.0))?;
         let (truth, reason) = policy.estimate("fixture", "deterministic", &usage(Some(100))?)?;
         assert_eq!(reason, None);
@@ -227,7 +290,8 @@ mod tests {
     }
 
     #[test]
-    fn lua_missing_usage_and_price_are_unavailable_but_zero_rate_is_real() -> Result<(), String> {
+    fn lua_missing_usage_and_price_are_unavailable_but_zero_rate_is_real(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let prices = PricePolicy::decode(&policy(0.0))?;
         let (truth, reason) = prices.estimate("fixture", "deterministic", &usage(None)?)?;
         assert_eq!(truth, CostTruth::Unavailable);
@@ -244,7 +308,8 @@ mod tests {
     }
 
     #[test]
-    fn lua_price_input_refuses_negative_duplicate_unbounded_and_overflow() -> Result<(), String> {
+    fn lua_price_input_refuses_negative_duplicate_unbounded_and_overflow(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         assert!(PricePolicy::decode(&policy(-1.0)).is_err());
         assert!(PricePolicy::decode(&vec![b' '; MAX_POLICY_BYTES + 1]).is_err());
         let mut value: serde_json::Value =
@@ -268,7 +333,8 @@ mod tests {
     }
 
     #[test]
-    fn lua_missing_rate_is_not_free_and_repeated_phases_do_not_add_charge() -> Result<(), String> {
+    fn lua_missing_rate_is_not_free_and_repeated_phases_do_not_add_charge(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let mut value: serde_json::Value =
             serde_json::from_slice(&policy(1.0)).map_err(|e| e.to_string())?;
         value["models"][0]

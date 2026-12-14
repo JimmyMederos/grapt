@@ -1,0 +1,25 @@
+[package]
+name = "grapt-engine"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Model-turn core: tool-history paging, request ordering, and usage and cache accounting"
+
+[dependencies]
+grapt-config = { path = "../grapt-config" }
+grapt-connections = { path = "../grapt-connections" }
+grapt-provider = { path = "../grapt-provider" }
+grapt-session = { path = "../grapt-session" }
+grapt-store = { path = "../grapt-store" }
+grapt-types = { path = "../grapt-types" }
+ring = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+rusqlite = { workspace = true, features = ["bundled"] }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

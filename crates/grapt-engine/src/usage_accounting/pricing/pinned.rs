@@ -1,15 +1,12 @@
 //! Standard API-equivalent rates; subscription charges and billing are unreported.
 //! Sources and cache-duration assumptions are documented in CACHE_SEAT_DAY.md.
-use super::PricePolicy;
+use super::{PriceError, PricePolicy};
 use std::sync::OnceLock;
 const BYTES: &[u8] = include_bytes!("api-2026-10-27.json");
-static POLICY: OnceLock<Result<PricePolicy, String>> = OnceLock::new();
+static POLICY: OnceLock<Result<PricePolicy, PriceError>> = OnceLock::new();
 
-pub fn pinned() -> Result<&'static PricePolicy, String> {
-    POLICY
-        .get_or_init(|| PricePolicy::decode(BYTES))
-        .as_ref()
-        .map_err(Clone::clone)
+pub fn pinned() -> Result<&'static PricePolicy, &'static PriceError> {
+    POLICY.get_or_init(|| PricePolicy::decode(BYTES)).as_ref()
 }
 
 pub fn pinned_digest() -> String {
@@ -24,7 +21,7 @@ pub fn pinned_digest() -> String {
 /// Retried and compaction attempts are accounted for by the durable usage report.
 pub fn assistant(
     message: &grapt_session::history::AssistantMessage,
-) -> Result<serde_json::Value, String> {
+) -> Result<serde_json::Value, PriceError> {
     use crate::cache_accounting::CostTruth;
     use serde_json::json;
     let unavailable = |reason| json!({"status":"unavailable", "reason":reason});
@@ -41,12 +38,12 @@ pub fn assistant(
     let Some(selection) = &message.selection else {
         return Ok(unavailable("exact-attempt-model-unavailable"));
     };
-    let usage = grapt_types::usage::reconcile_recorded_usage(&message.usage)
-        .map_err(|error| error.to_string())?;
+    let usage =
+        grapt_types::usage::reconcile_recorded_usage(&message.usage).map_err(PriceError::Usage)?;
     if !super::final_usage(&usage) {
         return Ok(unavailable("terminal-usage-unavailable"));
     }
-    match pinned()?.estimate(
+    match pinned().map_err(PriceError::Pinned)?.estimate(
         selection.provider().as_str(),
         selection.model().as_str(),
         &usage,
@@ -85,8 +82,8 @@ mod tests {
         grapt_types::usage::reconcile_usage(&[observation]).map_err(|e| e.to_string())
     }
     #[test]
-    fn pinned_cost_uses_exact_models_native_cache_rates_and_closed_input_band() -> Result<(), String>
-    {
+    fn pinned_cost_uses_exact_models_native_cache_rates_and_closed_input_band(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let policy = pinned()?;
         for (provider, model, expected) in [
             ("openai", "gpt-6.1-sol", 0.002158),

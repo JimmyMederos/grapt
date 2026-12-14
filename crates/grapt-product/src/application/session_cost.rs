@@ -1,6 +1,6 @@
 //! Session cost is a bounded read projection; no estimated bill is persisted.
 use super::{application_read::ApplicationRead, ServerApplication, SessionId};
-use crate::{cache_accounting::CostTruth, usage_accounting::pricing};
+use grapt_engine::{cache_accounting::CostTruth, usage_accounting::pricing};
 use grapt_session::history::{
     accounting::{AccountingAttempt, AccountingError, AccountingSnapshot},
     SessionHistoryStore,
@@ -194,7 +194,9 @@ pub(crate) fn attempt_cost(
         selection.model().as_str(),
         model.metadata(),
         &attempt.usage,
-    )? {
+    )
+    .map_err(|error| error.to_string())?
+    {
         (CostTruth::Estimated { amount, .. }, _) => Ok(Some(amount)),
         _ => Ok(None),
     }

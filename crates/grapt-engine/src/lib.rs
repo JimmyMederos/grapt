@@ -1,4 +1,21 @@
-//! Bounded history pages over a session-scoped durable reader.
+//! The model-turn core below the product: what a turn reads back of its own
+//! tool history, how request items are ordered, and how usage and cost are
+//! accounted from durable facts.
+//!
+//! - The crate root pages a Session's tool history over a reader the product
+//!   binds to one Session ([`Source`]); it owns the page bounds, not storage.
+//! - [`response_order`] groups request items by their originating response.
+//! - [`cache_accounting`] measures prompt-cache hits from prefix and usage facts.
+//! - [`usage_accounting`] prices usage and reports it for operators, read-only.
+//!
+//! Nothing here serves HTTP, spawns processes, or talks to StateEngine.
+
+#![forbid(unsafe_code)]
+
+pub mod cache_accounting;
+pub mod response_order;
+pub mod usage_accounting;
+
 use grapt_types::{EventSeq, MessageId, ToolCallId};
 
 const LIST_ROWS: usize = 32;

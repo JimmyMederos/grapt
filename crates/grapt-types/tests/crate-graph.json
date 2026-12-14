@@ -47,6 +47,17 @@
    ],
    "dev": []
   },
+  "grapt-engine": {
+   "deps": [
+    "grapt-config",
+    "grapt-connections",
+    "grapt-provider",
+    "grapt-session",
+    "grapt-store",
+    "grapt-types"
+   ],
+   "dev": []
+  },
   "grapt-extensions": {
    "deps": [
     "grapt-config",
@@ -113,6 +124,7 @@
     "grapt-api",
     "grapt-config",
     "grapt-connections",
+    "grapt-engine",
     "grapt-extensions",
     "grapt-image",
     "grapt-login",

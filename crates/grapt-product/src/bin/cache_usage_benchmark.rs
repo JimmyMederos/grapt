@@ -1,7 +1,7 @@
 use grapt_config::policy::{
     PrefixCoordinates, PrefixIdentityAuthority, PreparedPrefixPart, Secret,
 };
-use grapt_product::cache_accounting::{
+use grapt_engine::cache_accounting::{
     CacheAttempt, CacheMeasurementBounds, CacheProfile, CacheScorecard, CostTruth, PrefixTruth,
     RoutingKeyTruth,
 };

@@ -76,7 +76,7 @@ impl ApplicationRead<'_, '_> {
             .ok_or("request metadata is not an object")?
             .insert(
                 "estimatedCost".into(),
-                crate::usage_accounting::pricing::assistant_cost(message).unwrap_or_else(
+                grapt_engine::usage_accounting::pricing::assistant_cost(message).unwrap_or_else(
                     |_| json!({"status":"unavailable", "reason":"usage-unavailable"}),
                 ),
             );

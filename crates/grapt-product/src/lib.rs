@@ -1,14 +1,12 @@
 //! Product composition root: the server's command surface, the optional linked
 //! engine seam, and measurement surfaces shared with acceptance instruments.
 
-pub mod cache_accounting;
 pub mod checkpoint;
 #[cfg(feature = "checkpoint-fixture")]
 pub mod checkpoint_fixture;
 pub mod embed;
 pub mod session_cleanup;
 pub mod toolchain;
-pub mod usage_accounting;
 
 #[cfg(test)]
 use grapt_store::EventStore;
@@ -36,7 +34,6 @@ mod compose;
 mod compose_host;
 mod connection_setup;
 mod connections;
-mod context;
 mod context_projection;
 mod continuation;
 mod continuity_attention;

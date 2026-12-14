@@ -1,6 +1,6 @@
 //! Session-scoped durable reads and tool formatting for context history pages.
 use super::*;
-use crate::context::history::{CallRow, ListMetadata, Outcome, Source};
+use grapt_engine::{CallRow, ListMetadata, Outcome, Source};
 use grapt_types::EventSeq;
 
 #[cfg(test)]
@@ -47,7 +47,7 @@ fn history_on(
         artifacts,
         session,
     };
-    crate::context::history::page(&source, call, cursor, offset).map_err(HistoryPageError::from)
+    grapt_engine::page(&source, call, cursor, offset).map_err(HistoryPageError::from)
 }
 
 struct SessionHistory<'a> {
@@ -281,7 +281,7 @@ fn list_terminal(outcome: &ToolTerminalOutcome) -> Result<(Outcome, u64), Histor
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum HistoryPageError {
     #[error("{0}")]
-    ReadFailed(#[from] crate::context::history::PageError<HistorySourceError>),
+    ReadFailed(#[from] grapt_engine::PageError<HistorySourceError>),
     #[error("{0}")]
     GatewayFailed(#[source] grapt_store::gateway::GatewayError),
 }
