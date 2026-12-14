@@ -488,7 +488,8 @@ fn committed_page(
     session: Option<&SessionId>,
 ) -> Option<Result<grapt_permission::PermissionHttpPage, PermissionApplicationError>> {
     application
-        .poll_committed_permissions(owner, session)
+        .permission_view
+        .poll(owner, session)
         .map(|result| {
             result.map_err(|error| match error {
                 crate::permission_view::PollError::MissingSession(session) => {

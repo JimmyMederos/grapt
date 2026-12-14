@@ -25,38 +25,8 @@ use grapt_types::service::{
 };
 use grapt_types::{DatabaseFingerprint, MigrationEligibility, MigrationId};
 
-use crate::compose::ProductRefusal;
-
-#[derive(Clone, Copy)]
-pub(crate) enum CrashBoundary {
-    BeforeRetirement,
-    AfterRetirement,
-    BeforeCommit,
-    AfterCommit,
-    Recovery,
-}
-
-/// Fixture builds terminate without destructors at a named boundary. The
-/// environment selector and exit call do not exist in an ordinary build.
-pub(crate) fn crash_boundary(boundary: CrashBoundary) {
-    #[cfg(feature = "handover-crash-fixture")]
-    {
-        let name = match boundary {
-            CrashBoundary::BeforeRetirement => "before-retirement",
-            CrashBoundary::AfterRetirement => "after-retirement",
-            CrashBoundary::BeforeCommit => "before-commit",
-            CrashBoundary::AfterCommit => "after-commit",
-            CrashBoundary::Recovery => "recovery",
-        };
-        if std::env::var_os("GRAPT_HANDOVER_CRASH_AT").as_deref()
-            == Some(std::ffi::OsStr::new(name))
-        {
-            std::process::exit(86);
-        }
-    }
-    #[cfg(not(feature = "handover-crash-fixture"))]
-    let _ = boundary;
-}
+use crate::product_refusal::ProductRefusal;
+use crate::startup::{crash_boundary, CrashBoundary};
 
 /// Everything the operation needs, supplied by the caller that owns the paths.
 ///
@@ -124,32 +94,6 @@ impl HandoverReceipt {
             observed_source: self.observed_source.as_str().to_owned(),
         }
     }
-}
-
-/// Serve after an explicitly invoked, validated service handover.
-///
-/// The whole operation, in the order that makes it a gate: validate FIRST, with
-/// the store still closed, then let the ordinary composition open it and serve.
-/// `PlatformOwner::prepare` migrates the service database in place under
-/// `Migrate` authority, so a check placed after it would run after the very
-/// change it exists to gate.
-///
-/// The explicit CLI operation enters this sequence; ordinary startup shares
-/// election exclusion but does not produce handover evidence.
-pub(crate) fn serve_after_handover(
-    service_root: &Path,
-    request: HandoverRequest,
-) -> Result<crate::receipt::LaunchReceipt, ProductRefusal> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|error| ProductRefusal::Compose(error.to_string()))?;
-    let validated = runtime.block_on(validate(&request))?;
-    drop(runtime);
-    crate::compose::run_inner(
-        service_root,
-        crate::startup::Admission::Handover(Box::new(validated)),
-    )
 }
 
 /// Phase A — the GATE, and it must run before the store is opened.
@@ -233,7 +177,7 @@ pub(crate) async fn validate(request: &HandoverRequest) -> Result<Validated, Pro
         // `validate` holds the election it acquired above: a live incumbent
         // would hold the same lock, so the held authority is the observed
         // absence on every OS.
-        let dead = crate::startup::DeadPredecessor::observed_dead(record.owner().clone());
+        let dead = crate::ready::DeadPredecessor::observed_dead(record.owner().clone());
         crate::ready::retire_dead_predecessor(&request.service_root, &dead)
             .map_err(|error| ProductRefusal::Custody(error.to_string()))?;
     }
@@ -311,6 +255,35 @@ impl Validated {
         self.eligibility = eligibility;
         self.serving = Some(serving);
         Ok(self)
+    }
+}
+
+/// How a start is admitted: by an ordinary election, or by a validated
+/// handover whose proofs the election consumes.
+pub(crate) enum Admission {
+    Ordinary(Option<ElectedControllerAuthority>),
+    Handover(Box<Validated>),
+}
+
+impl Admission {
+    pub(crate) fn expected_build(&self) -> Option<&str> {
+        match self {
+            Self::Handover(proof) => Some(proof.expected_build()),
+            Self::Ordinary(_) => None,
+        }
+    }
+    pub(crate) fn prepare_platform(
+        self,
+        root: &Path,
+    ) -> Result<(grapt_platform::PlatformOwner, Self), ProductRefusal> {
+        let expected = self.expected_build();
+        let platform = grapt_platform::PlatformOwner::prepare_for_build(root, expected)
+            .map_err(crate::installation::platform_refusal)?;
+        let admission = match self {
+            Self::Handover(proof) => Self::Handover(Box::new(proof.measure_store(&platform)?)),
+            ordinary => ordinary,
+        };
+        Ok((platform, admission))
     }
 }
 

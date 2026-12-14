@@ -16,13 +16,14 @@ use crate::compose_host::{
     bind_loopback, drain_host, id, product_service, registration_was_released, stop_and_refuse,
 };
 use crate::fixture_seam::{self, HoldPoint};
+use crate::handover::Admission;
 use crate::input::{read_config, read_credential, Credential, ServiceConfig};
 pub(crate) use crate::product_refusal::ProductRefusal;
 use crate::ready;
 use crate::receipt::LaunchReceipt;
 pub(crate) use crate::server_composition::ServerComposition;
 use crate::server_composition::ServiceDriver;
-use crate::startup::{Admission, StartupSnapshot};
+use crate::startup::StartupSnapshot;
 
 pub(crate) mod embedded;
 mod endpoint;
@@ -34,11 +35,7 @@ mod terminal;
 pub use terminal::run_service;
 use terminal::Lifetime;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum HostMode {
-    Standalone,
-    External,
-}
+pub(crate) use crate::application_composition::HostMode;
 
 pub fn run(service_root: &Path) -> Result<LaunchReceipt, ProductRefusal> {
     run_lifetime(service_root, Lifetime::Window, HostMode::Standalone)
@@ -84,6 +81,29 @@ fn embedded_refusal(error: ProductRefusal) -> embedded::Refusal {
 
 pub(crate) fn run_connections(service_root: &Path) -> Result<LaunchReceipt, ProductRefusal> {
     setup::administration(service_root).map_err(terminal::redact)
+}
+
+/// Serve after an explicitly invoked, validated service handover.
+///
+/// The whole operation, in the order that makes it a gate: validate FIRST, with
+/// the store still closed, then let the ordinary composition open it and serve.
+/// `PlatformOwner::prepare` migrates the service database in place under
+/// `Migrate` authority, so a check placed after it would run after the very
+/// change it exists to gate.
+///
+/// The explicit CLI operation enters this sequence; ordinary startup shares
+/// election exclusion but does not produce handover evidence.
+pub(crate) fn serve_after_handover(
+    service_root: &Path,
+    request: crate::handover::HandoverRequest,
+) -> Result<LaunchReceipt, ProductRefusal> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| ProductRefusal::Compose(error.to_string()))?;
+    let validated = runtime.block_on(crate::handover::validate(&request))?;
+    drop(runtime);
+    run_inner(service_root, Admission::Handover(Box::new(validated)))
 }
 
 fn run_lifetime(

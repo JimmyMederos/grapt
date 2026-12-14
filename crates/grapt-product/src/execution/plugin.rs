@@ -7,7 +7,7 @@ use std::sync::Arc;
 use super::{registry_location, LiveExecutor, LiveLocation, ToolRunnerContext};
 
 use super::inbox_access::InboxAccessError;
-use super::location::NoProvider;
+use super::NoProvider;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum HookError {

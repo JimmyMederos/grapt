@@ -427,21 +427,20 @@ impl ConnectionSetup {
             let (mut event_store, targets, _build, credential, _first_contact) =
                 parts.into_components();
             crate::commit_executor::install(&mut event_store);
-            let (application, driver, _plugins) =
-                crate::application_composition::open_production_application(
-                    &self.root,
-                    event_store,
-                    crate::assembly::ProviderWiring {
-                        targets,
-                        credential,
-                        secondary_credentials: secondary,
-                        endpoint,
-                        limits: self.limits,
-                    },
-                    Arc::clone(&self.hub),
-                    self.external_host,
-                )
-                .map_err(std::io::Error::other)?;
+            let (application, driver, _plugins) = crate::assembly::open_production_application(
+                &self.root,
+                event_store,
+                crate::assembly::ProviderWiring {
+                    targets,
+                    credential,
+                    secondary_credentials: secondary,
+                    endpoint,
+                    limits: self.limits,
+                },
+                Arc::clone(&self.hub),
+                self.external_host,
+            )
+            .map_err(std::io::Error::other)?;
             Ok(Prepared::First(application, driver))
         }
     }

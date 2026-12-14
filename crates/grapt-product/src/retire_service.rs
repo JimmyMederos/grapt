@@ -82,7 +82,7 @@ pub(crate) fn run(arguments: &[String]) -> Result<String, String> {
     if discovered.bytes() != Some(expected_bytes.as_slice()) {
         return Err("registration changed or is unreadable; capture the intended owner's registration before retrying".into());
     }
-    let dead = startup::DeadPredecessor::observed_dead(owner.clone());
+    let dead = ready::DeadPredecessor::observed_dead(owner.clone());
     match std::fs::symlink_metadata(root.join(ready::READY_RECEIPT_FILE)) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(detail(error)),

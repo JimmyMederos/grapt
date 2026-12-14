@@ -452,7 +452,7 @@ impl Owners<'_> {
     fn artifacts(self) -> Result<FilesystemArtifactStore, ExecutionRefusal> {
         if self.ephemeral {
             Ok(FilesystemArtifactStore::in_memory(
-                crate::application::PRODUCTION_ARTIFACT_KEY.to_vec(),
+                crate::production_backing::PRODUCTION_ARTIFACT_KEY.to_vec(),
                 Box::new(SystemClock),
             ))
         } else {

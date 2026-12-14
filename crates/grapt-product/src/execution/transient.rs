@@ -32,7 +32,7 @@ pub(crate) enum TransientGenerationError {
     #[error("{0}")]
     Policy(#[source] crate::permission_preset::EffectivePolicyError),
     #[error("{0}")]
-    Provider(#[from] super::location::NoProvider),
+    Provider(#[from] super::NoProvider),
     #[error("{0}")]
     Target(#[from] crate::target_authority::TargetError),
     #[error("selected provider opener absent")]

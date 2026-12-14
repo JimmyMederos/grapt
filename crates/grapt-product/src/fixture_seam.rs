@@ -1,5 +1,5 @@
 //! Test-owned lifecycle seams at existing boundaries, compiled only under the
-//! `handover-crash-fixture` feature beside `handover::crash_boundary`, or the
+//! `handover-crash-fixture` feature beside [`crate::startup::crash_boundary`], or the
 //! loopback testkit feature.
 //!
 //! A hold blocks at a serve boundary until EOF on the process's own stdin, then

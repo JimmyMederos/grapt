@@ -292,3 +292,33 @@ fn attach_live_hooks(
         driver.attach_auto_resume_app(Arc::clone(application));
     }
 }
+
+/// The persistent production application, its prompt driver and the plugin
+/// runtime bound to it.
+pub(crate) fn open_production_application(
+    service_root: &Path,
+    store: grapt_store::EventStore,
+    wiring: ProviderWiring,
+    hub: Arc<grapt_api::DogfoodEventHub>,
+    external_host: bool,
+) -> Result<
+    (
+        Arc<ServerApplication>,
+        crate::prompt_driver::PromptDriver,
+        Arc<crate::plugin_runtime::PluginRuntime>,
+    ),
+    crate::product_refusal::ProductRefusal,
+> {
+    let plugins = crate::plugin_runtime::PluginRuntime::compose(service_root);
+    let (application, driver) = open(
+        service_root,
+        store,
+        wiring,
+        Arc::clone(&hub),
+        Arc::clone(&plugins),
+        Mode::Persistent { external_host },
+    )
+    .map_err(crate::product_refusal::ProductRefusal::application_composition)?;
+    plugins.bind(&application)?;
+    Ok((application, driver, plugins))
+}

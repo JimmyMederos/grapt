@@ -17,35 +17,40 @@ use grapt_types::service::{
 };
 
 use crate::product_refusal::ProductRefusal;
+use crate::ready::DeadPredecessor;
 
-const MAX_REGISTRATION_BYTES: u64 = 8_512;
-
-pub(crate) enum Admission {
-    Ordinary(Option<ElectedControllerAuthority>),
-    Handover(Box<crate::handover::Validated>),
+#[derive(Clone, Copy)]
+pub(crate) enum CrashBoundary {
+    BeforeRetirement,
+    AfterRetirement,
+    BeforeCommit,
+    AfterCommit,
+    Recovery,
 }
 
-impl Admission {
-    pub(crate) fn expected_build(&self) -> Option<&str> {
-        match self {
-            Self::Handover(proof) => Some(proof.expected_build()),
-            Self::Ordinary(_) => None,
+/// Fixture builds terminate without destructors at a named boundary. The
+/// environment selector and exit call do not exist in an ordinary build.
+pub(crate) fn crash_boundary(boundary: CrashBoundary) {
+    #[cfg(feature = "handover-crash-fixture")]
+    {
+        let name = match boundary {
+            CrashBoundary::BeforeRetirement => "before-retirement",
+            CrashBoundary::AfterRetirement => "after-retirement",
+            CrashBoundary::BeforeCommit => "before-commit",
+            CrashBoundary::AfterCommit => "after-commit",
+            CrashBoundary::Recovery => "recovery",
+        };
+        if std::env::var_os("GRAPT_HANDOVER_CRASH_AT").as_deref()
+            == Some(std::ffi::OsStr::new(name))
+        {
+            std::process::exit(86);
         }
     }
-    pub(crate) fn prepare_platform(
-        self,
-        root: &Path,
-    ) -> Result<(grapt_platform::PlatformOwner, Self), ProductRefusal> {
-        let expected = self.expected_build();
-        let platform = grapt_platform::PlatformOwner::prepare_for_build(root, expected)
-            .map_err(crate::installation::platform_refusal)?;
-        let admission = match self {
-            Self::Handover(proof) => Self::Handover(Box::new(proof.measure_store(&platform)?)),
-            ordinary => ordinary,
-        };
-        Ok((platform, admission))
-    }
+    #[cfg(not(feature = "handover-crash-fixture"))]
+    let _ = boundary;
 }
+
+const MAX_REGISTRATION_BYTES: u64 = 8_512;
 
 pub(crate) fn acquire(root: &Path) -> Result<ElectedControllerAuthority, ProductRefusal> {
     let policy =
@@ -194,7 +199,7 @@ impl StartupSnapshot {
             // held lock is itself the observed absence on every OS: a live
             // predecessor would hold the same election lock.
             let dead = DeadPredecessor::observed_dead(incumbent);
-            crate::handover::crash_boundary(crate::handover::CrashBoundary::Recovery);
+            crash_boundary(CrashBoundary::Recovery);
             // Remove only this dead predecessor's discovery receipt, before
             // the CAS. A crash on either side of the CAS therefore leaves an
             // absent receipt, never an older receipt blocking its successor.
@@ -217,11 +222,6 @@ impl StartupSnapshot {
         Ok(authority)
     }
 }
-
-/// No public constructor: the ready-file recovery path requires a
-/// predecessor observed dead through the service's own election, in
-/// addition to the controller's registration custody.
-pub(crate) struct DeadPredecessor(OwnerReceipt);
 
 /// Wait for a registered owner to actually go away, up to a bounded number of
 /// observations.
@@ -280,20 +280,7 @@ impl DeadPredecessor {
                 owner.pid().value()
             )));
         }
-        Ok(Self(owner))
-    }
-
-    /// The caller already holds this service's elected controller authority.
-    /// A live predecessor would hold the same election lock, so the held
-    /// authority is itself the observed absence; no second observation can
-    /// add a fact here, and /proc may say the opposite, because a pid is a
-    /// number the kernel recycles rather than an identity.
-    pub(crate) fn observed_dead(owner: OwnerReceipt) -> Self {
-        Self(owner)
-    }
-
-    pub(crate) fn owner(&self) -> &OwnerReceipt {
-        &self.0
+        Ok(Self::observed_dead(owner))
     }
 }
 

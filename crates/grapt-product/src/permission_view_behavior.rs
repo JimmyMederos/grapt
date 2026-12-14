@@ -81,7 +81,8 @@ fn parity(
     session: Option<&SessionId>,
 ) -> TestResult {
     let accelerated = app
-        .poll_committed_permissions(owner, session)
+        .permission_view
+        .poll(owner, session)
         .ok_or("view unavailable")?
         .map_err(|error| format!("view: {error:?}"))?;
     let durable = {
@@ -316,7 +317,7 @@ fn legacy_deletion_uses_durable_validation_in_permission_view() -> TestResult {
         if valid {
             assert!(
                 matches!(
-                    app.poll_committed_permissions(&owner, Some(&session)),
+                    app.permission_view.poll(&owner, Some(&session)),
                     Some(Err(crate::permission_view::PollError::MissingSession(_)))
                 ),
                 "valid v1 deletion should leave an available snapshot without the Session"

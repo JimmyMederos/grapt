@@ -102,6 +102,7 @@ const FORBIDDEN_PATH_TOKENS: &[&str] = &[
     "crate::followup",
     "crate::interrupt_pending",
     "crate::production",
+    "crate::production_backing",
     "crate::prompt_driver",
     "crate::prompt_extensions",
     "crate::prompt_images",

@@ -2,11 +2,11 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use crate::handover::Admission;
 use crate::input::{read_config, read_credential};
 use crate::product_refusal::ProductRefusal;
 use crate::receipt::LaunchReceipt;
 use crate::server_composition::{ServerComposition, ServiceDriver};
-use crate::startup::Admission;
 
 use super::{endpoint, renewal, run_ready_with_application, run_with_platform, HostMode, Lifetime};
 

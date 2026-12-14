@@ -3,7 +3,6 @@ use super::*;
 use grapt_config::ConfigValue;
 use grapt_extensions::CatalogDocument;
 
-pub(super) const MAX_RULES: usize = 1024;
 const MAX_PATTERN_BYTES: usize = 4096;
 
 /// One source's ordinary and argv rules share its authority and ordering.
@@ -152,15 +151,6 @@ pub(super) fn layers(
         }
     }
     Ok(layers)
-}
-
-pub(super) fn effect(value: &ConfigValue) -> Result<Effect, String> {
-    match value.as_str() {
-        Some("allow") => Ok(Effect::Allow),
-        Some("ask") => Ok(Effect::Ask),
-        Some("deny") => Ok(Effect::Deny),
-        _ => Err("permission effect must be allow, ask or deny".into()),
-    }
 }
 
 fn push(

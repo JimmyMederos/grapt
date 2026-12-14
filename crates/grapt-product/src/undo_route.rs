@@ -15,7 +15,6 @@ use serde_json::json;
 
 use crate::application::{context, read_projection, ServerApplication};
 use crate::continuation;
-use crate::execution;
 use crate::tools::coding::checkpoints::{self, Direction};
 use crate::wire_dto::{conflict, decode, invalid, unknown};
 
@@ -210,7 +209,7 @@ impl ServerApplication {
         let provider_catalog = self.catalog_snapshot();
         let service = Path::new(&provider_catalog.directory);
         let artifacts = Arc::new(
-            execution::open_checkpoint_artifacts(service)
+            crate::production_backing::open_checkpoint_artifacts(service)
                 .map_err(|error| Error::Unknown(unknown(error)))?,
         );
         checkpoints::Workspace::open(

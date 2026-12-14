@@ -54,7 +54,7 @@ impl ProductPlan {
                 request,
                 boundary.history_start,
                 boundary.protected_from,
-                crate::application::context_trim_notice::LABEL,
+                crate::history_notices::CONTEXT_TRIM_LABEL,
                 &encoding,
                 limit,
             )

@@ -21,7 +21,7 @@ pub(crate) fn prepare(
     step: grapt_types::StepNumber,
 ) -> Result<Option<OperationMailBatch>, AgentMailError> {
     let parent = parent.clone();
-    crate::application::read_projection::blocking(|| {
+    crate::commit_executor::blocking(|| {
         gateway.exclusive_blocking(move |inbox| {
             reconcile_on(inbox.store_mut(), &parent, &|| false)?;
             prepare_on(inbox.store(), &parent, step)

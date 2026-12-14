@@ -3,11 +3,16 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::application::ServerApplication;
 use crate::assembly::ProviderWiring;
-use crate::compose::HostMode;
 use crate::product_refusal::ProductRefusal;
 use crate::server_composition::ServerComposition;
+
+/// Whether the service runs standalone or behind an external host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HostMode {
+    Standalone,
+    External,
+}
 
 pub(crate) fn production_composition(
     service_root: &Path,
@@ -21,7 +26,7 @@ pub(crate) fn production_composition(
         crate::application::event_hub_with_grace(close_grace).map_err(ProductRefusal::Compose)?;
     crate::stream_diagnostics::install(&hub, service_root);
     let limits = wiring.limits;
-    let (application, driver, _plugins) = open_production_application(
+    let (application, driver, _plugins) = crate::assembly::open_production_application(
         service_root,
         store,
         wiring,
@@ -46,32 +51,4 @@ pub(crate) fn production_composition(
     integrations.start_chatgpt_discovery_refresh(runtime);
     composition.integrations = Some(integrations);
     Ok(composition)
-}
-
-pub(crate) fn open_production_application(
-    service_root: &Path,
-    store: grapt_store::EventStore,
-    wiring: ProviderWiring,
-    hub: Arc<grapt_api::DogfoodEventHub>,
-    external_host: bool,
-) -> Result<
-    (
-        Arc<ServerApplication>,
-        crate::prompt_driver::PromptDriver,
-        Arc<crate::plugin_runtime::PluginRuntime>,
-    ),
-    ProductRefusal,
-> {
-    let plugins = crate::plugin_runtime::PluginRuntime::compose(service_root);
-    let (application, driver) = crate::assembly::open(
-        service_root,
-        store,
-        wiring,
-        Arc::clone(&hub),
-        Arc::clone(&plugins),
-        crate::assembly::Mode::Persistent { external_host },
-    )
-    .map_err(ProductRefusal::application_composition)?;
-    plugins.bind(&application)?;
-    Ok((application, driver, plugins))
 }

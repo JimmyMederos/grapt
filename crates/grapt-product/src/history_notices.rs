@@ -2,6 +2,9 @@
 use grapt_types::{ExecutionId, MessageId, SessionId};
 use serde_json::json;
 
+/// The system notice a context-trimmed request leaves in its history.
+pub(crate) const CONTEXT_TRIM_LABEL: &str = "Context trimmed: older complete exchanges were omitted from this request because automatic compaction could not reduce the context enough. Current instructions, authorization and the latest user prompt are retained; your durable history is intact.";
+
 mod interrupted_turn;
 mod provider_error_detail;
 
@@ -267,7 +270,7 @@ fn context_trim_row(
         HistoryNoticeError::MissingContextTrimPrefix,
     )?;
     let raw = system_row(json!({
-        "type":"system", "id":id, "time":{"created":notice.position.created_ms}, "text":crate::application::context_trim_notice::LABEL,
+        "type":"system", "id":id, "time":{"created":notice.position.created_ms}, "text":CONTEXT_TRIM_LABEL,
         "metadata":{"contextTrimmed":true,"executionID":notice.execution.as_str(),"contextEstimate":notice.estimate.metadata(),
             "omittedBeforeSeq":notice.window_floor.map(grapt_types::EventSeq::value)}
     }))?;

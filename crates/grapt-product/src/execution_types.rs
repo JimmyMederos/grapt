@@ -174,3 +174,33 @@ pub(crate) struct RunningWriteGrant {
     pub operation: grapt_types::OperationId,
     pub resource: String,
 }
+
+/// Why a typed command did not run, or ran without a readable result.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum UserShellError {
+    /// Preparing the run, or reading or rendering its result, failed.
+    #[error("{0}")]
+    Failed(#[source] Box<dyn std::error::Error + Send + Sync>),
+    #[error("shell call identity is invalid")]
+    CallId,
+    /// Permission, plan mode, the sandbox or the effect refused; nothing ran.
+    #[error("{detail}")]
+    Refused {
+        reason: grapt_types::ToolFailureReason,
+        detail: String,
+    },
+    #[error("shell command result is missing")]
+    Missing,
+}
+
+/// What one typed command is: who runs it, where, and its stop signal.
+pub(crate) struct UserShell {
+    pub session: grapt_types::SessionId,
+    pub message: grapt_types::MessageId,
+    pub agent: grapt_types::AgentId,
+    pub principal: grapt_api::SealedPrincipal,
+    pub command: String,
+    /// Fired to stop the command; its process group is reaped before the
+    /// run returns.
+    pub cancellation: grapt_runtime::ToolCancellation,
+}

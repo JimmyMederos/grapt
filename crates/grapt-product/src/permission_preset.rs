@@ -57,6 +57,18 @@ impl Ceiling {
 
 const MAX_PARENT_DEPTH: usize = 64;
 const MAX_AUTHORITY_PATHS: usize = 512;
+/// The most rules one preset holds across all of its configured sources.
+const MAX_RULES: usize = 1024;
+
+/// A configured rule's effect word, shared by ordinary and argv rules.
+fn effect(value: &grapt_config::ConfigValue) -> Result<Effect, String> {
+    match value.as_str() {
+        Some("allow") => Ok(Effect::Allow),
+        Some("ask") => Ok(Effect::Ask),
+        Some("deny") => Ok(Effect::Deny),
+        _ => Err("permission effect must be allow, ask or deny".into()),
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum EffectivePolicyError {

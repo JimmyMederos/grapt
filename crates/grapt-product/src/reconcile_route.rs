@@ -18,7 +18,6 @@ use serde_json::json;
 
 use crate::application::{context, read_projection, ServerApplication};
 use crate::continuation;
-use crate::execution;
 use crate::wire_dto::{conflict, decode, invalid, unknown};
 
 impl ServerApplication {
@@ -51,7 +50,7 @@ impl ServerApplication {
                 let artifacts = if orphans.is_empty() {
                     None
                 } else {
-                    match execution::artifacts::open_artifacts(&root) {
+                    match crate::production_backing::open_artifacts(&root) {
                         Ok(store) => Some(store),
                         Err(error) => {
                             grapt_extensions::server_log::warn(format_args!(
@@ -65,8 +64,8 @@ impl ServerApplication {
                     inbox.store_mut(),
                     &owner,
                     &orphans,
-                    &execution::RuntimeEventIds(ids),
-                    &execution::RuntimeClock(clock),
+                    &crate::production_backing::RuntimeEventIds(ids),
+                    &crate::production_backing::RuntimeClock(clock),
                     artifacts.as_ref(),
                 )
                 .map_err(|error| Error::Unknown(unknown(error)))?;

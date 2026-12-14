@@ -108,8 +108,8 @@ use crate::wire_dto::{self, invalid, not_found};
 
 /// Durable/runtime capture ceiling: one bounded provider block may be 1 MiB.
 pub(crate) const ARTIFACT_READ_BYTES: u64 = grapt_runtime::MAX_BLOCK_CAPTURE_BYTES;
-/// Artifact key of the live production execution backend.
-pub(crate) const PRODUCTION_ARTIFACT_KEY: &[u8] = b"secode-live-headless1-artifacts-v1";
+#[cfg(test)]
+pub(crate) use crate::production_backing::PRODUCTION_ARTIFACT_KEY;
 
 pub(crate) fn event_hub() -> Result<Arc<DogfoodEventHub>, String> {
     event_hub_with_grace(grapt_api::wire::DEFAULT_CLOSE_GRACE)

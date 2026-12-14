@@ -16,7 +16,8 @@ use grapt_types::{
 };
 
 use crate::application::{context, ServerApplication};
-use crate::execution::{user_shell_stopped, UserShell, UserShellError};
+use crate::execution::user_shell_stopped;
+use crate::execution_types::{UserShell, UserShellError};
 use crate::wire_dto::{conflict, invalid, unknown};
 
 /// How long a stopped command may take to be killed and reaped. A stop
