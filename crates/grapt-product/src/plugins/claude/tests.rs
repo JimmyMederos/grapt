@@ -65,7 +65,7 @@ impl Fixture {
     fn publish_remote(
         &self,
         request: ClaudePluginRequestDto,
-        kind: remote::Kind,
+        kind: operation::remote::Kind,
         tree: &Path,
         commit: &str,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -73,7 +73,7 @@ impl Fixture {
             self.environment.clone(),
             self.workspace.to_str().ok_or("fixture path is not UTF-8")?,
             request,
-            Some(remote::Prepared {
+            Some(operation::remote::Prepared {
                 kind,
                 acquired: acquisition::Acquired {
                     snapshot: Snapshot::capture(tree)?,
@@ -110,7 +110,7 @@ fn assert_config_unlocked(
 fn change_recorded_commit(
     environment: &CatalogEnvironment,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    crate::mcp::config::file::publish(environment.clone(), |before, _, _| {
+    crate::user_config::file::publish(environment.clone(), |before, _, _| {
         let mut document: Value =
             serde_json::from_slice(before).map_err(|_| "fixture config is invalid")?;
         document["claudePlugins"]["marketplaces"]["local"]["remote"]["commit"] =
@@ -247,7 +247,7 @@ fn install_preserves_yaml_decoder_sources() -> Result<(), Box<dyn std::error::Er
         assert_eq!(error.to_string(), message);
         let component = error
             .source()
-            .and_then(|source| source.downcast_ref::<components::ComponentError>())
+            .and_then(|source| source.downcast_ref::<ComponentError>())
             .ok_or("component cause is absent")?;
         let markdown = component
             .source()
@@ -442,7 +442,7 @@ fn remote_catalog_pins_relative_installs_and_refuses_changed_provenance(
     for _ in 0..2 {
         fixture.publish_remote(
             request()?,
-            remote::Kind::Marketplace(source.clone()),
+            operation::remote::Kind::Marketplace(source.clone()),
             &catalog_root,
             &commit,
         )?;
@@ -470,7 +470,7 @@ fn remote_catalog_pins_relative_installs_and_refuses_changed_provenance(
         std::fs::read_dir(fixture.environment.config.join("claude-plugins/cache"))?.count(),
         1
     );
-    let prepared = remote::preflight(
+    let prepared = operation::remote::preflight(
         fixture.environment.clone(),
         directory,
         &install_request("one")?,
@@ -484,14 +484,14 @@ fn remote_catalog_pins_relative_installs_and_refuses_changed_provenance(
     assert_config_unlocked(&fixture.environment)?;
     fixture.publish_remote(
         install_request("one")?,
-        remote::Kind::Plugin(market.clone()),
+        operation::remote::Kind::Plugin(market.clone()),
         &fixture.market.join("one"),
         &commit,
     )?;
     assert!(commands(&fixture.sources()?)?
         .iter()
         .any(|command| command["name"] == "one:hello"));
-    assert!(remote::preflight(
+    assert!(operation::remote::preflight(
         fixture.environment.clone(),
         directory,
         &install_request("one")?
@@ -501,7 +501,7 @@ fn remote_catalog_pins_relative_installs_and_refuses_changed_provenance(
     let refusal = fixture
         .publish_remote(
             install_request("two")?,
-            remote::Kind::Plugin(market),
+            operation::remote::Kind::Plugin(market),
             &fixture.market.join("two"),
             &commit,
         )
@@ -527,7 +527,7 @@ fn assert_embedded_credentials_refused(
         "action":"marketplace-add", "source":"https://user:private-secret@example.test/plugins"
     }))
     .map_err(|_| "fixture credential request is invalid")?;
-    let refusal = remote::preflight(environment.clone(), directory, &credential_source)
+    let refusal = operation::remote::preflight(environment.clone(), directory, &credential_source)
         .err()
         .ok_or("embedded remote credentials were admitted")?;
     assert!(
@@ -655,9 +655,10 @@ async fn remote_refs_cannot_be_fetch_refspecs(
     }))
     .map_err(|_| "fixture remote request is invalid")?;
     if !cfg!(any(windows, target_os = "linux", target_os = "android")) {
-        let refusal = remote::preflight(fixture.environment.clone(), directory, &request)
-            .err()
-            .ok_or("unavailable directory anchoring was admitted")?;
+        let refusal =
+            operation::remote::preflight(fixture.environment.clone(), directory, &request)
+                .err()
+                .ok_or("unavailable directory anchoring was admitted")?;
         assert!(
             refusal
                 .to_string()
@@ -667,7 +668,7 @@ async fn remote_refs_cannot_be_fetch_refspecs(
         assert!(loaded(&fixture.sources()?)?.is_empty());
         return Ok(());
     }
-    let plan = remote::preflight(fixture.environment.clone(), directory, &request)?
+    let plan = operation::remote::preflight(fixture.environment.clone(), directory, &request)?
         .ok_or("remote source did not produce a plan")?;
     let refusal = plan
         .acquire()
@@ -817,9 +818,10 @@ async fn remote_acquisition_refuses_internal_hosts_before_git_runs(
             json!({"action":"marketplace-add","source":source}),
         )
         .map_err(|_| "fixture remote request is invalid")?;
-        let refusal = remote::preflight(fixture.environment.clone(), directory, &request)
-            .err()
-            .ok_or_else(|| format!("internal plugin source {source} was admitted"))?;
+        let refusal =
+            operation::remote::preflight(fixture.environment.clone(), directory, &request)
+                .err()
+                .ok_or_else(|| format!("internal plugin source {source} was admitted"))?;
         assert!(
             refusal.to_string().contains("public HTTPS host")
                 || refusal

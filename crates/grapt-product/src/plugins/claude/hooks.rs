@@ -1,6 +1,5 @@
 //! Captured plugin declarations enter the ordinary user-owned hook planner.
 use super::*;
-use components::ComponentError;
 use grapt_extensions::CatalogDocument;
 use grapt_plugin::claude::HookSource;
 use std::collections::BTreeSet;

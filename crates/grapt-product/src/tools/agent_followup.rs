@@ -4,7 +4,7 @@
 use super::agent_message::AgentMessageInputError;
 use super::*;
 
-pub(super) const FOLLOWUP_TASK_TOOL: &str = "followup_task";
+pub(super) use crate::tool_names::FOLLOWUP_TASK_TOOL;
 pub(super) const FOLLOWUP_TASK_DESCRIPTION:&str="Assign work (nonblank, ≤ 64 KiB) to a family child. Idle children wake; active ones get quoted mail at a safe Step. Root refused; results return to the original parent.";
 
 tool_arguments! {

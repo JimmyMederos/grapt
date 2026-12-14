@@ -111,7 +111,7 @@ pub(crate) fn response<T: DeserializeOwned + Send + 'static>(
             warnings.extend(watch_warning);
             let warnings = catalog_mcp::append(&application, &selection, &mut rows, warnings).await;
             value["warnings"] = json!(warnings);
-            value["mcp_scope"] = json!(catalog_mcp::scope(&selection.registry_key));
+            value["mcp_scope"] = json!(crate::mcp::catalog_events::scope(&selection.registry_key));
         }
         selection
             .validate_current(&application)

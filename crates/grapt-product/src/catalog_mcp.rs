@@ -1,17 +1,10 @@
 //! Server prompt provenance is appended after the plugin/file command fold.
 use crate::application::{connections, session_catalog, ServerApplication};
+use crate::mcp::catalog_events::scope;
 use crate::mcp::content::prompt_command_name;
 use grapt_mcp::content::CatalogKind;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
-
-pub(crate) fn scope(registry_key: &str) -> String {
-    ring::digest::digest(&ring::digest::SHA256, registry_key.as_bytes())
-        .as_ref()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
-}
 
 pub(super) async fn append(
     application: &ServerApplication,

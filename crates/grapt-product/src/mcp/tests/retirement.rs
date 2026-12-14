@@ -4,7 +4,7 @@
 use grapt_mcp::session::{McpSession, SessionBounds};
 use grapt_mcp::McpBounds;
 
-use super::super::channel::HeldIo;
+use super::super::subscriptions::HeldIo;
 use super::super::{BoxedRead, LiveIo, McpChannel};
 use super::fixtures::{approval_for, local};
 

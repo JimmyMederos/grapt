@@ -19,7 +19,7 @@ mod discovery;
 mod recovery;
 pub(crate) use recovery::public_detail as public_missing_detail;
 
-pub(super) const SKILL_TOOL: &str = "skill";
+pub(super) use crate::tool_names::SKILL_TOOL;
 pub(super) const SKILL_DESCRIPTION: &str = "Skills: query searches; {} lists eight/page, cursor continues. Exact id loads instructions; arguments fills plugin skill placeholders; file loads a relative resource. Discovery forbids id/file; unused=null.";
 
 /// Sibling files listed with a loaded skill, as the oracle does.

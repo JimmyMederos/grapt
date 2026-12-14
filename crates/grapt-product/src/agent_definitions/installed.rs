@@ -1,7 +1,8 @@
 //! Captured agent files feed the existing role catalog, never a second runtime.
 use super::{claude_plugin, Definition};
-use crate::plugins::claude::components::{self, ComponentError};
+use crate::plugins::claude::components;
 use crate::plugins::claude::snapshot::Snapshot;
+use crate::plugins::claude::ComponentError;
 use crate::plugins::claude::{loaded, CatalogError};
 use grapt_extensions::CatalogSources;
 use grapt_plugin::claude::Manifest;

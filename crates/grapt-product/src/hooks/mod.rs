@@ -18,7 +18,6 @@ mod config;
 mod decision;
 pub(crate) mod helper;
 mod matcher;
-pub(crate) use matcher::aliases as claude_tool_aliases;
 pub(crate) mod plugin;
 pub(crate) mod session_end;
 mod waiting;

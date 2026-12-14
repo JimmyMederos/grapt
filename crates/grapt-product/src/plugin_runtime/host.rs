@@ -3,43 +3,7 @@ use crate::plugins::authority::{authorize, Authorized};
 use integration::{CommandOperation, CredentialOperation, OauthOperation};
 use websearch::Operation as WebsearchOperation;
 
-#[derive(Debug)]
-pub(crate) struct ProductPluginHost {
-    pub(crate) application: Weak<super::ServerApplication>,
-    pub(crate) handle: tokio::runtime::Handle,
-    subscriptions: Mutex<BTreeMap<u64, PluginEventSubscription>>,
-    next_subscription: Mutex<u64>,
-    pub(crate) integration: integration::IntegrationRuntime,
-}
-
-#[derive(Debug)]
-struct PluginEventSubscription {
-    generation: PluginGenerationId,
-    process: u64,
-    session: grapt_types::SessionId,
-    stream: Arc<grapt_api::DogfoodEventSubscription>,
-}
-
 impl ProductPluginHost {
-    pub(crate) fn new(
-        application: Weak<super::ServerApplication>,
-        handle: tokio::runtime::Handle,
-    ) -> Self {
-        Self {
-            application,
-            handle,
-            subscriptions: Mutex::new(BTreeMap::new()),
-            next_subscription: Mutex::new(1),
-            integration: integration::IntegrationRuntime::default(),
-        }
-    }
-
-    pub(crate) fn application(
-        &self,
-    ) -> Result<Arc<super::ServerApplication>, ApplicationUnavailable> {
-        self.application.upgrade().ok_or(ApplicationUnavailable)
-    }
-
     fn query() -> Result<grapt_api::wire::ProjectCurrentLocationQueryDto, HostError> {
         serde_json::from_value(json!({})).map_err(HostError::Json)
     }
@@ -712,10 +676,6 @@ pub(super) enum HostError {
     #[error("plugin event subscription is absent or belongs to another plugin or Session")]
     ForeignSubscription,
 }
-
-#[derive(Debug, thiserror::Error)]
-#[error("plugin host application is no longer active")]
-pub(crate) struct ApplicationUnavailable;
 
 #[cfg(test)]
 mod tests {

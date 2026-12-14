@@ -72,26 +72,12 @@ use grapt_types::{
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer};
 
-pub(crate) const READ_TOOL: &str = "read";
-pub(crate) const EDIT_TOOL: &str = "edit";
-pub(crate) const WRITE_TOOL: &str = "write";
-pub(crate) const GLOB_TOOL: &str = "glob";
-pub(crate) const GREP_TOOL: &str = "grep";
-pub(crate) const READ_LINES_TOOL: &str = "read_lines";
-pub(crate) const LIST_TOOL: &str = "list";
-pub(crate) const PATCH_TOOL: &str = "patch";
-pub(crate) const APPLY_PATCH_TOOL: &str = "apply_patch";
-pub(crate) const SHELL_TOOL: &str = "shell";
-pub(crate) const EXEC_COMMAND: &str = "exec_command";
-pub(crate) const WRITE_STDIN: &str = "write_stdin";
-pub(crate) const SANDBOX_ACCESS_TOOL: &str = "request_sandbox_access";
-/// Product-internal effect a plugin integration command method runs through.
-/// It is never published to a model and a plugin tool cannot claim the name.
-pub(crate) const INTEGRATION_COMMAND_TOOL: &str = grapt_permission::INTEGRATION_COMMAND_ACTION;
-pub(crate) const SUBAGENT_TOOL: &str = "subagent";
-pub(crate) const HISTORY_TOOL: &str = "history";
-pub(crate) const MEMORY_TOOL: &str = memory::TOOL;
-pub(crate) const PLAN_TOOL: &str = "update_plan";
+pub(crate) use crate::tool_names::{
+    APPLY_PATCH_TOOL, EDIT_TOOL, EXEC_COMMAND_TOOL as EXEC_COMMAND, GLOB_TOOL, GREP_TOOL,
+    HISTORY_TOOL, INTEGRATION_COMMAND_TOOL, LIST_TOOL, MEMORY_TOOL, PATCH_TOOL, PLAN_TOOL,
+    READ_LINES_TOOL, READ_TOOL, SANDBOX_ACCESS_TOOL, SHELL_TOOL, SUBAGENT_TOOL,
+    WRITE_STDIN_TOOL as WRITE_STDIN, WRITE_TOOL,
+};
 pub(crate) const EXECUTE_TOOL: &str = "execute";
 
 pub(crate) fn composition_definition(

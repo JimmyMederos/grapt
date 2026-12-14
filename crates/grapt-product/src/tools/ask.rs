@@ -11,7 +11,7 @@ use grapt_types::FormId;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
-pub(super) const TOOL: &str = "request_user_input";
+pub(super) use crate::tool_names::ASK_TOOL as TOOL;
 pub(super) const DESCRIPTION: &str = "Ask a person 1–4 questions and wait for explicit answers. Each needs 2–4 labelled options; free-text Other is always available. multi_select permits several answers. Returns answered, declined, or no_user_available. In headless/run sessions no user is available: proceed with a reasonable assumption or explain what is blocked; do not repeat the question tool.";
 
 #[derive(Debug, Clone, Deserialize)]

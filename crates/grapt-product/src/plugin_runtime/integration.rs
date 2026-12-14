@@ -804,7 +804,7 @@ pub(crate) enum IntegrationError {
     #[error("{0}")]
     Authority(#[from] crate::plugins::authority::AuthorityError),
     #[error("{0}")]
-    Application(#[from] super::host::ApplicationUnavailable),
+    Application(#[from] super::ApplicationUnavailable),
     #[error("{0}")]
     Runtime(#[from] super::PluginRuntimeError),
     #[error("{0}")]

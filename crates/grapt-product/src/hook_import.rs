@@ -1,77 +1,70 @@
 //! Explicit hook import keeps the existing hook validator and config publisher.
 //! Source-event filtering applies to imported hooks.
 //! Copyright 2025 OpenAI. Apache-2.0 (licenses/openai-codex/).
-use crate::application::ServerApplication;
-use crate::{hooks::HookSettings, mcp::config::file};
-use grapt_api::wire::{
-    ApplicationFuture, HookImportRequestDto, HookImportResponseDto, InvalidRequestErrorDto,
-    ProjectCurrentLocationQueryDto,
-};
+use crate::wire_dto::invalid;
+use crate::{hooks::HookSettings, user_config::file};
+use grapt_api::wire::{HookImportResponseDto, InvalidRequestErrorDto};
 use grapt_extensions::{CatalogDocument, CatalogEnvironment};
 use serde_json::{Map, Value};
 use std::{collections::BTreeSet, path::Path};
 
-pub(crate) fn request(
-    application: ServerApplication,
-    query: ProjectCurrentLocationQueryDto,
-    request: HookImportRequestDto,
-) -> ApplicationFuture<HookImportResponseDto, InvalidRequestErrorDto> {
-    Box::pin(async move {
-        let selection = crate::application::session_catalog::select(&application, &query)
-            .await
-            .map_err(crate::application::support::invalid)?;
-        let hooks: Map<String, Value> =
-            serde_json::from_str(request.hooks.as_str()).map_err(|_| {
-                crate::application::support::invalid("import hooks must be a JSON event object")
-            })?;
-        let mut existing = BTreeSet::new();
-        for document in &selection.sources.documents {
-            if let Some(events) = document.value.get("hooks") {
-                for (name, _) in events.value().as_object().ok_or_else(|| {
-                    crate::application::support::invalid("existing hooks must be an object")
-                })? {
-                    existing.insert(name.value().as_str().to_owned());
-                }
+/// The hooks a request imports and the hook events its selected sources
+/// already declare, refused in the order a reader would meet each problem.
+pub(crate) fn accepted(
+    hooks: &str,
+    documents: &[CatalogDocument],
+) -> Result<(Map<String, Value>, BTreeSet<String>), InvalidRequestErrorDto> {
+    let hooks: Map<String, Value> = serde_json::from_str(hooks)
+        .map_err(|_| invalid("import hooks must be a JSON event object"))?;
+    let mut existing = BTreeSet::new();
+    for document in documents {
+        if let Some(events) = document.value.get("hooks") {
+            for (name, _) in events
+                .value()
+                .as_object()
+                .ok_or_else(|| invalid("existing hooks must be an object"))?
+            {
+                existing.insert(name.value().as_str().to_owned());
             }
         }
-        for event in hooks.keys() {
-            crate::hooks::Event::parse(event).map_err(|_| {
-                crate::application::support::invalid("source contains an unsupported hook event")
-            })?;
-        }
-        let environment =
-            CatalogEnvironment::read(Path::new(&application.catalog_snapshot().directory))
-                .map_err(crate::application::support::invalid)?;
-        selection
-            .validate_current(&application)
-            .await
-            .map_err(crate::application::support::invalid)?;
-        let location = selection.location.directory;
-        tokio::task::spawn_blocking(move || {
-            check_origin(&environment, &location)?;
-            let (additions, skipped) = partition(hooks, &existing);
-            // Even a dry run goes through the actual hook shape/bounds validator.
-            validate(
-                &serde_json::to_vec(&serde_json::json!({"hooks":additions}))
-                    .map_err(|_| "cannot encode hooks")?,
-                &grapt_extensions::legacy_names::config_jsonc(&environment.config),
-                &environment,
-            )?;
-            if !request.apply {
-                return response(additions.keys().cloned().collect(), skipped);
-            }
-            file::publish(environment, |before, path, environment| {
-                check_origin(&environment, &location)?;
-                let mut edited = edit(before, additions)?;
-                edited.skipped.extend(skipped);
-                validate(&edited.output, path, &environment)?;
-                Ok((edited.output, response(edited.imported, edited.skipped)?))
-            })
-        })
-        .await
-        .map_err(|_| crate::application::support::invalid("hook import writer could not finish"))?
-        .map_err(crate::application::support::invalid)
+    }
+    for event in hooks.keys() {
+        crate::hooks::Event::parse(event)
+            .map_err(|_| invalid("source contains an unsupported hook event"))?;
+    }
+    Ok((hooks, existing))
+}
+
+/// Import `hooks` into the user configuration for `location`: a dry run
+/// reports what would change, and an applied run publishes it. Blocking.
+pub(crate) fn import(
+    environment: CatalogEnvironment,
+    location: &str,
+    hooks: Map<String, Value>,
+    existing: &BTreeSet<String>,
+    apply: bool,
+) -> Result<HookImportResponseDto, InvalidRequestErrorDto> {
+    check_origin(&environment, location).map_err(invalid)?;
+    let (additions, skipped) = partition(hooks, existing);
+    // Even a dry run goes through the actual hook shape/bounds validator.
+    validate(
+        &serde_json::to_vec(&serde_json::json!({"hooks":additions}))
+            .map_err(|_| invalid("cannot encode hooks"))?,
+        &grapt_extensions::legacy_names::config_jsonc(&environment.config),
+        &environment,
+    )
+    .map_err(invalid)?;
+    if !apply {
+        return response(additions.keys().cloned().collect(), skipped).map_err(invalid);
+    }
+    file::publish(environment, |before, path, environment| {
+        check_origin(&environment, location)?;
+        let mut edited = edit(before, additions)?;
+        edited.skipped.extend(skipped);
+        validate(&edited.output, path, &environment)?;
+        Ok((edited.output, response(edited.imported, edited.skipped)?))
     })
+    .map_err(invalid)
 }
 
 fn partition(
@@ -172,7 +165,7 @@ fn edit(before: &[u8], hooks: Map<String, Value>) -> Result<Edited, String> {
         }
         let encoded =
             serde_json::to_string(&groups).map_err(|_| "hook groups cannot be encoded")?;
-        crate::mcp::config::edit::change(
+        crate::user_config::edit::change(
             &mut output,
             &document,
             &["hooks", &event],

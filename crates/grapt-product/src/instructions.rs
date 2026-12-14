@@ -148,6 +148,7 @@ impl AmbientObservation {
 mod imports;
 mod rules;
 pub(crate) mod source;
+use crate::catalogs::CatalogHost;
 use refresh::InstructionRefresh;
 use source::{read_file, read_scoped_relative};
 
@@ -157,7 +158,7 @@ impl InstructionRoots {
     #[cfg(test)]
     pub(super) async fn discover(
         location: &crate::locations::ResolvedLocation,
-        plugins: &Arc<crate::plugin_runtime::PluginRuntime>,
+        plugins: &impl CatalogHost,
         agent: &str,
     ) -> Result<Self, String> {
         Self::discover_inner(location, plugins, agent, None).await
@@ -165,7 +166,7 @@ impl InstructionRoots {
 
     pub(super) async fn discover_for_session(
         location: &crate::locations::ResolvedLocation,
-        plugins: &Arc<crate::plugin_runtime::PluginRuntime>,
+        plugins: &impl CatalogHost,
         agent: &str,
         gateway: &InboxGateway,
         session: &SessionId,
@@ -175,7 +176,7 @@ impl InstructionRoots {
 
     async fn discover_inner(
         location: &crate::locations::ResolvedLocation,
-        plugins: &Arc<crate::plugin_runtime::PluginRuntime>,
+        plugins: &impl CatalogHost,
         agent: &str,
         recorded: Option<(&InboxGateway, &SessionId)>,
     ) -> Result<Self, String> {
@@ -393,11 +394,11 @@ impl EffectiveInstructions {
             environment,
             agents: self.roots.agents.clone(),
         };
-        crate::application::read_projection::blocking(|| {
-            self.gateway
-                .exclusive_blocking(move |inbox| refresh.record(inbox.store_mut()))
-        })
-        .map_err(|error| error.to_string())?
+        // The gateway's blocking wait already hands a multi-thread worker's
+        // other tasks to another thread before it parks.
+        self.gateway
+            .exclusive_blocking(move |inbox| refresh.record(inbox.store_mut()))
+            .map_err(|error| error.to_string())?
     }
 }
 
@@ -466,27 +467,26 @@ async fn project_memory_recorded(gateway: &InboxGateway, session: &SessionId) ->
     let gateway = gateway.clone();
     let session = session.clone();
     tokio::task::spawn_blocking(move || {
-        crate::application::read_projection::blocking(|| {
-            gateway.exclusive_blocking(move |inbox| {
+        gateway
+            .exclusive_blocking(move |inbox| {
                 InstructionService::recorded_value(inbox.store(), &session, &memory_key)
             })
-        })
-        .ok()
-        .and_then(Result::ok)
-        .is_some_and(|recorded| {
-            matches!(
-                recorded,
-                grapt_session::instruction::RecordedValue::Present(_)
-                    | grapt_session::instruction::RecordedValue::Absent
-            )
-        })
+            .ok()
+            .and_then(Result::ok)
+            .is_some_and(|recorded| {
+                matches!(
+                    recorded,
+                    grapt_session::instruction::RecordedValue::Present(_)
+                        | grapt_session::instruction::RecordedValue::Absent
+                )
+            })
     })
     .await
     .unwrap_or(false)
 }
 
 async fn load_project_memory(
-    plugins: &Arc<crate::plugin_runtime::PluginRuntime>,
+    plugins: &impl CatalogHost,
     workspace_root: &Path,
 ) -> ProjectMemoryLoad {
     if plugins.is_ephemeral_runtime() || plugins.service_root().as_os_str().is_empty() {

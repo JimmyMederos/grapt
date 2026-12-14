@@ -32,8 +32,8 @@ use tokio::io::{AsyncRead, AsyncWrite};
 pub(crate) mod auth;
 mod call;
 mod call_lease;
+pub(crate) mod catalog_events;
 pub(crate) mod channel;
-pub(crate) mod config;
 pub(crate) mod content;
 pub(crate) mod elicitation;
 #[cfg(test)]
@@ -56,7 +56,8 @@ use grapt_mcp::host::startup_lease;
 use startup::start;
 mod stderr;
 pub(crate) mod stderr_tail;
-pub(crate) use channel::{ChannelError, ConnectionSlot, HeldIo, McpChannel};
+pub(crate) use channel::{ChannelError, ConnectionSlot, McpChannel};
+pub(crate) use subscriptions::HeldIo;
 
 pub(crate) use grapt_mcp::host::startup::{StartFailure, StartPhase, StartedServer};
 
@@ -438,7 +439,7 @@ pub(crate) struct McpRegistry {
     roots_authority: Arc<std::sync::Mutex<roots::Authority>>,
     resource_states: std::sync::Mutex<Vec<std::sync::Weak<subscriptions::State>>>,
     resources_closing: std::sync::atomic::AtomicBool,
-    pub(crate) catalog_emitter: Option<Arc<notifications::Emitter>>,
+    pub(crate) catalog_emitter: Option<Arc<catalog_events::Emitter>>,
     pub(crate) auth: Option<Arc<auth::AuthManager>>,
     pub(crate) forms: Option<elicitation::FormProducer>,
     clock: Arc<dyn grapt_types::ClockAuthority + Send + Sync>,

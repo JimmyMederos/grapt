@@ -11,11 +11,15 @@ use yaml_rust2::Yaml;
 
 use crate::application::support::{decode, invalid};
 use crate::application::CatalogProjection;
+use crate::catalog_yaml::yaml_field;
 use crate::locations;
 use crate::plugins::claude::CatalogError;
 use grapt_extensions::catalog_markdown;
 use grapt_extensions::legacy_names::{LEGACY_SKILL_AUTOINVOKE, LEGACY_SKILL_SLASH};
 use grapt_extensions::{config_json, CatalogSources};
+
+mod host;
+pub(crate) use host::{current_skills, transformed_response, CatalogHost};
 
 #[cfg(test)]
 mod tests;
@@ -65,122 +69,6 @@ pub(crate) fn response<T: DeserializeOwned + Send + 'static>(
         }
         decode(value).map_err(invalid)
     })
-}
-
-pub(crate) fn transformed_response<T: DeserializeOwned + Send + 'static>(
-    catalog: Arc<CatalogProjection>,
-    plugins: Arc<crate::plugin_runtime::PluginRuntime>,
-    query: ProjectCurrentLocationQueryDto,
-    kind: Kind,
-) -> ApplicationFuture<T, InvalidRequestErrorDto> {
-    Box::pin(async move {
-        let location = locations::resolve(&catalog, &query)
-            .await
-            .map_err(invalid)?;
-        let sources =
-            CatalogSources::discover(&catalog.directory, &location.directory).map_err(invalid)?;
-        let mut warnings = Vec::new();
-        let data = match kind {
-            Kind::Skills => {
-                let catalog = current_skills(&plugins, Path::new(&location.directory))
-                    .await
-                    .map_err(invalid)?;
-                warnings = catalog.warnings;
-                catalog.entries
-            }
-            Kind::References => {
-                let items = reference_draft(&sources).map_err(invalid)?;
-                let transformed = plugins
-                    .transform_current("reference", json!({"items":items}))
-                    .await
-                    .map_err(invalid)?;
-                let items = transformed["items"]
-                    .as_array()
-                    .ok_or_else(|| invalid("plugin reference transform removed the source list"))?;
-                references_from_draft(&sources, items).map_err(invalid)?
-            }
-            Kind::Commands => {
-                return Err(invalid(
-                    "command transforms use the resolved command draft path",
-                ))
-            }
-        };
-        let mut value = json!({"location": location.wire(), "data": data});
-        if !warnings.is_empty() {
-            value["warnings"] = json!(warnings);
-        }
-        decode(value).map_err(invalid)
-    })
-}
-
-/// The skill catalog for `directory`, after plugin transforms. The HTTP catalog,
-/// the model's skill guidance and the skill tool all read this one list.
-pub(crate) async fn current_skills(
-    plugins: &Arc<crate::plugin_runtime::PluginRuntime>,
-    directory: &Path,
-) -> Result<SkillCatalog, String> {
-    let sources = CatalogSources::discover(plugins.service_root(), directory)
-        .map_err(|error| error.to_string())?;
-    let (source_values, installed_roots) =
-        skill_sources_with_installs(&sources, directory).map_err(|error| error.to_string())?;
-    let transformed = plugins
-        .transform_current("skill", json!({"sources":source_values}))
-        .await
-        .map_err(|error| error.to_string())?;
-    let transformed = transformed["sources"]
-        .as_array()
-        .ok_or_else(|| "plugin skill transform removed the source list".to_owned())?;
-    skills_from_sources(
-        &host_containment(&source_values, &installed_roots, transformed),
-        false,
-    )
-}
-
-/// Only host-discovered directories and verified installed plugin roots can
-/// authorize a filesystem read. A transform can select sources and supply
-/// embedded skills, but it cannot grant a path or change containment.
-fn host_containment(
-    original: &[Value],
-    installed_roots: &[PathBuf],
-    transformed: &[Value],
-) -> Vec<Value> {
-    let mut directories = BTreeMap::new();
-    for source in original
-        .iter()
-        .filter(|source| source["type"] == "directory")
-    {
-        if let Some(path) = source["path"].as_str() {
-            let containment = source["containment"].as_str();
-            let grant = directories.entry(path).or_insert(containment);
-            *grant = grant.or(containment);
-        }
-    }
-    transformed
-        .iter()
-        .map(|source| {
-            if source["type"] != "directory" {
-                return source.clone();
-            }
-            let Some(path) = source["path"].as_str() else {
-                return json!({"type":"ungranted"});
-            };
-            let installed = installed_roots.iter().find_map(|root| {
-                let relative = Path::new(path).strip_prefix(root).ok()?;
-                relative
-                    .components()
-                    .all(|part| matches!(part, std::path::Component::Normal(_)))
-                    .then_some(root.to_str()?)
-            });
-            match installed
-                .map(Some)
-                .or_else(|| directories.get(path).copied())
-            {
-                Some(Some(root)) => json!({"type":"directory","path":path,"containment":root}),
-                Some(None) => json!({"type":"directory","path":path}),
-                None => json!({"type":"ungranted"}),
-            }
-        })
-        .collect()
 }
 
 /// What the model is told about a skill before it activates one.
@@ -729,10 +617,6 @@ fn repository_path(root: &Path, repository: &str, branch: Option<&str>) -> Resul
     Ok(result)
 }
 
-pub(crate) fn yaml_field<'a>(value: &'a Yaml, key: &str) -> Option<&'a Yaml> {
-    value.as_hash()?.get(&Yaml::String(key.to_owned()))
-}
-
 fn metadata_boolean(value: &Yaml) -> Option<bool> {
     value.as_bool().or_else(
         || match value.as_str()?.trim().to_ascii_lowercase().as_str() {
@@ -776,35 +660,6 @@ fn check_catalog(entries: &BTreeMap<String, Value>) -> Result<(), String> {
         return Err("catalog exceeds the four MiB aggregate bound".to_owned());
     }
     Ok(())
-}
-
-pub(crate) fn yaml_json(value: &Yaml) -> Result<Value, String> {
-    match value {
-        Yaml::Null => Ok(Value::Null),
-        Yaml::Boolean(value) => Ok(Value::Bool(*value)),
-        Yaml::String(value) => Ok(Value::String(value.clone())),
-        Yaml::Integer(value) => Ok(json!(value)),
-        Yaml::Real(value) => serde_json::from_str(value)
-            .map_err(|_| "catalog YAML number is not finite JSON".to_owned()),
-        Yaml::Array(values) => values
-            .iter()
-            .map(yaml_json)
-            .collect::<Result<Vec<_>, _>>()
-            .map(Value::Array),
-        Yaml::Hash(entries) => entries
-            .iter()
-            .map(|(key, value)| {
-                let key = key
-                    .as_str()
-                    .ok_or_else(|| "catalog YAML mapping key is not a string".to_owned())?;
-                Ok((key.to_owned(), yaml_json(value)?))
-            })
-            .collect::<Result<serde_json::Map<_, _>, String>>()
-            .map(Value::Object),
-        Yaml::Alias(_) | Yaml::BadValue => {
-            Err("catalog YAML contains an unsupported value".to_owned())
-        }
-    }
 }
 
 #[cfg(test)]

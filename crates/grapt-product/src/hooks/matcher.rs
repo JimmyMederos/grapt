@@ -30,30 +30,10 @@ impl Matcher {
         self.0.is_empty()
             || self.0.split('|').any(|pattern| {
                 glob(pattern.as_bytes(), name.as_bytes())
-                    || aliases(name)
+                    || crate::tool_names::claude_aliases(name)
                         .iter()
                         .any(|alias| glob(pattern.as_bytes(), alias.as_bytes()))
             })
-    }
-}
-
-pub(crate) fn aliases(name: &str) -> &'static [&'static str] {
-    match name {
-        "shell" | "exec_command" | "write_stdin" | "request_sandbox_access" => &["Bash"],
-        "edit" | "apply_patch" | "patch" => &["Edit"],
-        "write" => &["Write"],
-        "read" | "read_lines" => &["Read", "NotebookRead"],
-        "list" => &["LS"],
-        "web_fetch" => &["WebFetch"],
-        "websearch" => &["WebSearch"],
-        "update_plan" => &["TodoWrite"],
-        "view_image" | "read_pdf" => &["Read"],
-        "read_notebook" => &["NotebookRead"],
-        "edit_notebook" => &["NotebookEdit"],
-        "glob" => &["Glob"],
-        "grep" => &["Grep"],
-        "spawn_agent" | "subagent" => &["Agent"],
-        _ => &[],
     }
 }
 
