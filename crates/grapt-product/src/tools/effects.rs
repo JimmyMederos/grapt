@@ -15,12 +15,14 @@ pub(super) mod windows_shell;
 pub(super) use unix_shell::supervise as supervise_shell;
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::Arc;
 
 use grapt_runtime::BoundedToolInput;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
-use super::terminal::{self, ShellWorkFailure};
+#[cfg(windows)]
+use super::terminal;
+mod owned;
 use super::{
     coding, decode_input, decode_tool_input, native_failure, path_text, protected_paths,
     resolve_existing, sandbox, shell_environment, BoundedU64, EditArguments, EffectTarget,
@@ -34,6 +36,10 @@ use grapt_types::{
     CapabilityId, EffectClass, EgressAuthority, FilesystemAuthority, PathIdentity, ProgramIdentity,
     RealizedEnforcement, ResolvedCapability,
 };
+#[cfg(not(windows))]
+use owned::cleanup_cause;
+pub(super) use owned::run_shell_owned;
+use owned::ShellWorkFailure;
 #[cfg(not(windows))]
 use std::process::Stdio;
 use std::time::Duration;
@@ -223,7 +229,7 @@ pub(super) async fn run_shell_cancellable(
     input: &BoundedToolInput,
     credentials: &[String],
     control: ShellControl,
-) -> Result<ShellOutcome, terminal::ShellWorkFailure> {
+) -> Result<ShellOutcome, ShellWorkFailure> {
     if control.cancellation.cancelled_by().is_some() {
         return Err(ShellWorkFailure::CancelledBeforeLaunch);
     }
@@ -278,10 +284,7 @@ struct ShellLaunch<'a> {
 
 impl ShellLaunch<'_> {
     #[cfg(not(windows))]
-    async fn supervise(
-        &self,
-        control: ShellControl,
-    ) -> Result<ShellOutcome, terminal::ShellWorkFailure> {
+    async fn supervise(&self, control: ShellControl) -> Result<ShellOutcome, ShellWorkFailure> {
         let Self {
             root,
             program,
@@ -319,7 +322,7 @@ impl ShellLaunch<'_> {
             // The installed helper starts before isolation: never load a
             // dynamic linker or shell hook from the command environment here.
             command = tokio::process::Command::new(
-                std::env::current_exe().map_err(terminal::ShellWorkFailure::Helper)?,
+                std::env::current_exe().map_err(ShellWorkFailure::Helper)?,
             );
             command
                 .args(pending.arguments())
@@ -347,10 +350,7 @@ impl ShellLaunch<'_> {
     }
 
     #[cfg(windows)]
-    async fn supervise(
-        &self,
-        control: ShellControl,
-    ) -> Result<ShellOutcome, terminal::ShellWorkFailure> {
+    async fn supervise(&self, control: ShellControl) -> Result<ShellOutcome, ShellWorkFailure> {
         let Self {
             root,
             program,
@@ -391,7 +391,7 @@ impl ShellLaunch<'_> {
                 timeout_ms,
             )
             .map_err(ShellWorkFailure::prepare_windows_sandbox)?;
-            let image = std::env::current_exe().map_err(terminal::ShellWorkFailure::Helper)?;
+            let image = std::env::current_exe().map_err(ShellWorkFailure::Helper)?;
             command = windows_spawn::Command::new(&image);
             command
                 .args(pending.arguments())
@@ -428,7 +428,7 @@ pub(super) enum ShellWaitError {
     #[error("{0}")]
     Observe(#[from] std::io::Error),
     #[cfg(not(windows))]
-    #[error("{}", terminal::cleanup_cause(.0))]
+    #[error("{}", cleanup_cause(.0))]
     Reap(#[source] Arc<ShellCleanupError>),
     #[cfg(not(windows))]
     #[error("shell root reap was not confirmed")]
@@ -828,13 +828,6 @@ pub(super) fn isolated_environment_names() -> Vec<String> {
 #[cfg(not(windows))]
 pub(super) fn isolated_environment_names() -> Vec<String> {
     Vec::new()
-}
-
-pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    match mutex.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    }
 }
 
 /// Prepare the exact-argv effect for one plugin integration command method.

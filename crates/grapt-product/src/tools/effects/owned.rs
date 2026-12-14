@@ -1,7 +1,8 @@
-//! Retain terminal tool outcomes through one-shot process cleanup.
-use super::TerminalRegistry;
+//! One-shot shell runs owned through process cleanup: how a run fails, and
+//! the owned run that retains its outcome when cleanup is unconfirmed.
+use super::{ShellOutcome, ShellRenderError, ShellWaitError};
 use crate::process_control::{ShellCleanupError, ShellControl, ShellRunError};
-use crate::tools::effects::{ShellOutcome, ShellRenderError, ShellWaitError};
+use crate::tools::terminal::TerminalRegistry;
 use grapt_runtime::ToolCancellation;
 use grapt_types::{SessionId, ToolCallId};
 use std::sync::Arc;
@@ -47,7 +48,7 @@ pub(in crate::tools) enum ShellWorkFailure {
     UncontainedSpawn(#[source] Arc<ShellCleanupError>),
     #[cfg(windows)]
     #[error("{0}")]
-    WindowsSpawn(#[source] super::process::SpawnFailure),
+    WindowsSpawn(#[source] crate::tools::terminal::spawn_failure::SpawnFailure),
     #[cfg(windows)]
     #[error("shell workdir unavailable: {0}")]
     Workdir(#[source] std::io::Error),
@@ -117,59 +118,6 @@ impl ShellWorkFailure {
     }
 }
 
-impl TerminalRegistry {
-    pub(crate) fn shell_owners(&self) -> Arc<crate::process_control::ShellOwners> {
-        Arc::clone(&self.shells)
-    }
-
-    pub(in crate::tools) async fn run_shell_owned<F, Fut>(
-        &self,
-        session: SessionId,
-        call: ToolCallId,
-        observed_ms: Option<u64>,
-        cancellation: ToolCancellation,
-        work: F,
-    ) -> Result<ShellOutcome, ShellRunError<ShellWorkFailure>>
-    where
-        F: FnOnce(ShellControl) -> Fut + Send + 'static,
-        Fut: std::future::Future<Output = Result<ShellOutcome, ShellWorkFailure>> + Send + 'static,
-    {
-        self.shells
-            .run(
-                session,
-                Some(call),
-                observed_ms,
-                Some(cancellation),
-                move |control| async move {
-                    let cleanup = control.cleanup.clone();
-                    let outcome = work(control).await?;
-                    if cleanup.result().is_err() {
-                        let output = outcome.model_output()?;
-                        return Err(ShellWorkFailure::Captured(
-                            String::from_utf8_lossy(&output).into_owned(),
-                        ));
-                    }
-                    Ok(outcome)
-                },
-            )
-            .await
-    }
-
-    pub(crate) async fn run_helper_owned<T, E, F, Fut>(
-        &self,
-        session: SessionId,
-        work: F,
-    ) -> Result<T, ShellRunError<E>>
-    where
-        T: Send + 'static,
-        E: std::error::Error + Send + 'static,
-        F: FnOnce(ShellControl) -> Fut + Send + 'static,
-        Fut: std::future::Future<Output = Result<T, E>> + Send + 'static,
-    {
-        self.shells.run_helper_owned(session, work).await
-    }
-}
-
 pub(in crate::tools) fn cleanup_suffix(cleanup: Option<&ShellCleanupError>) -> String {
     cleanup.map_or_else(String::new, |error| {
         format!("; shell cleanup unconfirmed: {error}")
@@ -192,9 +140,43 @@ pub(in crate::tools) fn cleanup_cause(error: &ShellCleanupError) -> &dyn std::fm
     }
 }
 
+pub(in crate::tools) async fn run_shell_owned<F, Fut>(
+    registry: &TerminalRegistry,
+    session: SessionId,
+    call: ToolCallId,
+    observed_ms: Option<u64>,
+    cancellation: ToolCancellation,
+    work: F,
+) -> Result<ShellOutcome, ShellRunError<ShellWorkFailure>>
+where
+    F: FnOnce(ShellControl) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = Result<ShellOutcome, ShellWorkFailure>> + Send + 'static,
+{
+    registry
+        .shell_owners()
+        .run(
+            session,
+            Some(call),
+            observed_ms,
+            Some(cancellation),
+            move |control| async move {
+                let cleanup = control.cleanup.clone();
+                let outcome = work(control).await?;
+                if cleanup.result().is_err() {
+                    let output = outcome.model_output()?;
+                    return Err(ShellWorkFailure::Captured(
+                        String::from_utf8_lossy(&output).into_owned(),
+                    ));
+                }
+                Ok(outcome)
+            },
+        )
+        .await
+}
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
-    use super::TerminalRegistry;
+    use crate::tools::terminal::TerminalRegistry;
     use crate::tools::{effects::integration, mcp_call::EffectFailure};
     #[tokio::test]
     async fn integration_spawn_retains_processkit_failure_through_owner(

@@ -3152,6 +3152,23 @@
    "note": ""
   },
   {
+   "file": "crates/grapt-product/src/tools.rs",
+   "line": 108,
+   "function": "lock",
+   "guard": "mutex",
+   "kind": "std-lock",
+   "state_bearing": true,
+   "needs_review": true,
+   "poison_recovery": "certain",
+   "suggested_exempt": null,
+   "test": false,
+   "guard_type": "T",
+   "scope": "single-scope",
+   "action": "needs-review",
+   "reason": "Single-scope state (a session, connection or request); if confirmed as a plain value, recover by re-establishing that scope rather than swallowing a poisoned guard.",
+   "note": ""
+  },
+  {
    "file": "crates/grapt-product/src/tools/agent_followup.rs",
    "line": 30,
    "function": "prepare",
@@ -3346,23 +3363,6 @@
    "scope": "single-scope",
    "action": "needs-review",
    "reason": "No positive proof either way: the detector lists this candidate but cannot classify the recovery; a human must confirm whether a poisoned lock guard is involved before allowlisting or conversion.",
-   "note": ""
-  },
-  {
-   "file": "crates/grapt-product/src/tools/effects.rs",
-   "line": 836,
-   "function": "lock",
-   "guard": "mutex",
-   "kind": "std-lock",
-   "state_bearing": true,
-   "needs_review": true,
-   "poison_recovery": "certain",
-   "suggested_exempt": null,
-   "test": false,
-   "guard_type": "T",
-   "scope": "single-scope",
-   "action": "needs-review",
-   "reason": "Single-scope state (a session, connection or request); if confirmed as a plain value, recover by re-establishing that scope rather than swallowing a poisoned guard.",
    "note": ""
   },
   {

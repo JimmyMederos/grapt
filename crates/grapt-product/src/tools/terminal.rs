@@ -35,12 +35,8 @@ pub(super) use process::{launch_path, shell_cwd, LaunchPathError};
 pub(crate) mod recovery;
 mod report;
 mod session_stop;
-mod shell_owners;
-#[cfg(not(windows))]
-pub(super) use shell_owners::cleanup_cause;
-pub(super) use shell_owners::ShellWorkFailure;
 mod shell_path;
-mod spawn_failure;
+pub(super) mod spawn_failure;
 #[cfg(windows)]
 use grapt_tools::local::terminal::shim_protocol;
 #[cfg(windows)]

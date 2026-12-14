@@ -44,7 +44,7 @@ pub(crate) use terminal::exec_description;
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use super::sandbox_worktree_notices::SandboxWorktreeNotices;
@@ -100,26 +100,13 @@ pub(crate) fn composition_definition(
     codemode::definition(published).map_err(|error| error.to_string())
 }
 
-/// A child that exceeds this finite budget fails and is cancelled.
-const SUBAGENT_BUDGET: Duration = Duration::from_secs(300);
-
-/// The budget this composition will actually enforce.
-///
-/// Ordinary builds always answer [`SUBAGENT_BUDGET`]. The override exists under
-/// the same named testkit feature the loopback provider endpoint uses, and for
-/// the same reason: a five-minute budget cannot be reached inside a gate, so
-/// without it the timeout path would be the one branch here with no witness —
-/// asserted by reading the code rather than by running it. It narrows the
-/// budget only; it cannot widen it, so no test can grant a child more time than
-/// production allows.
-fn subagent_budget() -> Duration {
-    #[cfg(feature = "loopback-provider-testkit")]
-    if let Some(raw) = std::env::var_os("GRAPT_SUBAGENT_BUDGET_MS") {
-        if let Some(ms) = raw.to_str().and_then(|value| value.parse::<u64>().ok()) {
-            return Duration::from_millis(ms).min(SUBAGENT_BUDGET);
-        }
+/// A guard on `mutex`, recovered if a panicking holder poisoned it: every
+/// value these locks guard stays valid across a holder's panic.
+pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    match mutex.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
     }
-    SUBAGENT_BUDGET
 }
 
 /// The furthest line a read may start at.

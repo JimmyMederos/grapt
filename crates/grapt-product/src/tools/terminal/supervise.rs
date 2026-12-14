@@ -358,3 +358,23 @@ pub(super) enum ObservationError {
     #[error("{0}")]
     Control(#[from] process::ControlError),
 }
+
+impl TerminalRegistry {
+    pub(crate) fn shell_owners(&self) -> Arc<crate::process_control::ShellOwners> {
+        Arc::clone(&self.shells)
+    }
+
+    pub(crate) async fn run_helper_owned<T, E, F, Fut>(
+        &self,
+        session: SessionId,
+        work: F,
+    ) -> Result<T, crate::process_control::ShellRunError<E>>
+    where
+        T: Send + 'static,
+        E: std::error::Error + Send + 'static,
+        F: FnOnce(crate::process_control::ShellControl) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<T, E>> + Send + 'static,
+    {
+        self.shells.run_helper_owned(session, work).await
+    }
+}

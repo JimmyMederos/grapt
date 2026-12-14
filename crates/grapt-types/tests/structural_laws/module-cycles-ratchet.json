@@ -400,7 +400,6 @@
       "tools::effects -> tools::terminal": 1,
       "tools::formatting -> tools::coding": 1,
       "tools::terminal -> tools::diagnostics": 1,
-      "tools::terminal -> tools::effects": 1,
       "wake_custody -> writer_refusal": 1,
       "writer_refusal -> application": 1
     },
