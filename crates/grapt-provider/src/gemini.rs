@@ -4,25 +4,10 @@
 // 7772d0ca0f7abc2cb2a0ad61b0272a72655d780d; see licenses/vercel-ai/.
 mod decoder;
 mod input;
-pub(crate) mod replay;
+
 use crate::request::{GoogleGeminiRequest, ToolChoice};
 pub(crate) use decoder::Decoder;
 use serde_json::{json, Value};
-
-pub(crate) fn stream_url(base: &str, model: &str) -> Result<String, &'static str> {
-    if model.is_empty()
-        || model.len() > 256
-        || !model
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-    {
-        return Err("Gemini model must be one bounded resource segment");
-    }
-    Ok(format!(
-        "{}/models/{model}:streamGenerateContent?alt=sse",
-        base.trim_end_matches('/')
-    ))
-}
 
 pub(crate) fn body(request: &GoogleGeminiRequest) -> Result<Value, &'static str> {
     let thinking = request

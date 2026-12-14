@@ -288,7 +288,7 @@ pub(crate) fn input(
     AttemptInput {
         attempt,
         endpoint,
-        lease: lease(crate::transport::adapter::placement_for(family)),
+        lease: lease(crate::credential::placement_for(family)),
         request,
         user_agent: "secode-fixture/0.1".to_owned(),
     }

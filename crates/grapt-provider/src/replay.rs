@@ -7,6 +7,7 @@ mod restore_error;
 pub use restore_error::ReplayError;
 mod anthropic;
 pub(crate) mod bedrock;
+pub(crate) mod gemini;
 pub(crate) use anthropic::{
     anthropic_search_state, anthropic_text_state, MAX_SEARCH_BYTES as MAX_ANTHROPIC_SEARCH_BYTES,
 };
@@ -192,7 +193,7 @@ impl ProviderReplay {
                 )?)
             }
             Some("gemini-part-v1") if object.len() == 3 => {
-                ReplayPayload::GeminiPart(crate::gemini::replay::part(&value["item"])?)
+                ReplayPayload::GeminiPart(gemini::part(&value["item"])?)
             }
             _ => return Err("provider replay format is unsupported".into()),
         };

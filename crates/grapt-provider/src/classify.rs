@@ -250,8 +250,8 @@ pub(crate) enum OverflowRoute {
 #[derive(Debug, Default)]
 pub(crate) struct ErrorDetails {
     pub(crate) classification: Option<FailureClassification>,
-    pub(crate) error_type: Option<crate::VendorCode>,
-    pub(crate) error_code: Option<crate::VendorCode>,
+    pub(crate) error_type: Option<VendorCode>,
+    pub(crate) error_code: Option<VendorCode>,
     pub(crate) rejected_turn_state: bool,
     pub(crate) text: Option<crate::MaskedErrorText>,
 }
@@ -352,8 +352,8 @@ pub(crate) async fn error_details(
                     .get("param")
                     .and_then(serde_json::Value::as_str)
                     .is_some_and(|param| param.eq_ignore_ascii_case("x-codex-turn-state"))),
-            error_type: error.get("type").and_then(crate::VendorCode::from_json),
-            error_code: error.get("code").and_then(crate::VendorCode::from_json),
+            error_type: error.get("type").and_then(VendorCode::from_json),
+            error_code: error.get("code").and_then(VendorCode::from_json),
             text,
         },
         None => ErrorDetails {
@@ -424,6 +424,69 @@ pub(crate) fn classify_error(
 /// **No cap is applied here, and that is a disclosed gap, not an oversight.**
 /// A hostile or mistaken `Retry-After: 999999999` is handed to
 /// `StepPolicy::delay_for`, which owns the policy ceiling.
+/// A provider's own machine word for an error (`error.type` or `error.code`),
+/// kept only when it is one this crate already knows: a documented error
+/// type or code from the routes it serves, or an integer HTTP status code.
+/// Any other value is recorded as `unlisted`, never as itself. A
+/// provider-controlled string, however short, can carry request or account
+/// text, and the master requires a diagnostic to reveal "neither payload nor
+/// secret-dependent length"; every value written here comes from this list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VendorCode(String);
+
+impl VendorCode {
+    /// Documented Anthropic and OpenAI-family error types and codes.
+    const KNOWN: &'static [&'static str] = &[
+        "api_error",
+        "authentication_error",
+        "billing_error",
+        "context_length_exceeded",
+        "credit_balance_exhausted",
+        "insufficient_quota",
+        "invalid_api_key",
+        "invalid_request_error",
+        "invalid_value",
+        "model_not_found",
+        "not_found_error",
+        "organization_spend_limit_exceeded",
+        "organization_usage_limit_exceeded",
+        "overloaded_error",
+        "permission_error",
+        "project_spend_limit_exceeded",
+        "rate_limit_error",
+        "rate_limit_exceeded",
+        "request_too_large",
+        "server_error",
+        "subscription_sharing_usage_limit_exceeded",
+        "timeout_error",
+        "unsupported_parameter",
+        "unsupported_value",
+        "usage_limit_reached",
+    ];
+    const UNLISTED: &'static str = "unlisted";
+
+    /// A known word or an HTTP status code as itself; any other string or
+    /// number as `unlisted`; anything else, or nothing, as absent.
+    pub(crate) fn from_json(value: &serde_json::Value) -> Option<Self> {
+        let known = match value {
+            serde_json::Value::String(text) => Self::KNOWN
+                .iter()
+                .find(|known| **known == text.as_str())
+                .map(|known| (*known).to_owned()),
+            serde_json::Value::Number(number) => number
+                .as_u64()
+                .filter(|code| (100..=599).contains(code))
+                .map(|code| code.to_string()),
+            _ => return None,
+        };
+        Some(Self(known.unwrap_or_else(|| Self::UNLISTED.to_owned())))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn parse_retry_after(raw: Option<&str>) -> Option<Duration> {
     parse_retry_after_at(raw, None)
@@ -543,31 +606,30 @@ mod tests {
     #[test]
     fn cr_recovery_machine_codes_distinguish_credit_from_rate_limit() {
         let mut details = ErrorDetails {
-            error_code: crate::VendorCode::from_json(&serde_json::json!("insufficient_quota")),
+            error_code: VendorCode::from_json(&serde_json::json!("insufficient_quota")),
             ..ErrorDetails::default()
         };
         assert_eq!(
             classify_error(429, None, &details),
             ProviderFailureClass::QuotaExceeded
         );
-        details.error_code =
-            crate::VendorCode::from_json(&serde_json::json!("rate_limit_exceeded"));
+        details.error_code = VendorCode::from_json(&serde_json::json!("rate_limit_exceeded"));
         assert!(matches!(
             classify_error(429, None, &details),
             ProviderFailureClass::RateLimit { .. }
         ));
-        details.error_code = crate::VendorCode::from_json(&serde_json::json!("invalid_api_key"));
+        details.error_code = VendorCode::from_json(&serde_json::json!("invalid_api_key"));
         assert_eq!(
             classify_error(429, None, &details),
             ProviderFailureClass::Authentication
         );
         details.error_code =
-            crate::VendorCode::from_json(&serde_json::json!("unknown private provider text"));
+            VendorCode::from_json(&serde_json::json!("unknown private provider text"));
         assert!(matches!(
             classify_error(429, None, &details),
             ProviderFailureClass::RateLimit { .. }
         ));
-        details.error_type = crate::VendorCode::from_json(&serde_json::json!("billing_error"));
+        details.error_type = VendorCode::from_json(&serde_json::json!("billing_error"));
         assert_eq!(
             classify_error(403, None, &details),
             ProviderFailureClass::QuotaExceeded

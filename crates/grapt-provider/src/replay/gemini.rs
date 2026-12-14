@@ -62,5 +62,5 @@ pub(crate) fn state(value: &Value, binding: &ReplayBinding) -> Result<AdapterSta
 }
 
 #[cfg(test)]
-#[path = "replay_tests.rs"]
+#[path = "gemini_tests.rs"]
 mod tests;

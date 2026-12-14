@@ -30,7 +30,7 @@ use tokio::sync::Mutex;
 
 use crate::classify::{classify_error, failure, parse_retry_after_at};
 use crate::codex::{CodexDeadlines, CodexError};
-use crate::credential::{CredentialLease, CredentialPlacement};
+use crate::credential::CredentialLease;
 use crate::fragment::{AttemptFragment, ProviderFailureClass};
 use crate::protocol::ProtocolFamily;
 use crate::replay::{ReplayBinding, ReplayCoordinates};
@@ -512,7 +512,9 @@ impl ProviderAdapter {
                     request
                 }
             }
-            ProtocolFamily::OpenAiCompatible => super::gateway_headers::compatible(request, input),
+            ProtocolFamily::OpenAiCompatible => {
+                super::gateway_headers::compatible(request, &input.request, input.endpoint.base())
+            }
             // The public Responses route and these families send no
             // vendor-specific extra header. Named rather than caught by a
             // wildcard so that adding a family is a compile error here.
@@ -523,26 +525,6 @@ impl ProviderAdapter {
             | ProtocolFamily::WatsonxChat
             | ProtocolFamily::VertexGemini => request,
         })
-    }
-}
-
-/// The credential placement each family requires.
-///
-/// Exposed so an opener can check, before it accepts a credential, that the
-/// capability it was given can actually authenticate the family it is being
-/// configured for — rather than discovering it from a 401 after bytes left.
-pub fn placement_for(family: ProtocolFamily) -> CredentialPlacement {
-    match family {
-        ProtocolFamily::OpenAiResponses
-        | ProtocolFamily::ChatGptCodex
-        | ProtocolFamily::OpenAiCompatible
-        | ProtocolFamily::BedrockConverse
-        | ProtocolFamily::CohereChat
-        | ProtocolFamily::WatsonxChat => CredentialPlacement::BearerAuthorization,
-        ProtocolFamily::AnthropicMessages => CredentialPlacement::AnthropicApiKey,
-        ProtocolFamily::VertexAnthropic => CredentialPlacement::BearerAuthorization,
-        ProtocolFamily::GoogleGemini => CredentialPlacement::GoogleApiKey,
-        ProtocolFamily::VertexGemini => CredentialPlacement::BearerAuthorization,
     }
 }
 
@@ -1026,10 +1008,12 @@ fn overflow_route(decoder: &RouteDecoder) -> crate::classify::OverflowRoute {
 
 fn request_url(input: &AttemptInput) -> Result<String, &'static str> {
     match input.request.family() {
-        ProtocolFamily::GoogleGemini | ProtocolFamily::VertexGemini => crate::gemini::stream_url(
-            input.endpoint.base(),
-            input.request.model().model().as_str(),
-        ),
+        ProtocolFamily::GoogleGemini | ProtocolFamily::VertexGemini => {
+            crate::route::gemini_stream_url(
+                input.endpoint.base(),
+                input.request.model().model().as_str(),
+            )
+        }
         ProtocolFamily::VertexAnthropic => crate::vertex_anthropic::url(
             input.endpoint.base(),
             input.request.model().model().as_str(),

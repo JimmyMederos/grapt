@@ -1,5 +1,6 @@
 //! Volatile dispatch timing and refusals, separate from the durable permission
 //! to send.
+use crate::classify::VendorCode;
 use grapt_types::{ClockAuthority, PhysicalAttemptId};
 use std::sync::{
     atomic::{AtomicU64, Ordering},
@@ -140,69 +141,6 @@ impl Drop for DispatchTiming {
                 self.observer.lose();
             }
         }
-    }
-}
-
-/// A provider's own machine word for an error (`error.type` or `error.code`),
-/// kept only when it is one this crate already knows: a documented error
-/// type or code from the routes it serves, or an integer HTTP status code.
-/// Any other value is recorded as `unlisted`, never as itself. A
-/// provider-controlled string, however short, can carry request or account
-/// text, and the master requires a diagnostic to reveal "neither payload nor
-/// secret-dependent length"; every value written here comes from this list.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VendorCode(String);
-
-impl VendorCode {
-    /// Documented Anthropic and OpenAI-family error types and codes.
-    const KNOWN: &'static [&'static str] = &[
-        "api_error",
-        "authentication_error",
-        "billing_error",
-        "context_length_exceeded",
-        "credit_balance_exhausted",
-        "insufficient_quota",
-        "invalid_api_key",
-        "invalid_request_error",
-        "invalid_value",
-        "model_not_found",
-        "not_found_error",
-        "organization_spend_limit_exceeded",
-        "organization_usage_limit_exceeded",
-        "overloaded_error",
-        "permission_error",
-        "project_spend_limit_exceeded",
-        "rate_limit_error",
-        "rate_limit_exceeded",
-        "request_too_large",
-        "server_error",
-        "subscription_sharing_usage_limit_exceeded",
-        "timeout_error",
-        "unsupported_parameter",
-        "unsupported_value",
-        "usage_limit_reached",
-    ];
-    const UNLISTED: &'static str = "unlisted";
-
-    /// A known word or an HTTP status code as itself; any other string or
-    /// number as `unlisted`; anything else, or nothing, as absent.
-    pub(crate) fn from_json(value: &serde_json::Value) -> Option<Self> {
-        let known = match value {
-            serde_json::Value::String(text) => Self::KNOWN
-                .iter()
-                .find(|known| **known == text.as_str())
-                .map(|known| (*known).to_owned()),
-            serde_json::Value::Number(number) => number
-                .as_u64()
-                .filter(|code| (100..=599).contains(code))
-                .map(|code| code.to_string()),
-            _ => return None,
-        };
-        Some(Self(known.unwrap_or_else(|| Self::UNLISTED.to_owned())))
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
     }
 }
 

@@ -28,6 +28,27 @@ pub enum CredentialPlacement {
     CloudflareGateway,
 }
 
+/// The credential placement each family requires.
+///
+/// Exposed so an opener can check, before it accepts a credential, that the
+/// capability it was given can actually authenticate the family it is being
+/// configured for — rather than discovering it from a 401 after bytes left.
+pub fn placement_for(family: crate::protocol::ProtocolFamily) -> CredentialPlacement {
+    use crate::protocol::ProtocolFamily;
+    match family {
+        ProtocolFamily::OpenAiResponses
+        | ProtocolFamily::ChatGptCodex
+        | ProtocolFamily::OpenAiCompatible
+        | ProtocolFamily::BedrockConverse
+        | ProtocolFamily::CohereChat
+        | ProtocolFamily::WatsonxChat => CredentialPlacement::BearerAuthorization,
+        ProtocolFamily::AnthropicMessages => CredentialPlacement::AnthropicApiKey,
+        ProtocolFamily::VertexAnthropic => CredentialPlacement::BearerAuthorization,
+        ProtocolFamily::GoogleGemini => CredentialPlacement::GoogleApiKey,
+        ProtocolFamily::VertexGemini => CredentialPlacement::BearerAuthorization,
+    }
+}
+
 /// A malformed credential injection, refused before any capability exists.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CredentialError {

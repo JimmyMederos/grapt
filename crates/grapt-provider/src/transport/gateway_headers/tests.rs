@@ -28,7 +28,10 @@ fn another_endpoint_never_learns_the_session() -> Result<(), Box<dyn std::error:
         ProtocolFamily::OpenAiCompatible,
         request,
     );
-    assert_eq!(routing_session(&attempt), None);
+    assert_eq!(
+        routing_session(&attempt.request, attempt.endpoint.base()),
+        None
+    );
     Ok(())
 }
 

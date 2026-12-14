@@ -46,7 +46,7 @@
 
 mod contract;
 mod material;
-pub use contract::{CredentialError, CredentialPlacement, CredentialUseAuthority};
+pub use contract::{placement_for, CredentialError, CredentialPlacement, CredentialUseAuthority};
 pub use material::{CredentialLease, ProviderCredential};
 mod request_auth;
 pub use request_auth::{RequestAuthenticationFuture, RequestAuthenticator};

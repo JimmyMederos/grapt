@@ -317,7 +317,7 @@ impl ProviderEndpoint {
 
     pub(crate) fn url_for(&self, model: &ModelRef) -> Result<String, &'static str> {
         if self.family == ProtocolFamily::GoogleGemini {
-            return crate::gemini::stream_url(&self.base, model.model().as_str());
+            return gemini_stream_url(&self.base, model.model().as_str());
         }
         if self.family != ProtocolFamily::BedrockConverse {
             return Ok(self.url());
@@ -388,6 +388,22 @@ impl ProtocolFamily {
             Self::WatsonxChat => "",
         }
     }
+}
+
+/// Gemini names its model in the path: `{base}/models/{model}:streamGenerateContent`.
+pub(crate) fn gemini_stream_url(base: &str, model: &str) -> Result<String, &'static str> {
+    if model.is_empty()
+        || model.len() > 256
+        || !model
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return Err("Gemini model must be one bounded resource segment");
+    }
+    Ok(format!(
+        "{}/models/{model}:streamGenerateContent?alt=sse",
+        base.trim_end_matches('/')
+    ))
 }
 
 fn validate(raw: &str, level: EndpointSource) -> Result<String, RouteConfigError> {
