@@ -13,6 +13,8 @@ pub struct Selection {
     end: Position,
     dragged: bool,
     pressed: bool,
+    /// Copy-on-select already copied this selection on release.
+    copied: bool,
     canvas: Option<Buffer>,
 }
 
@@ -25,6 +27,16 @@ impl Selection {
 
     pub fn pressed(&self) -> bool {
         self.pressed
+    }
+
+    /// Record that copy-on-select copied this selection, so Ctrl+C dismisses
+    /// it rather than copying it again.
+    pub fn mark_copied(&mut self) {
+        self.copied = true;
+    }
+
+    pub fn copied(&self) -> bool {
+        self.copied
     }
 
     pub fn start(&mut self, point: Position) {

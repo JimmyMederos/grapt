@@ -44,9 +44,22 @@ pub fn key(key: KeyEvent, ui: &mut Ui, backend: &Backend, now: Duration) -> Opti
         return Some(false);
     }
     // With text selected, Ctrl+C copies it instead of clearing or stopping.
-    if !ui.input_owned() && crate::ui_ops::clipboard::copy_selection(ui) {
-        ui.quit.disarm();
-        return Some(false);
+    // A selection copy-on-select already copied is only ended, and a running
+    // turn is still stopped by that same press.
+    if !ui.input_owned() {
+        use crate::ui_ops::clipboard::{copy_selection, SelectionCopy};
+        let stopping = ui.running() || ui.input.pending.is_some();
+        match copy_selection(ui) {
+            SelectionCopy::Copied => {
+                ui.quit.disarm();
+                return Some(false);
+            }
+            SelectionCopy::Dismissed if !stopping => {
+                ui.quit.disarm();
+                return Some(false);
+            }
+            SelectionCopy::Dismissed | SelectionCopy::Absent => {}
+        }
     }
     if ui.connect.visible() {
         ui.clipboard.reset();

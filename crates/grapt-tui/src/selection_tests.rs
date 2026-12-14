@@ -134,6 +134,127 @@ fn ctrl_c_copies_a_selection_and_otherwise_keeps_its_meaning() -> crate::test_su
     Ok(())
 }
 
+/// A selection copy-on-select already copied is only ended by Ctrl+C: idle,
+/// the draft is kept and quit stays unarmed; running, the turn still stops.
+#[test]
+fn ctrl_c_after_copy_on_select_ends_the_selection_and_still_interrupts(
+) -> crate::test_support::Result {
+    use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
+    let mut ui = Ui::new(false);
+    let (backend, received, _ready) = crate::test_support::backend();
+    ui.input.composer.insert_str("hello world");
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, 12))?;
+    terminal.draw(|frame| ui.draw(frame))?;
+    let text = ui.layout.composer_text;
+    for (kind, column) in [
+        (MouseEventKind::Down(MouseButton::Left), text.x + 6),
+        (MouseEventKind::Drag(MouseButton::Left), text.x + 1),
+        (MouseEventKind::Up(MouseButton::Left), text.x + 1),
+    ] {
+        let modifiers = KeyModifiers::NONE;
+        mouse::handle(
+            MouseEvent {
+                kind,
+                column,
+                row: text.y,
+                modifiers,
+            },
+            &mut ui,
+        );
+    }
+    assert!(matches!(ui.clipboard.take_request(), Some(Action::Copy(_))));
+    let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+    let press = |ui: &mut Ui| crate::ui_ops::quit::key(ctrl_c, ui, &backend, Default::default());
+    assert_eq!(press(&mut ui), Some(false));
+    assert!(ui.clipboard.take_request().is_none(), "copied again");
+    assert!(!ui.input.composer.is_selecting());
+    assert_eq!(ui.input.composer.lines(), ["hello world"]);
+    assert!(ui.quit.hint().is_none(), "quit should stay unarmed");
+    assert!(received.try_recv().is_err());
+
+    ui.input.pending = Some("hello world".into());
+    ui.layout.transcript_area = Rect::new(2, 3, 16, 2);
+    let mut canvas = Buffer::empty(ui.layout.transcript_area);
+    canvas.set_string(2, 3, "first", Style::default());
+    for bytes in [&b"\x1b[<0;3;4M"[..], b"\x1b[<32;6;4M", b"\x1b[<0;6;4m"] {
+        let Some(Event::Mouse(event)) = mouse::decode(bytes)? else {
+            return Err("Expected mouse report".into());
+        };
+        mouse::handle(event, &mut ui);
+        ui.selection.capture(&canvas, ui.layout.transcript_area);
+    }
+    assert!(matches!(ui.clipboard.take_request(), Some(Action::Copy(text)) if text == "firs"));
+    assert_eq!(press(&mut ui), Some(false));
+    assert!(ui.clipboard.take_request().is_none(), "copied again");
+    assert!(ui.selection.text().is_none());
+    assert!(matches!(
+        received.try_recv()?,
+        crate::backend::Command::Interrupt(_)
+    ));
+    Ok(())
+}
+
+/// Cancelling a copy-on-select draft selection clears its copied mark, so an
+/// explicit Shift-selection of the same span still copies on Ctrl+C without
+/// interrupting an active or pending turn.
+#[test]
+fn shift_selection_after_cancelled_copy_on_select_copies_without_interrupting(
+) -> crate::test_support::Result {
+    use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
+    let mut ui = Ui::new(false);
+    let (backend, received, _ready) = crate::test_support::backend();
+    ui.input.composer.insert_str("hello world");
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, 12))?;
+    terminal.draw(|frame| ui.draw(frame))?;
+    let text = ui.layout.composer_text;
+    let send_mouse = |ui: &mut Ui, kind, column| {
+        mouse::handle(
+            MouseEvent {
+                kind,
+                column,
+                row: text.y,
+                modifiers: KeyModifiers::NONE,
+            },
+            ui,
+        );
+    };
+    send_mouse(&mut ui, MouseEventKind::Down(MouseButton::Left), text.x + 1);
+    send_mouse(&mut ui, MouseEventKind::Drag(MouseButton::Left), text.x + 7);
+    send_mouse(&mut ui, MouseEventKind::Up(MouseButton::Left), text.x + 7);
+    let expected_range = ui.input.composer.selection_range();
+    let copied = match ui.clipboard.take_request() {
+        Some(Action::Copy(text)) => text,
+        _ => return Err("expected copy-on-select draft copy".into()),
+    };
+    assert_eq!(copied, "ello wo");
+    // Single-click cancels the mouse selection and puts the cursor back at column 1.
+    send_mouse(&mut ui, MouseEventKind::Down(MouseButton::Left), text.x + 1);
+    send_mouse(&mut ui, MouseEventKind::Up(MouseButton::Left), text.x + 1);
+    assert!(!ui.input.composer.is_selecting());
+    ui.input.pending = Some("hello world".into());
+    for _ in 0..copied.chars().count() {
+        ui.input
+            .composer
+            .input(KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT));
+    }
+    assert_eq!(ui.input.composer.selection_range(), expected_range);
+    let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+    assert_eq!(
+        crate::ui_ops::quit::key(ctrl_c, &mut ui, &backend, Default::default()),
+        Some(false)
+    );
+    let recopied = match ui.clipboard.take_request() {
+        Some(Action::Copy(text)) => text,
+        _ => return Err("expected explicit Shift-selection Ctrl+C copy".into()),
+    };
+    assert_eq!(recopied, copied);
+    assert!(
+        received.try_recv().is_err(),
+        "explicit Shift-selection Ctrl+C must not interrupt the turn"
+    );
+    Ok(())
+}
+
 /// Backspace at the start of the draft removes the last attachment, as it
 /// would a character there; a selected draft is deleted instead.
 #[test]
