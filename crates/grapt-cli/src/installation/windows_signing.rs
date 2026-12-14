@@ -4,7 +4,7 @@ use crate::installation::{error::PackageError, InstallationError};
 use serde::Deserialize;
 use std::path::Path;
 
-use super::{io, package, windows_reader};
+use super::{fingerprint, io, windows_reader};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -41,7 +41,7 @@ pub(super) fn verify(
     // Deny writes and deletion while both hashing and Authenticode use this name.
     // A pre-existing writer also prevents acquiring this reader.
     let _immutable = io::immutable_regular(path)?;
-    let (actual, length, _, stamp) = package::fingerprint(path, bytes)?;
+    let (actual, length, _, stamp) = fingerprint::fingerprint(path, bytes)?;
     if !actual.eq_ignore_ascii_case(sha) || length != bytes {
         return Err(PackageError::SignedBinaryDiffersAttestedBytes.into());
     }

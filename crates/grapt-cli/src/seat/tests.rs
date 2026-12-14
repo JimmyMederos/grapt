@@ -1,4 +1,6 @@
 use super::*;
+use crate::command::provision::MAX_ENTRY;
+use crate::CommandError;
 
 #[test]
 fn selected_config_never_falls_back_from_an_explicit_invalid_modern_path() -> Result<(), String> {

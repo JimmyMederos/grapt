@@ -456,6 +456,23 @@ impl AcpService {
         self.prompt_gates.remove(session).await;
     }
 
+    /// Admit a prompt for an attached session: the session it names, and
+    /// its place in that session's prompt order.
+    pub(super) async fn register_prompt(
+        &self,
+        params: &Value,
+    ) -> Result<(AttachedSession, super::turns::PromptIntent), RpcFault> {
+        if !self.is_initialized() {
+            return Err(RpcFault::invalid_request(
+                "initialize must be the first ACP request",
+            ));
+        }
+        let session = session_id(params)?;
+        let state = self.require_session(&session).await?;
+        let intent = self.prompt_gates.get(&session).await.register();
+        Ok((state, intent))
+    }
+
     pub(crate) async fn require_session(
         &self,
         session: &SessionId,

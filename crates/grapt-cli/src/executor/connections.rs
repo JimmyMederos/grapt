@@ -418,7 +418,7 @@ async fn choose_key_source(
     // a login that supplies one enters its key instead.
     let key = match key {
         KeyInput::Terminal if client.owns_service() && !has_setup => {
-            match ambient_variable(provider)? {
+            match super::connection_client::ambient_variable(provider).map_err(|_| protocol())? {
                 Some(name) => {
                     super::emit(
                     format!("Using {name} from the environment; pass --key-stdin to enter a different key."),
@@ -598,32 +598,6 @@ fn not_signed_in(provider: &str, connections: &[Connection]) -> Failure {
     )
 }
 /// The first of a provider's standard key variables that is set and non-empty.
-fn ambient_variable(
-    provider: grapt_connections::catalog::KeyProvider,
-) -> Result<Option<&'static str>, Failure> {
-    Ok(provider
-        .environment_names()
-        .map_err(|_| protocol())?
-        .into_iter()
-        .find(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty())))
-}
-
-/// The login commands that would connect a key already in this environment,
-/// for a refusal that has no connection to use yet.
-pub(super) fn ambient_logins() -> Vec<String> {
-    let Ok(integrations) = grapt_connections::catalog::integrations() else {
-        return Vec::new();
-    };
-    integrations
-        .iter()
-        .filter_map(|integration| {
-            let name = ambient_variable(integration.key?).ok()??;
-            Some(format!("grapt login {} (uses {name})", integration.id))
-        })
-        .take(3)
-        .collect()
-}
-
 fn protocol() -> Failure {
     (
         ExitClass::Protocol,

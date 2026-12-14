@@ -2,9 +2,6 @@
 
 use crate::installation::{error::PackageError, InstallationError};
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Read;
-#[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 
 use serde::Deserialize;
@@ -12,6 +9,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::{
+    fingerprint::{fingerprint, fingerprint_reporting},
     inventory::{self, Inventory, MANIFEST_BYTES},
     io, progress,
     snapshot::{self, Stamp},
@@ -446,67 +444,6 @@ pub(super) fn relative(value: &str) -> Result<PathBuf, InstallationError> {
 
 pub(super) fn hex(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
-}
-
-pub(super) fn fingerprint(
-    path: &Path,
-    cap: u64,
-) -> Result<(String, u64, bool, Stamp), InstallationError> {
-    fingerprint_reporting(path, cap, None)
-}
-
-fn fingerprint_reporting(
-    path: &Path,
-    cap: u64,
-    reporter: Option<&progress::Reporter>,
-) -> Result<(String, u64, bool, Stamp), InstallationError> {
-    #[cfg(target_os = "linux")]
-    let stamp = Stamp::capture(io::regular(path)?)?;
-    #[cfg(windows)]
-    let file = io::snapshot_regular(path)?;
-    #[cfg(windows)]
-    let stamp = Stamp::capture(path, &file)?;
-    #[cfg(target_os = "linux")]
-    let executable = stamp
-        .file
-        .metadata()
-        .map_err(PackageError::io("package mode cannot be read"))?
-        .permissions()
-        .mode()
-        & 0o100
-        != 0;
-    #[cfg(windows)]
-    let executable = path.extension().is_some_and(|extension| extension == "exe");
-    #[cfg(target_os = "linux")]
-    let mut reader = (&stamp.file).take(cap + 1);
-    #[cfg(windows)]
-    let mut reader = (&file).take(cap + 1);
-    let mut hasher = Sha256::new();
-    let mut buffer = [0u8; 64 * 1024];
-    let mut counted = 0u64;
-    loop {
-        let bytes = reader
-            .read(&mut buffer)
-            .map_err(PackageError::io("package input cannot be read"))?;
-        if bytes == 0 {
-            break;
-        }
-        counted += bytes as u64;
-        if counted > cap {
-            return Err(PackageError::Package("input exceeds its byte bound").into());
-        }
-        hasher.update(&buffer[..bytes]);
-        if let Some(reporter) = reporter {
-            reporter.bytes(counted);
-        }
-    }
-    stamp.recheck(path)?;
-    Ok((
-        format!("{:x}", hasher.finalize()),
-        counted,
-        executable,
-        stamp,
-    ))
 }
 
 impl Package {

@@ -10,6 +10,7 @@ pub mod login;
 pub mod mcp;
 pub mod memory;
 pub mod plugin;
+pub(crate) mod provision;
 mod session;
 pub mod terminal;
 
@@ -98,7 +99,7 @@ pub enum CliCommand {
         json: bool,
     },
     Completions(completions::Shell),
-    SessionProvision(crate::seat::ProvisionCommand),
+    SessionProvision(provision::ProvisionCommand),
     Connections(login::ConnectionCommand),
     SessionRename {
         connection: Option<ConnectionChoice>,
@@ -188,7 +189,7 @@ impl CliCommand {
                 session::rename(&rest[1..])
             }
             "session" => {
-                crate::seat::ProvisionCommand::parse(&rest).map(CliCommand::SessionProvision)
+                provision::ProvisionCommand::parse(&rest).map(CliCommand::SessionProvision)
             }
             "status" => parse_status(&rest),
             "launch" => parse_launch(&rest),

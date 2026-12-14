@@ -1,4 +1,4 @@
-use super::{display, files, graph, roots, ImportSource, Path};
+use super::{display, files, graph, plan, roots, ImportSource, Path};
 use crate::migration::MigrationError;
 use grapt_types::profile_names::{choose, Spelling};
 
@@ -6,7 +6,7 @@ pub(super) fn discover(
     directory: &Path,
     home: &Path,
     source: ImportSource,
-    plan: &mut files::Plan,
+    plan: &mut plan::Plan,
 ) -> Result<(), MigrationError> {
     if source == ImportSource::Codex {
         return discover_codex(directory, home, plan);
@@ -83,7 +83,7 @@ fn discover_rules(
     scope: &Path,
     target_scope: &Path,
     home: &Path,
-    plan: &mut files::Plan,
+    plan: &mut plan::Plan,
     ambient: &mut String,
 ) -> Result<(), MigrationError> {
     for path in files::scan(&vendor.join("rules"))? {
@@ -173,7 +173,7 @@ fn discover_rules(
 fn discover_codex(
     directory: &Path,
     home: &Path,
-    plan: &mut files::Plan,
+    plan: &mut plan::Plan,
 ) -> Result<(), MigrationError> {
     for name in ["AGENTS.md", "AGENTS.override.md"] {
         let path = directory.join(name);
@@ -226,7 +226,7 @@ fn mirror_global(
     path: &Path,
     root: &Path,
     target: &Path,
-    plan: &mut files::Plan,
+    plan: &mut plan::Plan,
     active: &mut Vec<std::path::PathBuf>,
     depth: usize,
     budget: &mut (usize, usize),

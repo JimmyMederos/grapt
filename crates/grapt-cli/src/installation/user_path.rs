@@ -326,7 +326,7 @@ pub fn worker() -> i32 {
             .ok_or(InstallationError::MissingLocalAppData)?;
         io::directory(&local)?;
         let lock = local.join("secode-path-writer");
-        super::commands::prefix_directory(&lock)?;
+        crate::installation::prefix_directory(&lock)?;
         let _guard = grapt_service::installation::PrefixGuard::exclusive(&lock)
             .map_err(UserPathError::WorkerLock)?;
         let change: Change = serde_json::from_slice(&raw).map_err(UserPathError::WorkerDecode)?;

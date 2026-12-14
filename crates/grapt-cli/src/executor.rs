@@ -10,9 +10,9 @@ use crate::command::{ConnectionChoice, PromptSource, ServiceAction};
 use crate::host::{Host, StartPurpose};
 use crate::{
     ApiClient, BoundedOutput, CancellationCause, ChildLiveness, CliCommand, CliLimits,
-    ClientCredential, ClientEndpoint, CommandFailure, DiscoveryError, ExitClass,
-    LaunchWindowObservation, OutputError, OutputMode, ReadinessWait, RunError, RunReceipt, Runner,
-    ServiceDiscovery, SessionSelector, CANCELLATION_HANDOFF,
+    ClientCredential, ClientEndpoint, CommandFailure, DiscoveryError, ExitClass, OutputError,
+    OutputMode, ReadinessWait, RunError, RunReceipt, Runner, ServiceDiscovery, SessionSelector,
+    CANCELLATION_HANDOFF,
 };
 
 mod acp;
@@ -20,17 +20,19 @@ mod connection_client;
 mod connections;
 mod documents;
 mod ephemeral;
-pub(crate) mod import;
-pub(crate) mod import_source;
 mod inputs;
 mod login;
 mod lossy_stderr;
 mod mcp;
 mod memory;
 mod plugin;
+mod reap;
 mod session;
 mod signals;
 
+#[cfg(windows)]
+use reap::listed_child_wait;
+use reap::{bound_reap, reap_embedded_failure, reap_failed_launch, ChildResidue};
 use signals::termination_signal;
 
 pub async fn execute(command: CliCommand) -> u8 {
@@ -46,13 +48,13 @@ pub async fn execute_with(command: CliCommand, host: &Host) -> u8 {
         CliCommand::Mcp(command) => mcp::execute(command, limits).await,
         CliCommand::Memory(command) => memory::execute(command, limits).await,
         CliCommand::Plugin(command) => plugin::execute(command, limits, host).await,
-        CliCommand::Import(command) => import::execute(command, limits).await,
+        CliCommand::Import(command) => import(command, limits).await,
         CliCommand::FocusedHelp(topic) => print_text(topic.text(), limits),
         CliCommand::Help => print_text(USAGE, limits),
         CliCommand::Doctor { json } => doctor(json, limits, host).await,
         CliCommand::Completions(shell) => print_text(&shell.script(), limits),
         CliCommand::Version => print_text(&version_text(), limits),
-        CliCommand::SessionProvision(command) => crate::seat::execute(command).await,
+        CliCommand::SessionProvision(command) => provision_seat(command).await,
         CliCommand::Connections(command) => connections::execute(command, limits, host).await,
         CliCommand::SessionRename {
             connection,
@@ -173,6 +175,50 @@ async fn doctor(json: bool, limits: CliLimits, host: &Host) -> u8 {
         ExitClass::Refused.code()
     } else {
         exit
+    }
+}
+
+/// Run one import and report its rows, cancelled by a termination signal.
+async fn import(command: crate::command::import::ImportCommand, limits: CliLimits) -> u8 {
+    let result = tokio::select! {
+        result = crate::migration::run_typed(command, limits) => result,
+        _signal = termination_signal() => return ExitClass::Cancelled.code(),
+    };
+    let (class, rows) = match result {
+        Ok(rows) => (ExitClass::Success, rows),
+        Err(error) => (error.exit_class(), vec![format!("grapt: {error}")]),
+    };
+    for row in rows {
+        let diagnostic = class != ExitClass::Success || row.starts_with("refused ");
+        let emitted = tokio::select! {
+            result = emit(row, diagnostic, limits) => result,
+            _signal = termination_signal() => return ExitClass::Cancelled.code(),
+        };
+        if emitted.is_err() {
+            return ExitClass::Output.code();
+        }
+    }
+    class.code()
+}
+
+/// Provision a seat: its config selector, then the configured service, then
+/// the capability on stdin.
+async fn provision_seat(mut command: crate::seat::ProvisionCommand) -> u8 {
+    let result = async {
+        command.select_config()?;
+        let client = connect(ConnectionChoice::Discover { service_root: command.service_root.clone() }, CliLimits::production())
+            .await.map_err(|(class, message)| CommandFailure::new(class, format!("service {} is unavailable: {message}; start the configured service before launching this seat", command.service_root.display())))?;
+        command.provision_from_stdin(&client).await
+    }.await;
+    match result {
+        Ok(()) => {
+            println!("provisioned {}", command.session);
+            0
+        }
+        Err(error) => {
+            eprintln!("grapt: seat {}: {error}", command.session);
+            error.exit_class().code()
+        }
     }
 }
 
@@ -821,7 +867,7 @@ async fn launched(
         }
         Err(ReadinessWait::Window(observation)) => CommandFailure::new(
             ExitClass::Child,
-            window_refusal(EMBEDDED_WINDOW, child_pid, &observation),
+            crate::discovery::window_refusal(EMBEDDED_WINDOW, child_pid, &observation),
         ),
     };
     Err(reap_embedded_failure(failure, child).await)
@@ -834,140 +880,6 @@ const EMBEDDED_WINDOW: &str =
 /// The refusal when a started service owner exhausts the launch window.
 const SERVICE_WINDOW: &str =
     "child did not publish its own attributed readiness within the finite launch window";
-
-/// The window refusal: the still-alive child stated first, then what the
-/// window ended on - the last pending probe's refusal, or that no probe
-/// completed. The exit class stays [`ExitClass::Child`]: the child was alive
-/// at the deadline and is reaped here, distinct from a service that never
-/// stood up at all (`ExitClass::Discovery`).
-pub(crate) fn window_refusal(
-    core_text: &str,
-    child_pid: u32,
-    observation: &LaunchWindowObservation,
-) -> String {
-    let waited = crate::discovery::LAUNCH_WINDOW.as_secs();
-    let alive = format!(
-        "the service is still starting (slow disk?): waited {waited}s; process {child_pid} alive"
-    );
-    match observation.last_pending() {
-        Some(last) => format!(
-            "{alive}; {core_text} ({} polls; last probe: {last})",
-            observation.polls()
-        ),
-        None => format!("{alive}; {core_text} (no probe saw the child publishing)"),
-    }
-}
-
-/// How long a failed launch waits for the kernel to reap its killed child.
-/// The kill is send-only (`start_kill` / `TerminateProcess`), so this bound is
-/// the only wait.
-const CLEANUP_REAP_BOUND: Duration = Duration::from_secs(10);
-
-fn kill_note(kill_error: Option<&std::io::Error>) -> String {
-    match kill_error {
-        Some(error) => format!("; the kill itself was refused: {error}"),
-        None => String::new(),
-    }
-}
-
-/// Names a child the bounded cleanup could not reap: pid, what the bound
-/// observed, and the kill's own refusal if any.
-fn residue_message(
-    pid: Option<u32>,
-    detail: &(impl std::fmt::Display + ?Sized),
-    kill_error: Option<&std::io::Error>,
-) -> String {
-    let child = match pid {
-        Some(pid) => format!("the exact child (pid {pid})"),
-        None => "the exact child".to_owned(),
-    };
-    format!("{child} - {detail}{}", kill_note(kill_error))
-}
-
-/// `windows-spawn` has no async wait, so the listed child's reap polls
-/// `try_wait` at this pace until [`bound_reap`]'s deadline.
-#[cfg(windows)]
-const REAP_POLL: Duration = Duration::from_millis(50);
-
-#[derive(Debug, thiserror::Error)]
-enum ReapFailure {
-    #[error("it was not reaped: {0}")]
-    Wait(#[source] io::Error),
-    #[error("it was not reaped within its {}-second cleanup bound", CLEANUP_REAP_BOUND.as_secs())]
-    TimedOut(#[source] tokio::time::error::Elapsed),
-}
-
-#[derive(Debug, thiserror::Error)]
-#[error("{}", residue_message(*.pid, .failure, .kill_error.as_ref()))]
-struct ChildResidue {
-    pid: Option<u32>,
-    #[source]
-    failure: ReapFailure,
-    kill_error: Option<io::Error>,
-}
-
-/// Wait for an already-killed child's reap, cut at [`CLEANUP_REAP_BOUND`].
-/// The wait is driven by the runtime (pidfd/SIGCHLD on unix), so a timed-out
-/// wait leaves no thread behind for runtime shutdown to join.
-async fn bound_reap(
-    pid: Option<u32>,
-    kill_error: Option<io::Error>,
-    wait: impl Future<Output = io::Result<std::process::ExitStatus>>,
-) -> Result<std::process::ExitStatus, ChildResidue> {
-    let failure = match tokio::time::timeout(CLEANUP_REAP_BOUND, wait).await {
-        Ok(Ok(status)) => return Ok(status),
-        Ok(Err(error)) => ReapFailure::Wait(error),
-        Err(error) => ReapFailure::TimedOut(error),
-    };
-    Err(ChildResidue {
-        pid,
-        failure,
-        kill_error,
-    })
-}
-
-/// The listed child's reap wait: `try_wait` every [`REAP_POLL`].
-#[cfg(windows)]
-async fn listed_child_wait(
-    child: &mut windows_spawn::Child,
-) -> io::Result<std::process::ExitStatus> {
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return Ok(status),
-            Ok(None) => tokio::time::sleep(REAP_POLL).await,
-            Err(error) => return Err(error),
-        }
-    }
-}
-
-/// Kill and reap a failed service launch; a cleanup failure is appended to
-/// the refusal, never replacing it.
-async fn reap_failed_launch(core: String, child: ServiceOwner) -> String {
-    match child.reap().await {
-        Ok(_) => core,
-        Err(residue) => {
-            format!("{core}; the spawned child's bounded cleanup failed: {residue}")
-        }
-    }
-}
-
-/// The same kill-and-bounded-reap for the embedded tokio child, which
-/// `kill_on_drop` only backstops.
-async fn reap_embedded_failure(
-    failure: CommandFailure,
-    mut child: tokio::process::Child,
-) -> CommandFailure {
-    let pid = child.id();
-    let kill_error = child.start_kill().err();
-    match bound_reap(pid, kill_error, child.wait()).await {
-        Ok(_) => failure,
-        Err(residue) => {
-            let message =
-                format!("{failure}; the spawned child's bounded cleanup failed: {residue}");
-            failure.with_message(message)
-        }
-    }
-}
 
 pub async fn launch(
     service_root: std::path::PathBuf,
@@ -1036,7 +948,7 @@ async fn start_service_inner(
         Err(ReadinessWait::Window(observation)) => Err((
             ExitClass::Child,
             reap_failed_launch(
-                window_refusal(SERVICE_WINDOW, child_pid, &observation),
+                crate::discovery::window_refusal(SERVICE_WINDOW, child_pid, &observation),
                 child,
             )
             .await,
@@ -1079,7 +991,7 @@ impl ServiceOwner {
         }
     }
 
-    /// Kill and reap this owner's exact child within [`CLEANUP_REAP_BOUND`],
+    /// Kill and reap this owner's exact child within [`reap::CLEANUP_REAP_BOUND`],
     /// by its own handle only (no pid scan or process group). A child that
     /// outlives the bound is reported by name.
     async fn reap(self) -> Result<std::process::ExitStatus, ChildResidue> {
@@ -1382,45 +1294,6 @@ async fn read_stdin_bytes(limits: CliLimits) -> Result<Vec<u8>, StdinError> {
     }
     Ok(bytes)
 }
-
-#[cfg(test)]
-mod residue_tests {
-    use super::residue_message;
-
-    #[test]
-    fn the_named_residue_carries_the_pid_the_bound_and_the_kill_refusal() {
-        let kill_error = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "access denied");
-        assert_eq!(
-            residue_message(
-                Some(4242),
-                &"it was not reaped within its 10-second cleanup bound",
-                Some(&kill_error)
-            ),
-            "the exact child (pid 4242) - it was not reaped within its 10-second cleanup bound; the kill itself was refused: access denied"
-        );
-        assert_eq!(
-            residue_message(None, "it was not reaped: ECHILD", None),
-            "the exact child - it was not reaped: ECHILD"
-        );
-    }
-
-    #[test]
-    fn the_named_residue_carries_the_raw_errno_refusal_shape() {
-        // The kill refusal is carried verbatim, whatever its errno.
-        let raw_errno = std::io::Error::other("No such process (os error 38)");
-        assert_eq!(
-            residue_message(
-                Some(31337),
-                &"it was not reaped within its 10-second cleanup bound",
-                Some(&raw_errno)
-            ),
-            "the exact child (pid 31337) - it was not reaped within its 10-second cleanup bound; the kill itself was refused: No such process (os error 38)"
-        );
-    }
-}
-
-#[cfg(test)]
-mod bounded_reap_tests;
 
 #[cfg(all(test, unix))]
 mod server_log_tests {

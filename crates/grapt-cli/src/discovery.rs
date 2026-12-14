@@ -535,3 +535,26 @@ impl ReadyReceipt {
             && self.build.len() <= 1_024
     }
 }
+
+/// The window refusal: the still-alive child stated first, then what the
+/// window ended on - the last pending probe's refusal, or that no probe
+/// completed. The exit class stays [`ExitClass::Child`](crate::ExitClass::Child): the child was alive
+/// at the deadline and is reaped here, distinct from a service that never
+/// stood up at all (`ExitClass::Discovery`).
+pub(crate) fn window_refusal(
+    core_text: &str,
+    child_pid: u32,
+    observation: &LaunchWindowObservation,
+) -> String {
+    let waited = LAUNCH_WINDOW.as_secs();
+    let alive = format!(
+        "the service is still starting (slow disk?): waited {waited}s; process {child_pid} alive"
+    );
+    match observation.last_pending() {
+        Some(last) => format!(
+            "{alive}; {core_text} ({} polls; last probe: {last})",
+            observation.polls()
+        ),
+        None => format!("{alive}; {core_text} (no probe saw the child publishing)"),
+    }
+}

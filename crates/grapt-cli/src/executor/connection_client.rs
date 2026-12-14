@@ -122,6 +122,32 @@ async fn running(
     }
 }
 
+/// The first set environment variable that holds a key for `provider`.
+pub(super) fn ambient_variable(
+    provider: grapt_connections::catalog::KeyProvider,
+) -> Result<Option<&'static str>, grapt_connections::catalog::CatalogError> {
+    Ok(provider
+        .environment_names()?
+        .into_iter()
+        .find(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty())))
+}
+
+/// The login commands that would connect a key already in this environment,
+/// for a refusal that has no connection to use yet.
+fn ambient_logins() -> Vec<String> {
+    let Ok(integrations) = grapt_connections::catalog::integrations() else {
+        return Vec::new();
+    };
+    integrations
+        .iter()
+        .filter_map(|integration| {
+            let name = ambient_variable(integration.key?).ok()??;
+            Some(format!("grapt login {} (uses {name})", integration.id))
+        })
+        .take(3)
+        .collect()
+}
+
 /// The user's default profile, which must exist: a missing one is the
 /// first sign-in still to come.
 async fn default_root() -> Result<PathBuf, CommandFailure> {
@@ -135,7 +161,7 @@ async fn default_root() -> Result<PathBuf, CommandFailure> {
     match tokio::fs::symlink_metadata(&root).await {
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            let detected = super::connections::ambient_logins();
+            let detected = ambient_logins();
             let step = if detected.is_empty() {
                 "connect one with grapt login <provider>, for example grapt login ollama or grapt login anthropic".to_owned()
             } else {

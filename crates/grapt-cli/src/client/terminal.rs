@@ -500,7 +500,7 @@ fn startup_feedback(child_pid: u32, error: &crate::ReadinessWait) -> String {
         ),
         crate::ReadinessWait::Window(observation) => format!(
             "{}; check the installation and profile before trying again",
-            crate::executor::window_refusal(TERMINAL_WINDOW, child_pid, observation)
+            crate::discovery::window_refusal(TERMINAL_WINDOW, child_pid, observation)
         ),
     }
 }
