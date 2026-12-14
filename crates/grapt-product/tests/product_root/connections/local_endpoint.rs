@@ -6,48 +6,7 @@ fn explicit_endpoints_verify_before_install_and_only_local_http_accepts_empty_ke
     let root = root("explicit-local-endpoints");
     reset(&root);
     let profile = root.join("profile");
-    assert!(Command::new(shipped_cli::product_binary())
-        .env(
-            grapt_login::profile_security::TEST_KEYSTORE_VARIABLE,
-            grapt_login::profile_security::isolate_test_keystore()?
-        )
-        .args(["init-profile", "--service"])
-        .arg(&profile)
-        .output()?
-        .status
-        .success());
-    let approval = grapt_platform::profile_configuration::ProfileConfiguration::capture(&profile)?
-        .approval()
-        .encoded()?;
-    let mut process = RestartProcess(
-        grapt_service::launcher_environment::command(shipped_cli::product_binary())
-            .env(
-                grapt_login::profile_security::TEST_KEYSTORE_VARIABLE,
-                grapt_login::profile_security::isolate_test_keystore()?,
-            )
-            .args([
-                "serve-terminal",
-                "--profile-approval",
-                &approval,
-                "--service",
-            ])
-            .arg(&profile)
-            .args(["--port", "0"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?,
-    );
-    let ready = process.ready_with_polls(&profile, 3000);
-    let client = Client {
-        address: ready["observed_endpoint"]
-            .as_str()
-            .and_then(|url| url.strip_prefix("http://"))
-            .ok_or("service endpoint absent")?
-            .parse()?,
-        authentication: base64::engine::general_purpose::STANDARD
-            .encode(fs::read(profile.join("basic.credential"))?),
-    };
+    let (mut process, client) = serve(&profile)?;
     let listener = TcpListener::bind("127.0.0.1:0")?;
     listener.set_nonblocking(true)?;
     let base = format!("http://{}/v1", listener.local_addr()?);
@@ -55,6 +14,7 @@ fn explicit_endpoints_verify_before_install_and_only_local_http_accepts_empty_ke
     let calls = Arc::new(AtomicUsize::new(0));
     let observed = Arc::clone(&calls);
     let fixture = thread::spawn(move || verify_destination_requests(listener, &observed));
+    let mut events = None;
     for (provider, key) in [
         ("lmstudio", ""),
         ("infomaniak", "synthetic-endpoint-token"),
@@ -67,6 +27,10 @@ fn explicit_endpoints_verify_before_install_and_only_local_http_accepts_empty_ke
         let route = format!("/api/integration/{provider}/connect/key");
         assert_eq!(client.response("POST", &route, &body, false)?.0, 401);
         client.request("POST", &route, &body)?;
+        // Watch from the first connection on: each later one republishes.
+        if events.is_none() {
+            events = Some(subscribe(&client)?);
+        }
         let records = grapt_connections::store::Store::read_snapshot(&profile)?
             .ok_or("connections absent")?;
         let connection = records
@@ -97,12 +61,109 @@ fn explicit_endpoints_verify_before_install_and_only_local_http_accepts_empty_ke
         .map_err(|_| "endpoint fixture stopped")?
         .map_err(|error| error.to_string())?;
     assert_eq!(calls.load(Ordering::SeqCst), 3);
+    // An open client hears that the running service's providers changed.
+    let mut events = events.ok_or("event stream absent")?;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    let mut seen = Vec::new();
+    while seen.last().is_none_or(|kind| kind != "providers.changed") {
+        seen.push(
+            next_event(&mut events, deadline).map_err(|error| format!("{error} after {seen:?}"))?,
+        );
+    }
     assert!(
         !fs::read_to_string(profile.join("connections.json"))?.contains("synthetic-endpoint-token")
     );
     process.kill_and_reap();
     fs::remove_dir_all(root)?;
     Ok(())
+}
+
+/// A fresh profile served on a loopback port, with a client for it.
+fn serve(profile: &Path) -> TestResult<(RestartProcess, Client)> {
+    assert!(Command::new(shipped_cli::product_binary())
+        .env(
+            grapt_login::profile_security::TEST_KEYSTORE_VARIABLE,
+            grapt_login::profile_security::isolate_test_keystore()?
+        )
+        .args(["init-profile", "--service"])
+        .arg(profile)
+        .output()?
+        .status
+        .success());
+    let approval = grapt_platform::profile_configuration::ProfileConfiguration::capture(profile)?
+        .approval()
+        .encoded()?;
+    let mut process = RestartProcess(
+        grapt_service::launcher_environment::command(shipped_cli::product_binary())
+            .env(
+                grapt_login::profile_security::TEST_KEYSTORE_VARIABLE,
+                grapt_login::profile_security::isolate_test_keystore()?,
+            )
+            .args([
+                "serve-terminal",
+                "--profile-approval",
+                &approval,
+                "--service",
+            ])
+            .arg(profile)
+            .args(["--port", "0"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?,
+    );
+    let ready = process.ready_with_polls(profile, 3000);
+    let client = Client {
+        address: ready["observed_endpoint"]
+            .as_str()
+            .and_then(|url| url.strip_prefix("http://"))
+            .ok_or("service endpoint absent")?
+            .parse()?,
+        authentication: base64::engine::general_purpose::STANDARD
+            .encode(fs::read(profile.join("basic.credential"))?),
+    };
+    Ok((process, client))
+}
+
+/// A live `/api/event` subscription, returned once its first frame arrives
+/// so every later publication reaches it.
+fn subscribe(client: &Client) -> TestResult<BufReader<TcpStream>> {
+    let mut socket = TcpStream::connect_timeout(&client.address, Duration::from_secs(5))?;
+    socket.set_read_timeout(Some(Duration::from_secs(5)))?;
+    // HTTP/1.0 keeps the stream unchunked, so each frame is whole lines.
+    write!(
+        socket,
+        "GET /api/event HTTP/1.0\r\nHost: {}\r\nAuthorization: Basic {}\r\n\r\n",
+        client.address, client.authentication
+    )?;
+    let mut events = BufReader::new(socket);
+    next_event(
+        &mut events,
+        tokio::time::Instant::now() + Duration::from_secs(30),
+    )?;
+    Ok(events)
+}
+
+/// The `type` of the next event frame before `deadline`. Keepalives would
+/// hold a bare read open forever, so the whole wait is bounded.
+fn next_event(
+    events: &mut BufReader<TcpStream>,
+    deadline: tokio::time::Instant,
+) -> TestResult<String> {
+    let mut line = String::new();
+    loop {
+        if tokio::time::Instant::now() > deadline {
+            return Err("no event frame before the deadline".into());
+        }
+        line.clear();
+        if events.read_line(&mut line)? == 0 {
+            return Err("event stream closed".into());
+        }
+        if let Some(data) = line.strip_prefix("data:") {
+            let event: Value = serde_json::from_str(data.trim())?;
+            return Ok(event["type"].as_str().ok_or("untyped frame")?.to_owned());
+        }
+    }
 }
 
 fn assert_invalid_endpoints_leave_store_unchanged(

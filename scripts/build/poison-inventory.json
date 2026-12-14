@@ -4131,7 +4131,7 @@
   },
   {
    "file": "crates/grapt-product/tests/product_root/connections/local_endpoint.rs",
-   "line": 302,
+   "line": 363,
    "function": "hold",
    "guard": "self.release",
    "kind": "std-lock",
@@ -4148,7 +4148,7 @@
   },
   {
    "file": "crates/grapt-product/tests/product_root/connections/local_endpoint.rs",
-   "line": 307,
+   "line": 368,
    "function": "hold",
    "guard": null,
    "kind": "unresolved",
@@ -4165,7 +4165,7 @@
   },
   {
    "file": "crates/grapt-product/tests/product_root/connections/local_endpoint.rs",
-   "line": 315,
+   "line": 376,
    "function": "is_released",
    "guard": "self.release",
    "kind": "std-lock",
@@ -4182,7 +4182,7 @@
   },
   {
    "file": "crates/grapt-product/tests/product_root/connections/local_endpoint.rs",
-   "line": 322,
+   "line": 383,
    "function": "signal_release",
    "guard": "self.release",
    "kind": "std-lock",

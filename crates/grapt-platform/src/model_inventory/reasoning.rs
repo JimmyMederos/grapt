@@ -40,6 +40,10 @@ pub(super) fn choices(
     } else {
         fallback(provider, id).to_vec()
     };
+    // Discovery refuses repeats and catalog levels are deduplicated above, but
+    // the Claude, passthrough and fallback lists are hand-written tables: this
+    // one check keeps a repeated or malformed table entry from ever reaching a
+    // picker as two rows of one level.
     let mut variants = Vec::new();
     for name in names {
         let variant = ModelVariantId::new(name)
@@ -502,6 +506,16 @@ mod tests {
         );
         let discovered = json!({"supported_reasoning_levels":[{"effort":"medium"}]});
         assert_eq!(names("openai", "o9", &discovered, &declared)?, ["medium"]);
+        // Client-only modes in a listing are never offered, even when they
+        // are all the listing states; the catalog does not fill the gap.
+        let modes = |levels: &[&str]| {
+            let levels: Vec<Value> = levels.iter().map(|e| json!({"effort": e})).collect();
+            json!({"supported_reasoning_levels": levels})
+        };
+        let listed = modes(&["ultra", "medium", "persistent"]);
+        assert_eq!(names("openai", "o9", &listed, &declared)?, ["medium"]);
+        let client_only = modes(&["ultra", "persistent"]);
+        assert!(names("openai", "o9", &client_only, &declared)?.is_empty());
         assert!(names("groq", "any", &Value::Null, &declared)?.is_empty());
         let budget = json!({"reasoning_options":[{"type":"budget_tokens"}]});
         assert_eq!(names("openai", "gpt-5.5", &Value::Null, &budget)?.len(), 4);

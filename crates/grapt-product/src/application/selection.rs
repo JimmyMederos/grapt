@@ -52,16 +52,43 @@ pub(crate) fn resolve_model(
     let catalog = application.catalog_snapshot();
     model_inventory::resolve(&catalog, model).ok_or_else(|| {
         let mut base = model.clone();
-        if base
+        let effort = base
             .as_object_mut()
-            .is_some_and(|object| object.remove("variant").is_some())
-            && model_inventory::resolve(&catalog, &base).is_some()
-        {
-            "unknown reasoning effort for the selected model".into()
-        } else {
-            "selected model has no matching composed target authority".into()
+            .and_then(|object| object.remove("variant"));
+        match (effort, model_inventory::resolve(&catalog, &base)) {
+            (Some(effort), Some(resolved)) => effort_refusal(&catalog, &resolved, &effort),
+            _ => "selected model has no matching composed target authority".into(),
         }
     })
+}
+
+/// Names the refused effort and the ones this model offers, so the caller
+/// can pick a sendable level (or none, for the provider default) instead.
+fn effort_refusal(catalog: &CatalogProjection, resolved: &Value, effort: &Value) -> String {
+    let offered: Vec<&str> = catalog
+        .inventory
+        .iter()
+        .flat_map(|inventory| inventory.available())
+        .filter(|row| {
+            Some(row.provider().as_str()) == resolved["providerID"].as_str()
+                && Some(row.id().as_str()) == resolved["id"].as_str()
+        })
+        .flat_map(|row| row.variants())
+        .map(grapt_types::ModelVariantId::as_str)
+        .collect();
+    let model = resolved["id"].as_str().unwrap_or("the selected model");
+    let recovery = if offered.is_empty() {
+        "select it without a reasoning effort".to_owned()
+    } else {
+        format!(
+            "choose one of {} or select it without a reasoning effort",
+            offered.join(", ")
+        )
+    };
+    let effort = effort
+        .as_str()
+        .map_or_else(|| effort.to_string(), str::to_owned);
+    format!("unknown reasoning effort '{effort}' for {model}; {recovery}")
 }
 
 /// How long a selection that names no composed model waits for an announced
