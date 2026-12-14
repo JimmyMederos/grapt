@@ -2,7 +2,7 @@ use grapt_provider::ToolDefinition;
 
 pub(super) mod documents;
 
-pub(crate) use crate::tool_names::BUILTIN_TOOL_NAMES;
+pub(crate) use grapt_extensions::tool_names::BUILTIN_TOOL_NAMES;
 
 use super::{
     tool_definition, EditArguments, HistoryArguments, ReadArguments, ShellArguments,

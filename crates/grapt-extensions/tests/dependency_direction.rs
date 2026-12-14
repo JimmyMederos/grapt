@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 
 const WORKSPACE: &[&str] = &[
     "grapt-config",
+    "grapt-permission",
     "grapt-platform",
     "grapt-plugin",
     "grapt-provider",
@@ -15,7 +16,13 @@ const WORKSPACE: &[&str] = &[
     "grapt-tools",
     "grapt-types",
 ];
-const REGISTRY: &[&str] = &["same-file", "serde_json", "thiserror", "yaml-rust2"];
+const REGISTRY: &[&str] = &[
+    "same-file",
+    "serde",
+    "serde_json",
+    "thiserror",
+    "yaml-rust2",
+];
 const PLATFORM: &[(&str, &str)] = &[("fs_at", "cfg(windows)"), ("nix", "cfg(unix)")];
 
 fn admit(edge: &Value, member: &Path) -> bool {

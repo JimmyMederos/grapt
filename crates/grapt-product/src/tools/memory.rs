@@ -16,7 +16,7 @@ use serde_json::json;
 
 use super::*;
 
-pub(super) use crate::tool_names::MEMORY_TOOL as TOOL;
+pub(super) use grapt_extensions::tool_names::MEMORY_TOOL as TOOL;
 pub(super) const DESCRIPTION: &str = "Project memory outside the repo and workspace session recall. Actions: list, read, write, delete, search.";
 const RECALL_TIME_BUDGET: Duration = Duration::from_secs(2);
 

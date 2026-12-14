@@ -4,14 +4,14 @@
 //! Provided AS IS, without warranties or conditions of any kind.
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Matcher(String);
+pub struct Matcher(String);
 
 #[derive(Debug, thiserror::Error)]
 #[error("hook matcher must be at most 1024 bytes of tool-name globs")]
-pub(crate) struct InvalidMatcher;
+pub struct InvalidMatcher;
 
 impl Matcher {
-    pub(super) fn new(pattern: &str) -> Result<Self, InvalidMatcher> {
+    pub fn new(pattern: &str) -> Result<Self, InvalidMatcher> {
         if pattern.len() > 1024
             || pattern.split('|').count() > 32
             || !pattern
@@ -23,7 +23,7 @@ impl Matcher {
         Ok(Self(pattern.into()))
     }
 
-    pub(super) fn matches(&self, name: &str) -> bool {
+    pub fn matches(&self, name: &str) -> bool {
         if name.len() > 1024 {
             return false;
         }

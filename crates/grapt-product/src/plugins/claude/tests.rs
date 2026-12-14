@@ -110,16 +110,19 @@ fn assert_config_unlocked(
 fn change_recorded_commit(
     environment: &CatalogEnvironment,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    crate::user_config::file::publish(environment.clone(), |before, _, _| {
-        let mut document: Value =
-            serde_json::from_slice(before).map_err(|_| "fixture config is invalid")?;
-        document["claudePlugins"]["marketplaces"]["local"]["remote"]["commit"] =
-            Value::String("cd".repeat(20));
-        Ok((
-            serde_json::to_vec(&document).map_err(|_| "fixture config cannot encode")?,
-            (),
-        ))
-    })?;
+    grapt_extensions::user_config::file::publish_typed(
+        environment.clone(),
+        |before, _, _| -> Result<_, &str> {
+            let mut document: Value =
+                serde_json::from_slice(before).map_err(|_| "fixture config is invalid")?;
+            document["claudePlugins"]["marketplaces"]["local"]["remote"]["commit"] =
+                Value::String("cd".repeat(20));
+            Ok((
+                serde_json::to_vec(&document).map_err(|_| "fixture config cannot encode")?,
+                (),
+            ))
+        },
+    )??;
     Ok(())
 }
 

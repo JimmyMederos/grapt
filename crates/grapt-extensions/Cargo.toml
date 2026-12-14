@@ -14,6 +14,7 @@ testkit = []
 
 [dependencies]
 grapt-config = { path = "../grapt-config" }
+grapt-permission = { path = "../grapt-permission" }
 grapt-platform = { path = "../grapt-platform" }
 grapt-plugin = { path = "../grapt-plugin" }
 grapt-provider = { path = "../grapt-provider" }
@@ -23,6 +24,7 @@ grapt-store = { path = "../grapt-store" }
 grapt-tools = { path = "../grapt-tools" }
 grapt-types = { path = "../grapt-types" }
 same-file = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 yaml-rust2 = { workspace = true }

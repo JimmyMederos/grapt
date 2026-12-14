@@ -4,7 +4,7 @@ use crate::tools::*;
 use grapt_tools::local::WorkspaceRead;
 use serde_json::Value;
 
-pub(in crate::tools) use crate::tool_names::LSP_TOOL as TOOL;
+pub(in crate::tools) use grapt_extensions::tool_names::LSP_TOOL as TOOL;
 pub(in crate::tools) const DESCRIPTION: &str =
     "Query an enabled workspace language server for definition, references, hover, or document symbols. Use zero-based line and UTF-16 character for the first three. Results are bounded; locations and file links outside the workspace are withheld.";
 

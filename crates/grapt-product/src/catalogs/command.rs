@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Value};
 
 use super::{check_catalog, skill_sources, skills_from_sources};
-use crate::catalog_yaml::yaml_json;
 use crate::plugins::claude::CatalogError;
 use grapt_extensions::catalog_markdown;
+use grapt_extensions::catalog_yaml::yaml_json;
 use grapt_extensions::{config_json, CatalogSources, CommandSource};
 
 // Built-ins retain their meaning on every frontend, including commands R handles locally.
@@ -139,7 +139,7 @@ pub(crate) fn commands_with_source(
                         .to_str()
                         .ok_or_else(|| "command name is not UTF-8".to_owned())?
                         .replace('\\', "/");
-                    let mut value = yaml_json(&doc.metadata)?;
+                    let mut value = yaml_json(&doc.metadata).map_err(|error| error.to_string())?;
                     value
                         .as_object_mut()
                         .ok_or_else(|| "command frontmatter must be an object".to_owned())?

@@ -1,9 +1,10 @@
 //! Explicit hook import keeps the existing hook validator and config publisher.
 //! Source-event filtering applies to imported hooks.
 //! Copyright 2025 OpenAI. Apache-2.0 (licenses/openai-codex/).
+use crate::hooks::HookSettings;
 use crate::wire_dto::invalid;
-use crate::{hooks::HookSettings, user_config::file};
 use grapt_api::wire::{HookImportResponseDto, InvalidRequestErrorDto};
+use grapt_extensions::user_config::file;
 use grapt_extensions::{CatalogDocument, CatalogEnvironment};
 use serde_json::{Map, Value};
 use std::{collections::BTreeSet, path::Path};
@@ -57,13 +58,17 @@ pub(crate) fn import(
     if !apply {
         return response(additions.keys().cloned().collect(), skipped).map_err(invalid);
     }
-    file::publish(environment, |before, path, environment| {
-        check_origin(&environment, location)?;
-        let mut edited = edit(before, additions)?;
-        edited.skipped.extend(skipped);
-        validate(&edited.output, path, &environment)?;
-        Ok((edited.output, response(edited.imported, edited.skipped)?))
-    })
+    file::publish_typed(
+        environment,
+        |before, path, environment| -> Result<_, String> {
+            check_origin(&environment, location)?;
+            let mut edited = edit(before, additions)?;
+            edited.skipped.extend(skipped);
+            validate(&edited.output, path, &environment)?;
+            Ok((edited.output, response(edited.imported, edited.skipped)?))
+        },
+    )
+    .map_err(|error| invalid(error.to_string()))?
     .map_err(invalid)
 }
 
@@ -165,12 +170,13 @@ fn edit(before: &[u8], hooks: Map<String, Value>) -> Result<Edited, String> {
         }
         let encoded =
             serde_json::to_string(&groups).map_err(|_| "hook groups cannot be encoded")?;
-        crate::user_config::edit::change(
+        grapt_extensions::user_config::edit::change(
             &mut output,
             &document,
             &["hooks", &event],
             Some(&encoded),
-        )?;
+        )
+        .map_err(|error| error.to_string())?;
         if output.len() > grapt_extensions::DOCUMENT_BYTES {
             return Err("hook import exceeds the user config document bound".into());
         }

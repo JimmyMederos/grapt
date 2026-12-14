@@ -9,7 +9,7 @@ use base64::Engine as _;
 use grapt_provider::{CodexToolText, ImageDetail, ImageMedia, InputImage, InputImages};
 use serde::Serialize;
 
-pub(crate) use crate::tool_names::VIEW_IMAGE_TOOL as TOOL;
+pub(crate) use grapt_extensions::tool_names::VIEW_IMAGE_TOOL as TOOL;
 
 /// Older auto-approved MCP calls can share this name without a permission
 /// question. Recognize our captured representation before decoding it; this

@@ -76,7 +76,7 @@ fn prompt(
         }
     }
     validate_body(&body)?;
-    let field = |name| crate::catalog_yaml::yaml_field(&metadata, name);
+    let field = |name| grapt_extensions::catalog_yaml::yaml_field(&metadata, name);
     let text = |name| {
         field(name)
             .map(|v| v.as_str().ok_or(ComponentError::FrontmatterText))

@@ -3,7 +3,9 @@
 
 use crate::tools::*;
 
-pub(crate) use crate::tool_names::{EDIT_NOTEBOOK_TOOL, READ_NOTEBOOK_TOOL, READ_PDF_TOOL};
+pub(crate) use grapt_extensions::tool_names::{
+    EDIT_NOTEBOOK_TOOL, READ_NOTEBOOK_TOOL, READ_PDF_TOOL,
+};
 
 pub(in crate::tools) const READ_PDF_DESCRIPTION: &str = "Extract text from workspace PDF pages with read permission. pages like \"1-3,5\" selects at most 32; image-only pages read empty. Encrypted PDFs refuse.";
 pub(in crate::tools) const READ_NOTEBOOK_DESCRIPTION: &str = "Read a workspace Jupyter notebook's cells (index, id, type, source) with read permission; outputs are omitted. start pages from a cell index.";

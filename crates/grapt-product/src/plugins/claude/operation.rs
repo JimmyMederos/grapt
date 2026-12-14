@@ -149,66 +149,69 @@ pub(super) fn publish_with(
 ) -> Result<ClaudePluginResponseDto, InstallError> {
     crate::hook_import::check_origin(&environment, directory).map_err(InstallError::Origin)?;
     let activating = matches!(&request, ClaudePluginRequestDto::Install { .. });
-    crate::user_config::file::publish_typed(environment, move |before, config_path, environment| {
-        let document = grapt_config::decode(
-            before,
-            grapt_extensions::bounds().map_err(InstallError::ConfigBounds)?,
-        )
-        .map_err(InstallError::ConfigDecode)?;
-        let mut registry = registry(
-            document
-                .value()
-                .get("claudePlugins")
-                .map(|v| grapt_extensions::config_json(v.value()))
-                .transpose()
-                .map_err(InstallError::ConfigValue)?
-                .as_ref(),
-        )?;
-        let message = match request {
-            ClaudePluginRequestDto::MarketplaceAdd { source } => {
-                if let Some(prepared) = prepared {
-                    remote::add_market(&mut registry, &environment.config, prepared)?
-                } else {
-                    add_local_market(&mut registry, directory, source.as_str())?
+    grapt_extensions::user_config::file::publish_typed(
+        environment,
+        move |before, config_path, environment| {
+            let document = grapt_config::decode(
+                before,
+                grapt_extensions::bounds().map_err(InstallError::ConfigBounds)?,
+            )
+            .map_err(InstallError::ConfigDecode)?;
+            let mut registry = registry(
+                document
+                    .value()
+                    .get("claudePlugins")
+                    .map(|v| grapt_extensions::config_json(v.value()))
+                    .transpose()
+                    .map_err(InstallError::ConfigValue)?
+                    .as_ref(),
+            )?;
+            let message = match request {
+                ClaudePluginRequestDto::MarketplaceAdd { source } => {
+                    if let Some(prepared) = prepared {
+                        remote::add_market(&mut registry, &environment.config, prepared)?
+                    } else {
+                        add_local_market(&mut registry, directory, source.as_str())?
+                    }
                 }
+                ClaudePluginRequestDto::Install { plugin } => install(
+                    &mut registry,
+                    plugin.as_str(),
+                    &environment.config,
+                    prepared,
+                )?,
+            };
+            if registry.marketplaces.len() > 64 || registry.installed.len() > 64 {
+                return Err(InstallError::RegistryLimit);
             }
-            ClaudePluginRequestDto::Install { plugin } => install(
-                &mut registry,
-                plugin.as_str(),
-                &environment.config,
-                prepared,
-            )?,
-        };
-        if registry.marketplaces.len() > 64 || registry.installed.len() > 64 {
-            return Err(InstallError::RegistryLimit);
-        }
-        let encoded = serde_json::to_string(&registry).map_err(InstallError::ConfigEncode)?;
-        let mut output =
-            String::from_utf8(before.to_vec()).map_err(InstallError::ConfigEncoding)?;
-        crate::user_config::edit::change(
-            &mut output,
-            &document,
-            &["claudePlugins"],
-            Some(&encoded),
-        )
-        .map_err(InstallError::ConfigEdit)?;
-        if output.len() > grapt_extensions::DOCUMENT_BYTES {
-            return Err(InstallError::ConfigSize);
-        }
-        grapt_config::decode(
-            output.as_bytes(),
-            grapt_extensions::bounds().map_err(InstallError::ConfigBounds)?,
-        )
-        .map_err(InstallError::UpdatedConfig)?;
-        if activating {
-            validate_activation(directory, &environment, config_path, &output)?;
-        }
-        let result = ClaudePluginResponseDto {
-            message: grapt_api::wire::BoundedString::try_new(message)
-                .map_err(|_| InstallError::ResponseSize)?,
-        };
-        Ok((output.into_bytes(), result))
-    })
+            let encoded = serde_json::to_string(&registry).map_err(InstallError::ConfigEncode)?;
+            let mut output =
+                String::from_utf8(before.to_vec()).map_err(InstallError::ConfigEncoding)?;
+            grapt_extensions::user_config::edit::change(
+                &mut output,
+                &document,
+                &["claudePlugins"],
+                Some(&encoded),
+            )
+            .map_err(InstallError::ConfigEdit)?;
+            if output.len() > grapt_extensions::DOCUMENT_BYTES {
+                return Err(InstallError::ConfigSize);
+            }
+            grapt_config::decode(
+                output.as_bytes(),
+                grapt_extensions::bounds().map_err(InstallError::ConfigBounds)?,
+            )
+            .map_err(InstallError::UpdatedConfig)?;
+            if activating {
+                validate_activation(directory, &environment, config_path, &output)?;
+            }
+            let result = ClaudePluginResponseDto {
+                message: grapt_api::wire::BoundedString::try_new(message)
+                    .map_err(|_| InstallError::ResponseSize)?,
+            };
+            Ok((output.into_bytes(), result))
+        },
+    )
     .map_err(InstallError::Publication)?
 }
 fn install(
@@ -351,13 +354,13 @@ pub(super) enum InstallError {
     #[error("{0}")]
     Origin(String),
     #[error("{0}")]
-    Publication(#[source] crate::user_config::file::PublishError),
+    Publication(#[source] grapt_extensions::user_config::file::PublishError),
     #[error("{0}")]
     ConfigBounds(grapt_extensions::CatalogError),
     #[error("{0}")]
     ConfigValue(grapt_extensions::CatalogError),
     #[error("{0}")]
-    ConfigEdit(String),
+    ConfigEdit(grapt_extensions::user_config::edit::EditError),
     #[error("{0}")]
     Activation(grapt_extensions::CatalogError),
     #[error("remote marketplace requires acquisition before publication")]
