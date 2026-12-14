@@ -4,6 +4,7 @@ FEATURES = {
     "grapt-cli": ("loopback-testkit",),
     "grapt-client": ("loopback-testkit",),
     "grapt-connections": ("loopback-testkit",),
+    "grapt-engine": ("testkit",),
     "grapt-extensions": ("loopback-provider-testkit", "testkit"),
     "grapt-login": ("loopback-testkit",),
     "grapt-mcp": ("loopback-testkit",),

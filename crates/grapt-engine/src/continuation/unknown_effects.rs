@@ -8,7 +8,10 @@
 //! alone, so restart and compaction reproduce it. An unreadable terminal row
 //! is no evidence for any call: one that is not JSON gets a notice at its own
 //! position, and the call it may have closed is projected without an outcome.
-use super::*;
+use grapt_provider::{CodexInputItem, InputMessage, MessageRole};
+use grapt_store::event::session_tool_terminal::StoredTerminal;
+use grapt_store::write::EventStore;
+use grapt_types::{SessionId, ToolTerminalOutcome};
 use rusqlite::OptionalExtension as _;
 
 /// Newer unknown effects win; past this bound the oldest listed notice says
@@ -22,7 +25,7 @@ const MAX_SHOWN_IDENTITY_BYTES: usize = 128;
 
 /// `(seq, notice)` for each unknown terminal before `ceiling` whose own seq
 /// is not already a row in `shown`.
-pub(super) fn notices(
+pub fn notices(
     store: &EventStore,
     session: &SessionId,
     ceiling: u64,
@@ -163,7 +166,7 @@ fn nested_start(
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum UnknownEffectsError {
+pub enum UnknownEffectsError {
     #[error("{0}")]
     Sqlite(#[from] rusqlite::Error),
     #[error("unknown effect query failed: {0}")]
@@ -176,11 +179,4 @@ pub(crate) enum UnknownEffectsError {
     NestedStartJson(#[source] serde_json::Error),
     #[error("nested start is corrupt")]
     CorruptNestedStart(#[source] grapt_store::event::session_tool_terminal::PayloadError),
-}
-
-#[cfg(test)]
-impl From<UnknownEffectsError> for String {
-    fn from(error: UnknownEffectsError) -> Self {
-        error.to_string()
-    }
 }

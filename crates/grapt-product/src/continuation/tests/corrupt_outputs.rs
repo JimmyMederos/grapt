@@ -55,7 +55,8 @@ async fn foreign_unreadable_terminals_leave_positions_and_declared_bytes_alone(
         fixture.on_writer(move |inbox| -> Result<(), String> {
             let shown = std::collections::BTreeSet::new();
             let notices =
-                super::unknown_effects::notices(inbox.store(), &session, u64::MAX >> 1, &shown)?;
+                super::unknown_effects::notices(inbox.store(), &session, u64::MAX >> 1, &shown)
+                    .map_err(|error| error.to_string())?;
             assert_eq!(notices.len(), 1, "{data}");
             let call = ToolCallId::new("call_d2a_read").ok_or("call")?;
             grapt_store::event_publication::tool_position(
@@ -397,7 +398,8 @@ async fn an_unknown_effect_notice_bounds_the_identity_it_names() -> Result<(), S
     fixture.on_writer(move |inbox| -> Result<(), String> {
         let shown = std::collections::BTreeSet::new();
         let notices =
-            super::unknown_effects::notices(inbox.store(), &session, u64::MAX >> 1, &shown)?;
+            super::unknown_effects::notices(inbox.store(), &session, u64::MAX >> 1, &shown)
+                .map_err(|error| error.to_string())?;
         let [(_, CodexInputItem::Message(notice))] = notices.as_slice() else {
             return Err(format!("expected one notice, got {notices:?}"));
         };

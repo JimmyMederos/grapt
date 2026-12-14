@@ -315,6 +315,7 @@ async fn pre_compaction_unresolved_effects_still_quarantine_after_restart() -> R
             move |inbox| {
                 super::super::retained::RetainedContext::load(inbox, &artifacts, &session, &current)
                     .map(|retained| retained.is_some())
+                    .map_err(|error| error.to_string())
             }
         )??);
         let request = continuation.request_input("use the tool", false);

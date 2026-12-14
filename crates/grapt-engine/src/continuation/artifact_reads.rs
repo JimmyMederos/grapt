@@ -1,9 +1,18 @@
 //! Bounded reads of the artifacts a continuation replays: each refuses past
 //! the tool-text bound rather than shorten what history recorded.
 
-use super::*;
+use grapt_provider::{CodexToolText, MAX_CODEX_TOOL_TEXT_BYTES};
+use grapt_store::artifact::{ArtifactStore, FilesystemArtifactStore, ReadBudget};
+use grapt_types::CaptureDisposition;
 
-pub(super) fn tool_artifact_read_bound() -> usize {
+#[cfg(feature = "testkit")]
+thread_local! {
+    /// Artifact page bytes fetched on this thread: lets a caller's test prove
+    /// a refused request never read past its byte bound.
+    pub static FETCHED_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+pub fn tool_artifact_read_bound() -> usize {
     usize::try_from(grapt_runtime::TOOL_ARTIFACT_MAX_BYTES).unwrap_or(MAX_CODEX_TOOL_TEXT_BYTES)
 }
 
@@ -24,13 +33,13 @@ fn read_bytes(
 /// What a tool output projects when the store cannot produce its artifact. Its
 /// terminal still proves the call ended; only the output is lost, so the model
 /// is told that, not refused a turn.
-pub(super) fn unreadable_output(label: &str) -> String {
+pub fn unreadable_output(label: &str) -> String {
     format!("[Harness notice: the recorded {label} is unavailable or corrupt and cannot be shown. The call's effect may have occurred; verify the current state before relying on it.]")
 }
 
 /// The outer error refuses the read's bounds; the inner one is the store
 /// failing to produce verified bytes.
-pub(super) fn fetch_bytes(
+pub fn fetch_bytes(
     artifacts: &FilesystemArtifactStore,
     reference: &grapt_types::ArtifactRef,
     disposition: CaptureDisposition,
@@ -45,7 +54,7 @@ pub(super) fn fetch_bytes(
     )
 }
 
-pub(super) fn fetch_bytes_bounded(
+pub fn fetch_bytes_bounded(
     artifacts: &FilesystemArtifactStore,
     reference: &grapt_types::ArtifactRef,
     disposition: CaptureDisposition,
@@ -75,8 +84,8 @@ pub(super) fn fetch_bytes_bounded(
                 label: label.to_owned(),
             });
         }
-        #[cfg(test)]
-        super::tests::FETCHED_BYTES.with(|fetched| fetched.set(fetched.get() + page.bytes().len()));
+        #[cfg(feature = "testkit")]
+        FETCHED_BYTES.with(|fetched| fetched.set(fetched.get() + page.bytes().len()));
         bytes.extend_from_slice(page.bytes());
         match page.next_offset() {
             Some(next) => offset = next,
@@ -91,7 +100,7 @@ pub(super) fn fetch_bytes_bounded(
     Ok(Ok(bytes))
 }
 
-pub(crate) fn read_text(
+pub fn read_text(
     artifacts: &FilesystemArtifactStore,
     reference: &grapt_types::ArtifactRef,
     disposition: CaptureDisposition,
@@ -105,7 +114,7 @@ pub(crate) fn read_text(
     CodexToolText::try_new(text).map_err(ArtifactReadError::from)
 }
 
-pub(super) fn read_output_text(
+pub fn read_output_text(
     artifacts: &FilesystemArtifactStore,
     reference: &grapt_types::ArtifactRef,
     disposition: CaptureDisposition,
@@ -117,13 +126,14 @@ pub(super) fn read_output_text(
 /// The output reads for one terminal. A fetch failure yields the unreadable
 /// notice as text and is remembered, so the caller reports the output as
 /// failed and no structured receipt parser ever sees the notice.
-pub(super) struct OutputReads<'a> {
-    pub(super) artifacts: &'a FilesystemArtifactStore,
+#[derive(Debug)]
+pub struct OutputReads<'a> {
+    pub artifacts: &'a FilesystemArtifactStore,
     unreadable: std::cell::Cell<bool>,
 }
 
 impl<'a> OutputReads<'a> {
-    pub(super) fn new(artifacts: &'a FilesystemArtifactStore) -> Self {
+    pub fn new(artifacts: &'a FilesystemArtifactStore) -> Self {
         Self {
             artifacts,
             unreadable: std::cell::Cell::new(false),
@@ -131,17 +141,17 @@ impl<'a> OutputReads<'a> {
     }
 
     /// Whether any read for this terminal could not be served.
-    pub(super) fn unreadable(&self) -> bool {
+    pub fn unreadable(&self) -> bool {
         self.unreadable.get()
     }
 
     /// The notice that stands in for an output the store cannot produce.
-    pub(super) fn notice(&self, label: &str) -> String {
+    pub fn notice(&self, label: &str) -> String {
         self.unreadable.set(true);
         unreadable_output(label)
     }
 
-    pub(super) fn string(
+    pub fn string(
         &self,
         reference: &grapt_types::ArtifactRef,
         disposition: CaptureDisposition,
@@ -156,7 +166,7 @@ impl<'a> OutputReads<'a> {
         output_string(bytes, max_bytes)
     }
 
-    pub(super) fn text(
+    pub fn text(
         &self,
         reference: &grapt_types::ArtifactRef,
         disposition: CaptureDisposition,
@@ -195,7 +205,7 @@ fn output_string(bytes: Vec<u8>, max_bytes: usize) -> Result<String, ArtifactRea
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum ArtifactReadError {
+pub enum ArtifactReadError {
     #[error("{0}")]
     TextTooLarge(#[from] grapt_provider::CodexToolTextTooLarge),
     #[error("{label} artifact is truncated")]

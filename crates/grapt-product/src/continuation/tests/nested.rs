@@ -213,7 +213,8 @@ fn assert_settled_parent_admits(
             &session,
             u64::MAX,
             &std::collections::BTreeSet::new(),
-        )?;
+        )
+                .map_err(|error| error.to_string())?;
         assert_eq!(notices.len(), usize::from(unknown));
         if let Some((_, CodexInputItem::Message(message))) = notices.first() {
             assert!(message
@@ -402,7 +403,8 @@ async fn shown_unknown_effects_never_crowd_out_an_older_unshown_notice() -> Resu
         let texts = |shown: &[u64]| -> Result<Vec<String>, String> {
             let shown = shown.iter().copied().collect();
             Ok(
-                super::super::unknown_effects::notices(inbox.store(), &session, u64::MAX, &shown)?
+                super::super::unknown_effects::notices(inbox.store(), &session, u64::MAX, &shown)
+                    .map_err(|error| error.to_string())?
                     .into_iter()
                     .filter_map(|(_, item)| match item {
                         CodexInputItem::Message(message) => Some(message.content),
@@ -543,7 +545,8 @@ async fn reconcile_settles_only_orphans_once_and_never_replaces_a_terminal() -> 
             &session,
             u64::MAX,
             &std::collections::BTreeSet::new(),
-        )?;
+        )
+        .map_err(|error| error.to_string())?;
         assert_eq!(notices.len(), 3);
         Ok(())
     })??;

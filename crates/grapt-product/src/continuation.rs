@@ -18,7 +18,7 @@ use grapt_types::{CaptureDisposition, MessageId, SessionId, ToolCallId, ToolTerm
 use crate::tools::{EDIT_TOOL, READ_TOOL, SHELL_TOOL, WRITE_TOOL};
 
 pub(super) mod admission;
-mod artifact_reads;
+use grapt_engine::continuation::artifact_reads;
 pub(crate) mod background;
 mod compaction;
 pub(super) mod compaction_recovery;
@@ -29,7 +29,7 @@ mod effort;
 mod history_tool;
 mod mail;
 mod nested_terminal;
-pub(crate) mod output_recovery;
+pub(crate) use grapt_engine::continuation::output_recovery;
 mod queries;
 pub(super) use crate::application::orphaned_effects::{
     orphaned_nested, require_resolved_effects, OrphanScan,
@@ -42,7 +42,7 @@ mod recovery_reference;
 mod repetition;
 mod request_context;
 mod response_order;
-mod retained;
+use grapt_engine::continuation::retained;
 mod retained_facts;
 mod retained_users;
 mod shell_preview;
@@ -51,7 +51,7 @@ mod summarization;
 mod summary_owner;
 #[cfg(test)]
 mod test_support;
-mod unknown_effects;
+use grapt_engine::continuation::unknown_effects;
 mod user_input;
 mod user_shell;
 use artifact_reads::{fetch_bytes, fetch_bytes_bounded, tool_artifact_read_bound, OutputReads};

@@ -298,7 +298,7 @@ fn sc_selection_records_the_server_outcome() -> Result<(), String> {
             encoded["serverSide"].get("ignoredTextBytes").is_some(),
             matches!(server, ServerOutcome::Committed { ignored_text_bytes, .. } if ignored_text_bytes > 0)
         );
-        let decoded = Selection::decode(&encoded.to_string())?;
+        let decoded = Selection::decode(&encoded.to_string()).map_err(|error| error.to_string())?;
         assert_eq!(decoded.server, Some(server));
     }
     let committed = serde_json::json!({"session":"ses_sc","input":"msg_sc","compaction":"sc",

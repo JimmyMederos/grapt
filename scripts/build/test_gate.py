@@ -305,6 +305,7 @@ class ExecutionTests(unittest.TestCase):
             'grapt-cli/loopback-testkit',
             'grapt-client/loopback-testkit',
             'grapt-connections/loopback-testkit',
+            'grapt-engine/testkit',
             'grapt-extensions/loopback-provider-testkit',
             'grapt-extensions/testkit',
             'grapt-login/loopback-testkit',

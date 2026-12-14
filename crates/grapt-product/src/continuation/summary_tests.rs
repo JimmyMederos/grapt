@@ -166,7 +166,8 @@ async fn hr_c01_large_output_selection_includes_later_instruction_and_recoverabl
             &artifact,
             CaptureDisposition::Complete,
             "original"
-        )?
+        )
+        .map_err(|error| error.to_string())?
         .as_str(),
         output
     );
