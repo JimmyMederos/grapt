@@ -94,6 +94,11 @@ pub(in crate::tools) struct Plan {
     /// exact path and never touches unrelated protected entries by basename.
     #[serde(default)]
     protected_scratch_anchor: Option<PathBuf>,
+    /// Configuration slots left out of `protected` because no carveout needs
+    /// them; a later write grant reaching one is refused. The helper never
+    /// takes grants, so they stay with the planner.
+    #[serde(skip)]
+    config_fences: Vec<PathBuf>,
 }
 
 impl Plan {
@@ -191,6 +196,14 @@ impl Plan {
 
     pub(super) fn add_write_target(&mut self, path: &Path) -> Result<(), SandboxConfigError> {
         let canonical_target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let reaches = |grant: &Path| {
+            self.config_fences
+                .iter()
+                .find(|slot| slot.starts_with(grant) || grant.starts_with(slot))
+        };
+        if let Some(slot) = reaches(path).or_else(|| reaches(&canonical_target)) {
+            return Err(SandboxConfigError::ProtectedConfigGrant(slot.clone()));
+        }
         if !self.writable.iter().any(|held| held == path) {
             self.writable.push(path.to_path_buf());
         }

@@ -679,3 +679,45 @@ fn instruction_slots_targets_and_denied_ssh_enter_policy_and_fingerprint() -> Re
     let _ = std::fs::remove_dir_all(&root);
     result
 }
+
+/// A workspace deeper than the budget could hold per-ancestor configuration
+/// slots for still gets a plan. Absent slots above it need no carveout; a slot
+/// in an existing ancestor project directory stays protected, and a project
+/// directory that appears after planning cannot be granted.
+#[test]
+fn a_deep_workspace_plans_within_budget_and_keeps_reachable_config_protected() -> Result<(), String>
+{
+    let root = std::env::temp_dir().join(format!(
+        "grapt-sandbox-deep-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    std::fs::create_dir(&root).map_err(|e| e.to_string())?;
+    let result = (|| {
+        let nested =
+            |depth: usize| (0..depth).fold(root.join("deep"), |p, d| p.join(d.to_string()));
+        let workspace = nested(32);
+        for path in [&workspace, &root.join("config"), &nested(2).join(".grapt")] {
+            std::fs::create_dir_all(path).map_err(|e| e.to_string())?;
+        }
+        let plan = Plan::read(&workspace, &isolated(&workspace, &root)?)
+            .map_err(|e| e.to_string())?
+            .ok_or("sandbox did not default on")?;
+        let canonical = |path: PathBuf| std::fs::canonicalize(path).map_err(|e| e.to_string());
+        let project = canonical(nested(2).join(".grapt"))?;
+        assert!(plan.protected.contains(&project.join("grapt.json")));
+        let ancestor = canonical(nested(5))?;
+        assert!(!plan.protected.contains(&ancestor.join("grapt.json")));
+        let late = ancestor.join(".grapt");
+        assert!(plan.config_fences.contains(&late.join("grapt.json")));
+        std::fs::create_dir(&late).map_err(|e| e.to_string())?;
+        let refused = plan.clone().add_write_target(&late);
+        assert!(
+            matches!(refused, Err(SandboxConfigError::ProtectedConfigGrant(_))),
+            "{refused:?}"
+        );
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(&root);
+    result
+}

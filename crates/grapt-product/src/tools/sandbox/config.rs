@@ -34,6 +34,11 @@ pub(crate) enum SandboxConfigError {
     Resolve(crate::authority_path::AuthorityPathError),
     #[error("sandbox policy exceeds {} paths", grapt_sandbox::MAX_POLICY_PATHS)]
     PathBudget,
+    #[error(
+        "sandbox cannot grant writes reaching protected configuration {}; grant a path that does not contain it",
+        .0.display()
+    )]
+    ProtectedConfigGrant(PathBuf),
     #[error("sandbox cannot make a filesystem root writable")]
     WritableFilesystemRoot,
     #[error("sandbox service root cannot be a filesystem root")]
@@ -191,9 +196,11 @@ pub(super) fn read(
         paths: protected,
         git_pointers,
         scratch_anchor: protected_scratch_anchor,
+        config_fences,
     } = protected_roots(
         root,
         sources,
+        &writable,
         &canonical_temp,
         writable_overlaps_temp,
         git_metadata_read_only,
@@ -220,6 +227,7 @@ pub(super) fn read(
         profile_scope,
         private_temp_parent,
         protected_scratch_anchor,
+        config_fences,
     }))
 }
 
@@ -372,10 +380,12 @@ impl Declared {
 /// paths and instruction files no sandboxed command may change, sorted and
 /// unique, plus the scratch anchor when a grant overlaps it. Each is protected
 /// at its literal slot and at its resolved target, so neither a link nor the
-/// file it names can be replaced.
+/// file it names can be replaced. Configuration slots no carveout needs (see
+/// [`needs_no_carveout`]) are returned apart, as fences for later grants.
 fn protected_roots(
     root: &Path,
     sources: &CatalogSources,
+    writable: &[PathBuf],
     canonical_temp: &Path,
     writable_overlaps_temp: bool,
     git_metadata_read_only: bool,
@@ -385,12 +395,11 @@ fn protected_roots(
         .parent()
         .ok_or(SandboxConfigError::ImageDirectory)?
         .to_path_buf();
-    let mut protected = sources.document_paths.clone();
-    protected.extend([
+    let mut protected = vec![
         sources.environment.config.clone(),
         binaries,
         root.join(".stateengine"),
-    ]);
+    ];
     let protected_scratch_anchor =
         maybe_protect_unix_scratch_anchor(&mut protected, canonical_temp, writable_overlaps_temp)?;
     protected.extend(
@@ -398,7 +407,6 @@ fn protected_roots(
             .iter()
             .map(|name| root.join(name)),
     );
-    protected.extend(unread_config_spellings(sources));
     let (git, repo_root) = git_control_paths(root, git_metadata_read_only)?;
     protected.extend(git.protected);
     let pointers = git
@@ -410,21 +418,52 @@ fn protected_roots(
                 .map_err(SandboxConfigError::Resolve)
         })
         .collect::<Result<Vec<_>, _>>()?;
-    for directory in std::iter::once(canonical(root)?).chain(repo_root) {
+    let canonical_root = canonical(root)?;
+    for directory in std::iter::once(canonical_root.clone()).chain(repo_root) {
         protected.extend(INSTRUCTION_FILES.map(|name| directory.join(name)));
     }
-    let mut protected = protected
-        .iter()
-        .map(|path| slot_and_target(path))
-        .collect::<Result<Vec<_>, _>>()?
-        .concat();
+    let slots = |paths: &[PathBuf]| {
+        paths
+            .iter()
+            .map(|path| slot_and_target(path))
+            .collect::<Result<Vec<_>, _>>()
+            .map(|pairs| pairs.concat())
+    };
+    let mut config = sources.document_paths.clone();
+    config.extend(unread_config_spellings(sources));
+    let (config_fences, config): (Vec<_>, Vec<_>) = slots(&config)?
+        .into_iter()
+        .partition(|slot| needs_no_carveout(slot, &canonical_root, writable));
+    let mut protected = slots(&protected)?;
+    protected.extend(config);
     protected.sort();
     protected.dedup();
     Ok(Protected {
         paths: protected,
         git_pointers: pointers,
         scratch_anchor: protected_scratch_anchor,
+        config_fences,
     })
+}
+
+/// A configuration slot that needs no carveout: absent, outside every
+/// writable root, and below an existing directory that holds the workspace.
+/// No command can create it, and a grant can reach it only by covering that
+/// directory, and so the workspace's own protected paths, which refuse it.
+/// The plan still keeps it as a fence, so a grant whose way to it opened
+/// after planning is refused too.
+fn needs_no_carveout(slot: &Path, root: &Path, writable: &[PathBuf]) -> bool {
+    if writable.iter().any(|grant| slot.starts_with(grant)) {
+        return false;
+    }
+    for path in slot.ancestors() {
+        match std::fs::symlink_metadata(path) {
+            Ok(_) => return path != slot && root.starts_with(path),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return false,
+        }
+    }
+    false
 }
 
 /// What a plan protects: every path, the Git `commondir` slots among them,
@@ -433,6 +472,7 @@ struct Protected {
     paths: Vec<PathBuf>,
     git_pointers: Vec<PathBuf>,
     scratch_anchor: Option<PathBuf>,
+    config_fences: Vec<PathBuf>,
 }
 
 /// `path` as its literal slot below a resolved parent, and as the object that
@@ -450,8 +490,8 @@ fn slot_and_target(path: &Path) -> Result<[PathBuf; 2], SandboxConfigError> {
 
 /// Each configuration directory is read under one spelling, and creating the
 /// other spelling's file can change which one is read. Every unread spelling
-/// is protected, present or absent: a later scoped grant can make any of them
-/// writable, and a carveout outside every writable root costs nothing.
+/// is protected, present or absent, or held as a fence against later grants
+/// when no carveout needs it.
 fn unread_config_spellings(sources: &CatalogSources) -> Vec<PathBuf> {
     sources
         .document_paths
