@@ -6,7 +6,6 @@ pub mod checkpoint;
 pub mod checkpoint_fixture;
 pub mod embed;
 pub mod session_cleanup;
-pub mod toolchain;
 
 #[cfg(test)]
 use grapt_store::EventStore;

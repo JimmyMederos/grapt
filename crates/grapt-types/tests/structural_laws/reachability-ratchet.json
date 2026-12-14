@@ -584,10 +584,10 @@
       "impl CleanupCommand::fn current_session": 1,
       "impl CleanupCommand::fn cutoff": 1
     },
-    "crates/grapt-product/src/toolchain/archive.rs": {
+    "crates/grapt-tools/src/toolchain/archive.rs": {
       "impl DecodedArchive::fn entry_count": 1
     },
-    "crates/grapt-product/src/toolchain/pin.rs": {
+    "crates/grapt-tools/src/toolchain/pin.rs": {
       "impl PinTable::fn pin_count": 1
     },
     "crates/grapt-product/src/tools/catalog.rs": {

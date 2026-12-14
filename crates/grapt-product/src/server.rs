@@ -306,10 +306,14 @@ fn report_launch(result: Result<LaunchReceipt, compose::ProductRefusal>) -> i32 
     }
 }
 
-fn activate_toolchain(root: PathBuf, target: crate::toolchain::TargetTriple, pin: PathBuf) -> i32 {
+fn activate_toolchain(
+    root: PathBuf,
+    target: grapt_tools::toolchain::TargetTriple,
+    pin: PathBuf,
+) -> i32 {
     let clock = grapt_store::SystemClock;
-    let source = crate::toolchain::FileSource::new(root.clone());
-    let request = crate::toolchain::ActivationRequest {
+    let source = grapt_tools::toolchain::FileSource::new(root.clone());
+    let request = grapt_tools::toolchain::ActivationRequest {
         root,
         pin,
         target,
@@ -318,7 +322,7 @@ fn activate_toolchain(root: PathBuf, target: crate::toolchain::TargetTriple, pin
         clock: &clock,
         source: &source,
     };
-    match crate::toolchain::activate(&request) {
+    match grapt_tools::toolchain::activate(&request) {
         Ok(receipt) => {
             println!("{}", receipt.json());
             0

@@ -29,7 +29,7 @@
       "files of 1 to 25 production lines": 1
     },
     "grapt-product": {
-      "files of 1 to 25 production lines": 37
+      "files of 1 to 25 production lines": 36
     },
     "grapt-provider": {
       "files of 1 to 25 production lines": 9
@@ -56,7 +56,7 @@
       "files of 1 to 25 production lines": 9
     },
     "grapt-tools": {
-      "files of 1 to 25 production lines": 2
+      "files of 1 to 25 production lines": 1
     },
     "grapt-tui": {
       "files of 1 to 25 production lines": 14

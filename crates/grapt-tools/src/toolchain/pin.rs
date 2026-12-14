@@ -76,8 +76,12 @@ impl PinTable {
     /// Strict decode of the table from its committed bytes.
     pub fn decode(bytes: &[u8]) -> Result<Self, Refusal> {
         let malformed = |what: &'static str| Refusal::new(RefusalReason::PinMalformed, what);
-        let top = RawDocument::parse(bytes)
-            .map_err(|what| Refusal::new(RefusalReason::PinMalformed, what))?;
+        let top = RawDocument::parse(bytes).map_err(|error| {
+            Refusal::new(
+                RefusalReason::PinMalformed,
+                format!("pin is not a JSON document: {error}"),
+            )
+        })?;
         let top = match top {
             Raw::Object(pairs) => pairs,
             _ => return Err(malformed("pin is not a JSON object")),
@@ -405,10 +409,8 @@ struct RawDocument(Raw);
 
 impl RawDocument {
     /// Strict decode of the whole document, every key occurrence retained.
-    fn parse(bytes: &[u8]) -> Result<Raw, String> {
-        let document = serde_json::from_slice::<RawDocument>(bytes)
-            .map_err(|error| format!("pin is not a JSON document: {error}"))?;
-        Ok(document.0)
+    fn parse(bytes: &[u8]) -> Result<Raw, serde_json::Error> {
+        serde_json::from_slice::<RawDocument>(bytes).map(|document| document.0)
     }
 }
 

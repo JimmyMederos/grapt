@@ -15,6 +15,10 @@ use core::fmt;
 
 use serde::Serialize;
 
+/// The receipt byte bound: 16 KiB. Success and refusal receipts share the
+/// `grapt.toolchain.receipt.v1` schema, so they share this bound.
+pub const RECEIPT_MAX_BYTES: usize = 16384;
+
 /// The twenty-one typed refusal reasons (contract matrix R01..R22 minus R12).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RefusalReason {
@@ -198,7 +202,7 @@ impl Refusal {
             "context": &self.context,
         });
         let text = value.to_string();
-        if text.len() <= crate::toolchain::activate::ActivationReceipt::MAX_BYTES {
+        if text.len() <= RECEIPT_MAX_BYTES {
             text
         } else {
             // The bound is declared in the contract; a context this large

@@ -18,12 +18,9 @@ use grapt_types::ClockAuthority;
 use crate::toolchain::archive::{decode_tar, BINARY_MAX_BYTES};
 use crate::toolchain::identity::{InstalledIdentity, IDENTITY_MAX_BYTES};
 use crate::toolchain::pin::{attribute, Pin, PinTable, PIN_MAX_BYTES};
-use crate::toolchain::refusal::{Refusal, RefusalReason};
+use crate::toolchain::refusal::{Refusal, RefusalReason, RECEIPT_MAX_BYTES};
 use crate::toolchain::source::ArchiveSource;
 use crate::toolchain::value::{Sha256, TargetTriple};
-
-/// The receipt byte bound: 16 KiB.
-pub const RECEIPT_MAX_BYTES: usize = 16384;
 
 /// The fixed staged layout. Every path the boundary touches is derived from
 /// these relative names; nothing outside them is read or written.

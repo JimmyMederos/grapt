@@ -73,7 +73,7 @@ required-features = ["checkpoint-fixture"]
 
 [dependencies]
 grapt-extensions = { path = "../grapt-extensions" }
-grapt-tools = { path = "../grapt-tools", features = ["codemode", "local", "lsp", "web"] }
+grapt-tools = { path = "../grapt-tools", features = ["codemode", "local", "lsp", "toolchain", "web"] }
 grapt-connections = { path = "../grapt-connections" }
 grapt-image = { path = "../grapt-image" }
 grapt-login = { path = "../grapt-login" }
