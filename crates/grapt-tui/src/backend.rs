@@ -32,9 +32,8 @@ mod activity;
 mod sessions;
 #[cfg(test)]
 use activity::{selected_activity, selected_running};
-mod catalog;
 #[cfg(test)]
-pub(super) use catalog::CatalogRefresh;
+pub(super) use reads::CatalogRefresh;
 mod closing;
 mod command_lane;
 mod delivery;

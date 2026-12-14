@@ -3,9 +3,9 @@ mod commands;
 mod projection;
 mod startup;
 use super::{
-    catalog::CatalogRefresh,
     closing, command_lane, diff_labels, family, first_prompt, followups, forms, git_branch, idle,
-    import, interrupt, pages, reads,
+    import, interrupt, pages,
+    reads::{self, CatalogRefresh},
     rows::RowSync,
     setup, user_shell,
     view::{Failure, Ledger},

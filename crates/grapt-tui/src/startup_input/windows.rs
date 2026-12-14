@@ -42,11 +42,11 @@ type NativeRecord = std::io::Result<InputRecord>;
 fn read_records(
     records: &SyncSender<Vec<NativeRecord>>,
     wake: &SyncSender<()>,
-    activity: &crate::startup_input::State,
+    activity: &super::State,
 ) -> std::io::Result<()> {
     let handle = Handle::new(HandleType::InputHandle)?;
     let console = Console::from(handle);
-    let limit = crate::startup_input::batch::LIMIT;
+    let limit = super::batch::LIMIT;
     loop {
         let mut batch = Vec::with_capacity(limit);
         let mut stopped = false;
@@ -86,8 +86,8 @@ fn read_records(
 
 pub fn start(
     wake: SyncSender<()>,
-    activity: std::sync::Arc<crate::startup_input::State>,
-) -> Result<Receiver<crate::startup_input::batch::Packet>, std::io::Error> {
+    activity: std::sync::Arc<super::State>,
+) -> Result<Receiver<super::batch::Packet>, std::io::Error> {
     let (output, receiver) = mpsc::sync_channel(1);
     let (records, input) = mpsc::sync_channel(1);
     let reader_wake = wake.clone();
@@ -115,9 +115,9 @@ pub fn start(
 
 fn decode_console(
     input: Receiver<Vec<NativeRecord>>,
-    output: SyncSender<crate::startup_input::batch::Packet>,
+    output: SyncSender<super::batch::Packet>,
     wake: SyncSender<()>,
-    activity: std::sync::Arc<crate::startup_input::State>,
+    activity: std::sync::Arc<super::State>,
 ) {
     let mut decoder = Decoder {
         parser: Parser::new(),
@@ -145,9 +145,9 @@ fn decode_console(
                 return;
             }
         };
-        let mut expired = crate::startup_input::batch::Batch::new(&output, &wake);
+        let mut expired = super::batch::Batch::new(&output, &wake);
         for event in events {
-            if !expired.push(event.map_err(crate::startup_input::InputError::from)) {
+            if !expired.push(event.map_err(super::InputError::from)) {
                 return;
             }
         }
@@ -219,15 +219,15 @@ impl Decoder {
     fn decode_records(
         &mut self,
         records: Vec<NativeRecord>,
-        output: &SyncSender<crate::startup_input::batch::Packet>,
+        output: &SyncSender<super::batch::Packet>,
         wake: &SyncSender<()>,
     ) -> bool {
-        let mut batch = crate::startup_input::batch::Batch::new(output, wake);
+        let mut batch = super::batch::Batch::new(output, wake);
         for record in records {
             let mut events = Vec::new();
             match record {
                 Err(error) => {
-                    let _ = batch.push(Err(crate::startup_input::InputError::Io(error)));
+                    let _ = batch.push(Err(super::InputError::Io(error)));
                     let _ = batch.flush();
                     return false;
                 }
@@ -273,7 +273,7 @@ impl Decoder {
         &mut self,
         key: crossterm_winapi::KeyEventRecord,
         events: &mut Vec<Event>,
-        batch: &mut crate::startup_input::batch::Batch<'_>,
+        batch: &mut super::batch::Batch<'_>,
     ) -> bool {
         let modifiers = console_modifiers(key.control_key_state);
         let special = match key.virtual_key_code {
@@ -313,7 +313,7 @@ impl Decoder {
                 char::from_u32(u32::from(unit))
             };
             let Some(ch) = ch else {
-                if !batch.push(Err(crate::startup_input::InputError::InvalidUtf16)) {
+                if !batch.push(Err(super::InputError::InvalidUtf16)) {
                     return false;
                 }
                 continue;
@@ -324,7 +324,7 @@ impl Decoder {
                 self.started.elapsed(),
             );
             for event in vt {
-                if !batch.push(event.map_err(crate::startup_input::InputError::from)) {
+                if !batch.push(event.map_err(super::InputError::from)) {
                     return false;
                 }
             }

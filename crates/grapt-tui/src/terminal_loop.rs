@@ -337,7 +337,7 @@ impl TerminalLoop<'_> {
         }
         self.presenter.capture_selection(&mut self.ui);
         if let Some(action) = self.ui.switcher.action.take() {
-            crate::ui_ops::subagents::perform(&mut self.ui, self.backend, action);
+            crate::ui_ops::crew::perform_agent_action(&mut self.ui, self.backend, action);
         }
     }
 

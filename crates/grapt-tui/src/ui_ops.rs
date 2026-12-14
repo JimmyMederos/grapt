@@ -13,5 +13,4 @@ pub mod sending;
 pub mod sessions;
 pub mod settings;
 pub mod slash;
-pub mod subagents;
 pub mod views;

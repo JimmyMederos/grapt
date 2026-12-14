@@ -1,10 +1,14 @@
-//! Perform one Agents-hub action on exactly the helper it names. Each is
-//! checked again against the live roster and the client's asks: a helper that
-//! left, or a request that moved on, gets a notice and nothing is sent.
+//! The Agents hub and agent switching. A hub action is performed on exactly
+//! the helper it names, checked again against the live roster and the
+//! client's asks: a helper that left, or a request that moved on, gets a
+//! notice and nothing is sent. Agent keys and clicks switch between the lead
+//! and its helpers, or open the hub.
 use crate::backend::{send, stateengine::StateEngineRequest, Backend, Command};
 use crate::crew::roster::{Key, Roster};
 use crate::crew::{Act, Pane};
+use crate::subagents::{family, Action};
 use crate::ui::{ActiveModal, Ui};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 /// Route a key to the open hub; `Some` when it owned the key.
 pub fn key(key: crossterm::event::KeyEvent, ui: &mut Ui, backend: &Backend) -> Option<bool> {
@@ -46,11 +50,7 @@ pub fn perform(act: Act, ui: &mut Ui, backend: &Backend) -> Option<String> {
             match key {
                 Key::Local(id) => {
                     ui.modal = None;
-                    crate::ui_ops::subagents::perform(
-                        ui,
-                        backend,
-                        crate::subagents::Action::View(id),
-                    );
+                    perform_agent_action(ui, backend, crate::subagents::Action::View(id));
                     None
                 }
                 Key::Seat(id) => {
@@ -111,4 +111,69 @@ pub fn perform(act: Act, ui: &mut Ui, backend: &Backend) -> Option<String> {
             })
         }
     }
+}
+
+/// The one action path for keys and mouse clicks.
+pub fn perform_agent_action(ui: &mut Ui, backend: &Backend, action: Action) {
+    let result = match action {
+        Action::View(id) => {
+            // Choosing a local agent leaves a viewed seat for it.
+            crate::subagents::seat_view::close(ui, backend);
+            crate::ui_ops::views::select_view(ui, backend, id)
+        }
+        Action::Hub => {
+            open(ui, crate::crew::View::All);
+            Ok(())
+        }
+    };
+    if let Err(error) = result {
+        ui.status = error.to_string();
+    }
+}
+
+/// Sheet 7 agent navigation:
+/// - `Alt+Down` opens the Agents hub on All.
+/// - `Alt+Left` / `Alt+Right` switch between lead and helpers directly.
+/// - While viewing a helper: `Esc` returns to the lead agent.
+pub fn agent_key(key: KeyEvent, ui: &mut Ui, backend: &Backend) -> bool {
+    let all = family(&ui.session.agents);
+    let seats = crate::subagents::seats::shown(&ui.workspace.stateengine);
+    let alt = key.modifiers.contains(KeyModifiers::ALT);
+
+    if alt && matches!(key.code, KeyCode::Left | KeyCode::Right) && all.len() > 1 {
+        let cur = all.iter().position(|a| a.current).unwrap_or(0);
+        let next = if key.code == KeyCode::Left {
+            (cur + all.len() - 1) % all.len()
+        } else {
+            (cur + 1) % all.len()
+        };
+        perform_agent_action(ui, backend, Action::View(all[next].row.id.clone()));
+        return true;
+    }
+
+    if key.code == KeyCode::Down && alt {
+        if all.len() > 1 || !seats.is_empty() {
+            perform_agent_action(ui, backend, Action::Hub);
+            return true;
+        }
+        return false;
+    }
+
+    if key.code == KeyCode::Esc
+        && crate::ui::draft(ui).is_empty()
+        && crate::subagents::seat_view::close(ui, backend)
+    {
+        return true;
+    }
+    if key.code == KeyCode::Esc
+        && all
+            .iter()
+            .any(|agent| agent.current && agent.row.parent.is_some())
+    {
+        if let Some(lead) = all.first() {
+            perform_agent_action(ui, backend, Action::View(lead.row.id.clone()));
+        }
+        return true;
+    }
+    false
 }

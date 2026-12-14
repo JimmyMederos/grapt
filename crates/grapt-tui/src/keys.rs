@@ -500,7 +500,7 @@ fn composer_overlay_key(
     let switcher_first = !vim
         || (matches!(key.code, KeyCode::Down | KeyCode::Left | KeyCode::Right)
             && key.modifiers.contains(KeyModifiers::ALT));
-    if switcher_first && crate::ui_ops::subagents::key(key, ui, backend) {
+    if switcher_first && crate::ui_ops::crew::agent_key(key, ui, backend) {
         return Some(Ok(false));
     }
     if key.code == KeyCode::Char('o')
@@ -531,7 +531,7 @@ fn composer_overlay_key(
     // Focused attachments, switcher and disclosures answered above; Vim
     // reads the suggestion lists as this draft now shows them.
     if let Some(consumed) = vim_key(key, ui) {
-        if consumed || (!switcher_first && crate::ui_ops::subagents::key(key, ui, backend)) {
+        if consumed || (!switcher_first && crate::ui_ops::crew::agent_key(key, ui, backend)) {
             return Some(Ok(false));
         }
         // Normal mode's Esc interrupts a running turn or closes suggestions,

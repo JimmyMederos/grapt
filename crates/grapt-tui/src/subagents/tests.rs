@@ -1,5 +1,5 @@
 use super::*;
-use crate::{backend::Command, ui_ops::subagents::key};
+use crate::{backend::Command, ui_ops::crew::agent_key as key};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use grapt_client::{wire::session_id, SessionSummary};
 use ratatui::{backend::TestBackend, Terminal};
@@ -200,7 +200,7 @@ fn sheet7_agent_strip_sits_above_prompt_and_alt_down_opens_the_agents_hub(
         .ok_or("the click asks for the hub")?;
     assert!(matches!(action, Action::Hub));
     let (backend, received, _) = crate::test_support::backend();
-    crate::ui_ops::subagents::perform(&mut ui, &backend, action);
+    crate::ui_ops::crew::perform_agent_action(&mut ui, &backend, action);
     assert_eq!(
         hub(&ui).map(|pane| pane.view()),
         Some(crate::crew::View::All)

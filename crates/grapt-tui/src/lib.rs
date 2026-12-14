@@ -78,8 +78,6 @@ mod ui_ops;
 mod usage;
 mod views;
 mod vim;
-#[cfg(windows)]
-mod windows_input;
 
 #[cfg(test)]
 use backend::Command;
@@ -271,7 +269,7 @@ fn run(config: Config, access: &crate::console::Access) -> Result<(), RunError> 
     let console = crate::console::Listener::new(wake.clone())?;
     let backend = Backend::start(config.clone(), wake.clone()).map_err(RunError::Backend)?;
     #[cfg(windows)]
-    let _console_mode = windows_input::Mode::enter(access).map_err(RunError::Terminal)?;
+    let _console_mode = startup_input::windows::Mode::enter(access).map_err(RunError::Terminal)?;
     let _restore = crate::console::Restore::new(access, io::stdout());
     crate::console::enter(&mut io::stdout()).map_err(RunError::Terminal)?;
     let input = startup_input::start(wake.clone(), config.prompt.is_some())?;
