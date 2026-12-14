@@ -8,12 +8,13 @@ const LAYERS: &[&str] = &[
     "grapt-config",
     "grapt-connections",
     "grapt-provider",
+    "grapt-runtime",
     "grapt-session",
     "grapt-store",
     "grapt-types",
 ];
-const LIBRARIES: &[&str] = &["ring", "serde", "serde_json", "thiserror"];
-const DEV: &[&str] = &["rusqlite", "tempfile"];
+const LIBRARIES: &[&str] = &["ring", "rusqlite", "serde", "serde_json", "thiserror"];
+const DEV: &[&str] = &["tempfile"];
 
 fn admit(edge: &Value, crates: &Path) -> bool {
     let name = edge["name"].as_str().unwrap_or_default();

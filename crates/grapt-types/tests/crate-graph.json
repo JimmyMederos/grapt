@@ -52,6 +52,7 @@
     "grapt-config",
     "grapt-connections",
     "grapt-provider",
+    "grapt-runtime",
     "grapt-session",
     "grapt-store",
     "grapt-types"

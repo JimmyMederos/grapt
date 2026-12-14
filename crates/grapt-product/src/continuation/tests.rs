@@ -45,6 +45,7 @@ mod recent_overflow;
 mod recent_window;
 mod requested_compaction;
 pub(crate) mod response_groups;
+mod retained_request;
 mod retried_response_order;
 mod reused_call_ids;
 mod split_exchange;
@@ -52,11 +53,7 @@ mod structural_bounds;
 mod structural_request;
 mod user_images;
 
-thread_local! {
-    /// Artifact bytes this thread's continuation reads fetched: the witness
-    /// that a refused request never read past its declared bound.
-    pub(super) static FETCHED_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
+pub(super) use grapt_engine::continuation::artifact_reads::FETCHED_BYTES;
 mod shell_preview;
 mod summary_guard;
 mod sustained_defects;

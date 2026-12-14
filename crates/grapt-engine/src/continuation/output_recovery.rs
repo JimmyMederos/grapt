@@ -2,11 +2,16 @@
 // Modified by Grapt: derive historical advisories from existing durable facts.
 //! Reconstruct recovery advisories from the Steps that actually consumed them.
 //! The cue is request context, never a synthetic human admission.
-use super::*;
+use std::collections::HashMap;
+
+use grapt_provider::CodexInputItem;
 use grapt_session::history::AssistantMessage;
+use grapt_session::inbox::Inbox;
+use grapt_store::write::EventStore;
+use grapt_types::SessionId;
 use grapt_types::{EventSeq, ProviderCompletionDisposition, StepNumber};
 
-pub(super) fn rows<S: grapt_session::inbox::ExposedStore>(
+pub fn rows<S: grapt_session::inbox::ExposedStore>(
     inbox: &Inbox<S>,
     session: &SessionId,
     messages: &[AssistantMessage],
@@ -200,7 +205,7 @@ fn issuing_position(
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum OutputRecoveryError {
+pub enum OutputRecoveryError {
     #[error("{0}")]
     UnreadableInput(#[from] grapt_session::inbox::InboxError),
     #[error("{0}")]
@@ -249,7 +254,7 @@ pub(crate) enum OutputRecoveryError {
     ForeignReservation,
 }
 
-pub(crate) fn cue_item() -> CodexInputItem {
+pub fn cue_item() -> CodexInputItem {
     CodexInputItem::Message(grapt_provider::InputMessage {
         role: grapt_provider::MessageRole::User,
         content: "[Output limit recovery] Your previous response reached the output token \

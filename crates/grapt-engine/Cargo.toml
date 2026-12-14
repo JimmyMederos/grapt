@@ -9,16 +9,21 @@ description = "Model-turn core: tool-history paging, request ordering, and usage
 grapt-config = { path = "../grapt-config" }
 grapt-connections = { path = "../grapt-connections" }
 grapt-provider = { path = "../grapt-provider" }
+grapt-runtime = { path = "../grapt-runtime" }
 grapt-session = { path = "../grapt-session" }
 grapt-store = { path = "../grapt-store" }
 grapt-types = { path = "../grapt-types" }
 ring = { workspace = true }
+rusqlite = { workspace = true, features = ["bundled"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 
+[features]
+# Exposes the artifact-read byte witness to dependants' tests.
+testkit = []
+
 [dev-dependencies]
-rusqlite = { workspace = true, features = ["bundled"] }
 tempfile = { workspace = true }
 
 [lints]

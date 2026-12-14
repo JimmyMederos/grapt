@@ -1,19 +1,24 @@
 //! Rebuild a request only from a committed descriptor and verified artifacts.
 
-use super::*;
-use grapt_types::{CompactionSummary, EventId, EventSeq, RetainedHistory};
+use super::artifact_reads::{read_text as read_artifact_text, ArtifactReadError};
+use grapt_session::inbox::Inbox;
+use grapt_store::artifact::FilesystemArtifactStore;
+use grapt_types::{
+    CaptureDisposition, CompactionSummary, EventId, EventSeq, MessageId, RetainedHistory, SessionId,
+};
 
-pub(super) const RETENTION_POLICY: &str = "scc-original-users-v4";
-pub(super) const MAX_SELECTION_BYTES: u64 = 16 * 1024;
-pub(super) const MAX_SUMMARY_BYTES: u64 = 64 * 1024;
+pub const RETENTION_POLICY: &str = "scc-original-users-v4";
+pub const MAX_SELECTION_BYTES: u64 = 16 * 1024;
+pub const MAX_SUMMARY_BYTES: u64 = 64 * 1024;
 /// The most a provider compaction artifact may hold: its items' retained
 /// states (each within the adapter state bound) and their framing.
-pub(super) const MAX_PROVIDER_SUMMARY_BYTES: u64 = 320 * 1024;
+pub const MAX_PROVIDER_SUMMARY_BYTES: u64 = 320 * 1024;
 /// The most compaction items one provider compaction may commit.
-pub(super) const MAX_COMPACTION_ITEMS: usize = 4;
+pub const MAX_COMPACTION_ITEMS: usize = 4;
 
 /// What a committed compaction left in place of the history it covered.
-pub(super) enum RetainedSummary {
+#[derive(Debug)]
+pub enum RetainedSummary {
     /// a Grapt summary text.
     Text(String),
     /// The provider's opaque compaction items. Only the target that produced
@@ -22,7 +27,7 @@ pub(super) enum RetainedSummary {
 }
 
 #[derive(Debug)]
-pub(super) struct Selection {
+pub struct Selection {
     pub session: SessionId,
     pub input: MessageId,
     pub compaction: grapt_types::CompactionId,
@@ -42,7 +47,7 @@ pub(super) struct Selection {
 /// extension of the coding request, or the cold request (history quoted as
 /// data) and why.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum SummaryPlan {
+pub enum SummaryPlan {
     Warm,
     ColdNoCodingRequest,
     /// The coding request offered hosted search and the summary attempt could
@@ -69,7 +74,7 @@ impl SummaryPlan {
         Self::ColdCompactionResponseNotSingleItem,
     ];
 
-    pub(super) fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Self::Warm => "warm",
             Self::ColdNoCodingRequest => "cold:no-coding-request",
@@ -88,7 +93,7 @@ impl SummaryPlan {
 /// The outcome of a provider compaction attempt, recorded with the
 /// descriptor it led to so a benchmark can count fallbacks.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum ServerOutcome {
+pub enum ServerOutcome {
     /// The provider's items were committed, from a call reporting these
     /// input and output tokens.
     Committed {
@@ -106,7 +111,7 @@ pub(super) enum ServerOutcome {
 }
 
 #[derive(Debug)]
-pub(super) struct AdmissionDiagnosis {
+pub struct AdmissionDiagnosis {
     pub trigger: grapt_types::CompactionTrigger,
     pub estimate_basis: &'static str,
     pub estimate: u64,
@@ -119,7 +124,7 @@ pub(super) struct AdmissionDiagnosis {
 }
 
 impl Selection {
-    pub(super) fn encode(&self) -> serde_json::Value {
+    pub fn encode(&self) -> serde_json::Value {
         let mut value = serde_json::json!({"session":self.session.as_str(), "input":self.input.as_str(),
             "compaction":self.compaction.as_str(), "from":self.from, "source_head":self.source_head});
         if let (Some(root), Some(diagnosis)) = (value.as_object_mut(), &self.admission) {
@@ -173,7 +178,7 @@ impl Selection {
         value
     }
 
-    pub(super) fn decode(text: &str) -> Result<Self, SelectionDecodeError> {
+    pub fn decode(text: &str) -> Result<Self, SelectionDecodeError> {
         let value: serde_json::Value =
             serde_json::from_str(text).map_err(SelectionDecodeError::InvalidJson)?;
         let object = value.as_object().ok_or(SelectionDecodeError::NotAnObject)?;
@@ -273,7 +278,8 @@ fn decode_server(value: &serde_json::Value) -> Result<ServerOutcome, SelectionDe
     }
 }
 
-pub(super) struct RetainedContext {
+#[derive(Debug)]
+pub struct RetainedContext {
     pub compaction: grapt_types::CompactionId,
     pub identity: grapt_types::RequestContextIdentity,
     pub original_users: bool,
@@ -290,7 +296,7 @@ pub(super) struct RetainedContext {
 }
 
 impl RetainedContext {
-    pub(super) fn load<S: grapt_session::inbox::ExposedStore>(
+    pub fn load<S: grapt_session::inbox::ExposedStore>(
         inbox: &Inbox<S>,
         artifacts: &FilesystemArtifactStore,
         session: &SessionId,
@@ -492,7 +498,7 @@ fn trigger_name(trigger: grapt_types::CompactionTrigger) -> &'static str {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum SelectionDecodeError {
+pub enum SelectionDecodeError {
     #[error("{0}")]
     InvalidJson(#[source] serde_json::Error),
     #[error("{0}")]
@@ -551,7 +557,7 @@ impl From<SelectionDecodeError> for String {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum RetainedError {
+pub enum RetainedError {
     #[error("committed context is unreadable: {0}")]
     UnreadableContext(#[source] grapt_store::compaction::CompactionError),
     #[error("retained selection is malformed: {0}")]
@@ -559,7 +565,7 @@ pub(crate) enum RetainedError {
     #[error("{0}")]
     UnreadableInput(#[source] grapt_session::inbox::InboxError),
     #[error("{0}")]
-    ArtifactUnreadable(#[from] crate::continuation::artifact_reads::ArtifactReadError),
+    ArtifactUnreadable(#[from] ArtifactReadError),
     #[error("committed context uses an unsupported retention policy")]
     UnsupportedPolicy,
     #[error("committed context has no deterministic selection")]
