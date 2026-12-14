@@ -10,10 +10,7 @@ use ratatui::{
     layout::{Alignment, Rect},
     style::Modifier,
     text::{Line, Span},
-    widgets::{
-        Block, Borders, Clear, List, ListItem, ListState, Paragraph, Scrollbar,
-        ScrollbarOrientation, ScrollbarState,
-    },
+    widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph},
     Frame,
 };
 
@@ -80,6 +77,7 @@ pub struct Picker {
     query: String,
     offset: usize,
     page: usize,
+    bar: crate::list_bar::ListBar,
     pub pending: bool,
 }
 
@@ -174,6 +172,23 @@ impl Picker {
         self.selected = entries.get(next).copied().unwrap_or(0);
     }
 
+    /// A wheel turn, or a pointer on the list's scrollbar, moves the
+    /// selection; whether the event was the list's.
+    pub fn pointer(&mut self, event: crossterm::event::MouseEvent, wheel: usize) -> bool {
+        let entries = self.entries();
+        let current = entries
+            .iter()
+            .position(|&index| index == self.selected)
+            .unwrap_or(self.offset);
+        let Some(next) = self.bar.pointer(event, current, wheel) else {
+            return false;
+        };
+        if let Some(&selected) = entries.get(next) {
+            self.selected = selected;
+        }
+        true
+    }
+
     pub fn draw(
         &mut self,
         frame: &mut Frame<'_>,
@@ -181,6 +196,7 @@ impl Picker {
         current: Option<&ModelRow>,
         p: Palette,
     ) {
+        self.bar.hide();
         frame.render_widget(Clear, area);
         let block = models_block(self.pending, p);
         let inner = block.inner(area);
@@ -254,16 +270,14 @@ impl Picker {
             );
             self.offset = state.offset();
             if show_scroll {
-                draw_models_scrollbar(
+                self.bar.draw(
                     frame,
-                    Rect {
-                        x: list_full.right().saturating_sub(1),
-                        width: 1,
-                        ..list_full
-                    },
-                    entries.len(),
-                    usize::from(list.height),
-                    selected_pos.unwrap_or(self.offset),
+                    list_full,
+                    (
+                        entries.len(),
+                        usize::from(list.height),
+                        selected_pos.unwrap_or(self.offset),
+                    ),
                     p,
                 );
             }
@@ -324,28 +338,6 @@ fn model_list_item<'a>(row: &ModelRow, current: Option<&ModelRow>, p: Palette) -
         spans.push(Span::styled(" · disabled", p.normal().fg(p.muted)));
     }
     ListItem::new(Line::from(spans))
-}
-
-fn draw_models_scrollbar(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    total: usize,
-    viewport: usize,
-    position: usize,
-    p: Palette,
-) {
-    let mut sb = ScrollbarState::new(total)
-        .viewport_content_length(viewport)
-        .position(position);
-    frame.render_stateful_widget(
-        Scrollbar::new(ScrollbarOrientation::VerticalRight)
-            .begin_symbol(None)
-            .end_symbol(None)
-            .track_style(p.normal().bg(p.panel).fg(p.rule()))
-            .thumb_style(p.normal().bg(p.panel).fg(p.muted)),
-        area,
-        &mut sb,
-    );
 }
 
 #[cfg(test)]

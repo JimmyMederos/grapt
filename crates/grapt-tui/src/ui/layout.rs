@@ -20,6 +20,12 @@ pub struct Layout {
     pub(crate) scrollbar_area: Rect,
     /// A scrollbar drag in progress.
     pub(crate) scrollbar_grab: Option<crate::mouse::Grab>,
+    /// Where the draft's rows were painted, and the first wrapped row shown.
+    pub(crate) composer_text: Rect,
+    pub(crate) composer_top: usize,
+    /// The draft positions before and after the cell a held left press
+    /// began on.
+    pub(crate) composer_grab: Option<[(usize, usize); 2]>,
 }
 
 impl Layout {
@@ -42,6 +48,13 @@ impl Layout {
             u16::from(conversation.width > 0),
             transcript.height,
         );
+    }
+
+    /// Adopt where the draft's rows are painted in `composer`, below
+    /// `images` attachment rows, scrolled to keep `cursor_row` in view.
+    pub(super) fn frame_composer(&mut self, composer: Rect, images: usize, cursor_row: usize) {
+        self.composer_text = crate::composer::text_area(composer, images);
+        self.composer_top = crate::composer::first_row(cursor_row, self.composer_text.height);
     }
 
     /// A seat view covers the local transcript, which then takes no clicks.

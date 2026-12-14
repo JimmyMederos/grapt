@@ -43,6 +43,11 @@ pub fn key(key: KeyEvent, ui: &mut Ui, backend: &Backend, now: Duration) -> Opti
     if key.kind != KeyEventKind::Press {
         return Some(false);
     }
+    // With text selected, Ctrl+C copies it instead of clearing or stopping.
+    if !ui.input_owned() && crate::ui_ops::clipboard::copy_selection(ui) {
+        ui.quit.disarm();
+        return Some(false);
+    }
     if ui.connect.visible() {
         ui.clipboard.reset();
         let busy = !ui.connect.accepts_input();
@@ -78,9 +83,7 @@ pub fn key(key: KeyEvent, ui: &mut Ui, backend: &Backend, now: Duration) -> Opti
     } else {
         ui.input.recall.cancel(&mut ui.input.composer);
         if !ui::draft(ui).is_empty() {
-            ui.input.composer.edit(|area| {
-                area.clear();
-            });
+            ui.input.composer.replace("");
             ui.input.vim.settle(&mut ui.input.composer);
             ui.input.recall.edited();
         }

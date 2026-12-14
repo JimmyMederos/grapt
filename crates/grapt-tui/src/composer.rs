@@ -124,8 +124,9 @@ pub fn paint(
         }
     }
     let total_rows = composer_rows.len();
-    let top = cursor_row.saturating_sub(usize::from(inner.height.saturating_sub(1)));
-    let text_width = inner.width.saturating_sub(2);
+    let text = text_area(area, image_count);
+    let top = first_row(cursor_row, text.height);
+    let text_width = text.width;
     let rendered_rows: Vec<Line<'static>> = composer_rows
         .into_iter()
         .skip(top)
@@ -134,14 +135,7 @@ pub fn paint(
         .collect();
     let last_idx = rendered_rows.len().saturating_sub(1);
     let last_width = rendered_rows.last().map_or(0, Line::width);
-    frame.render_widget(
-        Paragraph::new(rendered_rows),
-        Rect {
-            x: inner.x.saturating_add(2),
-            width: text_width,
-            ..inner
-        },
-    );
+    frame.render_widget(Paragraph::new(rendered_rows), text);
     paint_hint(
         frame,
         inner,
@@ -149,6 +143,30 @@ pub fn paint(
         (running, image_count, has_folded_paste, total_rows),
         p,
     );
+}
+
+/// Where the draft's rows are painted inside the composer `area`: beside the
+/// prompt gutter, below any attachment rows, and inside the rules.
+pub fn text_area(area: Rect, images: usize) -> Rect {
+    use ratatui::widgets::{Block, Borders};
+    let inner = Block::default()
+        .borders(Borders::TOP | Borders::BOTTOM)
+        .inner(area)
+        .inner(ratatui::layout::Margin::new(1, 0));
+    let image_rows = u16::try_from(images)
+        .unwrap_or(u16::MAX)
+        .min(inner.height.saturating_sub(1));
+    Rect {
+        x: inner.x.saturating_add(2),
+        y: inner.y.saturating_add(image_rows),
+        width: inner.width.saturating_sub(2),
+        height: inner.height.saturating_sub(image_rows),
+    }
+}
+
+/// The first wrapped draft row shown, keeping the cursor's row in view.
+pub fn first_row(cursor_row: usize, height: u16) -> usize {
+    cursor_row.saturating_sub(usize::from(height.saturating_sub(1)))
 }
 
 fn paint_hint(

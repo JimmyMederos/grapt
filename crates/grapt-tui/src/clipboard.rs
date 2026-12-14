@@ -22,6 +22,9 @@ pub enum Action {
     },
 }
 
+/// The footer's word while an image is read; the read's reply replaces it.
+const READING: &str = "Reading image…";
+
 #[derive(Default)]
 pub struct State {
     epoch: u64,
@@ -153,6 +156,9 @@ impl Worker {
         if let Some(reply) = reply {
             self.busy = false;
             self.pasting = false;
+            if state.hint() == Some(READING) {
+                state.hint = None;
+            }
             if reply.epoch == state.epoch {
                 match reply.result {
                     Ok(None) => state.notice("Copied", now),
@@ -171,6 +177,7 @@ impl Worker {
                     &action,
                     Action::Paste | Action::Attach { .. } | Action::PastedPath { .. }
                 );
+                let reading = matches!(&action, Action::Attach { .. } | Action::PastedPath { .. });
                 if self
                     .requests
                     .try_send(Request {
@@ -180,6 +187,9 @@ impl Worker {
                     .is_ok()
                 {
                     self.busy = true;
+                    if reading {
+                        state.hint = Some((READING.into(), Duration::MAX));
+                    }
                 } else {
                     self.pasting = false;
                     state.notice("Clipboard unavailable", now);

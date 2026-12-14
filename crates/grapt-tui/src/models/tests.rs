@@ -260,3 +260,79 @@ fn an_unreported_tool_surface_reads_as_unknown_not_as_a_denial() -> TestResult {
     assert_eq!(tools(&known), "tools —");
     Ok(())
 }
+
+/// The picker's scrollbar thumb drags, its track pages, and the wheel
+/// steps the list, all without moving the transcript behind it.
+#[test]
+fn the_model_scrollbar_drags_pages_and_wheels_only_the_picker() -> TestResult {
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+    let mut ui = Ui::new(false);
+    let mut picker = Picker::default();
+    picker.loaded(
+        (0..40)
+            .map(|index| row(index, "high"))
+            .collect::<Result<_, _>>()?,
+        None,
+    );
+    ui.modal = Some(ActiveModal::Models(picker));
+    ui.navigation.edges = (true, true);
+    let mut terminal = Terminal::new(TestBackend::new(60, 24))?;
+    let mut thumb = |ui: &mut Ui| -> Result<(u16, Vec<u16>), Box<dyn std::error::Error>> {
+        terminal.draw(|frame| ui.draw(frame))?;
+        let buffer = terminal.backend().buffer();
+        let cells: Vec<(u16, u16)> = (0..24)
+            .flat_map(|y| (0..60).map(move |x| (x, y)))
+            .filter(|&(x, y)| buffer[(x, y)].symbol() == "█")
+            .collect();
+        let x = cells.first().ok_or("no scrollbar thumb")?.0;
+        Ok((x, cells.iter().map(|&(_, y)| y).collect()))
+    };
+    let pointer = |ui: &mut Ui, kind, (column, row)| {
+        let modifiers = KeyModifiers::NONE;
+        crate::mouse::handle(
+            MouseEvent {
+                kind,
+                column,
+                row,
+                modifiers,
+            },
+            ui,
+        )
+    };
+    let shown = |ui: &Ui| {
+        open_picker(ui)
+            .and_then(Picker::selected)
+            .map(|row| row.name.clone())
+    };
+    let (x, rows) = thumb(&mut ui)?;
+    pointer(&mut ui, MouseEventKind::ScrollDown, (x, rows[0]));
+    assert_eq!(shown(&ui).as_deref(), Some("Model003"));
+    let (x, rows) = thumb(&mut ui)?;
+    let below = rows.last().ok_or("thumb")? + 2;
+    pointer(&mut ui, MouseEventKind::Down(MouseButton::Left), (x, below));
+    assert!(shown(&ui).is_some_and(|name| name.as_str() > "Model010"));
+    let (x, rows) = thumb(&mut ui)?;
+    pointer(
+        &mut ui,
+        MouseEventKind::Down(MouseButton::Left),
+        (x, rows[0]),
+    );
+    pointer(&mut ui, MouseEventKind::Drag(MouseButton::Left), (x, 23));
+    pointer(&mut ui, MouseEventKind::Up(MouseButton::Left), (x, 23));
+    assert_eq!(shown(&ui).as_deref(), Some("Model039"));
+    let (x, rows) = thumb(&mut ui)?;
+    pointer(
+        &mut ui,
+        MouseEventKind::Down(MouseButton::Left),
+        (x, rows[0]),
+    );
+    pointer(&mut ui, MouseEventKind::Drag(MouseButton::Left), (x, 0));
+    assert_eq!(shown(&ui).as_deref(), Some("Model000"));
+    assert_eq!(
+        ui.navigation
+            .advance(&mut ui.transcript, Default::default()),
+        None
+    );
+    assert_eq!(ui.transcript.scroll, 0);
+    Ok(())
+}

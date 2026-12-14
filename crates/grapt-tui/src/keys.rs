@@ -489,7 +489,8 @@ fn composer_overlay_key(
         ui.transcript.toggle_details();
         return Some(Ok(false));
     }
-    let at_start = ui.input.composer.cursor() == (0, 0);
+    // A selection reaching the start is the draft's to delete, not a chip's.
+    let at_start = ui.input.composer.cursor() == (0, 0) && !ui.input.composer.is_selecting();
     if ui.mentions_enabled() && ui.input.images.key(key, at_start) {
         return Some(Ok(false));
     }
@@ -732,9 +733,7 @@ fn send_or_run_draft(ui: &mut Ui, backend: &Backend) -> Result<bool, SendError> 
                 return Ok(false);
             }
         };
-        ui.input.composer.edit(|area| {
-            area.clear();
-        });
+        ui.input.composer.replace("");
         ui.input.vim.settle(&mut ui.input.composer);
         ui.input.recall.edited();
         return Ok(exit);
@@ -753,7 +752,6 @@ fn send_or_run_draft(ui: &mut Ui, backend: &Backend) -> Result<bool, SendError> 
             path: path.into(),
             draft: Some(text),
         });
-        ui.status = "Reading image…".into();
         return Ok(false);
     }
     if text.trim() == "/attach" {

@@ -383,10 +383,7 @@ impl TerminalLoop<'_> {
         }
         match finished.resume_input(&mut self.notifier, self.access) {
             Ok(text) => {
-                self.ui.input.composer.edit(|area| {
-                    area.clear();
-                    area.insert_str(&text);
-                });
+                self.ui.input.composer.replace(&text);
                 self.ui.input.vim.settle(&mut self.ui.input.composer);
                 self.ui.input.recall.edited();
                 self.ui.input.pastes.prune(&keys::draft(&self.ui));

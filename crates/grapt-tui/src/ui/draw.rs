@@ -311,6 +311,8 @@ impl Ui {
             active_agent.as_deref(),
             p,
         );
+        self.layout
+            .frame_composer(regions.composer, self.input.images.len(), cursor_row);
         crate::composer::paint(
             frame,
             regions.composer,

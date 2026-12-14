@@ -72,6 +72,16 @@ impl<'a> Editor<'a> {
     pub fn move_cursor(&mut self, movement: CursorMove) {
         self.area.move_cursor(movement);
     }
+    /// Put the cursor at `(row, column)`. `extend` keeps, or begins where
+    /// the cursor was, a selection; otherwise any selection ends.
+    pub fn point(&mut self, at: (usize, usize), extend: bool) {
+        if !extend {
+            self.area.cancel_selection();
+        } else if !self.area.is_selecting() {
+            self.area.start_selection();
+        }
+        goto(&mut self.area, at);
+    }
     pub fn edit(&mut self, apply: impl FnOnce(&mut TextArea<'a>)) -> bool {
         let before = Snapshot::capture(&self.area);
         apply(&mut self.area);
@@ -90,6 +100,15 @@ impl<'a> Editor<'a> {
             self.trim_history();
         }
         true
+    }
+    /// Replace the whole draft with `text`. A selection ends first: the
+    /// area's own clear would otherwise delete only the selected part.
+    pub fn replace(&mut self, text: &str) -> bool {
+        self.edit(|area| {
+            area.cancel_selection();
+            area.clear();
+            area.insert_str(text);
+        })
     }
     pub fn insert_str(&mut self, text: impl AsRef<str>) -> bool {
         self.edit(|area| {
@@ -239,6 +258,20 @@ mod tests {
         assert_eq!(editor.lines().last(), Some(&"a".repeat(127)));
         assert!(editor.redo());
         assert_eq!(editor.lines().last(), Some(&"a".repeat(128)));
+    }
+
+    #[test]
+    fn replacing_a_draft_with_a_selection_replaces_all_of_it() {
+        let mut editor = Editor::default();
+        editor.insert_str("keep none of this");
+        // Anchored mid-draft: the area's own clear deletes only what lies
+        // before the anchor.
+        editor.move_cursor(CursorMove::Head);
+        editor.move_cursor(CursorMove::WordForward);
+        editor.input(KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT));
+        assert!(editor.is_selecting());
+        editor.replace("");
+        assert_eq!(editor.lines(), [""]);
     }
 
     #[test]
