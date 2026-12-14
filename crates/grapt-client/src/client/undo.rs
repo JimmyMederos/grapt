@@ -1,18 +1,10 @@
 //! Native file undo and redo keep the exact preview across uncertain
 //! transport replies. Redo re-applies what the most recent undo restored,
 //! through the same review, apply and reconcile steps.
-use super::prepared::{Accepted, Done, PreparedCall, Restore, Route, SelectionStamp, Step};
+use super::prepared::{
+    Accepted, Direction, Done, PreparedCall, Restore, Route, SelectionStamp, Step,
+};
 use super::*;
-
-/// Which way a file restore goes.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum Direction {
-    /// Back to the files before the last turn's edits.
-    #[default]
-    Undo,
-    /// Forward again, to the files the last undo replaced.
-    Redo,
-}
 
 impl Direction {
     fn preview(self) -> Operation {

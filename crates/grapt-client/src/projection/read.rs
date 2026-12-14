@@ -214,8 +214,9 @@ fn numbered_lines(output: &str) -> Option<Lines> {
 #[cfg(test)]
 mod tests;
 
-/// Use the same numbered-read decoder for the compact tool output preview.
-pub(super) fn tool_preview(tool: &DurableTool) -> Option<(Vec<String>, usize)> {
+/// The numbered rows a completed read tool returned, through the same
+/// decoder the read view uses, for the compact tool output preview.
+pub(super) fn tool_rows(tool: &DurableTool) -> Option<Vec<(u64, String)>> {
     let DurableToolState::Completed { output, .. } = &tool.state else {
         return None;
     };
@@ -224,10 +225,5 @@ pub(super) fn tool_preview(tool: &DurableTool) -> Option<(Vec<String>, usize)> {
         "read_lines" => read_lines(output)?,
         _ => return None,
     };
-    let shown = rows
-        .iter()
-        .take(3)
-        .map(|(number, text)| format!("{number}: {}", super::tool_summary::compact(text, 500)))
-        .collect();
-    Some((shown, rows.len().saturating_sub(3)))
+    Some(rows)
 }

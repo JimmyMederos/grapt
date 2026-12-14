@@ -2,17 +2,10 @@
 // Copyright 2025 OpenAI. Licensed under the Apache License, Version 2.0.
 // Modified by Grapt: adapted app_backtrack.rs prompt reopening to the typed
 // native API, exact-source reconciliation and bounded durable history reload.
-use super::prepared::{Accepted, Cut, Done, PreparedCall, Route, SelectionStamp, Step};
+use super::prepared::{
+    Accepted, Cut, Done, PreparedCall, Route, SelectionStamp, ShownPrompt, Step,
+};
 use super::*;
-
-/// The prompt a chooser showed for a rewind position. The rewind cuts
-/// nothing unless the service selects that same prompt; `whole` is false
-/// when the shown text was only the prompt's beginning.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ShownPrompt {
-    pub text: String,
-    pub whole: bool,
-}
 
 impl ShownPrompt {
     fn matches(&self, prompt: &str) -> bool {
