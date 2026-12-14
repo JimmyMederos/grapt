@@ -6,7 +6,6 @@
 //! decision, the one place both fragments come from, and the unit
 //! witnesses that stand in for an application.
 
-use crate::history;
 use grapt_session::StepTerminal;
 use grapt_types::ProviderCompletionDisposition;
 
@@ -61,7 +60,7 @@ pub(crate) fn public_terminal(
             Some("error"),
             Some((
                 "StepFailed",
-                format!("unknown step failure: {}", history::display_safe(tag, 64)),
+                format!("unknown step failure: {}", display_safe(tag, 64)),
             )),
         ),
         Some(StepTerminal::Failed {
@@ -121,6 +120,39 @@ pub(crate) fn terminal_fragments(
         None => String::new(),
     };
     Ok((finish, error))
+}
+
+/// Untrusted stored text, made safe for a screen: byte-capped on a char
+/// boundary, then every non-printable char replaced by its `\u{hex}`
+/// escape. The escape form keeps the output ONE line and free of ESC,
+/// newline and control bytes — a tag that carried a terminal escape cannot
+/// re-inject it.
+fn is_terminal_printable(ch: char) -> bool {
+    let code = ch as u32;
+    // ASCII control chars (newline, ESC included), DEL and the C1 block are
+    // terminal machinery, not text: an unescaped one of them could steer a
+    // screen. The two Unicode separator chars break lines in most renderers.
+    code >= 0x20
+        && code != 0x7f
+        && !((0x80..=0x9f).contains(&code))
+        && code != 0x2028
+        && code != 0x2029
+}
+
+pub(crate) fn display_safe(raw: &str, raw_cap_bytes: usize) -> String {
+    let mut end = raw.len().min(raw_cap_bytes);
+    while !raw.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut out = String::new();
+    for ch in raw[..end].chars() {
+        if is_terminal_printable(ch) {
+            out.push(ch);
+        } else {
+            out.push_str(&format!("\\u{{{:x}}}", ch as u32));
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -324,6 +356,34 @@ mod public_terminal_tests {
         assert_eq!(
             message, "unknown step failure: aborted\\u{1b}[31m",
             "the tag is sanitized, not Debug-rendered or re-injected"
+        );
+    }
+
+    /// W5: untrusted stored text is made safe for a screen — every terminal
+    /// control char is escaped, the result is one printable line, and the
+    /// byte cap holds on a char boundary.
+    #[test]
+    fn display_safe_escapes_terminal_machinery_and_caps_on_char_boundaries() {
+        let raw = "boom\u{1b}[31m\nsecond\u{9f}line";
+        let out = display_safe(raw, 512);
+        assert_eq!(
+            out, "boom\\u{1b}[31m\\u{a}second\\u{9f}line",
+            "each control char becomes its named escape"
+        );
+        assert!(
+            out.chars().all(is_terminal_printable),
+            "no terminal machinery survives: {out:?}"
+        );
+        assert_eq!(
+            display_safe("k".repeat(200).as_str(), 64),
+            "k".repeat(64),
+            "the cap counts bytes"
+        );
+        let wide = "\u{4e2d}".repeat(40);
+        assert_eq!(
+            display_safe(&wide, 64),
+            "\u{4e2d}".repeat(21),
+            "the cap never splits a char"
         );
     }
 }

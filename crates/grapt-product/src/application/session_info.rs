@@ -1,35 +1,11 @@
 //! Session information projection, separate from application composition.
 use super::application_read::ApplicationRead;
-use super::read_projection::ReadProjectionError;
 use super::{session_cost, ServerApplication, SessionMetrics};
+use crate::read_refusal::{CommittedSessionError, SessionInfoError};
 use crate::usage::usage_float;
 use crate::usage::{aggregate_usage, CompleteUsage};
 use grapt_types::SessionId;
 use serde_json::{json, Value};
-
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum SessionInfoError {
-    #[error("{0}")]
-    Record(#[from] grapt_session::SessionStoreError),
-    #[error("{0}")]
-    Read(#[from] ReadProjectionError),
-    #[error("{0}")]
-    HistoryRead(#[from] grapt_session::history::HistoryReadError),
-    #[error("{0}")]
-    HistoryFold(#[from] grapt_session::history::HistoryError),
-    #[error("{0}")]
-    Json(#[from] serde_json::Error),
-    #[error("session projection is not an object")]
-    NotObject,
-}
-
-#[derive(Debug, thiserror::Error)]
-#[error("Session {session} was committed but its answer could not be read: {source}")]
-pub(crate) struct CommittedSessionError {
-    session: SessionId,
-    #[source]
-    source: SessionInfoError,
-}
 
 /// Keep metadata storage failures typed while refusing structurally incomplete carry.
 pub(crate) fn lookup(
@@ -98,6 +74,21 @@ impl CommittedSession {
 }
 
 impl ServerApplication {
+    /// One Session's information, read off the projection.
+    pub(crate) fn read_session(
+        &self,
+        session: SessionId,
+    ) -> grapt_api::wire::ApplicationFuture<
+        grapt_api::wire::SessionResponseDto,
+        grapt_api::wire::SessionLookupApplicationError,
+    > {
+        use grapt_api::wire::SessionLookupApplicationError;
+        self.read_projection(
+            move |application| lookup(application, &session),
+            |_| SessionLookupApplicationError::Unavailable,
+        )
+    }
+
     /// Project `session` on the writer's own store, from inside the job that
     /// committed it. A failure still names the committed Session.
     pub(crate) fn committed_session(
@@ -105,10 +96,7 @@ impl ServerApplication {
         inbox: &mut grapt_session::inbox::LentInbox<'_>,
         session: &SessionId,
     ) -> Result<CommittedSession, CommittedSessionError> {
-        let committed = |source| CommittedSessionError {
-            session: session.clone(),
-            source,
-        };
+        let committed = |source| CommittedSessionError::new(session.clone(), source);
         let inbox = std::cell::RefCell::new(inbox);
         let read = ApplicationRead::lent(self, &inbox);
         let record = read

@@ -13,7 +13,7 @@ pub(crate) enum WriterRefusal {
     Refused(String),
     SessionCreate(Box<grapt_runtime::SessionPortError>),
     SessionCreateBusy(Box<grapt_runtime::SessionPortError>),
-    CommittedSession(Box<crate::application::session_info::CommittedSessionError>),
+    CommittedSession(Box<crate::read_refusal::CommittedSessionError>),
     SessionRecord(Box<grapt_runtime::SessionPortError>),
 }
 

@@ -7,14 +7,20 @@ struct RuntimeCommitExecutor;
 
 impl CommitExecutor for RuntimeCommitExecutor {
     fn execute(&self, work: &mut dyn FnMut()) {
-        match tokio::runtime::Handle::try_current() {
-            Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
-                tokio::task::block_in_place(work);
-            }
-            // Startup and synchronous/current-thread test owners have no
-            // concurrent product HTTP host to hand off. Avoid Tokio's panic.
-            _ => work(),
+        blocking(work);
+    }
+}
+
+/// Run synchronous store work on this thread, first handing the scheduler
+/// core off when this thread is a multi-thread runtime worker.
+pub(crate) fn blocking<T>(work: impl FnOnce() -> T) -> T {
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+            tokio::task::block_in_place(work)
         }
+        // Startup and synchronous/current-thread test owners have no
+        // concurrent product HTTP host to hand off. Avoid Tokio's panic.
+        _ => work(),
     }
 }
 

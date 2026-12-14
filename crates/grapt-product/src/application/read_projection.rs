@@ -1,6 +1,7 @@
 //! Run a whole durable projection on one private snapshot off async workers.
 use super::{application_read::ApplicationRead, Inbox, ServerApplication};
-use crate::read_refusal::ReadRefusal;
+pub(crate) use crate::commit_executor::blocking;
+use crate::read_refusal::ReadProjectionError;
 use grapt_api::wire::ApplicationFuture;
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
@@ -10,22 +11,6 @@ use tokio::time::Instant;
 // Bounds blocking dispatch and reader checkout. Once acquired, a snapshot's
 // bounded rows and bytes may take longer to hydrate and encode.
 const READ_WAIT_DEADLINE: Duration = Duration::from_millis(500);
-
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum ReadProjectionError {
-    #[error("{}", ReadRefusal::Busy.detail())]
-    CancelledOrExpired,
-    #[error("read cancellation mutex is poisoned")]
-    Poisoned,
-    #[error("{0}")]
-    Snapshot(#[source] grapt_store::read_pool::ReadPoolError),
-    #[error("{}", ReadRefusal::from(.0).detail())]
-    AsyncCheckout(#[source] grapt_store::read_pool::ReadPoolError),
-    #[error("{}", writer_detail(.0))]
-    Writer(#[source] grapt_store::gateway::GatewayError),
-    #[error("history read task failed: {0}")]
-    Task(#[source] tokio::task::JoinError),
-}
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum InboxDispatchError {
@@ -120,15 +105,6 @@ fn begin_queued_read(
     begin_read(state, deadline)
 }
 
-pub(crate) fn blocking<T>(work: impl FnOnce() -> T) -> T {
-    match tokio::runtime::Handle::try_current() {
-        Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
-            tokio::task::block_in_place(work)
-        }
-        _ => work(),
-    }
-}
-
 /// Run a synchronous route on the blocking pool, so its writer waits never
 /// park an async worker before the route's future is even returned.
 pub(crate) fn off_worker<T: Send + 'static, E: Send + 'static>(
@@ -158,42 +134,6 @@ pub(crate) async fn on_inbox_writer<
         .await
         .map_err(InboxDispatchError::from)?
         .map_err(InboxDispatchError::from)?
-}
-
-/// A full writer queue is the same retryable wait as a busy reader.
-fn writer_detail(error: &grapt_store::gateway::GatewayError) -> String {
-    use grapt_store::gateway::GatewayError;
-    match error {
-        GatewayError::Busy | GatewayError::StorageStalled => ReadRefusal::Busy.detail().to_owned(),
-        GatewayError::Closed
-        | GatewayError::WriterReentry
-        | GatewayError::Panicked
-        | GatewayError::ExclusivePanicked
-        | GatewayError::LeftOpen
-        | GatewayError::OutcomeUnknown
-        | GatewayError::Storage(_)
-        | GatewayError::SqliteStorage(_)
-        | GatewayError::WriterStopped(_)
-        | GatewayError::Close(_)
-        | GatewayError::Read(_)
-        | GatewayError::Start(_) => error.to_string(),
-    }
-}
-
-impl From<&grapt_store::read_pool::ReadPoolError> for ReadRefusal {
-    fn from(error: &grapt_store::read_pool::ReadPoolError) -> Self {
-        use grapt_store::read_pool::ReadPoolError;
-        match error {
-            ReadPoolError::Busy => ReadRefusal::Busy,
-            ReadPoolError::Closed
-            | ReadPoolError::Poisoned
-            | ReadPoolError::Identity(_)
-            | ReadPoolError::Replaced
-            | ReadPoolError::JournalMode(_)
-            | ReadPoolError::Store(_)
-            | ReadPoolError::Sqlite(_) => ReadRefusal::Failed,
-        }
-    }
 }
 
 fn finish_snapshot(inbox: Inbox, completed: bool) -> Result<(), ReadProjectionError> {
@@ -347,19 +287,5 @@ impl ServerApplication {
         })?;
         self.remember_launch(&record);
         Ok(record)
-    }
-
-    pub(crate) fn read_session(
-        &self,
-        session: grapt_types::SessionId,
-    ) -> ApplicationFuture<
-        grapt_api::wire::SessionResponseDto,
-        grapt_api::wire::SessionLookupApplicationError,
-    > {
-        use grapt_api::wire::SessionLookupApplicationError;
-        self.read_projection(
-            move |application| super::session_info::lookup(application, &session),
-            |_| SessionLookupApplicationError::Unavailable,
-        )
     }
 }

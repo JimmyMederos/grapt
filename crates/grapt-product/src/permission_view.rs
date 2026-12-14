@@ -14,8 +14,6 @@ use grapt_store::commit_projection::{CommittedReadProjection, PreparedReadProjec
 use grapt_store::event::EventKind;
 use grapt_types::SessionId;
 
-use crate::application::ServerApplication;
-
 const MAX_GENERATION_BYTES: usize = 1_048_576;
 const MAX_SESSIONS: usize = 4096;
 const MAX_PERMISSIONS: usize = 4096;
@@ -64,7 +62,7 @@ impl PermissionView {
     ) -> Result<Arc<Self>, String> {
         let view = Arc::new(Self::default());
         let projection = Arc::new(ViewProjection(Arc::clone(&view)));
-        crate::application::read_projection::blocking(|| {
+        crate::commit_executor::blocking(|| {
             gateway.exclusive_blocking(move |inbox| {
                 inbox.store_mut().install_read_projection(projection);
             })
@@ -272,14 +270,4 @@ fn build(connection: &Connection) -> Result<Option<Generation>, String> {
         #[cfg(test)]
         allocation_bytes,
     }))
-}
-
-impl ServerApplication {
-    pub(super) fn poll_committed_permissions(
-        &self,
-        owner: &PermissionOwner<'_>,
-        session: Option<&SessionId>,
-    ) -> Option<Result<PermissionHttpPage, PollError>> {
-        self.permission_view.poll(owner, session)
-    }
 }
