@@ -253,15 +253,24 @@ const AUTHOR: &[Builtin] = &concat::<23>(&[
     ],
 ]);
 
-// Default Ask with explicit read-only inspection and authoring allowances;
-// shell commands, external directories, and unknown tools ask unless approved.
-const MAINTAINER: &[Builtin] = &concat::<23>(&[
+// Maintainer works unasked inside the workspace: every file operation and
+// ordinary shell commands, which run in the OS sandbox. Destructive commands,
+// sandbox widening, external directories, fetches, memory writes and unknown
+// tools still ask, and the owner floor still asks before editing its config.
+const MAINTAINER: &[Builtin] = &concat::<24>(&[
     &[rule("*", "*", Effect::Ask)],
     &inspection!(),
-    &authoring!(),
     &[
+        rule("fs.create", "*", Effect::Allow),
+        rule("fs.modify", "*", Effect::Allow),
+        rule("fs.overwrite", "*", Effect::Allow),
+        rule("fs.move", "*", Effect::Allow),
+        rule("fs.delete", "*", Effect::Allow),
+        rule("memory.write", "*", Effect::Ask),
         rule(crate::SANDBOX_WRITE_ACTION, "*", Effect::Ask),
         rule(crate::SANDBOX_MSYS_ACTION, "*", Effect::Ask),
+        // Last match wins: a destructive command matches both and asks.
+        rule("shell", "*", Effect::Allow),
         destructive("shell", Effect::Ask),
         rule("external_directory", "*", Effect::Ask),
     ],

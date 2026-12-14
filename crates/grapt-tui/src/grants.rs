@@ -34,7 +34,7 @@ const MODES: [ModeRow; 4] = [
     ModeRow {
         name: "maintainer",
         arg: "maintainer",
-        description: "workspace edits; ask for shell, overwrites and deletes",
+        description: "workspace files and sandboxed commands; ask if destructive",
         dangerous: false,
     },
     ModeRow {

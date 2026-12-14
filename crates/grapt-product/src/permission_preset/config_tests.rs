@@ -49,7 +49,7 @@ fn planning_edits_only_markdown_documents_in_the_literal_plan_directory() -> Res
     for (action, expected) in [
         ("fs.create", Effect::Allow),
         ("fs.modify", Effect::Allow),
-        ("fs.overwrite", Effect::Ask),
+        ("fs.overwrite", Effect::Allow),
     ] {
         assert_eq!(
             decide(&policy, action, "/repo/weird?*/plans/design.md"),

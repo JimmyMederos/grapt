@@ -8,7 +8,7 @@ for unattended work.
 | - | - | - | - | - | - |
 | `inspect` | allowed | denied | denied | denied | denied |
 | `author` | allowed | allowed | denied | asks | asks |
-| `maintainer` (default) | allowed | allowed | asks | asks | asks |
+| `maintainer` (default) | allowed | allowed | allowed in the sandbox; destructive asks | allowed | asks |
 | `bypass` (explicit only) | allowed | allowed | allowed | allowed | allowed |
 
 Creating, editing, moving or deleting a permission authority source asks under
