@@ -1,335 +1,32 @@
 //! Conservative request projection; never provider-confirmed tokenizer truth.
+mod diagnosis;
 mod persisted;
 mod request_diagnostics;
+mod sizing;
 mod summary;
 mod usage;
+
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
-pub(crate) use usage::{
-    auto_compact_reached, ceiling_size, confirmed_usage_in, ConfirmedUsage, ConfirmedUsageError,
-};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use grapt_provider::{CodexInputItem, ProviderRequest};
 use grapt_types::{ContextFailure, SessionId};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum EstimateBasis {
-    /// Provider-confirmed input for the exact prior request, plus a local
-    /// estimate for the new suffix.
-    ConfirmedPrefix,
-    /// A local estimate scaled by this target's own confirmed usage.
-    Calibrated,
-    /// A local estimate scaled by another target's confirmed usage, standing
-    /// in until this target reports its own. It is not evidence about this
-    /// target's tokenizer, so a final refusal treats it as [`Self::Estimated`].
-    Provisional,
-    /// The uncalibrated byte bound.
-    Estimated,
-    StructuralWindow,
-}
+pub use diagnosis::{
+    AdmissionDiagnosis, DiagnosisSlot, Estimate, EstimateBasis, PlannedCoverage, RequestSnapshot,
+};
+pub(super) use sizing::item_charge;
+pub use sizing::{estimate, fits, input, input_mut, output_reserve, HEADROOM, OUTPUT_RESERVE};
+pub use usage::{
+    auto_compact_reached, ceiling_size, confirmed_usage_in, ConfirmedUsage, ConfirmedUsageError,
+};
 
-impl EstimateBasis {
-    /// The durable descriptor records provenance, not method: a calibrated
-    /// count is still a local estimate, so it keeps the existing vocabulary and
-    /// no older reader is handed an unknown basis.
-    pub(crate) const fn name(self) -> &'static str {
-        match self {
-            Self::ConfirmedPrefix => "confirmed-prefix",
-            Self::Calibrated | Self::Provisional | Self::Estimated => "estimated",
-            Self::StructuralWindow => "structural-window",
-        }
-    }
-}
+use sizing::{context_bytes, reasoning_units};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct AdmissionDiagnosis {
-    pub trigger: grapt_types::CompactionTrigger,
-    pub estimate_basis: EstimateBasis,
-    pub estimate: u64,
-    pub budget: u64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Estimate {
-    /// The request at this target's observed confirmed-per-estimated ratio,
-    /// with no margin. Every admission decision reads this number: the window
-    /// fit, the configured threshold, the project's 90% ceiling, the recorded
-    /// coding-request count and therefore the summary budget.
-    ///
-    /// It is a local estimate, so it can under-count when content changed
-    /// since the last observed request; the provider's own overflow
-    /// classification recovers that with the Step's single rebuild. Charging
-    /// the margin here instead compacted a session at about half its real
-    /// usage and refused the cache-warm summary that would have fit;
-    /// the margin survives only as the conservative payload bound in
-    /// [`Calibration::charge`].
-    pub tokens: u64,
-    pub basis: EstimateBasis,
-}
-
-#[derive(Clone, Default)]
-pub(crate) struct DiagnosisSlot(std::sync::Arc<std::sync::Mutex<DiagnosisState>>);
-
-impl std::fmt::Debug for DiagnosisSlot {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("DiagnosisSlot")
-    }
-}
-
-#[derive(Clone, Default)]
-struct DiagnosisState {
-    diagnosis: Option<AdmissionDiagnosis>,
-    request: Option<CodingRequest>,
-    /// The same-target calibration admission used, so the rebuilt request is
-    /// judged by the rule that triggered its compaction.
-    calibration: Option<Calibration>,
-    encoding: Option<grapt_provider::RequestEncoding>,
-    /// The request and calibration the previous plan sent, kept for one plan
-    /// so a structural refusal, which plans no request, can stand on it.
-    previous: Option<(CodingRequest, Option<Calibration>)>,
-    /// What this plan's request can carry, read before its history.
-    planned: Option<PlannedCoverage>,
-    /// Whether `request` was admitted to be sent. Only a sent request is the
-    /// prefix the provider holds; one refused at the threshold, or one reused
-    /// for a refusal, is not kept.
-    sent: bool,
-}
-
-/// The history a coding request can carry: nothing after the Session head
-/// its plan read at, and nothing from the next input's ceiling on, which its
-/// own context stops before.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct PlannedCoverage {
-    pub(crate) head: u64,
-    pub(crate) ceiling: Option<u64>,
-}
-
-#[derive(Clone)]
-struct CodingRequest {
-    request: ProviderRequest,
-    history_start: usize,
-    /// Admission's token charge, replaced by observed input once it is sent.
-    tokens: Option<u64>,
-    /// [`DiagnosisState::planned`] of the plan that built it.
-    coverage: Option<PlannedCoverage>,
-}
-
-pub(crate) struct RequestSnapshot {
-    request: Option<CodingRequest>,
-    calibration: Option<Calibration>,
-    encoding: Option<grapt_provider::RequestEncoding>,
-}
-
-impl DiagnosisSlot {
-    pub(crate) fn request_snapshot(&self) -> RequestSnapshot {
-        let state = super::lock(&self.0);
-        RequestSnapshot {
-            request: state.request.clone(),
-            calibration: state.calibration.clone(),
-            encoding: state.encoding.clone(),
-        }
-    }
-
-    pub(crate) fn restore_request(&self, snapshot: RequestSnapshot) {
-        let mut state = super::lock(&self.0);
-        state.request = snapshot.request;
-        state.calibration = snapshot.calibration;
-        state.encoding = snapshot.encoding;
-    }
-
-    /// Start the next plan. The calibration describes a target, not the
-    /// request, so it stays until [`Self::retarget`] reads it for the plan's
-    /// target: a plan refused before admission records one would otherwise
-    /// have its compaction judge history in raw local units.
-    pub(crate) fn clear(&self) {
-        let mut state = super::lock(&self.0);
-        let calibration = state.calibration.clone();
-        let previous = if state.sent {
-            state
-                .request
-                .take()
-                .map(|request| (request, calibration.clone()))
-        } else {
-            None
-        };
-        *state = DiagnosisState {
-            previous,
-            calibration,
-            ..DiagnosisState::default()
-        };
-    }
-
-    /// A structural refusal returns before any coding request is planned, so
-    /// the compactor had none to extend: on row A all 12 compactions fell back
-    /// from the provider's server-side compaction ("no coding request") and
-    /// from the cache-warm summary to a cold one that read nothing from cache
-    /// (SC-COMPACT-01). The request the previous plan recorded is the one the
-    /// provider last received, and the summary window's cut never passes the
-    /// opening of the response it produced, so it stands for that window. It
-    /// serves this one refusal and is not kept past the next plan.
-    pub(crate) fn reuse_previous_request(&self) {
-        let mut state = super::lock(&self.0);
-        if state.request.is_some() {
-            return;
-        }
-        if let Some((request, calibration)) = state.previous.take() {
-            state.request = Some(request);
-            state.calibration = calibration;
-        }
-    }
-
-    /// The planned request was admitted and goes to the provider.
-    pub(crate) fn sent(&self) {
-        super::lock(&self.0).sent = true;
-    }
-
-    pub(crate) fn record(&self, diagnosis: AdmissionDiagnosis) {
-        super::lock(&self.0).diagnosis = Some(diagnosis);
-    }
-
-    pub(crate) fn record_encoding(&self, encoding: grapt_provider::RequestEncoding) {
-        super::lock(&self.0).encoding = Some(encoding);
-    }
-
-    /// Read the kept calibration as `target`, which this plan issued, reads
-    /// it: its own measurement, otherwise provisionally.
-    pub(crate) fn retarget(&self, target: &grapt_types::ResolvedModelTarget) {
-        let mut state = super::lock(&self.0);
-        state.calibration = state
-            .calibration
-            .as_ref()
-            .and_then(|calibration| calibration.for_target(target));
-    }
-
-    pub(crate) fn record_calibration(&self, calibration: Option<Calibration>) {
-        super::lock(&self.0).calibration = calibration;
-    }
-
-    pub(crate) fn record_request(
-        &self,
-        request: &ProviderRequest,
-        history_start: usize,
-    ) -> Result<(), ContextFailure> {
-        if history_start > input(request).len() {
-            return Err(ContextFailure::CompactionFailed);
-        }
-        let mut state = super::lock(&self.0);
-        let coverage = state.planned;
-        state.request = Some(CodingRequest {
-            request: request.clone(),
-            history_start,
-            tokens: None,
-            coverage,
-        });
-        Ok(())
-    }
-
-    /// The admitted count this plan judged its request by, never a margin
-    /// above it: a margin-inflated number is not usage and must not stand in
-    /// as the coding request's count for the warm summary budget.
-    pub(crate) fn record_tokens(&self, count: u64, previous_input: Option<u64>) {
-        let mut state = super::lock(&self.0);
-        if let Some(request) = &mut state.request {
-            request.tokens = Some(count);
-        }
-        if let (Some((request, _)), Some(tokens)) = (&mut state.previous, previous_input) {
-            request.tokens = Some(tokens);
-        }
-    }
-
-    /// A large new tool result can exceed even the compaction window. Use
-    /// the last sent prefix instead; its coverage keeps the unseen tail exact.
-    pub(crate) fn retain_fitting_request(&self, budget: u64) -> Result<(), &'static str> {
-        let mut state = super::lock(&self.0);
-        if state.request.is_none() && state.previous.is_none() {
-            return Err("no coding request");
-        }
-        let encoding = state.encoding.clone();
-        let fits_request = |request: &CodingRequest, calibration: Option<&Calibration>| {
-            let count = match request.tokens {
-                Some(count) => count,
-                None => {
-                    let full = estimate(&request.request)?;
-                    match calibration {
-                        Some(calibration) => calibration.tokens(full)?,
-                        None => encoding.as_ref().map_or(Ok(full), |encoding| {
-                            encoding
-                                .estimate(&request.request)
-                                .map_err(|_| ContextFailure::CompactionFailed)
-                        })?,
-                    }
-                }
-            };
-            Ok::<_, ContextFailure>(fits(count, SUMMARY_OUTPUT_RESERVE, budget))
-        };
-        if let Some(request) = &state.request {
-            if fits_request(request, state.calibration.as_ref())
-                .map_err(|_| "coding request accounting failed")?
-            {
-                return Ok(());
-            }
-        }
-        if let Some((request, calibration)) = state.previous.take() {
-            if fits_request(&request, calibration.as_ref())
-                .map_err(|_| "coding request accounting failed")?
-            {
-                state.request = Some(request);
-                state.calibration = calibration;
-                return Ok(());
-            }
-        }
-        Err("coding request exceeds provider compaction budget")
-    }
-
-    /// What this plan's request can carry, read before its history.
-    pub(crate) fn record_coverage(&self, coverage: Option<PlannedCoverage>) {
-        super::lock(&self.0).planned = coverage;
-    }
-
-    /// What the coding request could carry, which bounds what a summary
-    /// standing for it may claim to cover (the SC-COMPACT-01 fix 2 review hold).
-    pub(crate) fn covered(&self) -> Option<PlannedCoverage> {
-        super::lock(&self.0)
-            .request
-            .as_ref()
-            .and_then(|coding| coding.coverage)
-    }
-
-    /// A request with history holes cannot stand for any contiguous durable
-    /// prefix. Forget it and the previous-request fallback: only a new cold
-    /// summary that quotes durable history may replace that history.
-    pub(crate) fn discard_partial_projection(&self) {
-        let mut state = super::lock(&self.0);
-        state.request = None;
-        state.previous = None;
-        state.planned = None;
-    }
-
-    /// Forget the coding request, so no summary extends it.
-    pub(crate) fn discard_request(&self) {
-        super::lock(&self.0).request = None;
-    }
-
-    /// The last coding request admission planned, as it would be sent.
-    pub(crate) fn coding_request(&self) -> Option<ProviderRequest> {
-        super::lock(&self.0)
-            .request
-            .as_ref()
-            .map(|coding| coding.request.clone())
-    }
-
-    pub(crate) fn matching(
-        &self,
-        trigger: grapt_types::CompactionTrigger,
-    ) -> Option<AdmissionDiagnosis> {
-        let mut diagnosis = super::lock(&self.0).diagnosis?;
-        let structural = diagnosis.estimate_basis == EstimateBasis::StructuralWindow;
-        if structural != (trigger == grapt_types::CompactionTrigger::StructuralBound) {
-            return None;
-        }
-        diagnosis.trigger = trigger;
-        Some(diagnosis)
-    }
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|_| panic!("continuation admission lock poisoned"))
 }
 
 /// The margin on a target's observed confirmed-per-estimated ratio, used only
@@ -342,7 +39,7 @@ impl DiagnosisSlot {
 /// safe. Judging a request's size at it is not: it is not what the provider
 /// charged, so it compacted a Session at about half its real usage.
 /// [`Calibration::tokens`] is the judging count.
-pub(crate) const CALIBRATION_MARGIN: u64 = 2;
+const CALIBRATION_MARGIN: u64 = 2;
 
 const MAX_ESTIMATED_PER_CONFIRMED: u64 = 8;
 
@@ -350,7 +47,7 @@ const MAX_ESTIMATED_PER_CONFIRMED: u64 = 8;
 /// units, can plausibly charge: its byte units at
 /// [`MAX_ESTIMATED_PER_CONFIRMED`] per token, plus its image charges, which
 /// are already tokens and stay whole.
-pub(crate) fn densest(request: &ProviderRequest, units: u64) -> u64 {
+pub fn densest(request: &ProviderRequest, units: u64) -> u64 {
     let images = input(request)
         .iter()
         .map(|item| match item {
@@ -366,8 +63,8 @@ pub(crate) fn densest(request: &ProviderRequest, units: u64) -> u64 {
 }
 
 /// Provider-confirmed input per locally estimated unit, for one exact target.
-#[derive(Clone)]
-pub(crate) struct Calibration {
+#[derive(Debug, Clone)]
+pub struct Calibration {
     target: TargetKey,
     confirmed: u64,
     estimated: u64,
@@ -429,7 +126,13 @@ impl Calibration {
     /// `estimated` local units at the observed ratio itself, rounded up and
     /// never more than the uncalibrated estimate. This is what admission
     /// judges: this target's own provider-charged tokens per local unit.
-    pub(crate) fn tokens(&self, estimated: u64) -> Result<u64, ContextFailure> {
+    #[cfg(feature = "testkit")]
+    pub fn tokens(&self, estimated: u64) -> Result<u64, ContextFailure> {
+        self.scaled(estimated, 1)
+    }
+
+    #[cfg(not(feature = "testkit"))]
+    pub(super) fn tokens(&self, estimated: u64) -> Result<u64, ContextFailure> {
         self.scaled(estimated, 1)
     }
 
@@ -440,7 +143,13 @@ impl Calibration {
     /// (a summary payload, a working set, a rebuilt request), and is the exact
     /// inverse of [`Self::within`]. It is never a request's admission size:
     /// that is [`Self::tokens`].
-    pub(crate) fn charge(&self, estimated: u64) -> Result<u64, ContextFailure> {
+    #[cfg(feature = "testkit")]
+    pub fn charge(&self, estimated: u64) -> Result<u64, ContextFailure> {
+        self.scaled(estimated, CALIBRATION_MARGIN)
+    }
+
+    #[cfg(not(feature = "testkit"))]
+    pub(super) fn charge(&self, estimated: u64) -> Result<u64, ContextFailure> {
         self.scaled(estimated, CALIBRATION_MARGIN)
     }
 
@@ -449,7 +158,7 @@ impl Calibration {
     /// `tokens`, as that charge never exceeds its estimate. Used only to size
     /// content Grapt chooses to pack, never to judge a request the provider
     /// already accounted for.
-    pub(crate) fn within(&self, tokens: u64) -> u64 {
+    pub(super) fn within(&self, tokens: u64) -> u64 {
         let units = u128::from(tokens)
             .saturating_mul(u128::from(self.estimated))
             .checked_div(u128::from(self.confirmed).saturating_mul(u128::from(CALIBRATION_MARGIN)))
@@ -473,7 +182,13 @@ impl Calibration {
 /// survives a restart (see [`persisted`]). Bounded; an evicted Session only
 /// loses its accounting, never correctness.
 #[derive(Clone, Default)]
-pub(crate) struct SessionCalibrations(Arc<Mutex<BTreeMap<SessionId, SessionAccounting>>>);
+pub struct SessionCalibrations(Arc<Mutex<BTreeMap<SessionId, SessionAccounting>>>);
+
+impl std::fmt::Debug for SessionCalibrations {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("SessionCalibrations")
+    }
+}
 
 #[derive(Default)]
 struct SessionAccounting {
@@ -491,7 +206,7 @@ const MAX_CALIBRATED_SESSIONS: usize = 256;
 impl SessionCalibrations {
     /// `session`'s calibration as `target` reads it, for a compaction that
     /// runs before the execution plans its first request.
-    pub(crate) fn calibration_for(
+    pub fn calibration_for(
         &self,
         session: &SessionId,
         target: &grapt_types::ResolvedModelTarget,
@@ -500,14 +215,14 @@ impl SessionCalibrations {
     }
 
     fn get(&self, session: &SessionId) -> (Option<Calibration>, Option<Prior>) {
-        let sessions = super::lock(&self.0);
+        let sessions = lock(&self.0);
         sessions.get(session).map_or((None, None), |held| {
             (held.calibration.clone(), held.previous.clone())
         })
     }
 
     fn update(&self, session: &SessionId, change: impl FnOnce(&mut SessionAccounting)) {
-        let mut sessions = super::lock(&self.0);
+        let mut sessions = lock(&self.0);
         if !sessions.contains_key(session) && sessions.len() >= MAX_CALIBRATED_SESSIONS {
             let _ = sessions.pop_first();
         }
@@ -518,7 +233,7 @@ impl SessionCalibrations {
 /// What later admission needs of an admitted request, without retaining it:
 /// its target, its input length, a digest of its shape and input, and its
 /// local estimate, whole and without its reasoning replay.
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 struct Prior {
     attempt: Option<grapt_types::PhysicalAttemptId>,
     target: TargetKey,
@@ -564,8 +279,8 @@ impl Prior {
     }
 }
 
-#[derive(Default)]
-pub(crate) struct Accounting {
+#[derive(Debug, Default)]
+pub struct Accounting {
     previous: Option<Prior>,
     pending: Option<Prior>,
     calibration: Option<Calibration>,
@@ -573,7 +288,7 @@ pub(crate) struct Accounting {
     recovery_encoding: Option<grapt_provider::RequestEncoding>,
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 struct TargetKey {
     model: grapt_types::ModelRef,
     route: grapt_types::ModelRouteId,
@@ -603,16 +318,13 @@ impl TargetKey {
 }
 
 impl Accounting {
-    pub(crate) fn set_recovery_encoding(
-        &mut self,
-        encoding: Option<grapt_provider::RequestEncoding>,
-    ) {
+    pub fn set_recovery_encoding(&mut self, encoding: Option<grapt_provider::RequestEncoding>) {
         self.recovery_encoding = encoding;
     }
     /// Share this Session's calibration and last admitted request with its
     /// later executions, so the first Step of a new prompt is charged from
     /// the provider's confirmed count of the history it repeats.
-    pub(crate) fn for_session(sessions: SessionCalibrations, session: SessionId) -> Self {
+    pub fn for_session(sessions: SessionCalibrations, session: SessionId) -> Self {
         let (calibration, previous) = sessions.get(&session);
         Self {
             previous,
@@ -622,17 +334,14 @@ impl Accounting {
         }
     }
 
-    pub(crate) fn previous_attempt(&self) -> Option<&grapt_types::PhysicalAttemptId> {
+    pub fn previous_attempt(&self) -> Option<&grapt_types::PhysicalAttemptId> {
         self.previous
             .as_ref()
             .and_then(|previous| previous.attempt.as_ref())
     }
 
     /// Context identity changes on compaction; catalog/schema refreshes do not.
-    pub(crate) fn previous_context_is_retained(
-        &self,
-        planned: &grapt_runtime::PlannedAttempt,
-    ) -> bool {
+    pub fn previous_context_is_retained(&self, planned: &grapt_runtime::PlannedAttempt) -> bool {
         self.previous.as_ref().is_some_and(|prior| {
             prior.target.matches(planned.authority.model())
                 && prior.context == planned.context
@@ -640,7 +349,7 @@ impl Accounting {
         })
     }
 
-    pub(crate) fn record_context(&mut self, context: Option<&grapt_types::RequestContextIdentity>) {
+    pub fn record_context(&mut self, context: Option<&grapt_types::RequestContextIdentity>) {
         if let Some(pending) = &mut self.pending {
             pending.context = context.cloned();
         }
@@ -648,7 +357,7 @@ impl Accounting {
 
     /// The calibration valid for `target`: its own usage's when there is
     /// any, otherwise the last measured target's, provisionally.
-    pub(crate) fn calibration_for(
+    pub fn calibration_for(
         &self,
         target: &grapt_types::ResolvedModelTarget,
     ) -> Option<Calibration> {
@@ -664,7 +373,7 @@ impl Accounting {
         self.calibration = Some(calibration);
     }
 
-    pub(crate) fn admitted(&mut self, attempt: &grapt_types::PhysicalAttemptId) {
+    pub fn admitted(&mut self, attempt: &grapt_types::PhysicalAttemptId) {
         self.previous = self.pending.take().map(|mut prior| {
             prior.attempt = Some(attempt.clone());
             prior
@@ -674,7 +383,7 @@ impl Accounting {
         }
     }
 
-    pub(crate) fn estimate(
+    pub fn estimate(
         &mut self,
         request: &ProviderRequest,
         target: &grapt_types::ResolvedModelTarget,
@@ -739,7 +448,7 @@ impl Accounting {
         // Framing, identities and tool schemas count toward the estimate but
         // not the read bound, so judging them here refused, as a failed
         // compaction, a request the reader had just admitted near the bound.
-        if context_bytes(request) > super::MAX_CONTEXT_BYTES {
+        if context_bytes(request) > crate::continuation::rows::MAX_CONTEXT_BYTES {
             return Err(ContextFailure::CompactionFailed);
         }
         self.pending = Prior::of(request, TargetKey::new(target), full);
@@ -747,222 +456,51 @@ impl Accounting {
     }
 }
 
-pub(crate) fn input(request: &ProviderRequest) -> &[CodexInputItem] {
-    match request {
-        ProviderRequest::OpenAiResponses(request) => &request.input,
-        ProviderRequest::ChatGptCodex(request) => &request.input,
-        ProviderRequest::AnthropicMessages(request) | ProviderRequest::VertexAnthropic(request) => {
-            &request.messages
-        }
-        ProviderRequest::OpenAiCompatible(request) | ProviderRequest::WatsonxChat(request) => {
-            &request.messages
-        }
-        ProviderRequest::BedrockConverse(request) => &request.messages,
-        ProviderRequest::GoogleGemini(request) | ProviderRequest::VertexGemini(request) => {
-            &request.messages
-        }
-        ProviderRequest::CohereChat(request) => &request.messages,
-    }
-}
-
-pub(crate) fn input_mut(request: &mut ProviderRequest) -> &mut Vec<CodexInputItem> {
-    match request {
-        ProviderRequest::OpenAiResponses(request) => &mut request.input,
-        ProviderRequest::ChatGptCodex(request) => &mut request.input,
-        ProviderRequest::AnthropicMessages(request) | ProviderRequest::VertexAnthropic(request) => {
-            &mut request.messages
-        }
-        ProviderRequest::OpenAiCompatible(request) | ProviderRequest::WatsonxChat(request) => {
-            &mut request.messages
-        }
-        ProviderRequest::BedrockConverse(request) => &mut request.messages,
-        ProviderRequest::GoogleGemini(request) | ProviderRequest::VertexGemini(request) => {
-            &mut request.messages
-        }
-        ProviderRequest::CohereChat(request) => &mut request.messages,
-    }
-}
-
-impl super::ContinuationRead<'_, '_> {
-    /// Whether a user-requested `/compact` is pending. It runs as the first
-    /// compaction of the next input's first Step (CODING-QUALITY-01 /compact,
-    /// option iii), whatever the context size.
-    pub(crate) fn compaction_requested(&self) -> Result<bool, ContextFailure> {
-        self.inbox
-            .pending_compaction(&self.continuation.session)
-            .map(|pending| pending.is_some())
-            .map_err(|_| ContextFailure::CompactionFailed)
-    }
-}
-
-pub(crate) const OUTPUT_RESERVE: u32 = 16_384;
-
-/// A summary request's output reserve: the summary's own output bound.
-const SUMMARY_OUTPUT_RESERVE: u32 = 8192;
-pub(crate) const HEADROOM: u64 = 4096;
-
-pub(crate) fn estimate(request: &ProviderRequest) -> Result<u64, ContextFailure> {
-    let items = input(request);
-    // Fixed envelope and per-item framing are charged in addition to UTF-8
-    // bytes. This is an estimate for byte tokenizers, not observed usage.
-    let mut count = 256u64;
-    for item in items {
-        count = count
-            .checked_add(item_charge(item)?)
-            .ok_or(ContextFailure::CompactionFailed)?;
-    }
-    if let ProviderRequest::AnthropicMessages(request) | ProviderRequest::VertexAnthropic(request) =
-        request
-    {
-        if let Some(suffix) = request
-            .uncached_system_suffix
-            .as_deref()
-            .filter(|text| !text.is_empty())
-        {
-            count = add(count, suffix.len(), 64)?;
-        }
-    }
-    if let Some(search) = request.web_search() {
-        count = add(count, search.encoded_bytes(), 128)?;
-    }
-    if let Some(search) = request.anthropic_web_search() {
-        count = add(count, search.encoded_bytes(), 128)?;
-    }
-    for tool in request.tools() {
-        let bytes = tool
-            .name
-            .len()
-            .saturating_add(tool.description.as_ref().map_or(0, String::len))
-            .saturating_add(tool.input_schema.len());
-        let bytes = match &tool.input_format {
-            grapt_provider::ToolInputFormat::Json => bytes,
-            grapt_provider::ToolInputFormat::Text { grammar } => {
-                bytes.saturating_add(grammar.len())
-            }
-        };
-        count = add(count, bytes, 128)?;
-    }
-    Ok(count)
-}
-
-/// The local units of the reasoning replays `request` carries: Responses
-/// reasoning and Anthropic or Bedrock thinking.
-fn reasoning_units(request: &ProviderRequest) -> Result<u64, ContextFailure> {
-    input(request)
-        .iter()
-        .filter(|item| {
-            matches!(item, CodexInputItem::ProviderReplay(replay)
-                if replay.is_responses_reasoning()
-                    || replay.is_anthropic_thinking()
-                    || replay.is_bedrock_thinking())
-        })
-        .try_fold(0u64, |units, item| {
-            units
-                .checked_add(item_charge(item)?)
-                .ok_or(ContextFailure::CompactionFailed)
-        })
-}
-
-/// `request`'s input content bytes, as the history reader bounds them.
-fn context_bytes(request: &ProviderRequest) -> usize {
-    input(request)
-        .iter()
-        .map(super::context_item_bytes)
-        .fold(0, usize::saturating_add)
-}
-
-/// One history item's local admission units, including framing, identities
-/// and image tokens. Working-set retention must charge the same item.
-pub(super) fn item_charge(item: &CodexInputItem) -> Result<u64, ContextFailure> {
-    if matches!(item, CodexInputItem::AssistantResponseStart) {
-        return Ok(0);
-    }
-    let mut count = 0;
-    let bytes = match item {
-        CodexInputItem::EffortUpdate(value) => value.as_str().len(),
-        CodexInputItem::Message(message) => message.content.len(),
-        CodexInputItem::ImageUser {
-            text: output,
-            images,
-        }
-        | CodexInputItem::ImageToolOutput { output, images, .. } => {
-            count = add(count, 0, images.estimated_tokens())?;
-            output.as_str().len()
-        }
-        CodexInputItem::CompatibleReasoning(text) => text.as_str().len(),
-        CodexInputItem::ProviderReplay(replay) => replay.byte_len(),
-        CodexInputItem::ToolCall {
-            call,
-            tool,
-            arguments,
-        }
-        | CodexInputItem::TextToolCall {
-            call,
-            tool,
-            input: arguments,
-        } => call
-            .as_str()
-            .len()
-            .saturating_add(tool.as_str().len())
-            .saturating_add(arguments.as_str().len()),
-        CodexInputItem::ToolOutput { call, output, .. } => {
-            call.as_str().len().saturating_add(output.as_str().len())
-        }
-        CodexInputItem::AssistantResponseStart
-        | CodexInputItem::UserTurnStart
-        | CodexInputItem::CompactionTrigger => 0,
+#[cfg(test)]
+fn test_projection_target() -> Result<grapt_types::ResolvedModelTarget, String> {
+    use grapt_types::{
+        AccountId, BaseModelId, CredentialVersion, ModelCatalog, ModelCatalogRecord,
+        ModelCatalogVersion, ModelFamilyId, ModelId, ModelRegistry, ModelRouteId, PolicyVersion,
+        ProviderId, RoutingRequest,
     };
-    add(count, bytes, 64)
-}
-
-fn add(count: u64, bytes: usize, framing: u64) -> Result<u64, ContextFailure> {
-    u64::try_from(bytes)
-        .ok()
-        .and_then(|bytes| count.checked_add(bytes))
-        .and_then(|count| count.checked_add(framing))
-        .ok_or(ContextFailure::CompactionFailed)
-}
-
-/// The output reserved for `request` in a `budget`-token window: the bound it
-/// names, in full, or else the product default. Codex carries no bound on the
-/// wire. A request naming none lets the provider use what the window leaves,
-/// so the default never takes more than a quarter of a small window: in a
-/// 32K window it would otherwise leave history about a third of it.
-pub(crate) fn output_reserve(request: &ProviderRequest, budget: u64) -> u32 {
-    let default =
-        u32::try_from(budget / 4).map_or(OUTPUT_RESERVE, |quarter| quarter.min(OUTPUT_RESERVE));
-    let named = |bound: Option<grapt_provider::MaxOutputTokens>| {
-        bound.map_or(default, grapt_provider::MaxOutputTokens::value)
-    };
-    match request {
-        ProviderRequest::OpenAiResponses(request) => named(request.max_output_tokens),
-        ProviderRequest::AnthropicMessages(request) | ProviderRequest::VertexAnthropic(request) => {
-            request.max_tokens.value()
-        }
-        ProviderRequest::BedrockConverse(request) => request.max_tokens.value(),
-        ProviderRequest::OpenAiCompatible(request) | ProviderRequest::WatsonxChat(request) => {
-            named(request.max_tokens)
-        }
-        ProviderRequest::GoogleGemini(request) | ProviderRequest::VertexGemini(request) => {
-            named(request.max_tokens)
-        }
-        ProviderRequest::CohereChat(request) => named(request.max_tokens),
-        ProviderRequest::ChatGptCodex(_) => default,
-    }
-}
-
-/// Admission compares an input count with the model's advertised maximum
-/// (`budget`) minus the output reserve and headroom: the operating threshold.
-/// The maximum itself is never lowered.
-pub(crate) fn fits(input: u64, reserve: u32, budget: u64) -> bool {
-    input
-        .checked_add(u64::from(reserve))
-        .and_then(|sum| sum.checked_add(HEADROOM))
-        .is_some_and(|sum| sum < budget)
+    let provider = ProviderId::new("openai").ok_or("provider identity was refused")?;
+    let model = ModelId::new("gpt-5-codex").ok_or("model identity was refused")?;
+    let base = BaseModelId::new("gpt-5-codex").ok_or("base-model identity was refused")?;
+    let model_family = ModelFamilyId::new("openai").ok_or("model-family identity was refused")?;
+    let version = ModelCatalogVersion::new("real-model-headless-test")
+        .ok_or("catalog version was refused")?;
+    let catalog = ModelCatalog::load(
+        version,
+        vec![ModelCatalogRecord::new(
+            provider.clone(),
+            model.clone(),
+            base,
+            model_family,
+            None,
+        )],
+    )
+    .ok_or("catalog was refused")?;
+    let route = ModelRouteId::new("route_product").ok_or("route identity was refused")?;
+    let account = AccountId::new("acct_product").ok_or("account identity was refused")?;
+    let credential_version =
+        CredentialVersion::new("v1").ok_or("credential version was refused")?;
+    let policy = PolicyVersion::new("policy_product").ok_or("policy identity was refused")?;
+    ModelRegistry::install(catalog)
+        .issue(
+            &provider,
+            &model,
+            None,
+            RoutingRequest {
+                route,
+                account,
+                credential_version,
+                policy,
+            },
+        )
+        .map_err(|error| format!("target issuance refused: {error:?}"))
 }
 
 #[cfg(test)]
-#[path = "calibration_tests.rs"]
 mod calibration_tests;
 
 #[cfg(test)]
@@ -971,7 +509,7 @@ mod tests {
     use grapt_provider::{InputMessage, MessageRole, PhysicalAttemptAuthoritySnapshot};
 
     fn request() -> Result<ProviderRequest, String> {
-        let target = crate::production::tests::projection_target()?;
+        let target = test_projection_target()?;
         let mut builder = PhysicalAttemptAuthoritySnapshot::builder();
         builder.model(target).map_err(|error| error.to_string())?;
         let authority = builder.build().map_err(|error| error.to_string())?;
@@ -1026,7 +564,7 @@ mod tests {
     /// the Anthropic API does, so admission charges it there too.
     #[test]
     fn the_uncached_system_suffix_is_charged_on_vertex_anthropic() -> Result<(), String> {
-        let target = crate::production::tests::projection_target()?;
+        let target = test_projection_target()?;
         let model = target.model_ref();
         let suffix = "Session ID: ses_vertex_suffix ".repeat(64);
         let bound = grapt_provider::MaxOutputTokens::new(8192).ok_or("bound")?;
@@ -1092,8 +630,8 @@ mod tests {
     fn a_switched_target_is_judged_at_the_last_measured_ratio_until_it_reports(
     ) -> Result<(), String> {
         let request = request()?;
-        let first = crate::production::tests::projection_target()?;
-        let switched = crate::production::tests::projection_target()?;
+        let first = test_projection_target()?;
+        let switched = test_projection_target()?;
         let raw = estimate(&request).map_err(|error| format!("{error:?}"))?;
         let mut accounting = Accounting::default();
         accounting
@@ -1118,7 +656,7 @@ mod tests {
     #[test]
     fn cr_usage_discounts_only_the_exact_confirmed_prefix() -> Result<(), String> {
         let prior = request()?;
-        let target = crate::production::tests::projection_target()?;
+        let target = test_projection_target()?;
         let raw = estimate(&prior).map_err(|error| format!("{error:?}"))?;
         assert_eq!(raw, 4320);
         let mut accounting = Accounting::default();
@@ -1153,7 +691,7 @@ mod tests {
                 basis: EstimateBasis::Estimated,
             })
         );
-        let replacement = crate::production::tests::projection_target()?;
+        let replacement = test_projection_target()?;
         assert_eq!(
             accounting.estimate(&next, &replacement, Some(99)),
             Ok(Estimate {

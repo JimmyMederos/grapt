@@ -4,9 +4,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use grapt_permission::PermissionEvent;
-use grapt_provider::{
-    CodexInputItem, CodexToolText, InputMessage, MessageRole, ToolName, MAX_CODEX_TOOL_TEXT_BYTES,
-};
+#[cfg(test)]
+use grapt_provider::MAX_CODEX_TOOL_TEXT_BYTES;
+use grapt_provider::{CodexInputItem, CodexToolText, InputMessage, MessageRole, ToolName};
 use grapt_session::inbox::{Inbox, InboxGateway, InboxSnapshotSource};
 use grapt_session::SessionHistoryStore;
 use grapt_store::artifact::{ArtifactStore, FilesystemArtifactStore, ReadBudget};
@@ -17,17 +17,17 @@ use grapt_types::{CaptureDisposition, MessageId, SessionId, ToolCallId, ToolTerm
 
 use crate::tools::{EDIT_TOOL, READ_TOOL, SHELL_TOOL, WRITE_TOOL};
 
-pub(super) mod admission;
+pub(super) use grapt_engine::continuation::admission;
 use grapt_engine::continuation::artifact_reads;
 pub(crate) mod background;
 mod compaction;
-pub(super) mod compaction_recovery;
+pub(super) use grapt_engine::continuation::compaction_recovery;
 mod compatible_reasoning;
 pub(crate) mod context_error;
 use context_error::{Bound, ContextError};
-mod effort;
+use grapt_engine::continuation::effort;
 mod history_tool;
-mod mail;
+use grapt_engine::continuation::mail;
 mod nested_terminal;
 pub(crate) mod public_recent;
 pub(crate) use grapt_engine::continuation::output_recovery;
@@ -41,26 +41,31 @@ pub(crate) mod files;
 pub(crate) mod progress;
 pub(crate) use grapt_engine::continuation::recent;
 mod recovery_reference;
-mod repetition;
+use grapt_engine::continuation::repetition;
 mod request_context;
-mod response_order;
 use grapt_engine::continuation::retained;
-mod retained_facts;
+use grapt_engine::continuation::retained_facts;
+use grapt_engine::response_order;
 mod retained_users;
 mod shell_preview;
-mod structural;
+use grapt_engine::continuation::structural;
+pub(super) use structural::StructuralAdmission;
 mod summarization;
-mod summary_owner;
+use grapt_engine::continuation::summary_owner;
+#[cfg(test)]
+mod summary_owner_tests;
 #[cfg(test)]
 mod test_support;
 use grapt_engine::continuation::unknown_effects;
 mod user_input;
-mod user_shell;
 use artifact_reads::{fetch_bytes, fetch_bytes_bounded, tool_artifact_read_bound, OutputReads};
 pub(crate) use artifact_reads::{read_text as read_artifact_text, ArtifactReadError};
 pub(super) use compaction::{CompactionAuthorities, ProductCompactor, REFUSED_SUMMARY};
+use grapt_engine::continuation::user_shell;
 #[cfg(test)]
 use history_tool::history;
+#[cfg(test)]
+use history_tool::stored_calls_for;
 #[cfg(test)]
 use history_tool::stored_outputs;
 #[cfg(test)]
@@ -68,7 +73,7 @@ use history_tool::stored_outputs_for;
 #[cfg(test)]
 use history_tool::tool_projection;
 pub(crate) use history_tool::{history_snapshot, project_tool, ToolHistoryError};
-use history_tool::{stored_calls, stored_calls_for, stored_outputs_projected};
+use history_tool::{stored_calls, stored_outputs_projected};
 #[cfg(test)]
 pub(super) use test_support::promote_test_input;
 #[cfg(test)]
@@ -77,7 +82,8 @@ pub(super) use test_support::TestContinuationScratch;
 pub(crate) use grapt_engine::continuation::rows::LocalImageRead;
 pub(super) use grapt_engine::continuation::rows::MAX_CONTEXT_BYTES;
 use grapt_engine::continuation::rows::{
-    BoundedWindow, StoredCall, StoredOutput, MAX_CONTEXT_ITEMS, MAX_CONTINUATION_ROWS,
+    context_item_bytes, exceeds_item_bound, BoundedWindow, StoredCall, StoredOutput,
+    MAX_CONTEXT_ITEMS, MAX_CONTINUATION_ROWS,
 };
 /// The most Responses reasoning one request carries back. Items are kept
 /// oldest first, so a request's reasoning prefix never changes; past the
@@ -157,12 +163,6 @@ struct RequestContext {
     provider: Vec<CodexInputItem>,
     /// Original user messages and deterministic tool facts before the cut.
     prefix: Vec<CodexInputItem>,
-}
-
-pub(super) struct StructuralAdmission {
-    pub seq: grapt_types::EventSeq,
-    pub observed: u64,
-    pub limit: u64,
 }
 
 const SUMMARY_LABEL: &str = "[Model-written continuation summary. The current user input and retained exact history are authoritative. Omitted tool output is recoverable with the history tool.]\n";
@@ -306,20 +306,6 @@ impl DurableContinuation {
     }
 }
 
-/// Whether retained rows, the facts item and the summary's own items (one
-/// for a text summary, each committed item for a provider compaction) exceed
-/// the request's item bound.
-fn exceeds_item_bound(
-    rows: usize,
-    prefix_items: usize,
-    summary: Option<&str>,
-    provider: &[CodexInputItem],
-) -> bool {
-    let summary_items = if summary.is_some() { 1 } else { provider.len() };
-    rows.saturating_add(prefix_items)
-        .saturating_add(summary_items)
-        > MAX_CONTEXT_ITEMS
-}
 /// Public path label; the stored summary stays unchanged for model replay.
 pub(crate) fn se_summary_notice(text: &str) -> String {
     format!("[Compacted with Grapt summary.]\n{text}")
@@ -358,30 +344,6 @@ pub(crate) fn provider_compaction_notice(
         Some(retained::ServerOutcome::Fallback { .. }) | None => {
             Err(ProviderCompactionNoticeError::MissingCommittedRecord)
         }
-    }
-}
-
-fn context_item_bytes(item: &CodexInputItem) -> usize {
-    match item {
-        CodexInputItem::EffortUpdate(value) => value.as_str().len(),
-        CodexInputItem::Message(message) => message.content.len(),
-        CodexInputItem::ImageUser {
-            text: output,
-            images,
-        }
-        | CodexInputItem::ImageToolOutput { output, images, .. } => {
-            output.as_str().len().saturating_add(images.byte_len())
-        }
-        CodexInputItem::CompatibleReasoning(text) => text.as_str().len(),
-        CodexInputItem::ProviderReplay(replay) => replay.byte_len(),
-        CodexInputItem::ToolCall { arguments, .. }
-        | CodexInputItem::TextToolCall {
-            input: arguments, ..
-        } => arguments.as_str().len(),
-        CodexInputItem::ToolOutput { output, .. } => output.as_str().len(),
-        CodexInputItem::AssistantResponseStart
-        | CodexInputItem::UserTurnStart
-        | CodexInputItem::CompactionTrigger => 0,
     }
 }
 
@@ -655,144 +617,6 @@ impl DurableContinuation {
     }
 }
 
-impl DurableContinuation {
-    pub(crate) fn request_with_instructions(
-        &self,
-        prompt: &str,
-        continuation_required: bool,
-        updates: &[grapt_session::instruction::InstructionUpdate],
-    ) -> Result<
-        (
-            Vec<CodexInputItem>,
-            Option<grapt_types::RequestContextIdentity>,
-            usize,
-        ),
-        ContextError,
-    > {
-        let (prompt, updates) = (prompt.to_owned(), updates.to_vec());
-        self.read_projection(move |reader| {
-            reader.request_with_instructions(&prompt, continuation_required, &updates)
-        })
-    }
-}
-
-impl ContinuationRead<'_, '_> {
-    pub(crate) fn request_with_instructions(
-        &self,
-        prompt: &str,
-        continuation_required: bool,
-        updates: &[grapt_session::instruction::InstructionUpdate],
-    ) -> Result<
-        (
-            Vec<CodexInputItem>,
-            Option<grapt_types::RequestContextIdentity>,
-            usize,
-        ),
-        ContextError,
-    > {
-        let mut context = self.request_context(prompt, continuation_required, None, true)?;
-        let mut bytes = context
-            .rows
-            .iter()
-            .map(|(_, item)| context_item_bytes(item))
-            .sum::<usize>()
-            .saturating_add(
-                context
-                    .efforts
-                    .values()
-                    .map(|value| value.as_str().len())
-                    .sum::<usize>(),
-            )
-            .saturating_add(context.prefix.iter().map(context_item_bytes).sum::<usize>())
-            .saturating_add(context.summary.as_deref().map_or(0, |summary| {
-                retained_users::labelled_summary(summary, context.original_users).len()
-            }))
-            .saturating_add(
-                context
-                    .provider
-                    .iter()
-                    .map(context_item_bytes)
-                    .sum::<usize>(),
-            );
-        for update in updates
-            .iter()
-            .filter(|update| update.seq.value() < context.ceiling)
-        {
-            push_context(
-                &mut context.rows,
-                &mut bytes,
-                update.seq.value(),
-                crate::instructions::epoch_update(update),
-            )?;
-        }
-        // Unknown effects no output shows (nested, or before the retained cut)
-        // still warn the model; see `unknown_effects`.
-        let shown = context.rows.iter().map(|(seq, _)| *seq).collect();
-        let notices = unknown_effects::notices(
-            self.inbox.store(),
-            &self.continuation.session,
-            context.ceiling,
-            &shown,
-        )?;
-        for (seq, notice) in notices {
-            push_context(&mut context.rows, &mut bytes, seq, notice)?;
-        }
-        let background = self.continuation.background.as_ref().map(|notice| {
-            CodexInputItem::Message(InputMessage {
-                role: MessageRole::User,
-                content: notice.clone(),
-            })
-        });
-        if let Some(item) = &background {
-            bytes = bytes.saturating_add(context_item_bytes(item));
-            if bytes > MAX_CONTEXT_BYTES {
-                return Err(ContextError::over_bytes(Bound::Conversation, bytes));
-            }
-        }
-        let items = context.rows.len()
-            + context.response_order.boundaries()
-            + context.efforts.len()
-            + usize::from(context.child_input.is_some())
-            + usize::from(background.is_some());
-        if exceeds_item_bound(
-            items,
-            context.prefix.len(),
-            context.summary.as_deref(),
-            &context.provider,
-        ) {
-            return Err(ContextError::over_items(
-                Bound::Conversation,
-                context_error::retained_items(
-                    items,
-                    context.prefix.len(),
-                    context.summary.as_deref(),
-                    &context.provider,
-                ),
-            ));
-        }
-        context.rows.sort_by_key(|(seq, _)| *seq);
-        if context.rows.windows(2).any(|rows| rows[0].0 == rows[1].0) {
-            return Err("instruction update repeats a conversation position".into());
-        }
-        let identity = context.identity.clone();
-        let current = context.current_input;
-        let positioned = context.into_positioned_input();
-        let protected_from = positioned
-            .iter()
-            .position(|(seq, _)| *seq == Some(current))
-            .ok_or("current input has no projected durable position")?;
-        let turn_end = protected_from
-            + 1
-            + usize::from(matches!(
-                positioned.get(protected_from),
-                Some((_, CodexInputItem::EffortUpdate(_)))
-            ));
-        let mut input: Vec<_> = positioned.into_iter().map(|(_, item)| item).collect();
-        input.splice(turn_end..turn_end, background);
-        Ok((input, identity, protected_from))
-    }
-}
-
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -808,4 +632,260 @@ pub(crate) enum ProviderCompactionNoticeError {
     ArtifactUnreadable(#[from] artifact_reads::ArtifactReadError),
     #[error("{0}")]
     InvalidSelection(#[from] retained::SelectionDecodeError),
+}
+
+fn unpreviewed_builtin_tools() -> Vec<&'static str> {
+    crate::tools::BUILTIN_TOOL_NAMES
+        .iter()
+        .copied()
+        .filter(|tool| !shell_preview::is_previewed_tool(tool))
+        .collect()
+}
+
+fn preview_budget<'a>(
+    unpreviewed: &'a [&'static str],
+) -> grapt_store::session_event_queries::boundary::PreviewBudget<'a> {
+    grapt_store::session_event_queries::boundary::PreviewBudget {
+        cap: shell_preview::MAX_BYTES,
+        unpreviewed_tools: unpreviewed,
+    }
+}
+
+impl DurableContinuation {
+    /// The target the next request is planned for.
+    #[cfg(all(test, feature = "loopback-provider-testkit"))]
+    pub(crate) fn select_target(
+        &self,
+        target: &grapt_types::ResolvedModelTarget,
+        family: grapt_provider::ProtocolFamily,
+    ) {
+        self.select_target_with_effort(target, family, grapt_provider::EffortPolicy::default());
+    }
+
+    pub(crate) fn select_target_with_effort(
+        &self,
+        target: &grapt_types::ResolvedModelTarget,
+        family: grapt_provider::ProtocolFamily,
+        effort: grapt_provider::EffortPolicy,
+    ) {
+        *lock(&self.redeemer) =
+            Some(grapt_provider::CompactionTarget::of(target, family).with_effort_policy(effort));
+    }
+
+    pub(crate) fn repeated_since_compaction(
+        &self,
+    ) -> Result<Option<String>, repetition::RepetitionReadError> {
+        self.read_projection(|reader| reader.repeated_since_compaction())
+    }
+
+    #[cfg(test)]
+    pub(super) fn structural_boundary(
+        &self,
+    ) -> Result<Option<grapt_types::EventSeq>, structural::StructuralReadError> {
+        self.read_projection(|reader| reader.structural_boundary())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn structural_admission(
+        &self,
+    ) -> Result<Option<StructuralAdmission>, structural::StructuralReadError> {
+        self.read_projection(|reader| reader.structural_admission())
+    }
+
+    pub(crate) fn floor_for_trim(
+        &mut self,
+    ) -> Result<Option<grapt_types::EventSeq>, grapt_runtime::PlanRefusal> {
+        let floor = self.read_for_plan(|reader| {
+            reader
+                .summary_window_floor_at()
+                .map_err(grapt_runtime::PlanRefusal::from)
+        })?;
+        if floor.is_some() {
+            self.set_summary_floor(floor);
+        }
+        Ok(floor)
+    }
+
+    pub(super) fn summary_floor(&self) -> Option<grapt_types::EventSeq> {
+        self.summary_floor
+            .map(|floor| grapt_types::EventSeq::new(floor.get()))
+    }
+
+    pub(super) fn set_summary_floor(&mut self, floor: Option<grapt_types::EventSeq>) {
+        self.summary_floor = floor.and_then(|floor| std::num::NonZeroU64::new(floor.value()));
+    }
+
+    pub(super) fn read_from(
+        &self,
+        retained: Option<&retained::RetainedContext>,
+    ) -> Option<grapt_types::EventSeq> {
+        structural::read_from(retained, self.summary_floor())
+    }
+
+    pub(crate) fn summary_window_floor(
+        &self,
+    ) -> Result<Option<grapt_types::EventSeq>, structural::StructuralReadError> {
+        self.read_projection(|reader| reader.summary_window_floor_at())
+    }
+
+    #[cfg(test)]
+    pub(super) fn summary_boundary(
+        &self,
+    ) -> Result<Option<grapt_types::EventSeq>, structural::StructuralReadError> {
+        self.read_projection(|reader| reader.summary_boundary())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn confirmed_usage(
+        &self,
+        attempt: &grapt_types::PhysicalAttemptId,
+    ) -> Result<admission::ConfirmedUsage, admission::ConfirmedUsageError> {
+        let attempt = attempt.clone();
+        self.read_projection(move |reader| reader.confirmed_usage(&attempt))
+    }
+}
+
+impl ContinuationRead<'_, '_> {
+    pub(crate) fn compactable_since_compaction(
+        &self,
+    ) -> Result<bool, repetition::RepetitionReadError> {
+        repetition::compactable_since_compaction(
+            self.inbox,
+            &self.continuation.artifacts,
+            &self.continuation.session,
+            &self.continuation.input,
+        )
+    }
+
+    pub(crate) fn repeated_since_compaction(
+        &self,
+    ) -> Result<Option<String>, repetition::RepetitionReadError> {
+        repetition::repeated_since_compaction(
+            self.inbox,
+            &self.continuation.artifacts,
+            &DurableToolRows,
+            &self.continuation.session,
+            &self.continuation.input,
+        )
+    }
+
+    #[cfg(test)]
+    fn structural_boundary(
+        &self,
+    ) -> Result<Option<grapt_types::EventSeq>, structural::StructuralReadError> {
+        Ok(self.structural_admission()?.map(|admission| admission.seq))
+    }
+
+    fn summary_window_floor_at(
+        &self,
+    ) -> Result<Option<grapt_types::EventSeq>, structural::StructuralReadError> {
+        let unpreviewed = unpreviewed_builtin_tools();
+        structural::summary_window_floor_at(
+            self.inbox,
+            &self.continuation.artifacts,
+            &self.continuation.session,
+            &self.continuation.input,
+            Some(preview_budget(&unpreviewed)),
+        )
+    }
+
+    pub(crate) fn structural_admission(
+        &self,
+    ) -> Result<Option<StructuralAdmission>, structural::StructuralReadError> {
+        let unpreviewed = unpreviewed_builtin_tools();
+        structural::structural_admission(
+            self.inbox,
+            &self.continuation.artifacts,
+            &self.continuation.session,
+            &self.continuation.input,
+            self.continuation.summary_floor(),
+            Some(preview_budget(&unpreviewed)),
+        )
+    }
+
+    pub(super) fn is_promoted_boundary(
+        &self,
+        boundary: grapt_types::EventSeq,
+    ) -> Result<bool, structural::StructuralReadError> {
+        structural::is_promoted_boundary(self.inbox, &self.continuation.session, boundary)
+    }
+
+    pub(super) fn preceding_summary_cut(
+        &self,
+        before: Option<grapt_types::EventSeq>,
+    ) -> Result<Option<grapt_types::EventSeq>, structural::StructuralReadError> {
+        structural::preceding_summary_cut(
+            self.inbox,
+            &self.continuation.artifacts,
+            &self.continuation.session,
+            &self.continuation.input,
+            self.continuation.summary_floor(),
+            before,
+        )
+    }
+
+    pub(super) fn summary_boundary(
+        &self,
+    ) -> Result<Option<grapt_types::EventSeq>, structural::StructuralReadError> {
+        let unpreviewed = unpreviewed_builtin_tools();
+        structural::summary_boundary(
+            self.inbox,
+            &self.continuation.artifacts,
+            &self.continuation.session,
+            &self.continuation.input,
+            self.continuation.summary_floor(),
+            Some(preview_budget(&unpreviewed)),
+        )
+    }
+
+    pub(crate) fn compaction_requested(&self) -> Result<bool, grapt_types::ContextFailure> {
+        self.inbox
+            .pending_compaction(&self.continuation.session)
+            .map(|pending| pending.is_some())
+            .map_err(|_| grapt_types::ContextFailure::CompactionFailed)
+    }
+
+    pub(crate) fn confirmed_usage(
+        &self,
+        attempt: &grapt_types::PhysicalAttemptId,
+    ) -> Result<admission::ConfirmedUsage, admission::ConfirmedUsageError> {
+        admission::confirmed_usage_in(
+            self.inbox,
+            &self.continuation.session,
+            attempt,
+            |omissions| {
+                let _ =
+                    crate::history_notices::log_omissions(&self.continuation.session, omissions);
+            },
+        )
+    }
+}
+
+impl ReadFailure for repetition::RepetitionReadError {
+    fn read_failed(error: grapt_store::gateway::GatewayError) -> Self {
+        Self::ReadFailed(error)
+    }
+}
+
+impl ReadFailure for structural::StructuralReadError {
+    fn read_failed(error: grapt_store::gateway::GatewayError) -> Self {
+        Self::ReadFailed(error)
+    }
+}
+
+#[cfg(test)]
+impl ReadFailure for admission::ConfirmedUsageError {
+    fn read_failed(error: grapt_store::gateway::GatewayError) -> Self {
+        Self::GatewayFailed(error)
+    }
+}
+
+pub(crate) fn confirmed_usage_in<S: grapt_session::inbox::ExposedStore>(
+    inbox: &Inbox<S>,
+    session: &SessionId,
+    attempt: &grapt_types::PhysicalAttemptId,
+) -> Result<admission::ConfirmedUsage, admission::ConfirmedUsageError> {
+    admission::confirmed_usage_in(inbox, session, attempt, |omissions| {
+        let _ = crate::history_notices::log_omissions(session, omissions);
+    })
 }

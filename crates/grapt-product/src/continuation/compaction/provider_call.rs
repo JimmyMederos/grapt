@@ -134,23 +134,15 @@ impl ProductCompactor {
         // Only a prefix rebound to the current model and tool authority can
         // survive a failed provider call. Earlier refusals restore the plan.
         *retained_prefix = true;
-        let owner = SummaryOwner {
-            gateway: self.continuation.gateway.as_ref().clone(),
-            artifacts: self.continuation.artifacts.clone(),
-            session: self.continuation.session.clone(),
-            ids: self.ids.clone(),
-            clock: self.clock.clone(),
-            compaction: id.clone(),
-            step: context.step,
-            text: String::new(),
-            coordinates: None,
-            compaction_states: Vec::new(),
-            tokens: None,
-            other_items: 0,
-            rejection: None,
-            rejected_fragments: 0,
-            write_unknown: false,
-        };
+        let owner = SummaryOwner::new(
+            self.continuation.gateway.as_ref().clone(),
+            self.continuation.artifacts.clone(),
+            self.continuation.session.clone(),
+            self.ids.clone(),
+            self.clock.clone(),
+            id.clone(),
+            context.step,
+        );
         let planned = PlannedAttempt {
             operation_mail: None,
             authority,
@@ -285,32 +277,38 @@ fn validated_compaction(
             reason
         }
     };
-    if owner.rejection.is_some() {
+    if owner.rejection().is_some() {
         return Err(single(owner.rejection_reason()));
     }
     match outcome {
         StepOutcome::Ended { .. } => {}
-        StepOutcome::Failed { failure } => return Err(fallback::failed(failure.reason())),
+        StepOutcome::Failed { failure } => {
+            return Err(
+                grapt_engine::continuation::compaction_recovery::fallback_reason(failure.reason()),
+            )
+        }
         // The summary owner refuses a tool effect (nothing runs: the call's
         // runner is NoSummaryTools), more items than one compaction may
         // commit, and text past its bound.
         StepOutcome::OwnerRejected { .. } => {
-            return Err(match owner.rejection {
+            return Err(match owner.rejection() {
                 Some(_) => single(owner.rejection_reason()),
                 None => "rejected",
             })
         }
     }
-    if owner.compaction_states.is_empty() {
+    if owner.compaction_states().is_empty() {
         return Err(single("no item"));
     }
     if searching
-        && (owner.compaction_states.len() != 1 || owner.other_items != 0 || !owner.text.is_empty())
+        && (owner.compaction_states().len() != 1
+            || owner.other_items() != 0
+            || !owner.text().is_empty())
     {
         return Err(NOT_SINGLE_ITEM);
     }
     let mut bytes = 0usize;
-    for state in &owner.compaction_states {
+    for state in owner.compaction_states() {
         let replay = grapt_provider::ProviderReplay::restore(
             model.provider().clone(),
             model.model().clone(),
@@ -333,18 +331,18 @@ fn validated_compaction(
     // included, so the persisted envelope is bounded, not just the
     // normalized items: a commit that could not capture it would fail
     // the compaction instead of falling back.
-    let envelope = serde_json::json!({"items": owner.compaction_states}).to_string();
+    let envelope = serde_json::json!({"items": owner.compaction_states()}).to_string();
     if u64::try_from(envelope.len()).map_or(true, |len| len > retained::MAX_PROVIDER_SUMMARY_BYTES)
     {
         return Err("oversize");
     }
     Ok(ProviderCompaction {
-        items: owner.compaction_states.len(),
+        items: owner.compaction_states().len(),
         envelope,
         bytes,
         compatibility: grapt_types::SummaryCompatibility::bind(model),
-        tokens: owner.tokens.unwrap_or((None, None)),
-        ignored_text_bytes: owner.text.len(),
+        tokens: owner.tokens().unwrap_or((None, None)),
+        ignored_text_bytes: owner.text().len(),
     })
 }
 

@@ -1,4 +1,9 @@
+use super::summary_owner::*;
 use super::*;
+use grapt_provider::{AttemptFragment, TokenUsage};
+use grapt_runtime::{AttemptOwner, DurableFact};
+use grapt_store::event::compaction_call::{self, CallEnd};
+use grapt_types::{ClockAuthority, CompactionId, IdAuthority, StepNumber, UsageObservationPhase};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Debug, Default)]
@@ -25,23 +30,15 @@ fn summary_owner(
     name: &str,
     fixed: Arc<Fixed>,
 ) -> Result<SummaryOwner, String> {
-    Ok(SummaryOwner {
-        gateway: continuation.test_gateway().clone(),
-        artifacts: continuation.artifacts.clone(),
-        session: continuation.session.clone(),
-        ids: fixed.clone(),
-        clock: fixed,
-        compaction: CompactionId::new(name).ok_or("compaction")?,
-        step: StepNumber::new(1).ok_or("step")?,
-        text: String::new(),
-        coordinates: None,
-        compaction_states: Vec::new(),
-        tokens: None,
-        other_items: 0,
-        rejection: None,
-        rejected_fragments: 0,
-        write_unknown: false,
-    })
+    Ok(SummaryOwner::new(
+        continuation.test_gateway().clone(),
+        continuation.artifacts.clone(),
+        continuation.session.clone(),
+        fixed.clone(),
+        fixed,
+        CompactionId::new(name).ok_or("compaction")?,
+        StepNumber::new(1).ok_or("step")?,
+    ))
 }
 
 /// Terminal usage a provider reports, with 9,500 cache-read input tokens.
@@ -117,9 +114,9 @@ async fn rejected_summary_retains_bounded_content_and_reported_terminal_usage() 
         .await
         .map_err(|e| e.reason)?;
     commit_too_many_compaction_states(&mut owner).await?;
-    assert_eq!(owner.rejection, Some(Rejection::TooManyItems));
+    assert_eq!(owner.rejection(), Some(Rejection::TooManyItems));
     assert_eq!(
-        owner.compaction_states.len(),
+        owner.compaction_states().len(),
         super::retained::MAX_COMPACTION_ITEMS
     );
     owner
@@ -132,7 +129,7 @@ async fn rejected_summary_retains_bounded_content_and_reported_terminal_usage() 
         })
         .await
         .map_err(|e| e.reason)?;
-    assert!(owner.text.is_empty());
+    assert!(owner.text().is_empty());
     owner
         .commit(DurableFact::Fragment {
             fragment: Box::new(AttemptFragment::ProviderTerminal {

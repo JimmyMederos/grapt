@@ -1,13 +1,13 @@
 use super::*;
 
-fn fixture(label: &str) -> Result<(Session, DurableContinuation, TestContinuationScratch), String> {
-    let (continuation, scratch) = DurableContinuation::empty_for_test(label)?;
-    let recovery = Session::new(
-        Registry::default(),
-        continuation.session.clone(),
-        continuation.input.clone(),
-    );
-    Ok((recovery, continuation, scratch))
+fn fixture(label: &str) -> Result<Session, String> {
+    let session: SessionId = format!("ses_{}", label.replace('-', "_"))
+        .parse()
+        .map_err(|error: grapt_types::IdError| error.to_string())?;
+    let input: MessageId = format!("msg_{}", label.replace('-', "_"))
+        .parse()
+        .map_err(|error: grapt_types::IdError| error.to_string())?;
+    Ok(Session::new(Registry::default(), session, input))
 }
 
 #[test]
@@ -146,7 +146,7 @@ fn a_summary_that_left_no_usable_context_trims_only_the_next_input() -> Result<(
         (Cause::DidNotFit, true),
         (Cause::Context, false),
     ] {
-        let (mut recovery, _continuation, _scratch) = fixture("trim-next-input")?;
+        let mut recovery = fixture("trim-next-input")?;
         recovery.failed(cause);
         assert!(!recovery.trim_requested(), "the same input is not trimmed");
         recovery.promote_input(
@@ -163,7 +163,7 @@ fn a_summary_that_left_no_usable_context_trims_only_the_next_input() -> Result<(
 
 #[test]
 fn cr_recovery_public_failure_requires_a_report_and_is_consumed() -> Result<(), String> {
-    let (recovery, _continuation, _scratch) = fixture("report-ownership")?;
+    let recovery = fixture("report-ownership")?;
     recovery.failed(Cause::Quota);
     // A failure nobody reported does not relabel the execution.
     assert_eq!(recovery.registry.take_failure(&recovery.session), None);
@@ -185,7 +185,7 @@ fn cr_recovery_public_failure_requires_a_report_and_is_consumed() -> Result<(), 
 /// named so, and the next input runs trimmed.
 #[test]
 fn a_runtime_did_not_fit_names_itself_and_trims_the_next_input() -> Result<(), String> {
-    let (mut recovery, _continuation, _scratch) = fixture("runtime-did-not-fit")?;
+    let mut recovery = fixture("runtime-did-not-fit")?;
     assert_eq!(
         recovery.registry.did_not_fit(&recovery.session),
         Cause::DidNotFit
@@ -197,4 +197,23 @@ fn a_runtime_did_not_fit_names_itself_and_trims_the_next_input() -> Result<(), S
     );
     assert!(recovery.trim_requested());
     Ok(())
+}
+
+#[test]
+fn provider_fallback_keeps_transport_malformed_and_timeout_distinct() {
+    use grapt_types::{AttemptTerminalReason, ProviderFailureClass};
+    for (class, expected) in [
+        (ProviderFailureClass::Transport, "interrupted"),
+        (
+            ProviderFailureClass::NoProgressTimeout,
+            "no-progress-timeout",
+        ),
+        (ProviderFailureClass::InvalidProviderOutput, "malformed"),
+        (ProviderFailureClass::InvalidRequest, "refused"),
+    ] {
+        assert_eq!(
+            fallback_reason(&AttemptTerminalReason::ProviderFailure { class }),
+            expected
+        );
+    }
 }

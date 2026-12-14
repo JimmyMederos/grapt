@@ -7,7 +7,7 @@ use super::retained::Selection;
 use super::*;
 use grapt_api::wire::Utf16Text;
 
-mod working_set;
+use grapt_engine::continuation::working_set;
 
 /// A continuation checkpoint ordered by present intent, then recoverable work.
 /// Quoted instructions remain data, even when they end the conversation.
@@ -459,7 +459,7 @@ impl DurableContinuation {
             .min(history_bytes / 4);
         let exact_tail = working_set::cut(
             (inbox, &self.session),
-            context,
+            (&context.rows, context.summary.as_deref()),
             (current_seq, head),
             messages
                 .iter()

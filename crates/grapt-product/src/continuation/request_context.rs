@@ -86,7 +86,14 @@ impl DurableContinuation {
         from: Option<grapt_types::EventSeq>,
         until: Option<grapt_types::EventSeq>,
     ) -> Result<(), ContextError> {
-        let over = structural::declared_bytes_over(inbox, &self.session, from, until)?;
+        let unpreviewed = unpreviewed_builtin_tools();
+        let over = structural::declared_bytes_over(
+            inbox,
+            &self.session,
+            from,
+            until,
+            Some(preview_budget(&unpreviewed)),
+        )?;
         match over {
             Some(_) => Err(ContextError::over_bytes(
                 Bound::Conversation,
@@ -355,7 +362,7 @@ impl DurableContinuation {
         let response_order = response_order::ResponseOrder::prepare(
             &rows,
             &history.messages,
-            &response_order::Calls(&history.calls),
+            &history.calls.as_slice(),
         )
         .map_err(|error| error.to_string())?;
         let grouped = rows
@@ -534,4 +541,142 @@ impl RequestContext {
 fn user_input(item: &CodexInputItem) -> bool {
     matches!(item, CodexInputItem::Message(message) if message.role == MessageRole::User)
         || matches!(item, CodexInputItem::ImageUser { .. })
+}
+
+impl DurableContinuation {
+    pub(crate) fn request_with_instructions(
+        &self,
+        prompt: &str,
+        continuation_required: bool,
+        updates: &[grapt_session::instruction::InstructionUpdate],
+    ) -> Result<
+        (
+            Vec<CodexInputItem>,
+            Option<grapt_types::RequestContextIdentity>,
+            usize,
+        ),
+        ContextError,
+    > {
+        let (prompt, updates) = (prompt.to_owned(), updates.to_vec());
+        self.read_projection(move |reader| {
+            reader.request_with_instructions(&prompt, continuation_required, &updates)
+        })
+    }
+}
+
+impl ContinuationRead<'_, '_> {
+    pub(crate) fn request_with_instructions(
+        &self,
+        prompt: &str,
+        continuation_required: bool,
+        updates: &[grapt_session::instruction::InstructionUpdate],
+    ) -> Result<
+        (
+            Vec<CodexInputItem>,
+            Option<grapt_types::RequestContextIdentity>,
+            usize,
+        ),
+        ContextError,
+    > {
+        let mut context = self.request_context(prompt, continuation_required, None, true)?;
+        let mut bytes = context
+            .rows
+            .iter()
+            .map(|(_, item)| context_item_bytes(item))
+            .sum::<usize>()
+            .saturating_add(
+                context
+                    .efforts
+                    .values()
+                    .map(|value| value.as_str().len())
+                    .sum::<usize>(),
+            )
+            .saturating_add(context.prefix.iter().map(context_item_bytes).sum::<usize>())
+            .saturating_add(context.summary.as_deref().map_or(0, |summary| {
+                retained_users::labelled_summary(summary, context.original_users).len()
+            }))
+            .saturating_add(
+                context
+                    .provider
+                    .iter()
+                    .map(context_item_bytes)
+                    .sum::<usize>(),
+            );
+        for update in updates
+            .iter()
+            .filter(|update| update.seq.value() < context.ceiling)
+        {
+            push_context(
+                &mut context.rows,
+                &mut bytes,
+                update.seq.value(),
+                crate::instructions::epoch_update(update),
+            )?;
+        }
+        // Unknown effects no output shows (nested, or before the retained cut)
+        // still warn the model; see `unknown_effects`.
+        let shown = context.rows.iter().map(|(seq, _)| *seq).collect();
+        let notices = unknown_effects::notices(
+            self.inbox.store(),
+            &self.continuation.session,
+            context.ceiling,
+            &shown,
+        )?;
+        for (seq, notice) in notices {
+            push_context(&mut context.rows, &mut bytes, seq, notice)?;
+        }
+        let background = self.continuation.background.as_ref().map(|notice| {
+            CodexInputItem::Message(InputMessage {
+                role: MessageRole::User,
+                content: notice.clone(),
+            })
+        });
+        if let Some(item) = &background {
+            bytes = bytes.saturating_add(context_item_bytes(item));
+            if bytes > MAX_CONTEXT_BYTES {
+                return Err(ContextError::over_bytes(Bound::Conversation, bytes));
+            }
+        }
+        let items = context.rows.len()
+            + context.response_order.boundaries()
+            + context.efforts.len()
+            + usize::from(context.child_input.is_some())
+            + usize::from(background.is_some());
+        if exceeds_item_bound(
+            items,
+            context.prefix.len(),
+            context.summary.as_deref(),
+            &context.provider,
+        ) {
+            return Err(ContextError::over_items(
+                Bound::Conversation,
+                context_error::retained_items(
+                    items,
+                    context.prefix.len(),
+                    context.summary.as_deref(),
+                    &context.provider,
+                ),
+            ));
+        }
+        context.rows.sort_by_key(|(seq, _)| *seq);
+        if context.rows.windows(2).any(|rows| rows[0].0 == rows[1].0) {
+            return Err("instruction update repeats a conversation position".into());
+        }
+        let identity = context.identity.clone();
+        let current = context.current_input;
+        let positioned = context.into_positioned_input();
+        let protected_from = positioned
+            .iter()
+            .position(|(seq, _)| *seq == Some(current))
+            .ok_or("current input has no projected durable position")?;
+        let turn_end = protected_from
+            + 1
+            + usize::from(matches!(
+                positioned.get(protected_from),
+                Some((_, CodexInputItem::EffortUpdate(_)))
+            ));
+        let mut input: Vec<_> = positioned.into_iter().map(|(_, item)| item).collect();
+        input.splice(turn_end..turn_end, background);
+        Ok((input, identity, protected_from))
+    }
 }

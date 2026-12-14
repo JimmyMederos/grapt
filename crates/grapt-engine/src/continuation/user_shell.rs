@@ -2,16 +2,16 @@
 //! the command, how it ended and its kept output, each at its own position.
 //! Output is quoted as untrusted data between markers unique to the command,
 //! so text a command prints cannot pose as the person's own words.
-use super::*;
 use grapt_provider::{CodexInputItem, InputMessage, MessageRole};
 use grapt_session::shell::{ShellRecord, ShellStatus};
+use grapt_types::SessionId;
 
 /// Said once, at the first command past the read bound. Its words never
 /// change, so later commands never shift an earlier request's prefix.
 const OMITTED: &str =
     "More direct shell commands the user ran in this part of the conversation are not shown.";
 
-pub(super) fn rows(
+pub fn rows(
     connection: &rusqlite::Connection,
     session: &SessionId,
     from: Option<grapt_types::EventSeq>,

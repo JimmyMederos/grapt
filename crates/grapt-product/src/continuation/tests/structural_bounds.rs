@@ -243,7 +243,8 @@ async fn history_past_the_read_bounds_summarizes_its_newest_window() -> Result<(
     // A 40k-token window leaves the quote about 23 KB: far under the history.
     let oldest = continuation.prepare_summary("use the tool", &id, 40_000)?;
     let floor = continuation
-        .summary_window_floor()?
+        .summary_window_floor()
+        .map_err(|error| error.to_string())?
         .ok_or("a history past the read bounds has a window floor")?;
     continuation.set_summary_floor(Some(floor));
     let newest = continuation.prepare_summary("use the tool", &id, 40_000)?;

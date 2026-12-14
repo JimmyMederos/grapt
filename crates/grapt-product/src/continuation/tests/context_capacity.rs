@@ -186,7 +186,10 @@ async fn sc_rel_07a_a_summary_and_retained_overflow_compacts_instead_of_refusing
     let prompt = "current";
     let continuation = fixture.continuation(current.clone())?;
     assert!(
-        continuation.structural_admission()?.is_none(),
+        continuation
+            .structural_admission()
+            .map_err(|error| error.to_string())?
+            .is_none(),
         "a probe saw it"
     );
     let error = continuation

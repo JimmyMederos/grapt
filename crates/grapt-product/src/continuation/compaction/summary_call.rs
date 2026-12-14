@@ -65,23 +65,15 @@ impl ProductCompactor {
         id: &CompactionId,
         planned: PlannedAttempt,
     ) -> Result<SummaryOwner, SummaryFailure> {
-        let owner = SummaryOwner {
-            gateway: self.continuation.gateway.as_ref().clone(),
-            artifacts: self.continuation.artifacts.clone(),
-            session: self.continuation.session.clone(),
-            ids: self.ids.clone(),
-            clock: self.clock.clone(),
-            compaction: id.clone(),
-            step: context.step,
-            text: String::new(),
-            coordinates: None,
-            compaction_states: Vec::new(),
-            tokens: None,
-            other_items: 0,
-            rejection: None,
-            rejected_fragments: 0,
-            write_unknown: false,
-        };
+        let owner = SummaryOwner::new(
+            self.continuation.gateway.as_ref().clone(),
+            self.continuation.artifacts.clone(),
+            self.continuation.session.clone(),
+            self.ids.clone(),
+            self.clock.clone(),
+            id.clone(),
+            context.step,
+        );
         let (owner, report) = match self.call.run(context.clone(), planned, owner).await {
             Ok(ran) => ran,
             Err(error) => {
@@ -89,7 +81,7 @@ impl ProductCompactor {
                 return Err(CompactionFailure::failed_source(error).into());
             }
         };
-        let answered = owner.rejection.is_some()
+        let answered = owner.rejection().is_some()
             || matches!(
                 report.outcome,
                 StepOutcome::Ended {
@@ -117,7 +109,7 @@ impl ProductCompactor {
                 ),
             });
         }
-        usable(owner.rejection, &owner.text)?;
+        usable(owner.rejection(), owner.text())?;
         Ok(owner)
     }
 }

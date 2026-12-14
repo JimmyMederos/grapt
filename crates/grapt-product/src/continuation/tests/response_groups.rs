@@ -294,7 +294,10 @@ async fn response_boundaries_participate_in_structural_compaction_admission() ->
             // SC-REL-03 / SC-CACHE-03: this short transcript used to
             // compact despite being well below its token window.
             let continuation = fixture.continuation(fixture.input.clone())?;
-            assert!(continuation.structural_admission()?.is_none());
+            assert!(continuation
+                .structural_admission()
+                .map_err(|error| error.to_string())?
+                .is_none());
             assert_eq!(continuation.request_input("inspect", true)?.len(), 513);
         }
     }
@@ -305,7 +308,8 @@ async fn response_boundaries_participate_in_structural_compaction_admission() ->
         .ok_or("request items past the bound escaped the context bound")?;
     assert!(refusal.contains("response groups exceed"), "{refusal}");
     let admission = continuation
-        .structural_admission()?
+        .structural_admission()
+        .map_err(|error| error.to_string())?
         .ok_or("response marker overflow missed structural compaction")?;
     let items = MAX_CONTEXT_ITEMS as u64;
     assert_eq!((admission.observed, admission.limit), (items + 1, items));

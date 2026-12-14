@@ -12,15 +12,24 @@ impl LiveLocation {
         target: &ResolvedModelTarget,
         diagnosis: &crate::continuation::admission::DiagnosisSlot,
     ) {
-        self.calibrations.restore(session, target, || {
-            let session = session.clone();
-            self.access.read_blocking(move |inbox| {
-                grapt_session::notice::latest_token_calibration(
-                    inbox.store().connection(),
-                    &session,
-                )
-            })
-        });
+        self.calibrations.restore(
+            session,
+            target,
+            || {
+                let session = session.clone();
+                self.access.read_blocking(move |inbox| {
+                    grapt_session::notice::latest_token_calibration(
+                        inbox.store().connection(),
+                        &session,
+                    )
+                })
+            },
+            |reason| {
+                crate::diagnostics::report(format!(
+                    "session {session}: token calibration is unreadable; estimating without it: {reason}"
+                ));
+            },
+        );
         diagnosis.record_calibration(self.calibrations.calibration_for(session, target));
     }
 
@@ -31,9 +40,7 @@ impl LiveLocation {
         self.calibrations.fold_last(session, |attempt| {
             let (owner, attempt) = (session.clone(), attempt.clone());
             let usage = self.access.read_blocking(move |inbox| {
-                crate::continuation::admission::confirmed_usage_in(
-                    inbox, &owner, &attempt,
-                )
+                crate::continuation::confirmed_usage_in(inbox, &owner, &attempt)
             });
             match usage {
                 Ok(usage) => usage.input,

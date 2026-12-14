@@ -15,7 +15,6 @@ use grapt_types::{
 };
 
 mod descriptor_commit;
-mod fallback;
 mod plans;
 mod provider_call;
 mod public_event;
@@ -358,14 +357,14 @@ impl ProductCompactor {
         if cancel.borrow().is_some() {
             return Err(failed("summary cancelled before publication"));
         }
-        let rebuilt = self.rebuilt_estimate(&prepared, &owner.text, trigger, budget)?;
+        let rebuilt = self.rebuilt_estimate(&prepared, owner.text(), trigger, budget)?;
         let mut prepared = prepared;
         prepared.selection.summary_plan = Some(plan);
         self.commit(CommitInput {
             id,
             step,
             prepared,
-            summary: CommittedSummary::Text(&owner.text),
+            summary: CommittedSummary::Text(owner.text()),
             trigger,
             rebuilt_estimate: rebuilt.map(|(estimate, _)| estimate),
             server,
@@ -420,12 +419,12 @@ impl ProductCompactor {
             let can_retry = calls < plans::MAX_OVERFLOW_TRIES;
             let warm = plan == retained::SummaryPlan::Warm;
             match self.run_summary(context, id, planned).await {
-                Ok(owner) if owner.text.len() < prepared.removed_bytes => {
+                Ok(owner) if owner.text().len() < prepared.removed_bytes => {
                     return Ok((prepared, owner, plan));
                 }
                 Ok(owner) => {
                     let reason = "summary does not reduce retained context";
-                    if !can_retry || !warm || !pressure || owner.rejection.is_some() {
+                    if !can_retry || !warm || !pressure || owner.rejection().is_some() {
                         return Err(CompactionFailure::NoProgress {
                             reason: reason.to_owned(),
                         });
