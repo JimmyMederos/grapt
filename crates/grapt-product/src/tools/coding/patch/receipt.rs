@@ -110,10 +110,7 @@ pub(super) fn planned_images(root: &Path, fresh: &PatchPlan) -> Result<PlannedSt
                 to,
                 before_sha256,
             } => {
-                let bytes = crate::tools_local::filesystem::read_bounded_typed(
-                    from,
-                    FILE_EFFECT_MAX_BYTES,
-                )?;
+                let bytes = grapt_tools::local::read_bounded(from, FILE_EFFECT_MAX_BYTES)?;
                 if !sha256(&bytes).eq_ignore_ascii_case(before_sha256) {
                     return Err(PatchError::Changed {
                         what: "rename source",

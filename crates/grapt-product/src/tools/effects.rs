@@ -63,6 +63,7 @@ pub(super) fn prepare_edit(
         return Err("edit target exceeds the product bound".to_owned());
     }
     let before = super::coding::read_bounded(&target, FILE_EFFECT_MAX_BYTES)
+        .map_err(|error| error.to_string())
         .and_then(|bytes| String::from_utf8(bytes).map_err(|error| error.to_string()))
         .map_err(|error| format!("edit read failed or target is not UTF-8: {error}"))?;
     // read shows lines without their `\r`, so text copied from it names a
@@ -84,9 +85,8 @@ pub(super) fn prepare_edit(
         in_file_endings(args.old_text.as_str())
     };
     let new_text = in_file_endings(&args.new_text);
-    let old = old.as_str();
     let replace_all = args.replace_all.unwrap_or(false);
-    let replacements = before.matches(old).count();
+    let replacements = before.matches(&old).count();
     if replacements == 0 {
         return Err(format!(
             "edit old_text not found in {}; reread the file and copy the exact text",
@@ -109,8 +109,8 @@ pub(super) fn prepare_edit(
             args.path
         ));
     }
-    let after = before.replace(old, &new_text);
-    let file = edit_file_metadata(&args.path, &before, old, &new_text)?;
+    let after = before.replace(&old, &new_text);
+    let file = edit_file_metadata(&args.path, &before, &old, &new_text)?;
     let output = serde_json::json!({
         "path": path_text(&target),
         "beforeBytes": before.len(),

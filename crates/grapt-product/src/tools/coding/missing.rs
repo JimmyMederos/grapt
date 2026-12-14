@@ -119,7 +119,8 @@ pub(in crate::tools) enum MissingReadError {
     ListingUnavailable {
         requested: String,
         label: String,
-        reason: String,
+        #[source]
+        reason: discovery::SearchError,
     },
     #[error("{requested} not found; nearest existing parent: {label}; entries: {text}")]
     Listing {

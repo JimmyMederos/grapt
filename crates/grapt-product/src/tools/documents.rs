@@ -26,7 +26,7 @@ pub(crate) enum DocumentError {
     #[error("{0}")]
     Path(#[from] super::paths::ResolveError),
     #[error("{0}")]
-    Read(#[from] crate::tools_local::filesystem::BoundedReadError),
+    Read(#[from] grapt_tools::local::BoundedReadError),
     #[error("{0}")]
     Pdf(#[from] PdfError),
     #[error("{0}")]
@@ -127,8 +127,8 @@ pub(super) fn run_read(
     }
     let offset = args.offset.map_or(1, BoundedU64::get);
     let limit = args.limit.map_or(read_window::READ_LINES, BoundedU64::get);
-    let mut rendered =
-        read_window::page(&target, &args.path, offset, limit, FILE_EFFECT_MAX_BYTES)?;
+    let mut rendered = read_window::page(&target, &args.path, offset, limit, FILE_EFFECT_MAX_BYTES)
+        .map_err(|error| error.to_string())?;
     if offset == 1 {
         let scoped = crate::instructions::scoped_for_read(root, &target);
         rendered.push_str(&scoped.render_text());
@@ -151,10 +151,7 @@ fn authorized_bytes(
     if !std::fs::symlink_metadata(&target).is_ok_and(|metadata| metadata.is_file()) {
         return Err(DocumentError::NotRegular(requested.to_owned()));
     }
-    Ok(crate::tools_local::filesystem::read_bounded_typed(
-        &target,
-        bound as u64,
-    )?)
+    Ok(grapt_tools::local::read_bounded(&target, bound as u64)?)
 }
 
 pub(super) fn run_document(

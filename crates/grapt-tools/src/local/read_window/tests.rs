@@ -149,6 +149,7 @@ fn a_nul_in_the_first_eight_kilobytes_is_binary_and_later_bad_text_names_its_lin
     let path = scratch.file(b"text\n\0more\n");
     let refused = page(&path, "file.txt", 1, READ_LINES, SHA_BOUND)
         .err()
+        .map(|error| error.to_string())
         .unwrap_or_default();
     assert!(refused.contains("binary"), "{refused}");
     let mut late = "ok\n".repeat(3_000).into_bytes();
@@ -164,6 +165,7 @@ fn a_nul_in_the_first_eight_kilobytes_is_binary_and_later_bad_text_names_its_lin
     );
     let refused = page(&path, "file.txt", 3_002, READ_LINES, SHA_BOUND)
         .err()
+        .map(|error| error.to_string())
         .unwrap_or_default();
     assert!(refused.contains("not UTF-8 at line 3002"), "{refused}");
 }
@@ -174,6 +176,7 @@ fn an_offset_past_the_end_names_the_line_count() {
     let path = scratch.file(b"one\ntwo\n");
     let refused = page(&path, "file.txt", 9, READ_LINES, SHA_BOUND)
         .err()
+        .map(|error| error.to_string())
         .unwrap_or_default();
     assert!(
         refused.contains("past the end of file.txt (2 lines)"),
@@ -188,6 +191,7 @@ fn one_read_scans_at_most_sixteen_mebibytes() {
     let path = scratch.file(line.repeat(180_000).as_bytes());
     let refused = page(&path, "file.txt", 179_000, READ_LINES, SHA_BOUND)
         .err()
+        .map(|error| error.to_string())
         .unwrap_or_default();
     assert!(
         refused.contains("scans at most 16 MiB per call")
@@ -206,6 +210,7 @@ fn invalid_utf8_in_a_cut_tail_names_its_line_but_a_later_unshown_line_does_not_f
     let path = scratch.file(&bytes);
     let refused = page(&path, "file.txt", 1, READ_LINES, SHA_BOUND)
         .err()
+        .map(|error| error.to_string())
         .unwrap_or_default();
     assert!(refused.contains("not UTF-8 at line 1"), "{refused}");
     let path = scratch.file(b"ok\n\xff\n");

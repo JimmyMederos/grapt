@@ -319,10 +319,6 @@ WINDOWS_PATH_EXAMPLES = {
         'c:\\trailing \\shell.exe', 'c:\\trailing.\\shell.exe', 'c:\\windows\\powershell.exe',
     },
     "crates/grapt-product/src/tools/tests.rs": {'e:/projects/fixture'},
-    "crates/grapt-product/src/tools_local/search.rs": {'c:/x'},
-    "crates/grapt-product/src/tools_local/terminal/shim_protocol.rs": {
-        'c:\\program files\\powershell\\7\\pwsh.exe', 'c:\\windows\\system32\\cmd.exe',
-    },
     "crates/grapt-product/tests/headless/provider_error_text.rs": {
         'c:\\users\\private_profile\\project\\file',
     },
@@ -367,6 +363,10 @@ WINDOWS_PATH_EXAMPLES = {
     "crates/grapt-store/tests/event_feed.rs": {'c:\\workspace\\repo'},
     "crates/grapt-store/tests/owned_open.rs": {'e:/w'},
     "crates/grapt-store/tests/production_migration.rs": {'e:/w\\'},
+    "crates/grapt-tools/src/local/search/pattern.rs": {'c:/x'},
+    "crates/grapt-tools/src/local/terminal/shim_protocol.rs": {
+        'c:\\program files\\powershell\\7\\pwsh.exe', 'c:\\windows\\system32\\cmd.exe',
+    },
     "crates/grapt-tui/src/backend/diff_labels.rs": {
         'c:\\work\\.known-root', 'c:\\work\\.known-root\\crates',
         'c:\\work\\.known-root\\crates\\a.rs',

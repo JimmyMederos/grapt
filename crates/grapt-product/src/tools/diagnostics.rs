@@ -4,8 +4,8 @@ pub(super) mod navigation;
 mod process;
 mod protocol;
 use super::*;
-use crate::tools_local::filesystem::WorkspaceRead;
 pub(super) use config::Settings;
+use grapt_tools::local::WorkspaceRead;
 pub(super) use process::Pool;
 pub(crate) use process::ShutdownError;
 use serde_json::{json, Value};
@@ -373,7 +373,7 @@ pub(in crate::tools) enum ObservationError {
     #[error("LSP document reader stopped")]
     ReadTask(#[source] tokio::task::JoinError),
     #[error("LSP document read failed")]
-    DocumentRead(#[source] crate::tools_local::filesystem::BoundedReadError),
+    DocumentRead(#[source] grapt_tools::local::BoundedReadError),
     #[error("{0}")]
     PathResolution(#[source] paths::ResolveError),
 }

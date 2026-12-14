@@ -44,7 +44,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::sandbox_worktree_notices::SandboxWorktreeNotices;
-use crate::tools_local::FILE_EFFECT_MAX_BYTES;
 use grapt_api::{DogfoodEventHub, SealedPrincipal};
 use grapt_permission::{
     PermissionHttpSource, PermissionHttpState, ToolAuthorizationError, ToolPermissionAuthority,
@@ -59,6 +58,7 @@ use grapt_store::artifact::FilesystemArtifactStore;
 #[cfg(test)]
 use grapt_store::artifact::{ArtifactStore, ReadBudget};
 use grapt_store::{OsRandomIds, SystemClock};
+use grapt_tools::local::FILE_EFFECT_MAX_BYTES;
 use grapt_types::{
     AgentId, CapabilityId, ClockAuthority, EffectClass, EgressAuthority, EventId,
     FilesystemAuthority, IdAuthority, MessageId, PathIdentity, PermissionId, ProgramIdentity,
@@ -991,10 +991,10 @@ mod memory;
 pub(crate) mod read_history;
 mod skill;
 mod web;
-use crate::tools_local::read_window;
 use delegation::{run_subagent, SubagentArguments};
 use documents::run_read;
 use effects::*;
+use grapt_tools::local::read_window;
 
 #[cfg(test)]
 mod tests;

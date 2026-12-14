@@ -1,7 +1,42 @@
 //! Streaming, bounded numbered line windows with captured-byte patch identity.
 
-use std::io::{BufRead, BufReader, Read};
+use std::io::{self, BufRead, BufReader, Read};
 use std::path::Path;
+
+/// Why a page of a file cannot be shown, with the shell command that shows it
+/// when the bound is read's own.
+#[derive(Debug, thiserror::Error)]
+pub enum ReadWindowError {
+    #[error("read open failed: {0}")]
+    Open(#[source] io::Error),
+    #[error("read failed: {0}")]
+    Read(#[source] io::Error),
+    #[error("read refuses {display}: a NUL byte in its first 8 KB marks it binary")]
+    Binary { display: String },
+    #[error(
+        "read scans at most {} MiB per call and reached line {line} of {display} before offset \
+         {offset}; lines past that point are beyond read (and grep reads files of at most 1 \
+         MiB), so view them with the shell, e.g. sed -n '{offset},{}p'",
+        SCAN_BYTES / (1_024 * 1_024),
+        .offset.saturating_add(.limit - 1)
+    )]
+    ScanBound {
+        display: String,
+        line: u64,
+        offset: u64,
+        limit: u64,
+    },
+    #[error("read content is not UTF-8 at line {0}")]
+    NotUtf8(u64),
+    #[error("read UTF-8 boundary validation failed")]
+    Boundary,
+    #[error("read offset {offset} is past the end of {display} ({lines} lines)")]
+    PastEnd {
+        offset: u64,
+        display: String,
+        lines: u64,
+    },
+}
 
 /// Lines in one page when the caller names no limit, and the most it may ask.
 pub const READ_LINES: u64 = 2_000;
@@ -30,9 +65,9 @@ pub fn page(
     offset: u64,
     limit: u64,
     sha_bound: u64,
-) -> Result<String, String> {
-    let file = super::filesystem::open_regular(path, std::fs::OpenOptions::new().read(true))
-        .map_err(|error| format!("read open failed: {error}"))?;
+) -> Result<String, ReadWindowError> {
+    let file = super::open_regular(path, std::fs::OpenOptions::new().read(true))
+        .map_err(ReadWindowError::Open)?;
     let capture = Capture::of(&file, display, sha_bound)?;
     capture.page(file, display, offset, limit)
 }
@@ -44,15 +79,19 @@ pub(super) struct Capture {
 }
 
 impl Capture {
-    pub(super) fn of(file: &std::fs::File, display: &str, sha_bound: u64) -> Result<Self, String> {
+    pub(super) fn of(
+        file: &std::fs::File,
+        display: &str,
+        sha_bound: u64,
+    ) -> Result<Self, ReadWindowError> {
         let mut head = Vec::new();
         file.take(sha_bound + 1)
             .read_to_end(&mut head)
-            .map_err(|error| format!("read failed: {error}"))?;
+            .map_err(ReadWindowError::Read)?;
         if head[..head.len().min(BINARY_PROBE)].contains(&0) {
-            return Err(format!(
-                "read refuses {display}: a NUL byte in its first 8 KB marks it binary"
-            ));
+            return Err(ReadWindowError::Binary {
+                display: display.to_owned(),
+            });
         }
         let sha = (head.len() as u64 <= sha_bound).then(|| {
             ring::digest::digest(&ring::digest::SHA256, &head)
@@ -71,7 +110,7 @@ impl Capture {
         display: &str,
         offset: u64,
         limit: u64,
-    ) -> Result<String, String> {
+    ) -> Result<String, ReadWindowError> {
         let Self { head, sha } = self;
         let rest: Box<dyn Read> = if sha.is_some() {
             Box::new(std::io::empty())
@@ -92,14 +131,12 @@ impl Capture {
             number += 1;
             if scan.exhausted {
                 if shown == 0 {
-                    return Err(format!(
-                        "read scans at most {} MiB per call and reached line {number} of \
-                         {display} before offset {offset}; lines past that point are beyond \
-                         read (and grep reads files of at most 1 MiB), so view them with the \
-                         shell, e.g. sed -n '{offset},{}p'",
-                        SCAN_BYTES / (1_024 * 1_024),
-                        offset.saturating_add(limit - 1)
-                    ));
+                    return Err(ReadWindowError::ScanBound {
+                        display: display.to_owned(),
+                        line: number,
+                        offset,
+                        limit,
+                    });
                 }
                 next = Some(number);
                 break;
@@ -114,7 +151,7 @@ impl Capture {
             let line = if valid {
                 render(&kept, cut, number)
             } else {
-                Err(format!("read content is not UTF-8 at line {number}"))
+                Err(ReadWindowError::NotUtf8(number))
             };
             let line = match line {
                 Ok(line) => line,
@@ -133,9 +170,11 @@ impl Capture {
             shown += 1;
         }
         if shown == 0 && offset > 1 {
-            return Err(format!(
-                "read offset {offset} is past the end of {display} ({number} lines)"
-            ));
+            return Err(ReadWindowError::PastEnd {
+                offset,
+                display: display.to_owned(),
+                lines: number,
+            });
         }
         if let Some(next) = next {
             rendered.push_str(&format!(
@@ -165,7 +204,7 @@ fn next_line(
     reader: &mut impl BufRead,
     scan: &mut Scan,
     validate: bool,
-) -> Result<Option<(Vec<u8>, bool, bool)>, String> {
+) -> Result<Option<(Vec<u8>, bool, bool)>, ReadWindowError> {
     let mut kept = Vec::new();
     let mut cut = false;
     let mut any = false;
@@ -176,9 +215,7 @@ fn next_line(
             scan.exhausted = true;
             break;
         }
-        let buffer = reader
-            .fill_buf()
-            .map_err(|error| format!("read failed: {error}"))?;
+        let buffer = reader.fill_buf().map_err(ReadWindowError::Read)?;
         if buffer.is_empty() {
             break;
         }
@@ -223,15 +260,15 @@ fn next_line(
 }
 
 /// `N: text`, cut at [`LINE_CHARS`] characters.
-fn render(kept: &[u8], cut: bool, number: u64) -> Result<String, String> {
+fn render(kept: &[u8], cut: bool, number: u64) -> Result<String, ReadWindowError> {
     let text = match std::str::from_utf8(kept) {
         Ok(text) => text,
         // Only a cut prefix may end inside a character.
         Err(error) if error.error_len().is_none() && cut => {
             std::str::from_utf8(&kept[..error.valid_up_to()])
-                .map_err(|_| "read UTF-8 boundary validation failed")?
+                .map_err(|_| ReadWindowError::Boundary)?
         }
-        Err(_) => return Err(format!("read content is not UTF-8 at line {number}")),
+        Err(_) => return Err(ReadWindowError::NotUtf8(number)),
     };
     let mut characters = text.char_indices();
     Ok(match characters.nth(LINE_CHARS) {

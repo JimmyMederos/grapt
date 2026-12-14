@@ -1,5 +1,5 @@
 use super::*;
-use crate::tools_local::filesystem::capture;
+use crate::local::{capture, BoundedReadError};
 
 struct Scratch(PathBuf);
 impl Scratch {
@@ -42,7 +42,7 @@ fn nt_capture_caps_reader_before_allocation_and_preserves_errors() -> Result<(),
             captured: 0,
         };
         let error = capture(&mut reader, cap).err().ok_or("overflow accepted")?;
-        assert!(error.contains("byte bound exceeded"), "{error}");
+        assert!(matches!(error, BoundedReadError::ByteBound), "{error}");
         assert_eq!(
             reader.captured as u64,
             cap + 1,
@@ -56,8 +56,9 @@ fn nt_capture_caps_reader_before_allocation_and_preserves_errors() -> Result<(),
         }
     }
     let error = capture(Broken, 16).err().ok_or("unreadable accepted")?;
-    assert!(error.contains("unreadable") && !error.contains("bound exceeded"));
-    assert_eq!(capture(std::io::Cursor::new(b"exact"), 5)?, b"exact");
+    assert!(matches!(error, BoundedReadError::Unreadable(_)), "{error}");
+    let exact = capture(std::io::Cursor::new(b"exact"), 5).map_err(|error| error.to_string())?;
+    assert_eq!(exact, b"exact");
     Ok(())
 }
 
@@ -74,14 +75,23 @@ fn nt_capture_growth_after_stat_and_remaining_ignore_budget_are_bounded() -> Res
     let error = capture(reader, size)
         .err()
         .ok_or("post-stat growth accepted")?;
-    assert!(error.contains("byte bound exceeded"), "{error}");
+    assert!(matches!(error, BoundedReadError::ByteBound), "{error}");
     std::fs::write(scratch.0.join(".gitignore"), b"abc\n").map_err(|error| error.to_string())?;
     let mut count = 0;
     let mut bytes = 512 * 1024 - 2;
     let error = load_ignore(&scratch.0, &mut count, &mut bytes)
         .err()
         .ok_or("ignore aggregate overflow accepted")?;
-    assert!(error.contains("byte bound exceeded"), "{error}");
+    assert!(
+        matches!(
+            error,
+            IgnoreError::Read {
+                source: BoundedReadError::ByteBound,
+                ..
+            }
+        ),
+        "{error}"
+    );
     assert_eq!(
         bytes,
         512 * 1024 - 2,
@@ -98,6 +108,6 @@ fn p7_ignore_file_count_bound_is_enforced() -> Result<(), String> {
     let error = load_ignore(&scratch.0, &mut count, &mut 0)
         .err()
         .ok_or("ignore file count bound bypassed")?;
-    assert!(error.contains("count/byte bound"), "{error}");
+    assert!(matches!(error, IgnoreError::FileBound { .. }), "{error}");
     Ok(())
 }

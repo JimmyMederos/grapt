@@ -154,12 +154,13 @@ fn check_writable_target(path: &Path, owner: &str) -> Result<(), PatchError> {
     if metadata.permissions().readonly() {
         return Err(PatchError::ReadOnlySource(owner.into()));
     }
-    let opened = crate::tools_local::filesystem::open_regular(path, OpenOptions::new().write(true))
-        .map_err(|source| PatchError::OwnerIo {
+    let opened = grapt_tools::local::open_regular(path, OpenOptions::new().write(true)).map_err(
+        |source| PatchError::OwnerIo {
             op: "source is not writable",
             owner: owner.into(),
             source,
-        })?;
+        },
+    )?;
     if opened
         .metadata()
         .map_err(PatchError::Io)?

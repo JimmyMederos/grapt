@@ -1,7 +1,7 @@
 //! One governed workspace tool for the language server's read-side operations.
 use super::{config, document_from_bytes, process, protocol, scope, Settings};
 use crate::tools::*;
-use crate::tools_local::filesystem::WorkspaceRead;
+use grapt_tools::local::WorkspaceRead;
 use serde_json::Value;
 
 pub(in crate::tools) const TOOL: &str = "lsp";
@@ -245,7 +245,7 @@ pub(in crate::tools) enum NavigationError {
     #[error("LSP workspace directory could not be opened")]
     WorkspaceOpen(#[source] std::io::Error),
     #[error("{0}")]
-    Read(#[from] crate::tools_local::filesystem::BoundedReadError),
+    Read(#[from] grapt_tools::local::BoundedReadError),
     #[error("{0}")]
     Settings(#[from] config::SettingsError),
     #[error("{0}")]

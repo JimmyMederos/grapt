@@ -12,11 +12,11 @@ use std::path::{Component, Path, PathBuf};
 
 use super::paths::{resolve_existing_typed, ResolveError, SpellingError};
 use super::*;
-pub(super) use crate::tools_local::filesystem::read_bounded;
-use crate::tools_local::filesystem::{is_link, reject_links_typed, PathWalkError};
-use crate::tools_local::read_lines as source_pages;
-use crate::tools_local::search as discovery;
-use crate::tools_local::search::{OUTPUT_BYTES, PATH_BYTES, RESULT_LIMIT};
+pub(super) use grapt_tools::local::read_bounded;
+use grapt_tools::local::read_lines as source_pages;
+use grapt_tools::local::search as discovery;
+use grapt_tools::local::search::{SearchError, OUTPUT_BYTES, PATH_BYTES, RESULT_LIMIT};
+use grapt_tools::local::{is_link, reject_links, PathWalkError};
 
 impl ProviderFieldSchema for bool {
     fn provider_schema() -> serde_json::Value {
@@ -166,7 +166,7 @@ pub(super) fn prepare(
         }
         GLOB_TOOL => {
             let args: GlobArguments = decode_tool_input(input)?;
-            discovery::validate_glob(args.pattern.as_str()).map_err(CodingError::Discovery)?;
+            discovery::validate_glob(args.pattern.as_str()).map_err(SearchError::from)?;
             let path = match search_root(root, args.path.as_ref()) {
                 Ok(path) => path,
                 Err(error) => {
@@ -183,7 +183,7 @@ pub(super) fn prepare(
             let args: GrepArguments = decode_tool_input(input)?;
             compile_search(&args)?;
             discovery::validate_glob(args.glob.as_ref().map_or("**", NonEmptyString::as_str))
-                .map_err(CodingError::Discovery)?;
+                .map_err(SearchError::from)?;
             let path = match grep_scope(root, args.path.as_ref()) {
                 Ok(path) => path,
                 Err(error) => {
@@ -450,7 +450,7 @@ fn snapshot(path: &Path) -> Result<(FileSnapshot, Vec<u8>), WriteError> {
     if metadata.permissions().readonly() {
         return Err(WriteError::ReadOnly(path_text(path)));
     }
-    let bytes = crate::tools_local::filesystem::read_bounded_typed(path, FILE_EFFECT_MAX_BYTES)
+    let bytes = grapt_tools::local::read_bounded(path, FILE_EFFECT_MAX_BYTES)
         .map_err(WriteError::SnapshotRead)?;
     let snapshot = FileSnapshot {
         len: bytes.len() as u64,
@@ -491,7 +491,7 @@ fn write_target(root: &Path, requested: &str) -> Result<WriteTarget, WriteError>
     let relative = relative_path(root, requested)?;
     let name = relative.file_name().ok_or(WriteError::MissingFilename)?;
     let parent = relative.parent().ok_or(WriteError::MissingParent)?;
-    crate::tools_local::filesystem::walk_without_links_typed(root, parent, || {
+    grapt_tools::local::walk_without_links(root, parent, || {
         format!(
             "write parent directory {} does not exist; create it first with the shell",
             parent.display()
@@ -554,7 +554,7 @@ pub(super) enum WriteError {
     #[error("{0}")]
     RelativePath(#[from] RelativePathError),
     #[error("{0}")]
-    Links(#[from] crate::tools_local::filesystem::PathWalkError),
+    Links(#[from] grapt_tools::local::PathWalkError),
     #[error("{0}")]
     Resolve(#[from] super::paths::ResolveError),
     #[error("write target metadata unreadable: {0}")]
@@ -562,7 +562,7 @@ pub(super) enum WriteError {
     #[error("write refuses read-only {0}; make it writable first if replacing it is intended")]
     ReadOnly(String),
     #[error("write overwrite target is unavailable or over the 1 MiB bound: {0}")]
-    SnapshotRead(#[source] crate::tools_local::filesystem::BoundedReadError),
+    SnapshotRead(#[source] grapt_tools::local::BoundedReadError),
     #[error("{0} changed after the overwrite was approved; reread it and write again")]
     SnapshotChanged(String),
 }
@@ -582,7 +582,7 @@ pub(super) enum CodingError {
     #[error("{0}")]
     SearchScope(#[from] SearchScopeError),
     #[error("{0}")]
-    Discovery(String),
+    Discovery(#[from] discovery::SearchError),
     #[error("grep pattern must be one line of at most 4096 bytes")]
     GrepPatternBound,
     #[error("grep regex is invalid or exceeds its compile bound: {0}")]
@@ -626,7 +626,7 @@ fn resolve_search_scope(
     requested: Option<&NonEmptyString>,
 ) -> Result<PathBuf, SearchScopeError> {
     let relative = relative_path(root, requested.map_or(".", NonEmptyString::as_str))?;
-    reject_links_typed(root, relative)?;
+    reject_links(root, relative)?;
     Ok(resolve_existing_typed(
         root,
         relative.to_str().ok_or(SearchScopeError::NotUtf8)?,

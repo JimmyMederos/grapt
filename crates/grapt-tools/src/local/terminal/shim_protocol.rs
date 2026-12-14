@@ -62,8 +62,13 @@ pub fn encode(pipe: &OsStr, launch: &ShellLaunch) -> Vec<OsString> {
     out
 }
 
+/// Shim mode was selected, but its arguments name no launch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("terminal shim arguments are malformed")]
+pub struct MalformedShimArguments;
+
 /// `None` when these arguments do not select shim mode at all.
-pub fn decode(args: &[OsString]) -> Option<Result<ShimInvocation, String>> {
+pub fn decode(args: &[OsString]) -> Option<Result<ShimInvocation, MalformedShimArguments>> {
     let (flag, rest) = args.split_first()?;
     if flag != SHIM_FLAG {
         return None;
@@ -83,7 +88,7 @@ pub fn decode(args: &[OsString]) -> Option<Result<ShimInvocation, String>> {
                 arguments: arguments.to_vec(),
             },
         }),
-        _ => Err("terminal shim arguments are malformed".to_owned()),
+        _ => Err(MalformedShimArguments),
     })
 }
 

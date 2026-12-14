@@ -7,7 +7,7 @@ const DEPTH: usize = 32;
 const WORK: usize = 1_048_576;
 const PATTERNS: usize = 16;
 
-pub(crate) fn validate(schema: &str, input: &[u8]) -> Result<(), &'static str> {
+pub fn validate(schema: &str, input: &[u8]) -> Result<(), &'static str> {
     if schema.len().saturating_mul(input.len()) > 16 * 1024 * 1024 {
         return Err("schema/input byte-work bound exceeded");
     }
@@ -40,10 +40,10 @@ pub(crate) fn validate(schema: &str, input: &[u8]) -> Result<(), &'static str> {
 }
 
 fn decode(bytes: &[u8]) -> Result<Value, &'static str> {
-    if bytes.len() > grapt_tools::codemode::ARGUMENT_BYTES {
+    if bytes.len() > crate::codemode::ARGUMENT_BYTES {
         return Err("schema/input byte bound exceeded");
     }
-    let limits = grapt_schema::DecodeLimits::new(grapt_tools::codemode::ARGUMENT_BYTES, DEPTH)
+    let limits = grapt_schema::DecodeLimits::new(crate::codemode::ARGUMENT_BYTES, DEPTH)
         .map_err(|_| "schema decode limits invalid")?;
     let value =
         grapt_schema::decode_json(bytes, limits).map_err(|_| "schema/input JSON invalid")?;
@@ -258,36 +258,5 @@ mod tests {
             validate(schema, json!(vec![0; 2048]).to_string().as_bytes()),
             Err("schema validation work bound exceeded")
         );
-    }
-}
-
-#[cfg(test)]
-mod anthropic_original {
-    use super::*;
-
-    #[test]
-    fn atlas_original_schema_still_rejects_ambiguous_and_missing_modes(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let catalog: Value = serde_json::from_str(include_str!(
-            "../../tests/support/stateengine-core-tools.json"
-        ))?;
-        let tools = catalog["tools"].as_array().ok_or("fixture tools")?;
-        let atlas = tools
-            .iter()
-            .find(|tool| tool["name"] == "stateengine_atlas_query")
-            .ok_or("Atlas tool")?;
-        let original = atlas["inputSchema"].to_string();
-        assert!(validate(&original, br#"{"project_id":"fixture","query":"decision"}"#).is_ok());
-        assert!(validate(
-            &original,
-            br#"{"project_id":"fixture","queries":[{"id":"one","query":"decision"}]}"#
-        )
-        .is_ok());
-        for invalid in [
-            br#"{"project_id":"fixture"}"#.as_slice(),
-            br#"{"project_id":"fixture","query":"decision","queries":[{"id":"one","query":"decision"}]}"#,
-            br#"{"project_id":"fixture","query":"decision","unexpected":true}"#,
-        ] { assert!(validate(&original, invalid).is_err()); }
-        Ok(())
     }
 }

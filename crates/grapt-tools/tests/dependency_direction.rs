@@ -4,6 +4,16 @@ use serde_json::{json, Value};
 
 const DOCUMENTS: &[&str] = &["flate2", "serde", "serde_json", "thiserror"];
 const CODEMODE: &[&str] = &["grapt-types", "rquickjs"];
+const LOCAL: &[&str] = &[
+    "fs_at",
+    "grapt-schema",
+    "ignore",
+    "nix",
+    "regex",
+    "ring",
+    "same-file",
+    "tokio",
+];
 const LSP: &[&str] = &["url"];
 const WEB: &[&str] = &[
     "htmd",
@@ -17,10 +27,16 @@ const WEB: &[&str] = &[
 
 fn admit(edge: &Value, types: &Path) -> bool {
     // Cargo has already resolved aliases and inherited workspace features.
-    if !edge["target"].is_null() {
-        return false;
-    }
     let name = edge["name"].as_str().unwrap_or_default();
+    // Only local tools' no-follow opens reach the platform, one crate per family.
+    if !edge["target"].is_null() {
+        let platform = match name {
+            "nix" => "cfg(unix)",
+            "fs_at" => "cfg(windows)",
+            _ => return false,
+        };
+        return edge["target"] == platform && edge["kind"].is_null() && edge["optional"] == true;
+    }
     if edge["kind"] == "dev" {
         return matches!(name, "serde_json" | "tempfile" | "tokio" | "toml");
     }
@@ -34,17 +50,23 @@ fn admit(edge: &Value, types: &Path) -> bool {
         return false;
     }
     match name {
-        "grapt-types" => {
+        "grapt-types" | "grapt-schema" => {
             edge["source"].is_null()
                 && edge["req"] == "*"
-                && edge["path"].as_str().map(Path::new) == Some(types)
+                && edge["path"].as_str().map(Path::new)
+                    == Some(types.with_file_name(name).as_path())
         }
         "rquickjs" => {
             edge["req"] == "=0.13.0"
                 && edge["uses_default_features"] == false
                 && edge["features"] == json!(["std"])
         }
-        name => CODEMODE.contains(&name) || LSP.contains(&name) || WEB.contains(&name),
+        name => {
+            CODEMODE.contains(&name)
+                || LOCAL.contains(&name)
+                || LSP.contains(&name)
+                || WEB.contains(&name)
+        }
     }
 }
 
@@ -92,7 +114,8 @@ fn exact_production_edges_and_locked_runtime_family() -> Result<(), Box<dyn std:
             .map(|name| format!("dep:{name}"))
             .collect::<Vec<_>>()
     };
-    let expected = json!({"codemode":deps(CODEMODE), "lsp":deps(LSP), "web":deps(WEB)});
+    let expected =
+        json!({"codemode":deps(CODEMODE), "local":deps(LOCAL), "lsp":deps(LSP), "web":deps(WEB)});
     assert_eq!(tools["features"], expected);
     let lock = fs::read_to_string(member.join("../../Cargo.lock"))?.parse::<toml::Table>()?;
     let locked = lock.get("package").and_then(toml::Value::as_array);
@@ -119,6 +142,11 @@ fn aliases_target_tables_build_edges_and_non_workspace_grapt_cannot_evade_gate()
         json!({"name":"grapt-types","optional":true,"path":"/excluded/grapt-types","req":"*"}),
         json!({"name":"grapt-types","kind":"build","optional":true,"path":types,"req":"*"}),
         json!({"name":"tokio","optional":true,"target":"cfg(windows)"}),
+        json!({"name":"nix","optional":true,"target":"cfg(windows)"}),
+        json!({"name":"nix","optional":false,"target":"cfg(unix)"}),
+        json!({"name":"fs_at","optional":true,"target":"cfg(unix)"}),
+        json!({"name":"grapt-product","optional":true,"path":"/workspace/crates/grapt-product","req":"*"}),
+        json!({"name":"grapt-schema","optional":true,"path":"/excluded/grapt-schema","req":"*"}),
         json!({"name":"rquickjs","rename":"js","optional":true,"req":"=0.13.0",
             "uses_default_features":false,"features":["std","loader"]}),
         json!({"name":"rquickjs","optional":true,"req":"=0.13.0",
@@ -129,4 +157,10 @@ fn aliases_target_tables_build_edges_and_non_workspace_grapt_cannot_evade_gate()
     let inherited = json!({"name":"rquickjs","rename":"js","optional":true,"req":"=0.13.0",
         "uses_default_features":false,"features":["std"]});
     assert!(admit(&inherited, types));
+    for platform in [
+        json!({"name":"nix","optional":true,"target":"cfg(unix)"}),
+        json!({"name":"fs_at","optional":true,"target":"cfg(windows)"}),
+    ] {
+        assert!(admit(&platform, types), "platform edge refused: {platform}");
+    }
 }

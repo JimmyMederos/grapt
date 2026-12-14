@@ -494,8 +494,6 @@
       "tools::terminal::windows_shim -> tools::terminal::windows_diagnostics": 1,
       "tools::terminal::windows_shim -> tools::terminal::windows_job": 1,
       "tools::web -> tools::target": 1,
-      "tools_local::patch::parser -> tools_local::patch::streaming": 1,
-      "tools_local::patch::streaming -> tools_local::patch::parser": 1,
       "wake_custody -> writer_refusal": 1,
       "writer_refusal -> application": 1
     },

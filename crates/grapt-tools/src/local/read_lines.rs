@@ -2,12 +2,12 @@
 
 use std::path::Path;
 
-use super::filesystem::{is_link, read_bounded_typed, reject_links_typed};
 use super::search::OUTPUT_BYTES;
 use super::FILE_EFFECT_MAX_BYTES;
+use super::{is_link, read_bounded, reject_links};
 
 mod render;
-pub(crate) use render::encode_page;
+pub use render::encode_page;
 
 #[cfg(test)]
 mod tests;
@@ -20,7 +20,7 @@ const PAGE_BYTES: usize = OUTPUT_BYTES * 3 / 4;
 /// Coordinates are 1-based. This reader refuses zero itself rather than
 /// leaving the bound to the caller: `start_line` and `start_column` are
 /// decremented below, which an unchecked zero would underflow.
-pub(crate) fn page(
+pub fn page(
     root: &Path,
     path: &Path,
     start_line: u64,
@@ -33,7 +33,7 @@ pub(crate) fn page(
     let relative = path
         .strip_prefix(root)
         .map_err(|_| SourcePageError::PathEscapes)?;
-    reject_links_typed(root, relative)?;
+    reject_links(root, relative)?;
     let metadata = std::fs::symlink_metadata(path).map_err(SourcePageError::Metadata)?;
     if !metadata.is_file() || is_link(&metadata) {
         return Err(SourcePageError::NonregularOrLinkedFile);
@@ -41,8 +41,7 @@ pub(crate) fn page(
     if metadata.len() > FILE_EFFECT_MAX_BYTES {
         return Err(SourcePageError::FileByteBound);
     }
-    let bytes =
-        read_bounded_typed(path, FILE_EFFECT_MAX_BYTES).map_err(SourcePageError::Contents)?;
+    let bytes = read_bounded(path, FILE_EFFECT_MAX_BYTES).map_err(SourcePageError::Contents)?;
     if bytes.len() as u64 > FILE_EFFECT_MAX_BYTES {
         return Err(SourcePageError::FileByteBound);
     }
@@ -168,7 +167,7 @@ fn line_prefix(
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum SourcePageError {
+pub enum SourcePageError {
     #[error("read_lines requires 1-based start coordinates")]
     ZeroStartCoordinate,
     #[error("read_lines path escaped workspace")]
@@ -210,9 +209,9 @@ pub(crate) enum SourcePageError {
     #[error("read_lines metadata unavailable: {0}")]
     Metadata(#[source] std::io::Error),
     #[error("read_lines unavailable: {0}")]
-    Contents(#[source] super::filesystem::BoundedReadError),
+    Contents(#[source] super::BoundedReadError),
     #[error("{0}")]
-    PathWalk(#[from] super::filesystem::PathWalkError),
+    PathWalk(#[from] super::PathWalkError),
     #[error("read_lines content is not UTF-8 at byte {}", .0.valid_up_to())]
     Utf8(#[source] std::str::Utf8Error),
     #[error("{0}")]

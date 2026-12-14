@@ -875,3 +875,29 @@ mod image;
 
 #[cfg(windows)]
 mod windows_authority;
+
+#[test]
+fn atlas_original_schema_still_rejects_ambiguous_and_missing_modes(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let catalog: serde_json::Value = serde_json::from_str(include_str!(
+        "../../tests/support/stateengine-core-tools.json"
+    ))?;
+    let tools = catalog["tools"].as_array().ok_or("fixture tools")?;
+    let atlas = tools
+        .iter()
+        .find(|tool| tool["name"] == "stateengine_atlas_query")
+        .ok_or("Atlas tool")?;
+    let original = atlas["inputSchema"].to_string();
+    assert!(schema::validate(&original, br#"{"project_id":"fixture","query":"decision"}"#).is_ok());
+    assert!(schema::validate(
+        &original,
+        br#"{"project_id":"fixture","queries":[{"id":"one","query":"decision"}]}"#
+    )
+    .is_ok());
+    for invalid in [
+        br#"{"project_id":"fixture"}"#.as_slice(),
+        br#"{"project_id":"fixture","query":"decision","queries":[{"id":"one","query":"decision"}]}"#,
+        br#"{"project_id":"fixture","query":"decision","unexpected":true}"#,
+    ] { assert!(schema::validate(&original, invalid).is_err()); }
+    Ok(())
+}

@@ -3,6 +3,11 @@
 //! Modified by Grapt: bounded matching and the existing governed patch executor.
 //! Four matching passes, with a finite comparison/byte allowance.
 
+/// The bounded matching allowance ran out before a match was settled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("patch matching work exceeded; narrow the @@ context")]
+pub struct WorkExceeded;
+
 pub(super) struct WorkBudget {
     comparisons: usize,
     bytes: usize,
@@ -14,15 +19,14 @@ impl WorkBudget {
             bytes: 64 * 1024 * 1024,
         }
     }
-    fn charge(&mut self, left: &str, right: &str) -> Result<(), String> {
-        let error = || "patch matching work exceeded; narrow the @@ context".to_owned();
+    fn charge(&mut self, left: &str, right: &str) -> Result<(), WorkExceeded> {
         let bytes = left
             .len()
             .checked_add(right.len())
-            .ok_or_else(error)?
+            .ok_or(WorkExceeded)?
             .max(1);
-        self.comparisons = self.comparisons.checked_sub(1).ok_or_else(error)?;
-        self.bytes = self.bytes.checked_sub(bytes).ok_or_else(error)?;
+        self.comparisons = self.comparisons.checked_sub(1).ok_or(WorkExceeded)?;
+        self.bytes = self.bytes.checked_sub(bytes).ok_or(WorkExceeded)?;
         Ok(())
     }
 }
@@ -33,7 +37,7 @@ pub(super) fn seek_sequence(
     start: usize,
     eof: bool,
     work: &mut WorkBudget,
-) -> Result<Option<usize>, String> {
+) -> Result<Option<usize>, WorkExceeded> {
     if pattern.is_empty() {
         return Ok(Some(start));
     }

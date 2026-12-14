@@ -103,9 +103,6 @@
     "crates/grapt-product/src/tools/terminal.rs": {
       "production lines": 949
     },
-    "crates/grapt-product/src/tools_local/search.rs": {
-      "production lines": 758
-    },
     "crates/grapt-product/src/wake_custody.rs": {
       "production lines": 874
     },

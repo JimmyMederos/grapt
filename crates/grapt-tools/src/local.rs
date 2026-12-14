@@ -1,23 +1,32 @@
-//! Bounded byte capture and unlinked filesystem access shared by local tools.
+//! Local file reads, search, text patches and terminal I/O support, over the
+//! bounded byte capture and unlinked filesystem access they all share.
+//!
+//! The application owns authorization, process adapters and durable effects.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
 use std::path::Path;
 
-#[cfg(test)]
-pub(crate) fn capture(reader: impl Read, limit: u64) -> Result<Vec<u8>, String> {
-    capture_typed(reader, limit).map_err(|error| error.to_string())
-}
+/// Maximum bytes in one local file effect.
+pub const FILE_EFFECT_MAX_BYTES: u64 = 1_024 * 1_024;
+
+pub mod patch;
+pub mod read_lines;
+pub mod read_window;
+#[cfg(feature = "codemode")]
+pub mod schema;
+pub mod search;
+pub mod terminal;
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum BoundedReadError {
+pub enum BoundedReadError {
     #[error("unreadable: {0}")]
     Unreadable(#[source] io::Error),
     #[error("file byte bound exceeded")]
     ByteBound,
 }
 
-fn capture_typed(reader: impl Read, limit: u64) -> Result<Vec<u8>, BoundedReadError> {
+pub(crate) fn capture(reader: impl Read, limit: u64) -> Result<Vec<u8>, BoundedReadError> {
     let mut bytes = Vec::new();
     reader
         .take(limit + 1)
@@ -29,19 +38,15 @@ fn capture_typed(reader: impl Read, limit: u64) -> Result<Vec<u8>, BoundedReadEr
     Ok(bytes)
 }
 
-pub fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
-    read_bounded_typed(path, limit).map_err(|error| error.to_string())
-}
-
-pub(crate) fn read_bounded_typed(path: &Path, limit: u64) -> Result<Vec<u8>, BoundedReadError> {
+pub fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, BoundedReadError> {
     let reader =
         open_regular(path, OpenOptions::new().read(true)).map_err(BoundedReadError::Unreadable)?;
-    capture_typed(reader, limit)
+    capture(reader, limit)
 }
 
 /// A FIFO can be substituted between checking a path and opening it. Open
 /// without blocking, then inspect the handle that would actually be used.
-pub(crate) fn open_regular(path: &Path, options: &mut OpenOptions) -> io::Result<File> {
+pub fn open_regular(path: &Path, options: &mut OpenOptions) -> io::Result<File> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -62,18 +67,14 @@ pub(crate) fn open_regular(path: &Path, options: &mut OpenOptions) -> io::Result
 }
 
 /// Check components relative to an application-validated, authorized workspace root.
-pub fn reject_links(root: &Path, relative: &Path) -> Result<(), String> {
-    reject_links_typed(root, relative).map_err(|error| error.to_string())
-}
-
-pub(crate) fn reject_links_typed(root: &Path, relative: &Path) -> Result<(), PathWalkError> {
-    walk_without_links_typed(root, relative, || {
+pub fn reject_links(root: &Path, relative: &Path) -> Result<(), PathWalkError> {
+    walk_without_links(root, relative, || {
         format!("{} not found", relative.display())
     })
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum PathWalkError {
+pub enum PathWalkError {
     #[error("{message}")]
     Missing {
         message: String,
@@ -92,7 +93,7 @@ pub(crate) enum PathWalkError {
 
 /// Refuses links along an application-validated relative path. Only a NotFound
 /// component gets `missing`'s wording; other failures keep their real cause.
-pub(crate) fn walk_without_links_typed(
+pub fn walk_without_links(
     root: &Path,
     relative: &Path,
     missing: impl Fn() -> String,
@@ -134,22 +135,23 @@ pub fn is_link(metadata: &std::fs::Metadata) -> bool {
 
 /// An open workspace is the read authority. Each step opens a single normal
 /// component relative to a directory handle and refuses links and reparse points.
-pub(crate) struct WorkspaceRead(File);
+#[derive(Debug)]
+pub struct WorkspaceRead(File);
 
 impl WorkspaceRead {
-    pub(crate) fn open(root: &Path) -> io::Result<Self> {
+    pub fn open(root: &Path) -> io::Result<Self> {
         let directory = workspace_directory(root)?;
         check_kind(&directory, true)?;
         Ok(Self(directory))
     }
 
-    pub(crate) fn still_at(&self, root: &Path) -> io::Result<bool> {
+    pub fn still_at(&self, root: &Path) -> io::Result<bool> {
         Ok(same_file::Handle::from_file(self.0.try_clone()?)?
             == same_file::Handle::from_file(workspace_directory(root)?)?)
     }
 
-    pub(crate) fn read(&self, relative: &Path, limit: u64) -> Result<Vec<u8>, BoundedReadError> {
-        capture_typed(
+    pub fn read(&self, relative: &Path, limit: u64) -> Result<Vec<u8>, BoundedReadError> {
+        capture(
             self.file(relative).map_err(BoundedReadError::Unreadable)?,
             limit,
         )

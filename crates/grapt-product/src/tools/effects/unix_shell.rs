@@ -6,7 +6,7 @@ use super::{
 use crate::process_control::{CleanupResult, ShellCleanup, ShellCleanupError, ShellControl};
 #[cfg(target_os = "linux")]
 use crate::tools::sandbox;
-use crate::tools_local::terminal::STOP_SETTLE_BOUND;
+use grapt_tools::local::terminal::STOP_SETTLE_BOUND;
 use grapt_types::RealizedEnforcement;
 use std::sync::Arc;
 use std::time::Duration;

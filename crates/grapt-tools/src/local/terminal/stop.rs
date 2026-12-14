@@ -157,7 +157,7 @@ pub enum StopError<E> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tools_local::terminal::STOP_SETTLE_BOUND;
+    use crate::local::terminal::STOP_SETTLE_BOUND;
 
     #[derive(Default)]
     enum RequestDelivery {

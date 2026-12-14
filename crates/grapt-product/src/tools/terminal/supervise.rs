@@ -171,7 +171,7 @@ fn write_input(
     mut receiver: mpsc::Receiver<Input>,
 ) {
     #[cfg(windows)]
-    let mut tty_input = super::windows_input::WindowsTtyInputNormalizer::default();
+    let mut tty_input = super::WindowsTtyInputNormalizer::default();
     while let Some(input) = receiver.blocking_recv() {
         if writer_entry.cancelled.load(Ordering::Acquire) {
             let _reply = input.reply.send(Err(InputWriteError::Cancelled));
