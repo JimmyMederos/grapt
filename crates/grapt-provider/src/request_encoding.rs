@@ -1,32 +1,11 @@
 //! The same request projection for transport and conservative local sizing.
-use crate::routes::body::{anthropic_body, codex_body, compatible_body, openai_responses_body};
-use crate::{CompatibleProtocol, ProviderRequest};
+use crate::routes::body::{
+    anthropic_body, anthropic_body_with_model, codex_body, compatible_body, openai_responses_body,
+    openai_responses_body_with_model,
+};
+use crate::{CompatibleProtocol, ProviderRequest, RequestEncodingError};
 use grapt_types::{cloudflare::CloudflareGatewayScope, WatsonxProjectId};
 use std::io::{self, Write};
-
-/// Why a request could not be sized for send.
-///
-/// - [`RequestEncodingError::Refused`] — the request was refused while its
-///   body was built for this encoding, or its image estimate overflowed:
-///   validation, not I/O.
-/// - [`RequestEncodingError::Io`] — the sizing writer failed: the encoded
-///   request exceeded its byte bound, or serialization failed against the
-///   writer. The serde failure is kept as the cause.
-#[derive(Debug, thiserror::Error)]
-pub enum RequestEncodingError {
-    #[error("{0}")]
-    Refused(String),
-    #[error("{0}")]
-    Body(&'static str),
-    #[error("Cloudflare scope does not match the request protocol")]
-    CloudflareScopeMismatch,
-    #[error("Cloudflare does not support this protocol")]
-    CloudflareUnsupportedProtocol,
-    #[error("the model does not belong to the selected Cloudflare provider")]
-    CloudflareModel(#[source] grapt_types::cloudflare::CloudflareModelError),
-    #[error("{0}")]
-    Io(#[source] serde_json::Error),
-}
 
 #[derive(Debug, Clone)]
 pub struct RequestEncoding {
@@ -124,7 +103,7 @@ impl RequestEncoding {
         request: &ProviderRequest,
     ) -> Result<serde_json::Value, RequestEncodingError> {
         if let Some(scope) = self.cloudflare.as_ref() {
-            return crate::transport::cloudflare::body(request, scope);
+            return cloudflare_body(request, scope);
         }
         match request {
             ProviderRequest::OpenAiResponses(request) => openai_responses_body(request),
@@ -149,6 +128,46 @@ impl RequestEncoding {
         .map_err(RequestEncodingError::Body)
     }
 }
+/// Project a scoped gateway model without changing its issued identity.
+fn cloudflare_body(
+    request: &ProviderRequest,
+    scope: &CloudflareGatewayScope,
+) -> Result<serde_json::Value, RequestEncodingError> {
+    if crate::credential_placement(
+        request.family(),
+        Some(scope),
+        crate::MessagesAuthMode::ApiKey,
+    )
+    .is_none()
+    {
+        return Err(RequestEncodingError::CloudflareScopeMismatch);
+    }
+    let wire_model = scope
+        .wire_model(request.model().model())
+        .map_err(RequestEncodingError::CloudflareModel)?;
+    match request {
+        ProviderRequest::OpenAiResponses(request) => {
+            openai_responses_body_with_model(request, &wire_model)
+        }
+        ProviderRequest::AnthropicMessages(request) => {
+            anthropic_body_with_model(request, &wire_model)
+        }
+        ProviderRequest::OpenAiCompatible(request) => {
+            compatible_body(request, crate::CompatibleProtocol::OpenAi)
+        }
+        ProviderRequest::ChatGptCodex(_)
+        | ProviderRequest::BedrockConverse(_)
+        | ProviderRequest::GoogleGemini(_)
+        | ProviderRequest::CohereChat(_)
+        | ProviderRequest::VertexGemini(_)
+        | ProviderRequest::VertexAnthropic(_)
+        | ProviderRequest::WatsonxChat(_) => {
+            return Err(RequestEncodingError::CloudflareUnsupportedProtocol)
+        }
+    }
+    .map_err(RequestEncodingError::Body)
+}
+
 struct Counter(u64);
 impl Write for Counter {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {

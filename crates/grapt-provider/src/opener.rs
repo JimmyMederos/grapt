@@ -37,6 +37,7 @@ use crate::route::{EndpointConfig, ProviderEndpoint, RouteConfigError};
 use crate::transport::adapter::{AttemptInput, ProviderAdapter, ProviderOpen, StagedAttempt};
 use crate::transport::client::build_client;
 use crate::transport::stream::ProviderStream;
+use crate::transport::ProviderActivityObserver;
 
 /// The opener's injected credential capability.
 ///
@@ -188,16 +189,6 @@ impl OpenedAttempt {
 /// stages the attempt in it. Dropped unused, the place is freed.
 #[derive(Debug, Default)]
 pub struct AttemptCapacity(Option<crate::transport::slot::SlotReservation>);
-
-/// Provider transport activity that never enters the conversation history.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProviderActivity {
-    WaitingForCooldown,
-    CooldownFinished,
-    Heartbeat,
-}
-
-pub type ProviderActivityObserver = std::sync::Arc<dyn Fn(ProviderActivity) + Send + Sync>;
 
 /// The one byte source of one attempt. Yields the closed [`AttemptFragment`]
 /// alphabet both transports normalize into, ALWAYS starting with

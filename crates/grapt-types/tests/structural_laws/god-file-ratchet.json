@@ -107,7 +107,7 @@
       "production lines": 874
     },
     "crates/grapt-provider/src/transport/adapter.rs": {
-      "production lines": 828
+      "production lines": 818
     },
     "crates/grapt-release/src/rehearsal.rs": {
       "production lines": 711

@@ -1,6 +1,5 @@
 //! Headers a named gateway expects on the compatible chat route. Each goes
 //! only to that gateway's host and its subdomains, never to another endpoint.
-use super::adapter::AttemptInput;
 use crate::request::ProviderRequest;
 
 /// A session-routed gateway: its compatible chat route routes and caches a
@@ -16,16 +15,17 @@ const ATTRIBUTION: [(&str, &str); 2] = [
     ("x-openrouter-title", "Grapt"),
 ];
 
-/// Add the headers `input`'s gateway expects to a compatible chat request.
+/// Add the headers the gateway at `base` expects to a compatible chat request.
 pub(super) fn compatible(
     request: reqwest::RequestBuilder,
-    input: &AttemptInput,
+    provider_request: &ProviderRequest,
+    base: &str,
 ) -> reqwest::RequestBuilder {
-    let request = match routing_session(input) {
+    let request = match routing_session(provider_request, base) {
         Some(session) => request.header(SESSION_ROUTING_HEADER, session),
         None => request,
     };
-    attribution(input.endpoint.base())
+    attribution(base)
         .iter()
         .fold(request, |request, (name, value)| {
             request.header(*name, *value)
@@ -34,12 +34,12 @@ pub(super) fn compatible(
 
 /// The Session to send as [`SESSION_ROUTING_HEADER`]: only on a compatible
 /// request to the session-routed gateway, so no other provider learns it.
-fn routing_session(input: &AttemptInput) -> Option<&str> {
-    let ProviderRequest::OpenAiCompatible(request) = &input.request else {
+fn routing_session<'a>(request: &'a ProviderRequest, base: &str) -> Option<&'a str> {
+    let ProviderRequest::OpenAiCompatible(request) = request else {
         return None;
     };
     let session = request.routing_session.as_ref()?;
-    session_routed(input.endpoint.base()).then(|| session.session_header())
+    session_routed(base).then(|| session.session_header())
 }
 
 /// Same host rule as the key check's in `grapt-login`; neither crate depends

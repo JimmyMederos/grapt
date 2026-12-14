@@ -58,6 +58,30 @@ pub use data::{
 };
 pub use prefix::prefix_digest;
 
+/// Why a request could not be sized for send.
+///
+/// - [`RequestEncodingError::Refused`] — the request was refused while its
+///   body was built for this encoding, or its image estimate overflowed:
+///   validation, not I/O.
+/// - [`RequestEncodingError::Io`] — the sizing writer failed: the encoded
+///   request exceeded its byte bound, or serialization failed against the
+///   writer. The serde failure is kept as the cause.
+#[derive(Debug, thiserror::Error)]
+pub enum RequestEncodingError {
+    #[error("{0}")]
+    Refused(String),
+    #[error("{0}")]
+    Body(&'static str),
+    #[error("Cloudflare scope does not match the request protocol")]
+    CloudflareScopeMismatch,
+    #[error("Cloudflare does not support this protocol")]
+    CloudflareUnsupportedProtocol,
+    #[error("the model does not belong to the selected Cloudflare provider")]
+    CloudflareModel(#[source] grapt_types::cloudflare::CloudflareModelError),
+    #[error("{0}")]
+    Io(#[source] serde_json::Error),
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

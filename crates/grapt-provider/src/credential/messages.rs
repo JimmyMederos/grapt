@@ -24,7 +24,7 @@ pub fn messages_placement(
     if family == ProtocolFamily::AnthropicMessages {
         Some(mode.placement())
     } else if mode == MessagesAuthMode::ApiKey {
-        Some(crate::transport::adapter::placement_for(family))
+        Some(crate::credential::placement_for(family))
     } else {
         None
     }

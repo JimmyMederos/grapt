@@ -186,8 +186,8 @@ impl Decoder {
             if let Some(signature) = present(raw, "thoughtSignature") {
                 part["thoughtSignature"] = signature.clone();
             }
-            let part = super::replay::part(&part)?;
-            let state = super::replay::state(&part, &self.binding)?;
+            let part = crate::replay::gemini::part(&part)?;
+            let state = crate::replay::gemini::state(&part, &self.binding)?;
             let call = &part["functionCall"];
             let name = call["name"].as_str().ok_or("Gemini call name is missing")?;
             let name = self
@@ -207,13 +207,13 @@ impl Decoder {
         }
         if raw.get("text").is_none() && raw.get("thoughtSignature").is_some() {
             self.close_text(sink)?;
-            let state = super::replay::state(&raw, &self.binding)?;
+            let state = crate::replay::gemini::state(&raw, &self.binding)?;
             // An empty signed part still owns replay state at this position.
             sink.text_delta("");
             sink.close_text_with_state(state);
             return Ok(());
         }
-        let part = super::replay::part(&raw)?;
+        let part = crate::replay::gemini::part(&raw)?;
         let thought = part["thought"] == true;
         let text = part["text"].as_str().ok_or("Gemini part has no text")?;
         let merge = self.text.as_ref().is_some_and(|held| {
@@ -239,7 +239,7 @@ impl Decoder {
             return Ok(());
         };
         let state = if part.get("thoughtSignature").is_some() {
-            super::replay::state(&part, &self.binding)?
+            crate::replay::gemini::state(&part, &self.binding)?
         } else {
             crate::AdapterState::none()
         };

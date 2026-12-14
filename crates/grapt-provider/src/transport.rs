@@ -37,6 +37,15 @@ pub(crate) mod sse;
 pub(crate) mod stream;
 pub(crate) mod terminal_detail;
 
-pub(crate) mod cloudflare;
 mod eventstream;
 mod framing;
+
+/// Provider transport activity that never enters the conversation history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderActivity {
+    WaitingForCooldown,
+    CooldownFinished,
+    Heartbeat,
+}
+
+pub type ProviderActivityObserver = std::sync::Arc<dyn Fn(ProviderActivity) + Send + Sync>;

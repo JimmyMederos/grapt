@@ -105,7 +105,8 @@ pub use replay::{
     replace_tool_call, CompactionTarget, ProviderReplay, ReplayError, COMPACTION_MALFORMED,
     COMPACTION_OVERSIZE, MAX_COMPACTION_ITEM_BYTES,
 };
-pub use request_encoding::{RequestEncoding, RequestEncodingError};
+pub use request::RequestEncodingError;
+pub use request_encoding::RequestEncoding;
 pub mod route;
 pub(crate) mod routes;
 pub(crate) mod transport;
@@ -132,7 +133,7 @@ pub use normalize::{
 };
 pub use opener::{
     AttemptCapacity, AttemptOpenRefusal, AttemptOpener, AttemptReader, OpenedAttempt,
-    OpenerCredential, ProviderActivity, ProviderActivityObserver, MAX_PHYSICAL_ATTEMPT_ID_BYTES,
+    OpenerCredential, MAX_PHYSICAL_ATTEMPT_ID_BYTES,
 };
 pub use request::{
     prefix_digest, AnthropicInstructionMode, AnthropicMessagesRequest, AnthropicPromptCache,
@@ -143,6 +144,7 @@ pub use request::{
     ThinkingConfig, ToolChoice, ToolDefinition, ToolInputFormat, MAX_CODEX_TOOL_TEXT_BYTES,
     MAX_PROMPT_CACHE_KEY_BYTES,
 };
+pub use transport::{ProviderActivity, ProviderActivityObserver};
 mod anthropic_web_search;
 mod citations;
 pub mod fallback;
@@ -151,6 +153,8 @@ mod web_search;
 pub use anthropic_web_search::{AnthropicWebSearchSpec, AnthropicWebSearchUsesError};
 pub use grapt_config::service_tier::ServiceTier;
 
+pub use classify::VendorCode;
+pub use credential::placement_for;
 /// Re-exported for the runtime consumer of [`opener::AttemptOpener::open`],
 /// whose signature names it. `grapt-runtime` deliberately has no direct
 /// `grapt-config` dependency edge; the opener's input type travels with the
@@ -163,7 +167,7 @@ pub use route::{
     EndpointConfig, EndpointSource, ProviderEndpoint, ResolvedEndpoint, RouteConfigError,
 };
 pub use routes::request_fingerprint::{RequestDelta, RequestFingerprint};
-pub use transport::adapter::{placement_for, AttemptInput, ProviderAdapter, ProviderOpen};
+pub use transport::adapter::{AttemptInput, ProviderAdapter, ProviderOpen};
 /// The public capture seam for raw-byte storage consumers.
 ///
 /// Re-exported at the crate root so an external consumer can name the types
@@ -172,8 +176,8 @@ pub use transport::capture::{
     capture_exchange, AttemptCapture, CaptureEvent, CaptureExchange, CaptureLoss, CaptureOutcome,
 };
 pub use transport::dispatch::{
-    DispatchObserver, DispatchRefusal, DispatchSample, DispatchSamples, VendorCode,
-    DISPATCH_SAMPLE_CAPACITY, DISPATCH_USAGE_CAPACITY,
+    DispatchObserver, DispatchRefusal, DispatchSample, DispatchSamples, DISPATCH_SAMPLE_CAPACITY,
+    DISPATCH_USAGE_CAPACITY,
 };
 pub use transport::error_text::{MaskedTerminalFrame, ProviderErrorDetail, ProviderErrorText};
 pub use transport::sse::MAX_FRAME_BYTES as MAX_PROVIDER_SSE_FRAME_BYTES;
