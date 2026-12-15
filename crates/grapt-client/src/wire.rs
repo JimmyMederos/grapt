@@ -33,10 +33,42 @@ use grapt_api::wire::{
 };
 use grapt_schema::{Optional, OptionalNullable, Required};
 
-mod claude_plugin;
+mod claude_plugin {
+    //! The plugin operator lane uses the public bounded request/response DTOs.
+    use super::*;
+    pub fn encode_claude_plugin(
+        request: &grapt_api::wire::ClaudePluginRequestDto,
+    ) -> Result<Vec<u8>, WireError> {
+        Ok(encode_page(request, limits()?)?)
+    }
+    pub fn decode_claude_plugin(bytes: &[u8]) -> Result<String, WireError> {
+        let response: grapt_api::wire::ClaudePluginResponseDto = decode_page(bytes, limits()?)?;
+        Ok(response.message.as_str().to_owned())
+    }
+}
 pub use claude_plugin::*;
 mod cache;
-mod integration;
+mod integration {
+    //! Integration coordinates retain their owning API identities until encoding.
+    use super::Spelled;
+    use grapt_api::wire::{CredentialIdDto, IntegrationAttemptIdDto, IntegrationIdDto};
+
+    impl Spelled for IntegrationIdDto {
+        fn spelled(&self) -> &str {
+            self.as_str()
+        }
+    }
+    impl Spelled for CredentialIdDto {
+        fn spelled(&self) -> &str {
+            self.as_str()
+        }
+    }
+    impl Spelled for IntegrationAttemptIdDto {
+        fn spelled(&self) -> &str {
+            self.as_inner().as_str()
+        }
+    }
+}
 mod status;
 pub use status::decode_provider_account;
 mod usage_days;
@@ -85,7 +117,39 @@ pub use commands::*;
 mod forms;
 mod skills_changed;
 pub use skills_changed::skills_changed;
-mod history_page;
+mod history_page {
+    //! Bidirectional cursor metadata from the bounded message-page DTO.
+    use super::{DurableMessage, MessageWireId};
+
+    /// What a decoded re-list page yielded.
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct MessagePage {
+        pub previous: Option<String>,
+        pub messages: Vec<DurableMessage>,
+        /// The cursor to ask for the next page with, if the server offered one.
+        ///
+        /// Presence is an OFFER to page, not a claim that there is more. What
+        /// earns liveness is following it to exhaustion.
+        pub next: Option<String>,
+        /// Rows or content items this client cannot PRESENT, though they decoded.
+        ///
+        /// Never silently zero: the transcript says what it is not showing. It does
+        /// NOT mean the history is incomplete, and it must never be used to claim
+        /// that — the rows were read, they are simply not drawn.
+        pub unsupported: usize,
+        /// How many rows the wire page actually carried, before this client
+        /// dropped any it cannot present.
+        ///
+        /// The EXHAUSTION SIGNAL, and it has to come from the raw page: a page
+        /// carrying only unsupported rows decodes to zero messages, and a walk that
+        /// read "no messages" as "no more history" stopped early while the server
+        /// was still offering a cursor — silently truncating the transcript and
+        /// then blaming the rows it had discarded.
+        pub rows: usize,
+        /// Durable row identities aligned with messages, used by the tail owner.
+        pub ids: Vec<MessageWireId>,
+    }
+}
 mod messages;
 pub use history_page::MessagePage;
 mod permissions;

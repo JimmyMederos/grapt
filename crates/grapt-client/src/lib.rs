@@ -52,7 +52,24 @@ pub mod bounds;
 pub mod cache;
 pub mod cells;
 pub mod client;
-pub mod composer_commands;
+pub mod composer_commands {
+    //! Shared command tokens and guidance for native composer surfaces.
+    //! Copyright 2025 OpenAI, Apache-2.0 (licenses/openai-codex/). Modified by Grapt:
+    //! share native
+    //! token boundaries and the existing init task without owning client effects.
+
+    /// Match a whole command token, accepting whitespace before its argument.
+    pub fn argument<'a>(text: &'a str, command: &str) -> Option<&'a str> {
+        let rest = text.trim().strip_prefix(command)?;
+        (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim())
+    }
+
+    /// The ordinary agent task used by `/init`; existing guidance must be preserved.
+    pub const INIT_PROMPT: &str = include_str!("../assets/prompt_for_init_command.md");
+
+    /// Guidance after `/compact` schedules compaction for the next message.
+    pub const COMPACT_NOTICE: &str = "Compaction will run before your next message.";
+}
 pub mod composer_history;
 pub mod connection;
 pub mod contract;
@@ -61,15 +78,123 @@ pub mod cursor;
 #[cfg(any(test, feature = "test-double"))]
 pub mod double;
 pub mod file_finder;
-pub mod format;
+pub mod format {
+    //! Numeric labels shared by TUI status, accounting and transcript presenters.
+    /// Shared TUI counter spelling: one decimal for thousands and millions.
+    pub fn count(value: u64) -> String {
+        if value >= 1_000_000 {
+            format!("{:.1}M", value as f64 / 1_000_000.0)
+        } else if value >= 1_000 {
+            format!("{:.1}k", value as f64 / 1_000.0)
+        } else {
+            value.to_string()
+        }
+    }
+}
 pub mod http;
 mod identity;
 pub mod input_ids;
-pub mod keymap;
+pub mod keymap {
+    //! Backend-independent key vocabulary shared by terminal input parsers.
+
+    /// One key press, in this crate's own vocabulary.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum Key {
+        Char(char),
+        Enter,
+        Escape,
+        Backspace,
+        Tab,
+        Up,
+        Down,
+        Left,
+        Right,
+        Home,
+        End,
+        Delete,
+        CtrlLeft,
+        CtrlRight,
+        Alt(char),
+        AltBackspace,
+        PageUp,
+        PageDown,
+        /// A character pressed with the control modifier.
+        Ctrl(char),
+    }
+}
 pub mod local;
 mod outgoing;
-mod percent;
-pub mod permission_input;
+mod percent {
+    //! Percent-encoding of what a request carries as text: query values, and the
+    //! names a route places in one path segment.
+
+    /// Escape everything outside the unreserved set of RFC 3986.
+    ///
+    /// That is wider than strictly necessary, and deliberately so: a cursor is an
+    /// opaque server token, a location is a Windows path with backslashes, colons
+    /// and spaces in it, and a server name may hold a `/`. Encoding only what
+    /// "looks dangerous" is how a `&` in a directory name becomes a second query
+    /// parameter, or a `/` in a name a second path segment.
+    pub(crate) fn encode(value: &str) -> String {
+        let mut out = String::with_capacity(value.len());
+        for byte in value.as_bytes() {
+            match byte {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                    out.push(char::from(*byte))
+                }
+                other => out.push_str(&format!("%{other:02X}")),
+            }
+        }
+        out
+    }
+
+    /// Escape a single path segment without letting lone `.` or `..` become
+    /// relative dot-segments in HTTP or in-process routing.
+    pub(crate) fn segment(value: &str) -> String {
+        match value {
+            "." => "%2E".to_owned(),
+            ".." => "%2E%2E".to_owned(),
+            other => encode(other),
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::segment;
+
+        #[test]
+        fn lone_dot_segments_are_percent_encoded() {
+            assert_eq!(segment("."), "%2E");
+            assert_eq!(segment(".."), "%2E%2E");
+            assert_eq!(segment("a.b"), "a.b");
+        }
+    }
+}
+pub mod permission_input {
+    //! Shared post-display input window for permission decisions in both frontends.
+    use std::time::Duration;
+
+    const ARM_WINDOW: Duration = Duration::from_millis(400);
+
+    /// A request starts unarmed; presentation and input use the same monotonic clock.
+    #[derive(Debug, Default)]
+    pub struct PermissionInput {
+        visible_since: Option<Duration>,
+    }
+
+    impl PermissionInput {
+        /// Record the first successful flush, not every subsequent repaint.
+        pub fn presented(&mut self, now: Duration) {
+            self.visible_since.get_or_insert(now);
+        }
+
+        /// Only input after the full visible window may answer this request.
+        pub fn ready(&self, now: Duration) -> bool {
+            self.visible_since
+                .is_some_and(|since| now.saturating_sub(since) >= ARM_WINDOW)
+        }
+    }
+}
 pub mod preset;
 mod product;
 pub mod projection;
