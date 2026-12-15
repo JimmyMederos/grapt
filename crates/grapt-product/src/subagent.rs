@@ -83,14 +83,14 @@ fn child_routing(
     let selection = match explicit {
         Some(model) => {
             let model = crate::application::selection::resolve_model(application, &model)
-                .map_err(ChildAdmissionError::ExplicitModelSelection)?;
+                .map_err(|error| ChildAdmissionError::ExplicitModelSelection(error.to_string()))?;
             Some(model)
         }
         None => definition_model
             .or(parent_model)
             .map(|model| crate::application::selection::resolve_model(application, model))
             .transpose()
-            .map_err(ChildAdmissionError::ModelSelection)?,
+            .map_err(|error| ChildAdmissionError::ModelSelection(error.to_string()))?,
     };
     let target = application
         .executor
@@ -229,7 +229,9 @@ async fn waited(
     let addressed: WireId<SessionId> = WireId::parse(child.as_str().to_owned())
         .ok_or_else(|| ChildOutcome::Failed("child session id is invalid".to_owned()))?;
 
-    let execution = application.mint_execution().map_err(ChildOutcome::Failed)?;
+    let execution = application
+        .mint_execution()
+        .map_err(|error| ChildOutcome::Failed(error.to_string()))?;
     application
         .submit_child_prompt(principal, addressed, request, execution.clone())
         .await

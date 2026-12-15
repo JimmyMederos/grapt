@@ -136,7 +136,7 @@ pub(crate) trait ExecutionPort: Send + Sync {
         inputs: PreparedProviderInputs,
         endpoint: &LiveEndpoint,
         limits: ProductionProviderLimits,
-    ) -> Result<Generation, String>;
+    ) -> Result<Generation, ExecutionPortError>;
     fn windows_sandbox_check(
         &self,
         root: &std::path::Path,

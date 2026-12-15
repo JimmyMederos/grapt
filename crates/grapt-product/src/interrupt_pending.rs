@@ -327,7 +327,7 @@ impl ServerApplication {
                     "execution owner closed; the message remains queued".into(),
                 )
             })?
-            .map_err(StopReceiptError::ResumePending)?
+            .map_err(|error| StopReceiptError::ResumePending(error.to_string()))?
             .map_or(Ok(()), |reason| {
                 Err(StopReceiptError::ResumePending(reason))
             })

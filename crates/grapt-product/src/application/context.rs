@@ -417,47 +417,58 @@ fn prepare_binding(
     Ok(())
 }
 
+#[derive(Debug, thiserror::Error)]
+enum BindingSelectionError {
+    #[error("{0}")]
+    Identity(#[from] super::session_config::SessionConfigError),
+    #[error("{0}")]
+    Instructions(#[from] grapt_session::instruction::InstructionError),
+    #[error("native notice binding is absent")]
+    MissingBinding,
+    #[error("native identity key")]
+    InvalidKey,
+    #[error("{0}")]
+    Write(#[from] grapt_store::WriteError),
+    #[error("{0}")]
+    EventId(#[from] super::IdentityMintError),
+    #[error("{0}")]
+    Inbox(#[from] grapt_session::inbox::InboxError),
+}
+
 /// Capability replacement establishes a new target; old notices keep their old fence.
 fn select_binding(
     application: &ServerApplication,
     inbox: &mut grapt_session::inbox::LentInbox<'_>,
     session: &SessionId,
-) -> Result<(), String> {
+) -> Result<(), BindingSelectionError> {
     if !application.external_host {
         return Ok(());
     }
     super::session_config::identity(inbox, session)?;
-    let raw = grapt_session::instruction::InstructionService::entries(inbox.store(), session)
-        .map_err(|error| error.to_string())?
+    let raw = grapt_session::instruction::InstructionService::entries(inbox.store(), session)?
         .into_iter()
         .find(|entry| entry.key.as_str() == "stateengine-identity")
-        .ok_or("native notice binding is absent")?
+        .ok_or(BindingSelectionError::MissingBinding)?
         .value;
     let expectation = grapt_store::MailBindingExpectation::new(
-        grapt_types::InstructionKey::new("stateengine-identity").ok_or("native identity key")?,
+        grapt_types::InstructionKey::new("stateengine-identity")
+            .ok_or(BindingSelectionError::InvalidKey)?,
         raw,
-    )
-    .map_err(|error| error.to_string())?;
+    )?;
     let event = application.mint_event()?;
-    let superseded = inbox
-        .native_notice_superseded(session)
-        .map_err(|error| error.to_string())?;
+    let superseded = inbox.native_notice_superseded(session)?;
     for old in &superseded {
         let aggregate = grapt_store::AggregateId::Session(old.clone());
         // A peer selected since preflight must be prepared on a fresh request;
         // never bypass carry verification by electing it under this lock.
-        inbox
-            .store()
-            .fencing_token(&aggregate)
-            .map_err(|error| error.to_string())?;
+        inbox.store().fencing_token(&aggregate)?;
     }
-    inbox
-        .select_native_mail_target(
-            session,
-            &superseded,
-            &expectation.fingerprint(),
-            &event,
-            application.clock.now().as_millis(),
-        )
-        .map_err(|error| error.to_string())
+    inbox.select_native_mail_target(
+        session,
+        &superseded,
+        &expectation.fingerprint(),
+        &event,
+        application.clock.now().as_millis(),
+    )?;
+    Ok(())
 }

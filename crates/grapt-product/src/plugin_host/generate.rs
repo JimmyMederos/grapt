@@ -105,7 +105,7 @@ impl ProductPluginHost {
                 (super::OnCallbackFailure::Skip, &mut Vec::new()),
                 &|hooked| {
                     check_generation_patch(&patch(hooked))
-                        .map_err(super::CallbackCheckError::Projection)
+                        .map_err(|error| super::CallbackCheckError::Projection(error.to_string()))
                 },
             )?
             .map(|hooked| patch(&hooked)))

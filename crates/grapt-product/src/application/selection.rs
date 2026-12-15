@@ -23,50 +23,43 @@ use grapt_extensions::agent_spec::testkit::PRODUCTION_AGENT_IDS;
 /// builds; the shipped product never publishes or accepts it.
 pub(crate) const FIXTURE_AGENT_IDS: &[&str] = crate::fixture_seam::TESTKIT_AGENT_IDS;
 
-pub(crate) fn validate_agent(
-    service: &Path,
-    directory: &Path,
-    agent: &str,
-    child: bool,
-) -> Result<(), String> {
-    if !composed_agent_ids().any(|id| id == agent) {
-        crate::agent_definitions::Catalog::read(service, directory)?.selected_for(agent, child)?;
+/// Why an agent catalog lookup or selection was refused.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum AgentSelectionError {
+    #[error("{0}")]
+    CatalogRead(String),
+    #[error("{0}")]
+    Selection(String),
+    #[error("{0}")]
+    Inventory(String),
+}
+
+impl From<AgentSelectionError> for String {
+    fn from(error: AgentSelectionError) -> Self {
+        error.to_string()
     }
-    Ok(())
 }
 
-pub(crate) fn resolve_model(
-    application: &ServerApplication,
-    model: &Value,
-) -> Result<Value, String> {
-    let catalog = application.catalog_snapshot();
-    model_inventory::resolve(&catalog, model).ok_or_else(|| {
-        let mut base = model.clone();
-        let effort = base
-            .as_object_mut()
-            .and_then(|object| object.remove("variant"));
-        match (effort, model_inventory::resolve(&catalog, &base)) {
-            (Some(effort), Some(resolved)) => effort_refusal(&catalog, &resolved, &effort),
-            _ => "selected model has no matching composed target authority".into(),
-        }
-    })
+/// Why a requested model selection did not resolve to a composed target.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ModelSelectionError {
+    #[error("selected model has no matching composed target authority")]
+    UncomposedTarget,
+    #[error("{}", format_effort_refusal(effort, model, offered))]
+    UnknownReasoningEffort {
+        effort: String,
+        model: String,
+        offered: Vec<String>,
+    },
 }
 
-/// Names the refused effort and the ones this model offers, so the caller
-/// can pick a sendable level (or none, for the provider default) instead.
-fn effort_refusal(catalog: &CatalogProjection, resolved: &Value, effort: &Value) -> String {
-    let offered: Vec<&str> = catalog
-        .inventory
-        .iter()
-        .flat_map(|inventory| inventory.available())
-        .filter(|row| {
-            Some(row.provider().as_str()) == resolved["providerID"].as_str()
-                && Some(row.id().as_str()) == resolved["id"].as_str()
-        })
-        .flat_map(|row| row.variants())
-        .map(grapt_types::ModelVariantId::as_str)
-        .collect();
-    let model = resolved["id"].as_str().unwrap_or("the selected model");
+impl From<ModelSelectionError> for String {
+    fn from(error: ModelSelectionError) -> Self {
+        error.to_string()
+    }
+}
+
+fn format_effort_refusal(effort: &str, model: &str, offered: &[String]) -> String {
     let recovery = if offered.is_empty() {
         "select it without a reasoning effort".to_owned()
     } else {
@@ -75,8 +68,69 @@ fn effort_refusal(catalog: &CatalogProjection, resolved: &Value, effort: &Value)
             offered.join(", ")
         )
     };
-    let effort = shown_effort(effort);
     format!("unknown reasoning effort '{effort}' for {model}; {recovery}")
+}
+
+pub(crate) fn validate_agent(
+    service: &Path,
+    directory: &Path,
+    agent: &str,
+    child: bool,
+) -> Result<(), AgentSelectionError> {
+    if !composed_agent_ids().any(|id| id == agent) {
+        crate::agent_definitions::Catalog::read(service, directory)
+            .map_err(AgentSelectionError::CatalogRead)?
+            .selected_for(agent, child)
+            .map_err(AgentSelectionError::Selection)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn resolve_model(
+    application: &ServerApplication,
+    model: &Value,
+) -> Result<Value, ModelSelectionError> {
+    let catalog = application.catalog_snapshot();
+    model_inventory::resolve(&catalog, model).ok_or_else(|| {
+        let mut base = model.clone();
+        let effort = base
+            .as_object_mut()
+            .and_then(|object| object.remove("variant"));
+        match (effort, model_inventory::resolve(&catalog, &base)) {
+            (Some(effort), Some(resolved)) => effort_refusal(&catalog, &resolved, &effort),
+            _ => ModelSelectionError::UncomposedTarget,
+        }
+    })
+}
+
+/// Names the refused effort and the ones this model offers, so the caller
+/// can pick a sendable level (or none, for the provider default) instead.
+fn effort_refusal(
+    catalog: &CatalogProjection,
+    resolved: &Value,
+    effort: &Value,
+) -> ModelSelectionError {
+    let offered: Vec<String> = catalog
+        .inventory
+        .iter()
+        .flat_map(|inventory| inventory.available())
+        .filter(|row| {
+            Some(row.provider().as_str()) == resolved["providerID"].as_str()
+                && Some(row.id().as_str()) == resolved["id"].as_str()
+        })
+        .flat_map(|row| row.variants())
+        .map(|variant| variant.as_str().to_owned())
+        .collect();
+    let model = resolved["id"]
+        .as_str()
+        .unwrap_or("the selected model")
+        .to_owned();
+    let effort = shown_effort(effort);
+    ModelSelectionError::UnknownReasoningEffort {
+        effort,
+        model,
+        offered,
+    }
 }
 
 /// The refused effort as the refusal echoes it: a bounded prefix, because the
@@ -110,7 +164,7 @@ pub(crate) async fn await_composed(application: &ServerApplication, model: &Valu
 pub(crate) async fn resolve_model_settled(
     application: &ServerApplication,
     model: &Value,
-) -> Result<Value, String> {
+) -> Result<Value, ModelSelectionError> {
     await_composed(application, model).await;
     resolve_model(application, model)
 }
@@ -370,7 +424,7 @@ pub(crate) fn agent_inventory(
     catalog: &CatalogProjection,
     service: &Path,
     directory: &Path,
-) -> Result<Value, String> {
+) -> Result<Value, AgentSelectionError> {
     let mut agents = vec![json!({
         "id": "agt_live_headless1",
         "name": "Live Headless",
@@ -381,7 +435,11 @@ pub(crate) fn agent_inventory(
         "permissions": [],
     })];
     agents.extend(fixture_agents(catalog));
-    agents.extend(crate::agent_definitions::Catalog::read(service, directory)?.inventory()?);
+    let inventory = crate::agent_definitions::Catalog::read(service, directory)
+        .map_err(AgentSelectionError::CatalogRead)?
+        .inventory()
+        .map_err(AgentSelectionError::Inventory)?;
+    agents.extend(inventory);
     // Custom definitions may sort before the general-purpose agent.
     agents.sort_by_key(|agent| agent["id"] != "default");
     Ok(Value::Array(agents))

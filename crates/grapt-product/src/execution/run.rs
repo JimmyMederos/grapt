@@ -259,7 +259,7 @@ impl LiveExecutor {
             session,
             checked.record.placement.directory(),
         )
-        .map_err(ExecutionRefusal::Run)?;
+        .map_err(|error| ExecutionRefusal::Run(error.to_string()))?;
         let mcp_location = self.mcp.hold_location(&registry_key).await.ok_or_else(|| {
             ExecutionRefusal::Run(
                 "MCP location capacity reached; this turn remains queued".to_owned(),

@@ -279,7 +279,11 @@ impl RowRenderer<'_, '_, '_> {
             })
             .max();
         let recent = through
-            .map(|through| recent.through(&self.application, self.session, through))
+            .map(|through| {
+                recent
+                    .through(&self.application, self.session, through)
+                    .map_err(|error| error.to_string())
+            })
             .transpose()?;
         // Small batches amortize lock handoffs without holding a page-sized
         // output collection or blocking the live owner for the whole page.
@@ -327,7 +331,11 @@ impl RowRenderer<'_, '_, '_> {
                     )
                     .copied()
                     .unwrap_or((row.seq(), u64::MAX));
-                rendered.push(omitted.annotate(range.0, range.1, raw)?);
+                rendered.push(
+                    omitted
+                        .annotate(range.0, range.1, raw)
+                        .map_err(|error| error.to_string())?,
+                );
             }
         }
         Ok(rendered)
@@ -357,6 +365,7 @@ impl RowRenderer<'_, '_, '_> {
                     committed,
                     recent,
                 )
+                .map_err(|error| error.to_string())
             }
         }
     }
@@ -622,7 +631,9 @@ impl<'a, 's> History<'a, 's> {
             &mut dyn FnMut(&[IndexedRow]) -> Result<Vec<String>, String>,
         ) -> Result<T, PageRefusal>,
     ) -> Result<T, PageRefusal> {
-        self.application.verify_session_carry_for_read(session)?;
+        self.application
+            .verify_session_carry_for_read(session)
+            .map_err(|error| PageRefusal::Failed(error.to_string()))?;
         let (rows, omissions) = self.public_page(session, page)?;
         let skipped = grapt_session::notice::skipped_kinds(
             self.application.inbox().store().connection(),
@@ -670,14 +681,18 @@ impl<'a, 's> History<'a, 's> {
         session: &SessionId,
         message: &MessageId,
     ) -> Result<Option<String>, String> {
-        let Some(row) = self.public_message(session, message)? else {
+        let Some(row) = self
+            .public_message(session, message)
+            .map_err(|error| error.to_string())?
+        else {
             return Ok(None);
         };
         let (_, raw) = page_bytes::readable_row(
             &row,
             self.row_renderer(session)
                 .render_page(std::slice::from_ref(&row)),
-        )?;
+        )
+        .map_err(|error| error.to_string())?;
         Ok(Some(format!("{{\"data\":{raw}}}")))
     }
 

@@ -93,7 +93,7 @@ impl LiveLocation {
             &self.service_root,
             Path::new(directory),
         )
-        .map_err(EphemeralError::Sources)?;
+        .map_err(|error| EphemeralError::Sources(error.to_string()))?;
         let mcp = crate::application::connections::McpSnapshot::read(&sources, directory)
             .map_err(EphemeralError::McpConfig)?;
         if !mcp.declared.is_empty() || !mcp.blocked.is_empty() || !mcp.codemode_servers.is_empty() {

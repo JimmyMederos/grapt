@@ -52,7 +52,7 @@ impl<'a, 's> ApplicationRead<'a, 's> {
     pub(crate) fn verify_session_carry_for_read(
         &self,
         session: &grapt_types::SessionId,
-    ) -> Result<(), String> {
+    ) -> Result<(), super::carry::CarryError> {
         self.verify_carry(session, super::carry::Depth::Structure)
     }
 
@@ -60,7 +60,7 @@ impl<'a, 's> ApplicationRead<'a, 's> {
         &self,
         session: &grapt_types::SessionId,
         depth: super::carry::Depth,
-    ) -> Result<(), String> {
+    ) -> Result<(), super::carry::CarryError> {
         self.application.store.verified_carries.check(
             |bounds| {
                 grapt_store::session_content_refs(
@@ -68,7 +68,10 @@ impl<'a, 's> ApplicationRead<'a, 's> {
                     session,
                     &bounds,
                 )
-                .map_err(|error| error.to_string())
+                .map_err(|source| super::carry::CarryError::Enumeration {
+                    session: session.clone(),
+                    source,
+                })
             },
             self.application.executor.artifacts(),
             session,
@@ -79,9 +82,8 @@ impl<'a, 's> ApplicationRead<'a, 's> {
     pub(crate) fn get_record(
         &self,
         session: &grapt_types::SessionId,
-    ) -> Result<grapt_session::SessionRecord, String> {
+    ) -> Result<grapt_session::SessionRecord, grapt_session::SessionStoreError> {
         self.get_record_checked(session)
-            .map_err(|error| error.to_string())
     }
 
     pub(super) fn get_record_checked(

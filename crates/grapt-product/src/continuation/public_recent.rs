@@ -110,7 +110,8 @@ impl grapt_engine::continuation::request_context::RequestContextHost for Product
         store: &EventStore,
         session: &SessionId,
     ) -> Result<(), grapt_engine::continuation::context_error::ContextError> {
-        crate::application::orphaned_effects::require_resolved_effects(store, session)?;
+        crate::application::orphaned_effects::require_resolved_effects(store, session)
+            .map_err(|error| error.to_string())?;
         Ok(())
     }
 

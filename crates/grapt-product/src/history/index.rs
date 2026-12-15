@@ -5,8 +5,80 @@
 //! Select public identities before reading payloads or rendering a history page.
 use super::{
     failure_message, shell_message, unreadable_message_row, History, IndexedRow, MessagePage,
-    PageRefusal, RowSource,
+    PageRefusal, RowSource, ShellRowError,
 };
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum HistoryIndexError {
+    #[error("{0}")]
+    Query(#[from] rusqlite::Error),
+    #[error("two public messages claim the same identity")]
+    DuplicateIdentity,
+    #[error("{0}")]
+    Coordinate(#[from] RecoveryPointError),
+    #[error("{0}")]
+    MessageId(#[from] grapt_types::IdError),
+    #[error("{0}")]
+    Inbox(#[from] grapt_session::inbox::InboxError),
+    #[error("selected input has no admission coordinates")]
+    MissingInputCoordinates,
+    #[error("{0}")]
+    UserRow(String),
+    #[error("history row {id}: {source}")]
+    AssistantRow {
+        id: String,
+        #[source]
+        source: grapt_session::HistoryReadError,
+    },
+    #[error("{0}")]
+    UnreadableGapRow(String),
+    #[error("{0}")]
+    Compaction(#[from] crate::history_compaction::CompactionHistoryError),
+    #[error("selected compaction is absent")]
+    MissingCompaction,
+    #[error("{0}")]
+    ExecutionFailureRead(#[from] grapt_session::execution::ExecutionError),
+    #[error("selected failure is absent")]
+    MissingFailure,
+    #[error("execution failure has no public class")]
+    MissingFailureClass,
+    #[error("{0}")]
+    FailureRender(String),
+    #[error("history row {id}: {source}")]
+    NoticeRead {
+        id: String,
+        #[source]
+        source: grapt_session::notice::NoticeError,
+    },
+    #[error("history row {id}: {source}")]
+    NoticeAppend {
+        id: String,
+        #[source]
+        source: crate::history_notices::HistoryNoticeError,
+    },
+    #[error("history row {id}: selected notice did not produce exactly one public row")]
+    NoticeRowCount { id: String },
+    #[error("selected notice is absent")]
+    MissingNotice,
+    #[error("history row {id}: {source}")]
+    ShellRead {
+        id: String,
+        #[source]
+        source: grapt_session::shell::ShellRecordError,
+    },
+    #[error("selected shell command is absent")]
+    MissingShell,
+    #[error("{0}")]
+    ShellRender(#[from] ShellRowError),
+    #[error("public history identity changed during its read")]
+    IdentityChanged,
+}
+
+impl From<HistoryIndexError> for PageRefusal {
+    fn from(error: HistoryIndexError) -> Self {
+        Self::Failed(error.to_string())
+    }
+}
 use crate::history_compaction::compaction_at;
 use crate::history_coordinates::{
     selected, sources, unique_sequence, IndexSource, PublicRow, RecoveryPointError,
@@ -29,29 +101,21 @@ fn lookup(
     sql: &str,
     session: &SessionId,
     id: &str,
-) -> Result<Option<PublicRow>, String> {
-    let mut query = connection
-        .prepare(&format!(
-            "{sql} SELECT seq,id,source FROM public WHERE id=?2 LIMIT 2"
-        ))
-        .map_err(|error| error.to_string())?;
+) -> Result<Option<PublicRow>, HistoryIndexError> {
+    let mut query = connection.prepare(&format!(
+        "{sql} SELECT seq,id,source FROM public WHERE id=?2 LIMIT 2"
+    ))?;
     let mut rows = query
         .query_map((session.as_str(), id), |row| {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-        })
-        .map_err(|error| error.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| error.to_string())?;
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
     if rows.len() > 1 {
-        return Err("two public messages claim the same identity".into());
+        return Err(HistoryIndexError::DuplicateIdentity);
     }
-    let row = rows
-        .pop()
-        .map(selected)
-        .transpose()
-        .map_err(|error| error.to_string())?;
+    let row = rows.pop().map(selected).transpose()?;
     if let Some(row) = &row {
-        unique_sequence(connection, sql, session, row.seq).map_err(|error| error.to_string())?;
+        unique_sequence(connection, sql, session, row.seq)?;
     }
     Ok(row)
 }
@@ -241,23 +305,23 @@ impl History<'_, '_> {
             .into_iter()
             .map(|row| {
                 self.public_row(session, row, &coordinates)
-                    .map_err(PageRefusal::Failed)
+                    .map_err(PageRefusal::from)
             })
             .collect::<Result<Vec<_>, _>>()?;
         Ok((rows, omissions))
     }
 
-    pub(crate) fn public_message(
+    pub(super) fn public_message(
         &self,
         session: &SessionId,
         id: &MessageId,
-    ) -> Result<Option<IndexedRow>, String> {
+    ) -> Result<Option<IndexedRow>, HistoryIndexError> {
         let row = {
             let held = self.application.inbox();
             let connection = held.store().connection();
             lookup(
                 connection,
-                &sources(connection, session).map_err(|error| error.to_string())?,
+                &sources(connection, session)?,
                 session,
                 id.as_str(),
             )?
@@ -273,21 +337,17 @@ impl History<'_, '_> {
         &self,
         session: &SessionId,
         rows: &[PublicRow],
-    ) -> Result<BTreeMap<MessageId, grapt_session::inbox::AdmissionCoordinates>, String> {
+    ) -> Result<BTreeMap<MessageId, grapt_session::inbox::AdmissionCoordinates>, HistoryIndexError>
+    {
         let inputs = rows
             .iter()
             .filter(|row| matches!(row.source, IndexSource::Input))
-            .map(|row| {
-                row.id
-                    .parse::<MessageId>()
-                    .map_err(|error| error.to_string())
-            })
+            .map(|row| row.id.parse::<MessageId>().map_err(HistoryIndexError::from))
             .collect::<Result<Vec<_>, _>>()?;
         let coordinates = self
             .application
             .inbox()
-            .admission_coordinate_page(session, &inputs)
-            .map_err(|error| error.to_string())?;
+            .admission_coordinate_page(session, &inputs)?;
         Ok(inputs.into_iter().zip(coordinates).collect())
     }
 
@@ -296,19 +356,17 @@ impl History<'_, '_> {
         session: &SessionId,
         row: PublicRow,
         coordinates: &BTreeMap<MessageId, grapt_session::inbox::AdmissionCoordinates>,
-    ) -> Result<IndexedRow, String> {
+    ) -> Result<IndexedRow, HistoryIndexError> {
         let loaded = match row.source {
-            IndexSource::Input => self.promoted_user_row_at(
-                session,
-                row.seq,
-                *coordinates
-                    .get(
-                        &row.id
-                            .parse::<MessageId>()
-                            .map_err(|error| error.to_string())?,
-                    )
-                    .ok_or("selected input has no admission coordinates")?,
-            )?,
+            IndexSource::Input => self
+                .promoted_user_row_at(
+                    session,
+                    row.seq,
+                    *coordinates
+                        .get(&row.id.parse::<MessageId>()?)
+                        .ok_or(HistoryIndexError::MissingInputCoordinates)?,
+                )
+                .map_err(HistoryIndexError::UserRow)?,
             IndexSource::Assistant => {
                 let held = self.application.inbox();
                 let selected = grapt_session::SessionHistoryStore::over(held.store())
@@ -322,7 +380,10 @@ impl History<'_, '_> {
                     Ok(None) => IndexedRow {
                         seq: row.seq,
                         id: row.id.clone(),
-                        source: RowSource::Rendered(unreadable_message_row(&row.id, row.seq)?),
+                        source: RowSource::Rendered(
+                            unreadable_message_row(&row.id, row.seq)
+                                .map_err(HistoryIndexError::UnreadableGapRow)?,
+                        ),
                     },
                     Ok(Some(message)) => IndexedRow {
                         seq: row.seq,
@@ -332,12 +393,14 @@ impl History<'_, '_> {
                     // Any other refusal is a real read failure (a capacity
                     // bound included): naming it unreadable would hide a limit
                     // behind a data claim, so it still refuses.
-                    Err(error) => return Err(format!("history row {}: {error}", row.id)),
+                    Err(source) => {
+                        return Err(HistoryIndexError::AssistantRow { id: row.id, source })
+                    }
                 }
             }
             IndexSource::Compaction => {
                 let committed = compaction_at(&self.application, session, row.seq)?
-                    .ok_or("selected compaction is absent")?;
+                    .ok_or(HistoryIndexError::MissingCompaction)?;
                 IndexedRow {
                     seq: committed.seq,
                     id: committed.id.clone(),
@@ -350,51 +413,64 @@ impl History<'_, '_> {
                     held.store().connection(),
                     session,
                     grapt_types::EventSeq::new(row.seq),
-                )
-                .map_err(|error| error.to_string())?
-                .ok_or("selected failure is absent")?;
+                )?
+                .ok_or(HistoryIndexError::MissingFailure)?;
                 let raw = failure_message(
                     &row.id,
                     failure.position.created_ms,
                     failure
                         .failure
                         .as_ref()
-                        .ok_or("execution failure has no public class")?,
-                )?;
+                        .ok_or(HistoryIndexError::MissingFailureClass)?,
+                )
+                .map_err(HistoryIndexError::FailureRender)?;
                 IndexedRow::rendered(failure.position.seq, row.id.clone(), raw)
             }
-            IndexSource::Notice => {
-                let held = self.application.inbox();
-                let notices = grapt_session::notice::read_notice_at(
-                    held.store().connection(),
-                    session,
-                    grapt_types::EventSeq::new(row.seq),
-                )
-                .map_err(|error| format!("history row {}: {error}", row.id))?;
-                let mut rows = Vec::new();
-                crate::history_notices::append(session, notices, &mut rows)
-                    .map_err(|error| format!("history row {}: {error}", row.id))?;
-                if rows.len() != 1 {
-                    return Err(format!(
-                        "history row {}: selected notice did not produce exactly one public row",
-                        row.id
-                    ));
-                }
-                rows.pop().ok_or("selected notice is absent")?
-            }
+            IndexSource::Notice => self.notice_row(session, &row)?,
             IndexSource::Shell => {
                 let held = self.application.inbox();
                 let record =
                     grapt_session::shell::record_at(held.store().connection(), session, row.seq)
-                        .map_err(|error| format!("history row {}: {error}", row.id))?
-                        .ok_or("selected shell command is absent")?;
-                let raw = shell_message(&record).map_err(|error| error.to_string())?;
+                        .map_err(|source| HistoryIndexError::ShellRead {
+                            id: row.id.clone(),
+                            source,
+                        })?
+                        .ok_or(HistoryIndexError::MissingShell)?;
+                let raw = shell_message(&record)?;
                 IndexedRow::rendered(record.started.seq, record.message.as_str().into(), raw)
             }
         };
         if loaded.seq != row.seq || loaded.id != row.id {
-            return Err("public history identity changed during its read".into());
+            return Err(HistoryIndexError::IdentityChanged);
         }
         Ok(loaded)
+    }
+
+    fn notice_row(
+        &self,
+        session: &SessionId,
+        row: &PublicRow,
+    ) -> Result<IndexedRow, HistoryIndexError> {
+        let held = self.application.inbox();
+        let notices = grapt_session::notice::read_notice_at(
+            held.store().connection(),
+            session,
+            grapt_types::EventSeq::new(row.seq),
+        )
+        .map_err(|source| HistoryIndexError::NoticeRead {
+            id: row.id.clone(),
+            source,
+        })?;
+        let mut rows = Vec::new();
+        crate::history_notices::append(session, notices, &mut rows).map_err(|source| {
+            HistoryIndexError::NoticeAppend {
+                id: row.id.clone(),
+                source,
+            }
+        })?;
+        if rows.len() != 1 {
+            return Err(HistoryIndexError::NoticeRowCount { id: row.id.clone() });
+        }
+        rows.pop().ok_or(HistoryIndexError::MissingNotice)
     }
 }

@@ -140,7 +140,7 @@ impl LiveExecutor {
             .locations
             .resolve(&session, record.placement.directory())
             .await
-            .map_err(TransientGenerationError::Location)?;
+            .map_err(|error| TransientGenerationError::Location(error.to_string()))?;
         let (context, published) =
             self.transient_context(&session, source, &first_target, &targets)?;
         let mut plan = ProductPlan::transient(
@@ -224,7 +224,7 @@ impl LiveExecutor {
                         &mut context,
                         &mut published.definitions,
                     )
-                    .map_err(TransientGenerationError::Patch)?;
+                    .map_err(|error| TransientGenerationError::Patch(error.to_string()))?;
                 }
                 Ok((context, published))
             }

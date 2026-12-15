@@ -51,7 +51,7 @@ pub(crate) async fn acquire_git(
 
 fn project_root(sources: &CatalogSources) -> Result<&Path, CatalogError> {
     Ok(crate::locations::repository_root(&sources.directory)
-        .map_err(CatalogError::Project)?
+        .map_err(|error| CatalogError::Project(error.to_string()))?
         .unwrap_or(&sources.directory))
 }
 

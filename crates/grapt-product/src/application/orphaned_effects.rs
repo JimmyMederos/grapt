@@ -7,14 +7,51 @@ use grapt_types::{SessionId, ToolCallId};
 /// that was lost, and the way out.
 pub(crate) const ORPHANED_REFUSAL: &str = "an earlier tool run was lost before its result was recorded; run /reconcile to record it as unknown and continue";
 
+/// Why a Session cannot proceed without reconciling orphaned nested effects.
+#[derive(Debug)]
+pub(crate) enum OrphanedEffectsError {
+    Scan(OrphanScan),
+    Orphaned,
+}
+
+impl std::fmt::Display for OrphanedEffectsError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Scan(scan) => scan.fmt(formatter),
+            Self::Orphaned => formatter.write_str(ORPHANED_REFUSAL),
+        }
+    }
+}
+
+impl std::error::Error for OrphanedEffectsError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Scan(scan) => Some(scan),
+            Self::Orphaned => None,
+        }
+    }
+}
+
+impl From<OrphanScan> for OrphanedEffectsError {
+    fn from(scan: OrphanScan) -> Self {
+        Self::Scan(scan)
+    }
+}
+
+impl From<OrphanedEffectsError> for String {
+    fn from(error: OrphanedEffectsError) -> Self {
+        error.to_string()
+    }
+}
+
 pub(crate) fn require_resolved_effects(
     store: &EventStore,
     session: &SessionId,
-) -> Result<(), String> {
+) -> Result<(), OrphanedEffectsError> {
     if orphaned_nested(store, session)?.is_empty() {
         Ok(())
     } else {
-        Err(ORPHANED_REFUSAL.into())
+        Err(OrphanedEffectsError::Orphaned)
     }
 }
 

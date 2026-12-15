@@ -110,7 +110,8 @@ pub(super) fn commands_with_source(
     sources: &CatalogSources,
     project: &str,
 ) -> Result<Vec<Value>, CatalogError> {
-    let repository_root = locations::repository_root(&sources.directory)?;
+    let repository_root = locations::repository_root(&sources.directory)
+        .map_err(|error| CatalogError::Project(error.to_string()))?;
     let source_values: Vec<_> = skill_sources(sources, &sources.directory)?
         .into_iter()
         .filter(|source| source.get("claude").is_none())
@@ -146,7 +147,8 @@ fn skill_sources_with_installs(
     // Skill host roots; see THIRD_PARTY_NOTICES.md.
     // Project discovery stops at the repository; explicit user/config roots
     // remain available even when the selected workspace is beneath them.
-    let repository = locations::repository_root(directory)?;
+    let repository = locations::repository_root(directory)
+        .map_err(|error| CatalogError::Project(error.to_string()))?;
     let pinned = [
         sources.environment.home.join(".claude/skills"),
         sources.environment.home.join(".agents/skills"),

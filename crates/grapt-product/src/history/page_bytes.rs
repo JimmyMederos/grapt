@@ -24,6 +24,64 @@ impl From<HistoryNoticeError> for PageRefusal {
 /// exact wire text the legacy page serves for it.
 type KeptRow = (SessionMessageInfoDto, String);
 
+#[derive(Debug, thiserror::Error)]
+enum CursorAnchorError {
+    #[error("projected message identity invalid")]
+    InvalidMessageId,
+    #[error("{0}")]
+    Encode(#[from] serde_json::Error),
+}
+
+impl From<CursorAnchorError> for PageRefusal {
+    fn from(error: CursorAnchorError) -> Self {
+        Self::Failed(error.to_string())
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum RowReadError<E> {
+    #[error("{0}")]
+    Render(E),
+    #[error("history renderer changed its row count")]
+    RowCountChanged,
+    #[error("history renderer omitted its row")]
+    RowOmitted,
+    #[error("{0}")]
+    IdentityCheck(String),
+    #[error("{0}")]
+    FallbackRender(String),
+    #[error("{0}")]
+    FallbackDecode(RowDecodeCause),
+}
+
+impl<E: std::fmt::Display> From<RowReadError<E>> for PageRefusal {
+    fn from(error: RowReadError<E>) -> Self {
+        Self::Failed(error.to_string())
+    }
+}
+
+/// Masked decode cause: error category and column only, never quoting stored bytes.
+#[derive(Debug, thiserror::Error)]
+#[error("{category:?} at column {column}")]
+pub(crate) struct RowDecodeCause {
+    category: serde_json::error::Category,
+    column: usize,
+}
+
+#[derive(Debug, thiserror::Error)]
+enum MetadataFallbackError {
+    #[error("{0}")]
+    Parse(#[source] serde_json::Error),
+    #[error("metadata refusal left no over-budget metadata to drop")]
+    NoOverBudgetMetadata,
+    #[error("{0}")]
+    Reorder(#[source] serde_json::Error),
+    #[error("{0}")]
+    Decode(#[source] serde_json::Error),
+    #[error("{0}")]
+    Encode(#[source] serde_json::Error),
+}
+
 impl MessagePage {
     /// The encoded previous/next anchors of a page's rows, computed once and
     /// shared by the legacy cursor text and the typed snapshot cursor.
@@ -31,14 +89,13 @@ impl MessagePage {
         &self,
         rows: &[IndexedRow],
     ) -> Result<(Option<String>, Option<String>), PageRefusal> {
-        let encode = |row: &IndexedRow, direction| -> Result<String, String> {
-            let id = WireId::parse(row.id.clone()).ok_or("projected message identity invalid")?;
+        let encode = |row: &IndexedRow, direction| -> Result<String, CursorAnchorError> {
+            let id = WireId::parse(row.id.clone()).ok_or(CursorAnchorError::InvalidMessageId)?;
             let bytes = serde_json::to_vec(&Cursor {
                 id,
                 order: self.order,
                 direction,
-            })
-            .map_err(|error| error.to_string())?;
+            })?;
             Ok(URL_SAFE_NO_PAD.encode(bytes))
         };
         let previous = rows.first().map(|first| encode(first, Direction::Previous));
@@ -66,20 +123,20 @@ impl MessagePage {
         }
     }
 
-    pub(crate) fn render(
+    pub(crate) fn render<E: std::fmt::Display>(
         &self,
         rows: &[IndexedRow],
-        render: impl FnMut(&[IndexedRow]) -> Result<Vec<String>, String>,
+        render: impl FnMut(&[IndexedRow]) -> Result<Vec<String>, E>,
     ) -> Result<String, PageRefusal> {
         self.render_bounded(rows, render, WIRE_PRODUCTION_LIMITS.page_bytes)
     }
 
     /// The same page as [`Self::render`], typed: the kept rows' DTOs and a
     /// cursor built from the same anchors, with nothing re-decoded.
-    pub(crate) fn render_typed(
+    pub(crate) fn render_typed<E: std::fmt::Display>(
         &self,
         rows: &[IndexedRow],
-        render: impl FnMut(&[IndexedRow]) -> Result<Vec<String>, String>,
+        render: impl FnMut(&[IndexedRow]) -> Result<Vec<String>, E>,
     ) -> Result<(Vec<SessionMessageInfoDto>, SessionMessagesResponseDtoCursor), PageRefusal> {
         let kept = self.kept_rows(rows, render, WIRE_PRODUCTION_LIMITS.page_bytes)?;
         let (previous, next) = self.anchors(self.span(rows, kept.len()))?;
@@ -87,10 +144,10 @@ impl MessagePage {
         Ok((kept.into_iter().map(|(dto, _)| dto).collect(), cursor))
     }
 
-    fn render_bounded(
+    fn render_bounded<E: std::fmt::Display>(
         &self,
         rows: &[IndexedRow],
-        render: impl FnMut(&[IndexedRow]) -> Result<Vec<String>, String>,
+        render: impl FnMut(&[IndexedRow]) -> Result<Vec<String>, E>,
         bound: usize,
     ) -> Result<String, PageRefusal> {
         let kept = self.kept_rows(rows, render, bound)?;
@@ -104,10 +161,10 @@ impl MessagePage {
 
     /// The rows one page keeps under `bound`, in reading order: every cut,
     /// metadata fallback and ordering decision the legacy page makes.
-    fn kept_rows(
+    fn kept_rows<E: std::fmt::Display>(
         &self,
         rows: &[IndexedRow],
-        mut render: impl FnMut(&[IndexedRow]) -> Result<Vec<String>, String>,
+        mut render: impl FnMut(&[IndexedRow]) -> Result<Vec<String>, E>,
         bound: usize,
     ) -> Result<Vec<KeptRow>, PageRefusal> {
         let limits = WireLimits::try_new(grapt_api::wire::WireLimitValues {
@@ -169,15 +226,17 @@ impl MessagePage {
 /// Only decode failures degrade. Render failures, renderer invariant
 /// violations and transient read errors keep their by-name page refusal, as
 /// none says the stored item is permanently unreadable.
-pub(crate) fn readable_row(
+pub(crate) fn readable_row<E>(
     row: &IndexedRow,
-    rendered: Result<Vec<String>, String>,
-) -> Result<KeptRow, String> {
-    let mut rendered = rendered?;
+    rendered: Result<Vec<String>, E>,
+) -> Result<KeptRow, RowReadError<E>> {
+    let mut rendered = rendered.map_err(RowReadError::Render)?;
     if rendered.len() != 1 {
-        return Err("history renderer changed its row count".to_owned());
+        return Err(RowReadError::RowCountChanged);
     }
-    let raw = row.checked(rendered.pop().ok_or("history renderer omitted its row")?)?;
+    let raw = row
+        .checked(rendered.pop().ok_or(RowReadError::RowOmitted)?)
+        .map_err(RowReadError::IdentityCheck)?;
     decode_item(raw).or_else(|cause| {
         // Error class and position only: a decode error can quote the value.
         crate::diagnostics::report(format!(
@@ -185,17 +244,21 @@ pub(crate) fn readable_row(
             row.id,
             row.seq()
         ));
-        decode_item(unreadable_message_row(&row.id, row.seq())?)
+        let fallback =
+            unreadable_message_row(&row.id, row.seq()).map_err(RowReadError::FallbackRender)?;
+        decode_item(fallback).map_err(RowReadError::FallbackDecode)
     })
 }
 
 /// Decode only valid public content under an identity already checked.
 /// Oversized metadata keeps its marked fallback; the error is a masked cause.
-fn decode_item(raw: String) -> Result<KeptRow, String> {
+fn decode_item(raw: String) -> Result<KeptRow, RowDecodeCause> {
     match serde_json::from_str::<SessionMessageInfoDto>(&raw) {
         Ok(dto) => Ok((dto, raw)),
-        Err(error) => decode_without_metadata(&raw)
-            .map_err(|_| format!("{:?} at column {}", error.classify(), error.column())),
+        Err(error) => decode_without_metadata(&raw).map_err(|_| RowDecodeCause {
+            category: error.classify(),
+            column: error.column(),
+        }),
     }
 }
 
@@ -225,16 +288,18 @@ fn anchor<E: grapt_schema::TriStateEvidence>(
 /// else — a tool's `input`, `content` and `output` — stays exactly as rendered.
 /// A tool input is decoded under a larger budget, so a user's own nested key
 /// named `metadata` must not be mistaken for this one.
-fn decode_without_metadata(raw: &str) -> Result<(SessionMessageInfoDto, String), String> {
-    let mut value: Value = serde_json::from_str(raw).map_err(|error| error.to_string())?;
+fn decode_without_metadata(
+    raw: &str,
+) -> Result<(SessionMessageInfoDto, String), MetadataFallbackError> {
+    let mut value: Value = serde_json::from_str(raw).map_err(MetadataFallbackError::Parse)?;
     let dropped = drop_over_budget_metadata(&mut value);
     if dropped == 0 {
-        return Err("metadata refusal left no over-budget metadata to drop".to_owned());
+        return Err(MetadataFallbackError::NoOverBudgetMetadata);
     }
-    let reordered = tagged_first_json(&value).map_err(|error| error.to_string())?;
+    let reordered = tagged_first_json(&value).map_err(MetadataFallbackError::Reorder)?;
     let dto: SessionMessageInfoDto =
-        serde_json::from_str(&reordered).map_err(|error| error.to_string())?;
-    let text = serde_json::to_string(&dto).map_err(|error| error.to_string())?;
+        serde_json::from_str(&reordered).map_err(MetadataFallbackError::Decode)?;
+    let text = serde_json::to_string(&dto).map_err(MetadataFallbackError::Encode)?;
     Ok((dto, text))
 }
 

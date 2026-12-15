@@ -10,6 +10,19 @@ use serde_json::Value;
 /// Exact coordinates one row's metadata lists before it summarizes the rest.
 const MAX_ROW_GAPS: usize = 16;
 
+/// Why omission metadata could not be spliced into a rendered history row.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum OmittedAnnotationError {
+    #[error("history row is not JSON: {0}")]
+    NotJson(#[source] serde_json::Error),
+    #[error("{0}")]
+    Encode(#[source] serde_json::Error),
+    #[error("history row has no type tag")]
+    MissingTypeTag,
+    #[error("history row tag is not in its encoded form")]
+    UnencodedTypeTag,
+}
+
 /// One page's unreadable owned items, addressed by durable coordinate so a row
 /// can report only the gaps that fall inside it.
 #[derive(Debug, Default)]
@@ -37,7 +50,12 @@ impl OmittedItems {
     /// failure a splice must avoid. A row that already carries `metadata` has
     /// its object extended in place; a row without one gets the field inserted
     /// immediately after its tag.
-    pub(crate) fn annotate(&self, from: u64, until: u64, raw: String) -> Result<String, String> {
+    pub(crate) fn annotate(
+        &self,
+        from: u64,
+        until: u64,
+        raw: String,
+    ) -> Result<String, OmittedAnnotationError> {
         let gaps = self.within(from, until);
         if gaps.is_empty() {
             return Ok(raw);
@@ -54,31 +72,26 @@ impl OmittedItems {
             })
             .collect::<Vec<_>>();
         let total = u64::try_from(gaps.len()).unwrap_or(u64::MAX);
-        let value: Value = serde_json::from_str(&raw)
-            .map_err(|error| format!("history row is not JSON: {error}"))?;
-        let metadata = value
+        let value: Value = serde_json::from_str(&raw).map_err(OmittedAnnotationError::NotJson)?;
+        let mut object = value
             .get("metadata")
-            .filter(|metadata| metadata.is_object())
+            .and_then(Value::as_object)
             .cloned()
-            .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
-        let mut metadata = metadata;
-        let object = metadata
-            .as_object_mut()
-            .ok_or("history row metadata is not an object")?;
+            .unwrap_or_default();
         object.insert("omittedItems".to_owned(), Value::Array(listed));
         object.insert("omittedTotal".to_owned(), Value::from(total));
-        let encoded = serde_json::to_string(&metadata).map_err(|error| error.to_string())?;
+        let encoded = serde_json::to_string(&object).map_err(OmittedAnnotationError::Encode)?;
         if let Some(existing) = value.get("metadata") {
             // Replace the old `metadata` value with the extended one, located
             // by its own encoding so the splice cannot land elsewhere.
-            let old = serde_json::to_string(existing).map_err(|error| error.to_string())?;
+            let old = serde_json::to_string(existing).map_err(OmittedAnnotationError::Encode)?;
             Ok(raw.replacen(
                 &format!("\"metadata\":{old}"),
                 &format!("\"metadata\":{encoded}"),
                 1,
             ))
         } else {
-            insert_after_tag(&raw, encoded)
+            insert_after_tag(&raw, &value, encoded)
         }
     }
 }
@@ -90,19 +103,22 @@ impl OmittedItems {
 /// module's own encoders, so its tag is present in that exact encoded form; a
 /// row that does not carry it keeps its bytes and the gap is still logged,
 /// rather than being rewritten into something else.
-fn insert_after_tag(raw: &str, encoded: String) -> Result<String, String> {
-    let value: Value = serde_json::from_str(raw).map_err(|error| error.to_string())?;
+fn insert_after_tag(
+    raw: &str,
+    value: &Value,
+    encoded: String,
+) -> Result<String, OmittedAnnotationError> {
     let tag = value
         .get("type")
         .and_then(Value::as_str)
-        .ok_or("history row has no type tag")?;
+        .ok_or(OmittedAnnotationError::MissingTypeTag)?;
     let tag_pair = format!(
         "\"type\":{}",
-        serde_json::to_string(tag).map_err(|error| error.to_string())?
+        serde_json::to_string(tag).map_err(OmittedAnnotationError::Encode)?
     );
     let at = raw
         .find(&tag_pair)
-        .ok_or("history row tag is not in its encoded form")?;
+        .ok_or(OmittedAnnotationError::UnencodedTypeTag)?;
     let insert = at + tag_pair.len();
     let mut out = String::with_capacity(raw.len() + encoded.len() + 13);
     out.push_str(&raw[..insert]);

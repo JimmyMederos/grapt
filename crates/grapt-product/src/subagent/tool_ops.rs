@@ -73,7 +73,7 @@ pub(crate) async fn run_spawn(
         .ok_or(SpawnOpError::InvalidChildAddress)?;
     let execution = application
         .mint_execution()
-        .map_err(SpawnOpError::ExecutionId)?;
+        .map_err(|error| SpawnOpError::ExecutionId(error.to_string()))?;
     if let Err(error) = application
         .submit_child_prompt(principal.clone(), child, request, execution)
         .await

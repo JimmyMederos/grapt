@@ -17,7 +17,21 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 use tokio::time::Instant;
 
-use super::support::{decode, invalid};
+use super::support::invalid;
+
+#[derive(Debug, thiserror::Error)]
+enum UsageDaysError {
+    #[error("{0}")]
+    List(#[from] grapt_session::SessionListError),
+    #[error("{0}")]
+    Snapshot(#[from] grapt_store::read_snapshot::ReadSnapshotError),
+    #[error("{0}")]
+    History(#[from] grapt_session::history::accounting::AccountingError),
+    #[error("{0}")]
+    Pricing(#[from] grapt_engine::usage_accounting::pricing::PriceError),
+    #[error("{0}")]
+    Encode(#[from] serde_json::Error),
+}
 
 /// Days read when the caller names no start: 26 weeks.
 const DEFAULT_DAYS: i64 = 182;
@@ -184,12 +198,12 @@ impl Fold {
 
     /// Fold each Session in turn until `spent` says the budget is gone; the
     /// Sessions left are reported as truncated, never as quiet.
-    fn each<S>(
+    fn each<S, E>(
         &mut self,
         sessions: impl IntoIterator<Item = S>,
         mut spent: impl FnMut() -> bool,
-        mut one: impl FnMut(&mut Self, S) -> Result<(), String>,
-    ) -> Result<(), String> {
+        mut one: impl FnMut(&mut Self, S) -> Result<(), E>,
+    ) -> Result<(), E> {
         for session in sessions {
             if spent() {
                 self.truncated = true;
@@ -201,7 +215,7 @@ impl Fold {
         Ok(())
     }
 
-    fn response(self, span: Span) -> Result<UsageDaysResponseDto, String> {
+    fn response(self, span: Span) -> Result<UsageDaysResponseDto, serde_json::Error> {
         let days: Vec<Value> = self
             .days
             .into_iter()
@@ -228,7 +242,7 @@ impl Fold {
                 json!({"date": format_date(day), "models": models})
             })
             .collect();
-        decode(json!({
+        serde_json::from_value(json!({
             "from": format_date(span.first),
             "to": format_date(span.last),
             "sessions": self.sessions,
@@ -256,7 +270,10 @@ fn bounded(models: BTreeMap<String, Row>) -> Vec<(String, Row)> {
     rows
 }
 
-fn fold(read: &ApplicationRead<'_, '_>, span: Span) -> Result<UsageDaysResponseDto, String> {
+fn fold(
+    read: &ApplicationRead<'_, '_>,
+    span: Span,
+) -> Result<UsageDaysResponseDto, UsageDaysError> {
     let deadline = Instant::now() + FOLD_BUDGET;
     let mut fold = Fold::default();
     let (sessions, unlisted, truncated) = sessions(read)?;
@@ -266,7 +283,7 @@ fn fold(read: &ApplicationRead<'_, '_>, span: Span) -> Result<UsageDaysResponseD
     fold.each(
         sessions,
         || Instant::now() >= deadline,
-        |fold, session| {
+        |fold, session| -> Result<(), UsageDaysError> {
             match last_event_ms(read, &session) {
                 Ok(Some(last)) if last >= start_ms => {}
                 Ok(_) => return Ok(()),
@@ -290,12 +307,12 @@ fn fold(read: &ApplicationRead<'_, '_>, span: Span) -> Result<UsageDaysResponseD
         },
     )?;
     fold.quiet_days(span);
-    fold.response(span)
+    Ok(fold.response(span)?)
 }
 
 /// Every listed Session, newest first, up to the bound; how many rows could
 /// not be listed; and whether the bound cut the list short.
-fn sessions(read: &ApplicationRead<'_, '_>) -> Result<(Vec<SessionId>, u64, bool), String> {
+fn sessions(read: &ApplicationRead<'_, '_>) -> Result<(Vec<SessionId>, u64, bool), UsageDaysError> {
     let limits = SessionListLimits::production();
     let mut criteria = SessionListCriteria::new(
         SessionListScope::All,
@@ -307,16 +324,13 @@ fn sessions(read: &ApplicationRead<'_, '_>) -> Result<(Vec<SessionId>, u64, bool
         None,
         PAGE_ROWS,
         limits,
-    )
-    .map_err(|error| error.to_string())?;
+    )?;
     let mut sessions = Vec::new();
     let mut unlisted = 0;
     loop {
         let page = {
             let mut inbox = read.inbox();
-            grapt_session::SessionListStore::over(inbox.store_mut())
-                .list(&criteria)
-                .map_err(|error| error.to_string())?
+            grapt_session::SessionListStore::over(inbox.store_mut()).list(&criteria)?
         };
         unlisted += page.degraded().len() as u64;
         for item in page.items() {
@@ -341,13 +355,10 @@ fn sessions(read: &ApplicationRead<'_, '_>) -> Result<(Vec<SessionId>, u64, bool
 fn last_event_ms(
     read: &ApplicationRead<'_, '_>,
     session: &SessionId,
-) -> Result<Option<i64>, String> {
+) -> Result<Option<i64>, UsageDaysError> {
     let mut inbox = read.inbox();
-    let source = inbox
-        .store_mut()
-        .pooled_read_snapshot()
-        .map_err(|error| error.to_string())?;
-    SessionHistoryStore::last_event_ms(&source, session).map_err(|error| error.to_string())
+    let source = inbox.store_mut().pooled_read_snapshot()?;
+    Ok(SessionHistoryStore::last_event_ms(&source, session)?)
 }
 
 /// Days since 1970-01-01 of a `YYYY-MM-DD` proleptic Gregorian date.

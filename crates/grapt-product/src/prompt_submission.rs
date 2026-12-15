@@ -49,7 +49,7 @@ mod owned {
                     &format!("session {session}: prompt execution failed: {error}"),
                 );
             }
-            start_report.settle(result.map_err(backend_result::ExecutionFailure::into_reason));
+            start_report.settle(result.map_err(crate::execution_started::StartRefusal::from));
         }
     }
 }
@@ -588,7 +588,10 @@ pub(crate) fn schedule_admitted(
     app: &ServerApplication,
     principal: SealedPrincipal,
     admitted: AdmittedExecution,
-) -> Result<tokio::sync::oneshot::Receiver<Result<Option<String>, String>>, String> {
+) -> Result<
+    tokio::sync::oneshot::Receiver<Result<Option<String>, crate::execution_started::StartRefusal>>,
+    String,
+> {
     // A refusal drops these in reverse, so `ended` is released first.
     let AdmittedExecution {
         session,
@@ -633,7 +636,7 @@ pub(crate) fn schedule_admitted(
     let failed_session = session.clone();
     let failed_execution = execution.clone();
     let failed = Arc::new(move || {
-        failed_start.settle(Err("owned prompt task did not settle normally".into()));
+        failed_start.settle(Err(crate::execution_started::StartRefusal::TaskNotSettled));
         failed_executor.observe_abandoned(&failed_session, &failed_execution);
         failed_hub.invalidate_session_because(&failed_session, &format!(
             "session {failed_session}: prompt task for execution {failed_execution} did not settle normally"

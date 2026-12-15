@@ -87,12 +87,12 @@ impl ProductPluginHost {
                 // This creates a parented primary Session, not a delegated run.
                 false,
             )
-            .map_err(HostError::Selection)?;
+            .map_err(|error| HostError::Selection(error.to_string()))?;
             seed = seed.with_agent(agent)?;
         }
         if let Some(model) = payload.get("model").filter(|value| !value.is_null()) {
             let model = super::selection::resolve_model(application, model)
-                .map_err(HostError::Selection)?;
+                .map_err(|error| HostError::Selection(error.to_string()))?;
             seed = seed.with_model(model)?;
         }
         let clock = Arc::clone(&application.clock);
@@ -338,7 +338,7 @@ impl ProductPluginHost {
             application.plugins.service_root(),
             Path::new(&application.catalog_snapshot().directory),
         )
-        .map_err(HostError::Selection)
+        .map_err(|error| HostError::Selection(error.to_string()))
     }
 
     fn agent_get(

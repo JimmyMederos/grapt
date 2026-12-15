@@ -9,6 +9,14 @@ use grapt_types::{DeterministicAuthorities, ExecutionId, SessionId};
 
 use crate::history_notices::CONTEXT_TRIM_LABEL as LABEL;
 
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum TrimNoticeError {
+    #[error("{0}")]
+    Gateway(#[from] grapt_store::gateway::GatewayError),
+    #[error("{0}")]
+    Notice(#[from] grapt_session::notice::NoticeError),
+}
+
 pub(crate) struct TrimFeedback {
     gateway: InboxGateway,
     ids: Arc<OsRandomIds>,
@@ -39,7 +47,7 @@ impl TrimFeedback {
         &self,
         estimate: ContextEstimate,
         window_floor: Option<grapt_types::EventSeq>,
-    ) -> Result<(), String> {
+    ) -> Result<(), TrimNoticeError> {
         let ids = Arc::clone(&self.ids);
         let clock = Arc::clone(&self.clock);
         let session = self.session.clone();
@@ -56,9 +64,7 @@ impl TrimFeedback {
                     window_floor,
                 )
             })
-        })
-        .map_err(|error| error.to_string())?
-        .map_err(|error| error.to_string())?;
+        })??;
         grapt_extensions::server_log::info(format_args!(
             "session {}: {LABEL}; local estimate {} -> {}, reserve {}, budget {}",
             self.session, estimate.before, estimate.after, estimate.output_reserve, estimate.budget

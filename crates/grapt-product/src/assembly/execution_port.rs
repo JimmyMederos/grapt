@@ -251,9 +251,9 @@ impl ExecutionPort for LiveExecutor {
         inputs: PreparedProviderInputs,
         endpoint: &LiveEndpoint,
         limits: ProductionProviderLimits,
-    ) -> Result<Generation, String> {
+    ) -> Result<Generation, ExecutionPortError> {
         LiveExecutor::prepare_provider_generation(self, inputs, endpoint, limits)
-            .map_err(|error| error.to_string())
+            .map_err(|error| ExecutionPortError::Execution(Box::new(error)))
     }
 
     fn windows_sandbox_check(

@@ -83,7 +83,9 @@ impl ServerApplication {
         let reservation = reservation.ok_or_else(|| {
             unavailable("synthetic wake lost its prompt execution reservation".into())
         })?;
-        let execution = self.mint_execution().map_err(unavailable)?;
+        let execution = self
+            .mint_execution()
+            .map_err(|error| unavailable(error.to_string()))?;
         let (ended, closed) = tokio::sync::oneshot::channel();
         let execution = RequestedExecution {
             id: execution,
@@ -137,7 +139,9 @@ impl ServerApplication {
         synthetic: &Synthetic,
         created_ms: i64,
     ) -> Result<(AdmitOutcome, MessageId, u64), SyntheticRefusal> {
-        let event = self.mint_event().map_err(SyntheticRefusal::Unavailable)?;
+        let event = self
+            .mint_event()
+            .map_err(|error| SyntheticRefusal::Unavailable(error.to_string()))?;
         let session = synthetic.session.clone();
         let input = synthetic.input.clone();
         let text = synthetic.text.clone();
