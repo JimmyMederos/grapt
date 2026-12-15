@@ -24,8 +24,10 @@ const REGISTRY: &[&str] = &[
     "same-file",
     "serde",
     "serde_json",
+    "sha2",
     "thiserror",
     "tokio",
+    "toml",
     "url",
     "yaml-rust2",
 ];

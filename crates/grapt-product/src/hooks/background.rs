@@ -13,10 +13,10 @@ use tokio::task::JoinHandle;
 use crate::process_control::{ShellOwners, ShellRunError};
 use crate::shell_environment::Environment;
 
-use super::config::{Event, HookCommand};
 use super::{
     bounded_notice, command, conforms, record_with_context, HookAttemptError, NoticeContext,
 };
+use grapt_extensions::hooks::config::{Event, HookCommand};
 
 pub(super) const MAX_CONCURRENT_ASYNC_HOOKS: usize = crate::process_control::BACKGROUND_RESOURCES;
 /// A cancelled hook finishes its helper's bounded cleanup, then records its

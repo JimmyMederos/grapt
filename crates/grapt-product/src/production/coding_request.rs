@@ -125,9 +125,11 @@ impl ProductPlan {
         if let Some(reason) = self
             .lifecycle
             .as_ref()
-            .and_then(crate::hooks::plan::LifecyclePlan::stop_continuation_cue)
+            .and_then(crate::hooks::LifecyclePlan::stop_continuation_cue)
         {
-            input.push(crate::hooks::plan::stop_continuation_item(reason));
+            input.push(grapt_extensions::hooks::plan::stop_continuation_item(
+                reason,
+            ));
         }
         self.prepare_context_hook(target, &mut input, &mut tools, &mut boundary)?;
         self.compactable_items = boundary.compactable(&input);
@@ -436,7 +438,7 @@ impl ProductPlan {
             && !self
                 .lifecycle
                 .as_ref()
-                .is_some_and(crate::hooks::plan::LifecyclePlan::stop_continuation_started);
+                .is_some_and(crate::hooks::LifecyclePlan::stop_continuation_started);
         let updates = instructions
             .filter(|_| *epochs)
             .map_or_else(Vec::new, |instructions| instructions.updates.clone());

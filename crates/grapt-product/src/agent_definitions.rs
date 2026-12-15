@@ -1,7 +1,6 @@
 //! Named specialist definitions.
 //! Apache-2.0, Copyright 2025 OpenAI.
 //! Modified: bounded Grapt config roots, existing model routing and narrow-only tools.
-mod configured;
 #[cfg(test)]
 mod tests;
 
@@ -10,36 +9,11 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use grapt_extensions::agent_spec::{claude, files};
+use grapt_extensions::agent_spec::{claude, configured, files, install_layer, Source, MAX_AGENTS};
 pub(crate) use grapt_extensions::agent_spec::{composed_agent_ids, valid_name, Definition, Mode};
-use grapt_extensions::{CatalogEnvironment, CatalogSources, CommandSource};
+use grapt_extensions::{CatalogEnvironment, CatalogSources};
 
-const MAX_AGENTS: usize = 64;
 pub(super) const PLAN_AGENT: &str = "plan";
-
-/// Which admitted definition won a same-name conflict, for the TUI.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Source {
-    Builtin,
-    User,
-    Project,
-    ClaudeUser,
-    ClaudeProject,
-    ClaudePlugin,
-}
-
-impl Source {
-    pub(super) fn spell(self) -> &'static str {
-        match self {
-            Source::Builtin => "builtin",
-            Source::User => "user",
-            Source::Project => "project",
-            Source::ClaudeUser => "claude-user",
-            Source::ClaudeProject => "claude-project",
-            Source::ClaudePlugin => "claude-plugin",
-        }
-    }
-}
 
 struct InstalledLayer {
     definitions: BTreeMap<String, (Definition, Vec<String>)>,
@@ -175,7 +149,16 @@ impl Catalog {
         let plugins = load_installed(sources, &aliases)?;
         let mut capture = files::Capture::default();
         let mut catalog = Self::base(claude::roots(sources)?, &aliases, plugins, &mut capture)?;
-        configured::load(&mut catalog, sources, &mut capture)?;
+        configured::load(
+            &mut configured::ConfiguredLayers {
+                definitions: &mut catalog.definitions,
+                roots: &mut catalog.roots,
+                sources: &mut catalog.sources,
+                notes: &mut catalog.notes,
+            },
+            sources,
+            &mut capture,
+        )?;
         catalog.roots.extend(capture.aliases);
         Ok(catalog)
     }
@@ -212,7 +195,7 @@ impl Catalog {
                     return Err(format!("duplicate agent name in {}", root.display()));
                 }
             }
-            Self::install(
+            install_layer(
                 &mut definitions,
                 &mut sources,
                 &mut notes,
@@ -231,14 +214,15 @@ impl Catalog {
         }
         let mut plugin_roots = Vec::new();
         for plugin in plugins {
-            Self::install(
+            install_layer(
                 &mut definitions,
                 &mut sources,
                 &mut notes,
                 plugin.definitions,
                 Source::ClaudePlugin,
                 false,
-            )?;
+            )
+            .map_err(|error| error.to_string())?;
             plugin_roots.push(plugin.root);
             if definitions.len() > MAX_AGENTS {
                 return Err("agent catalog exceeds 64 definitions".into());
@@ -259,53 +243,6 @@ impl Catalog {
             sources,
             notes,
         })
-    }
-
-    /// One layer's winners, in layer order: the ceiling narrows, the source
-    /// follows the winner and its notes replace any lower layer's.
-    fn install(
-        definitions: &mut BTreeMap<String, Definition>,
-        sources: &mut BTreeMap<String, Source>,
-        notes: &mut BTreeMap<String, Vec<String>>,
-        layer: BTreeMap<String, (Definition, Vec<String>)>,
-        source: Source,
-        narrow: bool,
-    ) -> Result<(), String> {
-        for (name, (mut definition, agent_notes)) in layer {
-            if narrow {
-                let previous = definitions.get(&name);
-                definition.model = previous.and_then(|agent| agent.model.clone());
-                if let Some(previous) = previous {
-                    definition.disabled |= previous.disabled;
-                    definition.mode = previous
-                        .mode
-                        .narrow(definition.mode, &name)
-                        .map_err(|error| error.to_string())?;
-                    definition.steps = match (previous.steps, definition.steps) {
-                        (Some(left), Some(right)) => Some(left.min(right)),
-                        (Some(limit), None) => Some(limit),
-                        (None, limit) => limit,
-                    };
-                }
-                if let Some(ceiling) = definitions
-                    .get(&name)
-                    .and_then(|agent| agent.tools.as_ref())
-                {
-                    definition.tools = Some(match definition.tools {
-                        Some(tools) => tools.intersection(ceiling).cloned().collect(),
-                        None => ceiling.clone(),
-                    });
-                }
-            }
-            if agent_notes.is_empty() {
-                notes.remove(&name);
-            } else {
-                notes.insert(name.clone(), agent_notes);
-            }
-            sources.insert(name.clone(), source);
-            definitions.insert(name, definition);
-        }
-        Ok(())
     }
 
     pub fn selected(&self, name: &str) -> Result<Option<&Definition>, String> {

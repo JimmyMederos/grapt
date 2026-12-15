@@ -2,9 +2,10 @@
 //! layered below both `claude_plugin` and `grapt-product`'s `agent_definitions`.
 pub mod claude;
 pub(crate) mod claude_plugin;
+pub mod configured;
 pub mod files;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use serde::Deserialize;
@@ -86,6 +87,109 @@ pub enum AgentSpecError {
         #[source]
         source: crate::catalog_markdown::ParseError,
     },
+    #[error("unknown agent field {0}")]
+    UnknownField(String),
+    #[error("agent {0} cannot be null; omit it to inherit")]
+    NullField(String),
+    #[error("agent {name}: {source}")]
+    FieldDecode {
+        name: &'static str,
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error(
+        "{}: linked agent directory in the project is not loaded; use a regular directory",
+        .0.display()
+    )]
+    LinkedDirectory(PathBuf),
+    #[error("{}: invalid agent TOML: {source}", path.display())]
+    Toml {
+        path: PathBuf,
+        #[source]
+        source: Box<toml::de::Error>,
+    },
+    #[error("{}: {source}", path.display())]
+    TomlJson {
+        path: PathBuf,
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error("{}: duplicate agent name in {}", path.display(), root.display())]
+    DuplicateInRoot { path: PathBuf, root: PathBuf },
+    #[error("{0}")]
+    Config(#[from] crate::CatalogError),
+    #[error("{0}")]
+    Yaml(#[from] crate::catalog_yaml::YamlValueError),
+}
+
+pub const MAX_AGENTS: usize = 64;
+
+/// Which admitted definition won a same-name conflict, for the TUI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    Builtin,
+    User,
+    Project,
+    ClaudeUser,
+    ClaudeProject,
+    ClaudePlugin,
+}
+
+impl Source {
+    pub fn spell(self) -> &'static str {
+        match self {
+            Source::Builtin => "builtin",
+            Source::User => "user",
+            Source::Project => "project",
+            Source::ClaudeUser => "claude-user",
+            Source::ClaudeProject => "claude-project",
+            Source::ClaudePlugin => "claude-plugin",
+        }
+    }
+}
+
+/// One layer's winners, in layer order: the ceiling narrows, the source
+/// follows the winner and its notes replace any lower layer's.
+pub fn install_layer(
+    definitions: &mut BTreeMap<String, Definition>,
+    sources: &mut BTreeMap<String, Source>,
+    notes: &mut BTreeMap<String, Vec<String>>,
+    layer: BTreeMap<String, (Definition, Vec<String>)>,
+    source: Source,
+    narrow: bool,
+) -> Result<(), AgentSpecError> {
+    for (name, (mut definition, agent_notes)) in layer {
+        if narrow {
+            let previous = definitions.get(&name);
+            definition.model = previous.and_then(|agent| agent.model.clone());
+            if let Some(previous) = previous {
+                definition.disabled |= previous.disabled;
+                definition.mode = previous.mode.narrow(definition.mode, &name)?;
+                definition.steps = match (previous.steps, definition.steps) {
+                    (Some(left), Some(right)) => Some(left.min(right)),
+                    (Some(limit), None) => Some(limit),
+                    (None, limit) => limit,
+                };
+            }
+            if let Some(ceiling) = definitions
+                .get(&name)
+                .and_then(|agent| agent.tools.as_ref())
+            {
+                definition.tools = Some(match definition.tools {
+                    Some(tools) => tools.intersection(ceiling).cloned().collect(),
+                    None => ceiling.clone(),
+                });
+            }
+        }
+        if agent_notes.is_empty() {
+            notes.remove(&name);
+        } else {
+            notes.insert(name.clone(), agent_notes);
+        }
+        sources.insert(name.clone(), source);
+        definitions.insert(name, definition);
+    }
+    Ok(())
 }
 
 pub fn composed_agent_ids() -> impl Iterator<Item = &'static str> {

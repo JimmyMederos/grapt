@@ -1,12 +1,13 @@
 //! Configured command groups share the bounded, user-owned executor.
 use super::*;
+use sha2::{Digest, Sha256};
 
 pub(super) fn binding(
     value: &ConfigValue,
     declared: &BTreeMap<String, HookCommand>,
     document: &CatalogDocument,
     event: Event,
-    context: Option<&crate::hooks::plugin::Context>,
+    context: Option<&crate::claude_plugin::hooks::Context>,
 ) -> Result<Vec<HookCommand>, HookRuleError> {
     if let Some(name) = value.as_str() {
         if context.is_some() {
@@ -66,7 +67,7 @@ fn command(
     document: &CatalogDocument,
     event: Event,
     matcher: Option<Matcher>,
-    context: Option<&crate::hooks::plugin::Context>,
+    context: Option<&crate::claude_plugin::hooks::Context>,
 ) -> Result<HookCommand, HookRuleError> {
     if !user_owned(document.origin) {
         return Err(HookRuleError::ProjectInlineCommand);
@@ -116,8 +117,7 @@ fn command(
     };
     let identity =
         serde_json::to_vec(&identity_value).map_err(HookRuleError::InlineIdentityEncode)?;
-    let digest: String = ring::digest::digest(&ring::digest::SHA256, &identity)
-        .as_ref()
+    let digest: String = Sha256::digest(&identity)
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
