@@ -35,7 +35,7 @@ impl PresetPeer {
         let id = crate::wire::session_id(raw).map_err(|error| TransportError::Io {
             reason: error.to_string(),
         })?;
-        if request.operation() == Operation::SessionPresetSelect {
+        if request.operation() == Operation::Session(SessionOperation::PresetSelect) {
             if self.selection_fault.refuse {
                 return Ok(WireResponse {
                     status: 403,
@@ -82,7 +82,7 @@ impl PresetPeer {
 impl Transport for PresetPeer {
     fn call(&mut self, request: &WireRequest) -> Result<WireResponse, TransportError> {
         let response = self.answer(request)?;
-        if request.operation() == Operation::SessionPresetSelect
+        if request.operation() == Operation::Session(SessionOperation::PresetSelect)
             && std::mem::take(&mut self.selection_fault.lose_reply)
         {
             return Err(TransportError::AfterSend {
@@ -110,7 +110,8 @@ impl Connection for PresetPeer {
         assert!(self.held.is_none(), "one pending owner was overwritten");
         if matches!(
             request.operation(),
-            Operation::SessionPresetGet | Operation::SessionPresetSelect
+            Operation::Session(SessionOperation::PresetGet)
+                | Operation::Session(SessionOperation::PresetSelect)
         ) {
             self.requests.push(request.clone());
             self.held = Some(request.clone());
@@ -198,7 +199,7 @@ fn preset_new_and_resumed_attach_apply_once_and_reconnect_only_reads() -> Result
             .peer_mut()
             .requests
             .iter()
-            .filter(|r| r.operation() == Operation::SessionPresetSelect)
+            .filter(|r| r.operation() == Operation::Session(SessionOperation::PresetSelect))
             .count(),
         1
     );
@@ -209,7 +210,7 @@ fn preset_new_and_resumed_attach_apply_once_and_reconnect_only_reads() -> Result
             .peer_mut()
             .requests
             .iter()
-            .filter(|r| r.operation() == Operation::SessionPresetSelect)
+            .filter(|r| r.operation() == Operation::Session(SessionOperation::PresetSelect))
             .count(),
         2
     );
@@ -234,7 +235,7 @@ fn preset_default_and_read_failure_are_distinct() -> Result<(), ClientError> {
         .peer_mut()
         .requests
         .iter()
-        .all(|r| r.operation() == Operation::SessionPresetGet));
+        .all(|r| r.operation() == Operation::Session(SessionOperation::PresetGet)));
     Ok(())
 }
 #[test]

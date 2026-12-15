@@ -9,7 +9,7 @@ use grapt_api::router::{ApiRouterBuilder, MaxRouterModules, RouteMethod, RoutePa
 use grapt_api::wire::{McpAuthRequestDto, McpAuthResponseDto, McpAuthState};
 use grapt_api::{AuthenticatedApiService, LocalHost, MaxRequestBodyBytes, SeatTrustBoundary};
 use grapt_client::api::route;
-use grapt_client::contract::Operation;
+use grapt_client::contract::{CatalogOperation, Operation};
 use grapt_client::http::BasicCredential;
 use grapt_types::{ClockAuthority, DeterministicAuthorities, IdAuthority, IdToken, Timestamp};
 use http::StatusCode;
@@ -187,14 +187,14 @@ fn in_process_client() -> Result<ApiClient, Box<dyn Error>> {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_reply_past_its_limit_is_refused_and_a_refusal_keeps_its_status() -> TestResult {
     let client = in_process_client()?;
-    let projects = route::to(Operation::ProjectList, None)?;
+    let projects = route::to(Operation::Catalog(CatalogOperation::ProjectList), None)?;
     let within = client.exchange(&projects).limit(4_096).send().await?;
     assert_eq!(within.status(), StatusCode::OK);
     assert!(matches!(
         client.exchange(&projects).limit(1_024).send().await,
         Err(ApiClientError::ResponseTooLarge { maximum: 1_024 })
     ));
-    let models = route::to(Operation::ModelList, None)?;
+    let models = route::to(Operation::Catalog(CatalogOperation::ModelList), None)?;
     assert!(matches!(
         client.exchange(&models).limit(1_024).send().await,
         Err(ApiClientError::Status(StatusCode::BAD_GATEWAY))

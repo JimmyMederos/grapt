@@ -86,7 +86,11 @@ fn durable_only(source: &mut ContractDouble, session: &crate::wire::SessionWireI
     // default, so a reference built from an unscoped read would fold durable
     // truth backwards and the convergence claim would compare two different
     // orderings — passing only while both were wrong in the same way.
-    let Ok(request) = WireRequest::new(Operation::MessageList, Some(session), None) else {
+    let Ok(request) = WireRequest::new(
+        Operation::Session(SessionOperation::MessageList),
+        Some(session),
+        None,
+    ) else {
         panic!("the re-list must address");
     };
     let request = request.with_query("order", "asc");

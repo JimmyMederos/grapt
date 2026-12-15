@@ -11,8 +11,8 @@ mod startup;
 mod stream_recovery;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use grapt_client::{
-    Connection, ContractDouble, FramePoll, Operation, Transport, TransportError, WireRequest,
-    WireResponse,
+    Connection, ContractDouble, FramePoll, Operation, SessionOperation, Transport, TransportError,
+    WireRequest, WireResponse,
 };
 use std::sync::mpsc;
 use std::time::Duration;
@@ -32,7 +32,8 @@ impl Transport for Peer {
         if self.fail_history
             && matches!(
                 request.operation(),
-                Operation::MessageList | Operation::SessionSnapshot
+                Operation::Session(SessionOperation::MessageList)
+                    | Operation::Session(SessionOperation::Snapshot)
             )
         {
             return Ok(WireResponse {
@@ -41,7 +42,8 @@ impl Transport for Peer {
             });
         }
         let mut response = self.inner.call(request)?;
-        if !self.keep_sessions && request.operation() == Operation::SessionList {
+        if !self.keep_sessions && request.operation() == Operation::Session(SessionOperation::List)
+        {
             response.body = grapt_client::wire::encode_sessions(Vec::new())
                 .map_err(|_| TransportError::NotConnected)?;
         }

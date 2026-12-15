@@ -383,7 +383,10 @@ fn canonical_form_validation_refusals_keep_their_identity_and_message(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let client = client();
     let body = br#"{"_tag":"FormInvalidAnswerError","id":"frm_validation","message":"Expected email for form field: email"}"#.to_vec();
-    for operation in [Operation::SessionFormReply, Operation::GlobalFormReply] {
+    for operation in [
+        Operation::Form(FormOperation::SessionReply),
+        Operation::Form(FormOperation::GlobalReply),
+    ] {
         let error = client.accept_response(
             operation,
             crate::WireResponse {
@@ -397,7 +400,7 @@ fn canonical_form_validation_refusals_keep_their_identity_and_message(
     }
     assert!(matches!(
         client.accept_response(
-            Operation::SessionPrompt,
+            Operation::Session(SessionOperation::Prompt),
             crate::WireResponse { status: 400, body }
         ),
         Err(ClientError::Status { status: 400, .. })

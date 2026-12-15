@@ -53,7 +53,7 @@ impl<C: Connection> Client<C> {
             } => {
                 let answer = self
                     .ingest(
-                        Operation::SessionPrompt,
+                        Operation::Session(SessionOperation::Prompt),
                         Some(&session),
                         None,
                         Some(body),
@@ -123,7 +123,7 @@ impl<C: Connection> Client<C> {
             } => {
                 let route = Route {
                     body: Some(body),
-                    ..Route::new(Operation::SessionPrompt, Some(&session))
+                    ..Route::new(Operation::Session(SessionOperation::Prompt), Some(&session))
                 };
                 let step = Step::Prompt(Box::new(Prompt {
                     session: session.clone(),
@@ -146,10 +146,16 @@ impl<C: Connection> Client<C> {
         let route = if history {
             Route {
                 page: Some(Page::First { order: "desc" }),
-                ..Route::new(Operation::MessageList, Some(&session))
+                ..Route::new(
+                    Operation::Session(SessionOperation::MessageList),
+                    Some(&session),
+                )
             }
         } else {
-            Route::new(Operation::SessionPendingList, Some(&session))
+            Route::new(
+                Operation::Session(SessionOperation::PendingList),
+                Some(&session),
+            )
         };
         let step = Step::Confirm(Box::new(Confirm {
             check,
@@ -424,7 +430,7 @@ impl<C: Connection> Client<C> {
     /// reads never prove rejection: the request may still be in flight.
     fn input_is_confirmed(&mut self, check: &Check) -> bool {
         let pending = self.ingest(
-            Operation::SessionPendingList,
+            Operation::Session(SessionOperation::PendingList),
             Some(&check.session),
             None,
             None,
@@ -435,7 +441,7 @@ impl<C: Connection> Client<C> {
             return true;
         }
         self.ingest(
-            Operation::MessageList,
+            Operation::Session(SessionOperation::MessageList),
             Some(&check.session),
             None,
             None,

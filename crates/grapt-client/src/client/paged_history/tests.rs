@@ -26,10 +26,14 @@ impl Peer {
             .and_then(|rest| rest.split('/').next())
             .and_then(|raw| crate::wire::session_id(raw).ok())
             .unwrap_or_else(|| panic!("snapshot path"));
-        let window = WireRequest::new(Operation::MessageList, Some(&session), None)
-            .unwrap_or_else(|e| panic!("window: {e}"))
-            .with_query("limit", "200")
-            .with_query("order", "desc");
+        let window = WireRequest::new(
+            Operation::Session(SessionOperation::MessageList),
+            Some(&session),
+            None,
+        )
+        .unwrap_or_else(|e| panic!("window: {e}"))
+        .with_query("limit", "200")
+        .with_query("order", "desc");
         let page = self.call(&window)?;
         let body = crate::double::page_snapshot(request, &page.body, 0)
             .unwrap_or_else(|e| panic!("snapshot: {e}"));
@@ -39,10 +43,10 @@ impl Peer {
 
 impl Transport for Peer {
     fn call(&mut self, request: &WireRequest) -> Result<WireResponse, TransportError> {
-        if request.operation() == Operation::SessionSnapshot {
+        if request.operation() == Operation::Session(SessionOperation::Snapshot) {
             return self.snapshot(request);
         }
-        if request.operation() != Operation::MessageList {
+        if request.operation() != Operation::Session(SessionOperation::MessageList) {
             return self.inner.call(request);
         }
         self.reads += 1;

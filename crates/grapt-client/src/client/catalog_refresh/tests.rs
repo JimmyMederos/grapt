@@ -40,7 +40,9 @@ struct Peer {
 fn is_catalog(operation: Operation) -> bool {
     matches!(
         operation,
-        Operation::AgentList | Operation::ModelList | Operation::ModelDefault
+        Operation::Catalog(CatalogOperation::AgentList)
+            | Operation::Catalog(CatalogOperation::ModelList)
+            | Operation::Catalog(CatalogOperation::ModelDefault)
     )
 }
 impl Transport for Peer {
@@ -49,13 +51,13 @@ impl Transport for Peer {
             !(self.blocked && is_catalog(request.operation())),
             "catalog read held up startup"
         );
-        if request.operation() == Operation::SessionGet {
+        if request.operation() == Operation::Session(SessionOperation::Get) {
             return Ok(WireResponse {
                 status: 200,
                 body: self.saved.clone(),
             });
         }
-        if request.operation() == Operation::SessionPrompt {
+        if request.operation() == Operation::Session(SessionOperation::Prompt) {
             self.prompts += 1;
         }
         self.inner.call(request)
@@ -95,7 +97,7 @@ impl Connection for Peer {
             }));
         }
         let mut response = self.inner.call(&request)?;
-        if request.operation() == Operation::ModelList {
+        if request.operation() == Operation::Catalog(CatalogOperation::ModelList) {
             let mut body: serde_json::Value = serde_json::from_slice(&response.body)
                 .unwrap_or_else(|error| panic!("model fixture: {error}"));
             body["data"][0]["name"] = serde_json::json!("Refreshed model");
@@ -148,9 +150,9 @@ fn fixture(cached: bool) -> Result<(Client<Peer>, SessionWireId, Profile)> {
     if cached {
         let mut bodies = Vec::new();
         for operation in [
-            Operation::AgentList,
-            Operation::ModelList,
-            Operation::ModelDefault,
+            Operation::Catalog(CatalogOperation::AgentList),
+            Operation::Catalog(CatalogOperation::ModelList),
+            Operation::Catalog(CatalogOperation::ModelDefault),
         ] {
             let request = WireRequest::new(operation, None, None)?
                 .with_query("location[directory]", &project.worktree);
@@ -178,7 +180,7 @@ fn fixture(cached: bool) -> Result<(Client<Peer>, SessionWireId, Profile)> {
 fn a_cache_miss_restores_the_saved_selection_after_refresh() -> Result {
     let (mut client, session, profile) = fixture(false)?;
     let project = client.project().ok_or("project")?;
-    let request = WireRequest::new(Operation::AgentList, None, None)?
+    let request = WireRequest::new(Operation::Catalog(CatalogOperation::AgentList), None, None)?
         .with_query("location[directory]", &project.worktree);
     let agent = crate::wire::decode_agents(&client.connection.inner.call(&request)?.body)?
         .into_iter()

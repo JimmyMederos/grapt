@@ -19,7 +19,7 @@ use grapt_api::{
 };
 use grapt_client::bounds::Bounds;
 use grapt_client::connection::{Connection, ResumeToken};
-use grapt_client::contract::Operation;
+use grapt_client::contract::{CatalogOperation, Operation, SessionOperation};
 use grapt_client::http::{BasicCredential, HttpConnection};
 use grapt_client::local::LocalConnection;
 use grapt_client::transport::{
@@ -186,7 +186,11 @@ fn until(
 #[test]
 fn requests_pass_the_credential_ingress_and_both_body_bounds() -> TestResult {
     let (host, _hub, _) = host()?;
-    let read = WireRequest::new(Operation::ProjectCurrent, None, None)?;
+    let read = WireRequest::new(
+        Operation::Catalog(CatalogOperation::ProjectCurrent),
+        None,
+        None,
+    )?;
     let mut accepted = connection(&host, "zephyr")?;
     let answer = accepted.call(&read)?;
     assert_eq!(answer.status, 200);
@@ -196,7 +200,7 @@ fn requests_pass_the_credential_ingress_and_both_body_bounds() -> TestResult {
     );
     assert_eq!(connection(&host, "wrong")?.call(&read)?.status, 401);
 
-    let create = WireRequest::new(Operation::SessionCreate, None, None)?;
+    let create = WireRequest::new(Operation::Session(SessionOperation::Create), None, None)?;
     let echoed = accepted.call(&create.clone().with_body(br#"{"title":"t"}"#.to_vec()))?;
     assert_eq!(
         (echoed.status, echoed.body),
@@ -295,7 +299,11 @@ fn a_one_slot_hub_takes_every_replacement_stream() -> TestResult {
 fn background_requests_answer_by_polling_and_cancel_without_waiting() -> TestResult {
     let (host, _hub, _) = host()?;
     let mut lanes = connection(&host, "zephyr")?;
-    let read = WireRequest::new(Operation::ProjectCurrent, None, None)?;
+    let read = WireRequest::new(
+        Operation::Catalog(CatalogOperation::ProjectCurrent),
+        None,
+        None,
+    )?;
     assert_eq!(lanes.begin_read(&read)?, None);
     let mut answer = None;
     for _ in 0..5_000 {
@@ -309,7 +317,11 @@ fn background_requests_answer_by_polling_and_cancel_without_waiting() -> TestRes
 
     // A request that never answers stays pending, and cancelling it returns
     // at once and leaves the lane empty.
-    let stalled = WireRequest::new(Operation::ProviderList, None, None)?;
+    let stalled = WireRequest::new(
+        Operation::Catalog(CatalogOperation::ProviderList),
+        None,
+        None,
+    )?;
     assert_eq!(lanes.begin_operator(&stalled)?, None);
     lanes.operator_human_wait(true);
     assert_eq!(lanes.poll_operator(), Ok(None));
@@ -348,7 +360,11 @@ fn a_fresh_connection_never_races_a_dropped_connections_stream() -> TestResult {
     let mut first = connection(&host, "zephyr")?;
     first.resubscribe();
     until(&mut first, "evt_local_hello")?;
-    occupy(&mut first, &entered, Operation::AgentList)?;
+    occupy(
+        &mut first,
+        &entered,
+        Operation::Catalog(CatalogOperation::AgentList),
+    )?;
     drop(first);
     // The dropped stream outlasts a subscribe's allowance: refused, not raced.
     let mut fresh = connection(&host, "zephyr")?;
@@ -396,7 +412,7 @@ fn a_truncated_bad_gateway_reply_keeps_the_framing_cause() -> TestResult {
         BasicCredential::new("alpha", "zephyr")?,
         Bounds::PRODUCTION,
     );
-    let request = WireRequest::new(Operation::ModelList, None, None)?;
+    let request = WireRequest::new(Operation::Catalog(CatalogOperation::ModelList), None, None)?;
     let server = std::thread::spawn(move || -> io::Result<()> {
         let (mut socket, _) = listener.accept()?;
         socket.set_read_timeout(Some(Duration::from_secs(5)))?;
@@ -491,7 +507,11 @@ fn a_waiting_reader_is_woken_by_frames_and_by_its_cancellation() -> TestResult {
     // The peer reaches the same host, whose only slot the cancelled stream
     // let go of.
     let mut peer = peer;
-    let read = WireRequest::new(Operation::ProjectCurrent, None, None)?;
+    let read = WireRequest::new(
+        Operation::Catalog(CatalogOperation::ProjectCurrent),
+        None,
+        None,
+    )?;
     assert_eq!(peer.call(&read)?.status, 200);
     peer.resubscribe();
     assert!(peer.subscribed(), "the cancelled stream kept the only slot");

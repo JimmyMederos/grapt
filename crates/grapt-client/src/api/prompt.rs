@@ -1,7 +1,7 @@
 //! One non-idempotent prompt admission, including explicit prepared images.
 use super::route;
 use super::{bounded_body, json_response, ApiClient, ApiClientError, MAX_RESPONSE_BODY_BYTES};
-use crate::contract::Operation;
+use crate::contract::{Operation, SessionOperation};
 use grapt_api::wire::PromptInputFileAttachmentDto;
 use grapt_api::{PromptRequestDto, PromptResponseDto, PromptText, WireId};
 use grapt_schema::{Optional, OptionalNullable, Required};
@@ -31,7 +31,7 @@ impl ApiClient {
             OptionalNullable::absent(),
         );
         self.send_wire(&route::json(
-            route::to(Operation::SessionPrompt, Some(session))?,
+            route::to(Operation::Session(SessionOperation::Prompt), Some(session))?,
             &body,
         )?)
         .await
@@ -97,7 +97,10 @@ impl ApiClient {
         let bytes = serde_json::to_vec(&body).map_err(|_| ApiClientError::Encode)?;
         grapt_api::wire::decode_image_prompt(&bytes).map_err(|_| ApiClientError::PromptBound)?;
         let response = self
-            .exchange(&route::to(Operation::SessionPrompt, Some(session))?.with_body(bytes))
+            .exchange(
+                &route::to(Operation::Session(SessionOperation::Prompt), Some(session))?
+                    .with_body(bytes),
+            )
             .send()
             .await?;
         let response = json_response(response).await?;

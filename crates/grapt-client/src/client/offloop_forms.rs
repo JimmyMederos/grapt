@@ -36,27 +36,51 @@ impl<C: Connection> Client<C> {
             FormAt::Location(location) => Some(location.directory.as_str()),
         };
         let (operation, kind, body) = match (call, session.is_some()) {
-            (FormCall::State, true) => (Operation::SessionFormState, Kind::State, None),
-            (FormCall::State, false) => (Operation::GlobalFormState, Kind::State, None),
+            (FormCall::State, true) => (
+                Operation::Form(FormOperation::SessionState),
+                Kind::State,
+                None,
+            ),
+            (FormCall::State, false) => (
+                Operation::Form(FormOperation::GlobalState),
+                Kind::State,
+                None,
+            ),
             (FormCall::Get, true) => {
                 return Err(ClientError::InvalidInput(
                     "A Session form is read through its list",
                 ))
             }
-            (FormCall::Get, false) => (Operation::GlobalFormGet, Kind::Get, None),
-            (FormCall::List, true) => (Operation::SessionFormList, Kind::List, None),
-            (FormCall::List, false) => (Operation::FormRequestList, Kind::List, None),
+            (FormCall::Get, false) => (Operation::Form(FormOperation::GlobalGet), Kind::Get, None),
+            (FormCall::List, true) => (
+                Operation::Form(FormOperation::SessionList),
+                Kind::List,
+                None,
+            ),
+            (FormCall::List, false) => (
+                Operation::Form(FormOperation::RequestList),
+                Kind::List,
+                None,
+            ),
             (FormCall::Reply(answer), session) => {
                 let body = Some(crate::wire::encode_form_reply(&answer)?);
                 let operation = if session {
-                    Operation::SessionFormReply
+                    Operation::Form(FormOperation::SessionReply)
                 } else {
-                    Operation::GlobalFormReply
+                    Operation::Form(FormOperation::GlobalReply)
                 };
                 (operation, Kind::Settle, body)
             }
-            (FormCall::Cancel, true) => (Operation::SessionFormCancel, Kind::Settle, None),
-            (FormCall::Cancel, false) => (Operation::GlobalFormCancel, Kind::Settle, None),
+            (FormCall::Cancel, true) => (
+                Operation::Form(FormOperation::SessionCancel),
+                Kind::Settle,
+                None,
+            ),
+            (FormCall::Cancel, false) => (
+                Operation::Form(FormOperation::GlobalCancel),
+                Kind::Settle,
+                None,
+            ),
         };
         // A list names its address only; every other request names the form.
         let named = !matches!(kind, Kind::List);

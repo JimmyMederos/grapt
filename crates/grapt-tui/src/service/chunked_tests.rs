@@ -5,8 +5,8 @@ use super::Events;
 use crate::test_support::hyper_peer::{Feed, HyperPeer, Reply};
 use crate::test_support::{settled, Result};
 use grapt_client::{
-    BasicCredential, Bounds, Connection, FramePoll, HttpConnection, Operation, Transport,
-    WireRequest,
+    BasicCredential, Bounds, CatalogOperation, Connection, FramePoll, HttpConnection, Operation,
+    Transport, WireRequest,
 };
 use std::sync::{mpsc, Mutex};
 use std::time::Duration;
@@ -82,7 +82,11 @@ fn chunked_replies_and_events_reach_every_read_path_intact() -> Result {
 
 fn read_paths() -> Result {
     let (_peer, feeds, mut connection) = service()?;
-    let request = WireRequest::new(Operation::ProjectList, None, None)?;
+    let request = WireRequest::new(
+        Operation::Catalog(CatalogOperation::ProjectList),
+        None,
+        None,
+    )?;
     let blocking = connection.call(&request)?;
     assert_eq!(
         (blocking.status, blocking.body.as_slice()),

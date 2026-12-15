@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use super::RpcFault;
 use crate::ApiClient;
 use grapt_client::api::route;
-use grapt_client::contract::Operation;
+use grapt_client::contract::{CatalogOperation, Operation};
 
 const MAX_CATALOG_ATTEMPTS: usize = 4;
 /// The effort that leaves the level to the model's account default.
@@ -93,11 +93,11 @@ impl Catalog {
                     .map(|request| request.with_query(location[0].0, location[0].1))
             };
             let requests = (
-                at(Operation::ModelDefault).map_err(remote)?,
-                at(Operation::ModelList).map_err(remote)?,
-                at(Operation::AgentList).map_err(remote)?,
-                at(Operation::CommandList).map_err(remote)?,
-                at(Operation::SkillList).map_err(remote)?,
+                at(Operation::Catalog(CatalogOperation::ModelDefault)).map_err(remote)?,
+                at(Operation::Catalog(CatalogOperation::ModelList)).map_err(remote)?,
+                at(Operation::Catalog(CatalogOperation::AgentList)).map_err(remote)?,
+                at(Operation::Catalog(CatalogOperation::CommandList)).map_err(remote)?,
+                at(Operation::Catalog(CatalogOperation::SkillList)).map_err(remote)?,
             );
             let fetched = tokio::try_join!(
                 client.send_wire::<Value>(&requests.0),

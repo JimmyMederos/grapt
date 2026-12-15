@@ -1,6 +1,6 @@
 //! Connection operators use the existing authenticated local API transport.
 use super::{route, ApiClient, ApiClientError, ClientMode};
-use crate::contract::Operation;
+use crate::contract::{IntegrationOperation, Operation};
 use crate::transport::WireRequest;
 use grapt_api::wire::{
     CredentialIdDto, IntegrationAttemptIdDto, IntegrationIdDto, IntegrationKeyConnectRequestDto,
@@ -16,7 +16,10 @@ impl ApiClient {
     pub async fn authentication_status(
         &self,
     ) -> Result<grapt_api::wire::AuthenticationStatusResponseDto, ApiClientError> {
-        let request = self.local_only(route::to(Operation::AuthStatus, None)?)?;
+        let request = self.local_only(route::to(
+            Operation::Integration(IntegrationOperation::AuthStatus),
+            None,
+        )?)?;
         self.send_wire(&request).await
     }
 
@@ -148,7 +151,11 @@ impl ApiClient {
         connection: Option<&str>,
         body: &IntegrationKeyConnectRequestDto,
     ) -> Result<(), ApiClientError> {
-        let request = route::integration(Operation::IntegrationKeyConnect, provider, None)?;
+        let request = route::integration(
+            Operation::Integration(IntegrationOperation::KeyConnect),
+            provider,
+            None,
+        )?;
         self.connection_no_content(request, connection, body, Some(body.key.as_str()))
             .await
     }
@@ -159,7 +166,11 @@ impl ApiClient {
         connection: Option<&str>,
         body: &grapt_api::wire::IntegrationEnvironmentConnectRequestDto,
     ) -> Result<(), ApiClientError> {
-        let request = route::integration(Operation::IntegrationEnvConnect, provider, None)?;
+        let request = route::integration(
+            Operation::Integration(IntegrationOperation::EnvConnect),
+            provider,
+            None,
+        )?;
         self.connection_no_content(request, connection, body, None)
             .await
     }
@@ -170,7 +181,7 @@ impl ApiClient {
         attempt: &IntegrationAttemptIdDto,
     ) -> Result<grapt_api::wire::IntegrationOAuthChallengeResponseDto, ApiClientError> {
         let request = self.local_only(route::integration(
-            Operation::IntegrationOAuthChallenge,
+            Operation::Integration(IntegrationOperation::OAuthChallenge),
             provider,
             Some(attempt),
         )?)?;
@@ -183,7 +194,11 @@ impl ApiClient {
         connection: Option<&str>,
         body: &IntegrationOAuthConnectRequestDto,
     ) -> Result<IntegrationOAuthConnectResponseDto, ApiClientError> {
-        let request = route::integration(Operation::IntegrationOAuthConnect, provider, None)?;
+        let request = route::integration(
+            Operation::Integration(IntegrationOperation::OAuthConnect),
+            provider,
+            None,
+        )?;
         let response = self
             .connection_request(request, connection, body)?
             .send()
@@ -199,7 +214,7 @@ impl ApiClient {
         attempt: &IntegrationAttemptIdDto,
     ) -> Result<IntegrationOAuthStatusResponseDto, ApiClientError> {
         let request = self.local_only(route::integration(
-            Operation::IntegrationOAuthStatus,
+            Operation::Integration(IntegrationOperation::OAuthStatus),
             provider,
             Some(attempt),
         )?)?;
@@ -212,7 +227,7 @@ impl ApiClient {
         attempt: &IntegrationAttemptIdDto,
     ) -> Result<(), ApiClientError> {
         let request = self.local_only(route::integration(
-            Operation::IntegrationOAuthCancel,
+            Operation::Integration(IntegrationOperation::OAuthCancel),
             provider,
             Some(attempt),
         )?)?;
@@ -223,8 +238,10 @@ impl ApiClient {
         &self,
         credential: &CredentialIdDto,
     ) -> Result<(), ApiClientError> {
-        let request =
-            self.local_only(route::credential(Operation::CredentialRemove, credential)?)?;
+        let request = self.local_only(route::credential(
+            Operation::Integration(IntegrationOperation::CredentialRemove),
+            credential,
+        )?)?;
         self.send_wire_empty(&request).await
     }
 }

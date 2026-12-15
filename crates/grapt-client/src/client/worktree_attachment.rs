@@ -18,17 +18,17 @@ enum Phase {
 impl Phase {
     fn operation(self) -> Operation {
         match self {
-            Self::Project => Operation::ProjectCurrent,
-            Self::Agents => Operation::AgentList,
-            Self::Models => Operation::ModelList,
-            Self::Default => Operation::ModelDefault,
+            Self::Project => Operation::Catalog(CatalogOperation::ProjectCurrent),
+            Self::Agents => Operation::Catalog(CatalogOperation::AgentList),
+            Self::Models => Operation::Catalog(CatalogOperation::ModelList),
+            Self::Default => Operation::Catalog(CatalogOperation::ModelDefault),
             // The session's coherent snapshot, which also proves the service
             // serves snapshots before the session goes live.
-            Self::History => Operation::SessionSnapshot,
-            Self::Subagents => Operation::SessionSubagentModelGet,
-            Self::Forms => Operation::SessionFormList,
-            Self::Preset => Operation::SessionPresetGet,
-            Self::LocationForms => Operation::FormRequestList,
+            Self::History => Operation::Session(SessionOperation::Snapshot),
+            Self::Subagents => Operation::Session(SessionOperation::SubagentModelGet),
+            Self::Forms => Operation::Form(FormOperation::SessionList),
+            Self::Preset => Operation::Session(SessionOperation::PresetGet),
+            Self::LocationForms => Operation::Form(FormOperation::RequestList),
         }
     }
     fn next(self) -> Option<Self> {

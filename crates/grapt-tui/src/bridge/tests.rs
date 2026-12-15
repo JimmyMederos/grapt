@@ -1,7 +1,7 @@
 use super::*;
 use grapt_client::{
     client::SessionActivity, wire::Spelled, BasicCredential, Client, ContractDouble,
-    HttpConnection, Operation,
+    HttpConnection, Operation, SessionOperation,
 };
 use std::{
     io::{Read, Write},
@@ -139,7 +139,7 @@ fn new_child(fail_catalog: bool) -> Result {
     let parent = inner
         .create_session("Parent")
         .ok_or("parent session bound")?;
-    let request = WireRequest::new(Operation::SessionList, None, None)?;
+    let request = WireRequest::new(Operation::Session(SessionOperation::List), None, None)?;
     let first = inner.call(&request)?.body;
     let child = inner
         .create_child_session("Held child", &parent)
@@ -296,10 +296,10 @@ fn a_failed_read_recovers_only_after_the_same_path_and_scope_succeeds() -> Resul
     let (_events, frames) = mpsc::sync_channel(32);
     let (reconnect, _retry) = mpsc::sync_channel(1);
     let mut bridge = Bridge::assembled(Box::new(rpc), frames, reconnect);
-    let request =
-        WireRequest::new(Operation::SessionList, None, None)?.with_query("directory", "/one");
-    let other =
-        WireRequest::new(Operation::SessionList, None, None)?.with_query("directory", "/two");
+    let request = WireRequest::new(Operation::Session(SessionOperation::List), None, None)?
+        .with_query("directory", "/one");
+    let other = WireRequest::new(Operation::Session(SessionOperation::List), None, None)?
+        .with_query("directory", "/two");
     let failed = bridge
         .call(&request)
         .err()
@@ -314,7 +314,8 @@ fn a_failed_read_recovers_only_after_the_same_path_and_scope_succeeds() -> Resul
     assert!(bridge
         .read_health
         .transient(&grapt_client::ClientError::Transport(failed)));
-    let write = WireRequest::new(Operation::SessionCreate, None, None)?.with_body(b"{}".to_vec());
+    let write = WireRequest::new(Operation::Session(SessionOperation::Create), None, None)?
+        .with_body(b"{}".to_vec());
     let uncertain = bridge
         .call(&write)
         .err()

@@ -29,7 +29,7 @@ fn inline_model_and_effort_use_the_existing_atomic_selection() -> TestResult {
             client
                 .peer_mut()
                 .calls
-                .contains(&Operation::SessionModelSelect),
+                .contains(&Operation::Session(SessionOperation::ModelSelect)),
             session
         );
     }

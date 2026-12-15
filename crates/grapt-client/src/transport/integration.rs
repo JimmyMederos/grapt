@@ -1,5 +1,6 @@
 //! Integration addresses use the engine's parsed DTO identities.
 use super::*;
+use crate::contract::IntegrationOperation;
 use crate::identity::Spelled;
 use grapt_api::wire::{CredentialIdDto, IntegrationAttemptIdDto, IntegrationIdDto};
 
@@ -11,13 +12,13 @@ impl WireRequest {
     ) -> Result<Self, TransportError> {
         if !matches!(
             operation,
-            Operation::IntegrationKeyConnect
-                | Operation::IntegrationOAuthConnect
-                | Operation::IntegrationOAuthStatus
-                | Operation::IntegrationOAuthCancel
-                | Operation::IntegrationOAuthComplete
-                | Operation::IntegrationEnvConnect
-                | Operation::IntegrationOAuthChallenge
+            Operation::Integration(IntegrationOperation::KeyConnect)
+                | Operation::Integration(IntegrationOperation::OAuthConnect)
+                | Operation::Integration(IntegrationOperation::OAuthStatus)
+                | Operation::Integration(IntegrationOperation::OAuthCancel)
+                | Operation::Integration(IntegrationOperation::OAuthComplete)
+                | Operation::Integration(IntegrationOperation::EnvConnect)
+                | Operation::Integration(IntegrationOperation::OAuthChallenge)
         ) {
             return Err(TransportError::Contract(
                 crate::contract::ContractError::RequestRequired {
@@ -51,7 +52,8 @@ impl WireRequest {
     ) -> Result<Self, TransportError> {
         if !matches!(
             operation,
-            Operation::CredentialRename | Operation::CredentialRemove
+            Operation::Integration(IntegrationOperation::CredentialRename)
+                | Operation::Integration(IntegrationOperation::CredentialRemove)
         ) {
             return Err(TransportError::Contract(
                 crate::contract::ContractError::RequestRequired {

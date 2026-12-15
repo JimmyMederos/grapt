@@ -5,7 +5,7 @@ use grapt_client::{
     double::ContractDouble,
     transport::{Transport, TransportError, WireRequest, WireResponse},
     view::status,
-    Bounds, Client, Operation,
+    Bounds, Client, Operation, SessionOperation,
 };
 use ratatui::{backend::TestBackend, Terminal};
 
@@ -29,13 +29,13 @@ impl Peer {
 }
 impl Transport for Peer {
     fn call(&mut self, request: &WireRequest) -> std::result::Result<WireResponse, TransportError> {
-        if request.operation() == Operation::SessionSnapshot {
+        if request.operation() == Operation::Session(SessionOperation::Snapshot) {
             let page = self.page(true)?;
             let body = grapt_client::double::page_snapshot(request, &page, 0)
                 .map_err(|_| TransportError::NotConnected)?;
             return Ok(WireResponse { status: 200, body });
         }
-        if request.operation() == Operation::MessageList {
+        if request.operation() == Operation::Session(SessionOperation::MessageList) {
             let descending = request
                 .query()
                 .iter()

@@ -17,15 +17,19 @@ impl crate::transport::Transport for HeldPeer {
         request: &crate::transport::WireRequest,
     ) -> Result<crate::transport::WireResponse, crate::transport::TransportError> {
         let body = match request.operation() {
-            crate::contract::Operation::SessionSnapshot => {
+            crate::contract::Operation::Session(crate::contract::SessionOperation::Snapshot) => {
                 crate::double::page_snapshot(request, &self.page, 0).map_err(|error| {
                     crate::transport::TransportError::Unavailable {
                         reason: error.to_string(),
                     }
                 })?
             }
-            crate::contract::Operation::MessageList => self.page.clone(),
-            crate::contract::Operation::PermissionRequestList => self.permissions.clone(),
+            crate::contract::Operation::Session(crate::contract::SessionOperation::MessageList) => {
+                self.page.clone()
+            }
+            crate::contract::Operation::Permission(
+                crate::contract::PermissionOperation::RequestList,
+            ) => self.permissions.clone(),
             _ => return self.inner.call(request),
         };
         Ok(crate::transport::WireResponse { status: 200, body })

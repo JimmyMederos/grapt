@@ -27,7 +27,7 @@ struct Peer {
 }
 impl Transport for Peer {
     fn call(&mut self, request: &WireRequest) -> Result<WireResponse, TransportError> {
-        if request.operation() == Operation::SessionGet
+        if request.operation() == Operation::Session(SessionOperation::Get)
             && matches!(self.fault, Fault::LookupUnavailable)
         {
             self.fault = Fault::None;
@@ -36,7 +36,7 @@ impl Transport for Peer {
                 body: Vec::new(),
             });
         }
-        if request.operation() == Operation::SessionDelete {
+        if request.operation() == Operation::Session(SessionOperation::Delete) {
             if matches!(self.fault, Fault::Refuse) {
                 self.fault = Fault::None;
                 return Ok(WireResponse {
@@ -70,7 +70,7 @@ impl Transport for Peer {
         if let Some(answer) = self.session_read_fault(request) {
             return answer;
         }
-        if request.operation() == Operation::SessionList
+        if request.operation() == Operation::Session(SessionOperation::List)
             && matches!(self.fault, Fault::ListUnavailable)
         {
             return Ok(WireResponse {
@@ -78,7 +78,8 @@ impl Transport for Peer {
                 body: Vec::new(),
             });
         }
-        if request.operation() == Operation::SessionList && matches!(self.fault, Fault::SkippedPage)
+        if request.operation() == Operation::Session(SessionOperation::List)
+            && matches!(self.fault, Fault::SkippedPage)
         {
             let mut empty: serde_json::Value =
                 serde_json::from_slice(&crate::wire::encode_sessions(Vec::new()).map_err(|e| {
@@ -96,7 +97,7 @@ impl Transport for Peer {
             });
         }
         let mut response = self.inner.call(request)?;
-        if request.operation() == Operation::SessionList {
+        if request.operation() == Operation::Session(SessionOperation::List) {
             if let Some(search) = query("search") {
                 self.search = Some(request.query().to_vec());
                 let mut value: serde_json::Value =
@@ -131,14 +132,14 @@ impl Peer {
         request: &WireRequest,
     ) -> Option<Result<WireResponse, TransportError>> {
         match (request.operation(), &self.fault) {
-            (Operation::SessionGet, Fault::LookupMissing) => {
+            (Operation::Session(SessionOperation::Get), Fault::LookupMissing) => {
                 self.fault = Fault::None;
                 Some(Ok(WireResponse {
                     status: 404,
                     body: Vec::new(),
                 }))
             }
-            (Operation::SessionSubagentModelGet, Fault::SubagentsLost) => {
+            (Operation::Session(SessionOperation::SubagentModelGet), Fault::SubagentsLost) => {
                 Some(Err(TransportError::AfterSend {
                     reason: "subagent model answer lost".into(),
                 }))
@@ -507,7 +508,7 @@ fn a_lost_subagent_model_answer_after_a_selection_opens_nothing() {
     let mut call = client
         .prepare_open(&saved, stamp)
         .unwrap_or_else(|error| panic!("open: {error}"));
-    while call.request.operation() != Operation::SessionSubagentModelGet {
+    while call.request.operation() != Operation::Session(SessionOperation::SubagentModelGet) {
         let answer = client.connection.call(&call.request);
         let Ok(Accepted::Next(next)) = client.accept(call, answer) else {
             panic!("the open reaches its subagent read");

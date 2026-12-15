@@ -335,12 +335,15 @@ impl<C: Connection> Client<C> {
         let response = if walk.pending {
             self.connection.poll_read()
         } else {
-            WireRequest::new(Operation::MessageList, Some(&walk.session), None).and_then(
-                |request| {
-                    self.connection
-                        .begin_read(&request.with_query("cursor", &walk.cursor))
-                },
+            WireRequest::new(
+                Operation::Session(SessionOperation::MessageList),
+                Some(&walk.session),
+                None,
             )
+            .and_then(|request| {
+                self.connection
+                    .begin_read(&request.with_query("cursor", &walk.cursor))
+            })
         };
         let response = match response {
             Ok(Some(response)) => {
@@ -355,7 +358,7 @@ impl<C: Connection> Client<C> {
             Err(error) => return self.backfill_failed(error.to_string()),
         };
         let page = match self
-            .accept_response(Operation::MessageList, response)
+            .accept_response(Operation::Session(SessionOperation::MessageList), response)
             .and_then(|bytes| {
                 walk.bytes = walk.bytes.saturating_add(bytes.len());
                 Ok(crate::wire::decode_messages(&bytes)?)

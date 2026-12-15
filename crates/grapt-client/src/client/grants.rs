@@ -87,7 +87,7 @@ impl<C: Connection> Client<C> {
             .clone()
             .ok_or(GrantError::NoSessionToInspect)?;
         let result = self.ingest(
-            Operation::SandboxGrantList,
+            Operation::Permission(PermissionOperation::SandboxGrantList),
             Some(&session),
             None,
             None,
@@ -100,7 +100,10 @@ impl<C: Connection> Client<C> {
     /// Re-read the selected Session's grants off the loop.
     pub fn prepare_grants_refresh(&mut self) -> Result<PreparedCall, ClientError> {
         let session = self.selected.clone().ok_or(ClientError::NoSelection)?;
-        let route = Route::new(Operation::SandboxGrantList, Some(&session));
+        let route = Route::new(
+            Operation::Permission(PermissionOperation::SandboxGrantList),
+            Some(&session),
+        );
         let stamp = self.selection_stamp;
         self.prepare_call(Step::Grants(session.clone(), stamp), route)
     }
@@ -144,7 +147,7 @@ impl<C: Connection> Client<C> {
         // than one event. Never report completion from a pending response.
         for _ in 0..REVOKE_ROUNDS {
             let bytes = self.ingest(
-                Operation::SandboxGrantRevoke,
+                Operation::Permission(PermissionOperation::SandboxGrantRevoke),
                 Some(&session),
                 None,
                 Some(body.clone()),
@@ -198,7 +201,10 @@ impl<C: Connection> Client<C> {
         let session = revoke.session.clone();
         let route = Route {
             body: Some(revoke.body.clone()),
-            ..Route::new(Operation::SandboxGrantRevoke, Some(&session))
+            ..Route::new(
+                Operation::Permission(PermissionOperation::SandboxGrantRevoke),
+                Some(&session),
+            )
         };
         self.prepare_call(Step::Revoke(revoke), route)
     }

@@ -1,7 +1,7 @@
 //! Effort is selected through the existing atomic session model route.
 use super::route;
 use super::{ApiClient, ApiClientError};
-use crate::contract::Operation;
+use crate::contract::{CatalogOperation, Operation, SessionOperation};
 use grapt_types::SessionId;
 use serde_json::Value;
 
@@ -15,7 +15,10 @@ impl ApiClient {
             .then(|| grapt_types::ModelVariantId::new(effort).ok_or(ApiClientError::Decode))
             .transpose()?;
         let held: Value = self
-            .send_wire(&route::to(Operation::SessionGet, Some(session))?)
+            .send_wire(&route::to(
+                Operation::Session(SessionOperation::Get),
+                Some(session),
+            )?)
             .await?;
         let selected = if let Some(model) = held
             .pointer("/data/model")
@@ -29,7 +32,7 @@ impl ApiClient {
                 .ok_or(ApiClientError::Decode)?;
             let default: Value = self
                 .send_wire(
-                    &route::to(Operation::ModelDefault, None)?
+                    &route::to(Operation::Catalog(CatalogOperation::ModelDefault), None)?
                         .with_query("location[directory]", directory),
                 )
                 .await?;
@@ -52,7 +55,10 @@ impl ApiClient {
             body["model"]["variant"] = Value::from(effort.as_str());
         }
         self.send_wire_empty(&route::json(
-            route::to(Operation::SessionModelSelect, Some(session))?,
+            route::to(
+                Operation::Session(SessionOperation::ModelSelect),
+                Some(session),
+            )?,
             &body,
         )?)
         .await

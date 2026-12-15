@@ -1,5 +1,5 @@
 //! Operator revocation preserves the selected exact resource across wrapped rows.
-use grapt_client::contract::Operation;
+use grapt_client::contract::{Operation, PermissionOperation, SessionOperation};
 use grapt_client::transport::{Transport, TransportError, WireRequest, WireResponse};
 use grapt_client::{Bounds, Client, ContractDouble};
 use serde_json::{json, Value};
@@ -15,7 +15,7 @@ struct Peer {
 impl Transport for Peer {
     fn call(&mut self, request: &WireRequest) -> Result<WireResponse, TransportError> {
         let body = match request.operation() {
-            Operation::SandboxGrantList => {
+            Operation::Permission(PermissionOperation::SandboxGrantList) => {
                 let grants = if self.revoked.len() < 2 {
                     vec![json!({"scope":"session","resource":self.resource})]
                 } else {
@@ -23,7 +23,7 @@ impl Transport for Peer {
                 };
                 json!({"data":grants})
             }
-            Operation::SandboxGrantRevoke => {
+            Operation::Permission(PermissionOperation::SandboxGrantRevoke) => {
                 let request: Value = serde_json::from_slice(request.body().unwrap_or_default())
                     .map_err(|error| TransportError::Io {
                         reason: error.to_string(),
@@ -32,7 +32,7 @@ impl Transport for Peer {
                 json!({"state":if self.revoked.len() == 1 {"pending"} else {"complete"},
                     "message":if self.revoked.len() == 1 {"Withdrawal pending"} else {"Consent withdrawn"}})
             }
-            Operation::SessionPrompt => {
+            Operation::Session(SessionOperation::Prompt) => {
                 self.prompts += 1;
                 return self.inner.call(request);
             }

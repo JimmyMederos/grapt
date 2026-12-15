@@ -52,9 +52,9 @@ fn hold_older_page(client: &mut Client<HeldPeer>) {
     let Ok(_) = client.pump() else { panic!("pump") };
     let held = client.peer_mut().held.clone();
     assert!(
-        held.as_ref()
-            .is_some_and(|request| request.operation() == Operation::MessageList
-                && request.query().iter().any(|(key, _)| key == "cursor")),
+        held.as_ref().is_some_and(|request| request.operation()
+            == Operation::Session(SessionOperation::MessageList)
+            && request.query().iter().any(|(key, _)| key == "cursor")),
         "an older page is in flight: {held:?}"
     );
 }
@@ -197,10 +197,10 @@ impl HeldPeer {
         &mut self,
         request: &WireRequest,
     ) -> Result<crate::transport::WireResponse, TransportError> {
-        if request.operation() == Operation::SessionSnapshot {
+        if request.operation() == Operation::Session(SessionOperation::Snapshot) {
             self.tail_reads += 1;
         }
-        if request.operation() == Operation::MessageList {
+        if request.operation() == Operation::Session(SessionOperation::MessageList) {
             if !continuation(request) {
                 self.tail_reads += 1;
             } else if self.older.corrupt {
@@ -502,7 +502,7 @@ fn a_foreground_read_takes_the_lane_and_the_walk_resumes_from_its_cursor() {
     assert_eq!(client.peer_mut().cancels, 1, "the older page gave way");
     assert_eq!(
         client.peer_mut().held.as_ref().map(WireRequest::operation),
-        Some(Operation::SessionPresetGet),
+        Some(Operation::Session(SessionOperation::PresetGet)),
         "and the foreground read holds the lane"
     );
 

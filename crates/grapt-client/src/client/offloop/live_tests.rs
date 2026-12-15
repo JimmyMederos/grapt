@@ -1,7 +1,7 @@
 //! A notification between preparing a form read and consuming its answer.
 use crate::{
-    Bounds, Client, Connection, ContractDouble, FramePoll, Operation, PeriodicRead, Transport,
-    TransportError, WireRequest, WireResponse,
+    Bounds, Client, Connection, ContractDouble, FormOperation, FramePoll, Operation, PeriodicRead,
+    Transport, TransportError, WireRequest, WireResponse,
 };
 use std::collections::VecDeque;
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -62,7 +62,11 @@ fn review_periodic_a_form_hint_pumped_before_an_old_answer_still_requests_a_fres
         .inner
         .raise_form(&session, "Created during the read")
         .ok_or("form")?;
-    let request = WireRequest::new(Operation::SessionFormList, Some(&session), None)?;
+    let request = WireRequest::new(
+        Operation::Form(FormOperation::SessionList),
+        Some(&session),
+        None,
+    )?;
     let rows: serde_json::Value = serde_json::from_slice(&client.peer_mut().call(&request)?.body)?;
     let row = rows["data"]
         .as_array()
@@ -119,7 +123,11 @@ fn a_form_hint_pumped_before_a_prepared_form_read_answers_stays_pending() -> Res
         .inner
         .raise_form(&session, "Created during the read")
         .ok_or("form")?;
-    let request = WireRequest::new(Operation::SessionFormList, Some(&session), None)?;
+    let request = WireRequest::new(
+        Operation::Form(FormOperation::SessionList),
+        Some(&session),
+        None,
+    )?;
     let rows: serde_json::Value = serde_json::from_slice(&client.peer_mut().call(&request)?.body)?;
     let row = rows["data"]
         .as_array()

@@ -36,9 +36,13 @@ fn the_real_product_refuses_a_model_the_frozen_reference_does_not_carry() {
         .unwrap_or_else(|error| panic!("the request must still encode: {error}"));
 
     let mut raw = HttpConnection::attach(address, credential(), Bounds::PRODUCTION);
-    let request = WireRequest::new(Operation::SessionModelSelect, Some(&id), None)
-        .unwrap_or_else(|error| panic!("address: {error:?}"))
-        .with_body(body);
+    let request = WireRequest::new(
+        Operation::Session(SessionOperation::ModelSelect),
+        Some(&id),
+        None,
+    )
+    .unwrap_or_else(|error| panic!("address: {error:?}"))
+    .with_body(body);
     let response = raw
         .call(&request)
         .unwrap_or_else(|error| panic!("the request must reach the server: {error}"));
@@ -132,9 +136,13 @@ fn a_product_without_a_catalog_home_queues_the_prompt_by_name() {
     let body = grapt_client::wire::encode_prompt("no catalog home")
         .unwrap_or_else(|error| panic!("the prompt must encode: {error}"));
     let mut raw = HttpConnection::attach(address, credential(), Bounds::PRODUCTION);
-    let request = WireRequest::new(Operation::SessionPrompt, Some(&id), None)
-        .unwrap_or_else(|error| panic!("prompt route: {error:?}"))
-        .with_body(body);
+    let request = WireRequest::new(
+        Operation::Session(SessionOperation::Prompt),
+        Some(&id),
+        None,
+    )
+    .unwrap_or_else(|error| panic!("prompt route: {error:?}"))
+    .with_body(body);
     let response = raw
         .call(&request)
         .unwrap_or_else(|error| panic!("the prompt must reach the server: {error}"));
@@ -152,8 +160,12 @@ fn a_product_without_a_catalog_home_queues_the_prompt_by_name() {
             .is_some_and(|reason| reason.contains("catalog home directory is not configured")),
         "the acceptance did not name the missing catalog home: {text}"
     );
-    let request = WireRequest::new(Operation::MessageList, Some(&id), None)
-        .unwrap_or_else(|error| panic!("address: {error:?}"));
+    let request = WireRequest::new(
+        Operation::Session(SessionOperation::MessageList),
+        Some(&id),
+        None,
+    )
+    .unwrap_or_else(|error| panic!("address: {error:?}"));
     let response = raw
         .call(&request)
         .unwrap_or_else(|error| panic!("the history must reach the server: {error}"));

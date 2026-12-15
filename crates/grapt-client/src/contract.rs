@@ -54,7 +54,10 @@ use thiserror::Error;
 
 mod member_data;
 mod operations;
-pub use operations::{Method, Operation};
+pub use operations::{
+    CatalogOperation, FormOperation, IntegrationOperation, McpOperation, Method, Operation,
+    PermissionOperation, SessionOperation,
+};
 
 /// The journey-relevant members of the frozen `V2Event` union.
 ///

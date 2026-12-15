@@ -30,7 +30,10 @@ impl Connection for HeldTools {
         &mut self,
         request: &WireRequest,
     ) -> Result<Option<crate::transport::WireResponse>, TransportError> {
-        assert_eq!(request.operation(), Operation::MessageList);
+        assert_eq!(
+            request.operation(),
+            Operation::Session(SessionOperation::MessageList)
+        );
         self.starts += 1;
         Ok(None)
     }

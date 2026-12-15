@@ -6,7 +6,8 @@ use crate::backend::{
 };
 use crate::ui::{ActiveModal, Ui};
 use grapt_client::{
-    wire::session_id, Bounds, Client, ContractDouble, Fault, Operation, Transport, WireRequest,
+    wire::session_id, Bounds, Client, ContractDouble, Fault, FormOperation, Operation, Transport,
+    WireRequest,
 };
 use std::sync::mpsc;
 
@@ -141,7 +142,11 @@ fn review_ledger_two_form_replies_reach_their_board_drafts() -> Result {
         source
             .raise_form(&fixture.session, "Second")
             .ok_or("second form")?;
-        let request = WireRequest::new(Operation::SessionFormList, Some(&fixture.session), None)?;
+        let request = WireRequest::new(
+            Operation::Form(FormOperation::SessionList),
+            Some(&fixture.session),
+            None,
+        )?;
         grapt_client::wire::decode_session_forms(&source.call(&request)?.body)?
     };
     assert_eq!(rows.len(), 2);
@@ -605,7 +610,11 @@ fn review_ledger_a_stale_view_drops_form_replies_and_still_applies_session_messa
         .peer_mut()
         .raise_form(&session, "Question")
         .ok_or("form")?;
-    let request = WireRequest::new(Operation::SessionFormList, Some(&session), None)?;
+    let request = WireRequest::new(
+        Operation::Form(FormOperation::SessionList),
+        Some(&session),
+        None,
+    )?;
     let rows = grapt_client::wire::decode_session_forms(&client.peer_mut().call(&request)?.body)?;
     let form = rows.first().ok_or("form row")?.id.clone();
     let mut ui = Ui::new(false);

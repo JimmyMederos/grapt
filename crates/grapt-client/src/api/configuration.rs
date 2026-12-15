@@ -3,7 +3,7 @@
 //! product's own validation and writer.
 use super::route;
 use super::{bounded_body, json_response, ApiClient, ApiClientError};
-use crate::contract::Operation;
+use crate::contract::{CatalogOperation, McpOperation, Operation};
 use grapt_api::wire::{
     ClaudePluginRequestDto, ClaudePluginResponseDto, HookImportRequestDto, HookImportResponseDto,
     McpAuthRequestDto, McpAuthResponseDto, McpAuthState, McpListResponseDto,
@@ -15,7 +15,10 @@ impl ApiClient {
         &self,
         directory: Option<&str>,
     ) -> Result<grapt_api::wire::McpConfigurationListResponseDto, ApiClientError> {
-        let request = route::located(route::to(Operation::McpConfigurationList, None)?, directory);
+        let request = route::located(
+            route::to(Operation::Mcp(McpOperation::ConfigurationList), None)?,
+            directory,
+        );
         let response = self
             .exchange(&request)
             .limit(1024 * 1024)
@@ -30,7 +33,7 @@ impl ApiClient {
         &self,
         directory: Option<&str>,
     ) -> Result<McpListResponseDto, ApiClientError> {
-        let mut request = route::to(Operation::McpList, None)?;
+        let mut request = route::to(Operation::Mcp(McpOperation::List), None)?;
         if let Some(directory) = directory {
             request = request.with_query("location[directory]", directory);
         }
@@ -52,7 +55,7 @@ impl ApiClient {
     ) -> Result<(), ApiClientError> {
         let request = route::json(
             route::located(
-                route::named(Operation::McpConfiguration, None, server)?,
+                route::named(Operation::Mcp(McpOperation::Configuration), None, server)?,
                 directory,
             ),
             request,
@@ -80,7 +83,10 @@ impl ApiClient {
         directory: Option<&str>,
         request: &McpAuthRequestDto,
     ) -> Result<McpAuthResponseDto, ApiClientError> {
-        let address = route::located(route::named(Operation::McpAuth, None, server)?, directory);
+        let address = route::located(
+            route::named(Operation::Mcp(McpOperation::Auth), None, server)?,
+            directory,
+        );
         let address = route::json(address, request)?;
         if address.body().map_or(0, <[u8]>::len) > 64 * 1024 {
             return Err(ApiClientError::Encode);
@@ -121,7 +127,10 @@ impl ApiClient {
         request: &HookImportRequestDto,
     ) -> Result<HookImportResponseDto, ApiClientError> {
         let request = route::json(
-            route::located(route::to(Operation::HookImport, None)?, Some(directory)),
+            route::located(
+                route::to(Operation::Catalog(CatalogOperation::HookImport), None)?,
+                Some(directory),
+            ),
             request,
         )?;
         let response = self
@@ -142,7 +151,8 @@ impl ApiClient {
         request: &ClaudePluginRequestDto,
     ) -> Result<ClaudePluginResponseDto, ApiClientError> {
         let request = route::json(
-            route::to(Operation::ClaudePlugin, None)?.with_query("location[directory]", directory),
+            route::to(Operation::Catalog(CatalogOperation::ClaudePlugin), None)?
+                .with_query("location[directory]", directory),
             request,
         )?;
         let response = self

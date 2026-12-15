@@ -2,7 +2,7 @@ use super::*;
 use crate::backend::CommandId;
 use grapt_client::{
     transport::{FramePoll, Transport, TransportError, WireRequest, WireResponse},
-    Bounds, ContractDouble, Operation,
+    Bounds, CatalogOperation, ContractDouble, McpOperation, Operation, SessionOperation,
 };
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -33,10 +33,13 @@ impl Peer {
     /// else returns the same user content.
     fn mcp_content(&mut self, request: &WireRequest) -> Result<WireResponse, TransportError> {
         self.content_calls += 1;
-        let catalog =
-            WireRequest::new_typed::<SessionWireId>(Operation::CommandInspect, None, None)
-                .map_err(|_| TransportError::NotConnected)?
-                .with_query("location[directory]", "/work/project-a");
+        let catalog = WireRequest::new_typed::<SessionWireId>(
+            Operation::Catalog(CatalogOperation::CommandInspect),
+            None,
+            None,
+        )
+        .map_err(|_| TransportError::NotConnected)?
+        .with_query("location[directory]", "/work/project-a");
         let response = self.inner.call(&catalog)?;
         let catalog: serde_json::Value =
             serde_json::from_slice(&response.body).map_err(|_| TransportError::NotConnected)?;
@@ -63,10 +66,10 @@ impl Peer {
 }
 impl Transport for Peer {
     fn call(&mut self, request: &WireRequest) -> Result<WireResponse, TransportError> {
-        if request.operation() == Operation::McpContent {
+        if request.operation() == Operation::Mcp(McpOperation::Content) {
             return self.mcp_content(request);
         }
-        if request.operation() == Operation::SessionCreate {
+        if request.operation() == Operation::Session(SessionOperation::Create) {
             self.creates += 1;
             if self.preparation.refuse_create {
                 return Ok(WireResponse {
@@ -75,10 +78,10 @@ impl Transport for Peer {
                 });
             }
         }
-        if request.operation() == Operation::SessionPresetSelect {
+        if request.operation() == Operation::Session(SessionOperation::PresetSelect) {
             self.selections += 1;
         }
-        if request.operation() == Operation::SessionPresetGet {
+        if request.operation() == Operation::Session(SessionOperation::PresetGet) {
             if let Some(malformed) = self.failed_readback {
                 return Ok(WireResponse {
                     status: if malformed { 200 } else { 503 },
@@ -90,13 +93,15 @@ impl Transport for Peer {
                 });
             }
         }
-        if request.operation() == Operation::SessionPresetSelect && self.preparation.refuse_policy {
+        if request.operation() == Operation::Session(SessionOperation::PresetSelect)
+            && self.preparation.refuse_policy
+        {
             return Ok(WireResponse {
                 status: 403,
                 body: Vec::new(),
             });
         }
-        if request.operation() == Operation::SessionPrompt {
+        if request.operation() == Operation::Session(SessionOperation::Prompt) {
             assert!(self.prompts.len() < 8, "fixture prompt bound");
             let prompt = grapt_client::wire::decode_prompt(
                 request.body().ok_or(TransportError::NotConnected)?,
@@ -132,7 +137,8 @@ impl Transport for Peer {
         let mut result = self.inner.call(request);
         if matches!(
             request.operation(),
-            Operation::CommandList | Operation::CommandInspect
+            Operation::Catalog(CatalogOperation::CommandList)
+                | Operation::Catalog(CatalogOperation::CommandInspect)
         ) {
             let response = result.as_mut().map_err(|_| TransportError::NotConnected)?;
             let mut body: serde_json::Value =
@@ -140,7 +146,7 @@ impl Transport for Peer {
             body["data"] = serde_json::json!([{"command":{"name":"review","description":"Review","template":"Review $ARGUMENTS"},"origin":"builtin","source":"Grapt built-in"},{"command":{"name":"mcp__book__review","description":"Review","template":""},"origin":"mcp","source":"MCP book","mcp":{"server":"book","name":"review","arguments":[]}}]);
             response.body = serde_json::to_vec(&body).map_err(|_| TransportError::NotConnected)?;
         }
-        if request.operation() == Operation::SessionPrompt
+        if request.operation() == Operation::Session(SessionOperation::Prompt)
             && std::mem::take(&mut self.lose_prompt_reply)
         {
             return Err(TransportError::AfterSend {
@@ -166,7 +172,8 @@ impl Connection for Peer {
     ) -> Result<Option<WireResponse>, TransportError> {
         if matches!(
             request.operation(),
-            Operation::SessionPresetGet | Operation::SessionPresetSelect
+            Operation::Session(SessionOperation::PresetGet)
+                | Operation::Session(SessionOperation::PresetSelect)
         ) {
             assert!(self.held.is_none(), "one HTTP owner");
             self.held = Some(request.clone());
@@ -178,10 +185,9 @@ impl Connection for Peer {
     fn poll_read(&mut self) -> Result<Option<WireResponse>, TransportError> {
         if !self.release
             || (self.preparation.hold_readback
-                && self
-                    .held
-                    .as_ref()
-                    .is_some_and(|request| request.operation() == Operation::SessionPresetGet))
+                && self.held.as_ref().is_some_and(|request| {
+                    request.operation() == Operation::Session(SessionOperation::PresetGet)
+                }))
         {
             return Ok(None);
         }

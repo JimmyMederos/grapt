@@ -151,7 +151,7 @@ impl QueuedPeer {
 
 impl Transport for QueuedPeer {
     fn call(&mut self, request: &WireRequest) -> Result<WireResponse, TransportError> {
-        if request.operation() == Operation::SessionPrompt {
+        if request.operation() == Operation::Session(SessionOperation::Prompt) {
             assert!(self.attempts.len() < 8, "bounded prompt fixture");
             self.attempts.push(request.clone());
             if self.unsent {
@@ -190,8 +190,8 @@ impl Transport for QueuedPeer {
             });
         }
         let mode = match request.operation() {
-            Operation::SessionPendingList => self.pending,
-            Operation::MessageList => self.history,
+            Operation::Session(SessionOperation::PendingList) => self.pending,
+            Operation::Session(SessionOperation::MessageList) => self.history,
             _ => return self.inner.call(request),
         };
         assert!(self.reads.len() < 64, "bounded read fixture");
@@ -204,17 +204,23 @@ impl Transport for QueuedPeer {
             }
             Read::Malformed => b"PRIVATE_RESPONSE_NOT_JSON".to_vec(),
             Read::TooLarge => vec![b'x'; 2048],
-            Read::Empty | Read::Paginated if request.operation() == Operation::MessageList => {
+            Read::Empty | Read::Paginated
+                if request.operation() == Operation::Session(SessionOperation::MessageList) =>
+            {
                 crate::wire::encode_messages(
                     Vec::new(),
                     matches!(mode, Read::Paginated).then_some("more"),
                 )
                 .unwrap_or_else(|error| panic!("fixture message page: {error}"))
             }
-            _ if request.operation() == Operation::SessionPendingList => self.pending_page(request),
+            _ if request.operation() == Operation::Session(SessionOperation::PendingList) => {
+                self.pending_page(request)
+            }
             _ => return self.inner.call(request),
         };
-        if request.operation() == Operation::SessionPendingList && self.promotion.after_pending {
+        if request.operation() == Operation::Session(SessionOperation::PendingList)
+            && self.promotion.after_pending
+        {
             self.promote();
         }
         Ok(WireResponse { status: 200, body })
@@ -267,7 +273,10 @@ fn a_queued_admission_recovers_a_lost_reply_before_history_promotion() {
         sent["delivery"], "steer",
         "composer input must reach the next safe boundary"
     );
-    assert_eq!(client.connection.reads, [Operation::SessionPendingList]);
+    assert_eq!(
+        client.connection.reads,
+        [Operation::Session(SessionOperation::PendingList)]
+    );
     assert!(
         client.connection.inner.user_inputs(&session).is_empty(),
         "not promoted yet"
@@ -289,7 +298,10 @@ fn promotion_between_reconciliation_reads_is_found_in_history() {
     assert_eq!(client.connection.admissions.len(), 1);
     assert_eq!(
         client.connection.reads,
-        [Operation::SessionPendingList, Operation::MessageList]
+        [
+            Operation::Session(SessionOperation::PendingList),
+            Operation::Session(SessionOperation::MessageList)
+        ]
     );
 }
 

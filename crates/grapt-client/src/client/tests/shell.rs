@@ -10,7 +10,7 @@ struct ShellPeer {
 }
 impl Transport for ShellPeer {
     fn call(&mut self, request: &WireRequest) -> Result<WireResponse, TransportError> {
-        if request.operation() != Operation::SessionShell {
+        if request.operation() != Operation::Session(SessionOperation::Shell) {
             return self.inner.call(request);
         }
         self.sent.push(request.clone());

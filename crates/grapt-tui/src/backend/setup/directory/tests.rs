@@ -2,8 +2,8 @@ use super::*;
 use crate::backend::setup::{attach_now, leave_directory, plan, retry, roster};
 use crate::launch::Readiness;
 use grapt_client::{
-    Bounds, ContractDouble, FramePoll, Operation, Transport, TransportError, WireRequest,
-    WireResponse,
+    Bounds, CatalogOperation, ContractDouble, FramePoll, Operation, SessionOperation, Transport,
+    TransportError, WireRequest, WireResponse,
 };
 #[derive(Debug)]
 struct Peer {
@@ -16,7 +16,8 @@ impl Transport for Peer {
     fn call(&mut self, request: &WireRequest) -> Result<WireResponse, TransportError> {
         if matches!(
             request.operation(),
-            Operation::SessionCreate | Operation::SessionPrompt
+            Operation::Session(SessionOperation::Create)
+                | Operation::Session(SessionOperation::Prompt)
         ) {
             self.writes += 1;
         }
@@ -37,7 +38,7 @@ impl Connection for Peer {
         &mut self,
         request: &WireRequest,
     ) -> Result<Option<WireResponse>, TransportError> {
-        if request.operation() != Operation::ProjectCurrent {
+        if request.operation() != Operation::Catalog(CatalogOperation::ProjectCurrent) {
             return self.call(request).map(Some);
         }
         self.pending = true;
@@ -63,8 +64,12 @@ impl Connection for Peer {
         }
         self.inner
             .call(
-                &WireRequest::new(Operation::ProjectCurrent, None, None)?
-                    .with_query("location[directory]", "/work/project-a"),
+                &WireRequest::new(
+                    Operation::Catalog(CatalogOperation::ProjectCurrent),
+                    None,
+                    None,
+                )?
+                .with_query("location[directory]", "/work/project-a"),
             )
             .map(Some)
     }

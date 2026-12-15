@@ -42,7 +42,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use url::Url;
 
-use crate::contract::Operation;
+use crate::contract::{CatalogOperation, Operation, PermissionOperation, SessionOperation};
 use crate::http::{
     AsyncReply, BasicCredential, Endpoint, ReplyAllowance, ReplyHead, RequestTarget,
 };
@@ -322,14 +322,17 @@ impl ApiClient {
     }
 
     pub async fn sessions(&self) -> Result<SessionsResponseDto, ApiClientError> {
-        self.send_wire(&route::to(Operation::SessionList, None)?)
-            .await
+        self.send_wire(&route::to(
+            Operation::Session(SessionOperation::List),
+            None,
+        )?)
+        .await
     }
 
     /// Newest-first user Sessions: subagent children are excluded, matching
     /// the oracle's continue selection (`parentID: null`, `order: desc`).
     pub async fn top_level_sessions(&self) -> Result<SessionsResponseDto, ApiClientError> {
-        let request = route::to(Operation::SessionList, None)?
+        let request = route::to(Operation::Session(SessionOperation::List), None)?
             .with_query("parentID", "null")
             .with_query("order", "desc");
         self.send_wire(&request).await
@@ -340,13 +343,17 @@ impl ApiClient {
         &self,
         cursor: &str,
     ) -> Result<SessionsResponseDto, ApiClientError> {
-        let request = route::to(Operation::SessionList, None)?.with_query("cursor", cursor);
+        let request = route::to(Operation::Session(SessionOperation::List), None)?
+            .with_query("cursor", cursor);
         self.send_wire(&request).await
     }
 
     pub async fn session_active(&self, session: &SessionId) -> Result<bool, ApiClientError> {
         let response: SessionActiveResponseDto = self
-            .send_wire_resilient(&route::to(Operation::SessionActive, None)?)
+            .send_wire_resilient(&route::to(
+                Operation::Session(SessionOperation::Active),
+                None,
+            )?)
             .await?;
         let wanted = WireId::parse(session.to_string());
         Ok(response
@@ -361,13 +368,19 @@ impl ApiClient {
         &self,
         session: &SessionId,
     ) -> Result<grapt_api::PermissionListResponseDto, ApiClientError> {
-        self.send_wire_resilient(&route::to(Operation::SessionPermissionList, Some(session))?)
-            .await
+        self.send_wire_resilient(&route::to(
+            Operation::Permission(PermissionOperation::SessionList),
+            Some(session),
+        )?)
+        .await
     }
 
     pub async fn session(&self, session: &SessionId) -> Result<SessionResponseDto, ApiClientError> {
-        self.send_wire(&route::to(Operation::SessionGet, Some(session))?)
-            .await
+        self.send_wire(&route::to(
+            Operation::Session(SessionOperation::Get),
+            Some(session),
+        )?)
+        .await
     }
 
     pub async fn messages(
@@ -395,8 +408,11 @@ impl ApiClient {
 
     /// The projects the server knows, each with its worktree.
     pub async fn projects(&self) -> Result<ProjectListResponseDto, ApiClientError> {
-        self.send_wire(&route::to(Operation::ProjectList, None)?)
-            .await
+        self.send_wire(&route::to(
+            Operation::Catalog(CatalogOperation::ProjectList),
+            None,
+        )?)
+        .await
     }
 
     /// Forks `session` at its current end; the response is the new child Session.
@@ -405,7 +421,7 @@ impl ApiClient {
         session: &SessionId,
     ) -> Result<SessionResponseDto, ApiClientError> {
         let request = route::json(
-            route::to(Operation::SessionFork, Some(session))?,
+            route::to(Operation::Session(SessionOperation::Fork), Some(session))?,
             &serde_json::json!({}),
         )?;
         self.send_wire(&request).await
@@ -418,7 +434,10 @@ impl ApiClient {
             Optional::absent(),
         );
         self.send_wire_empty(&route::json(
-            route::to(Operation::SessionInterrupt, Some(session))?,
+            route::to(
+                Operation::Session(SessionOperation::Interrupt),
+                Some(session),
+            )?,
             &body,
         )?)
         .await
@@ -432,7 +451,7 @@ impl ApiClient {
         title: &str,
     ) -> Result<(), ApiClientError> {
         self.send_wire_empty(&route::json(
-            route::to(Operation::SessionRename, Some(session))?,
+            route::to(Operation::Session(SessionOperation::Rename), Some(session))?,
             &serde_json::json!({"title": title}),
         )?)
         .await
@@ -445,7 +464,10 @@ impl ApiClient {
         preset: &str,
     ) -> Result<(), ApiClientError> {
         self.send_wire_empty(&route::json(
-            route::to(Operation::SessionPresetSelect, Some(session))?,
+            route::to(
+                Operation::Session(SessionOperation::PresetSelect),
+                Some(session),
+            )?,
             &serde_json::json!({"preset": preset}),
         )?)
         .await

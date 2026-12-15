@@ -21,7 +21,7 @@ impl Transport for ProgressPeer {
         &mut self,
         request: &WireRequest,
     ) -> Result<crate::transport::WireResponse, TransportError> {
-        if request.operation() == Operation::SessionSnapshot {
+        if request.operation() == Operation::Session(SessionOperation::Snapshot) {
             self.reads += 1;
             let unavailable = |error: &dyn std::fmt::Display| TransportError::Unavailable {
                 reason: error.to_string(),
@@ -31,7 +31,7 @@ impl Transport for ProgressPeer {
                 .map_err(|error| unavailable(&error))?;
             return Ok(crate::transport::WireResponse { status: 200, body });
         }
-        if request.operation() == Operation::MessageList {
+        if request.operation() == Operation::Session(SessionOperation::MessageList) {
             assert!(
                 request
                     .query()
@@ -54,7 +54,7 @@ impl Transport for ProgressPeer {
             }
             return Ok(crate::transport::WireResponse { status: 200, body });
         }
-        if request.operation() == Operation::SessionPendingList {
+        if request.operation() == Operation::Session(SessionOperation::PendingList) {
             return Ok(WireResponse {
                 status: 200,
                 body: br#"{"data":[]}"#.to_vec(),

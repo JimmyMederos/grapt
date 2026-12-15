@@ -9,15 +9,15 @@ use super::*;
 impl Direction {
     fn preview(self) -> Operation {
         match self {
-            Self::Undo => Operation::SessionUndoPreview,
-            Self::Redo => Operation::SessionRedoPreview,
+            Self::Undo => Operation::Session(SessionOperation::UndoPreview),
+            Self::Redo => Operation::Session(SessionOperation::RedoPreview),
         }
     }
 
     fn apply(self) -> Operation {
         match self {
-            Self::Undo => Operation::SessionUndo,
-            Self::Redo => Operation::SessionRedo,
+            Self::Undo => Operation::Session(SessionOperation::Undo),
+            Self::Redo => Operation::Session(SessionOperation::Redo),
         }
     }
 

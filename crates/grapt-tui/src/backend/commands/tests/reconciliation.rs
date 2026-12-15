@@ -12,7 +12,7 @@ fn lost_tool_reconciliation_is_a_local_command_not_another_prompt() -> TestResul
             .peer_mut()
             .calls
             .iter()
-            .filter(|operation| **operation == Operation::SessionReconcile)
+            .filter(|operation| **operation == Operation::Session(SessionOperation::Reconcile))
             .count(),
         1
     );
@@ -65,7 +65,7 @@ fn reconciliation_refusal_keeps_the_draft_and_requires_explicit_retry() -> TestR
             .peer_mut()
             .calls
             .iter()
-            .filter(|op| **op == Operation::SessionReconcile)
+            .filter(|op| **op == Operation::Session(SessionOperation::Reconcile))
             .count(),
         1
     );
@@ -76,7 +76,7 @@ fn reconciliation_refusal_keeps_the_draft_and_requires_explicit_retry() -> TestR
             .peer_mut()
             .calls
             .iter()
-            .filter(|op| **op == Operation::SessionReconcile)
+            .filter(|op| **op == Operation::Session(SessionOperation::Reconcile))
             .count(),
         2
     );
@@ -92,7 +92,7 @@ fn reconciliation_needs_a_session_and_late_completion_keeps_the_new_draft() -> T
     assert!(!client
         .peer_mut()
         .calls
-        .contains(&Operation::SessionReconcile));
+        .contains(&Operation::Session(SessionOperation::Reconcile)));
     client.create_session()?;
     let mut done = run(&mut client, "/reconcile")?;
     client.create_session()?;

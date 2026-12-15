@@ -204,8 +204,12 @@ fn a_read_terminal_refreshes_the_healthy_stream_before_the_next_message() {
             .submit_prompt("Read tool-event-read.txt and continue.")
             .unwrap_or_else(|error| panic!("prompt: {error}"));
         let mut raw = HttpConnection::attach(address, credential(), Bounds::PRODUCTION);
-        let request = WireRequest::new(Operation::MessageList, Some(&session), None)
-            .unwrap_or_else(|error| panic!("message request: {error}"));
+        let request = WireRequest::new(
+            Operation::Session(SessionOperation::MessageList),
+            Some(&session),
+            None,
+        )
+        .unwrap_or_else(|error| panic!("message request: {error}"));
         let mut committed = false;
         for _ in 0..JOURNEY_POLLS {
             let response = raw

@@ -26,7 +26,7 @@ fn permission_commands_use_server_selection_and_never_submit_prompts() -> TestRe
                 .peer_mut()
                 .calls
                 .iter()
-                .filter(|op| **op == Operation::SessionPresetSelect)
+                .filter(|op| **op == Operation::Session(SessionOperation::PresetSelect))
                 .count(),
             3
         );
@@ -71,7 +71,7 @@ fn only_explicit_bypass_confirmation_selects_and_displays_bypass() -> TestResult
             .peer_mut()
             .calls
             .iter()
-            .filter(|op| **op == Operation::SessionPresetSelect)
+            .filter(|op| **op == Operation::Session(SessionOperation::PresetSelect))
             .count(),
         1
     );

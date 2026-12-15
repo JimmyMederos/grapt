@@ -24,7 +24,10 @@ impl<C: Connection> Client<C> {
         let route = Route {
             request: Some(ask),
             body: Some(body),
-            ..Route::new(Operation::SessionPermissionReply, Some(session))
+            ..Route::new(
+                Operation::Permission(PermissionOperation::SessionReply),
+                Some(session),
+            )
         };
         self.prepare_call(step, route)
     }

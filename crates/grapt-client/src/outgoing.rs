@@ -3,7 +3,7 @@
 //! and an in-process host are sent the same thing.
 use std::time::Duration;
 
-use crate::contract::{Method, Operation};
+use crate::contract::{IntegrationOperation, Method, Operation, SessionOperation};
 
 /// Total allowance for acquiring one ordinary response.
 pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(5);
@@ -14,15 +14,19 @@ pub(crate) fn allowance(operation: Operation) -> Duration {
         // History may wait for durable state and render stored tool results.
         // Keep the same bounded allowance as the CLI rather than the shorter
         // control/health window, including incremental recovery and tool reads.
-        Operation::MessageList | Operation::SessionSnapshot => Duration::from_secs(30),
+        Operation::Session(SessionOperation::MessageList)
+        | Operation::Session(SessionOperation::Snapshot) => Duration::from_secs(30),
         // Covers interrupt drain, cleanup, and pending-input resume.
-        Operation::SessionInterrupt => Duration::from_secs(60),
+        Operation::Session(SessionOperation::Interrupt) => Duration::from_secs(60),
         // A shell run answers once the command has ended.
-        Operation::SessionShell => Duration::from_secs(600),
+        Operation::Session(SessionOperation::Shell) => Duration::from_secs(600),
         // Key setup performs bounded provider checks before confirmation.
-        Operation::IntegrationKeyConnect => grapt_api::wire::INTEGRATION_KEY_CONNECT_WAIT,
+        Operation::Integration(IntegrationOperation::KeyConnect) => {
+            grapt_api::wire::INTEGRATION_KEY_CONNECT_WAIT
+        }
         // A selection naming a model still being discovered waits for it.
-        Operation::SessionCreate | Operation::SessionModelSelect => {
+        Operation::Session(SessionOperation::Create)
+        | Operation::Session(SessionOperation::ModelSelect) => {
             grapt_api::wire::SESSION_MODEL_SELECT_ALLOWANCE
         }
         _ => READ_TIMEOUT,
@@ -111,7 +115,10 @@ mod tests {
 
     #[test]
     fn a_selection_is_allowed_the_services_whole_refresh_wait() {
-        for operation in [Operation::SessionCreate, Operation::SessionModelSelect] {
+        for operation in [
+            Operation::Session(SessionOperation::Create),
+            Operation::Session(SessionOperation::ModelSelect),
+        ] {
             assert!(allowance(operation) > grapt_api::wire::SESSION_MODEL_REFRESH_WAIT);
         }
     }

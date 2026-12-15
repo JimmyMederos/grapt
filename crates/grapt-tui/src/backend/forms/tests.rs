@@ -2,8 +2,8 @@ use super::*;
 use crate::forms::{Decision, Reply, Request, Target};
 use grapt_client::wire::{FormRow, FormState, SessionWireId};
 use grapt_client::{
-    Bounds, ContractDouble, FramePoll, Operation, Transport, TransportError, WireRequest,
-    WireResponse,
+    Bounds, ContractDouble, FormOperation, FramePoll, Operation, Transport, TransportError,
+    WireRequest, WireResponse,
 };
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 /// The loop's form reads driven synchronously through the same pieces: the
@@ -62,19 +62,19 @@ impl Peer {
             use grapt_client::wire::*;
             if matches!(
                 request.operation(),
-                Operation::FormRequestList
-                    | Operation::GlobalFormGet
-                    | Operation::GlobalFormState
-                    | Operation::GlobalFormReply
-                    | Operation::GlobalFormCancel
+                Operation::Form(FormOperation::RequestList)
+                    | Operation::Form(FormOperation::GlobalGet)
+                    | Operation::Form(FormOperation::GlobalState)
+                    | Operation::Form(FormOperation::GlobalReply)
+                    | Operation::Form(FormOperation::GlobalCancel)
             ) {
                 assert!(request
                     .query()
                     .contains(&("location[directory]".into(), project.worktree.clone())));
-                if request.operation() != Operation::FormRequestList {
+                if request.operation() != Operation::Form(FormOperation::RequestList) {
                     assert!(request.path().starts_with("/api/session/global/form/"));
                 }
-                if request.operation() == Operation::GlobalFormState
+                if request.operation() == Operation::Form(FormOperation::GlobalState)
                     && self.writes > 0
                     && self.reply_faults.fail_state_after_write
                 {
@@ -83,7 +83,7 @@ impl Peer {
                     });
                 }
                 let body = match request.operation() {
-                    Operation::FormRequestList => encode_form_requests(
+                    Operation::Form(FormOperation::RequestList) => encode_form_requests(
                         project,
                         if state.is_open() {
                             std::slice::from_ref(row)
@@ -91,11 +91,14 @@ impl Peer {
                             &[]
                         },
                     ),
-                    Operation::GlobalFormGet => encode_form(row),
-                    Operation::GlobalFormState => encode_form_state(state),
-                    Operation::GlobalFormReply | Operation::GlobalFormCancel => {
+                    Operation::Form(FormOperation::GlobalGet) => encode_form(row),
+                    Operation::Form(FormOperation::GlobalState) => encode_form_state(state),
+                    Operation::Form(FormOperation::GlobalReply)
+                    | Operation::Form(FormOperation::GlobalCancel) => {
                         self.writes += 1;
-                        *state = if request.operation() == Operation::GlobalFormCancel {
+                        *state = if request.operation()
+                            == Operation::Form(FormOperation::GlobalCancel)
+                        {
                             FormState::Cancelled
                         } else {
                             FormState::Answered(
@@ -130,7 +133,7 @@ impl Peer {
 
 impl Transport for Peer {
     fn call(&mut self, request: &WireRequest) -> std::result::Result<WireResponse, TransportError> {
-        if request.operation() == Operation::SessionFormList {
+        if request.operation() == Operation::Form(FormOperation::SessionList) {
             self.session_reads += 1;
             if self.fail_session_reads > 0 {
                 self.fail_session_reads -= 1;
@@ -139,7 +142,7 @@ impl Transport for Peer {
                 });
             }
         }
-        if request.operation() == Operation::FormRequestList {
+        if request.operation() == Operation::Form(FormOperation::RequestList) {
             self.location_reads += 1;
             if self.fail_location_reads > 0 {
                 self.fail_location_reads -= 1;
@@ -151,7 +154,8 @@ impl Transport for Peer {
         if self.reject_answer
             && matches!(
                 request.operation(),
-                Operation::SessionFormReply | Operation::GlobalFormReply
+                Operation::Form(FormOperation::SessionReply)
+                    | Operation::Form(FormOperation::GlobalReply)
             )
         {
             self.writes += 1;
@@ -172,7 +176,8 @@ impl Transport for Peer {
         }
         if matches!(
             request.operation(),
-            Operation::SessionFormReply | Operation::SessionFormCancel
+            Operation::Form(FormOperation::SessionReply)
+                | Operation::Form(FormOperation::SessionCancel)
         ) {
             self.writes += 1;
             let response = self.inner.call(request)?;
@@ -183,7 +188,7 @@ impl Transport for Peer {
             }
             return Ok(response);
         }
-        if request.operation() == Operation::SessionFormState
+        if request.operation() == Operation::Form(FormOperation::SessionState)
             && self.writes > 0
             && self.reply_faults.fail_state_after_write
         {

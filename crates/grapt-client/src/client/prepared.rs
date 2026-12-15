@@ -3,7 +3,10 @@
 //! another connection and hands the answer to [`Client::accept`], which
 //! applies it and returns the command's next step or what it settled.
 //! Nothing a step would change is applied before its answer is accepted.
-use super::{Client, ClientError, Connection, Operation, Page, SessionSearch, WireRequest};
+use super::{
+    CatalogOperation, Client, ClientError, Connection, Operation, Page, SessionOperation,
+    SessionSearch, WireRequest,
+};
 use crate::wire::{PermissionWireId, SessionWireId};
 
 /// The prompt a chooser showed for a rewind position. The rewind cuts
@@ -44,9 +47,9 @@ impl PreparedCall {
         }
         !matches!(
             self.operation,
-            Operation::SessionRewindPreview
-                | Operation::SessionUndoPreview
-                | Operation::SessionRedoPreview
+            Operation::Session(SessionOperation::RewindPreview)
+                | Operation::Session(SessionOperation::UndoPreview)
+                | Operation::Session(SessionOperation::RedoPreview)
         ) && self.operation.method() != crate::contract::Method::Get
     }
 
@@ -245,9 +248,9 @@ pub(super) enum OpenStep {
 impl OpenStep {
     pub(super) fn operation(self) -> Operation {
         match self {
-            Self::Session => Operation::SessionGet,
-            Self::Project => Operation::ProjectCurrent,
-            Self::Subagents => Operation::SessionSubagentModelGet,
+            Self::Session => Operation::Session(SessionOperation::Get),
+            Self::Project => Operation::Catalog(CatalogOperation::ProjectCurrent),
+            Self::Subagents => Operation::Session(SessionOperation::SubagentModelGet),
         }
     }
 }

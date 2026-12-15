@@ -59,7 +59,7 @@ impl<C: Connection> Client<C> {
             return Ok(());
         };
         let bytes = self.ingest(
-            Operation::SessionFormList,
+            Operation::Form(FormOperation::SessionList),
             Some(&session),
             None,
             None,
@@ -77,7 +77,7 @@ impl<C: Connection> Client<C> {
             self.reads.forms.session_dirty = false;
             return Ok(Accepted::Done(Done::Applied));
         };
-        let route = Route::new(Operation::SessionFormList, Some(&session));
+        let route = Route::new(Operation::Form(FormOperation::SessionList), Some(&session));
         let hints = self.reads.forms.session_hints;
         self.prepare_call(Step::SessionForms(session.clone(), hints), route)
             .map(Accepted::Next)
@@ -122,7 +122,7 @@ impl<C: Connection> Client<C> {
 
     pub fn refresh_permissions(&mut self) -> Result<(), ClientError> {
         let bytes = self.ingest(
-            Operation::PermissionRequestList,
+            Operation::Permission(PermissionOperation::RequestList),
             None,
             None,
             None,
@@ -134,7 +134,10 @@ impl<C: Connection> Client<C> {
 
     /// Build `refresh_permissions` as a prepared step.
     pub fn prepare_permissions_refresh(&mut self) -> Result<PreparedCall, ClientError> {
-        let route = Route::new(Operation::PermissionRequestList, None);
+        let route = Route::new(
+            Operation::Permission(PermissionOperation::RequestList),
+            None,
+        );
         self.prepare_call(Step::Permissions, route)
     }
 
@@ -200,7 +203,7 @@ impl<C: Connection> Client<C> {
     ) -> Result<(), ClientError> {
         let body = crate::wire::encode_permission_reply(request_id, choice)?;
         self.ingest(
-            Operation::SessionPermissionReply,
+            Operation::Permission(PermissionOperation::SessionReply),
             Some(session),
             Some(request_id),
             Some(body),
@@ -227,7 +230,7 @@ impl<C: Connection> Client<C> {
         form: &crate::wire::FormWireId,
     ) -> Result<crate::wire::FormState, ClientError> {
         let bytes = self.ingest(
-            Operation::SessionFormState,
+            Operation::Form(FormOperation::SessionState),
             Some(session),
             Some(form),
             None,
@@ -256,7 +259,7 @@ impl<C: Connection> Client<C> {
     ) -> Result<(), ClientError> {
         let body = crate::wire::encode_form_reply(answer)?;
         self.ingest(
-            Operation::SessionFormReply,
+            Operation::Form(FormOperation::SessionReply),
             Some(session),
             Some(form),
             Some(body),
@@ -276,7 +279,7 @@ impl<C: Connection> Client<C> {
         form: &crate::wire::FormWireId,
     ) -> Result<(), ClientError> {
         self.ingest(
-            Operation::SessionFormCancel,
+            Operation::Form(FormOperation::SessionCancel),
             Some(session),
             Some(form),
             None,

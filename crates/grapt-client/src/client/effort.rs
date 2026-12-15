@@ -46,7 +46,14 @@ impl<C: Connection> Client<C> {
         session: &SessionWireId,
     ) -> Result<(), ClientError> {
         self.catalogs.clear_model();
-        let bytes = self.ingest(Operation::SessionGet, Some(session), None, None, None, None)?;
+        let bytes = self.ingest(
+            Operation::Session(SessionOperation::Get),
+            Some(session),
+            None,
+            None,
+            None,
+            None,
+        )?;
         self.install_session_model(&bytes)
     }
 

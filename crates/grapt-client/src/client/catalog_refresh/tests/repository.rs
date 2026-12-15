@@ -26,7 +26,7 @@ fn status_waits_for_held_commands_without_replacing_the_catalog_reader() -> Resu
             .as_ref()
             .ok_or("held commands")?
             .operation(),
-        Operation::CommandInspect
+        Operation::Catalog(CatalogOperation::CommandInspect)
     );
     client.connection.blocked = false;
     assert!(client.advance_commands());
@@ -40,7 +40,7 @@ fn status_waits_for_held_commands_without_replacing_the_catalog_reader() -> Resu
             .as_ref()
             .ok_or("status metadata")?
             .operation(),
-        Operation::ProjectCurrent
+        Operation::Catalog(CatalogOperation::ProjectCurrent)
     );
     assert!(client.advance_catalog());
     assert!(client.connection.pending.is_none());
@@ -91,7 +91,10 @@ fn saved_session_startup_defers_optional_git_until_status_and_failure_keeps_choi
         .pending
         .as_ref()
         .ok_or("metadata request")?;
-    assert_eq!(request.operation(), Operation::ProjectCurrent);
+    assert_eq!(
+        request.operation(),
+        Operation::Catalog(CatalogOperation::ProjectCurrent)
+    );
     assert!(!request.query().iter().any(|(key, _)| key == "session"));
     // Hold the optional Git request across ordinary live/input pumps.
     client.connection.blocked = true;
@@ -128,7 +131,7 @@ fn project_switch_cancels_optional_metadata_and_drops_session_coordinate() -> Re
             .as_ref()
             .ok_or("metadata")?
             .operation(),
-        Operation::ProjectCurrent
+        Operation::Catalog(CatalogOperation::ProjectCurrent)
     );
     let other = client
         .projects()

@@ -352,9 +352,9 @@ impl<C: Connection> Client<C> {
             return false;
         }
         let operation = [
-            Operation::AgentList,
-            Operation::ModelList,
-            Operation::ModelDefault,
+            Operation::Catalog(CatalogOperation::AgentList),
+            Operation::Catalog(CatalogOperation::ModelList),
+            Operation::Catalog(CatalogOperation::ModelDefault),
         ][job.phase];
         let result = (|| -> Result<Option<Vec<u8>>, ClientError> {
             let response = if job.pending {

@@ -6,7 +6,7 @@
       "test lines per 1000 production lines": 1116
     },
     "grapt-client": {
-      "test lines per 1000 production lines": 1140
+      "test lines per 1000 production lines": 1127
     },
     "grapt-config": {
       "test lines per 1000 production lines": 1093

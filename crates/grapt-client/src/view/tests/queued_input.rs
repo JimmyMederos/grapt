@@ -1,7 +1,7 @@
 use super::*;
 use crate::client::Connection;
 use crate::transport::{FramePoll, Transport, TransportError, WireRequest, WireResponse};
-use crate::Operation;
+use crate::{Operation, SessionOperation};
 
 const QUESTION: &str = "How does the TUI feel?";
 
@@ -32,7 +32,7 @@ impl PendingDelivery {
 
 impl Transport for Peer {
     fn call(&mut self, request: &WireRequest) -> Result<WireResponse, TransportError> {
-        if request.operation() == Operation::SessionPendingList {
+        if request.operation() == Operation::Session(SessionOperation::PendingList) {
             if self.fail_pending {
                 return Ok(WireResponse {
                     status: 503,
@@ -68,7 +68,8 @@ impl Transport for Peer {
                 .map_err(|_| TransportError::NotConnected)?,
             });
         }
-        if request.operation() == Operation::MessageList && self.promoted {
+        if request.operation() == Operation::Session(SessionOperation::MessageList) && self.promoted
+        {
             let rows = (|| -> Result<_, crate::wire::WireError> {
                 Ok(vec![
                     crate::wire::assistant_message(

@@ -43,8 +43,12 @@ impl<C: Connection> Client<C> {
                 "Use /side <question>, within 65536 bytes",
             ));
         }
-        let wire = WireRequest::new(Operation::SideQuestion, Some(&session), None)?
-            .with_body(crate::wire::encode_side_question(prompt)?);
+        let wire = WireRequest::new(
+            Operation::Session(SessionOperation::SideQuestion),
+            Some(&session),
+            None,
+        )?
+        .with_body(crate::wire::encode_side_question(prompt)?);
         self.side_session = Some(session);
         let result = self.begin_operator(&wire);
         self.side_result(result)
@@ -72,7 +76,8 @@ impl<C: Connection> Client<C> {
             });
         }
         let response = result?.ok_or(ClientError::NoSelection)?;
-        let bytes = self.accept_response(Operation::SideQuestion, response)?;
+        let bytes =
+            self.accept_response(Operation::Session(SessionOperation::SideQuestion), response)?;
         Ok(Some(crate::wire::decode_side_answer(&bytes)?))
     }
 }

@@ -1,7 +1,7 @@
 //! Tool and promoted-input hints refresh matching rows, preserving live text.
 //! The socket uses the existing bounded incremental HTTP codec and deadline.
 use super::{paged_history, tool_refresh_walk::Walk, Client, ClientError, Connection};
-use crate::{contract::Operation, transport::WireRequest};
+use crate::{contract::Operation, transport::WireRequest, SessionOperation};
 use std::collections::BTreeSet;
 
 impl<C: Connection> Client<C> {
@@ -104,7 +104,11 @@ impl<C: Connection> Client<C> {
                 let request = if self.store.history_window.is_some() {
                     paged_history::window_request(&session, walk.cursor.as_deref(), true)?
                 } else {
-                    let request = WireRequest::new(Operation::MessageList, Some(&session), None)?;
+                    let request = WireRequest::new(
+                        Operation::Session(SessionOperation::MessageList),
+                        Some(&session),
+                        None,
+                    )?;
                     match walk.cursor.as_deref() {
                         Some(cursor) => request.with_query("cursor", cursor),
                         None => request.with_query("order", "desc"),
@@ -119,7 +123,8 @@ impl<C: Connection> Client<C> {
             };
             walk.pending = false;
             walk.pages += 1;
-            let bytes = self.accept_response(Operation::MessageList, response)?;
+            let bytes =
+                self.accept_response(Operation::Session(SessionOperation::MessageList), response)?;
             let page = crate::wire::decode_messages(&bytes)?;
             if walk.cursor.is_some() && page.next == walk.cursor {
                 return Err(crate::wire::WireError::Invalid {

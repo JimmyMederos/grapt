@@ -89,7 +89,7 @@ impl<C: Connection> Client<C> {
             return Ok(());
         };
         let bytes = self.ingest(
-            Operation::FormRequestList,
+            Operation::Form(FormOperation::RequestList),
             None,
             None,
             None,
@@ -134,7 +134,7 @@ impl<C: Connection> Client<C> {
         form: &FormWireId,
     ) -> Result<FormRow, ClientError> {
         let bytes = self.ingest(
-            Operation::GlobalFormGet,
+            Operation::Form(FormOperation::GlobalGet),
             None,
             Some(form),
             None,
@@ -157,7 +157,7 @@ impl<C: Connection> Client<C> {
         form: &FormWireId,
     ) -> Result<FormState, ClientError> {
         let bytes = self.ingest(
-            Operation::GlobalFormState,
+            Operation::Form(FormOperation::GlobalState),
             None,
             Some(form),
             None,
@@ -174,7 +174,7 @@ impl<C: Connection> Client<C> {
     ) -> Result<(), ClientError> {
         let body = crate::wire::encode_form_reply(answer)?;
         self.ingest(
-            Operation::GlobalFormReply,
+            Operation::Form(FormOperation::GlobalReply),
             None,
             Some(form),
             Some(body),
@@ -190,7 +190,7 @@ impl<C: Connection> Client<C> {
         form: &FormWireId,
     ) -> Result<(), ClientError> {
         self.ingest(
-            Operation::GlobalFormCancel,
+            Operation::Form(FormOperation::GlobalCancel),
             None,
             Some(form),
             None,

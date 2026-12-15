@@ -4,6 +4,7 @@ use crate::{
     contract::Operation,
     transport::{TransportError, WireRequest, WireResponse},
     wire::Spelled,
+    SessionOperation,
 };
 
 impl ContractDouble {
@@ -105,7 +106,7 @@ impl ContractDouble {
                 body: Vec::new(),
             });
         };
-        if request.operation() == Operation::SessionPresetSelect {
+        if request.operation() == Operation::Session(SessionOperation::PresetSelect) {
             session.preset =
                 crate::wire::decode_preset_selection(request.body().unwrap_or_default()).ok();
             if session.preset.is_none() {

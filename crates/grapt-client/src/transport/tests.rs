@@ -9,7 +9,7 @@
 
 use super::*;
 use crate::bounds::Bounds;
-use crate::contract::Operation;
+use crate::contract::{CatalogOperation, McpOperation, Operation, SessionOperation};
 
 /// A valid session identity for witnesses.
 ///
@@ -45,11 +45,18 @@ fn frame(payload: &str) -> String {
 
 #[test]
 fn a_request_resolves_its_path_from_the_frozen_table() {
-    let Ok(request) = WireRequest::new(Operation::SessionPrompt, Some(&sid(SES)), None) else {
+    let Ok(request) = WireRequest::new(
+        Operation::Session(SessionOperation::Prompt),
+        Some(&sid(SES)),
+        None,
+    ) else {
         panic!("a session-scoped request with a session must address");
     };
     assert_eq!(request.path(), format!("/api/session/{SES}/prompt"));
-    assert_eq!(request.operation(), Operation::SessionPrompt);
+    assert_eq!(
+        request.operation(),
+        Operation::Session(SessionOperation::Prompt)
+    );
     assert_eq!(request.body(), None);
 }
 
@@ -58,7 +65,7 @@ fn a_request_that_cannot_be_addressed_is_refused_at_construction() {
     // Not at call time. A caller that could build an unaddressable request
     // would discover the defect as a server 404, which is indistinguishable
     // from an unavailable route.
-    match WireRequest::new(Operation::SessionPrompt, None, None) {
+    match WireRequest::new(Operation::Session(SessionOperation::Prompt), None, None) {
         Err(TransportError::Contract(_)) => {}
         other => panic!("expected a contract refusal, got {other:?}"),
     }
@@ -68,7 +75,8 @@ fn a_request_that_cannot_be_addressed_is_refused_at_construction() {
 fn a_body_is_carried_as_bytes_and_nothing_else() {
     // The boundary claim, asserted rather than commented: the only way to put
     // a value on the wire is to encode it first.
-    let Ok(request) = WireRequest::new(Operation::SessionCreate, None, None) else {
+    let Ok(request) = WireRequest::new(Operation::Session(SessionOperation::Create), None, None)
+    else {
         panic!("unscoped request must address");
     };
     let request = request.with_body(b"{\"title\":\"x\"}".to_vec());
@@ -347,7 +355,10 @@ fn line_scans_keep_exact_frame_and_queue_bounds_across_chunks() {
 
 #[test]
 fn mcp_requests_carry_the_selected_session_without_changing_other_catalog_queries() {
-    for operation in [Operation::McpList, Operation::McpInspect] {
+    for operation in [
+        Operation::Mcp(McpOperation::List),
+        Operation::Mcp(McpOperation::Inspect),
+    ] {
         let request = WireRequest::new(operation, Some(&sid(SES)), None)
             .unwrap_or_else(|error| panic!("MCP request must address: {error}"));
         assert_eq!(request.query(), &[("session".to_owned(), SES.to_owned())]);
@@ -355,7 +366,11 @@ fn mcp_requests_carry_the_selected_session_without_changing_other_catalog_querie
             .unwrap_or_else(|error| panic!("unselected MCP request must address: {error}"));
         assert!(unselected.query().is_empty());
     }
-    let project = WireRequest::new(Operation::ProjectCurrent, Some(&sid(SES)), None)
-        .unwrap_or_else(|error| panic!("project request must address: {error}"));
+    let project = WireRequest::new(
+        Operation::Catalog(CatalogOperation::ProjectCurrent),
+        Some(&sid(SES)),
+        None,
+    )
+    .unwrap_or_else(|error| panic!("project request must address: {error}"));
     assert!(project.query().is_empty());
 }

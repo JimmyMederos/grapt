@@ -245,9 +245,13 @@ fn the_real_transport_carries_the_query_the_request_declares() {
     // never arrived, the server would answer both identically.
     let mut raw = HttpConnection::attach(address, credential(), Bounds::PRODUCTION);
     let read = |raw: &mut HttpConnection, order: &str| -> Vec<String> {
-        let request = WireRequest::new(Operation::MessageList, Some(&id), None)
-            .unwrap_or_else(|error| panic!("address: {error:?}"))
-            .with_query("order", order);
+        let request = WireRequest::new(
+            Operation::Session(SessionOperation::MessageList),
+            Some(&id),
+            None,
+        )
+        .unwrap_or_else(|error| panic!("address: {error:?}"))
+        .with_query("order", order);
         let response = raw
             .call(&request)
             .unwrap_or_else(|error| panic!("the request must reach the server: {error}"));

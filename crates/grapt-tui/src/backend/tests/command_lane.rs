@@ -4,7 +4,8 @@ use crate::backend::{Command, Outcome, Selection};
 use grapt_client::{
     client::HistoryMove,
     wire::{PermissionReplyChoice, SessionWireId},
-    Bounds, Client, ContractDouble, FramePoll, Operation, Transport, WireRequest,
+    Bounds, CatalogOperation, Client, ContractDouble, FormOperation, FramePoll, Operation,
+    PermissionOperation, SessionOperation, Transport, WireRequest,
 };
 use std::time::Duration;
 use tokio::time::Instant;
@@ -17,13 +18,15 @@ fn held_reply(fixture: &Fixture) -> Result {
         .map_err(|_| "source lock")?
         .ask_permission(&fixture.session, "Held reply question")
         .ok_or("permission")?;
-    fixture.hint(Operation::PermissionRequestList);
+    fixture.hint(Operation::Permission(PermissionOperation::RequestList));
     let ask = fixture
         .take_until(|update| update.permissions.active.is_some())?
         .permissions
         .active
         .ok_or("ask")?;
-    fixture.gate.hold(Operation::SessionPermissionReply)?;
+    fixture
+        .gate
+        .hold(Operation::Permission(PermissionOperation::SessionReply))?;
     fixture.command(Command::Reply(ask, PermissionReplyChoice::Once))?;
     until(|| fixture.gate.blocked())
 }
@@ -47,7 +50,12 @@ fn a_held_permission_reply_never_holds_the_protocol_loop() -> Result {
     assert!(fixture.gate.blocked(), "the reply was still held");
     fixture.gate.release();
     fixture.take_until(|update| update.permissions.active.is_none())?;
-    assert_eq!(fixture.gate.calls(Operation::SessionPermissionReply)?, 1);
+    assert_eq!(
+        fixture
+            .gate
+            .calls(Operation::Permission(PermissionOperation::SessionReply))?,
+        1
+    );
     Ok(())
 }
 
@@ -156,7 +164,9 @@ fn a_prompt_that_pages_to_the_tail_keeps_the_page_move_before_it() -> Result {
 #[test]
 fn a_prompt_refused_behind_a_pending_stop_settles_its_page_request() -> Result {
     let fixture = Fixture::ready()?;
-    fixture.gate.hold(Operation::SessionInterrupt)?;
+    fixture
+        .gate
+        .hold(Operation::Session(SessionOperation::Interrupt))?;
     fixture.command(Command::InterruptSession(fixture.session.clone()))?;
     until(|| fixture.gate.blocked())?;
     let prompt = fixture.command(Command::Submit("refused behind the stop".into()))?;
@@ -177,7 +187,9 @@ fn a_prompt_refused_behind_a_pending_stop_settles_its_page_request() -> Result {
 #[test]
 fn a_retry_refused_behind_a_pending_stop_still_settles_its_draft() -> Result {
     let fixture = Fixture::ready()?;
-    fixture.gate.hold(Operation::SessionInterrupt)?;
+    fixture
+        .gate
+        .hold(Operation::Session(SessionOperation::Interrupt))?;
     fixture.command(Command::InterruptSession(fixture.session.clone()))?;
     until(|| fixture.gate.blocked())?;
     let retry = fixture.command(Command::Retry("refused behind the stop".into()))?;
@@ -198,18 +210,17 @@ fn a_retry_refused_behind_a_pending_stop_still_settles_its_draft() -> Result {
 /// the operation its first request uses.
 type LaneCommand = fn(&Fixture) -> Result<(Operation, Command)>;
 
-#[test]
-fn every_lane_command_held_at_the_service_never_holds_the_protocol_loop() -> Result {
-    let commands: [LaneCommand; 8] = [
+fn lane_commands() -> [LaneCommand; 8] {
+    [
         |_| {
             Ok((
-                Operation::SessionPrompt,
+                Operation::Session(SessionOperation::Prompt),
                 Command::Submit("held prompt".into()),
             ))
         },
         |_| {
             Ok((
-                Operation::MessageList,
+                Operation::Session(SessionOperation::MessageList),
                 Command::Browse(HistoryMove::Beginning),
             ))
         },
@@ -223,7 +234,7 @@ fn every_lane_command_held_at_the_service_never_holds_the_protocol_loop() -> Res
                 .and_then(|rows| rows.first().cloned())
                 .ok_or("agent")?;
             Ok((
-                Operation::SessionAgentSelect,
+                Operation::Session(SessionOperation::AgentSelect),
                 Command::ChooseAgent(agent.id),
             ))
         },
@@ -235,13 +246,13 @@ fn every_lane_command_held_at_the_service_never_holds_the_protocol_loop() -> Res
                 .models;
             let model = models.and_then(|rows| rows.into_iter().find(|row| row.enabled));
             Ok((
-                Operation::SessionModelSelect,
+                Operation::Session(SessionOperation::ModelSelect),
                 Command::Model(model.ok_or("model")?),
             ))
         },
         |_| {
             Ok((
-                Operation::SessionList,
+                Operation::Session(SessionOperation::List),
                 Command::SessionSearch("held".into()),
             ))
         },
@@ -250,19 +261,29 @@ fn every_lane_command_held_at_the_service_never_holds_the_protocol_loop() -> Res
                 id: fixture.session.clone(),
                 title: "held rename".into(),
             };
-            Ok((Operation::SessionRename, Command::ManageSession(request)))
+            Ok((
+                Operation::Session(SessionOperation::Rename),
+                Command::ManageSession(request),
+            ))
         },
         |fixture| {
             let mut source = fixture.source.lock().map_err(|_| "source lock")?;
             source.raise_form(&fixture.session, "Held").ok_or("form")?;
-            let list = WireRequest::new(Operation::SessionFormList, Some(&fixture.session), None)?;
+            let list = WireRequest::new(
+                Operation::Form(FormOperation::SessionList),
+                Some(&fixture.session),
+                None,
+            )?;
             let rows = grapt_client::wire::decode_session_forms(&source.call(&list)?.body)?;
             let request = crate::forms::Request {
                 target: crate::forms::Target::Session(fixture.session.clone()),
                 form: rows.into_iter().next().ok_or("form row")?,
                 decision: Some(crate::forms::Decision::Cancel),
             };
-            Ok((Operation::SessionFormState, Command::Form(request)))
+            Ok((
+                Operation::Form(FormOperation::SessionState),
+                Command::Form(request),
+            ))
         },
         |fixture| {
             let grant = serde_json::from_value(
@@ -272,10 +293,17 @@ fn every_lane_command_held_at_the_service_never_holds_the_protocol_loop() -> Res
                 session: fixture.session.clone(),
                 grant,
             };
-            Ok((Operation::SandboxGrantRevoke, Command::RevokeGrant(request)))
+            Ok((
+                Operation::Permission(PermissionOperation::SandboxGrantRevoke),
+                Command::RevokeGrant(request),
+            ))
         },
-    ];
-    for build in commands {
+    ]
+}
+
+#[test]
+fn every_lane_command_held_at_the_service_never_holds_the_protocol_loop() -> Result {
+    for build in lane_commands() {
         let fixture = Fixture::ready()?;
         let (operation, command) = build(&fixture)?;
         fixture.gate.hold(operation)?;
@@ -305,7 +333,9 @@ fn every_lane_command_held_at_the_service_never_holds_the_protocol_loop() -> Res
 #[test]
 fn a_quit_while_a_prompt_is_held_is_answered_once_the_prompt_settles() -> Result {
     let fixture = Fixture::ready()?;
-    fixture.gate.hold(Operation::SessionPrompt)?;
+    fixture
+        .gate
+        .hold(Operation::Session(SessionOperation::Prompt))?;
     let prompt = fixture.command(Command::Submit("held when the quit arrives".into()))?;
     until(|| fixture.gate.blocked())?;
     let (reply, received) = std::sync::mpsc::sync_channel(1);
@@ -326,19 +356,30 @@ fn a_quit_while_a_prompt_is_held_is_answered_once_the_prompt_settles() -> Result
     })?;
     received.recv_timeout(Duration::from_secs(5))??;
     // The prompt may have started an execution the view has not shown yet.
-    assert_eq!(fixture.gate.calls(Operation::SessionInterrupt)?, 1);
+    assert_eq!(
+        fixture
+            .gate
+            .calls(Operation::Session(SessionOperation::Interrupt))?,
+        1
+    );
     Ok(())
 }
 
 /// Hold the prompt's forms answer, then make live frames wait at the bridge
 /// behind a catalog read queued after it.
 fn hold_forms_and_frames(fixture: &Fixture, text: &str) -> Result<crate::backend::CommandId> {
-    fixture.gate.hold(Operation::SessionFormList)?;
+    fixture
+        .gate
+        .hold(Operation::Form(FormOperation::SessionList))?;
     let prompt = fixture.command(Command::Submit(text.into()))?;
-    until(|| fixture.gate.waiting(Operation::SessionFormList))?;
-    fixture.hint(Operation::SessionList);
+    until(|| {
+        fixture
+            .gate
+            .waiting(Operation::Form(FormOperation::SessionList))
+    })?;
+    fixture.hint(Operation::Session(SessionOperation::List));
     until(|| !fixture.catalog.load(std::sync::atomic::Ordering::Acquire))?;
-    fixture.hint(Operation::SessionList);
+    fixture.hint(Operation::Session(SessionOperation::List));
     Ok(prompt)
 }
 
@@ -349,7 +390,11 @@ fn question_frame(fixture: &Fixture) -> Result<FramePoll> {
     source
         .raise_form(&fixture.session, "Asked meanwhile")
         .ok_or("form")?;
-    let list = WireRequest::new(Operation::SessionFormList, Some(&fixture.session), None)?;
+    let list = WireRequest::new(
+        Operation::Form(FormOperation::SessionList),
+        Some(&fixture.session),
+        None,
+    )?;
     let rows: serde_json::Value = serde_json::from_slice(&source.call(&list)?.body)?;
     let row = rows["data"]
         .as_array()
@@ -368,7 +413,9 @@ fn question_frame(fixture: &Fixture) -> Result<FramePoll> {
 fn assert_kept_unsent(fixture: &Fixture, prompt: crate::backend::CommandId) -> Result {
     let released = Instant::now();
     while released.elapsed() < Duration::from_millis(500) {
-        let sent = fixture.gate.calls(Operation::SessionPrompt)?;
+        let sent = fixture
+            .gate
+            .calls(Operation::Session(SessionOperation::Prompt))?;
         assert_eq!(sent, 0, "the prompt was sent over the question");
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -383,7 +430,12 @@ fn assert_kept_unsent(fixture: &Fixture, prompt: crate::backend::CommandId) -> R
         )),
         "the prompt was not refused"
     );
-    assert_eq!(fixture.gate.calls(Operation::SessionPrompt)?, 0);
+    assert_eq!(
+        fixture
+            .gate
+            .calls(Operation::Session(SessionOperation::Prompt))?,
+        0
+    );
     Ok(())
 }
 
@@ -392,7 +444,9 @@ fn a_question_the_stream_carried_before_an_older_forms_answer_keeps_the_prompt_u
     let fixture = Fixture::ready()?;
     let prompt = hold_forms_and_frames(&fixture, "sent over a question")?;
     fixture.frame(question_frame(&fixture)?)?;
-    fixture.gate.release_only(Operation::SessionFormList);
+    fixture
+        .gate
+        .release_only(Operation::Form(FormOperation::SessionList));
     assert_kept_unsent(&fixture, prompt)
 }
 
@@ -403,9 +457,17 @@ fn a_gap_that_drops_a_question_keeps_an_older_forms_answer_from_sending() -> Res
     fixture.frame(question_frame(&fixture)?)?;
     // The catalog read stays held, so the question waits at the bridge while
     // the empty answer parks behind it; the gap then discards the question.
-    fixture.gate.hold(Operation::SessionList)?;
-    fixture.gate.release_only(Operation::SessionFormList);
-    until(|| fixture.gate.waiting(Operation::SessionList))?;
+    fixture
+        .gate
+        .hold(Operation::Session(SessionOperation::List))?;
+    fixture
+        .gate
+        .release_only(Operation::Form(FormOperation::SessionList));
+    until(|| {
+        fixture
+            .gate
+            .waiting(Operation::Session(SessionOperation::List))
+    })?;
     fixture.frame(FramePoll::Gap)?;
     assert_kept_unsent(&fixture, prompt)
 }
@@ -419,10 +481,18 @@ fn a_gap_while_a_sent_prompt_is_confirmed_still_confirms_it() -> Result {
     };
     let before = inputs()?;
     // The service accepts the prompt, but its answer is lost.
-    fixture.gate.drop_next(Operation::SessionPrompt)?;
-    fixture.gate.hold(Operation::MessageList)?;
+    fixture
+        .gate
+        .drop_next(Operation::Session(SessionOperation::Prompt))?;
+    fixture
+        .gate
+        .hold(Operation::Session(SessionOperation::MessageList))?;
     let prompt = fixture.command(Command::Submit("confirmed across a gap".into()))?;
-    until(|| fixture.gate.waiting(Operation::MessageList))?;
+    until(|| {
+        fixture
+            .gate
+            .waiting(Operation::Session(SessionOperation::MessageList))
+    })?;
     fixture.frame(FramePoll::Gap)?;
     // The gap is taken before the held history read answers.
     fixture.take_until(|update| update.connection.stream_gap)?;
@@ -444,13 +514,19 @@ fn a_gap_while_a_sent_prompt_is_confirmed_still_confirms_it() -> Result {
 #[test]
 fn a_followup_sent_on_the_lane_leaves_the_loop_live_until_it_is_accepted() -> Result {
     let fixture = Fixture::ready()?;
-    fixture.gate.hold(Operation::SessionPrompt)?;
+    fixture
+        .gate
+        .hold(Operation::Session(SessionOperation::Prompt))?;
     let followup = fixture.command(Command::Followup(crate::followups::Request {
         session: fixture.session.clone(),
         text: "queued while the loop stays live".into(),
         files: vec![],
     }))?;
-    until(|| fixture.gate.waiting(Operation::SessionPrompt))?;
+    until(|| {
+        fixture
+            .gate
+            .waiting(Operation::Session(SessionOperation::Prompt))
+    })?;
     // The loop takes and publishes a frame while the service holds the send.
     fixture.frame(FramePoll::Gap)?;
     fixture.take_until(|update| update.connection.stream_gap)?;
@@ -468,9 +544,15 @@ fn a_followup_sent_on_the_lane_leaves_the_loop_live_until_it_is_accepted() -> Re
 #[test]
 fn a_slash_read_held_at_the_service_leaves_the_loop_live_until_it_settles() -> Result {
     let fixture = Fixture::ready()?;
-    fixture.gate.hold(Operation::WorkspaceDiff)?;
+    fixture
+        .gate
+        .hold(Operation::Catalog(CatalogOperation::WorkspaceDiff))?;
     let diff = fixture.command(Command::Submit("/diff".into()))?;
-    until(|| fixture.gate.waiting(Operation::WorkspaceDiff))?;
+    until(|| {
+        fixture
+            .gate
+            .waiting(Operation::Catalog(CatalogOperation::WorkspaceDiff))
+    })?;
     // The loop takes and publishes a frame while the service holds the read.
     fixture.frame(FramePoll::Gap)?;
     fixture.take_until(|update| update.connection.stream_gap)?;
@@ -500,13 +582,21 @@ fn an_export_held_when_quit_is_acknowledged_reads_and_writes_nothing_more() -> R
     }
     let private = crate::test_support::Profile::new()?;
     let path = private.0.join("after-quit.json");
-    fixture.gate.hold(Operation::MessageList)?;
+    fixture
+        .gate
+        .hold(Operation::Session(SessionOperation::MessageList))?;
     let export = fixture.command(Command::Submit(format!(
         "/export json \"{}\"",
         path.display()
     )))?;
-    until(|| fixture.gate.waiting(Operation::MessageList))?;
-    let pages = fixture.gate.calls(Operation::MessageList)?;
+    until(|| {
+        fixture
+            .gate
+            .waiting(Operation::Session(SessionOperation::MessageList))
+    })?;
+    let pages = fixture
+        .gate
+        .calls(Operation::Session(SessionOperation::MessageList))?;
     fixture.barrier()?;
     fixture.gate.release();
     let update =
@@ -514,7 +604,12 @@ fn an_export_held_when_quit_is_acknowledged_reads_and_writes_nothing_more() -> R
     assert!(update.outcomes.iter().any(|settled| settled.id == export
         && matches!(&settled.outcome, Outcome::Command(done)
             if !done.consume && done.notice.contains("Closing"))));
-    assert_eq!(fixture.gate.calls(Operation::MessageList)?, pages);
+    assert_eq!(
+        fixture
+            .gate
+            .calls(Operation::Session(SessionOperation::MessageList))?,
+        pages
+    );
     assert!(!path.exists(), "the export was written after the quit");
     Ok(())
 }
@@ -522,9 +617,15 @@ fn an_export_held_when_quit_is_acknowledged_reads_and_writes_nothing_more() -> R
 #[test]
 fn a_session_change_held_at_the_service_leaves_the_loop_live_until_it_settles() -> Result {
     let fixture = Fixture::ready()?;
-    fixture.gate.hold(Operation::SessionRename)?;
+    fixture
+        .gate
+        .hold(Operation::Session(SessionOperation::Rename))?;
     let rename = fixture.command(Command::Submit("/rename Renamed on the lane".into()))?;
-    until(|| fixture.gate.waiting(Operation::SessionRename))?;
+    until(|| {
+        fixture
+            .gate
+            .waiting(Operation::Session(SessionOperation::Rename))
+    })?;
     // The loop takes and publishes a frame while the service holds the write.
     fixture.frame(FramePoll::Gap)?;
     fixture.take_until(|update| update.connection.stream_gap)?;
@@ -540,10 +641,18 @@ fn a_session_change_held_at_the_service_leaves_the_loop_live_until_it_settles() 
 #[test]
 fn a_session_change_answered_after_quit_sends_nothing_more() -> Result {
     let fixture = Fixture::ready()?;
-    fixture.gate.hold(Operation::SessionRename)?;
+    fixture
+        .gate
+        .hold(Operation::Session(SessionOperation::Rename))?;
     let rename = fixture.command(Command::Submit("/rename Renamed before closing".into()))?;
-    until(|| fixture.gate.waiting(Operation::SessionRename))?;
-    let lists = fixture.gate.calls(Operation::SessionList)?;
+    until(|| {
+        fixture
+            .gate
+            .waiting(Operation::Session(SessionOperation::Rename))
+    })?;
+    let lists = fixture
+        .gate
+        .calls(Operation::Session(SessionOperation::List))?;
     fixture.barrier()?;
     fixture.gate.release();
     let update =
@@ -551,7 +660,12 @@ fn a_session_change_answered_after_quit_sends_nothing_more() -> Result {
     // The write in flight was answered; the list re-read after it is not sent.
     assert!(update.outcomes.iter().any(|settled| settled.id == rename
         && matches!(&settled.outcome, Outcome::Command(done) if done.notice.contains("picker refresh failed"))));
-    assert_eq!(fixture.gate.calls(Operation::SessionList)?, lists);
+    assert_eq!(
+        fixture
+            .gate
+            .calls(Operation::Session(SessionOperation::List))?,
+        lists
+    );
     Ok(())
 }
 
@@ -560,12 +674,18 @@ fn a_resume_read_answered_after_quit_opens_no_session() -> Result {
     let fixture = Fixture::ready()?;
     let other = located_session(&fixture)?;
     // The open's final read is held when the quit is acknowledged.
-    fixture.gate.hold(Operation::SessionSubagentModelGet)?;
+    fixture
+        .gate
+        .hold(Operation::Session(SessionOperation::SubagentModelGet))?;
     let resume = fixture.command(Command::Submit(format!(
         "/resume {}",
         grapt_client::wire::Spelled::spelled(&other)
     )))?;
-    until(|| fixture.gate.waiting(Operation::SessionSubagentModelGet))?;
+    until(|| {
+        fixture
+            .gate
+            .waiting(Operation::Session(SessionOperation::SubagentModelGet))
+    })?;
     fixture.barrier()?;
     fixture.gate.release();
     let update =
@@ -587,10 +707,18 @@ fn a_retry_stopped_by_quit_reports_the_cut_unconfirmed() -> Result {
     }
     // The cut is held, then applied with its answer lost, so the client
     // owes one exact retry that the quit stops.
-    fixture.gate.hold(Operation::SessionRewind)?;
-    fixture.gate.drop_next(Operation::SessionRewind)?;
+    fixture
+        .gate
+        .hold(Operation::Session(SessionOperation::Rewind))?;
+    fixture
+        .gate
+        .drop_next(Operation::Session(SessionOperation::Rewind))?;
     let rewind = fixture.command(Command::Submit("/rewind".into()))?;
-    until(|| fixture.gate.waiting(Operation::SessionRewind))?;
+    until(|| {
+        fixture
+            .gate
+            .waiting(Operation::Session(SessionOperation::Rewind))
+    })?;
     fixture.barrier()?;
     fixture.gate.release();
     let update =
@@ -598,7 +726,12 @@ fn a_retry_stopped_by_quit_reports_the_cut_unconfirmed() -> Result {
     assert!(update.outcomes.iter().any(|settled| settled.id == rewind
         && matches!(&settled.outcome, Outcome::Command(done)
             if done.notice == grapt_client::ClientError::RewindUnconfirmed.to_string())));
-    assert_eq!(fixture.gate.calls(Operation::SessionRewind)?, 1);
+    assert_eq!(
+        fixture
+            .gate
+            .calls(Operation::Session(SessionOperation::Rewind))?,
+        1
+    );
     Ok(())
 }
 
@@ -606,9 +739,15 @@ fn a_retry_stopped_by_quit_reports_the_cut_unconfirmed() -> Result {
 fn a_confirmed_new_session_stopped_by_quit_is_still_reported() -> Result {
     let fixture = Fixture::ready()?;
     // The creation is answered; its entry's final read is held at the quit.
-    fixture.gate.hold(Operation::SessionSubagentModelGet)?;
+    fixture
+        .gate
+        .hold(Operation::Session(SessionOperation::SubagentModelGet))?;
     let new = fixture.command(Command::Submit("/new".into()))?;
-    until(|| fixture.gate.waiting(Operation::SessionSubagentModelGet))?;
+    until(|| {
+        fixture
+            .gate
+            .waiting(Operation::Session(SessionOperation::SubagentModelGet))
+    })?;
     fixture.barrier()?;
     fixture.gate.release();
     let update =
@@ -625,12 +764,18 @@ fn a_resume_whose_required_read_is_stopped_by_quit_is_not_reported_opened() -> R
     let fixture = Fixture::ready()?;
     // Even for the Session already selected, a stopped required read is
     // the command's failure, never a resumed Session.
-    fixture.gate.hold(Operation::SessionGet)?;
+    fixture
+        .gate
+        .hold(Operation::Session(SessionOperation::Get))?;
     let resume = fixture.command(Command::Submit(format!(
         "/resume {}",
         grapt_client::wire::Spelled::spelled(&fixture.session)
     )))?;
-    until(|| fixture.gate.waiting(Operation::SessionGet))?;
+    until(|| {
+        fixture
+            .gate
+            .waiting(Operation::Session(SessionOperation::Get))
+    })?;
     fixture.barrier()?;
     fixture.gate.release();
     let update =
@@ -672,7 +817,9 @@ fn frames_that_change_no_view_still_free_a_parked_prompt() -> Result {
 #[test]
 fn a_page_move_in_flight_settles_after_a_quit_and_publications() -> Result {
     let fixture = Fixture::ready()?;
-    fixture.gate.hold(Operation::MessageList)?;
+    fixture
+        .gate
+        .hold(Operation::Session(SessionOperation::MessageList))?;
     let browse = fixture.command(Command::Browse(HistoryMove::Beginning))?;
     until(|| fixture.gate.blocked())?;
     // Held behind the page move, then discarded by the quit.
@@ -715,11 +862,17 @@ fn a_quit_during_a_form_check_sends_no_decision() -> Result {
         source
             .raise_form(&fixture.session, "Checked")
             .ok_or("form")?;
-        let list = WireRequest::new(Operation::SessionFormList, Some(&fixture.session), None)?;
+        let list = WireRequest::new(
+            Operation::Form(FormOperation::SessionList),
+            Some(&fixture.session),
+            None,
+        )?;
         let rows = grapt_client::wire::decode_session_forms(&source.call(&list)?.body)?;
         rows.into_iter().next().ok_or("form row")?
     };
-    fixture.gate.hold(Operation::SessionFormState)?;
+    fixture
+        .gate
+        .hold(Operation::Form(FormOperation::SessionState))?;
     let id = fixture.command(Command::Form(crate::forms::Request {
         target: crate::forms::Target::Session(fixture.session.clone()),
         form: form.clone(),
@@ -750,7 +903,9 @@ fn a_quit_during_a_form_check_sends_no_decision() -> Result {
 #[test]
 fn a_pending_quit_runs_before_a_model_refresh_that_would_block() -> Result {
     let fixture = Fixture::paused()?;
-    fixture.gate.hold(Operation::SessionGet)?;
+    fixture
+        .gate
+        .hold(Operation::Session(SessionOperation::Get))?;
     fixture.backend.updates.request_refresh();
     let asked = Instant::now();
     fixture.barrier()?;
@@ -766,7 +921,9 @@ fn a_pending_quit_runs_before_a_model_refresh_that_would_block() -> Result {
 fn a_held_session_open_keeps_the_old_session_live_until_it_installs() -> Result {
     let fixture = Fixture::ready()?;
     let other = located_session(&fixture)?;
-    fixture.gate.hold(Operation::SessionGet)?;
+    fixture
+        .gate
+        .hold(Operation::Session(SessionOperation::Get))?;
     let id = fixture.command(Command::Select(Selection { id: other.clone() }))?;
     until(|| fixture.gate.blocked())?;
     let held = Instant::now();
@@ -792,12 +949,14 @@ fn a_held_session_open_keeps_the_old_session_live_until_it_installs() -> Result 
 
 #[test]
 fn a_refused_command_keeps_its_503_when_the_selection_moves_before_delivery() -> Result {
-    use grapt_client::Operation;
+    use grapt_client::{CatalogOperation, Operation, SessionOperation};
     // A view waits in the hand-off for the whole sequence, so nothing is
     // published until the UI takes it below.
     let fixture = Fixture::ready()?;
     let other = located_session(&fixture)?;
-    fixture.gate.refuse_next(Operation::SideQuestion)?;
+    fixture
+        .gate
+        .refuse_next(Operation::Session(SessionOperation::SideQuestion))?;
     let side = fixture.command(Command::Submit("/side why".into()))?;
     // The client reads the refusal in the pass that settles the command, so
     // its result waits in the ledger before the selection is even queued.
@@ -815,9 +974,9 @@ fn a_refused_command_keeps_its_503_when_the_selection_moves_before_delivery() ->
                 path.contains(&spelled)
                     && !matches!(
                         operation,
-                        Operation::SessionGet
-                            | Operation::ProjectCurrent
-                            | Operation::SessionSubagentModelGet
+                        Operation::Session(SessionOperation::Get)
+                            | Operation::Catalog(CatalogOperation::ProjectCurrent)
+                            | Operation::Session(SessionOperation::SubagentModelGet)
                     )
             })
             .is_ok_and(|seen| seen)

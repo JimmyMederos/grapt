@@ -1,6 +1,6 @@
 //! Form discovery and settlement routes in the contract double.
 use super::{ContractDouble, Fault};
-use crate::contract::Operation;
+use crate::contract::{FormOperation, Operation};
 use crate::transport::{TransportError, WireRequest, WireResponse};
 use crate::wire::{SessionWireId, Spelled};
 
@@ -132,7 +132,7 @@ impl ContractDouble {
         // "no longer exists" are different answers, and a client that
         // could not tell them apart could not report an answered form
         // as answered.
-        let encoded = if request.operation() == Operation::SessionFormGet {
+        let encoded = if request.operation() == Operation::Form(FormOperation::SessionGet) {
             crate::wire::encode_form(&form.row)
         } else {
             crate::wire::encode_form_state(&form.state)
@@ -150,7 +150,7 @@ impl ContractDouble {
         &mut self,
         request: &WireRequest,
     ) -> Result<WireResponse, TransportError> {
-        let cancelling = request.operation() == Operation::SessionFormCancel;
+        let cancelling = request.operation() == Operation::Form(FormOperation::SessionCancel);
         let (Some(session), Some(form_id)) = (
             Self::session_of(request.path()),
             Self::form_of(request.path()).map(str::to_owned),

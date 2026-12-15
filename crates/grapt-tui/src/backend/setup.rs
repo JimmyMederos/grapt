@@ -119,7 +119,8 @@ mod tests {
 mod uncertain {
     use super::*;
     use grapt_client::{
-        Bounds, ContractDouble, Operation, Transport, TransportError, WireRequest, WireResponse,
+        Bounds, ContractDouble, Operation, SessionOperation, Transport, TransportError,
+        WireRequest, WireResponse,
     };
     #[derive(Debug)]
     struct Peer {
@@ -129,7 +130,7 @@ mod uncertain {
     impl Transport for Peer {
         fn call(&mut self, request: &WireRequest) -> Result<WireResponse, TransportError> {
             let response = self.inner.call(request)?;
-            if request.operation() == Operation::SessionCreate {
+            if request.operation() == Operation::Session(SessionOperation::Create) {
                 self.creates += 1;
                 return Err(TransportError::AfterSend {
                     reason: "created reply lost".into(),

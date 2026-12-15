@@ -2,7 +2,7 @@
 use super::*;
 use crate::config::Config;
 use crate::service::Commands;
-use grapt_client::{Bounds, Operation, Transport, WireRequest};
+use grapt_client::{Bounds, IntegrationOperation, Operation, Transport, WireRequest};
 use std::{
     sync::mpsc::{self, Receiver, SyncSender},
     time::Duration,
@@ -170,9 +170,12 @@ impl<T: Transport> Api<T> {
             .call(&request)
             .map_err(ConnectError::Unconfirmed)?;
         if !reply.is_success()
-            && !(request.operation() == Operation::IntegrationOAuthCancel && reply.status == 404)
+            && !(request.operation() == Operation::Integration(IntegrationOperation::OAuthCancel)
+                && reply.status == 404)
         {
-            if reply.status == 400 && request.operation() == Operation::IntegrationKeyConnect {
+            if reply.status == 400
+                && request.operation() == Operation::Integration(IntegrationOperation::KeyConnect)
+            {
                 if let Ok(error) =
                     serde_json::from_slice::<grapt_api::wire::InvalidRequestErrorDto>(&reply.body)
                 {
@@ -225,8 +228,12 @@ impl<T: Transport> Api<T> {
         Ok(reply.body)
     }
     fn catalog(&mut self, changed: bool) -> Result<Reply, ConnectError> {
-        let request = WireRequest::new(Operation::IntegrationList, None, None)
-            .map_err(ConnectError::InvalidRequest)?;
+        let request = WireRequest::new(
+            Operation::Integration(IntegrationOperation::List),
+            None,
+            None,
+        )
+        .map_err(ConnectError::InvalidRequest)?;
         let response: IntegrationListResponseDto = decode(&self.call(request)?)?;
         Ok(Reply::Catalog(
             response.data().get().as_slice().to_vec(),
@@ -240,8 +247,12 @@ impl<T: Transport> Api<T> {
                 self.catalog(false)?
             }
             Request::Key(id, body) => {
-                let request = WireRequest::integration(Operation::IntegrationKeyConnect, &id, None)
-                    .map_err(ConnectError::InvalidRequest)?;
+                let request = WireRequest::integration(
+                    Operation::Integration(IntegrationOperation::KeyConnect),
+                    &id,
+                    None,
+                )
+                .map_err(ConnectError::InvalidRequest)?;
                 self.call(request.with_body(serde_json::to_vec(&body)?))?;
                 self.catalog(true)?
             }
@@ -249,9 +260,12 @@ impl<T: Transport> Api<T> {
                 if self.attempt.is_some() {
                     return Err(ConnectError::AttemptActive);
                 }
-                let request =
-                    WireRequest::integration(Operation::IntegrationOAuthConnect, &id, None)
-                        .map_err(ConnectError::InvalidRequest)?;
+                let request = WireRequest::integration(
+                    Operation::Integration(IntegrationOperation::OAuthConnect),
+                    &id,
+                    None,
+                )
+                .map_err(ConnectError::InvalidRequest)?;
                 let response: IntegrationOAuthConnectResponseDto =
                     decode(&self.call(request.with_body(serde_json::to_vec(&body)?))?)?;
                 self.attempt = Some((id, response.data().get().clone()));
@@ -260,7 +274,7 @@ impl<T: Transport> Api<T> {
             Request::Complete(body) => {
                 let (id, attempt) = self.attempt.as_ref().ok_or(ConnectError::NoAttempt)?;
                 let request = WireRequest::integration(
-                    Operation::IntegrationOAuthComplete,
+                    Operation::Integration(IntegrationOperation::OAuthComplete),
                     id,
                     Some(attempt.attempt_id().get()),
                 )
@@ -274,7 +288,7 @@ impl<T: Transport> Api<T> {
             Request::Cancel => {
                 if let Some((id, attempt)) = &self.attempt {
                     let request = WireRequest::integration(
-                        Operation::IntegrationOAuthCancel,
+                        Operation::Integration(IntegrationOperation::OAuthCancel),
                         id,
                         Some(attempt.attempt_id().get()),
                     )
@@ -285,14 +299,20 @@ impl<T: Transport> Api<T> {
                 Reply::Cancelled
             }
             Request::Rename(id, body) => {
-                let request = WireRequest::credential(Operation::CredentialRename, &id)
-                    .map_err(ConnectError::InvalidRequest)?;
+                let request = WireRequest::credential(
+                    Operation::Integration(IntegrationOperation::CredentialRename),
+                    &id,
+                )
+                .map_err(ConnectError::InvalidRequest)?;
                 self.call(request.with_body(serde_json::to_vec(&body)?))?;
                 self.catalog(true)?
             }
             Request::Remove(id) => {
-                let request = WireRequest::credential(Operation::CredentialRemove, &id)
-                    .map_err(ConnectError::InvalidRequest)?;
+                let request = WireRequest::credential(
+                    Operation::Integration(IntegrationOperation::CredentialRemove),
+                    &id,
+                )
+                .map_err(ConnectError::InvalidRequest)?;
                 self.call(request)?;
                 self.catalog(true)?
             }
@@ -315,7 +335,7 @@ impl<T: Transport> Api<T> {
     fn poll(&mut self) -> Result<Option<Reply>, ConnectError> {
         let (id, attempt) = self.attempt.as_ref().ok_or(ConnectError::NoAttempt)?;
         let request = WireRequest::integration(
-            Operation::IntegrationOAuthStatus,
+            Operation::Integration(IntegrationOperation::OAuthStatus),
             id,
             Some(attempt.attempt_id().get()),
         )

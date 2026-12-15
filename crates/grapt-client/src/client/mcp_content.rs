@@ -54,7 +54,7 @@ impl<C: Connection> Client<C> {
             request: Some(&Server(server)),
             body: Some(body),
             location: session.is_none().then_some(directory.as_str()),
-            ..Route::new(Operation::McpContent, session.as_ref())
+            ..Route::new(Operation::Mcp(McpOperation::Content), session.as_ref())
         };
         let content = Content {
             location,

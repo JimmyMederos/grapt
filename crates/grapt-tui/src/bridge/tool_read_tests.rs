@@ -1,7 +1,7 @@
 //! R forwards the shared incremental lane instead of falling back to blocking RPC.
 use super::*;
 use grapt_client::HttpConnection;
-use grapt_client::{wire::session_id, BasicCredential, Operation};
+use grapt_client::{wire::session_id, BasicCredential, McpOperation, Operation, SessionOperation};
 use std::{
     io::{Read, Write},
     net::{TcpListener, TcpStream},
@@ -36,7 +36,11 @@ fn fixture_with_startup_allowance(allowance: Duration) -> Result<(Bridge, TcpLis
 
 fn begin(bridge: &mut Bridge, listener: &TcpListener) -> Result<TcpStream> {
     let session = session_id("ses_000000000001")?;
-    let request = WireRequest::new(Operation::MessageList, Some(&session), None)?;
+    let request = WireRequest::new(
+        Operation::Session(SessionOperation::MessageList),
+        Some(&session),
+        None,
+    )?;
     assert!(bridge.begin_tool_read(&request)?.is_none());
     let (mut peer, _) = listener.accept()?;
     peer.set_nonblocking(false)?;
@@ -114,7 +118,7 @@ const ACTIVE: Duration = Duration::from_millis(200);
 fn startup_human_wait_reaches_the_native_bridge_http_budget() -> Result {
     let (mut bridge, listener) = fixture_with_startup_allowance(ACTIVE)?;
     // O1: one real McpInspect reaches the peer as one written request.
-    let request = WireRequest::new(Operation::McpInspect, None, None)?
+    let request = WireRequest::new(Operation::Mcp(McpOperation::Inspect), None, None)?
         .with_query("location[directory]", "/native-startup");
     assert!(bridge.begin_operator(&request)?.is_none());
     let (mut peer, _) = listener.accept()?;

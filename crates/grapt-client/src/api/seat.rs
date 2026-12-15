@@ -1,5 +1,5 @@
 use super::{route, ApiClient, ApiClientError};
-use crate::contract::Operation;
+use crate::contract::{Operation, SessionOperation};
 use grapt_api::wire::{InstructionEntryPutDto, SessionCapabilityPutDto};
 use grapt_api::{SessionCreateRequestDto, SessionResponseDto};
 use grapt_types::SessionId;
@@ -10,7 +10,7 @@ impl ApiClient {
         body: &SessionCreateRequestDto,
     ) -> Result<SessionResponseDto, ApiClientError> {
         self.send_wire(&route::json(
-            route::to(Operation::SessionCreate, None)?,
+            route::to(Operation::Session(SessionOperation::Create), None)?,
             body,
         )?)
         .await
@@ -23,7 +23,11 @@ impl ApiClient {
         body: &InstructionEntryPutDto,
     ) -> Result<(), ApiClientError> {
         self.send_wire_empty(&route::json(
-            route::named(Operation::InstructionEntryPut, Some(session), key)?,
+            route::named(
+                Operation::Session(SessionOperation::InstructionEntryPut),
+                Some(session),
+                key,
+            )?,
             body,
         )?)
         .await
@@ -35,7 +39,10 @@ impl ApiClient {
         body: &SessionCapabilityPutDto,
     ) -> Result<(), ApiClientError> {
         self.send_wire_empty(&route::json(
-            route::to(Operation::SessionCapabilityPut, Some(session))?,
+            route::to(
+                Operation::Session(SessionOperation::CapabilityPut),
+                Some(session),
+            )?,
             body,
         )?)
         .await
