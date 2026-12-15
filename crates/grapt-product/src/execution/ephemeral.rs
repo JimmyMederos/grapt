@@ -24,7 +24,7 @@ pub(super) enum EphemeralError {
     #[error("{0}")]
     Sources(String),
     #[error("{0}")]
-    McpConfig(String),
+    McpConfig(#[from] crate::application::connections::McpSnapshotError),
     #[error("{0}")]
     PluginConfig(#[source] crate::plugin_runtime::PluginRuntimeError),
     #[error("{0}")]

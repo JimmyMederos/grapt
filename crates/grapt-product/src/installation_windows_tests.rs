@@ -47,6 +47,7 @@ fn windows_inactive_product_refuses_under_its_own_shared_guard() -> Result {
         .err()
         .ok_or("inactive product was admitted")?;
     println!("measured inactive-product restart action: {refusal}");
+    let refusal = refusal.to_string();
     assert!(refusal.contains("no longer active") && refusal.contains("bin\\grapt.exe"));
     assert!(PrefixGuard::exclusive(&root.0).is_err());
     drop(guard);
@@ -88,6 +89,6 @@ fn windows_missing_or_directory_pointer_never_becomes_fresh_product_start() -> R
     assert!(super::selected(&root.0, &root.binary(A)).is_err());
     std::fs::create_dir(root.0.join("current"))?;
     assert!(super::selected(&root.0, &root.binary(A))
-        .is_err_and(|error| error.contains("regular pointer file")));
+        .is_err_and(|error| error.to_string().contains("regular pointer file")));
     Ok(())
 }

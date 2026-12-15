@@ -40,7 +40,7 @@ pub fn run() {
     }
     let _prefix_guard = match installation::guard() {
         Ok(guard) => guard,
-        Err(error) => std::process::exit(refuse(&error)),
+        Err(error) => std::process::exit(refuse(&error.to_string())),
     };
     let code = match parse(&args) {
         Ok(command) => dispatch_command(command),
@@ -99,7 +99,7 @@ fn dispatch_profile_independent(args: &[String]) -> Option<i32> {
         }
         let code = match grapt_service::launcher_environment::require_unbound()
             .map_err(str::to_owned)
-            .and_then(|()| retire_service::run(&args[1..]))
+            .and_then(|()| retire_service::run(&args[1..]).map_err(|error| error.to_string()))
         {
             Ok(receipt) => {
                 println!("{receipt}");
@@ -143,7 +143,7 @@ fn dispatch_profile_independent(args: &[String]) -> Option<i32> {
                 println!("profile is readable by this build");
                 0
             }
-            Err(error) => refuse(&error),
+            Err(error) => refuse(&error.to_string()),
         };
         return Some(code);
     }

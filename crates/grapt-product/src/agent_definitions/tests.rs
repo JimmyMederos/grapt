@@ -266,7 +266,8 @@ fn native_formats_merge_fields_and_project_modes_only_narrow() -> TestResult {
     )?;
     let error = Catalog::from_sources(&sources)
         .err()
-        .ok_or("mode conflict accepted")?;
+        .ok_or("mode conflict accepted")?
+        .to_string();
     assert!(
         error.contains("build.md")
             && error.contains("build")
@@ -281,7 +282,8 @@ fn native_formats_merge_fields_and_project_modes_only_narrow() -> TestResult {
     let sources = CatalogSources::read(&project, CatalogEnvironment::isolated(root.path()))?;
     let error = Catalog::from_sources(&sources)
         .err()
-        .ok_or("configuration mode conflict accepted")?;
+        .ok_or("configuration mode conflict accepted")?
+        .to_string();
     assert!(
         error.contains("grapt.json") && error.contains("primary or all"),
         "{error}"
@@ -302,7 +304,8 @@ fn native_source_errors_name_the_file_and_non_definitions_do_not_break_loading()
     std::fs::write(&invalid, "steps='wrong-type'\n")?;
     let error = Catalog::from_sources(&sources)
         .err()
-        .ok_or("invalid agent accepted")?;
+        .ok_or("invalid agent accepted")?
+        .to_string();
     assert!(
         error.contains("helper.toml") && error.contains("steps"),
         "{error}"
@@ -315,7 +318,8 @@ fn native_source_errors_name_the_file_and_non_definitions_do_not_break_loading()
         std::os::unix::fs::symlink("missing", directory.join("helper.md"))?;
         let error = Catalog::from_sources(&sources)
             .err()
-            .ok_or("linked definition accepted")?;
+            .ok_or("linked definition accepted")?
+            .to_string();
         assert!(
             error.contains("helper.md") && error.contains("link"),
             "{error}"
@@ -351,7 +355,8 @@ fn misnamed_definition_scopes_and_null_limits_refuse_with_a_cure() -> TestResult
         let sources = CatalogSources::read(&project, CatalogEnvironment::isolated(root.path()))?;
         let error = Catalog::from_sources(&sources)
             .err()
-            .ok_or("bad configuration accepted")?;
+            .ok_or("bad configuration accepted")?
+            .to_string();
         assert!(
             error.contains("grapt.json") && error.contains(reason),
             "{error}"
@@ -451,7 +456,7 @@ impl Root {
         std::fs::create_dir_all(&project).map_err(|error| error.to_string())?;
         let sources = CatalogSources::read(&project, CatalogEnvironment::isolated(self.path()))
             .map_err(|error| error.to_string())?;
-        Catalog::from_sources(&sources)
+        Catalog::from_sources(&sources).map_err(|error| error.to_string())
     }
     fn path(&self) -> &Path {
         &self.0

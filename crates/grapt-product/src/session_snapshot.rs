@@ -89,7 +89,8 @@ fn sections(
     let inbox = application.inbox();
     let store = inbox.store();
     let failed = |error: String| Error::Unknown(unknown(error));
-    let permissions = permission::pinned_rows(store, principal, session).map_err(failed)?;
+    let permissions = permission::pinned_rows(store, principal, session)
+        .map_err(|error| failed(error.to_string()))?;
     let forms = pending_forms(store, session).map_err(failed)?;
     let fields = application
         .app()

@@ -7,11 +7,31 @@ use grapt_types::{
     AccountId, CredentialVersion, IdAuthority, ModelId, ModelRouteId, PolicyVersion, ProviderId,
 };
 
+#[derive(Debug, thiserror::Error)]
+pub(super) enum ConnectionIdError {
+    #[error("custom connection limit reached; disconnect one first")]
+    CustomLimitReached,
+    #[error("key connection identity is already used by another integration")]
+    IdentityInUse,
+    #[error("invalid key connection identity")]
+    InvalidIdentity,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum PublishGenerationError {
+    #[error("{0}")]
+    SlotInstall(&'static str),
+    #[error("provider activation owner is unavailable")]
+    ActivationOwnerUnavailable,
+    #[error("service stopped during provider activation")]
+    ServiceStopped,
+}
+
 pub(super) fn connection_id(
     records: Option<&Connections>,
     provider: KeyProvider,
     target: Option<&str>,
-) -> Result<ProviderId, String> {
+) -> Result<ProviderId, ConnectionIdError> {
     let stem = provider.connection_stem();
     let occupied = records.and_then(|records| {
         records
@@ -38,7 +58,7 @@ pub(super) fn connection_id(
                         .all(|record| record.id.as_str() != id)
                 })
             })
-            .ok_or("custom connection limit reached; disconnect one first")?
+            .ok_or(ConnectionIdError::CustomLimitReached)?
     } else if occupied.is_some_and(|record| {
         record.family != provider.family() || record.catalog_provider.as_str() != provider.id()
     }) {
@@ -53,9 +73,9 @@ pub(super) fn connection_id(
                     || record.catalog_provider.as_str() != provider.id())
         })
     }) {
-        return Err("key connection identity is already used by another integration".into());
+        return Err(ConnectionIdError::IdentityInUse);
     }
-    ProviderId::new(id).ok_or_else(|| "invalid key connection identity".into())
+    ProviderId::new(id).ok_or(ConnectionIdError::InvalidIdentity)
 }
 
 pub(super) struct KeyInstallRequest<'a> {
@@ -167,12 +187,12 @@ impl KeyKind {
 fn messages_destination(
     provider: KeyProvider,
     base: &str,
-) -> Result<Option<grapt_login::vault::MessagesDestination>, String> {
+) -> Result<Option<grapt_login::vault::MessagesDestination>, InstallRefusal> {
     (provider.family() == grapt_connections::store::Family::AnthropicMessages
         && provider.placement() == grapt_login::key::KeyPlacement::Bearer)
         .then(|| grapt_login::vault::MessagesDestination::parse(base))
         .transpose()
-        .map_err(|_| "invalid Messages endpoint".to_owned())
+        .map_err(|_| InstallRefusal::InvalidMessagesEndpoint)
 }
 
 /// Replace the connection with the same identity, else add it.
@@ -210,6 +230,12 @@ pub(super) enum SelectionRefusal {
 pub(super) enum InstallRefusal {
     #[error("{0}")]
     Selection(#[from] SelectionRefusal),
+    #[error("{0}")]
+    ConnectionId(#[from] ConnectionIdError),
+    #[error("invalid Messages endpoint")]
+    InvalidMessagesEndpoint,
+    #[error("{0}")]
+    Publish(#[from] PublishGenerationError),
     #[error("{0}")]
     Diagnostic(String),
 }
@@ -450,7 +476,7 @@ impl ConnectionSetup {
         prepared: Prepared,
         approval: grapt_platform::profile_configuration::ConnectionChange,
         commit: grapt_connections::store::InstallCommit,
-    ) -> Result<(), String> {
+    ) -> Result<(), PublishGenerationError> {
         if let Err(error) = approval.commit() {
             crate::diagnostics::report(format!(
                 "connection metadata changed; profile approval update refused ({:?})",
@@ -462,7 +488,8 @@ impl ConnectionSetup {
             Prepared::Update(application, generation) => publish(&application, generation),
             Prepared::First(application, driver) => {
                 self.ports
-                    .install(application.clone(), application.clone())?;
+                    .install(application.clone(), application.clone())
+                    .map_err(PublishGenerationError::SlotInstall)?;
                 match self.application.lock() {
                     Ok(mut current) => *current = Some(application),
                     Err(poisoned) => *poisoned.into_inner() = Some(application),
@@ -471,10 +498,10 @@ impl ConnectionSetup {
                     Ok(mut sender) => sender.take(),
                     Err(poisoned) => poisoned.into_inner().take(),
                 }
-                .ok_or("provider activation owner is unavailable")?;
+                .ok_or(PublishGenerationError::ActivationOwnerUnavailable)?;
                 sender
                     .send(driver)
-                    .map_err(|_| "service stopped during provider activation")?;
+                    .map_err(|_| PublishGenerationError::ServiceStopped)?;
             }
         }
         if let Some(reason) = commit.cleanup_error {

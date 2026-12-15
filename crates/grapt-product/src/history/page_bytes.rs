@@ -47,9 +47,9 @@ pub(crate) enum RowReadError<E> {
     #[error("history renderer omitted its row")]
     RowOmitted,
     #[error("{0}")]
-    IdentityCheck(String),
+    IdentityCheck(#[from] super::RowRenderError),
     #[error("{0}")]
-    FallbackRender(String),
+    FallbackRender(#[source] super::SystemRowError),
     #[error("{0}")]
     FallbackDecode(RowDecodeCause),
 }

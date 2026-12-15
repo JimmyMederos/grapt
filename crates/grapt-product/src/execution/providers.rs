@@ -274,7 +274,7 @@ fn with_watsonx_project(
 #[derive(Debug, thiserror::Error)]
 pub(super) enum ProviderPreparationError {
     #[error("{0}")]
-    Capacity(String),
+    Capacity(#[from] crate::providers::capacity::CapacityError),
     #[error(transparent)]
     Fallback(#[from] grapt_runtime::provider_source::MissingFallbackOpener),
 }

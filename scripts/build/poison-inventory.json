@@ -2301,7 +2301,7 @@
   },
   {
    "file": "crates/grapt-product/src/connection_setup/install.rs",
-   "line": 468,
+   "line": 495,
    "function": "publish_generation",
    "guard": "self.application",
    "kind": "std-lock",
@@ -2318,7 +2318,7 @@
   },
   {
    "file": "crates/grapt-product/src/connection_setup/install.rs",
-   "line": 472,
+   "line": 499,
    "function": "publish_generation",
    "guard": "self.driver",
    "kind": "std-lock",
@@ -2993,7 +2993,7 @@
   },
   {
    "file": "crates/grapt-product/src/permission.rs",
-   "line": 374,
+   "line": 408,
    "function": "lock_permissions",
    "guard": "self.permissions.state",
    "kind": "std-lock",

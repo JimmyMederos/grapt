@@ -42,7 +42,11 @@ fn message_json(
 ) -> Result<Option<String>, String> {
     let (session, message) = (session.clone(), message.clone());
     app.read_blocking(
-        move |read| crate::history::History::from_read(*read).message_json(&session, &message),
+        move |read| {
+            crate::history::History::from_read(*read)
+                .message_json(&session, &message)
+                .map_err(|error| error.to_string())
+        },
         std::convert::identity,
     )
 }

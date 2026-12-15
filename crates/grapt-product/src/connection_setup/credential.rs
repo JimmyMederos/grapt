@@ -6,6 +6,26 @@ enum Change {
     Label(String),
     Remove,
 }
+
+#[derive(Debug, thiserror::Error)]
+enum CredentialMutationError {
+    #[error("profile protection is unavailable")]
+    ProtectionUnavailable,
+    #[error("connections are being changed; retry shortly")]
+    Busy,
+    #[error("{0}")]
+    Store(#[from] std::io::Error),
+    #[error("connection metadata is absent")]
+    MetadataAbsent,
+    #[error("{0}")]
+    Config(#[from] grapt_platform::ConfigPublicationError),
+    #[error("credential is not connected to this profile")]
+    NotConnected,
+    #[error("no replacement default model is available")]
+    NoReplacementDefaultModel,
+    #[error("{0}")]
+    Publish(#[from] super::install::PublishGenerationError),
+}
 impl ConnectionSetup {
     pub(super) fn update_credential_owned(
         &self,
@@ -60,26 +80,27 @@ impl ConnectionSetup {
             Ok(NoContent)
         })
     }
-    fn mutate_credential(&self, id: &CredentialIdDto, change: Change) -> Result<(), String> {
+    fn mutate_credential(
+        &self,
+        id: &CredentialIdDto,
+        change: Change,
+    ) -> Result<(), CredentialMutationError> {
         let _protection = grapt_login::profile_security::ProtectionBatch::begin()
-            .map_err(|_| "profile protection is unavailable")?;
+            .map_err(|_| CredentialMutationError::ProtectionUnavailable)?;
         let _mutation = self
             .mutation
             .try_lock()
-            .map_err(|_| "connections are being changed; retry shortly")?;
-        let mut store = Store::open(&self.root).map_err(|error| error.to_string())?;
+            .map_err(|_| CredentialMutationError::Busy)?;
+        let mut store = Store::open(&self.root)?;
         let before = store
-            .load()
-            .map_err(|error| error.to_string())?
-            .ok_or("connection metadata is absent")?;
+            .load()?
+            .ok_or(CredentialMutationError::MetadataAbsent)?;
         let catalog = self
             .application()
             .map(|application| application.catalog_snapshot());
         let inventory = match &catalog {
             Some(catalog) => catalog.inventory.clone(),
-            None => grapt_platform::PublishedConfig::load(&self.root)
-                .map_err(|error| error.to_string())?
-                .inventory(),
+            None => grapt_platform::PublishedConfig::load(&self.root)?.inventory(),
         };
         let selected = before.connections.iter().position(|record| {
             id.as_str() == format!("cred_{}", record.id.as_str())
@@ -92,7 +113,7 @@ impl ConnectionSetup {
         let Some(selected) = selected else {
             return match change {
                 Change::Remove => Ok(()),
-                Change::Label(_) => Err("credential is not connected to this profile".into()),
+                Change::Label(_) => Err(CredentialMutationError::NotConnected),
             };
         };
         let mut after = before.clone();
@@ -119,7 +140,7 @@ impl ConnectionSetup {
                                     .iter()
                                     .find(|row| row.provider() != &removed)
                             })
-                            .ok_or("no replacement default model is available")?;
+                            .ok_or(CredentialMutationError::NoReplacementDefaultModel)?;
                         Some(DefaultModel {
                             provider: row.provider().clone(),
                             model: row.id().clone(),
@@ -134,13 +155,12 @@ impl ConnectionSetup {
             &self.root,
             Some(&before),
             &after,
-        )
-        .map_err(|error| error.to_string())?;
+        )?;
         let (prepared, commit) = match removed {
             Some(id) => store.remove_with(&id, &after, || self.prepare_generation(&after)),
             None => store.update_with(&after, || self.prepare_generation(&after)),
-        }
-        .map_err(|error| error.to_string())?;
-        self.publish_generation(prepared, approval, commit)
+        }?;
+        self.publish_generation(prepared, approval, commit)?;
+        Ok(())
     }
 }

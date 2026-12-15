@@ -27,11 +27,11 @@ pub(crate) const FIXTURE_AGENT_IDS: &[&str] = crate::fixture_seam::TESTKIT_AGENT
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum AgentSelectionError {
     #[error("{0}")]
-    CatalogRead(String),
+    CatalogRead(#[from] crate::agent_definitions::AgentCatalogError),
     #[error("{0}")]
-    Selection(String),
+    Selection(#[from] crate::agent_definitions::AgentSelectionRefusal),
     #[error("{0}")]
-    Inventory(String),
+    Inventory(#[from] grapt_extensions::agent_spec::AgentSpecError),
 }
 
 impl From<AgentSelectionError> for String {

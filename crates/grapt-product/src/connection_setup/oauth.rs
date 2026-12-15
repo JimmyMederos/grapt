@@ -42,16 +42,16 @@ struct Endpoints {
     client: chatgpt::SignInClient,
 }
 impl Endpoints {
-    fn production() -> Result<Self, String> {
+    fn production() -> Result<Self, InvalidRequestErrorDto> {
         #[cfg(feature = "loopback-provider-testkit")]
         if let Some(raw) = std::env::var_os("GRAPT_CHATGPT_SIGN_IN_LOOPBACK") {
             let base = raw
                 .into_string()
-                .map_err(|_| "invalid sign-in fixture endpoint")?;
+                .map_err(|_| invalid("invalid sign-in fixture endpoint"))?;
             grapt_provider::LoopbackBase::parse(&base)
-                .map_err(|_| "invalid sign-in fixture endpoint")?;
+                .map_err(|_| invalid("invalid sign-in fixture endpoint"))?;
             let client = chatgpt::loopback_client(&base)
-                .map_err(|_| "sign-in fixture client unavailable")?;
+                .map_err(|_| invalid("sign-in fixture client unavailable"))?;
             return Ok(Self {
                 issuer: base.clone(),
                 backend: base,
@@ -61,7 +61,8 @@ impl Endpoints {
         Ok(Self {
             issuer: chatgpt::ISSUER.into(),
             backend: chatgpt::CODEX_BACKEND.into(),
-            client: chatgpt::production_client().map_err(|_| "sign-in client unavailable")?,
+            client: chatgpt::production_client()
+                .map_err(|_| invalid("sign-in client unavailable"))?,
         })
     }
 }
@@ -79,7 +80,7 @@ impl Flow {
         if service == "OpenRouter" {
             return Ok(Self::OpenRouter(openrouter::start().await?));
         }
-        let endpoints = Endpoints::production().map_err(invalid)?;
+        let endpoints = Endpoints::production()?;
         let challenge = Challenge::start(method, &endpoints).await?;
         Ok(Self::ChatGpt {
             endpoints,

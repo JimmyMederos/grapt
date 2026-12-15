@@ -5,11 +5,11 @@
 //! Select public identities before reading payloads or rendering a history page.
 use super::{
     failure_message, shell_message, unreadable_message_row, History, IndexedRow, MessagePage,
-    PageRefusal, RowSource, ShellRowError,
+    PageRefusal, PromotedRowError, RowSource, ShellRowError, SystemRowError,
 };
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum HistoryIndexError {
+pub(crate) enum HistoryIndexError {
     #[error("{0}")]
     Query(#[from] rusqlite::Error),
     #[error("two public messages claim the same identity")]
@@ -23,7 +23,7 @@ pub(super) enum HistoryIndexError {
     #[error("selected input has no admission coordinates")]
     MissingInputCoordinates,
     #[error("{0}")]
-    UserRow(String),
+    UserRow(#[from] PromotedRowError),
     #[error("history row {id}: {source}")]
     AssistantRow {
         id: String,
@@ -31,7 +31,7 @@ pub(super) enum HistoryIndexError {
         source: grapt_session::HistoryReadError,
     },
     #[error("{0}")]
-    UnreadableGapRow(String),
+    UnreadableGapRow(#[source] SystemRowError),
     #[error("{0}")]
     Compaction(#[from] crate::history_compaction::CompactionHistoryError),
     #[error("selected compaction is absent")]
@@ -43,7 +43,7 @@ pub(super) enum HistoryIndexError {
     #[error("execution failure has no public class")]
     MissingFailureClass,
     #[error("{0}")]
-    FailureRender(String),
+    FailureRender(#[source] SystemRowError),
     #[error("history row {id}: {source}")]
     NoticeRead {
         id: String,

@@ -5,6 +5,7 @@
 //! that misses meanwhile waits for it; a failed fetch keeps the cached listing,
 //! and the sign-in is only read: renewal stays with the start and request paths.
 use super::*;
+use grapt_connections::catalog::CatalogError;
 use grapt_connections::store::{AuthMethod, Connection, CredentialFormat, Family};
 use grapt_login::chatgpt;
 use serde_json::{json, Value};
@@ -24,43 +25,89 @@ pub(super) enum Refreshed {
     Replaced,
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(super) enum ChatGptListingError {
+    #[error("ChatGPT model list exceeds its bound")]
+    ExceedsBound,
+    #[error("invalid ChatGPT model list")]
+    InvalidList,
+    #[error("OpenAI catalog metadata is absent")]
+    MissingOpenAiCatalog,
+    #[error("{0}")]
+    Catalog(#[from] CatalogError),
+}
+
+#[derive(Debug, thiserror::Error)]
+enum ChatGptRefreshError {
+    #[error("ChatGPT discovery reader stopped")]
+    ReaderStopped,
+    #[error("ChatGPT discovery writer stopped")]
+    WriterStopped,
+    #[error("connection owner stopped")]
+    OwnerStopped,
+    #[error("connection publisher stopped")]
+    PublisherStopped,
+    #[error("the ChatGPT sign-in is not vaulted")]
+    SignInNotVaulted,
+    #[error("the ChatGPT sign-in state is absent")]
+    SignInStateAbsent,
+    #[error("the ChatGPT sign-in is unfinished; sign in again")]
+    SignInUnfinished,
+    #[error("the ChatGPT sign-in belongs to another account; sign in again")]
+    AccountMismatch,
+    #[error("the ChatGPT sign-in has expired; it is renewed at the next start")]
+    SignInExpired,
+    #[error("ChatGPT model discovery timed out")]
+    TimedOut,
+    #[error("invalid listing")]
+    InvalidListing,
+    #[error("the account no longer offers the selected model {0}; sign in again or choose another model")]
+    SelectedModelMissing(String),
+    #[error("{0}")]
+    SignIn(#[from] chatgpt::SignInError),
+    #[error("{0}")]
+    Binding(#[from] grapt_login::vault::VaultError),
+    #[error("{0}")]
+    Listing(#[from] ChatGptListingError),
+    #[error("{0}")]
+    Store(#[from] std::io::Error),
+    #[error("{0}")]
+    Republish(#[from] super::catalog_refresh::RepublishError),
+}
+
 /// The account's model listing as a connection stores it: the rows it shows
 /// and the catalog runs, stamped with when and under which client version it
 /// was fetched; and the model a first connection defaults to.
-pub(super) fn listing(bytes: &[u8], now: i64) -> Result<(Vec<u8>, String), String> {
+pub(super) fn listing(bytes: &[u8], now: i64) -> Result<(Vec<u8>, String), ChatGptListingError> {
     if bytes.len() > LISTING_CAP {
-        return Err("ChatGPT model list exceeds its bound".into());
+        return Err(ChatGptListingError::ExceedsBound);
     }
     let mut listing: Value =
-        serde_json::from_slice(bytes).map_err(|_| "invalid ChatGPT model list")?;
+        serde_json::from_slice(bytes).map_err(|_| ChatGptListingError::InvalidList)?;
     let rows = listing["models"]
         .as_array_mut()
         .filter(|rows| rows.len() <= 1024)
-        .ok_or("invalid ChatGPT model list")?;
+        .ok_or(ChatGptListingError::InvalidList)?;
     rows.retain(|row| match row.get("visibility") {
         None => true,
         Some(Value::String(visibility)) => matches!(visibility.as_str(), "list" | "none"),
         _ => false,
     });
-    let provider = KeyProvider::from_id("openai")
-        .map_err(|error| error.to_string())?
-        .ok_or("OpenAI catalog metadata is absent")?;
+    let provider =
+        KeyProvider::from_id("openai")?.ok_or(ChatGptListingError::MissingOpenAiCatalog)?;
     let keys: Vec<_> = rows
         .iter()
         .filter_map(|row| row["slug"].as_str().map(|id| json!({"id":id})))
         .collect();
-    let known = provider
-        .supported_listing(
-            &serde_json::to_vec(&json!({"data":keys})).map_err(|_| "invalid ChatGPT model list")?,
-        )
-        .map_err(|error| error.to_string())?;
-    let model = provider
-        .default_model(&known)
-        .map_err(|error| error.to_string())?;
-    let known: Value = serde_json::from_slice(&known).map_err(|_| "invalid ChatGPT model list")?;
+    let known = provider.supported_listing(
+        &serde_json::to_vec(&json!({"data":keys})).map_err(|_| ChatGptListingError::InvalidList)?,
+    )?;
+    let model = provider.default_model(&known)?;
+    let known: Value =
+        serde_json::from_slice(&known).map_err(|_| ChatGptListingError::InvalidList)?;
     let known = known["data"]
         .as_array()
-        .ok_or("invalid ChatGPT model list")?;
+        .ok_or(ChatGptListingError::InvalidList)?;
     rows.retain(|row| {
         row["slug"]
             .as_str()
@@ -69,12 +116,12 @@ pub(super) fn listing(bytes: &[u8], now: i64) -> Result<(Vec<u8>, String), Strin
     chatgpt::stamp_discovery(
         listing
             .as_object_mut()
-            .ok_or("invalid ChatGPT model list")?,
+            .ok_or(ChatGptListingError::InvalidList)?,
         now,
     );
-    let bytes = serde_json::to_vec(&listing).map_err(|_| "invalid ChatGPT model list")?;
+    let bytes = serde_json::to_vec(&listing).map_err(|_| ChatGptListingError::InvalidList)?;
     if bytes.len() > LISTING_CAP {
-        return Err("ChatGPT model list exceeds its bound".into());
+        return Err(ChatGptListingError::ExceedsBound);
     }
     Ok((bytes, model))
 }
@@ -164,7 +211,7 @@ impl ConnectionSetup {
         }
         if replaced {
             if let Err(reason) = self.republish_serialized().await {
-                refused.push(reason);
+                refused.push(reason.to_string());
             }
         }
         refused
@@ -175,12 +222,12 @@ impl ConnectionSetup {
         client: &chatgpt::SignInClient,
         connection: &Connection,
         selected: Option<String>,
-    ) -> Result<Refreshed, String> {
+    ) -> Result<Refreshed, ChatGptRefreshError> {
         let now = grapt_store::SystemClock.now().as_millis();
         let (root, record) = (self.root.clone(), connection.clone());
         let tokens = tokio::task::spawn_blocking(move || stale_sign_in(&root, &record, now))
             .await
-            .map_err(|_| "ChatGPT discovery reader stopped")??;
+            .map_err(|_| ChatGptRefreshError::ReaderStopped)??;
         let Some(tokens) = tokens else {
             return Ok(Refreshed::Current);
         };
@@ -189,57 +236,56 @@ impl ConnectionSetup {
             .as_deref()
             .unwrap_or(chatgpt::CODEX_BACKEND);
         if let CredentialFormat::VaultedOAuth { binding } = &connection.credential_format {
-            binding
-                .check_api(endpoint)
-                .map_err(|error| error.to_string())?;
+            binding.check_api(endpoint)?;
         }
         let raw = tokio::time::timeout(
             FETCH_LIMIT,
             chatgpt::discover_models(client, endpoint, &tokens),
         )
         .await
-        .map_err(|_| "ChatGPT model discovery timed out")?
-        .map_err(|error| error.to_string())?;
+        .map_err(|_| ChatGptRefreshError::TimedOut)??;
         let (bytes, _) = listing(&raw, now)?;
         if let Some(model) = selected {
-            let offered: Value = serde_json::from_slice(&bytes).map_err(|_| "invalid listing")?;
+            let offered: Value =
+                serde_json::from_slice(&bytes).map_err(|_| ChatGptRefreshError::InvalidListing)?;
             if !offered["models"].as_array().is_some_and(|rows| {
                 rows.iter()
                     .any(|row| row["slug"].as_str() == Some(model.as_str()))
             }) {
-                return Err(format!(
-                    "the account no longer offers the selected model {model}; sign in again or choose another model"
-                ));
+                return Err(ChatGptRefreshError::SelectedModelMissing(model));
             }
         }
         let permit = Arc::clone(&self.operations)
             .acquire_owned()
             .await
-            .map_err(|_| "connection owner stopped")?;
+            .map_err(|_| ChatGptRefreshError::OwnerStopped)?;
         let (root, fetched) = (self.root.clone(), connection.clone());
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
             Store::open(&root)
                 .and_then(|mut store| store.refresh_oauth_listing(&fetched, &bytes))
-                .map_err(|error| error.to_string())
+                .map_err(ChatGptRefreshError::Store)
         })
         .await
-        .map_err(|_| "ChatGPT discovery writer stopped")??;
+        .map_err(|_| ChatGptRefreshError::WriterStopped)??;
         Ok(Refreshed::Replaced)
     }
 
-    async fn republish_serialized(&self) -> Result<(), String> {
+    async fn republish_serialized(&self) -> Result<(), ChatGptRefreshError> {
         let permit = Arc::clone(&self.operations)
             .acquire_owned()
             .await
-            .map_err(|_| "connection owner stopped")?;
+            .map_err(|_| ChatGptRefreshError::OwnerStopped)?;
         let owner = self.clone();
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            owner.republish().map(drop)
+            owner
+                .republish()
+                .map(drop)
+                .map_err(ChatGptRefreshError::from)
         })
         .await
-        .map_err(|_| "connection publisher stopped")?
+        .map_err(|_| ChatGptRefreshError::PublisherStopped)?
     }
 }
 
@@ -249,7 +295,7 @@ fn stale_sign_in(
     root: &Path,
     connection: &Connection,
     now: i64,
-) -> Result<Option<chatgpt::Tokens>, String> {
+) -> Result<Option<chatgpt::Tokens>, ChatGptRefreshError> {
     let cached = grapt_login::profile_security::read_owner_only_file(
         &root.join(&connection.discovery_file),
         LISTING_CAP,
@@ -260,27 +306,25 @@ fn stale_sign_in(
         return Ok(None);
     }
     let CredentialFormat::VaultedOAuth { binding } = &connection.credential_format else {
-        return Err("the ChatGPT sign-in is not vaulted".into());
+        return Err(ChatGptRefreshError::SignInNotVaulted);
     };
     let files = chatgpt::SignInFiles::new(
         connection
             .oauth_file
             .as_deref()
-            .ok_or("the ChatGPT sign-in state is absent")?,
+            .ok_or(ChatGptRefreshError::SignInStateAbsent)?,
         &connection.credential_file,
     )
     .and_then(|files| files.with_vault(connection.id.clone(), binding.clone()))
-    .and_then(|files| files.with_generation(connection.credential_version.clone()))
-    .map_err(|error| error.to_string())?;
+    .and_then(|files| files.with_generation(connection.credential_version.clone()))?;
     let tokens = files
-        .load(root)
-        .map_err(|error| error.to_string())?
-        .ok_or("the ChatGPT sign-in is unfinished; sign in again")?;
+        .load(root)?
+        .ok_or(ChatGptRefreshError::SignInUnfinished)?;
     if tokens.account != connection.account.as_str() {
-        return Err("the ChatGPT sign-in belongs to another account; sign in again".into());
+        return Err(ChatGptRefreshError::AccountMismatch);
     }
     if tokens.expires_at.as_millis() <= now {
-        return Err("the ChatGPT sign-in has expired; it is renewed at the next start".into());
+        return Err(ChatGptRefreshError::SignInExpired);
     }
     Ok(Some(tokens))
 }

@@ -6,7 +6,7 @@ pub(crate) enum ProviderGenerationError {
     #[error("{0}")]
     Components(#[from] grapt_platform::ConfigPublicationError),
     #[error("{0}")]
-    Catalog(String),
+    Catalog(#[from] crate::providers::catalog::InvalidProductProjectError),
     #[error("{0}")]
     Context(#[from] crate::target_authority::TargetError),
     #[error("{0}")]

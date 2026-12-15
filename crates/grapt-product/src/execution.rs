@@ -337,10 +337,10 @@ impl LocationRuntime for LiveLocation {
                 &self.service_root,
                 Path::new(record.placement.directory()),
             )
-            .map_err(PreparationError::Agent)?;
+            .map_err(|error| PreparationError::Agent(error.to_string()))?;
             Ok(agents
                 .selected(record.agent.as_deref().unwrap_or("default"))
-                .map_err(PreparationError::Agent)?
+                .map_err(|error| PreparationError::Agent(error.to_string()))?
                 .and_then(|agent| agent.steps))
         };
         read().map_err(|error| LocationError::Refused {
