@@ -143,8 +143,7 @@ pub(crate) fn admit_with_options(
     // Placement was prepared before admission. Refuse a mismatched parent or
     // source before any child Session or operation can be written.
     let directory = options.directory(parent, record.placement.directory())?;
-    let provider_catalog = application.catalog_snapshot();
-    let service_root = std::path::Path::new(&provider_catalog.directory);
+    let service_root = application.plugins.service_root();
     let parent_policy = crate::agent_definitions::effective_policy(service_root, &record, |id| {
         application
             .control_record(id)

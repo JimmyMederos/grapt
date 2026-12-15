@@ -15,7 +15,10 @@ const STORED: &str =
     r#"{"models":[{"slug":"gpt-5.6","context_window":272000,"supported_reasoning_levels":[]}]}"#;
 const LIVE: &str = r#"{"models":[{"slug":"gpt-5.6","context_window":272000,"supported_reasoning_levels":[]},{"slug":"gpt-6.2-sol","visibility":"list","minimal_client_version":"0.174.0","supported_reasoning_levels":[]}]}"#;
 
-struct Profile(PathBuf);
+struct Profile(
+    PathBuf,
+    tokio::sync::oneshot::Receiver<crate::prompt_driver::PromptDriver>,
+);
 impl Drop for Profile {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
@@ -68,13 +71,13 @@ fn signed_in_profile(
     expires_in: i64,
     activate: bool,
 ) -> Result<(Profile, Arc<ConnectionSetup>, Connection), Box<dyn std::error::Error>> {
-    let profile = Profile(std::env::temp_dir().join(format!(
+    let dir = std::env::temp_dir().join(format!(
         "grapt-chatgpt-discovery-{name}-{}",
         std::process::id()
-    )));
-    let _ = std::fs::remove_dir_all(&profile.0);
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
     grapt_login::profile_security::isolate_test_keystore()?;
-    crate::connection_setup::first_use::initialize_empty_profile(&profile.0)?;
+    crate::connection_setup::first_use::initialize_empty_profile(&dir)?;
     let id = ProviderId::new("chatgpt").ok_or("provider")?;
     let (credential_file, discovery_file) = next_key_files(&id, None, "fixture")?;
     let binding = DestinationBinding::oauth(
@@ -103,7 +106,7 @@ fn signed_in_profile(
             binding: binding.clone(),
         },
     };
-    let mut store = Store::open(&profile.0)?;
+    let mut store = Store::open(&dir)?;
     let mut records = store.load()?.ok_or("connection metadata absent")?;
     records.connections.push(connection.clone());
     records.default_model = Some(DefaultModel {
@@ -136,12 +139,12 @@ fn signed_in_profile(
         child_attempts: std::num::NonZeroUsize::new(1).ok_or("zero limit")?,
     };
     let hub = crate::application::event_hub()?;
-    let (owner, _driver) = if activate {
-        ConnectionSetup::pending(&profile.0, hub, limits, false)
+    let (owner, driver) = if activate {
+        ConnectionSetup::pending(&dir, hub, limits, false)
     } else {
-        ConnectionSetup::administration(&profile.0, hub, limits, false)
+        ConnectionSetup::administration(&dir, hub, limits, false)
     };
-    Ok((profile, owner, connection))
+    Ok((Profile(dir, driver), owner, connection))
 }
 
 /// Every top-level profile file but the connection's listing: the sealed
@@ -274,51 +277,70 @@ async fn a_listing_fetched_for_a_replaced_connection_is_not_written() -> TestRes
     Ok(())
 }
 
+fn saw_providers_changed(
+    sub: &grapt_api::wire::DogfoodEventSubscription,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    sub.cancel();
+    while let Some(frame) = sub.next_frame()? {
+        if std::str::from_utf8(&frame)?.contains("\"type\":\"providers.changed\"") {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 #[tokio::test]
 async fn a_selection_waits_for_the_refresh_and_admits_its_model_without_restarting() -> TestResult {
+    use crate::application::selection;
+    use grapt_connections::store::InstallCommit;
+    use grapt_platform::profile_configuration::ConnectionChange;
     let (base, _heads) = backend(vec![reply("200 OK", LIVE)]).await?;
-    let (_profile, owner, _connection) = signed_in_profile("live", &base, DAY, true)?;
+    let (mut profile, owner, _connection) = signed_in_profile("live", &base, DAY, true)?;
     let records = Store::read_snapshot(&owner.root)?.ok_or("connections absent")?;
-    let crate::connection_setup::install::Prepared::First(application, _driver) =
-        owner.prepare_generation(&records)?
-    else {
-        return Err("the first generation did not open an application".into());
+    let prepared = owner.prepare_generation(&records)?;
+    let approval = ConnectionChange::prepare(&owner.root, Some(&records), &records)?;
+    let first_events = owner.hub.subscribe_host()?;
+    let commit = InstallCommit {
+        durability_error: None,
+        cleanup_error: None,
     };
-    *owner.application.lock().map_err(|_| "application slot")? = Some(Arc::clone(&application));
+    owner.publish_generation(prepared, approval, commit)?;
+    assert!(profile.1.try_recv().is_ok() && saw_providers_changed(&first_events)?);
+    let app = owner
+        .application
+        .lock()
+        .map_err(|_| "slot")?
+        .clone()
+        .ok_or("app")?;
+    let dir = profile.0.to_str().ok_or("profile")?.to_owned();
+    let seed = grapt_session::SessionSeed::new(app.catalog_snapshot().project.clone(), dir, "s")?;
+    let session = app.create_session_record(&seed)?;
     let selected = json!({"providerID":"chatgpt","id":"gpt-6.2-sol"});
-    assert!(crate::application::selection::resolve_model(&application, &selected).is_err());
-    // A selection made while the refresh is announced waits for its models.
-    let announced = application.providers.begin_refresh();
-    let waiting = {
-        let (application, selected) = (Arc::clone(&application), selected.clone());
-        tokio::spawn(async move {
-            crate::application::selection::resolve_model_settled(&application, &selected).await
-        })
-    };
-    let advisories = application.hub.subscribe_host()?;
-    let refused = owner
+    assert!(selection::resolve_model(&app, &selected).is_err());
+    let announced = app.providers.begin_refresh();
+    let (app1, sel1) = (Arc::clone(&app), selected.clone());
+    let waiting = tokio::spawn(async move { selection::resolve_model_settled(&app1, &sel1).await });
+    let (app2, sid) = (Arc::clone(&app), session.clone());
+    let dto: grapt_api::wire::SessionModelSelectDto =
+        serde_json::from_value(json!({"model": selected}))?;
+    let subagent =
+        tokio::spawn(async move { selection::subagent_set(&app2, sid, Some(dto)).await });
+    let advisories = app.hub.subscribe_host()?;
+    assert!(owner
         .refresh_chatgpt_discovery(&chatgpt::loopback_client(&base)?)
-        .await;
-    assert_eq!(refused, Vec::<String>::new());
-    // Connected clients hear that the published providers changed.
-    advisories.cancel();
-    let mut kinds = Vec::new();
-    for _ in 0..64 {
-        let Some(frame) = advisories.next_frame()? else {
-            break;
-        };
-        kinds.extend(std::str::from_utf8(&frame)?.lines().filter_map(|line| {
-            let event: serde_json::Value =
-                serde_json::from_str(line.strip_prefix("data:")?.trim()).ok()?;
-            event["type"].as_str().map(str::to_owned)
-        }));
-    }
-    assert!(
-        kinds.iter().any(|kind| kind == "providers.changed"),
-        "{kinds:?}"
-    );
+        .await
+        .is_empty());
+    assert!(saw_providers_changed(&advisories)?);
     drop(announced);
     waiting.await??;
-    crate::application::selection::resolve_model(&application, &selected)?;
+    subagent.await?.map_err(|e| format!("{e:?}"))?;
+    let stored = app.inbox_gateway().exclusive_blocking(move |inbox| {
+        grapt_session::selection::subagent_model(inbox.store().connection(), &session)
+    })??;
+    assert_eq!(
+        stored.as_ref().map(|m| &m["id"]),
+        Some(&json!("gpt-6.2-sol"))
+    );
+    selection::resolve_model(&app, &selected)?;
     Ok(())
 }

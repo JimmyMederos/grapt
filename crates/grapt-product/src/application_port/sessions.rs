@@ -99,11 +99,10 @@ pub(super) fn session_subagent_model_set(
     session_id: WireId<SessionId>,
     request: Option<SessionModelSelectDto>,
 ) -> ApplicationFuture<NoContent, SessionLookupApplicationError> {
-    off_worker(
-        application,
-        move |application| selection::subagent_set(application, session_id.into_inner(), request),
-        route_failed,
-    )
+    let application = application.clone();
+    Box::pin(async move {
+        selection::subagent_set(&application, session_id.into_inner(), request).await
+    })
 }
 
 pub(super) fn session_pending_list(

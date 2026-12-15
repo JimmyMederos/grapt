@@ -82,3 +82,25 @@ fn only_the_initial_bom_is_ignored_across_chunks() {
         assert_eq!(decoded(stream.as_bytes(), chunk_size), expected);
     }
 }
+
+#[test]
+fn keepalive_comments_set_heartbeat_including_openrouter_processing() {
+    for (input, expected) in [
+        (": OPENROUTER PROCESSING\n\n", true),
+        (": ping\n\n", true),
+        (": unrelated comment\n\n", false),
+    ] {
+        for chunk_size in [input.len(), 1] {
+            let mut decoder = SseDecoder::new();
+            let mut saw_heartbeat = false;
+            let mut payloads = Vec::new();
+            for chunk in input.as_bytes().chunks(chunk_size) {
+                payloads.extend(decoder.feed(chunk).unwrap_or_else(|e| panic!("{e:?}")));
+                saw_heartbeat |= decoder.take_heartbeat();
+            }
+            assert!(payloads.is_empty());
+            assert_eq!(saw_heartbeat, expected, "{input:?} chunk={chunk_size}");
+            assert!(!decoder.take_heartbeat());
+        }
+    }
+}

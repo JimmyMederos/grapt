@@ -336,3 +336,59 @@ async fn witness(
     }
     Err(format!("{what} never happened").into())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn permission_and_undo_routes_use_service_root_not_workspace() -> TestResult {
+    use crate::application::{selection, test_provider};
+    use crate::subagent::{admit_with_options, ChildOptions};
+    let (workspace, service) = (tempfile::tempdir()?, tempfile::tempdir()?);
+    let (ws, sr) = (workspace.path(), service.path());
+    let store = grapt_store::EventStore::open(&ws.join("r.sqlite3"), "sr")?;
+    let target = crate::production::tests::projection_target()?;
+    let plugins = crate::plugin_runtime::PluginRuntime::compose(sr);
+    let (app, _d) = test_provider::open(
+        ws,
+        store,
+        &target,
+        crate::application::event_hub()?,
+        plugins,
+    )?;
+    let base = std::fs::read_to_string(ws.join("service.conf"))?;
+    std::fs::write(
+        ws.join("service.conf"),
+        format!("{base}permission_preset=bogus\n"),
+    )?;
+    std::fs::write(
+        sr.join("service.conf"),
+        format!("{base}permission_preset=inspect\n"),
+    )?;
+    let dir = ws.to_str().ok_or("ws")?.to_owned();
+    let seed = grapt_session::SessionSeed::new(app.catalog_snapshot().project.clone(), dir, "sr")?;
+    let session = app.create_session_record(&seed)?;
+    let cred = grapt_api::PresentedCredential::new("Basic Zml4dHVyZTpzZWNyZXQ=");
+    let who = fork_service(sr, &app)?
+        .authenticate_credential(&cred)
+        .map_err(|e| format!("{e:?}"))?;
+    let wid = WireId::parse(session.as_str().to_owned()).ok_or("wire")?;
+    let req = decode(json!({"action": "fs.modify", "resources": ["a.txt"]}))?;
+    let resp = crate::permission::create(&app, who, wid, req)
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    assert_eq!(serde_json::to_value(resp)?["data"]["effect"], "deny");
+    selection::preset(&app, session.clone(), decode(json!({"preset": "plan"}))?)
+        .map_err(|e| format!("{e:?}"))?;
+    let rec = context::session_record(&app, &session).map_err(|e| format!("{e:?}"))?;
+    assert!(matches!(
+        super::refuse_plan(&app, &rec, Direction::Undo),
+        Err(Error::InvalidRequest(_))
+    ));
+    let _workspace = app.undo_workspace(ws).map_err(|e| format!("{e:?}"))?;
+    assert!(!ws.join("checkpoints").exists());
+    let agent = grapt_types::AgentId::new("agt_live_headless1").ok_or("agent")?;
+    let opts = ChildOptions::new(grapt_session::subagent::SubagentMode::Foreground);
+    let admitted = admit_with_options(&app, &session, &agent, "sr-child", None, &opts)
+        .map_err(|e| format!("{e:?}"))?;
+    let child = context::session_record(&app, &admitted.session).map_err(|e| format!("{e:?}"))?;
+    assert_eq!(child.preset.as_deref(), Some("inspect"));
+    Ok(())
+}

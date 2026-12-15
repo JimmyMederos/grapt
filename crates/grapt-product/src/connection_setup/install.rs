@@ -491,8 +491,8 @@ impl ConnectionSetup {
                     .install(application.clone(), application.clone())
                     .map_err(PublishGenerationError::SlotInstall)?;
                 match self.application.lock() {
-                    Ok(mut current) => *current = Some(application),
-                    Err(poisoned) => *poisoned.into_inner() = Some(application),
+                    Ok(mut current) => *current = Some(Arc::clone(&application)),
+                    Err(poisoned) => *poisoned.into_inner() = Some(Arc::clone(&application)),
                 }
                 let sender = match self.driver.lock() {
                     Ok(mut sender) => sender.take(),
@@ -502,6 +502,7 @@ impl ConnectionSetup {
                 sender
                     .send(driver)
                     .map_err(|_| PublishGenerationError::ServiceStopped)?;
+                notify_providers_changed(&application);
             }
         }
         if let Some(reason) = commit.cleanup_error {
@@ -548,9 +549,13 @@ pub(super) fn publish(
     application: &ServerApplication,
     generation: crate::providers::generation::Generation,
 ) {
+    application.providers.publish(generation);
+    notify_providers_changed(application);
+}
+
+fn notify_providers_changed(application: &ServerApplication) {
     use grapt_api::wire::{DogfoodEvent, FiniteF64, LiveEvent, ProvidersChangedData, WireId};
     use grapt_types::IdAuthority;
-    application.providers.publish(generation);
     let id =
         WireId::<grapt_types::EventId>::parse(format!("evt_{}", application.ids.mint().as_str()));
     let created = FiniteF64::try_new(application.clock.now().as_millis() as f64);

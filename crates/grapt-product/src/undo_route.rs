@@ -186,13 +186,15 @@ fn refuse_plan(
     record: &grapt_session::SessionRecord,
     direction: Direction,
 ) -> Result<(), Error> {
-    let catalog = application.catalog_snapshot();
-    let policy =
-        crate::agent_definitions::effective_policy(Path::new(&catalog.directory), record, |id| {
+    let policy = crate::agent_definitions::effective_policy(
+        application.plugins.service_root(),
+        record,
+        |id| {
             context::session_record(application, id)
                 .map_err(crate::permission_preset::EffectivePolicyError::AncestorLookup)
-        })
-        .map_err(|error| Error::Conflict(conflict(error)))?;
+        },
+    )
+    .map_err(|error| Error::Conflict(conflict(error)))?;
     if policy.mode == grapt_types::SessionMode::Plan {
         let command = match direction {
             Direction::Undo => "/undo",
@@ -207,8 +209,7 @@ fn refuse_plan(
 
 impl ServerApplication {
     fn undo_workspace(&self, root: &Path) -> Result<checkpoints::Workspace, Error> {
-        let provider_catalog = self.catalog_snapshot();
-        let service = Path::new(&provider_catalog.directory);
+        let service = self.plugins.service_root();
         let artifacts = Arc::new(
             crate::production_backing::open_checkpoint_artifacts(service)
                 .map_err(|error| Error::Unknown(unknown(error)))?,

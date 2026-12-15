@@ -59,10 +59,12 @@ pub fn references(value: Option<&Value>) -> Result<Vec<ArtifactRef>, ImageRefere
     if !root.contains_key("userImages") {
         return Ok(Vec::new());
     }
-    if root
-        .keys()
-        .any(|key| !matches!(key.as_str(), "userImages" | "origin" | "maxSteps"))
-    {
+    if root.keys().any(|key| {
+        !matches!(
+            key.as_str(),
+            "userImages" | "origin" | "maxSteps" | "maxBudgetUsd"
+        )
+    }) {
         return Err(ImageReferenceError::UnexpectedMetadataField);
     }
     let images = root
@@ -102,4 +104,39 @@ pub fn references(value: Option<&Value>) -> Result<Vec<ArtifactRef>, ImageRefere
             Ok(ArtifactRef::new(id, length, digest))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::num::NonZeroU32;
+
+    #[test]
+    fn user_images_with_max_budget_usd_round_trip_and_unknown_key_is_refused(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let image = ArtifactRef::new(
+            ArtifactId::new("art_img_budget").ok_or("artifact id")?,
+            128,
+            ArtifactDigest::new("sha256:0123456789abcdef").ok_or("digest")?,
+        );
+        let images = [image.clone()];
+        let limit = grapt_types::UsdLimit::new(1.5).ok_or("usd limit")?;
+        let metadata = options::UserInputOptions {
+            images: &images,
+            origin: UserInputOrigin::SeatStartup,
+            max_steps: NonZeroU32::new(4),
+            max_budget_usd: Some(limit),
+        }
+        .metadata()?;
+        assert_eq!(references(metadata.as_ref())?, vec![image]);
+        assert_eq!(options::max_budget_usd(metadata.as_ref())?, Some(limit));
+
+        let mut bad = metadata.ok_or("metadata")?;
+        bad["unexpected"] = json!(true);
+        assert!(matches!(
+            references(Some(&bad)),
+            Err(ImageReferenceError::UnexpectedMetadataField)
+        ));
+        Ok(())
+    }
 }

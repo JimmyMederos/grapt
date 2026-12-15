@@ -118,7 +118,7 @@ fn create_now(
     let agent =
         permission_agent(value.get("agent"), record.agent.as_deref()).map_err(invalid_request)?;
     let policy = crate::agent_definitions::effective_policy(
-        std::path::Path::new(&application.catalog_snapshot().directory),
+        application.plugins.service_root(),
         &record,
         |id| {
             grapt_session::SessionStore::over(inbox.store())

@@ -233,7 +233,7 @@ pub(crate) fn subagent_get(
     )
 }
 
-pub(crate) fn subagent_set(
+pub(crate) async fn subagent_set(
     application: &ServerApplication,
     session: SessionId,
     request: Option<grapt_api::wire::SessionModelSelectDto>,
@@ -242,14 +242,29 @@ pub(crate) fn subagent_set(
         .map(|request| serde_json::to_value(request.model().get()))
         .transpose()
         .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))?;
-    let model = model
-        .as_ref()
-        .map(|model| resolve_model(application, model))
-        .transpose()
-        .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))?;
-    commit_selection(application, session, move |store, authorities, session| {
-        grapt_session::selection::select_subagent_model(store, authorities, session, model.as_ref())
-    })
+    let model = match model.as_ref() {
+        Some(model) => Some(
+            resolve_model_settled(application, model)
+                .await
+                .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))?,
+        ),
+        None => None,
+    };
+    super::read_projection::off_worker(
+        application,
+        move |application| {
+            commit_selection(application, session, move |store, authorities, session| {
+                grapt_session::selection::select_subagent_model(
+                    store,
+                    authorities,
+                    session,
+                    model.as_ref(),
+                )
+            })
+        },
+        |detail| SessionLookupApplicationError::InvalidRequest(invalid(detail)),
+    )
+    .await
 }
 
 pub(crate) fn agent(
