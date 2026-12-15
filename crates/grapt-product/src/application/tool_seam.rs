@@ -1,11 +1,13 @@
 //! Late-bound tool seam connecting synchronous tool dispatch to higher-layer
-//! product owners (`history`, `followup`, `subagent`) without cyclic edges.
+//! product owners (`history`, `followup`, `subagent`, `continuation`) without cyclic edges.
 
 use std::sync::{Arc, OnceLock, Weak};
 
 use grapt_api::SealedPrincipal;
 use grapt_runtime::supervisor::BoxFuture;
 use grapt_runtime::ToolCancellation;
+use grapt_session::inbox::InboxGateway;
+use grapt_store::{artifact::FilesystemArtifactStore, EventStore};
 use grapt_types::{AgentId, MessageId, SessionId, ToolCallId};
 
 use super::ServerApplication;
@@ -15,6 +17,15 @@ use super::ServerApplication;
 pub(crate) enum ReadHistoryRequest {
     List { cursor: Option<String> },
     Message { id: MessageId, offset: usize },
+}
+
+/// Request payload for the `history` tool snapshot read.
+#[derive(Debug, Clone)]
+pub(crate) struct HistorySnapshotRequest {
+    pub(crate) session: SessionId,
+    pub(crate) call: Option<ToolCallId>,
+    pub(crate) cursor: Option<u64>,
+    pub(crate) offset: Option<u64>,
 }
 
 /// Validated arguments for spawning a background child agent.
@@ -92,6 +103,20 @@ pub(crate) trait ProductToolPort: Send + Sync {
         parent: &SessionId,
         child: &SessionId,
     ) -> Result<Vec<u8>, ToolPortError>;
+
+    fn progress_owner(
+        &self,
+        store: &EventStore,
+        session: &SessionId,
+        call: &ToolCallId,
+    ) -> Option<(ToolCallId, MessageId)>;
+
+    fn history_snapshot<'a>(
+        &'a self,
+        gateway: &'a InboxGateway,
+        artifacts: Arc<FilesystemArtifactStore>,
+        request: HistorySnapshotRequest,
+    ) -> BoxFuture<'a, Result<Vec<u8>, ToolPortError>>;
 }
 
 struct BoundSeam {

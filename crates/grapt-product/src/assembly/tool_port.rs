@@ -1,15 +1,18 @@
 //! Live implementation of `ProductToolPort`, bound during assembly above
-//! `tools`, `history`, `followup`, and `subagent`.
+//! `tools`, `history`, `followup`, `subagent`, and `continuation`.
 
 use std::sync::{Arc, Weak};
 
 use grapt_api::SealedPrincipal;
 use grapt_runtime::supervisor::BoxFuture;
 use grapt_runtime::ToolCancellation;
-use grapt_types::{AgentId, SessionId, ToolCallId};
+use grapt_session::inbox::InboxGateway;
+use grapt_store::{artifact::FilesystemArtifactStore, EventStore};
+use grapt_types::{AgentId, MessageId, SessionId, ToolCallId};
 
 use crate::application::tool_seam::{
-    FollowupToolError, ProductToolPort, ReadHistoryRequest, SpawnAgentTask, ToolPortError,
+    FollowupToolError, HistorySnapshotRequest, ProductToolPort, ReadHistoryRequest, SpawnAgentTask,
+    ToolPortError,
 };
 use crate::application::ServerApplication;
 
@@ -113,5 +116,36 @@ impl ProductToolPort for LiveToolPort {
         let application = self.upgrade()?;
         crate::subagent::tool_ops::run_interrupt(&application, parent, child)
             .map_err(|error| ToolPortError::Failed(Box::new(error)))
+    }
+
+    fn progress_owner(
+        &self,
+        store: &EventStore,
+        session: &SessionId,
+        call: &ToolCallId,
+    ) -> Option<(ToolCallId, MessageId)> {
+        crate::continuation::progress::owner(store, session, call)
+            .ok()
+            .flatten()
+    }
+
+    fn history_snapshot<'a>(
+        &'a self,
+        gateway: &'a InboxGateway,
+        artifacts: Arc<FilesystemArtifactStore>,
+        request: HistorySnapshotRequest,
+    ) -> BoxFuture<'a, Result<Vec<u8>, ToolPortError>> {
+        Box::pin(async move {
+            crate::continuation::history_snapshot(
+                gateway,
+                artifacts,
+                request.session,
+                request.call,
+                request.cursor,
+                request.offset,
+            )
+            .await
+            .map_err(|error| ToolPortError::Failed(Box::new(error)))
+        })
     }
 }

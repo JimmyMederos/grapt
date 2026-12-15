@@ -124,6 +124,7 @@ pub(super) struct McpCallContext<'a> {
     pub session: &'a SessionId,
     pub tool: &'a str,
     pub custody: &'a Arc<Mutex<crate::application::session_capabilities::SessionCapabilities>>,
+    pub seam: &'a crate::application::tool_seam::ChildSeam,
     pub machine: Option<&'a BoundedArtifactWriter<FilesystemArtifactStore>>,
 }
 
@@ -137,14 +138,14 @@ struct CallBinding {
 /// A pooled reader can pin the previous binding before a capability rebind.
 async fn call_binding(
     gateway: &InboxGateway,
-    custody: &Arc<Mutex<crate::application::session_capabilities::SessionCapabilities>>,
-    session: &SessionId,
+    context: &McpCallContext<'_>,
     location: &str,
     server: &str,
     call: &ToolCallId,
 ) -> Result<CallBinding, String> {
-    let custody = Arc::clone(custody);
-    let session = session.clone();
+    let custody = Arc::clone(context.custody);
+    let seam = context.seam.clone();
+    let session = context.session.clone();
     let location = location.to_owned();
     let server = server.to_owned();
     let call = call.clone();
@@ -160,9 +161,9 @@ async fn call_binding(
         let metadata = crate::application::session_capabilities::call_metadata(
             inbox, &custody, &session, &server,
         )?;
-        let progress = crate::continuation::progress::owner(inbox.store(), &session, &call)
-            .ok()
-            .flatten();
+        let progress = seam
+            .port()
+            .and_then(|port| port.progress_owner(inbox.store(), &session, &call));
         Ok(CallBinding {
             metadata,
             placement,
@@ -186,14 +187,6 @@ pub(super) async fn run_mcp(
     forms: &grapt_extensions::mcp::elicitation::FormProducer,
     context: McpCallContext<'_>,
 ) -> Result<Vec<u8>, EffectFailure> {
-    let McpCallContext {
-        attempt,
-        service,
-        session,
-        tool,
-        custody,
-        machine,
-    } = context;
     // THE SERVER'S OWN BUDGET, asked for rather than assumed. A fixed constant
     // here ignored the `timeout.execution` a user configured, which is half of
     // the reason that field did nothing.
@@ -204,7 +197,16 @@ pub(super) async fn run_mcp(
         metadata,
         placement,
         progress: progress_call,
-    } = call_binding(&gateway, custody, session, location, &route.server, call).await?;
+    } = call_binding(&gateway, &context, location, &route.server, call).await?;
+    let McpCallContext {
+        attempt,
+        service,
+        session,
+        tool,
+        custody: _,
+        seam: _,
+        machine,
+    } = context;
     let mut forms = forms
         .connect(placement.directory(), &route.server)
         .map_err(|detail| {

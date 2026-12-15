@@ -1,9 +1,4 @@
 {
   "comment": "Shrink-only module dependency cycles per crate target, at every depth: every edge inside a cycle, by name. A target or edge not listed is held at none. Remove an edge once its cycle is broken; never add one.",
-  "entries": {
-    "grapt-product": {
-      "continuation -> tools": 1,
-      "tools -> continuation": 1
-    }
-  }
+  "entries": {}
 }
