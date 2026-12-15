@@ -32,28 +32,39 @@ signal.signal(signal.SIGTERM,signal.SIG_IGN)
 child=subprocess.Popen([sys.executable,'-c',
  "import signal,time;from pathlib import Path;"
  "signal.signal(signal.SIGTERM,signal.SIG_IGN);"
- "Path('descendant-ready').touch();time.sleep(30)"],
+ "Path('descendant-ready').touch();time.sleep(60)"],
  stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
 while not (root/'descendant-ready').exists():time.sleep(.01)
-(root/'children.json').write_text(json.dumps([os.getpid(),child.pid]))
-time.sleep(30)
+marker=root/'children.json.tmp'
+marker.write_text(json.dumps([os.getpid(),child.pid]))
+marker.replace(root/'children.json')
+time.sleep(60)
 """
 
 # Only qualification prerequisites are substituted. Publication calls the real
 # nightly_revert.remote through the actual batch entrypoint and signal handlers.
 CALLER = r"""
-import json,sys,time,subprocess
+import json,os,sys,time,subprocess
 from contextlib import nullcontext
 from pathlib import Path
-import nightly_revert
+import heavy,nightly_revert
 root=Path.cwd();mode=sys.argv[1]
+arm_file=os.environ.get('FIXTURE_ARM_FILE')
+if arm_file:
+ real_communicate=heavy.communicate_owned
+ def armed_communicate(process,input,timeout):
+  arm=Path(arm_file);deadline=time.monotonic()+30
+  while not arm.exists() and process.poll() is None and time.monotonic()<deadline:
+   time.sleep(.01)
+  return real_communicate(process,input,timeout)
+ heavy.communicate_owned=armed_communicate
 if mode=='direct':
  try:
   print(nightly_revert.remote("Write-Output 'synthetic request'",timeout=float(sys.argv[2])),end='')
  except (ValueError,RuntimeError,subprocess.TimeoutExpired) as error:
   print(type(error).__name__+': '+str(error),file=sys.stderr);raise SystemExit(1)
 else:
- import heavy,merge_batch,merge_batch_driver as driver
+ import merge_batch,merge_batch_driver as driver
  repository=root/'repository';(repository/'.git').mkdir(parents=True)
  (root/'worktrees').mkdir()
  owned_run=heavy.run
@@ -74,10 +85,7 @@ else:
  driver.landing.gate_invocation=lambda *a:(['fixture-qualification'],30)
  driver.landing.qualification_proof=lambda *a:None
  if mode=='timeout':
-  original_init=driver.Runner.__init__
-  def initialize(self,*a):
-   original_init(self,*a);self.deadline=time.monotonic()+1
-  driver.Runner.__init__=initialize
+  driver.Runner.deadline=property(lambda self:time.monotonic()+0.5,lambda self,value:None)
  queue=root/'accepted.json'
  queue.write_text(json.dumps([dict(root=str(repository),branch='slice',commit='a'*40,
   base='b'*40,owner='agt-author',reviewer='agt-reviewer',acceptance='msg-accepted',tier='2')]))
@@ -112,11 +120,13 @@ class RemoteTests(unittest.TestCase):
             finally:
                 os.close(descriptor)
 
-    def start(self, mode, caller='direct', timeout=5):
+    def start(self, mode, caller='direct', timeout=5, arm_timeout=False):
         # No inherited account configuration, durable job, controller or lease.
         environment = dict(PATH=str(self.root/'bin'), HOME=str(self.root),
                            PYTHONPATH=str(Path(nightly_revert.__file__).parent),
                            SECODE_WINDOWS_HOST='fixture.invalid', FIXTURE_MODE=mode)
+        if arm_timeout:
+            environment['FIXTURE_ARM_FILE'] = str(self.root/'timeout-armed')
         process = subprocess.Popen([sys.executable, '-B', '-c', CALLER, caller, str(timeout)],
                                    cwd=self.root, env=environment, text=True,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -130,7 +140,7 @@ class RemoteTests(unittest.TestCase):
 
     def children(self, process):
         marker = self.root/'children.json'
-        deadline = time.monotonic()+5
+        deadline = time.monotonic()+15
         while not marker.exists() and process.poll() is None and time.monotonic()<deadline:
             time.sleep(.01)
         if process.poll() is not None:
@@ -174,8 +184,9 @@ class RemoteTests(unittest.TestCase):
                     self.assertIn('Nightly controller refused: fixture refusal', error)
 
     def test_timeout_joins_term_resistant_local_group(self):
-        process = self.start('hang', timeout=1)
+        process = self.start('hang', timeout=0.5, arm_timeout=True)
         children = self.children(process)
+        (self.root/'timeout-armed').touch()
         _, error = process.communicate(timeout=15)
         self.assertEqual(process.returncode, 1, error)
         self.assertIn('TimeoutExpired', error)
@@ -206,8 +217,9 @@ class RemoteTests(unittest.TestCase):
         self.cancel_batch(signal.SIGINT)
 
     def test_batch_timeout_preserves_pending_publication_without_retry(self):
-        process = self.start('hang', caller='timeout')
+        process = self.start('hang', caller='timeout', arm_timeout=True)
         children = self.children(process)
+        (self.root/'timeout-armed').touch()
         out, error = process.communicate(timeout=15)
         self.assertEqual(process.returncode, 1, out+error)
         self.assert_joined(children)
