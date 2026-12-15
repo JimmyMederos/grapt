@@ -20,16 +20,16 @@ impl<C: Connection> Client<C> {
         self.selection_stamp = self.selection_stamp.next();
         self.sandbox_worktree_config_preview = None;
         self.reset_history_window();
-        self.promoted_inputs.clear();
+        self.submissions.clear_promoted();
         self.connection.cancel_read();
         self.recovery.history = None;
         // A gap belongs to the session being left. The new session's stream has
         // its own baseline, and carrying the old notice over would claim a
         // recovery this view never performed.
-        self.gap_recovery_pending = false;
+        self.stream.gap_recovery_pending = false;
         // A resume continues one watched Session's stream, never another's.
         self.drop_resume();
-        self.model = None;
+        self.catalogs.clear_model();
         self.attach_preset(session)?;
         self.selected = Some(session.clone());
         // Tell the service which Session this window watches; the last window
@@ -41,12 +41,12 @@ impl<C: Connection> Client<C> {
             // proves itself before this Session's snapshot is read.
             self.stream_replaced();
         }
-        self.subagent_model = None;
-        self.forms.clear();
+        self.catalogs.clear_subagent_model();
+        self.authority.clear_session_forms();
         // The forms and asks just cleared are what a snapshot installed; until
         // this selection installs its own, the session is not ready again,
         // even when it is the session that was selected before.
-        self.positions.forget_installed();
+        self.stream.positions.forget_installed();
         self.reads.forms.location_dirty = true;
         self.raise_session_forms(true);
         Ok(())
@@ -55,11 +55,11 @@ impl<C: Connection> Client<C> {
     /// Interactive resume restores saved choices without reapplying a launch hint.
     pub fn resume_session(&mut self, session: &SessionWireId) -> Result<(), ClientError> {
         let effort = self
-            .launch_effort
-            .take()
+            .catalogs
+            .take_launch_effort()
             .filter(|effort| effort.session.is_none());
         let result = self.attach_saved_session(session, false);
-        self.launch_effort = effort;
+        self.catalogs.set_launch_effort(effort);
         result
     }
 
@@ -67,14 +67,14 @@ impl<C: Connection> Client<C> {
     /// Missing or disabled saved choices keep the composer disabled; no default
     /// replaces them. An explicit launch effort is saved before submission.
     pub fn attach_launch_session(&mut self, session: &SessionWireId) -> Result<(), ClientError> {
-        let effort = self.launch_effort.take();
+        let effort = self.catalogs.take_launch_effort();
         // A refused prepared launch cannot leave previous choices ready.
         self.clear_attachment();
         let result = self.attach_saved_session(session, effort.is_some());
-        self.launch_effort = effort.map(|mut effort| {
+        self.catalogs.set_launch_effort(effort.map(|mut effort| {
             effort.session = Some(session.clone());
             effort
-        });
+        }));
         result?;
         if self.catalog_pending() {
             Ok(())
@@ -90,13 +90,13 @@ impl<C: Connection> Client<C> {
         &mut self,
         session: &SessionWireId,
     ) -> Result<PreparedCall, ClientError> {
-        let effort = self.launch_effort.take();
+        let effort = self.catalogs.take_launch_effort();
         // A refused prepared launch cannot leave previous choices ready.
         self.clear_attachment();
-        self.launch_effort = effort.map(|mut effort| {
+        self.catalogs.set_launch_effort(effort.map(|mut effort| {
             effort.session = Some(session.clone());
             effort
-        });
+        }));
         let stamp = self.selection_stamp;
         self.open_step(
             prepared::OpenStep::Session,
@@ -118,14 +118,14 @@ impl<C: Connection> Client<C> {
         // Unlike an interactive open, a launch is not attached without its
         // subagent model: startup pauses, and its retry reads it again.
         let read = subagents?;
-        let effort = self.launch_effort.take();
+        let effort = self.catalogs.take_launch_effort();
         if effort.is_some() {
             if let Some(model) = &mut opened.saved.model {
                 model.variant = None;
             }
         }
         let installed = self.install_open(session, opened, read);
-        self.launch_effort = effort;
+        self.catalogs.set_launch_effort(effort);
         installed?;
         if !self.catalog_pending() {
             self.apply_launch_effort()?;
@@ -150,9 +150,7 @@ impl<C: Connection> Client<C> {
             });
         }
         let directory = saved.project.worktree.clone();
-        if !self.launch_project.as_ref().is_some_and(|project| {
-            project.id == saved.project.id && project.worktree == saved.project.worktree
-        }) {
+        if !self.catalogs.launch_project_matches(&saved.project) {
             // A saved Session keeps its working directory, which may be nested
             // inside its repository. Compare the resolved checkout roots, not
             // that nested cwd against the launcher's repository root.
@@ -179,7 +177,7 @@ impl<C: Connection> Client<C> {
         }
         let choice = self.adopt_saved(session, saved, &bytes, directory)?;
         if let Err(error) = self.select(session) {
-            self.model = None;
+            self.catalogs.clear_model();
             return Err(error);
         }
         self.restore_saved_model(choice);
@@ -196,9 +194,7 @@ impl<C: Connection> Client<C> {
         row: &[u8],
         directory: String,
     ) -> Result<SavedChoice, ClientError> {
-        if self.launch_project.as_ref().is_some_and(|project| {
-            project.id != saved.project.id || project.worktree != saved.project.worktree
-        }) {
+        if self.catalogs.launch_project_conflicts(&saved.project) {
             return Err(ClientError::NotOffered {
                 what: "session in launch directory",
             });
@@ -219,7 +215,8 @@ impl<C: Connection> Client<C> {
             directory,
         });
         self.select_project(&saved.project)?;
-        self.agent = saved.agent.filter(|id| self.saved_agent_offered(id));
+        let agent = saved.agent.filter(|id| self.saved_agent_offered(id));
+        self.catalogs.set_agent(agent);
         Ok(SavedChoice {
             model: saved.model,
             wanted,
@@ -230,17 +227,7 @@ impl<C: Connection> Client<C> {
     /// unavailable model or use a default; a prepared launch requires its
     /// complete saved choice to remain offered.
     pub(super) fn restore_saved_model(&mut self, choice: SavedChoice) {
-        self.model = choice.model.and_then(|model| {
-            self.models
-                .iter()
-                .find(|row| {
-                    row.id == model.id
-                        && row.provider_id == model.provider_id
-                        && row.variant == model.variant
-                        && row.enabled
-                })
-                .cloned()
-        });
+        self.catalogs.restore_enabled_model(choice.model);
         if self.catalog_in_background() {
             self.remember_catalog_selection(choice.wanted.0, choice.wanted.1);
         }
@@ -251,13 +238,11 @@ impl<C: Connection> Client<C> {
         self.sandbox_worktree_config_preview = None;
         self.catalog_refresh.binding = None;
         self.selected = None;
-        self.agent = None;
-        self.model = None;
-        self.project = None;
+        self.catalogs.clear_selection();
         // Detaching abandons the recovery: no session is selected, so no
         // request_history can complete it, and a notice frozen on "refreshing"
         // would describe work that will never happen here.
-        self.gap_recovery_pending = false;
+        self.stream.gap_recovery_pending = false;
         self.drop_resume();
     }
 }

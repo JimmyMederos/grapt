@@ -82,11 +82,10 @@ impl<C: Connection> Client<C> {
         }
         let location = self.form_location().ok_or(ClientError::NoProject)?;
         let project_directory = self
-            .project
-            .as_ref()
+            .catalogs
+            .project_directory()
             .ok_or(ClientError::NoProject)?
-            .worktree
-            .clone();
+            .to_owned();
         let mut wire = WireRequest::new(operation, None, None)?.with_body(body);
         if operation == Operation::WorkspaceWorktree {
             wire = crate::wire::with_worktree_location(
@@ -148,8 +147,7 @@ impl<C: Connection> Client<C> {
             .ok_or(ClientError::NoSelection)?;
         if self.selected != pending.session
             || self.form_location().as_ref() != Some(&pending.location)
-            || self.project.as_ref().map(|project| &project.worktree)
-                != Some(&pending.project_directory)
+            || self.catalogs.project_directory() != Some(pending.project_directory.as_str())
         {
             self.cancel_worktree();
             return Err(ClientError::Worktree(format!(

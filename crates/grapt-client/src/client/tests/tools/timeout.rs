@@ -69,8 +69,9 @@ fn fixture() -> Result<Client<HeldTools>, Box<dyn std::error::Error>> {
         Bounds::PRODUCTION,
     );
     client.selected = Some(session.clone());
-    client.cursor.adopt_baseline(&session, 0);
+    client.stream.cursor.adopt_baseline(&session, 0);
     client
+        .store
         .views
         .insert(session.clone(), SessionView::new(&session));
     client.peer_mut().inner.frames.push_back(hint());
@@ -219,7 +220,7 @@ fn terminal_history_preempts_and_cancels_a_pending_tool_snapshot(
     client.pump()?;
     let cancels = client.peer_mut().cancels;
     client.request_history();
-    assert!(client.tool_refresh.is_none());
+    assert!(client.stream.tool_refresh.is_none());
     assert_eq!(client.peer_mut().cancels, cancels + 1);
     assert_eq!(client.peer_mut().starts, 1);
     Ok(())

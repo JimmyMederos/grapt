@@ -60,9 +60,11 @@ fn live_output_client() -> Result<(Client<ProgressPeer>, SessionWireId), Box<dyn
     client.reconcile(&session)?;
     // Nine bytes of prose already streamed under the running execution.
     client
+        .store
         .views
         .get_mut(&session)
         .ok_or("live view")?
+        .live
         .streamed_text_bytes = Some(9);
     Ok((client, session))
 }
@@ -89,8 +91,9 @@ fn defect_frame(
         frame["durable"] = serde_json::json!({"aggregateID": session,"seq":1,"version":1});
     }
     if defect == "gap" {
-        client.cursor = DurableCursor::new();
+        client.stream.cursor = crate::DurableCursor::new();
         client
+            .stream
             .cursor
             .adopt_baseline(&crate::wire::session_id("ses_other_baseline")?, 0);
     }
@@ -196,7 +199,7 @@ fn a_refusal_raises_gap_recovery_and_a_baseline_ends_it() -> Result<(), Box<dyn 
 
     // Refuse a live frame the way the stream does: the cursor records the gap
     // and the client asks for history. No install happens here.
-    client.cursor.buffer_overflowed();
+    client.stream.cursor.buffer_overflowed();
     client.live_data_refused();
     assert!(
         client.gap_recovery_pending(),

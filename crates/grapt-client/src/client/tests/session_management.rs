@@ -547,12 +547,12 @@ fn a_long_run_keeps_few_views_and_a_forgotten_session_refuses_nothing_else(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut client = client();
     let mut made = Vec::new();
-    for index in 0..=crate::client::history_install::RETAINED_VIEWS {
+    for index in 0..=crate::client::session_store::RETAINED_VIEWS {
         made.push(client.create_session()?);
         prove(&mut client);
         client.pump()?;
         // An unconfirmed prompt keeps its custody, not its whole view.
-        if index + 1 < crate::client::history_install::RETAINED_VIEWS {
+        if index + 1 < crate::client::session_store::RETAINED_VIEWS {
             client
                 .connection
                 .set_fault(crate::double::Fault::PromptReplyLostUnconfirmed);
@@ -560,11 +560,11 @@ fn a_long_run_keeps_few_views_and_a_forgotten_session_refuses_nothing_else(
         }
     }
     assert_eq!(
-        client.views.len(),
-        crate::client::history_install::RETAINED_VIEWS
+        client.store.views.len(),
+        crate::client::session_store::RETAINED_VIEWS
     );
     assert!(
-        !client.views.contains_key(&made[0]),
+        !client.store.views.contains_key(&made[0]),
         "the least recent view went"
     );
     assert!(
@@ -572,16 +572,19 @@ fn a_long_run_keeps_few_views_and_a_forgotten_session_refuses_nothing_else(
         "its prompt custody stayed"
     );
     assert_eq!(
-        client.cursor.watermark(&made[0]),
+        client.stream.cursor.watermark(&made[0]),
         None,
         "with its watermark"
     );
     let (left, current) = (&made[made.len() - 2], &made[made.len() - 1]);
-    client.undo.uncertain = Some(left.clone());
-    client.rewind_uncertain = Some(left.clone());
+    client.submissions.undo.uncertain = Some(left.clone());
+    client.submissions.rewind_uncertain = Some(left.clone());
     client.delete_session(left)?;
     assert_eq!(client.selected(), Some(current));
-    assert!(client.undo.uncertain.is_none() && client.rewind_uncertain.is_none());
+    assert!(
+        client.submissions.undo.uncertain.is_none()
+            && client.submissions.rewind_uncertain.is_none()
+    );
     assert!(
         client.prepare_file_undo().is_ok(),
         "the other Session can undo"

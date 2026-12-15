@@ -113,8 +113,8 @@ struct Choice {
 
 impl Choice {
     fn current<C: Connection>(client: &Client<C>) -> Option<Self> {
-        let agent = client.agent.as_ref()?;
-        let model = client.model.as_ref()?;
+        let agent = client.catalogs.agent()?;
+        let model = client.catalogs.model()?;
         Some(Self {
             agent: agent.clone(),
             model: model.id.clone(),
@@ -144,8 +144,8 @@ impl<C: Connection> Client<C> {
     /// Revalidate the existing location after a provider connection changes.
     pub fn refresh_connection_catalog(&mut self) -> Result<(), ClientError> {
         self.refused()?;
-        let agent = self.agent.clone();
-        let model = self.model.clone();
+        let agent = self.catalogs.agent().cloned();
+        let model = self.catalogs.model().cloned();
         if self.catalog_refresh.enabled() {
             self.start_catalog_refresh()?;
             self.remember_catalog_selection(agent, model);
@@ -222,10 +222,12 @@ impl<C: Connection> Client<C> {
         self.command_catalog.reset();
         self.catalog_refresh.wanted = None;
         self.catalog_refresh.hidden_agents.clear();
-        self.agents.clear();
-        self.models.clear();
-        self.default_model = None;
-        let project = self.project.clone().ok_or(ClientError::NoProject)?;
+        self.catalogs.clear_rosters();
+        let project = self
+            .catalogs
+            .project()
+            .cloned()
+            .ok_or(ClientError::NoProject)?;
         let root = self
             .catalog_refresh
             .root
@@ -279,8 +281,9 @@ impl<C: Connection> Client<C> {
         default: Option<crate::wire::ModelRow>,
     ) {
         self.install_agents(agents);
-        self.models = self.keep_catalog(models, self.bounds.max_model_rows);
-        self.default_model = default;
+        let bounded = self.keep_catalog(models, self.bounds.max_model_rows);
+        self.catalogs.set_models(bounded);
+        self.catalogs.set_default_model(default);
     }
 
     /// Install already decoded target catalogs without a request or cache read.
@@ -320,7 +323,7 @@ impl<C: Connection> Client<C> {
         let Some(mut job) = self.catalog_refresh.job.take() else {
             return self.advance_repository();
         };
-        if self.project.as_ref() != Some(&job.project) {
+        if !self.catalogs.project_matches(&job.project) {
             self.connection.cancel_catalog();
             return false;
         }
@@ -381,25 +384,25 @@ impl<C: Connection> Client<C> {
         self.catalog_refresh.validated = true;
         let wanted = self.catalog_refresh.wanted.take();
         let agent = self
-            .agent
-            .clone()
+            .catalogs
+            .agent()
+            .cloned()
             .or_else(|| wanted.as_ref().and_then(|w| w.0.clone()));
-        let model = self.model.clone().or_else(|| wanted.and_then(|w| w.1));
+        let model = self
+            .catalogs
+            .model()
+            .cloned()
+            .or_else(|| wanted.and_then(|w| w.1));
         let bound_session = self.catalog_refresh.binding.as_ref().is_some_and(|bound| {
             bound.project == job.project
                 && self.selected.as_ref() == Some(&bound.session)
                 && job.session.as_ref() == Some(&bound.session)
         });
-        self.agent = agent.filter(|id| {
-            self.agents.iter().any(|row| &row.id == id)
-                || (bound_session && self.saved_agent_offered(id))
+        let kept_agent = agent.filter(|id| {
+            self.catalogs.offers_agent(id) || (bound_session && self.saved_agent_offered(id))
         });
-        self.model = model.and_then(|selected| {
-            self.models
-                .iter()
-                .find(|row| same_model(row, &selected) && row.enabled)
-                .cloned()
-        });
+        self.catalogs.set_agent(kept_agent);
+        self.catalogs.restore_enabled_model(model);
         let choice_error = if !bound_session && self.selected.is_none() {
             self.restore_or_default_fresh_choice()
         } else {
@@ -408,12 +411,12 @@ impl<C: Connection> Client<C> {
         self.catalog_refresh.note =
             choice_error.map(|error| format!("Catalog: previous choice unreadable; {error}"));
         if self
-            .launch_effort
-            .as_ref()
+            .catalogs
+            .launch_effort()
             .is_some_and(|effort| effort.session.is_some())
         {
             if let Err(error) = self.apply_launch_effort() {
-                self.model = None;
+                self.catalogs.clear_model();
                 self.catalog_refresh.note =
                     Some(format!("Launch --reasoning-effort refused: {error}"));
                 return;
@@ -446,51 +449,32 @@ impl<C: Connection> Client<C> {
             }
             None => None,
         };
-        if self.agent.is_none() {
-            self.agent = last_choice
+        if self.catalogs.agent().is_none() {
+            let agent = last_choice
                 .as_ref()
-                .and_then(|choice| {
-                    self.agents
-                        .iter()
-                        .find(|row| row.id == choice.agent)
-                        .map(|row| row.id.clone())
-                })
-                .or_else(|| {
-                    self.agents
-                        .iter()
-                        .find(|row| row.name.eq_ignore_ascii_case("default"))
-                        .or_else(|| self.agents.first())
-                        .map(|row| row.id.clone())
-                });
+                .filter(|choice| self.catalogs.offers_agent(&choice.agent))
+                .map(|choice| choice.agent.clone())
+                .or_else(|| self.catalogs.preferred_default_agent());
+            self.catalogs.set_agent(agent);
         }
-        if self.model.is_none() {
-            self.model = last_choice
+        if self.catalogs.model().is_none() {
+            let model = last_choice
                 .as_ref()
                 .and_then(|choice| {
-                    self.models
-                        .iter()
-                        .find(|row| {
-                            row.enabled
-                                && row.id == choice.model
-                                && row.provider_id == choice.provider
-                                && row.variant == choice.variant
-                        })
-                        .cloned()
+                    self.catalogs.find_enabled_model_by_parts(
+                        &choice.model,
+                        &choice.provider,
+                        choice.variant.as_ref(),
+                    )
                 })
                 .or_else(|| {
-                    self.default_model.as_ref().and_then(|default| {
-                        self.models
-                            .iter()
-                            .find(|row| same_model(row, default) && row.enabled)
-                            .cloned()
-                    })
+                    self.catalogs
+                        .default_model()
+                        .and_then(|default| self.catalogs.find_enabled_model(default))
                 })
-                .or_else(|| self.models.iter().find(|row| row.enabled).cloned());
+                .or_else(|| self.catalogs.first_enabled_model());
+            self.catalogs.restore_model(model);
         }
         choice_error
     }
-}
-
-fn same_model(a: &crate::wire::ModelRow, b: &crate::wire::ModelRow) -> bool {
-    a.id == b.id && a.provider_id == b.provider_id && a.variant == b.variant
 }

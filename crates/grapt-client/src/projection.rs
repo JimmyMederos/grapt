@@ -26,6 +26,7 @@
 //! [`Slice::truncated_bytes`] are part of the rendered model, not internal
 //! bookkeeping.
 
+use self::stamp::LiveAnchors;
 use crate::bounds::Bounds;
 use crate::contract::{EventEnvelope, EventMember};
 
@@ -103,12 +104,6 @@ pub struct SessionView {
     pub cache: crate::cache::CacheSummary,
     pub feedback: Option<feedback::Feedback>,
     pub execution: ExecutionState,
-    /// Live prose admitted since this client observed the execution start.
-    /// Unknown after a stream gap; an install, or a running presentation once a
-    /// baseline is installed, that finds the execution running while it is
-    /// unknown starts a new zero baseline, otherwise the existing baseline
-    /// carries. Durable history never contributes.
-    pub(crate) streamed_text_bytes: Option<usize>,
     /// An execution this client SAW interrupted on the live stream.
     ///
     /// This is the LIVE observation and it is not the durable outcome. Durable
@@ -158,14 +153,10 @@ pub struct SessionView {
     /// The server stamp of the newest quiescence fact applied to this view,
     /// `None` while `idle` is `None`. See `idle` for why the fact is live-only.
     pub idle_created: Option<u64>,
-    /// The durable seq of the frame that set `idle`; only the running edge has one.
-    pub(crate) idle_seq: Option<u64>,
     /// The server stamp of the newest TERMINAL frame this view applied live.
     /// A durable rebuild carries no stamp. It orders the view's terminal
     /// against the newest activity facts.
     pub terminal_created: Option<u64>,
-    /// The durable seq of that live terminal.
-    pub(crate) terminal_seq: Option<u64>,
     /// Slices evicted by the retention bound.
     pub dropped_slices: usize,
     /// The user rows this view has folded in, retained or evicted.
@@ -194,16 +185,10 @@ pub struct SessionView {
     /// folded to; empty when that is no longer known. A later tail read uses
     /// it to keep the scrollback strictly older than itself (`window.rs`).
     pub tail_rows: Vec<(crate::wire::MessageWireId, usize)>,
-    /// Wire `(assistantMessageID, ordinal)` of each open block, by slice
-    /// ordinal, taken from its start frame, with the digest of every byte it
-    /// admitted.
-    slice_wires: std::collections::BTreeMap<usize, proof::Wired>,
+    open_blocks: proof::OpenBlocks,
+    pub(crate) live: LiveAnchors,
     live_progress: progress::Messages,
-    next_ordinal: usize,
     footer_clock: footer::Clock,
-    /// The kind of the slice an unfinished durable answer left open, until a
-    /// live end closes it or a later row or execution seals it.
-    adopted: Option<SliceKind>,
 }
 
 impl SessionView {
@@ -213,35 +198,31 @@ impl SessionView {
             interrupted_observed: None,
             session_id: session_id.clone(),
             slices: Vec::new(),
-            slice_wires: std::collections::BTreeMap::new(),
+            open_blocks: proof::OpenBlocks::default(),
+            live: LiveAnchors::default(),
             usage: Usage::default(),
             cache: crate::cache::CacheSummary::default(),
             feedback: None,
             execution: ExecutionState::Idle,
-            streamed_text_bytes: None,
             idle: None,
             mail_attention: None,
             continuity_attention: None,
             idle_created: None,
-            idle_seq: None,
             terminal_created: None,
-            terminal_seq: None,
             dropped_slices: 0,
             folded_user_rows: 0,
             held_terminal: None,
             older_len: 0,
             tail_rows: Vec::new(),
             live_progress: Default::default(),
-            next_ordinal: 0,
             footer_clock: footer::Clock::default(),
-            adopted: None,
         }
     }
 
     /// Presentation estimate input, separate from provider-reported usage.
     pub fn streamed_text_bytes(&self) -> Option<usize> {
         matches!(self.execution, ExecutionState::Running { .. })
-            .then_some(self.streamed_text_bytes)
+            .then_some(self.live.streamed_text_bytes)
             .flatten()
     }
 
@@ -249,7 +230,7 @@ impl SessionView {
     /// from zero, attributing no earlier bytes to it.
     pub(crate) fn arm_live_output(&mut self) {
         if matches!(self.execution, ExecutionState::Running { .. }) {
-            self.streamed_text_bytes.get_or_insert(0);
+            self.live.arm_live_output();
         }
     }
 
@@ -273,7 +254,7 @@ impl SessionView {
     /// open for that answer's live deltas, but one left unfinished by an
     /// interrupt or a lost process must not take a later answer's text.
     fn seal_unfinished(&mut self) {
-        if let Some(kind) = self.adopted.take() {
+        if let Some(kind) = self.open_blocks.take_adopted() {
             if let Some(slice) = self.open_slice(kind) {
                 slice.closed = true;
             }
@@ -287,9 +268,9 @@ impl SessionView {
         message: &crate::wire::DurableMessage,
         bounds: Bounds,
     ) -> Result<Applied, ProjectionError> {
-        let adopted = self.adopted.take();
+        let adopted = self.open_blocks.take_adopted();
         let applied = self.apply_durable(message, bounds);
-        self.adopted = adopted;
+        self.open_blocks.restore_adopted(adopted);
         applied
     }
 
@@ -411,9 +392,7 @@ impl SessionView {
                 if fresh {
                     self.seal_unfinished();
                 }
-                if fresh || self.streamed_text_bytes.is_none() {
-                    self.streamed_text_bytes = Some(0);
-                }
+                self.live.reset_live_output(fresh);
                 self.execution = ExecutionState::Running { execution_id };
                 self.set_idle(false, envelope);
                 Ok(Applied::Changed)
@@ -504,8 +483,8 @@ impl SessionView {
             slice.kind == kind
                 && !slice.closed
                 && self
-                    .slice_wires
-                    .get(&slice.ordinal)
+                    .open_blocks
+                    .get(slice.ordinal)
                     .is_some_and(|wired| &wired.identity == identity)
         })
     }
@@ -542,7 +521,7 @@ impl SessionView {
     ) -> Result<Applied, ProjectionError> {
         // A live start of the adopted kind proves the read caught that block
         // already complete, between it and the next one.
-        if self.adopted == Some(kind) {
+        if self.open_blocks.is_adopted(kind) {
             self.seal_unfinished();
         }
         let identity = wire_identity(envelope, kind)?;
@@ -566,8 +545,7 @@ impl SessionView {
         truncated_bytes: usize,
         bounds: Bounds,
     ) {
-        let ordinal = self.next_ordinal;
-        self.next_ordinal = self.next_ordinal.saturating_add(1);
+        let ordinal = self.open_blocks.allocate_ordinal();
         self.slices.push(Slice {
             compaction: None,
             read_detail_start: None,
@@ -582,14 +560,13 @@ impl SessionView {
             footer: None,
             truncated_bytes,
         });
-        self.slice_wires
-            .insert(ordinal, proof::Wired::new(identity));
+        self.open_blocks.open(ordinal, identity);
         // Evict from the front, and COUNT the eviction. An unbounded
         // transcript is named in the client matrix as something to delete
         // rather than preserve; a silent one is worse than either.
         while self.slices.len() > bounds.max_retained_slices {
             let evicted = self.slices.remove(0);
-            self.slice_wires.remove(&evicted.ordinal);
+            self.open_blocks.evict(evicted.ordinal);
             self.dropped_slices = self.dropped_slices.saturating_add(1);
             self.evicted_front(1);
         }
@@ -632,9 +609,7 @@ impl SessionView {
             slice.truncated_bytes = slice.truncated_bytes.saturating_add(text.len() - cut);
         }
         if kind == SliceKind::Text && matches!(self.execution, ExecutionState::Running { .. }) {
-            self.streamed_text_bytes = self
-                .streamed_text_bytes
-                .map(|bytes| bytes.saturating_add(text.len()));
+            self.live.record_streamed_bytes(text.len());
         }
         Ok(Applied::Changed)
     }
@@ -672,7 +647,7 @@ impl SessionView {
                 }
                 self.terminal_feedback(envelope, &outcome, bounds);
                 self.terminal_created = envelope.created;
-                self.terminal_seq = FactStamp::of(envelope).seq;
+                self.live.terminal_seq = FactStamp::of(envelope).seq;
                 self.execution = ExecutionState::Settled {
                     execution_id: Some(observed),
                     outcome,
@@ -798,7 +773,7 @@ impl SessionView {
                 {
                     if let Some(last) = self.slices.last_mut() {
                         last.closed = false;
-                        self.adopted = Some(last.kind);
+                        self.open_blocks.adopt(last.kind);
                     }
                 }
                 // The DURABLE terminal. Without this a reconciled transcript
@@ -865,8 +840,7 @@ impl SessionView {
     /// CLOSED — an open slice means "still streaming", and a re-listed message
     /// is finished by definition.
     fn push_slice(&mut self, kind: SliceKind, text: &str, bounds: Bounds) {
-        let ordinal = self.next_ordinal;
-        self.next_ordinal = self.next_ordinal.saturating_add(1);
+        let ordinal = self.open_blocks.allocate_ordinal();
         let mut retained = String::new();
         let mut truncated_bytes = 0usize;
         if text.len() <= bounds.max_slice_bytes {
@@ -895,7 +869,7 @@ impl SessionView {
         });
         while self.slices.len() > bounds.max_retained_slices {
             let evicted = self.slices.remove(0);
-            self.slice_wires.remove(&evicted.ordinal);
+            self.open_blocks.evict(evicted.ordinal);
             self.dropped_slices = self.dropped_slices.saturating_add(1);
             self.evicted_front(1);
         }

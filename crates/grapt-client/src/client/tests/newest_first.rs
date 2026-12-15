@@ -758,7 +758,7 @@ fn a_live_observation_made_while_an_older_page_is_held_stays_newest() {
     };
     hold_older_page(&mut client);
     let live = usage(Some(1_000), Some(999));
-    match client.views.get_mut(&id) {
+    match client.store.views.get_mut(&id) {
         Some(view) => view.cache.observe(live),
         None => panic!("view"),
     }

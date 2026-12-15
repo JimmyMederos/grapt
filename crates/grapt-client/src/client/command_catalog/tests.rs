@@ -291,7 +291,7 @@ fn a_resource_hint_refreshes_only_metadata_and_session_selection_hides_old_inter
     let command_reads = client.peer_mut().starts;
     client.refresh_mcp_inspection()?;
     assert_eq!(
-        client.mcp_watches.first().map(|row| row.updated),
+        client.mcp.watches.first().map(|row| row.updated),
         Some(false)
     );
     client.peer_mut().resource_updated = Some(true);
@@ -300,7 +300,7 @@ fn a_resource_hint_refreshes_only_metadata_and_session_selection_hides_old_inter
     assert_eq!(client.peer_mut().inspections, 2);
     assert_eq!(client.peer_mut().starts, command_reads);
     assert_eq!(
-        client.mcp_watches.first().map(|row| row.updated),
+        client.mcp.watches.first().map(|row| row.updated),
         Some(true)
     );
     assert!(!client.mcp_resource_lines().is_empty());

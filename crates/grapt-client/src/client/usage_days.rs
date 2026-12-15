@@ -7,7 +7,7 @@ impl<C: Connection> Client<C> {
     /// The last usage read: absent until one is answered, then the days or
     /// why they could not be read.
     pub fn usage_days(&self) -> Option<Result<&UsageDays, &ClientError>> {
-        self.usage_days.as_ref().map(Result::as_ref)
+        self.workspace.usage_days()
     }
 
     /// Read the recorded usage off the loop: the last 26 weeks, by UTC day.
@@ -21,8 +21,8 @@ impl<C: Connection> Client<C> {
         &mut self,
         answer: Result<Vec<u8>, ClientError>,
     ) -> Result<Accepted, ClientError> {
-        self.usage_days =
-            Some(answer.and_then(|bytes| Ok(crate::wire::decode_usage_days(&bytes)?)));
+        self.workspace
+            .set_usage_days(answer.and_then(|bytes| Ok(crate::wire::decode_usage_days(&bytes)?)));
         Ok(Accepted::Done(Done::Applied))
     }
 }

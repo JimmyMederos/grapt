@@ -16,8 +16,8 @@ impl<C: Connection> Client<C> {
     pub(super) fn refuse_too_old(&mut self, missing: &'static str) -> ClientError {
         self.connection.cancel_read();
         self.connection.refuse_stream(missing);
-        self.positions.reset();
-        self.cursor.stream_closed();
+        self.stream.positions.reset();
+        self.stream.cursor.stream_closed();
         self.settle_refused(missing)
     }
 

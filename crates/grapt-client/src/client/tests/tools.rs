@@ -228,6 +228,7 @@ fn seed_unfinished_output(
     ] {
         let envelope = EventEnvelope::decode(&frame(kind, data))?;
         client
+            .store
             .views
             .get_mut(session)
             .ok_or("view absent")?
@@ -684,8 +685,9 @@ fn tool_lifecycle_hints_refresh_only_the_selected_session() -> Result<(), Box<dy
     };
     let mut client = Client::new(peer, Bounds::PRODUCTION);
     client.selected = Some(selected.clone());
-    client.cursor.adopt_baseline(&selected, 0);
+    client.stream.cursor.adopt_baseline(&selected, 0);
     client
+        .store
         .views
         .insert(selected.clone(), SessionView::new(&selected));
     for member in [
@@ -804,6 +806,7 @@ fn mcp_progress_is_displayed_without_history_writes_and_clears_on_recovery_or_co
     assert_ne!(result(&client).as_deref(), Some("42%"));
     // A first progress hint may beat hydration of its durable call row.
     client
+        .store
         .views
         .insert(session.clone(), SessionView::new(&session));
     client.peer_mut().frames.push_back(FramePoll::Frame(event(

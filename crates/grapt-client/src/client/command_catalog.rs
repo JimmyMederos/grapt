@@ -176,8 +176,8 @@ impl<C: Connection> Client<C> {
         let result = (|| -> Result<Option<crate::wire::CommandCatalog>, ClientError> {
             let response = if self.command_catalog.in_flight() {
                 self.connection.catalog_human_wait(
-                    self.location_forms
-                        .startup_wait(&location, &self.command_catalog.existing_forms),
+                    self.authority
+                        .location_startup_wait(&location, &self.command_catalog.existing_forms),
                 );
                 self.connection.poll_catalog()?
             } else {

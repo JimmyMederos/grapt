@@ -53,7 +53,7 @@ impl<C: Connection> Client<C> {
         if !self.ready_to_chat() {
             return Err(ClientError::SelectionIncomplete);
         }
-        let (Some(agent), Some(model)) = (self.agent.as_ref(), self.model.as_ref()) else {
+        let (Some(agent), Some(model)) = (self.catalogs.agent(), self.catalogs.model()) else {
             return Err(ClientError::SelectionIncomplete);
         };
         Ok(crate::wire::encode_session_create_choice(
@@ -72,9 +72,9 @@ impl<C: Connection> Client<C> {
         let id = crate::wire::decode_session(bytes)?.id;
         self.refresh_sessions()?;
         // Creation already saved the exact current model and effort atomically.
-        let effort = self.launch_effort.take();
+        let effort = self.catalogs.take_launch_effort();
         let result = self.select(&id);
-        self.launch_effort = effort;
+        self.catalogs.set_launch_effort(effort);
         result?;
         Ok(id)
     }
@@ -226,13 +226,13 @@ impl<C: Connection> Client<C> {
         let session = &made.session;
         let subagents = answer.and_then(|bytes| Ok(crate::wire::decode_subagent_model(&bytes)?));
         // Entering clears the model; the creation saved exactly this one.
-        let model = self.model.clone();
+        let model = self.catalogs.model().cloned();
         let entered = match &subagents {
             Ok(read) => self.enter_opened(session, read.clone()),
             Err(_) => self.enter_session(session).map(|()| self.request_history()),
         };
         if self.selected.as_ref() == Some(session) {
-            self.model = model;
+            self.catalogs.restore_model(model);
         }
         if let Err(error) = entered {
             return Ok(unentered(session, &error.to_string()));
@@ -249,12 +249,10 @@ impl<C: Connection> Client<C> {
         if !self.ready_to_chat() {
             return Err(ClientError::SelectionIncomplete);
         }
-        let project = self.project.as_ref().ok_or(ClientError::NoProject)?;
         let directory = self
-            .launch_directory
-            .as_ref()
-            .filter(|_| self.launch_project.as_ref() == Some(project))
-            .unwrap_or(&project.worktree);
+            .catalogs
+            .creation_directory()
+            .ok_or(ClientError::NoProject)?;
         self.session_create_body_in(directory)
     }
 

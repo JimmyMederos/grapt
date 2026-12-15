@@ -28,13 +28,13 @@ impl<C: Connection> Client<C> {
         shown: Option<ShownPrompt>,
     ) -> Result<PreparedCall, ClientError> {
         let session = self.selected.clone().ok_or(ClientError::NoSelection)?;
-        if self.undo.uncertain.is_some() {
+        if self.submissions.undo.uncertain.is_some() {
             return Err(ClientError::UndoUnconfirmed);
         }
-        if self.rewind_uncertain.is_some() {
+        if self.submissions.rewind_uncertain.is_some() {
             return Err(ClientError::RewindUnconfirmed);
         }
-        if self.pending.contains_key(&session) {
+        if self.submissions.has_pending(&session) {
             return Err(ClientError::Unconfirmed);
         }
         let route = Route {
@@ -92,7 +92,7 @@ impl<C: Connection> Client<C> {
         let bytes = match answer {
             Ok(bytes) => bytes,
             Err(error) if !cut.retried && submission::uncertain(&error) => {
-                self.rewind_uncertain = Some(cut.session.clone());
+                self.submissions.rewind_uncertain = Some(cut.session.clone());
                 if !self.unmoved(cut.stamp) {
                     return Err(ClientError::RewindUnconfirmed);
                 }
@@ -103,10 +103,10 @@ impl<C: Connection> Client<C> {
             Err(error) => return Err(error),
         };
         if crate::wire::decode_rewound(&bytes, &cut.selection).is_err() {
-            self.rewind_uncertain = Some(cut.session);
+            self.submissions.rewind_uncertain = Some(cut.session);
             return Err(ClientError::RewindUnconfirmed);
         }
-        self.rewind_uncertain = None;
+        self.submissions.rewind_uncertain = None;
         if !self.unmoved(cut.stamp) {
             // The cut landed after another selection: the Session it was run
             // for is reloaded if it is shown again, and otherwise rebuilt when
@@ -115,7 +115,7 @@ impl<C: Connection> Client<C> {
             if self.selected.as_ref() == Some(&cut.session) {
                 self.request_history();
             } else {
-                self.views.remove(&cut.session);
+                self.store.views.remove(&cut.session);
             }
             return Ok(Accepted::Done(Done::Rewound(cut.selection.prompt)));
         }
@@ -123,7 +123,7 @@ impl<C: Connection> Client<C> {
         self.connection.cancel_read();
         self.recovery.history = None;
         self.reset_history_window();
-        self.views.remove(&cut.session);
+        self.store.views.remove(&cut.session);
         // The rebuilt conversation subscribes afresh, never as a resume.
         self.drop_resume();
         self.offer_resume();

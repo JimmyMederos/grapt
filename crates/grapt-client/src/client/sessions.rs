@@ -7,12 +7,8 @@ const SEARCH_PAGE_ROWS: usize = 128;
 
 impl<C: Connection> Client<C> {
     pub(super) fn remember_session(&mut self, row: SessionSummary) {
-        self.sessions.retain(|old| old.id != row.id);
-        if self.bounds.max_retained_sessions > 0 {
-            self.sessions
-                .truncate(self.bounds.max_retained_sessions.saturating_sub(1));
-            self.sessions.insert(0, row);
-        }
+        self.store
+            .upsert_front(row, self.bounds.max_retained_sessions);
     }
 
     /// Search a bounded server page without replacing the live session
@@ -134,32 +130,20 @@ impl<C: Connection> Client<C> {
 
     /// A confirmed deletion or an explicit not-found read retires cached state.
     pub(super) fn forget_session(&mut self, session: &SessionWireId) {
-        self.sessions.retain(|row| &row.id != session);
-        self.views.remove(session);
-        self.view_order.retain(|held| held != session);
-        self.cursor.forget(session);
-        self.activity.remove(session);
-        self.observations.remove(session);
-        self.pending.remove(session);
-        self.permissions.retain(|ask| &ask.session_id != session);
-        // An unconfirmed cut or restore in a Session that no longer exists
-        // can never be confirmed, and must not refuse work in every other.
-        if self.rewind_uncertain.as_ref() == Some(session) {
-            self.rewind_uncertain = None;
-        }
-        if self.undo.uncertain.as_ref() == Some(session) {
-            self.undo = UndoState::default();
-        }
+        self.store.forget(session);
+        self.stream.forget(session);
+        self.submissions.forget_session(session);
+        self.authority.forget_session(session);
         if self.selected.as_ref() == Some(session) {
             self.cancel_mcp_catalog();
             self.cancel_operator_request();
             self.connection.cancel_read();
             self.reset_history_window();
             self.recovery.history = None;
-            self.promoted_inputs.clear();
-            self.forms.clear();
-            self.subagent_model = None;
-            self.tool_refresh = None;
+            self.submissions.clear_promoted();
+            self.authority.clear_session_forms();
+            self.catalogs.clear_subagent_model();
+            self.stream.clear_tool_refresh();
             self.clear_attachment();
         }
     }

@@ -52,7 +52,7 @@ fn client() -> Client<ContractDouble> {
 /// reconcile reads the snapshot.
 pub(crate) fn prove<C: Connection>(client: &mut Client<C>) {
     for _ in 0..8 {
-        if client.positions.proven {
+        if client.stream.positions.proven {
             return;
         }
         if let Err(error) = client.pump() {
@@ -550,7 +550,12 @@ fn mail_attention_survives_relist_but_stream_loss_invalidates_it(
         incomplete: true,
         decode_failures: Default::default(),
     };
-    client.views.get_mut(&session).ok_or("view")?.mail_attention = Some(attention);
+    client
+        .store
+        .views
+        .get_mut(&session)
+        .ok_or("view")?
+        .mail_attention = Some(attention);
     client.reconcile(&session)?;
     assert_eq!(client.view().ok_or("view")?.mail_attention, Some(attention));
     client.peer_mut().set_fault(Fault::CloseStream);
@@ -570,6 +575,7 @@ fn an_install_keeps_only_this_connections_continuity_level(
         reason: ContinuityDegradedReason::Capability,
     };
     client
+        .store
         .views
         .get_mut(&session)
         .ok_or("view")?
@@ -586,6 +592,7 @@ fn an_install_keeps_only_this_connections_continuity_level(
     // The reconnect's hydration reports healthy; the re-read that follows
     // keeps that, and cannot bring back the level from before the loss.
     client
+        .store
         .views
         .get_mut(&session)
         .ok_or("view")?
@@ -600,3 +607,4 @@ fn an_install_keeps_only_this_connections_continuity_level(
 
 mod session_management;
 mod settings;
+mod subsystems;

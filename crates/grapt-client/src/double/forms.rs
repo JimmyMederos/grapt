@@ -2,7 +2,28 @@
 use super::{ContractDouble, Fault};
 use crate::contract::Operation;
 use crate::transport::{TransportError, WireRequest, WireResponse};
-use crate::wire::Spelled;
+use crate::wire::{SessionWireId, Spelled};
+
+/// Scheduled delayed form-reveal state held by the contract double.
+#[derive(Debug, Default)]
+pub(super) struct State {
+    scheduled: Option<(SessionWireId, String, usize)>,
+    list_reads: usize,
+}
+
+impl State {
+    /// Advance scheduled form reveals on a session form-list read.
+    fn take(&mut self) -> Option<(SessionWireId, String)> {
+        let (session, title, after) = self.scheduled.clone()?;
+        self.list_reads += 1;
+        if self.list_reads >= after {
+            self.scheduled = None;
+            Some((session, title))
+        } else {
+            None
+        }
+    }
+}
 
 impl ContractDouble {
     pub(super) fn form_requests_route(
@@ -51,12 +72,8 @@ impl ContractDouble {
         // that reads the list again on its own. A form raised up front
         // is delivered by the read every client makes at startup, and a
         // witness built on one proves nothing about polling.
-        if let Some((session, title, after)) = self.scheduled_form.clone() {
-            self.form_list_reads += 1;
-            if self.form_list_reads >= after {
-                self.scheduled_form = None;
-                let _ = self.raise_form(&session, &title);
-            }
+        if let Some((session, title)) = self.form_polls.take() {
+            let _ = self.raise_form(&session, &title);
         }
         let Some(session) = Self::session_of(request.path()) else {
             return Ok(WireResponse {

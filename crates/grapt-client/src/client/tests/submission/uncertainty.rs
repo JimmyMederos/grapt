@@ -258,7 +258,7 @@ fn a_queued_admission_recovers_a_lost_reply_before_history_promotion() {
     let (mut client, session) = queued();
     assert_eq!(client.submit_prompt("first"), Ok(()));
     assert!(client.take_recovered());
-    assert!(client.pending.is_empty());
+    assert!(client.submissions.pending.is_empty());
     assert_eq!(client.connection.admissions.len(), 1);
     let sent: serde_json::Value =
         serde_json::from_slice(client.connection.admissions[0].body().unwrap_or_default())
@@ -330,8 +330,8 @@ fn missing_or_unreadable_evidence_never_replaces_an_uncertain_identity() {
         let error = client.submit_prompt("PRIVATE_EDIT");
         assert_eq!(error, Err(ClientError::UnconfirmedEdit), "{mode:?}");
         assert_eq!(client.connection.attempts.len(), 1, "edited text was sent");
-        assert_eq!(client.pending.len(), 1);
-        let debug = format!("{:?}", client.pending);
+        assert_eq!(client.submissions.pending.len(), 1);
+        let debug = format!("{:?}", client.submissions.pending);
         assert!(!debug.contains("PRIVATE_ORIGINAL"));
         assert!(!error
             .as_ref()
@@ -362,7 +362,7 @@ fn an_edit_that_confirms_the_original_is_kept_for_a_separate_send() {
         client.submit_prompt("edited"),
         Err(ClientError::EarlierSubmitted)
     );
-    assert!(client.pending.is_empty());
+    assert!(client.submissions.pending.is_empty());
     assert_eq!(client.connection.attempts.len(), 1);
     assert_eq!(client.submit_prompt("edited"), Ok(()));
     assert_eq!(client.connection.admissions.len(), 2);
@@ -376,7 +376,7 @@ fn definite_unsent_or_refused_drafts_remain_editable() {
         client.connection.unsent = !refused;
         client.connection.refuse = refused;
         assert!(client.submit_prompt("first").is_err());
-        assert!(client.pending.is_empty());
+        assert!(client.submissions.pending.is_empty());
         assert_eq!(client.submit_prompt("edited"), Ok(()));
         assert_eq!(client.connection.admissions.len(), 1);
         assert_eq!(
@@ -394,7 +394,7 @@ fn a_refused_retry_does_not_erase_the_earlier_uncertain_submission() {
     assert_eq!(client.submit_prompt("first"), Err(ClientError::Unconfirmed));
     client.connection.refuse = true;
     assert!(client.retry_prompt("edited").is_err());
-    assert_eq!(client.pending.len(), 1);
+    assert_eq!(client.submissions.pending.len(), 1);
     assert_eq!(
         client.submit_prompt("edited"),
         Err(ClientError::UnconfirmedEdit)
@@ -406,7 +406,7 @@ fn a_refused_retry_does_not_erase_the_earlier_uncertain_submission() {
 #[test]
 fn an_unavailable_identity_source_refuses_before_sending() {
     let (mut client, _) = queued();
-    client.input_ids = None;
+    client.submissions.input_ids = None;
     assert_eq!(
         client.submit_prompt("first"),
         Err(ClientError::InputIdentityUnavailable)
@@ -456,7 +456,7 @@ fn valid_history_can_confirm_despite_an_unreadable_pending_response() {
         Err(ClientError::EarlierSubmitted)
     );
     assert_eq!(client.connection.attempts.len(), 1);
-    assert!(client.pending.is_empty());
+    assert!(client.submissions.pending.is_empty());
 }
 
 #[test]

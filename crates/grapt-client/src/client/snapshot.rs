@@ -124,7 +124,7 @@ impl<C: Connection> Client<C> {
     /// permissions, forms and execution state are known. Selecting another
     /// session waits for that session's own snapshot.
     pub fn selected_snapshot_installed(&self) -> bool {
-        self.selected.is_some() && self.positions.installed == self.selected
+        self.selected.is_some() && self.stream.positions.installed == self.selected
     }
 
     /// Check one frame against this stream's contract. Its first frame must
@@ -137,7 +137,7 @@ impl<C: Connection> Client<C> {
         payload: &str,
         positioned: bool,
     ) -> Result<bool, ClientError> {
-        if self.positions.proven {
+        if self.stream.positions.proven {
             return Ok(positioned);
         }
         if !positioned {
@@ -149,8 +149,8 @@ impl<C: Connection> Client<C> {
             .and_then(|envelope| envelope.member)
             == Some(crate::contract::EventMember::ServerConnected);
         if connected {
-            self.positions.proven = true;
-            self.positions.handshake_since = None;
+            self.stream.positions.proven = true;
+            self.stream.positions.handshake_since = None;
         }
         Ok(connected)
     }
@@ -160,14 +160,14 @@ impl<C: Connection> Client<C> {
     /// silent at [`super::recovery::RECONNECT_RETRY_MAX`] is retired, so
     /// recovery subscribes afresh, and the deadline starts again.
     pub(super) fn first_frame_seen(&mut self, now: std::time::Duration) -> bool {
-        if self.positions.proven {
+        if self.stream.positions.proven {
             return true;
         }
-        let since = *self.positions.handshake_since.get_or_insert(now);
+        let since = *self.stream.positions.handshake_since.get_or_insert(now);
         if now.saturating_sub(since) >= super::recovery::RECONNECT_RETRY_MAX {
             self.connection.retire_stream();
-            self.cursor.stream_closed();
-            self.positions.handshake_since = Some(now);
+            self.stream.cursor.stream_closed();
+            self.stream.positions.handshake_since = Some(now);
         }
         false
     }
@@ -200,12 +200,7 @@ impl<C: Connection> Client<C> {
         }
         // Permissions are one list across sessions: this session's asks are
         // P's, every other session's are kept.
-        let kept = self
-            .permissions
-            .iter()
-            .filter(|ask| &ask.session_id != session)
-            .cloned()
-            .collect();
+        let kept = self.authority.permissions_excluding(session);
         let permissions = if sections.permissions {
             Some(self.permission_candidate(snapshot.permissions, kept))
         } else {
@@ -217,7 +212,7 @@ impl<C: Connection> Client<C> {
         super::observation::derive_view(&mut tail.view, &presented);
         // Never a quiet shrink: a block the window rendered must hold at least
         // as many bytes under the same identity after the install.
-        let shrunk = self.views.get(session).is_some_and(|before| {
+        let shrunk = self.store.views.get(session).is_some_and(|before| {
             before.live_blocks().iter().any(|(kind, identity, shown)| {
                 tail.view
                     .live_bytes(*kind, identity)
@@ -226,25 +221,22 @@ impl<C: Connection> Client<C> {
             })
         });
         // Commit: nothing below can fail.
-        self.positions.baseline = Some(snapshot.seq);
+        self.stream.positions.baseline = Some(snapshot.seq);
         self.commit_tail(session, &snapshot.page, snapshot.page_bytes, tail);
-        self.positions.baseline = None;
-        self.positions.installed = Some(session.clone());
+        self.stream.positions.baseline = None;
+        self.stream.positions.installed = Some(session.clone());
         self.commit_presented(session, presented);
         if let Some(permissions) = permissions {
             self.commit_permissions(permissions);
         }
         if sections.forms && self.selected.as_ref() == Some(session) {
-            self.forms = snapshot
-                .forms
-                .into_iter()
-                .take(self.bounds.max_retained_permissions)
-                .collect();
+            self.authority
+                .set_session_forms(snapshot.forms, self.bounds.max_retained_permissions);
             self.reads.forms.session_dirty = false;
         }
         if shrunk {
             // At least the visible resync line at that block.
-            self.gap_recovery_pending = true;
+            self.stream.gap_recovery_pending = true;
             self.diagnostics.gaps_observed = self.diagnostics.gaps_observed.saturating_add(1);
         }
         Ok(())

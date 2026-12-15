@@ -39,8 +39,8 @@ impl Direction {
 
 impl<C: Connection> Client<C> {
     pub fn visible_file_undo(&self) -> Option<&crate::wire::UndoSelection> {
-        self.undo.preview.as_ref().filter(|preview| {
-            self.undo.review_open && self.selected.as_ref() == Some(&preview.session)
+        self.submissions.undo.preview.as_ref().filter(|preview| {
+            self.submissions.undo.review_open && self.selected.as_ref() == Some(&preview.session)
         })
     }
 
@@ -57,14 +57,14 @@ impl<C: Connection> Client<C> {
     }
 
     fn prepare_file_restore(&mut self, direction: Direction) -> Result<PreparedCall, ClientError> {
-        if self.undo.uncertain.is_some() {
+        if self.submissions.undo.uncertain.is_some() {
             return Err(ClientError::UndoUnconfirmed);
         }
-        if self.rewind_uncertain.is_some() {
+        if self.submissions.rewind_uncertain.is_some() {
             return Err(ClientError::RewindUnconfirmed);
         }
         let session = self.selected.clone().ok_or(ClientError::NoSelection)?;
-        if self.pending.contains_key(&session) {
+        if self.submissions.has_pending(&session) {
             return Err(ClientError::Unconfirmed);
         }
         let route = Route {
@@ -119,9 +119,9 @@ impl<C: Connection> Client<C> {
             selected.deletes,
             selected.paths.join(", "),
         );
-        self.undo.preview = Some(selected);
-        self.undo.direction = direction;
-        self.undo.review_open = true;
+        self.submissions.undo.preview = Some(selected);
+        self.submissions.undo.direction = direction;
+        self.submissions.undo.review_open = true;
         Ok(Accepted::Done(Done::Reported(summary)))
     }
 
@@ -144,18 +144,18 @@ impl<C: Connection> Client<C> {
             operation: direction.apply().operation_id(),
             reason,
         };
-        let selected = self.undo.preview.as_ref().ok_or_else(|| {
+        let selected = self.submissions.undo.preview.as_ref().ok_or_else(|| {
             refused(format!(
                 "Use {} to review the files first.",
                 direction.command()
             ))
         })?;
         // A reviewed undo is never applied as a redo, nor the reverse.
-        if self.undo.direction != direction {
+        if self.submissions.undo.direction != direction {
             return Err(refused(format!(
                 "The reviewed files are for {}; use {} apply, or run {} to review again.",
-                self.undo.direction.command(),
-                self.undo.direction.command(),
+                self.submissions.undo.direction.command(),
+                self.submissions.undo.direction.command(),
                 direction.command()
             )));
         }
@@ -164,7 +164,7 @@ impl<C: Connection> Client<C> {
                 "Select the Session whose file restore you reviewed.".into(),
             ));
         }
-        if self.pending.contains_key(&selected.session) {
+        if self.submissions.has_pending(&selected.session) {
             return Err(ClientError::Unconfirmed);
         }
         let restore = Restore {
@@ -189,7 +189,7 @@ impl<C: Connection> Client<C> {
         let bytes = match answer {
             Ok(bytes) => bytes,
             Err(error) if !restore.retried && submission::uncertain(&error) => {
-                self.undo.uncertain = Some(restore.session.clone());
+                self.submissions.undo.uncertain = Some(restore.session.clone());
                 // No retry once another selection followed.
                 if !self.unmoved(restore.stamp) {
                     return Err(ClientError::UndoUnconfirmed);
@@ -198,25 +198,26 @@ impl<C: Connection> Client<C> {
                 return self.restore_step(restore).map(Accepted::Next);
             }
             Err(error) => {
-                if self.undo.uncertain.is_some() || submission::uncertain(&error) {
-                    self.undo.uncertain = Some(restore.session);
+                if self.submissions.undo.uncertain.is_some() || submission::uncertain(&error) {
+                    self.submissions.undo.uncertain = Some(restore.session);
                     return Err(ClientError::UndoUnconfirmed);
                 }
                 return Err(error);
             }
         };
         let receipt = self
+            .submissions
             .undo
             .preview
             .as_ref()
             .filter(|preview| preview.session == restore.session)
             .map(|preview| crate::wire::decode_undone(&bytes, preview));
         let Some(Ok(receipt)) = receipt else {
-            self.undo.uncertain = Some(restore.session);
+            self.submissions.undo.uncertain = Some(restore.session);
             return Err(ClientError::UndoUnconfirmed);
         };
-        self.undo.uncertain = None;
-        self.undo.review_open = false;
+        self.submissions.undo.uncertain = None;
+        self.submissions.undo.review_open = false;
         // Retain the immutable preview so another explicit apply can reconcile
         // the same terminal journal receipt; it cannot restore another turn.
         Ok(Accepted::Done(Done::Reported(receipt.message)))

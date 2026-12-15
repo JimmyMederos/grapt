@@ -12,6 +12,61 @@ use crate::{
     transport::{TransportError, WireRequest, WireResponse},
     wire::SessionWireId,
 };
+use std::collections::BTreeMap;
+
+/// Synthetic long-history paging state and message-list call counter.
+#[derive(Debug, Default)]
+pub(super) struct State {
+    long_histories: BTreeMap<SessionWireId, Vec<Synthetic>>,
+    short_pages: Option<usize>,
+    tools_finished: bool,
+    message_list_calls: usize,
+}
+
+impl State {
+    fn calls(&self) -> usize {
+        self.message_list_calls
+    }
+
+    #[cfg(test)]
+    fn seed(&mut self, session: &SessionWireId, rows: Vec<Synthetic>) {
+        self.long_histories.insert(session.clone(), rows);
+    }
+
+    #[cfg(test)]
+    fn extend(&mut self, session: &SessionWireId, rows: &[Synthetic]) {
+        self.long_histories
+            .entry(session.clone())
+            .or_default()
+            .extend_from_slice(rows);
+    }
+
+    #[cfg(test)]
+    fn finish_tools(&mut self) {
+        self.tools_finished = true;
+    }
+
+    #[cfg(test)]
+    fn cut_pages_at(&mut self, rows: usize) {
+        self.short_pages = Some(rows);
+    }
+
+    fn completed(&self) -> bool {
+        self.tools_finished
+    }
+
+    fn limit(&self, requested: usize) -> usize {
+        self.short_pages.map_or(requested, |cut| cut.min(requested))
+    }
+
+    fn get(&self, session: &SessionWireId) -> Option<&[Synthetic]> {
+        self.long_histories.get(session).map(Vec::as_slice)
+    }
+
+    fn record(&mut self) {
+        self.message_list_calls = self.message_list_calls.saturating_add(1);
+    }
+}
 
 /// One row of a synthetic long history. Each row's id is fixed by its
 /// position, so a history that grows keeps every earlier identity.
@@ -140,35 +195,32 @@ fn page_framing(previous: usize, next: usize) -> usize {
 impl ContractDouble {
     /// Message pages read so far.
     pub fn message_list_calls(&self) -> usize {
-        self.message_list_calls
+        self.history.calls()
     }
 
     /// Serve `rows` as `session`'s whole durable history, in place of what it
     /// recorded.
     #[cfg(test)]
     pub(crate) fn seed_history(&mut self, session: &SessionWireId, rows: Vec<Synthetic>) {
-        self.long_histories.insert(session.clone(), rows);
+        self.history.seed(session, rows);
     }
 
     /// Append to a seeded history: a later turn, as the product records it.
     #[cfg(test)]
     pub(crate) fn extend_history(&mut self, session: &SessionWireId, rows: &[Synthetic]) {
-        self.long_histories
-            .entry(session.clone())
-            .or_default()
-            .extend_from_slice(rows);
+        self.history.extend(session, rows);
     }
 
     /// Complete every synthetic tool call, as a later durable update would.
     #[cfg(test)]
     pub(crate) fn finish_tools(&mut self) {
-        self.tools_finished = true;
+        self.history.finish_tools();
     }
 
     /// Cut every page after `rows` rows while its cursor continues.
     #[cfg(test)]
     pub(crate) fn cut_pages_at(&mut self, rows: usize) {
-        self.short_pages = Some(rows);
+        self.history.cut_pages_at(rows);
     }
 
     fn synthetic_row(
@@ -213,7 +265,7 @@ impl ContractDouble {
                 &id,
                 "execute",
                 &format!("call_{index:012}"),
-                if self.tools_finished {
+                if self.history.completed() {
                     crate::wire::ToolStateDouble::Completed {
                         input: "{}".to_owned(),
                         output: format!("done {index}"),
@@ -257,7 +309,7 @@ impl ContractDouble {
             duration_ms: None,
             id: crate::wire::tool_call_id(&format!("call_{index:012}"))?,
             name: "execute".to_owned(),
-            state: if self.tools_finished {
+            state: if self.history.completed() {
                 crate::wire::DurableToolState::Completed {
                     input,
                     output: format!("done {index}"),
@@ -373,9 +425,9 @@ impl ContractDouble {
             .and_then(|raw| raw.parse::<usize>().ok())
             .filter(|limit| (1..=200).contains(limit))
             .unwrap_or(50);
-        let limit = self.short_pages.map_or(limit, |cut| cut.min(limit));
+        let limit = self.history.limit(limit);
 
-        let synthetic = self.long_histories.get(session);
+        let synthetic = self.history.get(session);
         let total = match synthetic {
             Some(rows) => rows.len(),
             None => self.sessions.get(session).map_or(0, |e| e.messages.len()),
@@ -439,7 +491,7 @@ impl ContractDouble {
                 body: Vec::new(),
             });
         }
-        self.message_list_calls = self.message_list_calls.saturating_add(1);
+        self.history.record();
         let Some(session) = Self::session_of(request.path()) else {
             return Ok(WireResponse {
                 status: 404,

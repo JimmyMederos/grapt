@@ -82,7 +82,7 @@ impl SessionView {
         if self.holds_durably(&identity.0, kind, identity.1) {
             return Ok(Applied::Ignored);
         }
-        if self.adopted == Some(kind) {
+        if self.open_blocks.is_adopted(kind) {
             self.seal_unfinished();
         }
         if self.open_by_identity(kind, &identity).is_some() {
@@ -97,7 +97,7 @@ impl SessionView {
         self.push_open(kind, identity, kept, text.len() - cut, bounds);
         // The whole offered text is admitted, so the digest covers it all.
         let ordinal = self.slices.last().map(|slice| slice.ordinal);
-        if let Some(wired) = ordinal.and_then(|ordinal| self.slice_wires.get_mut(&ordinal)) {
+        if let Some(wired) = ordinal.and_then(|ordinal| self.open_blocks.get_mut(ordinal)) {
             wired.digest.update(text.as_bytes());
         }
         Ok(Applied::Changed)
@@ -111,7 +111,7 @@ impl SessionView {
             .iter()
             .filter(|slice| !slice.closed)
             .filter_map(|slice| {
-                let identity = self.slice_wires.get(&slice.ordinal)?.identity.clone();
+                let identity = self.open_blocks.get(slice.ordinal)?.identity.clone();
                 let received = slice.text.len().saturating_add(slice.truncated_bytes);
                 Some((slice.kind, identity, received))
             })

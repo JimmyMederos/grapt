@@ -31,7 +31,7 @@ impl SessionView {
             Offset::Hole => return Err(ProjectionError::OffsetGap { kind }),
         };
         let ordinal = self.slices[index].ordinal;
-        if let Some(wired) = self.slice_wires.get_mut(&ordinal) {
+        if let Some(wired) = self.open_blocks.get_mut(ordinal) {
             wired.digest.update(text.as_bytes());
         }
         Ok(Some(text))

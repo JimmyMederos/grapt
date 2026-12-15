@@ -37,10 +37,10 @@ impl SessionView {
         LiveQuiescence {
             progress,
             stripped,
-            streamed_text_bytes: self.streamed_text_bytes.take(),
+            streamed_text_bytes: self.live.streamed_text_bytes.take(),
             idle: self.idle.take(),
             idle_created: self.idle_created.take(),
-            idle_seq: self.idle_seq.take(),
+            idle_seq: self.live.idle_seq.take(),
             mail_attention: self.mail_attention.take(),
             continuity_attention: self.continuity_attention.take(),
             feedback: if transient {
@@ -55,10 +55,10 @@ impl SessionView {
     /// that carried them continues.
     pub(crate) fn restore_live_quiescence(&mut self, facts: LiveQuiescence) {
         self.restore_tool_progress(facts.progress, facts.stripped);
-        self.streamed_text_bytes = facts.streamed_text_bytes;
+        self.live.streamed_text_bytes = facts.streamed_text_bytes;
         self.idle = facts.idle;
         self.idle_created = facts.idle_created;
-        self.idle_seq = facts.idle_seq;
+        self.live.idle_seq = facts.idle_seq;
         self.mail_attention = facts.mail_attention;
         self.continuity_attention = facts.continuity_attention;
         if facts.feedback.is_some() {

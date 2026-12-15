@@ -33,7 +33,7 @@ impl<C: Connection> Client<C> {
             .catalog_refresh
             .binding
             .as_ref()
-            .filter(|binding| self.project.as_ref() == Some(&binding.project))
+            .filter(|binding| self.catalogs.project_matches(&binding.project))
             .map(|binding| Read::new(binding.project.clone()));
     }
 
@@ -45,7 +45,7 @@ impl<C: Connection> Client<C> {
         let Some(mut read) = self.catalog_refresh.repository.take() else {
             return false;
         };
-        if self.project.as_ref() != Some(&read.project) {
+        if !self.catalogs.project_matches(&read.project) {
             self.connection.cancel_catalog();
             return false;
         }
