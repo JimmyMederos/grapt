@@ -369,7 +369,7 @@
   },
   {
    "file": "crates/grapt-api/src/wire/sse.rs",
-   "line": 645,
+   "line": 512,
    "function": "invalidate_because",
    "guard": "self.subscribers",
    "kind": "std-lock",
@@ -386,7 +386,7 @@
   },
   {
    "file": "crates/grapt-api/src/wire/sse.rs",
-   "line": 694,
+   "line": 561,
    "function": "finish_streams",
    "guard": "self.subscribers",
    "kind": "std-lock",
@@ -402,8 +402,8 @@
    "note": ""
   },
   {
-   "file": "crates/grapt-api/src/wire/sse.rs",
-   "line": 881,
+   "file": "crates/grapt-api/src/wire/sse/body.rs",
+   "line": 39,
    "function": "drop",
    "guard": "approval.subscribers",
    "kind": "std-lock",
@@ -412,7 +412,7 @@
    "poison_recovery": "certain",
    "suggested_exempt": null,
    "test": false,
-   "guard_type": "SubscriberRegistry",
+   "guard_type": null,
    "scope": "single-scope",
    "action": "needs-review",
    "reason": "Single-scope state (a session, connection or request); if confirmed as a plain value, recover by re-establishing that scope rather than swallowing a poisoned guard.",

@@ -1,16 +1,19 @@
 //! Bounded volatile SSE fan-out for the Dogfood-0 event closure.
 
-use std::collections::VecDeque;
+#[cfg(test)]
 use std::io;
+#[cfg(test)]
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
-use std::task::{Context, Poll};
+use std::sync::{Arc, Mutex, OnceLock};
+#[cfg(test)]
+use std::task::Poll;
 
 use axum::body::{Body, Bytes};
-use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
-use axum::http::{HeaderValue, Request, Response, StatusCode};
-use axum::response::IntoResponse;
+#[cfg(test)]
+use axum::http::HeaderValue;
+use axum::http::Request;
+#[cfg(test)]
 use hyper::body::Frame;
 use tokio::sync::mpsc;
 
@@ -29,7 +32,7 @@ pub use crate::event_stream::limits::{
     SseError, SseLimitValues, SseLimits, MAX_SSE_EVENT_BYTES, MAX_SSE_FRAME_BYTES,
     MAX_SSE_PENDING_EVENTS, MAX_SSE_SUBSCRIBERS,
 };
-use crate::window_lease::{WindowClaim, WindowWatch};
+use crate::window_lease::WindowWatch;
 pub use approvals::ApprovalWatch;
 use approvals::{ApprovalDrop, Approver, SubscriberRegistry};
 pub const DOGFOOD_EVENT_PATH: &str = "/api/event";
@@ -183,145 +186,9 @@ enum OfferOutcome {
     Disconnected,
 }
 
-#[derive(Debug)]
-struct HostEventQueue {
-    maximum: usize,
-    state: Mutex<HostEventQueueState>,
-    changed: Condvar,
-}
-
-#[derive(Debug)]
-struct HostEventQueueState {
-    frames: VecDeque<Bytes>,
-    overflowed: bool,
-    closed: bool,
-}
-
-impl HostEventQueue {
-    fn new(maximum: usize, connected: Bytes) -> Self {
-        let mut frames = VecDeque::with_capacity(maximum);
-        frames.push_back(connected);
-        Self {
-            maximum,
-            state: Mutex::new(HostEventQueueState {
-                frames,
-                overflowed: false,
-                closed: false,
-            }),
-            changed: Condvar::new(),
-        }
-    }
-
-    fn offer(&self, frame: Bytes) -> OfferOutcome {
-        let mut state = match self.state.lock() {
-            Ok(state) => state,
-            Err(_) => return OfferOutcome::Disconnected,
-        };
-        if state.closed {
-            return OfferOutcome::Disconnected;
-        }
-        if state.frames.len() >= self.maximum {
-            state.overflowed = true;
-            state.closed = true;
-            self.changed.notify_all();
-            return OfferOutcome::Overflowed;
-        }
-        state.frames.push_back(frame);
-        self.changed.notify_one();
-        OfferOutcome::Delivered
-    }
-
-    /// Best-effort queueing for hydration frames: a full or closed queue
-    /// loses the frame without ending the stream.
-    fn offer_soft(&self, frame: Bytes) -> OfferOutcome {
-        let mut state = match self.state.lock() {
-            Ok(state) => state,
-            Err(_) => return OfferOutcome::Disconnected,
-        };
-        if state.closed {
-            return OfferOutcome::Disconnected;
-        }
-        if state.frames.len() >= self.maximum {
-            return OfferOutcome::Overflowed;
-        }
-        state.frames.push_back(frame);
-        self.changed.notify_one();
-        OfferOutcome::Delivered
-    }
-
-    fn is_closed(&self) -> bool {
-        self.state.lock().map_or(true, |state| state.closed)
-    }
-
-    fn invalidate(&self) {
-        if let Ok(mut state) = self.state.lock() {
-            state.overflowed = true;
-            state.closed = true;
-            self.changed.notify_all();
-        }
-    }
-
-    fn reconcile(&self) {
-        if let Ok(mut state) = self.state.lock() {
-            state.closed = true;
-            self.changed.notify_all();
-        }
-    }
-
-    fn next(&self) -> Result<Option<Bytes>, SseError> {
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|_| SseError::RegistryUnavailable)?;
-        loop {
-            if state.overflowed {
-                return Err(SseError::SubscriberOverflow);
-            }
-            if let Some(frame) = state.frames.pop_front() {
-                return Ok(Some(frame));
-            }
-            if state.closed {
-                return Ok(None);
-            }
-            state = self
-                .changed
-                .wait(state)
-                .map_err(|_| SseError::RegistryUnavailable)?;
-        }
-    }
-}
-
-/// One bounded blocking subscription for a supervised host adapter.
-///
-/// It shares the exact fan-out and overflow policy used by HTTP SSE. Closing a
-/// generation wakes a pending `next` without a timer or an ambient polling loop.
-#[derive(Debug)]
-pub struct DogfoodEventSubscription {
-    queue: Arc<HostEventQueue>,
-    hydration_frames: usize,
-}
-
-impl DogfoodEventSubscription {
-    /// How many frames after `server.connected` restate current state; every
-    /// later frame is live.
-    pub fn hydration_frames(&self) -> usize {
-        self.hydration_frames
-    }
-
-    pub fn next_frame(&self) -> Result<Option<Bytes>, SseError> {
-        self.queue.next()
-    }
-
-    pub fn cancel(&self) {
-        self.queue.reconcile();
-    }
-}
-
-impl Drop for DogfoodEventSubscription {
-    fn drop(&mut self) {
-        self.cancel();
-    }
-}
+mod host_queue;
+pub use host_queue::DogfoodEventSubscription;
+use host_queue::HostEventQueue;
 
 /// Why the hub ended advisory streams.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -862,124 +729,13 @@ fn v2_interested(
     })
 }
 
-struct SseBody {
-    approval_changes: Option<ApprovalDrop>,
-    receiver: mpsc::Receiver<Bytes>,
-    overflowed: Arc<AtomicBool>,
-    terminated: bool,
-    /// The window this stream is, when it named a Session. Dropping the body is
-    /// what tells the service the window is gone, so the value is held for its
-    /// `Drop` and never read.
-    _windows: Vec<WindowClaim>,
-}
-
-impl Drop for SseBody {
-    fn drop(&mut self) {
-        if let Some(approval) = &self.approval_changes {
-            let mut registry = match approval.subscribers.lock() {
-                Ok(held) => held,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            self.receiver.close();
-            registry.refresh();
-            approval.changes.send_replace(());
-        } else {
-            self.receiver.close();
-        }
-    }
-}
-
-impl core::fmt::Debug for SseBody {
-    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        formatter
-            .debug_struct("SseBody")
-            .field("overflowed", &self.overflowed.load(Ordering::Acquire))
-            .field("terminated", &self.terminated)
-            .finish()
-    }
-}
-
-impl hyper::body::Body for SseBody {
-    type Data = Bytes;
-    type Error = io::Error;
-
-    fn poll_frame(
-        self: Pin<&mut Self>,
-        context: &mut Context<'_>,
-    ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
-        let this = self.get_mut();
-        if this.terminated {
-            return Poll::Ready(None);
-        }
-        if this.overflowed.load(Ordering::Acquire) {
-            this.terminated = true;
-            this.receiver.close();
-            return Poll::Ready(Some(Err(io::Error::other(
-                "bounded SSE subscriber overflowed",
-            ))));
-        }
-        match this.receiver.poll_recv(context) {
-            Poll::Ready(Some(bytes)) => Poll::Ready(Some(Ok(Frame::data(bytes)))),
-            Poll::Ready(None) => {
-                this.terminated = true;
-                Poll::Ready(None)
-            }
-            Poll::Pending => Poll::Pending,
-        }
-    }
-}
-
-#[derive(serde::Serialize)]
-struct ScopedEvent<'a> {
-    #[serde(flatten)]
-    event: &'a DogfoodEvent,
-    location: ScopedLocation<'a>,
-}
-
-#[derive(serde::Serialize)]
-struct ScopedLocation<'a> {
-    directory: &'a str,
-    #[serde(rename = "workspaceID", skip_serializing_if = "Option::is_none")]
-    workspace_id: Option<&'a str>,
-}
-
-pub(super) fn encode_sse<T: serde::Serialize>(
-    event: &T,
-    sse_limits: SseLimits,
-) -> Result<Bytes, SseError> {
-    let mut values: WireLimitValues = WIRE_PRODUCTION_LIMITS;
-    values.page_bytes = sse_limits.event_bytes();
-    let limits = WireLimits::try_new(values).map_err(|_| SseError::EventBytes)?;
-    let json = encode_page(event, limits).map_err(|_| SseError::EventBytes)?;
-    let capacity = json.len().checked_add(23).ok_or(SseError::FrameBytes)?;
-    if capacity > sse_limits.frame_bytes() {
-        return Err(SseError::FrameBytes);
-    }
-    let mut frame = Vec::with_capacity(capacity);
-    frame.extend_from_slice(b"event: message\n");
-    frame.extend_from_slice(b"data: ");
-    frame.extend_from_slice(&json);
-    frame.extend_from_slice(b"\n\n");
-    Ok(Bytes::from(frame))
-}
+mod body;
+pub(super) use body::{encode_sse, sse_response};
+use body::{ScopedEvent, ScopedLocation, SseBody};
 
 mod route;
 pub use route::register_dogfood_event_route;
 
-pub(super) fn sse_response<T>(body: T) -> axum::response::Response
-where
-    T: hyper::body::Body<Data = Bytes, Error = io::Error> + Send + 'static,
-{
-    let mut response = Response::new(Body::new(body));
-    *response.status_mut() = StatusCode::OK;
-    response
-        .headers_mut()
-        .insert(CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));
-    response
-        .headers_mut()
-        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response.into_response()
-}
 #[cfg(test)]
 #[path = "sse_tests.rs"]
 mod tests;
