@@ -189,7 +189,7 @@ impl ServerApplication {
             .map_err(|error| SessionPromptApplicationError::Conflict(conflict(error)))?;
         // Busy submissions join the next safe Step. At idle, preserve queued
         // work's admission order; stable retries always keep their stored mode.
-        let idle = self.wake_slots.reserve_idle(session);
+        let idle = self.coordination.wake_slots.reserve_idle(session);
         let delivery = match requested_delivery {
             Some(delivery) => delivery,
             None => {
@@ -247,7 +247,7 @@ impl ServerApplication {
             subagent_lifecycle::claim_single_prompt(
                 &self.control_gateway(),
                 &self.clock,
-                self.runtime_generation,
+                self.coordination.runtime_generation,
                 session,
             )
         } else {
@@ -255,7 +255,7 @@ impl ServerApplication {
             let target = session.clone();
             subagent_lifecycle::allow_human_prompt(
                 &self.control_gateway(),
-                self.runtime_generation,
+                self.coordination.runtime_generation,
                 move || {
                     executor
                         .active_executions()
@@ -267,10 +267,12 @@ impl ServerApplication {
         };
         claim.map_err(|error| SessionPromptApplicationError::Conflict(conflict(error)))?;
         let reservation = self
+            .coordination
             .prompt_mailbox
             .reserve()
             .map_err(|error| SessionPromptApplicationError::Conflict(conflict(error)))?;
         let wake = self
+            .coordination
             .wake_slots
             .reserve_for_workspace(session, Path::new(directory))
             .map_err(|error| SessionPromptApplicationError::Conflict(conflict(error)))?;
@@ -305,7 +307,8 @@ impl ServerApplication {
             })?;
         let record = self.prompt_record(session)?;
         if record.launch.is_none() {
-            self.launches
+            self.coordination
+                .launches
                 .decide_without_fact(session, self.hub.windows().has_window(session));
         }
         let agent = grapt_types::AgentId::new(record.agent.unwrap_or_else(|| "default".to_owned()))
@@ -543,7 +546,7 @@ fn admit_prompt_entry(
         .map_err(|error| SessionPromptApplicationError::Conflict(conflict(error)))?
         .map_err(|error| SessionPromptApplicationError::Conflict(conflict(error)))?;
     if matches!(admission.outcome, AdmitOutcome::Admitted { .. }) {
-        app.agent_activity.send_replace(());
+        app.coordination.notify_activity();
     }
     session_title::automatic(app, session);
     let body = ServerApplication::build_prompt_response_body(
@@ -665,8 +668,8 @@ pub(crate) fn background_host(app: &ServerApplication) -> background_child::Back
         clock: Arc::clone(&app.clock),
         ids: Arc::clone(&app.ids),
         hub: Arc::clone(&app.hub),
-        agent_activity: app.agent_activity.clone(),
-        runtime_generation: app.runtime_generation,
+        agent_activity: app.coordination.agent_activity.clone(),
+        runtime_generation: app.coordination.runtime_generation,
         capture_output: Arc::new(move |answer| {
             subagent_lifecycle::completed(executor.artifacts(), answer)
         }),

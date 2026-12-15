@@ -61,7 +61,7 @@ impl<'a, 's> ApplicationRead<'a, 's> {
         session: &grapt_types::SessionId,
         depth: super::carry::Depth,
     ) -> Result<(), String> {
-        self.application.verified_carries.check(
+        self.application.store.verified_carries.check(
             |bounds| {
                 grapt_store::session_content_refs(
                     self.inbox().store().connection(),
@@ -90,7 +90,9 @@ impl<'a, 's> ApplicationRead<'a, 's> {
     ) -> Result<grapt_session::SessionRecord, grapt_session::SessionStoreError> {
         let record = grapt_session::SessionStore::over(self.inbox().store()).record(session)?;
         if let Some(launch) = record.launch {
-            self.application.launches.remember(session, launch);
+            self.application
+                .coordination
+                .remember_launch(session, launch);
         }
         Ok(record)
     }

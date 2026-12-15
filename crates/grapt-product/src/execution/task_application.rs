@@ -275,6 +275,7 @@ impl LiveExecutor {
     /// An interrupted turn's background hooks stop with it.
     fn cancel_async_hooks(&self, session: &SessionId) {
         self.location
+            .tools
             .session_ends
             .async_hooks()
             .cancel_session(session);

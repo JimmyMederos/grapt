@@ -82,7 +82,7 @@ pub(crate) use self::{
     user_shell::stopped as user_shell_stopped,
 };
 use super::session_status::LiveActiveExecutions;
-use crate::production_backing::{open_artifacts, RuntimeClock, RuntimeEventIds};
+use crate::production_backing::{open_artifacts, RuntimeEventIds};
 
 #[derive(Debug, thiserror::Error)]
 #[error("connect a provider before starting execution")]
@@ -163,27 +163,61 @@ struct LiveSink {
 type LiveOwner = DurableAttemptOwner<'static, FilesystemArtifactStore, LiveSink>;
 type LiveAttempts = ProviderAttemptSource<ProductPlan>;
 
-struct LiveLocation {
-    ephemeral: bool,
-    active: Arc<LiveActiveExecutions>,
+/// Process-owned tool registries, artifact store, shadow ledger, and
+/// session-end lifecycle hooks for a live location.
+struct ToolHost {
     session_ends: Arc<crate::hooks::session_end::SessionEnds>,
-    service_root: PathBuf,
-    providers: provider_generation::Publication,
-    access: InboxAccess,
-    ids: Arc<OsRandomIds>,
-    clock: Arc<SystemClock>,
-    runtime_clock: Arc<RuntimeClock>,
-    timing: Arc<dyn grapt_types::timing::TimingObserver>,
-    ceiling: AttemptRecordCeiling,
-    hub: Arc<DogfoodEventHub>,
-    publication: Arc<PublicationLedger>,
-    permissions: Arc<Mutex<PermissionHttpState>>,
-    tool_permissions: Arc<ToolPermissionAuthority>,
-    principals: Arc<PromptPrincipals>,
-    tool_artifacts: Arc<FilesystemArtifactStore>,
+    artifacts: Arc<FilesystemArtifactStore>,
     codemode_workers: Arc<crate::tools::WorkerRegistry>,
     shadow: Arc<crate::tools::shadow::Ledger>,
     terminals: Arc<crate::tools::TerminalRegistry>,
+}
+
+impl ToolHost {
+    fn terminals(&self) -> Arc<crate::tools::TerminalRegistry> {
+        Arc::clone(&self.terminals)
+    }
+
+    fn session_ends(&self) -> Arc<crate::hooks::session_end::SessionEnds> {
+        Arc::clone(&self.session_ends)
+    }
+
+    fn close_session(&self, session: &SessionId) {
+        self.terminals.close_session(session);
+        self.session_ends.forget(session);
+        self.session_ends.async_hooks().cancel_session(session);
+    }
+
+    fn cancel_processes(&self, session: &SessionId) {
+        self.terminals.cancel_session(session);
+    }
+
+    async fn stop_processes(
+        &self,
+        session: &SessionId,
+    ) -> Result<(), super::execution_types::ProcessStopError> {
+        use super::execution_types::ProcessStopError;
+
+        let (terminals, workers) = tokio::join!(
+            self.terminals.stop_session(session),
+            self.codemode_workers.stop_session(session),
+        );
+        match (terminals, workers) {
+            (Ok(()), Ok(())) => Ok(()),
+            (Err(terminals), Ok(())) => Err(ProcessStopError::Terminal(terminals)),
+            (Ok(()), Err(workers)) => Err(ProcessStopError::Workers(Box::new(workers))),
+            (Err(terminals), Err(workers)) => Err(ProcessStopError::Both {
+                terminals,
+                workers: Box::new(workers),
+            }),
+        }
+    }
+}
+
+/// Per-session continuation caches carried across executions: published tool
+/// snapshots, confirmed-usage calibrations, compaction recovery state, and
+/// resolved workspace locations.
+struct SessionContinuationState {
     /// Shared with the executor that refreshes it, so the snapshot a Session
     /// took in the async run before planning is the one this synchronous seam
     /// reads for THAT Session.
@@ -193,6 +227,19 @@ struct LiveLocation {
     calibrations: crate::continuation::admission::SessionCalibrations,
     compaction_recovery: crate::continuation::compaction_recovery::Registry,
     locations: crate::locations::SessionLocations,
+}
+
+impl SessionContinuationState {
+    fn published_for(&self, session: &SessionId) -> Arc<grapt_extensions::mcp::PublishedTools> {
+        self.published.get(session)
+    }
+}
+
+/// Permission, MCP, plugin, session-capability, and subagent-seam governance
+/// shared with every tool runner created under this location.
+struct ExecutionGovernance {
+    permissions: Arc<Mutex<PermissionHttpState>>,
+    tool_permissions: Arc<ToolPermissionAuthority>,
     /// The same registry the executor snapshotted from, so a call reaches the
     /// connection the catalog was read from rather than a second copy of it.
     mcp: Arc<grapt_extensions::mcp::McpRegistry>,
@@ -201,6 +248,49 @@ struct LiveLocation {
     /// The route the subagent tool uses to run its child through the one
     /// execution owner.
     child_seam: crate::application::tool_seam::ChildSeam,
+}
+
+impl ExecutionGovernance {
+    fn tool_runner_services(
+        &self,
+        access: &InboxAccess,
+        hub: &Arc<DogfoodEventHub>,
+        tools: &ToolHost,
+        published: Arc<grapt_extensions::mcp::PublishedTools>,
+    ) -> ToolRunnerServices {
+        ToolRunnerServices {
+            permissions: Arc::clone(&self.permissions),
+            authority: Arc::clone(&self.tool_permissions),
+            gateway: access.gateway(),
+            ids: access.ids(),
+            clock: access.clock(),
+            artifacts: Arc::clone(&tools.artifacts),
+            hub: Arc::clone(hub),
+            published,
+            mcp: Arc::clone(&self.mcp),
+            plugins: Arc::clone(&self.plugins),
+            session_capabilities: Arc::clone(&self.session_capabilities),
+            child_seam: self.child_seam.clone(),
+            worker_registry: Arc::clone(&tools.codemode_workers),
+            terminals: Arc::clone(&tools.terminals),
+        }
+    }
+}
+
+struct LiveLocation {
+    ephemeral: bool,
+    active: Arc<LiveActiveExecutions>,
+    service_root: PathBuf,
+    providers: provider_generation::Publication,
+    access: InboxAccess,
+    timing: Arc<dyn grapt_types::timing::TimingObserver>,
+    ceiling: AttemptRecordCeiling,
+    hub: Arc<DogfoodEventHub>,
+    publication: Arc<PublicationLedger>,
+    principals: Arc<PromptPrincipals>,
+    tools: ToolHost,
+    continuation: SessionContinuationState,
+    governance: ExecutionGovernance,
 }
 
 impl LocationRuntime for LiveLocation {
@@ -309,45 +399,26 @@ pub(crate) struct LiveDependencies {
 
 impl LiveExecutor {
     pub(crate) fn terminals(&self) -> Arc<crate::tools::TerminalRegistry> {
-        Arc::clone(&self.location.terminals)
+        self.location.tools.terminals()
     }
 
     pub(crate) fn close_terminals(&self, session: &SessionId) {
-        self.location.terminals.close_session(session);
-        self.location.session_ends.forget(session);
-        self.location
-            .session_ends
-            .async_hooks()
-            .cancel_session(session);
+        self.location.tools.close_session(session);
     }
 
     pub(crate) fn cancel_processes(&self, session: &SessionId) {
-        self.location.terminals.cancel_session(session);
+        self.location.tools.cancel_processes(session);
     }
 
     pub(crate) async fn stop_processes(
         &self,
         session: &SessionId,
     ) -> Result<(), super::execution_types::ProcessStopError> {
-        use super::execution_types::ProcessStopError;
-
-        let (terminals, workers) = tokio::join!(
-            self.location.terminals.stop_session(session),
-            self.location.codemode_workers.stop_session(session),
-        );
-        match (terminals, workers) {
-            (Ok(()), Ok(())) => Ok(()),
-            (Err(terminals), Ok(())) => Err(ProcessStopError::Terminal(terminals)),
-            (Ok(()), Err(workers)) => Err(ProcessStopError::Workers(Box::new(workers))),
-            (Err(terminals), Err(workers)) => Err(ProcessStopError::Both {
-                terminals,
-                workers: Box::new(workers),
-            }),
-        }
+        self.location.tools.stop_processes(session).await
     }
 
     pub(crate) fn session_ends(&self) -> Arc<crate::hooks::session_end::SessionEnds> {
-        Arc::clone(&self.location.session_ends)
+        self.location.tools.session_ends()
     }
 
     /// The target a Session with this selection runs on, resolved exactly as

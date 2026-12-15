@@ -125,8 +125,8 @@ impl LiveLocation {
         crate::hooks::HookRuntime::load(workspace, &self.service_root, &credentials)
             .map(|hooks| {
                 hooks
-                    .with_process_owner(self.terminals.shell_owners())
-                    .with_async_hooks(self.session_ends.async_hooks())
+                    .with_process_owner(self.tools.terminals.shell_owners())
+                    .with_async_hooks(self.tools.session_ends.async_hooks())
             })
             .map_err(|error| HookError::Load(error.to_string()))
     }
@@ -207,7 +207,7 @@ impl LiveExecutor {
                     .collect(),
             })
             .with_hooks(hooks)
-            .with_shadow_ledger(Arc::clone(&self.location.shadow));
+            .with_shadow_ledger(Arc::clone(&self.location.tools.shadow));
         match runner
             .run_plugin_host_effect(call, crate::tools::SHELL_TOOL.to_owned(), input)
             .await
@@ -215,7 +215,7 @@ impl LiveExecutor {
             ToolTerminalOutcome::Completed {
                 output: Some(output),
             } => crate::continuation::read_artifact_text(
-                &self.location.tool_artifacts,
+                &self.location.tools.artifacts,
                 output.reference(),
                 output.disposition(),
                 "command interpolation output",
@@ -231,7 +231,7 @@ impl LiveExecutor {
                     .as_ref()
                     .map(|output| {
                         crate::continuation::read_artifact_text(
-                            &self.location.tool_artifacts,
+                            &self.location.tools.artifacts,
                             output.reference(),
                             output.disposition(),
                             "command interpolation failure",
@@ -294,7 +294,7 @@ impl LiveExecutor {
                     .collect(),
             })
             .with_hooks(hooks)
-            .with_shadow_ledger(Arc::clone(&self.location.shadow));
+            .with_shadow_ledger(Arc::clone(&self.location.tools.shadow));
         match runner
             .run_plugin_host_effect(
                 call,
@@ -306,7 +306,7 @@ impl LiveExecutor {
             ToolTerminalOutcome::Completed {
                 output: Some(output),
             } => crate::continuation::read_artifact_text(
-                &self.location.tool_artifacts,
+                &self.location.tools.artifacts,
                 output.reference(),
                 output.disposition(),
                 "integration command credential",

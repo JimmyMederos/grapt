@@ -45,7 +45,7 @@ impl ServerApplication {
         subagent_lifecycle::claim_single_prompt(
             &self.control_gateway(),
             &self.clock,
-            self.runtime_generation,
+            self.coordination.runtime_generation,
             session,
         )
         .map_err(|error| unavailable(error.to_string()))?;
@@ -56,12 +56,14 @@ impl ServerApplication {
             let directory = Path::new(record.placement.directory());
             (
                 Some(
-                    self.prompt_mailbox
+                    self.coordination
+                        .prompt_mailbox
                         .reserve()
                         .map_err(|error| unavailable(error.to_string()))?,
                 ),
                 Some(
-                    self.wake_slots
+                    self.coordination
+                        .wake_slots
                         .reserve_for_workspace(session, directory)
                         .map_err(|error| unavailable(error.to_string()))?,
                 ),
@@ -72,7 +74,7 @@ impl ServerApplication {
         let created_ms = self.clock.now().as_millis();
         let (admission, input, seq) = self.admit_synthetic(&synthetic, created_ms).await?;
         if matches!(admission, AdmitOutcome::Admitted { .. }) {
-            self.agent_activity.send_replace(());
+            self.coordination.notify_activity();
         }
         let response = response(&synthetic, &input, seq, created_ms);
         if !should_execute(&admission) {

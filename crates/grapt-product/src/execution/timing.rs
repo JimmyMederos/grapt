@@ -84,10 +84,12 @@ impl LiveExecutor {
                 Ok(sample) => {
                     self.provider_errors.record_usage(&sample);
                     self.location
+                        .continuation
                         .calibrations
                         .observe_request(&sample, samples.lost_at_least());
                     let metadata = sample.session.as_ref().and_then(|session| {
                         self.location
+                            .continuation
                             .calibrations
                             .request_observation(session, &sample.attempt)
                     });
@@ -116,7 +118,10 @@ impl LiveExecutor {
             }
         }
         let loss = samples.lost_at_least();
-        self.location.calibrations.note_dispatch_loss(loss);
+        self.location
+            .continuation
+            .calibrations
+            .note_dispatch_loss(loss);
         if loss != 0 {
             self.dispatch_line(format!(
                 "GRAPT_PROVIDER_DISPATCH_LOSS count_at_least={loss}\n"
@@ -142,6 +147,7 @@ impl LiveExecutor {
         // containing execution ends. Drain the same bounded diagnostic feed.
         self.report_dispatch_samples();
         self.location
+            .continuation
             .calibrations
             .request_observation(session, attempt)
     }

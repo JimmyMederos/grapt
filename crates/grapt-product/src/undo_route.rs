@@ -231,6 +231,7 @@ fn preview_restore(
 ) -> Result<SessionUndoPreviewResponseDto, Error> {
     let root = lookup(application, &session, direction)?;
     let _idle = application
+        .coordination
         .wake_slots
         .reserve_workspace_idle(&root)
         .map_err(|error| Error::Conflict(conflict(error)))?;
@@ -278,10 +279,12 @@ fn commit_restore(
 ) -> Result<SessionUndoResponseDto, Error> {
     let root = lookup(application, &session, direction)?;
     let idle = application
+        .coordination
         .wake_slots
         .reserve_workspace_idle(&root)
         .map_err(|error| Error::Conflict(conflict(error)))?;
     let _session_idle = application
+        .coordination
         .wake_slots
         .reserve_idle(&session)
         .map_err(|error| Error::Conflict(conflict(error)))?;

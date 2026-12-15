@@ -207,7 +207,7 @@ fn withdraw(
             )
             .map_err(failure)?
         {
-            application.tool_permissions.cancel(cancelled);
+            application.permissions.cancel_tool_permission(cancelled);
             crate::application::input_events::publish_id(
                 inbox,
                 &application.hub,

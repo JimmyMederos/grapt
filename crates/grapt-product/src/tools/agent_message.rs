@@ -89,7 +89,7 @@ pub(super) async fn run(
         application
             .ensure_session_writer(&target)
             .map_err(String::from)?;
-        let activity = application.agent_activity.clone();
+        let activity = application.coordination.agent_activity.clone();
         let created_ms = application.clock.now().as_millis();
         gateway
             .exclusive_blocking(move |inbox| {

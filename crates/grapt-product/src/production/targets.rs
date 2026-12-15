@@ -1,5 +1,5 @@
 //! Platform-owned target selection and read-only generation policy.
-use super::{thinking, OutputLimitError, ProductPlan, ProductTargetAuthority};
+use super::{thinking, OutputLimitError, PlanRoute, ProductTargetAuthority};
 use crate::providers::generation::PlatformTargets;
 use crate::target_authority::TargetError;
 use grapt_provider::ProtocolFamily;
@@ -397,7 +397,7 @@ impl ProductTargetAuthority for PlatformTargets {
     }
 }
 
-impl ProductPlan {
+impl PlanRoute {
     pub(super) fn switch_fallback(
         &mut self,
         target: &grapt_provider::fallback::FallbackTarget,

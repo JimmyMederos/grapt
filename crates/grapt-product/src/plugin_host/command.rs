@@ -53,7 +53,7 @@ impl ProductPluginHost {
         let application = Arc::clone(application);
         let payload = payload.clone();
         let name = name.to_owned();
-        let wake = application.wake_slots.reserve(&session)?;
+        let wake = application.coordination.wake_slots.reserve(&session)?;
         self.handle.block_on(wake.run_activity(async move {
             let text = evaluate_shell(
                 &application,

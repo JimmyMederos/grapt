@@ -340,7 +340,10 @@ impl LiveExecutor {
             snapshots: self.published.clone(),
             session: session.clone(),
         };
-        self.location.compaction_recovery.take_failure(session);
+        self.location
+            .continuation
+            .compaction_recovery
+            .take_failure(session);
         let (woke, scoped_interrupted) = match child_started {
             Ok(()) => self.wake_task(session, &mut cancelled).await,
             Err(error) => (Err(error), false),

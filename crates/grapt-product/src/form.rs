@@ -226,6 +226,7 @@ pub(crate) fn create_and_notify(
     request: grapt_api::wire::FormCreateRequestDto,
 ) -> ApplicationFuture<grapt_api::wire::FormResponseDto, FormCreateApplicationError> {
     let wake = application
+        .coordination
         .wake_slots
         .reserve(&session)
         .map_err(|error| FormCreateApplicationError::InvalidRequest(invalid(error)));

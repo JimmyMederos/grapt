@@ -1,7 +1,116 @@
 //! Model-visible MCP definitions, independent from live dispatch bindings.
 //! The Session instruction epoch retains this value; routes remain execution-owned.
+use std::sync::Arc;
+
 use grapt_extensions::mcp::PublishedTools;
 use grapt_provider::ToolDefinition;
+use grapt_runtime::PlanRefusal;
+
+/// The tool catalog, permission policy, shell description override, and
+/// text-only restriction governing which tools a plan offers to the model.
+pub(super) struct ToolOfferings {
+    pub(super) published: Arc<PublishedTools>,
+    pub(super) text_only: bool,
+    pub(super) policy: Option<crate::permission_preset::ResolvedPolicy>,
+    pub(super) shell_description: Option<String>,
+}
+
+impl ToolOfferings {
+    pub(super) fn new(published: Arc<PublishedTools>) -> Self {
+        Self {
+            published,
+            text_only: false,
+            policy: None,
+            shell_description: None,
+        }
+    }
+
+    /// The definitions the catalog itself withheld never reach `offered`, so
+    /// their reasons are carried here or the reader is told nothing about a
+    /// tool that silently vanished.
+    pub(super) fn withheld_by_catalog(&self) -> Vec<(String, &'static str)> {
+        let published = &self.published;
+        let shadowed = published
+            .shadowed
+            .iter()
+            .map(|withheld| (withheld.name.clone(), "a built-in tool answers to its name"));
+        let ambiguous = published.ambiguous.iter().map(|withheld| {
+            (
+                withheld.name.clone(),
+                "more than one server publishes this tool name",
+            )
+        });
+        let unpublished = published
+            .unpublished
+            .iter()
+            .map(|withheld| (withheld.name.clone(), "the published catalog had no room"));
+        shadowed.chain(ambiguous).chain(unpublished).collect()
+    }
+
+    /// The published definitions the provider can carry; each one it cannot
+    /// is named with its reason.
+    pub(super) fn eligible_offered(
+        &self,
+        excluded: &mut Vec<(String, &'static str)>,
+    ) -> Result<Vec<ToolDefinition>, PlanRefusal> {
+        use grapt_provider::tool_eligibility::{eligibility, Eligibility};
+        Ok(offered(&self.published)
+            .map_err(|detail| PlanRefusal::new(detail.to_string(), None))?
+            .into_iter()
+            .filter(|tool| match eligibility(tool) {
+                Eligibility::Eligible => true,
+                Eligibility::Excluded(reason) => {
+                    excluded.push((tool.name.clone(), reason.as_str()));
+                    false
+                }
+            })
+            .collect())
+    }
+
+    pub(super) fn mcp_guidance(&self) -> Result<String, PlanRefusal> {
+        guidance(&self.published, self.policy.as_ref())
+            .map_err(|detail| PlanRefusal::new(detail.to_string(), None))
+    }
+
+    /// Assemble built-ins, frozen or offered MCP catalog, and live routes,
+    /// applying shell description override, permission withholding, and
+    /// text-only suppression.
+    pub(super) fn assemble_tools(
+        &self,
+        mut tools: Vec<ToolDefinition>,
+        instructions: Option<&crate::instructions::PreparedInstructions>,
+        offered: &[ToolDefinition],
+    ) -> Vec<ToolDefinition> {
+        if let (Some(description), Some(tool)) = (
+            &self.shell_description,
+            tools.iter_mut().find(|tool| tool.name == "exec_command"),
+        ) {
+            tool.description = Some(description.clone());
+        }
+        tools.extend(
+            instructions
+                .and_then(|instructions| instructions.tools.frozen.as_deref())
+                .unwrap_or(if self.published.refresh_failed {
+                    &[]
+                } else {
+                    offered
+                })
+                .iter()
+                .cloned(),
+        );
+        tools.extend(live(&self.published).cloned());
+        // A tool the Session's permissions deny outright is not offered at
+        // all, as the oracle withholds it; one denied in part stays offered
+        // and is refused when a call names the denied part.
+        if let Some(policy) = &self.policy {
+            tools.retain(|tool| !policy.withholds(&tool.name));
+        }
+        if self.text_only {
+            tools.clear();
+        }
+        tools
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum ToolCatalogError {

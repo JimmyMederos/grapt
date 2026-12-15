@@ -73,11 +73,10 @@ impl ToolRunner for PermissionToolRunner {
         tool == EXECUTE_TOOL
     }
     fn settle_attempt(&self) -> BoxFuture<'static, bool> {
-        let workers = Arc::clone(&self.workers);
-        Box::pin(async move { workers.settle().await })
+        self.workspace.settle_workers()
     }
     fn known_unexecuted(&self, call: &ToolCallId) -> bool {
-        self.unexecuted_approvals.take_if_unexecuted(call)
+        self.approvals.known_unexecuted(call)
     }
     fn run_with_nested(
         &self,
@@ -131,7 +130,7 @@ impl ToolRunner for PermissionToolRunner {
 
 impl PermissionToolRunner {
     pub(super) fn planning(&self) -> bool {
-        self.policy.mode == grapt_types::SessionMode::Plan
+        self.approvals.is_plan_mode()
     }
 
     pub(super) fn early_failure(
@@ -147,11 +146,11 @@ impl PermissionToolRunner {
                 | ToolFailureReason::ApprovalUnavailable
         ) && sandbox::receipt(&detail).is_none()
         {
-            native_failure::format(tool, true, &detail, &self.credential_environment)
+            native_failure::format(tool, true, &detail, &self.workspace.credential_environment)
         } else {
             detail
         };
-        failed_with_detail(Arc::clone(&self.artifacts), reason, detail)
+        failed_with_detail(Arc::clone(&self.store.artifacts), reason, detail)
     }
     pub(crate) fn new(context: ToolRunnerContext, services: ToolRunnerServices) -> Self {
         let ToolRunnerContext {
@@ -182,48 +181,60 @@ impl PermissionToolRunner {
             worker_registry,
             terminals,
         } = services;
+        let workers = Arc::new(codemode::Workers::new(worker_registry, session.clone()));
+        let sandbox_worktree_notices = SandboxWorktreeNotices::new(
+            gateway.clone(),
+            Arc::clone(&clock),
+            Arc::clone(&ids),
+            Arc::clone(&hub),
+        );
+        let plugin_generation = (policy.mode == grapt_types::SessionMode::Implement)
+            .then(|| plugins.generation())
+            .flatten();
         Self {
             shadow: Arc::new(shadow::Ledger::disabled()),
-            approval_location,
-            ephemeral: false,
-            credential_environment,
             hooks: None,
-            checkpoint_root: None,
             edits: Arc::default(),
-            terminals,
-            workers: Arc::new(codemode::Workers::new(worker_registry, session.clone())),
-            root,
-            session,
-            message,
-            agent,
-            principal,
+            workspace: runtime_context::ToolWorkspace {
+                root,
+                ephemeral: false,
+                checkpoint_root: None,
+                workers,
+                terminals,
+                sandbox_worktree_notices,
+                credential_environment,
+            },
+            scope: runtime_context::CallScope {
+                session,
+                message,
+                agent,
+                principal,
+            },
             project,
-            permissions,
-            authority,
-            sandbox_worktree_notices: SandboxWorktreeNotices::new(
-                gateway.clone(),
-                Arc::clone(&clock),
-                Arc::clone(&ids),
-                Arc::clone(&hub),
+            approvals: runtime_context::ApprovalGovernance::new(
+                approval_location,
+                permissions,
+                authority,
+                policy,
             ),
-            gateway,
-            ids,
+            store: runtime_context::ToolStore {
+                ids,
+                artifacts,
+                gateway,
+            },
             clock,
-            artifacts,
             hub,
             decision_waits: Arc::new(crate::human_input::Waits::default()),
             state_feedback: None,
             published,
-            mcp,
-            plugin_generation: (policy.mode == grapt_types::SessionMode::Implement)
-                .then(|| plugins.generation())
-                .flatten(),
-            plugins,
-            session_capabilities,
-            location,
+            extensions: runtime_context::ToolExtensions {
+                mcp,
+                plugins,
+                plugin_generation,
+                session_capabilities,
+                location,
+            },
             child_seam,
-            policy,
-            unexecuted_approvals: UnexecutedApprovals::default(),
         }
     }
 
@@ -236,18 +247,17 @@ impl PermissionToolRunner {
     /// Automatic checkpoint capture and file undo are unavailable. HTTP/slash
     /// undo routes must also be disabled by the caller.
     pub(crate) fn with_ephemeral(mut self, ephemeral: bool) -> Self {
-        self.ephemeral = ephemeral;
+        self.workspace.set_ephemeral(ephemeral);
         if ephemeral {
             self.shadow = Arc::new(shadow::Ledger::disabled());
             self.hooks = None;
-            self.checkpoint_root = None;
-            self.plugin_generation = None;
+            self.extensions.disable_plugin_generation();
         }
         self
     }
 
     pub(crate) fn with_shadow_ledger(mut self, ledger: Arc<shadow::Ledger>) -> Self {
-        if !self.ephemeral {
+        if !self.workspace.ephemeral {
             self.shadow = ledger;
         }
         self
@@ -263,7 +273,7 @@ impl PermissionToolRunner {
     }
 
     pub(crate) fn with_hooks(mut self, runtime: Arc<hooks::HookRuntime>) -> Self {
-        if !self.ephemeral && !self.planning() {
+        if !self.workspace.ephemeral && !self.planning() {
             self.hooks = Some(runtime);
         }
         self
@@ -272,9 +282,7 @@ impl PermissionToolRunner {
     /// Enable automatic before-images on the live patch path. Fixture runners
     /// that invoke effects directly need no service profile.
     pub(crate) fn with_checkpoints(mut self, service_root: PathBuf) -> Self {
-        if !self.ephemeral {
-            self.checkpoint_root = Some(service_root);
-        }
+        self.workspace.set_checkpoints(service_root);
         self
     }
 }
@@ -325,9 +333,6 @@ impl PermissionToolRunner {
         catalog::BUILTIN_TOOL_NAMES.contains(&tool)
             || tool == EXECUTE_TOOL
             || self.published.routes.contains_key(tool)
-            || self.plugin_generation.as_deref().is_some_and(|generation| {
-                crate::plugin_runtime::PluginRuntime::route(generation, &self.published, tool)
-                    .is_some()
-            })
+            || self.extensions.has_plugin_route(&self.published, tool)
     }
 }

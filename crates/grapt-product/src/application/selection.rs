@@ -282,7 +282,7 @@ pub(crate) fn preset(
         )));
     }
     let _idle = mode
-        .map(|_| application.wake_slots.reserve_idle(&session))
+        .map(|_| application.coordination.wake_slots.reserve_idle(&session))
         .transpose()
         .map_err(mode_change_refusal)?;
     commit_selection(application, session, move |store, authorities, session| {

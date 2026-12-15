@@ -81,7 +81,7 @@ impl LiveExecutor {
                 credential_environment,
             })
             .with_hooks(hooks)
-            .with_shadow_ledger(Arc::clone(&self.location.shadow));
+            .with_shadow_ledger(Arc::clone(&self.location.tools.shadow));
         match runner.run_user_shell(call, input, cancellation).await {
             ToolTerminalOutcome::Completed { output: None } => Ok(result(String::new())),
             ToolTerminalOutcome::Completed {
@@ -106,7 +106,7 @@ impl LiveExecutor {
 
     fn text(&self, output: &grapt_types::ToolTerminalArtifact) -> Result<String, UserShellError> {
         crate::continuation::read_artifact_text(
-            &self.location.tool_artifacts,
+            &self.location.tools.artifacts,
             output.reference(),
             output.disposition(),
             "direct shell command output",

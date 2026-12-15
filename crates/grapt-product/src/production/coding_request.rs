@@ -47,16 +47,13 @@ impl ProductPlan {
         &mut self,
         step: StepNumber,
     ) -> Result<PlannedAttempt, PlanRefusal> {
-        let target = match self.first_target.take() {
-            Some(target) => target,
-            None => self.targets.issue().map_err(PlanRefusal::from_source)?,
-        };
-        self.admission_diagnosis.retarget(&target);
+        let target = self.route.issue_target()?;
+        self.admission.diagnosis.retarget(&target);
         match self.prepare_coding_request(step, &target) {
             Ok(prepared) => prepared.finish(target),
             Err(refusal) => {
                 if refusal.cause == PlanRefusalCause::CapacityBusy {
-                    self.first_target = Some(target);
+                    self.route.restore_first_target(target);
                 }
                 Err(refusal)
             }
@@ -71,10 +68,10 @@ impl ProductPlan {
     ) -> Vec<grapt_provider::ToolDefinition> {
         use crate::instructions::BuiltinEpoch;
         if self.ephemeral {
-            return crate::tools::ephemeral_definitions(self.family);
+            return crate::tools::ephemeral_definitions(self.route.family);
         }
         let epoch = instructions.map_or(&BuiltinEpoch::Current, |prepared| &prepared.tools.epoch);
-        crate::tools::offered_definitions(self.family, epoch.retires_tools())
+        crate::tools::offered_definitions(self.route.family, epoch.retires_tools())
     }
 
     fn prepare_coding_request(
@@ -87,23 +84,23 @@ impl ProductPlan {
         if let PlanContext::Durable(continuation) = &self.context {
             continuation.select_target_with_effort(
                 target,
-                self.family,
-                self.targets.effort_policy(),
+                self.route.family,
+                self.route.targets.effort_policy(),
             );
         }
         // Judge every offered definition BEFORE the instruction epoch freezes
         // it, so an unusable tool never enters durable state and never fails a
         // turn. Each exclusion is reported once per catalog revision.
-        let mut excluded = self.withheld_by_catalog();
-        let offered = self.eligible_offered(&mut excluded)?;
+        let mut excluded = self.offerings.withheld_by_catalog();
+        let offered = self.offerings.eligible_offered(&mut excluded)?;
         let instructions = self.refresh_instructions(&offered)?;
         let mut tools = self.request_tools(instructions.as_ref(), &offered, &mut excluded);
         let web_search = self.offered_web_search();
         self.select_reasoning_replay(!tools.is_empty());
         let mut epochs = matches!(&self.context, PlanContext::Durable(_))
-            && (!self.family.is_anthropic()
+            && (!self.route.family.is_anthropic()
                 || grapt_provider::supports_anthropic_system_updates(target.model_ref()));
-        let native_epoch_candidate = epochs && self.family.is_anthropic();
+        let native_epoch_candidate = epochs && self.route.family.is_anthropic();
         self.admit_structurally()?;
         let (history, context, protected_from) = self.planned_history(
             step,
@@ -132,7 +129,7 @@ impl ProductPlan {
             ));
         }
         self.prepare_context_hook(target, &mut input, &mut tools, &mut boundary)?;
-        self.compactable_items = boundary.compactable(&input);
+        self.admission.compactable_items = boundary.compactable(&input);
         // Judge the definitions that will actually be sent, again: a callback
         // can replace a description or a schema the request would have kept,
         // and the authority and the notice must describe the same set the
@@ -148,8 +145,8 @@ impl ProductPlan {
         let operation_mail = self.operation_mail(step, &mut input)?;
         image_input::normalise(
             &mut input,
-            self.targets.image_input_supported(),
-            self.targets.original_image_detail_supported(),
+            self.route.targets.image_input_supported(),
+            self.route.targets.original_image_detail_supported(),
         )
         .map_err(|detail| PlanRefusal::new(detail.to_string(), None))?;
         #[cfg(test)]
@@ -180,7 +177,7 @@ impl ProductPlan {
         legacy: bool,
     ) -> Result<(Vec<grapt_provider::CodexInputItem>, RequestBoundary), PlanRefusal> {
         let mut input = self.instruction_prefix(instructions, epochs);
-        let notices = self.instruction_notices.get_or_insert_with(|| {
+        let notices = self.prompt_context.notices.get_or_insert_with(|| {
             instructions.map_or_else(Vec::new, |prepared| prepared.notices.clone())
         });
         let mut turn_context = if epochs {
@@ -215,61 +212,19 @@ impl ProductPlan {
         Ok((input, boundary))
     }
 
-    /// The definitions the catalog itself withheld never reach `offered`, so
-    /// their reasons are carried here or the reader is told nothing about a
-    /// tool that silently vanished.
-    fn withheld_by_catalog(&self) -> Vec<(String, &'static str)> {
-        let published = &self.published;
-        let shadowed = published
-            .shadowed
-            .iter()
-            .map(|withheld| (withheld.name.clone(), "a built-in tool answers to its name"));
-        let ambiguous = published.ambiguous.iter().map(|withheld| {
-            (
-                withheld.name.clone(),
-                "more than one server publishes this tool name",
-            )
-        });
-        let unpublished = published
-            .unpublished
-            .iter()
-            .map(|withheld| (withheld.name.clone(), "the published catalog had no room"));
-        shadowed.chain(ambiguous).chain(unpublished).collect()
-    }
-
-    /// The published definitions the provider can carry; each one it cannot
-    /// is named with its reason.
-    fn eligible_offered(
-        &self,
-        excluded: &mut Vec<(String, &'static str)>,
-    ) -> Result<Vec<grapt_provider::ToolDefinition>, PlanRefusal> {
-        use grapt_provider::tool_eligibility::{eligibility, Eligibility};
-        Ok(tool_catalog::offered(&self.published)
-            .map_err(|detail| PlanRefusal::new(detail.to_string(), None))?
-            .into_iter()
-            .filter(|tool| match eligibility(tool) {
-                Eligibility::Eligible => true,
-                Eligibility::Excluded(reason) => {
-                    excluded.push((tool.name.clone(), reason.as_str()));
-                    false
-                }
-            })
-            .collect())
-    }
-
     /// Refresh the Session's instructions against the offered catalog. A
     /// refusal that asks for compaction keeps the previous request's sizing.
     fn refresh_instructions(
         &self,
         offered: &[grapt_provider::ToolDefinition],
     ) -> Result<Option<crate::instructions::PreparedInstructions>, PlanRefusal> {
-        let mcp_guidance = tool_catalog::guidance(&self.published, self.policy.as_ref())
-            .map_err(|detail| PlanRefusal::new(detail.to_string(), None))?;
-        self.instructions
+        let mcp_guidance = self.offerings.mcp_guidance()?;
+        self.prompt_context
+            .instructions
             .as_ref()
             .map(|instructions| {
                 instructions.refresh_with_catalog(
-                    Some((offered, self.published.refresh_failed)),
+                    Some((offered, self.offerings.published.refresh_failed)),
                     Some(&mcp_guidance),
                 )
             })
@@ -277,45 +232,10 @@ impl ProductPlan {
             .map_err(|error| {
                 let compaction = error.compaction_trigger();
                 if compaction.is_some() {
-                    self.admission_diagnosis.reuse_previous_request();
+                    self.admission.diagnosis.reuse_previous_request();
                 }
                 PlanRefusal::new(error.to_string(), compaction)
             })
-    }
-
-    /// The built-ins, the frozen or offered catalog and the live routes, less
-    /// every tool the Session's permissions deny outright.
-    fn session_tools(
-        &self,
-        instructions: Option<&crate::instructions::PreparedInstructions>,
-        offered: &[grapt_provider::ToolDefinition],
-    ) -> Vec<grapt_provider::ToolDefinition> {
-        let mut tools = self.builtin_definitions(instructions);
-        if let (Some(description), Some(tool)) = (
-            &self.shell_description,
-            tools.iter_mut().find(|tool| tool.name == "exec_command"),
-        ) {
-            tool.description = Some(description.clone());
-        }
-        tools.extend(
-            instructions
-                .and_then(|instructions| instructions.tools.frozen.as_deref())
-                .unwrap_or(if self.published.refresh_failed {
-                    &[]
-                } else {
-                    offered
-                })
-                .iter()
-                .cloned(),
-        );
-        tools.extend(tool_catalog::live(&self.published).cloned());
-        // A tool the Session's permissions deny outright is not offered at
-        // all, as the oracle withholds it; one denied in part stays offered
-        // and is refused when a call names the denied part.
-        if let Some(policy) = &self.policy {
-            tools.retain(|tool| !policy.withholds(&tool.name));
-        }
-        tools
     }
 
     /// The tools this request can send, judged before the context hook: it
@@ -326,11 +246,11 @@ impl ProductPlan {
         offered: &[grapt_provider::ToolDefinition],
         excluded: &mut Vec<(String, &'static str)>,
     ) -> Vec<grapt_provider::ToolDefinition> {
-        let mut tools = self.session_tools(instructions, offered);
-        if self.text_only {
-            tools.clear();
-        }
-        image_input::filter_tools(&mut tools, self.targets.image_input_supported());
+        let builtins = self.builtin_definitions(instructions);
+        let mut tools = self
+            .offerings
+            .assemble_tools(builtins, instructions, offered);
+        image_input::filter_tools(&mut tools, self.route.targets.image_input_supported());
         judge_definitions(tools, excluded)
     }
 
@@ -338,7 +258,7 @@ impl ProductPlan {
     fn select_reasoning_replay(&self, has_tools: bool) {
         if let PlanContext::Durable(continuation) = &self.context {
             continuation.select_compatible_reasoning(if has_tools {
-                self.targets.compatible_reasoning_replay()
+                self.route.targets.compatible_reasoning_replay()
             } else {
                 grapt_provider::CompatibleReasoningReplay::None
             });
@@ -347,7 +267,8 @@ impl ProductPlan {
 
     /// One-shot continuity input is consumed only after reader admission.
     fn continuity_input(&mut self) -> Result<Option<grapt_provider::CodexInputItem>, PlanRefusal> {
-        self.continuity_resume
+        self.prompt_context
+            .continuity_resume
             .as_mut()
             .map(|resume| {
                 resume
@@ -362,11 +283,12 @@ impl ProductPlan {
     /// do not withhold it.
     fn offered_web_search(&self) -> Option<grapt_provider::WebSearchSpec> {
         let carried = matches!(
-            self.family,
+            self.route.family,
             ProtocolFamily::OpenAiResponses | ProtocolFamily::ChatGptCodex
         );
         if carried
             && self
+                .offerings
                 .policy
                 .as_ref()
                 .is_none_or(|policy| !policy.withholds("websearch"))
@@ -384,7 +306,7 @@ impl ProductPlan {
         epochs: bool,
     ) -> Vec<grapt_provider::CodexInputItem> {
         instructions
-            .map(|instructions| instructions.prefix(epochs, !self.family.is_anthropic()))
+            .map(|instructions| instructions.prefix(epochs, !self.route.family.is_anthropic()))
             .unwrap_or_default()
     }
 
@@ -392,7 +314,7 @@ impl ProductPlan {
     fn admit_structurally(&mut self) -> Result<(), PlanRefusal> {
         // A trimmed retry reads within the bounds rather than compacting
         // again; its notice names where the omitted history ends.
-        self.window_floor = match &mut self.context {
+        self.admission.window_floor = match &mut self.context {
             PlanContext::Durable(continuation) if continuation.trim_requested() => {
                 continuation.floor_for_trim()?
             }
@@ -406,12 +328,12 @@ impl ProductPlan {
         let Some(structural) = structural else {
             return Ok(());
         };
-        self.admission_diagnosis.record(structural_window(
+        self.admission.diagnosis.record(structural_window(
             grapt_types::CompactionTrigger::StructuralBound,
             structural.observed,
             structural.limit,
         ));
-        self.admission_diagnosis.reuse_previous_request();
+        self.admission.diagnosis.reuse_previous_request();
         Err(PlanRefusal::new(
             "durable history reached a structural request bound".to_owned(),
             Some(grapt_types::CompactionTrigger::StructuralBound),
@@ -442,7 +364,7 @@ impl ProductPlan {
         let updates = instructions
             .filter(|_| *epochs)
             .map_or_else(Vec::new, |instructions| instructions.updates.clone());
-        let diagnosis = self.admission_diagnosis.clone();
+        let diagnosis = self.admission.diagnosis.clone();
         let (planned, legacy) = continuation.read_for_plan(move |continuation| {
             // Legacy signatures were produced with the current-prefix format.
             // Inspect their adapter provenance before injecting epoch updates.
@@ -495,7 +417,7 @@ impl ProductPlan {
         target: &ResolvedModelTarget,
     ) -> PlannedHistory {
         let mut history = history.to_vec();
-        let effort = self.targets.effort_policy();
+        let effort = self.route.targets.effort_policy();
         if effort.updates() {
             if let Some(value) = effort.resolve(target.model_ref().variant()) {
                 history.push(grapt_provider::CodexInputItem::EffortUpdate(value));
@@ -515,7 +437,7 @@ impl ProductPlan {
     /// the set is empty: an emptied set is the repair the reader was promised
     /// when the exclusion was first announced.
     fn announce_exclusions(&self, excluded: &[(String, &'static str)]) {
-        if let Some(instructions) = self.instructions.as_ref() {
+        if let Some(instructions) = self.prompt_context.instructions.as_ref() {
             let excluded = excluded
                 .iter()
                 .map(|(name, reason)| grapt_session::notice::ExcludedTool {

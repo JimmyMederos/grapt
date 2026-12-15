@@ -103,7 +103,7 @@ impl LiveLocation {
             .map_err(EphemeralError::PluginConfig)?;
         if !plugins.active.is_empty()
             || !plugins.blocked.is_empty()
-            || self.plugins.generation().is_some()
+            || self.governance.plugins.generation().is_some()
         {
             return Err(EphemeralError::Plugins);
         }

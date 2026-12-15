@@ -7,7 +7,7 @@ use grapt_permission::{PermissionHttpSource, PermissionHttpState, ToolPermission
 use grapt_session::inbox::InboxGateway;
 use grapt_store::SystemClock;
 use grapt_types::{
-    ClockAuthority, EventId, IdAuthority, PermissionId, SessionId, ToolCallId, ToolFailureReason,
+    ClockAuthority, EventId, PermissionId, SessionId, ToolCallId, ToolFailureReason,
 };
 
 use super::{
@@ -50,14 +50,16 @@ impl PermissionToolRunner {
         plan: permission_hooks::PermissionPlan,
     ) -> Result<(grapt_permission::PendingToolEffect, PendingDecision), PermissionStartFailure>
     {
-        let event = format!("evt_{}", self.ids.mint().as_str())
-            .parse()
+        let event = self
+            .store
+            .mint_event_id()
             .map_err(|_| "tool permission event identity was invalid".to_owned())?;
-        let cancellation_event: EventId = format!("evt_{}", self.ids.mint().as_str())
-            .parse()
+        let cancellation_event: EventId = self
+            .store
+            .mint_event_id()
             .map_err(|_| "tool cancellation event identity was invalid".to_owned())?;
         let source = PermissionHttpSource::Tool {
-            message_id: self.message.as_str().to_owned(),
+            message_id: self.scope.message.as_str().to_owned(),
             call_id: call.as_str().to_owned(),
         };
         let action = prepared.action.clone();
@@ -65,25 +67,25 @@ impl PermissionToolRunner {
         let runner = self.clone();
         let request = permission.clone();
         let pending = crate::application::read_projection::blocking(|| {
-            self.gateway.exclusive_blocking(move |inbox| {
-                let mut permissions = lock(&runner.permissions);
-                let owner = crate::permission_view::permission_owner(&runner.principal);
+            self.store.gateway.exclusive_blocking(move |inbox| {
+                let mut permissions = lock(&runner.approvals.permissions);
+                let owner = crate::permission_view::permission_owner(&runner.scope.principal);
                 let pending = runner
                     .hub
                     .with_permission_approval(
-                        &runner.principal,
-                        &runner.session,
+                        &runner.scope.principal,
+                        &runner.scope.session,
                         &request,
                         |attached| {
                             permissions.begin_tool(
                                 inbox.store_mut(),
-                                &runner.authority,
+                                &runner.approvals.authority,
                                 capability,
                                 &owner,
                                 &event,
                                 &request,
-                                &runner.session,
-                                &runner.agent,
+                                &runner.scope.session,
+                                &runner.scope.agent,
                                 &plan.layers,
                                 &runner.project,
                                 &action,
@@ -98,11 +100,13 @@ impl PermissionToolRunner {
                         },
                     )
                     .map_err(|error| error.to_string())?
-                    .map_err(|error| permission_start_failure(error, runner.policy.preset))?;
+                    .map_err(|error| {
+                        permission_start_failure(error, runner.approvals.policy.preset)
+                    })?;
                 crate::application::input_events::publish_id(
                     inbox,
                     &runner.hub,
-                    &runner.session,
+                    &runner.scope.session,
                     &event,
                 );
                 Ok::<_, PermissionStartFailure>(pending)
@@ -111,19 +115,19 @@ impl PermissionToolRunner {
         .map_err(|error| error.to_string())??;
         let mut guard = PendingDecision {
             permission,
-            session: self.session.clone(),
-            principal: self.principal.clone(),
+            session: self.scope.session.clone(),
+            principal: self.scope.principal.clone(),
             event: cancellation_event,
-            permissions: Arc::clone(&self.permissions),
-            authority: Arc::clone(&self.authority),
-            gateway: self.gateway.clone(),
+            permissions: Arc::clone(&self.approvals.permissions),
+            authority: Arc::clone(&self.approvals.authority),
+            gateway: self.store.gateway.clone(),
             clock: Arc::clone(&self.clock),
             hub: Arc::clone(&self.hub),
             wait: None,
             armed: pending.awaits_decision(),
         };
         if guard.armed {
-            self.unexecuted_approvals.mark_pending(call);
+            self.approvals.unexecuted.mark_pending(call);
             guard.wait = Some(
                 decision_wait::DecisionWait::begin(
                     &self.decision_waits,

@@ -58,7 +58,7 @@ impl LiveExecutor {
         })?;
         let continuation = DurableContinuation::new(
             self.location.access.gateway(),
-            Arc::clone(&self.location.tool_artifacts),
+            Arc::clone(&self.location.tools.artifacts),
             session.clone(),
             input.input,
         );

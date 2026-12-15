@@ -56,6 +56,7 @@ pub(crate) fn accounting(
 ) -> Result<AccountingSnapshot, CostAccountingError> {
     if let Some(pool) = application
         .app()
+        .store
         .readers
         .as_ref()
         .filter(|_| application.is_lent())
@@ -80,6 +81,7 @@ pub(crate) fn pooled_accounting(
     sessions: &[SessionId],
 ) -> Result<Vec<AccountingSnapshot>, CostAccountingError> {
     let pool = application
+        .store
         .readers
         .as_ref()
         .ok_or(CostAccountingError::NoReader)?;

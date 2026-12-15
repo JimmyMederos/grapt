@@ -70,64 +70,34 @@ struct EffectRecords {
 
 /// The executor state one dispatch owns for the lifetime of its future.
 struct Dispatch {
-    root: PathBuf,
-    ephemeral: bool,
-    checkpoint_root: Option<PathBuf>,
-    mcp: Arc<grapt_extensions::mcp::McpRegistry>,
-    plugins: Arc<crate::plugin_runtime::PluginRuntime>,
-    plugin_generation: Option<Arc<grapt_plugin::PluginGeneration>>,
-    session_capabilities: Arc<Mutex<crate::application::session_capabilities::SessionCapabilities>>,
-    location: String,
+    workspace: runtime_context::ToolWorkspace,
+    extensions: runtime_context::ToolExtensions,
+    store: runtime_context::ToolStore,
+    scope: runtime_context::CallScope,
     forms: grapt_extensions::mcp::elicitation::FormProducer<crate::mcp_events::HubEvents>,
     child: crate::application::tool_seam::ChildSeam,
-    parent: SessionId,
-    message: MessageId,
-    agent: AgentId,
     tool: String,
-    principal: SealedPrincipal,
     attempt: Option<grapt_types::PhysicalAttemptId>,
     machine_output: bool,
     hooks: Option<Arc<crate::hooks::HookRuntime>>,
     pre_annotations: Vec<String>,
-    workers: Arc<codemode::Workers>,
-    terminals: Arc<terminal::TerminalRegistry>,
-    ids: Arc<OsRandomIds>,
-    artifact_store: Arc<FilesystemArtifactStore>,
-    gateway: InboxGateway,
-    sandbox_worktree_notices: SandboxWorktreeNotices,
-    credential_environment: Vec<String>,
     observation: Option<Arc<shadow::Dispatch>>,
 }
 
 impl Dispatch {
     fn snapshot(executor: &ProjectToolExecutor) -> Self {
         Self {
-            root: executor.root.clone(),
-            ephemeral: executor.ephemeral,
-            checkpoint_root: executor.checkpoint_root.clone(),
-            mcp: Arc::clone(&executor.mcp),
-            plugins: Arc::clone(&executor.plugins),
-            plugin_generation: executor.plugin_generation.as_ref().map(Arc::clone),
-            session_capabilities: Arc::clone(&executor.session_capabilities),
-            location: executor.location.clone(),
+            workspace: executor.workspace.clone(),
+            extensions: executor.extensions.clone(),
+            store: executor.store.clone(),
+            scope: executor.scope.clone(),
             forms: executor.forms.clone(),
             child: executor.child_seam.clone(),
-            parent: executor.parent.clone(),
-            message: executor.message.clone(),
-            agent: executor.agent.clone(),
             tool: executor.tool.clone(),
-            principal: executor.principal.clone(),
             attempt: executor.attempt.clone(),
             machine_output: executor.machine_output,
             hooks: executor.hooks.as_ref().map(Arc::clone),
             pre_annotations: executor.pre_annotations.clone(),
-            workers: Arc::clone(&executor.workers),
-            terminals: Arc::clone(&executor.terminals),
-            ids: Arc::clone(&executor.ids),
-            artifact_store: Arc::clone(&executor.artifact_store),
-            gateway: executor.gateway.clone(),
-            sandbox_worktree_notices: executor.sandbox_worktree_notices.clone(),
-            credential_environment: executor.credential_environment.clone(),
             observation: executor.observation.clone(),
         }
     }
@@ -177,7 +147,7 @@ impl Dispatch {
         }
         self.post_tool_use(&call, hook_alias.as_deref(), &mut annotations)
             .await;
-        let result = match self.plugin_generation.as_deref() {
+        let result = match self.extensions.plugin_generation.as_deref() {
             Some(generation) => {
                 self.plugin_after_hook(generation, &call, result, &mut annotations)
                     .await
@@ -222,7 +192,7 @@ impl Dispatch {
             Ok(value) => runtime
                 .fire_tool(
                     Event::PostToolUse,
-                    &self.parent,
+                    &self.scope.session,
                     (&self.tool, &call.call),
                     &value,
                     hook_alias,
@@ -277,9 +247,9 @@ impl Dispatch {
             .unwrap_or_else(|| serde_json::json!({"output":String::from_utf8_lossy(&output)}));
         let event = serde_json::json!({
             "tool": self.tool,
-            "sessionID": self.parent.as_str(),
-            "agent": self.agent.as_str(),
-            "messageID": self.message.as_str(),
+            "sessionID": self.scope.session.as_str(),
+            "agent": self.scope.agent.as_str(),
+            "messageID": self.scope.message.as_str(),
             "callID": call.as_str(),
             "input": input_value,
             "status": "completed",
@@ -345,9 +315,9 @@ impl Dispatch {
     ) -> Result<Vec<u8>, mcp_call::EffectFailure> {
         let event = serde_json::json!({
             "tool": self.tool,
-            "sessionID": self.parent.as_str(),
-            "agent": self.agent.as_str(),
-            "messageID": self.message.as_str(),
+            "sessionID": self.scope.session.as_str(),
+            "agent": self.scope.agent.as_str(),
+            "messageID": self.scope.message.as_str(),
             "callID": call.as_str(),
             "input": input_value,
             "status": "error",
@@ -379,17 +349,12 @@ impl Dispatch {
         call: &ToolCallId,
         event: serde_json::Value,
     ) -> Result<Option<serde_json::Value>, crate::plugin_runtime::PluginRuntimeError> {
-        self.plugins
+        self.extensions
+            .plugins
             .apply_callbacks(
                 (generation, "tool", "hook.execute.after"),
                 event,
-                hook_authority(
-                    &self.principal,
-                    &self.parent,
-                    &self.agent,
-                    &self.message,
-                    call,
-                ),
+                self.scope.hook_authority(call),
                 crate::plugin_runtime::OnCallbackFailure::Skip,
             )
             .await
@@ -423,7 +388,7 @@ impl Dispatch {
                     &self.tool,
                     false,
                     &failure.detail,
-                    &self.credential_environment,
+                    &self.workspace.credential_environment,
                 );
                 match if sensitive_output {
                     artifacts.capture_sensitive(std::io::Cursor::new(failure.detail.into_bytes()))
@@ -533,34 +498,6 @@ fn append_annotations(output: &mut Vec<u8>, annotations: &[String]) {
     output.extend_from_slice(serde_json::json!(annotations).to_string().as_bytes());
 }
 
-/// Grant authority for tool hooks run on behalf of one tool call.
-pub(super) fn hook_authority(
-    principal: &SealedPrincipal,
-    session: &SessionId,
-    agent: &AgentId,
-    message: &MessageId,
-    call: &ToolCallId,
-) -> grapt_plugin::CallAuthority {
-    grapt_plugin::CallAuthority::Scoped {
-        scope: Arc::new(crate::plugin_runtime::PluginCallScope {
-            principal: principal.clone(),
-            session: session.clone(),
-            agent: agent.clone(),
-            message: Some(message.clone()),
-            operations: crate::plugin_runtime::SESSION_CALL_OPERATIONS,
-        }),
-        call: call.as_str().to_owned(),
-    }
-}
-
-struct PluginToolContext<'a> {
-    call: &'a ToolCallId,
-    session: &'a SessionId,
-    agent: &'a AgentId,
-    message: &'a MessageId,
-    principal: &'a SealedPrincipal,
-}
-
 /// Cancels one plugin call if its future is dropped before it settles, so an
 /// interrupted or abandoned tool call cannot keep running in the bridge.
 struct PluginCallGuard {
@@ -595,32 +532,22 @@ async fn run_plugin_tool(
     plugins: &Arc<crate::plugin_runtime::PluginRuntime>,
     route: grapt_plugin::PluginToolRoute,
     arguments: serde_json::Value,
-    context: PluginToolContext<'_>,
+    scope: &super::runtime_context::CallScope,
+    call: &ToolCallId,
 ) -> Result<Vec<u8>, mcp_call::EffectFailure> {
     let mut guard = PluginCallGuard {
         plugins: Arc::clone(plugins),
         generation: route.generation,
         plugin: route.plugin_id.clone(),
-        call: context.call.as_str().to_owned(),
+        call: call.as_str().to_owned(),
         armed: true,
     };
     let invocation = plugins.invoke(
         route,
         arguments,
-        serde_json::json!({
-            "sessionID": context.session.as_str(),
-            "agent": context.agent.as_str(),
-            "messageID": context.message.as_str(),
-            "callID": context.call.as_str(),
-        }),
-        crate::plugin_runtime::PluginCallScope {
-            principal: context.principal.clone(),
-            session: context.session.clone(),
-            agent: context.agent.clone(),
-            message: Some(context.message.clone()),
-            operations: crate::plugin_runtime::SESSION_CALL_OPERATIONS,
-        },
-        context.call.as_str().to_owned(),
+        scope.plugin_context_json(call),
+        scope.plugin_scope(),
+        call.as_str().to_owned(),
     );
     // An interrupt drops this future mid-await and the guard then cancels the
     // bridge call. No product owner signals `ToolCancellation`, so the guard is

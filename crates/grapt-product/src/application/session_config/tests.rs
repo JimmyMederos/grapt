@@ -161,7 +161,8 @@ async fn assert_failed_binds_keep_custody(
 ) -> TestResult {
     let wrong = root.config("private/wrong.json", bob, "alice")?;
     let prior_capability = app
-        .session_capabilities
+        .permissions
+        .capabilities
         .lock()
         .map_err(|_| "custody")?
         .values
@@ -180,7 +181,8 @@ async fn assert_failed_binds_keep_custody(
     assert!(
         Arc::ptr_eq(
             &prior_capability,
-            app.session_capabilities
+            app.permissions
+                .capabilities
                 .lock()
                 .map_err(|_| "custody")?
                 .values

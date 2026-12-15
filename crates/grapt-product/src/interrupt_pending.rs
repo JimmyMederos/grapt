@@ -40,7 +40,7 @@ impl ServerApplication {
         &self,
         session: &SessionId,
     ) -> Result<(), wake_custody::WakeHoldError> {
-        self.wake_slots.cancel_waiters(session);
+        self.coordination.wake_slots.cancel_waiters(session);
         let held = self
             .ensure_session_writer(session)
             .map_err(|error| wake_custody::WakeHoldError::Writer(Box::new(error)))
@@ -56,7 +56,7 @@ impl ServerApplication {
                 .map(|_| ())
                 .map_err(wake_custody::WakeHoldError::Persist)
             });
-        self.wake_slots.cancel_waiters(session);
+        self.coordination.wake_slots.cancel_waiters(session);
         held
     }
 
@@ -149,33 +149,36 @@ impl ServerApplication {
             .map(|wire| wire.as_inner());
         // Repeated callers share the service-owned receipt without taking
         // another control slot or signalling the execution a second time.
-        let (fence, control) =
-            match self
-                .wake_slots
-                .reserve_stop(&session, stop_processes, resume, execution, || {
-                    // Secure cleanup custody before cancellation becomes visible.
-                    let control = self.prompt_mailbox.reserve_control()?;
-                    let target = self
-                        .executor
-                        .interrupt(&session, execution)
-                        .map_err(StopRequestError::Interrupt)?;
-                    Ok::<_, StopRequestError>((target, control))
-                }) {
-                Ok(wake_custody::StopAdmission::Owner(fence, control)) => (fence, control),
-                Ok(wake_custody::StopAdmission::Joined(receipt)) => {
-                    return Box::pin(async move {
-                        receipt.wait().await.map_err(|reason| {
-                            SessionLookupApplicationError::InvalidRequest(invalid(reason))
-                        })?;
-                        Ok(NoContent)
-                    });
-                }
-                Err(reason) => {
-                    return ready(Err(SessionLookupApplicationError::InvalidRequest(invalid(
-                        reason,
-                    ))))
-                }
-            };
+        let (fence, control) = match self.coordination.wake_slots.reserve_stop(
+            &session,
+            stop_processes,
+            resume,
+            execution,
+            || {
+                // Secure cleanup custody before cancellation becomes visible.
+                let control = self.coordination.prompt_mailbox.reserve_control()?;
+                let target = self
+                    .executor
+                    .interrupt(&session, execution)
+                    .map_err(StopRequestError::Interrupt)?;
+                Ok::<_, StopRequestError>((target, control))
+            },
+        ) {
+            Ok(wake_custody::StopAdmission::Owner(fence, control)) => (fence, control),
+            Ok(wake_custody::StopAdmission::Joined(receipt)) => {
+                return Box::pin(async move {
+                    receipt.wait().await.map_err(|reason| {
+                        SessionLookupApplicationError::InvalidRequest(invalid(reason))
+                    })?;
+                    Ok(NoContent)
+                });
+            }
+            Err(reason) => {
+                return ready(Err(SessionLookupApplicationError::InvalidRequest(invalid(
+                    reason,
+                ))))
+            }
+        };
         if stop_processes {
             self.executor.cancel_processes(&session);
         }
@@ -293,8 +296,9 @@ impl ServerApplication {
                 StopReceiptError::ResumePending("session agent identity is invalid".into())
             })?;
         let resumed = (|| {
-            let reservation = self.prompt_mailbox.reserve()?;
+            let reservation = self.coordination.prompt_mailbox.reserve()?;
             let wake = self
+                .coordination
                 .wake_slots
                 .bind_reservation(wake, Path::new(record.placement.directory()))?
                 .after_interrupt();

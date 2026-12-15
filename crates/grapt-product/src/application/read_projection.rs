@@ -159,7 +159,7 @@ impl ServerApplication {
         failed: fn(String) -> E,
     ) -> Result<T, E> {
         let failed = |error: ReadProjectionError| failed(error.to_string());
-        let Some(pool) = &self.readers else {
+        let Some(pool) = &self.store.readers else {
             return blocking(|| self.read_on_writer(project, failed));
         };
         blocking(|| {
@@ -191,7 +191,8 @@ impl ServerApplication {
         failed: impl FnOnce(ReadProjectionError) -> E,
     ) -> Result<T, E> {
         let application = self.clone();
-        self.gateway
+        self.store
+            .gateway
             .exclusive_blocking(move |inbox| {
                 let inbox = RefCell::new(inbox);
                 project(&ApplicationRead::lent(&application, &inbox))
@@ -212,7 +213,7 @@ impl ServerApplication {
             let worker = Arc::clone(&state);
             let mut task = tokio::task::spawn_blocking(move || {
                 check_active(&worker, deadline).map_err(failed)?;
-                let Some(pool) = &application.readers else {
+                let Some(pool) = &application.store.readers else {
                     // The read starts when the writer runs it, not when it is
                     // queued: a caller that gave up first never runs its callback.
                     let (started, runtime) =
@@ -277,7 +278,7 @@ impl ServerApplication {
     ) -> Result<grapt_session::SessionRecord, WriterSessionRecordError> {
         let owner = session.clone();
         let record = blocking(|| {
-            self.gateway.exclusive_blocking(move |inbox| {
+            self.store.gateway.exclusive_blocking(move |inbox| {
                 grapt_session::SessionStore::over(inbox.store()).record(&owner)
             })
         })

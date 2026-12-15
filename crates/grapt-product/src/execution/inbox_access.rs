@@ -25,6 +25,7 @@ pub(crate) enum InboxAccessError<E: std::error::Error> {
 pub(super) struct InboxAccess {
     gateway: InboxGateway,
     clock: Arc<SystemClock>,
+    runtime_clock: Arc<crate::production_backing::RuntimeClock>,
     ids: Arc<OsRandomIds>,
 }
 
@@ -34,15 +35,29 @@ impl InboxAccess {
         clock: Arc<SystemClock>,
         ids: Arc<OsRandomIds>,
     ) -> Self {
+        let runtime_clock = Arc::new(crate::production_backing::RuntimeClock(Arc::clone(&clock)));
         Self {
             gateway,
             clock,
+            runtime_clock,
             ids,
         }
     }
 
     pub(super) fn gateway(&self) -> InboxGateway {
         self.gateway.clone()
+    }
+
+    pub(super) fn clock(&self) -> Arc<SystemClock> {
+        Arc::clone(&self.clock)
+    }
+
+    pub(super) fn runtime_clock(&self) -> Arc<crate::production_backing::RuntimeClock> {
+        Arc::clone(&self.runtime_clock)
+    }
+
+    pub(super) fn ids(&self) -> Arc<OsRandomIds> {
+        Arc::clone(&self.ids)
     }
 
     /// A finite read on the writer, for a synchronous seam.

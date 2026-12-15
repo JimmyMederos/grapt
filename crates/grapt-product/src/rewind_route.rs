@@ -95,6 +95,7 @@ impl ServerApplication {
         // The same slot excludes admitted and active owners in both backends.
         // It is acquired before the inbox, and no guard crosses an await.
         let _idle = self
+            .coordination
             .wake_slots
             .reserve_idle(&session)
             .map_err(|error| Error::Conflict(conflict(error)))?;

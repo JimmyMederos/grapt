@@ -145,49 +145,208 @@ pub enum ServerRefusal {
     StartupRecovery(#[source] Box<dyn std::error::Error + Send + Sync>),
 }
 
+/// Writer-owned inbox gateway, optional admitted read pool, carry
+/// verification cache, and bounded writer observation ledger.
+#[derive(Clone)]
+pub(crate) struct SessionStoreGateway {
+    pub(crate) readers: Option<grapt_store::gateway::AdmittedReaders>,
+    /// The one writer thread and its readers; shared so they outlive every
+    /// clone of the application and stop once the last one drops.
+    _owner: Arc<InboxGatewayOwner>,
+    gateway: InboxGateway,
+    verified_carries: Arc<carry::VerifiedSessions>,
+    observations: writer_observation::WriterObservations,
+}
+
+impl SessionStoreGateway {
+    pub(crate) fn new(
+        gateway: InboxGateway,
+        owner: Arc<InboxGatewayOwner>,
+        readers: Option<grapt_store::gateway::AdmittedReaders>,
+    ) -> Self {
+        Self {
+            readers,
+            _owner: owner,
+            gateway,
+            verified_carries: Arc::new(carry::VerifiedSessions::default()),
+            observations: writer_observation::WriterObservations::new(),
+        }
+    }
+
+    fn inbox_gateway(&self) -> InboxGateway {
+        self.gateway.clone()
+    }
+
+    /// Run `work` on the writer thread and wait for it, off async workers.
+    fn on_writer<R: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut grapt_session::inbox::LentInbox<'_>) -> R + Send + 'static,
+    ) -> Result<R, WriterRefusal> {
+        read_projection::blocking(|| self.gateway.exclusive_blocking(work))
+            .map_err(WriterRefusal::Gateway)
+    }
+
+    pub(crate) async fn observe<T: Send + 'static, E: Send + 'static>(
+        &self,
+        limit: &writer_observation::ObservationLimit,
+        work: impl FnOnce(&mut grapt_session::inbox::LentInbox<'_>, &dyn Fn() -> bool) -> Result<T, E>
+            + Send
+            + 'static,
+    ) -> Result<writer_observation::Observation<T>, writer_observation::WriterObservationError<E>>
+    {
+        self.observations.observe(&self.gateway, limit, work).await
+    }
+
+    /// Writer admission: every carried object is re-digested.
+    fn verify_session_carry(
+        &self,
+        session: &SessionId,
+        artifacts: &grapt_store::artifact::FilesystemArtifactStore,
+    ) -> Result<(), WriterRefusal> {
+        self.verified_carries.check(
+            |bounds| {
+                let session = session.clone();
+                self.on_writer(move |inbox| {
+                    grapt_store::session_content_refs(inbox.store().connection(), &session, &bounds)
+                        .map_err(|error| error.to_string())
+                })?
+                .map_err(WriterRefusal::Refused)
+            },
+            artifacts,
+            session,
+            carry::Depth::Digest,
+        )
+    }
+
+    fn ensure_session_writer(
+        &self,
+        session: &SessionId,
+        artifacts: &grapt_store::artifact::FilesystemArtifactStore,
+    ) -> Result<(), WriterRefusal> {
+        self.verify_session_carry(session, artifacts)?;
+        let aggregate = AggregateId::Session(session.clone());
+        self.on_writer(move |inbox| match inbox.store().fencing_token(&aggregate) {
+            Ok(_) => Ok(()),
+            Err(WriteError::NotElected { .. }) => inbox
+                .store_mut()
+                .elect_writer(&aggregate)
+                .map(|_| ())
+                .map_err(|error| {
+                    crate::writer_refusal::job_refusal(
+                        &error,
+                        format!("session writer election refused: {error}"),
+                    )
+                }),
+            Err(error) => Err(crate::writer_refusal::job_refusal(
+                &error,
+                format!("session writer authority is unreadable: {error}"),
+            )),
+        })?
+    }
+}
+
+/// Process-scoped permission HTTP state, read projection view, tool
+/// authorization authority, and per-session capability custody.
+#[derive(Clone)]
+pub(crate) struct PermissionGovernance {
+    pub(crate) state: Arc<Mutex<PermissionHttpState>>,
+    pub(crate) view: Arc<crate::permission_view::PermissionView>,
+    pub(crate) authority: Arc<ToolPermissionAuthority>,
+    pub(crate) capabilities: Arc<Mutex<session_capabilities::SessionCapabilities>>,
+}
+
+impl PermissionGovernance {
+    pub(crate) fn new(
+        state: Arc<Mutex<PermissionHttpState>>,
+        view: Arc<crate::permission_view::PermissionView>,
+        authority: Arc<ToolPermissionAuthority>,
+        capabilities: Arc<Mutex<session_capabilities::SessionCapabilities>>,
+    ) -> Self {
+        Self {
+            state,
+            view,
+            authority,
+            capabilities,
+        }
+    }
+
+    pub(crate) fn cancel_tool_permission(
+        &self,
+        committed: grapt_permission::CommittedPermissionCancellation,
+    ) {
+        self.authority.cancel(committed);
+    }
+}
+
+/// Cross-session scheduling custody: wake slots, prompt mailbox, live agent
+/// activity broadcast, process runtime generation, and observed launch modes.
+#[derive(Clone)]
+pub(crate) struct SessionCoordination {
+    pub(crate) wake_slots: Arc<grapt_engine::wake_custody::WakeSlots>,
+    pub(crate) prompt_mailbox: crate::prompt_mailbox::PromptMailbox,
+    pub(crate) agent_activity: tokio::sync::watch::Sender<()>,
+    /// This process's subagent runtime generation, taken once at composition.
+    /// It separates the operations this runtime owns from those a dead one
+    /// left behind; see [`crate::subagent::adopt_runtime`].
+    pub(crate) runtime_generation: grapt_types::RuntimeGeneration,
+    /// The launch modes this process has observed, so the close-grace deadline
+    /// loop can honour a headless launch without a store read; see
+    /// [`launch_mode::Launches`]. Shared across clones: every clone of one
+    /// application answers the stop question from the same observations.
+    pub(crate) launches: std::sync::Arc<launch_mode::Launches>,
+}
+
+impl SessionCoordination {
+    pub(crate) fn new(
+        wake_slots: Arc<grapt_engine::wake_custody::WakeSlots>,
+        prompt_mailbox: crate::prompt_mailbox::PromptMailbox,
+        runtime_generation: grapt_types::RuntimeGeneration,
+    ) -> Self {
+        Self {
+            wake_slots,
+            prompt_mailbox,
+            agent_activity: tokio::sync::watch::channel(()).0,
+            runtime_generation,
+            launches: std::sync::Arc::new(launch_mode::Launches::default()),
+        }
+    }
+
+    pub(crate) fn notify_activity(&self) {
+        self.agent_activity.send_replace(());
+    }
+
+    pub(crate) fn subscribe_activity(&self) -> tokio::sync::watch::Receiver<()> {
+        self.agent_activity.subscribe()
+    }
+
+    fn remember_launch(&self, session: &SessionId, launch: grapt_types::SessionLaunch) {
+        self.launches.remember(session, launch);
+    }
+}
+
 #[derive(Clone)]
 pub struct ServerApplication {
-    pub(crate) readers: Option<grapt_store::gateway::AdmittedReaders>,
     #[cfg(test)]
     pub(crate) _test_provider: Arc<std::sync::OnceLock<test_provider::Server>>,
     pub(crate) external_host: bool,
     pub(crate) service_root: PathBuf,
-    pub(crate) wake_slots: Arc<grapt_engine::wake_custody::WakeSlots>,
-    pub(crate) verified_carries: Arc<carry::VerifiedSessions>,
-    pub(crate) prompt_mailbox: crate::prompt_mailbox::PromptMailbox,
-    pub(crate) agent_activity: tokio::sync::watch::Sender<()>,
-    pub(crate) writer_observations: writer_observation::WriterObservations,
+    pub(crate) store: SessionStoreGateway,
+    pub(crate) coordination: SessionCoordination,
     pub(crate) hub: Arc<DogfoodEventHub>,
-    /// The one writer thread and its readers; shared so they outlive every
-    /// clone of the application and stop once the last one drops.
-    pub(crate) _gateway_owner: Arc<InboxGatewayOwner>,
-    pub(crate) gateway: InboxGateway,
     pub(crate) sandbox_worktree_notices: crate::sandbox_worktree_notices::SandboxWorktreeNotices,
     pub(crate) ids: Arc<OsRandomIds>,
     pub(crate) clock: Arc<SystemClock>,
     pub(crate) providers: crate::providers::generation::Publication,
     pub(crate) skills_watch: Arc<crate::skills_watch::Watch>,
     pub(crate) executor: Arc<dyn ExecutionPort>,
-    pub(crate) permissions: Arc<Mutex<PermissionHttpState>>,
-    pub(crate) permission_view: Arc<crate::permission_view::PermissionView>,
-    pub(crate) tool_permissions: Arc<ToolPermissionAuthority>,
-    pub(crate) session_capabilities: Arc<Mutex<session_capabilities::SessionCapabilities>>,
+    pub(crate) permissions: PermissionGovernance,
     /// Configured MCP servers, started at most once and then HELD. It is on
     /// the application rather than on a request so a status poll reports a
     /// live session instead of forking a process per call.
     pub(crate) mcp: Arc<grapt_extensions::mcp::McpRegistry>,
     pub(crate) plugins: Arc<crate::plugin_runtime::PluginRuntime>,
-    /// This process's subagent runtime generation, taken once at composition.
-    /// It separates the operations this runtime owns from those a dead one
-    /// left behind; see [`crate::subagent::adopt_runtime`].
-    pub(crate) runtime_generation: grapt_types::RuntimeGeneration,
     /// Bounds of the lifetime metrics read behind every Session row.
     pub(crate) metrics_bound: MetricsBound,
-    /// The launch modes this process has observed, so the close-grace deadline
-    /// loop can honour a headless launch without a store read; see
-    /// [`launch_mode::Launches`]. Shared across clones: every clone of one
-    /// application answers the stop question from the same observations.
-    pub(crate) launches: std::sync::Arc<launch_mode::Launches>,
 }
 
 /// A Session row's lifetime metrics take the accounting read's producer-day
@@ -238,7 +397,8 @@ impl ServerApplication {
 
     #[cfg(test)]
     pub(crate) fn reserve_prompt_slot(&self) -> Option<Box<dyn std::any::Any + Send>> {
-        self.prompt_mailbox
+        self.coordination
+            .prompt_mailbox
             .reserve()
             .ok()
             .map(|reservation| Box::new(reservation) as Box<dyn std::any::Any + Send>)
@@ -250,7 +410,8 @@ impl ServerApplication {
         session: &SessionId,
         workspace: &Path,
     ) -> Result<Box<dyn std::any::Any + Send>, String> {
-        self.wake_slots
+        self.coordination
+            .wake_slots
             .reserve_for_workspace(session, workspace)
             .map(|reservation| Box::new(reservation) as Box<dyn std::any::Any + Send>)
             .map_err(|error| error.to_string())
@@ -266,7 +427,7 @@ impl ServerApplication {
     }
 
     pub(crate) fn inbox_gateway(&self) -> InboxGateway {
-        self.gateway.clone()
+        self.store.inbox_gateway()
     }
 
     /// Run `work` on the writer thread and wait for it, off async workers.
@@ -274,8 +435,7 @@ impl ServerApplication {
         &self,
         work: impl FnOnce(&mut grapt_session::inbox::LentInbox<'_>) -> R + Send + 'static,
     ) -> Result<R, WriterRefusal> {
-        read_projection::blocking(|| self.gateway.exclusive_blocking(work))
-            .map_err(WriterRefusal::Gateway)
+        self.store.on_writer(work)
     }
 
     pub(crate) fn catalog_snapshot(&self) -> Arc<CatalogProjection> {
@@ -336,47 +496,19 @@ impl ServerApplication {
     /// has to touch the store to honour a headless launch.
     pub(crate) fn remember_launch(&self, record: &grapt_session::SessionRecord) {
         if let Some(launch) = record.launch {
-            self.launches.remember(&record.session, launch);
+            self.coordination.remember_launch(&record.session, launch);
         }
     }
 
     /// Writer admission: every carried object is re-digested.
     pub(super) fn verify_session_carry(&self, session: &SessionId) -> Result<(), WriterRefusal> {
-        self.verified_carries.check(
-            |bounds| {
-                let session = session.clone();
-                self.on_writer(move |inbox| {
-                    grapt_store::session_content_refs(inbox.store().connection(), &session, &bounds)
-                        .map_err(|error| error.to_string())
-                })?
-                .map_err(WriterRefusal::Refused)
-            },
-            self.executor.artifacts(),
-            session,
-            carry::Depth::Digest,
-        )
+        self.store
+            .verify_session_carry(session, self.executor.artifacts())
     }
 
     pub(crate) fn ensure_session_writer(&self, session: &SessionId) -> Result<(), WriterRefusal> {
-        self.verify_session_carry(session)?;
-        let aggregate = AggregateId::Session(session.clone());
-        self.on_writer(move |inbox| match inbox.store().fencing_token(&aggregate) {
-            Ok(_) => Ok(()),
-            Err(WriteError::NotElected { .. }) => inbox
-                .store_mut()
-                .elect_writer(&aggregate)
-                .map(|_| ())
-                .map_err(|error| {
-                    crate::writer_refusal::job_refusal(
-                        &error,
-                        format!("session writer election refused: {error}"),
-                    )
-                }),
-            Err(error) => Err(crate::writer_refusal::job_refusal(
-                &error,
-                format!("session writer authority is unreadable: {error}"),
-            )),
-        })?
+        self.store
+            .ensure_session_writer(session, self.executor.artifacts())
     }
 
     pub(crate) fn session_response(

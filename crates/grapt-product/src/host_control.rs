@@ -144,7 +144,7 @@ impl ServerApplication {
     ) -> Result<HostNoticeBindingDto, SessionPromptApplicationError> {
         self.host_record(session)?;
         let service = self.host_service_identity()?;
-        let custody = Arc::clone(&self.session_capabilities);
+        let custody = Arc::clone(&self.permissions.capabilities);
         let target_session = session.clone();
         // The target fence and private capability must come from one binding.
         let (target, binding, status, hold) = self
@@ -209,8 +209,13 @@ impl ServerApplication {
         let record = self.host_record(&session)?;
         let agent = grapt_types::AgentId::new(record.agent.unwrap_or_else(|| "default".into()))
             .ok_or_else(|| refusal("Session agent identity is invalid"))?;
-        let reservation = self.prompt_mailbox.reserve().map_err(refusal)?;
+        let reservation = self
+            .coordination
+            .prompt_mailbox
+            .reserve()
+            .map_err(refusal)?;
         let wake = self
+            .coordination
             .wake_slots
             .reserve_for_workspace(&session, Path::new(record.placement.directory()))
             .map_err(refusal)?;
@@ -222,7 +227,7 @@ impl ServerApplication {
         } = notice
             .admit(
                 &self.control_gateway(),
-                Arc::clone(&self.session_capabilities),
+                Arc::clone(&self.permissions.capabilities),
                 session.clone(),
                 event,
                 Arc::clone(&self.clock),
@@ -233,7 +238,7 @@ impl ServerApplication {
         {
             self.hub.invalidate_session_because(&session, &error);
         }
-        self.agent_activity.send_replace(());
+        self.coordination.notify_activity();
         if let Some(fence) = fence {
             let accepted = crate::prompt_submission::schedule_admitted(
                 self,

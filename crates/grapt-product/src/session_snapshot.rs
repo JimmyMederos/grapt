@@ -47,7 +47,7 @@ impl grapt_api::wire::SessionSnapshotApplicationPort for ServerApplication {
         principal: SealedPrincipal,
         session_id: WireId<SessionId>,
     ) -> ApplicationFuture<SessionSnapshotResponseDto, Error> {
-        if self.readers.is_none() {
+        if self.store.readers.is_none() {
             return ready(Err(Error::Unavailable));
         }
         let session = session_id.into_inner();

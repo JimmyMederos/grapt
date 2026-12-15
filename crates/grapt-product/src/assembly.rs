@@ -14,8 +14,8 @@ use grapt_store::{OsRandomIds, SystemClock};
 use grapt_types::ClockAuthority;
 
 use crate::application::{
-    carry, launch_mode, provider_catalog::CatalogProjection, schemas, session_capabilities,
-    MetricsBound, ServerApplication, ServerRefusal,
+    provider_catalog::CatalogProjection, schemas, session_capabilities, MetricsBound,
+    ServerApplication, ServerRefusal,
 };
 use crate::plugin_runtime as plugins;
 use crate::providers::{endpoint::LiveEndpoint, limits::ProductionProviderLimits};
@@ -188,34 +188,32 @@ pub(crate) fn open(
     let session_ends = executor.session_ends();
     driver.attach_terminals(executor.terminals());
     let application = Arc::new(ServerApplication {
-        readers,
         #[cfg(test)]
         _test_provider: Arc::new(std::sync::OnceLock::new()),
         external_host,
         service_root: service_root.to_path_buf(),
-        verified_carries: Arc::new(carry::VerifiedSessions::default()),
-        wake_slots,
-        prompt_mailbox,
-        agent_activity: tokio::sync::watch::channel(()).0,
-        writer_observations: crate::application::writer_observation::WriterObservations::new(),
+        store: crate::application::SessionStoreGateway::new(gateway, owner, readers),
+        coordination: crate::application::SessionCoordination::new(
+            wake_slots,
+            prompt_mailbox,
+            runtime_generation,
+        ),
         hub,
-        _gateway_owner: owner,
-        gateway,
         sandbox_worktree_notices,
         ids,
         clock,
         providers: executor.provider_publication(),
         skills_watch: skills_watch::Watch::new(),
         executor: Arc::new(executor),
-        permissions,
-        permission_view,
-        tool_permissions,
-        session_capabilities,
+        permissions: crate::application::PermissionGovernance::new(
+            permissions,
+            permission_view,
+            tool_permissions,
+            session_capabilities,
+        ),
         mcp,
         plugins,
-        runtime_generation,
         metrics_bound: MetricsBound::PRODUCTION,
-        launches: std::sync::Arc::new(launch_mode::Launches::default()),
     });
     attach_live_hooks(
         &mut driver,

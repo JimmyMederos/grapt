@@ -155,7 +155,7 @@ pub(crate) fn queue(
     app: &ServerApplication,
     message: &Arc<OwnedMessage>,
 ) -> Result<FollowupReceipt, SubmissionError> {
-    let generation = app.runtime_generation;
+    let generation = app.coordination.runtime_generation;
     let queued = {
         let (gateway, message) = (app.inbox_gateway(), Arc::clone(message));
         crate::application::read_projection::blocking(|| {
@@ -200,7 +200,7 @@ pub(crate) fn take_wake(
     if receipt.state != FollowupState::Queued {
         return Ok(None);
     }
-    let Some(claim) = app.wake_slots.claim_followup(&receipt.message) else {
+    let Some(claim) = app.coordination.wake_slots.claim_followup(&receipt.message) else {
         return Ok(None);
     };
     let message = receipt.message.clone();
@@ -253,8 +253,9 @@ fn admit(
 ) -> Result<Admission, SubmissionError> {
     let prepared = (|| {
         let record = app.session_record_on_writer(child)?;
-        let reservation = app.prompt_mailbox.reserve()?;
+        let reservation = app.coordination.prompt_mailbox.reserve()?;
         let wake = app
+            .coordination
             .wake_slots
             .reserve_for_workspace(child, Path::new(record.placement.directory()))?;
         let ids = RunIds::mint(app)?;
@@ -374,7 +375,7 @@ pub(crate) fn submit(
             cancel_work,
             failed,
         );
-        app.agent_activity.send_replace(());
+        app.coordination.notify_activity();
     }
     Ok(response(child, &receipt)?)
 }
@@ -448,14 +449,14 @@ fn cancel_queued(
 ) -> Result<(), FollowupError> {
     let (message, generation, now) = (
         message.clone(),
-        app.runtime_generation,
+        app.coordination.runtime_generation,
         app.clock.now().as_millis(),
     );
     on_writer(app, move |inbox| {
         subagent_service::cancel_followup_on(inbox.store_mut(), &message, generation, reason, now)
             .map_err(FollowupError::Store)
     })?;
-    app.agent_activity.send_replace(());
+    app.coordination.notify_activity();
     Ok(())
 }
 
@@ -572,7 +573,10 @@ fn claim_with_custody(
         ids.input.clone(),
         ids.input_event.clone(),
     );
-    let (generation, created_ms) = (app.runtime_generation, app.clock.now().as_millis());
+    let (generation, created_ms) = (
+        app.coordination.runtime_generation,
+        app.clock.now().as_millis(),
+    );
     // The child check and the claim share one writer turn.
     let decision = on_writer(app, move |inbox| {
         let context = subagent_service::child_context_on(inbox.store(), &child)?
@@ -646,7 +650,7 @@ async fn drive(
         mut wake_cancelled,
         mut pending,
     } = custody;
-    let mut activity = app.agent_activity.subscribe();
+    let mut activity = app.coordination.subscribe_activity();
     loop {
         if *cancelled.borrow() || *wake_cancelled.borrow() {
             return Ok(());
@@ -691,7 +695,7 @@ async fn drive(
             | FollowupDecision::Cancelled(_)
             | FollowupDecision::AlreadyStarted => {
                 pending.armed = false;
-                app.agent_activity.send_replace(());
+                app.coordination.notify_activity();
                 return Ok(());
             }
             FollowupDecision::Started {
@@ -709,7 +713,7 @@ async fn drive(
                 if new_input {
                     publish_input(app, child, run.admitted_seq);
                 }
-                app.agent_activity.send_replace(());
+                app.coordination.notify_activity();
                 let (started, _accepted) = super::execution_started::Started::channel();
                 app.execute_owned_prompt(
                     ExecutionRequest {

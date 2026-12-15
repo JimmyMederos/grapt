@@ -21,7 +21,7 @@ impl PermissionToolRunner {
         options: ToolRunOptions,
         nested: Option<grapt_runtime::NestedTools>,
     ) -> ToolTerminalOutcome {
-        if !self.policy.permits_agent_tool(&tool) {
+        if !self.approvals.policy.permits_agent_tool(&tool) {
             return self
                 .early_failure(
                     &tool,
@@ -30,7 +30,7 @@ impl PermissionToolRunner {
                 )
                 .await;
         }
-        if self.ephemeral {
+        if self.workspace.ephemeral {
             if let Err(detail) = ephemeral::ensure_supported(&tool) {
                 return self
                     .early_failure(&tool, ToolFailureReason::EffectFailed, detail.to_string())
@@ -60,7 +60,7 @@ impl PermissionToolRunner {
                     .await;
             }
         };
-        if self.policy.denies_memory_write() && prepared.action == "memory.write" {
+        if self.approvals.policy.denies_memory_write() && prepared.action == "memory.write" {
             return self
                 .early_failure(
                     &tool,
@@ -71,7 +71,7 @@ impl PermissionToolRunner {
                 .await;
         }
         if let EffectTarget::TerminalExec(spec) = &mut prepared.target {
-            if let Err(error) = self.terminals.prepare_grants(&self.project, spec) {
+            if let Err(error) = self.workspace.terminals.prepare_grants(&self.project, spec) {
                 return self
                     .early_failure(
                         &tool,
@@ -92,22 +92,23 @@ impl PermissionToolRunner {
         nested: Option<grapt_runtime::NestedTools>,
     ) -> Result<PreparedEffect, PreparationError> {
         if self.planning() && tool == SHELL_TOOL {
-            plan_mode::prepare_git(&self.root, input)
+            plan_mode::prepare_git(&self.workspace.root, input)
         } else if self.planning() && tool == memory::TOOL {
-            memory::prepare(&self.root, input, true)
-        } else if self.ephemeral {
+            memory::prepare(&self.workspace.root, input, true)
+        } else if self.workspace.ephemeral {
             ephemeral::prepare(
-                &self.root,
-                self.plugins.service_root(),
+                &self.workspace.root,
+                self.extensions.plugins.service_root(),
                 tool,
                 input,
-                &self.credential_environment,
-                &self.session,
-                lock(&self.permissions).msys_session_granted(&self.session),
+                &self.workspace.credential_environment,
+                &self.scope.session,
+                lock(&self.approvals.permissions).msys_session_granted(&self.scope.session),
             )
         } else if tool == WRITE_STDIN {
-            self.terminals
-                .prepare_stdin(&self.root, &self.session, input)
+            self.workspace
+                .terminals
+                .prepare_stdin(&self.workspace.root, &self.scope.session, input)
                 .await
                 .map_err(PreparationError::native)
         } else if tool == diagnostics::navigation::TOOL {
@@ -116,23 +117,23 @@ impl PermissionToolRunner {
             codemode::prepare(&self.published, input, nested).map_err(PreparationError::native)
         } else if matches!(tool, SHELL_TOOL | EXEC_COMMAND | SANDBOX_ACCESS_TOOL) {
             contained::prepare_session(
-                &self.root,
-                self.plugins.service_root(),
+                &self.workspace.root,
+                self.extensions.plugins.service_root(),
                 tool,
                 input,
-                &self.credential_environment,
-                &self.session,
-                lock(&self.permissions).msys_session_granted(&self.session),
+                &self.workspace.credential_environment,
+                &self.scope.session,
+                lock(&self.approvals.permissions).msys_session_granted(&self.scope.session),
             )
         } else {
             prepare_effect_with_plugins(
-                &self.root,
+                &self.workspace.root,
                 tool,
                 input,
                 &self.published,
-                &self.plugins,
-                self.plugin_generation.as_deref(),
-                &self.credential_environment,
+                &self.extensions.plugins,
+                self.extensions.plugin_generation.as_deref(),
+                &self.workspace.credential_environment,
             )
         }
     }
@@ -141,9 +142,9 @@ impl PermissionToolRunner {
         &self,
         input: &BoundedToolInput,
     ) -> Result<PreparedEffect, PreparationError> {
-        let root = self.root.clone();
-        let service = self.plugins.service_root().to_path_buf();
-        let credentials = self.credential_environment.clone();
+        let root = self.workspace.root.clone();
+        let service = self.extensions.plugins.service_root().to_path_buf();
+        let credentials = self.workspace.credential_environment.clone();
         let input = input.clone();
         tokio::task::spawn_blocking(move || {
             diagnostics::navigation::prepare(&root, &service, &credentials, &input)
@@ -221,7 +222,7 @@ impl PermissionToolRunner {
                 hooks
                     .fire_tool(
                         crate::hooks::Event::PermissionRequest,
-                        &self.session,
+                        &self.scope.session,
                         (&tool, &call),
                         &value,
                         alias.as_deref(),

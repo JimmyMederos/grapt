@@ -38,47 +38,64 @@ enum PlanContext {
     Transient(Vec<grapt_provider::CodexInputItem>),
 }
 
+/// Effective instructions, one-shot notices, continuity resume state, and
+/// preparation progress broadcast for a `ProductPlan`.
+struct InstructionContext {
+    instructions: Option<crate::instructions::EffectiveInstructions>,
+    notices: Option<Vec<grapt_provider::CodexInputItem>>,
+    continuity_resume: Option<crate::application::stateengine_resume::ResumeContext>,
+    preparation_progress: tokio::sync::watch::Sender<grapt_runtime::step::ContextPreparationStage>,
+}
+
+impl InstructionContext {
+    fn new() -> Self {
+        Self {
+            instructions: None,
+            notices: None,
+            continuity_resume: None,
+            preparation_progress: tokio::sync::watch::channel(
+                grapt_runtime::step::ContextPreparationStage::Context,
+            )
+            .0,
+        }
+    }
+
+    fn set_continuity_resume(
+        &mut self,
+        resume: crate::application::stateengine_resume::ResumeContext,
+    ) {
+        self.continuity_resume =
+            Some(resume.with_preparation_progress(self.preparation_progress.clone()));
+    }
+
+    fn report_stage(&self, stage: grapt_runtime::step::ContextPreparationStage) {
+        self.preparation_progress.send_replace(stage);
+    }
+
+    fn subscribe_progress(
+        &self,
+    ) -> tokio::sync::watch::Receiver<grapt_runtime::step::ContextPreparationStage> {
+        self.preparation_progress.subscribe()
+    }
+}
+
 pub(crate) struct ProductPlan {
     ephemeral: bool,
     retry_feedback: Option<super::session_status::RetryFeedback>,
-    family: ProtocolFamily,
+    route: PlanRoute,
     service_tier: Option<grapt_provider::ServiceTier>,
     web_search: Option<grapt_provider::WebSearchSpec>,
     prompt: String,
     cache_affinity: CacheAffinity,
-    first_target: Option<ResolvedModelTarget>,
-    targets: Arc<dyn ProductTargetAuthority>,
-    /// What this execution's configured MCP servers publish, snapshotted once
-    /// before planning began. Held rather than re-read so every attempt in one
-    /// execution offers the model the same catalog.
-    published: Arc<grapt_extensions::mcp::PublishedTools>,
+    offerings: tool_catalog::ToolOfferings,
     context: PlanContext,
-    text_only: bool,
     initial_step: StepNumber,
-    instructions: Option<crate::instructions::EffectiveInstructions>,
-    instruction_notices: Option<Vec<grapt_provider::CodexInputItem>>,
-    continuity_resume: Option<crate::application::stateengine_resume::ResumeContext>,
-    preparation_progress: tokio::sync::watch::Sender<grapt_runtime::step::ContextPreparationStage>,
-    accounting: crate::continuation::admission::Accounting,
-    admission_diagnosis: crate::continuation::admission::DiagnosisSlot,
-    trim_feedback: Option<crate::application::context_trim_notice::TrimFeedback>,
-    trimmed_request: bool,
-    /// How many items this request carries that compaction could remove:
-    /// earlier inputs before the current one, and model outputs, replays and
-    /// tool results from any turn or step. With none, it has nothing to do.
-    compactable_items: usize,
-    /// Where this request's history starts when a trimmed retry reads from
-    /// the newest window the read bounds serve; what lies before is omitted.
-    window_floor: Option<grapt_types::EventSeq>,
+    prompt_context: InstructionContext,
+    admission: context_trim::ContextAdmission,
     context_hook: Option<ContextHook>,
     lifecycle: Option<crate::hooks::LifecyclePlan>,
-    /// The Session's `compaction` config: threshold on/off and headroom.
-    compaction: grapt_extensions::compaction_config::CompactionSettings,
     /// This execution's Codex sticky-routing token, shared by its requests.
     codex_turn: grapt_provider::CodexTurn,
-    /// The Session's permission policy: a tool it withholds is never offered.
-    policy: Option<crate::permission_preset::ResolvedPolicy>,
-    shell_description: Option<String>,
     output_continuation: output_continuation::State,
 }
 
@@ -88,6 +105,28 @@ pub(crate) struct PlanRoute {
     pub(crate) family: ProtocolFamily,
     pub(crate) first_target: Option<ResolvedModelTarget>,
     pub(crate) targets: Arc<dyn ProductTargetAuthority>,
+}
+
+impl PlanRoute {
+    fn issue_target(&mut self) -> Result<ResolvedModelTarget, PlanRefusal> {
+        match self.first_target.take() {
+            Some(target) => Ok(target),
+            None => self.targets.issue().map_err(PlanRefusal::from_source),
+        }
+    }
+
+    fn restore_first_target(&mut self, target: ResolvedModelTarget) {
+        self.first_target = Some(target);
+    }
+
+    fn request_encoding(
+        &self,
+        service_tier: Option<grapt_provider::ServiceTier>,
+    ) -> grapt_provider::RequestEncoding {
+        self.targets
+            .request_encoding()
+            .with_service_tier(service_tier)
+    }
 }
 
 struct RequestBoundary {
@@ -155,19 +194,17 @@ fn exchange(item: &grapt_provider::CodexInputItem) -> bool {
 
 impl ProductPlan {
     fn request_encoding(&self) -> grapt_provider::RequestEncoding {
-        self.targets
-            .request_encoding()
-            .with_service_tier(self.service_tier)
+        self.route.request_encoding(self.service_tier)
+    }
+
+    fn trim_requested(&self) -> bool {
+        matches!(&self.context, PlanContext::Durable(continuation) if continuation.trim_requested())
     }
 
     fn prepare_request_accounting(&mut self) {
         let encoding = self.request_encoding();
-        // Ordinary admission retains its conservative byte charge. Encoded
-        // sizing belongs to the explicit recovery after unusable compaction.
-        let recovery = matches!(&self.context, PlanContext::Durable(continuation) if continuation.trim_requested());
-        self.accounting
-            .set_recovery_encoding(recovery.then(|| encoding.clone()));
-        self.admission_diagnosis.record_encoding(encoding);
+        let recovery = self.trim_requested();
+        self.admission.prepare_request(encoding, recovery);
     }
 
     fn prepare_context_hook(
@@ -183,24 +220,36 @@ impl ProductPlan {
         Ok(())
     }
 
+    #[cfg(test)]
+    fn trim_context(
+        &mut self,
+        request: &mut ProviderRequest,
+        boundary: &mut RequestBoundary,
+    ) -> Result<bool, PlanRefusal> {
+        let trim_requested = self.trim_requested();
+        let budget = self.route.targets.context_tokens();
+        let encoding = self.request_encoding();
+        self.admission
+            .trim_request(request, boundary, trim_requested, budget, encoding)
+    }
+
     fn finalize_context(
         &mut self,
         request: &mut ProviderRequest,
         boundary: &mut RequestBoundary,
         context: Option<grapt_types::RequestContextIdentity>,
     ) -> Result<Option<grapt_types::RequestContextIdentity>, PlanRefusal> {
-        if self.trim_context(request, boundary)? {
-            self.admission_diagnosis.discard_partial_projection();
-            return Ok(None);
-        }
-        self.admission_diagnosis
-            .record_request(request, boundary.history_start)
-            .map_err(|failure| {
-                context_trim::refusal(format!(
-                    "coding request admission snapshot failed: {failure:?}"
-                ))
-            })?;
-        Ok(context)
+        let trim_requested = self.trim_requested();
+        let budget = self.route.targets.context_tokens();
+        let encoding = self.request_encoding();
+        self.admission.finalize_request(
+            request,
+            boundary,
+            context,
+            trim_requested,
+            budget,
+            encoding,
+        )
     }
 
     pub(crate) fn with_ephemeral(mut self, ephemeral: bool) -> Self {
@@ -212,7 +261,7 @@ impl ProductPlan {
         mut self,
         feedback: crate::application::context_trim_notice::TrimFeedback,
     ) -> Self {
-        self.trim_feedback = Some(feedback);
+        self.admission.trim_feedback = Some(feedback);
         self
     }
 
@@ -237,44 +286,22 @@ impl ProductPlan {
         continuation: DurableContinuation,
         initial_step: StepNumber,
     ) -> Self {
-        let PlanRoute {
-            family,
-            first_target,
-            targets,
-        } = route;
         Self {
             ephemeral: false,
             retry_feedback: None,
-            family,
+            route,
             service_tier: None,
             web_search: None,
             prompt,
             cache_affinity: cache_affinity.into(),
-            first_target,
-            targets,
-            published,
-            text_only: false,
+            offerings: tool_catalog::ToolOfferings::new(published),
             context: PlanContext::Durable(continuation),
             initial_step,
-            instructions: None,
-            instruction_notices: None,
-            continuity_resume: None,
-            preparation_progress: tokio::sync::watch::channel(
-                grapt_runtime::step::ContextPreparationStage::Context,
-            )
-            .0,
-            accounting: crate::continuation::admission::Accounting::default(),
-            codex_turn: grapt_provider::CodexTurn::default(),
-            admission_diagnosis: crate::continuation::admission::DiagnosisSlot::default(),
-            trim_feedback: None,
-            trimmed_request: false,
-            compactable_items: 0,
-            window_floor: None,
+            prompt_context: InstructionContext::new(),
+            admission: context_trim::ContextAdmission::default(),
             context_hook: None,
             lifecycle: None,
-            compaction: grapt_extensions::compaction_config::CompactionSettings::default(),
-            policy: None,
-            shell_description: None,
+            codex_turn: grapt_provider::CodexTurn::default(),
             output_continuation: output_continuation::State::default(),
         }
     }
@@ -287,51 +314,29 @@ impl ProductPlan {
         context: Vec<grapt_provider::CodexInputItem>,
         initial_step: StepNumber,
     ) -> Self {
-        let PlanRoute {
-            family,
-            first_target,
-            targets,
-        } = route;
         Self {
             ephemeral: false,
             retry_feedback: None,
-            family,
+            route,
             service_tier: None,
             web_search: None,
             prompt,
             cache_affinity: prompt_cache_key.into(),
-            first_target,
-            targets,
-            published,
-            text_only: false,
+            offerings: tool_catalog::ToolOfferings::new(published),
             context: PlanContext::Transient(context),
             initial_step,
-            instructions: None,
-            instruction_notices: None,
-            continuity_resume: None,
-            preparation_progress: tokio::sync::watch::channel(
-                grapt_runtime::step::ContextPreparationStage::Context,
-            )
-            .0,
-            accounting: crate::continuation::admission::Accounting::default(),
-            codex_turn: grapt_provider::CodexTurn::default(),
-            admission_diagnosis: crate::continuation::admission::DiagnosisSlot::default(),
-            trim_feedback: None,
-            trimmed_request: false,
-            compactable_items: 0,
-            window_floor: None,
+            prompt_context: InstructionContext::new(),
+            admission: context_trim::ContextAdmission::default(),
             context_hook: None,
             lifecycle: None,
-            compaction: grapt_extensions::compaction_config::CompactionSettings::default(),
-            policy: None,
-            shell_description: None,
+            codex_turn: grapt_provider::CodexTurn::default(),
             output_continuation: output_continuation::State::default(),
         }
     }
 
     /// An ephemeral side question offers no effects, including built-in tools.
     pub(crate) fn text_only(mut self) -> Self {
-        self.text_only = true;
+        self.offerings.text_only = true;
         self
     }
 
@@ -344,17 +349,17 @@ impl ProductPlan {
         mut self,
         diagnosis: crate::continuation::admission::DiagnosisSlot,
     ) -> Self {
-        self.admission_diagnosis = diagnosis;
+        self.admission.diagnosis = diagnosis;
         self
     }
 
     pub(crate) fn with_policy(mut self, policy: crate::permission_preset::ResolvedPolicy) -> Self {
-        self.policy = Some(policy);
+        self.offerings.policy = Some(policy);
         self
     }
 
     pub(crate) fn with_shell_description(mut self, description: String) -> Self {
-        self.shell_description = Some(description);
+        self.offerings.shell_description = Some(description);
         self
     }
 
@@ -362,7 +367,7 @@ impl ProductPlan {
         mut self,
         compaction: grapt_extensions::compaction_config::CompactionSettings,
     ) -> Self {
-        self.compaction = compaction;
+        self.admission.compaction = compaction;
         self
     }
 
@@ -372,7 +377,7 @@ impl ProductPlan {
         sessions: crate::continuation::admission::SessionCalibrations,
         session: grapt_types::SessionId,
     ) -> Self {
-        self.accounting =
+        self.admission.accounting =
             crate::continuation::admission::Accounting::for_session(sessions, session);
         self
     }
@@ -381,8 +386,7 @@ impl ProductPlan {
         mut self,
         resume: crate::application::stateengine_resume::ResumeContext,
     ) -> Self {
-        self.continuity_resume =
-            Some(resume.with_preparation_progress(self.preparation_progress.clone()));
+        self.prompt_context.set_continuity_resume(resume);
         self
     }
 
@@ -390,7 +394,7 @@ impl ProductPlan {
         mut self,
         instructions: crate::instructions::EffectiveInstructions,
     ) -> Self {
-        self.instructions = Some(instructions);
+        self.prompt_context.instructions = Some(instructions);
         self
     }
 
@@ -422,179 +426,13 @@ impl ProductPlan {
     }
 }
 
-impl ProductPlan {
-    fn admit_context(
-        &mut self,
-        planned: &PlannedAttempt,
-    ) -> Result<Option<grapt_types::CompactionTrigger>, ContextAdmissionRefusal> {
-        // Admission's durable reads share one snapshot; the rest judges this
-        // plan's own request.
-        let durable = match &self.context {
-            PlanContext::Durable(continuation) => {
-                let attempt = self.accounting.previous_attempt().cloned();
-                continuation.read_for_context_admission(move |reader| {
-                    Ok(DurableAdmission {
-                        confirmed: attempt
-                            .map(|attempt| reader.confirmed_usage(&attempt))
-                            .transpose(),
-                        compactable: compactable_at(reader),
-                    })
-                })?
-            }
-            PlanContext::Transient(_) => DurableAdmission {
-                confirmed: Ok(None),
-                compactable: Ok(true),
-            },
-        };
-        self.context_admission_at(planned, durable)
-    }
-
-    fn context_admission_at(
-        &mut self,
-        planned: &PlannedAttempt,
-        durable: DurableAdmission,
-    ) -> Result<Option<grapt_types::CompactionTrigger>, ContextAdmissionRefusal> {
-        use crate::continuation::admission;
-        let budget = self
-            .targets
-            .context_tokens()
-            .ok_or(grapt_types::ContextFailure::CompactionFailed)?;
-        let confirmed = durable
-            .confirmed
-            .map_err(ContextAdmissionRefusal::confirmed_usage_unavailable)?;
-        // A compacted/rebuilt context no longer contains the old request;
-        // its pre-compaction usage must not trigger another compaction.
-        let context_usage = confirmed
-            .filter(|_| !self.trimmed_request)
-            .filter(|_| self.accounting.previous_context_is_retained(planned))
-            .and_then(|usage| usage.context);
-        let mut estimate = self.accounting.estimate(
-            &planned.request,
-            planned.authority.model(),
-            confirmed.and_then(|usage| usage.input),
-        )?;
-        if self.trimmed_request {
-            estimate.tokens = self
-                .request_encoding()
-                .estimate(&planned.request)
-                .map_err(|_| grapt_types::ContextFailure::CompactionFailed)?;
-            estimate.basis = admission::EstimateBasis::Estimated;
-        }
-        // Both the ceiling and the window judge this one size.
-        let judged = self.judged_size(&planned.request, estimate)?;
-        self.accounting.record_context(planned.context.as_ref());
-        self.admission_diagnosis
-            .record_calibration(self.accounting.calibration_for(planned.authority.model()));
-        self.admission_diagnosis
-            .record_tokens(estimate.tokens, confirmed.and_then(|usage| usage.input));
-        let trigger = grapt_types::CompactionTrigger::PolicyThreshold;
-        self.admission_diagnosis
-            .record(admission::AdmissionDiagnosis {
-                trigger,
-                estimate_basis: estimate.basis,
-                // The number the threshold was judged on.
-                estimate: judged,
-                budget,
-            });
-        // Universal ceiling: old auto/suppression settings cannot admit more
-        // work past it. The compactor reports repetition/recovery refusals.
-        //
-        // When the previous request's context is retained but its provider
-        // reported no usage, judge the ceiling on this request's local estimate:
-        // otherwise a provider that omits usage leaves 90% of the window
-        // unreachable and the Session runs until the provider overflows.
-        if self.compaction.auto
-            && admission::auto_compact_reached(
-                admission::ceiling_size(context_usage, judged.into()),
-                budget,
-                self.compaction.model_auto_compact_token_limit,
-            )
-        {
-            return Ok(Some(trigger));
-        }
-        let reserve = admission::output_reserve(&planned.request, budget);
-        // Compacting again with nothing new since the last compaction would
-        // only re-summarize its summary, and so would compacting history whose
-        // every call repeats what the last compaction summarized (the reread
-        // loop of CONTEXT-QUALITY-01 J04). The threshold then only decides
-        // when to compact, as the oracle's is: the request goes out while it
-        // fits the model's window, and only a request that does not still
-        // asks to compact, which then fails as no progress.
-        if !durable.compactable? {
-            return Ok((!admission::fits(judged, reserve, budget)).then_some(trigger));
-        }
-        // `compaction.auto: false` turns off the proactive ceiling above; a
-        // request that cannot fit the window still compacts, as the provider's
-        // own overflow would make it, and so do a structural bound and a
-        // requested compaction.
-        //
-        // One honest size guards the window: the request at this target's
-        // observed ratio, the count the provider charges for the same bytes. A
-        // margin here compacted a Session at about half its real usage and
-        // refused a summary that fit. An under-count instead reaches the
-        // provider's own overflow classification, which the Step recovers with
-        // its single bounded rebuild.
-        Ok((!admission::fits(judged, reserve, budget)).then_some(trigger))
-    }
-}
-
-impl ProductPlan {
-    /// Compaction cannot shrink a request with nothing compactable, so
-    /// refusing it is final. Until this target reports its own usage, a byte
-    /// bound, or another target's ratio, only proves it too large when even
-    /// the densest tokenizer could not fit it; otherwise the provider's own
-    /// count decides, and its usage calibrates the next one.
-    fn judged_size(
-        &self,
-        request: &grapt_provider::ProviderRequest,
-        estimate: crate::continuation::admission::Estimate,
-    ) -> Result<u64, grapt_types::ContextFailure> {
-        use crate::continuation::admission::{self, EstimateBasis};
-        if self.compactable_items != 0 {
-            return Ok(estimate.tokens);
-        }
-        Ok(match estimate.basis {
-            EstimateBasis::Estimated => admission::densest(request, estimate.tokens),
-            EstimateBasis::Provisional => {
-                admission::densest(request, admission::estimate(request)?)
-            }
-            EstimateBasis::ConfirmedPrefix
-            | EstimateBasis::Calibrated
-            | EstimateBasis::StructuralWindow => estimate.tokens,
-        })
-    }
-}
-
-/// What context admission reads from the Session's durable history.
-struct DurableAdmission {
-    confirmed: Result<
-        Option<crate::continuation::admission::ConfirmedUsage>,
-        crate::continuation::admission::ConfirmedUsageError,
-    >,
-    /// Whether anything new since the last compaction could be compacted;
-    /// its read failure counts only where admission asks.
-    compactable: Result<bool, grapt_types::ContextFailure>,
-}
-
-fn compactable_at(
-    continuation: &crate::continuation::ContinuationRead<'_, '_>,
-) -> Result<bool, grapt_types::ContextFailure> {
-    Ok(continuation
-        .compactable_since_compaction()
-        .map_err(|_| grapt_types::ContextFailure::CompactionFailed)?
-        && continuation
-            .repeated_since_compaction()
-            .map_err(|_| grapt_types::ContextFailure::CompactionFailed)?
-            .is_none())
-}
-
 impl grapt_runtime::AttemptPlan for ProductPlan {
     fn set_service_tier(&mut self, tier: Option<grapt_provider::ServiceTier>) {
         self.service_tier = tier;
     }
 
     fn fallback_to(&mut self, target: &grapt_provider::fallback::FallbackTarget) -> bool {
-        self.switch_fallback(target)
+        self.route.switch_fallback(target)
     }
 
     fn retrying(&mut self, notice: Option<grapt_runtime::step::RetryNotice>) {
@@ -628,21 +466,23 @@ impl grapt_runtime::AttemptPlan for ProductPlan {
     }
 
     fn admitted(&mut self, attempt: &grapt_types::PhysicalAttemptId) {
-        self.accounting.admitted(attempt);
-        self.admission_diagnosis.sent();
+        self.admission.admitted(attempt);
     }
 
     fn context_admission(
         &mut self,
         planned: &PlannedAttempt,
     ) -> Result<Option<grapt_types::CompactionTrigger>, ContextAdmissionRefusal> {
-        self.admit_context(planned)
+        let budget = self.route.targets.context_tokens();
+        let encoding = self.request_encoding();
+        self.admission
+            .admit(&self.context, planned, budget, encoding)
     }
 
     fn context_preparation_progress(
         &self,
     ) -> Option<tokio::sync::watch::Receiver<grapt_runtime::step::ContextPreparationStage>> {
-        Some(self.preparation_progress.subscribe())
+        Some(self.prompt_context.subscribe_progress())
     }
 
     fn refresh_context(
@@ -656,11 +496,13 @@ impl grapt_runtime::AttemptPlan for ProductPlan {
         Box::pin(async move {
             use grapt_runtime::step::ContextPreparationStage as Stage;
             if let Some(hooks) = &mut self.lifecycle {
-                self.preparation_progress.send_replace(Stage::Lifecycle);
+                self.prompt_context.report_stage(Stage::Lifecycle);
                 hooks.prepare().await;
             }
-            if let Some(resume) = &mut self.continuity_resume {
-                self.preparation_progress.send_replace(Stage::Continuity);
+            if let Some(resume) = &mut self.prompt_context.continuity_resume {
+                self.prompt_context
+                    .preparation_progress
+                    .send_replace(Stage::Continuity);
                 match resume.refresh().await {
                     Ok(()) => {}
                     // An outage never fails the turn; it proceeds and says why.
@@ -722,14 +564,14 @@ impl grapt_runtime::AttemptPlan for ProductPlan {
         if let Some(hooks) = &self.lifecycle {
             hooks.check().map_err(PlanRefusal::from_source)?;
         }
-        self.preparation_progress
-            .send_replace(grapt_runtime::step::ContextPreparationStage::Request);
-        self.admission_diagnosis.clear();
+        self.prompt_context
+            .report_stage(grapt_runtime::step::ContextPreparationStage::Request);
+        self.admission.begin_plan();
         // Read before the history, so the request carries nothing past it.
         if let PlanContext::Durable(continuation) = &self.context {
             let coverage = continuation
                 .read_for_plan(|reader| reader.planned_coverage().map_err(PlanRefusal::from))?;
-            self.admission_diagnosis.record_coverage(coverage);
+            self.admission.diagnosis.record_coverage(coverage);
         }
         // Manual compaction still precedes the first coding dispatch and
         // wins over structural/threshold refusals. Prepare the ordinary request

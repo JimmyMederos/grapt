@@ -29,7 +29,7 @@ impl ServerApplication {
     ) -> Result<grapt_session::SessionRecord, SessionLookupApplicationError> {
         let record = stored_record(self, session)?;
         if let Some(launch) = record.launch {
-            self.launches.remember(session, launch);
+            self.coordination.remember_launch(session, launch);
         }
         Ok(record)
     }
@@ -62,7 +62,7 @@ pub(crate) fn delete_session(
 
 fn remove_session(application: &ServerApplication, session: &SessionId) {
     application.mcp.end_resource_subscriptions(Some(session));
-    match application.session_capabilities.lock() {
+    match application.permissions.capabilities.lock() {
         Ok(mut custody) => custody.remove(session),
         Err(poisoned) => poisoned.into_inner().remove(session),
     }
@@ -70,7 +70,7 @@ fn remove_session(application: &ServerApplication, session: &SessionId) {
 
 pub(crate) fn retire_producer(application: &ServerApplication, session: &SessionId) {
     application.mcp.end_resource_subscriptions(Some(session));
-    match application.session_capabilities.lock() {
+    match application.permissions.capabilities.lock() {
         Ok(mut custody) => custody.retire_producer(session),
         Err(poisoned) => poisoned.into_inner().retire_producer(session),
     }
@@ -225,7 +225,8 @@ fn commit_capability(
 > {
     // Mail writers use the same writer-before-custody order.
     let mut custody = application
-        .session_capabilities
+        .permissions
+        .capabilities
         .lock()
         .map_err(|_| refused("StateEngine capability custody lock is poisoned"))?;
     let capability = request.capability().get().expose();
