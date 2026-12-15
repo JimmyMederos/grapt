@@ -461,6 +461,7 @@ impl Dispatch {
                 session: &self.parent,
                 tool: self.tool.as_str(),
                 custody: &self.session_capabilities,
+                seam: &self.child,
                 machine: self.machine_output.then_some(&call.artifacts),
             },
         )
@@ -512,15 +513,20 @@ impl Dispatch {
         cursor: Option<u64>,
         offset: Option<u64>,
     ) -> Result<Vec<u8>, mcp_call::EffectFailure> {
-        crate::continuation::history_snapshot(
+        let port = self.child.port().ok_or_else(|| {
+            mcp_call::EffectFailure::from("the history application is unavailable")
+        })?;
+        port.history_snapshot(
             &self.gateway,
             Arc::clone(&self.artifact_store),
-            self.parent.clone(),
-            call,
-            cursor,
-            offset,
+            crate::application::tool_seam::HistorySnapshotRequest {
+                session: self.parent.clone(),
+                call,
+                cursor,
+                offset,
+            },
         )
         .await
-        .map_err(|error| mcp_call::EffectFailure::from(error.to_string()))
+        .map_err(mcp_call::EffectFailure::caused_by)
     }
 }
