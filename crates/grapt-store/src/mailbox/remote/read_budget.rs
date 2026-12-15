@@ -1,5 +1,5 @@
 //! Charge every record needed for progress validation before copying its body.
-use super::{bounded_read_row, bounded_row, refusal, StoredRow, MAX_REMOTE_MAIL_RECORD_BYTES};
+use super::{refusal, StoredRow, MAX_REMOTE_MAIL_RECORD_BYTES};
 use crate::persistence::write_error::WriteError;
 use rusqlite::{Connection, OptionalExtension};
 
@@ -83,4 +83,36 @@ pub(super) fn successor(
         }
     };
     Ok(Some(stored))
+}
+
+pub(super) fn bounded_row(row: &rusqlite::Row<'_>) -> Result<StoredRow, WriteError> {
+    let bytes = row
+        .get_ref(5)?
+        .as_blob()
+        .map_err(|_| refusal("mailbox record is not a blob"))?;
+    if bytes.len() > MAX_REMOTE_MAIL_RECORD_BYTES {
+        return Err(refusal("mailbox record exceeds recovery byte ceiling"));
+    }
+    #[cfg(test)]
+    super::note_materialized_bytes(bytes.len());
+    Ok(StoredRow {
+        message_id: row.get(0)?,
+        recipient: row.get(1)?,
+        admission_seq: row.get(2)?,
+        kind: row.get(3)?,
+        supersedes: row.get(4)?,
+        record_bytes: bytes.to_vec(),
+        // bounded_row reads the data columns strictly (a wrong class refuses
+        // there), so it never observes one.
+        shape_error: None,
+    })
+}
+
+pub(super) fn bounded_read_row(
+    conn: &rusqlite::Connection,
+    id: &str,
+) -> Result<Option<StoredRow>, WriteError> {
+    let mut statement = conn.prepare("SELECT message_id,recipient,admission_seq,kind,supersedes,record_bytes FROM mailbox_message WHERE message_id=?1")?;
+    let mut rows = statement.query([id])?;
+    rows.next()?.map(bounded_row).transpose()
 }

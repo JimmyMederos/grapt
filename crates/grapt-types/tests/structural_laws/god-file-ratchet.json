@@ -24,27 +24,6 @@
     },
     "crates/grapt-product/src/checkpoint_fixture.rs": {
       "production lines": 953
-    },
-    "crates/grapt-provider/src/transport/adapter.rs": {
-      "production lines": 818
-    },
-    "crates/grapt-runtime/src/application.rs": {
-      "production lines": 926
-    },
-    "crates/grapt-runtime/src/durable_owner.rs": {
-      "production lines": 802
-    },
-    "crates/grapt-runtime/src/supervisor/attempt_loop.rs": {
-      "production lines": 728
-    },
-    "crates/grapt-session/src/inbox/admission.rs": {
-      "production lines": 1077
-    },
-    "crates/grapt-session/src/notice.rs": {
-      "production lines": 746
-    },
-    "crates/grapt-store/src/mailbox/remote.rs": {
-      "production lines": 726
     }
   }
 }
