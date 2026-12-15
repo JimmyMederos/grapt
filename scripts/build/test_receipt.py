@@ -375,6 +375,7 @@ class ReceiptTests(unittest.TestCase):
             log.write_text('# secode-gate-run 0123456789abcdef0123456789abcdef\nall commands exited zero\n', newline="\n")
             source = {'commit': base, 'clean': True}
             commands = [[sys.executable, 'scripts/release/licenses.py', 'check'],
+                        [sys.executable, 'scripts/build/poison_inventory.py', '--check'],
                         [sys.executable, 'scripts/build/ratchet_monotonic.py', base],
                         *gate.full_commands(['grapt-product'])]
             with patch.object(receipt, 'source', return_value=source), patch.object(receipt.time, 'time', return_value=1000):
@@ -439,6 +440,7 @@ class ReceiptTests(unittest.TestCase):
             log.write_text('# secode-gate-run 0123456789abcdef0123456789abcdef\nall commands exited zero\n', newline="\n")
             source = {'commit': base, 'clean': True}
             commands = [[sys.executable, 'scripts/release/licenses.py', 'check'],
+                        [sys.executable, 'scripts/build/poison_inventory.py', '--check'],
                         [sys.executable, 'scripts/build/ratchet_monotonic.py', base],
                         *gate.full_commands([])]
             with patch.object(receipt, 'source', return_value=source), patch.object(receipt.time, 'time', return_value=1000):

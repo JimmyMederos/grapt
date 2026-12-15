@@ -1,5 +1,5 @@
 //! One bounded render batch, using the existing per-call decoder owners.
-use super::error::BatchFault;
+use super::BatchFault;
 use super::*;
 use grapt_store::session_event_queries::batch;
 

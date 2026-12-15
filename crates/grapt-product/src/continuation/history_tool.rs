@@ -1,9 +1,8 @@
 use super::*;
 mod decoded;
-mod error;
 mod page;
 mod source;
-pub(crate) use error::ToolHistoryError;
+pub(crate) use super::history_error::{BatchFault, ToolHistoryError};
 #[cfg(test)]
 pub(crate) use source::history;
 pub(crate) use source::history_snapshot;

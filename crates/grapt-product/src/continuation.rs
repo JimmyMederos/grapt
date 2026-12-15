@@ -24,6 +24,7 @@ mod compaction;
 use context_error::ContextError;
 pub(super) use grapt_engine::continuation::compaction_recovery;
 pub(crate) use grapt_engine::continuation::context_error;
+mod history_error;
 mod history_tool;
 mod nested_terminal;
 pub(crate) mod public_recent;

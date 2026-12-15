@@ -18,37 +18,9 @@ pub struct AgentMessageReceipt {
     pub seq: u64,
 }
 
-/// A read-only check before the product elects the recipient's writer.
-/// Admission repeats it under its immediate transaction.
-pub fn authorize_message_on(
-    store: &EventStore,
-    sender: &SessionId,
-    target: &SessionId,
-) -> Result<(), SubagentError> {
-    followup::authorize(store.connection(), sender, target)
-}
-
-/// Queue one non-user message and refuse cancelled mail, including cancellation while SQLite admits the
-/// write or prepares its projections.
-pub fn send_message_unless_cancelled_on(
-    store: &mut EventStore,
-    request: &AgentMessageRequest<'_>,
-    cancelled: impl Fn() -> bool,
-) -> Result<AgentMessageReceipt, SubagentError> {
-    let cancellation = || refused("cancelled before admission");
-    if cancelled() {
-        return Err(cancellation());
-    }
-    validate_request(request)?;
-    let held = store.held_writers();
-    let tx = store.governed_transaction()?;
-    let receipt = admit_message_within(&tx, &held, request, "send_message")?;
-    tx.commit_unless_cancelled(cancelled)?
-        .ok_or_else(cancellation)?
-        .discard();
-    Ok(receipt)
-}
-
+/// Admit a non-user message within `tx`. Callers must invoke
+/// `followup::authorize(tx, request.sender, request.target)` inside the same
+/// `GovernedTransaction` before calling this function.
 pub(super) fn admit_message_within(
     tx: &GovernedTransaction<'_>,
     held: &HeldWriters,
@@ -60,7 +32,6 @@ pub(super) fn admit_message_within(
     let writer = held
         .token(&aggregate)
         .map_err(SubagentError::AgentMessageWrite)?;
-    followup::authorize(tx, request.sender, request.target)?;
     let source = source(tx, request.sender, request.call, tool)?;
     let input: MessageId = format!("msg_agent_mail_{}", source.as_str())
         .parse()

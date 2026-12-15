@@ -18,7 +18,7 @@ pub use assistant_build::{
     assistant_message, assistant_tool_message, assistant_tool_message_in, ToolStateDouble,
 };
 mod page;
-pub use page::decode_messages;
+pub use page::{decode_messages, MessagePage};
 
 // ---------------------------------------------------------------------------
 // Message list - the durable re-list
@@ -493,5 +493,26 @@ pub fn row_id(row: &grapt_api::wire::SessionMessageInfoDto) -> MessageWireId {
             C::Completed(row) => row.id().get().clone(),
             C::Failed(row) => row.id().get().clone(),
         },
+    }
+}
+
+impl DurableMessage {
+    pub fn cache_usage(&self) -> Option<crate::cache::CacheUsage> {
+        match self {
+            Self::Assistant {
+                cache,
+                finish,
+                error,
+                ..
+            } if cache.context.is_some()
+                || cache.input.is_some()
+                || cache.read.is_some()
+                || error.is_some()
+                || matches!(finish, Some(value) if *value != DurableFinish::Unknown) =>
+            {
+                Some(**cache)
+            }
+            _ => None,
+        }
     }
 }

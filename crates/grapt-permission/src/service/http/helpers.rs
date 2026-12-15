@@ -143,9 +143,7 @@ pub(super) fn admit_rule_patterns(
         });
     }
     for resource in proposed {
-        if revocation::active_origins(tx, project, action, resource)?.len()
-            >= crate::event::MAX_RULE_ORIGINS
-        {
+        if active_origins(tx, project, action, resource)?.len() >= crate::event::MAX_RULE_ORIGINS {
             return Err(PermissionHttpError::ResourceBound {
                 max: crate::event::MAX_RULE_ORIGINS,
             });
@@ -407,4 +405,33 @@ pub(super) fn fallback_id() -> PermissionId {
         Ok(id) => id,
         Err(_) => unreachable!("static permission fallback identity is valid"),
     }
+}
+
+pub(super) fn active_origins(
+    transaction: &grapt_store::GovernedTransaction<'_>,
+    project: &ProjectId,
+    action: &str,
+    resource: &str,
+) -> Result<Vec<PermissionId>, PermissionHttpError> {
+    let mut query = transaction.prepare(
+        "SELECT CASE WHEN length(CAST(permission_id AS BLOB)) <= 512 THEN permission_id END
+         FROM permission_http_rule_origin WHERE project_id=?1 AND action=?2 AND resource=?3
+         ORDER BY permission_id LIMIT ?4",
+    )?;
+    let mut rows = query.query(rusqlite::params![
+        project.as_str(),
+        action,
+        resource,
+        crate::event::MAX_RULE_ORIGINS as u32
+    ])?;
+    let mut origins = Vec::new();
+    while let Some(row) = rows.next()? {
+        let id: String = row.get(0)?;
+        origins.push(
+            id.parse().map_err(|_| {
+                PermissionHttpError::Replay("Saved approval origin is invalid".into())
+            })?,
+        );
+    }
+    Ok(origins)
 }

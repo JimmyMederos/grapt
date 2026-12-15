@@ -2,7 +2,7 @@
 
 use super::connections::connection_union;
 use super::prelude::*;
-use super::{IntegrationInfoDto, LocationInfoDto};
+use super::{IntegrationIdDto, LocationInfoDto};
 
 /// A provider refused the submitted key during its network verification.
 pub const INTEGRATION_KEY_REJECTED_KIND: &str = "integration_key_rejected";
@@ -58,6 +58,44 @@ closed_object! { pub struct IntegrationSelectPromptDto => "Integration.SelectPro
 connection_union!(IntegrationPromptDto, "type",
     Text(IntegrationTextPromptDto) => "text", Select(IntegrationSelectPromptDto) => "select",
 );
+bounded_id! { pub struct CredentialIdDto => "cred" }
+string_enum! { pub enum CredentialConnectionType { Credential => "credential" } }
+string_enum! { pub enum EnvConnectionType { Env => "env" } }
+string_enum! { pub enum KeyMethodType { Key => "key" } }
+closed_object! { pub struct CredentialConnectionDto => "Connection.CredentialInfo" {
+    required kind: CredentialConnectionType => "type",
+    required id: CredentialIdDto => "id",
+    required label: DtoString => "label",
+} }
+closed_object! { pub struct EnvConnectionDto => "Connection.EnvInfo" {
+    required kind: EnvConnectionType => "type",
+    required name: DtoString => "name",
+} }
+connection_union!(ConnectionInfoDto, "type", Credential(CredentialConnectionDto) => "credential", Env(EnvConnectionDto) => "env");
+closed_object! { pub struct KeyMethodDto => "Integration.KeyMethod" {
+    required kind: KeyMethodType => "type",
+    optional label: DtoString => "label",
+} }
+closed_object! { pub struct EnvMethodDto => "Integration.EnvMethod" {
+    required kind: EnvConnectionType => "type",
+    required names: BoundedVec<DtoString, MAX_NESTED_ITEMS> => "names",
+} }
+connection_union!(IntegrationMethodDto, "type",
+    Key(KeyMethodDto) => "key", Env(EnvMethodDto) => "env",
+    OAuth(IntegrationOAuthMethodDto) => "oauth",
+    Command(IntegrationCommandMethodDto) => "command",
+);
+closed_object! { pub struct IntegrationInfoDto => "Integration.Info" {
+    required id: IntegrationIdDto => "id",
+    required name: DtoString => "name",
+    required methods: BoundedVec<IntegrationMethodDto, MAX_NESTED_ITEMS> => "methods",
+    required connections: BoundedVec<ConnectionInfoDto, MAX_NESTED_ITEMS> => "connections",
+} }
+closed_object! { pub struct IntegrationListResponseDto => "inline:integration-list-response" {
+    required data: BoundedVec<IntegrationInfoDto, MAX_CATALOG_ROWS> => "data",
+    required location: LocationInfoDto => "location",
+} }
+
 closed_object! { pub struct IntegrationOAuthMethodDto => "Integration.OAuthMethod" {
     required id: DtoString => "id",
     required kind: IntegrationOAuthMethodType => "type",

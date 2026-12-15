@@ -4,6 +4,16 @@ use grapt_session::service_state::{self, Change, Snapshot, State};
 use grapt_types::{DeterministicAuthorities, ExecutionId};
 
 #[derive(Debug, thiserror::Error)]
+pub(crate) enum ConfirmationError {
+    #[error("session status owner is unconfirmed")]
+    OwnerChanged,
+    #[error("session status owner is unconfirmed")]
+    OwnerGone,
+    #[error("session status owner is unconfirmed")]
+    CommitUnavailable,
+}
+
+#[derive(Debug, thiserror::Error)]
 pub(crate) enum StatusError {
     #[error("{0}")]
     ServiceState(#[from] service_state::ServiceStateError),

@@ -33,6 +33,7 @@ mod reads;
 mod sender;
 
 pub use delivery::reconcile_mail_on;
+pub use followup::{authorize_message_on, send_message_unless_cancelled_on, ChildOperationContext};
 pub use followup::{
     cancel_child_followups_on, cancel_followup_on, cancel_stale_followups_on, claim_followup_on,
     existing_followup_on, followup_cause_on, followup_on, followup_run_on, latest_followup_on,
@@ -40,8 +41,8 @@ pub use followup::{
     FollowupDecision, FollowupReceipt, FollowupRun, FollowupStart, FollowupState,
 };
 pub use listing::{list_children_on, ChildOperation, ChildOperationPage};
-pub use message::{authorize_message_on, send_message_unless_cancelled_on, AgentMessageReceipt};
-pub use reads::{child_context_on, child_operation_on, next_generation_on, ChildOperationContext};
+pub use message::AgentMessageReceipt;
+pub use reads::{child_context_on, child_operation_on, next_generation_on};
 pub use sender::AgentMessageRequest;
 
 use codec::{

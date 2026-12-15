@@ -15,18 +15,6 @@ pub type AgentWireId = WireId<grapt_types::AgentId>;
 /// The model identity.
 pub type ModelWireId = WireId<grapt_types::ModelId>;
 
-/// An offered model effort, selected as part of the model coordinate.
-pub type ModelVariantWireId = WireId<grapt_types::ModelVariantId>;
-
-impl Spelled for ModelVariantWireId {
-    fn spelled(&self) -> &str {
-        self.as_inner().as_str()
-    }
-}
-
-/// The provider identity a model is reached through.
-pub type ProviderWireId = WireId<grapt_types::ProviderId>;
-
 impl Spelled for ProjectWireId {
     fn spelled(&self) -> &str {
         self.as_inner().as_str()
@@ -40,12 +28,6 @@ impl Spelled for AgentWireId {
 }
 
 impl Spelled for ModelWireId {
-    fn spelled(&self) -> &str {
-        self.as_inner().as_str()
-    }
-}
-
-impl Spelled for ProviderWireId {
     fn spelled(&self) -> &str {
         self.as_inner().as_str()
     }
@@ -179,15 +161,7 @@ pub struct ModelRow {
     pub capabilities: ModelCapabilities,
 }
 
-/// What the catalog reports about a model's request surface. The retained DTO
-/// spells unknown as false/empty; the settings metadata names those unknowns,
-/// and this row keeps the two facts apart.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct ModelCapabilities {
-    pub tools: Option<bool>,
-    pub input_text: Option<bool>,
-    pub output_text: Option<bool>,
-}
+pub use super::status::ModelCapabilities;
 
 fn model_row(model: &grapt_api::wire::ModelInfoDto) -> Result<ModelRow, WireError> {
     Ok(ModelRow {

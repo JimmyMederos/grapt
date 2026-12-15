@@ -19,6 +19,15 @@ pub use queue::{
     queue_followup_on, queued_followups_on,
 };
 
+/// Immutable child routing and its current durable lifecycle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChildOperationContext {
+    pub operation: SubagentOperationId,
+    pub parent: SessionId,
+    pub mode: SubagentMode,
+    pub status: OperationStatus,
+}
+
 #[derive(Debug)]
 pub(super) struct Chain {
     pub root: SubagentOperationId,
@@ -218,3 +227,35 @@ pub(super) const CREATE_FOLLOWUP_TABLES: &str = "CREATE TABLE IF NOT EXISTS suba
           CHECK(length(CAST(input_id AS BLOB)) BETWEEN 1 AND 512),
           CHECK(length(CAST(cause_message_id AS BLOB)) BETWEEN 1 AND 512)
         );";
+
+/// A read-only check before the product elects the recipient's writer.
+/// Admission repeats it under its immediate transaction.
+pub fn authorize_message_on(
+    store: &EventStore,
+    sender: &SessionId,
+    target: &SessionId,
+) -> Result<(), SubagentError> {
+    authorize(store.connection(), sender, target)
+}
+
+/// Queue one non-user message and refuse cancelled mail, including cancellation while SQLite admits the
+/// write or prepares its projections.
+pub fn send_message_unless_cancelled_on(
+    store: &mut EventStore,
+    request: &super::sender::AgentMessageRequest<'_>,
+    cancelled: impl Fn() -> bool,
+) -> Result<AgentMessageReceipt, SubagentError> {
+    let cancellation = || super::sender::refused("cancelled before admission");
+    if cancelled() {
+        return Err(cancellation());
+    }
+    super::sender::validate_request(request)?;
+    let held = store.held_writers();
+    let tx = store.governed_transaction()?;
+    authorize(&tx, request.sender, request.target)?;
+    let receipt = admit_message_within(&tx, &held, request, "send_message")?;
+    tx.commit_unless_cancelled(cancelled)?
+        .ok_or_else(cancellation)?
+        .discard();
+    Ok(receipt)
+}

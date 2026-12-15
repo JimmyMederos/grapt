@@ -78,6 +78,7 @@ def create_gate_fixture(root):
         output.write('\ndef allocate(*a,**k):\n    raise ValueError("tiny fixture stays exclusive")\n')
     (root/'scripts/release').mkdir()
     (root/'scripts/release/licenses.py').write_text('# Tiny fixture has no external dependencies.\n')
+    (build/'poison_inventory.py').write_text('import sys\nassert sys.argv[1:] == ["--check"]\n')
     (build/'test_fixture.py').write_text('''import unittest
 from pathlib import Path
 class FixtureTests(unittest.TestCase):

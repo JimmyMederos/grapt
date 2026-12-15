@@ -12,15 +12,6 @@
 
 use super::*;
 
-/// Immutable child routing and its current durable lifecycle.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ChildOperationContext {
-    pub operation: SubagentOperationId,
-    pub parent: SessionId,
-    pub mode: SubagentMode,
-    pub status: OperationStatus,
-}
-
 /// The generation THIS runtime should start operations under.
 ///
 /// One past the highest any operation has ever recorded, so a process that
@@ -81,52 +72,4 @@ pub fn child_context_on(
     child: &SessionId,
 ) -> Result<Option<ChildOperationContext>, SubagentError> {
     followup::child_context_within(store.connection(), child)
-}
-
-/// Strictly decode the remaining persisted admission identities — model
-/// (all-or-none), tool call, and effective graph — to their newtypes. Any
-/// malformed value is `Corruption`, so no transition or delivery proceeds on
-/// a corrupt admission.
-pub(super) fn validate_admission_identities(
-    conn: &rusqlite::Connection,
-    operation: &SubagentOperationId,
-) -> Result<(), SubagentError> {
-    let corrupt = |reason: String| SubagentError::Corruption {
-        operation: operation.clone(),
-        reason,
-    };
-    let (provider, model, variant, tool_call, effective_graph): (
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        String,
-    ) = conn.query_row(
-        "SELECT model_provider, model_id, model_variant, tool_call_id, effective_graph_id
-             FROM subagent_operation WHERE operation_id = ?1",
-        [operation.as_str()],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
-    )?;
-    match (provider, model) {
-        (Some(provider), Some(model)) => {
-            ProviderId::new(provider).ok_or_else(|| corrupt("model provider is empty".into()))?;
-            ModelId::new(model).ok_or_else(|| corrupt("model id is empty".into()))?;
-            if let Some(variant) = variant {
-                ModelVariantId::new(variant)
-                    .ok_or_else(|| corrupt("model variant is empty".into()))?;
-            }
-        }
-        (None, None) => {
-            if variant.is_some() {
-                return Err(corrupt("model variant without a model".into()));
-            }
-        }
-        _ => return Err(corrupt("model is neither fully present nor absent".into())),
-    }
-    if let Some(tool_call) = tool_call {
-        ToolCallId::new(tool_call).ok_or_else(|| corrupt("tool call id is empty".into()))?;
-    }
-    EffectiveGraphId::new(effective_graph)
-        .ok_or_else(|| corrupt("effective graph id is empty".into()))?;
-    Ok(())
 }

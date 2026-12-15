@@ -50,27 +50,6 @@ pub(super) fn observation(
     })
 }
 
-impl super::DurableMessage {
-    pub fn cache_usage(&self) -> Option<CacheUsage> {
-        match self {
-            Self::Assistant {
-                cache,
-                finish,
-                error,
-                ..
-            } if cache.context.is_some()
-                || cache.input.is_some()
-                || cache.read.is_some()
-                || error.is_some()
-                || matches!(finish, Some(value) if *value != super::DurableFinish::Unknown) =>
-            {
-                Some(**cache)
-            }
-            _ => None,
-        }
-    }
-}
-
 pub(super) fn assistant(
     message: &grapt_api::wire::SessionMessageAssistantDto,
 ) -> Result<CacheUsage, WireError> {

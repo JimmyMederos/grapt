@@ -57,9 +57,15 @@ impl ProviderFieldSchema for OutputCursor {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::tools) struct GrantLease {
+    pub(super) project: ProjectId,
+    pub(super) generation: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::tools) struct ExecSpec {
     pub origin: Option<super::recovery::Origin>,
-    pub grant: Option<super::GrantLease>,
+    pub grant: Option<GrantLease>,
     pub command: String,
     pub program: PathBuf,
     pub arguments: Vec<String>,

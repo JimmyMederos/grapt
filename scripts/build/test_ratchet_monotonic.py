@@ -114,26 +114,60 @@ class RatchetMonotonicTests(unittest.TestCase):
         problems = mono.check_test_weight(base, self.weight_ledger(workspace=1128), weigh=unweighed)
         self.assertTrue(any('grew from 1127 to 1128' in p for p in problems), problems)
         # Raised by a real extraction: production leaves, tests do not grow,
-        # a target gains it, and nothing else rises.
-        raised = self.weight_ledger(1380)
+        # a target gains >= 90%, the ledger records the exact ratio, and nothing else rises.
+        # ceil(165000 * 1000 / 120000) == 1375.
+        raised = self.weight_ledger(1375)
         self.assertEqual(mono.check_test_weight(base, raised, weigh=weigh(moved)), [])
-        self.assertEqual(mono.check_test_weight(base, raised, weigh=weigh(
-            {**moved, 'grapt-tools': (3000, 1800), 'grapt-engine': (5000, 0)})), [])
-        # Deleting 500 lines is not extracting them: 450 or exactly 400 (80%)
-        # landing in a target is a move, 399 is not.
+        for target in ('grapt-connections', 'grapt-engine', 'grapt-extensions',
+                       'grapt-sandbox', 'grapt-session', 'grapt-tools'):
+            with self.subTest(target=target):
+                head_weights = {'grapt-product': (120000, 165000), 'grapt-tools': (3000, 1800)}
+                head_weights[target] = (head_weights.get(target, (0, 0))[0] + 5000, 0)
+                self.assertEqual(mono.check_test_weight(base, raised, weigh=weigh(head_weights)), [])
+        # Exact ratio is required: +1 or +10 slack piggybacking is refused.
+        for padded in (1376, 1385, 1374):
+            with self.subTest(padded=padded):
+                problems = mono.check_test_weight(base, self.weight_ledger(padded), weigh=weigh(moved))
+                self.assertTrue(any('must match the exact weighed ratio 1375' in p for p in problems), problems)
+        # Deleting 500 lines is not extracting them: 450 (90%) landing in a
+        # target is a move, 449 (or old 80% = 400) is not.
+        # ceil(165000 * 1000 / 124500) == 1326.
+        raised_500 = self.weight_ledger(1326)
         landed = lambda lines: weigh({'grapt-product': (124500, 165000), 'grapt-tools': (lines, 1800)})
-        for lines in (3450, 3400):
-            self.assertEqual(mono.check_test_weight(base, raised, weigh=landed(lines)), [])
-        problems = mono.check_test_weight(base, raised, weigh=landed(3399))
-        self.assertEqual(len(problems), 1, problems)
-        self.assertIn('shed 500 production lines but the extraction targets gained only 399', problems[0])
+        for lines in (3500, 3450):
+            self.assertEqual(mono.check_test_weight(base, raised_500, weigh=landed(lines)), [])
+        for lines, gained in ((3449, 449), (3400, 400)):
+            problems = mono.check_test_weight(base, raised_500, weigh=landed(lines))
+            self.assertEqual(len(problems), 1, problems)
+            self.assertIn(f'shed 500 production lines but the extraction targets gained only {gained}', problems[0])
+            self.assertIn('at least 90%', problems[0])
+        # Hard ceiling: grapt-product may rise up to 1650, never 1651.
+        at_cap = {'grapt-product': (100000, 165000), 'grapt-tools': (28000, 1800)}
+        self.assertEqual(mono.check_test_weight(base, self.weight_ledger(1650), weigh=weigh(at_cap)), [])
+        over_cap = {'grapt-product': (99940, 165000), 'grapt-tools': (28060, 1800)}
+        problems = mono.check_test_weight(base, self.weight_ledger(1651), weigh=unweighed)
+        self.assertTrue(any('exceeds the extraction ceiling of 1650' in p for p in problems), problems)
+        self.assertTrue(any('exceeds the extraction ceiling of 1650' in p
+                            for p in mono.check_extraction(base_weights, over_cap, 1651)))
+        # Explicit allowlist only: unapproved/unshipped crates never count as extraction targets.
+        self.assertEqual(
+            set(mono.EXTRACTION_TARGETS),
+            {'grapt-connections', 'grapt-engine', 'grapt-extensions',
+             'grapt-sandbox', 'grapt-session', 'grapt-tools'},
+        )
+        for forbidden in ('grapt-shell', 'grapt-coding', 'grapt-store', '*'):
+            self.assertNotIn(forbidden, mono.EXTRACTION_TARGETS)
+            moved_unapproved = {'grapt-product': (120000, 165000), 'grapt-tools': (3000, 1800), forbidden: (5000, 0)}
+            self.assertNotEqual(mono.check_test_weight(base, raised, weigh=weigh(moved_unapproved)), [])
+        for target in mono.EXTRACTION_TARGETS:
+            self.assertTrue((mono.ROOT / 'crates' / target).is_dir(), target)
         refused = {
-            'product tests grew': (raised, {**moved, 'grapt-product': (120000, 165001)}),
+            'product tests grew': (self.weight_ledger(1376), {**moved, 'grapt-product': (120000, 165001)}),
             'product production held': (raised, {**moved, 'grapt-product': (125000, 165000)}),
             'no target gained': (raised, {'grapt-product': (120000, 165000), 'grapt-tools': (3000, 1)}),
-            'deleted, not moved': (raised, {'grapt-product': (124500, 165000), 'grapt-tools': (3001, 1800)}),
-            'workspace rose': (self.weight_ledger(1380, workspace=1128), moved),
-            'another crate is new': (self.weight_ledger(1380, **{'grapt-store': 1200}), moved),
+            'deleted, not moved': (raised_500, {'grapt-product': (124500, 165000), 'grapt-tools': (3001, 1800)}),
+            'workspace rose': (self.weight_ledger(1375, workspace=1128), moved),
+            'another crate is new': (self.weight_ledger(1375, **{'grapt-store': 1200}), moved),
         }
         for case, (head, weights) in refused.items():
             with self.subTest(case):

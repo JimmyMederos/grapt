@@ -46,12 +46,3 @@ pub enum McpContentResponseDto {
         catalog: McpResourceCatalogDto,
     },
 }
-
-/// Live only: resource content is fetched solely by an explicit read command.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct McpResourceWatchDto {
-    pub server: BoundedString<1024>,
-    pub uri: BoundedString<4096>,
-    pub updated: bool,
-}

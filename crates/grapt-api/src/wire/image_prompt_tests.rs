@@ -1,4 +1,5 @@
 use super::*;
+use crate::wire::decode_image_prompt;
 #[test]
 fn larger_prompt_bodies_require_explicit_bounded_inline_images(
 ) -> Result<(), Box<dyn std::error::Error>> {

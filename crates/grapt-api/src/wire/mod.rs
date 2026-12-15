@@ -92,9 +92,7 @@ pub use session_snapshot::{
 mod mcp_approval;
 pub use mcp_approval::McpApprovalPreviewDto;
 mod mcp_content;
-pub use mcp_content::{
-    McpContentRequestDto, McpContentResponseDto, McpResourceWatchDto, McpUserContentDto,
-};
+pub use mcp_content::{McpContentRequestDto, McpContentResponseDto, McpUserContentDto};
 mod mcp_auth;
 pub use mcp_auth::{McpAuthRequestDto, McpAuthResponseDto, McpAuthState};
 pub mod dto;
@@ -168,9 +166,9 @@ pub use capture::{
 pub use capture_wire::{CaptureStreamTerminal, CAPTURE_EVENT_PATH};
 pub use catalog::*;
 pub use codec::{
-    decode_image_prompt, decode_page, decode_request, encode_page, Base64Dto, BoundedMap,
-    BoundedString, BoundedVec, DtoCodecError, DtoString, FiniteF64, FiniteOrSentinelF64,
-    OpenObject, OpenValueView, PromptText, SafeTokenCount, WireId,
+    decode_page, decode_request, encode_page, Base64Dto, BoundedMap, BoundedString, BoundedVec,
+    DtoCodecError, DtoString, FiniteF64, FiniteOrSentinelF64, OpenObject, OpenValueView,
+    PromptText, SafeTokenCount, WireId,
 };
 pub use connections::*;
 pub use dto::{
