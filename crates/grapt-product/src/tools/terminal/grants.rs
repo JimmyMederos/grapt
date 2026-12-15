@@ -3,12 +3,6 @@ use super::*;
 use crate::execution_types::RunningWriteGrant;
 use grapt_types::ProjectId;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::tools) struct GrantLease {
-    project: ProjectId,
-    generation: u64,
-}
-
 impl TerminalRegistry {
     /// Capture before asking permission. Withdrawal and reservation serialize
     /// under this same owner, including while native spawn is queued.

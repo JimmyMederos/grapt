@@ -31,7 +31,7 @@ use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, Notify, OwnedSemaphorePermit, Semaphore, TryAcquireError};
 mod arguments;
 mod grants;
-pub(super) use grants::GrantLease;
+pub(super) use arguments::GrantLease;
 mod command;
 mod interaction;
 pub(in crate::tools) use interaction::Delivery;

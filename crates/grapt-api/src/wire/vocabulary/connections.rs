@@ -98,44 +98,6 @@ closed_object! { pub struct McpConfigurationListResponseDto => "inline:mcp-confi
     required location: LocationInfoDto => "location",
 } }
 
-bounded_id! { pub struct CredentialIdDto => "cred" }
-string_enum! { pub enum CredentialConnectionType { Credential => "credential" } }
-string_enum! { pub enum EnvConnectionType { Env => "env" } }
-string_enum! { pub enum KeyMethodType { Key => "key" } }
-closed_object! { pub struct CredentialConnectionDto => "Connection.CredentialInfo" {
-    required kind: CredentialConnectionType => "type",
-    required id: CredentialIdDto => "id",
-    required label: DtoString => "label",
-} }
-closed_object! { pub struct EnvConnectionDto => "Connection.EnvInfo" {
-    required kind: EnvConnectionType => "type",
-    required name: DtoString => "name",
-} }
-connection_union!(ConnectionInfoDto, "type", Credential(CredentialConnectionDto) => "credential", Env(EnvConnectionDto) => "env");
-closed_object! { pub struct KeyMethodDto => "Integration.KeyMethod" {
-    required kind: KeyMethodType => "type",
-    optional label: DtoString => "label",
-} }
-closed_object! { pub struct EnvMethodDto => "Integration.EnvMethod" {
-    required kind: EnvConnectionType => "type",
-    required names: BoundedVec<DtoString, MAX_NESTED_ITEMS> => "names",
-} }
-connection_union!(IntegrationMethodDto, "type",
-    Key(KeyMethodDto) => "key", Env(EnvMethodDto) => "env",
-    OAuth(super::IntegrationOAuthMethodDto) => "oauth",
-    Command(super::IntegrationCommandMethodDto) => "command",
-);
-closed_object! { pub struct IntegrationInfoDto => "Integration.Info" {
-    required id: IntegrationIdDto => "id",
-    required name: DtoString => "name",
-    required methods: BoundedVec<IntegrationMethodDto, MAX_NESTED_ITEMS> => "methods",
-    required connections: BoundedVec<ConnectionInfoDto, MAX_NESTED_ITEMS> => "connections",
-} }
-closed_object! { pub struct IntegrationListResponseDto => "inline:integration-list-response" {
-    required data: BoundedVec<IntegrationInfoDto, MAX_CATALOG_ROWS> => "data",
-    required location: LocationInfoDto => "location",
-} }
-
 string_enum! { pub enum PluginOriginDto {
     UserGlobal => "user-global",
     LaunchExplicit => "launch-explicit",
@@ -179,10 +141,13 @@ mod tests {
                 "accepted {invalid}"
             );
         }
-        let connection: ConnectionInfoDto = serde_json::from_str(
+        let connection: crate::wire::ConnectionInfoDto = serde_json::from_str(
             r#"{"id":"cred_local_dogfood_provider_file_v1","label":"Configured product credential","type":"credential"}"#,
         )?;
-        assert!(matches!(connection, ConnectionInfoDto::Credential(_)));
+        assert!(matches!(
+            connection,
+            crate::wire::ConnectionInfoDto::Credential(_)
+        ));
         Ok(())
     }
 }
@@ -197,7 +162,16 @@ closed_object! { pub struct McpInspectionServerDto => "inline:mcp-inspection-ser
     required tools: BoundedVec<McpInspectionToolDto, MAX_CATALOG_ROWS> => "tools",
 } }
 closed_object! { pub struct McpInspectionResponseDto => "inline:mcp-inspection-response" {
-    optional subscriptions: BoundedVec<super::McpResourceWatchDto, 1024> => "subscriptions",
+    optional subscriptions: BoundedVec<McpResourceWatchDto, 1024> => "subscriptions",
     required data: BoundedVec<McpInspectionServerDto, MAX_CATALOG_ROWS> => "data",
     required location: LocationInfoDto => "location",
 } }
+
+/// Live only: resource content is fetched solely by an explicit read command.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpResourceWatchDto {
+    pub server: BoundedString<1024>,
+    pub uri: BoundedString<4096>,
+    pub updated: bool,
+}

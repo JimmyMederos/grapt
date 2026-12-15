@@ -29,10 +29,30 @@ pub(super) mod signal;
 pub(super) mod tree;
 #[cfg(windows)]
 mod windows;
+
+mod containment;
+pub(super) use containment::AggregateContainment;
 #[cfg(target_os = "linux")]
 use linux::{bridge_command, start_resource_watchdog};
 #[cfg(windows)]
-pub(super) use windows::spawn_bridge;
+pub(super) fn spawn_bridge(
+    runtime: &VerifiedRuntime,
+    containment: &AggregateContainment,
+    limits: BridgeLimits,
+    generation: PluginGenerationId,
+    instance: u64,
+    access: &super::isolation::ProcessAccess,
+) -> Result<Spawned, PluginError> {
+    windows::spawn_bridge(
+        runtime,
+        &containment.group,
+        containment.cpu_cores,
+        limits,
+        generation,
+        instance,
+        access,
+    )
+}
 
 pub(super) struct Spawned {
     pub(super) input: BridgeInput,
@@ -78,7 +98,8 @@ pub(super) fn spawn_bridge(
     instance: u64,
     access: &super::isolation::ProcessAccess,
 ) -> Result<Spawned, PluginError> {
-    let (mut command, unit) = bridge_command(containment, limits, generation, instance, access)?;
+    let (mut command, unit) =
+        bridge_command(&containment.slice, limits, generation, instance, access)?;
     let spawned = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -129,7 +150,7 @@ pub(super) fn spawn_bridge(
     instance: u64,
     access: &super::isolation::ProcessAccess,
 ) -> Result<Spawned, PluginError> {
-    macos::spawn_bridge(runtime, containment, limits, instance, access)
+    macos::spawn_bridge(runtime, &containment.watchdog, limits, instance, access)
 }
 
 #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]

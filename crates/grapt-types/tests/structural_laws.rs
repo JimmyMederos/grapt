@@ -782,71 +782,52 @@ fn cycle_workspace() -> Result<Scratch, String> {
         "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n",
     ]
     .map(|m| format!("pub mod {m};\n"));
-    let lib = format!("{}{tree}pub mod p {{\n    pub mod q {{\n        pub mod x;\n        pub mod y;\n    }}\n}}\n", mods.concat());
-    let sources = [
-        // (a) A depth-1 `use` cycle.
-        ("a", "use crate::b::B;\npub struct A(pub Option<B>);\n"),
-        ("b", "use crate::a::A;\npub struct B(pub Box<Option<A>>);\n"),
-        // (b) Inline qualified paths only.
-        ("c", "pub fn f() {\n    crate::d::g();\n}\n"),
-        ("d", "pub fn g() -> Option<crate::c::C> {\n    None\n}\n"),
-        // (d) The back edge exists only under #[cfg(test)].
-        ("e", "pub fn e() {\n    crate::f::f();\n}\n"),
-        (
-            "f",
-            "pub fn f() {}\n#[cfg(test)]\nfn t() {\n    crate::e::e();\n}\n",
-        ),
-        // A reference routed through an alias, re-exports and a glob.
-        (
-            "g",
-            "use crate as root;\npub struct G(pub Option<root::Alias>);\n",
-        ),
-        (
-            "h",
-            "pub use self::H as Via;\npub struct H(pub Box<Option<crate::g::G>>);\n",
-        ),
-        // Back edges naming a sibling through a glob of their parent.
-        ("i", "pub fn i() {\n    crate::j::j();\n}\n"),
-        ("j", "use super::*;\npub fn j() {\n    i::i();\n}\n"),
-        ("k", "pub fn k() {\n    crate::l::l();\n}\n"),
-        ("l", "use crate::*;\npub fn l() {\n    k::k();\n}\n"),
-        // A back edge only inside macro tokens.
-        ("m", "pub fn m() {\n    crate::n::n();\n}\n"),
-        (
-            "n",
-            "pub fn n() {\n    let _ = format!(\"{:?}\", crate::m::m());\n}\n",
-        ),
-        // (c) Two siblings two levels down under one parent.
-        ("p/q/x", "pub fn x() {\n    super::y::y();\n}\n"),
-        ("p/q/y", "pub fn y() {\n    super::x::x();\n}\n"),
-        // A parent and child naming each other is the tree, not a cycle.
-        (
-            "parent",
-            "pub mod child;\npub fn p() {\n    child::c();\n}\n",
-        ),
-        (
-            "parent/child",
-            "pub fn c() {\n    super::p();\n    crate::root();\n}\n",
-        ),
-        // A binary's own module tree is its own graph.
-        ("main", "mod r;\nmod s;\nfn main() {}\n"),
-        ("r", "pub fn r() {\n    crate::s::s();\n}\n"),
-        ("s", "pub fn s() {\n    crate::r::r();\n}\n"),
-    ];
+    let extras = "pub mod glob_sib { pub mod u; pub mod v; pub mod w; pub use u::*; pub use v::*; }\npub mod mac_sib { macro_rules! closed_object { ($vis:vis struct $n:ident { $f:ident: $t:ty }) => { $vis struct $n { $f: $t } }; } macro_rules! item_union { ($n:ident, $a:ty, $b:ty) => { pub enum $n { A($a), B($b) } }; } pub mod ma; pub mod mb; pub mod mc; pub use ma::*; pub use mb::*; pub use mc::*; }\n";
+    let lib = format!("{}{tree}{extras}pub mod p {{\n    pub mod q {{\n        pub mod x;\n        pub mod y;\n    }}\n}}\n", mods.concat());
+    let sources = "
+a|use crate::b::B; pub struct A(pub Option<B>);
+b|use crate::a::A; pub struct B(pub Box<Option<A>>);
+c|pub fn f() { crate::d::g(); }
+d|pub fn g() -> Option<crate::c::C> { None }
+e|pub fn e() { crate::f::f(); }
+f|pub fn f() {} #[cfg(test)] fn t() { crate::e::e(); }
+g|use crate as root; pub struct G(pub Option<root::Alias>);
+h|pub use self::H as Via; pub struct H(pub Box<Option<crate::g::G>>);
+i|pub fn i() { crate::j::j(); }
+j|use super::*; pub fn j() { i::i(); }
+k|pub fn k() { crate::l::l(); }
+l|use crate::*; pub fn l() { k::k(); }
+m|pub fn m() { crate::n::n(); }
+n|pub fn n() { let _ = format!(\"{:?}\", crate::m::m()); }
+p/q/x|pub fn x() { super::y::y(); }
+p/q/y|pub fn y() { super::x::x(); }
+parent|pub mod child; pub fn p() { child::c(); }
+parent/child|pub fn c() { super::p(); crate::root(); }
+glob_sib/u|use super::*; pub struct U; pub fn u(_: Ext, _: W) {}
+glob_sib/v|use super::{w,U}; pub use external::Ext; pub use w::W; pub fn v(_: U) {}
+glob_sib/w|use super::*; pub struct W; pub fn w(_: U) {}
+mac_sib/ma|super::closed_object! { pub struct Ma { b: super::Mb } }
+mac_sib/mb|use super::*; super::item_union!(Mb, super::Ma, std::io::Error);
+mac_sib/mc|pub struct Error; pub fn mc(_: super::Ma) {}
+main|mod r; mod s; fn main() {}
+r|pub fn r() { crate::s::s(); }
+s|pub fn s() { crate::r::r(); }";
     let mut files = vec![
         (
-            "Cargo.toml".to_owned(),
-            "[workspace]\nmembers = [\"crates/cyc\"]\n".to_owned(),
+            "Cargo.toml".into(),
+            "[workspace]\nmembers = [\"crates/cyc\"]\n".into(),
         ),
-        ("crates/cyc/Cargo.toml".to_owned(), manifest),
-        ("crates/cyc/src/lib.rs".to_owned(), lib),
+        ("crates/cyc/Cargo.toml".into(), manifest),
+        ("crates/cyc/src/lib.rs".into(), lib),
     ];
-    files.extend(sources.map(|(m, text)| (format!("crates/cyc/src/{m}.rs"), text.to_owned())));
-    let files: Vec<(&str, &str)> = files
+    for (m, t) in sources.lines().filter_map(|l| l.split_once('|')) {
+        files.push((format!("crates/cyc/src/{m}.rs"), t.to_owned()));
+    }
+    let pairs: Vec<_> = files
         .iter()
         .map(|(p, t)| (p.as_str(), t.as_str()))
         .collect();
-    Scratch::new("cycles", &files)
+    Scratch::new("cycles", &pairs)
 }
 
 #[test]
@@ -860,19 +841,25 @@ fn module_cycles_are_refused_at_every_depth_and_test_edges_are_not() -> Result<(
             (target, cycles.iter().map(names).collect())
         })
         .collect();
-    let pairs = |p: &[[&str; 2]]| p.iter().map(|p| p.map(str::to_owned).to_vec()).collect();
-    let lib = [
-        ["a", "b"],
-        ["c", "d"],
-        ["g", "h"],
-        ["i", "j"],
-        ["k", "l"],
-        ["m", "n"],
-        ["p::q::x", "p::q::y"],
+    let groups = |g: &[&[&str]]| {
+        g.iter()
+            .map(|c| c.iter().map(|&s| s.to_owned()).collect())
+            .collect()
+    };
+    let lib: &[&[&str]] = &[
+        &["a", "b"],
+        &["c", "d"],
+        &["g", "h"],
+        &["glob_sib::u", "glob_sib::v", "glob_sib::w"],
+        &["i", "j"],
+        &["k", "l"],
+        &["m", "n"],
+        &["mac_sib::ma", "mac_sib::mb"],
+        &["p::q::x", "p::q::y"],
     ];
     let want = vec![
-        ("bin cyc".to_owned(), pairs(&[["r", "s"]])),
-        ("lib".to_owned(), pairs(&lib)),
+        ("bin cyc".to_owned(), groups(&[&["r", "s"]])),
+        ("lib".to_owned(), groups(lib)),
     ];
     assert_eq!(
         found, want,
@@ -884,7 +871,7 @@ fn module_cycles_are_refused_at_every_depth_and_test_edges_are_not() -> Result<(
         edges("cyc (bin cyc)"),
         Some(vec!["r -> s".to_owned(), "s -> r".to_owned()])
     );
-    assert_eq!(edges("cyc").map(|e: Vec<String>| e.len()), Some(14));
+    assert_eq!(edges("cyc").map(|e: Vec<String>| e.len()), Some(21));
     // Breaking one cycle never pays for a new one of the same size.
     let mut traded = inventory.clone();
     if let Some(binary) = traded.get_mut("cyc (bin cyc)") {

@@ -50,7 +50,15 @@ DENOMINATOR_CHANGES = frozenset({(None, 'shipped')})
 # does is weighed: head's own law weighs the head and base trees, so both
 # sides are counted by the same rules, and any missing weight refuses.
 EXTRACTION_SOURCE = 'grapt-product'
-EXTRACTION_TARGETS = ('grapt-engine', 'grapt-extensions', 'grapt-tools')
+EXTRACTION_TARGETS = (
+    'grapt-connections',
+    'grapt-engine',
+    'grapt-extensions',
+    'grapt-sandbox',
+    'grapt-session',
+    'grapt-tools',
+)
+EXTRACTION_MAX_RATIO = 1650
 RATIO_KEY = 'test lines per 1000 production lines'
 # The law weighs the tree `GRAPT_LAW_ROOT` names (head's own tree when it is
 # unset), prints that tree's canonical root and each crate's weight; a test
@@ -153,25 +161,41 @@ def extraction_weights(root, base):
     return (None, problem) if problem is not None else ((weighed, head), None)
 
 
-def check_extraction(base, head):
+def exact_per_mille(production, test):
+    """Exact ceil(test * 1000 / production), matching Rust test_weight::Weight::per_mille."""
+    return (test * 1000 + production - 1) // production
+
+
+def check_extraction(base, head, head_ratio):
     """Problems with raising grapt-product's entry; empty only for a real extraction."""
     prefix = f'{TEST_WEIGHT_RATCHET}: {EXTRACTION_SOURCE} rose without a verified extraction:'
     (base_prod, base_test), (head_prod, head_test) = base[EXTRACTION_SOURCE], head[EXTRACTION_SOURCE]
     problems = []
+    if head_ratio > EXTRACTION_MAX_RATIO:
+        problems.append(
+            f'{prefix} ledger entry {head_ratio} exceeds the extraction ceiling of '
+            f'{EXTRACTION_MAX_RATIO}; migrate tests alongside code')
     if head_test > base_test:
         problems.append(f'{prefix} its test lines grew from {base_test} to {head_test}')
-    if head_prod >= base_prod:
+    if head_prod <= 0:
+        problems.append(f'{prefix} its production lines fell to {head_prod}')
+    elif head_prod >= base_prod:
         problems.append(f'{prefix} its production lines did not shrink ({base_prod} -> {head_prod})')
+    if head_prod > 0:
+        exact = exact_per_mille(head_prod, head_test)
+        if head_ratio != exact:
+            problems.append(
+                f'{prefix} ledger entry {head_ratio} must match the exact weighed ratio {exact}')
     moved_from = sum(base.get(target, (0, 0))[0] for target in EXTRACTION_TARGETS)
     moved_to = sum(head.get(target, (0, 0))[0] for target in EXTRACTION_TARGETS)
     if moved_to <= moved_from:
         problems.append(f'{prefix} no extraction target gained production lines '
                         f'({moved_from} -> {moved_to})')
-    # Extraction moves code, it does not delete it: at least 80% of the
+    # Extraction moves code, it does not delete it: at least 90% of the
     # production lines grapt-product sheds must land in the targets.
-    elif (moved_to - moved_from) * 10 < (base_prod - head_prod) * 8:
+    elif (moved_to - moved_from) * 10 < (base_prod - head_prod) * 9:
         problems.append(f'{prefix} it shed {base_prod - head_prod} production lines but the '
-                        f'extraction targets gained only {moved_to - moved_from}; at least 80% must land there')
+                        f'extraction targets gained only {moved_to - moved_from}; at least 90% must land there')
     return problems
 
 
@@ -195,6 +219,10 @@ def check_test_weight(base_doc, head_doc, moved=None, weigh=None):
     held = {**head_doc, 'entries': {
         **entries, EXTRACTION_SOURCE: {**entries[EXTRACTION_SOURCE], RATIO_KEY: base_ratio}}}
     problems = check_entries_ratchet(TEST_WEIGHT_RATCHET, base_doc, held, moved)
+    if head_ratio > EXTRACTION_MAX_RATIO:
+        problems.append(
+            f'{TEST_WEIGHT_RATCHET}: {EXTRACTION_SOURCE} ratio {head_ratio} exceeds '
+            f'the extraction ceiling of {EXTRACTION_MAX_RATIO}; migrate tests alongside code')
     listed = sorted(target for target in EXTRACTION_TARGETS if target in entries)
     if listed:
         problems.append(f'{TEST_WEIGHT_RATCHET}: extraction targets must stay at or below 1000: {listed}')
@@ -203,7 +231,7 @@ def check_test_weight(base_doc, head_doc, moved=None, weigh=None):
     if weigh is None:
         return [f'{TEST_WEIGHT_RATCHET}: {EXTRACTION_SOURCE} rose and nothing weighed an extraction']
     weights, problem = weigh()
-    return [problem] if problem is not None else check_extraction(*weights)
+    return [problem] if problem is not None else check_extraction(*weights, head_ratio)
 
 
 def check_denominator(base_doc, head_doc):

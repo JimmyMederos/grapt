@@ -1,6 +1,6 @@
 //! Saved-rule withdrawal through the existing synchronous permission owner.
 use super::*;
-use crate::event::{PermissionRuleRevocation, MAX_RULE_ORIGINS};
+use crate::event::PermissionRuleRevocation;
 
 #[derive(Debug)]
 pub struct PermissionRevokeRuleCommand<'a> {
@@ -215,35 +215,6 @@ impl PermissionHttpState {
             PermissionRuleWithdrawal::Complete
         })
     }
-}
-
-pub(super) fn active_origins(
-    transaction: &grapt_store::GovernedTransaction<'_>,
-    project: &ProjectId,
-    action: &str,
-    resource: &str,
-) -> Result<Vec<PermissionId>, PermissionHttpError> {
-    let mut query = transaction.prepare(
-        "SELECT CASE WHEN length(CAST(permission_id AS BLOB)) <= 512 THEN permission_id END
-         FROM permission_http_rule_origin WHERE project_id=?1 AND action=?2 AND resource=?3
-         ORDER BY permission_id LIMIT ?4",
-    )?;
-    let mut rows = query.query(rusqlite::params![
-        project.as_str(),
-        action,
-        resource,
-        MAX_RULE_ORIGINS as u32
-    ])?;
-    let mut origins = Vec::new();
-    while let Some(row) = rows.next()? {
-        let id: String = row.get(0)?;
-        origins.push(
-            id.parse().map_err(|_| {
-                PermissionHttpError::Replay("Saved approval origin is invalid".into())
-            })?,
-        );
-    }
-    Ok(origins)
 }
 
 pub(in crate::service) fn project(

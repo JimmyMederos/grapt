@@ -1,19 +1,9 @@
 //! Bind journaled status observations to the registry's current execution.
-use super::{LiveActiveExecutions, StatusError};
+use super::{ConfirmationError, LiveActiveExecutions, StatusError};
 use crate::execution_types::StatusInputs;
 use crate::human_input;
 use grapt_session::service_state::{Action, Change, Kind, Reason, Snapshot, State};
 use grapt_types::{ExecutionId, SessionId};
-
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum ConfirmationError {
-    #[error("session status owner is unconfirmed")]
-    OwnerChanged,
-    #[error("session status owner is unconfirmed")]
-    OwnerGone,
-    #[error("session status owner is unconfirmed")]
-    CommitUnavailable,
-}
 
 impl LiveActiveExecutions {
     pub(crate) fn admission_paused(

@@ -1,5 +1,5 @@
 //! Durable effect and execution associations for continuations.
-use super::history_tool::ToolHistoryError;
+use super::history_error::ToolHistoryError;
 use super::*;
 
 /// Whether `call`'s effect provably never ran: its permission was asked and

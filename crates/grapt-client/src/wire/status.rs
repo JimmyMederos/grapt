@@ -1,5 +1,5 @@
 //! Read-only status metadata through the existing public DTOs.
-use super::*;
+use super::{decode_page, limits, ModelVariantWireId, ProviderWireId, Spelled, WireError};
 
 pub(super) fn context_window(
     model: &grapt_api::wire::ModelInfoDto,
@@ -14,6 +14,16 @@ pub(super) fn context_window(
         value: value.to_string(),
     })?;
     Ok((count > 0).then_some(count))
+}
+
+/// What the catalog reports about a model's request surface. The retained DTO
+/// spells unknown as false/empty; the settings metadata names those unknowns,
+/// and this row keeps the two facts apart.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ModelCapabilities {
+    pub tools: Option<bool>,
+    pub input_text: Option<bool>,
+    pub output_text: Option<bool>,
 }
 
 /// Reported capabilities, with fields the catalog names as unknown kept

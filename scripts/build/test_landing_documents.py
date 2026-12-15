@@ -31,6 +31,7 @@ def fixture():
         release = canonical / 'scripts/release'
         release.mkdir()
         (release / 'licenses.py').write_text('import sys\nassert sys.argv[1:] == ["check"]\n')
+        (canonical / 'scripts/build/poison_inventory.py').write_text('import sys\nassert sys.argv[1:] == ["--check"]\n')
         (canonical / 'scripts/build/test_features.py').write_text(
             'def arguments(packages=None): return []\ndef ordinary_commands(packages=None): return []\n')
         (canonical / 'scripts/build/test_fixture.py').write_text(
@@ -54,7 +55,7 @@ def fixture():
         gate.write_text(text)
         command(canonical, 'cargo', 'generate-lockfile', '--offline', env=env)
         tracked = ['Cargo.toml', 'Cargo.lock', 'scripts/gate.sh', 'scripts/build/test_features.py',
-                   'scripts/release/licenses.py', 'scripts/build/test_fixture.py', 'a/src/lib.rs',
+                   'scripts/release/licenses.py', 'scripts/build/poison_inventory.py', 'scripts/build/test_fixture.py', 'a/src/lib.rs',
                    *ratchet_files.keys()]
         tracked += [p.relative_to(canonical).as_posix() for name in ('grapt-types', 'grapt-store')
                     for p in (canonical / name).rglob('*') if p.is_file()]

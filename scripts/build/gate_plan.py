@@ -146,6 +146,7 @@ def commands(mode, packages, paths, root, python=sys.executable, base=None, *, n
     if staging and any(path.startswith('scripts/ci/') or path.startswith('.github/') for path in paths):
         result.append([python, "-m", "unittest", "discover", "-s", "scripts/ci", "-p", "test_*.py"])
     result.append([python, "scripts/release/licenses.py", "check"])
+    result.append([python, "scripts/build/poison_inventory.py", "--check"])
     if base:
         result.append([python, "scripts/build/ratchet_monotonic.py", base])
     if (root / "bench/test_runner.py").is_file() and (

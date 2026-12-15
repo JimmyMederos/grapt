@@ -360,13 +360,13 @@ pub(super) fn both(
 /// journal record is removed only when both ended; otherwise a successor can
 /// still reclaim the group.
 fn abandon(
-    containment: &AggregateContainment,
+    supervision: &Supervision,
     instance: u64,
     children: Vec<Child>,
     reap: Duration,
     error: PluginError,
 ) -> PluginError {
-    let stranded = &containment.watchdog.stranded;
+    let stranded = &supervision.stranded;
     let cleanup = abandon_children(children, reap, stranded, instance);
     match cleanup {
         Ok(()) => error,
@@ -379,7 +379,7 @@ fn abandon(
 /// a running bridge, then whatever did not end is abandoned to stranded
 /// custody. The record is forgotten only once the group is confirmed gone.
 fn abandon_launched(
-    containment: &AggregateContainment,
+    supervision: &Supervision,
     instance: u64,
     leader: Child,
     sentinel: Child,
@@ -403,14 +403,14 @@ fn abandon_launched(
         Ok(()) => error,
         Err(cleanup) => PluginError::Spawn(format!("{error}; teardown: {cleanup}")),
     };
-    abandon(containment, instance, children, reap, error)
+    abandon(supervision, instance, children, reap, error)
 }
 
 /// `abandon` for a start that already built its control: the tree is killed
 /// through its custody first, reaping before the record is retired. Whatever
 /// remains is abandoned.
 fn abandon_control(
-    containment: &AggregateContainment,
+    supervision: &Supervision,
     instance: u64,
     control: &ProcessControl,
     error: PluginError,
@@ -428,7 +428,7 @@ fn abandon_control(
         Ok(()) => error,
         Err(stop) => PluginError::Spawn(format!("{error}; teardown: {stop}")),
     };
-    abandon(containment, instance, children, control.reap, error)
+    abandon(supervision, instance, children, control.reap, error)
 }
 
 /// Spawn a sentinel: a new group leader whose argv[0] is `tag`. INT_MAX
@@ -520,7 +520,7 @@ impl journal::Launcher for Spawner<'_> {
 
 pub(super) fn spawn_bridge(
     _runtime: &VerifiedRuntime,
-    containment: &AggregateContainment,
+    supervision: &Supervision,
     limits: BridgeLimits,
     instance: u64,
     access: &crate::supervisor::isolation::ProcessAccess,
@@ -530,7 +530,6 @@ pub(super) fn spawn_bridge(
             "plugin macOS containment bounds must be nonzero".to_owned(),
         ));
     }
-    let supervision = &containment.watchdog;
     let reap = Duration::from_millis(limits.reap_millis);
     let intent = supervision.intent()?;
     let mut spawner = Spawner {
@@ -551,7 +550,7 @@ pub(super) fn spawn_bridge(
     let Seen::Alive { started: floor, .. } = signal::Probe::observe(&Live, leader) else {
         let error = PluginError::Spawn("the bridge leader's identity could not be read".to_owned());
         return Err(abandon_launched(
-            containment,
+            supervision,
             instance,
             child,
             sentinel,
@@ -563,7 +562,7 @@ pub(super) fn spawn_bridge(
     let Some((input, output)) = child.stdin.take().zip(child.stdout.take()) else {
         let error = PluginError::Spawn("bridge pipes were not established".to_owned());
         return Err(abandon_launched(
-            containment,
+            supervision,
             instance,
             child,
             sentinel,
@@ -588,7 +587,7 @@ pub(super) fn spawn_bridge(
         reap,
     };
     if let Err(error) = supervision.watch(control.clone(), group, leader, &limits) {
-        return Err(abandon_control(containment, instance, &control, error));
+        return Err(abandon_control(supervision, instance, &control, error));
     }
     Ok(Spawned {
         input: BridgeInput::Direct(input),

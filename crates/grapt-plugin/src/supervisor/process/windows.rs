@@ -1,9 +1,10 @@
 //! Native process-security policy, nested resource jobs and owned pipe drains.
 use super::*;
 
-pub(in crate::supervisor) fn spawn_bridge(
+pub(super) fn spawn_bridge(
     _runtime: &VerifiedRuntime,
-    containment: &AggregateContainment,
+    aggregate_group: &processkit::ProcessGroup,
+    cpu_cores: f64,
     limits: BridgeLimits,
     generation: PluginGenerationId,
     instance: u64,
@@ -20,7 +21,7 @@ pub(in crate::supervisor) fn spawn_bridge(
         .map(|count| count.get() as f64)
         .map_err(|error| PluginError::Spawn(error.to_string()))?;
     let requested = f64::from(limits.cpu_percent) / 100.0;
-    let relative = (requested / containment.cpu_cores * processors).min(processors);
+    let relative = (requested / cpu_cores * processors).min(processors);
     let group = Arc::new(
         processkit::ProcessGroup::with_options(
             processkit::ProcessGroupOptions::default()
@@ -37,8 +38,7 @@ pub(in crate::supervisor) fn spawn_bridge(
     // guest code until the host sends its pinned source after both jobs adopt
     // it. MXC's kill-on-close job owns the child throughout this interval.
     let process_id = child.id();
-    containment
-        .group
+    aggregate_group
         .adopt_external(process_id)
         .map_err(|error| PluginError::Spawn(format!("aggregate containment refused: {error}")))?;
     group
@@ -93,7 +93,7 @@ pub(in crate::supervisor) fn spawn_bridge(
             "bridge pipes were not established".to_owned(),
         ));
     };
-    let quota = requested.min(containment.cpu_cores);
+    let quota = requested.min(cpu_cores);
     if let Err(error) = start_resource_watchdog(control.clone(), process_id, limits, quota) {
         let _ = control.terminate();
         return Err(error);

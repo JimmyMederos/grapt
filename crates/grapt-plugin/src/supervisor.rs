@@ -34,12 +34,13 @@ use crate::protocol::{
 use crate::source::SourceSnapshot;
 use crate::PluginDeclaration;
 
-use budget::{AggregateContainment, ProcessBudget, ProcessBudgetSlot};
+use budget::{ProcessBudget, ProcessBudgetSlot};
 pub use owned::{ActiveGrant, CallAuthority, GrantScope};
 use owned::{GenerationHealth, OwnedGeneration, PluginProcess};
 #[cfg(unix)]
 #[doc(hidden)]
 pub use process::journal::recorded_group::RecordedGroup;
+use process::AggregateContainment;
 use process::{spawn_bridge, BridgeInput, ProcessControl};
 use runtime::{validate_pin, VerifiedRuntime};
 use validation::child_path;

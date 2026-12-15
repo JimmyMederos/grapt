@@ -751,13 +751,15 @@ class HelperOnlyGateTests(unittest.TestCase):
                 self.assertEqual(gate.main(),0)
             prepare.assert_called_once()
             retain.assert_called_once()
-            self.assertEqual(execute.call_count,4)
+            self.assertEqual(execute.call_count,5)
             self.assertEqual(execute.call_args_list[0].args[0][1:],
                              ['scripts/release/licenses.py', 'check'])
             self.assertEqual(execute.call_args_list[1].args[0][1:],
+                             ['scripts/build/poison_inventory.py', '--check'])
+            self.assertEqual(execute.call_args_list[2].args[0][1:],
                              ['scripts/build/ratchet_monotonic.py', 'base-sha'])
             self.assertEqual([[arg for arg in call.args[0] if not arg.startswith('--message-format=')]
-                              for call in execute.call_args_list[2:]],gate.gate_plan.law_commands())
+                              for call in execute.call_args_list[3:]],gate.gate_plan.law_commands())
             self.assertEqual(execute.call_args.kwargs['lease_fd'],descriptor)
             write.assert_called_once()
 

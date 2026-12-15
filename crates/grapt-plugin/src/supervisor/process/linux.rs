@@ -5,7 +5,7 @@ use std::sync::atomic::AtomicU64;
 static NEXT_CONTAINMENT_ID: AtomicU64 = AtomicU64::new(1);
 
 pub(super) fn bridge_command(
-    containment: &AggregateContainment,
+    slice: &str,
     limits: BridgeLimits,
     generation: PluginGenerationId,
     _instance: u64,
@@ -18,7 +18,7 @@ pub(super) fn bridge_command(
     }
     let unit = next_containment_unit(generation)?;
     let mut command = systemd_run_command(&unit, limits);
-    command.arg(format!("--slice={}", containment.slice));
+    command.arg(format!("--slice={slice}"));
     access.command.append_to(&mut command);
     command.env_clear();
     Ok((command, unit))
