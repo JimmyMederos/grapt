@@ -3061,7 +3061,7 @@
   },
   {
    "file": "crates/grapt-product/src/plugin_host/integration.rs",
-   "line": 78,
+   "line": 40,
    "function": "lock",
    "guard": "mutex",
    "kind": "std-lock",
@@ -3078,7 +3078,7 @@
   },
   {
    "file": "crates/grapt-product/src/plugin_host/integration.rs",
-   "line": 356,
+   "line": 233,
    "function": "integration_credentials",
    "guard": null,
    "kind": "unresolved",
@@ -3459,7 +3459,7 @@
   },
   {
    "file": "crates/grapt-product/src/tools.rs",
-   "line": 94,
+   "line": 92,
    "function": "lock",
    "guard": "mutex",
    "kind": "std-lock",

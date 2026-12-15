@@ -40,15 +40,6 @@
     "crates/grapt-product/src/checkpoint_fixture.rs": {
       "production lines": 953
     },
-    "crates/grapt-product/src/plugin_host/integration.rs": {
-      "production lines": 852
-    },
-    "crates/grapt-product/src/tools.rs": {
-      "production lines": 771
-    },
-    "crates/grapt-product/src/tools/terminal.rs": {
-      "production lines": 945
-    },
     "crates/grapt-provider/src/transport/adapter.rs": {
       "production lines": 818
     },
