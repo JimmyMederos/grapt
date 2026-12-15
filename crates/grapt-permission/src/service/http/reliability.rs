@@ -1,5 +1,6 @@
 use super::*;
 use crate::{PendingToolEffect, ToolAuthorizationError, ToolPermissionAuthority};
+use grapt_types::{AuthenticatedClientId, DecisionNonce, RequestId};
 use grapt_types::{
     EffectClass, EgressAuthority, FilesystemAuthority, RealizedEnforcement, ResolvedCapability,
 };

@@ -6,190 +6,47 @@
 //! across an await.
 
 use super::{
-    validate_rule_coordinates, validate_rule_save, PermissionError, PermissionProjectionError,
-    PermissionProjector, ProjectionSource, Status,
+    validate_rule_coordinates, validate_rule_save, PermissionError, PermissionProjector,
+    ProjectionSource, Status,
 };
 use crate::event::{
     reply_as_str, PermissionReplySource, MAX_RULE_PROJECT_BYTES, MAX_RULE_RESOURCE_BYTES,
 };
-use grapt_store::{log::LogError, AggregateId, AppendInput, EventLog, EventStore};
+use grapt_store::{AggregateId, AppendInput, EventLog, EventStore};
 use grapt_types::{
-    AgentId, AuthenticatedClientId, CapabilityId, CasOutcome, DecisionNonce, EventId, EventVersion,
-    PermissionId, PermissionReply, PermissionSuspensionReason, ProjectId, RequestId, SessionId,
+    AgentId, CapabilityId, CasOutcome, EventId, EventVersion, PermissionId, PermissionReply,
+    PermissionSuspensionReason, ProjectId, SessionId,
 };
 use serde_json::{json, Value};
 
 mod consequences;
 mod listing;
 mod msys;
+mod reply;
 pub(super) mod revocation;
 mod snapshot;
+mod types;
 pub use consequences::PermissionConsequence;
 pub use revocation::{
     PermissionRevokeRuleCommand, PermissionRuleWithdrawal, SessionPermissionRule,
 };
 pub use snapshot::PermissionHttpSnapshot;
+pub use types::{
+    DecisionIds, PermissionHttpError, PermissionHttpLifecycle, PermissionHttpPage,
+    PermissionHttpReply, PermissionHttpRequest, PermissionHttpSource, PermissionOwner,
+    PermissionReplyCommand, PermissionReplyEffect, SavedPermissionRule,
+};
 
 pub const MAX_HTTP_PERMISSION_ROWS: usize = 128;
 pub const MAX_HTTP_SESSION_APPROVALS: usize = 128;
 pub const MAX_HTTP_PERMISSION_RESOURCES: usize = 128;
 pub const MAX_HTTP_SAVE_RESOURCE_BYTES: usize = MAX_RULE_RESOURCE_BYTES;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PermissionHttpSource {
-    Tool { message_id: String, call_id: String },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PermissionHttpLifecycle {
-    Pending,
-    Suspended(PermissionSuspensionReason),
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct PermissionHttpRequest {
-    pub id: PermissionId,
-    pub session: SessionId,
-    pub agent: AgentId,
-    pub action: String,
-    pub resources: Vec<String>,
-    pub save: Option<Vec<String>>,
-    pub metadata: Option<Value>,
-    pub source: Option<PermissionHttpSource>,
-    pub lifecycle: PermissionHttpLifecycle,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct PermissionHttpPage {
-    pub requests: Vec<PermissionHttpRequest>,
-    pub has_more: bool,
-}
-
 pub use crate::tool_authority::PermissionCreateEffect;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PermissionHttpReply {
-    Once,
-    Session,
-    Always,
-    Reject,
-}
-
-impl PermissionHttpReply {
-    fn canonical(self) -> PermissionReply {
-        match self {
-            Self::Once => PermissionReply::Once,
-            Self::Session => PermissionReply::Session,
-            Self::Always => PermissionReply::Always,
-            Self::Reject => PermissionReply::Reject,
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct PermissionOwner<'a> {
-    pub subject: &'a str,
-    pub client: &'a AuthenticatedClientId,
-}
-
-#[derive(Debug, Clone)]
-pub struct DecisionIds {
-    pub event: EventId,
-    pub request: RequestId,
-    pub nonce: DecisionNonce,
-}
-
-#[derive(Debug, Clone)]
-pub struct PermissionReplyCommand<'a> {
-    pub owner: PermissionOwner<'a>,
-    pub session: &'a SessionId,
-    pub id: &'a PermissionId,
-    pub reply: PermissionHttpReply,
-    pub project: Option<&'a ProjectId>,
-    pub created_ms: i64,
-    pub decision: DecisionIds,
-}
-
-#[derive(Debug)]
-pub struct PermissionReplyEffect {
-    outcome: CasOutcome,
-    committed: Option<crate::tool_authority::CommittedPermissionReply>,
-}
-
-impl PermissionReplyEffect {
-    pub fn outcome(&self) -> CasOutcome {
-        self.outcome
-    }
-
-    pub fn take_committed(&mut self) -> Option<crate::tool_authority::CommittedPermissionReply> {
-        self.committed.take()
-    }
-}
-
-impl PartialEq<CasOutcome> for PermissionReplyEffect {
-    fn eq(&self, other: &CasOutcome) -> bool {
-        self.outcome == *other
-    }
-}
-
-impl PartialEq<PermissionReplyEffect> for CasOutcome {
-    fn eq(&self, other: &PermissionReplyEffect) -> bool {
-        *self == other.outcome
-    }
-}
 
 #[derive(Debug, Default)]
 pub struct PermissionHttpState {
     session_approvals: Vec<(SessionId, String, Vec<String>)>,
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum PermissionHttpError {
-    #[error("approval unavailable (headless): no matching approver is attached; no effect ran")]
-    ApprovalUnavailable,
-    #[error(transparent)]
-    Domain(#[from] PermissionError),
-    #[error("sqlite: {0}")]
-    Sqlite(#[from] rusqlite::Error),
-    #[error(transparent)]
-    Store(super::PermissionWriteError),
-    #[error("permission {0} was not found")]
-    NotFound(PermissionId),
-    #[error("permission {0} belongs to another authority principal")]
-    WrongPrincipal(PermissionId),
-    #[error("permission {0} belongs to another authenticated client")]
-    WrongClient(PermissionId),
-    #[error("permission {id} is not live ({reason:?})")]
-    NotLive {
-        id: PermissionId,
-        reason: PermissionSuspensionReason,
-    },
-    #[error("permission session approval bound {max} is exhausted")]
-    ApprovalBound { max: usize },
-    #[error("permission resource bound {max} is exceeded")]
-    ResourceBound { max: usize },
-    #[error("permission decision identity could not be minted: {0}")]
-    Identity(String),
-    #[error("an always permission reply requires a project")]
-    ProjectRequired,
-    #[error("permission {id}: adjunct record corrupt: {reason}")]
-    Corruption { id: PermissionId, reason: String },
-    #[error("permission event replay refused: {0}")]
-    Replay(String),
-    #[error("permission event replay refused: {0}")]
-    ReplayLog(#[source] LogError),
-    #[error("permission event replay refused: {0}")]
-    Projection(#[source] PermissionProjectionError),
-    #[error(transparent)]
-    ToolAuthority(#[from] crate::tool_authority::ToolAuthorizationError),
-    #[error("{action} is denied by the {layer} permission policy")]
-    Denied { action: String, layer: &'static str },
-}
-
-impl From<grapt_store::WriteError> for PermissionHttpError {
-    fn from(error: grapt_store::WriteError) -> Self {
-        Self::Store(error.into())
-    }
 }
 
 impl PermissionHttpState {
@@ -643,194 +500,6 @@ impl PermissionHttpState {
         }
     }
 
-    pub fn reply(
-        &mut self,
-        store: &mut EventStore,
-        command: PermissionReplyCommand<'_>,
-        mint_sibling: impl FnMut() -> Result<DecisionIds, PermissionHttpError>,
-    ) -> Result<PermissionReplyEffect, PermissionHttpError> {
-        self.reply_inner(store, command, mint_sibling, &[])
-            .map(|(effect, _)| effect)
-    }
-
-    /// Notify exactly the live tool waiters whose replies committed together.
-    /// The snapshot and receipt are bounded by the authority's 64 reservations;
-    /// durable HTTP-only siblings still cascade through the paged store path.
-    pub fn reply_tools(
-        &mut self,
-        store: &mut EventStore,
-        authority: &crate::tool_authority::ToolPermissionAuthority,
-        command: PermissionReplyCommand<'_>,
-        mint_sibling: impl FnMut() -> Result<DecisionIds, PermissionHttpError>,
-    ) -> Result<PermissionReplyEffect, PermissionHttpError> {
-        let pending = authority.pending_in(command.session);
-        let (mut effect, cascaded) = self.reply_inner(store, command, mint_sibling, &pending)?;
-        for committed in effect.take_committed().into_iter().chain(cascaded) {
-            match authority.settle(committed) {
-                Ok(()) | Err(crate::tool_authority::ToolAuthorizationError::Unknown(_)) => {}
-                Err(error) => return Err(error.into()),
-            }
-        }
-        Ok(effect)
-    }
-
-    fn reply_inner(
-        &mut self,
-        store: &mut EventStore,
-        command: PermissionReplyCommand<'_>,
-        mut mint_sibling: impl FnMut() -> Result<DecisionIds, PermissionHttpError>,
-        pending: &[PermissionId],
-    ) -> Result<
-        (
-            PermissionReplyEffect,
-            Vec<crate::tool_authority::CommittedPermissionReply>,
-        ),
-        PermissionHttpError,
-    > {
-        self.verify_owner(store, &command.owner, command.session, command.id)?;
-        let held = store.held_writers();
-        let tx = store.governed_transaction()?;
-        let row = super::PermissionService::read_row(&tx, command.id)?
-            .ok_or_else(|| PermissionHttpError::NotFound(command.id.clone()))?;
-        if row.session != command.session.as_str() {
-            return Err(PermissionHttpError::NotFound(command.id.clone()));
-        }
-        match row.status {
-            Status::Pending => {}
-            Status::Suspended(reason) => {
-                return Err(PermissionHttpError::NotLive {
-                    id: command.id.clone(),
-                    reason,
-                });
-            }
-            Status::Replied => {
-                return if exact_retry(&tx, &command)? {
-                    Ok((
-                        PermissionReplyEffect {
-                            outcome: CasOutcome::Applied,
-                            committed: None,
-                        },
-                        Vec::new(),
-                    ))
-                } else {
-                    Ok((
-                        PermissionReplyEffect {
-                            outcome: CasOutcome::AlreadyTerminal,
-                            committed: None,
-                        },
-                        Vec::new(),
-                    ))
-                };
-            }
-            Status::Cancelled => {
-                return Ok((
-                    PermissionReplyEffect {
-                        outcome: CasOutcome::AlreadyTerminal,
-                        committed: None,
-                    },
-                    Vec::new(),
-                ))
-            }
-        }
-        let saved_patterns = saved_patterns(&tx, command.id)?;
-        msys::check_reply(&row.action, &saved_patterns, command.reply)?;
-        if command.reply == PermissionHttpReply::Session && !saved_patterns.is_empty() {
-            self.admit_session_patterns(command.session, &row.action, &saved_patterns)?;
-        }
-        if command.reply == PermissionHttpReply::Always && command.project.is_none() {
-            return Err(PermissionHttpError::ProjectRequired);
-        }
-        if let (PermissionHttpReply::Always, Some(project)) = (command.reply, command.project) {
-            admit_rule_patterns(&tx, project, &row.action, &saved_patterns)?;
-        }
-        append_v2_reply(&tx, &held, &command, &command.decision)?;
-        let cascaded = if command.reply == PermissionHttpReply::Reject {
-            cascade_reject(&tx, &held, &command, &mut mint_sibling, pending)?
-        } else {
-            Vec::new()
-        };
-        tx.commit()?.discard();
-        if command.reply == PermissionHttpReply::Session && !saved_patterns.is_empty() {
-            self.remember_session(command.session, row.action, saved_patterns)?;
-        }
-        Ok((
-            PermissionReplyEffect {
-                outcome: CasOutcome::Applied,
-                committed: Some(crate::tool_authority::CommittedPermissionReply::new(
-                    command.id.clone(),
-                    command.session.clone(),
-                    command.reply.canonical(),
-                )),
-            },
-            cascaded,
-        ))
-    }
-
-    fn remember_session(
-        &mut self,
-        session: &SessionId,
-        action: String,
-        patterns: Vec<String>,
-    ) -> Result<(), PermissionHttpError> {
-        if let Some((_, _, held)) =
-            self.session_approvals
-                .iter_mut()
-                .find(|(held_session, held_action, _)| {
-                    held_session == session && held_action == &action
-                })
-        {
-            for pattern in patterns {
-                if !held.contains(&pattern) {
-                    if held.len() >= MAX_HTTP_PERMISSION_RESOURCES {
-                        return Err(PermissionHttpError::ResourceBound {
-                            max: MAX_HTTP_PERMISSION_RESOURCES,
-                        });
-                    }
-                    held.push(pattern);
-                }
-            }
-            return Ok(());
-        }
-        if self.session_approvals.len() >= MAX_HTTP_SESSION_APPROVALS {
-            return Err(PermissionHttpError::ApprovalBound {
-                max: MAX_HTTP_SESSION_APPROVALS,
-            });
-        }
-        self.session_approvals
-            .push((session.clone(), action, patterns));
-        Ok(())
-    }
-
-    fn admit_session_patterns(
-        &self,
-        session: &SessionId,
-        action: &str,
-        patterns: &[String],
-    ) -> Result<(), PermissionHttpError> {
-        if let Some((_, _, held)) = self
-            .session_approvals
-            .iter()
-            .find(|(held_session, held_action, _)| held_session == session && held_action == action)
-        {
-            let additions = patterns
-                .iter()
-                .filter(|pattern| !held.contains(pattern))
-                .count();
-            if held.len().saturating_add(additions) > MAX_HTTP_PERMISSION_RESOURCES {
-                return Err(PermissionHttpError::ResourceBound {
-                    max: MAX_HTTP_PERMISSION_RESOURCES,
-                });
-            }
-            return Ok(());
-        }
-        if self.session_approvals.len() >= MAX_HTTP_SESSION_APPROVALS {
-            return Err(PermissionHttpError::ApprovalBound {
-                max: MAX_HTTP_SESSION_APPROVALS,
-            });
-        }
-        Ok(())
-    }
-
     fn verify_owner(
         &self,
         store: &EventStore,
@@ -887,13 +556,6 @@ fn invalid_rule_save(reason: &str) -> PermissionHttpError {
         action: reason.to_owned(),
     }
     .into()
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SavedPermissionRule {
-    pub project: ProjectId,
-    pub action: String,
-    pub resource: String,
 }
 
 mod helpers;

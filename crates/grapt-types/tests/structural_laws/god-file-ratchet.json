@@ -43,21 +43,6 @@
     "crates/grapt-cli/src/run/bidi.rs": {
       "production lines": 868
     },
-    "crates/grapt-connections/src/catalog.rs": {
-      "production lines": 761
-    },
-    "crates/grapt-permission/src/command_safety.rs": {
-      "production lines": 969
-    },
-    "crates/grapt-permission/src/service/http.rs": {
-      "production lines": 830
-    },
-    "crates/grapt-platform/src/config.rs": {
-      "production lines": 701
-    },
-    "crates/grapt-platform/src/config/derive.rs": {
-      "production lines": 793
-    },
     "crates/grapt-product/src/checkpoint_fixture.rs": {
       "production lines": 953
     },
@@ -72,9 +57,6 @@
     },
     "crates/grapt-provider/src/transport/adapter.rs": {
       "production lines": 818
-    },
-    "crates/grapt-release/src/rehearsal.rs": {
-      "production lines": 711
     },
     "crates/grapt-runtime/src/application.rs": {
       "production lines": 926
