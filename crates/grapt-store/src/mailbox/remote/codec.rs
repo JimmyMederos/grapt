@@ -1,5 +1,21 @@
 //! Strict tagged record encoding. Unknown and trailing data refuse.
 use super::*;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Metadata {
+    pub(super) scope: RemoteMailboxScope,
+    pub(super) ack: DeliveryAdmissionAck,
+    pub(super) source_created: SourceTimestamp,
+    pub(super) sender: SourcePrincipalId,
+    pub(super) refs: Vec<String>,
+    pub(super) supersedes: Option<RemoteMailboxMessageId>,
+    pub(super) superseded_by: Option<RemoteMailboxMessageId>,
+    pub(super) archive: SourceArchiveDisposition,
+    pub(super) attention: MailAttention,
+    pub(super) primary_witnessed: bool,
+    pub(super) projection: Option<SecondaryProjectionState>,
+}
+
 use sha2::{Digest, Sha256};
 
 fn hexadecimal(bytes: &[u8]) -> String {
