@@ -1,9 +1,6 @@
 //! Canonical patch receipts remain visible after conversation rewind.
-use super::FileUndoError;
-use super::{
-    attribution::{AppliedPatch, UndoSelection},
-    manifest, FileContext,
-};
+use super::{FileContext, FileUndoError};
+use grapt_engine::file_undo::{self, AppliedPatch, UndoSelection};
 use grapt_store::artifact::FilesystemArtifactStore;
 use grapt_store::event::session_patch::{self, PatchReceiptFact};
 use grapt_store::EventStore;
@@ -18,7 +15,8 @@ pub(super) async fn record(
     publication: SemaphorePermit<'static>,
 ) -> Result<(), FileUndoError> {
     let bytes = serde_json::to_vec(&receipt.encode()?)?;
-    let reference = manifest::capture(context.artifacts, &bytes, session_patch::MAX_RECEIPT_BYTES)?;
+    let reference =
+        file_undo::capture_artifact(context.artifacts, &bytes, session_patch::MAX_RECEIPT_BYTES)?;
     let artifact = ToolTerminalArtifact::new(reference, grapt_types::CaptureDisposition::Complete)
         .ok_or(FileUndoError::IncompleteReceiptArtifact)?;
     let fact = PatchReceiptFact::new(
@@ -54,7 +52,7 @@ pub(super) async fn record(
         result
     })
     .await
-    .map_err(FileUndoError::ReceiptOwnerStopped)?
+    .map_err(|error| FileUndoError::ReceiptOwnerStopped(Box::new(error)))?
 }
 
 fn fact(
@@ -124,7 +122,7 @@ pub(super) fn select_input(
                 "has foreign or duplicate call coordinates",
             ));
         }
-        let bytes = manifest::fetch(
+        let bytes = file_undo::fetch_artifact(
             artifacts,
             fact.receipt().reference(),
             session_patch::MAX_RECEIPT_BYTES,
@@ -132,5 +130,5 @@ pub(super) fn select_input(
         let value = serde_json::from_slice(&bytes)?;
         receipts.push(AppliedPatch::decode(&value)?);
     }
-    super::attribution::select(artifacts, root, input, &receipts)
+    file_undo::select_patches(artifacts, root, input, &receipts)
 }

@@ -12,7 +12,7 @@ default = []
 # gates enable it; without it those tests are reported as ignored.
 frozen-fixture = []
 handover-crash-fixture = []
-loopback-provider-testkit = ["grapt-extensions/loopback-provider-testkit", "grapt-provider/loopback-testkit", "grapt-login/loopback-testkit", "grapt-connections/loopback-testkit", "grapt-runtime/loopback-testkit"]
+loopback-provider-testkit = ["grapt-engine/testkit", "grapt-extensions/loopback-provider-testkit", "grapt-provider/loopback-testkit", "grapt-login/loopback-testkit", "grapt-connections/loopback-testkit", "grapt-runtime/loopback-testkit"]
 checkpoint-fixture = []
 
 [[bin]]

@@ -313,7 +313,7 @@ WINDOWS_PATH_EXAMPLES = {
         'c:\\work', 'c:\\work /mnt/work',
     },
     "crates/grapt-product/src/application/rewind_selection_tests.rs": {'e:/rewind-selection'},
-    "crates/grapt-product/src/tools/coding/checkpoints/origin.rs": {'c:/origin-root'},
+    "crates/grapt-engine/src/file_undo/origin.rs": {'c:/origin-root'},
     "crates/grapt-product/src/tools/coding/tests/windows_paths.rs": {'c:/'},
     "crates/grapt-product/src/tools/terminal/windows_process.rs": {
         'c:\\trailing \\shell.exe', 'c:\\trailing.\\shell.exe', 'c:\\windows\\powershell.exe',

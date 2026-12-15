@@ -11,7 +11,62 @@ use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use super::{attribution::UndoSelection, manifest, observer::Observer, provider};
+use grapt_engine::file_undo::{self, UndoSelection};
+
+struct PatchFileWriter;
+
+impl file_undo::UndoFileWriter for PatchFileWriter {
+    fn create_bytes(
+        &self,
+        root: &Path,
+        path: &Path,
+        content: &[u8],
+        restored_mode: Option<u32>,
+    ) -> Result<(), file_undo::UndoWriteError> {
+        crate::tools::coding::patch::create_bytes(root, path, content, restored_mode)
+            .map(|_| ())
+            .map_err(file_undo::UndoWriteError::new)
+    }
+
+    fn stage_with_mode(
+        &self,
+        write: file_undo::StagedWrite<'_>,
+        commit_checked: impl FnOnce() -> Result<(), FileUndoError>,
+    ) -> Result<(), file_undo::UndoWriteError> {
+        enum CommitError {
+            Check(FileUndoError),
+            Patch(crate::tools::coding::patch::PatchError),
+        }
+        impl From<crate::tools::coding::patch::PatchError> for CommitError {
+            fn from(error: crate::tools::coding::patch::PatchError) -> Self {
+                Self::Patch(error)
+            }
+        }
+        let staged = crate::tools::coding::patch::stage_with_mode(
+            write.root,
+            write.path,
+            write.content,
+            write.owner,
+            write.tag,
+            write.mode,
+        )
+        .map_err(file_undo::UndoWriteError::new)?;
+        staged
+            .commit_checked(|| commit_checked().map_err(CommitError::Check))
+            .map_err(|error| match error {
+                CommitError::Check(error) => file_undo::UndoWriteError::new(error),
+                CommitError::Patch(error) => file_undo::UndoWriteError::new(error),
+            })
+    }
+}
+
+fn find_repository_root(
+    path: &Path,
+    max_ancestors: usize,
+) -> Result<Option<&Path>, file_undo::RepositoryRootError> {
+    crate::locations::repository_root_with_limit(path, max_ancestors)
+        .map_err(file_undo::RepositoryRootError::new)
+}
 use crate::application::orphaned_effects::require_resolved_effects;
 use grapt_engine::checkpoint::{CheckpointProductError, WorkspaceCheckpointProduct};
 
@@ -214,17 +269,17 @@ impl Workspace {
             .ok_or(FileUndoError::Checkpoint("root is not UTF-8"))?;
         let journal_root = service
             .join("restore-journal")
-            .join(manifest::hash(root_text.as_bytes()));
+            .join(file_undo::hash_bytes(root_text.as_bytes()));
         std::fs::create_dir_all(&journal_root)?;
         let journal = FileRestoreJournal::open(journal_root)?;
         let authority = HumanAuthority(Arc::new(Mutex::new(None)));
         let engine = CheckpointEngine::new(
-            Box::new(provider::Provider {
-                artifacts: Arc::clone(&artifacts),
-                root: root.clone(),
-                planned: None,
-            }),
-            Box::new(Observer { root: root.clone() }),
+            Box::new(file_undo::Provider::new(
+                Arc::clone(&artifacts),
+                root.clone(),
+                PatchFileWriter,
+            )),
+            Box::new(file_undo::Observer::new(root.clone(), find_repository_root)),
             journal,
             Box::new(authority.clone()),
             Arc::clone(&clock),
@@ -311,22 +366,22 @@ impl Workspace {
         &self,
         input: &MessageId,
         paths: &[PathBuf],
-    ) -> Result<(WorkspaceCheckpointRef, super::origin::Origin), FileUndoError> {
+    ) -> Result<(WorkspaceCheckpointRef, file_undo::Origin), FileUndoError> {
         let manifest =
-            manifest::capture_files(&self.artifacts, self.root.clone(), input.clone(), paths)?;
-        let checkpoint = manifest::save(&self.artifacts, &manifest)?;
+            file_undo::capture_files(&self.artifacts, self.root.clone(), input.clone(), paths)?;
+        let checkpoint = file_undo::save_manifest(&self.artifacts, &manifest)?;
         let operation = CheckpointOperationId::new(format!("capture_{}", checkpoint.as_str()))
             .ok_or(FileUndoError::Checkpoint("capture identity is invalid"))?;
         let receipt = self.product.capture(
             operation,
             self.root_identity()?,
-            vec![provider::lane().map_err(FileUndoError::Provider)?],
+            vec![file_undo::patch_files_lane().map_err(FileUndoError::Provider)?],
         )?;
         match receipt.outcome() {
             CheckpointCaptureOutcome::Captured { anchor, .. } if anchor.fidelity().is_exact() => {
                 Ok((
                     anchor.checkpoint().clone(),
-                    super::origin::Origin::anchor(anchor.as_ref()),
+                    file_undo::Origin::anchor(anchor.as_ref()),
                 ))
             }
             CheckpointCaptureOutcome::Captured { .. }
@@ -351,9 +406,12 @@ impl Workspace {
     ) -> Result<WorkspaceCheckpointId, FileUndoError> {
         match direction {
             Direction::Undo => Ok(selection.target.clone()),
-            Direction::Redo => manifest::save(
+            Direction::Redo => file_undo::save_manifest(
                 &self.artifacts,
-                &manifest::inverse(manifest::load(&self.artifacts, &selection.target)?)?,
+                &file_undo::invert_manifest(file_undo::load_manifest(
+                    &self.artifacts,
+                    &selection.target,
+                )?)?,
             ),
         }
     }
@@ -449,7 +507,7 @@ impl Workspace {
             operation,
             reference,
             self.root_identity()?,
-            vec![provider::lane().map_err(FileUndoError::Provider)?],
+            vec![file_undo::patch_files_lane().map_err(FileUndoError::Provider)?],
             Timestamp::from_millis(expires),
             RealizedEnforcement::HarnessOnly,
         )

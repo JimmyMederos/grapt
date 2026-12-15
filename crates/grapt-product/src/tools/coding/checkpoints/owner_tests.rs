@@ -1,5 +1,5 @@
 use super::*;
-use crate::tools::coding::checkpoints::manifest::{capture_files, save, Manifest};
+use grapt_engine::file_undo::{capture_files, save_manifest as save, Manifest};
 use grapt_store::{OsRandomIds, SystemClock};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -28,11 +28,9 @@ fn changed_checkpoint(
         &Manifest {
             root: project.to_path_buf(),
             input: input.clone(),
-            origin: Some(super::super::origin::Origin::observation(
+            origin: Some(file_undo::Origin::observation(
                 &grapt_engine::checkpoint::VcsObserver::observe(
-                    &mut Observer {
-                        root: project.to_path_buf(),
-                    },
+                    &mut file_undo::Observer::new(project.to_path_buf(), find_repository_root),
                     &PathIdentity::canonical(project.to_string_lossy()),
                 ),
             )),
@@ -134,5 +132,60 @@ fn pu_native_restore_authority_matches_the_exact_operation_and_capability_once()
         authority.decide(&plan),
         RestoreAuthorityDecision::Refused
     ));
+    Ok(())
+}
+
+#[test]
+fn checkpoint_observer_respects_the_repository_ceiling() -> Result<(), std::io::Error> {
+    let root =
+        std::env::temp_dir().join(format!("grapt-checkpoint-ceiling-{}", std::process::id()));
+    std::fs::create_dir(&root)?;
+    for directory in [root.clone(), root.join("plain/nested")] {
+        std::fs::create_dir_all(directory.join(".git"))?;
+        std::fs::write(directory.join(".git/HEAD"), "ref: refs/heads/main\n")?;
+    }
+    std::fs::create_dir_all(root.join("broken/.git"))?;
+    let result = std::process::Command::new(std::env::current_exe()?)
+        .args([
+            "--exact",
+            "tools::coding::checkpoints::owner::tests::ceiling_child",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("GRAPT_CHECKPOINT_CEILING_FIXTURE", &root)
+        .env("GIT_CEILING_DIRECTORIES", &root)
+        .status();
+    let cleanup = std::fs::remove_dir_all(&root);
+    let status = result?;
+    cleanup?;
+    assert!(
+        status.success(),
+        "checkpoint ceiling child failed: {status}"
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "isolated child of checkpoint_observer_respects_the_repository_ceiling"]
+fn ceiling_child() -> TestResult {
+    let root = PathBuf::from(
+        std::env::var_os("GRAPT_CHECKPOINT_CEILING_FIXTURE").ok_or("missing ceiling fixture")?,
+    );
+    let observe = |directory: PathBuf| {
+        grapt_engine::checkpoint::VcsObserver::observe(
+            &mut file_undo::Observer::new(directory.clone(), find_repository_root),
+            &PathIdentity::canonical(directory.to_string_lossy()),
+        )
+    };
+    let plain = observe(root.join("plain"));
+    assert!(matches!(plain.worktree(), WorktreeIdentity::Plain { .. }));
+    assert_eq!(plain.baseline(), &VcsBaseline::NotVersioned);
+    let broken = observe(root.join("broken"));
+    assert!(matches!(broken.baseline(), VcsBaseline::Unavailable { .. }));
+    for directory in [root.clone(), root.join("plain/nested")] {
+        let observed = observe(directory);
+        assert!(matches!(observed.worktree(), WorktreeIdentity::Git { .. }));
+        assert!(matches!(observed.baseline(), VcsBaseline::GitUnborn { .. }));
+    }
     Ok(())
 }
