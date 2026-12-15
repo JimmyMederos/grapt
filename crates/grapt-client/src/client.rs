@@ -826,10 +826,48 @@ mod tests;
 
 mod activity;
 mod export;
-mod session_export;
+mod session_export {
+    //! A Session's exported history and the paged read that collects it: the
+    //! data both the export steps and their answers carry.
+    use crate::wire::{MessageWireId, SessionWireId};
+    use grapt_api::wire::SessionMessageInfoDto;
+    use std::collections::BTreeSet;
+
+    /// Public DTO rows in source order. No projection or retention truncation.
+    #[derive(Debug, serde::Serialize)]
+    pub struct SessionExport {
+        #[serde(rename = "sessionID")]
+        pub session: SessionWireId,
+        pub data: Vec<SessionMessageInfoDto>,
+    }
+
+    /// An export in progress: the rows read so far and what each next page
+    /// must not repeat.
+    #[derive(Debug)]
+    pub(super) struct Reading {
+        pub(super) export: SessionExport,
+        pub(super) cursor: Option<String>,
+        pub(super) cursors: BTreeSet<String>,
+        pub(super) ids: BTreeSet<MessageWireId>,
+        pub(super) bytes_read: usize,
+        pub(super) pages: usize,
+    }
+}
 pub use session_export::SessionExport;
 mod history_install;
-mod history_move;
+mod history_move {
+    //! The page moves a reader can ask the bounded history for.
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum HistoryMove {
+        Older,
+        Newer,
+        Beginning,
+        Latest,
+        /// Undo the most recent page movement without issuing another read.
+        Cancel,
+    }
+}
 mod observation;
 mod paged_history;
 pub use history_move::HistoryMove;
@@ -871,7 +909,37 @@ mod undo;
 
 mod commands;
 mod sessions;
-mod usage_days;
+mod usage_days {
+    //! The usage this device recorded, read on request and kept until the next read.
+    use super::prepared::{Accepted, Done, Route, Step};
+    use super::*;
+    use crate::wire::UsageDays;
+
+    impl<C: Connection> Client<C> {
+        /// The last usage read: absent until one is answered, then the days or
+        /// why they could not be read.
+        pub fn usage_days(&self) -> Option<Result<&UsageDays, &ClientError>> {
+            self.workspace.usage_days()
+        }
+
+        /// Read the recorded usage off the loop: the last 26 weeks, by UTC day.
+        pub fn prepare_usage_days(&mut self) -> Result<PreparedCall, ClientError> {
+            self.prepare_call(Step::UsageDays, Route::new(Operation::UsageDays, None))
+        }
+
+        /// Any answer, readable or not, replaces the last one: a refusal is kept
+        /// as the reason there are no days to show.
+        pub(super) fn accept_usage_days(
+            &mut self,
+            answer: Result<Vec<u8>, ClientError>,
+        ) -> Result<Accepted, ClientError> {
+            self.workspace.set_usage_days(
+                answer.and_then(|bytes| Ok(crate::wire::decode_usage_days(&bytes)?)),
+            );
+            Ok(Accepted::Done(Done::Applied))
+        }
+    }
+}
 mod workspace_diff;
 
 mod offloop;
