@@ -310,6 +310,7 @@ class ExecutionTests(unittest.TestCase):
             'grapt-extensions/testkit',
             'grapt-login/loopback-testkit',
             'grapt-mcp/loopback-testkit',
+        'grapt-mcp/testkit',
             'grapt-plugin/loopback-testkit',
             'grapt-product/checkpoint-fixture',
             'grapt-product/frozen-fixture',

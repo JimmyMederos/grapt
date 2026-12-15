@@ -19,8 +19,6 @@ const WORKSPACE: &[&str] = &[
 ];
 const REGISTRY: &[&str] = &[
     "globset",
-    "processkit",
-    "ring",
     "same-file",
     "serde",
     "serde_json",
@@ -31,7 +29,7 @@ const REGISTRY: &[&str] = &[
     "url",
     "yaml-rust2",
 ];
-const DEV: &[&str] = &["rusqlite", "tempfile", "tokio"];
+const DEV: &[&str] = &["tempfile", "tokio"];
 const PLATFORM: &[(&str, &str)] = &[
     ("fs_at", "cfg(windows)"),
     ("nix", "cfg(unix)"),

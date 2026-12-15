@@ -19,6 +19,7 @@ use toml::Value;
 const ALLOWED_DEPENDENCIES: &[&str] = &[
     "base64",
     "bytes",
+    "processkit",
     "reqwest",
     "rustls",
     "rustls-platform-verifier",
@@ -32,7 +33,7 @@ const ALLOWED_DEPENDENCIES: &[&str] = &[
 ];
 
 /// Externals for tests only. These never enter the shipped library.
-const ALLOWED_DEV_DEPENDENCIES: &[&str] = &["tokio", "toml"];
+const ALLOWED_DEV_DEPENDENCIES: &[&str] = &["rusqlite", "tempfile", "tokio", "toml"];
 
 /// Nothing builds this crate at build time, and nothing may start.
 const ALLOWED_BUILD_DEPENDENCIES: &[&str] = &[];

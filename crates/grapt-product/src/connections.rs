@@ -261,7 +261,7 @@ impl Admitted {
 
 impl McpSnapshot {
     pub(crate) fn read(sources: &CatalogSources, location: &str) -> Result<Self, McpSnapshotError> {
-        let roots = grapt_extensions::mcp::roots::Config::read(sources, location)?;
+        let roots = grapt_extensions::mcp::roots::read_config(sources, location)?;
         // Each declaration keeps the document that made it, so a refusal names
         // that document: the one a user must edit, not merely the first one
         // that mentions MCP.

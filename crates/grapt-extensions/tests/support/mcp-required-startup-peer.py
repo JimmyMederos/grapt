@@ -11,6 +11,8 @@ except FileExistsError:
 else:
     os.close(fd)
     first = True
+with open(sys.argv[1] + ".count", "ab") as counter:
+    counter.write(b"1")
 for _ in range(128):
     line = sys.stdin.buffer.readline(65537)
     if not line:
