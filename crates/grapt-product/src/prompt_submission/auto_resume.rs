@@ -43,7 +43,7 @@ pub(crate) enum AutoResumeAdmissionError {
     #[error("{0}")]
     Gateway(#[from] GatewayError),
     #[error("{0}")]
-    Schedule(String),
+    Schedule(#[source] super::ScheduleAdmittedError),
     #[error("execution owner closed before accepting custody")]
     CustodyClosed(#[source] tokio::sync::oneshot::error::RecvError),
     #[error("{0}")]

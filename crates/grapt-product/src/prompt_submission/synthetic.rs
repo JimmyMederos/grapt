@@ -106,7 +106,7 @@ impl ServerApplication {
                 ended: Some(ended),
             },
         )
-        .map_err(unavailable)?;
+        .map_err(|error| unavailable(error.to_string()))?;
         let scheduled = Scheduled {
             started,
             ended: closed,

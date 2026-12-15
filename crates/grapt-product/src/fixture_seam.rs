@@ -111,25 +111,43 @@ fn await_stdin_eof() -> StdinEnd {
     }
 }
 
+#[cfg(feature = "loopback-provider-testkit")]
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum StartupCommitObserverError {
+    #[error("{0}")]
+    Canonicalize(#[source] std::io::Error),
+    #[error("startup commit run absent")]
+    RunAbsent,
+    #[error("invalid startup commit run")]
+    InvalidRun,
+    #[error("startup commit observation began after readiness")]
+    AfterReadiness,
+    #[error("startup commit observation cannot be created: {0}")]
+    CreateMarker(#[source] std::io::Error),
+    #[error("{0}")]
+    CommitHook(#[from] rusqlite::Error),
+}
+
 /// Testkit-only startup commit observation, independent of journal and
 /// checkpoint state.
 #[cfg(feature = "loopback-provider-testkit")]
 pub(crate) fn observe_startup_commits(
     root: &std::path::Path,
     store: &mut grapt_store::EventStore,
-) -> Result<(), String> {
+) -> Result<(), StartupCommitObserverError> {
     let Some(selected) = std::env::var_os("GRAPT_STARTUP_COMMIT_PROFILE") else {
         return Ok(());
     };
-    if std::fs::canonicalize(root).map_err(|e| e.to_string())?
-        != std::fs::canonicalize(std::path::Path::new(&selected)).map_err(|e| e.to_string())?
+    if std::fs::canonicalize(root).map_err(StartupCommitObserverError::Canonicalize)?
+        != std::fs::canonicalize(std::path::Path::new(&selected))
+            .map_err(StartupCommitObserverError::Canonicalize)?
     {
         return Ok(());
     }
-    let label =
-        std::env::var("GRAPT_STARTUP_COMMIT_RUN").map_err(|_| "startup commit run absent")?;
+    let label = std::env::var("GRAPT_STARTUP_COMMIT_RUN")
+        .map_err(|_| StartupCommitObserverError::RunAbsent)?;
     if !matches!(label.as_str(), "first" | "restart") {
-        return Err("invalid startup commit run".into());
+        return Err(StartupCommitObserverError::InvalidRun);
     }
     install_commit_observer(store, &root.join(format!("startup-{label}.commits")))
 }
@@ -138,33 +156,32 @@ pub(crate) fn observe_startup_commits(
 fn install_commit_observer(
     store: &mut grapt_store::EventStore,
     marker: &std::path::Path,
-) -> Result<(), String> {
+) -> Result<(), StartupCommitObserverError> {
     // The contract ends at readiness: work after it, such as the deferred
     // scan index build, is not startup. A stale receipt would hide every commit.
     let receipt = marker.with_file_name(crate::ready::READY_RECEIPT_FILE);
     if receipt.exists() {
-        return Err("startup commit observation began after readiness".into());
+        return Err(StartupCommitObserverError::AfterReadiness);
     }
     use std::io::Write as _;
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(marker)
-        .map_err(|e| format!("startup commit observation cannot be created: {e}"))?;
+        .map_err(StartupCommitObserverError::CreateMarker)?;
     let mut count = 0usize;
-    store
-        .commit_hook(Some(move || {
-            if receipt.exists() {
-                return false;
-            }
-            // Fail the fixture's commit instead of losing evidence on exhaustion or I/O failure.
-            if count == 256 {
-                return true;
-            }
-            count += 1;
-            file.write_all(b"C").is_err()
-        }))
-        .map_err(|e| e.to_string())
+    store.commit_hook(Some(move || {
+        if receipt.exists() {
+            return false;
+        }
+        // Fail the fixture's commit instead of losing evidence on exhaustion or I/O failure.
+        if count == 256 {
+            return true;
+        }
+        count += 1;
+        file.write_all(b"C").is_err()
+    }))?;
+    Ok(())
 }
 
 #[cfg(test)]

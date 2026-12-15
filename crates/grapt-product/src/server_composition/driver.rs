@@ -3,6 +3,14 @@ use crate::execution_types::StopReason;
 use crate::prompt_driver::PromptDriver;
 use crate::stateengine_seat::{WakeTarget, WakeWith};
 
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ServiceDriverError {
+    #[error("provider setup owner stopped before activation")]
+    SetupStoppedBeforeActivation,
+    #[error("{0}")]
+    Driver(#[from] crate::prompt_driver::PromptDriverError),
+}
+
 pub(crate) enum ServiceDriver {
     Ready(PromptDriver),
     Pending(Pending),
@@ -48,24 +56,21 @@ impl ServiceDriver {
     pub(crate) async fn run_until_shutdown(
         &mut self,
         stop: impl std::future::Future<Output = StopReason>,
-    ) -> Result<(), String> {
+    ) -> Result<(), ServiceDriverError> {
         tokio::pin!(stop);
         match self {
-            Self::Ready(driver) => driver
-                .run_until_shutdown(stop)
-                .await
-                .map_err(|error| error.to_string()),
+            Self::Ready(driver) => Ok(driver.run_until_shutdown(stop).await?),
             Self::Pending(pending) => tokio::select! {
                 reason = &mut stop => { let _reason = reason; Ok(()) },
                 driver = &mut pending.driver => {
-                    let mut driver = driver.map_err(|_| "provider setup owner stopped before activation")?;
+                    let mut driver = driver.map_err(|_| ServiceDriverError::SetupStoppedBeforeActivation)?;
                     if let Some(principal) = pending.principal.take() {
                         driver.attach_auto_resume_principal(principal);
                     }
                     if let Some(seat) = pending.seat.take() {
                         seat.send_replace(driver.seat_wake());
                     }
-                    driver.run_until_shutdown(stop).await.map_err(|error| error.to_string())
+                    Ok(driver.run_until_shutdown(stop).await?)
                 },
             },
         }

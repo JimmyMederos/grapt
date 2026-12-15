@@ -40,6 +40,32 @@ use refresh::InstructionRefresh;
 
 mod refresh;
 
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum InstructionRootsError {
+    #[error("{0}")]
+    Environment(#[from] grapt_extensions::CatalogError),
+    #[error("{0}")]
+    AgentCatalog(#[from] crate::agent_definitions::AgentCatalogError),
+    #[error("{0}")]
+    AgentSelection(#[from] crate::agent_definitions::AgentSelectionRefusal),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum InstructionSnapshotError {
+    #[error("{0}")]
+    Store(#[from] grapt_session::instruction::InstructionError),
+    #[error("Complete a response in this Session before using /side.")]
+    MissingHistory,
+    #[error("{0}")]
+    Prepare(#[from] grapt_extensions::instructions::InstructionsError),
+}
+
+#[derive(Debug, Clone)]
+enum SkillsLoad {
+    Loaded(Vec<crate::catalogs::SkillSummary>),
+    Unavailable(String),
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct InstructionRoots {
     directory: PathBuf,
@@ -48,7 +74,7 @@ pub(super) struct InstructionRoots {
     /// The skills offered for this prompt, read once at the async boundary
     /// before planning. A catalog that cannot be read is carried as its
     /// reason, so guidance becomes Unavailable rather than silently empty.
-    skills: Result<Vec<crate::catalogs::SkillSummary>, String>,
+    skills: SkillsLoad,
     skill_warnings: Vec<String>,
     agents: String,
     project_memory: ProjectMemoryLoad,
@@ -68,7 +94,7 @@ impl InstructionRoots {
         location: &crate::locations::ResolvedLocation,
         plugins: &impl CatalogHost,
         agent: &str,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, InstructionRootsError> {
         Self::discover_inner(location, plugins, agent, None).await
     }
 
@@ -78,7 +104,7 @@ impl InstructionRoots {
         agent: &str,
         gateway: &InboxGateway,
         session: &SessionId,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, InstructionRootsError> {
         Self::discover_inner(location, plugins, agent, Some((gateway, session))).await
     }
 
@@ -87,22 +113,22 @@ impl InstructionRoots {
         plugins: &impl CatalogHost,
         agent: &str,
         recorded: Option<(&InboxGateway, &SessionId)>,
-    ) -> Result<Self, String> {
-        let environment = grapt_extensions::CatalogEnvironment::read(plugins.service_root())
-            .map_err(|error| error.to_string())?;
+    ) -> Result<Self, InstructionRootsError> {
+        let environment = grapt_extensions::CatalogEnvironment::read(plugins.service_root())?;
         let directory = PathBuf::from(&location.directory);
         let (skills, skill_warnings) =
             match crate::catalogs::current_skills_typed(plugins, &directory).await {
                 Ok(catalog) => (
-                    Ok(crate::catalogs::offered(&catalog.entries)),
+                    SkillsLoad::Loaded(crate::catalogs::offered(&catalog.entries)),
                     catalog.warnings,
                 ),
-                Err(error) => (Err(bounded_reason(&error.to_string())), Vec::new()),
+                Err(error) => (
+                    SkillsLoad::Unavailable(bounded_reason(&error.to_string())),
+                    Vec::new(),
+                ),
             };
-        let agents = crate::agent_definitions::Catalog::read(plugins.service_root(), &directory)
-            .map_err(|error| error.to_string())?
-            .guidance(agent)
-            .map_err(|error| error.to_string())?;
+        let agents = crate::agent_definitions::Catalog::read(plugins.service_root(), &directory)?
+            .guidance(agent)?;
         let skip_memory = match recorded {
             Some((gateway, session)) => project_memory_recorded(gateway, session).await,
             None => false,
@@ -125,20 +151,25 @@ impl InstructionRoots {
 
     /// `core/skill-guidance`: skill metadata only, so the model can choose one
     /// to load without every skill's content entering every request.
-    fn skill_guidance(&self) -> Result<(SourceObservation, Option<String>), String> {
-        let key = key("core/skill-guidance").map_err(|error| error.to_string())?;
+    fn skill_guidance(
+        &self,
+    ) -> Result<
+        (SourceObservation, Option<String>),
+        grapt_extensions::instructions::InstructionsError,
+    > {
+        let key = key("core/skill-guidance")?;
         Ok(match &self.skills {
-            Ok(skills) if skills.is_empty() => {
+            SkillsLoad::Loaded(skills) if skills.is_empty() => {
                 (SourceObservation::Removed { key }, self.skill_warning())
             }
-            Ok(skills) => (
+            SkillsLoad::Loaded(skills) => (
                 SourceObservation::Available {
                     key,
                     value: InstructionValue::Text(render_skills(skills)),
                 },
                 self.skill_warning(),
             ),
-            Err(reason) => (
+            SkillsLoad::Unavailable(reason) => (
                 SourceObservation::Unavailable { key },
                 Some(format!(
                     "Instruction source core/skill-guidance is temporarily unavailable: {reason}. Continuing with its last known value."
@@ -151,9 +182,10 @@ impl InstructionRoots {
         (!self.skill_warnings.is_empty()).then(|| self.skill_warnings.join("\n"))
     }
 
-    fn ambient(&self) -> Result<AmbientObservation, String> {
+    fn ambient(
+        &self,
+    ) -> Result<AmbientObservation, grapt_extensions::instructions::InstructionsError> {
         ambient_observation(&self.config, &self.directory, &self.project)
-            .map_err(|error| error.to_string())
     }
 }
 
@@ -242,13 +274,11 @@ pub(crate) fn snapshot<S: ExposedStore>(
     inbox: &Inbox<S>,
     session: &SessionId,
     include_session: bool,
-) -> Result<Vec<CodexInputItem>, String> {
-    let history = InstructionService::request_history(inbox.store(), session)
-        .map_err(|error| error.to_string())?
-        .ok_or("Complete a response in this Session before using /side.")?;
+) -> Result<Vec<CodexInputItem>, InstructionSnapshotError> {
+    let history = InstructionService::request_history(inbox.store(), session)?
+        .ok_or(InstructionSnapshotError::MissingHistory)?;
     warn_skipped(&history.skipped);
-    let prepared =
-        epoch::prepare(history, [None, None, None]).map_err(|error| error.to_string())?;
+    let prepared = epoch::prepare(history, [None, None, None])?;
     Ok(prepared.prefix(false, include_session))
 }
 

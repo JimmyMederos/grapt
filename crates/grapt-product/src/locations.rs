@@ -531,11 +531,12 @@ mod tests {
     {
         Box::pin(async move {
             let query = serde_json::to_value(query).map_err(|error| refusal(error.to_string()))?;
-            let query = decode(query).map_err(refusal)?;
+            let query = decode(query).map_err(|error| refusal(error.to_string()))?;
             let location = resolve(&catalog, &query)
                 .await
                 .map_err(|error| refusal(error.to_string()))?;
-            decode(json!({"location": location.wire(), "data": data})).map_err(refusal)
+            decode(json!({"location": location.wire(), "data": data}))
+                .map_err(|error| refusal(error.to_string()))
         })
     }
 

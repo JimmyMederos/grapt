@@ -14,8 +14,8 @@ pub(crate) use preflight::run as preflight;
 pub(crate) mod msys;
 mod notice;
 mod receipt;
-pub(crate) use receipt::project as project_receipt;
 pub(super) use receipt::Receipt;
+pub(crate) use receipt::{project as project_receipt, ReceiptError};
 #[cfg(target_os = "linux")]
 pub(crate) mod posix;
 #[cfg(any(unix, windows, test))]

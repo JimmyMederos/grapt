@@ -17,8 +17,8 @@ where
     Box::pin(async move { result })
 }
 
-pub(crate) fn decode<T: DeserializeOwned>(value: Value) -> Result<T, String> {
-    serde_json::from_value(value).map_err(|error| error.to_string())
+pub(crate) fn decode<T: DeserializeOwned>(value: Value) -> Result<T, serde_json::Error> {
+    serde_json::from_value(value)
 }
 
 pub(crate) fn invalid(message: impl ToString) -> InvalidRequestErrorDto {

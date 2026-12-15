@@ -313,7 +313,8 @@ impl LiveLocation {
             step: opening.step,
             agent: WireId::parse(principal.agent.as_str().to_owned())
                 .ok_or_else(|| refusal("executor agent identity is invalid".into()))?,
-            model: crate::application::decode(live_model).map_err(refusal)?,
+            model: crate::application::decode(live_model)
+                .map_err(|error| refusal(error.to_string()))?,
             message: None,
         })
     }

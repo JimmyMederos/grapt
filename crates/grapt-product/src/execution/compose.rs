@@ -375,7 +375,7 @@ impl Owners<'_> {
             grapt_provider::ProviderErrorText::disabled()
         } else {
             crate::provider_error_text::open(self.service_root)
-                .map_err(ExecutionRefusal::Compose)?
+                .map_err(|error| ExecutionRefusal::Compose(error.to_string()))?
         };
         let ProviderSeed {
             credential,

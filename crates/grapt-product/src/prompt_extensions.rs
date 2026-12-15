@@ -1,20 +1,38 @@
 //! Compose bounded prompt metadata and attachment references.
 use serde_json::Value;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum PromptExtensionError {
+    #[error("prompt agents content is not composed")]
+    AgentsNotComposed,
+    #[error("prompt metadata must be an object")]
+    MetadataNotObject,
+    #[error("prompt metadata is not composed")]
+    MetadataNotComposed,
+    #[error("prompt files must be an array")]
+    FilesNotArray,
+    #[error("prompt file URI is absent")]
+    MissingFileUri,
+    #[error("image attachment name exceeds its bound or contains control characters")]
+    InvalidImageName,
+    #[error("prompt plus file references exceeds its text bound")]
+    TextBoundExceeded,
+}
+
 pub(crate) fn compose_prompt_extensions(
     request: &Value,
     mut text: String,
-) -> Result<String, String> {
+) -> Result<String, PromptExtensionError> {
     if request
         .get("agents")
         .is_some_and(|value| !value.as_array().is_some_and(Vec::is_empty))
     {
-        return Err("prompt agents content is not composed".to_owned());
+        return Err(PromptExtensionError::AgentsNotComposed);
     }
     if let Some(metadata) = request.get("metadata") {
         let fields = metadata
             .as_object()
-            .ok_or("prompt metadata must be an object")?;
+            .ok_or(PromptExtensionError::MetadataNotObject)?;
         if fields.is_empty()
             || fields
                 .keys()
@@ -23,11 +41,11 @@ pub(crate) fn compose_prompt_extensions(
                 .get("origin")
                 .is_some_and(|origin| origin.as_str() != Some("seat-startup"))
         {
-            return Err("prompt metadata is not composed".to_owned());
+            return Err(PromptExtensionError::MetadataNotComposed);
         }
     }
     if request.get("files").is_some_and(|value| !value.is_array()) {
-        return Err("prompt files must be an array".to_owned());
+        return Err(PromptExtensionError::FilesNotArray);
     }
     let files = request
         .get("files")
@@ -48,13 +66,11 @@ pub(crate) fn compose_prompt_extensions(
         let uri = file
             .get("uri")
             .and_then(Value::as_str)
-            .ok_or_else(|| "prompt file URI is absent".to_owned())?;
+            .ok_or(PromptExtensionError::MissingFileUri)?;
         if uri.starts_with("data:image/") {
             let name = file.get("name").and_then(Value::as_str).unwrap_or("image");
             if name.len() > 256 || name.chars().any(char::is_control) {
-                return Err(
-                    "image attachment name exceeds its bound or contains control characters".into(),
-                );
+                return Err(PromptExtensionError::InvalidImageName);
             }
             if !image_only {
                 text.push_str("\n\n[Image attached: ");
@@ -75,5 +91,5 @@ pub(crate) fn compose_prompt_extensions(
     }
     grapt_api::wire::PromptText::try_new(text.clone())
         .map(|_| text)
-        .map_err(|_| "prompt plus file references exceeds its text bound".to_owned())
+        .map_err(|_| PromptExtensionError::TextBoundExceeded)
 }

@@ -48,7 +48,7 @@ pub(crate) enum TransientGenerationError {
     #[error("{0}")]
     SideContext(#[from] super::side_context::SideContextError),
     #[error("{0}")]
-    Instructions(String),
+    Instructions(#[source] crate::instructions::InstructionRootsError),
     #[error("{0}")]
     Shell(#[from] super::plugin::ShellDescriptionError),
     #[error("transient generation exceeded its {TOTAL_BUDGET:?} deadline")]

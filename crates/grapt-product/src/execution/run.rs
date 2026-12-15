@@ -596,7 +596,7 @@ impl LiveExecutor {
             session,
         )
         .await
-        .map_err(ExecutionRefusal::Run)
+        .map_err(|error| ExecutionRefusal::Run(error.to_string()))
     }
 }
 

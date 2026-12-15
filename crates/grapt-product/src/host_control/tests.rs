@@ -141,14 +141,14 @@ fn bind(
     use crate::application::context;
     context::put(
         app, session.clone(), InstructionEntryKeyDto::parse("stateengine-identity".into()).ok_or("identity key")?,
-        decode(json!({"value":{"scope":"project","project_id":"fixture-project","agent_id":"fixture-seat"}}))?,
+        decode(json!({"value":{"scope":"project","project_id":"fixture-project","agent_id":"fixture-seat"}})).map_err(|e| e.to_string())?,
     )
     .map_err(|error| format!("identity refused: {error:?}"))?;
     context::capability(
         app,
         principal.clone(),
         session.clone(),
-        decode(json!({"capability":"synthetic-fixture-capability"}))?,
+        decode(json!({"capability":"synthetic-fixture-capability"})).map_err(|e| e.to_string())?,
     )
     .map_err(|error| format!("capability refused: {error:?}"))?;
     serde_json::to_value(

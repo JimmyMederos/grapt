@@ -583,6 +583,14 @@ fn admit_prompt_entry(
     Ok((seq, body, should_execute(&admission.outcome)))
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ScheduleAdmittedError {
+    #[error("{0}")]
+    BackgroundChild(#[from] background_child::BackgroundChildError),
+    #[error("{0}")]
+    Identity(#[from] crate::application::IdentityMintError),
+}
+
 /// Hand one admitted execution to the prompt driver.
 pub(crate) fn schedule_admitted(
     app: &ServerApplication,
@@ -590,7 +598,7 @@ pub(crate) fn schedule_admitted(
     admitted: AdmittedExecution,
 ) -> Result<
     tokio::sync::oneshot::Receiver<Result<Option<String>, crate::execution_started::StartRefusal>>,
-    String,
+    ScheduleAdmittedError,
 > {
     // A refusal drops these in reverse, so `ended` is released first.
     let AdmittedExecution {
@@ -613,8 +621,7 @@ pub(crate) fn schedule_admitted(
             seq,
             &child.id,
             receiver.clone(),
-        )
-        .map_err(|error| error.to_string())?,
+        )?,
         None => None,
     };
     let (execution, inherited_spend) = match child_execution {
@@ -708,7 +715,7 @@ pub(crate) fn background_host(app: &ServerApplication) -> background_child::Back
         render_assistant: Arc::new(move |child, candidate| {
             render_app
                 .assistant_json(child, candidate)
-                .map_err(subagent_lifecycle::ChildOutcome::Failed)
+                .map_err(|error| subagent_lifecycle::ChildOutcome::Failed(error.to_string()))
         }),
     }
 }

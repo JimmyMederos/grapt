@@ -272,8 +272,12 @@ async fn a_call_with_only_an_unreadable_terminal_fetches_its_notice() -> Result<
             "{data}"
         );
         // The batched page projects the call exactly as its own read does.
-        let state = |projection: &ToolProjection| {
-            crate::history_json::tool_state_json(projection, fixture.artifacts()?, true)
+        let state = |projection: &ToolProjection| -> Result<String, String> {
+            Ok(crate::history_json::tool_state_json(
+                projection,
+                fixture.artifacts()?,
+                true,
+            )?)
         };
         let own = writer_tool_projection(inbox, fixture.artifacts()?, session, &call)?;
         let (batch_artifacts, batch_session, batch_call) =

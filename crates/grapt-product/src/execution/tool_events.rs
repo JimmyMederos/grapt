@@ -45,7 +45,7 @@ pub(super) enum ToolPublicationError {
     #[error("{0}")]
     Progress(#[from] InboxAccessError<ProgressError>),
     #[error("{0}")]
-    Read(String),
+    Read(#[source] crate::history_json::ToolStateJsonError),
     #[error("{0}")]
     History(#[from] crate::continuation::ToolHistoryError),
 }

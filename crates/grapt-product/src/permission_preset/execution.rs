@@ -9,7 +9,7 @@ use grapt_config::ConfigValue;
 use grapt_permission::prefix::PrefixPattern;
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum ExecutionRuleError {
+pub(super) enum ExecutionRuleError {
     #[error("execpolicy must be a rule array")]
     NotRuleArray,
     #[error("permission configuration exceeds 1024 rules")]

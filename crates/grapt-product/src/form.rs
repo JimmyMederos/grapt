@@ -514,9 +514,9 @@ pub(crate) fn cancel_lookup(error: FormLookupApplicationError) -> FormCancelAppl
 }
 
 impl ServerApplication {
-    fn mint_form(&self) -> Result<FormId, String> {
+    fn mint_form(&self) -> Result<FormId, crate::application::IdentityMintError> {
         format!("frm_{}", self.ids.mint().as_str())
             .parse()
-            .map_err(|_| "form identity was invalid".to_owned())
+            .map_err(crate::application::IdentityMintError::Form)
     }
 }

@@ -7,20 +7,41 @@ use grapt_session::inbox::{ExposedStore, Inbox};
 use grapt_types::{EventId, FormId};
 use serde_json::{json, Value};
 
+#[derive(Debug, thiserror::Error)]
+enum GlobalFormEventError {
+    #[error("{0}")]
+    Read(#[from] grapt_store::event_publication::PublicationReadError),
+    #[error("{0}")]
+    Json(#[from] serde_json::Error),
+    #[error("global form fact identity or time")]
+    InvalidIdentityOrTime,
+    #[error("{0}")]
+    InvalidSequence(#[from] std::num::TryFromIntError),
+    #[error("{0}")]
+    WireBound(&'static str),
+    #[error("unexpected global form event kind")]
+    UnexpectedKind,
+    #[error("{0}")]
+    Lookup(#[from] grapt_store::form::FormError),
+    #[error("global form projection absent during publication")]
+    MissingProjection,
+    #[error("{0}")]
+    Publish(#[from] grapt_api::SseError),
+}
+
 pub(crate) fn publish<S: ExposedStore>(
     inbox: &Inbox<S>,
     hub: &DogfoodEventHub,
     form: &FormId,
     event: &EventId,
 ) {
-    if let Err(error) = project(inbox, form, event).and_then(|event| {
-        let record = grapt_store::form::global_catalog::global_form(inbox.store(), form)
-            .map_err(|error| error.to_string())?
-            .ok_or("global form projection absent during publication")?;
-        hub.publish_at(&event, &record.binding.location)
-            .map(|_| ())
-            .map_err(|error| error.to_string())
-    }) {
+    let result = project(inbox, form, event).and_then(|event| {
+        let record = grapt_store::form::global_catalog::global_form(inbox.store(), form)?
+            .ok_or(GlobalFormEventError::MissingProjection)?;
+        hub.publish_at(&event, &record.binding.location)?;
+        Ok(())
+    });
+    if let Err(error) = result {
         hub.invalidate_because(&format!(
             "global form {form}: event {event} could not be published: {error}"
         ));
@@ -31,22 +52,24 @@ fn project<S: ExposedStore>(
     inbox: &Inbox<S>,
     form: &FormId,
     event: &EventId,
-) -> Result<DogfoodEvent, String> {
+) -> Result<DogfoodEvent, GlobalFormEventError> {
     let grapt_store::event_publication::FormFact {
         seq,
         created,
         kind,
         data: raw,
     } = grapt_store::event_publication::form_fact(inbox.store(), form, event)?;
-    let value: Value = serde_json::from_str(&raw).map_err(|error| error.to_string())?;
+    let value: Value = serde_json::from_str(&raw)?;
     if created < 0 || value["formID"].as_str() != Some(form.as_str()) {
-        return Err("global form fact identity or time".into());
+        return Err(GlobalFormEventError::InvalidIdentityOrTime);
     }
-    let seq = u64::try_from(seq).map_err(|error| error.to_string())?;
-    let reference =
-        DurableEventRef::version_two(AggregateIdDto::try_new(form.as_str())?, seq.into());
+    let seq = u64::try_from(seq)?;
+    let reference = DurableEventRef::version_two(
+        AggregateIdDto::try_new(form.as_str()).map_err(GlobalFormEventError::WireBound)?,
+        seq.into(),
+    );
     let id = crate::application::decode(json!(event.as_str()))?;
-    let created = FiniteF64::try_new(created as f64)?;
+    let created = FiniteF64::try_new(created as f64).map_err(GlobalFormEventError::WireBound)?;
     match kind.as_str() {
         "form.created.2" => Ok(DogfoodEvent::FormCreated(DurableEvent::new(
             id,
@@ -76,7 +99,7 @@ fn project<S: ExposedStore>(
                 json!({"sessionID":"global","formID":form.as_str(),"reason":value["reason"]}),
             )?,
         ))),
-        _ => Err("unexpected global form event kind".into()),
+        _ => Err(GlobalFormEventError::UnexpectedKind),
     }
 }
 

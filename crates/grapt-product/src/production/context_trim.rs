@@ -289,7 +289,7 @@ impl ContextAdmission {
                 &encoding,
                 limit,
             )
-            .map_err(refusal)?;
+            .map_err(|error| refusal(error.to_string()))?;
             // What no trim can shrink (history the last compaction kept
             // verbatim beside its summary) goes to admission untrimmed, so
             // compaction runs again instead of this input being refused, and

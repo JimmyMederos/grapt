@@ -44,6 +44,8 @@ pub(crate) enum ExecutionPortError {
     #[error("{0}")]
     Policy(#[source] EffectivePolicyError),
     #[error("{0}")]
+    Wake(#[from] grapt_engine::wake_custody::WakeError),
+    #[error("{0}")]
     Execution(#[source] Box<dyn std::error::Error + Send + Sync>),
 }
 
@@ -55,8 +57,10 @@ pub(crate) trait ExecutionPort: Send + Sync {
 
     fn run(&self, request: ExecutionRequest) -> BoxFuture<'_, Result<(), ExecutionFailure>>;
     fn active_spend_budget(&self, session: &SessionId) -> Option<grapt_runtime::SpendBudget>;
-    fn waiting_for_input<'a>(&'a self, session: &'a SessionId)
-        -> BoxFuture<'a, Result<(), String>>;
+    fn waiting_for_input<'a>(
+        &'a self,
+        session: &'a SessionId,
+    ) -> BoxFuture<'a, Result<(), ExecutionPortError>>;
     fn close_terminals(&self, session: &SessionId);
     fn cancel_processes(&self, session: &SessionId);
     fn stop_terminals<'a>(
@@ -64,7 +68,10 @@ pub(crate) trait ExecutionPort: Send + Sync {
         session: &'a SessionId,
     ) -> BoxFuture<'a, Result<(), ProcessStopError>>;
     fn artifacts(&self) -> &FilesystemArtifactStore;
-    fn session_target(&self, selected: Option<&Value>) -> Result<Option<ModelRef>, String>;
+    fn session_target(
+        &self,
+        selected: Option<&Value>,
+    ) -> Result<Option<ModelRef>, ExecutionPortError>;
     fn cache_request_metadata(
         &self,
         session: &SessionId,
@@ -76,13 +83,14 @@ pub(crate) trait ExecutionPort: Send + Sync {
         session: &SessionId,
         execution: Option<&ExecutionId>,
     ) -> Result<Option<ExecutionId>, ActiveExecutionError>;
-    fn close<'a>(&'a self, session: &'a SessionId) -> BoxFuture<'a, Result<(), String>>;
+    fn close<'a>(&'a self, session: &'a SessionId)
+        -> BoxFuture<'a, Result<(), ExecutionPortError>>;
     fn shutdown(
         &self,
         session: &SessionId,
         execution: &ExecutionId,
         reason: StopReason,
-    ) -> Result<(), String>;
+    ) -> Result<(), ExecutionPortError>;
     fn observe_abandoned(&self, session: &SessionId, execution: &ExecutionId);
     fn invalidate_config(&self, session: &SessionId);
     fn session_state_fields(
@@ -123,14 +131,17 @@ pub(crate) trait ExecutionPort: Send + Sync {
         principal: SealedPrincipal,
         argv: Vec<String>,
     ) -> BoxFuture<'_, Result<String, ExecutionPortError>>;
-    fn running_write_grants(&self, session: &SessionId) -> Result<Vec<RunningWriteGrant>, String>;
+    fn running_write_grants(
+        &self,
+        session: &SessionId,
+    ) -> Result<Vec<RunningWriteGrant>, ExecutionPortError>;
     fn revoke_write_grant<'a>(
         &'a self,
         project: &'a ProjectId,
         session: Option<&'a SessionId>,
         resource: &'a str,
         operation: Option<&'a OperationId>,
-    ) -> BoxFuture<'a, Result<(), String>>;
+    ) -> BoxFuture<'a, Result<(), ExecutionPortError>>;
     fn prepare_provider_generation(
         &self,
         inputs: PreparedProviderInputs,

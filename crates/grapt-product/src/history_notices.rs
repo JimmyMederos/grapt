@@ -514,7 +514,7 @@ mod tests {
             .source()
             .and_then(|cause| cause.downcast_ref::<serde_json::Error>());
         assert!(source.is_some_and(serde_json::Error::is_data));
-        assert_eq!(error.to_string(), legacy);
+        assert_eq!(error.to_string(), legacy.to_string());
         Ok(())
     }
 

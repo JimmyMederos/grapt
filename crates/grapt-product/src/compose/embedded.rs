@@ -105,7 +105,11 @@ impl Control {
                     );
                     StopReason::TerminalClosed
                 };
-                driver.run_until_shutdown(requested).await.err()
+                driver
+                    .run_until_shutdown(requested)
+                    .await
+                    .err()
+                    .map(|error| error.to_string())
             }
             None => {
                 let _stopped_or_dropped = (&mut stop).await;

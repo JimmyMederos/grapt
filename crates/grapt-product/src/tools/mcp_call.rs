@@ -139,7 +139,7 @@ enum CallBindingError {
     #[error("StateEngine capability lock poisoned")]
     CapabilityLockPoisoned,
     #[error("{0}")]
-    CapabilityMetadata(String),
+    CapabilityMetadata(#[source] crate::session_capability_store::CapabilityMetadataError),
 }
 
 #[derive(Debug, thiserror::Error)]

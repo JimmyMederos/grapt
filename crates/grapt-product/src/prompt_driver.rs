@@ -404,35 +404,42 @@ impl PromptDriver {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+enum ShutdownNoticeError {
+    #[error("shutdown notice identity was refused")]
+    InvalidIdentity,
+    #[error("{0}")]
+    WireBound(&'static str),
+    #[error("{0}")]
+    Publish(#[from] grapt_api::SseError),
+}
+
 fn announce_shutdown(
     ids: &dyn IdAuthority,
     clock: &dyn ClockAuthority,
     hub: &grapt_api::DogfoodEventHub,
     reason: StopReason,
 ) {
-    let event = (|| -> Result<_, String> {
+    let published = (|| -> Result<(), ShutdownNoticeError> {
         let event: grapt_types::EventId = format!("evt_{}", ids.mint().as_str())
             .parse()
-            .map_err(|_| "shutdown notice identity was refused")?;
+            .map_err(|_| ShutdownNoticeError::InvalidIdentity)?;
         let id = grapt_api::wire::WireId::parse(event.as_str().to_owned())
-            .ok_or("shutdown notice identity was refused")?;
+            .ok_or(ShutdownNoticeError::InvalidIdentity)?;
         let created = grapt_api::wire::FiniteF64::try_new(clock.now().as_millis() as f64)
-            .map_err(|error| error.to_string())?;
+            .map_err(ShutdownNoticeError::WireBound)?;
         let reason = grapt_api::wire::BoundedString::try_new(reason.as_str().to_owned())
-            .map_err(|error| error.to_string())?;
-        Ok(grapt_api::wire::DogfoodEvent::ServerStopping(
-            grapt_api::wire::LiveEvent::new(
+            .map_err(ShutdownNoticeError::WireBound)?;
+        let notice =
+            grapt_api::wire::DogfoodEvent::ServerStopping(grapt_api::wire::LiveEvent::new(
                 id,
                 created,
                 grapt_api::wire::ServerStoppingData { reason },
-            ),
-        ))
+            ));
+        hub.publish(&notice)?;
+        Ok(())
     })();
-    if let Err(error) = event.and_then(|event| {
-        hub.publish(&event)
-            .map(|_| ())
-            .map_err(|error| error.to_string())
-    }) {
+    if let Err(error) = published {
         crate::diagnostics::report(format!(
             "service shutdown notice could not be published: {error}"
         ));

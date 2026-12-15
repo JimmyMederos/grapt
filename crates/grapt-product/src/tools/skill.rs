@@ -106,11 +106,15 @@ pub(super) enum SiblingScanError {
 #[derive(Debug, thiserror::Error)]
 pub(super) enum SkillRunError {
     #[error("{0}")]
-    Catalog(String),
+    Catalog(#[from] crate::catalogs::SkillCatalogError),
     #[error("{0}")]
     Discover(#[from] discovery::DiscoveryError),
-    #[error("Unable to load skill {id}: {reason}")]
-    LoadCatalog { id: String, reason: String },
+    #[error("Unable to load skill {id}: {source}")]
+    LoadCatalog {
+        id: String,
+        #[source]
+        source: crate::catalogs::SkillCatalogError,
+    },
     #[error("{0}")]
     Missing(String),
     #[error(
@@ -222,9 +226,7 @@ pub(super) async fn run(
             arguments,
         } => run_skill(plugins, root, &id, file.as_deref(), &arguments).await,
         Request::Discover { query, cursor } => {
-            let catalog = crate::catalogs::current_skills(plugins, root)
-                .await
-                .map_err(SkillRunError::Catalog)?;
+            let catalog = crate::catalogs::current_skills_typed(plugins, root).await?;
             Ok(discovery::page_with_warnings(
                 &catalog.entries,
                 query.as_deref(),
@@ -348,11 +350,11 @@ pub(super) async fn run_skill(
     file: Option<&str>,
     arguments: &str,
 ) -> Result<Vec<u8>, SkillRunError> {
-    let catalog = crate::catalogs::current_skills(plugins, root)
+    let catalog = crate::catalogs::current_skills_typed(plugins, root)
         .await
-        .map_err(|reason| SkillRunError::LoadCatalog {
+        .map_err(|source| SkillRunError::LoadCatalog {
             id: id.to_owned(),
-            reason,
+            source,
         })?;
     let skills = &catalog.entries;
     let skill = skills

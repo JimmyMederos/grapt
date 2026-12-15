@@ -19,11 +19,11 @@ fn swr_t4_an_unreadable_ambient_instruction_source_keeps_a_safe_reason() -> Resu
         directory: root.join("project"),
         project: root.join("project"),
         config: root.join("config"),
-        skills: Ok(Vec::new()),
+        skills: SkillsLoad::Loaded(Vec::new()),
         skill_warnings: Vec::new(),
         project_memory: ProjectMemoryLoad::Loaded(None),
     };
-    let observation = roots.ambient()?;
+    let observation = roots.ambient().map_err(|error| error.to_string())?;
     let SourceObservation::Unavailable { ref key } = observation.source else {
         return Err("an oversized source was not unavailable".to_owned());
     };

@@ -91,30 +91,38 @@ async fn edit_and_stop_dispatch_yield_before_touching_the_writer() -> TestResult
     let dispatcher = std::sync::Arc::clone(&app);
     let dispatched = tokio::time::timeout(
         std::time::Duration::from_secs(2),
-        tokio::task::spawn_blocking(move || -> Result<(), String> {
-            let wire = WireId::parse(session.as_str().to_owned()).ok_or("session wire id")?;
-            let pending = (
-                dispatcher.session_undo_preview(
-                    principal.clone(),
-                    wire.clone(),
-                    decode(json!({}))?,
-                ),
-                dispatcher.session_rewind_preview(
-                    principal.clone(),
-                    wire.clone(),
-                    decode(json!({"prompts": 1}))?,
-                ),
-                dispatcher.session_reconcile(principal.clone(), wire.clone(), decode(json!({}))?),
-                dispatcher.interrupt_with_pending(principal, wire, decode(json!({}))?),
-            );
-            drop(pending);
-            Ok(())
-        }),
+        tokio::task::spawn_blocking(
+            move || -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+                let wire = WireId::parse(session.as_str().to_owned()).ok_or("session wire id")?;
+                let pending = (
+                    dispatcher.session_undo_preview(
+                        principal.clone(),
+                        wire.clone(),
+                        decode(json!({}))?,
+                    ),
+                    dispatcher.session_rewind_preview(
+                        principal.clone(),
+                        wire.clone(),
+                        decode(json!({"prompts": 1}))?,
+                    ),
+                    dispatcher.session_reconcile(
+                        principal.clone(),
+                        wire.clone(),
+                        decode(json!({}))?,
+                    ),
+                    dispatcher.interrupt_with_pending(principal, wire, decode(json!({}))?),
+                );
+                drop(pending);
+                Ok(())
+            },
+        ),
     )
     .await;
     release.send(())?;
     holder.join().map_err(|_| "inbox holder panicked")??;
-    dispatched.map_err(|_| "route dispatch blocked on the writer before yielding")???;
+    dispatched
+        .map_err(|_| "route dispatch blocked on the writer before yielding")??
+        .map_err(|error| error.to_string())?;
     Ok(())
 }
 

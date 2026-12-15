@@ -82,7 +82,7 @@ fn dispatch_profile_independent(args: &[String]) -> Option<i32> {
         }
         let code = match grapt_service::launcher_environment::require_unbound()
             .map_err(str::to_owned)
-            .and_then(|()| cleanup_command::run(&args[1..]))
+            .and_then(|()| cleanup_command::run(&args[1..]).map_err(|error| error.to_string()))
         {
             Ok(report) => {
                 println!("{report}");
@@ -234,7 +234,7 @@ fn dispatch_command(command: Command) -> i32 {
             engine_version,
         } => match handover_request(&service_root, run_root, &run_id, engine_version) {
             Ok(request) => report_launch(compose::serve_after_handover(&service_root, request)),
-            Err(error) => refuse(&error),
+            Err(error) => refuse(&error.to_string()),
         },
         Command::ServeConnections { service_root } => {
             match compose::run_connections(&service_root) {
@@ -342,25 +342,31 @@ fn activate_toolchain(
 /// The source is the installation's own database rather than a supplied path:
 /// a handover that could be pointed at some other file would be a different
 /// operation wearing this one's name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+enum HandoverInputError {
+    #[error(
+        "--engine-version must be non-empty: it is stamped durably into the migrated \
+         database and identifies the binary that did it"
+    )]
+    EmptyEngineVersion,
+    #[error("--run-id must be non-empty")]
+    EmptyRunId,
+}
+
 fn handover_request(
     service_root: &std::path::Path,
     run_root: PathBuf,
     run_id: &str,
     engine_version: String,
-) -> Result<handover::HandoverRequest, String> {
+) -> Result<handover::HandoverRequest, HandoverInputError> {
     if engine_version.trim().is_empty() {
-        return Err(
-            "--engine-version must be non-empty: it is stamped durably into the migrated \
-             database and identifies the binary that did it"
-                .to_owned(),
-        );
+        return Err(HandoverInputError::EmptyEngineVersion);
     }
     Ok(handover::HandoverRequest {
         service_root: service_root.to_path_buf(),
         run_root,
         source: service_root.join("database.sqlite3"),
-        run_id: grapt_types::MigrationId::new(run_id)
-            .ok_or_else(|| "--run-id must be non-empty".to_owned())?,
+        run_id: grapt_types::MigrationId::new(run_id).ok_or(HandoverInputError::EmptyRunId)?,
         engine_version,
         // Thirty observations at 100ms: three seconds for an incumbent that is
         // already going down, and a bounded refusal for one that is not.

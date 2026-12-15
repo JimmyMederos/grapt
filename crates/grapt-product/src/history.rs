@@ -897,7 +897,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let page = |input| -> Result<Value, String> {
-            let query = crate::wire_dto::decode(input)?;
+            let query = crate::wire_dto::decode(input).map_err(|error| error.to_string())?;
             let page = MessagePage::parse(query).map_err(|error| format!("{error:?}"))?;
             let raw = page
                 .project(rows(), |rows| rows.iter().map(ready).collect())
