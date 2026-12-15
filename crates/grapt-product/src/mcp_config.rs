@@ -79,12 +79,26 @@ pub(crate) fn request(
     })
 }
 
+#[derive(Debug, thiserror::Error)]
+enum McpConfigUpdateError {
+    #[error("{0}")]
+    Publish(#[from] file::PublishError),
+    #[error("{0}")]
+    Edit(#[from] edit::EditError),
+    #[error("{0}")]
+    Bounds(#[from] grapt_extensions::CatalogError),
+    #[error("{0}")]
+    Decode(#[from] grapt_config::JsoncError),
+    #[error("{0}")]
+    Snapshot(#[from] crate::connections::McpSnapshotError),
+}
+
 fn update(
     environment: CatalogEnvironment,
     location: &str,
     name: &str,
     request: &Edit,
-) -> Result<(), String> {
+) -> Result<(), McpConfigUpdateError> {
     file::publish_typed(environment, move |bytes, path, environment| {
         let output = match request {
             Edit::Add(value) => edit::server(bytes, name, Some(value)),
@@ -105,12 +119,11 @@ fn update(
                 name,
                 Some(&serde_json::json!({"revoked":true})),
             ),
-        }
-        .map_err(|error| error.to_string())?;
+        }?;
         validate(&output, path, environment, location)?;
-        Ok((output, ()))
-    })
-    .map_err(|error| error.to_string())?
+        Ok::<_, McpConfigUpdateError>((output, ()))
+    })??;
+    Ok(())
 }
 
 // Validation uses the catalog's existing declaration fold, without creating a
@@ -120,11 +133,9 @@ fn validate(
     path: &Path,
     environment: CatalogEnvironment,
     location: &str,
-) -> Result<(), String> {
+) -> Result<(), McpConfigUpdateError> {
     use grapt_extensions::{bounds, CatalogDocument, CatalogSources};
-    let value = grapt_config::decode(bytes, bounds().map_err(|error| error.to_string())?)
-        .map_err(|error| error.to_string())?
-        .into_value();
+    let value = grapt_config::decode(bytes, bounds()?)?.into_value();
     let sources = CatalogSources {
         directory: Path::new(location).to_path_buf(),
         documents: vec![CatalogDocument {
@@ -138,5 +149,6 @@ fn validate(
         skill_directories: Vec::new(),
         environment,
     };
-    crate::connections::McpSnapshot::read(&sources, location).map(|_| ())
+    crate::connections::McpSnapshot::read(&sources, location)?;
+    Ok(())
 }

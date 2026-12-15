@@ -280,8 +280,8 @@ fn reply_now(
                 request: request.as_inner().clone(),
                 nonce: nonce.as_inner().clone(),
             })
-            .map_err(String::from),
-        _ => Err("permission decision identifiers must both be present or both be absent".into()),
+            .map_err(PermissionMintError::from),
+        _ => Err(PermissionMintError::PartialDecisionIdentifiers),
     };
     let decision = match identities {
         Ok(decision) => decision,
@@ -324,7 +324,7 @@ fn reply_now(
                     || {
                         application
                             .mint_decision_ids()
-                            .map_err(PermissionHttpError::Identity)
+                            .map_err(|error| PermissionHttpError::Identity(error.to_string()))
                     },
                 )
             })
@@ -348,19 +348,53 @@ fn reply_now(
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+enum PermissionMintError {
+    #[error("permission identity was invalid")]
+    PermissionId,
+    #[error("{0}")]
+    Event(#[from] crate::application::IdentityMintError),
+    #[error("permission reply request identity was invalid")]
+    RequestId,
+    #[error("permission reply nonce was invalid")]
+    Nonce,
+    #[error("permission decision identifiers must both be present or both be absent")]
+    PartialDecisionIdentifiers,
+}
+
+#[derive(Debug, thiserror::Error)]
+enum PermissionFieldError {
+    #[error("permission agent is invalid")]
+    InvalidAgent,
+    #[error("permission resources must be an array")]
+    ResourcesNotArray,
+    #[error("permission resource must be a string")]
+    ResourceNotString,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum PinnedRowsError {
+    #[error("{0}")]
+    List(#[from] PermissionHttpError),
+    #[error("session {0} has more pending permissions than one snapshot carries")]
+    TooManyPending(SessionId),
+    #[error("{0}")]
+    Decode(#[from] serde_json::Error),
+}
+
 impl ServerApplication {
-    fn mint_permission(&self) -> Result<PermissionId, String> {
+    fn mint_permission(&self) -> Result<PermissionId, PermissionMintError> {
         format!("per_{}", self.ids.mint().as_str())
             .parse()
-            .map_err(|_| "permission identity was invalid".to_owned())
+            .map_err(|_| PermissionMintError::PermissionId)
     }
 
-    fn mint_decision_ids(&self) -> Result<DecisionIds, String> {
+    fn mint_decision_ids(&self) -> Result<DecisionIds, PermissionMintError> {
         let event = self.mint_event()?;
         let request = RequestId::new(format!("req_{}", self.ids.mint().as_str()))
-            .ok_or_else(|| "permission reply request identity was invalid".to_owned())?;
+            .ok_or(PermissionMintError::RequestId)?;
         let nonce = DecisionNonce::new(format!("nonce_{}", self.ids.mint().as_str()))
-            .ok_or_else(|| "permission reply nonce was invalid".to_owned())?;
+            .ok_or(PermissionMintError::Nonce)?;
         Ok(DecisionIds {
             event,
             request,
@@ -471,19 +505,17 @@ pub(crate) fn pinned_rows(
     store: &grapt_store::EventStore,
     principal: &SealedPrincipal,
     session: &SessionId,
-) -> Result<PermissionListResponseDto, String> {
+) -> Result<PermissionListResponseDto, PinnedRowsError> {
     let owner = permission_owner(principal);
-    let page = PermissionHttpState::list_from(store, &owner, Some(session))
-        .map_err(|error| error.to_string())?;
+    let page = PermissionHttpState::list_from(store, &owner, Some(session))?;
     if page.has_more {
-        return Err(format!(
-            "session {session} has more pending permissions than one snapshot carries"
-        ));
+        return Err(PinnedRowsError::TooManyPending(session.clone()));
     }
-    decode(json!({
+    serde_json::from_value(json!({
         "data": page.requests.iter().map(permission_json).collect::<Vec<_>>(),
         "hasMore": false,
     }))
+    .map_err(PinnedRowsError::Decode)
 }
 
 fn committed_page(
@@ -549,12 +581,12 @@ mod poll_tests;
 fn permission_agent(
     requested: Option<&Value>,
     session_agent: Option<&str>,
-) -> Result<AgentId, String> {
+) -> Result<AgentId, PermissionFieldError> {
     let raw = requested
         .and_then(Value::as_str)
         .or(session_agent)
         .unwrap_or("default");
-    AgentId::new(raw.to_owned()).ok_or_else(|| "permission agent is invalid".to_owned())
+    AgentId::new(raw.to_owned()).ok_or(PermissionFieldError::InvalidAgent)
 }
 
 /// Dogfood's immutable configured-policy witness: only the test-kit fixture
@@ -565,9 +597,9 @@ fn configured_agent_allows(agent: &AgentId, action: &str) -> bool {
     crate::application::selection::FIXTURE_AGENT_IDS.contains(&agent.as_str()) && action == "write"
 }
 
-fn json_strings(value: Option<&Value>) -> Result<Vec<String>, String> {
+fn json_strings(value: Option<&Value>) -> Result<Vec<String>, PermissionFieldError> {
     let Some(values) = value.and_then(Value::as_array) else {
-        return Err("permission resources must be an array".to_owned());
+        return Err(PermissionFieldError::ResourcesNotArray);
     };
     values
         .iter()
@@ -575,7 +607,7 @@ fn json_strings(value: Option<&Value>) -> Result<Vec<String>, String> {
             value
                 .as_str()
                 .map(str::to_owned)
-                .ok_or_else(|| "permission resource must be a string".to_owned())
+                .ok_or(PermissionFieldError::ResourceNotString)
         })
         .collect()
 }

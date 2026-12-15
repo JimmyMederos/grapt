@@ -231,10 +231,10 @@ fn admission_routing(
 ) -> Result<ChildRouting, ChildAdmissionError> {
     let agents =
         crate::agent_definitions::Catalog::read(service_root, std::path::Path::new(directory))
-            .map_err(ChildAdmissionError::AgentDefinition)?;
+            .map_err(|error| ChildAdmissionError::AgentDefinition(error.to_string()))?;
     let definition_model = agents
         .selected_for(agent.as_str(), true)
-        .map_err(ChildAdmissionError::AgentDefinition)?
+        .map_err(|error| ChildAdmissionError::AgentDefinition(error.to_string()))?
         .map(|definition| definition.model())
         .transpose()
         .map_err(|error| ChildAdmissionError::AgentDefinition(error.to_string()))?
@@ -243,10 +243,10 @@ fn admission_routing(
         service_root,
         std::path::Path::new(record.placement.directory()),
     )
-    .map_err(ChildAdmissionError::AgentDefinition)?;
+    .map_err(|error| ChildAdmissionError::AgentDefinition(error.to_string()))?;
     let parent_definition_model = parent_agents
         .selected(record.agent.as_deref().unwrap_or("default"))
-        .map_err(ChildAdmissionError::AgentDefinition)?
+        .map_err(|error| ChildAdmissionError::AgentDefinition(error.to_string()))?
         .map(|definition| definition.model())
         .transpose()
         .map_err(|error| ChildAdmissionError::AgentDefinition(error.to_string()))?

@@ -127,7 +127,8 @@ fn snapshot_from(body: &str) -> Result<McpSnapshot, String> {
     std::fs::write(service.join("grapt.json"), body).map_err(|error| error.to_string())?;
     let environment = CatalogEnvironment::isolated(&root);
     let sources = CatalogSources::read(&project, environment).map_err(|error| error.to_string())?;
-    let read = McpSnapshot::read(&sources, &project.to_string_lossy());
+    let read =
+        McpSnapshot::read(&sources, &project.to_string_lossy()).map_err(|error| error.to_string());
     let _ = std::fs::remove_dir_all(&root);
     read
 }
@@ -317,7 +318,7 @@ fn a_refusal_names_the_document_that_holds_the_fault() {
             .unwrap_or_else(|error| panic!("catalog sources: {error}"));
         match McpSnapshot::read(&sources, &project.to_string_lossy()) {
             Ok(_) => panic!("the bad declaration was accepted"),
-            Err(refusal) => refusal,
+            Err(refusal) => refusal.to_string(),
         }
     };
     let declared = refusal(r#"{"mcp":{"bad":{"command":["b"]}}}"#);
@@ -569,7 +570,7 @@ fn a_project_may_not_start_a_local_server() -> Result<(), String> {
         .map_err(|error| error.to_string())?;
     let snapshot = McpSnapshot::read(&sources, &project.to_string_lossy());
     let _ = std::fs::remove_dir_all(&root);
-    let snapshot = snapshot?;
+    let snapshot = snapshot.map_err(|error| error.to_string())?;
     assert_eq!(
         snapshot.blocked,
         vec!["repo".to_owned(), "shadowed".to_owned(), "web".to_owned()]
@@ -597,7 +598,9 @@ fn native_inspection_preserves_closed_server_status_and_reports_tool_omissions(
         "disabled".to_owned(),
         grapt_extensions::mcp::ServerEntry::Disabled,
     )]);
-    let rows = snapshot.inspection(&entries)?;
+    let rows = snapshot
+        .inspection(&entries)
+        .map_err(|error| error.to_string())?;
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["server"]["status"]["status"], "disabled");
     assert_eq!(rows[0]["tools"], json!([]));
@@ -653,7 +656,8 @@ fn launcher_mcp_config_under_another_repository_stays_blocked_until_relocated() 
             let snapshot = McpSnapshot::read(
                 &sources,
                 project.to_str().ok_or("fixture path is not UTF-8")?,
-            )?;
+            )
+            .map_err(|error| error.to_string())?;
             assert_eq!(snapshot.blocked == ["stateengine"], blocked);
             assert_eq!(snapshot.declared.contains_key("stateengine"), !blocked);
         }

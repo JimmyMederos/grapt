@@ -85,7 +85,7 @@ async fn an_unchanged_answer_without_a_cache_is_refused() -> TestResult {
     let owner = owner(&root)?;
     let unchanged = source(vec![UNCHANGED.into()]).await?;
     let refused = owner.refresh_catalog(&unchanged).await;
-    assert!(refused.is_err_and(|reason| reason.contains("does not have")));
+    assert!(refused.is_err_and(|reason| reason.to_string().contains("does not have")));
     assert_eq!(Cached::read(&root)?, None);
     std::fs::remove_dir_all(&root)?;
     Ok(())

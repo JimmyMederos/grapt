@@ -7,16 +7,18 @@ use std::path::Path;
 
 use grapt_types::installation::{decode_pointer, POINTER_BYTES};
 
+use super::InstallationGuardError;
+
 const REPARSE_POINT: u32 = 0x400;
 const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 const SHARE_READ_WRITE: u32 = 3;
 
-pub(super) fn selected(prefix: &Path, binary: &Path) -> Result<(), String> {
+pub(super) fn selected(prefix: &Path, binary: &Path) -> Result<(), InstallationGuardError> {
     let path = prefix.join("current");
     let metadata = std::fs::symlink_metadata(&path)
-        .map_err(|error| format!("active installation cannot be selected: {:?}", error.kind()))?;
+        .map_err(|error| InstallationGuardError::ActiveSelection(error.kind()))?;
     if !metadata.is_file() || metadata.file_attributes() & REPARSE_POINT != 0 {
-        return Err("installation current must be a regular pointer file".into());
+        return Err(InstallationGuardError::PointerNotRegularFile);
     }
     // A no-delete lease prevents replacement through this bounded read. Open
     // the named entry itself so a reparse substitution cannot be followed.
@@ -25,41 +27,27 @@ pub(super) fn selected(prefix: &Path, binary: &Path) -> Result<(), String> {
         .custom_flags(OPEN_REPARSE_POINT)
         .share_mode(SHARE_READ_WRITE)
         .open(path)
-        .map_err(|error| {
-            format!(
-                "active installation pointer cannot open: {:?}",
-                error.kind()
-            )
-        })?;
-    let metadata = file.metadata().map_err(|error| {
-        format!(
-            "active installation pointer is unreadable: {:?}",
-            error.kind()
-        )
-    })?;
+        .map_err(|error| InstallationGuardError::PointerOpen(error.kind()))?;
+    let metadata = file
+        .metadata()
+        .map_err(|error| InstallationGuardError::PointerMetadata(error.kind()))?;
     if !metadata.is_file() || metadata.file_attributes() & REPARSE_POINT != 0 {
-        return Err("installation current changed before selection".into());
+        return Err(InstallationGuardError::PointerChanged);
     }
     let mut bytes = Vec::new();
     file.take(POINTER_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
-        .map_err(|error| {
-            format!(
-                "active installation pointer cannot be read: {:?}",
-                error.kind()
-            )
-        })?;
-    let selected = decode_pointer(&bytes).map_err(str::to_owned)?;
+        .map_err(|error| InstallationGuardError::PointerRead(error.kind()))?;
+    let selected = decode_pointer(&bytes).map_err(InstallationGuardError::InvalidPointer)?;
     let version = binary
         .parent()
         .and_then(Path::parent)
         .and_then(Path::file_name)
         .and_then(|name| name.to_str())
-        .ok_or("product has no immutable version")?;
+        .ok_or(InstallationGuardError::MissingImmutableVersion)?;
     if selected.as_str() != version {
-        return Err(format!(
-            "this product is no longer active; restart with {} code",
-            prefix.join("bin").join("grapt.exe").display()
+        return Err(InstallationGuardError::InactiveProduct(
+            prefix.join("bin").join("grapt.exe"),
         ));
     }
     Ok(())

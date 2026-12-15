@@ -156,7 +156,7 @@ pub(crate) fn open(
         ..
     } = initialized;
     let catalog = CatalogProjection::production(service_root, &wiring.targets, &wiring.credential)
-        .map_err(ServerRefusal::Compose)?;
+        .map_err(|error| ServerRefusal::Compose(error.to_string()))?;
     let tool_permissions = Arc::new(ToolPermissionAuthority::default());
     let permissions = Arc::new(Mutex::new(PermissionHttpState::default()));
     let session_capabilities = Arc::new(Mutex::new(

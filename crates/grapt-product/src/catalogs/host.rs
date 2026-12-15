@@ -19,6 +19,114 @@ use crate::application::CatalogProjection;
 use crate::locations;
 use grapt_extensions::CatalogSources;
 
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum SkillCatalogError {
+    #[error("{0}")]
+    Sources(#[from] grapt_extensions::CatalogError),
+    #[error("{0}")]
+    PluginCatalog(#[from] grapt_extensions::claude_plugin::CatalogError),
+    #[error("{0}")]
+    Transform(String),
+    #[error("plugin skill transform removed the source list")]
+    MissingTransformedSources,
+    #[error("skill containment path is not UTF-8")]
+    NonUtf8ContainmentPath,
+    #[error("remote skill source URL is invalid")]
+    InvalidRemoteUrl,
+    #[error("remote skill source origin exceeds 512 bytes")]
+    RemoteOriginTooLong,
+    #[error("skill source census exceeds 512 entries")]
+    SourceCensusExceeded,
+    #[error("skill source type is absent")]
+    MissingSourceType,
+    #[error("skill source type {0} is unsupported")]
+    UnsupportedSourceType(String),
+    #[error("skill directory source must be an absolute path")]
+    RelativeDirectorySource,
+    #[error("skill containment must be an absolute path")]
+    RelativeContainmentPath,
+    #[error("{0}")]
+    Markdown(#[from] grapt_extensions::catalog_markdown::MarkdownError),
+    #[error("skill identity is invalid")]
+    InvalidSkillIdentity,
+    #[error("skill path is not UTF-8")]
+    NonUtf8SkillPath,
+    #[error("skill {0} is not a string")]
+    FieldNotString(&'static str),
+    #[error("skill {0} is not a boolean")]
+    FieldNotBoolean(&'static str),
+    #[error("embedded skill source has no skill")]
+    MissingEmbeddedSkill,
+    #[error("embedded skill identity is invalid")]
+    InvalidEmbeddedSkillIdentity,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum CatalogPathError {
+    #[error("catalog path exceeds its bound or contains NUL")]
+    InvalidPath,
+    #[error("expanded catalog path exceeds its bound")]
+    ExpandedPathTooLong,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum ReferenceCatalogError {
+    #[error("resolved reference name is absent")]
+    MissingResolvedName,
+    #[error("resolved reference source is absent")]
+    MissingResolvedSource,
+    #[error("reference transform entry must be a name/source pair")]
+    InvalidTransformEntry,
+    #[error("transformed reference name is invalid")]
+    InvalidTransformedName,
+    #[error("transformed reference source is invalid")]
+    InvalidTransformedSource,
+    #[error("transformed reference source type is absent")]
+    MissingTransformedSourceType,
+    #[error("transformed local reference path must be absolute")]
+    RelativeTransformedLocalPath,
+    #[error("transformed git reference repository is absent")]
+    MissingTransformedGitRepository,
+    #[error("transformed reference branch is not a string")]
+    TransformedBranchNotString,
+    #[error("transformed reference source type {0} is unsupported")]
+    UnsupportedTransformedSourceType(String),
+    #[error("reference cache path is not UTF-8")]
+    NonUtf8CachePath,
+    #[error("configured references must be an object")]
+    ReferencesNotObject,
+    #[error("configured reference name is invalid")]
+    InvalidConfiguredName,
+    #[error("{0}")]
+    Catalog(#[from] grapt_extensions::CatalogError),
+    #[error("{0}")]
+    PluginCatalog(#[from] grapt_extensions::claude_plugin::CatalogError),
+    #[error("{0}")]
+    Path(#[from] CatalogPathError),
+    #[error("reference path is not UTF-8")]
+    NonUtf8ReferencePath,
+    #[error("reference has no local path or repository")]
+    MissingPathOrRepository,
+    #[error("reference branch is not a string")]
+    BranchNotString,
+    #[error("reference repository exceeds its bound")]
+    RepositoryTooLong,
+    #[error("reference repository URL is invalid")]
+    InvalidRepositoryUrl,
+    #[error("file repository references are not remote sources")]
+    FileRepositoryUnsupported,
+    #[error("reference repository has no host")]
+    MissingRepositoryHost,
+    #[error("reference repository must name a host/path or owner/repo")]
+    InvalidRepositorySpecifier,
+    #[error("reference repository contains an unsafe cache path segment")]
+    UnsafeCachePathSegment,
+    #[error("reference branch is invalid")]
+    InvalidBranch,
+    #[error("reference cache path exceeds its bound")]
+    CachePathTooLong,
+}
+
 /// What a catalog read needs from the plugin host: the profile its sources
 /// head from, and the current plugins' transform of one catalog domain.
 pub(crate) trait CatalogHost: Send + Sync {
@@ -55,7 +163,7 @@ pub(crate) fn transformed_response<T: DeserializeOwned + Send + 'static>(
         let mut warnings = Vec::new();
         let data = match kind {
             Kind::Skills => {
-                let catalog = current_skills(&plugins, Path::new(&location.directory))
+                let catalog = current_skills_typed(&plugins, Path::new(&location.directory))
                     .await
                     .map_err(invalid)?;
                 warnings = catalog.warnings;
@@ -88,25 +196,33 @@ pub(crate) fn transformed_response<T: DeserializeOwned + Send + 'static>(
 
 /// The skill catalog for `directory`, after plugin transforms. The HTTP catalog,
 /// the model's skill guidance and the skill tool all read this one list.
-pub(crate) async fn current_skills(
+pub(crate) async fn current_skills_typed(
     plugins: &impl CatalogHost,
     directory: &Path,
-) -> Result<SkillCatalog, String> {
-    let sources = CatalogSources::discover(plugins.service_root(), directory)
-        .map_err(|error| error.to_string())?;
-    let (source_values, installed_roots) =
-        skill_sources_with_installs(&sources, directory).map_err(|error| error.to_string())?;
+) -> Result<SkillCatalog, SkillCatalogError> {
+    let sources = CatalogSources::discover(plugins.service_root(), directory)?;
+    let (source_values, installed_roots) = skill_sources_with_installs(&sources, directory)?;
     let transformed = plugins
         .transform("skill", json!({"sources":source_values}))
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| SkillCatalogError::Transform(error.to_string()))?;
     let transformed = transformed["sources"]
         .as_array()
-        .ok_or_else(|| "plugin skill transform removed the source list".to_owned())?;
+        .ok_or(SkillCatalogError::MissingTransformedSources)?;
     skills_from_sources(
         &host_containment(&source_values, &installed_roots, transformed),
         false,
     )
+}
+
+/// String-error bridge kept until `tools/skill.rs` adopts `current_skills_typed`.
+pub(crate) async fn current_skills(
+    plugins: &impl CatalogHost,
+    directory: &Path,
+) -> Result<SkillCatalog, String> {
+    current_skills_typed(plugins, directory)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 /// Only host-discovered directories and verified installed plugin roots can

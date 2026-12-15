@@ -11,7 +11,8 @@ fn rules(raw: &str) -> Result<Vec<PrefixRule>, String> {
     parse(
         document.get("execpolicy").ok_or("execpolicy")?.value(),
         &mut rules,
-    )?;
+    )
+    .map_err(|error| error.to_string())?;
     Ok(rules)
 }
 

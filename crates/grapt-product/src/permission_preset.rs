@@ -9,7 +9,7 @@
 mod config;
 mod execution;
 
-pub(crate) use config::validate_agent_scopes;
+pub(crate) use config::{validate_agent_scopes, PermissionConfigError};
 pub(crate) use grapt_extensions::authority_path::resolve as resolved_path;
 
 use std::path::Path;
@@ -60,20 +60,49 @@ const MAX_AUTHORITY_PATHS: usize = 512;
 /// The most rules one preset holds across all of its configured sources.
 const MAX_RULES: usize = 1024;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("permission effect must be allow, ask or deny")]
+pub(crate) struct PermissionEffectError;
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum OwnerPathsError {
+    #[error("{0}")]
+    Path(#[from] grapt_extensions::authority_path::AuthorityPathError),
+    #[error("permission authority source bound exceeded")]
+    SourceBound,
+}
+
 /// A configured rule's effect word, shared by ordinary and argv rules.
-fn effect(value: &grapt_config::ConfigValue) -> Result<Effect, String> {
+fn effect(value: &grapt_config::ConfigValue) -> Result<Effect, PermissionEffectError> {
     match value.as_str() {
         Some("allow") => Ok(Effect::Allow),
         Some("ask") => Ok(Effect::Ask),
         Some("deny") => Ok(Effect::Deny),
-        _ => Err("permission effect must be allow, ask or deny".into()),
+        _ => Err(PermissionEffectError),
     }
+}
+
+fn available_presets() -> String {
+    Preset::ALL
+        .iter()
+        .map(|preset| preset.name())
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum EffectivePolicyError {
     #[error("{0}")]
     Configuration(String),
+    #[error("{0}")]
+    Rules(#[from] PermissionConfigError),
+    #[error("{0}")]
+    OwnerPaths(#[from] OwnerPathsError),
+    #[error(
+        "{origin}: {KEY} names no permission preset; available: {}",
+        available_presets()
+    )]
+    UnknownPreset { origin: String },
     #[error("{0}")]
     Ancestor(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error("{0:?}")]
@@ -165,7 +194,7 @@ pub(crate) fn effective_with_agent(
 fn owner_paths(
     service_root: &Path,
     sources: CatalogSources,
-) -> Result<std::collections::BTreeSet<String>, String> {
+) -> Result<std::collections::BTreeSet<String>, OwnerPathsError> {
     let mut owner_paths = std::collections::BTreeSet::new();
     for path in sources
         .document_paths
@@ -178,10 +207,10 @@ fn owner_paths(
             &sources.environment.config,
         ))
     {
-        owner_paths.insert(resolved_path(&path).map_err(|error| error.to_string())?);
+        owner_paths.insert(resolved_path(&path)?);
     }
     if owner_paths.len() > MAX_AUTHORITY_PATHS {
-        return Err("permission authority source bound exceeded".to_owned());
+        return Err(OwnerPathsError::SourceBound);
     }
     Ok(owner_paths)
 }
@@ -197,8 +226,7 @@ fn resolve(
     let selected = selection
         .preset
         .map(|name| parse(name, "the Session's permission preset"))
-        .transpose()
-        .map_err(EffectivePolicyError::Configuration)?;
+        .transpose()?;
     let mut preset = DEFAULT_PRESET;
     if selected == Some(Preset::Bypass) || (record.parent.is_none() && selected.is_some()) {
         // Explicit bypass applies to children too; effective() still narrows
@@ -216,8 +244,7 @@ fn resolve(
                     document.source
                 ))
             })?;
-            let named =
-                parse(name, &document.source).map_err(EffectivePolicyError::Configuration)?;
+            let named = parse(name, &document.source)?;
             if user_owned(document.origin) {
                 preset = named;
             } else {
@@ -227,8 +254,7 @@ fn resolve(
         if let Some(name) = crate::input::read_permission_preset(&service_root.join("service.conf"))
             .map_err(|error| EffectivePolicyError::Configuration(error.to_string()))?
         {
-            let named =
-                parse(&name, "service.conf").map_err(EffectivePolicyError::Configuration)?;
+            let named = parse(&name, "service.conf")?;
             let origin = grapt_extensions::source_origin(
                 &service_root.join("service.conf"),
                 grapt_plugin::PluginOrigin::UserGlobal,
@@ -253,8 +279,7 @@ fn resolve(
         }
     }
     let selected_agent = record.agent.as_deref().unwrap_or("default");
-    let mut configured = config::layers(&sources.documents, selected_agent)
-        .map_err(EffectivePolicyError::Configuration)?;
+    let mut configured = config::layers(&sources.documents, selected_agent)?;
     let agent_policy = load_agent(&sources, selected_agent)?;
     let mut agent_tools: Vec<_> = agent_policy.tools.into_iter().collect();
     let read_only_agent = matches!(selected_agent, "explorer" | "reviewer");
@@ -282,8 +307,7 @@ fn resolve(
         .map(|path| resolved_path(path))
         .collect::<Result<_, _>>()
         .map_err(|error| EffectivePolicyError::Configuration(error.to_string()))?;
-    let owner_paths =
-        owner_paths(service_root, sources).map_err(EffectivePolicyError::Configuration)?;
+    let owner_paths = owner_paths(service_root, sources)?;
     Ok(ResolvedPolicy {
         preset,
         mode: selection.mode,
@@ -299,13 +323,9 @@ fn resolve(
 
 /// A configured name that is not a preset is refused without echoing it:
 /// configuration values stay out of refusals.
-fn parse(name: &str, source: &str) -> Result<Preset, String> {
-    Preset::parse(name).ok_or_else(|| {
-        let available: Vec<&str> = Preset::ALL.iter().map(|preset| preset.name()).collect();
-        format!(
-            "{source}: {KEY} names no permission preset; available: {}",
-            available.join(", ")
-        )
+fn parse(name: &str, source: &str) -> Result<Preset, EffectivePolicyError> {
+    Preset::parse(name).ok_or_else(|| EffectivePolicyError::UnknownPreset {
+        origin: source.to_owned(),
     })
 }
 

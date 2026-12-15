@@ -92,15 +92,17 @@ impl InstructionRoots {
             .map_err(|error| error.to_string())?;
         let directory = PathBuf::from(&location.directory);
         let (skills, skill_warnings) =
-            match crate::catalogs::current_skills(plugins, &directory).await {
+            match crate::catalogs::current_skills_typed(plugins, &directory).await {
                 Ok(catalog) => (
                     Ok(crate::catalogs::offered(&catalog.entries)),
                     catalog.warnings,
                 ),
-                Err(error) => (Err(bounded_reason(&error)), Vec::new()),
+                Err(error) => (Err(bounded_reason(&error.to_string())), Vec::new()),
             };
-        let agents = crate::agent_definitions::Catalog::read(plugins.service_root(), &directory)?
-            .guidance(agent)?;
+        let agents = crate::agent_definitions::Catalog::read(plugins.service_root(), &directory)
+            .map_err(|error| error.to_string())?
+            .guidance(agent)
+            .map_err(|error| error.to_string())?;
         let skip_memory = match recorded {
             Some((gateway, session)) => project_memory_recorded(gateway, session).await,
             None => false,

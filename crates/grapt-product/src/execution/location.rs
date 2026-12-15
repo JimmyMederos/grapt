@@ -107,11 +107,11 @@ impl LiveLocation {
             &self.service_root,
             Path::new(record.placement.directory()),
         )
-        .map_err(PreparationError::Agent)?;
+        .map_err(|error| PreparationError::Agent(error.to_string()))?;
         let child = self.access.is_child_blocking(session)?;
         let agent_model = agents
             .selected_for(record.agent.as_deref().unwrap_or("default"), child)
-            .map_err(PreparationError::Agent)?
+            .map_err(|error| PreparationError::Agent(error.to_string()))?
             .map(|agent| agent.model())
             .transpose()
             .map_err(|error| PreparationError::Agent(error.to_string()))?

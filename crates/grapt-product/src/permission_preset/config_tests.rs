@@ -19,7 +19,7 @@ pub(super) fn policy(documents: &[CatalogDocument], agent: &str) -> Result<Resol
         mode: grapt_types::SessionMode::Implement,
         owner_paths: Default::default(),
         workspace: "/repo".into(),
-        configured: config::layers(documents, agent)?,
+        configured: config::layers(documents, agent).map_err(|error| error.to_string())?,
         agent_tools: Vec::new(),
         agent_roots: Default::default(),
         memory_read_only: false,

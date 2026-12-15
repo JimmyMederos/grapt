@@ -3,6 +3,10 @@ use std::sync::Arc;
 
 use grapt_types::ProjectId;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("invalid product project")]
+pub(crate) struct InvalidProductProjectError;
+
 #[derive(Debug, Clone)]
 pub(crate) struct CatalogProjection {
     pub(crate) accounts:
@@ -27,7 +31,7 @@ impl CatalogProjection {
         root: &std::path::Path,
         targets: &grapt_platform::ProviderTargetAuthority,
         credential: &grapt_platform::CredentialAuthority,
-    ) -> Result<Arc<Self>, String> {
+    ) -> Result<Arc<Self>, InvalidProductProjectError> {
         Ok(Arc::new(Self {
             accounts: targets
                 .accounts()
@@ -42,7 +46,7 @@ impl CatalogProjection {
                 })
                 .collect(),
             project: grapt_types::ProjectId::new("prj_dogfood1")
-                .ok_or("invalid product project")?,
+                .ok_or(InvalidProductProjectError)?,
             directory: root.to_string_lossy().into_owned(),
             inventory: targets.inventory(),
             provider: targets.provider().as_str().to_owned(),

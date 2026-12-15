@@ -10,9 +10,11 @@ use grapt_types::{MessageId, SessionId};
 use serde_json::{json, Value};
 
 use crate::application::ServerApplication;
+mod errors;
 mod index;
 mod omitted;
 mod page_bytes;
+pub(crate) use errors::{PromotedRowError, RowRenderError, ShellRowError, SystemRowError};
 pub(crate) mod read_tool;
 pub(crate) use omitted::OmittedItems;
 
@@ -198,13 +200,33 @@ impl IndexedRow {
 
     /// `raw`, once it is known to carry this row's id: cursors are cut from
     /// the index, so a row rendered under another id refuses.
-    fn checked(&self, raw: String) -> Result<String, String> {
-        let value: Value = serde_json::from_str(&raw).map_err(|error| error.to_string())?;
+    fn checked(&self, raw: String) -> Result<String, RowRenderError> {
+        let value: Value = serde_json::from_str(&raw)?;
         if value.get("id").and_then(Value::as_str) != Some(self.id.as_str()) {
-            return Err(format!("history row {} rendered under another id", self.id));
+            return Err(RowRenderError::IdMismatch(self.id.clone()));
         }
         Ok(raw)
     }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum HistoryMessageError {
+    #[error("{0}")]
+    Index(#[from] Box<index::HistoryIndexError>),
+    #[error("{0}")]
+    Read(#[from] page_bytes::RowReadError<RowRenderError>),
+}
+
+#[derive(Debug, thiserror::Error)]
+enum HistoryVisitError {
+    #[error("{0:?}")]
+    Page(PageRefusal),
+    #[error("{0}")]
+    Render(#[from] RowRenderError),
+    #[error("history identity")]
+    InvalidCursorIdentity,
+    #[error("{0}")]
+    ReadBlocked(String),
 }
 
 /// Renders the rows one read selected.
@@ -225,7 +247,7 @@ impl RowRenderer<'_, '_, '_> {
     }
 
     /// A complete batch shares the same read-local lineage state as a byte page.
-    fn render_page(&self, rows: &[IndexedRow]) -> Result<Vec<String>, String> {
+    fn render_page(&self, rows: &[IndexedRow]) -> Result<Vec<String>, RowRenderError> {
         self.render_with_recent(
             rows,
             &mut Self::page_recent(rows),
@@ -270,7 +292,7 @@ impl RowRenderer<'_, '_, '_> {
         omitted: &OmittedItems,
         ranges: &[(u64, u64)],
         offset: usize,
-    ) -> Result<Vec<String>, String> {
+    ) -> Result<Vec<String>, RowRenderError> {
         let through = rows
             .iter()
             .filter_map(|row| match &row.source {
@@ -279,11 +301,7 @@ impl RowRenderer<'_, '_, '_> {
             })
             .max();
         let recent = through
-            .map(|through| {
-                recent
-                    .through(&self.application, self.session, through)
-                    .map_err(|error| error.to_string())
-            })
+            .map(|through| recent.through(&self.application, self.session, through))
             .transpose()?;
         // Small batches amortize lock handoffs without holding a page-sized
         // output collection or blocking the live owner for the whole page.
@@ -321,7 +339,10 @@ impl RowRenderer<'_, '_, '_> {
             for (index, row) in batch.iter().enumerate() {
                 let raw = self
                     .render_with_tools(row, recent, &projections)
-                    .map_err(|error| format!("history row {}: {error}", row.id))
+                    .map_err(|source| RowRenderError::Row {
+                        id: row.id.clone(),
+                        source: Box::new(source),
+                    })
                     .and_then(|raw| row.checked(raw))?;
                 let range = ranges
                     .get(
@@ -331,11 +352,7 @@ impl RowRenderer<'_, '_, '_> {
                     )
                     .copied()
                     .unwrap_or((row.seq(), u64::MAX));
-                rendered.push(
-                    omitted
-                        .annotate(range.0, range.1, raw)
-                        .map_err(|error| error.to_string())?,
-                );
+                rendered.push(omitted.annotate(range.0, range.1, raw)?);
             }
         }
         Ok(rendered)
@@ -348,24 +365,26 @@ impl RowRenderer<'_, '_, '_> {
             &std::collections::HashMap<String, crate::history_compaction::ReportedCompaction>,
         >,
         projections: &crate::continuation::ToolProjections,
-    ) -> Result<String, String> {
+    ) -> Result<String, RowRenderError> {
         match &row.source {
             RowSource::Rendered(raw) => Ok(raw.clone()),
-            RowSource::Assistant(message) => self.application.assistant_json_with_tools(
-                self.session,
-                message,
-                Some(projections),
-                self.cache_diagnostics,
-            ),
+            RowSource::Assistant(message) => self
+                .application
+                .assistant_json_with_tools(
+                    self.session,
+                    message,
+                    Some(projections),
+                    self.cache_diagnostics,
+                )
+                .map_err(RowRenderError::Assistant),
             RowSource::Compaction(committed) => {
-                let recent = recent.ok_or("compaction recent lineage was not read")?;
-                crate::history_compaction::compaction_json(
+                let recent = recent.ok_or(RowRenderError::MissingCompactionRecent)?;
+                Ok(crate::history_compaction::compaction_json(
                     &self.application,
                     self.session,
                     committed,
                     recent,
-                )
-                .map_err(|error| error.to_string())
+                )?)
             }
         }
     }
@@ -386,7 +405,7 @@ fn failure_message(
     id: &str,
     created: i64,
     failure: &grapt_session::execution::PublicFailure,
-) -> Result<String, String> {
+) -> Result<String, SystemRowError> {
     let message = display_safe(&failure.message, MAX_FAILURE_MESSAGE_DISPLAY_BYTES);
     let text = if failure.is_known_name() {
         format!("Execution failed: {message}")
@@ -400,25 +419,15 @@ fn failure_message(
     if let Some(kind) = grapt_types::money::UsdBudgetFailureKind::from_failure_name(&failure.name) {
         metadata["budgetOutcome"] = json!({"kind": kind.wire_name(), "message": message});
     }
-    let message: grapt_api::wire::SessionMessageSystemDto = crate::wire_dto::decode(json!({
+    let message: grapt_api::wire::SessionMessageSystemDto = serde_json::from_value(json!({
         "type": "system",
         "id": id,
         "metadata": metadata,
         "time": {"created": created},
         "text": text,
-    }))?;
-    serde_json::to_string(&message).map_err(|error| error.to_string())
-}
-
-/// Why a direct shell command has no public row.
-#[derive(Debug, thiserror::Error)]
-enum ShellRowError {
-    #[error("shell output size is out of range: {0}")]
-    Size(#[from] std::num::TryFromIntError),
-    #[error("shell row does not match its contract: {0}")]
-    Contract(String),
-    #[error("shell row could not be encoded: {0}")]
-    Encode(#[from] serde_json::Error),
+    }))
+    .map_err(SystemRowError::Decode)?;
+    serde_json::to_string(&message).map_err(SystemRowError::Encode)
 }
 
 /// The public row for one direct shell command. One with no end reads as
@@ -496,15 +505,16 @@ fn shell_message(record: &grapt_session::shell::ShellRecord) -> Result<String, S
 /// hide every other message on the page because of one. It is rendered as a
 /// system row carrying the durable coordinate, never as the user's or the
 /// model's words, and its metadata marks it as an unreadable item.
-fn unreadable_message_row(id: &str, seq: u64) -> Result<String, String> {
-    let message: grapt_api::wire::SessionMessageSystemDto = crate::wire_dto::decode(json!({
+fn unreadable_message_row(id: &str, seq: u64) -> Result<String, SystemRowError> {
+    let message: grapt_api::wire::SessionMessageSystemDto = serde_json::from_value(json!({
         "type": "system",
         "id": id,
         "metadata": {"unreadableMessage": true, "seq": seq},
         "time": {"created": 0},
         "text": "This message could not be read from the Session store. The rest of the conversation is intact.",
-    }))?;
-    serde_json::to_string(&message).map_err(|error| error.to_string())
+    }))
+    .map_err(SystemRowError::Decode)?;
+    serde_json::to_string(&message).map_err(SystemRowError::Encode)
 }
 
 pub(crate) fn messages_get(
@@ -628,7 +638,7 @@ impl<'a, 's> History<'a, 's> {
         finish: impl FnOnce(
             &MessagePage,
             &[IndexedRow],
-            &mut dyn FnMut(&[IndexedRow]) -> Result<Vec<String>, String>,
+            &mut dyn FnMut(&[IndexedRow]) -> Result<Vec<String>, RowRenderError>,
         ) -> Result<T, PageRefusal>,
     ) -> Result<T, PageRefusal> {
         self.application
@@ -680,19 +690,15 @@ impl<'a, 's> History<'a, 's> {
         &self,
         session: &SessionId,
         message: &MessageId,
-    ) -> Result<Option<String>, String> {
-        let Some(row) = self
-            .public_message(session, message)
-            .map_err(|error| error.to_string())?
-        else {
+    ) -> Result<Option<String>, HistoryMessageError> {
+        let Some(row) = self.public_message(session, message).map_err(Box::new)? else {
             return Ok(None);
         };
         let (_, raw) = page_bytes::readable_row(
             &row,
             self.row_renderer(session)
                 .render_page(std::slice::from_ref(&row)),
-        )
-        .map_err(|error| error.to_string())?;
+        )?;
         Ok(Some(format!("{{\"data\":{raw}}}")))
     }
 
@@ -701,10 +707,10 @@ impl<'a, 's> History<'a, 's> {
         &self,
         session: &SessionId,
         page: &MessagePage,
-    ) -> Result<(Vec<String>, Option<String>), String> {
+    ) -> Result<(Vec<String>, Option<String>), HistoryVisitError> {
         let (rows, _) = self
             .public_page(session, page)
-            .map_err(|error| format!("{error:?}"))?;
+            .map_err(HistoryVisitError::Page)?;
         let Some(last) = rows.last().map(|row| row.id.clone()) else {
             return Ok((Vec::new(), None));
         };
@@ -724,16 +730,15 @@ impl<'a, 's> History<'a, 's> {
         session: &SessionId,
         sequence: u64,
         coordinates: grapt_session::inbox::AdmissionCoordinates,
-    ) -> Result<IndexedRow, String> {
+    ) -> Result<IndexedRow, PromotedRowError> {
         let inbox = self.application.inbox();
         let sequence = grapt_types::EventSeq::new(sequence);
         let promoted = inbox
-            .promoted_message_at(session, sequence)
-            .map_err(|error| error.to_string())?
-            .ok_or("selected promoted input is absent")?;
+            .promoted_message_at(session, sequence)?
+            .ok_or(PromotedRowError::MissingPromotedInput)?;
         let input = promoted.input;
-        let id = serde_json::to_string(input.as_str()).map_err(|error| error.to_string())?;
-        let text = serde_json::to_string(&promoted.text).map_err(|error| error.to_string())?;
+        let id = serde_json::to_string(input.as_str())?;
+        let text = serde_json::to_string(&promoted.text)?;
         let encoded = match promoted.kind {
             grapt_session::inbox::PromotedInputKind::User => {
                 let metadata = promoted
@@ -743,8 +748,7 @@ impl<'a, 's> History<'a, 's> {
                     })
                     .map(|_| json!({"origin":"seat-startup"}))
                     .map(|value| serde_json::to_string(&value))
-                    .transpose()
-                    .map_err(|error| error.to_string())?
+                    .transpose()?
                     .map(|value| format!(",\"metadata\":{value}"))
                     .unwrap_or_default();
                 format!(
@@ -757,15 +761,13 @@ impl<'a, 's> History<'a, 's> {
                     .metadata
                     .map(crate::input_events::public_metadata)
                     .map(|value| serde_json::to_string(&value))
-                    .transpose()
-                    .map_err(|error| error.to_string())?
+                    .transpose()?
                     .map(|value| format!(",\"metadata\":{value}"))
                     .unwrap_or_default();
                 let description = promoted
                     .description
                     .map(|value| serde_json::to_string(&value))
-                    .transpose()
-                    .map_err(|error| error.to_string())?
+                    .transpose()?
                     .map(|value| format!(",\"description\":{value}"))
                     .unwrap_or_default();
                 format!(
@@ -801,7 +803,8 @@ impl ServerApplication {
                     move |reader| {
                         let cursor = match from {
                             Some(last) => Some(Cursor {
-                                id: WireId::parse(last).ok_or("history identity")?,
+                                id: WireId::parse(last)
+                                    .ok_or(HistoryVisitError::InvalidCursorIdentity)?,
                                 order: Order::Asc,
                                 direction: Direction::Next,
                             }),
@@ -814,9 +817,9 @@ impl ServerApplication {
                         };
                         History::from_read(*reader).rendered_page(&owner, &page)
                     },
-                    |detail| detail,
+                    HistoryVisitError::ReadBlocked,
                 )
-                .map_err(&read_error)?;
+                .map_err(|error| read_error(error.to_string()))?;
             let Some(last) = last else {
                 return Ok(());
             };
@@ -846,7 +849,8 @@ mod tests {
             "msg_failure_wire",
             123,
             &grapt_session::execution::Failure::Generic.public(),
-        )?;
+        )
+        .map_err(|error| error.to_string())?;
         let page = MessagePage {
             limit: 10,
             order: Order::Desc,
@@ -941,7 +945,8 @@ mod tests {
             name: "ProviderQuotaExhausted".to_owned(),
             message: "the future build's own wording".to_owned(),
         };
-        let row = failure_message("msg_future_name", 456, &future)?;
+        let row =
+            failure_message("msg_future_name", 456, &future).map_err(|error| error.to_string())?;
         let value: Value = serde_json::from_str(&row).map_err(|error| error.to_string())?;
         assert_eq!(
             value["text"],
@@ -950,7 +955,8 @@ mod tests {
         );
 
         let known = grapt_session::execution::Failure::Generic.public();
-        let row = failure_message("msg_known_name", 789, &known)?;
+        let row =
+            failure_message("msg_known_name", 789, &known).map_err(|error| error.to_string())?;
         let value: Value = serde_json::from_str(&row).map_err(|error| error.to_string())?;
         assert_eq!(
             value["text"],

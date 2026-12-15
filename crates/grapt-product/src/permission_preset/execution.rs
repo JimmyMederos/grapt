@@ -8,40 +8,69 @@ use super::*;
 use grapt_config::ConfigValue;
 use grapt_permission::prefix::PrefixPattern;
 
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ExecutionRuleError {
+    #[error("execpolicy must be a rule array")]
+    NotRuleArray,
+    #[error("permission configuration exceeds 1024 rules")]
+    TooManyRules,
+    #[error("execution rule must be an object")]
+    RuleNotObject,
+    #[error("execution rule accepts only pattern and decision")]
+    UnknownRuleField,
+    #[error("execution rule decision is absent")]
+    MissingDecision,
+    #[error("{0}")]
+    Effect(#[from] super::PermissionEffectError),
+    #[error("execution rule pattern must be an argument array")]
+    PatternNotArray,
+    #[error("execution prefix must contain 1..64 argument positions")]
+    InvalidPositionCount,
+    #[error("execution argument must be a literal or literal alternatives")]
+    InvalidArgument,
+    #[error("execution prefix position must contain 1..64 alternatives")]
+    InvalidAlternativeCount,
+    #[error("execution prefix alternative must be a literal")]
+    AlternativeNotLiteral,
+    #[error("{0}")]
+    Prefix(&'static str),
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct PrefixRule {
     pattern: PrefixPattern,
     effect: Effect,
 }
 
-pub(super) fn parse(value: &ConfigValue, rules: &mut Vec<PrefixRule>) -> Result<(), String> {
-    let entries = value.as_array().ok_or("execpolicy must be a rule array")?;
+pub(super) fn parse(
+    value: &ConfigValue,
+    rules: &mut Vec<PrefixRule>,
+) -> Result<(), ExecutionRuleError> {
+    let entries = value.as_array().ok_or(ExecutionRuleError::NotRuleArray)?;
     if entries.len() > super::MAX_RULES.saturating_sub(rules.len()) {
-        return Err("permission configuration exceeds 1024 rules".into());
+        return Err(ExecutionRuleError::TooManyRules);
     }
     for entry in entries {
         let entry = entry.value();
-        let fields = entry
-            .as_object()
-            .ok_or("execution rule must be an object")?;
+        let fields = entry.as_object().ok_or(ExecutionRuleError::RuleNotObject)?;
         if fields
             .iter()
             .any(|(key, _)| !matches!(key.value().as_str(), "pattern" | "decision"))
         {
-            return Err("execution rule accepts only pattern and decision".into());
+            return Err(ExecutionRuleError::UnknownRuleField);
         }
         let effect = super::effect(
             entry
                 .get("decision")
-                .ok_or("execution rule decision is absent")?
+                .ok_or(ExecutionRuleError::MissingDecision)?
                 .value(),
         )?;
         let positions = entry
             .get("pattern")
             .and_then(|value| value.value().as_array())
-            .ok_or("execution rule pattern must be an argument array")?;
+            .ok_or(ExecutionRuleError::PatternNotArray)?;
         if positions.is_empty() || positions.len() > 64 {
-            return Err("execution prefix must contain 1..64 argument positions".into());
+            return Err(ExecutionRuleError::InvalidPositionCount);
         }
         let positions = positions
             .iter()
@@ -52,9 +81,9 @@ pub(super) fn parse(value: &ConfigValue, rules: &mut Vec<PrefixRule>) -> Result<
                 }
                 let alternatives = value
                     .as_array()
-                    .ok_or("execution argument must be a literal or literal alternatives")?;
+                    .ok_or(ExecutionRuleError::InvalidArgument)?;
                 if alternatives.is_empty() || alternatives.len() > 64 {
-                    return Err("execution prefix position must contain 1..64 alternatives");
+                    return Err(ExecutionRuleError::InvalidAlternativeCount);
                 }
                 alternatives
                     .iter()
@@ -63,13 +92,13 @@ pub(super) fn parse(value: &ConfigValue, rules: &mut Vec<PrefixRule>) -> Result<
                             .value()
                             .as_str()
                             .map(str::to_owned)
-                            .ok_or("execution prefix alternative must be a literal")
+                            .ok_or(ExecutionRuleError::AlternativeNotLiteral)
                     })
                     .collect::<Result<Vec<_>, _>>()
             })
             .collect::<Result<Vec<_>, _>>()?;
         rules.push(PrefixRule {
-            pattern: PrefixPattern::new(positions)?,
+            pattern: PrefixPattern::new(positions).map_err(ExecutionRuleError::Prefix)?,
             effect,
         });
     }

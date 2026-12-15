@@ -46,8 +46,8 @@ pub(super) fn run_with(
         .into_components()
         .map_err(|error| ProductRefusal::Input(error.to_string()))?;
     let config = read_config(&root.join("service.conf"), build.as_str())?;
-    let endpoint =
-        crate::providers::endpoint::provider_endpoint().map_err(ProductRefusal::Compose)?;
+    let endpoint = crate::providers::endpoint::provider_endpoint()
+        .map_err(|error| ProductRefusal::Compose(error.to_string()))?;
     let limits = super::endpoint::provider_limits(root, &config)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -117,7 +117,7 @@ pub(super) fn run_with(
         if let Err(error) = published {
             hub.shutdown();
             let _exit = host.stop().await;
-            return Err(ProductRefusal::Compose(error));
+            return Err(ProductRefusal::Compose(error.to_string()));
         }
         let refusal =
             super::terminal::until(control, config.serve_window_ms, Some(&mut driver)).await;
@@ -141,11 +141,19 @@ fn prepare_volatile_store() -> Result<EventStore, ProductRefusal> {
     Ok(store)
 }
 
+#[derive(Debug, thiserror::Error)]
+enum PublishReadyError {
+    #[error("{0}")]
+    Encode(#[from] serde_json::Error),
+    #[error("{0}")]
+    Write(#[from] std::io::Error),
+}
+
 fn publish_ready(
     host: &RunningApiHost,
     credential: &Credential,
     pid: ProcessId,
-) -> Result<(), String> {
+) -> Result<(), PublishReadyError> {
     let ready = serde_json::json!({
         "schema":"grapt.ephemeral-ready.v1",
         "pid":pid.value(),
@@ -155,9 +163,7 @@ fn publish_ready(
     });
 
     let mut output = std::io::stdout().lock();
-    serde_json::to_writer(&mut output, &ready).map_err(|error| error.to_string())?;
-    output
-        .write_all(b"\n")
-        .and_then(|()| output.flush())
-        .map_err(|error| error.to_string())
+    serde_json::to_writer(&mut output, &ready)?;
+    output.write_all(b"\n").and_then(|()| output.flush())?;
+    Ok(())
 }

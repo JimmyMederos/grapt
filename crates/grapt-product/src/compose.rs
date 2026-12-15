@@ -44,7 +44,7 @@ mod endpoint {
             active_attempts: std::num::NonZeroUsize::new(config.provider_active_attempts)
                 .ok_or_else(|| ProductRefusal::Input("provider_active_attempts is zero".into()))?,
             child_attempts: crate::providers::capacity::global(root)
-                .map_err(ProductRefusal::Input)?,
+                .map_err(|error| ProductRefusal::Input(error.to_string()))?,
         })
     }
 }
@@ -172,7 +172,7 @@ fn run_with_platform(
             credential,
             secondary_credentials,
             endpoint: crate::providers::endpoint::provider_endpoint()
-                .map_err(ProductRefusal::Compose)?,
+                .map_err(|error| ProductRefusal::Compose(error.to_string()))?,
             limits: endpoint::provider_limits(service_root, &config)?,
         },
         config.close_grace_ms.map_or(

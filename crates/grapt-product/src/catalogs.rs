@@ -19,7 +19,8 @@ use grapt_extensions::legacy_names::{LEGACY_SKILL_AUTOINVOKE, LEGACY_SKILL_SLASH
 use grapt_extensions::{config_json, CatalogSources};
 
 mod host;
-pub(crate) use host::{current_skills, transformed_response, CatalogHost};
+pub(crate) use host::{current_skills, current_skills_typed, transformed_response, CatalogHost};
+use host::{CatalogPathError, ReferenceCatalogError, SkillCatalogError};
 
 #[cfg(test)]
 mod tests;
@@ -60,7 +61,9 @@ pub(crate) fn response<T: DeserializeOwned + Send + 'static>(
                 warnings = catalog.warnings;
                 Ok(catalog.entries)
             }
-            Kind::References => references(&sources).map_err(CatalogError::Projection),
+            Kind::References => {
+                references(&sources).map_err(|error| CatalogError::Projection(error.to_string()))
+            }
         }
         .map_err(invalid)?;
         let mut value = json!({"location": location.wire(), "data": data});
@@ -116,7 +119,9 @@ pub(super) fn commands_with_source(
         .into_iter()
         .filter(|source| source.get("claude").is_none())
         .collect();
-    let skills = skills_from_sources(&source_values, true)?.entries;
+    let skills = skills_from_sources(&source_values, true)
+        .map_err(|error| CatalogError::Projection(error.to_string()))?
+        .entries;
     grapt_extensions::command_catalog::commands_with_source(
         sources,
         project,
@@ -173,7 +178,10 @@ fn skill_sources_with_installs(
         } else {
             path.parent().and_then(Path::parent)
         };
-        values.push(directory_source(text, containment)?);
+        values.push(
+            directory_source(text, containment)
+                .map_err(|error| CatalogError::Projection(error.to_string()))?,
+        );
     }
     for doc in &sources.documents {
         if let Some(value) = doc.value.get("skills") {
@@ -191,14 +199,21 @@ fn skill_sources_with_installs(
                     values.push(json!({"type":"url","url":path}));
                     continue;
                 }
-                let path = expand_path(directory, &sources.environment.home, path)?;
+                let path = expand_path(directory, &sources.environment.home, path)
+                    .map_err(|error| CatalogError::Projection(error.to_string()))?;
                 let text = path
                     .to_str()
                     .ok_or_else(|| "skill source path is not UTF-8".to_owned())?;
                 if user {
-                    values.push(directory_source(text, None)?);
+                    values.push(
+                        directory_source(text, None)
+                            .map_err(|error| CatalogError::Projection(error.to_string()))?,
+                    );
                 } else if grapt_extensions::origin::written(&path).starts_with(workspace) {
-                    values.push(directory_source(text, Some(workspace))?);
+                    values.push(
+                        directory_source(text, Some(workspace))
+                            .map_err(|error| CatalogError::Projection(error.to_string()))?,
+                    );
                 } else {
                     values.push(json!({"type":"refused","path":text}));
                 }
@@ -216,19 +231,21 @@ fn skill_sources_with_installs(
 }
 
 /// A directory skill source; `containment` bounds where its entries may resolve.
-fn directory_source(path: &str, containment: Option<&Path>) -> Result<Value, String> {
+fn directory_source(path: &str, containment: Option<&Path>) -> Result<Value, SkillCatalogError> {
     let mut value = json!({"type":"directory","path":path});
     if let Some(root) = containment {
         value["containment"] = json!(root
             .to_str()
-            .ok_or_else(|| "skill containment path is not UTF-8".to_owned())?);
+            .ok_or(SkillCatalogError::NonUtf8ContainmentPath)?);
     }
     Ok(value)
 }
 
 fn skills(sources: &CatalogSources, directory: &Path) -> Result<Vec<Value>, CatalogError> {
     let source_values = skill_sources(sources, directory)?;
-    Ok(skills_from_sources(&source_values, false)?.entries)
+    Ok(skills_from_sources(&source_values, false)
+        .map_err(|error| CatalogError::Projection(error.to_string()))?
+        .entries)
 }
 
 pub(crate) struct SkillCatalog {
@@ -236,7 +253,7 @@ pub(crate) struct SkillCatalog {
     pub(crate) warnings: Vec<String>,
 }
 
-pub(super) fn skill_source_warnings(sources: &[Value]) -> Result<Vec<String>, String> {
+pub(super) fn skill_source_warnings(sources: &[Value]) -> Result<Vec<String>, SkillCatalogError> {
     sources.iter().enumerate().filter(|(_, source)| matches!(source["type"].as_str(), Some("url" | "refused" | "ungranted")))
         .map(|(index, source)| {
             if source["type"] == "ungranted" {
@@ -248,10 +265,10 @@ pub(super) fn skill_source_warnings(sources: &[Value]) -> Result<Vec<String>, St
             let url = source.get("url").and_then(Value::as_str)
                 .and_then(|value| url::Url::parse(value).ok())
                 .filter(|url| matches!(url.scheme(), "http" | "https") && url.host_str().is_some())
-                .ok_or("remote skill source URL is invalid")?;
+                .ok_or(SkillCatalogError::InvalidRemoteUrl)?;
             let origin = url.origin().ascii_serialization();
             if origin.len() > 512 {
-                return Err("remote skill source origin exceeds 512 bytes".to_owned());
+                return Err(SkillCatalogError::RemoteOriginTooLong);
             }
             Ok(format!("Remote skill source {} ({origin}) is unavailable: downloading remote skills is not supported. Install the skill files in a local directory and replace this skills entry with that directory's path.", index + 1))
         }).collect()
@@ -260,9 +277,9 @@ pub(super) fn skill_source_warnings(sources: &[Value]) -> Result<Vec<String>, St
 fn skills_from_sources(
     source_values: &[Value],
     command_presentation: bool,
-) -> Result<SkillCatalog, String> {
+) -> Result<SkillCatalog, SkillCatalogError> {
     if source_values.len() > 512 {
-        return Err("skill source census exceeds 512 entries".to_owned());
+        return Err(SkillCatalogError::SourceCensusExceeded);
     }
     let mut seen = BTreeSet::new();
     let mut entries = BTreeMap::new();
@@ -271,26 +288,25 @@ fn skills_from_sources(
         let kind = source
             .get("type")
             .and_then(Value::as_str)
-            .ok_or_else(|| "skill source type is absent".to_owned())?;
+            .ok_or(SkillCatalogError::MissingSourceType)?;
         if matches!(kind, "url" | "refused" | "ungranted") {
             continue;
         }
         if kind == "embedded" {
             let (id, skill) = embedded_skill(source)?;
             entries.insert(id, skill);
-            grapt_extensions::command_catalog::check_catalog(&entries)
-                .map_err(|error| error.to_string())?;
+            grapt_extensions::command_catalog::check_catalog(&entries)?;
             continue;
         }
         if kind != "directory" {
-            return Err(format!("skill source type {kind} is unsupported"));
+            return Err(SkillCatalogError::UnsupportedSourceType(kind.to_owned()));
         }
         let root = source
             .get("path")
             .and_then(Value::as_str)
             .map(PathBuf::from)
             .filter(|path| path.is_absolute())
-            .ok_or_else(|| "skill directory source must be an absolute path".to_owned())?;
+            .ok_or(SkillCatalogError::RelativeDirectorySource)?;
         let containment = match source.get("containment") {
             None => None,
             Some(value) => Some(
@@ -298,21 +314,18 @@ fn skills_from_sources(
                     .as_str()
                     .map(PathBuf::from)
                     .filter(|path| path.is_absolute())
-                    .ok_or_else(|| "skill containment must be an absolute path".to_owned())?,
+                    .ok_or(SkillCatalogError::RelativeContainmentPath)?,
             ),
         };
         let identity = root.to_string_lossy().into_owned();
         if !seen.insert(identity) {
             continue;
         }
-        for file in catalog_markdown::scan(&root, true, containment.as_deref())
-            .map_err(|error| error.to_string())?
-        {
+        for file in catalog_markdown::scan(&root, true, containment.as_deref())? {
             let (id, info) =
                 skill_from_file(&root, &file, containment.as_deref(), command_presentation)?;
             entries.insert(id, info);
-            grapt_extensions::command_catalog::check_catalog(&entries)
-                .map_err(|error| error.to_string())?;
+            grapt_extensions::command_catalog::check_catalog(&entries)?;
         }
     }
     Ok(SkillCatalog {
@@ -328,22 +341,22 @@ fn skill_from_file(
     file: &Path,
     containment: Option<&Path>,
     command_presentation: bool,
-) -> Result<(String, Value), String> {
-    let doc = catalog_markdown::read(file, containment).map_err(|error| error.to_string())?;
+) -> Result<(String, Value), SkillCatalogError> {
+    let doc = catalog_markdown::read(file, containment)?;
     let id = if file.parent() == Some(root) {
         file.file_stem()
     } else {
         file.parent().and_then(Path::file_name)
     }
     .and_then(|name| name.to_str())
-    .ok_or_else(|| "skill identity is invalid".to_owned())?;
-    let mut info = json!({"id":id, "name":id, "location":file.to_str().ok_or_else(|| "skill path is not UTF-8".to_owned())?, "content":doc.content});
+    .ok_or(SkillCatalogError::InvalidSkillIdentity)?;
+    let mut info = json!({"id":id, "name":id, "location":file.to_str().ok_or(SkillCatalogError::NonUtf8SkillPath)?, "content":doc.content});
     for key in ["name", "description"] {
         if let Some(value) = yaml_field(&doc.metadata, key) {
             info[key] = Value::String(
                 value
                     .as_str()
-                    .ok_or_else(|| format!("skill {key} is not a string"))?
+                    .ok_or(SkillCatalogError::FieldNotString(key))?
                     .to_owned(),
             );
         }
@@ -352,7 +365,7 @@ fn skill_from_file(
         info["slash"] = Value::Bool(
             value
                 .as_bool()
-                .ok_or_else(|| "skill slash is not a boolean".to_owned())?,
+                .ok_or(SkillCatalogError::FieldNotBoolean("slash"))?,
         );
     }
     if let Some(metadata) = yaml_field(&doc.metadata, "metadata") {
@@ -380,14 +393,14 @@ fn skill_from_file(
         if let Some(value) = yaml_field(&doc.metadata, source) {
             let value = value
                 .as_bool()
-                .ok_or_else(|| format!("skill {source} is not a boolean"))?;
+                .ok_or(SkillCatalogError::FieldNotBoolean(source))?;
             info[target] = Value::Bool(value != inverted);
         }
     }
     if let Some(hint) = yaml_field(&doc.metadata, "argument-hint") {
         let hint = hint
             .as_str()
-            .ok_or_else(|| "skill argument-hint is not a string".to_owned())?;
+            .ok_or(SkillCatalogError::FieldNotString("argument-hint"))?;
         // Presentation-only metadata never enters Skill.Info or offered().
         if command_presentation {
             info["_argument_hint"] = json!(hint);
@@ -396,44 +409,47 @@ fn skill_from_file(
     Ok((id.to_owned(), info))
 }
 
-fn embedded_skill(source: &Value) -> Result<(String, Value), String> {
+fn embedded_skill(source: &Value) -> Result<(String, Value), SkillCatalogError> {
     let skill = source
         .get("skill")
         .cloned()
-        .ok_or_else(|| "embedded skill source has no skill".to_owned())?;
+        .ok_or(SkillCatalogError::MissingEmbeddedSkill)?;
     let id = skill
         .get("id")
         .and_then(Value::as_str)
         .filter(|id| !id.is_empty())
-        .ok_or_else(|| "embedded skill identity is invalid".to_owned())?
+        .ok_or(SkillCatalogError::InvalidEmbeddedSkillIdentity)?
         .to_owned();
     Ok((id, skill))
 }
 
-fn reference_draft(sources: &CatalogSources) -> Result<Vec<Value>, String> {
+fn reference_draft(sources: &CatalogSources) -> Result<Vec<Value>, ReferenceCatalogError> {
     references(sources)?
         .into_iter()
         .map(|info| {
             let name = info
                 .get("name")
                 .cloned()
-                .ok_or_else(|| "resolved reference name is absent".to_owned())?;
+                .ok_or(ReferenceCatalogError::MissingResolvedName)?;
             let source = info
                 .get("source")
                 .cloned()
-                .ok_or_else(|| "resolved reference source is absent".to_owned())?;
+                .ok_or(ReferenceCatalogError::MissingResolvedSource)?;
             Ok(json!([name, source]))
         })
         .collect()
 }
 
-fn references_from_draft(sources: &CatalogSources, items: &[Value]) -> Result<Vec<Value>, String> {
+fn references_from_draft(
+    sources: &CatalogSources,
+    items: &[Value],
+) -> Result<Vec<Value>, ReferenceCatalogError> {
     let mut entries = BTreeMap::new();
     for item in items {
         let pair = item
             .as_array()
             .filter(|pair| pair.len() == 2)
-            .ok_or_else(|| "reference transform entry must be a name/source pair".to_owned())?;
+            .ok_or(ReferenceCatalogError::InvalidTransformEntry)?;
         let name = pair[0]
             .as_str()
             .filter(|name| {
@@ -442,45 +458,45 @@ fn references_from_draft(sources: &CatalogSources, items: &[Value]) -> Result<Ve
                         .chars()
                         .any(|c| c.is_whitespace() || matches!(c, '/' | '\\' | '`' | ','))
             })
-            .ok_or_else(|| "transformed reference name is invalid".to_owned())?;
+            .ok_or(ReferenceCatalogError::InvalidTransformedName)?;
         let source = pair[1]
             .as_object()
-            .ok_or_else(|| "transformed reference source is invalid".to_owned())?;
+            .ok_or(ReferenceCatalogError::InvalidTransformedSource)?;
         let kind = source
             .get("type")
             .and_then(Value::as_str)
-            .ok_or_else(|| "transformed reference source type is absent".to_owned())?;
+            .ok_or(ReferenceCatalogError::MissingTransformedSourceType)?;
         let path = match kind {
             "local" => source
                 .get("path")
                 .and_then(Value::as_str)
                 .map(PathBuf::from)
                 .filter(|path| path.is_absolute())
-                .ok_or_else(|| "transformed local reference path must be absolute".to_owned())?,
+                .ok_or(ReferenceCatalogError::RelativeTransformedLocalPath)?,
             "git" => {
                 let repository = source
                     .get("repository")
                     .and_then(Value::as_str)
-                    .ok_or_else(|| "transformed git reference repository is absent".to_owned())?;
+                    .ok_or(ReferenceCatalogError::MissingTransformedGitRepository)?;
                 let branch = source
                     .get("branch")
                     .map(|value| {
-                        value.as_str().ok_or_else(|| {
-                            "transformed reference branch is not a string".to_owned()
-                        })
+                        value
+                            .as_str()
+                            .ok_or(ReferenceCatalogError::TransformedBranchNotString)
                     })
                     .transpose()?;
                 repository_path(&sources.environment.repositories, repository, branch)?
             }
             _ => {
-                return Err(format!(
-                    "transformed reference source type {kind} is unsupported"
+                return Err(ReferenceCatalogError::UnsupportedTransformedSourceType(
+                    kind.to_owned(),
                 ))
             }
         };
         let mut info = json!({
             "name":name,
-            "path":path.to_str().ok_or_else(|| "reference cache path is not UTF-8".to_owned())?,
+            "path":path.to_str().ok_or(ReferenceCatalogError::NonUtf8CachePath)?,
             "source":pair[1],
         });
         for key in ["description", "hidden"] {
@@ -489,13 +505,12 @@ fn references_from_draft(sources: &CatalogSources, items: &[Value]) -> Result<Ve
             }
         }
         entries.insert(name.to_owned(), info);
-        grapt_extensions::command_catalog::check_catalog(&entries)
-            .map_err(|error| error.to_string())?;
+        grapt_extensions::command_catalog::check_catalog(&entries)?;
     }
     Ok(entries.into_values().collect())
 }
 
-fn references(sources: &CatalogSources) -> Result<Vec<Value>, String> {
+fn references(sources: &CatalogSources) -> Result<Vec<Value>, ReferenceCatalogError> {
     let mut entries = BTreeMap::new();
     for doc in &sources.documents {
         let Some(references) = doc.value.get("references") else {
@@ -504,7 +519,7 @@ fn references(sources: &CatalogSources) -> Result<Vec<Value>, String> {
         let references = references
             .value()
             .as_object()
-            .ok_or_else(|| "configured references must be an object".to_owned())?;
+            .ok_or(ReferenceCatalogError::ReferencesNotObject)?;
         for (name, entry) in references {
             let name = name.value().as_str();
             if name.is_empty()
@@ -512,9 +527,9 @@ fn references(sources: &CatalogSources) -> Result<Vec<Value>, String> {
                     .chars()
                     .any(|c| c.is_whitespace() || matches!(c, '/' | '\\' | '`' | ','))
             {
-                return Err("configured reference name is invalid".to_owned());
+                return Err(ReferenceCatalogError::InvalidConfiguredName);
             }
-            let entry = config_json(entry.value()).map_err(|error| error.to_string())?;
+            let entry = config_json(entry.value())?;
             let local = entry
                 .as_str()
                 .filter(|path| path.starts_with(['.', '/', '~']) || Path::new(path).is_absolute())
@@ -523,20 +538,16 @@ fn references(sources: &CatalogSources) -> Result<Vec<Value>, String> {
                 let path = expand_path(&doc.directory, &sources.environment.home, local)?;
                 (
                     path.clone(),
-                    json!({"type":"local","path":path.to_str().ok_or_else(|| "reference path is not UTF-8".to_owned())?}),
+                    json!({"type":"local","path":path.to_str().ok_or(ReferenceCatalogError::NonUtf8ReferencePath)?}),
                 )
             } else {
                 let repository = entry
                     .as_str()
                     .or_else(|| entry.get("repository").and_then(Value::as_str))
-                    .ok_or_else(|| "reference has no local path or repository".to_owned())?;
+                    .ok_or(ReferenceCatalogError::MissingPathOrRepository)?;
                 let branch = entry
                     .get("branch")
-                    .map(|value| {
-                        value
-                            .as_str()
-                            .ok_or_else(|| "reference branch is not a string".to_owned())
-                    })
+                    .map(|value| value.as_str().ok_or(ReferenceCatalogError::BranchNotString))
                     .transpose()?;
                 let path = repository_path(&sources.environment.repositories, repository, branch)?;
                 let mut source = json!({"type":"git","repository":repository});
@@ -545,7 +556,7 @@ fn references(sources: &CatalogSources) -> Result<Vec<Value>, String> {
                 }
                 (path, source)
             };
-            let mut info = json!({"name":name,"path":path.to_str().ok_or_else(|| "reference cache path is not UTF-8".to_owned())?});
+            let mut info = json!({"name":name,"path":path.to_str().ok_or(ReferenceCatalogError::NonUtf8CachePath)?});
             for key in ["description", "hidden"] {
                 if let Some(value) = entry.get(key) {
                     info[key] = value.clone();
@@ -554,30 +565,33 @@ fn references(sources: &CatalogSources) -> Result<Vec<Value>, String> {
             }
             info["source"] = source;
             entries.insert(name.to_owned(), info);
-            grapt_extensions::command_catalog::check_catalog(&entries)
-                .map_err(|error| error.to_string())?;
+            grapt_extensions::command_catalog::check_catalog(&entries)?;
         }
     }
     Ok(entries.into_values().collect())
 }
 
-fn repository_path(root: &Path, repository: &str, branch: Option<&str>) -> Result<PathBuf, String> {
+fn repository_path(
+    root: &Path,
+    repository: &str,
+    branch: Option<&str>,
+) -> Result<PathBuf, ReferenceCatalogError> {
     if repository.len() > 4096 {
-        return Err("reference repository exceeds its bound".to_owned());
+        return Err(ReferenceCatalogError::RepositoryTooLong);
     }
     let repository = repository
         .trim()
         .strip_prefix("git+")
         .unwrap_or(repository.trim());
     let (host, path) = if repository.contains("://") {
-        let url = url::Url::parse(repository)
-            .map_err(|_| "reference repository URL is invalid".to_owned())?;
+        let url =
+            url::Url::parse(repository).map_err(|_| ReferenceCatalogError::InvalidRepositoryUrl)?;
         if url.scheme() == "file" {
-            return Err("file repository references are not remote sources".to_owned());
+            return Err(ReferenceCatalogError::FileRepositoryUnsupported);
         }
         let host = url
             .host_str()
-            .ok_or_else(|| "reference repository has no host".to_owned())?;
+            .ok_or(ReferenceCatalogError::MissingRepositoryHost)?;
         let host = match url.port() {
             Some(port) => format!("{host}:{port}"),
             None => host.to_owned(),
@@ -593,7 +607,7 @@ fn repository_path(root: &Path, repository: &str, branch: Option<&str>) -> Resul
     } else {
         let (first, rest) = repository
             .split_once('/')
-            .ok_or_else(|| "reference repository must name a host/path or owner/repo".to_owned())?;
+            .ok_or(ReferenceCatalogError::InvalidRepositorySpecifier)?;
         if first.contains('.') || first == "localhost" {
             (first.to_owned(), rest.to_owned())
         } else {
@@ -611,7 +625,7 @@ fn repository_path(root: &Path, repository: &str, branch: Option<&str>) -> Resul
                 .chars()
                 .any(|c| c.is_whitespace() || matches!(c, '\\' | '\0' | '?' | '#' | ':' | '*'))
         {
-            return Err("reference repository contains an unsafe cache path segment".to_owned());
+            return Err(ReferenceCatalogError::UnsafeCachePathSegment);
         }
         result.push(segment);
     }
@@ -623,7 +637,7 @@ fn repository_path(root: &Path, repository: &str, branch: Option<&str>) -> Resul
                 .bytes()
                 .all(|c| c.is_ascii_alphanumeric() || b"/_.-".contains(&c))
         {
-            return Err("reference branch is invalid".to_owned());
+            return Err(ReferenceCatalogError::InvalidBranch);
         }
         let encoded: String = url::form_urlencoded::byte_serialize(branch.as_bytes()).collect();
         let mut path = result.into_os_string();
@@ -631,7 +645,7 @@ fn repository_path(root: &Path, repository: &str, branch: Option<&str>) -> Resul
         result = path.into();
     }
     if result.as_os_str().len() > 4096 {
-        return Err("reference cache path exceeds its bound".to_owned());
+        return Err(ReferenceCatalogError::CachePathTooLong);
     }
     Ok(result)
 }
@@ -646,9 +660,9 @@ fn metadata_boolean(value: &Yaml) -> Option<bool> {
     )
 }
 
-fn expand_path(directory: &Path, home: &Path, path: &str) -> Result<PathBuf, String> {
+fn expand_path(directory: &Path, home: &Path, path: &str) -> Result<PathBuf, CatalogPathError> {
     if path.len() > 4096 || path.contains('\0') {
-        return Err("catalog path exceeds its bound or contains NUL".to_owned());
+        return Err(CatalogPathError::InvalidPath);
     }
     let path = if let Some(relative) = path.strip_prefix("~/") {
         home.join(relative)
@@ -661,7 +675,7 @@ fn expand_path(directory: &Path, home: &Path, path: &str) -> Result<PathBuf, Str
         }
     };
     if path.as_os_str().len() > 4096 {
-        return Err("expanded catalog path exceeds its bound".to_owned());
+        return Err(CatalogPathError::ExpandedPathTooLong);
     }
     Ok(path)
 }

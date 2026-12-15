@@ -9,9 +9,46 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use grapt_extensions::agent_spec::{claude, configured, files, install_layer, Source, MAX_AGENTS};
+use grapt_extensions::agent_spec::{
+    claude, configured, files, install_layer, AgentSpecError, Source, MAX_AGENTS,
+};
 pub(crate) use grapt_extensions::agent_spec::{composed_agent_ids, valid_name, Definition, Mode};
 use grapt_extensions::{CatalogEnvironment, CatalogSources};
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum AgentCatalogError {
+    #[error("{0}")]
+    Environment(#[from] grapt_extensions::CatalogError),
+    #[error("{0}")]
+    PluginCatalog(#[from] grapt_extensions::claude_plugin::CatalogError),
+    #[error("{0}")]
+    PermissionScope(#[from] crate::permission_preset::PermissionConfigError),
+    #[error("{0}")]
+    Spec(#[from] AgentSpecError),
+    #[error("duplicate agent name in {}", .0.display())]
+    DuplicateAgentName(PathBuf),
+    #[error("{}: {source}", root.display())]
+    RootLayer {
+        root: PathBuf,
+        #[source]
+        source: AgentSpecError,
+    },
+    #[error("agent catalog exceeds 64 definitions")]
+    TooManyDefinitions,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum AgentSelectionRefusal {
+    #[error("Agent {0} is disabled; choose an enabled agent from the catalog")]
+    Disabled(String),
+    #[error("Unknown agent: {0}; choose a named agent from the agent catalog")]
+    Unknown(String),
+    #[error(
+        "Agent {name} is not available for {}; choose an agent with a matching mode",
+        if *child { "subagents" } else { "primary sessions" }
+    )]
+    ModeUnavailable { name: String, child: bool },
+}
 
 pub(super) const PLAN_AGENT: &str = "plan";
 
@@ -119,12 +156,10 @@ pub(crate) struct Catalog {
 }
 
 impl Catalog {
-    pub fn read(service: &Path, directory: &Path) -> Result<Self, String> {
+    pub fn read(service: &Path, directory: &Path) -> Result<Self, AgentCatalogError> {
         // Roster and selection must resolve the same built-ins without a home.
         // Prompt execution still requires its separately read catalog sources.
-        let Some(environment) =
-            CatalogEnvironment::configured(service).map_err(|error| error.to_string())?
-        else {
+        let Some(environment) = CatalogEnvironment::configured(service)? else {
             return Self::base(
                 Vec::new(),
                 &BTreeMap::new(),
@@ -132,18 +167,11 @@ impl Catalog {
                 &mut files::Capture::default(),
             );
         };
-        let sources =
-            CatalogSources::read(directory, environment).map_err(|error| error.to_string())?;
+        let sources = CatalogSources::read(directory, environment)?;
         Self::from_sources(&sources)
     }
 
-    pub fn from_sources(sources: &CatalogSources) -> Result<Self, String> {
-        Self::from_sources_typed(sources).map_err(|error| error.to_string())
-    }
-
-    pub(crate) fn from_sources_typed(
-        sources: &CatalogSources,
-    ) -> Result<Self, grapt_extensions::claude_plugin::CatalogError> {
+    pub fn from_sources(sources: &CatalogSources) -> Result<Self, AgentCatalogError> {
         crate::permission_preset::validate_agent_scopes(&sources.documents)?;
         let aliases = claude::model_aliases(sources)?;
         let plugins = load_installed(sources, &aliases)?;
@@ -163,12 +191,25 @@ impl Catalog {
         Ok(catalog)
     }
 
+    pub(crate) fn from_sources_typed(
+        sources: &CatalogSources,
+    ) -> Result<Self, grapt_extensions::claude_plugin::CatalogError> {
+        Self::from_sources(sources).map_err(|error| match error {
+            AgentCatalogError::PluginCatalog(error) => error,
+            AgentCatalogError::Spec(error) => error.into(),
+            AgentCatalogError::Environment(error) => {
+                grapt_extensions::claude_plugin::CatalogError::Configuration(error)
+            }
+            other => grapt_extensions::claude_plugin::CatalogError::Projection(other.to_string()),
+        })
+    }
+
     fn base(
         claude_roots: Vec<PathBuf>,
         aliases: &BTreeMap<String, String>,
         plugins: Vec<InstalledLayer>,
         capture: &mut files::Capture,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, AgentCatalogError> {
         let mut definitions: BTreeMap<String, Definition> = BTreeMap::new();
         let mut sources: BTreeMap<String, Source> = BTreeMap::new();
         let mut notes: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -183,16 +224,13 @@ impl Catalog {
                 Some("md"),
                 index == 0,
                 &mut capture.aliases,
-            )
-            .map_err(|error| error.to_string())?
-            {
-                let (definition, agent_notes) = claude::read(&path, &mut capture.bytes, aliases)
-                    .map_err(|error| error.to_string())?;
+            )? {
+                let (definition, agent_notes) = claude::read(&path, &mut capture.bytes, aliases)?;
                 if layer
                     .insert(definition.name.clone(), (definition, agent_notes))
                     .is_some()
                 {
-                    return Err(format!("duplicate agent name in {}", root.display()));
+                    return Err(AgentCatalogError::DuplicateAgentName(root.clone()));
                 }
             }
             install_layer(
@@ -207,9 +245,12 @@ impl Catalog {
                 },
                 index > 0,
             )
-            .map_err(|reason| format!("{}: {reason}", root.display()))?;
+            .map_err(|source| AgentCatalogError::RootLayer {
+                root: root.clone(),
+                source,
+            })?;
             if definitions.len() > MAX_AGENTS {
-                return Err("agent catalog exceeds 64 definitions".into());
+                return Err(AgentCatalogError::TooManyDefinitions);
             }
         }
         let mut plugin_roots = Vec::new();
@@ -221,11 +262,10 @@ impl Catalog {
                 plugin.definitions,
                 Source::ClaudePlugin,
                 false,
-            )
-            .map_err(|error| error.to_string())?;
+            )?;
             plugin_roots.push(plugin.root);
             if definitions.len() > MAX_AGENTS {
-                return Err("agent catalog exceeds 64 definitions".into());
+                return Err(AgentCatalogError::TooManyDefinitions);
             }
         }
         for (name, definition) in builtins() {
@@ -245,37 +285,33 @@ impl Catalog {
         })
     }
 
-    pub fn selected(&self, name: &str) -> Result<Option<&Definition>, String> {
+    pub fn selected(&self, name: &str) -> Result<Option<&Definition>, AgentSelectionRefusal> {
         if composed_agent_ids().any(|id| id == name) {
             return Ok(None);
         }
         match self.definitions.get(name) {
-            Some(agent) if agent.disabled => Err(format!(
-                "Agent {name} is disabled; choose an enabled agent from the catalog"
-            )),
+            Some(agent) if agent.disabled => Err(AgentSelectionRefusal::Disabled(name.to_owned())),
             Some(agent) => Ok(Some(agent)),
-            None => Err(format!(
-                "Unknown agent: {name}; choose a named agent from the agent catalog"
-            )),
+            None => Err(AgentSelectionRefusal::Unknown(name.to_owned())),
         }
     }
 
-    pub fn selected_for(&self, name: &str, child: bool) -> Result<Option<&Definition>, String> {
+    pub fn selected_for(
+        &self,
+        name: &str,
+        child: bool,
+    ) -> Result<Option<&Definition>, AgentSelectionRefusal> {
         let definition = self.selected(name)?;
         if definition.is_some_and(|definition| !definition.mode.permits(child)) {
-            return Err(format!(
-                "Agent {name} is not available for {}; choose an agent with a matching mode",
-                if child {
-                    "subagents"
-                } else {
-                    "primary sessions"
-                }
-            ));
+            return Err(AgentSelectionRefusal::ModeUnavailable {
+                name: name.to_owned(),
+                child,
+            });
         }
         Ok(definition)
     }
 
-    pub fn guidance(&self, selected: &str) -> Result<String, String> {
+    pub fn guidance(&self, selected: &str) -> Result<String, AgentSelectionRefusal> {
         let chosen = self.selected(selected)?;
         let mut text = if chosen.is_some_and(|agent| agent.mode == Mode::Primary) {
             "Named agents for spawn_agent.agent_type (this agent is primary-only; select a listed subagent explicitly):\n".to_owned()
@@ -299,7 +335,7 @@ impl Catalog {
         Ok(text)
     }
 
-    pub fn inventory(&self) -> Result<Vec<Value>, String> {
+    pub fn inventory(&self) -> Result<Vec<Value>, AgentSpecError> {
         self.definitions
             .iter()
             .filter(|(_, agent)| !agent.disabled)
@@ -324,7 +360,7 @@ impl Catalog {
                     "hidden":agent.hidden,"permissions":[],
                     "source":source,
                 });
-                if let Some(model) = agent.model().map_err(|error| error.to_string())? {
+                if let Some(model) = agent.model()? {
                     value["model"] = model;
                 }
                 if let Some(color) = &agent.color {
@@ -409,11 +445,14 @@ pub(crate) fn effective_policy(
         record,
         parent_record,
         |sources, selected_agent| {
-            let agents = Catalog::from_sources(sources)
-                .map_err(crate::permission_preset::EffectivePolicyError::Configuration)?;
+            let agents = Catalog::from_sources(sources).map_err(|error| {
+                crate::permission_preset::EffectivePolicyError::Configuration(error.to_string())
+            })?;
             let tools = agents
                 .selected(selected_agent)
-                .map_err(crate::permission_preset::EffectivePolicyError::Configuration)?
+                .map_err(|error| {
+                    crate::permission_preset::EffectivePolicyError::Configuration(error.to_string())
+                })?
                 .and_then(|agent| agent.tools.clone());
             let plan_tools = (selected_agent == PLAN_AGENT).then(planning_tools);
             Ok(crate::permission_preset::AgentPolicy {

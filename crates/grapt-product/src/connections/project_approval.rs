@@ -2,6 +2,56 @@
 use super::{config_json, CatalogSources};
 use serde::Deserialize;
 use serde_json::{Map, Value};
+use std::path::Path;
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ProjectApprovalCause {
+    #[error("{0}")]
+    ConfigJson(#[from] grapt_extensions::CatalogError),
+    #[error("MCP project approvals must be an object")]
+    ApprovalsNotObject,
+    #[error("MCP project approvals exceed 256 projects")]
+    TooManyProjects,
+    #[error("MCP project approval must be an object")]
+    ProjectApprovalNotObject,
+    #[error("MCP project approvals exceed 256 servers")]
+    TooManyServers,
+    #[error("MCP project approval requires a grant or explicit revocation")]
+    InvalidEntry,
+    #[error("MCP project approval decision is invalid")]
+    InvalidDecision,
+    #[error("MCP project approvals exceed 256 selected servers")]
+    TooManySelectedServers,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ProjectApprovalError {
+    #[error("MCP project declaration cannot be fingerprinted")]
+    FingerprintEncode,
+    #[error("MCP command preview cannot be encoded")]
+    CommandPreviewEncode,
+    #[error("MCP environment names cannot be previewed")]
+    EnvironmentNamesEncode,
+    #[error("MCP declaration exceeds its approval preview bound")]
+    PreviewBoundExceeded,
+    #[error("{}", grapt_extensions::refusal_text(&cause.to_string(), Path::new(source)))]
+    Document {
+        source: String,
+        #[source]
+        cause: ProjectApprovalCause,
+    },
+    #[error("MCP project approvals exceed 256 selected servers")]
+    TooManySelectedServers,
+}
+
+impl ProjectApprovalError {
+    fn document(document: &grapt_extensions::CatalogDocument, cause: ProjectApprovalCause) -> Self {
+        Self::Document {
+            source: document.source.clone(),
+            cause,
+        }
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -36,17 +86,17 @@ pub(super) fn preview(
     name: &str,
     fields: &Map<String, Value>,
     global: super::McpTimeouts,
-) -> Result<ProjectServer, String> {
+) -> Result<ProjectServer, ProjectApprovalError> {
     let budgets = (
         global.startup.as_millis(),
         global.catalog.as_millis(),
         global.execution.as_millis(),
     );
     let encoded = serde_json::to_vec(&(location, source, name, fields, budgets))
-        .map_err(|_| "MCP project declaration cannot be fingerprinted")?;
+        .map_err(|_| ProjectApprovalError::FingerprintEncode)?;
     let mut summary = match fields.get("type").and_then(Value::as_str) {
         Some("local") => serde_json::to_string(fields.get("command").unwrap_or(&Value::Null))
-            .map_err(|_| "MCP command preview cannot be encoded")?,
+            .map_err(|_| ProjectApprovalError::CommandPreviewEncode)?,
         Some("remote") => fields
             .get("url")
             .and_then(Value::as_str)
@@ -61,11 +111,11 @@ pub(super) fn preview(
     if let Some(environment) = fields.get("environment").and_then(Value::as_object) {
         let names: Vec<&str> = environment.keys().map(String::as_str).collect();
         let names = serde_json::to_string(&names)
-            .map_err(|_| "MCP environment names cannot be previewed")?;
+            .map_err(|_| ProjectApprovalError::EnvironmentNamesEncode)?;
         summary.push_str(&format!("\nEnvironment keys (values hidden): {names}"));
     }
     if summary.len() > 8192 {
-        return Err("MCP declaration exceeds its approval preview bound".into());
+        return Err(ProjectApprovalError::PreviewBoundExceeded);
     }
     let digest = ring::digest::digest(&ring::digest::SHA256, &encoded);
     let fingerprint = digest
@@ -84,7 +134,10 @@ pub(super) fn preview(
 pub(super) struct Approvals(std::collections::BTreeMap<String, Approval>);
 
 impl Approvals {
-    pub(super) fn read(sources: &CatalogSources, location: &str) -> Result<Self, String> {
+    pub(super) fn read(
+        sources: &CatalogSources,
+        location: &str,
+    ) -> Result<Self, ProjectApprovalError> {
         let mut selected = std::collections::BTreeMap::new();
         let mut decisions = std::collections::BTreeMap::new();
         for document in &sources.documents {
@@ -94,26 +147,36 @@ impl Approvals {
             let Some(approvals) = document.value.get("mcpProjectApprovals") else {
                 continue;
             };
-            let values = config_json(approvals.value())
-                .map_err(|reason| document.refusal(&reason.to_string()))?;
-            let projects = values
-                .as_object()
-                .ok_or_else(|| document.refusal("MCP project approvals must be an object"))?;
+            let values = config_json(approvals.value()).map_err(|reason| {
+                ProjectApprovalError::document(document, ProjectApprovalCause::ConfigJson(reason))
+            })?;
+            let projects = values.as_object().ok_or_else(|| {
+                ProjectApprovalError::document(document, ProjectApprovalCause::ApprovalsNotObject)
+            })?;
             if projects.len() > 256 {
-                return Err(document.refusal("MCP project approvals exceed 256 projects"));
+                return Err(ProjectApprovalError::document(
+                    document,
+                    ProjectApprovalCause::TooManyProjects,
+                ));
             }
             let Some(project) = projects.get(location) else {
                 continue;
             };
-            let servers = project
-                .as_object()
-                .ok_or_else(|| document.refusal("MCP project approval must be an object"))?;
+            let servers = project.as_object().ok_or_else(|| {
+                ProjectApprovalError::document(
+                    document,
+                    ProjectApprovalCause::ProjectApprovalNotObject,
+                )
+            })?;
             if servers.len() > 256 {
-                return Err(document.refusal("MCP project approvals exceed 256 servers"));
+                return Err(ProjectApprovalError::document(
+                    document,
+                    ProjectApprovalCause::TooManyServers,
+                ));
             }
             for (name, value) in servers {
                 let approval: Approval = serde_json::from_value(value.clone()).map_err(|_| {
-                    document.refusal("MCP project approval requires a grant or explicit revocation")
+                    ProjectApprovalError::document(document, ProjectApprovalCause::InvalidEntry)
                 })?;
                 match &approval {
                     Approval::Grant(grant)
@@ -123,7 +186,12 @@ impl Approvals {
                                 .bytes()
                                 .all(|byte| byte.is_ascii_hexdigit()) => {}
                     Approval::Revoked(value) if value.revoked => {}
-                    _ => return Err(document.refusal("MCP project approval decision is invalid")),
+                    _ => {
+                        return Err(ProjectApprovalError::document(
+                            document,
+                            ProjectApprovalCause::InvalidDecision,
+                        ))
+                    }
                 }
                 // The operator's writable file owns explicit decisions. A revoke
                 // must not reveal a grant in a profile or higher config layer.
@@ -140,15 +208,16 @@ impl Approvals {
                     selected.insert(name.clone(), approval);
                 }
                 if selected.len() > 256 || decisions.len() > 256 {
-                    return Err(
-                        document.refusal("MCP project approvals exceed 256 selected servers")
-                    );
+                    return Err(ProjectApprovalError::document(
+                        document,
+                        ProjectApprovalCause::TooManySelectedServers,
+                    ));
                 }
             }
         }
         selected.extend(decisions);
         if selected.len() > 256 {
-            return Err("MCP project approvals exceed 256 selected servers".into());
+            return Err(ProjectApprovalError::TooManySelectedServers);
         }
         Ok(Self(selected))
     }

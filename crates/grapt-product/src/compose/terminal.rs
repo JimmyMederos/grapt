@@ -7,12 +7,29 @@ use std::io::{Read, Write};
 mod feedback;
 pub(super) use feedback::redact;
 
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(super) enum TerminalControlError {
+    #[error("terminal control pipe contained unexpected input")]
+    UnexpectedInput,
+    #[error("terminal control pipe is unreadable: {0:?}")]
+    Unreadable(std::io::ErrorKind),
+    #[error("terminal control owner disappeared")]
+    OwnerDisappeared,
+    #[cfg(unix)]
+    #[error("service termination observer failed: {0:?}")]
+    TerminationObserver(std::io::ErrorKind),
+    #[error("service cancellation observer failed: {0:?}")]
+    CancellationObserver(std::io::ErrorKind),
+    #[error("terminal readiness notification failed: {0:?}")]
+    ReadinessNotification(std::io::ErrorKind),
+}
+
 #[derive(Debug)]
 pub(super) enum Lifetime {
     Window,
     Service,
     Terminal {
-        control: tokio::sync::oneshot::Receiver<Result<(), String>>,
+        control: tokio::sync::oneshot::Receiver<Result<(), TerminalControlError>>,
         notify_ready: bool,
     },
     Embedded(super::embedded::Control),
@@ -46,11 +63,8 @@ impl Lifetime {
                 let mut byte = [0; 1];
                 let result = match std::io::stdin().lock().read(&mut byte) {
                     Ok(0) => Ok(()),
-                    Ok(_) => Err("terminal control pipe contained unexpected input".into()),
-                    Err(error) => Err(format!(
-                        "terminal control pipe is unreadable: {:?}",
-                        error.kind()
-                    )),
+                    Ok(_) => Err(TerminalControlError::UnexpectedInput),
+                    Err(error) => Err(TerminalControlError::Unreadable(error.kind())),
                 };
                 let _receiver_closed = sender.send(result);
             })
@@ -66,7 +80,7 @@ impl Lifetime {
         })
     }
 
-    fn notify_ready(&self, output: &mut impl Write) -> Result<(), String> {
+    fn notify_ready(&self, output: &mut impl Write) -> Result<(), TerminalControlError> {
         if matches!(
             self,
             Self::Terminal {
@@ -82,7 +96,7 @@ impl Lifetime {
         Ok(())
     }
 
-    pub(super) async fn closed(self, window_ms: u64) -> Result<(), String> {
+    pub(super) async fn closed(self, window_ms: u64) -> Result<(), TerminalControlError> {
         match self {
             Self::Window => {
                 tokio::time::sleep(std::time::Duration::from_millis(window_ms)).await;
@@ -93,7 +107,7 @@ impl Lifetime {
                 control: receiver, ..
             } => receiver
                 .await
-                .map_err(|_| "terminal control owner disappeared".to_owned())?,
+                .map_err(|_| TerminalControlError::OwnerDisappeared)?,
             Self::Embedded(control) => {
                 control.stopped().await;
                 Ok(())
@@ -108,22 +122,22 @@ pub fn run_service(
     super::run_lifetime(service_root, Lifetime::Service, super::HostMode::Standalone)
 }
 
-async fn service_signal() -> Result<(), String> {
+async fn service_signal() -> Result<(), TerminalControlError> {
     #[cfg(unix)]
     {
-        let mut terminate = tokio::signal::unix::signal(
-            tokio::signal::unix::SignalKind::terminate(),
-        )
-        .map_err(|error| format!("service termination observer failed: {:?}", error.kind()))?;
+        let mut terminate =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                .map_err(|error| TerminalControlError::TerminationObserver(error.kind()))?;
         tokio::select! {
-            result = tokio::signal::ctrl_c() => result.map_err(|error| format!("service cancellation observer failed: {:?}", error.kind())),
+            result = tokio::signal::ctrl_c() => result
+                .map_err(|error| TerminalControlError::CancellationObserver(error.kind())),
             _ = terminate.recv() => Ok(()),
         }
     }
     #[cfg(not(unix))]
     tokio::signal::ctrl_c()
         .await
-        .map_err(|error| format!("service cancellation observer failed: {:?}", error.kind()))
+        .map_err(|error| TerminalControlError::CancellationObserver(error.kind()))
 }
 
 pub(super) async fn until(
@@ -139,7 +153,7 @@ pub(super) async fn until(
     };
     if let Err(refusal) = lifetime.notify_ready(&mut std::io::stdout().lock()) {
         // The caller still drains and retires its published registration.
-        return Some(refusal);
+        return Some(refusal.to_string());
     }
     crate::diagnostics::report(format!(
         "service lifetime={} configured_fixture_window_ms={window_ms}",
@@ -159,7 +173,11 @@ pub(super) async fn until(
     };
     let mut control_refusal = None;
     let stop = async {
-        control_refusal = lifetime.closed(window_ms).await.err();
+        control_refusal = lifetime
+            .closed(window_ms)
+            .await
+            .err()
+            .map(|error| error.to_string());
         crate::diagnostics::report(format!("service stopping reason={}", reason.as_str()));
         reason
     };
@@ -173,29 +191,32 @@ pub(super) async fn until(
     refusal.or(control_refusal)
 }
 
-fn write_notification(output: &mut impl Write) -> Result<(), String> {
+fn write_notification(output: &mut impl Write) -> Result<(), TerminalControlError> {
     output
         .write_all(b"\x1e")
         .and_then(|()| output.flush())
-        .map_err(|error| format!("terminal readiness notification failed: {:?}", error.kind()))
+        .map_err(|error| TerminalControlError::ReadinessNotification(error.kind()))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::Lifetime;
+    use super::{Lifetime, TerminalControlError};
     use std::io::{self, Write};
 
     #[test]
     fn only_opted_in_terminal_lifetimes_emit_the_readiness_byte() -> Result<(), String> {
         let mut output = Vec::new();
-        Lifetime::Window.notify_ready(&mut output)?;
+        Lifetime::Window
+            .notify_ready(&mut output)
+            .map_err(|error| error.to_string())?;
         for notify_ready in [false, true] {
             let (_sender, control) = tokio::sync::oneshot::channel();
             Lifetime::Terminal {
                 control,
                 notify_ready,
             }
-            .notify_ready(&mut output)?;
+            .notify_ready(&mut output)
+            .map_err(|error| error.to_string())?;
             assert_eq!(output, if notify_ready { &b"\x1e"[..] } else { &b""[..] });
         }
         Ok(())
@@ -215,7 +236,13 @@ mod tests {
         let error = super::write_notification(&mut BrokenFlush);
         assert_eq!(
             error,
-            Err("terminal readiness notification failed: BrokenPipe".into())
+            Err(TerminalControlError::ReadinessNotification(
+                io::ErrorKind::BrokenPipe
+            ))
+        );
+        assert_eq!(
+            error.err().map(|error| error.to_string()).as_deref(),
+            Some("terminal readiness notification failed: BrokenPipe")
         );
     }
 
@@ -234,7 +261,8 @@ mod tests {
             .closed(30_000),
         )
         .await
-        .map_err(|_| "notification changed private EOF handling")??;
+        .map_err(|_| "notification changed private EOF handling")?
+        .map_err(|error| error.to_string())?;
         Ok(())
     }
 
@@ -253,14 +281,17 @@ mod tests {
             .closed(30_000),
         )
         .await
-        .map_err(|_| "control EOF was ignored".to_owned())??;
+        .map_err(|_| "control EOF was ignored".to_owned())?
+        .map_err(|error| error.to_string())?;
         Ok(())
     }
 
     #[tokio::test]
     async fn frc_unreadable_control_is_not_a_clean_exit() {
         let (sender, receiver) = tokio::sync::oneshot::channel();
-        let sent = sender.send(Err("control unreadable".into()));
+        let sent = sender.send(Err(TerminalControlError::Unreadable(
+            io::ErrorKind::BrokenPipe,
+        )));
         assert!(sent.is_ok());
         assert_eq!(
             Lifetime::Terminal {
@@ -269,7 +300,7 @@ mod tests {
             }
             .closed(30_000)
             .await,
-            Err("control unreadable".into())
+            Err(TerminalControlError::Unreadable(io::ErrorKind::BrokenPipe))
         );
     }
 
@@ -277,14 +308,16 @@ mod tests {
     async fn frc_control_owner_loss_is_not_eof() {
         let (sender, receiver) = tokio::sync::oneshot::channel();
         drop(sender);
+        let outcome = Lifetime::Terminal {
+            control: receiver,
+            notify_ready: false,
+        }
+        .closed(30_000)
+        .await;
+        assert_eq!(outcome, Err(TerminalControlError::OwnerDisappeared));
         assert_eq!(
-            Lifetime::Terminal {
-                control: receiver,
-                notify_ready: false
-            }
-            .closed(30_000)
-            .await,
-            Err("terminal control owner disappeared".into())
+            outcome.err().map(|error| error.to_string()).as_deref(),
+            Some("terminal control owner disappeared")
         );
     }
 }
@@ -310,6 +343,6 @@ mod lifetime_regression {
         sender
             .send(Ok(()))
             .map_err(|_| "terminal owner was discarded")?;
-        closed.await
+        closed.await.map_err(|error| error.to_string())
     }
 }

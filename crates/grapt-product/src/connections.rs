@@ -13,6 +13,48 @@ pub(crate) use grapt_mcp::host::declaration::runtime_declaration;
 
 pub(crate) mod project_approval;
 
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum McpDocumentError {
+    #[error("{0}")]
+    ConfigJson(#[from] grapt_extensions::CatalogError),
+    #[error("MCP declarations must be an object")]
+    DeclarationsNotObject,
+    #[error("MCP server name is invalid")]
+    InvalidServerName,
+    #[error("MCP server declaration must be an object")]
+    ServerDeclarationNotObject,
+    #[error("MCP catalog exceeds 256 servers")]
+    TooManyServers,
+    #[error("`servers` names a server declaration here, but at the top of `mcp` it is the documented map of servers. Move that declaration to `mcp.servers.servers`, or rename it.")]
+    AmbiguousServersDeclaration,
+    #[error("the MCP configuration declares `servers` or `timeout`, so it is read in the documented shape `mcp: {{ servers, timeout }}`; move `{0}` under `mcp.servers`")]
+    MisplacedTopLevelKey(String),
+    #[error("{0}")]
+    GlobalTimeout(#[from] grapt_mcp::host::timeouts::TimeoutError),
+    #[error("MCP `servers` must be an object of server declarations")]
+    ServersNotObject,
+    #[error("MCP {0} must be boolean")]
+    FlagNotBoolean(&'static str),
+    #[error("{0}")]
+    Declaration(#[from] grapt_mcp::host::declaration::DeclarationError),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum McpSnapshotError {
+    #[error("{0}")]
+    Roots(#[from] grapt_extensions::mcp::roots::RootConfigurationError),
+    #[error("{0}")]
+    Approval(#[from] project_approval::ProjectApprovalError),
+    #[error("{}", grapt_extensions::refusal_text(&cause.to_string(), std::path::Path::new(source)))]
+    Document {
+        source: String,
+        #[source]
+        cause: McpDocumentError,
+    },
+    #[error("MCP inspection server name is unreadable")]
+    UnreadableInspectionServerName,
+}
+
 /// The document class a declared server came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ConfigScope {
@@ -63,24 +105,24 @@ fn read_document(
     index: usize,
     declarations: &mut RawDeclarations,
     global: &mut McpTimeouts,
-) -> Result<(), String> {
+) -> Result<(), McpDocumentError> {
     let Some(config) = document.value.get("mcp") else {
         return Ok(());
     };
-    let config = config_json(config.value()).map_err(|error| error.to_string())?;
+    let config = config_json(config.value())?;
     let config = config
         .as_object()
-        .ok_or_else(|| "MCP declarations must be an object".to_owned())?;
+        .ok_or(McpDocumentError::DeclarationsNotObject)?;
     let Some(servers) = server_map(config, global)? else {
         return Ok(());
     };
     for (name, value) in servers {
         if name.is_empty() || name.len() > 1024 {
-            return Err("MCP server name is invalid".to_owned());
+            return Err(McpDocumentError::InvalidServerName);
         }
         let fields = value
             .as_object()
-            .ok_or_else(|| "MCP server declaration must be an object".to_owned())?;
+            .ok_or(McpDocumentError::ServerDeclarationNotObject)?;
         // A LATER DOCUMENT REPLACES THE WHOLE DECLARATION, it does not
         // merge into it. The oracle does `runtime.set(name, {...server})`
         // (mcp/index.ts:235-238): only the GLOBAL timeout phases are
@@ -95,7 +137,7 @@ fn read_document(
         // written to replace.
         declarations.insert(name.clone(), (fields.clone(), document.origin, index));
         if declarations.len() > 256 {
-            return Err("MCP catalog exceeds 256 servers".to_owned());
+            return Err(McpDocumentError::TooManyServers);
         }
     }
     Ok(())
@@ -106,7 +148,7 @@ fn read_document(
 fn server_map<'c>(
     config: &'c serde_json::Map<String, Value>,
     global: &mut McpTimeouts,
-) -> Result<Option<&'c serde_json::Map<String, Value>>, String> {
+) -> Result<Option<&'c serde_json::Map<String, Value>>, McpDocumentError> {
     // WHICH SHAPE IS THIS `mcp` NODE?
     //
     // The frozen contract (the oracle's `mcp.ts`) is
@@ -135,30 +177,24 @@ fn server_map<'c>(
         .and_then(|fields| fields.get("type"))
         .is_some_and(Value::is_string);
     if servers_is_a_declaration {
-        return Err(
-            "`servers` names a server declaration here, but at the top of `mcp` it is the documented map of servers. Move that declaration to `mcp.servers.servers`, or rename it."
-                .to_owned(),
-        );
+        return Err(McpDocumentError::AmbiguousServersDeclaration);
     }
     let oracle_shape = servers_value.is_some() || config.contains_key("timeout");
     if oracle_shape {
         for key in config.keys() {
             if key != "servers" && key != "timeout" {
-                return Err(format!(
-                    "the MCP configuration declares `servers` or `timeout`, so it is read in the documented shape `mcp: {{ servers, timeout }}`; move `{key}` under `mcp.servers`"
-                ));
+                return Err(McpDocumentError::MisplacedTopLevelKey(key.clone()));
             }
         }
         if let Some(fields) = config.get("timeout") {
-            *global = McpTimeouts::layer(*global, fields, "the global MCP")
-                .map_err(|error| error.to_string())?;
+            *global = McpTimeouts::layer(*global, fields, "the global MCP")?;
         }
     }
     let servers = if oracle_shape {
         match servers_value {
-            Some(value) => value.as_object().ok_or_else(|| {
-                "MCP `servers` must be an object of server declarations".to_owned()
-            })?,
+            Some(value) => value
+                .as_object()
+                .ok_or(McpDocumentError::ServersNotObject)?,
             None => return Ok(None),
         }
     } else {
@@ -186,15 +222,11 @@ impl Admitted {
         origin: grapt_plugin::PluginOrigin,
         approved: bool,
         global: McpTimeouts,
-    ) -> Result<(), String> {
-        let flag = |key: &str| -> Result<Option<bool>, String> {
+    ) -> Result<(), McpDocumentError> {
+        let flag = |key: &'static str| -> Result<Option<bool>, McpDocumentError> {
             fields
                 .get(key)
-                .map(|value| {
-                    value
-                        .as_bool()
-                        .ok_or_else(|| format!("MCP {key} must be boolean"))
-                })
+                .map(|value| value.as_bool().ok_or(McpDocumentError::FlagNotBoolean(key)))
                 .transpose()
         };
         let disabled = flag("disabled")?.unwrap_or(false) || flag("enabled")? == Some(false);
@@ -205,8 +237,7 @@ impl Admitted {
             return Ok(());
         }
         let declaration =
-            grapt_mcp::host::declaration::configured_declaration(location, &name, fields, global)
-                .map_err(|error| error.to_string())?;
+            grapt_mcp::host::declaration::configured_declaration(location, &name, fields, global)?;
         // Validated like any other, then not started when a project
         // declared it: a malformed one still refuses.
         if !matches!(declaration, grapt_extensions::mcp::Declaration::Disabled)
@@ -229,9 +260,8 @@ impl Admitted {
 }
 
 impl McpSnapshot {
-    pub(crate) fn read(sources: &CatalogSources, location: &str) -> Result<Self, String> {
-        let roots = grapt_extensions::mcp::roots::Config::read(sources, location)
-            .map_err(|error| error.to_string())?;
+    pub(crate) fn read(sources: &CatalogSources, location: &str) -> Result<Self, McpSnapshotError> {
+        let roots = grapt_extensions::mcp::roots::Config::read(sources, location)?;
         // Each declaration keeps the document that made it, so a refusal names
         // that document: the one a user must edit, not merely the first one
         // that mentions MCP.
@@ -240,8 +270,12 @@ impl McpSnapshot {
         // as the oracle's `Object.assign` over its document list does.
         let mut global = McpTimeouts::default();
         for (index, document) in sources.documents.iter().enumerate() {
-            read_document(document, index, &mut declarations, &mut global)
-                .map_err(|reason| document.refusal(&reason))?;
+            read_document(document, index, &mut declarations, &mut global).map_err(|cause| {
+                McpSnapshotError::Document {
+                    source: document.source.clone(),
+                    cause,
+                }
+            })?;
         }
         let mut admitted = Admitted::default();
         let approvals = project_approval::Approvals::read(sources, location)?;
@@ -268,7 +302,10 @@ impl McpSnapshot {
             };
             admitted
                 .admit(location, name, &fields, origin, approved, global)
-                .map_err(|reason| sources.documents[index].refusal(&reason))?;
+                .map_err(|cause| McpSnapshotError::Document {
+                    source: sources.documents[index].source.clone(),
+                    cause,
+                })?;
         }
         let Admitted {
             declared,
@@ -361,7 +398,7 @@ impl McpSnapshot {
     pub(crate) fn inspection(
         &self,
         entries: &BTreeMap<String, grapt_extensions::mcp::ServerEntry>,
-    ) -> Result<Vec<Value>, String> {
+    ) -> Result<Vec<Value>, McpSnapshotError> {
         let published = grapt_extensions::mcp::tool_definitions(
             entries,
             grapt_extensions::tool_names::BUILTIN_TOOL_NAMES,
@@ -371,7 +408,7 @@ impl McpSnapshot {
             .map(|server| {
                 let name = server["name"]
                     .as_str()
-                    .ok_or("MCP inspection server name is unreadable")?;
+                    .ok_or(McpSnapshotError::UnreadableInspectionServerName)?;
                 let tools = inspection_tools(name, &published);
                 Ok(json!({"server":server,"tools":tools}))
             })

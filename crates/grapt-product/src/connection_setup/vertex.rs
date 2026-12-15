@@ -1,5 +1,20 @@
 //! Secret-free coordinates are validated before service-account authorization.
 use super::*;
+use grapt_connections::catalog::CatalogError;
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum VertexSetupError {
+    #[error("Google environment coordinate is not valid text")]
+    InvalidEnvironmentCoordinate,
+    #[error("enter a Google Cloud project or export GOOGLE_VERTEX_PROJECT or GOOGLE_CLOUD_PROJECT to the service")]
+    MissingProject,
+    #[error("enter a Google Cloud project and Vertex location, such as global or us-central1")]
+    InvalidCoordinates,
+    #[error("Vertex destination is invalid")]
+    InvalidDestination,
+    #[error("{0}")]
+    Listing(#[from] CatalogError),
+}
 
 pub(super) struct Setup {
     pub base: String,
@@ -8,7 +23,10 @@ pub(super) struct Setup {
     pub application_default: bool,
 }
 impl Setup {
-    pub fn new(provider: KeyProvider, request: VertexProviderRequestDto) -> Result<Self, String> {
+    pub fn new(
+        provider: KeyProvider,
+        request: VertexProviderRequestDto,
+    ) -> Result<Self, VertexSetupError> {
         let application_default = matches!(
             request.auth.as_present(),
             Some(grapt_api::wire::VertexAuthRequestDto::ApplicationDefault)
@@ -47,10 +65,7 @@ impl Setup {
             || location.starts_with('-')
             || location.ends_with('-')
         {
-            return Err(
-                "enter a Google Cloud project and Vertex location, such as global or us-central1"
-                    .into(),
-            );
+            return Err(VertexSetupError::InvalidCoordinates);
         }
         let anthropic = provider.family() == grapt_connections::store::Family::VertexAnthropic;
         let host = if matches!(location.as_str(), "us" | "eu") {
@@ -69,11 +84,9 @@ impl Setup {
             "https://{host}/v1/projects/{project}/locations/{location}/publishers/{publisher}"
         );
         grapt_login::vault::ApiDestination::parse(&base)
-            .map_err(|_| "Vertex destination is invalid")?;
+            .map_err(|_| VertexSetupError::InvalidDestination)?;
         let model = request.model.into_string();
-        let listing = provider
-            .vertex_listing(&model)
-            .map_err(|error| error.to_string())?;
+        let listing = provider.vertex_listing(&model)?;
         Ok(Self {
             base,
             model,
@@ -88,7 +101,7 @@ fn coordinate(
     application_default: bool,
     names: &[&str],
     fallback: Option<&str>,
-) -> Result<String, String> {
+) -> Result<String, VertexSetupError> {
     if !input.is_empty() || !application_default {
         return Ok(input.into());
     }
@@ -96,8 +109,10 @@ fn coordinate(
         match std::env::var(name) {
             Ok(value) if !value.is_empty() => return Ok(value),
             Ok(_) | Err(std::env::VarError::NotPresent) => {}
-            Err(_) => return Err("Google environment coordinate is not valid text".into()),
+            Err(_) => return Err(VertexSetupError::InvalidEnvironmentCoordinate),
         }
     }
-    fallback.map(str::to_owned).ok_or_else(|| "enter a Google Cloud project or export GOOGLE_VERTEX_PROJECT or GOOGLE_CLOUD_PROJECT to the service".into())
+    fallback
+        .map(str::to_owned)
+        .ok_or(VertexSetupError::MissingProject)
 }
