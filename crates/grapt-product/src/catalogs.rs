@@ -12,9 +12,9 @@ use yaml_rust2::Yaml;
 use crate::application::support::{decode, invalid};
 use crate::application::CatalogProjection;
 use crate::locations;
-use crate::plugins::claude::CatalogError;
 use grapt_extensions::catalog_markdown;
 use grapt_extensions::catalog_yaml::yaml_field;
+use grapt_extensions::claude_plugin::CatalogError;
 use grapt_extensions::legacy_names::{LEGACY_SKILL_AUTOINVOKE, LEGACY_SKILL_SLASH};
 use grapt_extensions::{config_json, CatalogSources};
 

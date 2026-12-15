@@ -6,7 +6,8 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-pub(crate) struct Parent {
+#[derive(Debug)]
+pub struct Parent {
     _pins: Vec<File>,
     path: PathBuf,
 }
@@ -26,7 +27,7 @@ fn pin(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 impl Parent {
-    pub(crate) fn open(path: &Path, create: bool) -> io::Result<Self> {
+    pub fn open(path: &Path, create: bool) -> io::Result<Self> {
         if !path.is_absolute() || path.as_os_str().len() > 4096 {
             return Err(io::Error::other("plugin path must be absolute and bounded"));
         }
@@ -65,10 +66,10 @@ impl Parent {
             path: path.to_path_buf(),
         })
     }
-    pub(in crate::plugins::claude) fn validate(&self) -> io::Result<()> {
+    pub(in crate::claude_plugin) fn validate(&self) -> io::Result<()> {
         Ok(())
     }
-    pub(in crate::plugins::claude) fn create_file(&self) -> io::Result<File> {
+    pub(in crate::claude_plugin) fn create_file(&self) -> io::Result<File> {
         OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -76,7 +77,7 @@ impl Parent {
             .custom_flags(0x0020_0000)
             .open(&self.path)
     }
-    pub(in crate::plugins::claude) fn create_directory(&self) -> io::Result<()> {
+    pub(in crate::claude_plugin) fn create_directory(&self) -> io::Result<()> {
         fs::create_dir(&self.path)
     }
 }

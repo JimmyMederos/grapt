@@ -1,16 +1,30 @@
 //! Installed Claude packages compose into the existing catalogs, never the JS supervisor.
-pub(crate) mod acquisition;
+pub mod acquisition;
 mod acquisition_guard;
-pub(crate) mod components;
-pub(crate) mod destination;
-mod git_command;
+pub mod components;
+/// Exclusive, no-follow publication adapted from the existing CLI importer.
+/// Copyright 2025 OpenAI.
+/// Apache-2.0. Modified for the product installer and existing nix dependency.
+pub mod destination {
+    #[cfg(unix)]
+    mod unix;
+    #[cfg(unix)]
+    pub use unix::Parent;
+    #[cfg(windows)]
+    mod windows;
+    #[cfg(windows)]
+    pub use windows::Parent;
+}
 mod git_tree;
-pub(crate) mod hooks;
-pub(crate) mod snapshot;
-#[cfg(test)]
-mod tests;
+pub mod hooks;
+pub mod snapshot;
 
-use grapt_extensions::CatalogSources;
+#[cfg(feature = "testkit")]
+pub mod testkit {
+    pub use super::acquisition_guard::Guard as AcquisitionGuard;
+}
+
+use crate::CatalogSources;
 use grapt_plugin::claude::{Manifest, Marketplace, Name, PluginId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -18,46 +32,45 @@ use snapshot::{Snapshot, SnapshotError};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-pub(crate) use components::{activate_skill, commands, skills};
-
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Registry {
+pub struct Registry {
     #[serde(default)]
-    pub(crate) marketplaces: BTreeMap<Name, Market>,
+    pub marketplaces: BTreeMap<Name, Market>,
     #[serde(default)]
-    pub(crate) installed: BTreeMap<PluginId, Installation>,
+    pub installed: BTreeMap<PluginId, Installation>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Market {
-    pub(crate) root: PathBuf,
-    pub(crate) digest: String,
+pub struct Market {
+    pub root: PathBuf,
+    pub digest: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) remote: Option<RemoteMarket>,
+    pub remote: Option<RemoteMarket>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct RemoteMarket {
-    pub(crate) source: grapt_plugin::claude::GitSource,
-    pub(crate) commit: String,
+pub struct RemoteMarket {
+    pub source: grapt_plugin::claude::GitSource,
+    pub commit: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Installation {
-    pub(crate) root: PathBuf,
-    pub(crate) digest: String,
-    pub(crate) namespace: Name,
-    pub(crate) bytes: usize,
-    pub(crate) entry: Value,
+pub struct Installation {
+    pub root: PathBuf,
+    pub digest: String,
+    pub namespace: Name,
+    pub bytes: usize,
+    pub entry: Value,
 }
-pub(crate) struct Loaded {
-    pub(crate) installation: Installation,
-    pub(crate) snapshot: Snapshot,
-    pub(crate) manifest: Manifest,
+#[derive(Debug)]
+pub struct Loaded {
+    pub installation: Installation,
+    pub snapshot: Snapshot,
+    pub manifest: Manifest,
     data: PathBuf,
 }
-pub(crate) fn registry(value: Option<&Value>) -> Result<Registry, CatalogError> {
+pub fn registry(value: Option<&Value>) -> Result<Registry, CatalogError> {
     let registry: Registry = match value {
         Some(value) => {
             serde_json::from_value(value.clone()).map_err(CatalogError::RegistryDecode)?
@@ -77,25 +90,25 @@ pub(crate) fn registry(value: Option<&Value>) -> Result<Registry, CatalogError> 
     }
     Ok(registry)
 }
-pub(crate) fn data_path(config: &Path, selector: &str) -> PathBuf {
+pub fn data_path(config: &Path, selector: &str) -> PathBuf {
     // A full selector hash avoids the upstream sanitization alias between IDs.
     let digest =
         grapt_plugin::claude::tree_digest(std::iter::once((selector, b"".as_slice(), false)));
     config.join("claude-plugins/data").join(digest)
 }
-pub(crate) fn loaded(sources: &CatalogSources) -> Result<Vec<Loaded>, CatalogError> {
+pub fn loaded(sources: &CatalogSources) -> Result<Vec<Loaded>, CatalogError> {
     let mut records = BTreeMap::new();
     for document in &sources.documents {
         let Some(value) = document.value.get("claudePlugins") else {
             continue;
         };
-        if !grapt_extensions::user_owned(document.origin) {
+        if !crate::user_owned(document.origin) {
             return Err(CatalogError::InstallOrigin(document.refusal(
                 "Claude plugin installs require user-owned configuration",
             )));
         }
         for (key, record) in registry(Some(
-            &grapt_extensions::config_json(value.value()).map_err(CatalogError::Configuration)?,
+            &crate::config_json(value.value()).map_err(CatalogError::Configuration)?,
         ))?
         .installed
         {
@@ -140,10 +153,9 @@ pub(crate) fn loaded(sources: &CatalogSources) -> Result<Vec<Loaded>, CatalogErr
     }
     Ok(result)
 }
-pub(crate) fn read_market(root: &Path) -> Result<(Marketplace, String), CatalogError> {
+pub fn read_market(root: &Path) -> Result<(Marketplace, String), CatalogError> {
     let relative = Path::new(".claude-plugin/marketplace.json");
-    let opened =
-        grapt_extensions::source_file::open_contained(root, relative).map_err(SnapshotError::Io)?;
+    let opened = crate::source_file::open_contained(root, relative).map_err(SnapshotError::Io)?;
     let metadata = opened.file.metadata().map_err(SnapshotError::Io)?;
     snapshot::unlinked(&metadata)?;
     if !metadata.is_file() || !opened.inside(root).map_err(SnapshotError::Io)? {
@@ -157,7 +169,7 @@ pub(crate) fn read_market(root: &Path) -> Result<(Marketplace, String), CatalogE
         .map_err(SnapshotError::Io)?;
     parse_market(&bytes)
 }
-pub(crate) fn parse_market(bytes: &[u8]) -> Result<(Marketplace, String), CatalogError> {
+pub fn parse_market(bytes: &[u8]) -> Result<(Marketplace, String), CatalogError> {
     let marketplace = Marketplace::parse(bytes)?;
     let digest =
         grapt_plugin::claude::tree_digest(std::iter::once(("marketplace.json", bytes, false)));
@@ -165,7 +177,7 @@ pub(crate) fn parse_market(bytes: &[u8]) -> Result<(Marketplace, String), Catalo
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum CatalogError {
+pub enum CatalogError {
     #[error("{0}")]
     Projection(String),
     #[error("{0}")]
@@ -176,6 +188,8 @@ pub(crate) enum CatalogError {
     Component(#[from] ComponentError),
     #[error("{0}")]
     Claude(#[from] grapt_plugin::ClaudeError),
+    #[error("{0}")]
+    AgentSpec(#[from] crate::agent_spec::AgentSpecError),
     #[error("Claude plugin registry is malformed")]
     RegistryDecode(#[source] serde_json::Error),
     #[error("plugin hook configuration cannot be encoded")]
@@ -183,15 +197,15 @@ pub(crate) enum CatalogError {
     #[error("plugin hook configuration exceeds the catalog bounds")]
     HookBounds(#[source] grapt_config::JsoncError),
     #[error("{0}")]
-    Configuration(grapt_extensions::CatalogError),
+    Configuration(crate::CatalogError),
     #[error("{0}")]
     InstallOrigin(String),
     #[error("{0}")]
     Project(String),
     #[error("{0}")]
-    Bounds(grapt_extensions::CatalogError),
+    Bounds(crate::CatalogError),
     #[error("{0}")]
-    Markdown(#[from] grapt_extensions::catalog_markdown::MarkdownError),
+    Markdown(#[from] crate::catalog_markdown::MarkdownError),
     #[error("{0}")]
     PromptExpansion(#[source] grapt_plugin::claude::prompt::ExpansionError),
     #[error("plugin command name or description exceeds the command catalog contract")]
@@ -226,7 +240,7 @@ pub(crate) enum CatalogError {
 
 /// Why one component of an installed package is refused.
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum ComponentError {
+pub enum ComponentError {
     #[error("{0}")]
     Claude(#[from] grapt_plugin::ClaudeError),
     #[error("plugin Markdown is not UTF-8")]
@@ -234,9 +248,9 @@ pub(crate) enum ComponentError {
     #[error("plugin agent Markdown is not UTF-8")]
     AgentEncoding(#[source] std::str::Utf8Error),
     #[error("{0}")]
-    Markdown(#[from] grapt_extensions::catalog_markdown::ParseError),
+    Markdown(#[from] crate::catalog_markdown::ParseError),
     #[error("{0}")]
-    Agent(String),
+    Agent(#[from] crate::agent_spec::AgentSpecError),
     #[error("Claude plugin component {} is not supported by Grapt", .0.escape_debug())]
     UnsupportedComponent(String),
     #[error("Claude plugin frontmatter {} is not supported yet", .0.escape_debug())]
@@ -316,8 +330,8 @@ pub(crate) enum ComponentError {
 }
 
 /// A catalog source refusal, as the plugin catalog reports it.
-impl From<grapt_extensions::CatalogError> for CatalogError {
-    fn from(error: grapt_extensions::CatalogError) -> Self {
+impl From<crate::CatalogError> for CatalogError {
+    fn from(error: crate::CatalogError) -> Self {
         Self::Configuration(error)
     }
 }

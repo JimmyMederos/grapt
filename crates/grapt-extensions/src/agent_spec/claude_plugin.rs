@@ -1,5 +1,5 @@
 //! Installed Claude agents adapt into the ordinary role and tool ceiling.
-use super::{claude, Definition};
+use super::{claude, AgentSpecError, Definition};
 use std::{collections::BTreeMap, path::Path};
 use yaml_rust2::Yaml;
 
@@ -9,15 +9,15 @@ pub(crate) fn parse(
     path: &Path,
     namespace: &str,
     aliases: &BTreeMap<String, String>,
-) -> Result<(Definition, Vec<String>), String> {
-    grapt_plugin::claude::Name::new(namespace).map_err(|error| error.to_string())?;
-    let fields = metadata
-        .as_hash()
-        .ok_or("plugin agent frontmatter must be an object")?;
+) -> Result<(Definition, Vec<String>), AgentSpecError> {
+    grapt_plugin::claude::Name::new(namespace)?;
+    let fields = metadata.as_hash().ok_or(AgentSpecError::Validation(
+        "plugin agent frontmatter must be an object",
+    ))?;
     for key in fields.keys() {
-        let key = key
-            .as_str()
-            .ok_or("plugin agent frontmatter keys must be strings")?;
+        let key = key.as_str().ok_or(AgentSpecError::Validation(
+            "plugin agent frontmatter keys must be strings",
+        ))?;
         if ![
             "name",
             "description",
@@ -33,23 +33,22 @@ pub(crate) fn parse(
         ]
         .contains(&key)
         {
-            return Err(format!(
-                "Claude plugin agent field {} is not supported yet",
-                key.escape_debug()
-            ));
+            return Err(AgentSpecError::UnsupportedPluginField(key.to_owned()));
         }
     }
     let mut translated = metadata.clone();
-    let map = translated
-        .as_mut_hash()
-        .ok_or("plugin agent frontmatter must be an object")?;
+    let map = translated.as_mut_hash().ok_or(AgentSpecError::Validation(
+        "plugin agent frontmatter must be an object",
+    ))?;
     let offered = claude::known_tool_names();
     for field in ["tools", "disallowedTools"] {
         let key = Yaml::String(field.into());
         if let Some(value) = fields.get(&key).filter(|value| !value.is_null()) {
             let names = claude::tool_names(value)?;
             if names.len() > 256 || names.iter().any(|name| name.len() > 256) {
-                return Err("plugin agent tools exceed 256 bounded names".into());
+                return Err(AgentSpecError::Validation(
+                    "plugin agent tools exceed 256 bounded names",
+                ));
             }
             let mut converted = std::collections::BTreeSet::new();
             for name in names {
@@ -57,16 +56,12 @@ pub(crate) fn parse(
                     .iter()
                     .filter(|native| {
                         *native == &name
-                            || grapt_extensions::tool_names::claude_aliases(native)
-                                .contains(&name.as_str())
+                            || crate::tool_names::claude_aliases(native).contains(&name.as_str())
                     })
                     .cloned()
                     .collect();
                 if matched.is_empty() {
-                    return Err(format!(
-                        "Claude plugin agent tool {} is not supported yet",
-                        name.escape_debug()
-                    ));
+                    return Err(AgentSpecError::UnsupportedPluginTool(name));
                 } else {
                     converted.extend(matched);
                 }
@@ -79,9 +74,9 @@ pub(crate) fn parse(
     }
     let (mut definition, notes) = claude::map(&translated, body, path, aliases)?;
     if !super::plain_name(&definition.name) {
-        return Err(
-            "plugin agent name must use 1..64 lowercase letters, digits, '_' or '-'".into(),
-        );
+        return Err(AgentSpecError::Validation(
+            "plugin agent name must use 1..64 lowercase letters, digits, '_' or '-'",
+        ));
     }
     definition.name = format!("{namespace}:{}", definition.name);
     definition.color = fields
@@ -90,7 +85,9 @@ pub(crate) fn parse(
             value
                 .as_str()
                 .map(str::to_owned)
-                .ok_or("plugin agent color must be a string")
+                .ok_or(AgentSpecError::Validation(
+                    "plugin agent color must be a string",
+                ))
         })
         .transpose()?;
     definition.validate()?;

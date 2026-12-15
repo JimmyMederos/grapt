@@ -8,7 +8,8 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-pub(crate) struct Parent {
+#[derive(Debug)]
+pub struct Parent {
     chain: Vec<OwnedFd>,
     names: Vec<OsString>,
     leaf: OsString,
@@ -41,7 +42,7 @@ fn directory(parent: &OwnedFd, name: &OsString) -> io::Result<OwnedFd> {
 impl Parent {
     /// The descriptor stays owned by this parent; path lookup cannot select a
     /// replacement of the original scratch name. Unsupported hosts refuse.
-    pub(in crate::plugins::claude) fn anchored_directory(&self) -> io::Result<PathBuf> {
+    pub(in crate::claude_plugin) fn anchored_directory(&self) -> io::Result<PathBuf> {
         self.validate()?;
         if !cfg!(any(target_os = "linux", target_os = "android")) {
             return Err(io::Error::other(
@@ -59,7 +60,7 @@ impl Parent {
         Ok(path)
     }
 
-    pub(in crate::plugins::claude) fn remove_directory(&self) -> io::Result<()> {
+    pub(in crate::claude_plugin) fn remove_directory(&self) -> io::Result<()> {
         use nix::unistd::{unlinkat, UnlinkatFlags};
         self.anchored_directory()?;
         clear_directory(self.directory()?, 0, &mut 0)?;
@@ -76,7 +77,7 @@ impl Parent {
         // operation cannot follow a replacement link or traverse its target.
         unlinkat(parent, name.as_os_str(), UnlinkatFlags::RemoveDir).map_err(io::Error::from)
     }
-    pub(crate) fn open(path: &Path, create: bool) -> io::Result<Self> {
+    pub fn open(path: &Path, create: bool) -> io::Result<Self> {
         if !path.is_absolute() || path.as_os_str().len() > 4096 {
             return Err(io::Error::other("plugin path must be absolute and bounded"));
         }
@@ -127,7 +128,7 @@ impl Parent {
             .last()
             .ok_or_else(|| io::Error::other("plugin parent chain is empty"))
     }
-    pub(in crate::plugins::claude) fn validate(&self) -> io::Result<()> {
+    pub(in crate::claude_plugin) fn validate(&self) -> io::Result<()> {
         for (index, name) in self.names.iter().enumerate() {
             let parent = self
                 .chain
@@ -146,7 +147,7 @@ impl Parent {
         }
         Ok(())
     }
-    pub(in crate::plugins::claude) fn create_file(&self) -> io::Result<File> {
+    pub(in crate::claude_plugin) fn create_file(&self) -> io::Result<File> {
         self.validate()?;
         let file = openat(
             self.directory()?,
@@ -163,7 +164,7 @@ impl Parent {
         self.validate()?;
         Ok(File::from(file))
     }
-    pub(in crate::plugins::claude) fn create_directory(&self) -> io::Result<()> {
+    pub(in crate::claude_plugin) fn create_directory(&self) -> io::Result<()> {
         self.validate()?;
         mkdirat(
             self.directory()?,

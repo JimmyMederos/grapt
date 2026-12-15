@@ -237,7 +237,7 @@ fn admission_routing(
         .map_err(ChildAdmissionError::AgentDefinition)?
         .map(|definition| definition.model())
         .transpose()
-        .map_err(ChildAdmissionError::AgentDefinition)?
+        .map_err(|error| ChildAdmissionError::AgentDefinition(error.to_string()))?
         .flatten();
     let parent_agents = crate::agent_definitions::Catalog::read(
         service_root,
@@ -249,7 +249,7 @@ fn admission_routing(
         .map_err(ChildAdmissionError::AgentDefinition)?
         .map(|definition| definition.model())
         .transpose()
-        .map_err(ChildAdmissionError::AgentDefinition)?
+        .map_err(|error| ChildAdmissionError::AgentDefinition(error.to_string()))?
         .flatten();
     child_routing(
         application,

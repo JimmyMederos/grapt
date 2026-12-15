@@ -1,21 +1,21 @@
 //! Installed language-server declarations. Repository documents can only disable them.
+use crate::config_json;
+use crate::{user_owned, CatalogDocument, CatalogSources};
 use grapt_config::ConfigValue;
-use grapt_extensions::config_json;
-use grapt_extensions::{user_owned, CatalogDocument, CatalogSources};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct Name(String);
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Name(String);
 impl Name {
-    pub(super) fn as_str(&self) -> &str {
+    pub fn as_str(&self) -> &str {
         &self.0
     }
 }
 
-#[derive(Clone)]
-pub(super) struct Entry {
+#[derive(Debug, Clone)]
+pub struct Entry {
     pub disabled: bool,
     pub command: Vec<String>,
     pub environment: BTreeMap<String, String>,
@@ -36,7 +36,7 @@ impl Default for Entry {
 }
 
 impl Entry {
-    pub(super) fn language_id<'a>(&self, path: &'a Path) -> &'a str {
+    pub fn language_id<'a>(&self, path: &'a Path) -> &'a str {
         let extension = path
             .extension()
             .and_then(|value| value.to_str())
@@ -149,7 +149,8 @@ impl Entry {
     }
 }
 
-pub(in crate::tools) struct Settings(pub(super) BTreeMap<Name, Entry>);
+#[derive(Debug)]
+pub struct Settings(pub BTreeMap<Name, Entry>);
 impl Default for Settings {
     fn default() -> Self {
         let mut settings = Self(BTreeMap::new());
@@ -159,15 +160,12 @@ impl Default for Settings {
 }
 
 impl Settings {
-    pub(in crate::tools) fn load(root: &Path, service: &Path) -> Result<Self, SettingsError> {
+    pub fn load(root: &Path, service: &Path) -> Result<Self, SettingsError> {
         let sources = CatalogSources::discover(service, root).map_err(SettingsError::Catalog)?;
         Self::from_sources(&sources.documents)
     }
 
-    pub(in crate::tools) async fn load_async(
-        root: &Path,
-        service: &Path,
-    ) -> Result<Self, SettingsError> {
+    pub async fn load_async(root: &Path, service: &Path) -> Result<Self, SettingsError> {
         let root = root.to_path_buf();
         let service = service.to_path_buf();
         tokio::task::spawn_blocking(move || Self::load(&root, &service))
@@ -175,7 +173,7 @@ impl Settings {
             .map_err(SettingsError::ReadTask)?
     }
 
-    pub(super) fn from_sources(documents: &[CatalogDocument]) -> Result<Self, SettingsError> {
+    fn from_sources(documents: &[CatalogDocument]) -> Result<Self, SettingsError> {
         let mut settings = Self::default();
         for document in documents.iter().filter(|d| user_owned(d.origin)) {
             if let Some(value) = document.value.get("lsp") {
@@ -321,7 +319,7 @@ fn strings(value: &ConfigValue, maximum: usize) -> Result<Vec<String>, Validatio
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(in crate::tools) enum ValidationError {
+pub enum ValidationError {
     #[error("lsp entry must be an object")]
     EntryNotObject,
     #[error("lsp must be a boolean or named object")]
@@ -363,17 +361,17 @@ pub(in crate::tools) enum ValidationError {
     #[error("lsp initialization exceeds 16 KiB")]
     InitializationBound,
     #[error("{0}")]
-    InitializationConversion(grapt_extensions::CatalogError),
+    InitializationConversion(crate::CatalogError),
     #[error("lsp initialization cannot be serialized")]
     InitializationEncoding(#[source] serde_json::Error),
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(in crate::tools) enum SettingsError {
+pub enum SettingsError {
     #[error("LSP configuration reader stopped")]
     ReadTask(#[source] tokio::task::JoinError),
     #[error("{0}")]
-    Catalog(grapt_extensions::CatalogError),
+    Catalog(crate::CatalogError),
     #[error("{message}")]
     Document {
         message: String,

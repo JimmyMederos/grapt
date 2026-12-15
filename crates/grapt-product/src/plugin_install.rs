@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use grapt_extensions::{CatalogEnvironment, CatalogSources};
 use grapt_plugin::claude::PluginId;
 
-use crate::plugins::claude::{
+use grapt_extensions::claude_plugin::{
     acquisition, components, data_path, destination, read_market, registry, snapshot,
     snapshot::Snapshot, snapshot::SnapshotError, CatalogError, ComponentError, Installation,
     Market, Registry,

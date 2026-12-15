@@ -39,7 +39,7 @@ pub(crate) enum HookSettingsError {
     #[error("{0}")]
     Sources(grapt_extensions::CatalogError),
     #[error("{0}")]
-    Plugins(#[from] crate::plugins::claude::CatalogError),
+    Plugins(#[from] grapt_extensions::claude_plugin::CatalogError),
     #[error("{refusal}")]
     Document {
         refusal: String,
@@ -215,16 +215,16 @@ impl HookSettings {
     }
 
     pub(crate) fn from_catalog(sources: &CatalogSources) -> Result<Self, HookSettingsError> {
-        let plugins = crate::plugins::claude::hooks::load(sources)?;
+        let plugins = crate::plugins::claude::load_hooks(sources)?;
         Self::compose(&sources.documents, &plugins)
     }
 
     pub(crate) fn from_catalog_typed(
         sources: &CatalogSources,
-    ) -> Result<Self, crate::plugins::claude::CatalogError> {
-        let plugins = crate::plugins::claude::hooks::load(sources)?;
+    ) -> Result<Self, grapt_extensions::claude_plugin::CatalogError> {
+        let plugins = crate::plugins::claude::load_hooks(sources)?;
         Self::compose(&sources.documents, &plugins)
-            .map_err(|error| crate::plugins::claude::CatalogError::from(error.to_string()))
+            .map_err(|error| grapt_extensions::claude_plugin::CatalogError::from(error.to_string()))
     }
 
     fn compose(

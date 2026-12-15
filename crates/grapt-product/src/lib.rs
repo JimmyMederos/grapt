@@ -13,7 +13,6 @@ use grapt_store::EventStore;
 mod commit_fault;
 
 mod agent_definitions;
-mod agent_spec;
 mod application;
 mod application_composition;
 mod application_port;

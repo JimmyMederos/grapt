@@ -8,9 +8,11 @@ use std::path::{Path, PathBuf};
 
 pub use origin::source_origin;
 
+pub mod agent_spec;
 pub mod authority_path;
 pub mod catalog_markdown;
 pub mod catalog_yaml;
+pub mod claude_plugin;
 pub mod compaction_config;
 pub mod instructions;
 pub mod legacy_names;
@@ -32,6 +34,13 @@ pub mod user_config {
 pub mod hooks {
     pub mod decision;
     pub mod matcher;
+}
+
+/// Configured diagnostics (LSP) and formatting tool settings folded from
+/// ordered catalog documents, with no process execution.
+pub mod tool_config {
+    pub mod diagnostics;
+    pub mod formatting;
 }
 
 use grapt_config::{

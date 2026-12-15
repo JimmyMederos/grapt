@@ -5,10 +5,10 @@ use grapt_extensions::CatalogEnvironment;
 use grapt_plugin::claude::PluginId;
 
 use super::{decode_registry, InstallError};
-use crate::plugins::claude::{
+use grapt_api::wire::ClaudePluginRequestDto;
+use grapt_extensions::claude_plugin::{
     acquisition, parse_market, read_market, snapshot::SnapshotError, Market, Registry, RemoteMarket,
 };
-use grapt_api::wire::ClaudePluginRequestDto;
 use grapt_plugin::claude::{GitSource, PluginSource};
 
 pub(crate) enum Kind {
@@ -30,7 +30,8 @@ impl Plan {
             Kind::Marketplace(_) => acquisition::Selection::Marketplace,
             Kind::Plugin(_) => acquisition::Selection::Plugin,
         };
-        let acquired = acquisition::git(self.scratch, &self.source, selection).await?;
+        let acquired =
+            crate::plugins::claude::acquire_git(self.scratch, &self.source, selection).await?;
         Ok(Prepared {
             kind: self.kind,
             acquired,

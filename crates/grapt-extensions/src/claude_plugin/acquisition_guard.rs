@@ -6,7 +6,8 @@ use std::{
 };
 
 #[cfg(unix)]
-pub(super) struct Guard {
+#[derive(Debug)]
+pub struct Guard {
     parent: Option<Parent>,
     path: PathBuf,
 }
@@ -43,7 +44,8 @@ impl Drop for Guard {
 }
 
 #[cfg(windows)]
-pub(super) struct Guard {
+#[derive(Debug)]
+pub struct Guard {
     // Default drop retains pins if acquisition is cancelled or exit is unknown.
     // Only confirmed cleanup consumes them. At most four attempts are retained;
     // restart releases pins before an operator removes abandoned directories.

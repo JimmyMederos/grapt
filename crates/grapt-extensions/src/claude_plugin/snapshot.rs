@@ -12,7 +12,7 @@ const FILE_BYTES: usize = 16 * 1024 * 1024;
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum SnapshotError {
+pub enum SnapshotError {
     #[error("plugin filesystem operation refused: {:?}", .0.kind())]
     Io(#[from] std::io::Error),
     #[error("plugin source escaped its root")]
@@ -49,17 +49,19 @@ pub(crate) enum SnapshotError {
     Verification,
 }
 
-pub(crate) struct CapturedFile {
-    pub bytes: Vec<u8>,
+#[derive(Debug)]
+pub(super) struct CapturedFile {
+    pub(super) bytes: Vec<u8>,
     pub(super) executable: bool,
 }
-pub(crate) struct Snapshot {
-    pub files: BTreeMap<String, CapturedFile>,
+#[derive(Debug)]
+pub struct Snapshot {
+    pub(super) files: BTreeMap<String, CapturedFile>,
     pub digest: String,
-    pub directories: BTreeSet<String>,
+    pub(super) directories: BTreeSet<String>,
     pub bytes: usize,
 }
-pub(crate) fn unlinked(metadata: &fs::Metadata) -> Result<(), SnapshotError> {
+pub fn unlinked(metadata: &fs::Metadata) -> Result<(), SnapshotError> {
     #[cfg(windows)]
     let linked = {
         use std::os::windows::fs::MetadataExt;
@@ -139,7 +141,7 @@ fn read_contained(
     path: &Path,
     named: &fs::Metadata,
 ) -> Result<CapturedFile, SnapshotError> {
-    let opened = grapt_extensions::source_file::open_contained(root, relative)?;
+    let opened = crate::source_file::open_contained(root, relative)?;
     let metadata = opened.file.metadata()?;
     unlinked(&metadata)?;
     if !metadata.is_file() || !opened.inside(root)? {
@@ -254,7 +256,7 @@ impl Snapshot {
     pub fn bytes(&self, path: &str) -> Option<&[u8]> {
         self.files.get(path).map(|f| f.bytes.as_slice())
     }
-    pub fn contains(&self, path: &Path) -> bool {
+    pub(super) fn contains(&self, path: &Path) -> bool {
         let key = path.to_string_lossy().replace('\\', "/");
         key.is_empty()
             || self.directories.contains(&key)

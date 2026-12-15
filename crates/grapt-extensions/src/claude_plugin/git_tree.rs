@@ -3,17 +3,17 @@ use super::snapshot::{CapturedFile, Snapshot};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct Blob {
-    pub oid: String,
-    pub path: String,
-    pub bytes: usize,
-    pub executable: bool,
+    pub(super) oid: String,
+    pub(super) path: String,
+    pub(super) bytes: usize,
+    pub(super) executable: bool,
 }
 pub(super) struct Inventory {
-    pub blobs: Vec<Blob>,
+    pub(super) blobs: Vec<Blob>,
     directories: BTreeSet<String>,
 }
 impl Inventory {
-    pub fn parse(output: &[u8]) -> Result<Self, InventoryError> {
+    pub(super) fn parse(output: &[u8]) -> Result<Self, InventoryError> {
         if output.len() > 5 * 1024 * 1024 {
             return Err(InventoryError::OutputBound);
         }
@@ -82,7 +82,7 @@ impl Inventory {
         }
         Ok(Self { blobs, directories })
     }
-    pub fn finish(self, contents: Vec<Vec<u8>>) -> Result<Snapshot, InventoryError> {
+    pub(super) fn finish(self, contents: Vec<Vec<u8>>) -> Result<Snapshot, InventoryError> {
         if contents.len() != self.blobs.len() {
             return Err(InventoryError::MissingBlob);
         }
@@ -104,7 +104,7 @@ impl Inventory {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum InventoryError {
+pub enum InventoryError {
     #[error("plugin Git path is not UTF-8")]
     PathEncoding(#[source] std::str::Utf8Error),
     #[error("plugin Git blob size is malformed")]

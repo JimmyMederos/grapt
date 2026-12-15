@@ -1,7 +1,7 @@
 //! Interpret only the accepted prompt capability set from captured package bytes.
 use super::*;
-use grapt_extensions::catalog_markdown;
-use grapt_extensions::legacy_names::{LEGACY_SKILL_AUTOINVOKE, LEGACY_SKILL_SLASH};
+use crate::catalog_markdown;
+use crate::legacy_names::{LEGACY_SKILL_AUTOINVOKE, LEGACY_SKILL_SLASH};
 use grapt_plugin::claude::CommandSource;
 use serde_json::json;
 use yaml_rust2::Yaml;
@@ -15,7 +15,7 @@ struct Prompt {
     slash: bool,
     autoinvoke: bool,
 }
-pub(crate) fn validate(snapshot: &Snapshot, entry: &Value) -> Result<Manifest, ComponentError> {
+pub fn validate(snapshot: &Snapshot, entry: &Value) -> Result<Manifest, ComponentError> {
     for path in snapshot.files.keys().chain(snapshot.directories.iter()) {
         let first = path.split('/').next().unwrap_or("");
         if ["output-styles", "themes", "monitors", "bin", "workflows"].contains(&first)
@@ -76,7 +76,7 @@ fn prompt(
         }
     }
     validate_body(&body)?;
-    let field = |name| grapt_extensions::catalog_yaml::yaml_field(&metadata, name);
+    let field = |name| crate::catalog_yaml::yaml_field(&metadata, name);
     let text = |name| {
         field(name)
             .map(|v| v.as_str().ok_or(ComponentError::FrontmatterText))
@@ -131,7 +131,7 @@ fn prompt(
         autoinvoke,
     })
 }
-pub(crate) fn validate_body(body: &str) -> Result<(), ComponentError> {
+fn validate_body(body: &str) -> Result<(), ComponentError> {
     if body.contains("!`")
         || body
             .lines()
@@ -283,11 +283,11 @@ fn command_prompts(
     }
     Ok(result.into_values().collect())
 }
-pub(crate) fn paths(plugin: &Loaded, project: &Path) -> Value {
+pub fn paths(plugin: &Loaded, project: &Path) -> Value {
     let text = |path: &Path| path.to_string_lossy().replace('\\', "/");
     json!({"root":text(&plugin.installation.root),"data":text(&plugin.data),"project":text(project)})
 }
-pub(crate) fn expand(body: &str, paths: &Value) -> Result<String, ComponentError> {
+fn expand(body: &str, paths: &Value) -> Result<String, ComponentError> {
     let mut rest = body;
     let mut output = String::new();
     while let Some(start) = rest.find("${") {
@@ -321,12 +321,12 @@ pub(crate) fn expand(body: &str, paths: &Value) -> Result<String, ComponentError
     Ok(output)
 }
 
-pub(crate) fn skills(sources: &CatalogSources) -> Result<(Vec<Value>, Vec<PathBuf>), CatalogError> {
+pub fn skills(
+    sources: &CatalogSources,
+    project: &Path,
+) -> Result<(Vec<Value>, Vec<PathBuf>), CatalogError> {
     let mut result = Vec::new();
     let mut roots = Vec::new();
-    let project = crate::locations::repository_root(&sources.directory)
-        .map_err(CatalogError::Project)?
-        .unwrap_or(&sources.directory);
     for plugin in loaded(sources)? {
         let paths = paths(&plugin, project);
         for prompt in skill_prompts(&plugin.snapshot, &plugin.manifest)? {
@@ -337,11 +337,8 @@ pub(crate) fn skills(sources: &CatalogSources) -> Result<(Vec<Value>, Vec<PathBu
     }
     Ok((result, roots))
 }
-pub(crate) fn commands(sources: &CatalogSources) -> Result<Vec<Value>, CatalogError> {
+pub fn commands(sources: &CatalogSources, project: &Path) -> Result<Vec<Value>, CatalogError> {
     let mut result = Vec::new();
-    let project = crate::locations::repository_root(&sources.directory)
-        .map_err(CatalogError::Project)?
-        .unwrap_or(&sources.directory);
     for plugin in loaded(sources)? {
         let paths = paths(&plugin, project);
         let mut prompts = BTreeMap::new();
@@ -372,27 +369,12 @@ pub(crate) fn commands(sources: &CatalogSources) -> Result<Vec<Value>, CatalogEr
     Ok(result)
 }
 
-pub(crate) fn activate_skill(
-    service: &Path,
-    directory: &Path,
-    id: &str,
-    arguments: &str,
-) -> Result<Option<String>, CatalogError> {
-    if !id.contains(':') {
-        return Ok(None);
-    }
-    let sources =
-        CatalogSources::discover(service, directory).map_err(CatalogError::Configuration)?;
-    activate_skill_from_sources(&sources, id, arguments)
-}
-pub(super) fn activate_skill_from_sources(
+pub fn activate_skill_from_sources(
     sources: &CatalogSources,
+    project: &Path,
     id: &str,
     arguments: &str,
 ) -> Result<Option<String>, CatalogError> {
-    let project = crate::locations::repository_root(&sources.directory)
-        .map_err(CatalogError::Project)?
-        .unwrap_or(&sources.directory);
     for plugin in loaded(sources)? {
         if !id.starts_with(&format!("{}:", plugin.manifest.name.as_str())) {
             continue;
@@ -420,7 +402,7 @@ pub(super) fn activate_skill_from_sources(
     Ok(None)
 }
 
-pub(crate) fn agent_definitions(
+pub fn agent_definitions(
     snapshot: &Snapshot,
     manifest: &Manifest,
     aliases: &BTreeMap<String, String>,
@@ -460,8 +442,7 @@ pub(crate) fn agent_definitions(
             Path::new(&path),
             manifest.name.as_str(),
             aliases,
-        )
-        .map_err(ComponentError::Agent)?;
+        )?;
         if manifest.agents.is_none() {
             if let Some((folders, _)) = path
                 .strip_prefix("agents/")

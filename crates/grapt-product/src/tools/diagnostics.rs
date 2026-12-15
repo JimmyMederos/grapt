@@ -1,6 +1,6 @@
 //! Bounded diagnostic observations of published bytes, after edit receipts commit.
-mod config;
 pub(super) mod navigation;
+use grapt_extensions::tool_config::diagnostics as config;
 mod process;
 use super::*;
 pub(super) use config::Settings;

@@ -1,34 +1,34 @@
 //! Opt-in formatter declarations. Repository documents can only disable them.
+use crate::{user_owned, CatalogDocument, CatalogSources};
 use grapt_config::ConfigValue;
-use grapt_extensions::{user_owned, CatalogDocument, CatalogSources};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct Name(String);
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Name(String);
 impl Name {
-    pub(super) fn as_str(&self) -> &str {
+    pub fn as_str(&self) -> &str {
         &self.0
     }
 }
 
-#[derive(Clone, Default)]
-pub(super) struct Entry {
+#[derive(Debug, Clone, Default)]
+pub struct Entry {
     pub disabled: bool,
     pub command: Vec<String>,
     pub environment: BTreeMap<String, String>,
     pub extensions: Vec<String>,
 }
 
-#[derive(Default)]
-pub(in crate::tools) struct Settings(pub(super) BTreeMap<Name, Entry>);
+#[derive(Debug, Default)]
+pub struct Settings(pub BTreeMap<Name, Entry>);
 impl Settings {
-    pub(in crate::tools) fn load(root: &Path, service: &Path) -> Result<Self, SettingsError> {
+    pub fn load(root: &Path, service: &Path) -> Result<Self, SettingsError> {
         let sources = CatalogSources::discover(service, root).map_err(SettingsError::Catalog)?;
         Self::from_sources(&sources.documents)
     }
 
-    pub(super) fn from_sources(documents: &[CatalogDocument]) -> Result<Self, SettingsError> {
+    fn from_sources(documents: &[CatalogDocument]) -> Result<Self, SettingsError> {
         let mut settings = Self::default();
         for document in documents.iter().filter(|d| user_owned(d.origin)) {
             if let Some(value) = document.value.get("formatter") {
@@ -209,7 +209,7 @@ fn strings(value: &ConfigValue, maximum: usize) -> Result<Vec<String>, Validatio
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(in crate::tools) enum ValidationError {
+pub enum ValidationError {
     #[error("formatter entry must be an object")]
     EntryNotObject,
     #[error("formatter must be a boolean or named object")]
@@ -249,9 +249,9 @@ pub(in crate::tools) enum ValidationError {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(in crate::tools) enum SettingsError {
+pub enum SettingsError {
     #[error("{0}")]
-    Catalog(grapt_extensions::CatalogError),
+    Catalog(crate::CatalogError),
     #[error("{message}")]
     Document {
         message: String,

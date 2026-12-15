@@ -172,11 +172,11 @@ fn definition_capture_refuses_links_and_fifos_substituted_after_discovery() -> T
         "name='worker'\ndescription='Work'\ndeveloper_instructions='Work'\n",
     )?;
     symlink(&target, &path)?;
-    assert!(files::read_toml(&paths[0], &mut 0).is_err());
+    assert!(configured::read_toml(&paths[0], &mut 0).is_err());
     std::fs::remove_file(&path)?;
     let status = std::process::Command::new("mkfifo").arg(&path).status()?;
     assert!(status.success());
-    assert!(files::read_toml(&paths[0], &mut 0).is_err());
+    assert!(configured::read_toml(&paths[0], &mut 0).is_err());
     Ok(())
 }
 

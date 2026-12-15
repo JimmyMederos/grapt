@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use crate::agent_spec::{claude, files};
-pub(crate) use crate::agent_spec::{composed_agent_ids, valid_name, Definition, Mode};
+use grapt_extensions::agent_spec::{claude, files};
+pub(crate) use grapt_extensions::agent_spec::{composed_agent_ids, valid_name, Definition, Mode};
 use grapt_extensions::{CatalogEnvironment, CatalogSources, CommandSource};
 
 const MAX_AGENTS: usize = 64;
@@ -49,14 +49,14 @@ struct InstalledLayer {
 fn load_installed(
     sources: &CatalogSources,
     aliases: &BTreeMap<String, String>,
-) -> Result<Vec<InstalledLayer>, crate::plugins::claude::CatalogError> {
+) -> Result<Vec<InstalledLayer>, grapt_extensions::claude_plugin::CatalogError> {
     let project = crate::locations::repository_root(&sources.directory)
-        .map_err(crate::plugins::claude::CatalogError::Project)?
+        .map_err(grapt_extensions::claude_plugin::CatalogError::Project)?
         .unwrap_or(&sources.directory);
     let mut layers = Vec::new();
-    for plugin in crate::plugins::claude::loaded(sources)? {
-        let paths = crate::plugins::claude::components::paths(&plugin, project);
-        let definitions = crate::plugins::claude::components::agent_definitions(
+    for plugin in grapt_extensions::claude_plugin::loaded(sources)? {
+        let paths = grapt_extensions::claude_plugin::components::paths(&plugin, project);
+        let definitions = grapt_extensions::claude_plugin::components::agent_definitions(
             &plugin.snapshot,
             &plugin.manifest,
             aliases,
@@ -169,7 +169,7 @@ impl Catalog {
 
     pub(crate) fn from_sources_typed(
         sources: &CatalogSources,
-    ) -> Result<Self, crate::plugins::claude::CatalogError> {
+    ) -> Result<Self, grapt_extensions::claude_plugin::CatalogError> {
         crate::permission_preset::validate_agent_scopes(&sources.documents)?;
         let aliases = claude::model_aliases(sources)?;
         let plugins = load_installed(sources, &aliases)?;
@@ -200,8 +200,11 @@ impl Catalog {
                 Some("md"),
                 index == 0,
                 &mut capture.aliases,
-            )? {
-                let (definition, agent_notes) = claude::read(&path, &mut capture.bytes, aliases)?;
+            )
+            .map_err(|error| error.to_string())?
+            {
+                let (definition, agent_notes) = claude::read(&path, &mut capture.bytes, aliases)
+                    .map_err(|error| error.to_string())?;
                 if layer
                     .insert(definition.name.clone(), (definition, agent_notes))
                     .is_some()
@@ -274,7 +277,10 @@ impl Catalog {
                 definition.model = previous.and_then(|agent| agent.model.clone());
                 if let Some(previous) = previous {
                     definition.disabled |= previous.disabled;
-                    definition.mode = previous.mode.narrow(definition.mode, &name)?;
+                    definition.mode = previous
+                        .mode
+                        .narrow(definition.mode, &name)
+                        .map_err(|error| error.to_string())?;
                     definition.steps = match (previous.steps, definition.steps) {
                         (Some(left), Some(right)) => Some(left.min(right)),
                         (Some(limit), None) => Some(limit),
@@ -381,7 +387,7 @@ impl Catalog {
                     "hidden":agent.hidden,"permissions":[],
                     "source":source,
                 });
-                if let Some(model) = agent.model()? {
+                if let Some(model) = agent.model().map_err(|error| error.to_string())? {
                     value["model"] = model;
                 }
                 if let Some(color) = &agent.color {
