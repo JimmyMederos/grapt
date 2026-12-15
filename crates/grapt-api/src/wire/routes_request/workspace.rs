@@ -4,7 +4,10 @@ use axum::body::Body;
 use axum::http::Request;
 use axum::response::Response;
 
-use crate::wire::application::ApplicationRequest;
+use crate::wire::application::{
+    ApplicationRequest, CatalogRequest, InstructionRequest, McpRequest, SessionConfigRequest,
+    WorkspaceRequest,
+};
 use crate::wire::query::{self, QueryError};
 use crate::wire::request_body::body;
 use crate::wire::{self as wire};
@@ -31,16 +34,20 @@ pub(super) async fn decode_host_and_instructions(
         HostInstructionEndpoint::SessionCapabilityPut => {
             let session_id = session_only(&request).map_err(query_error_response)?;
             let request = body::<wire::SessionCapabilityPutDto>(request).await?;
-            Ok(ApplicationRequest::SessionCapabilityPut {
-                session_id,
-                request,
-            })
+            Ok(ApplicationRequest::SessionConfig(
+                SessionConfigRequest::CapabilityPut {
+                    session_id,
+                    request,
+                },
+            ))
         }
         HostInstructionEndpoint::InstructionEntryList => session_only(&request)
-            .map(ApplicationRequest::InstructionEntryList)
+            .map(InstructionRequest::EntryList)
+            .map(ApplicationRequest::Instruction)
             .map_err(query_error_response),
         HostInstructionEndpoint::InstructionInspect => session_only(&request)
-            .map(ApplicationRequest::InstructionInspect)
+            .map(InstructionRequest::Inspect)
+            .map(ApplicationRequest::Instruction)
             .map_err(query_error_response),
     }
 }
@@ -79,19 +86,20 @@ pub(super) async fn decode_instruction_entry(
     let raw = query::percent_decode(encoded).map_err(query_error_response)?;
     let key = wire::InstructionEntryKeyDto::parse(raw)
         .ok_or_else(|| query_error_response(QueryError::InvalidValue { field: "key" }))?;
-    match endpoint {
+    let instruction = match endpoint {
         InstructionEntryEndpoint::InstructionEntryRemove => {
-            Ok(ApplicationRequest::InstructionEntryRemove { session_id, key })
+            InstructionRequest::EntryRemove { session_id, key }
         }
         InstructionEntryEndpoint::InstructionEntryPut => {
             let request = body::<wire::InstructionEntryPutDto>(request).await?;
-            Ok(ApplicationRequest::InstructionEntryPut {
+            InstructionRequest::EntryPut {
                 session_id,
                 key,
                 request,
-            })
+            }
         }
-    }
+    };
+    Ok(ApplicationRequest::Instruction(instruction))
 }
 
 pub(super) async fn decode_workspace_and_mcp(
@@ -101,36 +109,47 @@ pub(super) async fn decode_workspace_and_mcp(
     let raw_query = request.uri().query();
     match endpoint {
         WorkspaceMcpEndpoint::IntegrationList => query::project_current(raw_query)
-            .map(ApplicationRequest::IntegrationList)
+            .map(WorkspaceRequest::IntegrationList)
+            .map(ApplicationRequest::Workspace)
             .map_err(query_error_response),
         WorkspaceMcpEndpoint::PluginList => query::project_current(raw_query)
-            .map(ApplicationRequest::PluginList)
+            .map(WorkspaceRequest::PluginList)
+            .map(ApplicationRequest::Workspace)
             .map_err(query_error_response),
         WorkspaceMcpEndpoint::WorkspaceDiff => query::project_current(raw_query)
-            .map(ApplicationRequest::WorkspaceDiff)
+            .map(WorkspaceRequest::Diff)
+            .map(ApplicationRequest::Workspace)
             .map_err(query_error_response),
         WorkspaceMcpEndpoint::WorkspaceWorktree => match query::project_current(raw_query) {
             Ok(query) => body::<wire::WorkspaceWorktreeRequestDto>(request)
                 .await
-                .map(|request| ApplicationRequest::WorkspaceWorktree { query, request }),
+                .map(|request| {
+                    ApplicationRequest::Workspace(WorkspaceRequest::Worktree { query, request })
+                }),
             Err(error) => Err(query_error_response(error)),
         },
         WorkspaceMcpEndpoint::McpInspect => query::mcp_catalog(raw_query)
-            .map(ApplicationRequest::McpInspect)
+            .map(McpRequest::Inspect)
+            .map(ApplicationRequest::Mcp)
             .map_err(query_error_response),
         WorkspaceMcpEndpoint::McpList => query::mcp_catalog(raw_query)
-            .map(ApplicationRequest::McpList)
+            .map(McpRequest::List)
+            .map(ApplicationRequest::Mcp)
             .map_err(query_error_response),
         WorkspaceMcpEndpoint::McpConfigurationList => query::mcp_catalog(raw_query)
-            .map(ApplicationRequest::McpConfigurationList)
+            .map(McpRequest::ConfigurationList)
+            .map(ApplicationRequest::Mcp)
             .map_err(query_error_response),
         WorkspaceMcpEndpoint::McpResources => query::mcp_catalog(raw_query)
-            .map(ApplicationRequest::McpResources)
+            .map(McpRequest::Resources)
+            .map(ApplicationRequest::Mcp)
             .map_err(query_error_response),
         WorkspaceMcpEndpoint::HookImport => match query::mcp_catalog(raw_query) {
             Ok(query) => body::<wire::HookImportRequestDto>(request)
                 .await
-                .map(|request| ApplicationRequest::HookImport { query, request }),
+                .map(|request| {
+                    ApplicationRequest::Workspace(WorkspaceRequest::HookImport { query, request })
+                }),
             Err(error) => Err(query_error_response(error)),
         },
     }
@@ -152,30 +171,31 @@ pub(super) async fn decode_mcp_server_request(
     let server = mcp_server_name(request.uri().path(), max_len, reject_control)
         .map_err(query_error_response)?;
     let query = query::mcp_catalog(raw_query).map_err(query_error_response)?;
-    match endpoint {
-        McpServerEndpoint::Add => Ok(ApplicationRequest::McpAdd {
+    let mcp = match endpoint {
+        McpServerEndpoint::Add => McpRequest::Add {
             server,
             query,
             request: body::<wire::McpAddRequestDto>(request).await?,
-        }),
-        McpServerEndpoint::Approval => Ok(ApplicationRequest::McpApproval { server, query }),
-        McpServerEndpoint::Configuration => Ok(ApplicationRequest::McpConfiguration {
+        },
+        McpServerEndpoint::Approval => McpRequest::Approval { server, query },
+        McpServerEndpoint::Configuration => McpRequest::Configuration {
             server,
             query,
             request: body::<wire::McpConfigurationRequestDto>(request).await?,
-        }),
-        McpServerEndpoint::Reconnect => Ok(ApplicationRequest::McpReconnect { server, query }),
-        McpServerEndpoint::Auth => Ok(ApplicationRequest::McpAuth {
+        },
+        McpServerEndpoint::Reconnect => McpRequest::Reconnect { server, query },
+        McpServerEndpoint::Auth => McpRequest::Auth {
             server,
             query,
             request: body::<wire::McpAuthRequestDto>(request).await?,
-        }),
-        McpServerEndpoint::Content => Ok(ApplicationRequest::McpContent {
+        },
+        McpServerEndpoint::Content => McpRequest::Content {
             server,
             query,
             request: body::<wire::McpContentRequestDto>(request).await?,
-        }),
-    }
+        },
+    };
+    Ok(ApplicationRequest::Mcp(mcp))
 }
 
 pub(super) fn decode_catalog(
@@ -183,51 +203,44 @@ pub(super) fn decode_catalog(
     request: Request<Body>,
 ) -> Result<ApplicationRequest, QueryError> {
     let raw_query = request.uri().query();
-    match endpoint {
+    let catalog = match endpoint {
         CatalogEndpoint::ShellList => {
-            query::project_current(raw_query).map(ApplicationRequest::ShellList)
+            query::project_current(raw_query).map(CatalogRequest::ShellList)
         }
-        CatalogEndpoint::UsageDays => {
-            query::usage_days(raw_query).map(ApplicationRequest::UsageDays)
-        }
+        CatalogEndpoint::UsageDays => query::usage_days(raw_query).map(CatalogRequest::UsageDays),
         CatalogEndpoint::QuestionRequestList => {
-            query::project_current(raw_query).map(ApplicationRequest::QuestionRequestList)
+            query::project_current(raw_query).map(CatalogRequest::QuestionRequestList)
         }
         CatalogEndpoint::FormRequestList => {
-            query::project_current(raw_query).map(ApplicationRequest::FormRequestList)
+            query::project_current(raw_query).map(CatalogRequest::FormRequestList)
         }
         CatalogEndpoint::ReferenceList => {
-            query::project_current(raw_query).map(ApplicationRequest::ReferenceList)
+            query::project_current(raw_query).map(CatalogRequest::ReferenceList)
         }
         CatalogEndpoint::CommandInspect => {
-            query::mcp_catalog(raw_query).map(ApplicationRequest::CommandInspect)
+            query::mcp_catalog(raw_query).map(CatalogRequest::CommandInspect)
         }
         CatalogEndpoint::CommandList => {
-            query::project_current(raw_query).map(ApplicationRequest::CommandList)
+            query::project_current(raw_query).map(CatalogRequest::CommandList)
         }
         CatalogEndpoint::SkillList => {
-            query::project_current(raw_query).map(ApplicationRequest::SkillList)
+            query::project_current(raw_query).map(CatalogRequest::SkillList)
         }
         CatalogEndpoint::LocationGet => {
-            query::project_current(raw_query).map(ApplicationRequest::LocationGet)
+            query::project_current(raw_query).map(CatalogRequest::LocationGet)
         }
-        CatalogEndpoint::ProjectList => {
-            no_query(raw_query).map(|()| ApplicationRequest::ProjectList)
-        }
+        CatalogEndpoint::ProjectList => no_query(raw_query).map(|()| CatalogRequest::ProjectList),
         CatalogEndpoint::ProjectCurrent => {
-            query::project_current(raw_query).map(ApplicationRequest::ProjectCurrent)
+            query::project_current(raw_query).map(CatalogRequest::ProjectCurrent)
         }
         CatalogEndpoint::ProviderList => {
-            query::provider_list(raw_query).map(ApplicationRequest::ProviderList)
+            query::provider_list(raw_query).map(CatalogRequest::ProviderList)
         }
-        CatalogEndpoint::ModelList => {
-            query::model_list(raw_query).map(ApplicationRequest::ModelList)
-        }
+        CatalogEndpoint::ModelList => query::model_list(raw_query).map(CatalogRequest::ModelList),
         CatalogEndpoint::ModelDefault => {
-            query::model_default(raw_query).map(ApplicationRequest::ModelDefault)
+            query::model_default(raw_query).map(CatalogRequest::ModelDefault)
         }
-        CatalogEndpoint::AgentList => {
-            query::agent_list(raw_query).map(ApplicationRequest::AgentList)
-        }
-    }
+        CatalogEndpoint::AgentList => query::agent_list(raw_query).map(CatalogRequest::AgentList),
+    }?;
+    Ok(ApplicationRequest::Catalog(catalog))
 }

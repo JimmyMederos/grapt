@@ -1,10 +1,12 @@
-//! Application dispatch for session lifecycle, messages, history, and permissions.
+//! Application dispatch for session lifecycle, turns, edits, and permissions.
 
 use axum::http::StatusCode;
 use axum::response::Response;
 
 use crate::wire::routes::Endpoint;
-use crate::wire::{ApplicationPort, ApplicationRequest};
+use crate::wire::{
+    ApplicationPort, PermissionRequest, SessionEditRequest, SessionRequest, SessionTurnRequest,
+};
 use crate::SealedPrincipal;
 
 use super::errors::{
@@ -19,35 +21,35 @@ use super::{empty_or, json_or};
 pub(super) async fn execute_session_lifecycle(
     application: &dyn ApplicationPort,
     principal: SealedPrincipal,
-    request: ApplicationRequest,
+    request: SessionRequest,
 ) -> Response {
     match request {
-        ApplicationRequest::SessionList(query) => json_or(
+        SessionRequest::List(query) => json_or(
             application.session_list(principal, query).await,
             Endpoint::SessionList.success_status(),
             session_list_error_response,
         ),
-        ApplicationRequest::SessionActive => json_or(
+        SessionRequest::Active => json_or(
             application.session_active(principal).await,
             Endpoint::SessionActive.success_status(),
             session_active_error_response,
         ),
-        ApplicationRequest::SessionCreate { request, launch } => json_or(
+        SessionRequest::Create { request, launch } => json_or(
             application.session_create(principal, request, launch).await,
             Endpoint::SessionCreate.success_status(),
             session_create_error_response,
         ),
-        ApplicationRequest::SessionGet(session_id) => json_or(
+        SessionRequest::Get(session_id) => json_or(
             application.session_get(principal, session_id).await,
             Endpoint::SessionGet.success_status(),
             session_lookup_error_response,
         ),
-        ApplicationRequest::SessionDelete(session_id) => empty_or(
+        SessionRequest::Delete(session_id) => empty_or(
             application.session_delete(principal, session_id).await,
             Endpoint::SessionDelete.success_status(),
             session_lookup_error_response,
         ),
-        ApplicationRequest::SideQuestion {
+        SessionRequest::SideQuestion {
             session_id,
             request,
         } => json_or(
@@ -57,7 +59,7 @@ pub(super) async fn execute_session_lifecycle(
             Endpoint::SideQuestion.success_status(),
             session_lookup_error_response,
         ),
-        ApplicationRequest::SessionFork {
+        SessionRequest::Fork {
             session_id,
             request,
         } => json_or(
@@ -67,17 +69,21 @@ pub(super) async fn execute_session_lifecycle(
             Endpoint::SessionFork.success_status(),
             session_lookup_error_response,
         ),
-        _ => unreachable!("variant routed by exhaustive execute_application"),
+        SessionRequest::PendingList(session) => json_or(
+            application.session_pending_list(principal, session).await,
+            StatusCode::OK,
+            session_lookup_error_response,
+        ),
     }
 }
 
-pub(super) async fn execute_session_messages(
+pub(super) async fn execute_session_turns(
     application: &dyn ApplicationPort,
     principal: SealedPrincipal,
-    request: ApplicationRequest,
+    request: SessionTurnRequest,
 ) -> Response {
     match request {
-        ApplicationRequest::SessionMessages {
+        SessionTurnRequest::Messages {
             session_id,
             query,
             view,
@@ -88,12 +94,12 @@ pub(super) async fn execute_session_messages(
             Endpoint::SessionMessages.success_status(),
             session_messages_error_response,
         ),
-        ApplicationRequest::SessionSnapshot { session_id } => json_or(
+        SessionTurnRequest::Snapshot { session_id } => json_or(
             application.session_snapshot(principal, session_id).await,
             Endpoint::SessionSnapshot.success_status(),
             session_messages_error_response,
         ),
-        ApplicationRequest::SessionMessage {
+        SessionTurnRequest::Message {
             session_id,
             message_id,
         } => json_or(
@@ -103,7 +109,7 @@ pub(super) async fn execute_session_messages(
             Endpoint::SessionMessage.success_status(),
             session_message_error_response,
         ),
-        ApplicationRequest::SessionPrompt {
+        SessionTurnRequest::Prompt {
             session_id,
             request,
         } => json_or(
@@ -113,7 +119,7 @@ pub(super) async fn execute_session_messages(
             Endpoint::SessionPrompt.success_status(),
             session_prompt_error_response,
         ),
-        ApplicationRequest::SessionInterrupt {
+        SessionTurnRequest::Interrupt {
             session_id,
             request,
         } => empty_or(
@@ -123,17 +129,16 @@ pub(super) async fn execute_session_messages(
             Endpoint::SessionInterrupt.success_status(),
             session_lookup_error_response,
         ),
-        _ => unreachable!("variant routed by exhaustive execute_application"),
     }
 }
 
-pub(super) async fn execute_session_history(
+pub(super) async fn execute_session_edit(
     application: &dyn ApplicationPort,
     principal: SealedPrincipal,
-    request: ApplicationRequest,
+    request: SessionEditRequest,
 ) -> Response {
     match request {
-        ApplicationRequest::SessionRewindPreview {
+        SessionEditRequest::RewindPreview {
             session_id,
             request,
         } => json_or(
@@ -143,7 +148,7 @@ pub(super) async fn execute_session_history(
             StatusCode::OK,
             session_rewind_error_response,
         ),
-        ApplicationRequest::SessionRewind {
+        SessionEditRequest::Rewind {
             session_id,
             request,
         } => json_or(
@@ -153,7 +158,7 @@ pub(super) async fn execute_session_history(
             StatusCode::OK,
             session_rewind_error_response,
         ),
-        ApplicationRequest::SessionReconcile {
+        SessionEditRequest::Reconcile {
             session_id,
             request,
         } => json_or(
@@ -163,7 +168,7 @@ pub(super) async fn execute_session_history(
             StatusCode::OK,
             session_reconcile_error_response,
         ),
-        ApplicationRequest::SessionUndoPreview {
+        SessionEditRequest::UndoPreview {
             session_id,
             request,
         } => json_or(
@@ -173,7 +178,7 @@ pub(super) async fn execute_session_history(
             StatusCode::OK,
             session_undo_error_response,
         ),
-        ApplicationRequest::SessionUndo {
+        SessionEditRequest::Undo {
             session_id,
             request,
         } => json_or(
@@ -183,7 +188,7 @@ pub(super) async fn execute_session_history(
             StatusCode::OK,
             session_undo_error_response,
         ),
-        ApplicationRequest::SessionRedoPreview {
+        SessionEditRequest::RedoPreview {
             session_id,
             request,
         } => json_or(
@@ -193,7 +198,7 @@ pub(super) async fn execute_session_history(
             StatusCode::OK,
             session_undo_error_response,
         ),
-        ApplicationRequest::SessionRedo {
+        SessionEditRequest::Redo {
             session_id,
             request,
         } => json_or(
@@ -203,7 +208,7 @@ pub(super) async fn execute_session_history(
             StatusCode::OK,
             session_undo_error_response,
         ),
-        ApplicationRequest::SessionShell {
+        SessionEditRequest::Shell {
             session_id,
             request,
         } => empty_or(
@@ -213,7 +218,7 @@ pub(super) async fn execute_session_history(
             Endpoint::SessionShell.success_status(),
             session_shell_error_response,
         ),
-        ApplicationRequest::SessionCompact {
+        SessionEditRequest::Compact {
             session_id,
             request,
         } => json_or(
@@ -223,39 +228,38 @@ pub(super) async fn execute_session_history(
             Endpoint::SessionCompact.success_status(),
             session_compact_error_response,
         ),
-        _ => unreachable!("variant routed by exhaustive execute_application"),
     }
 }
 
 pub(super) async fn execute_permissions(
     application: &dyn ApplicationPort,
     principal: SealedPrincipal,
-    request: ApplicationRequest,
+    request: PermissionRequest,
 ) -> Response {
     match request {
-        ApplicationRequest::SandboxGrantList(session) => json_or(
+        PermissionRequest::SandboxGrantList(session) => json_or(
             application.sandbox_grant_list(principal, session).await,
             StatusCode::OK,
             permission_error_response,
         ),
-        ApplicationRequest::SandboxGrantRevoke { session, request } => json_or(
+        PermissionRequest::SandboxGrantRevoke { session, request } => json_or(
             application
                 .sandbox_grant_revoke(principal, session, request)
                 .await,
             StatusCode::OK,
             permission_error_response,
         ),
-        ApplicationRequest::PermissionSavedList(project) => json_or(
+        PermissionRequest::SavedList(project) => json_or(
             application.permission_saved_list(principal, project).await,
             StatusCode::OK,
             permission_error_response,
         ),
-        ApplicationRequest::PermissionList(query) => json_or(
+        PermissionRequest::List(query) => json_or(
             application.permission_list(principal, query).await,
             Endpoint::PermissionList.success_status(),
             permission_error_response,
         ),
-        ApplicationRequest::SessionPermissionCreate {
+        PermissionRequest::SessionCreate {
             session_id,
             request,
         } => json_or(
@@ -265,14 +269,14 @@ pub(super) async fn execute_permissions(
             Endpoint::SessionPermissionCreate.success_status(),
             permission_error_response,
         ),
-        ApplicationRequest::SessionPermissionList(session_id) => json_or(
+        PermissionRequest::SessionList(session_id) => json_or(
             application
                 .session_permission_list(principal, session_id)
                 .await,
             Endpoint::SessionPermissionList.success_status(),
             permission_error_response,
         ),
-        ApplicationRequest::SessionPermissionGet {
+        PermissionRequest::SessionGet {
             session_id,
             request_id,
         } => json_or(
@@ -282,7 +286,7 @@ pub(super) async fn execute_permissions(
             Endpoint::SessionPermissionGet.success_status(),
             permission_error_response,
         ),
-        ApplicationRequest::SessionPermissionReply {
+        PermissionRequest::SessionReply {
             session_id,
             request_id,
             request,
@@ -293,6 +297,5 @@ pub(super) async fn execute_permissions(
             Endpoint::SessionPermissionReply.success_status(),
             permission_error_response,
         ),
-        _ => unreachable!("variant routed by exhaustive execute_application"),
     }
 }

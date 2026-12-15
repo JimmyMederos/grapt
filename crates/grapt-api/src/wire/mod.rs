@@ -155,7 +155,11 @@ pub use session_state::*;
 mod session_context;
 pub use session_context::*;
 
-pub use application::{ApplicationPort, ApplicationRequest, SessionEditApplicationPort};
+pub use application::{
+    ApplicationPort, ApplicationRequest, CatalogRequest, FormRequest, InstructionRequest,
+    McpRequest, PermissionRequest, SessionConfigRequest, SessionEditApplicationPort,
+    SessionEditRequest, SessionRequest, SessionTurnRequest, WorkspaceRequest,
+};
 pub use capture::CaptureApplicationPort;
 pub use capture::{
     register_capture_event_route, CapturePage, CapturePageError, CapturePageRow,

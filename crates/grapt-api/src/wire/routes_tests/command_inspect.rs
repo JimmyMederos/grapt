@@ -7,7 +7,7 @@ async fn command_inspection_read_preserves_location_and_rejects_unknown_queries(
     )
     .await;
     match parsed {
-        Ok(ApplicationRequest::CommandInspect(query)) => {
+        Ok(ApplicationRequest::Catalog(CatalogRequest::CommandInspect(query))) => {
             let value = serde_json::to_value(query)
                 .unwrap_or_else(|error| panic!("command inspect query: {error}"));
             assert_eq!(value["location"]["directory"], "/work/repo");

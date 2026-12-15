@@ -1,41 +1,37 @@
-//! Application dispatch for forms, host control, session configuration, and instructions.
+//! Application dispatch for forms, session configuration, and instructions.
 
 use axum::http::StatusCode;
 use axum::response::Response;
 
-use crate::wire::{ApplicationPort, ApplicationRequest};
+use crate::wire::{ApplicationPort, FormRequest, InstructionRequest, SessionConfigRequest};
 use crate::SealedPrincipal;
 
 use super::errors::{
     form_cancel_error_response, form_create_error_response, form_lookup_error_response,
-    form_reply_error_response, session_lookup_error_response, session_prompt_error_response,
+    form_reply_error_response, session_lookup_error_response,
 };
 use super::{empty_or, json_or};
 
-pub(super) async fn execute_global_forms(
+pub(super) async fn execute_forms(
     application: &dyn ApplicationPort,
     principal: SealedPrincipal,
-    request: ApplicationRequest,
+    request: FormRequest,
 ) -> Response {
+    use FormRequest as R;
     match request {
-        ApplicationRequest::HostControl(request) => json_or(
-            application.host_control(principal, request).await,
-            StatusCode::OK,
-            session_prompt_error_response,
-        ),
-        ApplicationRequest::GlobalFormGet { form_id, query } => json_or(
+        R::GlobalGet { form_id, query } => json_or(
             application.global_form_get(principal, form_id, query).await,
             StatusCode::OK,
             form_lookup_error_response,
         ),
-        ApplicationRequest::GlobalFormState { form_id, query } => json_or(
+        R::GlobalState { form_id, query } => json_or(
             application
                 .global_form_state(principal, form_id, query)
                 .await,
             StatusCode::OK,
             form_lookup_error_response,
         ),
-        ApplicationRequest::GlobalFormReply {
+        R::GlobalReply {
             form_id,
             query,
             request,
@@ -46,29 +42,19 @@ pub(super) async fn execute_global_forms(
             StatusCode::NO_CONTENT,
             form_reply_error_response,
         ),
-        ApplicationRequest::GlobalFormCancel { form_id, query } => empty_or(
+        R::GlobalCancel { form_id, query } => empty_or(
             application
                 .global_form_cancel(principal, form_id, query)
                 .await,
             StatusCode::NO_CONTENT,
             form_cancel_error_response,
         ),
-        _ => unreachable!("variant routed by exhaustive execute_application"),
-    }
-}
-
-pub(super) async fn execute_session_forms(
-    application: &dyn ApplicationPort,
-    principal: SealedPrincipal,
-    request: ApplicationRequest,
-) -> Response {
-    match request {
-        ApplicationRequest::SessionFormList(session) => json_or(
+        R::SessionList(session) => json_or(
             application.session_form_list(principal, session).await,
             StatusCode::OK,
             session_lookup_error_response,
         ),
-        ApplicationRequest::SessionFormCreate {
+        R::SessionCreate {
             session_id,
             request,
         } => json_or(
@@ -78,7 +64,7 @@ pub(super) async fn execute_session_forms(
             StatusCode::OK,
             form_create_error_response,
         ),
-        ApplicationRequest::SessionFormGet {
+        R::SessionGet {
             session_id,
             form_id,
         } => json_or(
@@ -88,7 +74,7 @@ pub(super) async fn execute_session_forms(
             StatusCode::OK,
             form_lookup_error_response,
         ),
-        ApplicationRequest::SessionFormState {
+        R::SessionState {
             session_id,
             form_id,
         } => json_or(
@@ -98,7 +84,7 @@ pub(super) async fn execute_session_forms(
             StatusCode::OK,
             form_lookup_error_response,
         ),
-        ApplicationRequest::SessionFormReply {
+        R::SessionReply {
             session_id,
             form_id,
             request,
@@ -109,7 +95,7 @@ pub(super) async fn execute_session_forms(
             StatusCode::NO_CONTENT,
             form_reply_error_response,
         ),
-        ApplicationRequest::SessionFormCancel {
+        R::SessionCancel {
             session_id,
             form_id,
         } => empty_or(
@@ -119,140 +105,79 @@ pub(super) async fn execute_session_forms(
             StatusCode::NO_CONTENT,
             form_cancel_error_response,
         ),
-        _ => unreachable!("variant routed by exhaustive execute_application"),
     }
 }
 
 pub(super) async fn execute_session_config(
-    application: &dyn ApplicationPort,
-    principal: SealedPrincipal,
-    request: ApplicationRequest,
+    app: &dyn ApplicationPort,
+    p: SealedPrincipal,
+    request: SessionConfigRequest,
 ) -> Response {
+    use SessionConfigRequest as R;
+    let err = session_lookup_error_response;
+    let ok = StatusCode::OK;
+    let nc = StatusCode::NO_CONTENT;
     match request {
-        ApplicationRequest::SessionRename {
-            session_id,
-            request,
-        } => empty_or(
-            application
-                .session_rename(principal, session_id, request)
-                .await,
-            StatusCode::NO_CONTENT,
-            session_lookup_error_response,
-        ),
-        ApplicationRequest::SessionAgentSelect {
-            session_id,
-            request,
-        } => empty_or(
-            application
-                .session_agent_select(principal, session_id, request)
-                .await,
-            StatusCode::NO_CONTENT,
-            session_lookup_error_response,
-        ),
-        ApplicationRequest::SessionPresetGet(session) => json_or(
-            application.session_preset_get(principal, session).await,
-            StatusCode::OK,
-            session_lookup_error_response,
-        ),
-        ApplicationRequest::SessionPresetSelect {
-            session_id,
-            request,
-        } => empty_or(
-            application
-                .session_preset_select(principal, session_id, request)
-                .await,
-            StatusCode::NO_CONTENT,
-            session_lookup_error_response,
-        ),
-        ApplicationRequest::SessionModelSelect {
-            session_id,
-            request,
-        } => empty_or(
-            application
-                .session_model_select(principal, session_id, request)
-                .await,
-            StatusCode::NO_CONTENT,
-            session_lookup_error_response,
-        ),
-        ApplicationRequest::SessionSandboxWorktreeConfigGet(session) => json_or(
-            application
-                .session_sandbox_worktree_config_get(principal, session)
-                .await,
-            StatusCode::OK,
-            session_lookup_error_response,
-        ),
-        ApplicationRequest::SessionSandboxWorktreeConfigCreate {
-            session_id,
-            request,
+        R::Rename {
+            session_id: s,
+            request: r,
+        } => empty_or(app.session_rename(p, s, r).await, nc, err),
+        R::AgentSelect {
+            session_id: s,
+            request: r,
+        } => empty_or(app.session_agent_select(p, s, r).await, nc, err),
+        R::PresetGet(s) => json_or(app.session_preset_get(p, s).await, ok, err),
+        R::PresetSelect {
+            session_id: s,
+            request: r,
+        } => empty_or(app.session_preset_select(p, s, r).await, nc, err),
+        R::ModelSelect {
+            session_id: s,
+            request: r,
+        } => empty_or(app.session_model_select(p, s, r).await, nc, err),
+        R::SandboxWorktreeConfigGet(s) => {
+            json_or(app.session_sandbox_worktree_config_get(p, s).await, ok, err)
+        }
+        R::SandboxWorktreeConfigCreate {
+            session_id: s,
+            request: r,
         } => json_or(
-            application
-                .session_sandbox_worktree_config_create(principal, session_id, request)
-                .await,
-            StatusCode::OK,
-            session_lookup_error_response,
+            app.session_sandbox_worktree_config_create(p, s, r).await,
+            ok,
+            err,
         ),
-        _ => unreachable!("variant routed by exhaustive execute_application"),
+        R::SubagentModelGet(s) => json_or(app.session_subagent_model_get(p, s).await, ok, err),
+        R::SubagentModelSet {
+            session_id: s,
+            request: r,
+        } => empty_or(app.session_subagent_model_set(p, s, r).await, nc, err),
+        R::SubagentModelClear(s) => empty_or(app.session_subagent_model_clear(p, s).await, nc, err),
+        R::CapabilityPut {
+            session_id: s,
+            request: r,
+        } => empty_or(app.session_capability_put(p, s, r).await, nc, err),
     }
 }
 
 pub(super) async fn execute_instructions(
     application: &dyn ApplicationPort,
     principal: SealedPrincipal,
-    request: ApplicationRequest,
+    request: InstructionRequest,
 ) -> Response {
     match request {
-        ApplicationRequest::SessionSubagentModelGet(session) => json_or(
-            application
-                .session_subagent_model_get(principal, session)
-                .await,
-            StatusCode::OK,
-            session_lookup_error_response,
-        ),
-        ApplicationRequest::SessionSubagentModelSet {
-            session_id,
-            request,
-        } => empty_or(
-            application
-                .session_subagent_model_set(principal, session_id, request)
-                .await,
-            StatusCode::NO_CONTENT,
-            session_lookup_error_response,
-        ),
-        ApplicationRequest::SessionSubagentModelClear(session) => empty_or(
-            application
-                .session_subagent_model_clear(principal, session)
-                .await,
-            StatusCode::NO_CONTENT,
-            session_lookup_error_response,
-        ),
-        ApplicationRequest::SessionPendingList(session) => json_or(
-            application.session_pending_list(principal, session).await,
-            StatusCode::OK,
-            session_lookup_error_response,
-        ),
-        ApplicationRequest::SessionCapabilityPut {
-            session_id,
-            request,
-        } => empty_or(
-            application
-                .session_capability_put(principal, session_id, request)
-                .await,
-            StatusCode::NO_CONTENT,
-            session_lookup_error_response,
-        ),
-        ApplicationRequest::InstructionEntryList(session_id) => json_or(
+        InstructionRequest::EntryList(session_id) => json_or(
             application
                 .instruction_entry_list(principal, session_id)
                 .await,
             StatusCode::OK,
             session_lookup_error_response,
         ),
-        ApplicationRequest::InstructionInspect(session_id) => json_or(
+        InstructionRequest::Inspect(session_id) => json_or(
             application.instruction_inspect(principal, session_id).await,
             StatusCode::OK,
             session_lookup_error_response,
         ),
-        ApplicationRequest::InstructionEntryPut {
+        InstructionRequest::EntryPut {
             session_id,
             key,
             request,
@@ -263,13 +188,12 @@ pub(super) async fn execute_instructions(
             StatusCode::NO_CONTENT,
             session_lookup_error_response,
         ),
-        ApplicationRequest::InstructionEntryRemove { session_id, key } => empty_or(
+        InstructionRequest::EntryRemove { session_id, key } => empty_or(
             application
                 .instruction_entry_remove(principal, session_id, key)
                 .await,
             StatusCode::NO_CONTENT,
             session_lookup_error_response,
         ),
-        _ => unreachable!("variant routed by exhaustive execute_application"),
     }
 }

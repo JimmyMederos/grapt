@@ -33,10 +33,10 @@ async fn shell_requires_authentication_and_the_exact_frozen_body() {
             Some("evt_shell"),
         ),
     ] {
-        let Ok(ApplicationRequest::SessionShell {
+        let Ok(ApplicationRequest::SessionEdit(SessionEditRequest::Shell {
             session_id,
             request,
-        }) = request_for(Endpoint::SessionShell, post(path, accepted)).await
+        })) = request_for(Endpoint::SessionShell, post(path, accepted)).await
         else {
             panic!("valid shell body {accepted} was not a shell request");
         };

@@ -8,7 +8,7 @@ async fn preset_read_is_bodyless_and_rejects_bad_identity_or_query() {
     )
     .await;
     match parsed {
-        Ok(ApplicationRequest::SessionPresetGet(id)) => {
+        Ok(ApplicationRequest::SessionConfig(SessionConfigRequest::PresetGet(id))) => {
             assert_eq!(id.as_inner().as_str(), "ses_preset")
         }
         other => panic!("preset read lost its typed Session identity: {other:?}"),

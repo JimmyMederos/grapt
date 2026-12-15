@@ -15,6 +15,10 @@ use super::super::{
 use super::super::{InvalidRequestErrorDto, InvalidRequestErrorDtoTag};
 use super::*;
 use crate::wire::limits::MAX_REQUEST_DTO_BYTES;
+use crate::wire::{
+    CatalogRequest, FormRequest, McpRequest, SessionConfigRequest, SessionEditRequest,
+    SessionRequest, WorkspaceRequest,
+};
 use crate::MaxRouterModules;
 use axum::body::to_bytes;
 use axum::http::header::CONTENT_TYPE;
@@ -412,7 +416,7 @@ async fn query_decoding_is_typed_bounded_and_duplicate_closed() {
     )
     .await;
     match location {
-        Ok(ApplicationRequest::LocationGet(query)) => {
+        Ok(ApplicationRequest::Catalog(CatalogRequest::LocationGet(query))) => {
             let value = serde_json::to_value(query)
                 .unwrap_or_else(|error| panic!("location query did not encode: {error}"));
             assert_eq!(value["location"]["directory"], "/work/project");
@@ -437,7 +441,7 @@ async fn query_decoding_is_typed_bounded_and_duplicate_closed() {
     )
     .await;
     match decoded {
-        Ok(ApplicationRequest::SessionList(query)) => {
+        Ok(ApplicationRequest::Session(SessionRequest::List(query))) => {
             assert!(query.order().as_value().is_some());
             assert!(query.parent_id().as_value().is_some());
             assert!(query.search().as_value().is_some());
@@ -487,7 +491,9 @@ async fn retained_question_list_keeps_location_validation() {
     .await;
     assert!(matches!(
         decoded,
-        Ok(ApplicationRequest::QuestionRequestList(_))
+        Ok(ApplicationRequest::Catalog(
+            CatalogRequest::QuestionRequestList(_)
+        ))
     ));
     for uri in [
         "/api/question/request?surprise=x",
@@ -553,7 +559,7 @@ async fn fork_cutoff_is_optional_typed_and_closed_before_dispatch() {
         let parsed = request_for(Endpoint::SessionFork, request)
             .await
             .unwrap_or_else(|_| panic!("valid fork body refused"));
-        let ApplicationRequest::SessionFork { request, .. } = parsed else {
+        let ApplicationRequest::Session(SessionRequest::Fork { request, .. }) = parsed else {
             panic!("wrong fork dispatch");
         };
         let value =
@@ -611,7 +617,8 @@ async fn renamed_launch_headers_preserve_old_clients_and_refuse_disagreement(
         }
         let built = request_for(Endpoint::SessionCreate, builder.body(Body::from("{}"))?).await;
         if accepted {
-            let Ok(ApplicationRequest::SessionCreate { launch, .. }) = built else {
+            let Ok(ApplicationRequest::Session(SessionRequest::Create { launch, .. })) = built
+            else {
                 panic!("valid launch headers refused");
             };
             assert_eq!(launch, Some(grapt_types::SessionLaunch::Headless));
