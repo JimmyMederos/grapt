@@ -36,36 +36,9 @@ pub struct Utf16Text {
 const RAW_VALUE_TOKEN: &str = "$serde_json::private::RawValue";
 
 impl Utf16Text {
-    /// The UTF-8 byte length of the decoded text. Lone surrogates count at
-    /// the maximum four bytes each, which keeps the bound fail-closed.
-    fn encoded_len(units: &[u16]) -> usize {
-        let mut total = 0;
-        let mut index = 0;
-        while index < units.len() {
-            let unit = units[index];
-            if (0xD800..=0xDBFF).contains(&unit) {
-                if index + 1 < units.len() {
-                    let next = units[index + 1];
-                    if (0xDC00..=0xDFFF).contains(&next) {
-                        total += 4;
-                        index += 2;
-                        continue;
-                    }
-                }
-                total += 4;
-            } else if (0xDC00..=0xDFFF).contains(&unit) {
-                total += 4;
-            } else {
-                total += char::from_u32(unit as u32).map_or(4, |ch| ch.len_utf8());
-            }
-            index += 1;
-        }
-        total
-    }
-
     /// Build from code units, refusing values past the DTO string bound.
     pub fn try_new(units: Vec<u16>) -> Result<Self, &'static str> {
-        if Self::encoded_len(&units) > MAX_DTO_STRING_BYTES {
+        if !grapt_types::protocol::utf16_fits_dto_string(&units) {
             return Err("utf16 text exceeds its dto string bound");
         }
         Ok(Self { units })
@@ -74,10 +47,6 @@ impl Utf16Text {
     /// The empty value: no units.
     pub fn empty() -> Self {
         Self { units: Vec::new() }
-    }
-
-    pub fn units(&self) -> &[u16] {
-        &self.units
     }
 
     /// The decoded text when every unit forms valid UTF-16 text; a lone

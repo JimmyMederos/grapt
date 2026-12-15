@@ -1,9 +1,20 @@
 //! Replay compaction lineage in bounded batches, retaining only selected public rows.
-use super::*;
+use grapt_session::inbox::Inbox;
+use grapt_store::artifact::FilesystemArtifactStore;
+use grapt_types::{CaptureDisposition, RetainedHistory, SessionId};
+
+#[cfg(feature = "testkit")]
+use super::CHAIN_STEPS;
+use super::{
+    read_artifact_text, window::window_recent, RecentProjectionError, Selection, WindowToolRows,
+    MAX_DESCRIPTOR_BYTES, MAX_RECENT_ID_BYTES, MAX_SELECTION_BYTES,
+};
+use crate::continuation::retained;
+use crate::continuation::rows::MAX_CONTINUATION_ROWS;
 
 /// Existing admission estimates, distinct from provider call usage.
 #[derive(Debug, Clone)]
-pub(crate) struct TokenEstimates {
+pub struct TokenEstimates {
     pub before: u64,
     pub after: Option<u64>,
     pub basis: &'static str,
@@ -11,26 +22,28 @@ pub(crate) struct TokenEstimates {
 
 /// A validated compaction state in durable order.
 #[derive(Debug)]
-pub(crate) struct ChainStep {
+pub struct ChainStep {
     pub seq: u64,
     /// The committed `session.compaction.ended.2` event identity.
     pub event: String,
     /// The selection's retained cut: the window start for the next step.
     pub from: u64,
     /// The public recent value this step published.
-    pub recent: Utf16Text,
+    /// UTF-16 units that fit one DTO string.
+    pub recent: Vec<u16>,
     pub token_estimates: Option<TokenEstimates>,
 }
 
 /// The runtime needs the latest state, never an accumulated lifetime vector.
-pub(crate) fn recent_chain<S: grapt_session::inbox::ExposedStore>(
+pub fn recent_chain<S: grapt_session::inbox::ExposedStore>(
     inbox: &Inbox<S>,
     artifacts: &FilesystemArtifactStore,
+    rows: &dyn WindowToolRows,
     session: &SessionId,
 ) -> Result<Vec<ChainStep>, RecentLineageError> {
     let mut latest = Vec::with_capacity(1);
     ChainCursor::new().visit(
-        (inbox, artifacts, session),
+        (inbox, artifacts, rows, session),
         i64::MAX,
         MAX_CONTINUATION_ROWS,
         |step| {
@@ -42,25 +55,33 @@ pub(crate) fn recent_chain<S: grapt_session::inbox::ExposedStore>(
 }
 
 /// Read-local replay state: advancing a page never reconstructs its prefix.
-pub(crate) struct ChainCursor {
+#[derive(Debug)]
+pub struct ChainCursor {
     after: i64,
     window_from: u64,
-    previous_recent: Utf16Text,
+    previous_recent: Vec<u16>,
+}
+
+impl Default for ChainCursor {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl ChainCursor {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             after: -1,
             window_from: 0,
-            previous_recent: Utf16Text::empty(),
+            previous_recent: Vec::new(),
         }
     }
 
-    pub(crate) fn selected_through<S: grapt_session::inbox::ExposedStore>(
+    pub fn selected_through<S: grapt_session::inbox::ExposedStore>(
         &mut self,
         inbox: &Inbox<S>,
         artifacts: &FilesystemArtifactStore,
+        rows: &dyn WindowToolRows,
         session: &SessionId,
         selected: &[u64],
         through: u64,
@@ -68,7 +89,7 @@ impl ChainCursor {
         let through = i64::try_from(through).map_err(RecentLineageError::CoordinateOutOfRange)?;
         let mut steps = Vec::with_capacity(selected.len());
         self.visit(
-            (inbox, artifacts, session),
+            (inbox, artifacts, rows, session),
             through,
             selected.len().max(1),
             |step| {
@@ -82,7 +103,7 @@ impl ChainCursor {
 
     fn visit<S: grapt_session::inbox::ExposedStore>(
         &mut self,
-        (inbox, artifacts, session): (&Inbox<S>, &FilesystemArtifactStore, &SessionId),
+        (inbox, artifacts, rows, session): Reader<'_, S>,
         through: i64,
         batch: usize,
         mut take: impl FnMut(ChainStep),
@@ -104,7 +125,7 @@ impl ChainCursor {
              FROM event WHERE aggregate_family='session' AND aggregate_id=?1 AND {visible}
              AND type='session.compaction.ended.2' AND (seq>?2 OR seq<0) AND seq<=?3 ORDER BY seq LIMIT ?4"))
             .map_err(RecentLineageError::Sqlite)?;
-            let rows = statement
+            let events = statement
                 .query_map((session.as_str(), self.after, through, sql_batch), |row| {
                     Ok((
                         row.get::<_, Option<String>>(0)?,
@@ -115,11 +136,11 @@ impl ChainCursor {
                 .map_err(RecentLineageError::Sqlite)?
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(RecentLineageError::Sqlite)?;
-            let count = rows.len();
-            for (event, seq, data) in rows {
+            let count = events.len();
+            for (event, seq, data) in events {
                 let event = event.ok_or(RecentLineageError::EventIdTooLarge)?;
                 let step = chain_step(
-                    (inbox, artifacts, session),
+                    (inbox, artifacts, rows, session),
                     &event,
                     (seq, data),
                     self.window_from,
@@ -141,15 +162,24 @@ impl ChainCursor {
     }
 }
 
+/// What one lineage replay reads: the inbox, its artifacts, the window's
+/// tool rows and the Session.
+type Reader<'a, S> = (
+    &'a Inbox<S>,
+    &'a FilesystemArtifactStore,
+    &'a dyn WindowToolRows,
+    &'a SessionId,
+);
+
 /// One committed compaction's lineage step, after the steps before it.
 fn chain_step<S: grapt_session::inbox::ExposedStore>(
-    (inbox, artifacts, session): (&Inbox<S>, &FilesystemArtifactStore, &SessionId),
+    (inbox, artifacts, rows, session): Reader<'_, S>,
     event: &str,
     (seq, data): (i64, Option<String>),
     window_from: u64,
-    previous_recent: &Utf16Text,
+    previous_recent: &[u16],
 ) -> Result<ChainStep, RecentLineageError> {
-    #[cfg(test)]
+    #[cfg(feature = "testkit")]
     CHAIN_STEPS.with(|steps| steps.set(steps.get() + 1));
     let seq = u64::try_from(seq).map_err(RecentLineageError::NegativeSequence)?;
     let data = data.ok_or(RecentLineageError::DescriptorTooLarge)?;
@@ -196,6 +226,7 @@ fn chain_step<S: grapt_session::inbox::ExposedStore>(
     let public = window_recent(
         inbox,
         artifacts,
+        rows,
         session,
         window_from,
         selection.source_head,
@@ -222,7 +253,7 @@ fn chain_step<S: grapt_session::inbox::ExposedStore>(
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum RecentLineageError {
+pub enum RecentLineageError {
     #[error("{0}")]
     CoordinateOutOfRange(#[source] std::num::TryFromIntError),
     #[error("{0}")]
@@ -266,11 +297,4 @@ pub(crate) enum RecentLineageError {
     CorruptSelection(#[source] retained::SelectionDecodeError),
     #[error("{0}")]
     UnreadableWindow(#[from] RecentProjectionError),
-}
-
-#[cfg(test)]
-impl From<RecentLineageError> for String {
-    fn from(error: RecentLineageError) -> Self {
-        error.to_string()
-    }
 }

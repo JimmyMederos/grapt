@@ -38,21 +38,27 @@
 
 use std::collections::{HashMap, HashSet};
 
+use grapt_session::inbox::Inbox;
+use grapt_session::SessionHistoryStore;
+use grapt_store::artifact::FilesystemArtifactStore;
+use grapt_store::write::EventStore;
+use grapt_types::protocol::{utf16_fits_dto_string, MAX_DTO_STRING_BYTES, MAX_PROMPT_TEXT_BYTES};
+use grapt_types::{ContentKind, EventSeq, SessionId, ToolCallId};
+
+use super::artifact_reads::{self, read_text as read_artifact_text};
 use super::retained::{Selection, MAX_SELECTION_BYTES};
-use super::*;
-use grapt_api::wire::Utf16Text;
-use grapt_types::{ContentKind, EventSeq, RetainedHistory};
+use super::rows::{BoundedWindow, StoredCall, StoredOutput, MAX_CONTEXT_BYTES, MAX_CONTEXT_ITEMS};
 
 /// The oracle DEFAULT_KEEP_TOKENS.
 const KEEP_TOKENS: u64 = 8_000;
 /// The oracle TOOL_OUTPUT_MAX_CHARS, counted in UTF-16 units.
-pub(super) const TOOL_OUTPUT_MAX_UNITS: usize = 2_000;
+pub const TOOL_OUTPUT_MAX_UNITS: usize = 2_000;
 /// Durable rows one compaction window may read before refusing.
 ///
 /// Compaction must read past the 50_000-row page fold to recover from its
 /// structural limit. The 65_536-row ceiling bounds fixed per-row overhead
 /// to roughly 10 MiB; row data retains the separate projection byte budget.
-pub(super) const MAX_RECENT_WINDOW_ROWS: usize = 65_536;
+pub const MAX_RECENT_WINDOW_ROWS: usize = 65_536;
 /// The projection's own read budget (SC-COMPACT-02), charged before any
 /// fetch across every projected family and by the window's raw-history fold.
 ///
@@ -65,10 +71,10 @@ pub(super) const MAX_RECENT_WINDOW_ROWS: usize = 65_536;
 /// projection's framing on every entry the fitting request could carry.
 /// A larger window retries from a later complete exchange (SC-REL-10);
 /// it still refuses when the public recent value would depend on unread rows.
-pub(super) const MAX_RECENT_MATERIALIZATION_BYTES: usize = 2 * MAX_CONTEXT_BYTES;
+pub const MAX_RECENT_MATERIALIZATION_BYTES: usize = 2 * MAX_CONTEXT_BYTES;
 const _: () = assert!(
     MAX_CONTEXT_BYTES
-        + grapt_api::wire::limits::MAX_PROMPT_TEXT_BYTES
+        + MAX_PROMPT_TEXT_BYTES
         + (MAX_CONTEXT_ITEMS + 1) * (2 * MAX_RECENT_ID_BYTES + SYNTHETIC_LABEL.len() + 2)
         <= MAX_RECENT_MATERIALIZATION_BYTES
 );
@@ -78,26 +84,27 @@ const MAX_DESCRIPTOR_BYTES: usize = 1024 * 1024;
 /// a message or compaction event identity is unconstrained SQLite TEXT, so
 /// the read must bound it itself. A resource bound, not an identity law -
 /// an oversized value is refused, never truncated.
-pub(crate) const MAX_RECENT_ID_BYTES: usize = 256;
+pub const MAX_RECENT_ID_BYTES: usize = 256;
 
 /// The serialized line labels, verbatim from the oracle. Every label is
 /// ASCII, so its byte length is its UTF-16 unit count. The tool labels
-/// also price the bounded reads continuation.rs performs before a fetch.
-pub(super) const USER_LABEL: &str = "[User]: ";
-pub(super) const SYNTHETIC_LABEL: &str = "[Synthetic context]: ";
-pub(super) const ASSISTANT_LABEL: &str = "[Assistant]: ";
-pub(super) const REASONING_LABEL: &str = "[Assistant reasoning]: ";
-pub(super) const TOOL_CALL_LABEL: &str = "[Assistant tool call]: ";
-pub(super) const TOOL_RESULT_LABEL: &str = "[Tool result]: ";
-pub(super) const TOOL_ERROR_LABEL: &str = "[Tool error]: ";
+/// also price the bounded reads the tool-history owner performs before a
+/// fetch.
+pub const USER_LABEL: &str = "[User]: ";
+pub const SYNTHETIC_LABEL: &str = "[Synthetic context]: ";
+pub const ASSISTANT_LABEL: &str = "[Assistant]: ";
+pub const REASONING_LABEL: &str = "[Assistant reasoning]: ";
+pub const TOOL_CALL_LABEL: &str = "[Assistant tool call]: ";
+pub const TOOL_RESULT_LABEL: &str = "[Tool result]: ";
+pub const TOOL_ERROR_LABEL: &str = "[Tool error]: ";
 
 /// The worst UTF-8 length of a unit-truncated tool result: the 2_000 cut
 /// units at at most three bytes apiece, the lone high surrogate the cut
 /// may leave at four, and the 12-unit marker.
-pub(super) const MAX_TRUNCATED_RESULT_BYTES: usize = 1_999 * 3 + 4 + 12;
+pub const MAX_TRUNCATED_RESULT_BYTES: usize = 1_999 * 3 + 4 + 12;
 
 /// Token.estimate: Math.max(0, Math.round(utf16 units / 4)).
-pub(super) fn estimate_tokens(units: &[u16]) -> u64 {
+pub fn estimate_tokens(units: &[u16]) -> u64 {
     let units = u64::try_from(units.len()).unwrap_or(u64::MAX);
     (units.saturating_add(2)) / 4
 }
@@ -106,7 +113,7 @@ pub(super) fn estimate_tokens(units: &[u16]) -> u64 {
 /// otherwise the first 2_000 UTF-16 units plus the newline marker. The
 /// cut is unit-exact like the oracle's slice: a surrogate pair may be
 /// split, leaving a lone high surrogate at the cut.
-pub(super) fn truncate_tool_output_units(units: &[u16]) -> Vec<u16> {
+pub fn truncate_tool_output_units(units: &[u16]) -> Vec<u16> {
     if units.len() <= TOOL_OUTPUT_MAX_UNITS {
         return units.to_vec();
     }
@@ -117,7 +124,7 @@ pub(super) fn truncate_tool_output_units(units: &[u16]) -> Vec<u16> {
 
 /// One assistant part, in the message ordinal order.
 #[derive(Debug)]
-pub(super) enum Part {
+pub enum Part {
     Text(Vec<u16>),
     Reasoning(Vec<u16>),
     Tool {
@@ -131,7 +138,7 @@ pub(super) enum Part {
 /// The oracle assistant-message serialize: the part lines joined with
 /// single newlines. None is the oracle falsy serialize, which the
 /// conversation drops.
-pub(super) fn serialize_assistant(parts: &[Part]) -> Option<Vec<u16>> {
+pub fn serialize_assistant(parts: &[Part]) -> Option<Vec<u16>> {
     let labeled = |label: &str, text: &[u16]| -> Vec<u16> {
         let mut line = label.encode_utf16().collect::<Vec<u16>>();
         line.extend_from_slice(text);
@@ -182,14 +189,24 @@ pub(super) fn serialize_assistant(parts: &[Part]) -> Option<Vec<u16>> {
 
 /// One serialized conversation entry, in durable sequence order.
 #[derive(Debug)]
-pub(super) struct ConversationEntry {
-    pub(super) seq: u64,
+pub struct ConversationEntry {
+    pub seq: u64,
     /// True only for a user promoted input: a synthetic context entry is
     /// not a pullback anchor, matching the oracle type check.
-    pub(super) user: bool,
+    pub user: bool,
     /// UTF-16 units, bounded by the materialization budget, not by the DTO
     /// string bound: only the published recent value is a public string.
-    pub(super) text: Vec<u16>,
+    pub text: Vec<u16>,
+}
+
+/// The head, recent half, and published value produced by [`select_recent`].
+/// The head is discarded material and the halves are internal: only `public`
+/// must fit the DTO string bound.
+#[derive(Debug, PartialEq, Eq)]
+pub struct SelectedRecent {
+    pub head: Vec<u16>,
+    pub recent: Vec<u16>,
+    pub public: Vec<u16>,
 }
 
 /// select plus planContent.recent: the walk, the pullback, the
@@ -197,11 +214,11 @@ pub(super) struct ConversationEntry {
 /// the recent half, and the public value the compaction publishes. The
 /// head is discarded material and the halves are internal: only the
 /// public value must fit the DTO string bound.
-pub(super) fn select_recent(
+pub fn select_recent(
     entries: &[ConversationEntry],
     keep_tokens: u64,
-    previous_recent: &Utf16Text,
-) -> Result<(Vec<u16>, Vec<u16>, Utf16Text), RecentProjectionError> {
+    previous_recent: &[u16],
+) -> Result<SelectedRecent, RecentProjectionError> {
     if entries.is_empty() {
         return Err(RecentProjectionError::EmptyConversation);
     }
@@ -215,12 +232,16 @@ pub(super) fn select_recent(
     }
     let head = join_entry_units(&entries[..split]);
     let recent = join_entry_units(&entries[split..]);
-    let public = if previous_recent.units().is_empty() && head.is_empty() {
-        Utf16Text::empty()
+    let public = if previous_recent.is_empty() && head.is_empty() {
+        Vec::new()
     } else {
         publish(&recent)?
     };
-    Ok((head, recent, public))
+    Ok(SelectedRecent {
+        head,
+        recent,
+        public,
+    })
 }
 
 /// The walk and the pullback, before the latest-user rule.
@@ -247,21 +268,20 @@ fn walk_split(entries: &[ConversationEntry], keep_tokens: u64) -> usize {
 
 /// The marker that opens a published recent value whose oldest text was
 /// dropped to fit the DTO string bound.
-pub(super) const RECENT_CLIPPED_MARKER: &str = "[Earlier recent context truncated]\n";
+pub const RECENT_CLIPPED_MARKER: &str = "[Earlier recent context truncated]\n";
 
 /// The published recent value. The keep budget is soft (the last entry is
 /// always kept, and the split pulls back to a user entry), so the recent
 /// half can outgrow the DTO string bound; compaction never fails on it.
 /// Past the bound, the OLDEST text is dropped behind
 /// the marker so the latest turns survive. A surrogate pair is never split.
-fn publish(recent: &[u16]) -> Result<Utf16Text, RecentProjectionError> {
-    if let Ok(public) = Utf16Text::try_new(recent.to_vec()) {
-        return Ok(public);
+fn publish(recent: &[u16]) -> Result<Vec<u16>, RecentProjectionError> {
+    if utf16_fits_dto_string(recent) {
+        return Ok(recent.to_vec());
     }
     let marker: Vec<u16> = RECENT_CLIPPED_MARKER.encode_utf16().collect();
-    // Utf16Text's own measure: a pair or a lone surrogate is four bytes.
-    let budget =
-        grapt_api::wire::limits::MAX_DTO_STRING_BYTES.saturating_sub(RECENT_CLIPPED_MARKER.len());
+    // The DTO string measure: a pair or a lone surrogate is four bytes.
+    let budget = MAX_DTO_STRING_BYTES.saturating_sub(RECENT_CLIPPED_MARKER.len());
     let mut used = 0usize;
     let mut start = recent.len();
     while start > 0 {
@@ -283,7 +303,12 @@ fn publish(recent: &[u16]) -> Result<Utf16Text, RecentProjectionError> {
     }
     let mut clipped = marker;
     clipped.extend_from_slice(&recent[start..]);
-    Utf16Text::try_new(clipped).map_err(RecentProjectionError::InvalidPublishedText)
+    if !utf16_fits_dto_string(&clipped) {
+        return Err(RecentProjectionError::InvalidPublishedText(
+            "utf16 text exceeds its dto string bound",
+        ));
+    }
+    Ok(clipped)
 }
 
 /// The entries joined with the oracle blank-line separator.
@@ -302,7 +327,7 @@ fn join_entry_units(entries: &[ConversationEntry]) -> Vec<u16> {
 /// where a bound is hit, lets a later start be tried: every other refusal
 /// is evidence. Either way the text is the producer's own message.
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum WindowError {
+pub enum WindowError {
     #[error("{0}")]
     Capacity(&'static str),
     #[error("{0}")]
@@ -384,16 +409,36 @@ impl WindowError {
     }
 }
 
-#[cfg(test)]
-impl From<WindowError> for String {
-    fn from(error: WindowError) -> Self {
-        error.to_string()
-    }
+/// The durable tool rows of one recent window. Their owner decodes the
+/// call identities and terminals; the recent projection only checks,
+/// charges and serializes them. Each read charges `budget` before it
+/// fetches a payload, so a window past the budget refuses as capacity.
+pub trait WindowToolRows {
+    /// The window's recorded tool calls, in durable sequence order.
+    fn calls(
+        &self,
+        store: &EventStore,
+        session: &SessionId,
+        artifacts: &FilesystemArtifactStore,
+        window: BoundedWindow,
+        budget: &mut usize,
+    ) -> Result<Vec<StoredCall>, WindowError>;
+
+    /// The window's model-visible tool terminals, charged against the
+    /// calls they answer.
+    fn outputs(
+        &self,
+        store: &EventStore,
+        session: &SessionId,
+        artifacts: &FilesystemArtifactStore,
+        window: BoundedWindow,
+        budget: (&mut usize, &[StoredCall]),
+    ) -> Result<Vec<StoredOutput>, WindowError>;
 }
 
 /// Charge one serialized unit of the conversation against the budget,
 /// refusing before the fetch when the row cannot fit.
-pub(super) fn charge_recent(
+pub fn charge_recent(
     budget: &mut usize,
     charge: usize,
     refusal: &'static str,
@@ -449,6 +494,7 @@ fn promoted_rows(
 fn conversation_entries<S: grapt_session::inbox::ExposedStore>(
     inbox: &Inbox<S>,
     artifacts: &FilesystemArtifactStore,
+    rows: &dyn WindowToolRows,
     session: &SessionId,
     from: u64,
     source_head: u64,
@@ -488,21 +534,13 @@ fn conversation_entries<S: grapt_session::inbox::ExposedStore>(
         until: Some(until_seq),
         max_rows: MAX_RECENT_WINDOW_ROWS,
     };
-    let calls = stored_calls_for(
+    let calls = rows.calls(inbox.store(), session, artifacts, window, &mut budget)?;
+    let outputs = rows.outputs(
         inbox.store(),
         session,
         artifacts,
         window,
-        None,
-        Some(&mut budget),
-    )?;
-    let outputs = stored_outputs_for(
-        inbox.store(),
-        session,
-        artifacts,
-        window,
-        None,
-        Some((&mut budget, &calls)),
+        (&mut budget, &calls),
     )?;
     let tools = WindowTools::check(&calls, &outputs)?;
     let messages = assistant_messages(inbox.store(), session, from_seq, until_seq)?;
@@ -709,29 +747,31 @@ fn held_text(
 }
 
 mod chain;
-pub(crate) use chain::{recent_chain, ChainCursor, RecentLineageError, TokenEstimates};
-mod window;
 #[cfg(test)]
-pub(super) use window::user_inputs_after;
+mod tests;
+pub use chain::{recent_chain, ChainCursor, ChainStep, RecentLineageError, TokenEstimates};
+mod window;
+#[cfg(feature = "testkit")]
+pub use window::user_inputs_after;
 use window::window_recent;
 
 /// The live-path projection: the public recent value the in-progress
 /// compaction will publish, from the committed chain's retained cut. The
 /// caller holds the inbox guard; this function never re-locks.
-pub(super) fn prepare_recent<S: grapt_session::inbox::ExposedStore>(
+pub fn prepare_recent<S: grapt_session::inbox::ExposedStore>(
     inbox: &Inbox<S>,
     artifacts: &FilesystemArtifactStore,
+    rows: &dyn WindowToolRows,
     session: &SessionId,
     head: u64,
-) -> Result<Utf16Text, RecentPreparationError> {
-    let (window_from, previous_recent) = recent_chain(inbox, artifacts, session)?
+) -> Result<Vec<u16>, RecentPreparationError> {
+    let (window_from, previous_recent) = recent_chain(inbox, artifacts, rows, session)?
         .last()
-        .map_or((0u64, Utf16Text::empty()), |step| {
-            (step.from, step.recent.clone())
-        });
+        .map_or((0u64, Vec::new()), |step| (step.from, step.recent.clone()));
     Ok(window_recent(
         inbox,
         artifacts,
+        rows,
         session,
         window_from,
         head,
@@ -740,22 +780,15 @@ pub(super) fn prepare_recent<S: grapt_session::inbox::ExposedStore>(
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum RecentPreparationError {
+pub enum RecentPreparationError {
     #[error("{0}")]
     Lineage(#[from] RecentLineageError),
     #[error("{0}")]
     Projection(#[from] RecentProjectionError),
 }
 
-#[cfg(test)]
-impl From<RecentPreparationError> for String {
-    fn from(error: RecentPreparationError) -> Self {
-        error.to_string()
-    }
-}
-
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum RecentProjectionError {
+pub enum RecentProjectionError {
     #[error("compaction conversation is empty")]
     EmptyConversation,
     #[error("{0}")]
@@ -793,125 +826,9 @@ pub(crate) enum RecentProjectionError {
     },
 }
 
-#[cfg(test)]
-impl From<RecentProjectionError> for String {
-    fn from(error: RecentProjectionError) -> Self {
-        error.to_string()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// One corpus recent value: the plain string form or the internal
-    /// "secode.unit16" object form, decoded through the public DTO path.
-    fn recent_text(value: &serde_json::Value) -> Result<Utf16Text, String> {
-        serde_json::from_value(value.clone()).map_err(|error| error.to_string())
-    }
-
-    #[test]
-    fn corpus_pins_the_oracle_selection() -> Result<(), String> {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../fixtures/session-recent-parity/cases.json"
-        );
-        let raw = std::fs::read_to_string(path).map_err(|error| {
-            format!("the session-recent-parity corpus is absent or unreadable: {error}")
-        })?;
-        let doc: serde_json::Value = serde_json::from_str(&raw)
-            .map_err(|error| format!("the session-recent-parity corpus is malformed: {error}"))?;
-        if doc.get("schema").and_then(serde_json::Value::as_str)
-            != Some("session-recent-parity-corpus/v1")
-        {
-            return Err("the session-recent-parity corpus has an unexpected schema".to_owned());
-        }
-        let cases = doc
-            .get("cases")
-            .and_then(serde_json::Value::as_array)
-            .ok_or("the session-recent-parity corpus has no cases")?;
-        let mut empty_public = false;
-        let mut nonempty_public = false;
-        for case in cases {
-            let id = case
-                .get("id")
-                .and_then(serde_json::Value::as_str)
-                .ok_or("a corpus case has no id")?
-                .to_owned();
-            let keep_tokens = case
-                .get("keep_tokens")
-                .and_then(serde_json::Value::as_u64)
-                .ok_or("a corpus case has no keep_tokens")?;
-            let previous_recent = recent_text(
-                case.get("previous_recent")
-                    .ok_or("a corpus case has no previous_recent")?,
-            )
-            .map_err(|error| format!("case {id} previous_recent is not a recent value: {error}"))?;
-            let rows = case
-                .get("entries")
-                .and_then(serde_json::Value::as_array)
-                .ok_or("a corpus case has no entries")?;
-            let entries: Vec<ConversationEntry> = rows
-                .iter()
-                .map(|row| {
-                    let text = recent_text(row.get("text").ok_or("corpus entry has no text")?)
-                        .map_err(|error| {
-                            format!("corpus entry text is not a recent value: {error}")
-                        })?;
-                    Ok(ConversationEntry {
-                        seq: row
-                            .get("seq")
-                            .and_then(serde_json::Value::as_u64)
-                            .ok_or("corpus entry has no seq")?,
-                        user: row
-                            .get("user")
-                            .and_then(serde_json::Value::as_bool)
-                            .ok_or("corpus entry has no user")?,
-                        text: text.units().to_vec(),
-                    })
-                })
-                .collect::<Result<Vec<_>, String>>()?;
-            let (head, recent, public) = select_recent(&entries, keep_tokens, &previous_recent)
-                .map_err(|error| format!("case {id} refused: {error}"))?;
-            let expected = |key: &str| -> Result<Utf16Text, String> {
-                recent_text(
-                    case.get(key)
-                        .ok_or_else(|| format!("case {id} has no {key}"))?,
-                )
-                .map_err(|error| format!("case {id} {key} is not a recent value: {error}"))
-            };
-            assert_eq!(
-                head,
-                expected("expected_head")?.units(),
-                "case {id}: head diverges from the frozen oracle"
-            );
-            assert_eq!(
-                recent,
-                expected("expected_recent")?.units(),
-                "case {id}: recent diverges from the frozen oracle"
-            );
-            assert_eq!(
-                public,
-                expected("expected_public")?,
-                "case {id}: public diverges from the frozen oracle"
-            );
-            if public.units().is_empty() {
-                empty_public = true;
-            } else {
-                nonempty_public = true;
-            }
-        }
-        if !empty_public {
-            return Err("the corpus lost its legitimately empty publication".to_owned());
-        }
-        if !nonempty_public {
-            return Err("the corpus lost its non-empty publication".to_owned());
-        }
-        Ok(())
-    }
-}
-
-#[cfg(test)]
+#[cfg(feature = "testkit")]
 thread_local! {
-    pub(crate) static CHAIN_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Committed lineage steps replayed on this thread: lets a caller's test
+    /// prove a paged read never reconstructs a step it already passed.
+    pub static CHAIN_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }

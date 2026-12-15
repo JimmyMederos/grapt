@@ -9,8 +9,8 @@
 
 use super::super::recent::{
     estimate_tokens, prepare_recent, recent_chain, select_recent, serialize_assistant,
-    truncate_tool_output_units, ConversationEntry, Part, MAX_RECENT_MATERIALIZATION_BYTES,
-    MAX_RECENT_WINDOW_ROWS,
+    truncate_tool_output_units, ConversationEntry, Part, SelectedRecent,
+    MAX_RECENT_MATERIALIZATION_BYTES, MAX_RECENT_WINDOW_ROWS,
 };
 use super::super::retained::{Selection, MAX_SUMMARY_BYTES, RETENTION_POLICY};
 use super::*;
@@ -198,10 +198,11 @@ async fn pending_call_serializes_to_its_call_line_only() -> Result<(), String> {
         max_session_seq(&conn, &fixture.session)?
     };
     let recent = on_fixture(&fixture, move |inbox, artifacts, session| {
-        prepare_recent(inbox, artifacts, session, head)
+        prepare_recent(inbox, artifacts, &DurableToolRows, session, head)
+            .map_err(|error| error.to_string())
     })??;
     assert_eq!(
-        recent.as_str().as_deref(),
+        utf16(&recent).as_deref(),
         Some("[User]: use the tool\n\n[Assistant tool call]: read({\"path\":\"fixture.txt\"})"),
         "the pending call must publish its call line only"
     );
@@ -226,10 +227,11 @@ async fn completed_exchange_serializes_call_and_result_lines() -> Result<(), Str
         max_session_seq(&conn, &fixture.session)?
     };
     let recent = on_fixture(&fixture, move |inbox, artifacts, session| {
-        prepare_recent(inbox, artifacts, session, head)
+        prepare_recent(inbox, artifacts, &DurableToolRows, session, head)
+            .map_err(|error| error.to_string())
     })??;
     assert_eq!(
-        recent.as_str().as_deref(),
+        utf16(&recent).as_deref(),
         Some(
             "[User]: use the tool\n\n[Assistant tool call]: read({\"path\":\"fixture.txt\"})\n[Tool result]: fixture output"
         ),
@@ -249,7 +251,7 @@ async fn missing_artifact_refuses_the_projection() -> Result<(), String> {
         max_session_seq(&conn, &fixture.session)?
     };
     let error = on_fixture(&fixture, move |inbox, artifacts, session| {
-        prepare_recent(inbox, artifacts, session, head)
+        prepare_recent(inbox, artifacts, &DurableToolRows, session, head)
     })?
     .err()
     .ok_or_else(|| "the projection published despite missing artifacts".to_owned())?;
@@ -273,7 +275,7 @@ fn negative_sequence_promoted_row_refuses_the_window() -> Result<(), String> {
         .map_err(|error| error.to_string())?;
     }
     let error = on_fixture(&fixture, move |inbox, artifacts, session| {
-        prepare_recent(inbox, artifacts, session, 0)
+        prepare_recent(inbox, artifacts, &DurableToolRows, session, 0)
     })?
     .err()
     .ok_or_else(|| "a negative promoted sequence projected instead of refusing".to_owned())?;
@@ -307,7 +309,13 @@ fn over_bound_promoted_rows_refuse_the_window() -> Result<(), String> {
         })??;
     }
     let error = on_fixture(&fixture, move |inbox, artifacts, session| {
-        prepare_recent(inbox, artifacts, session, MAX_RECENT_WINDOW_ROWS as u64 + 1)
+        prepare_recent(
+            inbox,
+            artifacts,
+            &DurableToolRows,
+            session,
+            MAX_RECENT_WINDOW_ROWS as u64 + 1,
+        )
     })?
     .err()
     .ok_or_else(|| "an over-bound promoted window projected instead of refusing".to_owned())?;
@@ -340,7 +348,7 @@ async fn duplicate_terminal_refuses_the_window() -> Result<(), String> {
         )?;
     }
     let error = on_fixture(&fixture, move |inbox, artifacts, session| {
-        prepare_recent(inbox, artifacts, session, head + 1)
+        prepare_recent(inbox, artifacts, &DurableToolRows, session, head + 1)
     })?
     .err()
     .ok_or_else(|| "a duplicate terminal projected instead of refusing".to_owned())?;
@@ -371,7 +379,7 @@ async fn orphan_terminal_refuses_the_window() -> Result<(), String> {
         )?;
     }
     let error = on_fixture(&fixture, move |inbox, artifacts, session| {
-        prepare_recent(inbox, artifacts, session, head + 1)
+        prepare_recent(inbox, artifacts, &DurableToolRows, session, head + 1)
     })?
     .err()
     .ok_or_else(|| "an orphan terminal projected instead of refusing".to_owned())?;
@@ -439,7 +447,7 @@ fn contradictory_session_identity_refuses_the_chain() -> Result<(), String> {
         .map_err(|error| error.to_string())?;
     }
     let error = on_fixture(&fixture, move |inbox, artifacts, session| {
-        recent_chain(inbox, artifacts, session)
+        recent_chain(inbox, artifacts, &DurableToolRows, session)
     })?
     .err()
     .ok_or_else(|| "a contradictory descriptor chained instead of refusing".to_owned())?;
@@ -473,7 +481,7 @@ fn over_bound_selection_refuses_the_chain() -> Result<(), String> {
     .map_err(|error| format!("oversize descriptor: {error:?}"))?;
     commit_descriptor(&fixture, "evt_srp_oversize", &descriptor)?;
     let error = on_fixture(&fixture, move |inbox, artifacts, session| {
-        recent_chain(inbox, artifacts, session)
+        recent_chain(inbox, artifacts, &DurableToolRows, session)
     })?
     .err()
     .ok_or_else(|| "an over-bound selection chained instead of refusing".to_owned())?;
@@ -716,7 +724,11 @@ fn select_walks_pulls_back_and_applies_the_latest_user_rule() {
             format!("[Assistant]: {}", "x".repeat(40)).as_str(),
         ),
     ];
-    let (head, recent, public) = select_recent(&entries, 1, &Utf16Text::empty())
+    let SelectedRecent {
+        head,
+        recent,
+        public,
+    } = select_recent(&entries, 1, &[])
         .unwrap_or_else(|error| panic!("budgeted conversation refused: {error}"));
     assert_eq!(
         utf16(&head).as_deref(),
@@ -731,7 +743,7 @@ fn select_walks_pulls_back_and_applies_the_latest_user_rule() {
         .as_deref()
     );
     assert_eq!(
-        public.units(),
+        public.as_slice(),
         recent.as_slice(),
         "a non-empty head publishes the recent half"
     );
@@ -739,7 +751,11 @@ fn select_walks_pulls_back_and_applies_the_latest_user_rule() {
         entry(0, true, "[User]: first"),
         entry(1, false, "[Assistant]: a"),
     ];
-    let (head, recent, public) = select_recent(&small, 8_000, &Utf16Text::empty())
+    let SelectedRecent {
+        head,
+        recent,
+        public,
+    } = select_recent(&small, 8_000, &[])
         .unwrap_or_else(|error| panic!("small conversation refused: {error}"));
     assert_eq!(utf16(&head).as_deref(), Some(""));
     assert_eq!(
@@ -747,16 +763,19 @@ fn select_walks_pulls_back_and_applies_the_latest_user_rule() {
         Some("[User]: first\n\n[Assistant]: a")
     );
     assert!(
-        public.units().is_empty(),
+        public.as_slice().is_empty(),
         "no previous recent and no head is the summarize-recent branch"
     );
-    let anchored = Utf16Text::try_new("anchored".encode_utf16().collect())
-        .unwrap_or_else(|error| panic!("test anchor exceeds its bound: {error}"));
-    let (head, recent, public) = select_recent(&small, 8_000, &anchored)
+    let anchored: Vec<u16> = "anchored".encode_utf16().collect();
+    let SelectedRecent {
+        head,
+        recent,
+        public,
+    } = select_recent(&small, 8_000, &anchored)
         .unwrap_or_else(|error| panic!("anchored conversation refused: {error}"));
     assert_eq!(utf16(&head).as_deref(), Some(""));
     assert_eq!(
-        public.units(),
+        public.as_slice(),
         recent.as_slice(),
         "a previous recent anchors the publication"
     );
@@ -767,16 +786,16 @@ fn select_walks_pulls_back_and_applies_the_latest_user_rule() {
         entry(3, false, "[Assistant]: a3"),
         entry(4, true, "[User]: u4"),
     ];
-    let (_, recent, public) = select_recent(&full, 8_000, &Utf16Text::empty())
+    let SelectedRecent { recent, public, .. } = select_recent(&full, 8_000, &[])
         .unwrap_or_else(|error| panic!("walk-to-front refused: {error}"));
     assert_eq!(utf16(&recent).as_deref(), Some("[User]: u4"));
     assert_eq!(
-        public.as_str().as_deref(),
+        utf16(&public).as_deref(),
         Some("[User]: u4"),
         "a walk to the front splits at the latest user past the front"
     );
     assert!(
-        select_recent(&[], 8_000, &Utf16Text::empty()).is_err(),
+        select_recent(&[], 8_000, &[]).is_err(),
         "an empty conversation is refused"
     );
 }
@@ -804,7 +823,7 @@ fn context_budget_is_charged_from_lengths_before_any_fetch() -> Result<(), Strin
         .map_err(|error| error.to_string())?;
     }
     let error = on_fixture(&single, move |inbox, artifacts, session| {
-        prepare_recent(inbox, artifacts, session, 0)
+        prepare_recent(inbox, artifacts, &DurableToolRows, session, 0)
     })?
     .err()
     .ok_or_else(|| "an over-bound single promoted row projected instead of refusing".to_owned())?;
@@ -839,11 +858,11 @@ fn context_budget_is_charged_from_lengths_before_any_fetch() -> Result<(), Strin
     // SC-REL-10: the whole window breaches the wall, so the read starts at
     // the earliest user input that fits and publishes the same final entry.
     let recent = on_fixture(&cumulative, move |inbox, artifacts, session| {
-        prepare_recent(inbox, artifacts, session, 399)
+        prepare_recent(inbox, artifacts, &DurableToolRows, session, 399)
     })?
     .map_err(|error| format!("an over-bound cumulative window refused: {error}"))?;
     assert_eq!(
-        recent.as_str().as_deref(),
+        utf16(&recent).as_deref(),
         Some(format!("[User]: {}", "a".repeat(25_000)).as_str()),
         "the over-bound window must publish its final entry"
     );
@@ -869,11 +888,11 @@ fn context_budget_is_charged_from_lengths_before_any_fetch() -> Result<(), Strin
         })??;
     }
     let recent = on_fixture(&fitting, move |inbox, artifacts, session| {
-        prepare_recent(inbox, artifacts, session, 9)
+        prepare_recent(inbox, artifacts, &DurableToolRows, session, 9)
     })?
     .map_err(|error| format!("a wall-fitting window refused: {error}"))?;
     assert_eq!(
-        recent.as_str().as_deref(),
+        utf16(&recent).as_deref(),
         Some(format!("[User]: {}", "a".repeat(25_000)).as_str()),
         "the wall-fitting window must publish its final entry"
     );
@@ -913,11 +932,11 @@ fn a_promoted_input_crossing_of_the_request_bound_projects() -> Result<(), Strin
     }
     let head = u64::try_from(inputs - 1).map_err(|error| error.to_string())?;
     let recent = on_fixture(&crossing, move |inbox, artifacts, session| {
-        prepare_recent(inbox, artifacts, session, head)
+        prepare_recent(inbox, artifacts, &DurableToolRows, session, head)
     })?
     .map_err(|error| format!("the promoted-input crossing refused: {error}"))?;
     assert_eq!(
-        recent.as_str().as_deref(),
+        utf16(&recent).as_deref(),
         Some(format!("[User]: {:02} {}", inputs - 1, "a".repeat(INPUT_BYTES - 3)).as_str()),
         "the crossing window must publish its final entry"
     );
@@ -942,7 +961,7 @@ fn db_controlled_identity_text_refuses_its_read_bound() -> Result<(), String> {
         .map_err(|error| error.to_string())?;
     }
     let error = on_fixture(&over_id, move |inbox, artifacts, session| {
-        prepare_recent(inbox, artifacts, session, 0)
+        prepare_recent(inbox, artifacts, &DurableToolRows, session, 0)
     })?
     .err()
     .ok_or_else(|| "an oversized promoted identity projected instead of refusing".to_owned())?;
@@ -970,7 +989,7 @@ fn db_controlled_identity_text_refuses_its_read_bound() -> Result<(), String> {
         .map_err(|error| error.to_string())?;
     }
     let error = on_fixture(&over_event, move |inbox, artifacts, session| {
-        recent_chain(inbox, artifacts, session)
+        recent_chain(inbox, artifacts, &DurableToolRows, session)
     })?
     .err()
     .ok_or_else(|| "an oversized compaction identity walked instead of refusing".to_owned())?;

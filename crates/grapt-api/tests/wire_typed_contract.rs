@@ -840,11 +840,7 @@ fn utf16_text_internal_unit_form_round_trips_the_units() {
     let b64 = recent.internal_b64();
     let value = serde_json::json!({ "secode.unit16": b64 });
     let decoded: Utf16Text = must(serde_json::from_value(value), "decode internal form");
-    assert_eq!(
-        decoded.units(),
-        units.as_slice(),
-        "the internal unit form changed the units"
-    );
+    assert_eq!(decoded, recent, "the internal unit form changed the units");
     assert_eq!(
         decoded.internal_b64(),
         b64,
@@ -862,8 +858,7 @@ fn utf16_text_internal_unit_form_round_trips_one_mod_three_lengths() {
     let value = serde_json::json!({ "secode.unit16": b64 });
     let decoded: Utf16Text = must(serde_json::from_value(value), "decode internal form");
     assert_eq!(
-        decoded.units(),
-        recent.units(),
+        decoded, recent,
         "the one-mod-three internal unit form changed the units"
     );
 }

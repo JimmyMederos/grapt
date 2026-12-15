@@ -131,7 +131,8 @@ fn assert_recent_projection(fixture: &Fixture, visible: bool, receipt: &str) -> 
             until: None,
             max_rows: MAX_CONTINUATION_ROWS,
         };
-        let calls = stored_calls_for(inbox.store(), &session, &artifacts, window, None, None)?;
+        let calls = stored_calls_for(inbox.store(), &session, &artifacts, window, None, None)
+            .map_err(|error| error.to_string())?;
         let expected = if visible {
             format!("Tool failed: AuthorityUnavailable\n{receipt}")
         } else {
@@ -145,7 +146,8 @@ fn assert_recent_projection(fixture: &Fixture, visible: bool, receipt: &str) -> 
             window,
             None,
             Some((&mut budget, &calls)),
-        )?;
+        )
+        .map_err(|error| error.to_string())?;
         assert_eq!(outputs.len(), 1);
         assert_eq!(outputs[0].output.as_str(), expected);
         assert_eq!(budget, 0, "recent context must charge the complete receipt");

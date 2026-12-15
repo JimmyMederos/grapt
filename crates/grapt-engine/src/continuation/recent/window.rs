@@ -1,22 +1,36 @@
 //! SC-REL-10: a recent window past its materialization budget is read from
 //! a later exchange opening, publishing the value the whole window gives.
-use super::*;
+use std::collections::HashMap;
+
+use grapt_session::inbox::Inbox;
+use grapt_store::artifact::FilesystemArtifactStore;
+use grapt_store::event::session_tool_terminal::StoredTerminal;
+use grapt_store::write::EventStore;
+use grapt_types::SessionId;
+
+use super::{
+    charge_recent, conversation_entries, estimate_tokens, join_entry_units, publish, select_recent,
+    walk_split, RecentProjectionError, WindowToolRows, KEEP_TOKENS, MAX_RECENT_ID_BYTES,
+    MAX_RECENT_WINDOW_ROWS,
+};
+use crate::continuation::rows::MAX_CONTEXT_BYTES;
 
 /// The public recent value of the window [from, head], read whole when it
 /// fits. Past the budget the read starts at the earliest promoted user
 /// input that fits instead: the published half is the same as long as its
 /// split falls after that start, and otherwise the latest exchange alone
 /// overflows, which is refused rather than truncated.
-pub(super) fn window_recent<S: grapt_session::inbox::ExposedStore>(
+pub fn window_recent<S: grapt_session::inbox::ExposedStore>(
     inbox: &Inbox<S>,
     artifacts: &FilesystemArtifactStore,
+    rows: &dyn WindowToolRows,
     session: &SessionId,
     from: u64,
     head: u64,
-    previous_recent: &Utf16Text,
-) -> Result<Utf16Text, RecentProjectionError> {
-    match conversation_entries(inbox, artifacts, session, from, head) {
-        Ok(entries) => return Ok(select_recent(&entries, KEEP_TOKENS, previous_recent)?.2),
+    previous_recent: &[u16],
+) -> Result<Vec<u16>, RecentProjectionError> {
+    match conversation_entries(inbox, artifacts, rows, session, from, head) {
+        Ok(entries) => return Ok(select_recent(&entries, KEEP_TOKENS, previous_recent)?.public),
         Err(error) if error.is_capacity() => {}
         Err(error) => return Err(error.into()),
     }
@@ -26,7 +40,7 @@ pub(super) fn window_recent<S: grapt_session::inbox::ExposedStore>(
     let mut fitted = None;
     while low < high {
         let middle = low + (high - low) / 2;
-        match conversation_entries(inbox, artifacts, session, starts[middle], head) {
+        match conversation_entries(inbox, artifacts, rows, session, starts[middle], head) {
             Ok(entries) => {
                 fitted = Some(entries);
                 high = middle;
@@ -56,7 +70,7 @@ pub(super) fn window_recent<S: grapt_session::inbox::ExposedStore>(
 
 /// The visible user promoted inputs in (from, head], in sequence order:
 /// the exchange openings a bounded window may start at.
-pub(in crate::continuation) fn user_inputs_after(
+pub fn user_inputs_after(
     store: &EventStore,
     session: &SessionId,
     from: u64,

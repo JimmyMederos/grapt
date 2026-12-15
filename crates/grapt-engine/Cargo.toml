@@ -22,10 +22,11 @@ thiserror = { workspace = true }
 tokio = { workspace = true, features = ["macros", "sync", "time"] }
 
 [features]
-# Exposes the artifact-read byte witness to dependants' tests.
+# Exposes the artifact-read byte and lineage-step witnesses to dependants' tests.
 testkit = []
 
 [dev-dependencies]
+base64 = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["rt"] }
 

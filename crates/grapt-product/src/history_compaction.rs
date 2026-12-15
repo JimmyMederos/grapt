@@ -225,19 +225,22 @@ impl PageRecent {
     ) -> Result<&std::collections::HashMap<String, ReportedCompaction>, String> {
         let artifacts = application.app().executor.artifacts();
         let (cursor, selected) = (&mut self.cursor, &self.selected);
+        let rows = crate::continuation::DurableToolRows;
         let steps = match application.inbox() {
             ReadInbox::Pinned(inbox) => {
-                cursor.selected_through(&*inbox, artifacts, session, selected, through)
+                cursor.selected_through(&*inbox, artifacts, &rows, session, selected, through)
             }
             ReadInbox::Lent(inbox) => {
-                cursor.selected_through(&**inbox, artifacts, session, selected, through)
+                cursor.selected_through(&**inbox, artifacts, &rows, session, selected, through)
             }
         }
         .map_err(|error| format!("compaction recent lineage is unreadable: {error}"))?;
         for step in steps {
-            let value = match step.recent.as_str() {
+            let recent = crate::continuation::public_recent::wire_text(step.recent)
+                .map_err(|error| format!("compaction recent lineage is unreadable: {error}"))?;
+            let value = match recent.as_str() {
                 Some(text) => serde_json::Value::String(text.into_owned()),
-                None => json!({"secode.unit16": step.recent.internal_b64()}),
+                None => json!({"secode.unit16": recent.internal_b64()}),
             };
             self.values.insert(
                 step.event,

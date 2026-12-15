@@ -120,7 +120,7 @@ fn read_window_calls(
             None,
             None,
         )
-        .map_err(String::from)
+        .map_err(|error| error.to_string())
     })
 }
 

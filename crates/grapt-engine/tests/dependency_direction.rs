@@ -22,7 +22,7 @@ const LIBRARIES: &[&str] = &[
     "thiserror",
     "tokio",
 ];
-const DEV: &[&str] = &["tempfile", "tokio"];
+const DEV: &[&str] = &["base64", "tempfile", "tokio"];
 
 fn admit(edge: &Value, crates: &Path) -> bool {
     let name = edge["name"].as_str().unwrap_or_default();

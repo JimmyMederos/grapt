@@ -1682,6 +1682,7 @@ dependencies = [
 name = "grapt-engine"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "grapt-config",
  "grapt-connections",
  "grapt-provider",

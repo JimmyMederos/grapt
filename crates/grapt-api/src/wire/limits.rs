@@ -2,11 +2,11 @@ use std::num::NonZeroUsize;
 
 use thiserror::Error;
 
+pub use grapt_types::protocol::{MAX_DTO_STRING_BYTES, MAX_PROMPT_TEXT_BYTES};
+
 pub const MAX_REQUEST_DTO_BYTES: usize = 65_536;
-pub const MAX_DTO_STRING_BYTES: usize = 262_144;
 pub const MAX_NESTED_ITEMS: usize = 256;
 pub const MAX_PAGE_BYTES: usize = 8_388_608;
-pub const MAX_PROMPT_TEXT_BYTES: usize = 65_536;
 pub const MAX_METADATA_BYTES: usize = 16_384;
 pub const MAX_METADATA_DEPTH: usize = 8;
 pub const MAX_METADATA_NODES: usize = 256;
