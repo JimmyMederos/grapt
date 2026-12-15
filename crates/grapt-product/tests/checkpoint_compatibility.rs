@@ -1,6 +1,8 @@
 #![cfg(feature = "checkpoint-fixture")]
 
-use grapt_product::checkpoint_fixture::{run_fixture_corpus, FixtureError};
+mod checkpoint_fixture;
+
+use checkpoint_fixture::{run_fixture_corpus, FixtureError};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

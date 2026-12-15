@@ -64,36 +64,10 @@
       "inline const FIXTURE_AGENT_IDS": 1,
       "inline fn fixture_agents": 2
     },
-    "crates/grapt-product/src/checkpoint_fixture.rs": {
-      "inline const MAX_FIXTURE_BYTES": 1,
-      "inline const MAX_FIXTURE_CHECKPOINTS": 1,
-      "inline enum FixtureAction": 1,
-      "inline enum FixtureApplyMode": 1,
-      "inline enum FixtureError": 1,
-      "inline fn corrupt_fixture_journal": 1,
-      "inline fn negotiate_fixture": 1,
-      "inline fn open_fixture_product": 1,
-      "inline fn recover_fixture": 1,
-      "inline fn run_fixture_corpus": 1,
-      "inline fn verify_fixture_vcs": 1,
-      "inline fn write_fixture_content": 1,
-      "inline struct FixtureAuthority": 1,
-      "inline struct FixtureCheckpointRun": 1,
-      "inline struct FixtureClock": 1,
-      "inline struct FixtureIds": 1,
-      "inline struct FixtureStepReceipt": 1,
-      "inline struct PersistentFixtureProvider": 1,
-      "inline struct PlainFixtureObserver": 1,
-      "named fixture": 1
-    },
-    "crates/grapt-product/src/checkpoint_fixture/git.rs": {
-      "named fixture": 1
-    },
     "crates/grapt-product/src/fixture_seam.rs": {
       "named fixture": 1
     },
     "crates/grapt-product/src/lib.rs": {
-      "inline mod checkpoint_fixture": 1,
       "inline mod fixture_seam": 1
     },
     "crates/grapt-provider/src/replay.rs": {

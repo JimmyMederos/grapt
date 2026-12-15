@@ -1,8 +1,4 @@
 {
   "comment": "Shrink-only weighed production lines of each production file above 700. Lower an entry as the file shrinks and remove it at or below 700; never add or raise one.",
-  "entries": {
-    "crates/grapt-product/src/checkpoint_fixture.rs": {
-      "production lines": 953
-    }
-  }
+  "entries": {}
 }
