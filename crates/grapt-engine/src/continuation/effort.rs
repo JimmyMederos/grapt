@@ -4,7 +4,7 @@
 use grapt_provider::{CompactionTarget, ReasoningEffort};
 use std::collections::BTreeMap;
 
-pub(super) fn updates(
+pub fn updates(
     users: &[grapt_session::inbox::PromotedMessage],
     messages: &[grapt_session::history::AssistantMessage],
     ceiling: u64,
@@ -70,26 +70,4 @@ pub(super) fn updates(
         }
     }
     result
-}
-
-impl super::DurableContinuation {
-    /// The target the next request is planned for.
-    #[cfg(all(test, feature = "loopback-provider-testkit"))]
-    pub(crate) fn select_target(
-        &self,
-        target: &grapt_types::ResolvedModelTarget,
-        family: grapt_provider::ProtocolFamily,
-    ) {
-        self.select_target_with_effort(target, family, grapt_provider::EffortPolicy::default());
-    }
-
-    pub(crate) fn select_target_with_effort(
-        &self,
-        target: &grapt_types::ResolvedModelTarget,
-        family: grapt_provider::ProtocolFamily,
-        effort: grapt_provider::EffortPolicy,
-    ) {
-        *super::lock(&self.redeemer) =
-            Some(grapt_provider::CompactionTarget::of(target, family).with_effort_policy(effort));
-    }
 }

@@ -61,9 +61,6 @@
     "crates/grapt-product/src/checkpoint_fixture.rs": {
       "production lines": 953
     },
-    "crates/grapt-product/src/continuation/admission.rs": {
-      "production lines": 719
-    },
     "crates/grapt-product/src/continuation/history_tool.rs": {
       "production lines": 782
     },

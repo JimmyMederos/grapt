@@ -1,7 +1,7 @@
 //! Terminal provider usage for admission; estimated counts stay separate.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ConfirmedUsage {
+pub struct ConfirmedUsage {
     pub input: Option<u64>,
     pub context: Option<u64>,
 }
@@ -16,7 +16,7 @@ pub(crate) struct ConfirmedUsage {
 // request was locally estimated at. A provider that omits usage must still
 // compact before it overflows; waiting for a count that never arrives leaves
 // the ceiling unreachable. `None` stays `None`: no evidence is not zero.
-pub(crate) fn auto_compact_reached(context: Option<u64>, window: u64, limit: Option<u64>) -> bool {
+pub fn auto_compact_reached(context: Option<u64>, window: u64, limit: Option<u64>) -> bool {
     context.is_some_and(|used| {
         u128::from(used) * 10 >= u128::from(window) * 9 || limit.is_some_and(|limit| used >= limit)
     })
@@ -24,38 +24,17 @@ pub(crate) fn auto_compact_reached(context: Option<u64>, window: u64, limit: Opt
 
 /// The size the universal ceiling is judged on: the provider's reported total
 /// when there is one, else the local estimate for the request about to be sent.
-pub(crate) fn ceiling_size(reported: Option<u64>, estimated: Option<u64>) -> Option<u64> {
+pub fn ceiling_size(reported: Option<u64>, estimated: Option<u64>) -> Option<u64> {
     reported.or(estimated)
-}
-
-#[cfg(test)]
-impl crate::continuation::DurableContinuation {
-    pub(crate) fn confirmed_usage(
-        &self,
-        attempt: &grapt_types::PhysicalAttemptId,
-    ) -> Result<ConfirmedUsage, ConfirmedUsageError> {
-        let attempt = attempt.clone();
-        self.read_projection(move |reader| {
-            confirmed_usage_in(reader.inbox, &reader.continuation.session, &attempt)
-        })
-    }
-}
-
-impl crate::continuation::ContinuationRead<'_, '_> {
-    pub(crate) fn confirmed_usage(
-        &self,
-        attempt: &grapt_types::PhysicalAttemptId,
-    ) -> Result<ConfirmedUsage, ConfirmedUsageError> {
-        confirmed_usage_in(self.inbox, &self.continuation.session, attempt)
-    }
 }
 
 /// One attempt's provider-confirmed input and context, read from the Session's
 /// durable usage rows; harness estimates never count as confirmed.
-pub(crate) fn confirmed_usage_in<S: grapt_session::inbox::ExposedStore>(
+pub fn confirmed_usage_in<S: grapt_session::inbox::ExposedStore>(
     inbox: &grapt_session::inbox::Inbox<S>,
     session: &grapt_types::SessionId,
     attempt: &grapt_types::PhysicalAttemptId,
+    on_omissions: impl FnOnce(&[grapt_session::HistoryOmission]),
 ) -> Result<ConfirmedUsage, ConfirmedUsageError> {
     // The gaps are logged once at their own durable coordinates: one
     // unreadable usage row costs that observation, so the caller that
@@ -66,7 +45,7 @@ pub(crate) fn confirmed_usage_in<S: grapt_session::inbox::ExposedStore>(
         .usage_for_attempt(session, attempt)
         .map_err(ConfirmedUsageError::UnreadableHistory)
         .map(|(observations, omissions)| {
-            crate::history_notices::log_omissions(session, &omissions);
+            on_omissions(&omissions);
             observations
         })?;
     let usage = grapt_types::usage::reconcile_recorded_usage(&observations)
@@ -96,20 +75,13 @@ pub(crate) fn confirmed_usage_in<S: grapt_session::inbox::ExposedStore>(
     Ok(ConfirmedUsage { input, context })
 }
 
-#[cfg(test)]
-impl crate::continuation::ReadFailure for ConfirmedUsageError {
-    fn read_failed(error: grapt_store::gateway::GatewayError) -> Self {
-        Self::GatewayFailed(error)
-    }
-}
-
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum ConfirmedUsageError {
+pub enum ConfirmedUsageError {
     #[error("{0}")]
     UnreadableHistory(#[source] grapt_session::HistoryReadError),
     #[error("{0}")]
     ConflictingUsage(#[source] grapt_types::usage::UsageReconciliationError),
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testkit"))]
     #[error("{0}")]
     GatewayFailed(#[source] grapt_store::gateway::GatewayError),
 }

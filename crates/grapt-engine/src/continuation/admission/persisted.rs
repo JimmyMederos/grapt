@@ -54,11 +54,12 @@ impl SessionCalibrations {
     /// while it holds none. One measured on another target seeds it only
     /// provisionally. An unreadable notice starts conservative, as a Session
     /// without one does.
-    pub(crate) fn restore<E: std::fmt::Display>(
+    pub fn restore<E>(
         &self,
         session: &SessionId,
         target: &ResolvedModelTarget,
         read: impl FnOnce() -> Result<Option<TokenCalibration>, E>,
+        on_unreadable: impl FnOnce(E),
     ) {
         let mut restored = false;
         self.update(session, |held| {
@@ -70,9 +71,7 @@ impl SessionCalibrations {
         let durable = match read() {
             Ok(durable) => durable,
             Err(reason) => {
-                crate::diagnostics::report(format!(
-                    "session {session}: token calibration is unreadable; estimating without it: {reason}"
-                ));
+                on_unreadable(reason);
                 return;
             }
         };
@@ -105,12 +104,12 @@ impl SessionCalibrations {
     /// calibration. Admission folds it only when it plans the next request,
     /// so without this an execution's final measured call never calibrates
     /// anything a restart could keep. `confirmed` reads that attempt's input.
-    pub(crate) fn fold_last(
+    pub fn fold_last(
         &self,
         session: &SessionId,
         confirmed: impl FnOnce(&grapt_types::PhysicalAttemptId) -> Option<u64>,
     ) {
-        let previous = crate::continuation::lock(&self.0)
+        let previous = super::lock(&self.0)
             .get(session)
             .and_then(|held| held.previous.clone());
         let Some(prior) = previous else {
@@ -128,13 +127,13 @@ impl SessionCalibrations {
 
     /// Write `session`'s calibration through `write` when it is new, its target
     /// changed, or its ratio moved; nothing is written otherwise.
-    pub(crate) fn persist<E>(
+    pub fn persist<E>(
         &self,
         session: &SessionId,
         write: impl FnOnce(&TokenCalibration) -> Result<(), E>,
     ) -> Result<(), E> {
         let next = {
-            let sessions = crate::continuation::lock(&self.0);
+            let sessions = super::lock(&self.0);
             let Some(held) = sessions.get(session) else {
                 return Ok(());
             };
@@ -186,7 +185,7 @@ mod tests {
 
     #[test]
     fn a_calibration_one_process_wrote_seeds_the_next_only_on_its_target() -> Result<(), String> {
-        let target = crate::production::tests::projection_target()?;
+        let target = crate::continuation::admission::test_projection_target()?;
         let session: SessionId = "ses_calibration_restart"
             .parse()
             .map_err(|error: grapt_types::IdError| error.to_string())?;
@@ -203,17 +202,23 @@ mod tests {
         }
         assert_eq!(log.len(), 1, "an unchanged calibration is written once");
         let next = SessionCalibrations::default();
-        next.restore(&session, &target, || {
-            Ok::<_, std::convert::Infallible>(log.first().cloned())
-        });
+        next.restore(
+            &session,
+            &target,
+            || Ok::<_, std::convert::Infallible>(log.first().cloned()),
+            |_| {},
+        );
         let restored = next.get(&session).0.ok_or("not restored")?;
         assert_eq!((restored.confirmed, restored.estimated), (1_000, 4_000));
         let mut foreign = log.first().cloned().ok_or("written")?;
         foreign.target = CalibrationTarget::new("b".repeat(64)).ok_or("target")?;
         let other = SessionCalibrations::default();
-        other.restore(&session, &target, || {
-            Ok::<_, std::convert::Infallible>(Some(foreign))
-        });
+        other.restore(
+            &session,
+            &target,
+            || Ok::<_, std::convert::Infallible>(Some(foreign)),
+            |_| {},
+        );
         let provisional = other.get(&session).0.ok_or("foreign seed dropped")?;
         assert!(
             provisional.provisional,
@@ -231,7 +236,7 @@ mod tests {
 
     #[test]
     fn a_single_measured_call_still_leaves_a_restart_seed() -> Result<(), String> {
-        let target = crate::production::tests::projection_target()?;
+        let target = crate::continuation::admission::test_projection_target()?;
         let session: SessionId = "ses_calibration_single"
             .parse()
             .map_err(|error: grapt_types::IdError| error.to_string())?;
@@ -239,7 +244,7 @@ mod tests {
             grapt_types::PhysicalAttemptId::new("attempt-calibration-single").ok_or("attempt")?;
         let first = SessionCalibrations::default();
         first.update(&session, |held| {
-            held.previous = Some(super::super::Prior {
+            held.previous = Some(crate::continuation::admission::Prior {
                 attempt: Some(attempt.clone()),
                 target: TargetKey::new(&target),
                 items: 1,
@@ -263,9 +268,12 @@ mod tests {
         })?;
         assert_eq!(log.len(), 1, "the final call's sample was not written");
         let restarted = SessionCalibrations::default();
-        restarted.restore(&session, &target, || {
-            Ok::<_, std::convert::Infallible>(log.first().cloned())
-        });
+        restarted.restore(
+            &session,
+            &target,
+            || Ok::<_, std::convert::Infallible>(log.first().cloned()),
+            |_| {},
+        );
         let restored = restarted.get(&session).0.ok_or("not restored")?;
         assert_eq!((restored.confirmed, restored.estimated), (1_000, 4_000));
         Ok(())

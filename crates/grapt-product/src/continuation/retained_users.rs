@@ -23,12 +23,17 @@ pub(super) fn prefix<S: grapt_session::inbox::ExposedStore>(
     original_users: bool,
 ) -> Result<Vec<CodexInputItem>, RetainedUsersError> {
     if !original_users {
-        return Ok(
-            retained_facts::retained_facts(inbox, artifacts, session, current, until)?
-                .into_iter()
-                .map(user)
-                .collect(),
-        );
+        return Ok(retained_facts::retained_facts(
+            inbox,
+            artifacts,
+            &DurableToolRows,
+            session,
+            current,
+            until,
+        )?
+        .into_iter()
+        .map(user)
+        .collect());
     }
     let sequences = grapt_session::inbox::promoted_read::newest_user_sequences(
         inbox.store(),
@@ -68,7 +73,14 @@ pub(super) fn prefix<S: grapt_session::inbox::ExposedStore>(
     // A ledger contains text about completed calls, never replayed calls or
     // results. Exact tail exchanges retain their existing indivisible cut.
     let mut facts = String::new();
-    retained_facts::tool_ledger(inbox.store(), artifacts, session, until, &mut facts)?;
+    retained_facts::tool_ledger(
+        inbox.store(),
+        artifacts,
+        &DurableToolRows,
+        session,
+        until,
+        &mut facts,
+    )?;
     if !facts.is_empty() {
         input.push(user(format!("{LEDGER_LABEL}{facts}")));
     }

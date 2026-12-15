@@ -65,13 +65,13 @@ impl Observation {
     }
 }
 impl SessionCalibrations {
-    pub(crate) fn note_dispatch_loss(&self, loss: u64) {
+    pub fn note_dispatch_loss(&self, loss: u64) {
         if loss == 0 {
             return;
         }
         // Even when the queue is now empty, previously lost samples invalidate
         // complete coverage. We cannot guess which Session lost the record.
-        for accounting in crate::continuation::lock(&self.0).values_mut() {
+        for accounting in super::lock(&self.0).values_mut() {
             if accounting.wire.loss != loss {
                 accounting.wire.previous = None;
                 accounting.wire.loss = loss;
@@ -79,7 +79,7 @@ impl SessionCalibrations {
         }
     }
 
-    pub(crate) fn observe_request(&self, sample: &DispatchSample, loss: u64) {
+    pub fn observe_request(&self, sample: &DispatchSample, loss: u64) {
         let Some(session) = &sample.session else {
             return;
         };
@@ -132,12 +132,12 @@ impl SessionCalibrations {
                 .map(|request| (sample.attempt.clone(), request.clone()));
         });
     }
-    pub(crate) fn request_observation(
+    pub fn request_observation(
         &self,
         session: &SessionId,
         attempt: &PhysicalAttemptId,
     ) -> Option<serde_json::Value> {
-        let sessions = crate::continuation::lock(&self.0);
+        let sessions = super::lock(&self.0);
         let history = &sessions.get(session)?.wire;
         let mut metadata = history
             .observations

@@ -3,15 +3,16 @@
 //! Copyright 2023-2026 SpaceXAI. Modified by Grapt: typed causes, bounded passive
 //! session state, existing target identities and durable recovery observations.
 
-use super::*;
 use grapt_provider::{FailureClassification, ProviderFailureClass};
 use grapt_runtime::supervisor::ProviderFailureDetail;
+use grapt_types::{MessageId, SessionId};
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 const MAX_SESSIONS: usize = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Cause {
+pub enum Cause {
     Context,
     Authentication,
     Quota,
@@ -25,7 +26,7 @@ pub(crate) enum Cause {
 }
 
 impl Cause {
-    pub(super) fn of_compaction(
+    pub fn of_compaction(
         result: &Result<(), grapt_runtime::CompactionFailure>,
         transport: Option<Self>,
     ) -> Self {
@@ -47,7 +48,7 @@ impl Cause {
         }
     }
 
-    pub(super) fn of(failure: Option<&ProviderFailureDetail>) -> Self {
+    pub fn of(failure: Option<&ProviderFailureDetail>) -> Self {
         let Some(failure) = failure else {
             return Self::Other;
         };
@@ -78,7 +79,7 @@ impl Cause {
     /// `Other`, which names it as a permanent failure. A
     /// slow prefill on a local route says nothing against the compaction, and
     /// the vocabulary already calls that class retry-eligible.
-    pub(super) fn of_reason(reason: &grapt_types::AttemptTerminalReason) -> Self {
+    pub fn of_reason(reason: &grapt_types::AttemptTerminalReason) -> Self {
         use grapt_types::{AttemptTerminalReason, ProviderFailureClass as Terminal};
         match reason {
             AttemptTerminalReason::ProviderFailure { class } => match class {
@@ -103,11 +104,11 @@ impl Cause {
 
     /// A summary call refused before it ran. A summary the full adapter kept
     /// waiting past its bound is named retryable, never a permanent failure.
-    pub(super) fn of_refusal(refusal: &grapt_runtime::SummaryRefusal) -> Option<Self> {
+    pub fn of_refusal(refusal: &grapt_runtime::SummaryRefusal) -> Option<Self> {
         refusal.is_saturated().then_some(Self::Transient)
     }
 
-    pub(crate) fn public(self) -> grapt_session::execution::CompactionRecovery {
+    pub fn public(self) -> grapt_session::execution::CompactionRecovery {
         use grapt_session::execution::CompactionRecovery as Public;
         match self {
             Self::Context => Public::Context,
@@ -121,7 +122,7 @@ impl Cause {
         }
     }
 
-    pub(super) fn message(self) -> String {
+    pub fn message(self) -> String {
         self.public().message()
     }
 
@@ -129,7 +130,7 @@ impl Cause {
         matches!(self, Self::NoProgress | Self::DidNotFit)
     }
 
-    pub(super) fn blocks_fallback(self) -> bool {
+    pub fn blocks_fallback(self) -> bool {
         matches!(
             self,
             Self::Context
@@ -154,12 +155,12 @@ struct Last {
 /// nothing here stops a compaction. Forgetting a Session at capacity costs at
 /// most one untrimmed retry and the generic failure message.
 #[derive(Clone, Default)]
-pub(crate) struct Registry(Arc<Mutex<BTreeMap<SessionId, Last>>>);
+pub struct Registry(Arc<Mutex<BTreeMap<SessionId, Last>>>);
 
 impl Registry {
     /// Consume only a failure the current execution's compactor reported.
     /// Optional threshold checks do not report a failure.
-    pub(crate) fn take_failure(&self, session: &SessionId) -> Option<Cause> {
+    pub fn take_failure(&self, session: &SessionId) -> Option<Cause> {
         let mut sessions = lock(&self.0);
         let previous = sessions.get_mut(session)?;
         let reported = std::mem::take(&mut previous.reported);
@@ -170,7 +171,7 @@ impl Registry {
     /// fit, decided after the compaction itself succeeded (a provider-native
     /// or structural one). It is named as did-not-fit, and the next input
     /// runs trimmed, exactly as when the compactor's own guard decides it.
-    pub(crate) fn did_not_fit(&self, session: &SessionId) -> Cause {
+    pub fn did_not_fit(&self, session: &SessionId) -> Cause {
         insert(
             &mut lock(&self.0),
             session,
@@ -198,7 +199,7 @@ impl std::fmt::Debug for Registry {
 }
 
 #[derive(Clone)]
-pub(super) struct Session {
+pub struct Session {
     registry: Registry,
     session: SessionId,
     input: MessageId,
@@ -211,7 +212,7 @@ impl std::fmt::Debug for Session {
 }
 
 impl Session {
-    pub(super) fn new(registry: Registry, session: SessionId, input: MessageId) -> Self {
+    pub fn new(registry: Registry, session: SessionId, input: MessageId) -> Self {
         Self {
             registry,
             session,
@@ -219,13 +220,13 @@ impl Session {
         }
     }
 
-    pub(super) fn promote_input(&mut self, input: &MessageId) {
+    pub fn promote_input(&mut self, input: &MessageId) {
         self.input = input.clone();
     }
 
     /// A compaction that left no usable context ended the last input; a new
     /// input runs on a visibly trimmed context instead of the same summary.
-    pub(super) fn trim_requested(&self) -> bool {
+    pub fn trim_requested(&self) -> bool {
         lock(&self.registry.0)
             .get(&self.session)
             .is_some_and(|previous| {
@@ -233,7 +234,7 @@ impl Session {
             })
     }
 
-    pub(super) fn failed(&self, cause: Cause) {
+    pub fn failed(&self, cause: Cause) {
         insert(
             &mut lock(&self.registry.0),
             &self.session,
@@ -245,17 +246,45 @@ impl Session {
         );
     }
 
-    pub(super) fn report_failure(&self) {
+    pub fn report_failure(&self) {
         if let Some(previous) = lock(&self.registry.0).get_mut(&self.session) {
             previous.reported = true;
         }
     }
 
-    pub(super) fn succeeded(&self) {
+    pub fn succeeded(&self) {
         lock(&self.registry.0).remove(&self.session);
     }
 }
 
+/// Provider-compaction fallback diagnostics from closed failure classes.
+pub fn fallback_reason(reason: &grapt_types::AttemptTerminalReason) -> &'static str {
+    use grapt_types::{AttemptTerminalReason, ProviderFailureClass};
+    match reason {
+        AttemptTerminalReason::ProviderFailure { class } => match class {
+            ProviderFailureClass::Transport => "interrupted",
+            ProviderFailureClass::NoProgressTimeout => "no-progress-timeout",
+            ProviderFailureClass::InvalidProviderOutput => "malformed",
+            ProviderFailureClass::RateLimit
+            | ProviderFailureClass::ProviderInternal
+            | ProviderFailureClass::Authentication
+            | ProviderFailureClass::Quota
+            | ProviderFailureClass::ContentPolicy
+            | ProviderFailureClass::InvalidRequest
+            | ProviderFailureClass::UnknownProvider
+            | ProviderFailureClass::NoRoute
+            | ProviderFailureClass::LocalRefusal => "refused",
+        },
+        AttemptTerminalReason::Interrupted { .. } => "interrupted",
+        _ => "refused",
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|_| panic!("compaction recovery lock poisoned"))
+}
+
 #[cfg(test)]
-#[path = "compaction_recovery_tests.rs"]
 mod tests;

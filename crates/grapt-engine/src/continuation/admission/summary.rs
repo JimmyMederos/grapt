@@ -1,9 +1,10 @@
 //! Summary and rebuilt-context budgeting beside the admission snapshot.
+use super::sizing::SUMMARY_OUTPUT_RESERVE;
 use super::*;
 
 impl DiagnosisSlot {
     /// Tokens of a window a summary request leaves for its output and framing.
-    pub(crate) const SUMMARY_RESERVE: u64 = 16_384;
+    pub const SUMMARY_RESERVE: u64 = 16_384;
 
     /// Why `request`, a summary request, does not fit `budget` with the
     /// summary's output reserve, or `None` when it does. It is counted as its
@@ -13,13 +14,13 @@ impl DiagnosisSlot {
     /// ratio while packing at the margin would refuse every filled payload.
     /// A summary request is judged in tokens, never in raw local units, which
     /// run several times the tokens on prose-heavy history.
-    pub(crate) fn summary_overflow(
+    pub fn summary_overflow(
         &self,
         request: &ProviderRequest,
         budget: u64,
     ) -> Result<Option<String>, ContextFailure> {
         let (calibration, encoding) = {
-            let state = crate::continuation::lock(&self.0);
+            let state = super::lock(&self.0);
             (state.calibration.clone(), state.encoding.clone())
         };
         let full = estimate(request)?;
@@ -49,18 +50,18 @@ impl DiagnosisSlot {
     /// refuse a cache-warm summary that fits. The coding request's admitted
     /// count is judged at the observed ratio, so this extends the same number
     /// the provider confirmed rather than a margin-inflated one.
-    pub(crate) fn warm_summary_overflow(
+    pub fn warm_summary_overflow(
         &self,
         request: &ProviderRequest,
         budget: u64,
     ) -> Result<Option<String>, ContextFailure> {
         // Without measured usage the prefix is not a token observation. Count
         // this exact serialized request rather than extending a guessed prefix.
-        if crate::continuation::lock(&self.0).calibration.is_none() {
+        if super::lock(&self.0).calibration.is_none() {
             return self.summary_overflow(request, budget);
         }
         let (count, calibrated) = {
-            let state = crate::continuation::lock(&self.0);
+            let state = super::lock(&self.0);
             let count = state
                 .request
                 .as_ref()
@@ -101,9 +102,9 @@ impl DiagnosisSlot {
     /// calibrated charge inverted, so [`Self::summary_overflow`] still admits
     /// a payload that fills it (SC-COMPACT-01: one byte per token held the
     /// summary to about a fifth of the window on row A).
-    pub(crate) fn summary_bytes(&self, context_tokens: u64) -> u64 {
+    pub fn summary_bytes(&self, context_tokens: u64) -> u64 {
         let tokens = context_tokens.saturating_sub(Self::SUMMARY_RESERVE);
-        crate::continuation::lock(&self.0)
+        super::lock(&self.0)
             .calibration
             .as_ref()
             .map_or(tokens, |calibration| calibration.within(tokens))
@@ -111,8 +112,8 @@ impl DiagnosisSlot {
 
     /// Local units a working set can retain within its token budget, using
     /// the same conservative calibration as the rebuilt coding request.
-    pub(crate) fn working_set_bytes(&self, tokens: u64) -> u64 {
-        crate::continuation::lock(&self.0)
+    pub fn working_set_bytes(&self, tokens: u64) -> u64 {
+        super::lock(&self.0)
             .calibration
             .as_ref()
             .map_or(tokens, |calibration| calibration.within(tokens))
@@ -122,13 +123,13 @@ impl DiagnosisSlot {
     /// counted as ordinary admission counts the request it becomes
     /// ([`Calibration::tokens`]), so a summary that admission would admit is
     /// never judged too large to keep.
-    pub(crate) fn rebuilt_estimate(
+    pub fn rebuilt_estimate(
         &self,
         history: &[CodexInputItem],
         budget: u64,
     ) -> Result<Option<(u64, u32)>, ContextFailure> {
         let (request, calibration, encoding) = {
-            let state = crate::continuation::lock(&self.0);
+            let state = super::lock(&self.0);
             (
                 state.request.clone(),
                 state.calibration.clone(),

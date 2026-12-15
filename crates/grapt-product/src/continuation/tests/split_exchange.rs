@@ -129,7 +129,8 @@ async fn a_structural_bound_inside_an_exchange_summarizes_below_it() -> Result<(
     }
     let continuation = fixture.continuation(input)?;
     let bound = continuation
-        .structural_admission()?
+        .structural_admission()
+        .map_err(|error| error.to_string())?
         .ok_or("the history did not reach a structural bound")?;
     assert_eq!(
         bound.limit, MAX_CONTEXT_ITEMS as u64,
@@ -159,7 +160,8 @@ async fn a_structural_bound_between_exchanges_is_unchanged() -> Result<(), Strin
     spoken_calls(&fixture).await?;
     let continuation = fixture.continuation(fixture.input.clone())?;
     let bound = continuation
-        .structural_boundary()?
+        .structural_boundary()
+        .map_err(|error| error.to_string())?
         .ok_or("the history did not reach a structural bound")?;
     // The bound is a later exchange's first item; every earlier call's
     // terminal precedes it.
@@ -167,7 +169,12 @@ async fn a_structural_bound_between_exchanges_is_unchanged() -> Result<(), Strin
         event_at(&fixture, bound.value())?.0,
         "session.content.appended.1"
     );
-    assert_eq!(continuation.summary_boundary()?, Some(bound));
+    assert_eq!(
+        continuation
+            .summary_boundary()
+            .map_err(|error| error.to_string())?,
+        Some(bound)
+    );
     Ok(())
 }
 
@@ -186,11 +193,13 @@ async fn one_split_exchange_with_nothing_before_it_refuses_without_an_empty_summ
     exchange(&fixture, 1, 0, ROWS + 1).await?;
     let continuation = fixture.continuation(fixture.input.clone())?;
     let bound = continuation
-        .structural_admission()?
+        .structural_admission()
+        .map_err(|error| error.to_string())?
         .ok_or("the history did not reach a structural bound")?;
     assert_eq!(bound.limit, MAX_CONTINUATION_ROWS as u64);
     let opening = continuation
-        .summary_boundary()?
+        .summary_boundary()
+        .map_err(|error| error.to_string())?
         .ok_or("the bound vanished")?;
     assert!(opening < bound.seq);
     let id = CompactionId::new("split-alone").ok_or("compaction")?;

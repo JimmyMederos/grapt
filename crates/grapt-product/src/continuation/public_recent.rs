@@ -10,7 +10,7 @@ use grapt_engine::continuation::rows::{BoundedWindow, StoredCall, StoredOutput};
 use grapt_session::inbox::{ExposedStore, Inbox};
 use grapt_store::artifact::FilesystemArtifactStore;
 use grapt_store::write::EventStore;
-use grapt_types::SessionId;
+use grapt_types::{SessionId, ToolCallId};
 
 use super::history_tool::{stored_calls_for, stored_outputs_for};
 
@@ -18,6 +18,23 @@ use super::history_tool::{stored_calls_for, stored_outputs_for};
 /// with its reused-call, permission and image identities.
 #[derive(Debug)]
 pub(crate) struct DurableToolRows;
+
+impl grapt_engine::continuation::retained_facts::ToolCallLookup for DurableToolRows {
+    fn call_in_window(
+        &self,
+        store: &EventStore,
+        session: &SessionId,
+        artifacts: &FilesystemArtifactStore,
+        window: BoundedWindow,
+        call: &ToolCallId,
+    ) -> Result<Option<StoredCall>, WindowError> {
+        Ok(
+            stored_calls_for(store, session, artifacts, window, Some(call), None)?
+                .into_iter()
+                .next(),
+        )
+    }
+}
 
 impl WindowToolRows for DurableToolRows {
     fn calls(

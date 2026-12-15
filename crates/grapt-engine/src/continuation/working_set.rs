@@ -1,14 +1,20 @@
 //! Select a complete recent suffix without fetching any more artifacts.
-use super::*;
+
+use grapt_provider::{CodexInputItem, InputMessage, MessageRole};
+use grapt_session::inbox::{ExposedStore, Inbox};
+use grapt_types::SessionId;
+
+use crate::continuation::admission;
+use crate::continuation::rows::{context_item_bytes, MAX_CONTEXT_ITEMS, MAX_CONTINUATION_ROWS};
 
 /// A small exact safety net beside the summary and original user messages.
-pub(super) const TOKEN_BUDGET: u64 = 8_000;
+pub const TOKEN_BUDGET: u64 = 8_000;
 
 /// Newest-first bounded retention (Apache-2.0).
 /// Grapt retains whole exchanges so calls keep their outputs.
-pub(super) fn cut<S: grapt_session::inbox::ExposedStore>(
+pub fn cut<S: ExposedStore>(
     (inbox, session): (&Inbox<S>, &SessionId),
-    context: &RequestContext,
+    (rows, summary): (&[(u64, CodexInputItem)], Option<&str>),
     (current, head): (u64, u64),
     candidates: impl Iterator<Item = u64>,
     max_units: usize,
@@ -27,19 +33,15 @@ pub(super) fn cut<S: grapt_session::inbox::ExposedStore>(
             |row| row.get(0),
         )
         .map_err(WorkingSetError::UnreadableTail)?;
-    let mut removable = context
-        .rows
-        .iter()
-        .filter(|(seq, _)| *seq != current)
-        .try_fold(
-            context.summary.as_ref().map_or(0, String::len),
-            |bytes, (_, item)| {
-                bytes
-                    .checked_add(context_item_bytes(item))
-                    .ok_or(WorkingSetError::SizeOverflow)
-            },
-        )?;
-    let mut rows = context.rows.iter().rev().peekable();
+    let mut removable = rows.iter().filter(|(seq, _)| *seq != current).try_fold(
+        summary.map_or(0, str::len),
+        |bytes, (_, item)| {
+            bytes
+                .checked_add(context_item_bytes(item))
+                .ok_or(WorkingSetError::SizeOverflow)
+        },
+    )?;
+    let mut rows_rev = rows.iter().rev().peekable();
     let (mut bytes, mut units, mut items, mut calls, mut inputs) =
         (0usize, 0usize, 0usize, 0usize, 0usize);
     let mut selected = None;
@@ -48,8 +50,8 @@ pub(super) fn cut<S: grapt_session::inbox::ExposedStore>(
         if event_floor.is_some_and(|floor| sql_cut <= floor) {
             break;
         }
-        while rows.peek().is_some_and(|(seq, _)| *seq >= cut) {
-            let Some((seq, item)) = rows.next() else {
+        while rows_rev.peek().is_some_and(|(seq, _)| *seq >= cut) {
+            let Some((seq, item)) = rows_rev.next() else {
                 break;
             };
             let size = context_item_bytes(item);
@@ -95,7 +97,7 @@ pub(super) fn cut<S: grapt_session::inbox::ExposedStore>(
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum WorkingSetError {
+pub enum WorkingSetError {
     #[error("tail head exceeds SQLite range")]
     HeadOutOfRange(#[source] std::num::TryFromIntError),
     #[error("tail cut exceeds SQLite range")]

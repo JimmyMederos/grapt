@@ -8,7 +8,29 @@
 
 use std::fmt::Write as _;
 
-use super::*;
+use grapt_provider::ToolName;
+use grapt_session::inbox::Inbox;
+use grapt_store::artifact::FilesystemArtifactStore;
+use grapt_store::event::session_tool_terminal::{self, StoredTerminal};
+use grapt_store::write::EventStore;
+use grapt_types::{MessageId, SessionId, ToolCallId, ToolTerminalOutcome};
+
+use crate::continuation::recent::WindowError;
+use crate::continuation::rows::{BoundedWindow, StoredCall, MAX_CONTINUATION_ROWS};
+
+/// Lookup one recorded tool call within a bounded history window.
+/// The product binds this to its decoded tool-history owner (reused calls,
+/// permissions and local image identities).
+pub trait ToolCallLookup {
+    fn call_in_window(
+        &self,
+        store: &EventStore,
+        session: &SessionId,
+        artifacts: &FilesystemArtifactStore,
+        window: BoundedWindow,
+        call: &ToolCallId,
+    ) -> Result<Option<StoredCall>, WindowError>;
+}
 
 const MAX_USER_BYTES: usize = 16 * 1024;
 /// The share of [`MAX_USER_BYTES`] the first earlier input always keeps: it
@@ -18,19 +40,27 @@ const FIRST_INPUT_BYTES: usize = MAX_USER_BYTES / 2;
 const MAX_LEDGER_CALLS: usize = 32;
 const MAX_ARGUMENT_PREVIEW: usize = 256;
 
-pub(super) const FACTS_LABEL: &str = "[Harness-retained facts from durable history before the continuation summary. These are exact records, not model-written. Earlier user inputs are quoted verbatim, oldest first; the current user input remains authoritative.]\n";
+mod labels {
+    pub const FACTS_LABEL: &str = "[Harness-retained facts from durable history before the continuation summary. These are exact records, not model-written. Earlier user inputs are quoted verbatim, oldest first; the current user input remains authoritative.]\n";
+}
+
+#[cfg(any(test, feature = "testkit"))]
+pub use labels::FACTS_LABEL;
+#[cfg(not(any(test, feature = "testkit")))]
+use labels::FACTS_LABEL;
 
 /// The facts for history before `until`, or `None` when there are none.
-pub(super) fn retained_facts<S: grapt_session::inbox::ExposedStore>(
+pub fn retained_facts<S: grapt_session::inbox::ExposedStore>(
     inbox: &Inbox<S>,
     artifacts: &FilesystemArtifactStore,
+    calls: &dyn ToolCallLookup,
     session: &SessionId,
     current: &MessageId,
     until: grapt_types::EventSeq,
 ) -> Result<Option<String>, RetainedFactsError> {
     let mut facts = String::new();
     user_inputs(inbox, session, current, until, &mut facts)?;
-    tool_ledger(inbox.store(), artifacts, session, until, &mut facts)?;
+    tool_ledger(inbox.store(), artifacts, calls, session, until, &mut facts)?;
     Ok((!facts.is_empty()).then(|| format!("{FACTS_LABEL}{facts}")))
 }
 
@@ -143,9 +173,10 @@ pub(super) fn escaped_len(character: char) -> usize {
     }
 }
 
-pub(super) fn tool_ledger(
+pub fn tool_ledger(
     store: &EventStore,
     artifacts: &FilesystemArtifactStore,
+    calls: &dyn ToolCallLookup,
     session: &SessionId,
     until: grapt_types::EventSeq,
     facts: &mut String,
@@ -166,7 +197,8 @@ pub(super) fn tool_ledger(
         terminals.len().min(MAX_LEDGER_CALLS)
     );
     for (_, fact) in terminals.iter().take(MAX_LEDGER_CALLS).rev() {
-        let (tool, arguments) = match called(store, artifacts, session, fact.call(), until)? {
+        let (tool, arguments) = match called(store, artifacts, calls, session, fact.call(), until)?
+        {
             Some((tool, arguments)) => (tool, preview(&arguments)),
             None => ("unknown tool".to_owned(), String::new()),
         };
@@ -179,6 +211,7 @@ pub(super) fn tool_ledger(
 pub(super) fn called(
     store: &EventStore,
     artifacts: &FilesystemArtifactStore,
+    calls: &dyn ToolCallLookup,
     session: &SessionId,
     call: &ToolCallId,
     until: grapt_types::EventSeq,
@@ -188,20 +221,17 @@ pub(super) fn called(
         until: Some(until),
         max_rows: MAX_CONTINUATION_ROWS,
     };
-    Ok(
-        stored_calls_for(store, session, artifacts, window, Some(call), None)?
-            .into_iter()
-            .next()
-            .map(|call| {
-                (
-                    call.tool
-                        .as_ref()
-                        .map_or("unknown tool", ToolName::as_str)
-                        .to_owned(),
-                    call.arguments.as_str().to_owned(),
-                )
-            }),
-    )
+    Ok(calls
+        .call_in_window(store, session, artifacts, window, call)?
+        .map(|call| {
+            (
+                call.tool
+                    .as_ref()
+                    .map_or("unknown tool", ToolName::as_str)
+                    .to_owned(),
+                call.arguments.as_str().to_owned(),
+            )
+        }))
 }
 
 pub(super) fn preview(arguments: &str) -> String {
@@ -286,7 +316,7 @@ pub(super) fn model_terminals(
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum RetainedFactsError {
+pub enum RetainedFactsError {
     #[error("{0}")]
     EncodeQuote(#[source] serde_json::Error),
     #[error("{0}")]
@@ -296,9 +326,7 @@ pub(crate) enum RetainedFactsError {
     #[error("earlier user inputs are unreadable: {0}")]
     EarlierInputsUnreadable(#[source] grapt_session::inbox::InboxError),
     #[error("{0}")]
-    UnreadableToolHistory(#[from] super::history_tool::ToolHistoryError),
-    #[error("{0}")]
-    UnreadableWindow(#[from] super::recent::WindowError),
+    UnreadableWindow(#[from] WindowError),
     #[error("tool window exceeds SQLite range")]
     WindowOutOfRange(#[source] std::num::TryFromIntError),
     #[error("retained cut exceeds SQLite range")]
@@ -341,5 +369,18 @@ mod tests {
         let shown = preview(&long);
         assert!(shown.ends_with(&format!("... ({} bytes)", long.len())));
         assert!(shown.len() <= MAX_ARGUMENT_PREVIEW + 32);
+    }
+
+    /// The escaped length is serde_json's, character by character.
+    #[test]
+    fn the_escaped_length_is_what_json_writes() {
+        for character in (0u32..0x80)
+            .filter_map(char::from_u32)
+            .chain(['\u{7f}', 'é', '€', '😀', '\u{2028}'])
+        {
+            let written =
+                serde_json::to_string(&character.to_string()).map_or(0, |json| json.len() - 2);
+            assert_eq!(escaped_len(character), written, "{character:?}");
+        }
     }
 }

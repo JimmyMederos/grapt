@@ -4,11 +4,12 @@
 //! confirmed usage. It never exceeds the byte bound, never crosses a target,
 //! and never replaces a confirmed prefix.
 
+use super::sizing::SUMMARY_OUTPUT_RESERVE;
 use super::*;
 use grapt_provider::{InputMessage, MessageRole};
 
 fn coding(content: &str) -> Result<ProviderRequest, String> {
-    let target = crate::production::tests::projection_target()?;
+    let target = test_projection_target()?;
     Ok(ProviderRequest::ChatGptCodex(
         grapt_provider::ChatGptCodexRequest {
             model: target.model_ref().clone(),
@@ -63,7 +64,7 @@ fn admit_coding(
 /// while the packing margin would have compacted it.
 #[test]
 fn cq_the_admitted_count_is_the_observed_ratio_not_the_packing_margin() -> Result<(), String> {
-    let target = crate::production::tests::projection_target()?;
+    let target = test_projection_target()?;
     for (units, confirmed) in [(216_500, 106_000), (209_006, 104_503)] {
         let request = coding(&"x".repeat(units - 320))?;
         let units = units as u64;
@@ -105,7 +106,7 @@ fn prior() -> Result<ProviderRequest, String> {
 
 #[test]
 fn cq_the_suffix_is_judged_at_the_confirmed_ratio_and_never_above_bytes() -> Result<(), String> {
-    let target = crate::production::tests::projection_target()?;
+    let target = test_projection_target()?;
     let prior = prior()?;
     let raw = estimate(&prior).map_err(|error| format!("{error:?}"))?;
     assert_eq!(raw, 4384);
@@ -155,7 +156,7 @@ fn cq_the_suffix_is_judged_at_the_confirmed_ratio_and_never_above_bytes() -> Res
 
 #[test]
 fn cq_a_changed_prefix_is_calibrated_but_not_discounted() -> Result<(), String> {
-    let target = crate::production::tests::projection_target()?;
+    let target = test_projection_target()?;
     let prior = prior()?;
     let rebuilt = coding(&"z".repeat(2_000))?;
     let full = estimate(&rebuilt).map_err(|error| format!("{error:?}"))?;
@@ -185,7 +186,7 @@ fn cq_a_changed_prefix_is_calibrated_but_not_discounted() -> Result<(), String> 
 
 #[test]
 fn cq_calibration_follows_its_session_and_target_into_the_next_execution() -> Result<(), String> {
-    let target = crate::production::tests::projection_target()?;
+    let target = test_projection_target()?;
     let sessions = SessionCalibrations::default();
     let owner = session("ses_cq_calibrated")?;
     let prior = prior()?;
@@ -213,7 +214,7 @@ fn cq_calibration_follows_its_session_and_target_into_the_next_execution() -> Re
     // Another issuance of the target (a new model/route/account binding) is
     // judged provisionally at this ratio until its own usage arrives; another
     // Session starts from the byte bound.
-    let replacement = crate::production::tests::projection_target()?;
+    let replacement = test_projection_target()?;
     assert_eq!(
         next.estimate(&fresh, &replacement, None),
         Ok(Estimate {
@@ -231,7 +232,7 @@ fn cq_calibration_follows_its_session_and_target_into_the_next_execution() -> Re
 
 #[test]
 fn cq_session_calibrations_stay_bounded() -> Result<(), String> {
-    let target = crate::production::tests::projection_target()?;
+    let target = test_projection_target()?;
     let sessions = SessionCalibrations::default();
     for index in 0..=MAX_CALIBRATED_SESSIONS {
         let calibration =
@@ -240,10 +241,7 @@ fn cq_session_calibrations_stay_bounded() -> Result<(), String> {
             shared.calibration = Some(calibration)
         });
     }
-    assert_eq!(
-        crate::continuation::lock(&sessions.0).len(),
-        MAX_CALIBRATED_SESSIONS
-    );
+    assert_eq!(super::lock(&sessions.0).len(), MAX_CALIBRATED_SESSIONS);
     assert!(sessions
         .get(&session(&format!(
             "ses_cq_bound_{MAX_CALIBRATED_SESSIONS:04}"
@@ -279,7 +277,7 @@ fn long_session(
 #[test]
 fn cq_a_new_execution_is_counted_from_the_confirmed_count_of_the_request_it_repeats(
 ) -> Result<(), String> {
-    let target = crate::production::tests::projection_target()?;
+    let target = test_projection_target()?;
     let sessions = SessionCalibrations::default();
     let owner = session("ses_cq_seeded")?;
     let long = coding(&"x".repeat(280_000))?;
@@ -320,7 +318,7 @@ fn cq_a_new_execution_is_counted_from_the_confirmed_count_of_the_request_it_repe
 /// calibrated whole request.
 #[test]
 fn cq_changed_history_falls_back_to_calibration() -> Result<(), String> {
-    let target = crate::production::tests::projection_target()?;
+    let target = test_projection_target()?;
     let long = coding(&"x".repeat(280_000))?;
     let prior = estimate(&long).map_err(|error| format!("{error:?}"))?;
     let owner = session("ses_cq_fallback")?;
@@ -412,7 +410,7 @@ fn cq_output_reserve_is_the_bound_the_request_actually_asks_for() -> Result<(), 
 /// judges the rebuilt request at the target's measured ratio.
 #[test]
 fn a_new_plan_keeps_the_calibration_its_compaction_reads() -> Result<(), String> {
-    let target = crate::production::tests::projection_target()?;
+    let target = test_projection_target()?;
     let slot = DiagnosisSlot::default();
     let request = prior()?;
     slot.record_request(&request, 0)
@@ -435,7 +433,7 @@ fn a_new_plan_keeps_the_calibration_its_compaction_reads() -> Result<(), String>
         Ok(Some(((full * 1200).div_ceil(4384), OUTPUT_RESERVE)))
     );
     let kept = |slot: &DiagnosisSlot| {
-        crate::continuation::lock(&slot.0)
+        super::lock(&slot.0)
             .calibration
             .as_ref()
             .map(|held| held.provisional)
@@ -444,7 +442,7 @@ fn a_new_plan_keeps_the_calibration_its_compaction_reads() -> Result<(), String>
     assert_eq!(kept(&slot), Some(false), "its own target's ratio stays");
     // A target switched mid-execution reads the kept ratio only provisionally.
     slot.clear();
-    slot.retarget(&crate::production::tests::projection_target()?);
+    slot.retarget(&test_projection_target()?);
     assert_eq!(
         kept(&slot),
         Some(true),
@@ -463,7 +461,7 @@ fn cq_pinned_corpus_is_never_under_counted_and_is_counted_closer() -> Result<(),
         .unwrap_or_else(|error| panic!("pinned corpus {} is required: {error}", path.display()));
     let corpus: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
     assert_eq!(corpus["schema"], "context-quality-estimator-corpus/v1");
-    let target = crate::production::tests::projection_target()?;
+    let target = test_projection_target()?;
     let (mut before, mut after) = (Vec::new(), Vec::new());
     let mut judged_ratio = Vec::new();
     for (case, rows) in corpus["cases"].as_object().ok_or("cases")? {
@@ -548,7 +546,7 @@ fn cq_pinned_corpus_is_never_under_counted_and_is_counted_closer() -> Result<(),
 /// window keeps one byte per token.
 #[test]
 fn a_summary_history_fills_what_the_calibrated_charge_admits() -> Result<(), String> {
-    let target = crate::production::tests::projection_target()?;
+    let target = test_projection_target()?;
     // 1000 confirmed tokens for 3500 estimated bytes: 3.5 bytes per token.
     let calibration = Calibration::new(TargetKey::new(&target), 1000, 3500).ok_or("calibration")?;
     for tokens in [1u64, 4096, 483_616, 1_000_000] {
@@ -586,7 +584,7 @@ fn a_summary_history_fills_what_the_calibrated_charge_admits() -> Result<(), Str
 /// row A its absence sent every compaction to the cold, uncached summary.
 #[test]
 fn a_structural_refusal_reuses_only_the_request_last_sent() -> Result<(), String> {
-    let target = crate::production::tests::projection_target()?;
+    let target = test_projection_target()?;
     let sent = coding("the request the provider received")?;
     let calibration = Calibration::new(TargetKey::new(&target), 1000, 3500).ok_or("calibration")?;
     let slot = DiagnosisSlot::default();
@@ -660,7 +658,7 @@ fn reasoning_replay(
 /// which a later request without that replay is judged at.
 #[test]
 fn a_megabyte_of_reasoning_replay_does_not_skew_the_calibration() -> Result<(), String> {
-    let target = crate::production::tests::projection_target()?;
+    let target = test_projection_target()?;
     let mut request = coding(&"x".repeat(100_000))?;
     let text = estimate(&request).map_err(|error| format!("{error:?}"))?;
     let ProviderRequest::ChatGptCodex(codex) = &mut request else {
@@ -698,8 +696,8 @@ fn a_megabyte_of_reasoning_replay_does_not_skew_the_calibration() -> Result<(), 
 /// past the bound is still refused.
 #[test]
 fn a_request_admitted_under_the_byte_bound_is_not_refused_for_its_framing() -> Result<(), String> {
-    use crate::continuation::MAX_CONTEXT_BYTES as BOUND;
-    let target = crate::production::tests::projection_target()?;
+    use crate::continuation::rows::MAX_CONTEXT_BYTES as BOUND;
+    let target = test_projection_target()?;
     let mut admitted = coding(&"u".repeat(1000))?;
     if let ProviderRequest::ChatGptCodex(codex) = &mut admitted {
         let item = codex.input.first().cloned().ok_or("fixture input")?;

@@ -3,6 +3,9 @@ use grapt_provider::DispatchSample;
 use grapt_types::usage::ReconciledUsage;
 use grapt_types::{AttemptUsage, UsageObservationPhase};
 mod cost;
+
+/// JavaScript `Number.MAX_SAFE_INTEGER` (`2^53 - 1`), matching `SafeTokenCount::MAX`.
+const MAX_SAFE_TOKEN_COUNT: u64 = (1u64 << 53) - 1;
 #[derive(Default)]
 pub(super) struct Totals {
     cost: cost::Totals,
@@ -18,7 +21,7 @@ pub(super) struct Totals {
 fn add(total: &mut u64, value: u64, overflow: &mut bool) {
     match total
         .checked_add(value)
-        .filter(|sum| *sum <= grapt_api::wire::SafeTokenCount::MAX)
+        .filter(|sum| *sum <= MAX_SAFE_TOKEN_COUNT)
     {
         Some(sum) => *total = sum,
         None => *overflow = true,
@@ -88,8 +91,7 @@ impl Totals {
                 .checked_add(input)
                 .zip(self.read.checked_add(read))
                 .filter(|(input, read)| {
-                    *input <= grapt_api::wire::SafeTokenCount::MAX
-                        && *read <= grapt_api::wire::SafeTokenCount::MAX
+                    *input <= MAX_SAFE_TOKEN_COUNT && *read <= MAX_SAFE_TOKEN_COUNT
                 });
             match sums {
                 Some((input, read)) => {
@@ -115,7 +117,7 @@ impl Totals {
             "scope":self.scope, "attempts":self.attempts, "unreported":self.unknown,
             "pairedInput":self.input, "pairedRead":self.read, "knownWrite":self.write,
             "unreportedWrites":self.unknown_write, "overflow":self.overflow,
-            "lostAtLeast":lost.min(grapt_api::wire::SafeTokenCount::MAX),
+            "lostAtLeast":lost.min(MAX_SAFE_TOKEN_COUNT),
             "coverage":"complete terminal input/read pairs in this capture; prior history and other Sessions excluded",
             "cost":self.cost.metadata(lost, self.overflow),
         })
@@ -219,7 +221,7 @@ mod tests {
     #[test]
     fn aggregate_overflow_never_enters_the_wire_as_an_unsafe_number() -> Result<(), String> {
         let mut totals = Totals::default();
-        let count = grapt_api::wire::SafeTokenCount::MAX;
+        let count = MAX_SAFE_TOKEN_COUNT;
         for id in ["first", "second"] {
             totals.observe(&sample(
                 id,

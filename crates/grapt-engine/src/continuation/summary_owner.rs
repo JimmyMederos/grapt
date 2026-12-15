@@ -1,4 +1,9 @@
-use super::*;
+use std::sync::Arc;
+
+use grapt_store::artifact::{ArtifactStore, FilesystemArtifactStore};
+use grapt_types::SessionId;
+
+use crate::continuation::retained;
 use grapt_provider::{AttemptFragment, TokenUsage};
 use grapt_runtime::{AttemptOwner, DurableFact, Observation, OwnerError};
 use grapt_store::event::compaction_call::{self, CallCoordinates, CallEnd};
@@ -8,49 +13,110 @@ use grapt_types::{
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Rejection {
+pub enum Rejection {
     ToolEffect,
     TooManyItems,
     TextBound,
 }
 
-pub(super) struct SummaryOwner {
-    pub gateway: grapt_session::inbox::InboxGateway,
-    pub artifacts: Arc<FilesystemArtifactStore>,
-    pub session: SessionId,
-    pub ids: Arc<dyn IdAuthority + Send + Sync>,
-    pub clock: Arc<dyn ClockAuthority + Send + Sync>,
-    pub compaction: CompactionId,
-    pub step: StepNumber,
-    pub text: String,
-    pub coordinates: Option<CallCoordinates>,
+pub struct SummaryOwner {
+    gateway: grapt_session::inbox::InboxGateway,
+    artifacts: Arc<FilesystemArtifactStore>,
+    session: SessionId,
+    ids: Arc<dyn IdAuthority + Send + Sync>,
+    clock: Arc<dyn ClockAuthority + Send + Sync>,
+    compaction: CompactionId,
+    step: StepNumber,
+    text: String,
+    coordinates: Option<CallCoordinates>,
     /// The provider compaction states a compaction_trigger call returned, as
     /// retained, in order. Never displayed.
-    pub compaction_states: Vec<String>,
+    compaction_states: Vec<String>,
     /// The call's provider-reported input and output tokens, at its end.
-    pub tokens: Option<(Option<u64>, Option<u64>)>,
+    tokens: Option<(Option<u64>, Option<u64>)>,
     /// Output items other than a compaction state (a reasoning item, a
     /// message), counted before normalization drops them, so a response that
     /// must be exactly one item can be refused (SC-CACHE-07).
-    pub other_items: usize,
+    other_items: usize,
     /// Why this owner refused a fragment, independent of the displayed text.
-    pub rejection: Option<Rejection>,
+    rejection: Option<Rejection>,
     /// Stop a malformed response that keeps emitting after rejection, while
     /// allowing its already-following usage and terminal fragments to settle.
-    pub rejected_fragments: u16,
+    rejected_fragments: u16,
     /// Set while an append's outcome is unknown: awaiting its answer, forever
     /// if its caller stopped waiting, and after an answer that cannot rule out
     /// a COMMIT. Every later call refuses: repeating that append could record
     /// the call twice.
-    pub write_unknown: bool,
+    write_unknown: bool,
+}
+
+impl std::fmt::Debug for SummaryOwner {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SummaryOwner")
+            .field("session", &self.session)
+            .field("compaction", &self.compaction)
+            .field("step", &self.step)
+            .field("rejection", &self.rejection)
+            .field("write_unknown", &self.write_unknown)
+            .finish_non_exhaustive()
+    }
 }
 
 impl SummaryOwner {
+    pub fn new(
+        gateway: grapt_session::inbox::InboxGateway,
+        artifacts: Arc<FilesystemArtifactStore>,
+        session: SessionId,
+        ids: Arc<dyn IdAuthority + Send + Sync>,
+        clock: Arc<dyn ClockAuthority + Send + Sync>,
+        compaction: CompactionId,
+        step: StepNumber,
+    ) -> Self {
+        Self {
+            gateway,
+            artifacts,
+            session,
+            ids,
+            clock,
+            compaction,
+            step,
+            text: String::new(),
+            coordinates: None,
+            compaction_states: Vec::new(),
+            tokens: None,
+            other_items: 0,
+            rejection: None,
+            rejected_fragments: 0,
+            write_unknown: false,
+        }
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn rejection(&self) -> Option<Rejection> {
+        self.rejection
+    }
+
+    pub fn compaction_states(&self) -> &[String] {
+        &self.compaction_states
+    }
+
+    pub fn other_items(&self) -> usize {
+        self.other_items
+    }
+
+    pub fn tokens(&self) -> Option<(Option<u64>, Option<u64>)> {
+        self.tokens
+    }
+
     fn reject(&mut self, rejection: Rejection) {
         self.rejection.get_or_insert(rejection);
     }
 
-    pub(super) fn rejection_reason(&self) -> &'static str {
+    pub fn rejection_reason(&self) -> &'static str {
         match self.rejection {
             Some(Rejection::ToolEffect) => "tool call",
             Some(Rejection::TooManyItems) => "oversize",
@@ -309,7 +375,3 @@ impl AttemptOwner for SummaryOwner {
     fn notify(&mut self, _: &DurableFact) {}
     fn observe(&mut self, _: Observation) {}
 }
-
-#[cfg(test)]
-#[path = "summary_owner_tests.rs"]
-mod tests;

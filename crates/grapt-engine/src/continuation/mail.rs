@@ -1,9 +1,13 @@
 //! Replay captured mail at its canonical sequence, including compaction cuts.
-use super::*;
+use grapt_provider::{CodexInputItem, InputMessage, MessageRole};
+use grapt_store::write::EventStore;
+use grapt_types::SessionId;
+
+use crate::continuation::rows::MAX_CONTINUATION_ROWS;
 use grapt_store::event::mail_presented::{MailPresented, MAX_PRESENTATION_BYTES};
 use grapt_store::RemoteMailboxScope;
 
-pub(super) fn rows(
+pub fn rows(
     store: &EventStore,
     session: &SessionId,
     from: Option<grapt_types::EventSeq>,
@@ -88,7 +92,7 @@ pub(super) fn rows(
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum MailReplayError {
+pub enum MailReplayError {
     #[error("mail context cut exceeds SQLite range")]
     CutOutOfRange(#[source] std::num::TryFromIntError),
     #[error("mail context window exceeds SQLite range")]

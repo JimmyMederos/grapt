@@ -22,12 +22,22 @@ pub mod file_undo;
 /// output-truncation recovery, unknown-effect notices and the durable tool
 /// rows those reads share.
 pub mod continuation {
+    pub mod admission;
     pub mod artifact_reads;
+    pub mod compaction_recovery;
+    pub mod effort;
+    pub mod mail;
     pub mod output_recovery;
     pub mod recent;
+    pub mod repetition;
     pub mod retained;
+    pub mod retained_facts;
     pub mod rows;
+    pub mod structural;
+    pub mod summary_owner;
     pub mod unknown_effects;
+    pub mod user_shell;
+    pub mod working_set;
 }
 /// Pure execution-side projections and terminal interrupt truth below wire publication.
 pub mod execution {

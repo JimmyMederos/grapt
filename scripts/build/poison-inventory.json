@@ -2352,7 +2352,7 @@
   },
   {
    "file": "crates/grapt-product/src/continuation.rs",
-   "line": 552,
+   "line": 514,
    "function": "lock",
    "guard": "mutex",
    "kind": "std-lock",

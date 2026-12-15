@@ -24,10 +24,12 @@ fn facts_after(label: &str, first: &str, later: &[String]) -> Result<String, Str
         retained_facts(
             inbox,
             artifacts,
+            &crate::continuation::DurableToolRows,
             session,
             &current,
             grapt_types::EventSeq::new(1_000_000),
         )
+        .map_err(|error| error.to_string())
     })??
     .ok_or_else(|| "no facts were retained".to_owned())
 }
@@ -156,18 +158,4 @@ fn a_cut_first_input_decodes_to_its_exact_prefix() -> Result<(), String> {
     assert!(first.len() <= 8 * 1024 + 2, "{}", first.len());
     assert!(first.len() + 8 >= 8 * 1024, "{}", first.len());
     Ok(())
-}
-
-/// The escaped length is serde_json's, character by character.
-#[test]
-fn the_escaped_length_is_what_json_writes() {
-    use crate::continuation::retained_facts::escaped_len;
-    for character in (0u32..0x80)
-        .filter_map(char::from_u32)
-        .chain(['\u{7f}', 'é', '€', '😀', '\u{2028}'])
-    {
-        let written =
-            serde_json::to_string(&character.to_string()).map_or(0, |json| json.len() - 2);
-        assert_eq!(escaped_len(character), written, "{character:?}");
-    }
 }
