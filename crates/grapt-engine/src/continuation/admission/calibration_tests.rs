@@ -715,5 +715,18 @@ fn a_request_admitted_under_the_byte_bound_is_not_refused_for_its_framing() -> R
         accounting.estimate(&over, &target, None),
         Err(ContextFailure::CompactionFailed)
     ));
+    // Leading system instructions assembled around history just under the bound
+    // must not trigger a false compaction failure.
+    let mut with_system = admitted.clone();
+    if let ProviderRequest::ChatGptCodex(codex) = &mut with_system {
+        codex.input.insert(
+            0,
+            CodexInputItem::Message(InputMessage {
+                role: MessageRole::System,
+                content: "s".repeat(16 * 1024),
+            }),
+        );
+    }
+    assert!(accounting.estimate(&with_system, &target, None).is_ok());
     Ok(())
 }

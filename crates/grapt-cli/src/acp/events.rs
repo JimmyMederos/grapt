@@ -97,25 +97,51 @@ impl PromptEvents {
             )));
         }
         *events = service.subscribe(state).await?;
-        self.delivery.gap();
-        service
-            .pending_permissions(state, &self.tools, &mut self.asked, &mut self.turn)
-            .await?;
+        if self.started {
+            self.delivery.gap();
+            service
+                .pending_permissions(state, &self.tools, &mut self.asked, &mut self.turn)
+                .await?;
+        }
         if !service
             .client()
             .session_active(&state.id)
             .await
             .map_err(remote)?
         {
+            self.delivery.gap();
             self.witness_queued(state, events).await;
             return service
                 .settled_response(state, input, self.usage.take(), &mut self.delivery)
                 .await
                 .map(Some);
         }
-        // The promotion may have been in the dropped frames; the
-        // Session is still running this prompt.
-        self.started = true;
+        if !self.started {
+            match service.promotion_state(state, input).await? {
+                PromotionState::Queued => {}
+                PromotionState::Active(notices) => {
+                    // The promotion was in the dropped frames; adopt this turn,
+                    // deliver its MCP notices, and recover pending permissions.
+                    self.started = true;
+                    self.delivery.gap();
+                    for (id, text) in notices {
+                        service.update(state, notice_update(&id, &text)).await?;
+                    }
+                    service
+                        .pending_permissions(state, &self.tools, &mut self.asked, &mut self.turn)
+                        .await?;
+                }
+                PromotionState::Superseded => {
+                    // This prompt already finished during the gap while a newer
+                    // prompt is now running; settle our turn without hijacking.
+                    self.delivery.gap();
+                    return service
+                        .settled_response(state, input, self.usage.take(), &mut self.delivery)
+                        .await
+                        .map(Some);
+                }
+            }
+        }
         Ok(None)
     }
 
@@ -333,6 +359,18 @@ impl AcpService {
             }
             prompt.quiet_rebinds = 0;
             match event.kind() {
+                "session.input.promoted"
+                    if event.data().get("inputID").and_then(Value::as_str) == Some(input) =>
+                {
+                    if !prompt.started {
+                        self.mcp_notices(state, input).await?;
+                    }
+                    prompt.started = true;
+                    continue;
+                }
+                // A queued prompt waits for its own promotion before reacting
+                // to permissions, forms, or retry status from an earlier turn.
+                _ if !prompt.started => continue,
                 "permission.asked" => {
                     let request = permission_id(event.data())?;
                     if prompt.asked.insert(request.clone()) {
@@ -357,16 +395,6 @@ impl AcpService {
                     }
                     continue;
                 }
-                "session.input.promoted"
-                    if event.data().get("inputID").and_then(Value::as_str) == Some(input) =>
-                {
-                    if !prompt.started {
-                        self.mcp_notices(state, input).await?;
-                    }
-                    prompt.started = true;
-                    continue;
-                }
-                _ if !prompt.started => continue,
                 _ => {
                     if let Some(result) = prompt.project(self, state, input, &event).await? {
                         return Ok(result);
@@ -374,6 +402,50 @@ impl AcpService {
                 }
             }
         }
+    }
+
+    /// Classify `input` across bounded newest-first history pages after a gap.
+    async fn promotion_state(
+        &self,
+        state: &AttachedSession,
+        input: &str,
+    ) -> Result<PromotionState, RpcFault> {
+        let mut seen_later_user = false;
+        let mut notices = Vec::new();
+        let mut response = self
+            .client()
+            .get_value(&newest_history(state)?)
+            .await
+            .map_err(remote)?;
+        for _page in 0..MAX_SETTLE_PAGES {
+            let page = response
+                .get("data")
+                .and_then(Value::as_array)
+                .ok_or_else(|| RpcFault::internal("message history response is malformed"))?;
+            if let Some(outcome) =
+                classify_promotion_page(page, input, &mut seen_later_user, &mut notices)
+            {
+                return Ok(outcome);
+            }
+            let next = response
+                .pointer("/cursor/next")
+                .and_then(Value::as_str)
+                .filter(|_| !page.is_empty())
+                .map(str::to_owned);
+            let Some(cursor) = next else {
+                break;
+            };
+            response = self
+                .client()
+                .get_value(
+                    &route::history(&state.id)
+                        .map_err(remote)?
+                        .with_query("cursor", &cursor),
+                )
+                .await
+                .map_err(remote)?;
+        }
+        Ok(PromotionState::Queued)
     }
 
     /// The MCP notice this prompt's turn recorded before it planned, shown
@@ -554,8 +626,55 @@ pub(super) fn tool_content(value: Option<&Value>) -> Vec<Value> {
         .unwrap_or_default()
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum PromotionState {
+    Queued,
+    Active(Vec<(String, String)>),
+    Superseded,
+}
+
+fn classify_promotion_page(
+    page: &[Value],
+    input: &str,
+    seen_later_user: &mut bool,
+    notices: &mut Vec<(String, String)>,
+) -> Option<PromotionState> {
+    let has_user = |rows: &[Value]| {
+        rows.iter()
+            .any(|row| row.get("type").and_then(Value::as_str) == Some("user"))
+    };
+    let collect_notices = |rows: &[Value], out: &mut Vec<(String, String)>| {
+        for row in rows {
+            if let (Some(id), Some(text)) = (row.get("id").and_then(Value::as_str), mcp_notice(row))
+            {
+                out.push((id.to_owned(), text.to_owned()));
+            }
+        }
+    };
+    match settle_page(page, input) {
+        SettlePage::Prompt(position) => {
+            if *seen_later_user || has_user(&page[..position]) {
+                return Some(PromotionState::Superseded);
+            }
+            collect_notices(&page[..position], notices);
+            notices.reverse();
+            Some(PromotionState::Active(std::mem::take(notices)))
+        }
+        SettlePage::Queued(_, _) => Some(PromotionState::Queued),
+        SettlePage::Older => {
+            if has_user(page) {
+                *seen_later_user = true;
+            } else if !*seen_later_user {
+                collect_notices(page, notices);
+            }
+            None
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::{classify_promotion_page, PromotionState};
     use super::{
         failure_stop, finish_stop, mcp_notice, notice_update, queued_notice, queued_text,
         settle_page, SettlePage,
@@ -644,5 +763,46 @@ mod tests {
             Some("refusal")
         );
         assert_eq!(failure_stop(Some("provider.error")), None);
+    }
+
+    #[test]
+    fn promotion_classification_handles_multipage_active_superseded_and_queued() {
+        let notice =
+            json!({"type":"system","id":"msg_n","metadata":{"mcpUnavailable":true},"text":"down"});
+        let asst = json!({"type":"assistant","id":"msg_r","text":"ok"});
+        let own = json!({"type":"user","id":"inp_1"});
+        let later = json!({"type":"user","id":"inp_2"});
+        let (mut seen, mut notes) = (false, Vec::new());
+        assert_eq!(
+            classify_promotion_page(std::slice::from_ref(&asst), "inp_1", &mut seen, &mut notes),
+            None
+        );
+        assert_eq!(
+            classify_promotion_page(
+                &[notice.clone(), own.clone()],
+                "inp_1",
+                &mut seen,
+                &mut notes
+            ),
+            Some(PromotionState::Active(vec![(
+                "msg_n".into(),
+                "down".into()
+            )]))
+        );
+        let (mut seen, mut notes) = (false, Vec::new());
+        assert_eq!(
+            classify_promotion_page(&[later], "inp_1", &mut seen, &mut notes),
+            None
+        );
+        assert_eq!(
+            classify_promotion_page(&[asst, own], "inp_1", &mut seen, &mut notes),
+            Some(PromotionState::Superseded)
+        );
+        let queued = json!({"type":"system","id":"msg_q","metadata":{"notRunYet":true,"messageID":"inp_1"},"text":"q"});
+        let (mut seen, mut notes) = (false, Vec::new());
+        assert_eq!(
+            classify_promotion_page(&[queued], "inp_1", &mut seen, &mut notes),
+            Some(PromotionState::Queued)
+        );
     }
 }

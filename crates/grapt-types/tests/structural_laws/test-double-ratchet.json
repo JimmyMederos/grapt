@@ -57,9 +57,6 @@
     "crates/grapt-mcp/src/client/oauth/http/testkit.rs": {
       "inline fn accept_fixture_stream": 1
     },
-    "crates/grapt-permission/src/command_safety/lexer.rs": {
-      "inline fn double_quoted": 1
-    },
     "crates/grapt-product/src/application/selection.rs": {
       "inline const FIXTURE_AGENT_IDS": 1,
       "inline fn fixture_agents": 2

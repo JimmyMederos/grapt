@@ -10,7 +10,7 @@ use std::{
     collections::VecDeque,
     sync::mpsc::{self, Receiver, SyncSender, TryRecvError},
 };
-use syntect::{easy::HighlightLines, highlighting::ThemeSet, parsing::SyntaxSet};
+use syntect::{easy::HighlightLines, parsing::SyntaxSet};
 
 const MAX_PENDING: usize = 3;
 const MAX_CACHED: usize = 16;
@@ -75,7 +75,7 @@ pub enum HighlightError {
     Stopped,
 }
 
-/// A bundled grammar or theme dump that would not load.
+/// A bundled grammar dump that would not load.
 type DumpError = Box<dyn std::error::Error>;
 
 impl Highlighter {
@@ -107,22 +107,9 @@ impl Highlighter {
                     let Ok(syntaxes) = grammars() else {
                         return;
                     };
-                    let mut selected = None;
                     for key in std::iter::once(first).chain(input.try_iter().take(MAX_PENDING - 1))
                     {
-                        if selected
-                            .as_ref()
-                            .is_none_or(|(light, _)| *light != key.light)
-                        {
-                            let Ok(themes) = theme(key.light) else {
-                                return;
-                            };
-                            selected = Some((key.light, themes));
-                        }
-                        let Some((_, themes)) = &selected else {
-                            return;
-                        };
-                        let rows = render(&key, &syntaxes, themes);
+                        let rows = render(&key, &syntaxes);
                         if output.send((key, rows)).is_err() {
                             return;
                         }
@@ -232,15 +219,6 @@ fn grammars() -> Result<SyntaxSet, DumpError> {
     .map_err(DumpError::from)
 }
 
-fn theme(light: bool) -> Result<ThemeSet, DumpError> {
-    let bytes: &[u8] = if light {
-        include_bytes!(concat!(env!("OUT_DIR"), "/theme-light.bin"))
-    } else {
-        include_bytes!(concat!(env!("OUT_DIR"), "/theme-dark.bin"))
-    };
-    syntect::dumps::from_uncompressed_data(bytes).map_err(DumpError::from)
-}
-
 fn to_syntect(color: Color) -> syntect::highlighting::Color {
     match color {
         Color::Rgb(r, g, b) => syntect::highlighting::Color { r, g, b, a: 0xFF },
@@ -308,7 +286,7 @@ fn grapt_theme(palette: Palette) -> syntect::highlighting::Theme {
     theme
 }
 
-fn render(key: &Key, syntaxes: &SyntaxSet, _themes: &ThemeSet) -> Vec<Line<'static>> {
+fn render(key: &Key, syntaxes: &SyntaxSet) -> Vec<Line<'static>> {
     let palette = Palette::new(key.light);
     let syntax = syntaxes
         .find_syntax_by_token(&key.language)

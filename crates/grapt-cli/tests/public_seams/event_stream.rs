@@ -475,12 +475,6 @@ async fn acp_prompt_settles_a_missed_execution_failure_as_a_failure() -> TestRes
             r#"{"data":{"id":"inp_1"}}"#,
         ),
         Script::sse("GET", "/api/event", &connected()),
-        Script::json(
-            "GET",
-            "/api/session/ses_1/permission",
-            200,
-            r#"{"data":[],"hasMore":false}"#,
-        ),
         Script::json("GET", "/api/session/active", 200, r#"{"data":{}}"#),
         Script::json(
             "GET",
@@ -515,13 +509,13 @@ async fn acp_prompt_refuses_a_stream_that_keeps_ending_without_progress() -> Tes
     for _rebind in 0..32 {
         scripts.extend([
             Script::sse("GET", "/api/event", &connected()),
+            Script::json("GET", "/api/session/active", 200, RUNNING),
             Script::json(
                 "GET",
-                "/api/session/ses_1/permission",
+                "/api/session/ses_1/message?order=desc&limit=50",
                 200,
-                r#"{"data":[],"hasMore":false}"#,
+                r#"{"data":[]}"#,
             ),
-            Script::json("GET", "/api/session/active", 200, RUNNING),
         ]);
     }
     let (response, _frames, _requests) = prompt(scripts, &cwd).await?;

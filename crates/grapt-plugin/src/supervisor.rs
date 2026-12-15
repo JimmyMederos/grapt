@@ -302,9 +302,11 @@ impl PluginSupervisor {
         if !(512..=DEFAULT_BRIDGE_LIMITS.frame_bytes).contains(&limits.frame_bytes)
             || !(1..=DEFAULT_BRIDGE_LIMITS.pending_responses).contains(&limits.pending_responses)
             || !(1..=DEFAULT_BRIDGE_LIMITS.registrations).contains(&limits.registrations)
+            || limits.sample_millis == 0
         {
             return Err(PluginError::Runtime(
-                "plugin bridge frame, pending-response or registration limit is invalid".into(),
+                "plugin bridge frame, pending-response, registration or sample limit is invalid"
+                    .into(),
             ));
         }
         validate_pin(&runtime.expected)?;
@@ -938,5 +940,32 @@ mod tests {
             "publish fell back to the generic exit literal: {message}"
         );
         Ok(())
+    }
+
+    #[test]
+    fn supervisor_rejects_zero_sample_millis() {
+        let runtime = BridgeRuntime {
+            expected: RuntimePin {
+                version: "0.0.0".into(),
+                executable_sha256: "0".repeat(64),
+                bridge_sha256: "0".repeat(64),
+            },
+            executable: PathBuf::from("/nonexistent"),
+            bridge: PathBuf::from("/nonexistent"),
+            private_root: PathBuf::from("/nonexistent/runtime"),
+            recovery: RecoveryJournal {
+                root: PathBuf::from("/nonexistent/recovery"),
+                clock: Arc::new(FixedClock),
+                ids: Arc::new(OneId),
+            },
+        };
+        let limits = BridgeLimits {
+            sample_millis: 0,
+            ..DEFAULT_BRIDGE_LIMITS
+        };
+        assert!(matches!(
+            PluginSupervisor::new(runtime, limits),
+            Err(PluginError::Runtime(_))
+        ));
     }
 }

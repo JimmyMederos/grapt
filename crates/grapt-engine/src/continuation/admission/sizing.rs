@@ -108,9 +108,19 @@ pub(super) fn reasoning_units(request: &ProviderRequest) -> Result<u64, ContextF
 }
 
 /// `request`'s input content bytes, as the history reader bounds them.
+/// Leading system instruction messages are assembled around the bounded
+/// history (and carried outside `messages` on Anthropic), so excluding them
+/// keeps admission aligned with what the history reader admitted.
 pub(super) fn context_bytes(request: &ProviderRequest) -> usize {
     input(request)
         .iter()
+        .skip_while(|item| {
+            matches!(
+                item,
+                CodexInputItem::Message(message)
+                    if message.role == grapt_provider::MessageRole::System
+            )
+        })
         .map(crate::continuation::rows::context_item_bytes)
         .fold(0, usize::saturating_add)
 }

@@ -240,7 +240,7 @@ fn fork_at(
 ) -> Result<SessionForked, SessionLifecycleError> {
     fork_source::check_record(store, parent)?;
     let seed = parent_seed(store, parent)?;
-    SessionStore::over(store)
+    let parent_record = SessionStore::over(store)
         .record(parent)
         .map_err(|error| SessionLifecycleError::Corrupt(error.to_string()))?;
     let selected = matches!(through, ForkThrough::Selected(_));
@@ -257,7 +257,14 @@ fn fork_at(
     let mut rows = fork_mail::materialize(store, authorities, parent, rows)?;
     let session = minted_session(authorities)?;
     let created_ms = authorities.now().as_millis();
-    let seed_data = build_fork_seed_data(&seed, &session, parent, created_ms, placement)?;
+    let effective_placement = placement.unwrap_or(&parent_record.placement);
+    let seed_data = build_fork_seed_data(
+        &seed,
+        &session,
+        parent,
+        created_ms,
+        Some(effective_placement),
+    )?;
     // Frozen `SessionEvent.Forked` v2: `parentSeq` caps the parent history the
     // fork's inherited instructions. Conversation is copied below.
     let fork_data = json!({
@@ -301,7 +308,7 @@ fn fork_at(
             created_ms,
             data: &seed_data,
         },
-        &mut [],
+        &mut [&mut projector],
     )?)?;
     for row in &rows {
         committed(EventStore::append_within(

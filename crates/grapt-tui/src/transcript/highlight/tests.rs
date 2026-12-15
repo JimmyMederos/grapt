@@ -153,10 +153,6 @@ fn worker_panic_closes_results_before_waking_an_idle_ui() -> crate::test_support
 fn bundled_grammars_preserve_the_full_bundle_colors_and_language_aliases(
 ) -> crate::test_support::Result {
     let full = two_face::syntax::extra_newlines();
-    let themes = ThemeSet::load_defaults();
-    let packed = theme(false)?;
-    assert_eq!(packed.themes.len(), 1);
-    assert_eq!(theme(true)?.themes.len(), 1);
     let grammars = grammars()?;
     assert_eq!(grammars.syntaxes().len(), full.syntaxes().len());
     let cases = [
@@ -191,15 +187,14 @@ fn bundled_grammars_preserve_the_full_bundle_colors_and_language_aliases(
     ];
     for (language, source) in cases {
         for light in [false, true] {
-            let packed = theme(light)?;
             let key = Key {
                 language: language.into(),
                 source: source.into(),
                 light,
             };
             assert_eq!(
-                render(&key, &grammars, &packed),
-                render(&key, &full, &themes),
+                render(&key, &grammars),
+                render(&key, &full),
                 "{language} light={light}"
             );
         }
@@ -211,11 +206,62 @@ fn bundled_grammars_preserve_the_full_bundle_colors_and_language_aliases(
             light: false,
         };
         assert_eq!(
-            render(&key, &grammars, &packed),
-            render(&key, &full, &themes),
+            render(&key, &grammars),
+            render(&key, &full),
             "language {language}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn render_applies_palette_syntax_scopes_without_bundled_themes() -> crate::test_support::Result {
+    let grammars = grammars()?;
+    for light in [false, true] {
+        let palette = Palette::new(light);
+        let key = Key {
+            language: "rust".into(),
+            source: "let n = 42; let s = \"hi\"; // note\n".into(),
+            light,
+        };
+        let rows = render(&key, &grammars);
+        let spans: Vec<_> = rows.iter().flat_map(|line| &line.spans).collect();
+        assert!(spans
+            .iter()
+            .any(|s| s.style.fg == Some(palette.code_keyword())));
+        assert!(spans
+            .iter()
+            .any(|s| s.style.fg == Some(palette.code_number())));
+        assert!(spans
+            .iter()
+            .any(|s| s.style.fg == Some(palette.code_string())));
+        assert!(spans.iter().any(|s| {
+            s.style.fg == Some(palette.code_comment())
+                && s.style
+                    .add_modifier
+                    .contains(ratatui::style::Modifier::ITALIC)
+        }));
+    }
+    let dark = render(
+        &Key {
+            language: "rust".into(),
+            source: "let x = 1;\n".into(),
+            light: false,
+        },
+        &grammars,
+    );
+    let light = render(
+        &Key {
+            language: "rust".into(),
+            source: "let x = 1;\n".into(),
+            light: true,
+        },
+        &grammars,
+    );
+    assert_ne!(
+        dark, light,
+        "light and dark palettes produce distinct spans"
+    );
     Ok(())
 }
 
@@ -225,7 +271,6 @@ fn queued_highlights_cross_batch_boundaries_and_accept_later_work() -> crate::te
     let mut highlighter = Highlighter::default();
     highlighter.set_wake(wake);
     let full = two_face::syntax::extra_newlines();
-    let themes = ThemeSet::load_defaults();
     let keys: Vec<_> = (0..8)
         .map(|index| Key {
             language: "python".into(),
@@ -234,7 +279,7 @@ fn queued_highlights_cross_batch_boundaries_and_accept_later_work() -> crate::te
         })
         .collect();
     // Reference parsing is not part of the asynchronous worker wait.
-    let expected: Vec<_> = keys.iter().map(|key| render(key, &full, &themes)).collect();
+    let expected: Vec<_> = keys.iter().map(|key| render(key, &full)).collect();
     for end in [7, 8] {
         let mut complete = false;
         for _ in 0..100 {
