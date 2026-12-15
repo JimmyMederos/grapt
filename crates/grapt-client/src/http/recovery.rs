@@ -67,6 +67,7 @@ impl HttpConnection {
 
     pub(super) fn start_reconnect(&mut self) -> Result<Option<bool>, TransportError> {
         self.retire_socket();
+        self.pending_read = None;
         self.reader = SseReader::new(self.bounds);
         // This attempt reports its own outcome, never an earlier refusal.
         self.refusal = None;

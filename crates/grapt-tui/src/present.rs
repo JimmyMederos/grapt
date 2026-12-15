@@ -231,6 +231,7 @@ struct Chrome {
     status: String,
     composer: Vec<String>,
     cursor: ratatui_textarea::DataCursor,
+    selection: Option<((usize, usize), (usize, usize))>,
     /// A mode change can leave the draft and cursor exactly as they were.
     vim_label: Option<&'static str>,
     loading: bool,
@@ -253,6 +254,7 @@ impl Chrome {
             status: ui.status.clone(),
             composer: ui.input.composer.lines().to_vec(),
             cursor: ui.input.composer.cursor(),
+            selection: ui.input.composer.selection_range(),
             vim_label: ui.vim_label(),
             loading: ui.navigation.loading(),
             active: ui.activity.active(),

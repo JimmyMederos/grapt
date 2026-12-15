@@ -517,6 +517,7 @@ impl Connection for LocalConnection {
 
     fn begin_reconnect(&mut self) -> Result<Option<bool>, TransportError> {
         self.close_stream();
+        self.pending_read = None;
         self.reader = SseReader::new(self.bounds);
         self.refusal = None;
         self.reconnect = Some(Reconnect {

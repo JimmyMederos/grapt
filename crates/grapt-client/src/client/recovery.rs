@@ -318,6 +318,20 @@ impl<C: Connection> Client<C> {
             .is_some_and(|history| history.permissions || history.messages)
     }
 
+    /// Cancel an in-flight history read when its stream ends or is replaced so
+    /// a pre-disconnect snapshot cannot install over an unproven position.
+    pub(super) fn cancel_pending_history(&mut self) {
+        if self
+            .recovery
+            .history
+            .as_mut()
+            .is_some_and(|history| std::mem::replace(&mut history.pending, false))
+        {
+            self.connection.cancel_read();
+            self.drop_resume();
+        }
+    }
+
     /// The queued snapshot read is waiting for the stream's first frame, so
     /// that stream must be read until it arrives.
     pub(super) fn waiting_for_mode(&self) -> bool {
@@ -383,13 +397,16 @@ impl<C: Connection> Client<C> {
             };
             // The snapshot waits, bounded, for this stream's first frame: a
             // read before the subscription is open could miss what it carries.
-            if !history.pending
-                && !history.permissions
-                && history.messages
-                && !self.first_frame_seen(now)
-            {
-                self.recovery.history = Some(history);
-                return Ok(false);
+            if !history.permissions && history.messages {
+                if history.pending && !self.stream.positions.proven {
+                    self.connection.cancel_read();
+                    history.pending = false;
+                    self.drop_resume();
+                }
+                if !history.pending && !self.first_frame_seen(now) {
+                    self.recovery.history = Some(history);
+                    return Ok(false);
+                }
             }
             let operation = if history.permissions {
                 Operation::Permission(PermissionOperation::RequestList)

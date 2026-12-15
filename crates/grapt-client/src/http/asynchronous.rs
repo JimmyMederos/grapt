@@ -59,6 +59,7 @@ impl Endpoint {
         let mut reply = AsyncReply {
             socket,
             reader: ReplyReader::new(),
+            body_error: None,
             name: options.name,
             deadline,
             allowance: options.allowance,
@@ -75,13 +76,24 @@ impl Endpoint {
             Err(_) => return Err(timed_out(reply.name, false)),
         }
         loop {
-            if let Some(head) = reply.reader.head() {
+            if let Some(head) = reply.reader.head().cloned() {
                 if let ReplyAllowance::Idle(idle) = reply.allowance {
                     reply.deadline = Instant::now() + idle;
                 }
-                return Ok((head.clone(), reply));
+                return Ok((head, reply));
             }
-            reply.read(deadline).await?;
+            if let Err(error) = reply.read(deadline).await {
+                if let Some(head) = reply.reader.head().cloned() {
+                    if !(200..300).contains(&head.status) {
+                        reply.body_error = Some(error);
+                        if let ReplyAllowance::Idle(idle) = reply.allowance {
+                            reply.deadline = Instant::now() + idle;
+                        }
+                        return Ok((head, reply));
+                    }
+                }
+                return Err(error);
+            }
         }
     }
 }
@@ -91,6 +103,9 @@ impl Endpoint {
 pub struct AsyncReply {
     socket: TcpStream,
     reader: ReplyReader,
+    /// A body framing failure coalesced into the initial head read of a non-2xx
+    /// response, deferred until the caller reads body chunks.
+    body_error: Option<TransportFailure>,
     /// The request, for naming its failure.
     name: String,
     deadline: Instant,
@@ -110,7 +125,16 @@ impl AsyncReply {
             }),
             Err(_) => return Err(timed_out(self.name.clone(), true)),
         };
-        decoded.map_err(|error| failed(self.name.clone(), TransportStage::Other, error))
+        decoded.map_err(|error| {
+            let error = match error {
+                TransportError::Http(source) => TransportError::AfterSendHttp(source),
+                TransportError::UnavailableFraming(source) => {
+                    TransportError::AfterSendFraming(source)
+                }
+                other => other,
+            };
+            failed(self.name.clone(), TransportStage::Other, error)
+        })
     }
 
     /// Read decoded bytes within the reply's total or idle allowance.
@@ -122,6 +146,9 @@ impl AsyncReply {
                     self.deadline = Instant::now() + idle;
                 }
                 return Ok(Some(bytes));
+            }
+            if let Some(error) = self.body_error.take() {
+                return Err(error);
             }
             if self.reader.ended() {
                 return Ok(None);

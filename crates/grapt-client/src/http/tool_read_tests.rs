@@ -55,6 +55,12 @@ fn stalled_tool_history_yields_and_cancellation_closes_its_only_request(
             .is_err_and(|error| error.kind() == std::io::ErrorKind::WouldBlock),
         "poll/cancel must not replay any request"
     );
+    assert!(connection.begin_read(&request)?.is_none());
+    let _ = connection.begin_reconnect()?;
+    assert!(matches!(
+        connection.poll_read(),
+        Err(TransportError::NotConnected)
+    ));
     Ok(())
 }
 
