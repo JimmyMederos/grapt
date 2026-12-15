@@ -19,11 +19,11 @@ use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
-use super::config::HookCommand;
 use super::decision::{HookError, HookRefusal, RefusalKind};
 use super::helper;
 use crate::process_control::ShellControl;
 use crate::shell_environment::Environment;
+use grapt_extensions::hooks::config::HookCommand;
 
 const MAX_STREAM_BYTES: usize = 16 * 1024;
 
@@ -71,7 +71,7 @@ pub(super) async fn run_cancellable(
     })
     .await
     .map_err(|error| error.to_string())?;
-    interpret(status, &out, &err, command.matcher.is_some())
+    interpret(status, &out, &err, command.has_matcher())
 }
 
 /// Shared bounded configured-command owner; callers interpret their own output.
@@ -81,7 +81,7 @@ pub(crate) struct ConfiguredCommand<'a> {
     pub environment: &'a Environment,
     pub input: &'a [u8],
     pub timeout_ms: u64,
-    pub plugin: Option<&'a super::plugin::Context>,
+    pub plugin: Option<&'a grapt_extensions::claude_plugin::hooks::Context>,
     pub invoked_as: Option<&'a str>,
 }
 

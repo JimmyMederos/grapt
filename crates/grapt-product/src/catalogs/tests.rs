@@ -1,27 +1,6 @@
 use super::*;
 use grapt_extensions::CatalogEnvironment;
 
-#[test]
-fn command_model_variant_is_separate_and_malformed_selection_is_refused() {
-    assert_eq!(
-        model_ref(&json!("anthropic/claude-opus-5#thinking")).ok(),
-        Some(json!({"providerID":"anthropic","id":"claude-opus-5","variant":"thinking"}))
-    );
-    assert_eq!(
-        model_ref(&json!("openai/group/model")).ok(),
-        Some(json!({"providerID":"openai","id":"group/model"}))
-    );
-    for raw in [
-        "/model",
-        "provider/",
-        "pro#vider/model",
-        "provider/model#",
-        "provider/model#a#b",
-    ] {
-        assert!(model_ref(&json!(raw)).is_err(), "accepted {raw}");
-    }
-}
-
 fn write(path: &Path, bytes: &[u8]) {
     let parent = path
         .parent()
@@ -221,7 +200,7 @@ fn reference_cache_paths_refuse_escape_and_catalogs_refuse_overflow() {
     let entries = (0..257)
         .map(|index| (index.to_string(), json!({"name":index})))
         .collect();
-    assert!(check_catalog(&entries).is_err());
+    assert!(grapt_extensions::command_catalog::check_catalog(&entries).is_err());
 }
 
 #[test]
@@ -270,7 +249,7 @@ fn file_skills_join_commands_with_standard_invocation_flags_and_provenance(
         b"---\ndescription: '  '\nargument-hint: topic\n---\nBlank model description.\n",
     );
     let sources = CatalogSources::read(&directory, CatalogEnvironment::isolated(&root))?;
-    let rows = command::commands_with_source(&sources, project.to_str().ok_or("project UTF-8")?)
+    let rows = commands_with_source(&sources, project.to_str().ok_or("project UTF-8")?)
         .map_err(|error| error.to_string())?;
     let release = rows
         .iter()
@@ -289,9 +268,7 @@ fn file_skills_join_commands_with_standard_invocation_flags_and_provenance(
     assert!(rows
         .iter()
         .any(|row| row["name"] == "collision" && row["template"] == "custom"));
-    serde_json::from_value::<grapt_api::wire::CommandInfoDto>(command::strip_source(
-        release.clone(),
-    ))?;
+    serde_json::from_value::<grapt_api::wire::CommandInfoDto>(strip_source(release.clone()))?;
     let loaded = skills(&sources, &directory).map_err(|error| error.to_string())?;
     let warnings = skill_source_warnings(
         &skill_sources(&sources, &directory).map_err(|error| error.to_string())?,

@@ -13,6 +13,7 @@ pub mod authority_path;
 pub mod catalog_markdown;
 pub mod catalog_yaml;
 pub mod claude_plugin;
+pub mod command_catalog;
 pub mod compaction_config;
 pub mod instructions;
 pub mod legacy_names;
@@ -30,11 +31,14 @@ pub mod user_config {
     pub mod file;
 }
 
-/// Hook-output decisions and tool-name matchers: the pure half of the hook
-/// planner, with no process execution.
+/// Hook-output decisions, tool-name matchers, bounded hook settings, and
+/// turn lifecycle planning, with no process execution.
 pub mod hooks {
+    pub mod config;
     pub mod decision;
     pub mod matcher;
+    pub mod plan;
+    mod plugin;
 }
 
 /// Configured diagnostics (LSP) and formatting tool settings folded from

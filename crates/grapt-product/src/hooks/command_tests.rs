@@ -74,10 +74,10 @@ impl Fixture {
             origin: grapt_plugin::PluginOrigin::UserGlobal,
             value,
         };
-        let settings = super::super::config::HookSettings::from_sources(&[document])
+        let settings = grapt_extensions::hooks::config::HookSettings::from_sources(&[document])
             .map_err(|error| error.to_string())?;
         settings
-            .commands(super::super::config::Event::PreToolUse)
+            .commands(grapt_extensions::hooks::config::Event::PreToolUse)
             .first()
             .cloned()
             .ok_or_else(|| "fixture hook was not configured".into())

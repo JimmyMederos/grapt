@@ -11,23 +11,19 @@ use grapt_session::notice::{LifecycleHookScope, NoticeError};
 use grapt_store::{OsRandomIds, SystemClock};
 use grapt_types::{DeterministicAuthorities, SessionId, ToolCallId};
 
+mod adapter;
 pub(crate) mod background;
 mod command;
-pub(crate) use command::{CommandError, ConfiguredCommand};
-mod config;
-use grapt_extensions::hooks::decision;
 pub(crate) mod helper;
-use grapt_extensions::hooks::matcher;
-pub(crate) mod plugin;
 pub(crate) mod session_end;
-mod waiting;
-use decision::RefusalKind;
-pub(crate) use decision::{HookError, HookResult, PermissionDecision};
-pub(crate) mod plan;
 use crate::process_control::ShellRunError;
 use crate::shell_environment::{Environment, EnvironmentError};
-pub(crate) use config::Event;
-pub(crate) use config::{HookSettings, HookSettingsError};
+pub(crate) use adapter::{settings_from_catalog, LifecyclePlan};
+pub(crate) use command::{CommandError, ConfiguredCommand};
+pub(crate) use decision::{HookError, HookResult, PermissionDecision};
+use grapt_extensions::hooks::config::HookCommand;
+pub(crate) use grapt_extensions::hooks::config::{Event, HookSettings, HookSettingsError};
+use grapt_extensions::hooks::decision::{self, RefusalKind};
 
 const MAX_INPUT_BYTES: usize = 16 * 1024;
 const MAX_STOP_REASON_BYTES: usize = 2048;
@@ -172,7 +168,7 @@ impl HookRuntime {
     }
 
     pub(crate) fn load_ephemeral(workspace: &Path, service: &Path) -> Result<Self, HookLoadError> {
-        let settings = HookSettings::load(workspace, service)?;
+        let settings = adapter::load_settings(workspace, service)?;
         if Event::ALL
             .iter()
             .any(|event| !settings.commands(*event).is_empty())
@@ -194,7 +190,7 @@ impl HookRuntime {
         service: &Path,
         credentials: &[String],
     ) -> Result<Self, HookLoadError> {
-        let settings = HookSettings::load(workspace, service)?;
+        let settings = adapter::load_settings(workspace, service)?;
         let environment = if Event::ALL
             .iter()
             .any(|event| !settings.commands(*event).is_empty())
@@ -348,7 +344,7 @@ impl HookRuntime {
     async fn run_sync_hooks(
         &self,
         request: &DispatchRequest<'_>,
-        sync_hooks: &[&config::HookCommand],
+        sync_hooks: &[&HookCommand],
         environment: &Environment,
         warnings: &mut Vec<String>,
     ) -> Result<HookResult, HookDispatchError> {
@@ -364,7 +360,7 @@ impl HookRuntime {
         // A failed hook stops the turn only when the user marked it required.
         // Tool-call events keep their own per-call outcome: their failure
         // refuses or annotates that one call and never fails the turn.
-        let skippable = |hook: &config::HookCommand| !hook.required && !per_call(event);
+        let skippable = |hook: &HookCommand| !hook.required && !per_call(event);
         // How many matching hooks ran to completion before any event timeout.
         let finished = std::sync::atomic::AtomicUsize::new(0);
         // Hooks that complete before an event timeout keep their result.
@@ -375,9 +371,9 @@ impl HookRuntime {
             for hook in sync_hooks {
                 // Legacy bindings retain their metadata-only input contract.
                 let prior = hook
-                    .matcher
-                    .as_ref()
-                    .and(result.input.as_ref().or(request.payload));
+                    .has_matcher()
+                    .then(|| result.input.as_ref().or(request.payload))
+                    .flatten();
                 let output = self.run_one(request, hook, prior, environment).await;
                 finished.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let output = match output {
@@ -431,16 +427,16 @@ impl HookRuntime {
     fn spawn_async_hooks(
         &self,
         request: &DispatchRequest<'_>,
-        async_hooks: &[&config::HookCommand],
+        async_hooks: &[&HookCommand],
         completed: &HookResult,
         environment: &Environment,
         warnings: &mut Vec<String>,
     ) {
         for hook in async_hooks {
             let prior = hook
-                .matcher
-                .as_ref()
-                .and(completed.input.as_ref().or(request.payload));
+                .has_matcher()
+                .then(|| completed.input.as_ref().or(request.payload))
+                .flatten();
             let input = match metadata(
                 request.event,
                 request.session,
@@ -494,7 +490,7 @@ impl HookRuntime {
     async fn run_one(
         &self,
         request: &DispatchRequest<'_>,
-        hook: &config::HookCommand,
+        hook: &HookCommand,
         prior: Option<&serde_json::Value>,
         environment: &Environment,
     ) -> Result<HookResult, HookAttemptError> {
@@ -639,12 +635,12 @@ pub(crate) async fn record_with_context(
 /// budget across the event's hooks.
 fn merge(
     event: Event,
-    hook: &config::HookCommand,
+    hook: &HookCommand,
     output: HookResult,
     result: &mut HookResult,
     bytes: &mut usize,
 ) -> Result<(), HookDispatchError> {
-    if matches!(event, Event::PreToolUse | Event::PermissionRequest) && hook.matcher.is_some() {
+    if matches!(event, Event::PreToolUse | Event::PermissionRequest) && hook.has_matcher() {
         // Approval is bound to the arguments the approving hook saw.
         // A later replacement cannot carry an earlier allow to a new call.
         if output.input.is_some() && result.permission == PermissionDecision::Allow {
@@ -680,10 +676,10 @@ fn per_call(event: Event) -> bool {
 /// does not is a failure of that hook, never a decision to apply.
 fn conforms(
     event: Event,
-    hook: &config::HookCommand,
+    hook: &HookCommand,
     output: HookResult,
 ) -> Result<HookResult, HookConformanceError> {
-    if hook.matcher.is_some()
+    if hook.has_matcher()
         && output
             .event
             .as_deref()
@@ -699,7 +695,7 @@ fn conforms(
         return Err(HookConformanceError::PermissionRequestShape);
     }
     if matches!(event, Event::PreToolUse | Event::PermissionRequest)
-        && hook.matcher.is_some()
+        && hook.has_matcher()
         && output.input.is_some()
         && !hook.permits_allow
     {

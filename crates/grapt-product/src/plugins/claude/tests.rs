@@ -187,7 +187,7 @@ fn local_install_is_idempotent_and_concurrent_requests_keep_one_complete_tree(
     .ok_or("plugin skill activation missing")?;
     assert!(activated.ends_with("chosen $0"));
     assert!(activated.contains("work $1 ${CLAUDE_PLUGIN_ROOT}"));
-    let commands = commands(&sources)?;
+    let commands = components::commands(&sources, project_root(&sources)?)?;
     assert!(commands
         .iter()
         .any(|command| command["name"] == "one:hello"));
@@ -502,9 +502,11 @@ fn remote_catalog_pins_relative_installs_and_refuses_changed_provenance(
         &fixture.market.join("one"),
         &commit,
     )?;
-    assert!(commands(&fixture.sources()?)?
-        .iter()
-        .any(|command| command["name"] == "one:hello"));
+    assert!(
+        components::commands(&fixture.sources()?, project_root(&fixture.sources()?)?)?
+            .iter()
+            .any(|command| command["name"] == "one:hello")
+    );
     assert!(operation::remote::preflight(
         fixture.environment.clone(),
         directory,
@@ -740,7 +742,7 @@ async fn remote_refs_cannot_be_fetch_refspecs(
 #[test]
 fn installed_hook_sources_merge_and_refuse_unsupported_execution_before_activation(
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    use crate::hooks::{Event, HookSettings};
+    use crate::hooks::Event;
     let fixture = Fixture::new()?;
     let group = json!([{"hooks":[{"type":"command","command":"echo plugin"}]}]);
     write(
@@ -770,7 +772,7 @@ fn installed_hook_sources_merge_and_refuse_unsupported_execution_before_activati
     fixture.add()?;
     fixture.operation(json!({"action":"install","plugin":"one@local"}))?;
     let sources = fixture.sources()?;
-    let settings = HookSettings::from_catalog(&sources)?;
+    let settings = crate::hooks::settings_from_catalog(&sources)?;
     for event in [Event::SessionStart, Event::Stop, Event::SessionEnd] {
         let command = settings
             .commands(event)
@@ -792,7 +794,7 @@ fn installed_hook_sources_merge_and_refuse_unsupported_execution_before_activati
         start.last().map(|command| command.name.as_str()),
         Some("project-last")
     );
-    assert_eq!(HookSettings::from_catalog(&sources)?, settings);
+    assert_eq!(crate::hooks::settings_from_catalog(&sources)?, settings);
     for hooks in [
         json!({"SessionStart":[{"hooks":[{"type":"prompt","prompt":"Judge"}]}]}),
         json!({"SessionStart":[{"matcher":"resume","hooks":[{"type":"command","command":"echo skipped"}]}]}),
@@ -851,7 +853,7 @@ async fn remote_acquisition_refuses_internal_hosts_before_git_runs(
 #[test]
 fn plugin_async_hooks_admit_observation_events_and_refuse_gating_events(
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    use crate::hooks::{Event, HookSettings};
+    use crate::hooks::Event;
     let fixture = Fixture::new()?;
     write(
         &fixture.market.join("one/hooks/hooks.json"),
@@ -863,7 +865,7 @@ fn plugin_async_hooks_admit_observation_events_and_refuse_gating_events(
     )?;
     fixture.add()?;
     fixture.operation(json!({"action": "install", "plugin": "one@local"}))?;
-    let settings = HookSettings::from_catalog(&fixture.sources()?)?;
+    let settings = crate::hooks::settings_from_catalog(&fixture.sources()?)?;
     for event in [Event::Stop, Event::Notification] {
         let hook = settings
             .commands(event)

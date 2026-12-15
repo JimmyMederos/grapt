@@ -144,7 +144,7 @@ fn validate_activation(
     }
     crate::catalogs::validate_prompt_catalog(&sources)?;
     crate::agent_definitions::Catalog::from_sources_typed(&sources)?;
-    crate::hooks::HookSettings::from_catalog_typed(&sources)?;
+    crate::hooks::settings_from_catalog(&sources)?;
     Ok(())
 }
 

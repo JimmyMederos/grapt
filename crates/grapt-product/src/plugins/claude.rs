@@ -10,9 +10,9 @@ use std::pin::Pin;
 use grapt_extensions::claude_plugin::acquisition::{
     Acquired, AcquisitionError, GitCommandError, GitError, GitRunner, Selection,
 };
+use grapt_extensions::claude_plugin::components;
 pub(crate) use grapt_extensions::claude_plugin::CatalogError;
-use grapt_extensions::claude_plugin::{components, hooks};
-use grapt_extensions::{CatalogDocument, CatalogSources};
+use grapt_extensions::CatalogSources;
 use grapt_plugin::claude::GitSource;
 use serde_json::Value;
 
@@ -59,10 +59,6 @@ pub(crate) fn skills(sources: &CatalogSources) -> Result<(Vec<Value>, Vec<PathBu
     components::skills(sources, project_root(sources)?)
 }
 
-pub(crate) fn commands(sources: &CatalogSources) -> Result<Vec<Value>, CatalogError> {
-    components::commands(sources, project_root(sources)?)
-}
-
 pub(crate) fn activate_skill(
     service: &Path,
     directory: &Path,
@@ -75,12 +71,6 @@ pub(crate) fn activate_skill(
     let sources =
         CatalogSources::discover(service, directory).map_err(CatalogError::Configuration)?;
     components::activate_skill_from_sources(&sources, project_root(&sources)?, id, arguments)
-}
-
-pub(crate) fn load_hooks(
-    sources: &CatalogSources,
-) -> Result<Vec<(CatalogDocument, hooks::Context)>, CatalogError> {
-    hooks::load(sources, project_root(sources)?)
 }
 
 // Private Git subprocesses use the same bounded lifetime pattern as lifecycle hooks.

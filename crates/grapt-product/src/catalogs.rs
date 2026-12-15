@@ -105,13 +105,26 @@ pub(crate) fn offered(skills: &[Value]) -> Vec<SkillSummary> {
     offered
 }
 
-mod command;
-#[cfg(test)]
-use command::model_ref;
-pub(super) use command::{commands_with_source, strip_source};
+pub(super) use grapt_extensions::command_catalog::strip_source;
+pub(super) fn commands_with_source(
+    sources: &CatalogSources,
+    project: &str,
+) -> Result<Vec<Value>, CatalogError> {
+    let repository_root = locations::repository_root(&sources.directory)?;
+    let source_values: Vec<_> = skill_sources(sources, &sources.directory)?
+        .into_iter()
+        .filter(|source| source.get("claude").is_none())
+        .collect();
+    let skills = skills_from_sources(&source_values, true)?.entries;
+    grapt_extensions::command_catalog::commands_with_source(
+        sources,
+        project,
+        repository_root,
+        &skills,
+    )
+}
 fn commands(sources: &CatalogSources, project: &str) -> Result<Vec<Value>, CatalogError> {
-    commands_with_source(sources, project)
-        .map(|rows| rows.into_iter().map(command::strip_source).collect())
+    commands_with_source(sources, project).map(|rows| rows.into_iter().map(strip_source).collect())
 }
 pub(crate) fn command_draft(catalog: &CatalogProjection) -> Result<Value, CatalogError> {
     let root = Path::new(&catalog.directory);
@@ -263,7 +276,8 @@ fn skills_from_sources(
         if kind == "embedded" {
             let (id, skill) = embedded_skill(source)?;
             entries.insert(id, skill);
-            check_catalog(&entries)?;
+            grapt_extensions::command_catalog::check_catalog(&entries)
+                .map_err(|error| error.to_string())?;
             continue;
         }
         if kind != "directory" {
@@ -295,7 +309,8 @@ fn skills_from_sources(
             let (id, info) =
                 skill_from_file(&root, &file, containment.as_deref(), command_presentation)?;
             entries.insert(id, info);
-            check_catalog(&entries)?;
+            grapt_extensions::command_catalog::check_catalog(&entries)
+                .map_err(|error| error.to_string())?;
         }
     }
     Ok(SkillCatalog {
@@ -472,7 +487,8 @@ fn references_from_draft(sources: &CatalogSources, items: &[Value]) -> Result<Ve
             }
         }
         entries.insert(name.to_owned(), info);
-        check_catalog(&entries)?;
+        grapt_extensions::command_catalog::check_catalog(&entries)
+            .map_err(|error| error.to_string())?;
     }
     Ok(entries.into_values().collect())
 }
@@ -536,7 +552,8 @@ fn references(sources: &CatalogSources) -> Result<Vec<Value>, String> {
             }
             info["source"] = source;
             entries.insert(name.to_owned(), info);
-            check_catalog(&entries)?;
+            grapt_extensions::command_catalog::check_catalog(&entries)
+                .map_err(|error| error.to_string())?;
         }
     }
     Ok(entries.into_values().collect())
@@ -645,21 +662,6 @@ fn expand_path(directory: &Path, home: &Path, path: &str) -> Result<PathBuf, Str
         return Err("expanded catalog path exceeds its bound".to_owned());
     }
     Ok(path)
-}
-
-fn check_catalog(entries: &BTreeMap<String, Value>) -> Result<(), String> {
-    if entries.len() > 256 {
-        return Err("catalog exceeds 256 entries".to_owned());
-    }
-    let bytes = entries.values().try_fold(0usize, |sum, value| {
-        serde_json::to_vec(value)
-            .map(|bytes| sum + bytes.len())
-            .map_err(|_| "catalog encoding failed".to_owned())
-    })?;
-    if bytes > 4 * 1024 * 1024 {
-        return Err("catalog exceeds the four MiB aggregate bound".to_owned());
-    }
-    Ok(())
 }
 
 #[cfg(test)]

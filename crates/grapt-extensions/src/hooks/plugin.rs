@@ -1,10 +1,10 @@
 //! Per-child plugin paths and shell construction; no ambient environment writes.
-pub(crate) use grapt_extensions::claude_plugin::hooks::Context;
+use crate::claude_plugin::hooks::Context;
 #[cfg(windows)]
 use std::path::PathBuf;
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum PluginShellError {
+pub(super) enum PluginShellError {
     #[cfg(windows)]
     #[error("SystemRoot is unavailable for plugin hooks")]
     SystemRootMissing,
@@ -123,36 +123,35 @@ fn validate(text: &str, powershell: bool) -> Result<(), PluginShellError> {
 #[cfg(test)]
 mod tests {
     use super::{shell, Context};
-    #[tokio::test]
-    async fn plugin_paths_reach_only_the_child_without_shell_reinterpretation() -> Result<(), String>
-    {
+
+    #[test]
+    fn plugin_paths_reach_only_the_child_without_shell_reinterpretation() -> Result<(), String> {
         let directory = std::env::temp_dir();
         let context = Context {
             root: directory.join("root $dollar 'quoted' `literal`"),
             data: directory.join("data $dollar"),
             project: directory.join("project $dollar"),
         };
-        // printf is supplied by sh/Git Bash; a missing compatible shell is a
-        // real failure of the adapter, rather than a skipped native check.
-        let command = super::super::config::HookCommand {
-            name: grapt_types::HookId::new("plugin-paths").ok_or("invalid fixture hook identity")?,
-            directory,
-            command: shell("printf '%s\\n' \"Plugin's root: ${CLAUDE_PLUGIN_ROOT}\" \"${CLAUDE_PLUGIN_DATA}\" \"${CLAUDE_PROJECT_DIR}\"", &context)
-                .map_err(|error| error.to_string())?,
-            timeout_ms: 10000,
-            matcher: None,
-            permits_allow: true,
-            plugin: Some(context.clone()),
-            required: false,
-            async_run: false,
-        };
+        let argv = shell(
+            "printf '%s\\n' \"Plugin's root: ${CLAUDE_PLUGIN_ROOT}\" \"${CLAUDE_PLUGIN_DATA}\" \"${CLAUDE_PROJECT_DIR}\"",
+            &context,
+        )
+        .map_err(|error| error.to_string())?;
         assert!(shell("echo '${CLAUDE_PLUGIN_ROOT}'", &context).is_err());
-        let environment = crate::shell_environment::Environment::parent()?;
-        let before: Vec<_> = environment
-            .iter()
-            .map(|(key, value)| (key.to_owned(), value.to_owned()))
-            .collect();
-        let result = super::super::command::run(&command, &environment, b"{}\n").await?;
+        assert!(shell("echo \"${CLAUDE_UNKNOWN}\"", &context).is_err());
+        assert!(std::env::var_os("CLAUDE_PLUGIN_ROOT").is_none());
+        let output = std::process::Command::new(&argv[0])
+            .args(&argv[1..])
+            .current_dir(&directory)
+            .envs(context.environment())
+            .output()
+            .map_err(|error| error.to_string())?;
+        assert!(
+            output.status.success(),
+            "plugin shell failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8(output.stdout).map_err(|error| error.to_string())?;
         let expected = context
             .environment()
             .into_iter()
@@ -166,14 +165,8 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join("\n");
-        assert_eq!(result.notes, vec![expected]);
-        assert_eq!(
-            before,
-            environment
-                .iter()
-                .map(|(key, value)| (key.to_owned(), value.to_owned()))
-                .collect::<Vec<_>>()
-        );
+        assert_eq!(stdout.trim_end_matches(['\r', '\n']), expected);
+        assert!(std::env::var_os("CLAUDE_PLUGIN_ROOT").is_none());
         Ok(())
     }
 }

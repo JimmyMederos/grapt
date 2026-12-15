@@ -21,7 +21,7 @@ use grapt_config::ConfigValue;
 #[path = "inline.rs"]
 mod inline;
 
-use grapt_extensions::{user_owned, CatalogDocument, CatalogEnvironment, CatalogSources};
+use crate::{user_owned, CatalogDocument, CatalogSources};
 
 const MAX_HOOKS_PER_EVENT: usize = 16;
 const MAX_COMMANDS: usize = MAX_HOOKS_PER_EVENT * Event::ALL.len();
@@ -31,15 +31,40 @@ const MAX_ARGUMENTS: usize = 128;
 const DEFAULT_TIMEOUT_MS: u64 = 10_000;
 const MAX_TIMEOUT_MS: u64 = 60_000;
 
-pub(crate) use grapt_session::notice::LifecycleEvent as Event;
+pub use grapt_session::notice::LifecycleEvent as Event;
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum HookSettingsError {
+#[error(transparent)]
+pub struct HookSettingsError(Box<HookSettingsErrorKind>);
+
+impl From<crate::CatalogError> for HookSettingsError {
+    fn from(error: crate::CatalogError) -> Self {
+        Self(Box::new(HookSettingsErrorKind::Sources(error)))
+    }
+}
+
+impl From<crate::claude_plugin::CatalogError> for HookSettingsError {
+    fn from(error: crate::claude_plugin::CatalogError) -> Self {
+        Self(Box::new(HookSettingsErrorKind::Plugins(error)))
+    }
+}
+
+impl HookSettingsError {
+    fn document(document: &CatalogDocument, reason: HookRuleError) -> Self {
+        Self(Box::new(HookSettingsErrorKind::Document {
+            refusal: document.refusal(&reason.to_string()),
+            reason,
+        }))
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+enum HookSettingsErrorKind {
     /// The catalog source reader still reports text.
     #[error("{0}")]
-    Sources(grapt_extensions::CatalogError),
+    Sources(crate::CatalogError),
     #[error("{0}")]
-    Plugins(#[from] grapt_extensions::claude_plugin::CatalogError),
+    Plugins(crate::claude_plugin::CatalogError),
     #[error("{refusal}")]
     Document {
         refusal: String,
@@ -48,18 +73,9 @@ pub(crate) enum HookSettingsError {
     },
 }
 
-impl HookSettingsError {
-    fn document(document: &CatalogDocument, reason: HookRuleError) -> Self {
-        Self::Document {
-            refusal: document.refusal(&reason.to_string()),
-            reason,
-        }
-    }
-}
-
 /// Why one configuration document's hook declarations or bindings are refused.
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum HookRuleError {
+pub(super) enum HookRuleError {
     #[error("hook configuration document must be an object")]
     DocumentNotObject,
     #[error("project config cannot declare hook_commands")]
@@ -160,24 +176,28 @@ pub(crate) enum HookRuleError {
 /// belongs to the declaration, not a project binding, so relative script
 /// arguments keep their user-selected base.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct HookCommand {
-    pub(crate) name: grapt_types::HookId,
-    pub(crate) directory: PathBuf,
-    pub(crate) command: Vec<String>,
-    pub(crate) timeout_ms: u64,
-    pub(super) matcher: Option<Matcher>,
-    pub(super) permits_allow: bool,
-    pub(super) plugin: Option<super::plugin::Context>,
+pub struct HookCommand {
+    pub name: grapt_types::HookId,
+    pub directory: PathBuf,
+    pub command: Vec<String>,
+    pub timeout_ms: u64,
+    matcher: Option<Matcher>,
+    pub permits_allow: bool,
+    pub plugin: Option<crate::claude_plugin::hooks::Context>,
     /// Set only by the user: a failure of this hook stops the turn instead of
     /// being skipped with a warning.
-    pub(super) required: bool,
+    pub required: bool,
     /// When true, the hook runs asynchronously on a bounded background tracker
     /// without blocking the triggering tool call or turn.
-    pub(crate) async_run: bool,
+    pub async_run: bool,
 }
 
 impl HookCommand {
-    pub(super) fn matches(&self, tool: Option<&str>, alias: Option<&str>) -> bool {
+    pub fn has_matcher(&self) -> bool {
+        self.matcher.is_some()
+    }
+
+    pub fn matches(&self, tool: Option<&str>, alias: Option<&str>) -> bool {
         tool.is_none_or(|name| {
             self.matcher.as_ref().is_none_or(|matcher| {
                 matcher.matches(name) || alias.is_some_and(|alias| matcher.matches(alias))
@@ -187,22 +207,12 @@ impl HookCommand {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct HookSettings {
+pub struct HookSettings {
     events: BTreeMap<Event, Vec<HookCommand>>,
 }
 
 impl HookSettings {
-    /// Uses the same content-bound origin classification as permissions/plugins;
-    /// a profile in a checkout does not become user authority by being selected.
-    pub(crate) fn load(workspace: &Path, service_root: &Path) -> Result<Self, HookSettingsError> {
-        let environment =
-            CatalogEnvironment::read(service_root).map_err(HookSettingsError::Sources)?;
-        let sources =
-            CatalogSources::read(workspace, environment).map_err(HookSettingsError::Sources)?;
-        Self::from_catalog(&sources)
-    }
-
-    pub(crate) fn commands(&self, event: Event) -> &[HookCommand] {
+    pub fn commands(&self, event: Event) -> &[HookCommand] {
         self.events.get(&event).map_or(&[], Vec::as_slice)
     }
 
@@ -210,26 +220,21 @@ impl HookSettings {
     /// project document precedes an explicit user document in catalog order.
     /// User source order, then project source order, then array order determines
     /// execution order per event. No project binding can reorder user hooks.
-    pub(crate) fn from_sources(documents: &[CatalogDocument]) -> Result<Self, HookSettingsError> {
+    pub fn from_sources(documents: &[CatalogDocument]) -> Result<Self, HookSettingsError> {
         Self::compose(documents, &[])
     }
 
-    pub(crate) fn from_catalog(sources: &CatalogSources) -> Result<Self, HookSettingsError> {
-        let plugins = crate::plugins::claude::load_hooks(sources)?;
-        Self::compose(&sources.documents, &plugins)
-    }
-
-    pub(crate) fn from_catalog_typed(
+    pub fn from_catalog(
         sources: &CatalogSources,
-    ) -> Result<Self, grapt_extensions::claude_plugin::CatalogError> {
-        let plugins = crate::plugins::claude::load_hooks(sources)?;
+        project_root: &Path,
+    ) -> Result<Self, HookSettingsError> {
+        let plugins = crate::claude_plugin::hooks::load(sources, project_root)?;
         Self::compose(&sources.documents, &plugins)
-            .map_err(|error| grapt_extensions::claude_plugin::CatalogError::from(error.to_string()))
     }
 
     fn compose(
         documents: &[CatalogDocument],
-        plugins: &[(CatalogDocument, super::plugin::Context)],
+        plugins: &[(CatalogDocument, crate::claude_plugin::hooks::Context)],
     ) -> Result<Self, HookSettingsError> {
         let mut declared = BTreeMap::new();
         for document in documents {
@@ -278,7 +283,7 @@ impl HookSettings {
         value: &ConfigValue,
         declared: &BTreeMap<String, HookCommand>,
         document: &CatalogDocument,
-        context: Option<&super::plugin::Context>,
+        context: Option<&crate::claude_plugin::hooks::Context>,
     ) -> Result<(), HookRuleError> {
         let events = value.as_object().ok_or(HookRuleError::HooksNotObject)?;
         for (name, bindings) in events {

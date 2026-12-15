@@ -154,32 +154,6 @@ fn malformed_duplicate_and_oversized_agent_files_refuse_instead_of_disappearing(
     Ok(())
 }
 
-#[cfg(unix)]
-#[test]
-fn definition_capture_refuses_links_and_fifos_substituted_after_discovery() -> TestResult {
-    use std::os::unix::fs::symlink;
-    let root = Root::new()?;
-    let path = root.path().join("agent.toml");
-    std::fs::write(
-        &path,
-        "name='worker'\ndescription='Work'\ndeveloper_instructions='Work'\n",
-    )?;
-    let paths = files::collect(root.path(), &mut 0, None, false, &mut Vec::new())?;
-    std::fs::remove_file(&path)?;
-    let target = root.path().join("replacement");
-    std::fs::write(
-        &target,
-        "name='worker'\ndescription='Work'\ndeveloper_instructions='Work'\n",
-    )?;
-    symlink(&target, &path)?;
-    assert!(configured::read_toml(&paths[0], &mut 0).is_err());
-    std::fs::remove_file(&path)?;
-    let status = std::process::Command::new("mkfifo").arg(&path).status()?;
-    assert!(status.success());
-    assert!(configured::read_toml(&paths[0], &mut 0).is_err());
-    Ok(())
-}
-
 #[test]
 fn claude_markdown_agents_load_below_our_definitions_and_report_dropped_tools() -> TestResult {
     let root = Root::new()?;

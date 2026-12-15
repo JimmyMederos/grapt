@@ -70,9 +70,6 @@
     "crates/grapt-product/src/continuation/summarization.rs": {
       "production lines": 959
     },
-    "crates/grapt-product/src/hooks/mod.rs": {
-      "production lines": 704
-    },
     "crates/grapt-product/src/plugin_host/integration.rs": {
       "production lines": 852
     },

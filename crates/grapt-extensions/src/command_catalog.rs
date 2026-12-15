@@ -4,11 +4,10 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use super::{check_catalog, skill_sources, skills_from_sources};
-use grapt_extensions::catalog_markdown;
-use grapt_extensions::catalog_yaml::yaml_json;
-use grapt_extensions::claude_plugin::CatalogError;
-use grapt_extensions::{config_json, CatalogSources, CommandSource};
+use crate::catalog_markdown;
+use crate::catalog_yaml::yaml_json;
+use crate::claude_plugin::CatalogError;
+use crate::{config_json, CatalogSources, CommandSource};
 
 // Built-ins retain their meaning on every frontend, including commands R handles locally.
 const RESERVED: &[&str] = &[
@@ -50,9 +49,10 @@ const RESERVED: &[&str] = &[
     "jobs",
     "theme",
 ];
+
 fn safe_name(name: &str, origin: grapt_plugin::PluginOrigin) -> String {
     if RESERVED.contains(&name) || name.contains(':') {
-        let prefix = if grapt_extensions::user_owned(origin) {
+        let prefix = if crate::user_owned(origin) {
             "user"
         } else {
             "project"
@@ -63,7 +63,26 @@ fn safe_name(name: &str, origin: grapt_plugin::PluginOrigin) -> String {
     }
 }
 
-pub(crate) fn strip_source(mut row: Value) -> Value {
+pub fn check_catalog(entries: &BTreeMap<String, Value>) -> Result<(), CatalogError> {
+    if entries.len() > 256 {
+        return Err(CatalogError::Projection(
+            "catalog exceeds 256 entries".to_owned(),
+        ));
+    }
+    let bytes = entries.values().try_fold(0usize, |sum, value| {
+        serde_json::to_vec(value)
+            .map(|bytes| sum + bytes.len())
+            .map_err(|_| CatalogError::Projection("catalog encoding failed".to_owned()))
+    })?;
+    if bytes > 4 * 1024 * 1024 {
+        return Err(CatalogError::Projection(
+            "catalog exceeds the four MiB aggregate bound".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+pub fn strip_source(mut row: Value) -> Value {
     if let Some(object) = row.as_object_mut() {
         object.remove("_origin");
         object.remove("_source");
@@ -72,18 +91,20 @@ pub(crate) fn strip_source(mut row: Value) -> Value {
     row
 }
 
-pub(crate) fn commands_with_source(
+pub fn commands_with_source(
     sources: &CatalogSources,
     project: &str,
+    repository_root: Option<&Path>,
+    skills: &[Value],
 ) -> Result<Vec<Value>, CatalogError> {
     let mut entries = BTreeMap::from([
         (
             "init".to_owned(),
-            json!({"_origin":"builtin","_source":"Grapt built-in","name":"init", "description":"guided AGENTS.md setup", "template": include_str!("../../assets/commands/initialize.txt").replace("${path}", project)}),
+            json!({"_origin":"builtin","_source":"Grapt built-in","name":"init", "description":"guided AGENTS.md setup", "template": include_str!("../assets/commands/initialize.txt").replace("${path}", project)}),
         ),
         (
             "review".to_owned(),
-            json!({"_origin":"builtin","_source":"Grapt built-in","name":"review", "description":"review changes [commit|branch|pr], defaults to uncommitted", "template": include_str!("../../assets/commands/review.txt").replace("${path}", project)}),
+            json!({"_origin":"builtin","_source":"Grapt built-in","name":"review", "description":"review changes [commit|branch|pr], defaults to uncommitted", "template": include_str!("../assets/commands/review.txt").replace("${path}", project)}),
         ),
     ]);
     for source in &sources.command_sources {
@@ -110,62 +131,14 @@ pub(crate) fn commands_with_source(
                 }
             }
             CommandSource::Directory(directory) => {
-                // A project command directory may not read through links that
-                // leave its repository (or, outside one, its own project).
-                let containment = if directory == &sources.environment.config {
-                    None
-                } else {
-                    crate::locations::repository_root(&sources.directory)?
-                        .filter(|root| directory.starts_with(root))
-                        .or_else(|| directory.parent())
-                };
-                let mut files = Vec::new();
-                for name in ["command", "commands"] {
-                    files.extend(catalog_markdown::scan(
-                        &directory.join(name),
-                        false,
-                        containment,
-                    )?);
-                }
-                files.sort();
-                for file in files {
-                    let doc = catalog_markdown::read(&file, containment)?;
-                    let relative = file
-                        .strip_prefix(directory)
-                        .map_err(|_| "command escaped its source directory".to_owned())?;
-                    let name = relative.components().skip(1).collect::<PathBuf>();
-                    let name = name.with_extension("");
-                    let name = name
-                        .to_str()
-                        .ok_or_else(|| "command name is not UTF-8".to_owned())?
-                        .replace('\\', "/");
-                    let mut value = yaml_json(&doc.metadata).map_err(|error| error.to_string())?;
-                    value
-                        .as_object_mut()
-                        .ok_or_else(|| "command frontmatter must be an object".to_owned())?
-                        .insert(
-                            "template".to_owned(),
-                            Value::String(doc.content.trim().to_owned()),
-                        );
-                    let origin = grapt_extensions::source_origin(
-                        &file,
-                        grapt_plugin::PluginOrigin::UserGlobal,
-                        Path::new(project),
-                        sources.environment.service_root(),
-                    )?;
-                    merge_command(
-                        &mut entries,
-                        &safe_name(&name, origin),
-                        value,
-                        (origin, &file.to_string_lossy()),
-                    )?;
-                }
+                directory_commands(sources, directory, project, repository_root, &mut entries)?;
             }
         }
         check_catalog(&entries)?;
     }
-    skill_commands(sources, project, &mut entries)?;
-    for row in crate::plugins::claude::commands(sources)? {
+    skill_commands(sources, project, skills, &mut entries)?;
+    let plugin_project = repository_root.unwrap_or(&sources.directory);
+    for row in crate::claude_plugin::components::commands(sources, plugin_project)? {
         let name = row["name"]
             .as_str()
             .ok_or_else(|| "plugin command has no name".to_owned())?
@@ -180,19 +153,76 @@ pub(crate) fn commands_with_source(
     Ok(entries.into_values().collect())
 }
 
+fn directory_commands(
+    sources: &CatalogSources,
+    directory: &Path,
+    project: &str,
+    repository_root: Option<&Path>,
+    entries: &mut BTreeMap<String, Value>,
+) -> Result<(), CatalogError> {
+    // A project command directory may not read through links that
+    // leave its repository (or, outside one, its own project).
+    let containment = if directory == sources.environment.config {
+        None
+    } else {
+        repository_root
+            .filter(|root| directory.starts_with(root))
+            .or_else(|| directory.parent())
+    };
+    let mut files = Vec::new();
+    for name in ["command", "commands"] {
+        files.extend(catalog_markdown::scan(
+            &directory.join(name),
+            false,
+            containment,
+        )?);
+    }
+    files.sort();
+    for file in files {
+        let doc = catalog_markdown::read(&file, containment)?;
+        let relative = file
+            .strip_prefix(directory)
+            .map_err(|_| "command escaped its source directory".to_owned())?;
+        let name = relative.components().skip(1).collect::<PathBuf>();
+        let name = name.with_extension("");
+        let name = name
+            .to_str()
+            .ok_or_else(|| "command name is not UTF-8".to_owned())?
+            .replace('\\', "/");
+        let mut value = yaml_json(&doc.metadata).map_err(|error| error.to_string())?;
+        value
+            .as_object_mut()
+            .ok_or_else(|| "command frontmatter must be an object".to_owned())?
+            .insert(
+                "template".to_owned(),
+                Value::String(doc.content.trim().to_owned()),
+            );
+        let origin = crate::source_origin(
+            &file,
+            grapt_plugin::PluginOrigin::UserGlobal,
+            Path::new(project),
+            sources.environment.service_root(),
+        )?;
+        merge_command(
+            entries,
+            &safe_name(&name, origin),
+            value,
+            (origin, &file.to_string_lossy()),
+        )?;
+    }
+    Ok(())
+}
+
 // Copyright 2023-2026 SpaceXAI, Apache-2.0. Modified by Grapt.
 // File-backed skill command identity and invocation flags.
 // flags. Reuse the command fold so preview, trust and argument expansion agree.
 fn skill_commands(
     sources: &CatalogSources,
     project: &str,
+    skills: &[Value],
     entries: &mut BTreeMap<String, Value>,
 ) -> Result<(), CatalogError> {
-    let source_values: Vec<_> = skill_sources(sources, &sources.directory)?
-        .into_iter()
-        .filter(|source| source.get("claude").is_none())
-        .collect();
-    for skill in skills_from_sources(&source_values, true)?.entries {
+    for skill in skills {
         if skill.get("slash").and_then(Value::as_bool) == Some(false) {
             continue;
         }
@@ -208,7 +238,7 @@ fn skill_commands(
         let source = skill["location"]
             .as_str()
             .ok_or_else(|| "skill command has no file source".to_owned())?;
-        let origin = grapt_extensions::source_origin(
+        let origin = crate::source_origin(
             Path::new(source),
             grapt_plugin::PluginOrigin::UserGlobal,
             Path::new(project),
@@ -258,9 +288,9 @@ fn merge_command(
     name: &str,
     value: Value,
     source: (grapt_plugin::PluginOrigin, &str),
-) -> Result<(), String> {
+) -> Result<(), CatalogError> {
     if name.is_empty() || name.len() > 1024 {
-        return Err("configured command name is invalid".to_owned());
+        return Err("configured command name is invalid".to_owned().into());
     }
     let object = value
         .as_object()
@@ -287,7 +317,7 @@ fn merge_command(
     let (origin, source) = source;
     held.insert(
         "_origin".into(),
-        json!(if grapt_extensions::user_owned(origin) {
+        json!(if crate::user_owned(origin) {
             "user"
         } else {
             "project"
@@ -298,7 +328,7 @@ fn merge_command(
     check_catalog(entries)
 }
 
-pub(super) fn model_ref(value: &Value) -> Result<Value, String> {
+fn model_ref(value: &Value) -> Result<Value, CatalogError> {
     if let Some(raw) = value.as_str() {
         let (provider, selection) = raw
             .split_once('/')
@@ -311,7 +341,7 @@ pub(super) fn model_ref(value: &Value) -> Result<Value, String> {
             || model.is_empty()
             || variant.is_some_and(|value| value.is_empty() || value.contains('#'))
         {
-            return Err("command model selection is malformed".to_owned());
+            return Err("command model selection is malformed".to_owned().into());
         }
         let mut result = json!({"providerID":provider,"id":model});
         if let Some(variant) = variant {
@@ -332,4 +362,31 @@ pub(super) fn model_ref(value: &Value) -> Result<Value, String> {
         result["variant"] = variant.clone();
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::model_ref;
+    use serde_json::json;
+
+    #[test]
+    fn command_model_variant_is_separate_and_malformed_selection_is_refused() {
+        assert_eq!(
+            model_ref(&json!("anthropic/claude-opus-5#thinking")).ok(),
+            Some(json!({"providerID":"anthropic","id":"claude-opus-5","variant":"thinking"}))
+        );
+        assert_eq!(
+            model_ref(&json!("openai/group/model")).ok(),
+            Some(json!({"providerID":"openai","id":"group/model"}))
+        );
+        for raw in [
+            "/model",
+            "provider/",
+            "pro#vider/model",
+            "provider/model#",
+            "provider/model#a#b",
+        ] {
+            assert!(model_ref(&json!(raw)).is_err(), "accepted {raw}");
+        }
+    }
 }

@@ -71,7 +71,7 @@ pub(crate) struct ProductPlan {
     /// the newest window the read bounds serve; what lies before is omitted.
     window_floor: Option<grapt_types::EventSeq>,
     context_hook: Option<ContextHook>,
-    lifecycle: Option<crate::hooks::plan::LifecyclePlan>,
+    lifecycle: Option<crate::hooks::LifecyclePlan>,
     /// The Session's `compaction` config: threshold on/off and headroom.
     compaction: grapt_extensions::compaction_config::CompactionSettings,
     /// This execution's Codex sticky-routing token, shared by its requests.
@@ -399,7 +399,7 @@ impl ProductPlan {
         runtime: Arc<crate::hooks::HookRuntime>,
         session: grapt_types::SessionId,
     ) -> Self {
-        self.lifecycle = Some(crate::hooks::plan::LifecyclePlan::new(runtime, session));
+        self.lifecycle = Some(crate::hooks::LifecyclePlan::new(runtime, session));
         self
     }
 
