@@ -98,7 +98,9 @@ fn fu01_discover_search_create_edit_read_exact_bytes() -> Result<(), String> {
     let edit = input(serde_json::json!({"path":"src/new.rs","old_text":"41","new_text":"42"}))?;
     run_edit(root, &root.join("src/new.rs"), &edit)?;
     let read = input(serde_json::json!({"path":"src/new.rs"}))?;
-    assert!(run_read(root, &root.join("src/new.rs"), &read)?.starts_with(b"1: // answer: 42\n"));
+    assert!(run_read(root, &root.join("src/new.rs"), &read)
+        .map_err(|e| e.to_string())?
+        .starts_with(b"1: // answer: 42\n"));
     for name in [WRITE_TOOL, GLOB_TOOL, GREP_TOOL] {
         assert!(definitions()
             .iter()
@@ -128,7 +130,7 @@ fn nt_read_lines_preserves_byte_read_and_reports_unicode_ranges() -> Result<(), 
     assert_eq!(view["lines"][0]["byteStart"], 4);
     assert_eq!(view["lines"][0]["byteEnd"], 10);
     let window = input(serde_json::json!({"path":"source.rs","offset":2,"limit":1}))?;
-    let read = run_read(root, &root.join("source.rs"), &window)?;
+    let read = run_read(root, &root.join("source.rs"), &window).map_err(|e| e.to_string())?;
     assert!(read.starts_with("2: βeta\n".as_bytes()));
     assert!(definitions()
         .iter()

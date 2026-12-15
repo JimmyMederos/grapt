@@ -94,10 +94,18 @@ pub(crate) struct PreparedNotice<'request> {
     metadata: Value,
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum NoticeEventError {
+    #[error("{0}")]
+    Project(String),
+    #[error("{0}")]
+    Publish(#[from] grapt_api::wire::SseError),
+}
+
 pub(crate) struct AdmittedNotice {
     pub(crate) sequence: u64,
     pub(crate) fence: Option<ExternalNoticeFence>,
-    pub(crate) event: Result<DogfoodEvent, String>,
+    pub(crate) event: Result<DogfoodEvent, NoticeEventError>,
 }
 
 impl<'request> PreparedNotice<'request> {
@@ -207,7 +215,8 @@ impl<'request> PreparedNotice<'request> {
                 drop(held);
                 // The admission is durable. A projection failure invalidates
                 // advisory streams and cannot undo this notice.
-                let event = crate::input_events::project(inbox, &session, sequence);
+                let event = crate::input_events::project(inbox, &session, sequence)
+                    .map_err(NoticeEventError::Project);
                 let fence = pending.then(|| ExternalNoticeFence {
                     gateway: fence_gateway,
                     custody,

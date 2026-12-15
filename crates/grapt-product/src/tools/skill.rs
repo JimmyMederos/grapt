@@ -28,13 +28,9 @@ const SCAN_ENTRIES: usize = 512;
 const SCAN_DEPTH: usize = 4;
 /// One skill file loaded into the conversation, the same bound as one AGENTS.md.
 const RESOURCE_MAX_BYTES: u64 = 65_536;
-const MANUAL_INVOCATION_REQUIRED: &str =
-    "this skill requires user invocation through its slash command";
 
 mod arguments;
 pub(super) use arguments::SkillArguments;
-
-pub(super) const EXCLUSIVE: &str = "skill discovery and loading are exclusive; omit id/file to search, or omit query/cursor to load";
 
 #[derive(Debug, Clone)]
 pub(super) enum Request {
@@ -49,8 +45,109 @@ pub(super) enum Request {
     },
 }
 
-pub(super) fn prepare(root: &Path, input: &BoundedToolInput) -> Result<PreparedEffect, String> {
-    let args: SkillArguments = decode_input(input)?;
+#[derive(Debug, thiserror::Error)]
+pub(super) enum SkillPrepareError {
+    #[error("{0}")]
+    Input(#[from] ToolInputError),
+    #[error("skill arguments require an instruction load with id and no resource file")]
+    InvalidArgumentsContext,
+    #[error("skill discovery and loading are exclusive; omit id/file to search, or omit query/cursor to load")]
+    ExclusiveDiscoveryAndLoad,
+    #[error("skill file '{0}' must be a path relative to the skill's base directory")]
+    NonRelativeResource(String),
+    #[error("skill file requires an id")]
+    FileRequiresId,
+    #[error("skill query must contain text and fit 256 bytes")]
+    InvalidQuery,
+    #[error("skill cursor is not addressable")]
+    CursorOverflow(#[source] std::num::TryFromIntError),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum SkillResourceError {
+    #[error("skill file '{0}' must be a path relative to the skill's base directory")]
+    NonRelative(String),
+    #[error("skill directory is unreadable: {0}")]
+    DirectoryUnreadable(#[source] std::io::Error),
+    #[error("skill file '{file}' is unreadable: {source}")]
+    FileUnreadable {
+        file: String,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("skill file '{0}' is not a regular file")]
+    NotRegularFile(String),
+    #[error("skill file '{0}' resolves outside the skill's directory")]
+    EscapesDirectory(String),
+    #[error("main skill file is not a regular file")]
+    MainNotRegularFile,
+    #[error("main skill file resolves outside the skill's directory")]
+    MainEscapesDirectory,
+    #[error("this skill requires user invocation through its slash command")]
+    ManualInvocationRequired,
+    #[error("skill file '{0}' exceeds {RESOURCE_MAX_BYTES} bytes")]
+    ExceedsBound(String),
+    #[error("skill file '{0}' is not UTF-8")]
+    NotUtf8(String),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum SiblingScanError {
+    #[error("skill directory is unreadable: {0}")]
+    DirectoryUnreadable(#[source] std::io::Error),
+    #[error("skill directory exceeds its scan bound")]
+    ScanBound,
+    #[error("skill entry is unreadable: {0}")]
+    EntryUnreadable(#[source] std::io::Error),
+    #[error("skill entry type is unreadable: {0}")]
+    EntryTypeUnreadable(#[source] std::io::Error),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum SkillRunError {
+    #[error("{0}")]
+    Catalog(String),
+    #[error("{0}")]
+    Discover(#[from] discovery::DiscoveryError),
+    #[error("Unable to load skill {id}: {reason}")]
+    LoadCatalog { id: String, reason: String },
+    #[error("{0}")]
+    Missing(String),
+    #[error(
+        "Unable to load skill {id}: this skill requires user invocation through its slash command"
+    )]
+    ManualOnly { id: String },
+    #[error("Unable to load skill {id}: its content is absent")]
+    MissingContent { id: String },
+    #[error("Unable to load skill {id}: its location is absent")]
+    MissingLocation { id: String },
+    #[error("Unable to load skill {id}: its location has no directory")]
+    MissingDirectory { id: String },
+    #[error("Unable to load skill {id}: its location has no filename")]
+    MissingFilename { id: String },
+    #[error("Unable to load skill {id}: {source}")]
+    Resource {
+        id: String,
+        #[source]
+        source: SkillResourceError,
+    },
+    #[error("{0}")]
+    ActivatePlugin(#[from] crate::plugins::claude::CatalogError),
+    #[error("Unable to load skill {id}: arguments are supported for Claude plugin skills only")]
+    UnsupportedArguments { id: String },
+    #[error("Unable to load skill {id}: {source}")]
+    Siblings {
+        id: String,
+        #[source]
+        source: SiblingScanError,
+    },
+}
+
+pub(super) fn prepare(
+    root: &Path,
+    input: &BoundedToolInput,
+) -> Result<PreparedEffect, SkillPrepareError> {
+    let args: SkillArguments = decode_tool_input(input)?;
     let id = args.id.and_then(arguments::nonblank);
     let file = args.file.and_then(arguments::nonblank);
     let query = args.query.and_then(arguments::nonblank);
@@ -58,16 +155,15 @@ pub(super) fn prepare(root: &Path, input: &BoundedToolInput) -> Result<PreparedE
     if prompt_arguments.len() > 65536
         || (!prompt_arguments.is_empty() && (id.is_none() || file.is_some()))
     {
-        return Err(
-            "skill arguments require an instruction load with id and no resource file".into(),
-        );
+        return Err(SkillPrepareError::InvalidArgumentsContext);
     }
     let (request, resource) = if let Some(id) = id {
         if query.is_some() || args.cursor.is_some() {
-            return Err(EXCLUSIVE.to_owned());
+            return Err(SkillPrepareError::ExclusiveDiscoveryAndLoad);
         }
         if let Some(file) = &file {
-            relative_resource(file)?;
+            relative_resource(file)
+                .ok_or_else(|| SkillPrepareError::NonRelativeResource(file.clone()))?;
         }
         let resource = file
             .as_ref()
@@ -82,16 +178,16 @@ pub(super) fn prepare(root: &Path, input: &BoundedToolInput) -> Result<PreparedE
         )
     } else {
         if file.is_some() {
-            return Err("skill file requires an id".to_owned());
+            return Err(SkillPrepareError::FileRequiresId);
         }
         if query
             .as_ref()
             .is_some_and(|query| query.is_empty() || query.len() > 256)
         {
-            return Err("skill query must contain text and fit 256 bytes".to_owned());
+            return Err(SkillPrepareError::InvalidQuery);
         }
         let cursor = usize::try_from(args.cursor.map_or(0, |cursor| cursor.get()))
-            .map_err(|_| "skill cursor is not addressable")?;
+            .map_err(SkillPrepareError::CursorOverflow)?;
         (
             Request::Discover { query, cursor },
             "skill catalog".to_owned(),
@@ -118,7 +214,7 @@ pub(super) async fn run(
     plugins: &Arc<crate::plugin_runtime::PluginRuntime>,
     root: &Path,
     request: Request,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, SkillRunError> {
     match request {
         Request::Load {
             id,
@@ -126,30 +222,27 @@ pub(super) async fn run(
             arguments,
         } => run_skill(plugins, root, &id, file.as_deref(), &arguments).await,
         Request::Discover { query, cursor } => {
-            let catalog = crate::catalogs::current_skills(plugins, root).await?;
-            discovery::page_with_warnings(
+            let catalog = crate::catalogs::current_skills(plugins, root)
+                .await
+                .map_err(SkillRunError::Catalog)?;
+            Ok(discovery::page_with_warnings(
                 &catalog.entries,
                 query.as_deref(),
                 cursor,
                 &catalog.warnings,
-            )
+            )?)
         }
     }
 }
 
 /// A skill file path must name something inside the skill: relative, with no
 /// parent or root components. Links are checked when the file is read.
-fn relative_resource(file: &str) -> Result<&Path, String> {
+fn relative_resource(file: &str) -> Option<&Path> {
     let path = Path::new(file);
     let plain = path
         .components()
         .all(|component| matches!(component, std::path::Component::Normal(_)));
-    if file.is_empty() || !plain {
-        return Err(format!(
-            "skill file '{file}' must be a path relative to the skill's base directory"
-        ));
-    }
-    Ok(path)
+    (!file.is_empty() && plain).then_some(path)
 }
 
 /// Points inside one skill-file acquisition, so the race witnesses can change
@@ -170,7 +263,7 @@ fn read_resource(
     directory: &Path,
     file: &str,
     manual_main: Option<&str>,
-) -> Result<String, String> {
+) -> Result<String, SkillResourceError> {
     acquire_resource(directory, file, manual_main, &mut |_| ())
 }
 
@@ -182,39 +275,41 @@ fn acquire_resource(
     file: &str,
     manual_main: Option<&str>,
     observe: &mut dyn FnMut(Acquisition),
-) -> Result<String, String> {
+) -> Result<String, SkillResourceError> {
     use std::io::Read as _;
-    let unreadable = |error: std::io::Error| format!("skill file '{file}' is unreadable: {error}");
-    let relative = relative_resource(file)?;
-    let base = std::fs::canonicalize(directory)
-        .map_err(|error| format!("skill directory is unreadable: {error}"))?;
+    let unreadable = |source: std::io::Error| SkillResourceError::FileUnreadable {
+        file: file.to_owned(),
+        source,
+    };
+    let relative =
+        relative_resource(file).ok_or_else(|| SkillResourceError::NonRelative(file.to_owned()))?;
+    let base = std::fs::canonicalize(directory).map_err(SkillResourceError::DirectoryUnreadable)?;
     observe(Acquisition::Opening);
     let opened = open_contained(&base, relative).map_err(unreadable)?;
     observe(Acquisition::Opened);
     let metadata = opened.file.metadata().map_err(unreadable)?;
     let named = std::fs::symlink_metadata(base.join(relative)).map_err(unreadable)?;
     if !metadata.is_file() || named.file_type().is_symlink() {
-        return Err(format!("skill file '{file}' is not a regular file"));
+        return Err(SkillResourceError::NotRegularFile(file.to_owned()));
     }
     if !opened.inside(&base).map_err(unreadable)? {
-        return Err(format!(
-            "skill file '{file}' resolves outside the skill's directory"
-        ));
+        return Err(SkillResourceError::EscapesDirectory(file.to_owned()));
     }
     // Only manual-only loads need the main identity. Never resolve either
     // resource by path before the guarded open, and compare the actual handles
     // before reading any bytes. Keep the main's Windows directory pins alive
     // alongside the resource's pins until the read is finished.
     let _main = if let Some(main_file) = manual_main {
-        let main_relative = relative_resource(main_file)?;
+        let main_relative = relative_resource(main_file)
+            .ok_or_else(|| SkillResourceError::NonRelative(main_file.to_owned()))?;
         let main = open_contained(&base, main_relative).map_err(unreadable)?;
         let main_metadata = main.file.metadata().map_err(unreadable)?;
         let main_named = std::fs::symlink_metadata(base.join(main_relative)).map_err(unreadable)?;
         if !main_metadata.is_file() || main_named.file_type().is_symlink() {
-            return Err("main skill file is not a regular file".to_owned());
+            return Err(SkillResourceError::MainNotRegularFile);
         }
         if !main.inside(&base).map_err(unreadable)? {
-            return Err("main skill file resolves outside the skill's directory".to_owned());
+            return Err(SkillResourceError::MainEscapesDirectory);
         }
         let resource_identity =
             same_file::Handle::from_file(opened.file.try_clone().map_err(unreadable)?)
@@ -223,15 +318,14 @@ fn acquire_resource(
             same_file::Handle::from_file(main.file.try_clone().map_err(unreadable)?)
                 .map_err(unreadable)?;
         if resource_identity == main_identity {
-            return Err(MANUAL_INVOCATION_REQUIRED.to_owned());
+            return Err(SkillResourceError::ManualInvocationRequired);
         }
         Some(main)
     } else {
         None
     };
-    let exceeds = || format!("skill file '{file}' exceeds {RESOURCE_MAX_BYTES} bytes");
     if metadata.len() > RESOURCE_MAX_BYTES {
-        return Err(exceeds());
+        return Err(SkillResourceError::ExceedsBound(file.to_owned()));
     }
     observe(Acquisition::Reading);
     // The size above is a snapshot; a file growing now is caught here, after at
@@ -242,9 +336,9 @@ fn acquire_resource(
         .read_to_end(&mut bytes)
         .map_err(unreadable)?;
     if bytes.len() as u64 > RESOURCE_MAX_BYTES {
-        return Err(exceeds());
+        return Err(SkillResourceError::ExceedsBound(file.to_owned()));
     }
-    String::from_utf8(bytes).map_err(|_| format!("skill file '{file}' is not UTF-8"))
+    String::from_utf8(bytes).map_err(|_| SkillResourceError::NotUtf8(file.to_owned()))
 }
 
 pub(super) async fn run_skill(
@@ -253,11 +347,13 @@ pub(super) async fn run_skill(
     id: &str,
     file: Option<&str>,
     arguments: &str,
-) -> Result<Vec<u8>, String> {
-    let unable = |reason: &str| format!("Unable to load skill {id}: {reason}");
+) -> Result<Vec<u8>, SkillRunError> {
     let catalog = crate::catalogs::current_skills(plugins, root)
         .await
-        .map_err(|error| unable(&error))?;
+        .map_err(|reason| SkillRunError::LoadCatalog {
+            id: id.to_owned(),
+            reason,
+        })?;
     let skills = &catalog.entries;
     let skill = skills
         .iter()
@@ -268,11 +364,11 @@ pub(super) async fn run_skill(
                 reason.push('\n');
                 reason.push_str(warning);
             }
-            reason
+            SkillRunError::Missing(reason)
         })?;
     let manual_only = skill.get("autoinvoke").and_then(serde_json::Value::as_bool) == Some(false);
     if manual_only && file.is_none() {
-        return Err(unable(MANUAL_INVOCATION_REQUIRED));
+        return Err(SkillRunError::ManualOnly { id: id.to_owned() });
     }
     let name = skill
         .get("name")
@@ -281,44 +377,48 @@ pub(super) async fn run_skill(
     let content = skill
         .get("content")
         .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| unable("its content is absent"))?;
+        .ok_or_else(|| SkillRunError::MissingContent { id: id.to_owned() })?;
     let location = skill
         .get("location")
         .and_then(serde_json::Value::as_str)
         .map(PathBuf::from)
-        .ok_or_else(|| unable("its location is absent"))?;
+        .ok_or_else(|| SkillRunError::MissingLocation { id: id.to_owned() })?;
     let directory = location
         .parent()
-        .ok_or_else(|| unable("its location has no directory"))?;
+        .ok_or_else(|| SkillRunError::MissingDirectory { id: id.to_owned() })?;
     if let Some(file) = file {
         let manual_main = if manual_only {
             Some(
                 location
                     .file_name()
                     .and_then(|name| name.to_str())
-                    .ok_or_else(|| unable("its location has no filename"))?,
+                    .ok_or_else(|| SkillRunError::MissingFilename { id: id.to_owned() })?,
             )
         } else {
             None
         };
-        let content =
-            read_resource(directory, file, manual_main).map_err(|error| unable(&error))?;
+        let content = read_resource(directory, file, manual_main).map_err(|source| {
+            SkillRunError::Resource {
+                id: id.to_owned(),
+                source,
+            }
+        })?;
         return Ok(format!(
             "<skill_resource name=\"{name}\" file=\"{file}\">\n{content}\n</skill_resource>"
         )
         .into_bytes());
     }
     let activated =
-        crate::plugins::claude::activate_skill(plugins.service_root(), root, id, arguments)
-            .map_err(|error| error.to_string())?;
+        crate::plugins::claude::activate_skill(plugins.service_root(), root, id, arguments)?;
     if activated.is_none() && !arguments.is_empty() {
-        return Err(unable(
-            "arguments are supported for Claude plugin skills only",
-        ));
+        return Err(SkillRunError::UnsupportedArguments { id: id.to_owned() });
     }
     let content = activated.as_deref().unwrap_or(content);
     let files = if location.file_name().and_then(|name| name.to_str()) == Some("SKILL.md") {
-        sibling_files(directory).map_err(|error| unable(&error))?
+        sibling_files(directory).map_err(|source| SkillRunError::Siblings {
+            id: id.to_owned(),
+            source,
+        })?
     } else {
         Vec::new()
     };
@@ -346,22 +446,21 @@ pub(super) async fn run_skill(
 
 /// Regular files beside a skill's SKILL.md, sorted, at most [`FILE_LIMIT`].
 /// Links are never followed, so a skill cannot list files outside itself.
-fn sibling_files(directory: &Path) -> Result<Vec<PathBuf>, String> {
+fn sibling_files(directory: &Path) -> Result<Vec<PathBuf>, SiblingScanError> {
     let mut files = Vec::new();
     let mut pending = vec![(directory.to_path_buf(), 0usize)];
     let mut visited = 0usize;
     while let Some((current, depth)) = pending.pop() {
-        let entries = std::fs::read_dir(&current)
-            .map_err(|error| format!("skill directory is unreadable: {error}"))?;
+        let entries = std::fs::read_dir(&current).map_err(SiblingScanError::DirectoryUnreadable)?;
         for entry in entries {
             visited += 1;
             if visited > SCAN_ENTRIES {
-                return Err("skill directory exceeds its scan bound".to_owned());
+                return Err(SiblingScanError::ScanBound);
             }
-            let entry = entry.map_err(|error| format!("skill entry is unreadable: {error}"))?;
+            let entry = entry.map_err(SiblingScanError::EntryUnreadable)?;
             let kind = entry
                 .file_type()
-                .map_err(|error| format!("skill entry type is unreadable: {error}"))?;
+                .map_err(SiblingScanError::EntryTypeUnreadable)?;
             let path = entry.path();
             if kind.is_dir() && depth + 1 < SCAN_DEPTH {
                 pending.push((path, depth + 1));
@@ -387,12 +486,13 @@ mod tests {
         let load = prepare(
             Path::new("."),
             &input(r#"{"id":"notes","file":"template.md"}"#)?,
-        )?;
+        )
+        .map_err(|e| e.to_string())?;
         assert!(
             matches!(load.target, EffectTarget::Skill(Request::Load { id, file, .. })
             if id == "notes" && file.as_deref() == Some("template.md"))
         );
-        let list = prepare(Path::new("."), &input("{}")?)?;
+        let list = prepare(Path::new("."), &input("{}")?).map_err(|e| e.to_string())?;
         assert_eq!(
             load.capability, list.capability,
             "discovery must keep skill authority"
@@ -509,18 +609,18 @@ mod tests {
         std::fs::write(root.join("template.md"), "first").unwrap_or_else(|e| panic!("{e}"));
         std::fs::write(root.join("scripts/run.sh"), "echo").unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(
-            read_resource(&root, "template.md", None).as_deref(),
-            Ok("first")
+            read_resource(&root, "template.md", None).ok().as_deref(),
+            Some("first")
         );
         assert_eq!(
-            read_resource(&root, "scripts/run.sh", None).as_deref(),
-            Ok("echo")
+            read_resource(&root, "scripts/run.sh", None).ok().as_deref(),
+            Some("echo")
         );
         // Changed since the skill was loaded: served as it is now.
         std::fs::write(root.join("template.md"), "second").unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(
-            read_resource(&root, "template.md", None).as_deref(),
-            Ok("second")
+            read_resource(&root, "template.md", None).ok().as_deref(),
+            Some("second")
         );
         std::fs::write(root.join("binary.bin"), [0xff, 0xfe]).unwrap_or_else(|e| panic!("{e}"));
         std::fs::write(
@@ -541,7 +641,7 @@ mod tests {
             ("/etc/hostname", "relative to the skill's base directory"),
         ] {
             match read_resource(&root, file, None) {
-                Err(error) => assert!(error.contains(reason), "{file}: {error}"),
+                Err(error) => assert!(error.to_string().contains(reason), "{file}: {error}"),
                 Ok(content) => panic!("{file} was served: {content}"),
             }
         }
@@ -560,7 +660,8 @@ mod tests {
         for file in ["file-link.txt", "dir-link/secret.txt"] {
             match read_resource(&root, file, None) {
                 Err(error) => assert!(
-                    error.contains("not a regular file") || error.contains("resolves outside"),
+                    error.to_string().contains("not a regular file")
+                        || error.to_string().contains("resolves outside"),
                     "{file}: {error}"
                 ),
                 Ok(content) => panic!("{file} escaped the skill: {content}"),
@@ -585,7 +686,7 @@ mod tests {
             }
         };
         match acquire_resource(&root, "template.md", None, &mut { grow }) {
-            Err(error) => assert!(error.contains("exceeds"), "{error}"),
+            Err(error) => assert!(error.to_string().contains("exceeds"), "{error}"),
             Ok(content) => panic!("{} bytes passed the bound", content.len()),
         }
     }
@@ -608,7 +709,7 @@ mod tests {
             }
         };
         match acquire_resource(&root, "sub/notes.md", None, &mut { restore }) {
-            Err(error) => assert!(!error.contains("SKD-OUTSIDE-SECRET"), "{error}"),
+            Err(error) => assert!(!error.to_string().contains("SKD-OUTSIDE-SECRET"), "{error}"),
             Ok(content) => panic!("outside bytes were delivered: {content}"),
         }
     }
@@ -629,8 +730,10 @@ mod tests {
             }
         };
         assert_eq!(
-            acquire_resource(&root, "template.md", None, &mut { replace }).as_deref(),
-            Ok("checked")
+            acquire_resource(&root, "template.md", None, &mut { replace })
+                .ok()
+                .as_deref(),
+            Some("checked")
         );
     }
 
@@ -641,8 +744,8 @@ mod tests {
     #[cfg(unix)]
     fn within_bound(
         fifo: PathBuf,
-        acquire: impl FnOnce() -> Result<String, String> + Send + 'static,
-    ) -> Result<String, String> {
+        acquire: impl FnOnce() -> Result<String, SkillResourceError> + Send + 'static,
+    ) -> Result<String, SkillResourceError> {
         use std::os::unix::fs::OpenOptionsExt as _;
         use std::sync::mpsc::RecvTimeoutError;
         let bound = std::time::Duration::from_secs(5);
@@ -700,7 +803,7 @@ mod tests {
             acquire_resource(&directory, "pipe.md", None, &mut |_| ())
         });
         match result {
-            Err(error) => assert!(error.contains("not a regular file"), "{error}"),
+            Err(error) => assert!(error.to_string().contains("not a regular file"), "{error}"),
             Ok(content) => panic!("a FIFO was served: {content}"),
         }
     }
@@ -722,7 +825,7 @@ mod tests {
             })
         });
         match result {
-            Err(error) => assert!(error.contains("not a regular file"), "{error}"),
+            Err(error) => assert!(error.to_string().contains("not a regular file"), "{error}"),
             Ok(content) => panic!("a FIFO was served: {content}"),
         }
     }
@@ -744,8 +847,10 @@ mod tests {
             assert!(moved.is_err(), "{phase:?}: a held path component was moved");
         };
         assert_eq!(
-            acquire_resource(&root, "sub/notes.md", None, &mut { attempt }).as_deref(),
-            Ok("pinned")
+            acquire_resource(&root, "sub/notes.md", None, &mut { attempt })
+                .ok()
+                .as_deref(),
+            Some("pinned")
         );
     }
 }

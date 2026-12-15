@@ -115,7 +115,7 @@ impl ToolOfferings {
 #[derive(Debug, thiserror::Error)]
 pub(super) enum ToolCatalogError {
     #[error("{0}")]
-    Composition(String),
+    Composition(#[from] crate::tools::CodeModeError),
     #[error("{0}")]
     Encode(#[from] serde_json::Error),
     #[error(

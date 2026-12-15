@@ -359,7 +359,7 @@ pub(crate) enum InstallError {
     #[error("updated plugin configuration is invalid")]
     UpdatedConfig(#[source] grapt_config::JsoncError),
     #[error("{0}")]
-    Origin(String),
+    Origin(#[source] crate::hook_import::HookOriginError),
     #[error("{0}")]
     Publication(#[source] grapt_extensions::user_config::file::PublishError),
     #[error("{0}")]

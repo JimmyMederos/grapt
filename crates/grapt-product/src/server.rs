@@ -44,7 +44,7 @@ pub fn run() {
     };
     let code = match parse(&args) {
         Ok(command) => dispatch_command(command),
-        Err(error) => refuse(&error),
+        Err(error) => refuse(&error.to_string()),
     };
     std::process::exit(code);
 }

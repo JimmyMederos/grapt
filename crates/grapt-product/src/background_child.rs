@@ -13,7 +13,18 @@ use grapt_types::{ExecutionId, RuntimeGeneration, SessionId, SubagentOperationId
 use tokio::sync::watch;
 
 use crate::backend_result::ExecutionFailure;
+use crate::execution_types::SpawnSettlementWriteError;
 use crate::subagent_lifecycle::{self, ChildOutcome, ChildOutputError};
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum BackgroundChildError {
+    #[error("{0}")]
+    Gateway(#[from] grapt_store::gateway::GatewayError),
+    #[error("{0}")]
+    Store(#[from] grapt_session::subagent::SubagentError),
+    #[error("the background child has no running admission owned by this runtime")]
+    NotOwnedByRuntime,
+}
 
 pub(crate) type CaptureOutputFn =
     Arc<dyn Fn(&str) -> Result<SubagentTerminal, ChildOutputError> + Send + Sync>;
@@ -53,24 +64,18 @@ impl BackgroundChild {
         child: &SessionId,
         admitted_seq: u64,
         cancellation: watch::Receiver<bool>,
-    ) -> Result<Option<Self>, String> {
+    ) -> Result<Option<Self>, BackgroundChildError> {
         let target = child.clone();
-        let context = host
-            .gateway
-            .exclusive_blocking(move |inbox| {
-                subagent_service::child_context_on(inbox.store(), &target)
-                    .map_err(|error| error.to_string())
-            })
-            .map_err(|error| error.to_string())??;
+        let context = host.gateway.exclusive_blocking(move |inbox| {
+            subagent_service::child_context_on(inbox.store(), &target)
+        })??;
         let Some(context) = context.filter(|context| context.mode == SubagentMode::Background)
         else {
             return Ok(None);
         };
         if !matches!(context.status, OperationStatus::Running(generation) if generation == host.runtime_generation)
         {
-            return Err(
-                "the background child has no running admission owned by this runtime".into(),
-            );
+            return Err(BackgroundChildError::NotOwnedByRuntime);
         }
         Ok(Some(Self {
             host,
@@ -90,7 +95,7 @@ impl BackgroundChild {
         admitted_seq: u64,
         execution: &ExecutionId,
         cancellation: watch::Receiver<bool>,
-    ) -> Result<Option<Self>, String> {
+    ) -> Result<Option<Self>, BackgroundChildError> {
         let mut owner = Self::for_prompt(host, child, admitted_seq, cancellation)?;
         if let Some(owner) = &mut owner {
             owner.execution = Some(execution.clone());
@@ -129,7 +134,7 @@ impl BackgroundChild {
     pub(crate) fn finish(
         &mut self,
         execution: &Result<(), ExecutionFailure>,
-    ) -> Result<(), String> {
+    ) -> Result<(), SpawnSettlementWriteError> {
         let render = Arc::clone(&self.host.render_assistant);
         let outcome = match &self.execution {
             Some(execution) => subagent_lifecycle::child_output_for_execution(
@@ -178,8 +183,7 @@ impl BackgroundChild {
             &self.host.agent_activity,
             &self.operation,
             &terminal,
-        )
-        .map_err(|error| error.to_string())?;
+        )?;
         self.host.agent_activity.send_replace(());
         self.armed = false;
         Ok(())

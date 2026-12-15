@@ -165,11 +165,19 @@ impl PendingDecision {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(super) enum CancelPermissionError {
+    #[error("{0}")]
+    Gateway(#[from] grapt_store::gateway::GatewayError),
+    #[error("{0}")]
+    Permission(#[from] grapt_permission::PermissionHttpError),
+}
+
 impl PendingDecision {
     pub(super) fn cancel(
         &mut self,
         reason: grapt_permission::CancelReason,
-    ) -> Result<bool, String> {
+    ) -> Result<bool, CancelPermissionError> {
         let principal = self.principal.clone();
         let session = self.session.clone();
         let permission = self.permission.clone();
@@ -181,26 +189,23 @@ impl PendingDecision {
         let cancelled = crate::application::read_projection::blocking(|| {
             self.gateway.exclusive_blocking(move |inbox| {
                 let owner = crate::permission_view::permission_owner(&principal);
-                let committed = lock(&permissions)
-                    .cancel_tool_because(
-                        inbox.store_mut(),
-                        &owner,
-                        &session,
-                        &permission,
-                        &event,
-                        now,
-                        reason,
-                    )
-                    .map_err(|error| error.to_string())?;
+                let committed = lock(&permissions).cancel_tool_because(
+                    inbox.store_mut(),
+                    &owner,
+                    &session,
+                    &permission,
+                    &event,
+                    now,
+                    reason,
+                )?;
                 if let Some(committed) = committed {
                     authority.cancel(committed);
                     crate::application::input_events::publish_id(inbox, &hub, &session, &event);
                     return Ok(true);
                 }
-                Ok::<_, String>(false)
+                Ok::<_, grapt_permission::PermissionHttpError>(false)
             })
-        })
-        .map_err(|error| error.to_string())??;
+        })??;
         self.finish();
         Ok(cancelled)
     }

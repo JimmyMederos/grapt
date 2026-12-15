@@ -78,8 +78,7 @@ pub(super) fn prepare_effect_inner(
     // The internal integration-command effect is resolved before any route so
     // no published plugin or MCP tool can answer for it.
     if tool == INTEGRATION_COMMAND_TOOL {
-        return effects::prepare_integration_command(root, input)
-            .map_err(PreparationError::Existing);
+        return effects::prepare_integration_command(root, input).map_err(PreparationError::native);
     }
     // BUILT-INS FIRST. Publication already refuses a qualified name that
     // shadows a built-in, but that guard lives in a different module and a
@@ -98,12 +97,11 @@ pub(super) fn prepare_effect_inner(
                 crate::plugin_runtime::PluginRuntime::route(generation, published, tool)
             {
                 return prepare_plugin_effect(root, tool, route, input, plugins)
-                    .map_err(PreparationError::Existing);
+                    .map_err(PreparationError::native);
             }
         }
         if let Some(route) = published.routes.get(tool) {
-            return prepare_mcp_effect(root, tool, route, input)
-                .map_err(PreparationError::Existing);
+            return prepare_mcp_effect(root, tool, route, input).map_err(PreparationError::native);
         }
     }
     let service = plugins.map_or(root, crate::plugin_runtime::PluginRuntime::service_root);
@@ -144,7 +142,7 @@ pub(super) fn prepare_effect_inner(
         agent_spawn::SPAWN_AGENT_TOOL => {
             agent_spawn::prepare(root, input).map_err(PreparationError::native)
         }
-        skill::SKILL_TOOL => skill::prepare(root, input).map_err(PreparationError::Existing),
+        skill::SKILL_TOOL => skill::prepare(root, input).map_err(PreparationError::native),
         PLAN_TOOL => plan::prepare(root, input).map_err(PreparationError::native),
         ask::TOOL => ask::prepare(root, input).map_err(PreparationError::native),
         HISTORY_TOOL => history::prepare(root, input).map_err(PreparationError::native),
@@ -154,20 +152,38 @@ pub(super) fn prepare_effect_inner(
             root,
             input,
             shell_environment::Environment::read(service, root, credential_environment)
-                .map_err(PreparationError::Existing)?,
+                .map_err(PreparationError::native)?,
         ),
         EXEC_COMMAND => terminal::prepare_exec(
             root,
             input,
             shell_environment::Environment::read(service, root, credential_environment)
-                .map_err(PreparationError::Existing)?,
+                .map_err(PreparationError::native)?,
         )
         .map_err(PreparationError::native),
         WRITE_STDIN => Err(PreparationError::StdinRequiresRegistry),
         SHELL_TOOL => contained::prepare_shell(root, service, input, credential_environment)
-            .map_err(PreparationError::Existing),
+            .map_err(PreparationError::native),
         _ => Err(PreparationError::UnknownTool),
     }
+}
+
+#[derive(Debug, thiserror::Error)]
+enum PluginPrepareError {
+    #[error("plugin tool arguments are not JSON: {0}")]
+    InvalidJson(#[source] serde_json::Error),
+    #[error("plugin runtime identity is absent")]
+    MissingRuntimeIdentity,
+}
+
+#[derive(Debug, thiserror::Error)]
+enum McpPrepareError {
+    #[error("MCP tool arguments are not JSON: {0}")]
+    InvalidJson(#[source] serde_json::Error),
+    #[error("MCP tool arguments must be a JSON object")]
+    NonObjectArguments,
+    #[error("MCP server {server:?} has no resolved program to bind an approval to")]
+    MissingProgram { server: String },
 }
 
 fn prepare_plugin_effect(
@@ -176,12 +192,12 @@ fn prepare_plugin_effect(
     route: grapt_plugin::PluginToolRoute,
     input: &BoundedToolInput,
     plugins: &crate::plugin_runtime::PluginRuntime,
-) -> Result<PreparedEffect, String> {
-    let arguments: serde_json::Value = serde_json::from_slice(input.as_bytes())
-        .map_err(|error| format!("plugin tool arguments are not JSON: {error}"))?;
+) -> Result<PreparedEffect, PluginPrepareError> {
+    let arguments: serde_json::Value =
+        serde_json::from_slice(input.as_bytes()).map_err(PluginPrepareError::InvalidJson)?;
     let runtime = plugins
         .runtime_identity()
-        .ok_or_else(|| "plugin runtime identity is absent".to_owned())?;
+        .ok_or(PluginPrepareError::MissingRuntimeIdentity)?;
     let canonical = grapt_store::event::canonical::canonical_string(&arguments);
     let program = ProgramIdentity::new(
         PathIdentity::canonical(path_text(&runtime.executable)),
@@ -228,11 +244,11 @@ fn prepare_mcp_effect(
     qualified: &str,
     route: &grapt_extensions::mcp::McpRoute,
     input: &BoundedToolInput,
-) -> Result<PreparedEffect, String> {
-    let arguments: serde_json::Value = serde_json::from_slice(input.as_bytes())
-        .map_err(|error| format!("MCP tool arguments are not JSON: {error}"))?;
+) -> Result<PreparedEffect, McpPrepareError> {
+    let arguments: serde_json::Value =
+        serde_json::from_slice(input.as_bytes()).map_err(McpPrepareError::InvalidJson)?;
     if !arguments.is_object() {
-        return Err("MCP tool arguments must be a JSON object".to_owned());
+        return Err(McpPrepareError::NonObjectArguments);
     }
     // Canonical rather than as-received, so two spellings of one argument set
     // are one capability and cannot be used to dodge a prior refusal.
@@ -241,10 +257,9 @@ fn prepare_mcp_effect(
     // A connection with no recorded program cannot be bound to one, and an
     // approval that binds nothing is not an approval.
     if route.launch.program.is_empty() {
-        return Err(format!(
-            "MCP server {:?} has no resolved program to bind an approval to",
-            route.server
-        ));
+        return Err(McpPrepareError::MissingProgram {
+            server: route.server.clone(),
+        });
     }
     let mut argv = route.launch.arguments.clone();
     argv.push(route.tool.as_str().to_owned());

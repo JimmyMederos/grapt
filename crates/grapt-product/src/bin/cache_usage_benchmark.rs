@@ -1,18 +1,51 @@
 use grapt_config::policy::{
-    PrefixCoordinates, PrefixIdentityAuthority, PreparedPrefixPart, Secret,
+    PrefixCoordinates, PrefixIdentityAuthority, PrefixIdentityError, PreparedPrefixPart, Secret,
 };
 use grapt_engine::cache_accounting::{
-    CacheAttempt, CacheMeasurementBounds, CacheProfile, CacheScorecard, CostTruth, PrefixTruth,
-    RoutingKeyTruth,
+    CacheAttempt, CacheBoundsError, CacheMeasurementBounds, CacheMeasurementError, CacheProfile,
+    CacheProfileError, CacheScorecard, CostTruth, PrefixTruth, RoutingKeyTruth,
 };
 use grapt_types::{
     reconcile_usage, AdapterVersion, AttemptUsage, ContextEpoch, ContributionId, PolicyVersion,
-    PrefixIdentityBounds, PrefixKeyRealm, PrefixKeyVersion, ProtocolVersion,
-    ProviderCacheNamespace, TokenCount, UsageField, UsageObservationPhase,
+    PrefixBoundsError, PrefixIdentityBounds, PrefixKeyRealm, PrefixKeyVersion, PrefixLabelError,
+    ProtocolVersion, ProviderCacheNamespace, TokenCount, TokenCountError, UsageField,
+    UsageObservationPhase, UsageReconciliationError,
 };
 use serde::Serialize;
 
 const BENCHMARK_ITERATIONS: u32 = 1_000_000;
+
+#[derive(Debug, thiserror::Error)]
+enum BenchmarkError {
+    #[error("{0}")]
+    TokenCount(#[from] TokenCountError),
+    #[error("{0}")]
+    Usage(#[from] UsageReconciliationError),
+    #[error("{0}")]
+    CacheBounds(#[from] CacheBoundsError),
+    #[error("{0}")]
+    CacheProfile(#[from] CacheProfileError),
+    #[error("{0}")]
+    PrefixLabel(#[from] PrefixLabelError),
+    #[error("{0}")]
+    PrefixBounds(#[from] PrefixBoundsError),
+    #[error("{0}")]
+    PrefixIdentity(#[from] PrefixIdentityError),
+    #[error("{0}")]
+    Measurement(#[from] CacheMeasurementError),
+    #[error("benchmark adapter version is empty")]
+    EmptyAdapterVersion,
+    #[error("benchmark protocol version is empty")]
+    EmptyProtocolVersion,
+    #[error("benchmark policy version is empty")]
+    EmptyPolicyVersion,
+    #[error("benchmark contribution identity is empty")]
+    EmptyContributionId,
+    #[error("stable attempt count overflowed")]
+    StableAttemptOverflow,
+    #[error("cold attempt count overflowed")]
+    ColdAttemptOverflow,
+}
 
 #[derive(Serialize)]
 struct BenchmarkReceipt {
@@ -33,34 +66,34 @@ fn main() {
             }
             Err(error) => refuse(&format!("receipt encoding failed: {error}")),
         },
-        Err(error) => refuse(&error),
+        Err(error) => refuse(&error.to_string()),
     };
     std::process::exit(code);
 }
 
-fn run() -> Result<BenchmarkReceipt, String> {
+fn run() -> Result<BenchmarkReceipt, BenchmarkError> {
     let iterations = BENCHMARK_ITERATIONS;
     let stable_usage = usage(200, 800)?;
     // Both halves report the same positive provider cache read. Therefore the
     // exact 50/50 hit/miss split can only come from the keyed prefix
     // comparison; usage shape cannot make the cold half miss by itself.
     let cold_usage = usage(200, 800)?;
-    let bounds = CacheMeasurementBounds::new(iterations, 1).map_err(|error| error.to_string())?;
-    let profile = CacheProfile::new("benchmark-responses").map_err(|error| error.to_string())?;
+    let bounds = CacheMeasurementBounds::new(iterations, 1)?;
+    let profile = CacheProfile::new("benchmark-responses")?;
     let authority = PrefixIdentityAuthority::new(
-        PrefixKeyRealm::new("benchmark").map_err(|error| error.to_string())?,
-        PrefixKeyVersion::new("v1").map_err(|error| error.to_string())?,
+        PrefixKeyRealm::new("benchmark")?,
+        PrefixKeyVersion::new("v1")?,
         Secret::new(b"benchmark-prefix-key".to_vec()),
     );
-    let namespace = ProviderCacheNamespace::new("responses").map_err(|error| error.to_string())?;
-    let adapter = AdapterVersion::new("benchmark-adapter-v1")
-        .ok_or_else(|| "benchmark adapter version is empty".to_owned())?;
+    let namespace = ProviderCacheNamespace::new("responses")?;
+    let adapter =
+        AdapterVersion::new("benchmark-adapter-v1").ok_or(BenchmarkError::EmptyAdapterVersion)?;
     let protocol = ProtocolVersion::new("benchmark-protocol-v1")
-        .ok_or_else(|| "benchmark protocol version is empty".to_owned())?;
-    let policy = PolicyVersion::new("benchmark-policy-v1")
-        .ok_or_else(|| "benchmark policy version is empty".to_owned())?;
-    let contribution = ContributionId::new("benchmark-system")
-        .ok_or_else(|| "benchmark contribution identity is empty".to_owned())?;
+        .ok_or(BenchmarkError::EmptyProtocolVersion)?;
+    let policy =
+        PolicyVersion::new("benchmark-policy-v1").ok_or(BenchmarkError::EmptyPolicyVersion)?;
+    let contribution =
+        ContributionId::new("benchmark-system").ok_or(BenchmarkError::EmptyContributionId)?;
     let committed_parts = [PreparedPrefixPart {
         contribution: &contribution,
         bytes: b"stable-prefix",
@@ -76,13 +109,11 @@ fn run() -> Result<BenchmarkReceipt, String> {
         protocol: &protocol,
         policy: &policy,
     };
-    let receipt = authority
-        .mint(
-            coordinates,
-            PrefixIdentityBounds::new(1, 32, 32).map_err(|error| error.to_string())?,
-            &committed_parts,
-        )
-        .map_err(|error| error.to_string())?;
+    let receipt = authority.mint(
+        coordinates,
+        PrefixIdentityBounds::new(1, 32, 32)?,
+        &committed_parts,
+    )?;
     let mut scorecard = CacheScorecard::new();
     let mut stable_attempts = 0u32;
     let mut cold_attempts = 0u32;
@@ -92,31 +123,29 @@ fn run() -> Result<BenchmarkReceipt, String> {
         let offered_parts = if stable {
             stable_attempts = stable_attempts
                 .checked_add(1)
-                .ok_or_else(|| "stable attempt count overflowed".to_owned())?;
+                .ok_or(BenchmarkError::StableAttemptOverflow)?;
             &committed_parts[..]
         } else {
             cold_attempts = cold_attempts
                 .checked_add(1)
-                .ok_or_else(|| "cold attempt count overflowed".to_owned())?;
+                .ok_or(BenchmarkError::ColdAttemptOverflow)?;
             &cold_parts[..]
         };
-        let prefix = PrefixTruth::Verified(
-            authority
-                .compare_committed_prefix(&receipt, coordinates, offered_parts)
-                .map_err(|error| error.to_string())?,
-        );
-        scorecard
-            .observe(
-                bounds,
-                CacheAttempt {
-                    profile: profile.clone(),
-                    routing: RoutingKeyTruth::Present,
-                    prefix,
-                    usage,
-                    cost: CostTruth::Unavailable,
-                },
-            )
-            .map_err(|error| error.to_string())?;
+        let prefix = PrefixTruth::Verified(authority.compare_committed_prefix(
+            &receipt,
+            coordinates,
+            offered_parts,
+        )?);
+        scorecard.observe(
+            bounds,
+            CacheAttempt {
+                profile: profile.clone(),
+                routing: RoutingKeyTruth::Present,
+                prefix,
+                usage,
+                cost: CostTruth::Unavailable,
+            },
+        )?;
     }
     Ok(BenchmarkReceipt {
         schema: "grapt.cache.benchmark.v1",
@@ -128,10 +157,10 @@ fn run() -> Result<BenchmarkReceipt, String> {
     })
 }
 
-fn usage(fresh: u64, read: u64) -> Result<grapt_types::ReconciledUsage, String> {
-    let fresh = TokenCount::new(fresh).map_err(|error| error.to_string())?;
-    let read = TokenCount::new(read).map_err(|error| error.to_string())?;
-    reconcile_usage(&[AttemptUsage::observed(
+fn usage(fresh: u64, read: u64) -> Result<grapt_types::ReconciledUsage, BenchmarkError> {
+    let fresh = TokenCount::new(fresh)?;
+    let read = TokenCount::new(read)?;
+    Ok(reconcile_usage(&[AttemptUsage::observed(
         UsageField::ABSENT,
         UsageField::reported(fresh),
         UsageField::ABSENT,
@@ -140,8 +169,7 @@ fn usage(fresh: u64, read: u64) -> Result<grapt_types::ReconciledUsage, String> 
         UsageField::reported(TokenCount::ZERO),
         UsageField::ABSENT,
         UsageObservationPhase::Terminal,
-    )])
-    .map_err(|error| error.to_string())
+    )])?)
 }
 
 fn refuse(reason: &str) -> i32 {

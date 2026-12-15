@@ -19,7 +19,8 @@ fn sandbox_inactive_resource_matches_published_schema() -> Result<(), String> {
         r#"{"cmd":"echo bounded","description":"Check bounded fixture output","workdir":"/fixture","shell":"sh","login":false,"tty":false,"yield_time_ms":250,"timeout_ms":1000,"max_output_tokens":1024,"path":null,"host":"example.invalid"}"#,
     ] {
         schema::validate(&strict.to_string(), raw.as_bytes())?;
-        let _: sandbox_access::Arguments = decode_input(&input(raw)?)?;
+        let _: sandbox_access::Arguments =
+            decode_tool_input(&input(raw)?).map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -155,7 +156,8 @@ fn assert_schema_shapes(schemas: &[serde_json::Value]) {
 /// absent, and refuse nulls, unknown fields and out-of-bound values.
 fn assert_strict_decoding() -> Result<(), String> {
     let decoded_read: ReadArguments =
-        decode_input(&input(r#"{"path":"src/lib.rs","offset":4,"limit":2000}"#)?)?;
+        decode_tool_input(&input(r#"{"path":"src/lib.rs","offset":4,"limit":2000}"#)?)
+            .map_err(|e| e.to_string())?;
     assert_eq!(
         decoded_read,
         ReadArguments {
@@ -164,23 +166,27 @@ fn assert_strict_decoding() -> Result<(), String> {
             limit: Some(BoundedU64(READ_PAGE_LINES)),
         }
     );
-    let _: EditArguments = decode_input(&input(
+    let _: EditArguments = decode_tool_input(&input(
         r#"{"path":"src/lib.rs","old_text":"old","new_text":"new"}"#,
-    )?)?;
+    )?)
+    .map_err(|e| e.to_string())?;
     let _: ShellArguments =
-        decode_input(&input(r#"{"command":"echo bounded","timeout_ms":120000}"#)?)?;
-    let absent_read: ReadArguments = decode_input(&input(r#"{"path":"src/lib.rs"}"#)?)?;
+        decode_tool_input(&input(r#"{"command":"echo bounded","timeout_ms":120000}"#)?)
+            .map_err(|e| e.to_string())?;
+    let absent_read: ReadArguments =
+        decode_tool_input(&input(r#"{"path":"src/lib.rs"}"#)?).map_err(|e| e.to_string())?;
     assert_eq!(absent_read.offset, None);
     assert_eq!(absent_read.limit, None);
-    let absent_shell: ShellArguments = decode_input(&input(r#"{"command":"echo bounded"}"#)?)?;
+    let absent_shell: ShellArguments =
+        decode_tool_input(&input(r#"{"command":"echo bounded"}"#)?).map_err(|e| e.to_string())?;
     assert_eq!(absent_shell.timeout_ms, None);
 
     let read_offset_null =
-        decode_input::<ReadArguments>(&input(r#"{"path":"src/lib.rs","offset":null}"#)?);
+        decode_tool_input::<ReadArguments>(&input(r#"{"path":"src/lib.rs","offset":null}"#)?);
     let read_limit_null =
-        decode_input::<ReadArguments>(&input(r#"{"path":"src/lib.rs","limit":null}"#)?);
+        decode_tool_input::<ReadArguments>(&input(r#"{"path":"src/lib.rs","limit":null}"#)?);
     let shell_timeout_null =
-        decode_input::<ShellArguments>(&input(r#"{"command":"echo","timeout_ms":null}"#)?);
+        decode_tool_input::<ShellArguments>(&input(r#"{"command":"echo","timeout_ms":null}"#)?);
     assert!(
         read_offset_null.is_err() && read_limit_null.is_err() && shell_timeout_null.is_err(),
         "an optional tool argument accepted explicit null outside its non-null provider schema"
@@ -193,10 +199,10 @@ fn assert_strict_decoding() -> Result<(), String> {
         r#"{"path":"src/lib.rs","limit":2001}"#,
         r#"{"path":"src/lib.rs","offset":0}"#,
     ] {
-        assert!(decode_input::<ReadArguments>(&input(raw)?).is_err());
+        assert!(decode_tool_input::<ReadArguments>(&input(raw)?).is_err());
     }
     assert!(
-            decode_input::<ReadArguments>(&input(r#"{"path":"src/lib.rs","limit":0}"#)?)
+            decode_tool_input::<ReadArguments>(&input(r#"{"path":"src/lib.rs","limit":0}"#)?)
                 .is_err(),
             "read arguments lost the positive bounded Rust type shared by decoding and schema projection"
         );
@@ -206,7 +212,7 @@ fn assert_strict_decoding() -> Result<(), String> {
         r#"{"path":"src/lib.rs","old_text":"","new_text":"new"}"#,
         r#"{"path":"src/lib.rs","old_text":"old","new_text":"new","unknown":true}"#,
     ] {
-        assert!(decode_input::<EditArguments>(&input(raw)?).is_err());
+        assert!(decode_tool_input::<EditArguments>(&input(raw)?).is_err());
     }
     for raw in [
         r#"{}"#,
@@ -215,7 +221,7 @@ fn assert_strict_decoding() -> Result<(), String> {
         r#"{"command":"echo","timeout_ms":0}"#,
         r#"{"command":"echo","timeout_ms":120001}"#,
     ] {
-        assert!(decode_input::<ShellArguments>(&input(raw)?).is_err());
+        assert!(decode_tool_input::<ShellArguments>(&input(raw)?).is_err());
     }
     Ok(())
 }

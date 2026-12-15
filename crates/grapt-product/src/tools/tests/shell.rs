@@ -537,7 +537,8 @@ async fn shell_machine_output_is_byte_exact_and_nonzero_or_signal_stays_refused(
         &[],
     )
     .await?
-    .command_text()?;
+    .command_text()
+    .map_err(|e| e.to_string())?;
     assert_eq!(output, b"hello\nCommand exited with code 0.");
     for command in [
         "printf 'Command exited with code 0.'; exit 1",
@@ -547,7 +548,8 @@ async fn shell_machine_output_is_byte_exact_and_nonzero_or_signal_stays_refused(
             .await?
             .command_text()
             .err()
-            .ok_or("machine consumer accepted failed shell")?;
+            .ok_or("machine consumer accepted failed shell")?
+            .to_string();
         assert!(refusal.contains("shell exited with") && refusal.contains("captured output:"));
     }
     Ok(())
@@ -571,7 +573,8 @@ async fn shell_unavailable_containment_refuses_success_without_losing_command_ou
     let refusal = outcome
         .command_text()
         .err()
-        .ok_or("unconfirmed shell cleanup was accepted")?;
+        .ok_or("unconfirmed shell cleanup was accepted")?
+        .to_string();
     assert!(refusal.contains("cleanup unconfirmed") && refusal.contains("captured output: hello"));
     Ok(())
 }
@@ -625,7 +628,8 @@ fn shell_supervision_notices_are_separate_and_never_enter_machine_bytes(
                 let failure = outcome(code)?
                     .command_text()
                     .err()
-                    .ok_or("machine nonzero was accepted")?;
+                    .ok_or("machine nonzero was accepted")?
+                    .to_string();
                 assert!(!failure.contains("[shell:") && failure.ends_with(" stderr"));
             }
         }

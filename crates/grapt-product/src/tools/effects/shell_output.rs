@@ -1,6 +1,8 @@
 //! Bounded shell stream draining, truncation markers, and outcome rendering.
 
-use crate::process_control::CleanupResult;
+use std::sync::Arc;
+
+use crate::process_control::{CleanupResult, ShellCleanupError};
 use crate::tools::{native_failure, SHELL_STREAM_MAX_BYTES};
 use grapt_types::RealizedEnforcement;
 use tokio::io::{AsyncRead, AsyncReadExt};
@@ -31,37 +33,34 @@ impl ShellOutcome {
     }
 
     /// Tool failures can publish diagnostics without changing machine refusals.
-    pub(in crate::tools) fn tool_command_text(mut self) -> Result<Vec<u8>, String> {
+    pub(in crate::tools) fn tool_command_text(mut self) -> Result<Vec<u8>, ShellCommandTextError> {
         let stderr = self
             .stderr_tail
             .take()
             .unwrap_or_else(|| String::from_utf8_lossy(&self.err.bytes).into_owned());
         self.command_text()
-            .map_err(|error| format!("{error}\n[stderr]\n{stderr}"))
+            .map_err(|source| ShellCommandTextError::WithStderr {
+                source: Box::new(source),
+                stderr,
+            })
     }
 
     /// Machine consumers, including command interpolation, receive command
     /// bytes before model rendering and retain their nonzero-exit refusal.
-    pub(in crate::tools) fn command_text(self) -> Result<Vec<u8>, String> {
-        let output = render_shell_output(self.out, self.err).map_err(|error| error.to_string())?;
-        let result = if self.status.success() {
-            Ok(())
-        } else {
-            Err(format!("shell exited with {}", self.status))
-        };
-        match (result, self.cleanup) {
-            (Ok(()), Ok(())) => Ok(output),
-            (result, Err(cleanup)) => Err(format!(
-                "shell cleanup unconfirmed: {cleanup}{}; captured output: {}",
-                result
-                    .err()
-                    .map_or(String::new(), |reason| format!("; {reason}")),
-                String::from_utf8_lossy(&output)
-            )),
-            (Err(reason), Ok(())) => Err(format!(
-                "{reason}; captured output: {}",
-                String::from_utf8_lossy(&output)
-            )),
+    pub(in crate::tools) fn command_text(self) -> Result<Vec<u8>, ShellCommandTextError> {
+        let output = render_shell_output(self.out, self.err)?;
+        let exit = (!self.status.success()).then_some(self.status);
+        match (exit, self.cleanup) {
+            (None, Ok(())) => Ok(output),
+            (exit, Err(cleanup)) => Err(ShellCommandTextError::CleanupUnconfirmed {
+                cleanup,
+                exit,
+                output: String::from_utf8_lossy(&output).into_owned(),
+            }),
+            (Some(status), Ok(())) => Err(ShellCommandTextError::NonZeroExit {
+                status,
+                output: String::from_utf8_lossy(&output).into_owned(),
+            }),
         }
     }
 }
@@ -70,6 +69,32 @@ impl ShellOutcome {
 pub(in crate::tools) struct BoundedStream {
     pub(in crate::tools) bytes: Vec<u8>,
     pub(in crate::tools) observed: u64,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::tools) enum ShellCommandTextError {
+    #[error("{0}")]
+    Render(#[from] ShellRenderError),
+    #[error(
+        "shell cleanup unconfirmed: {cleanup}{}; captured output: {output}",
+        exit.map_or(String::new(), |status| format!("; shell exited with {status}"))
+    )]
+    CleanupUnconfirmed {
+        cleanup: Arc<ShellCleanupError>,
+        exit: Option<std::process::ExitStatus>,
+        output: String,
+    },
+    #[error("shell exited with {status}; captured output: {output}")]
+    NonZeroExit {
+        status: std::process::ExitStatus,
+        output: String,
+    },
+    #[error("{source}\n[stderr]\n{stderr}")]
+    WithStderr {
+        #[source]
+        source: Box<Self>,
+        stderr: String,
+    },
 }
 
 #[derive(Debug, thiserror::Error)]

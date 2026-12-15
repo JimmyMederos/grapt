@@ -6,8 +6,33 @@ use std::path::{Path, PathBuf};
 use grapt_types::{RealizedEnforcement, SessionId};
 
 use super::sandbox;
-use crate::shell_environment::Environment as FilteredEnvironment;
-use grapt_extensions::CatalogSources;
+use crate::shell_environment::{Environment as FilteredEnvironment, EnvironmentError};
+use grapt_extensions::{CatalogError, CatalogSources};
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ShellEnvironmentError {
+    #[error("{0}")]
+    Catalog(#[from] CatalogError),
+    #[error("{0}")]
+    Filter(#[from] EnvironmentError),
+    #[error("{}", sandbox::refusal(&sandbox::degraded(.0.to_string()), &.0.to_string()))]
+    SandboxConfig(#[source] sandbox::SandboxConfigError),
+    #[error("MSYS compatibility permission requires an enabled Windows sandbox")]
+    MsysRequiresWindowsSandbox,
+    #[error("MSYS compatibility cannot preserve read-only Git metadata; use a contained native command or select a profile that permits Git writes")]
+    MsysGitMetadataReadOnly,
+    #[cfg(any(windows, test))]
+    #[error("{0}")]
+    Msys(#[from] sandbox::msys::MsysError),
+    #[error("Sandbox cannot enforce this file grant for an MSYS command")]
+    MsysWriteGrantUnsupported,
+    #[error("Sandbox is not enabled for this command")]
+    SandboxDisabled,
+    #[error("Sandbox retry exceeds its path bound")]
+    WriteTargetBound,
+    #[error("{0}")]
+    WriteTarget(#[source] sandbox::SandboxConfigError),
+}
 
 #[cfg(test)]
 mod git_metadata_tests;
@@ -33,19 +58,19 @@ impl Environment {
         service: &Path,
         directory: &Path,
         credentials: &[String],
-    ) -> Result<Self, String> {
-        let sources =
-            CatalogSources::discover(service, directory).map_err(|error| error.to_string())?;
+    ) -> Result<Self, ShellEnvironmentError> {
+        let sources = CatalogSources::discover(service, directory)?;
         let filtered =
             FilteredEnvironment::for_agent(std::env::vars_os(), &sources.documents, credentials)?;
-        let plan = sandbox::Plan::read(directory, &sources).map_err(|error| {
-            let reason = error.to_string();
-            sandbox::refusal(&sandbox::degraded(reason.as_str()), &reason)
-        })?;
+        let plan = sandbox::Plan::read(directory, &sources)
+            .map_err(ShellEnvironmentError::SandboxConfig)?;
         Ok(Self(filtered, plan, None, Vec::new()))
     }
 
-    pub(in crate::tools) fn with_session(mut self, session: &SessionId) -> Result<Self, String> {
+    pub(in crate::tools) fn with_session(
+        mut self,
+        session: &SessionId,
+    ) -> Result<Self, ShellEnvironmentError> {
         self.0 = self.0.with_session(session)?;
         Ok(self)
     }
@@ -120,9 +145,9 @@ impl Environment {
         cmd_shell: bool,
         session_granted: bool,
         requested: bool,
-    ) -> Result<(), String> {
+    ) -> Result<(), ShellEnvironmentError> {
         if requested && (!cfg!(windows) || self.1.is_none()) {
-            return Err("MSYS compatibility permission requires an enabled Windows sandbox".into());
+            return Err(ShellEnvironmentError::MsysRequiresWindowsSandbox);
         }
         if self
             .1
@@ -130,7 +155,7 @@ impl Environment {
             .is_some_and(sandbox::Plan::git_metadata_read_only)
         {
             if requested {
-                return Err("MSYS compatibility cannot preserve read-only Git metadata; use a contained native command or select a profile that permits Git writes".into());
+                return Err(ShellEnvironmentError::MsysGitMetadataReadOnly);
             }
             // A saved compatibility grant cannot remove an active protection.
             self.2 = None;
@@ -148,16 +173,16 @@ impl Environment {
                     session_granted,
                 })
             } else {
-                sandbox::msys::prepare(command, program, arguments, cmd_shell, &self.0)
-                    .map_err(|error| error.to_string())?
-                    .map(|launch| sandbox::msys::Mode {
+                sandbox::msys::prepare(command, program, arguments, cmd_shell, &self.0)?.map(
+                    |launch| sandbox::msys::Mode {
                         launch,
                         whole_command: false,
                         session_granted: false,
-                    })
+                    },
+                )
             };
             if self.2.is_some() && !self.3.is_empty() {
-                return Err("Sandbox cannot enforce this file grant for an MSYS command".into());
+                return Err(ShellEnvironmentError::MsysWriteGrantUnsupported);
             }
         }
         #[cfg(not(any(windows, test)))]
@@ -185,19 +210,19 @@ impl Environment {
     pub(in crate::tools) fn with_write_target(
         mut self,
         target: grapt_sandbox::WriteTarget,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, ShellEnvironmentError> {
         if self.2.is_some() {
-            return Err("Sandbox cannot enforce this file grant for an MSYS command".into());
+            return Err(ShellEnvironmentError::MsysWriteGrantUnsupported);
         }
         let plan = self
             .1
             .as_mut()
-            .ok_or("Sandbox is not enabled for this command")?;
+            .ok_or(ShellEnvironmentError::SandboxDisabled)?;
         if plan.path_count() >= 128 || !self.3.is_empty() {
-            return Err("Sandbox retry exceeds its path bound".into());
+            return Err(ShellEnvironmentError::WriteTargetBound);
         }
         plan.add_write_target(target.path())
-            .map_err(|error| error.to_string())?;
+            .map_err(ShellEnvironmentError::WriteTarget)?;
         self.3.push(target);
         Ok(self)
     }

@@ -123,8 +123,8 @@ pub(in crate::tools) enum PatchError {
     RelativePath(#[from] RelativePathError),
     #[error("{0}")]
     TextUpdate(#[from] grapt_tools::local::patch::PatchMatchError),
-    #[error("{0}")]
-    EditMetadata(String),
+    #[error("edit receipt lost its exact match")]
+    EditMetadata,
     #[error("patch operation {index} repeats path {}; each path may appear once", .path.display())]
     RepeatedPath { index: usize, path: PathBuf },
     #[error("patch stale source hash at {requested}; expected {expected}, actual {actual}")]

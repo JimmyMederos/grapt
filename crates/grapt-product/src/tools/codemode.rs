@@ -168,7 +168,7 @@ fn catalog(
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum CodeModeError {
+pub(crate) enum CodeModeError {
     #[error("No CodeMode tools are available")]
     NoTools,
     #[error("CodeMode requires supervised nested admission")]

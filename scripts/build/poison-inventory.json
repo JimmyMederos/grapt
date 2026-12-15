@@ -3459,7 +3459,7 @@
   },
   {
    "file": "crates/grapt-product/src/tools.rs",
-   "line": 142,
+   "line": 144,
    "function": "lock",
    "guard": "mutex",
    "kind": "std-lock",
@@ -3655,7 +3655,7 @@
   },
   {
    "file": "crates/grapt-product/src/tools/contained.rs",
-   "line": 121,
+   "line": 135,
    "function": "prepare_shell_with_environment",
    "guard": null,
    "kind": "unresolved",

@@ -111,7 +111,8 @@ async fn omitted_login_does_not_source_isolated_marker_profile() -> Result<(), S
         let group = processkit::ProcessGroup::new().map_err(|e| e.to_string())?;
         let output = supervise_shell(child, 5_000, Ok(group), &[])
             .await?
-            .command_text()?;
+            .command_text()
+            .map_err(|e| e.to_string())?;
         assert_eq!(
             String::from_utf8_lossy(&output),
             expected,

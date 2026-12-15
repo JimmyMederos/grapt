@@ -12,7 +12,7 @@ use serde_json::json;
 use crate::application::support::{bounded_message, decode, invalid, static_dto};
 use crate::application::ServerApplication;
 use crate::{locations, saved_location};
-use grapt_engine::wake_custody::WorkspaceIdleReservation;
+use grapt_engine::wake_custody::{WakeError, WorkspaceIdleReservation};
 
 pub(crate) fn response(
     application: ServerApplication,
@@ -160,9 +160,27 @@ fn reply(
     WorkspaceWorktreeResponseDto::new(Required::new(location), Required::new(data))
 }
 
-fn relative_to(source: &Path, raw: &str) -> Result<PathBuf, String> {
+#[derive(Debug, thiserror::Error)]
+enum WorktreePrepareError {
+    #[error("Worktree directory must be a nonempty path without control characters")]
+    EmptyOrControlPath,
+    #[error("Worktree directory must be absolute or relative to the source")]
+    RootedRelativePath,
+    #[error("Worktree directory is unreadable: {0}")]
+    UnreadableCheckout(#[source] std::io::Error),
+    #[error("{0}")]
+    Location(#[from] locations::LocationError),
+    #[error("Worktree operations require a Git repository")]
+    NotGitRepository,
+    #[error("{0}")]
+    CanonicalizeRoot(#[source] std::io::Error),
+    #[error("Worktree mutation requires idle source and checkout: {0}")]
+    BusyWorkspace(#[source] WakeError),
+}
+
+fn relative_to(source: &Path, raw: &str) -> Result<PathBuf, WorktreePrepareError> {
     if raw.is_empty() || raw.chars().any(char::is_control) {
-        return Err("Worktree directory must be a nonempty path without control characters".into());
+        return Err(WorktreePrepareError::EmptyOrControlPath);
     }
     let path = Path::new(raw);
     if path.is_absolute() {
@@ -173,27 +191,27 @@ fn relative_to(source: &Path, raw: &str) -> Result<PathBuf, String> {
         .components()
         .any(|part| matches!(part, Component::Prefix(_) | Component::RootDir))
     {
-        return Err("Worktree directory must be absolute or relative to the source".into());
+        return Err(WorktreePrepareError::RootedRelativePath);
     }
     Ok(source.join(path))
 }
 
-fn checkout_path(source: &Path, raw: &str) -> Result<PathBuf, String> {
+fn checkout_path(source: &Path, raw: &str) -> Result<PathBuf, WorktreePrepareError> {
     std::fs::canonicalize(relative_to(source, raw)?)
-        .map_err(|error| format!("Worktree directory is unreadable: {error}"))
+        .map_err(WorktreePrepareError::UnreadableCheckout)
 }
 
-fn repository_root(directory: &Path) -> Result<PathBuf, String> {
-    let root = locations::repository_root(directory)?
-        .ok_or("Worktree operations require a Git repository")?;
-    std::fs::canonicalize(root).map_err(|error| error.to_string())
+fn repository_root(directory: &Path) -> Result<PathBuf, WorktreePrepareError> {
+    let root =
+        locations::repository_root(directory)?.ok_or(WorktreePrepareError::NotGitRepository)?;
+    std::fs::canonicalize(root).map_err(WorktreePrepareError::CanonicalizeRoot)
 }
 
 fn reserve_affected(
     application: &ServerApplication,
     source: &Path,
     checkout: &Path,
-) -> Result<Vec<WorkspaceIdleReservation>, String> {
+) -> Result<Vec<WorkspaceIdleReservation>, WorktreePrepareError> {
     let mut roots = vec![repository_root(source)?, repository_root(checkout)?];
     roots.sort();
     roots.dedup();
@@ -208,9 +226,7 @@ fn reserve_affected(
                 .coordination
                 .wake_slots
                 .reserve_workspace_idle(root)
-                .map_err(|error| {
-                    format!("Worktree mutation requires idle source and checkout: {error}")
-                })
+                .map_err(WorktreePrepareError::BusyWorkspace)
         })
         .collect()
     // Only owned permits survive the caller's await. No registry/inbox guard
