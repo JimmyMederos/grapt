@@ -24,12 +24,11 @@ pub use browser::BrowserSignIn;
 mod live;
 pub use live::{Session, SignInLockAuthority};
 mod files;
-pub use files::{complete_sign_in_with_files, SignInFileLock, SignInFiles};
-mod discovery;
-pub use discovery::{
+pub use client::{
     discovery_is_current, stamp_discovery, CLIENT_VERSION_FIELD, DISCOVERY_FRESH_FOR_MS,
     FETCHED_AT_FIELD,
 };
+pub use files::{complete_sign_in_with_files, SignInFileLock, SignInFiles};
 mod client;
 use crate::https_client::form;
 pub(crate) use client::bounded_client;

@@ -33,7 +33,33 @@ pub use claude_plugin::{
     register_claude_plugin_route, ClaudePluginApplicationPort, ClaudePluginRequestDto,
     ClaudePluginResponseDto, CLAUDE_PLUGIN_ALLOWANCE,
 };
-mod hook_import;
+mod hook_import {
+    //! Explicit operator migration; hook command text never enters diagnostics.
+    use super::{BoundedString, BoundedVec};
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct HookImportRequestDto {
+        pub hooks: BoundedString<65536>,
+        pub apply: bool,
+    }
+    impl std::fmt::Debug for HookImportRequestDto {
+        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter
+                .debug_struct("HookImportRequestDto")
+                .field("apply", &self.apply)
+                .finish_non_exhaustive()
+        }
+    }
+
+    #[derive(Debug, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct HookImportResponseDto {
+        pub imported: BoundedVec<BoundedString<128>, 32>,
+        pub skipped: BoundedVec<BoundedString<128>, 32>,
+    }
+}
 pub use hook_import::{HookImportRequestDto, HookImportResponseDto};
 mod host_control;
 pub use host_control::{
@@ -41,7 +67,21 @@ pub use host_control::{
     HostInputKindDto, HostInputReadbackDto, HostNoticeBindingDto, HostNoticeBindingStatusDto,
     HostServiceIdentityDto, NativeMailResumeRequestDto, NativeNoticeRequestDto,
 };
-mod mcp_configuration;
+mod mcp_configuration {
+    //! Explicit operator edits to the user-owned MCP configuration.
+    use super::{BoundedString, OpenObject};
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Debug, Serialize, Deserialize)]
+    #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+    pub enum McpConfigurationRequestDto {
+        Add { config: OpenObject },
+        Remove {},
+        SetEnabled { enabled: bool },
+        ApproveProject { fingerprint: BoundedString<64> },
+        RevokeProjectApproval {},
+    }
+}
 pub use mcp_configuration::McpConfigurationRequestDto;
 mod session_snapshot;
 pub use session_snapshot::{
