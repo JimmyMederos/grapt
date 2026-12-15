@@ -784,3 +784,90 @@ fn web_fetch_is_never_unprompted_short_of_bypass_and_planning_refuses_it() {
         assert_eq!(planning.layer, Some(LayerName::Plan));
     }
 }
+
+#[test]
+fn maintainer_without_os_containment_asks_on_ordinary_shell_commands() {
+    let uncontained = [
+        Layer::owner(),
+        Layer::preset_with_containment(
+            Preset::Maintainer,
+            Some("/repo"),
+            ShellContainment::Uncontained,
+        ),
+    ];
+    for command in ["cargo test", "git status", "echo hi", "rm -rf build"] {
+        assert_eq!(
+            decide("shell", &[command], &uncontained).effect,
+            Effect::Ask,
+            "uncontained maintainer unexpectedly allowed/denied {command}"
+        );
+    }
+    // Ordinary file authoring stays allowed; explicit user override can still lift Ask.
+    assert_eq!(
+        decide("fs.modify", &["/repo/src/lib.rs"], &uncontained).effect,
+        Effect::Allow
+    );
+    let mut with_override = uncontained.to_vec();
+    with_override.push(Layer {
+        name: LayerName::Config,
+        rules: vec![Rule::new("shell", "cargo test", Effect::Allow)],
+        floor: false,
+        compose: Compose::Override,
+    });
+    assert_eq!(
+        decide("shell", &["cargo test"], &with_override).effect,
+        Effect::Allow
+    );
+    // Inspect and Author still deny shell regardless of containment; Bypass still allows.
+    for preset in [Preset::Inspect, Preset::Author] {
+        let layers = [
+            Layer::owner(),
+            Layer::preset_with_containment(preset, Some("/repo"), ShellContainment::Uncontained),
+        ];
+        assert_eq!(
+            decide("shell", &["cargo test"], &layers).effect,
+            Effect::Deny
+        );
+    }
+    let bypass = [
+        Layer::owner(),
+        Layer::preset_with_containment(
+            Preset::Bypass,
+            Some("/repo"),
+            ShellContainment::Uncontained,
+        ),
+    ];
+    assert_eq!(
+        decide("shell", &["cargo test"], &bypass).effect,
+        Effect::Allow
+    );
+}
+
+#[test]
+fn websearch_is_denied_in_inspect_and_plan_and_asks_in_author_and_maintainer() {
+    let inspect = [Layer::owner(), Layer::preset(Preset::Inspect)];
+    assert_eq!(decide("websearch", &["*"], &inspect).effect, Effect::Deny);
+    assert!(withheld("websearch", &inspect));
+
+    for preset in [Preset::Author, Preset::Maintainer] {
+        let layers = [Layer::owner(), Layer::preset(preset)];
+        assert_eq!(
+            decide("websearch", &["*"], &layers).effect,
+            Effect::Ask,
+            "{}",
+            preset.name()
+        );
+        assert!(!withheld("websearch", &layers));
+    }
+
+    for preset in Preset::ALL {
+        let plan = [Layer::owner(), Layer::preset(preset), Layer::plan()];
+        assert_eq!(
+            decide("websearch", &["*"], &plan).effect,
+            Effect::Deny,
+            "plan mode failed to deny websearch under {}",
+            preset.name()
+        );
+        assert!(withheld("websearch", &plan));
+    }
+}

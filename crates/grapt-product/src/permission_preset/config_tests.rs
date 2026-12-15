@@ -17,6 +17,7 @@ pub(super) fn policy(documents: &[CatalogDocument], agent: &str) -> Result<Resol
     Ok(ResolvedPolicy {
         preset: Preset::Maintainer,
         mode: grapt_types::SessionMode::Implement,
+        shell_containment: ShellContainment::Contained,
         owner_paths: Default::default(),
         workspace: "/repo".into(),
         configured: config::layers(documents, agent).map_err(|error| error.to_string())?,
@@ -429,5 +430,46 @@ fn read_only_and_plan_agents_deny_memory_write_while_author_asks() -> Result<(),
         .map_err(|error| error.to_string())?;
         assert!(ro_bypass.denies_memory_write());
     }
+    Ok(())
+}
+
+#[test]
+fn resolved_policy_downgrades_maintainer_shell_to_ask_when_sandbox_disabled_or_network_enabled(
+) -> Result<(), String> {
+    let contained = ResolvedPolicy::for_test(
+        Preset::Maintainer,
+        grapt_types::SessionMode::Implement,
+        ShellContainment::Contained,
+    );
+    assert_eq!(decide(&contained, "shell", "cargo test"), Effect::Allow);
+    let uncontained = contained.with_shell_containment(ShellContainment::Uncontained);
+    assert_eq!(decide(&uncontained, "shell", "cargo test"), Effect::Ask);
+    assert_eq!(
+        decide(
+            &uncontained.with_shell_containment(ShellContainment::Contained),
+            "shell",
+            "cargo test"
+        ),
+        Effect::Ask
+    );
+    assert_eq!(shell_containment(&[]), ShellContainment::Contained);
+    let disabled = document(r#"{"sandbox":{"enabled":false}}"#, PluginOrigin::UserGlobal)?;
+    assert_eq!(
+        shell_containment(&[disabled]),
+        ShellContainment::Uncontained
+    );
+    let net_on = document(r#"{"sandbox":{"network":true}}"#, PluginOrigin::UserGlobal)?;
+    assert_eq!(shell_containment(&[net_on]), ShellContainment::Uncontained);
+    let net_on = document(r#"{"sandbox":{"network":true}}"#, PluginOrigin::UserGlobal)?;
+    let repo_net_off = document(r#"{"sandbox":{"network":false}}"#, PluginOrigin::Project)?;
+    assert_eq!(
+        shell_containment(&[net_on, repo_net_off]),
+        ShellContainment::Contained
+    );
+    let repo_net_on = document(r#"{"sandbox":{"network":true}}"#, PluginOrigin::Project)?;
+    assert_eq!(
+        shell_containment(&[repo_net_on]),
+        ShellContainment::Contained
+    );
     Ok(())
 }

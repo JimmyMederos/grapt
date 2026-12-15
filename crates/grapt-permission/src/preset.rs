@@ -172,14 +172,24 @@ impl Preset {
         self.min(other)
     }
 
-    fn table(self) -> &'static [Builtin] {
-        match self {
-            Self::Inspect => INSPECT,
-            Self::Author => AUTHOR,
-            Self::Maintainer => MAINTAINER,
-            Self::Bypass => BYPASS,
+    fn table(self, containment: ShellContainment) -> &'static [Builtin] {
+        match (self, containment) {
+            (Self::Inspect, _) => INSPECT,
+            (Self::Author, _) => AUTHOR,
+            (Self::Maintainer, ShellContainment::Contained) => MAINTAINER,
+            (Self::Maintainer, ShellContainment::Uncontained) => MAINTAINER_UNCONTAINED,
+            (Self::Bypass, _) => BYPASS,
         }
     }
+}
+
+/// Whether an active OS sandbox enforces filesystem and offline containment for
+/// shell commands. `Maintainer` allows ordinary shell commands unasked only
+/// under [`Self::Contained`]; otherwise every shell command requires `ask`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShellContainment {
+    Contained,
+    Uncontained,
 }
 
 /// Read-only surfaces. `list`, `read_lines` and `history` are this product's
@@ -196,9 +206,10 @@ macro_rules! inspection {
             rule("update_plan", "task checklist", Effect::Allow),
             rule("request_user_input", "user questions", Effect::Allow),
             rule("shell.poll", "session terminal output", Effect::Allow),
-            rule("websearch", "*", Effect::Allow),
             // A fetched URL can carry anything the agent has read, so every
             // origin is the user's decision, even when reads need none.
+            // External websearch is omitted here: Inspect denies it, and
+            // Author/Maintainer fall through to Ask.
             rule("webfetch", "*", Effect::Ask),
             rule("memory.read", "*", Effect::Allow),
         ]
@@ -235,13 +246,13 @@ const fn concat<const N: usize>(parts: &[&[Builtin]]) -> [Builtin; N] {
     out
 }
 
-const INSPECT: &[Builtin] = &concat::<14>(&[
+const INSPECT: &[Builtin] = &concat::<13>(&[
     &[rule("*", "*", Effect::Deny)],
     &inspection!(),
     &[rule("question", "*", Effect::Allow)],
 ]);
 
-const AUTHOR: &[Builtin] = &concat::<23>(&[
+const AUTHOR: &[Builtin] = &concat::<22>(&[
     &[rule("*", "*", Effect::Ask)],
     &inspection!(),
     &authoring!(),
@@ -254,10 +265,11 @@ const AUTHOR: &[Builtin] = &concat::<23>(&[
 ]);
 
 // Maintainer works unasked inside the workspace: every file operation and
-// ordinary shell commands, which run in the OS sandbox. Destructive commands,
-// sandbox widening, external directories, fetches, memory writes and unknown
-// tools still ask, and the owner floor still asks before editing its config.
-const MAINTAINER: &[Builtin] = &concat::<24>(&[
+// ordinary shell commands when OS containment is active and offline.
+// Destructive commands, sandbox widening, external directories, fetches,
+// websearch, memory writes and unknown tools still ask, and the owner floor
+// still asks before editing its config.
+const MAINTAINER: &[Builtin] = &concat::<23>(&[
     &[rule("*", "*", Effect::Ask)],
     &inspection!(),
     &[
@@ -272,6 +284,24 @@ const MAINTAINER: &[Builtin] = &concat::<24>(&[
         // Last match wins: a destructive command matches both and asks.
         rule("shell", "*", Effect::Allow),
         destructive("shell", Effect::Ask),
+        rule("external_directory", "*", Effect::Ask),
+    ],
+]);
+
+// Without active offline OS containment, Maintainer never runs shell unasked.
+const MAINTAINER_UNCONTAINED: &[Builtin] = &concat::<22>(&[
+    &[rule("*", "*", Effect::Ask)],
+    &inspection!(),
+    &[
+        rule("fs.create", "*", Effect::Allow),
+        rule("fs.modify", "*", Effect::Allow),
+        rule("fs.overwrite", "*", Effect::Allow),
+        rule("fs.move", "*", Effect::Allow),
+        rule("fs.delete", "*", Effect::Allow),
+        rule("memory.write", "*", Effect::Ask),
+        rule(crate::SANDBOX_WRITE_ACTION, "*", Effect::Ask),
+        rule(crate::SANDBOX_MSYS_ACTION, "*", Effect::Ask),
+        rule("shell", "*", Effect::Ask),
         rule("external_directory", "*", Effect::Ask),
     ],
 ]);
@@ -400,8 +430,17 @@ impl Layer {
         Self::preset_in(preset, None)
     }
 
-    /// A preset for a Session working in `workspace`.
+    /// A preset for a Session working in `workspace` with active OS shell containment.
     pub fn preset_in(preset: Preset, workspace: Option<&str>) -> Self {
+        Self::preset_with_containment(preset, workspace, ShellContainment::Contained)
+    }
+
+    /// A preset for a Session working in `workspace` with explicit shell containment state.
+    pub fn preset_with_containment(
+        preset: Preset,
+        workspace: Option<&str>,
+        containment: ShellContainment,
+    ) -> Self {
         Self {
             name: if preset == Preset::Bypass {
                 LayerName::Bypass
@@ -409,7 +448,7 @@ impl Layer {
                 LayerName::Preset
             },
             rules: preset
-                .table()
+                .table(containment)
                 .iter()
                 .map(|rule| rule.rule(workspace))
                 .collect(),
@@ -582,6 +621,11 @@ pub fn decide(action: &str, resources: &[&str], layers: &[Layer]) -> Decision {
 /// implies every resource decides `deny`, but a tool that is not withheld may
 /// still be denied for particular resources once a call names them.
 pub fn withheld(action: &str, layers: &[Layer]) -> bool {
+    if layers.iter().any(|layer| layer.name == LayerName::Plan)
+        && !crate::session_mode::READ_ACTIONS.contains(&action)
+    {
+        return true;
+    }
     if bypasses(layers) {
         return false;
     }

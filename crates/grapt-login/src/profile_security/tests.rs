@@ -261,3 +261,29 @@ fn a_private_lock_is_made_exclusively_and_reopened_only_empty_and_unlinked() -> 
     }
     Ok(())
 }
+
+#[cfg(windows)]
+#[test]
+fn protect_new_private_file_strips_inherited_foreign_read_aces() -> io::Result<()> {
+    let root = ScratchDir::new("inherited-read-ace")?;
+    let system =
+        std::env::var_os("SystemRoot").ok_or_else(|| io::Error::other("SystemRoot is absent"))?;
+    let grant =
+        std::process::Command::new(std::path::Path::new(&system).join("System32/icacls.exe"))
+            .arg(&root.0)
+            .args(["/grant", "*S-1-1-0:(OI)(CI)R"])
+            .output()?;
+    assert!(
+        grant.status.success(),
+        "fixture inherited read ACE grant failed"
+    );
+    let path = root.0.join("sso-cache.tmp");
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&path)?;
+    protect_new_private_file(&path, &file)?;
+    verify_owner_only_file(&path, &file)?;
+    Ok(())
+}

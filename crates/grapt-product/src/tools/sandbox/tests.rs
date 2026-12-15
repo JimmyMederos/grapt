@@ -18,7 +18,10 @@ fn isolation_defaults_on_and_user_disable_turns_it_off() -> Result<(), String> {
         let default_plan = Plan::read(&workspace, &sources()?)
             .map_err(|e| e.to_string())?
             .ok_or("sandbox did not default on")?;
-        assert!(default_plan.network);
+        assert!(
+            !default_plan.network,
+            "contained shell network must default fail-closed"
+        );
         // When `workspace` lives under `std::env::temp_dir()`, the shared
         // ancestor temp directory must NOT be added to `writable`, so Linux
         // mount preparation never creates `.grapt`/`grapt.jsonc` targets in it.

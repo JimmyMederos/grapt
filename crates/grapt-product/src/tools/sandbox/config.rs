@@ -312,7 +312,7 @@ impl Declared {
         let mut declared = Self {
             enabled: true,
             git_metadata_read_only: false,
-            network: true,
+            network: false,
             writable_roots: Vec::new(),
         };
         for document in sources.documents.iter().filter(|d| user_owned(d.origin)) {

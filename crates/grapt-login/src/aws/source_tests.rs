@@ -714,3 +714,71 @@ async fn a_reply_cut_off_mid_body_is_transient() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn windows_rename_retry_covers_sharing_and_lock_violations() {
+    assert!(super::sso::is_retryable_windows_rename(
+        &std::io::Error::from_raw_os_error(32)
+    ));
+    assert!(super::sso::is_retryable_windows_rename(
+        &std::io::Error::from_raw_os_error(33)
+    ));
+    assert!(super::sso::is_retryable_windows_rename(
+        &std::io::Error::from(std::io::ErrorKind::PermissionDenied)
+    ));
+    assert!(!super::sso::is_retryable_windows_rename(
+        &std::io::Error::from(std::io::ErrorKind::NotFound)
+    ));
+    assert!(!super::sso::is_retryable_windows_rename(
+        &std::io::Error::from_raw_os_error(2)
+    ));
+}
+
+#[tokio::test]
+async fn explicit_profile_environment_or_container_source_never_falls_back_to_imds() -> TestResult {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let imds_endpoint = format!("http://{}", listener.local_addr()?);
+    let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let server_hits = std::sync::Arc::clone(&hits);
+    let server = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            server_hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 5\r\n\r\ntoken")
+                .await;
+        }
+    });
+
+    for credential_source in ["Environment", "EcsContainer"] {
+        let dir = Home(std::env::temp_dir().join(format!(
+            "grapt-aws-no-imds-{}-{credential_source}",
+            std::process::id()
+        )));
+        std::fs::create_dir_all(&dir.0)?;
+        let config_path = dir.0.join("config");
+        std::fs::write(
+            &config_path,
+            format!(
+                "[default]\nrole_arn = arn:aws:iam::123456789012:role/FixtureRole\ncredential_source = {credential_source}\n"
+            ),
+        )?;
+        let config_str = config_path.to_str().ok_or("config path")?;
+        let env = env(&[
+            ("AWS_CONFIG_FILE", config_str),
+            ("AWS_EC2_METADATA_SERVICE_ENDPOINT", &imds_endpoint),
+        ]);
+        let outcome = resolve(&context(&env, 0)?, None).await;
+        assert_eq!(
+            outcome.err(),
+            Some(Failure::Unavailable),
+            "credential_source={credential_source} did not fail with Unavailable"
+        );
+    }
+    server.abort();
+    assert_eq!(
+        hits.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "explicit Base::Environment / Base::Container profile fell back to ambient IMDS"
+    );
+    Ok(())
+}

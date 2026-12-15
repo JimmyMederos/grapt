@@ -423,3 +423,38 @@ fn default_configuration_contains_the_server() -> Result<(), Box<dyn Error>> {
     ));
     Ok(())
 }
+
+#[cfg(any(target_os = "linux", windows))]
+#[test]
+fn lsp_sandbox_plan_always_disables_network_even_when_user_enables_shell_network(
+) -> Result<(), Box<dyn std::error::Error>> {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let root = loop {
+        let seq = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("grapt-lsp-net-{}-{seq}", std::process::id()));
+        match std::fs::create_dir(&dir) {
+            Ok(()) => break dir,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.into()),
+        }
+    };
+    let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+        let service = root.join("service");
+        let work = root.join("work");
+        std::fs::create_dir(&service)?;
+        std::fs::create_dir(&work)?;
+        std::fs::write(
+            service.join("grapt.json"),
+            br#"{"sandbox":{"enabled":true,"network":true}}"#,
+        )?;
+        let plan = sandboxed::plan(&work, &service)?.ok_or("expected active LSP sandbox plan")?;
+        assert!(
+            !plan.network_enabled(),
+            "LSP sandbox inherited unrestricted shell network egress"
+        );
+        assert!(plan.egress().destinations().is_empty());
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(&root);
+    result
+}

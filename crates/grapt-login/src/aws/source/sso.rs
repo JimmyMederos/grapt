@@ -307,15 +307,23 @@ fn replace_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     written
 }
 
+/// Windows `ERROR_SHARING_VIOLATION` (32) and `ERROR_LOCK_VIOLATION` (33) map
+/// to `ErrorKind::Uncategorized` in Rust's std, so check raw OS error codes
+/// alongside `PermissionDenied`.
+pub(super) fn is_retryable_windows_rename(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::PermissionDenied
+        || matches!(error.raw_os_error(), Some(32 | 33))
+}
+
 /// A rename refused while another reader has the target open (a Windows
-/// sharing violation) is retried briefly; any other failure is returned.
+/// sharing or lock violation) is retried briefly; any other failure is returned.
 fn rename_retrying(from: &Path, to: &Path) -> std::io::Result<()> {
     let mut attempt = 0;
     loop {
         match std::fs::rename(from, to) {
             Err(error)
-                if error.kind() == std::io::ErrorKind::PermissionDenied
-                    && cfg!(windows)
+                if cfg!(windows)
+                    && is_retryable_windows_rename(&error)
                     && attempt + 1 < RENAME_ATTEMPTS =>
             {
                 attempt += 1;

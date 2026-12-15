@@ -24,6 +24,14 @@ function Test-PrivateDirectory($acl, $user) {
         $rules[0].InheritanceFlags -eq 'ContainerInherit,ObjectInherit' -and
         $rules[0].PropagationFlags -eq 'None' -and -not $rules[0].IsInherited)
 }
+function Test-PrivateFile($acl, $user) {
+    $rules = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
+    return ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -eq $user.Value -and
+        $acl.AreAccessRulesProtected -and $rules.Count -eq 1 -and
+        $rules[0].IdentityReference.Value -eq $user.Value -and
+        $rules[0].AccessControlType -eq 'Allow' -and $rules[0].FileSystemRights -eq 'FullControl' -and
+        -not $rules[0].IsInherited)
+}
 while ($null -ne ($line = [Console]::In.ReadLine())) {
 $failure = 'request'
 $request = $null
@@ -57,12 +65,20 @@ try {
             $failure = 'acl-read'
             $acl = Get-Acl -LiteralPath $path
             $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
-            if ($request.operation -eq 'file-owner' -and $owner -ne $user.Value -and $owner -eq $identity.Owner.Value) {
-                $acl.SetOwner($user)
-                $failure = 'acl-write'
-                Set-Acl -LiteralPath $path -AclObject $acl
-                $failure = 'acl-read'
-                $acl = Get-Acl -LiteralPath $path
+            if ($request.operation -eq 'file-owner') {
+                if ($owner -ne $user.Value -and $owner -ne $identity.Owner.Value) { throw 'owner' }
+                if (-not (Test-PrivateFile $acl $user)) {
+                    $private = New-Object Security.AccessControl.FileSecurity
+                    if ($owner -ne $user.Value) { $private.SetOwner($user) }
+                    $private.SetAccessRuleProtection($true, $false)
+                    $rule = New-Object Security.AccessControl.FileSystemAccessRule($user, 'FullControl', 'None', 'None', 'Allow')
+                    $private.AddAccessRule($rule)
+                    $failure = 'acl-write'
+                    Set-Acl -LiteralPath $path -AclObject $private
+                    $failure = 'acl-read'
+                    $acl = Get-Acl -LiteralPath $path
+                }
+                if (-not (Test-PrivateFile $acl $user)) { throw 'verification' }
             }
             if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $user.Value) { throw 'owner' }
             $write = [Security.AccessControl.FileSystemRights]'Write,Delete,ChangePermissions,TakeOwnership'

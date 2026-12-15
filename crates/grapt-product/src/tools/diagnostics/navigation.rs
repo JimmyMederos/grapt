@@ -11,6 +11,8 @@ pub(in crate::tools) const DESCRIPTION: &str =
 
 const DOCUMENT_BYTES: u64 = 512 * 1024;
 const COORDINATE_MAX: u64 = i32::MAX as u64;
+const MAX_SYMBOL_DEPTH: usize = 32;
+const MAX_SYMBOL_NODES: usize = 4096;
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -170,24 +172,7 @@ pub(in crate::tools) async fn run(
         .await?;
     let root = root.to_path_buf();
     tokio::task::spawn_blocking(move || {
-        let mut omitted = 0;
-        if method == Action::Hover {
-            omitted = scope(&root).hover(&mut result);
-        } else {
-            match &mut result {
-                Value::Array(items) => items.retain(|item| {
-                    let allowed = workspace_location(&root, item, method);
-                    omitted += usize::from(!allowed);
-                    allowed
-                }),
-                Value::Null => {}
-                item if workspace_location(&root, item, method) => {}
-                item => {
-                    *item = Value::Null;
-                    omitted = 1;
-                }
-            }
-        }
+        let omitted = filter_navigation_result(&root, method, &mut result);
         serde_json::to_vec(
             &serde_json::json!({"server":name,"result":result,"omittedLocations":omitted}),
         )
@@ -197,18 +182,132 @@ pub(in crate::tools) async fn run(
     .map_err(NavigationError::FilesystemTask)?
 }
 
-fn workspace_location(root: &Path, item: &Value, method: Action) -> bool {
-    let uri = item
-        .get("uri")
-        .or_else(|| item.get("targetUri"))
-        .or_else(|| item.pointer("/location/uri"));
-    let Some(uri) = uri else {
-        // DocumentSymbol entries describe the requested file and have no URI.
-        return method == Action::Symbols
-            && item.get("range").is_some()
-            && item.get("location").is_none();
+fn filter_navigation_result(root: &Path, method: Action, result: &mut Value) -> usize {
+    let workspace = scope(root);
+    if method == Action::Hover {
+        return workspace.hover(result);
+    }
+    let mut omitted = 0;
+    let mut visited = 0;
+    match result {
+        Value::Array(items) => items.retain_mut(|item| {
+            let allowed = filter_item(&workspace, item, method, 0, &mut visited, &mut omitted);
+            omitted += usize::from(!allowed);
+            allowed
+        }),
+        Value::Null => {}
+        item => {
+            if !filter_item(&workspace, item, method, 0, &mut visited, &mut omitted) {
+                *item = Value::Null;
+                omitted += 1;
+            }
+        }
+    }
+    omitted
+}
+
+fn check_all_uris<F: Fn(&Path) -> bool>(
+    workspace: &grapt_tools::lsp_scope::Scope<F>,
+    fields: &serde_json::Map<String, Value>,
+    method: Action,
+) -> bool {
+    let mut saw_uri = false;
+    for key in ["uri", "targetUri"] {
+        if let Some(value) = fields.get(key) {
+            if !value.as_str().is_some_and(|uri| workspace.contains(uri)) {
+                return false;
+            }
+            saw_uri = true;
+        }
+    }
+    if let Some(location) = fields.get("location") {
+        let valid = location
+            .as_object()
+            .and_then(|map| map.get("uri"))
+            .and_then(Value::as_str)
+            .is_some_and(|uri| workspace.contains(uri));
+        if !valid {
+            return false;
+        }
+        saw_uri = true;
+    }
+    if saw_uri {
+        true
+    } else {
+        // DocumentSymbol entries describe the requested file and carry no URI.
+        method == Action::Symbols
+            && fields.contains_key("range")
+            && !fields.contains_key("location")
+    }
+}
+
+fn filter_children<F: Fn(&Path) -> bool>(
+    workspace: &grapt_tools::lsp_scope::Scope<F>,
+    fields: &mut serde_json::Map<String, Value>,
+    depth: usize,
+    visited: &mut usize,
+    omitted: &mut usize,
+) -> bool {
+    let Some(children) = fields.get_mut("children") else {
+        return true;
     };
-    uri.as_str().is_some_and(|uri| scope(root).contains(uri))
+    if children.is_null() {
+        return true;
+    }
+    let Some(items) = children.as_array_mut() else {
+        return false;
+    };
+    if depth >= MAX_SYMBOL_DEPTH {
+        *omitted += items.len();
+        items.clear();
+        return true;
+    }
+    items.retain_mut(|child| {
+        let allowed = filter_item(
+            workspace,
+            child,
+            Action::Symbols,
+            depth + 1,
+            visited,
+            omitted,
+        );
+        *omitted += usize::from(!allowed);
+        allowed
+    });
+    true
+}
+
+fn filter_item<F: Fn(&Path) -> bool>(
+    workspace: &grapt_tools::lsp_scope::Scope<F>,
+    item: &mut Value,
+    method: Action,
+    depth: usize,
+    visited: &mut usize,
+    omitted: &mut usize,
+) -> bool {
+    if method == Action::Symbols {
+        if *visited >= MAX_SYMBOL_NODES {
+            return false;
+        }
+        *visited += 1;
+    }
+    let Some(fields) = item.as_object_mut() else {
+        return false;
+    };
+    fields.remove("data");
+    if !check_all_uris(workspace, fields, method) {
+        return false;
+    }
+    if method == Action::Symbols && !filter_children(workspace, fields, depth, visited, omitted) {
+        return false;
+    }
+    for (key, value) in fields.iter_mut() {
+        if method == Action::Symbols && key == "children" {
+            continue;
+        }
+        *omitted += workspace.redact_strings(value);
+    }
+    true
 }
 
 fn position_in_document(text: &str, line: u64, character: u64) -> bool {
@@ -257,4 +356,130 @@ pub(in crate::tools) enum NavigationError {
     FilesystemTask(#[source] tokio::task::JoinError),
     #[error("could not encode LSP navigation result")]
     Encode(#[source] serde_json::Error),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn fixture() -> Result<(Scratch, PathBuf, String, String), Box<dyn std::error::Error>> {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let base = loop {
+            let seq = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let dir =
+                std::env::temp_dir().join(format!("grapt-nav-sec-{}-{seq}", std::process::id()));
+            match std::fs::create_dir(&dir) {
+                Ok(()) => break dir,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error.into()),
+            }
+        };
+        let canonical = base.canonicalize()?;
+        let root = canonical.join("workspace");
+        std::fs::create_dir(&root)?;
+        let inside_file = root.join("inside.rs");
+        std::fs::write(&inside_file, "fn inside() {}")?;
+        let outside_file = canonical.join("secret.env");
+        std::fs::write(&outside_file, "TOKEN=secret")?;
+        let inside = url::Url::from_file_path(&inside_file)
+            .map_err(|()| "inside uri")?
+            .to_string();
+        let outside = url::Url::from_file_path(&outside_file)
+            .map_err(|()| "outside uri")?
+            .to_string();
+        Ok((Scratch(base), root, inside, outside))
+    }
+
+    #[test]
+    fn multi_uri_payloads_check_every_uri_field_fail_closed() -> TestResult {
+        let (_scratch, root, inside, outside) = fixture()?;
+        let range = json!({"start":{"line":0,"character":0},"end":{"line":0,"character":1}});
+        for method in [Action::Definition, Action::References, Action::Symbols] {
+            let mut result = json!([
+                // Benign `uri` must NOT short-circuit checking malicious `targetUri`.
+                {"uri": inside, "targetUri": outside, "range": range},
+                // Benign `uri` must NOT short-circuit checking malicious `location.uri`.
+                {"uri": inside, "location": {"uri": outside, "range": range}},
+                // Benign `targetUri` with malformed `location` fails closed.
+                {"targetUri": inside, "location": {"range": range}},
+                // Clean workspace-only location with an outside file: link in text is kept and redacted.
+                {"uri": inside, "range": range, "detail": format!("ref {outside}"), "data": {"secret": outside}}
+            ]);
+            let omitted = filter_navigation_result(&root, method, &mut result);
+            let items = result.as_array().ok_or("array result")?;
+            assert_eq!(items.len(), 1, "method={method:?} items={items:?}");
+            assert_eq!(items[0]["uri"], inside);
+            assert!(items[0].get("data").is_none());
+            assert_eq!(items[0]["detail"], "ref <outside workspace>");
+            assert_eq!(omitted, 4);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn document_symbol_children_recurse_with_containment_redaction_and_depth_bounds() -> TestResult
+    {
+        let (_scratch, root, inside, outside) = fixture()?;
+        let range = json!({"start":{"line":0,"character":0},"end":{"line":0,"character":1}});
+        let mut result = json!([{
+            "name": "Outer",
+            "range": range,
+            "selectionRange": range,
+            "children": [
+                {
+                    "name": "LeakingChild",
+                    "range": range,
+                    "uri": inside,
+                    "targetUri": outside
+                },
+                {
+                    "name": "NestedGood",
+                    "detail": format!("from {outside}"),
+                    "range": range,
+                    "children": [
+                        {
+                            "name": "DeepOutside",
+                            "location": {"uri": outside, "range": range},
+                            "range": range
+                        },
+                        {
+                            "name": "DeepInside",
+                            "range": range
+                        }
+                    ]
+                }
+            ]
+        }]);
+        let omitted = filter_navigation_result(&root, Action::Symbols, &mut result);
+        let encoded = result.to_string();
+        assert!(!encoded.contains("secret.env"), "{encoded}");
+        assert_eq!(omitted, 3);
+        let children = result[0]["children"].as_array().ok_or("outer children")?;
+        assert_eq!(children.len(), 1);
+        assert_eq!(children[0]["name"], "NestedGood");
+        assert_eq!(children[0]["detail"], "from <outside workspace>");
+        let grandchildren = children[0]["children"].as_array().ok_or("inner children")?;
+        assert_eq!(grandchildren.len(), 1);
+        assert_eq!(grandchildren[0]["name"], "DeepInside");
+
+        // Depth bound drops children past MAX_SYMBOL_DEPTH fail-closed.
+        let mut deep = json!({"name": "leaf", "range": range});
+        for level in 0..=(MAX_SYMBOL_DEPTH + 2) {
+            deep = json!({"name": format!("lvl-{level}"), "range": range, "children": [deep]});
+        }
+        let mut wrapped = json!([deep]);
+        let deep_omitted = filter_navigation_result(&root, Action::Symbols, &mut wrapped);
+        assert!(deep_omitted >= 1, "excess symbol nesting was not bounded");
+        Ok(())
+    }
 }

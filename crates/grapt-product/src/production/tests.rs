@@ -754,3 +754,96 @@ fn an_unavailable_selected_target_stays_typed_in_coding_plan_refusal(
     assert_eq!(refusal.to_string(), source.to_string());
     Ok(())
 }
+
+#[test]
+fn plan_mode_and_inspect_never_offer_live_or_cached_provider_web_search() -> Result<(), String> {
+    use grapt_permission::preset::{Preset, ShellContainment};
+    use grapt_provider::{WebSearchAccess, WebSearchSpec};
+    use grapt_types::SessionMode;
+
+    let plan_for = |policy: crate::permission_preset::ResolvedPolicy,
+                    access: WebSearchAccess|
+     -> Result<Option<WebSearchSpec>, String> {
+        let concrete = targets(ProtocolFamily::OpenAiResponses)?;
+        let first = concrete.issue().map_err(|error| error.to_string())?;
+        let step = StepNumber::new(1).ok_or("Step")?;
+        let (continuation, _scratch) =
+            DurableContinuation::with_prompt_for_test("ws-policy", "inspect code")?;
+        let mut plan = ProductPlan::new(
+            crate::production::PlanRoute {
+                family: ProtocolFamily::OpenAiResponses,
+                first_target: Some(first),
+                targets: concrete,
+            },
+            "inspect code".into(),
+            cache_key("ws_policy")?,
+            Arc::new(grapt_extensions::mcp::PublishedTools::default()),
+            continuation,
+            step,
+        )
+        .with_web_search(Some(WebSearchSpec::new(access)))
+        .with_policy(policy);
+        let planned = plan
+            .plan(step, 1, HistoryGeneration::new(1))
+            .map_err(|error| error.detail)?;
+        Ok(planned.request.web_search().cloned())
+    };
+
+    for access in [WebSearchAccess::Live, WebSearchAccess::Cached] {
+        // /plan denies provider web_search even under Bypass.
+        for preset in Preset::ALL {
+            let policy = crate::permission_preset::ResolvedPolicy::for_test(
+                preset,
+                SessionMode::Plan,
+                ShellContainment::Contained,
+            );
+            assert!(
+                plan_for(policy, access)?.is_none(),
+                "/plan offered {access:?} web_search under {}",
+                preset.name()
+            );
+        }
+        // Inspect denies provider web_search in implement mode too.
+        let inspect = crate::permission_preset::ResolvedPolicy::for_test(
+            Preset::Inspect,
+            SessionMode::Implement,
+            ShellContainment::Contained,
+        );
+        assert!(
+            plan_for(inspect, access)?.is_none(),
+            "Inspect offered {access:?} web_search"
+        );
+    }
+
+    // Maintainer does not silently offer Live server-side web_search without explicit allow.
+    let maintainer = crate::permission_preset::ResolvedPolicy::for_test(
+        Preset::Maintainer,
+        SessionMode::Implement,
+        ShellContainment::Contained,
+    );
+    assert!(plan_for(maintainer, WebSearchAccess::Live)?.is_none());
+
+    // Explicit user permission `websearch: allow` (or Bypass in Implement) permits Live search.
+    let doc = grapt_extensions::CatalogDocument {
+        directory: "/repo".into(),
+        source: "/home/user/grapt.json".into(),
+        origin: grapt_plugin::PluginOrigin::UserGlobal,
+        value: grapt_config::decode(
+            br#"{"permission":{"websearch":"allow"}}"#,
+            grapt_extensions::bounds().map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?
+        .into_value(),
+    };
+    let explicit = crate::permission_preset::ResolvedPolicy::for_test_with_documents(
+        Preset::Maintainer,
+        SessionMode::Implement,
+        &[doc],
+    )
+    .map_err(|e| e.to_string())?;
+    assert_eq!(
+        plan_for(explicit, WebSearchAccess::Live)?.map(|s| s.access()),
+        Some(WebSearchAccess::Live)
+    );
+    Ok(())
+}
