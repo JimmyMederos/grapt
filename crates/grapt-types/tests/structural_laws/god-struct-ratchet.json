@@ -25,12 +25,6 @@
     },
     "crates/grapt-product/src/tools/executor.rs": {
       "struct Dispatch": 27
-    },
-    "crates/grapt-tui/src/backend/driver.rs": {
-      "struct Driver": 46
-    },
-    "crates/grapt-tui/src/backend/view.rs": {
-      "struct Update": 43
     }
   }
 }

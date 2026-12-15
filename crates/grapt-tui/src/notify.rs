@@ -225,8 +225,8 @@ impl Notifier {
             .lines(
                 update.selected.as_ref(),
                 update.activity.observed_running,
-                update.permission.as_ref(),
-                &update.forms,
+                update.permissions.active.as_ref(),
+                &update.workspace.forms,
                 now,
             )
             .into_iter()

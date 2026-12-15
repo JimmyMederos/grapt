@@ -19,8 +19,9 @@ fn held_reply(fixture: &Fixture) -> Result {
         .ok_or("permission")?;
     fixture.hint(Operation::PermissionRequestList);
     let ask = fixture
-        .take_until(|update| update.permission.is_some())?
-        .permission
+        .take_until(|update| update.permissions.active.is_some())?
+        .permissions
+        .active
         .ok_or("ask")?;
     fixture.gate.hold(Operation::SessionPermissionReply)?;
     fixture.command(Command::Reply(ask, PermissionReplyChoice::Once))?;
@@ -36,7 +37,7 @@ fn a_held_permission_reply_never_holds_the_protocol_loop() -> Result {
     for frame in fixture.turn("streamed while the reply is held")? {
         fixture.frame(frame)?;
     }
-    fixture.take_until(|update| update.completion.is_some())?;
+    fixture.take_until(|update| update.activity.completion.is_some())?;
     // Well inside the HTTP allowance a blocked loop would wait out.
     assert!(
         held.elapsed() < Duration::from_secs(3),
@@ -45,7 +46,7 @@ fn a_held_permission_reply_never_holds_the_protocol_loop() -> Result {
     );
     assert!(fixture.gate.blocked(), "the reply was still held");
     fixture.gate.release();
-    fixture.take_until(|update| update.permission.is_none())?;
+    fixture.take_until(|update| update.permissions.active.is_none())?;
     assert_eq!(fixture.gate.calls(Operation::SessionPermissionReply)?, 1);
     Ok(())
 }
@@ -80,7 +81,7 @@ fn a_submit_held_when_quit_arrives_never_reaches_the_service() -> Result {
     fixture.command(Command::Submit("held behind the reply".into()))?;
     fixture.barrier()?;
     fixture.gate.release();
-    fixture.take_until(|update| update.permission.is_none())?;
+    fixture.take_until(|update| update.permissions.active.is_none())?;
     // Anything still held would run and reach the service within this window.
     let settled = Instant::now();
     while settled.elapsed() < Duration::from_secs(1) {
@@ -113,7 +114,7 @@ fn commands_a_quit_discards_are_settled_and_later_sends_still_work() -> Result {
     })?;
     // The terminal stayed open: the next prompt is sent as usual.
     fixture.gate.release();
-    fixture.take_until(|update| update.permission.is_none())?;
+    fixture.take_until(|update| update.permissions.active.is_none())?;
     let next = fixture.command(Command::Submit("sent after the close".into()))?;
     fixture.take_until(|update| {
         update.outcomes.iter().any(|settled| {
@@ -135,9 +136,19 @@ fn a_prompt_that_pages_to_the_tail_keeps_the_page_move_before_it() -> Result {
     let browse = fixture.command(Command::Browse(HistoryMove::Latest))?;
     let prompt = fixture.command(Command::Submit("sent behind the page move".into()))?;
     fixture.gate.release();
-    let update =
-        fixture.take_until(|update| update.navigation.iter().any(|(id, ..)| *id == prompt))?;
-    let ids: Vec<_> = update.navigation.iter().map(|(id, ..)| *id).collect();
+    let update = fixture.take_until(|update| {
+        update
+            .transcript
+            .navigation
+            .iter()
+            .any(|(id, ..)| *id == prompt)
+    })?;
+    let ids: Vec<_> = update
+        .transcript
+        .navigation
+        .iter()
+        .map(|(id, ..)| *id)
+        .collect();
     assert_eq!(ids, [browse, prompt]);
     Ok(())
 }
@@ -149,11 +160,17 @@ fn a_prompt_refused_behind_a_pending_stop_settles_its_page_request() -> Result {
     fixture.command(Command::InterruptSession(fixture.session.clone()))?;
     until(|| fixture.gate.blocked())?;
     let prompt = fixture.command(Command::Submit("refused behind the stop".into()))?;
-    fixture.take_until(|update| update.navigation_dropped.contains(&prompt))?;
+    fixture.take_until(|update| update.transcript.navigation_dropped.contains(&prompt))?;
     // Paging still answers afterwards.
     fixture.gate.release();
     let browse = fixture.command(Command::Browse(HistoryMove::Latest))?;
-    fixture.take_until(|update| update.navigation.iter().any(|(id, ..)| *id == browse))?;
+    fixture.take_until(|update| {
+        update
+            .transcript
+            .navigation
+            .iter()
+            .any(|(id, ..)| *id == browse)
+    })?;
     Ok(())
 }
 
@@ -198,7 +215,10 @@ fn every_lane_command_held_at_the_service_never_holds_the_protocol_loop() -> Res
         },
         |fixture| {
             fixture.command(Command::Roster)?;
-            let roster = fixture.take_until(|update| update.roster.is_some())?.roster;
+            let roster = fixture
+                .take_until(|update| update.catalog.roster.is_some())?
+                .catalog
+                .roster;
             let agent = roster
                 .and_then(|rows| rows.first().cloned())
                 .ok_or("agent")?;
@@ -209,7 +229,10 @@ fn every_lane_command_held_at_the_service_never_holds_the_protocol_loop() -> Res
         },
         |fixture| {
             fixture.command(Command::Models)?;
-            let models = fixture.take_until(|update| update.models.is_some())?.models;
+            let models = fixture
+                .take_until(|update| update.catalog.models.is_some())?
+                .catalog
+                .models;
             let model = models.and_then(|rows| rows.into_iter().find(|row| row.enabled));
             Ok((
                 Operation::SessionModelSelect,
@@ -262,14 +285,18 @@ fn every_lane_command_held_at_the_service_never_holds_the_protocol_loop() -> Res
         for frame in fixture.turn("streamed while the command is held")? {
             fixture.frame(frame)?;
         }
-        fixture.take_until(|update| update.completion.is_some())?;
+        fixture.take_until(|update| update.activity.completion.is_some())?;
         assert!(held.elapsed() < Duration::from_secs(3), "{operation:?}");
         assert!(fixture.gate.blocked(), "{operation:?} was still held");
         fixture.gate.release();
         fixture.take_until(|update| {
             update.outcomes.iter().any(|settled| settled.id == id)
-                || update.navigation.iter().any(|(moved, ..)| *moved == id)
-                || update.models.is_some()
+                || update
+                    .transcript
+                    .navigation
+                    .iter()
+                    .any(|(moved, ..)| *moved == id)
+                || update.catalog.models.is_some()
         })?;
     }
     Ok(())
@@ -653,13 +680,17 @@ fn a_page_move_in_flight_settles_after_a_quit_and_publications() -> Result {
     fixture.barrier()?;
     let mut dropped = Vec::new();
     fixture.take_until(|update| {
-        dropped.extend(update.navigation_dropped.iter().copied());
+        dropped.extend(update.transcript.navigation_dropped.iter().copied());
         dropped.contains(&submit)
     })?;
     fixture.gate.release();
     fixture.take_until(|update| {
-        dropped.extend(update.navigation_dropped.iter().copied());
-        update.navigation.iter().any(|(moved, ..)| *moved == browse)
+        dropped.extend(update.transcript.navigation_dropped.iter().copied());
+        update
+            .transcript
+            .navigation
+            .iter()
+            .any(|(moved, ..)| *moved == browse)
     })?;
     assert!(
         !dropped.contains(&browse),
@@ -745,7 +776,7 @@ fn a_held_session_open_keeps_the_old_session_live_until_it_installs() -> Result 
             fixture.frame(frame)?;
         }
     }
-    let live = fixture.take_until(|update| !update.rows.is_empty())?;
+    let live = fixture.take_until(|update| !update.transcript.rows.is_empty())?;
     assert!(
         held.elapsed() < Duration::from_secs(3),
         "{:?}",

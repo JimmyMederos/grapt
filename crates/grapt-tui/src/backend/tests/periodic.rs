@@ -4,8 +4,12 @@ use grapt_client::{wire::Spelled, FramePoll, Operation, Transport, WireRequest};
 use std::time::Duration;
 use tokio::time::Instant;
 fn install(transcript: &mut crate::transcript::view::Transcript, update: crate::backend::Update) {
-    transcript.update(update.transcript.reset, update.start, update.rows);
-    for (index, row) in update.patches {
+    transcript.update(
+        update.transcript.reset,
+        update.transcript.start,
+        update.transcript.rows,
+    );
+    for (index, row) in update.transcript.patches {
         transcript.update(false, index, vec![row]);
     }
     for _ in 0..50 {
@@ -98,11 +102,12 @@ fn held_stream(operation: Operation, hold: Duration, calls: usize) -> Result {
     let settled = fixture.take_until(|update| {
         if operation == Operation::PermissionRequestList {
             update
-                .permission
+                .permissions
+                .active
                 .as_ref()
                 .is_some_and(|ask| ask.title == "Held read question")
         } else {
-            update.agents.iter().any(|agent| {
+            update.catalog.agents.iter().any(|agent| {
                 agent.row.id == fixture.session && agent.row.title == "Held catalog title"
             })
         }
@@ -114,6 +119,7 @@ fn held_stream(operation: Operation, hold: Duration, calls: usize) -> Result {
         settled.status
     );
     let shown = settled
+        .catalog
         .agents
         .iter()
         .filter(|agent| agent.row.id == fixture.session)
@@ -126,9 +132,7 @@ fn held_stream(operation: Operation, hold: Duration, calls: usize) -> Result {
     for frame in terminal {
         fixture.frame(frame)?;
     }
-    fixture.take_until(|update| {
-        update.activity.observed_running == Some(false) && update.completion.is_some()
-    })?;
+    fixture.take_until(|update| update.activity.turn_settled())?;
     Ok(())
 }
 const UNDER_ALLOWANCE: Duration = Duration::from_secs(4);

@@ -229,14 +229,18 @@ fn start_fresh_session_backend(
         update.startup.can_submit() && update.selected.is_none()
     })?;
     let agent = initial
+        .catalog
         .roster
         .as_ref()
         .and_then(|rows| rows.first())
         .map(|row| row.id.clone());
     if let Some(agent) = agent {
         send_tracked(&backend, Command::ChooseAgent(agent))?;
-        let models = take_until(&backend, &ui_ready, |update| update.models.is_some())?;
+        let models = take_until(&backend, &ui_ready, |update| {
+            update.catalog.models.is_some()
+        })?;
         if let Some(model) = models
+            .catalog
             .models
             .as_ref()
             .and_then(|rows| rows.first())

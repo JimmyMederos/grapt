@@ -1,17 +1,110 @@
-//! Project client state and settled commands into one frontend update.
+//! Frame pacing, row-diff tracking, and frontend update projection.
 use super::Driver;
 use crate::backend::{
-    activity::{selected_activity, selected_running},
-    first_prompt,
-    rows::RowChanges,
-    setup,
-    view::{ActivityUpdate, ConnectionUpdate, TranscriptUpdate},
-    Agent, Link, Update,
+    activity::selected_running,
+    diff_labels, first_prompt,
+    rows::{RowChanges, RowSync},
+    view::{
+        ActivityUpdate, CatalogUpdate, ConnectionUpdate, PermissionsUpdate, TranscriptUpdate,
+        UsageUpdate, WorkspaceUpdate,
+    },
+    Agent, CommandId, Update,
 };
+use crate::bridge::Bridge;
 use grapt_client::{
-    client::ConnectionStatus,
     wire::{SessionWireId, Spelled},
+    Client,
 };
+use std::time::Duration;
+use tokio::time::Instant;
+
+/// Tracks published frame pacing, selection acknowledgement, reconciliation
+/// generation, and incremental transcript row diffs.
+pub(super) struct Projection {
+    previous: Option<SessionWireId>,
+    pub(super) selection: Option<CommandId>,
+    row_sync: RowSync,
+    reconciliations: (usize, u64),
+    published: Instant,
+    dirty: bool,
+}
+
+impl Projection {
+    pub(super) fn new(now: Instant) -> Self {
+        Self {
+            previous: None,
+            selection: None,
+            row_sync: RowSync::default(),
+            reconciliations: (0, 0),
+            published: now - crate::FRAME_INTERVAL,
+            dirty: true,
+        }
+    }
+
+    pub(super) fn mark_dirty(&mut self) {
+        self.dirty = true;
+    }
+
+    pub(super) fn mark_if(&mut self, changed: bool) {
+        self.dirty |= changed;
+    }
+
+    pub(super) fn due(&self, handoff_vacant: bool) -> bool {
+        self.dirty && self.published.elapsed() >= crate::FRAME_INTERVAL && handoff_vacant
+    }
+
+    pub(super) fn paint_wait(&self, handoff_vacant: bool) -> Option<Duration> {
+        (self.dirty && handoff_vacant)
+            .then(|| crate::FRAME_INTERVAL.saturating_sub(self.published.elapsed()))
+    }
+
+    pub(super) fn prepare_frame(
+        &mut self,
+        client: &Client<Bridge>,
+    ) -> (Option<SessionWireId>, bool, RowChanges) {
+        let generation = (
+            if client.browsing_history() {
+                0
+            } else {
+                client.diagnostics().reconciliations
+            },
+            client.history_revision(),
+        );
+        let selected = client.selected().cloned();
+        let reconcile = self.selection.is_none()
+            && self.previous == selected
+            && generation.1 == self.reconciliations.1
+            && generation.0 != self.reconciliations.0;
+        let reset = self.selection.is_some()
+            || self.previous != selected
+            || generation != self.reconciliations;
+        let rows = client
+            .display_view()
+            .map(|view| view.slices.as_slice())
+            .unwrap_or_default();
+        let mut delta = self.row_sync.diff(rows, reset);
+        diff_labels::relative(
+            delta
+                .rows
+                .iter_mut()
+                .chain(delta.patches.iter_mut().map(|(_, row)| row)),
+            client.project(),
+            client.form_location().as_ref(),
+        );
+        self.previous = selected.clone();
+        self.reconciliations = generation;
+        (selected, reconcile, delta)
+    }
+
+    pub(super) fn take_selection(&mut self) -> Option<CommandId> {
+        self.selection.take()
+    }
+
+    pub(super) fn mark_published(&mut self, now: Instant) {
+        self.published = now;
+        self.dirty = false;
+    }
+}
 
 impl Driver<'_> {
     pub(super) fn snapshot(
@@ -24,97 +117,55 @@ impl Driver<'_> {
         let title = self.session_title(selected.as_ref());
         // A `!command` reads as running, so a stop key reaches its process.
         let running =
-            selected_running(&self.client) || self.shells.running_in(self.client.selected());
-        let streamed_tokens = self
-            .client
-            .view()
-            .and_then(|view| view.streamed_text_bytes())
-            .map(|bytes| bytes.div_ceil(4));
-        let permission = self
-            .client
-            .permissions()
-            .iter()
-            .find(|ask| ask.live)
-            .cloned();
+            selected_running(&self.client) || self.work.running_in(self.client.selected());
         let display_status = self.display_status();
-        let connection = self.connection_update();
+        let connection = ConnectionUpdate::from_client(&mut self.client);
         crate::transcript::profile::update();
-        let (navigation, navigation_dropped) = self.pages.take(self.lane.paging());
+        let (navigation, navigation_dropped) = self.pages.take(self.dispatch.lane.paging());
+        let readiness = self.launch.readiness();
+        let transcript = TranscriptUpdate::from_delta(
+            &self.client,
+            reconcile,
+            delta,
+            navigation,
+            navigation_dropped,
+        );
+        let activity = ActivityUpdate::from_client(&self.client, running);
+        let permissions = PermissionsUpdate::from_client(&self.client);
+        let workspace = WorkspaceUpdate::from_client(
+            &self.client,
+            self.workspace.branch(),
+            self.workspace.stateengine_snapshot(),
+            self.launch.directory_notice(),
+        );
+        let catalog = CatalogUpdate::from_client(
+            &self.client,
+            agents,
+            self.catalog.take_models(),
+            self.catalog.take_roster(),
+        );
+        let usage = UsageUpdate::from_client(&self.client, self.catalog.take_usage());
         Update {
-            selection: self.selection.take(),
-            previews: self.family.take_previews(),
+            selection: self.projection.take_selection(),
+            selected,
+            title,
             queued: self
                 .client
                 .view()
                 .map(|view| view.queued.clone())
                 .unwrap_or_default(),
-            slash: crate::slash::Catalog::from_client(&self.client),
-            forms: self
-                .client
-                .forms()
-                .iter()
-                .chain(self.client.location_forms())
-                .cloned()
-                .collect(),
-            form_location: self.client.form_location(),
-            git_branch: self.git_branch.current(),
-            stateengine: self.stateengine.current(),
-            startup: self.startup,
-            prompt_ready: first_prompt::ready(&self.client, self.startup)
-                && !self.submissions.preparing(),
-            transcript: TranscriptUpdate {
-                reset: delta.reset,
-                reconcile,
-                browsing: self.client.browsing_history(),
-            },
-            selected,
-            streamed_tokens,
-            connection,
-            activity: self.activity_update(running),
-            completion: self
-                .client
-                .view()
-                .and_then(|view| view.held_terminal.clone()),
-            start: delta.start,
-            rows: delta.rows,
-            agents,
-            catalog: self.client.catalog_reach(),
-            permission,
-            policy: self.client.preset_line(),
-            bypass_permissions: self.client.bypass_permissions_on(),
-            mail_attention: self.client.view().and_then(|view| view.mail_attention),
-            continuity_attention: self
-                .client
-                .view()
-                .and_then(|view| view.continuity_attention),
+            previews: self.polls.take_previews(),
+            startup: readiness,
+            prompt_ready: first_prompt::ready(&self.client, readiness)
+                && !self.work.submissions.preparing(),
             status: first_prompt::notice(&self.client, &display_status),
-            repository_status: self
-                .directory
-                .as_ref()
-                .and_then(setup::Directory::notice)
-                .or_else(|| self.client.repository_status())
-                .map(str::to_owned),
-            feedback: self.client.view().and_then(|view| view.feedback.clone()),
-            failed_execution: self.client.view().and_then(|view| match &view.execution {
-                grapt_client::ExecutionState::Settled {
-                    execution_id,
-                    outcome: grapt_client::Outcome::Failed,
-                } => execution_id.clone(),
-                _ => None,
-            }),
-            usage: grapt_client::view::status::snapshot(&self.client),
-            title,
-            mcp_summary: grapt_client::view::mcp_summary_lines(&self.client, 120),
-            mcp_detail: grapt_client::view::mcp_detail_lines(&self.client, 120),
-            patches: delta.patches,
-            history_edges: self.client.history_edges(),
-            navigation,
-            navigation_dropped,
-            model: self.client.model().cloned(),
-            models: self.models.take(),
-            roster: self.roster.take(),
-            asks: self.client.permissions().to_vec(),
-            usage_history: self.usage.take(),
+            connection,
+            transcript,
+            activity,
+            permissions,
+            workspace,
+            catalog,
+            usage,
             outcomes: self.ledger.take(),
         }
     }
@@ -144,36 +195,6 @@ impl Driver<'_> {
         }
     }
 
-    fn connection_update(&mut self) -> ConnectionUpdate {
-        let link = Link::of(
-            self.client.connection_status(),
-            &self.client.peer_mut().connection().state,
-        );
-        ConnectionUpdate {
-            connected: self.client.connection_status() == ConnectionStatus::Live,
-            link,
-            stream_gap: self.client.gap_recovery_pending(),
-        }
-    }
-
-    fn activity_update(&self, running: bool) -> ActivityUpdate {
-        ActivityUpdate {
-            running,
-            observed_running: selected_activity(&self.client),
-            execution: self.client.view().and_then(|view| match &view.execution {
-                grapt_client::ExecutionState::Running { execution_id } => {
-                    Some(execution_id.clone())
-                }
-                _ => None,
-            }),
-            compacting: self
-                .client
-                .selected()
-                .and_then(|id| self.client.observed_activity(id))
-                == Some(grapt_client::client::SessionActivity::Compacting),
-        }
-    }
-
     fn session_rows(&self) -> Vec<Agent> {
         self.client
             .sessions()
@@ -183,12 +204,12 @@ impl Driver<'_> {
                     self.client
                         .agents()
                         .iter()
-                        .find(|agent| grapt_client::wire::Spelled::spelled(&agent.id) == id)
+                        .find(|agent| Spelled::spelled(&agent.id) == id)
                         .map(|agent| agent.name.clone())
                 });
-                let context = self.family.context(&self.client, row);
+                let context = self.polls.family().context(&self.client, row);
                 let current = Some(&row.id) == self.client.selected();
-                let displayed_status = self.family.status(&self.client, row);
+                let displayed_status = self.polls.family().status(&self.client, row);
                 let mut row = row.clone();
                 if let Some(name) = &display_name {
                     row.detail.agent = Some(name.clone());

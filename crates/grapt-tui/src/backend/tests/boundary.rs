@@ -70,8 +70,7 @@ fn transcript(stalled: bool) -> Result<String> {
         if !stalled {
             if let Some(update) = fixture.backend.take_update() {
                 let update = update?;
-                settled =
-                    update.completion.is_some() && update.activity.observed_running == Some(false);
+                settled = update.activity.turn_settled();
                 install(&mut transcript, update);
                 built += 1;
             }
@@ -82,7 +81,7 @@ fn transcript(stalled: bool) -> Result<String> {
         let update = fixture
             .take()
             .map_err(|error| format!("stalled={stalled}: {error}"))?;
-        settled = update.completion.is_some() && update.activity.observed_running == Some(false);
+        settled = update.activity.turn_settled();
         install(&mut transcript, update);
         built += 1;
         if settled {
@@ -113,8 +112,12 @@ fn transcript(stalled: bool) -> Result<String> {
     Ok(text)
 }
 fn install(transcript: &mut crate::transcript::view::Transcript, update: crate::backend::Update) {
-    transcript.update(update.transcript.reset, update.start, update.rows);
-    for (index, row) in update.patches {
+    transcript.update(
+        update.transcript.reset,
+        update.transcript.start,
+        update.transcript.rows,
+    );
+    for (index, row) in update.transcript.patches {
         transcript.update(false, index, vec![row]);
     }
 }
@@ -135,18 +138,21 @@ fn review_boundary_terminal_is_published_after_the_pending_view_without_another_
     }
     let old = fixture.take()?;
     assert!(!old
+        .transcript
         .rows
         .iter()
         .any(|row| row.text.contains("finished while UI")));
-    let next = fixture.take_until(|update| {
-        update.completion.is_some() && update.activity.observed_running == Some(false)
-    })?;
+    let next = fixture.take_until(|update| update.activity.turn_settled())?;
     assert_eq!(next.activity.observed_running, Some(false));
     assert_eq!(
-        next.completion.as_ref().map(|(_, outcome)| outcome),
+        next.activity
+            .completion
+            .as_ref()
+            .map(|(_, outcome)| outcome),
         Some(&grapt_client::Outcome::Succeeded)
     );
     assert!(next
+        .transcript
         .rows
         .iter()
         .any(|row| row.text.contains("finished while UI held a view")));

@@ -343,7 +343,7 @@ fn review_ledger_submissions_and_completions_apply_in_both_settlement_orders() {
 #[test]
 fn review_ledger_search_and_opening_completion_apply_in_both_orders() -> Result {
     let fixture = Fixture::ready()?;
-    let agents = fixture.take()?.agents;
+    let agents = fixture.take()?.catalog.agents;
     assert!(!agents.is_empty());
     let mut found = agents[0].clone();
     found.row.id = session_id("ses_search_result")?;
