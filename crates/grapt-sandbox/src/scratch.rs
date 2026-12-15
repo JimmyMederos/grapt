@@ -1,8 +1,6 @@
 //! Per-command private scratch temp directory for Linux and Windows sandboxes
 //! when the shared host temp directory is an ancestor of the workspace.
 
-use super::Plan;
-#[cfg(any(test, not(any(unix, windows))))]
 use std::path::Path;
 
 #[cfg(unix)]
@@ -10,7 +8,20 @@ mod unix;
 #[cfg(unix)]
 use unix::PinnedScratch;
 #[cfg(unix)]
-pub(super) use unix::{ensure_unix_scratch_anchor, unix_scratch_anchor_path};
+pub(crate) use unix::{ensure_unix_scratch_anchor, unix_scratch_anchor_path};
+
+/// Failure returned by the caller-supplied scratch entropy source.
+#[cfg(unix)]
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct ScratchEntropyError(Box<dyn std::error::Error + Send + Sync>);
+
+#[cfg(unix)]
+impl ScratchEntropyError {
+    pub fn new(error: impl std::error::Error + Send + Sync + 'static) -> Self {
+        Self(Box::new(error))
+    }
+}
 
 #[cfg(windows)]
 mod windows;
@@ -48,7 +59,7 @@ impl PinnedScratch {
 
 /// Why private scratch could not be prepared, verified, or released.
 #[derive(Debug, thiserror::Error)]
-pub(super) enum ScratchError {
+pub(crate) enum ScratchError {
     #[error("sandbox private temp directory unavailable: {0}")]
     Unavailable(#[source] std::io::Error),
     #[error("sandbox private temp directory is not Unicode")]
@@ -69,12 +80,12 @@ pub(super) enum ScratchError {
 }
 
 /// One retained failure, whatever layer produced it.
-pub(super) type Cause = Box<dyn std::error::Error + Send + Sync>;
+pub(crate) type Cause = Box<dyn std::error::Error + Send + Sync>;
 
 /// A primary failure followed by the secondary failures it left behind,
 /// rendered as `primary; secondary; ...`.
 #[derive(Debug)]
-pub(super) struct Compound {
+pub(crate) struct Compound {
     primary: Cause,
     secondary: Vec<Cause>,
 }
@@ -100,21 +111,23 @@ impl std::error::Error for Compound {
 /// `TempDir`'s recursive drop fallback is disarmed immediately at allocation;
 /// an OS directory handle is pinned at creation and held until explicit
 /// confined cleanup after child termination is confirmed.
-pub(super) struct PrivateScratch {
+pub(crate) struct PrivateScratch {
     pinned: Option<PinnedScratch>,
 }
 
 impl PrivateScratch {
-    pub(super) fn attach(
-        plan: &Plan,
-        policy: &mut grapt_sandbox::Policy,
+    pub(crate) fn attach(
+        private_temp_parent: Option<&Path>,
+        #[cfg(unix)] profile_scope: &str,
+        #[cfg(unix)] next_suffix: &mut dyn FnMut() -> Result<String, ScratchEntropyError>,
+        policy: &mut crate::Policy,
         environment: &mut Vec<String>,
     ) -> Result<Option<Self>, ScratchError> {
-        let Some(parent) = plan.private_temp_parent() else {
+        let Some(parent) = private_temp_parent else {
             return Ok(None);
         };
         #[cfg(unix)]
-        let pinned = PinnedScratch::create(parent, &plan.profile_scope_name())?;
+        let pinned = PinnedScratch::create(parent, profile_scope, next_suffix)?;
         #[cfg(not(unix))]
         let pinned = PinnedScratch::create(parent)?;
         let canonical_private = match std::fs::canonicalize(pinned.path()) {
@@ -153,7 +166,7 @@ impl PrivateScratch {
         self.pinned.as_ref().map(PinnedScratch::path)
     }
 
-    pub(super) fn cleanup(mut self) -> Result<(), ScratchError> {
+    pub(crate) fn cleanup(mut self) -> Result<(), ScratchError> {
         let Some(pinned) = self.pinned.take() else {
             return Ok(());
         };
@@ -162,7 +175,7 @@ impl PrivateScratch {
 
     /// Release the pinned handles without walking or removing scratch when
     /// child termination could not be confirmed.
-    pub(super) fn abandon_unreaped(mut self) {
+    pub(crate) fn abandon_unreaped(mut self) {
         let _ = self.pinned.take();
     }
 }
@@ -170,7 +183,7 @@ impl PrivateScratch {
 /// Run confined scratch cleanup only when the child is confirmed stopped;
 /// otherwise release handles without walking scratch and return an explicit
 /// error so callers preserve it alongside the primary failure.
-pub(super) fn cleanup_after_stop(
+pub(crate) fn cleanup_after_stop(
     scratch: Option<PrivateScratch>,
     child_stopped: bool,
 ) -> Option<ScratchError> {
@@ -185,7 +198,7 @@ pub(super) fn cleanup_after_stop(
 
 /// Finalize a completed child's exit code alongside scratch cleanup without
 /// overwriting a child's nonzero exit code with generic status 1.
-pub(super) fn finish_with_exit_code(
+pub(crate) fn finish_with_exit_code(
     code: i32,
     cleanup: Result<(), ScratchError>,
 ) -> (i32, Option<ScratchError>) {
@@ -198,7 +211,7 @@ pub(super) fn finish_with_exit_code(
 
 /// Preserve secondary kill/reap/receipt/cleanup errors alongside the primary
 /// launch or observation error instead of discarding them.
-pub(super) fn combine_errors<const N: usize>(
+pub(crate) fn combine_errors<const N: usize>(
     primary: impl Into<Cause>,
     extras: [Option<Cause>; N],
 ) -> Compound {

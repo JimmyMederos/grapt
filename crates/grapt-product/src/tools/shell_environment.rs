@@ -62,7 +62,7 @@ impl Environment {
         let sources = CatalogSources::discover(service, directory)?;
         let filtered =
             FilteredEnvironment::for_agent(std::env::vars_os(), &sources.documents, credentials)?;
-        let plan = sandbox::Plan::read(directory, &sources)
+        let plan = sandbox::read_plan(directory, &sources)
             .map_err(ShellEnvironmentError::SandboxConfig)?;
         Ok(Self(filtered, plan, None, Vec::new()))
     }

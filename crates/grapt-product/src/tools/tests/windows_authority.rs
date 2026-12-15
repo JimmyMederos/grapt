@@ -331,7 +331,7 @@ fn shell_denials() -> Result<(), String> {
     }
     let sources = CatalogSources::read(&project, CatalogEnvironment::isolated(&fixture.0))
         .map_err(|error| error.to_string())?;
-    let plan = sandbox::Plan::read(&project, &sources)
+    let plan = sandbox::read_plan(&project, &sources)
         .map_err(|error| error.to_string())?
         .ok_or("synthetic sandbox policy was not prepared")?;
     let allowed = project.join("Allowed.txt");

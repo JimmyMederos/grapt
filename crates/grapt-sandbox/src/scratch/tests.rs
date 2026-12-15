@@ -3,30 +3,38 @@ use std::path::PathBuf;
 
 fn test_plan_and_scratch(
     parent: &Path,
-) -> Result<(PrivateScratch, PathBuf, grapt_sandbox::Policy, Vec<String>), String> {
+) -> Result<(PrivateScratch, PathBuf, crate::Policy, Vec<String>), String> {
     let canonical_parent = std::fs::canonicalize(parent).map_err(|e| e.to_string())?;
     let workspace = canonical_parent.join("workspace");
     std::fs::create_dir_all(&workspace).map_err(|e| e.to_string())?;
-    let plan = Plan {
-        git_metadata_read_only: false,
-        readable: vec![PathBuf::from("/")],
-        writable: vec![workspace],
-        protected: Vec::new(),
-        denied: Vec::new(),
-        network: false,
-        #[cfg(unix)]
-        profile_scope: [0; 16],
-        private_temp_parent: Some(canonical_parent),
-        git_pointers: Vec::new(),
-        credential_files: Vec::new(),
-        protected_scratch_anchor: None,
-        config_fences: Vec::new(),
+    let mut policy = crate::Policy {
+        readable_roots: vec![PathBuf::from("/")],
+        writable_roots: vec![workspace],
+        protected_paths: Vec::new(),
+        denied_paths: Vec::new(),
+        network: crate::NetworkAccess::Off,
+        file_placeholders: Vec::new(),
     };
-    let mut policy = plan.policy();
     let mut env = vec![format!("TMPDIR={}", parent.display())];
-    let scratch = PrivateScratch::attach(&plan, &mut policy, &mut env)
-        .map_err(|e| e.to_string())?
-        .ok_or("expected private scratch from planner decision")?;
+    #[cfg(unix)]
+    let mut next_suffix = {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        move || {
+            let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Ok(format!("{:08x}{:04x}", std::process::id(), n))
+        }
+    };
+    let scratch = PrivateScratch::attach(
+        Some(&canonical_parent),
+        #[cfg(unix)]
+        "00000000000000000000000000000000",
+        #[cfg(unix)]
+        &mut next_suffix,
+        &mut policy,
+        &mut env,
+    )
+    .map_err(|e| e.to_string())?
+    .ok_or("expected private scratch from planner decision")?;
     let scratch_path = std::fs::canonicalize(scratch.path().ok_or("missing scratch path")?)
         .map_err(|e| e.to_string())?;
     Ok((scratch, scratch_path, policy, env))
@@ -108,26 +116,31 @@ fn write_search_only_0300_temp_parent_attaches_and_cleans_up() -> Result<(), Str
         .map_err(|e| e.to_string())?;
 
     let result = (|| -> Result<(), String> {
-        let plan = Plan {
-            git_metadata_read_only: false,
-            readable: vec![PathBuf::from("/")],
-            writable: vec![workspace.clone()],
-            protected: Vec::new(),
-            denied: Vec::new(),
-            network: false,
-            #[cfg(unix)]
-            profile_scope: [0; 16],
-            private_temp_parent: Some(parent.clone()),
-            git_pointers: Vec::new(),
-            credential_files: Vec::new(),
-            protected_scratch_anchor: None,
-            config_fences: Vec::new(),
+        let mut policy = crate::Policy {
+            readable_roots: vec![PathBuf::from("/")],
+            writable_roots: vec![workspace.clone()],
+            protected_paths: Vec::new(),
+            denied_paths: Vec::new(),
+            network: crate::NetworkAccess::Off,
+            file_placeholders: Vec::new(),
         };
-        let mut policy = plan.policy();
         let mut env = Vec::new();
-        let scratch = PrivateScratch::attach(&plan, &mut policy, &mut env)
-            .map_err(|e| e.to_string())?
-            .ok_or("expected scratch under 0300 parent")?;
+        let mut next_suffix = {
+            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1000);
+            move || {
+                let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Ok(format!("{:08x}{:04x}", std::process::id(), n))
+            }
+        };
+        let scratch = PrivateScratch::attach(
+            Some(&parent),
+            "00000000000000000000000000000000",
+            &mut next_suffix,
+            &mut policy,
+            &mut env,
+        )
+        .map_err(|e| e.to_string())?
+        .ok_or("expected scratch under 0300 parent")?;
         let scratch_path = scratch.path().ok_or("missing scratch path")?.to_path_buf();
         std::fs::write(scratch_path.join("probe.txt"), "ok").map_err(|e| e.to_string())?;
         scratch.cleanup().map_err(|e| e.to_string())?;

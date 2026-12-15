@@ -3096,7 +3096,7 @@
   },
   {
    "file": "crates/grapt-product/src/process_control/control.rs",
-   "line": 295,
+   "line": 287,
    "function": "lock",
    "guard": "mutex",
    "kind": "std-lock",

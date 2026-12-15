@@ -1,6 +1,6 @@
 //! Native pins cross the authenticated helper channel with SCM_RIGHTS.
 //! A serialized path alone never reconstructs an approved Linux resource.
-use grapt_sandbox::{Policy, WriteTarget};
+use crate::{Policy, WriteTarget};
 use nix::sys::socket::{recvmsg, sendmsg, ControlMessage, ControlMessageOwned, MsgFlags};
 use std::fs::File;
 use std::io::{self, IoSlice, IoSliceMut};
@@ -30,7 +30,7 @@ pub(super) enum PinReceiveError {
     #[error("Sandbox received pin is unavailable: {0}")]
     Reopen(#[source] nix::Error),
     #[error("{0}")]
-    Target(#[from] grapt_sandbox::SandboxError),
+    Target(#[from] crate::SandboxError),
 }
 
 pub(super) async fn send(
@@ -77,7 +77,7 @@ pub(super) fn receive(
     policy: &Policy,
     paths: &[PathBuf],
 ) -> Result<Vec<WriteTarget>, PinReceiveError> {
-    if paths.len() > grapt_sandbox::MAX_POLICY_PATHS {
+    if paths.len() > crate::MAX_POLICY_PATHS {
         return Err(PinReceiveError::CountBound);
     }
     let mut targets = Vec::with_capacity(paths.len());

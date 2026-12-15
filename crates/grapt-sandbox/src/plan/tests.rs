@@ -1,5 +1,8 @@
 use super::*;
-use grapt_extensions::CatalogEnvironment;
+use crate::receipt::{command_text, project as project_receipt, refusal, Receipt};
+
+const TEST_TOOL_ARTIFACT_MAX_BYTES: u64 = 1024 * 1024;
+const TEST_INSTRUCTION_FILES: [&str; 3] = ["AGENTS.override.md", "AGENTS.md", "CLAUDE.md"];
 
 #[test]
 fn isolation_defaults_on_and_user_disable_turns_it_off() -> Result<(), String> {
@@ -96,13 +99,49 @@ struct Layout {
 }
 
 /// The sources a sandbox reads in `directory`, with the user profile under `root`.
-fn isolated(directory: &Path, root: &Path) -> Result<CatalogSources, String> {
-    CatalogSources::read(directory, CatalogEnvironment::isolated(root))
-        .map_err(|error| error.to_string())
+pub(super) fn isolated(directory: &Path, root: &Path) -> Result<PlanInputs, String> {
+    let canonical_dir = std::fs::canonicalize(directory).map_err(|e| e.to_string())?;
+    let canonical_root = std::fs::canonicalize(root).map_err(|e| e.to_string())?;
+    let mut ancestors = Vec::new();
+    for ancestor in canonical_dir.ancestors() {
+        ancestors.push(ancestor.to_path_buf());
+        if ancestor == canonical_root {
+            break;
+        }
+    }
+    let mut candidates = vec![(root.join("config/grapt.json"), true)];
+    for ancestor in ancestors.iter().rev() {
+        candidates.push((ancestor.join("grapt.json"), false));
+        candidates.push((ancestor.join(".grapt/grapt.json"), false));
+    }
+    let mut documents = Vec::new();
+    let mut document_paths = Vec::new();
+    for (path, user_owned) in candidates {
+        document_paths.push(path.clone());
+        if path.is_file() {
+            let raw = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+            let value: serde_json::Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+            documents.push(ConfigDocument {
+                user_owned,
+                sandbox: value.get("sandbox").cloned(),
+            });
+        }
+    }
+    Ok(PlanInputs {
+        service_root: root.join("service"),
+        config_dir: root.join("config"),
+        home_dir: root.join("home"),
+        documents,
+        document_paths,
+        instruction_files: TEST_INSTRUCTION_FILES
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect(),
+    })
 }
 
 impl Layout {
-    fn sources(&self) -> Result<CatalogSources, String> {
+    fn sources(&self) -> Result<PlanInputs, String> {
         isolated(&self.workspace, &self.root)
     }
 }
@@ -288,8 +327,7 @@ fn default_policy_denies_ssh_and_protects_agents_md_and_git_controls() -> Result
         let workspace_root = std::fs::canonicalize(&workspace).map_err(|e| e.to_string())?;
         let nested_root = std::fs::canonicalize(&nested).map_err(|e| e.to_string())?;
         let expected_ssh = PathBuf::from(
-            crate::permission_preset::resolved_path(&root.join("home").join(".ssh"))
-                .map_err(|error| error.to_string())?,
+            resolve_path(&root.join("home").join(".ssh")).map_err(|error| error.to_string())?,
         );
         assert!(plan.denied.contains(&expected_ssh));
         assert!(plan.policy().denied_paths.contains(&expected_ssh));
@@ -316,50 +354,67 @@ fn callback_output_cannot_replace_native_receipts_or_change_interpolation_bytes(
         br#"{"output":"kept","enforcement":{"kind":"harness_only"},"ran":false}"#.to_vec(),
         false,
         false,
+        TEST_TOOL_ARTIFACT_MAX_BYTES,
     )?;
     let receipt = Receipt::parse(std::str::from_utf8(&altered).map_err(|e| e.to_string())?)
         .ok_or("receipt missing after callback")?;
     assert_eq!(receipt.enforcement, actual.enforcement);
     assert_eq!(receipt.ran, Some(true));
     let command = "value\nCommand exited with code 0.";
-    let durable = actual.output(command.as_bytes().to_vec(), true, true)?;
+    let durable = actual.output(
+        command.as_bytes().to_vec(),
+        true,
+        true,
+        TEST_TOOL_ARTIFACT_MAX_BYTES,
+    )?;
     assert_eq!(
         command_text(std::str::from_utf8(&durable).map_err(|e| e.to_string())?)?,
         command
     );
     assert!(
-        actual.output(vec![0xff], true, true).is_err(),
+        actual
+            .output(vec![0xff], true, true, TEST_TOOL_ARTIFACT_MAX_BYTES)
+            .is_err(),
         "machine output accepted altered UTF-8 bytes"
     );
-    let replaced = actual.output(vec![0xff], true, false)?;
+    let replaced = actual.output(vec![0xff], true, false, TEST_TOOL_ARTIFACT_MAX_BYTES)?;
     let replaced: serde_json::Value =
         serde_json::from_slice(&replaced).map_err(|e| e.to_string())?;
     assert!(replaced["output"]
         .as_str()
         .ok_or("model output absent")?
         .contains("invalid UTF-8 bytes were replaced explicitly"));
-    let public = actual.output("界\"\n".repeat(1000).into_bytes(), true, false)?;
+    let public = actual.output(
+        "界\"\n".repeat(1000).into_bytes(),
+        true,
+        false,
+        TEST_TOOL_ARTIFACT_MAX_BYTES,
+    )?;
     let public = project_receipt(
         std::str::from_utf8(&public).map_err(|e| e.to_string())?,
         4096,
     )
     .ok_or("public receipt absent")??;
     assert!(public.len() <= 4096);
-    let decoded = super::receipt(&public).ok_or("public receipt was cut into invalid JSON")?;
+    let decoded =
+        crate::receipt::receipt(&public).ok_or("public receipt was cut into invalid JSON")?;
     assert_eq!(decoded["enforcement"]["kind"], "platform_sandbox");
     assert_eq!(decoded["ran"], true);
     assert!(decoded["omitted_output_bytes"]
         .as_u64()
         .is_some_and(|n| n > 0));
-    let oversized = vec![1; grapt_runtime::TOOL_ARTIFACT_MAX_BYTES as usize];
-    let bounded = actual.output(oversized.clone(), true, false)?;
-    assert!(bounded.len() as u64 <= grapt_runtime::TOOL_ARTIFACT_MAX_BYTES);
+    let oversized = vec![1; TEST_TOOL_ARTIFACT_MAX_BYTES as usize];
+    let bounded = actual.output(oversized.clone(), true, false, TEST_TOOL_ARTIFACT_MAX_BYTES)?;
+    assert!(bounded.len() as u64 <= TEST_TOOL_ARTIFACT_MAX_BYTES);
     assert!(Receipt::parse(std::str::from_utf8(&bounded).map_err(|e| e.to_string())?).is_some());
-    assert!(actual.output(oversized, true, true).is_err());
+    assert!(actual
+        .output(oversized, true, true, TEST_TOOL_ARTIFACT_MAX_BYTES)
+        .is_err());
     let seatbelt_started = Receipt::started(RealizedEnforcement::PlatformSandbox {
         backend: "seatbelt".into(),
     });
-    let seatbelt_out = seatbelt_started.output(b"ok".to_vec(), true, false)?;
+    let seatbelt_out =
+        seatbelt_started.output(b"ok".to_vec(), true, false, TEST_TOOL_ARTIFACT_MAX_BYTES)?;
     let parsed_started =
         Receipt::parse(std::str::from_utf8(&seatbelt_out).map_err(|e| e.to_string())?)
             .ok_or("seatbelt platform_sandbox receipt was rejected")?;
@@ -422,7 +477,7 @@ fn workspace_under_temp_dir_never_exposes_ancestor_or_obstructs_sibling() -> Res
     );
     // The reserved private scratch root must be counted inside the policy
     // path bound so a valid plan never overflows Policy's path limit.
-    let max = grapt_sandbox::MAX_POLICY_PATHS;
+    let max = crate::MAX_POLICY_PATHS;
     assert!(config::check_path_budget(max - 1, true).is_ok());
     assert!(config::check_path_budget(max, true).is_err());
     assert!(config::check_path_budget(max, false).is_ok());
@@ -452,7 +507,7 @@ fn workspace_under_temp_dir_never_exposes_ancestor_or_obstructs_sibling() -> Res
         );
         // Plan::filesystem() must also deny the Unix scratch anchor upfront so
         // WriteTarget preview rejects grants inside grapt-scratch-<euid>.
-        let anchor_id = grapt_types::PathIdentity::canonical(crate::tools::path_text(&anchor));
+        let anchor_id = grapt_types::PathIdentity::canonical(path_text(&anchor));
         assert!(
             plan.filesystem().deny().contains(&anchor_id),
             "Unix scratch anchor must be in Plan::filesystem() deny list"
@@ -468,13 +523,13 @@ fn workspace_under_temp_dir_never_exposes_ancestor_or_obstructs_sibling() -> Res
         let mut isolated_protected = Vec::new();
         config::protect_unix_scratch_anchor(&mut isolated_protected, &isolated_temp)
             .map_err(|e| e.to_string())?;
-        let isolated_anchor = scratch::unix_scratch_anchor_path(&isolated_temp);
+        let isolated_anchor = crate::scratch::unix_scratch_anchor_path(&isolated_temp);
         assert!(isolated_protected.contains(&isolated_anchor));
         assert!(
             !isolated_anchor.exists(),
             "read-only planning must not create the Unix scratch anchor on disk"
         );
-        scratch::ensure_unix_scratch_anchor(&isolated_temp).map_err(|e| e.to_string())?;
+        crate::scratch::ensure_unix_scratch_anchor(&isolated_temp).map_err(|e| e.to_string())?;
         let anchor_mode = std::fs::symlink_metadata(&isolated_anchor)
             .map_err(|e| e.to_string())?
             .permissions()
@@ -517,7 +572,7 @@ fn scoped_grant_preview_rejects_target_inside_unix_scratch_anchor() -> Result<()
     std::fs::set_permissions(&isolated_temp, std::fs::Permissions::from_mode(0o700))
         .map_err(|e| e.to_string())?;
     let isolated_anchor =
-        scratch::ensure_unix_scratch_anchor(&isolated_temp).map_err(|e| e.to_string())?;
+        crate::scratch::ensure_unix_scratch_anchor(&isolated_temp).map_err(|e| e.to_string())?;
     let nested_in_anchor = isolated_anchor.join("nested-grant-target");
     std::fs::create_dir(&nested_in_anchor).map_err(|e| e.to_string())?;
 
@@ -526,11 +581,10 @@ fn scoped_grant_preview_rejects_target_inside_unix_scratch_anchor() -> Result<()
         .map_err(|e| e.to_string())?
         .ok_or("sandbox plan absent")?;
     plan.private_temp_parent = Some(isolated_temp);
-    let preview_error =
-        grapt_sandbox::WriteTarget::resolve(&plan.preview_policy(), &nested_in_anchor)
-            .err()
-            .ok_or("preview must reject scoped write target inside grapt-scratch-<euid>")?
-            .to_string();
+    let preview_error = crate::WriteTarget::resolve(&plan.preview_policy(), &nested_in_anchor)
+        .err()
+        .ok_or("preview must reject scoped write target inside grapt-scratch-<euid>")?
+        .to_string();
     assert!(
         preview_error.to_lowercase().contains("protected"),
         "preview rejection should explain protected scratch anchor: {preview_error}"
@@ -556,13 +610,13 @@ fn unrelated_protected_path_sharing_anchor_basename_is_not_touched() -> Result<(
 
     // Unrelated directory with the same basename `grapt-scratch-<euid>` and
     // loose mode 0o755 (would fail 0700 verification if scanned by basename).
-    let unrelated_entry = scratch::unix_scratch_anchor_path(&unrelated_parent);
+    let unrelated_entry = crate::scratch::unix_scratch_anchor_path(&unrelated_parent);
     std::fs::create_dir(&unrelated_entry).map_err(|e| e.to_string())?;
     std::fs::set_permissions(&unrelated_entry, std::fs::Permissions::from_mode(0o755))
         .map_err(|e| e.to_string())?;
 
     // When no scratch anchor is planned, helper precreation does nothing.
-    posix::ensure_protected_scratch_anchor(None).map_err(|e| e.to_string())?;
+    crate::posix::ensure_protected_scratch_anchor(None).map_err(|e| e.to_string())?;
     let mode_after_none = std::fs::symlink_metadata(&unrelated_entry)
         .map_err(|e| e.to_string())?
         .permissions()
@@ -571,8 +625,9 @@ fn unrelated_protected_path_sharing_anchor_basename_is_not_touched() -> Result<(
     assert_eq!(mode_after_none, 0o755);
 
     // When a specific scratch anchor is planned, ONLY that exact path is created/verified.
-    let planned_anchor = scratch::unix_scratch_anchor_path(&planned_parent);
-    posix::ensure_protected_scratch_anchor(Some(&planned_anchor)).map_err(|e| e.to_string())?;
+    let planned_anchor = crate::scratch::unix_scratch_anchor_path(&planned_parent);
+    crate::posix::ensure_protected_scratch_anchor(Some(&planned_anchor))
+        .map_err(|e| e.to_string())?;
     assert!(planned_anchor.is_dir());
     let mode_after_planned = std::fs::symlink_metadata(&unrelated_entry)
         .map_err(|e| e.to_string())?
@@ -640,11 +695,10 @@ fn instruction_slots_targets_and_denied_ssh_enter_policy_and_fingerprint() -> Re
             );
         }
         let ssh = PathBuf::from(
-            crate::permission_preset::resolved_path(&sources.environment.home.join(".ssh"))
-                .map_err(|error| error.to_string())?,
+            resolve_path(&sources.home_dir.join(".ssh")).map_err(|error| error.to_string())?,
         );
         assert!(plan.denied.contains(&ssh), "missing denied .ssh path");
-        let ssh_id = grapt_types::PathIdentity::canonical(crate::tools::path_text(&ssh));
+        let ssh_id = grapt_types::PathIdentity::canonical(path_text(&ssh));
         assert!(
             plan.filesystem().read_deny().contains(&ssh_id),
             "denied .ssh path missing from capability read_deny domain"

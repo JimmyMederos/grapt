@@ -160,7 +160,12 @@ impl Dispatch {
             Some(receipt) => result
                 .and_then(|output| {
                     receipt
-                        .output(output, self.tool == SHELL_TOOL, self.machine_output)
+                        .output(
+                            output,
+                            self.tool == SHELL_TOOL,
+                            self.machine_output,
+                            grapt_runtime::TOOL_ARTIFACT_MAX_BYTES,
+                        )
                         .map_err(|error| {
                             mcp_call::EffectFailure::from_source(
                                 ToolFailureReason::EffectFailed,

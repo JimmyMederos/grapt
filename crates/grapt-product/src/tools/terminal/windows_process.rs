@@ -321,7 +321,7 @@ fn sandbox_launch(
     cwd: &Path,
     launch: &mut ShellLaunch,
 ) -> Result<crate::tools::sandbox::windows::Pending, SpawnFailure> {
-    use crate::tools::sandbox::windows::{quote, Pending};
+    use crate::tools::sandbox::windows::quote;
     let line = match &*launch {
         ShellLaunch::Cmd { program, command } => format!(
             "{} /D /S /C \"{}\"",
@@ -341,7 +341,7 @@ fn sandbox_launch(
             line
         }
     };
-    let pending = Pending::prepare(
+    let pending = crate::tools::sandbox::windows::prepare(
         plan,
         line,
         cwd.to_path_buf(),

@@ -1,9 +1,164 @@
-//! Per-call enforcement retained outside mutable hook results until capture.
-use super::*;
+//! Structured execution receipts and enforcement payloads for sandboxed commands.
+//! Per-call enforcement is retained outside mutable hook results until capture.
+
+use grapt_types::RealizedEnforcement;
+
+pub(crate) fn backend() -> &'static str {
+    if cfg!(target_os = "linux") {
+        "bwrap"
+    } else if cfg!(target_os = "macos") {
+        "seatbelt"
+    } else {
+        "mxc"
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+pub fn unsupported_platform_refusal() -> String {
+    if cfg!(target_os = "macos") {
+        refusal(
+            &degraded("macOS Seatbelt shell containment is not wired into this build"),
+            "macOS Seatbelt sandbox unavailable; no command ran; set \"sandbox\": {\"enabled\": false} in user grapt.json to opt out",
+        )
+    } else {
+        refusal(
+            &degraded("OS shell containment is unavailable on this platform"),
+            "sandbox unavailable; no command ran; set \"sandbox\": {\"enabled\": false} in user grapt.json to opt out",
+        )
+    }
+}
+
+pub fn degraded(reason: impl Into<String>) -> RealizedEnforcement {
+    let mut reason = reason.into();
+    while reason.len() > 2048 {
+        reason.pop();
+    }
+    RealizedEnforcement::Degraded {
+        backend: backend().into(),
+        reason,
+    }
+}
+
+pub fn value(enforcement: &RealizedEnforcement) -> serde_json::Value {
+    match enforcement {
+        RealizedEnforcement::HarnessOnly => serde_json::json!({"kind":"harness_only"}),
+        RealizedEnforcement::PlatformSandbox { backend } => {
+            serde_json::json!({"kind":"platform_sandbox","backend":backend})
+        }
+        RealizedEnforcement::Degraded { backend, reason } => {
+            serde_json::json!({"kind":"degraded","backend":backend,"reason":reason})
+        }
+    }
+}
+
+/// Refusals retain structured enforcement even when no process handle exists.
+/// The existing failure artifact is their durable record.
+pub fn refusal(enforcement: &RealizedEnforcement, detail: &str) -> String {
+    failure(enforcement, detail, Some(false))
+}
+
+pub fn failure(enforcement: &RealizedEnforcement, detail: &str, ran: Option<bool>) -> String {
+    failure_value(enforcement, detail, ran).to_string()
+}
+
+pub fn failure_value(
+    enforcement: &RealizedEnforcement,
+    detail: &str,
+    ran: Option<bool>,
+) -> serde_json::Value {
+    serde_json::json!({"enforcement":value(enforcement),"ran":ran,"error":detail})
+}
+
+/// A sandbox start that did not run the command, rendered as the structured
+/// receipt the shell tool records. A failure observed here keeps its cause.
+#[derive(Debug)]
+pub struct StartFailure {
+    receipt: serde_json::Value,
+    cause: Option<Box<dyn std::error::Error + Send + Sync>>,
+}
+
+impl StartFailure {
+    /// The helper's own degraded receipt, relayed unchanged.
+    #[cfg(any(target_os = "linux", windows))]
+    pub(crate) fn reported(receipt: serde_json::Value) -> Self {
+        Self {
+            receipt,
+            cause: None,
+        }
+    }
+
+    /// A degraded start observed by this process.
+    #[cfg(any(target_os = "linux", windows))]
+    pub(crate) fn observed(cause: impl std::error::Error + Send + Sync + 'static) -> Self {
+        let detail = cause.to_string();
+        Self {
+            receipt: failure_value(&degraded(detail.as_str()), &detail, None),
+            cause: Some(Box::new(cause)),
+        }
+    }
+}
+
+impl std::fmt::Display for StartFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.receipt.fmt(formatter)
+    }
+}
+
+impl std::error::Error for StartFailure {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.cause
+            .as_deref()
+            .map(|cause| cause as &(dyn std::error::Error + 'static))
+    }
+}
+
+/// Internal interpolation consumes command bytes; the durable artifact keeps
+/// their execution receipt. Other tools never use this envelope unwrapping.
+pub fn command_text(text: &str) -> Result<String, CommandTextError> {
+    let value: serde_json::Value =
+        serde_json::from_str(text).map_err(CommandTextError::Malformed)?;
+    if value.get("enforcement").is_none()
+        || value.get("ran").and_then(serde_json::Value::as_bool) != Some(true)
+    {
+        return Err(CommandTextError::NotRunning);
+    }
+    value
+        .get("output")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+        .ok_or(CommandTextError::NoOutput)
+}
+
+/// Why a shell receipt yields no command output to interpolate.
+#[derive(Debug, thiserror::Error)]
+pub enum CommandTextError {
+    #[error("shell receipt is malformed")]
+    Malformed(#[source] serde_json::Error),
+    #[error("shell receipt does not record a running command")]
+    NotRunning,
+    #[error("shell receipt has no command output")]
+    NoOutput,
+}
+
+pub fn receipt(raw: &str) -> Option<serde_json::Value> {
+    let value: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let enforcement = value.get("enforcement")?;
+    match enforcement.get("kind")?.as_str()? {
+        "harness_only" => {}
+        "platform_sandbox" | "degraded"
+            if matches!(
+                enforcement.get("backend")?.as_str()?,
+                "mxc" | "bwrap" | "seatbelt"
+            ) => {}
+        _ => return None,
+    }
+    value.get("ran")?;
+    Some(value)
+}
 
 /// Why a command result could not be enclosed in its execution receipt.
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum ReceiptError {
+pub enum ReceiptError {
     #[error("command output is not UTF-8: {0}")]
     OutputNotUtf8(#[source] std::str::Utf8Error),
     #[error("execution receipt bound exceeds usize")]
@@ -22,13 +177,14 @@ pub(crate) enum ReceiptError {
     ProjectionNotUtf8(#[source] std::string::FromUtf8Error),
 }
 
-#[derive(Clone)]
-pub(in crate::tools) struct Receipt {
+#[derive(Debug, Clone)]
+pub struct Receipt {
     pub enforcement: RealizedEnforcement,
     pub ran: Option<bool>,
 }
+
 impl Receipt {
-    pub(in crate::tools) fn pending(enabled: bool) -> Self {
+    pub fn pending(enabled: bool) -> Self {
         Self {
             enforcement: if enabled {
                 degraded("command did not reach the sandbox backend")
@@ -38,14 +194,16 @@ impl Receipt {
             ran: Some(false),
         }
     }
-    pub(in crate::tools) fn started(enforcement: RealizedEnforcement) -> Self {
+
+    pub fn started(enforcement: RealizedEnforcement) -> Self {
         Self {
             enforcement,
             ran: Some(true),
         }
     }
-    pub(in crate::tools) fn parse(raw: &str) -> Option<Self> {
-        let receipt = super::receipt(raw)?;
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        let receipt = receipt(raw)?;
         let enforcement = &receipt["enforcement"];
         let enforcement = match enforcement["kind"].as_str()? {
             "harness_only" => RealizedEnforcement::HarnessOnly,
@@ -65,13 +223,15 @@ impl Receipt {
         };
         Some(Self { enforcement, ran })
     }
+
     /// Shell callbacks keep their command-output contract. Structured terminal
     /// reports keep their other fields; callbacks cannot alter this receipt.
-    pub(in crate::tools) fn output(
+    pub fn output(
         &self,
         output: Vec<u8>,
         shell: bool,
         machine: bool,
+        bound: u64,
     ) -> Result<Vec<u8>, ReceiptError> {
         let text = match std::str::from_utf8(&output) {
             Ok(text) => std::borrow::Cow::Borrowed(text),
@@ -91,12 +251,12 @@ impl Receipt {
         };
         result["enforcement"] = value(&self.enforcement);
         result["ran"] = serde_json::json!(self.ran);
-        let bound = usize::try_from(grapt_runtime::TOOL_ARTIFACT_MAX_BYTES)
-            .map_err(ReceiptError::BoundUsize)?;
+        let bound = usize::try_from(bound).map_err(ReceiptError::BoundUsize)?;
         bounded(result, bound, machine)
     }
-    pub(in crate::tools) fn error(&self, detail: &str) -> String {
-        let structured = super::receipt(detail);
+
+    pub fn error(&self, detail: &str) -> String {
+        let structured = receipt(detail);
         let detail = structured
             .as_ref()
             .and_then(|value| {
@@ -137,6 +297,7 @@ fn retained(text: &str, budget: usize) -> (&str, &str) {
     }
     (&text[..head], &text[tail..])
 }
+
 fn escaped(character: char) -> usize {
     match character {
         '"' | '\\' | '\n' | '\r' | '\t' | '\u{0008}' | '\u{000c}' => 2,
@@ -181,8 +342,8 @@ fn bounded(
     Ok(encoded)
 }
 
-pub(crate) fn project(raw: &str, bound: usize) -> Option<Result<String, ReceiptError>> {
-    let result = super::receipt(raw)?;
+pub fn project(raw: &str, bound: usize) -> Option<Result<String, ReceiptError>> {
+    let result = receipt(raw)?;
     Some(
         bounded(result, bound, false)
             .and_then(|bytes| String::from_utf8(bytes).map_err(ReceiptError::ProjectionNotUtf8)),

@@ -32,17 +32,8 @@ pub(crate) fn run(arguments: &[String]) -> Result<String, PreflightError> {
         let environment = CatalogEnvironment::read(service).map_err(PreflightError::Catalog)?;
         let sources =
             CatalogSources::read(directory, environment).map_err(PreflightError::Catalog)?;
-        let plan = Plan::read(directory, &sources)?;
-        let policy = plan.map(|plan| {
-            serde_json::json!({
-                "git_metadata_read_only": plan.git_metadata_read_only,
-                "readable_roots": plan.readable,
-                "writable_roots": plan.writable,
-                "protected_paths": plan.protected,
-                "denied_paths": plan.denied,
-                "network": plan.network,
-            })
-        });
+        let plan = read_plan(directory, &sources)?;
+        let policy = plan.map(|plan| plan.preflight_json());
         serde_json::json!({
             "schema": SCHEMA, "capabilities": CAPABILITIES,
             "policy": policy, "realization": "not_started",

@@ -32,7 +32,7 @@ use std::path::{Path, PathBuf};
 
 /// Why confined Unix scratch could not be created, verified, or removed.
 #[derive(Debug, thiserror::Error)]
-pub(in crate::tools::sandbox) enum UnixScratchError {
+pub(crate) enum UnixScratchError {
     #[error("sandbox private temp {step} failed at {}: {source}", path.display())]
     At {
         step: &'static str,
@@ -84,7 +84,7 @@ pub(in crate::tools::sandbox) enum UnixScratchError {
     #[error("sandbox private temp name contains NUL")]
     NameNul(#[source] std::ffi::NulError),
     #[error("sandbox private temp entropy unavailable: {0}")]
-    Entropy(#[source] grapt_store::InstanceSeedError),
+    Entropy(#[source] super::ScratchEntropyError),
     #[error("sandbox private temp exhausted {attempts} unique directory attempts under {}", anchor.display())]
     Exhausted { attempts: usize, anchor: PathBuf },
     #[error("sandbox private temp canonical path does not match pinned scratch identity: {}", path.display())]
@@ -122,13 +122,11 @@ fn parent_dir_search_flag() -> OFlag {
     }
 }
 
-pub(in crate::tools::sandbox) fn unix_scratch_anchor_path(parent: &Path) -> PathBuf {
+pub(crate) fn unix_scratch_anchor_path(parent: &Path) -> PathBuf {
     parent.join(format!("grapt-scratch-{}", geteuid().as_raw()))
 }
 
-pub(in crate::tools::sandbox) fn ensure_unix_scratch_anchor(
-    parent: &Path,
-) -> Result<PathBuf, UnixScratchError> {
+pub(crate) fn ensure_unix_scratch_anchor(parent: &Path) -> Result<PathBuf, UnixScratchError> {
     let (_anchor_fd, anchor_path) = open_verified_uid_anchor(parent)?;
     Ok(anchor_path)
 }
@@ -218,11 +216,12 @@ fn open_private_anchor(
 fn create_unique_child_dir(
     anchor_fd: BorrowedFd<'_>,
     anchor_path: &Path,
+    next_suffix: &mut dyn FnMut() -> Result<String, super::ScratchEntropyError>,
 ) -> Result<(CString, String), UnixScratchError> {
     const MAX_ATTEMPTS: usize = 64;
     for _ in 0..MAX_ATTEMPTS {
-        let ids = grapt_store::OsRandomIds::seed().map_err(UnixScratchError::Entropy)?;
-        let suffix = &ids.instance()[..12.min(ids.instance().len())];
+        let instance = next_suffix().map_err(UnixScratchError::Entropy)?;
+        let suffix = &instance.chars().take(12).collect::<String>();
         let name_str = format!("grapt-sandbox-tmp-{suffix}");
         let name = CString::new(name_str.as_bytes()).map_err(UnixScratchError::NameNul)?;
         match mkdirat(anchor_fd, name.as_c_str(), Mode::S_IRWXU) {
@@ -252,12 +251,17 @@ pub(super) struct PinnedScratch {
 }
 
 impl PinnedScratch {
-    pub(super) fn create(parent: &Path, profile: &str) -> Result<Self, UnixScratchError> {
+    pub(super) fn create(
+        parent: &Path,
+        profile: &str,
+        next_suffix: &mut dyn FnMut() -> Result<String, super::ScratchEntropyError>,
+    ) -> Result<Self, UnixScratchError> {
         let (anchor_fd, anchor_path) = open_verified_uid_anchor(parent)?;
         let (anchor_fd, anchor_path) =
             open_private_anchor(anchor_fd.as_fd(), &anchor_path, profile)?;
         let euid = geteuid().as_raw();
-        let (root_name, name_str) = create_unique_child_dir(anchor_fd.as_fd(), &anchor_path)?;
+        let (root_name, name_str) =
+            create_unique_child_dir(anchor_fd.as_fd(), &anchor_path, next_suffix)?;
         let path = anchor_path.join(&name_str);
         match Self::pin_under_anchor(anchor_fd, root_name.clone(), path.clone(), euid) {
             Ok(pinned) => Ok(pinned),
