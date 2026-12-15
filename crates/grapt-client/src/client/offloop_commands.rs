@@ -37,8 +37,7 @@ impl<C: Connection> Client<C> {
         answer: Result<Vec<u8>, ClientError>,
     ) -> Result<Accepted, ClientError> {
         answer?;
-        self.permissions
-            .retain(|ask| !(ask.session_id == reply.session && ask.request_id == reply.ask));
+        self.authority.settle_permission(&reply.session, &reply.ask);
         self.reads.permissions_stale = true;
         Ok(Accepted::Done(Done::Applied))
     }
@@ -101,10 +100,7 @@ impl<C: Connection> Client<C> {
                 };
                 // A saved Session keeps its working directory, which may be
                 // nested inside its repository: compare resolved checkout roots.
-                let resolved = self.launch_project.as_ref().is_some_and(|project| {
-                    project.id == opened.saved.project.id
-                        && project.worktree == opened.saved.project.worktree
-                });
+                let resolved = self.catalogs.launch_project_matches(&opened.saved.project);
                 if resolved {
                     self.open_step(
                         OpenStep::Subagents,
@@ -158,17 +154,17 @@ impl<C: Connection> Client<C> {
         subagents: Result<Option<ModelRow>, ClientError>,
     ) -> Result<Accepted, ClientError> {
         let effort = self
-            .launch_effort
-            .take()
+            .catalogs
+            .take_launch_effort()
             .filter(|effort| effort.session.is_none());
         let read = subagents.as_ref().ok().cloned().flatten();
         let installed = self.install_open(session, opened, read);
-        self.launch_effort = effort;
+        self.catalogs.set_launch_effort(effort);
         installed?;
         Ok(Accepted::Done(match subagents {
             Ok(_) => Done::Applied,
             Err(error) => {
-                self.subagent_model = None;
+                self.catalogs.clear_subagent_model();
                 Done::OpenedWithoutSubagents(error.to_string())
             }
         }))
@@ -205,7 +201,7 @@ impl<C: Connection> Client<C> {
     ) -> Result<(), ClientError> {
         let choice = self.adopt_saved(session, opened.saved, &opened.row, opened.directory)?;
         if let Err(error) = self.enter_opened(session, subagents) {
-            self.model = None;
+            self.catalogs.clear_model();
             return Err(error);
         }
         self.restore_saved_model(choice);

@@ -55,7 +55,7 @@ pub(super) struct Observation {
 impl<C: Connection> Client<C> {
     /// A live fact, cleared when its subscription closes; absence is unreported.
     pub fn observed_activity(&self, session: &SessionWireId) -> Option<SessionActivity> {
-        self.activity.get(session).map(|row| row.state)
+        self.store.activity.get(session).map(|row| row.state)
     }
 
     /// The same observation with the server's order of the fact behind it.
@@ -63,14 +63,17 @@ impl<C: Connection> Client<C> {
         &self,
         session: &SessionWireId,
     ) -> Option<(SessionActivity, crate::projection::FactStamp)> {
-        self.activity.get(session).map(|row| (row.state, row.stamp))
+        self.store
+            .activity
+            .get(session)
+            .map(|row| (row.state, row.stamp))
     }
 
     pub(super) fn observe_activity(&mut self, envelope: &EventEnvelope) -> bool {
         let (Some(session), Some(created)) = (&envelope.session_id, envelope.created) else {
             return false;
         };
-        if !self.sessions.iter().any(|row| &row.id == session) {
+        if !self.store.sessions.iter().any(|row| &row.id == session) {
             return false;
         }
         if matches!(
@@ -119,7 +122,7 @@ impl<C: Connection> Client<C> {
         };
         let stamp = crate::projection::FactStamp::of(envelope);
         let fact = (state.is_busy(), stamp);
-        if self.activity.get(session).is_some_and(|row| {
+        if self.store.activity.get(session).is_some_and(|row| {
             crate::projection::supersedes(fact, (row.state.is_busy(), row.stamp))
                 .map_or(row.created > created, |replaces| !replaces)
         }) {
@@ -127,10 +130,11 @@ impl<C: Connection> Client<C> {
         }
         // Only the bounded picker can introduce keys, and refresh prunes removals.
         let changed = self
+            .store
             .activity
             .get(session)
             .is_none_or(|row| row.state != state);
-        self.activity.insert(
+        self.store.activity.insert(
             session.clone(),
             Observation {
                 state,

@@ -763,7 +763,7 @@ fn an_install_ending_on_an_early_failure_replaces_a_live_running_turn() {
         .create_session()
         .unwrap_or_else(|error| panic!("create: {error}"));
     let live = crate::wire::execution_id("exe_live").unwrap_or_else(|error| panic!("{error}"));
-    if let Some(view) = client.views.get_mut(&session) {
+    if let Some(view) = client.store.views.get_mut(&session) {
         view.execution = crate::projection::ExecutionState::Running { execution_id: live };
     }
     let failure_row = crate::wire::MessageWireId::parse("msg_failure".into())
@@ -824,7 +824,7 @@ fn a_reported_failure_outlives_its_own_terminal_edge() {
     let failed = Some(Feedback::Failed {
         message: "provider refused the request".into(),
     });
-    if let Some(view) = client.views.get_mut(&session) {
+    if let Some(view) = client.store.views.get_mut(&session) {
         view.feedback = failed.clone();
     }
     let mut feedback_after = |kind: &str, revision: u64| {

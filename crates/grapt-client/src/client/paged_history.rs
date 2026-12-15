@@ -90,11 +90,12 @@ impl<C: Connection> Client<C> {
     /// The live projection remains the authority for controller operations;
     /// browsing never replaces it or changes the selected session.
     pub fn enable_paged_history(&mut self) {
-        self.history_window = Some(Window::default());
+        self.store.history_window = Some(Window::default());
     }
 
     pub fn display_view(&self) -> Option<&SessionView> {
-        self.history_window
+        self.store
+            .history_window
             .as_ref()
             .and_then(|w| w.reading.as_ref())
             .map(|r| &r.view)
@@ -102,17 +103,19 @@ impl<C: Connection> Client<C> {
     }
 
     pub fn history_revision(&self) -> u64 {
-        self.history_window.as_ref().map_or(0, |w| w.revision)
+        self.store.history_window.as_ref().map_or(0, |w| w.revision)
     }
 
     pub fn browsing_history(&self) -> bool {
-        self.history_window
+        self.store
+            .history_window
             .as_ref()
             .is_some_and(|w| w.reading.is_some())
     }
 
     pub fn history_edges(&self) -> (bool, bool) {
-        self.history_window
+        self.store
+            .history_window
             .as_ref()
             .map_or((false, false), |w| match &w.reading {
                 Some(r) => (r.older.is_some(), r.newer.is_some()),
@@ -167,7 +170,7 @@ impl<C: Connection> Client<C> {
     /// The read a move needs, or whether it changed the page without one.
     fn plan_browse(&mut self, movement: HistoryMove) -> Result<Result<Browse, bool>, ClientError> {
         if movement == HistoryMove::Cancel {
-            let Some(window) = &mut self.history_window else {
+            let Some(window) = &mut self.store.history_window else {
                 return Ok(Err(false));
             };
             let Some(previous) = window.previous.take() else {
@@ -177,11 +180,11 @@ impl<C: Connection> Client<C> {
             window.revision = window.revision.saturating_add(1);
             return Ok(Err(true));
         }
-        if let Some(window) = &mut self.history_window {
+        if let Some(window) = &mut self.store.history_window {
             window.previous = None;
         }
         let session = self.selected.clone().ok_or(ClientError::NoSelection)?;
-        let Some(window) = &self.history_window else {
+        let Some(window) = &self.store.history_window else {
             return Ok(Err(false));
         };
         if movement == HistoryMove::Latest {
@@ -232,7 +235,7 @@ impl<C: Connection> Client<C> {
             .into());
         }
         if page.rows == 0 {
-            if let Some(window) = &mut self.history_window {
+            if let Some(window) = &mut self.store.history_window {
                 match &mut window.reading {
                     Some(r) if movement == HistoryMove::Older => r.older = None,
                     Some(r) => r.newer = None,
@@ -242,7 +245,7 @@ impl<C: Connection> Client<C> {
             return Ok(false);
         }
         let view = project(&session, &page, descending, self.bounds)?;
-        if let Some(window) = &mut self.history_window {
+        if let Some(window) = &mut self.store.history_window {
             window.previous = Some(window.reading.take());
             window.reading = Some(Reading {
                 view,
@@ -260,7 +263,7 @@ impl<C: Connection> Client<C> {
     }
 
     pub(super) fn reset_history_window(&mut self) {
-        if let Some(window) = &mut self.history_window {
+        if let Some(window) = &mut self.store.history_window {
             window.older = None;
             window.previous = None;
             window.reading = None;
@@ -269,7 +272,7 @@ impl<C: Connection> Client<C> {
     }
 
     fn reset_history_window_reading(&mut self) {
-        if let Some(window) = &mut self.history_window {
+        if let Some(window) = &mut self.store.history_window {
             window.previous = Some(window.reading.take());
             window.revision = window.revision.saturating_add(1);
         }
@@ -293,10 +296,10 @@ impl<C: Connection> Client<C> {
     }
 
     pub(super) fn install_tail_cursor(&mut self, older: Option<String>, empty: bool) {
-        if let Some(window) = &mut self.history_window {
+        if let Some(window) = &mut self.store.history_window {
             window.older = if empty { None } else { older };
             if let Some(session) = &self.selected {
-                if let Some(view) = self.views.get_mut(session) {
+                if let Some(view) = self.store.views.get_mut(session) {
                     view.cache.history_complete(window.older.is_none());
                 }
             }

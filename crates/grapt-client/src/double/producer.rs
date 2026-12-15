@@ -370,8 +370,7 @@ impl ContractDouble {
             // Waiting on authority, so there is no terminal and no idle. That
             // is what the screen shows while a tool is blocked, and it is why
             // the execution stays `running`.
-            self.blocked_session = Some(session.clone());
-            self.reads_since_blocked = 0;
+            self.permission_polls.block(session.clone());
             return;
         }
         let data = serde_json::json!({"sessionID": spelled, "executionID": execution});
@@ -388,7 +387,7 @@ impl ContractDouble {
 
     /// How many times the outstanding-ask list has been read.
     pub fn permission_list_calls(&self) -> usize {
-        self.permission_list_calls
+        self.permission_polls.calls()
     }
 
     /// The sessions a compaction was admitted for, in order.

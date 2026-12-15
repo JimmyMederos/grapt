@@ -29,7 +29,7 @@ impl<C: Connection> Client<C> {
         if self
             .selected
             .as_ref()
-            .is_some_and(|session| self.pending.contains_key(session))
+            .is_some_and(|session| self.submissions.has_pending(session))
         {
             return Err(ClientError::Unconfirmed);
         }
@@ -67,7 +67,7 @@ impl<C: Connection> Client<C> {
     }
 
     pub fn mcp_content_pending(&self) -> bool {
-        self.mcp_content.is_some()
+        self.mcp.content.is_some()
     }
 
     /// Send a prepared MCP content request on the operator connection, apart
@@ -92,7 +92,7 @@ impl<C: Connection> Client<C> {
         };
         // Host-started I/O never coexists with a pending resume.
         self.abandon_resume();
-        self.mcp_content = Some((operation, content));
+        self.mcp.content = Some((operation, content));
         let result = self.begin_operator(&request);
         self.mcp_content_result(result)
     }
@@ -112,7 +112,7 @@ impl<C: Connection> Client<C> {
         if matches!(result, Ok(None)) {
             return Ok(None);
         }
-        let (operation, content) = self.mcp_content.take().ok_or(ClientError::NoProject)?;
+        let (operation, content) = self.mcp.content.take().ok_or(ClientError::NoProject)?;
         let answer = result.and_then(|response| {
             let response = response.ok_or(ClientError::NoProject)?;
             self.accept_response(operation, response)
@@ -207,10 +207,7 @@ impl<C: Connection> Client<C> {
         }
         self.reads.mcp_refresh_needed = true;
         let owner = (self.selected.clone(), flight.location);
-        if self.mcp_watch_owner.as_ref() != Some(&owner) {
-            self.mcp_watches.clear();
-        }
-        self.mcp_watch_owner = Some(owner);
+        self.mcp.rebind_watch_owner(owner, false);
         Ok(Accepted::Done(Done::Mcp(Box::new(content))))
     }
 }
@@ -219,26 +216,20 @@ impl<C: Connection> Client<C> {
     pub(super) fn mcp_resources_changed(&mut self, scope: &str) -> bool {
         let current = self.command_catalog.accepts_scope(scope)
             && self
-                .mcp_watch_owner
-                .as_ref()
-                .is_some_and(|(session, location)| {
-                    *session == self.selected && Some(location) == self.form_location().as_ref()
-                });
+                .mcp
+                .watch_owner_matches(&self.selected, self.form_location().as_ref());
         self.reads.mcp_refresh_needed |= current;
         current
     }
     pub fn mcp_resource_lines(&self) -> Vec<String> {
         if !self
-            .mcp_watch_owner
-            .as_ref()
-            .is_some_and(|(session, location)| {
-                *session == self.selected && Some(location) == self.form_location().as_ref()
-            })
+            .mcp
+            .watch_owner_matches(&self.selected, self.form_location().as_ref())
         {
             return Vec::new();
         }
         let mut lines = Vec::new();
-        for row in &self.mcp_watches {
+        for row in &self.mcp.watches {
             let server = row.server.as_str();
             let uri = row.uri.as_str();
             lines.push(format!(

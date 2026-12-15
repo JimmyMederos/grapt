@@ -11,7 +11,7 @@ impl<C: Connection> Client<C> {
     /// command once the fork is confirmed.
     pub fn prepare_fork(&mut self, prompts: Option<u64>) -> Result<PreparedCall, ClientError> {
         let parent = self.selected.clone().ok_or(ClientError::NoSelection)?;
-        if self.pending.contains_key(&parent) {
+        if self.submissions.has_pending(&parent) {
             return Err(ClientError::Unconfirmed);
         }
         let Some(prompts) = prompts else {

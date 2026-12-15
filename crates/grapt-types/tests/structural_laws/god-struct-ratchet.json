@@ -1,14 +1,4 @@
 {
   "comment": "Shrink-only field counts of production structs above 25 fields. Lower an entry as fields move into parts that own their behaviour and remove it at or below 25; never add or raise one.",
-  "entries": {
-    "crates/grapt-client/src/client.rs": {
-      "struct Client": 62
-    },
-    "crates/grapt-client/src/double.rs": {
-      "struct ContractDouble": 32
-    },
-    "crates/grapt-client/src/projection.rs": {
-      "struct SessionView": 26
-    }
-  }
+  "entries": {}
 }

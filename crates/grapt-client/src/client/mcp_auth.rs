@@ -66,18 +66,17 @@ impl crate::wire::Spelled for Server<'_> {
 
 impl<C: Connection> Client<C> {
     pub fn mcp_auth_pending(&self) -> bool {
-        self.mcp_auth.is_some()
+        self.mcp.auth.is_some()
     }
 
     pub fn begin_mcp_sign_in(&mut self, server: &str) -> Result<Option<Vec<String>>, ClientError> {
-        let directory = &self
-            .project
-            .as_ref()
-            .ok_or(ClientError::NoProject)?
-            .worktree;
-        let request = match self.mcp_login.as_ref().filter(|pending| {
+        let directory = self
+            .catalogs
+            .project_directory()
+            .ok_or(ClientError::NoProject)?;
+        let request = match self.mcp.login.as_ref().filter(|pending| {
             pending.server == server
-                && &pending.directory == directory
+                && pending.directory == directory
                 && pending.session == self.selected
         }) {
             Some(pending) => McpAuthRequestDto::Status {
@@ -119,33 +118,33 @@ impl<C: Connection> Client<C> {
                 "An operator request is already in progress; draft kept.".into(),
             ));
         }
-        let directory = &self
-            .project
-            .as_ref()
-            .ok_or(ClientError::NoProject)?
-            .worktree;
-        let confirmed = self.mcp_approval.as_ref().is_some_and(|pending| {
+        let directory = self
+            .catalogs
+            .project_directory()
+            .ok_or(ClientError::NoProject)?;
+        let confirmed = self.mcp.approval.as_ref().is_some_and(|pending| {
             pending.server == server
-                && &pending.directory == directory
+                && pending.directory == directory
                 && pending.session == self.selected
         });
         let request = if confirmed {
             let pending = self
-                .mcp_approval
+                .mcp
+                .approval
                 .take()
                 .ok_or_else(|| Self::mcp_body_error("approval preview missing"))?;
             Request::Configuration(McpConfigurationRequestDto::ApproveProject {
                 fingerprint: pending.fingerprint,
             })
         } else {
-            self.mcp_approval = None;
+            self.mcp.approval = None;
             Request::ApprovalPreview
         };
         self.begin_mcp_auth(server, request)
     }
 
     pub fn begin_mcp_revoke(&mut self, server: &str) -> Result<Option<Vec<String>>, ClientError> {
-        self.mcp_approval = None;
+        self.mcp.approval = None;
         self.begin_mcp_auth(
             server,
             Request::Configuration(McpConfigurationRequestDto::RevokeProjectApproval {}),
@@ -165,11 +164,10 @@ impl<C: Connection> Client<C> {
             ));
         }
         let directory = self
-            .project
-            .as_ref()
+            .catalogs
+            .project_directory()
             .ok_or(ClientError::NoProject)?
-            .worktree
-            .clone();
+            .to_owned();
         let body = request
             .body()
             .map_err(|_| Self::mcp_body_error("request encoding failed"))?;
@@ -189,7 +187,7 @@ impl<C: Connection> Client<C> {
         } else {
             wire = wire.with_query("location[directory]", &directory);
         }
-        self.mcp_auth = Some(InFlight {
+        self.mcp.auth = Some(InFlight {
             startup_location: matches!(request, Request::Refresh { .. })
                 .then(|| self.form_location())
                 .flatten(),
@@ -208,7 +206,7 @@ impl<C: Connection> Client<C> {
     }
 
     pub fn poll_mcp_auth(&mut self) -> Result<Option<Vec<String>>, ClientError> {
-        let Some(flight) = &self.mcp_auth else {
+        let Some(flight) = &self.mcp.auth else {
             return Ok(None);
         };
         // Configuration/reconnect starts a fresh inspection on the same lane.
@@ -218,8 +216,8 @@ impl<C: Connection> Client<C> {
             self.form_location().as_ref() == Some(location)
                 && self.selected == flight.session
                 && self
-                    .location_forms
-                    .startup_wait(location, &flight.existing_forms)
+                    .authority
+                    .location_startup_wait(location, &flight.existing_forms)
         });
         self.connection.operator_human_wait(waiting);
         let result = self.poll_operator();
@@ -256,10 +254,11 @@ impl<C: Connection> Client<C> {
             return Ok(None);
         }
         let flight = self
-            .mcp_auth
+            .mcp
+            .auth
             .take()
             .ok_or_else(|| Self::mcp_body_error("no active request"))?;
-        if self.project.as_ref().map(|project| &project.worktree) != Some(&flight.directory)
+        if self.catalogs.project_directory() != Some(flight.directory.as_str())
             || self.selected != flight.session
         {
             return Err(ClientError::Mcp(
@@ -273,7 +272,7 @@ impl<C: Connection> Client<C> {
         let result = result.and_then(|response| {
             let response = response.ok_or_else(|| Self::mcp_body_error("missing response"))?;
             if checking && self.is_legacy_login_expiry(&response) {
-                self.mcp_login = None;
+                self.mcp.login = None;
                 return Err(ClientError::Mcp(format!(
                     "Sign-in attempt expired or the service restarted. Run /mcp login {} to start again.",
                     flight.server
@@ -284,7 +283,7 @@ impl<C: Connection> Client<C> {
         let bytes = match result {
             Err(error) => {
                 if let Request::Refresh { message } = flight.request {
-                    self.mcp_refusal = Some(error.to_string());
+                    self.mcp.set_refusal(error.to_string());
                     return Ok(Some(vec![
                         message,
                         format!("MCP catalog refresh failed: {error}"),
@@ -343,17 +342,17 @@ impl<C: Connection> Client<C> {
         let rows = match crate::wire::decode_mcp_inspection(bytes) {
             Ok(rows) => rows,
             Err(error) => {
-                self.mcp_refusal = Some(error.to_string());
+                self.mcp.set_refusal(error.to_string());
                 return Ok(Some(vec![
                     message,
                     format!("MCP catalog refresh failed: {error}"),
                 ]));
             }
         };
-        self.mcp_servers = self.keep_catalog(rows, self.bounds.max_catalog_rows);
-        self.mcp_refusal = None;
+        self.mcp.servers = self.keep_catalog(rows, self.bounds.max_catalog_rows);
+        self.mcp.clear_refusal();
         let mut lines = vec![message];
-        if let Some(row) = self.mcp_servers.iter().find(|row| row.name == server) {
+        if let Some(row) = self.mcp.servers.iter().find(|row| row.name == server) {
             lines.push(format!("{server}: {}", row.status.word()));
             if let Some(error) = row.status.error() {
                 lines.push(error.escape_debug().to_string());
@@ -392,7 +391,7 @@ impl<C: Connection> Client<C> {
                 "To approve this exact declaration, run /mcp approve {} again.",
                 flight.server
             ));
-            self.mcp_approval = Some(PendingApproval {
+            self.mcp.approval = Some(PendingApproval {
                 directory: flight.directory,
                 session: flight.session,
                 server: flight.server,
@@ -418,11 +417,12 @@ impl<C: Connection> Client<C> {
                 return Err(Self::mcp_body_error("unexpected sign-out state"));
             }
             if self
-                .mcp_login
+                .mcp
+                .login
                 .as_ref()
                 .is_some_and(|pending| pending.server == server)
             {
-                self.mcp_login = None;
+                self.mcp.login = None;
             }
             return Ok(Some(vec![format!("Signed out of {server}.")]));
         }
@@ -438,7 +438,7 @@ impl<C: Connection> Client<C> {
                 } else if !checking {
                     return Err(Self::mcp_body_error("missing browser URL"));
                 }
-                self.mcp_login = Some(PendingLogin {
+                self.mcp.login = Some(PendingLogin {
                     directory,
                     session,
                     server: server.clone(),
@@ -449,11 +449,11 @@ impl<C: Connection> Client<C> {
                 ));
             }
             McpAuthState::SignedIn if checking => {
-                self.mcp_login = None;
+                self.mcp.login = None;
                 lines.push(format!("Signed in to {server}."));
             }
             McpAuthState::Failed if checking => {
-                self.mcp_login = None;
+                self.mcp.login = None;
                 lines.push(format!("Sign-in failed. Run /mcp login {server} to retry."));
             }
             _ => return Err(Self::mcp_body_error("unexpected sign-in state")),

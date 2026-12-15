@@ -17,7 +17,7 @@ impl SessionView {
     /// backfill can never create a terminal or settle a turn.
     pub(crate) fn prepend(&mut self, mut older: SessionView, bounds: Bounds) {
         // Ordinals stay unique and increasing in reading order.
-        let shift = older.next_ordinal;
+        let shift = older.open_blocks.next_ordinal();
         // Nothing older than this view is still streaming: an answer it left
         // unfinished was interrupted or lost, and takes no live text.
         for slice in &mut older.slices {
@@ -30,11 +30,7 @@ impl SessionView {
         }
         // Identities move with the ordinals they key; the older window's
         // slices are closed above, so none of its identities stays claimable.
-        self.slice_wires = std::mem::take(&mut self.slice_wires)
-            .into_iter()
-            .map(|(ordinal, wire)| (ordinal.saturating_add(shift), wire))
-            .collect();
-        self.next_ordinal = self.next_ordinal.saturating_add(shift);
+        self.open_blocks.shift(shift);
         self.older_len = self.older_len.saturating_add(older.slices.len());
         older.slices.append(&mut self.slices);
         self.slices = older.slices;
@@ -49,7 +45,7 @@ impl SessionView {
                 .slices
                 .first()
                 .map_or(usize::MAX, |slice| slice.ordinal);
-            self.slice_wires.retain(|ordinal, _| *ordinal >= held);
+            self.open_blocks.retain_from(held);
         }
         self.dropped_slices = self.dropped_slices.saturating_add(older.dropped_slices);
         self.folded_user_rows = self.folded_user_rows.saturating_add(older.folded_user_rows);
@@ -92,9 +88,11 @@ impl SessionView {
             });
         let slices = self.slices.get(..len)?.to_vec();
         let mut carried = SessionView::new(&self.session_id);
-        carried.next_ordinal = slices
-            .last()
-            .map_or(0, |slice| slice.ordinal.saturating_add(1));
+        carried.open_blocks.set_next_ordinal(
+            slices
+                .last()
+                .map_or(0, |slice| slice.ordinal.saturating_add(1)),
+        );
         carried.slices = slices;
         Some(carried)
     }
@@ -108,7 +106,7 @@ impl SessionView {
             .slices
             .first()
             .map_or(usize::MAX, |slice| slice.ordinal);
-        self.slice_wires.retain(|ordinal, _| *ordinal >= held);
+        self.open_blocks.retain_from(held);
         self.older_len = 0;
         self.prepend(fresh, bounds);
     }

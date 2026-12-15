@@ -270,7 +270,7 @@ impl<C: Connection> Client<C> {
                 Ok(lines) => Ok(Some(lines)),
                 Err(error) => {
                     // Never leave a partly installed target ready for prompts.
-                    self.model = None;
+                    self.catalogs.clear_model();
                     Err(error)
                 }
             }
@@ -295,29 +295,21 @@ impl<C: Connection> Client<C> {
         self.begin_tail();
         self.install_attachment_catalog(attachment.agents, attachment.models, attachment.default);
         let project = attachment.saved.project;
-        self.project = Some(project.clone());
         self.catalog_refresh.binding = Some(catalog_refresh::Binding {
             session: id.clone(),
-            project,
+            project: project.clone(),
             directory: attachment.directory,
         });
-        self.launch_project = None;
-        self.agent = attachment
+        let agent = attachment
             .saved
             .agent
             .filter(|id| self.saved_agent_offered(id));
-        self.model = attachment.saved.model.and_then(|selected| {
-            self.models
-                .iter()
-                .find(|row| {
-                    row.id == selected.id
-                        && row.provider_id == selected.provider_id
-                        && row.variant == selected.variant
-                        && row.enabled
-                })
-                .cloned()
-        });
-        self.subagent_model = Some(attachment.subagents);
+        self.catalogs.install_attachment_selection(
+            project,
+            agent,
+            attachment.saved.model,
+            attachment.subagents,
+        );
         // Installed at the snapshot's committed position, never at zero. Its
         // forms are older than the form list read after it, which installs
         // next. Its asks are older than the list read once it is installed.
@@ -329,20 +321,13 @@ impl<C: Connection> Client<C> {
                 forms: false,
             },
         )?;
-        self.forms = attachment
-            .forms
-            .into_iter()
-            .take(self.bounds.max_retained_permissions)
-            .collect();
+        self.authority
+            .set_session_forms(attachment.forms, self.bounds.max_retained_permissions);
         self.reads.forms.session_dirty = false;
         self.install_location_form_rows(location, attachment.location_forms);
         self.reads.forms.location_dirty = false;
-        self.mcp_servers.clear();
-        self.mcp_refusal = None;
-        self.mcp_login = None;
-        self.mcp_approval = None;
-        self.status_account = Ok(None);
-        self.workspace_diff = Ok(None);
+        self.mcp.clear_for_location_switch();
+        self.workspace.clear_for_location_switch();
         self.preset.snapshot = Some(preset);
         // Explicit launch policy still belongs to the normal preset owner.
         // Without one, the acquired readback replaces its redundant read job.
@@ -354,17 +339,15 @@ impl<C: Connection> Client<C> {
         self.reads.permissions_stale = true;
         self.request_queued_inputs(&id);
         self.draft_creation = creation::Draft::Inactive;
-        self.sessions.retain(|row| row.id != id);
-        self.sessions.insert(
-            0,
+        self.store.upsert_front(
             SessionSummary {
                 id: attachment.row.id,
                 title: attachment.row.title,
                 parent: attachment.row.parent,
                 detail: attachment.row.detail,
             },
+            self.bounds.max_retained_sessions,
         );
-        self.sessions.truncate(self.bounds.max_retained_sessions);
         Ok(crate::wire::worktree_session_selected(&id))
     }
 }

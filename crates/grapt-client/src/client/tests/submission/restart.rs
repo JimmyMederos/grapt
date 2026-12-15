@@ -24,13 +24,13 @@ fn reconnect_never_replays_an_uncertain_prompt_and_keeps_explicit_retry_identity
             admitted,
             "reconnect replayed an input"
         );
-        assert!(client.pending.contains_key(&session));
+        assert!(client.submissions.has_pending(&session));
         assert_eq!(client.retry_prompt("edited draft"), Ok(false));
         assert_eq!(
             client.connection.user_inputs(&session),
             [Some("msg_witness0".to_owned())]
         );
-        assert!(client.pending.is_empty());
+        assert!(client.submissions.pending.is_empty());
         assert_eq!(client.submit_prompt("edited draft"), Ok(()));
         assert_eq!(
             client.connection.user_inputs(&session),

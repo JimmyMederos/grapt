@@ -12,8 +12,13 @@ fn effort_choice_is_offered_and_atomic_on_create_and_switch(
     let bytes = crate::wire::encode_models(project, client.models())?;
     let mut catalog: serde_json::Value = serde_json::from_slice(&bytes)?;
     catalog["data"][0]["variants"] = serde_json::json!([{"id":"high"}]);
-    client.models = crate::wire::decode_models(&serde_json::to_vec(&catalog)?)?;
-    assert!(client.models.iter().any(|row| row.variant == high.variant));
+    client
+        .catalogs
+        .set_models(crate::wire::decode_models(&serde_json::to_vec(&catalog)?)?);
+    assert!(client
+        .models()
+        .iter()
+        .any(|row| row.variant == high.variant));
     client.set_launch_effort(Some("high".to_owned()));
     client.select_model(&base)?;
     assert_eq!(

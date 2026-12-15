@@ -26,7 +26,7 @@ use std::collections::BTreeMap;
 
 use crate::bounds::Bounds;
 use crate::contract::{EventEnvelope, Operation};
-use crate::cursor::{Admission, DurableCursor, GapReason, StreamState};
+use crate::cursor::{Admission, GapReason, StreamState};
 use crate::projection::{ProjectionError, SessionView};
 #[cfg(test)]
 use crate::transport::Transport;
@@ -291,125 +291,46 @@ impl Default for FormReads {
     }
 }
 
-#[derive(Debug, Default)]
-struct UndoState {
-    /// The Session whose last restore went unconfirmed.
-    uncertain: Option<SessionWireId>,
-    review_open: bool,
-    preview: Option<crate::wire::UndoSelection>,
-    /// Whether the preview is an undo or a redo.
-    direction: prepared::Direction,
-}
-
 /// The controller.
 #[derive(Debug)]
 pub struct Client<C: Connection> {
     connection: C,
     bounds: Bounds,
-    cursor: DurableCursor,
-    recovery: recovery::Recovery,
-    tool_refresh: Option<tool_refresh_walk::Walk>,
-    activity: BTreeMap<SessionWireId, activity::Observation>,
-    observations: BTreeMap<SessionWireId, observation::Presented>,
-    history_window: Option<paged_history::Window>,
-    /// Projections, keyed by the TYPED session identity.
-    ///
-    /// A `String` key here was one of the four ownership points review named. It
-    /// is the most consequential of them: the map is what makes two sessions
-    /// two, so a key that admitted two spellings of one identity would render
-    /// one session twice and reconcile neither.
-    views: BTreeMap<SessionWireId, SessionView>,
-    /// The Sessions whose views were installed, least recent first; it
-    /// decides which view a long run lets go of.
-    view_order: std::collections::VecDeque<SessionWireId>,
-    sessions: Vec<SessionSummary>,
-    catalog_reach: CatalogReach,
-    permissions: Vec<PermissionAsk>,
+    selected: Option<SessionWireId>,
+    diagnostics: Diagnostics,
     reads: ReadWork,
     /// Bumped by every acknowledged close, rename, create, reply or cancel, and
     /// by every permission or form refresh a prepared step applies, so an
     /// off-loop snapshot issued before it is never applied over it.
     acknowledged: u64,
-    grants: grants::State,
-    selected: Option<SessionWireId>,
-    diagnostics: Diagnostics,
-    /// The project gateway's rows, and the location every catalog read and
-    /// every new session is scoped by.
-    projects: Vec<crate::wire::ProjectRow>,
-    project: Option<crate::wire::ProjectRow>,
-    launch_project: Option<crate::wire::ProjectRow>,
-    launch_directory: Option<String>,
-    /// The roster and picker for the selected project, and what was chosen
-    /// from each. The chosen agent is an IDENTITY; the chosen model is the
-    /// whole row, because the composer footer names it and the switch route
-    /// needs its provider.
-    agents: Vec<crate::wire::AgentRow>,
-    agent: Option<crate::wire::AgentWireId>,
-    models: Vec<crate::wire::ModelRow>,
-    model: Option<crate::wire::ModelRow>,
-    default_model: Option<crate::wire::ModelRow>,
-    /// The subagent model for the selected session, once read. The outer
-    /// `Option` is "read at all"; the inner one is the contract's NULL.
-    subagent_model: Option<Option<crate::wire::ModelRow>>,
-    /// Pending forms for the SELECTED session.
-    ///
-    /// Read from `v2.session.form.list` rather than from the floor-wide
-    /// `v2.form.request.list`, because a form belongs to the run that raised
-    /// it: rendering every pending form under whichever session happens to be
-    /// open would attribute another session's question to this transcript.
-    forms: Vec<crate::wire::FormRow>,
-    location_forms: location_forms::Retained,
-    /// The configured MCP servers for the selected project, once read.
-    mcp_servers: Vec<crate::wire::McpServerRow>,
-    mcp_watches: Vec<grapt_api::wire::McpResourceWatchDto>,
-    mcp_watch_owner: Option<(Option<SessionWireId>, crate::wire::FormLocation)>,
-    /// Config refusal or native inspection read failure, shown instead of rows.
-    mcp_refusal: Option<String>,
-    mcp_login: Option<mcp_auth::PendingLogin>,
-    mcp_approval: Option<mcp_auth::PendingApproval>,
-    mcp_auth: Option<mcp_auth::InFlight>,
-    /// An MCP content request waiting on the operator connection.
-    mcp_content: Option<(Operation, Box<prepared::Content>)>,
-    side_session: Option<SessionWireId>,
-    service_stop_notice: Option<String>,
-    /// A stream overflow was observed and its durable baseline has not been
-    /// re-established yet.
-    ///
-    /// Unlike the `stream_overflows` counter, which only ever grows, this is
-    /// true for exactly the recovery it describes: set when live data is
-    /// refused, cleared when a re-read baseline installs. Every later
-    /// reconnect would otherwise re-announce an overflow that has long since
-    /// healed.
-    gap_recovery_pending: bool,
-    /// The resume frontier, the retained suffix after it, and what a cut
-    /// holds aside until the next stream's first frame answers.
-    resume: resume::Resume,
-    positions: snapshot::Positions,
-    worktree: worktree::State,
-    claude_plugin: claude_plugin::State,
-    mcp_read: Option<catalogs::McpRead>,
-    status_account: Result<Option<String>, ClientError>,
-    workspace_diff: Result<Option<crate::wire::WorkspaceDiff>, ClientError>,
-    usage_days: Option<Result<crate::wire::UsageDays, ClientError>>,
-    /// Where a prompt's input id comes from ([`crate::input_ids`]).
-    input_ids: Option<std::sync::Arc<dyn grapt_types::IdAuthority + Send + Sync>>,
-    /// Unresolved submissions retain their original text and identity per session.
-    /// Definitely unsent drafts are not retained; switching sessions keeps uncertainty.
-    pending: BTreeMap<SessionWireId, held_input::PendingPrompt>,
-    /// User rows appended by live promotion since selecting this session.
-    promoted_inputs: std::collections::VecDeque<crate::wire::MessageWireId>,
-    rewind_uncertain: Option<SessionWireId>,
     /// Advanced by every Session, worktree or project selection, so a step
     /// bound to one selection is refused after a round trip back to it.
     selection_stamp: prepared::SelectionStamp,
-    undo: UndoState,
-    sandbox_worktree_config_preview: Option<sandbox_worktree_config::Preview>,
-    /// Set when a submission's reply was lost and the session showed it.
-    recovered: bool,
+    recovery: recovery::Recovery,
+    /// The resume frontier, the retained suffix after it, and what a cut
+    /// holds aside until the next stream's first frame answers.
+    resume: resume::Resume,
+    worktree: worktree::State,
     preset: crate::preset::State,
-    launch_effort: Option<effort::LaunchEffort>,
     catalog_refresh: catalog_refresh::State,
     command_catalog: command_catalog::State,
+    /// Live event cursor, snapshot positions, gap recovery, and tool refresh walk.
+    stream: stream_tracking::StreamTracking,
+    /// Retained session catalog, bounded LRU view cache, observations, and paging window.
+    store: session_store::SessionStore,
+    /// Project gateway rows, active location/launch scope, and agent/model rosters.
+    catalogs: project_catalogs::ProjectCatalogs,
+    /// MCP server catalog, watch list, auth flow, and content request state.
+    mcp: mcp_state::McpState,
+    /// Pending permission asks, session/location forms, and sandbox grants.
+    authority: authority_state::AuthorityState,
+    /// Prompt input identity, held unconfirmed prompts, promoted inputs, and undo/rewind state.
+    submissions: submission_state::SubmissionState,
+    /// Workspace-level account status, diff, and usage summary caches.
+    workspace: workspace_state::WorkspaceState,
+    claude_plugin: claude_plugin::State,
+    sandbox_worktree_config_preview: Option<sandbox_worktree_config::Preview>,
+    side_session: Option<SessionWireId>,
     draft_creation: creation::Draft,
 }
 
@@ -418,68 +339,27 @@ impl<C: Connection> Client<C> {
         Self {
             connection,
             bounds,
-            subagent_model: None,
-            cursor: DurableCursor::new(),
-            recovery: recovery::Recovery::default(),
-            tool_refresh: None,
-            activity: BTreeMap::new(),
-            observations: BTreeMap::new(),
-            history_window: None,
-            views: BTreeMap::new(),
-            view_order: std::collections::VecDeque::new(),
-            sessions: Vec::new(),
-            catalog_reach: CatalogReach::Read,
-            permissions: Vec::new(),
-            reads: ReadWork::default(),
-            acknowledged: 0,
-            grants: grants::State::default(),
             selected: None,
             diagnostics: Diagnostics::default(),
-            projects: Vec::new(),
-            project: None,
-            launch_project: None,
-            launch_directory: None,
-            agents: Vec::new(),
-            agent: None,
-            models: Vec::new(),
-            model: None,
-            default_model: None,
-            forms: Vec::new(),
-            location_forms: location_forms::Retained::default(),
-            mcp_servers: Vec::new(),
-            mcp_watches: Vec::new(),
-            mcp_watch_owner: None,
-            mcp_refusal: None,
-            mcp_login: None,
-            mcp_approval: None,
-            mcp_auth: None,
-            mcp_content: None,
-            side_session: None,
-            service_stop_notice: None,
-            gap_recovery_pending: false,
-            resume: resume::Resume::default(),
-            positions: snapshot::Positions::default(),
-            worktree: worktree::State::default(),
-            claude_plugin: claude_plugin::State::default(),
-            mcp_read: None,
-            status_account: Ok(None),
-            workspace_diff: Ok(None),
-            usage_days: None,
-            input_ids: crate::input_ids::ClientInputIds::seed().map(|ids| {
-                std::sync::Arc::new(ids)
-                    as std::sync::Arc<dyn grapt_types::IdAuthority + Send + Sync>
-            }),
-            pending: BTreeMap::new(),
-            promoted_inputs: std::collections::VecDeque::new(),
-            rewind_uncertain: None,
+            reads: ReadWork::default(),
+            acknowledged: 0,
             selection_stamp: prepared::SelectionStamp::default(),
-            undo: UndoState::default(),
-            sandbox_worktree_config_preview: None,
-            recovered: false,
+            recovery: recovery::Recovery::default(),
+            resume: resume::Resume::default(),
+            worktree: worktree::State::default(),
             preset: crate::preset::State::default(),
-            launch_effort: None,
             catalog_refresh: catalog_refresh::State::default(),
             command_catalog: command_catalog::State::default(),
+            stream: stream_tracking::StreamTracking::default(),
+            store: session_store::SessionStore::default(),
+            catalogs: project_catalogs::ProjectCatalogs::default(),
+            mcp: mcp_state::McpState::default(),
+            authority: authority_state::AuthorityState::default(),
+            submissions: submission_state::SubmissionState::default(),
+            workspace: workspace_state::WorkspaceState::default(),
+            claude_plugin: claude_plugin::State::default(),
+            sandbox_worktree_config_preview: None,
+            side_session: None,
             draft_creation: creation::Draft::default(),
         }
     }
@@ -490,7 +370,7 @@ impl<C: Connection> Client<C> {
         mut self,
         ids: std::sync::Arc<dyn grapt_types::IdAuthority + Send + Sync>,
     ) -> Self {
-        self.input_ids = Some(ids);
+        self.submissions.input_ids = Some(ids);
         self
     }
 
@@ -504,16 +384,16 @@ impl<C: Connection> Client<C> {
     }
 
     pub fn sessions(&self) -> &[SessionSummary] {
-        &self.sessions
+        &self.store.sessions
     }
 
     /// Whether the last session-list read could list anything.
     pub fn catalog_reach(&self) -> CatalogReach {
-        self.catalog_reach
+        self.store.catalog_reach
     }
 
     pub fn permissions(&self) -> &[PermissionAsk] {
-        &self.permissions
+        self.authority.permissions()
     }
 
     pub fn selected(&self) -> Option<&SessionWireId> {
@@ -529,20 +409,22 @@ impl<C: Connection> Client<C> {
     /// Exposed so the screen can say so. It is NOT a gap: see
     /// `DurableCursor::presentation_unsupported`.
     pub fn unsupported_rows(&self) -> usize {
-        self.cursor.unsupported_rows()
+        self.stream.unsupported_rows()
     }
 
     pub fn stream_state(&self) -> &StreamState {
-        self.cursor.state()
+        self.stream.cursor.state()
     }
 
     /// The projection for the selected session, if one is selected.
     pub fn view(&self) -> Option<&SessionView> {
-        self.selected.as_ref().and_then(|id| self.views.get(id))
+        self.selected
+            .as_ref()
+            .and_then(|id| self.store.views.get(id))
     }
 
     pub fn view_of(&self, session: &SessionWireId) -> Option<&SessionView> {
-        self.views.get(session)
+        self.store.views.get(session)
     }
 
     /// The ONE place a response enters this client.
@@ -674,18 +556,19 @@ impl<C: Connection> Client<C> {
 
     fn accept_sessions(&mut self, bytes: &[u8]) -> Result<(), ClientError> {
         let (rows, next) = crate::wire::decode_sessions_page(bytes)?;
-        self.catalog_reach = CatalogReach::of(&rows, next.as_deref());
-        if self.catalog_reach == CatalogReach::Stalled {
+        self.store.catalog_reach = CatalogReach::of(&rows, next.as_deref());
+        if self.store.catalog_reach == CatalogReach::Stalled {
             // Nothing new was read: the catalog shown before stays.
             return Ok(());
         }
         let incomplete = next.is_some() || rows.len() > self.bounds.max_retained_sessions;
         let current = self
+            .store
             .sessions
             .iter()
             .find(|row| Some(&row.id) == self.selected.as_ref())
             .cloned();
-        self.sessions = rows
+        self.store.sessions = rows
             .into_iter()
             .take(self.bounds.max_retained_sessions)
             .map(|row| SessionSummary {
@@ -699,16 +582,17 @@ impl<C: Connection> Client<C> {
                 detail: row.detail,
             })
             .collect();
-        if let Some(current) =
-            current.filter(|row| incomplete && !self.sessions.iter().any(|new| new.id == row.id))
+        if let Some(current) = current
+            .filter(|row| incomplete && !self.store.sessions.iter().any(|new| new.id == row.id))
         {
             self.remember_session(current);
         }
-        self.activity
-            .retain(|id, _| self.sessions.iter().any(|row| &row.id == id));
+        self.store
+            .activity
+            .retain(|id, _| self.store.sessions.iter().any(|row| &row.id == id));
         let selected = self.selected.clone();
-        self.observations.retain(|id, _| {
-            selected.as_ref() == Some(id) || self.sessions.iter().any(|row| &row.id == id)
+        self.store.observations.retain(|id, _| {
+            selected.as_ref() == Some(id) || self.store.sessions.iter().any(|row| &row.id == id)
         });
         Ok(())
     }
@@ -737,8 +621,8 @@ impl<C: Connection> Client<C> {
         self.enter_session(session)?;
         // A view is a prerequisite for the rest, so this one stops the open.
         self.reconcile(session)?;
-        if self.rewind_uncertain.as_ref() == Some(session) {
-            self.rewind_uncertain = None;
+        if self.submissions.rewind_uncertain.as_ref() == Some(session) {
+            self.submissions.rewind_uncertain = None;
         }
 
         // BOTH READS ARE ATTEMPTED, and the first error is reported only after
@@ -763,8 +647,8 @@ impl<C: Connection> Client<C> {
         if self.selected.as_ref() != Some(session) {
             self.cancel_mcp_catalog();
             self.cancel_operator_request();
-            self.mcp_login = None;
-            self.mcp_approval = None;
+            self.mcp.login = None;
+            self.mcp.approval = None;
         }
         self.prepare_session_selection(session)
     }
@@ -778,10 +662,10 @@ impl<C: Connection> Client<C> {
     ) -> Result<(), ClientError> {
         self.enter_session(session)?;
         self.request_history();
-        if self.rewind_uncertain.as_ref() == Some(session) {
-            self.rewind_uncertain = None;
+        if self.submissions.rewind_uncertain.as_ref() == Some(session) {
+            self.submissions.rewind_uncertain = None;
         }
-        self.subagent_model = Some(subagents);
+        self.catalogs.set_subagent_model(subagents);
         Ok(())
     }
 
@@ -804,7 +688,7 @@ impl<C: Connection> Client<C> {
         // The snapshot is read once this stream's first frame has arrived. A
         // wait is queued, and the queued read applies its bound (this caller
         // has no clock).
-        if !self.positions.proven {
+        if !self.stream.positions.proven {
             self.request_history();
             return Ok(());
         }
@@ -891,7 +775,7 @@ impl<C: Connection> Client<C> {
     /// `Some(Some(row))` is an explicit selection. Collapsing the first two
     /// would report "nobody said" where the product said "the default".
     pub fn subagent_model(&self) -> Option<Option<&crate::wire::ModelRow>> {
-        self.subagent_model.as_ref().map(Option::as_ref)
+        self.catalogs.subagent_model.as_ref().map(Option::as_ref)
     }
 
     /// Read the subagent model for one session.
@@ -907,13 +791,14 @@ impl<C: Connection> Client<C> {
             None,
             None,
         )?;
-        self.subagent_model = Some(crate::wire::decode_subagent_model(&bytes)?);
+        self.catalogs
+            .set_subagent_model(crate::wire::decode_subagent_model(&bytes)?);
         Ok(())
     }
 
     /// The reason the client is reconciling, if it is.
     pub fn gap_reason(&self) -> Option<&GapReason> {
-        match self.cursor.state() {
+        match self.stream.cursor.state() {
             StreamState::Reconciling { reason } => Some(reason),
             StreamState::Live => None,
         }
@@ -998,6 +883,13 @@ pub use offloop_forms::FormCall;
 mod prepared;
 mod step_answers;
 pub use prepared::{Accepted, Done, FormAt, McpContent, PreparedCall, SelectionStamp};
+mod authority_state;
+mod mcp_state;
+mod project_catalogs;
 mod refusal;
 mod response;
+mod session_store;
 mod snapshot;
+mod stream_tracking;
+mod submission_state;
+mod workspace_state;

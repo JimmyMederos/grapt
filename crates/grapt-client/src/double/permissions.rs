@@ -1,7 +1,50 @@
 //! Permission request and reply routes in the contract double.
 use super::{ContractDouble, Fault};
 use crate::transport::{TransportError, WireRequest, WireResponse};
-use crate::wire::Spelled;
+use crate::wire::{SessionWireId, Spelled};
+
+/// Permission-list call counter and delayed blocked-turn reveal state.
+#[derive(Debug)]
+pub(super) struct State {
+    list_calls: usize,
+    blocked_session: Option<SessionWireId>,
+    reads_since_blocked: usize,
+    reveal_after_reads: usize,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            list_calls: 0,
+            blocked_session: None,
+            reads_since_blocked: 0,
+            reveal_after_reads: 2,
+        }
+    }
+}
+
+impl State {
+    pub(super) fn block(&mut self, session: SessionWireId) {
+        self.blocked_session = Some(session);
+        self.reads_since_blocked = 0;
+    }
+
+    pub(super) fn calls(&self) -> usize {
+        self.list_calls
+    }
+
+    fn take(&mut self) -> Option<SessionWireId> {
+        self.list_calls += 1;
+        let session = self.blocked_session.clone()?;
+        self.reads_since_blocked += 1;
+        if self.reads_since_blocked >= self.reveal_after_reads {
+            self.blocked_session = None;
+            Some(session)
+        } else {
+            None
+        }
+    }
+}
 
 impl ContractDouble {
     pub(super) fn permission_requests_route(&mut self) -> Result<WireResponse, TransportError> {
@@ -17,16 +60,8 @@ impl ContractDouble {
                 body: Vec::new(),
             });
         }
-        self.permission_list_calls += 1;
-        if let Some(session) = self.blocked_session.clone() {
-            self.reads_since_blocked += 1;
-            // The tool had not asked yet at the startup read, nor at the
-            // one the client makes the instant a prompt is submitted. It
-            // asks now, which only a MID-RUN read can observe.
-            if self.reads_since_blocked >= self.reveal_after_reads {
-                self.blocked_session = None;
-                let _ = self.ask_permission(&session, "shell: write j03.txt");
-            }
+        if let Some(session) = self.permission_polls.take() {
+            let _ = self.ask_permission(&session, "shell: write j03.txt");
         }
         let rows: Vec<serde_json::Value> = self
             .permissions

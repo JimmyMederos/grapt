@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 impl<C: Connection> Client<C> {
     pub(super) fn cancel_tool_refresh(&mut self) {
         self.connection.cancel_tool_read();
-        self.tool_refresh = None;
+        self.stream.tool_refresh = None;
     }
 
     pub(super) fn request_promoted_input(&mut self, input: crate::wire::MessageWireId) {
@@ -15,18 +15,21 @@ impl<C: Connection> Client<C> {
             return;
         };
         self.defer_queued_inputs();
-        if let Some(walk) = self.tool_refresh.as_mut() {
+        if let Some(walk) = self.stream.tool_refresh.as_mut() {
             walk.follow_up_inputs.insert(input);
         } else {
             let mut walk = Walk::new(session, BTreeSet::new());
             walk.inputs.insert(input);
-            self.tool_refresh = Some(walk);
+            self.stream.tool_refresh = Some(walk);
         }
     }
 
     /// Whether the walk's page read is in flight.
     pub(super) fn tool_read_in_flight(&self) -> bool {
-        self.tool_refresh.as_ref().is_some_and(|walk| walk.pending)
+        self.stream
+            .tool_refresh
+            .as_ref()
+            .is_some_and(|walk| walk.pending)
     }
 
     /// A cut hands the pump's tool hints to the walk without I/O, the one
@@ -35,17 +38,18 @@ impl<C: Connection> Client<C> {
         let Some(session) = self.selected.clone().filter(|_| !calls.is_empty()) else {
             return;
         };
-        match self.tool_refresh.as_mut() {
+        match self.stream.tool_refresh.as_mut() {
             Some(walk) if walk.session == session => walk.follow_up.extend(calls),
             _ => {
                 self.cancel_tool_refresh();
-                self.tool_refresh = Some(Walk::new(session, calls));
+                self.stream.tool_refresh = Some(Walk::new(session, calls));
             }
         }
     }
 
     pub(super) fn promoted_input_pending(&self) -> bool {
-        self.tool_refresh
+        self.stream
+            .tool_refresh
             .as_ref()
             .is_some_and(|walk| !walk.inputs.is_empty() || !walk.follow_up_inputs.is_empty())
     }
@@ -59,6 +63,7 @@ impl<C: Connection> Client<C> {
             return Ok(false);
         };
         if self
+            .stream
             .tool_refresh
             .as_ref()
             .is_some_and(|walk| walk.session != session)
@@ -69,25 +74,25 @@ impl<C: Connection> Client<C> {
             // Let the bounded current acquisition finish, even under a
             // continuous stream of progress hints. Re-read newer hints in
             // one coalesced follow-up rather than starving ready responses.
-            if let Some(walk) = self.tool_refresh.as_mut() {
+            if let Some(walk) = self.stream.tool_refresh.as_mut() {
                 walk.follow_up.extend(calls);
             } else {
-                self.tool_refresh = Some(Walk::new(session.clone(), calls));
+                self.stream.tool_refresh = Some(Walk::new(session.clone(), calls));
             }
         }
-        if self.tool_refresh.as_ref().is_some_and(|walk| {
+        if self.stream.tool_refresh.as_ref().is_some_and(|walk| {
             walk.calls.len() + walk.inputs.len() > self.bounds.max_pending_events
                 || walk.follow_up.len() + walk.follow_up_inputs.len()
                     > self.bounds.max_pending_events
         }) {
             self.cancel_tool_refresh();
-            self.cursor.buffer_overflowed();
+            self.stream.cursor.buffer_overflowed();
             // A refused refresh is a gap too: the transcript recovers through
             // the same re-read, so the notice must say so.
             self.live_data_refused();
             return Ok(true);
         }
-        let Some(mut walk) = self.tool_refresh.take() else {
+        let Some(mut walk) = self.stream.tool_refresh.take() else {
             return Ok(false);
         };
         // Embedded responses can complete immediately. A real socket yields
@@ -96,7 +101,7 @@ impl<C: Connection> Client<C> {
             let response = if walk.pending {
                 self.connection.poll_tool_read()?
             } else {
-                let request = if self.history_window.is_some() {
+                let request = if self.store.history_window.is_some() {
                     paged_history::window_request(&session, walk.cursor.as_deref(), true)?
                 } else {
                     let request = WireRequest::new(Operation::MessageList, Some(&session), None)?;
@@ -109,7 +114,7 @@ impl<C: Connection> Client<C> {
             };
             let Some(response) = response else {
                 walk.pending = true;
-                self.tool_refresh = Some(walk);
+                self.stream.tool_refresh = Some(walk);
                 return Ok(false);
             };
             walk.pending = false;
@@ -146,7 +151,7 @@ impl<C: Connection> Client<C> {
 
     fn install_tool_refresh(&mut self, mut walk: Walk, complete: bool) -> Result<(), ClientError> {
         let session = &walk.session;
-        if let Some(view) = self.views.get_mut(session) {
+        if let Some(view) = self.store.views.get_mut(session) {
             // Existing rows update in place; calls outside the retained
             // window stay with the ordinary older-history walk.
             for (tool, newest) in walk.found.iter().rev() {
@@ -162,16 +167,16 @@ impl<C: Connection> Client<C> {
             for (id, message) in walk.found_inputs.iter().rev() {
                 if matches!(message, crate::wire::DurableMessage::User { .. })
                     && !view.tail_rows.iter().any(|(held, _)| held == id)
-                    && !self.promoted_inputs.contains(id)
+                    && !self.submissions.promoted_inputs.contains(id)
                 {
                     let execution = view.execution.clone();
                     view.apply_promoted(message, self.bounds)?;
                     if matches!(execution, crate::projection::ExecutionState::Running { .. }) {
                         view.execution = execution;
                     }
-                    self.promoted_inputs.push_back(id.clone());
-                    if self.promoted_inputs.len() > self.bounds.max_retained_slices {
-                        self.promoted_inputs.pop_front();
+                    self.submissions.promoted_inputs.push_back(id.clone());
+                    if self.submissions.promoted_inputs.len() > self.bounds.max_retained_slices {
+                        self.submissions.promoted_inputs.pop_front();
                     }
                 }
             }
@@ -192,7 +197,7 @@ impl<C: Connection> Client<C> {
         if !walk.follow_up.is_empty() || !walk.follow_up_inputs.is_empty() {
             let mut next = Walk::new(walk.session, walk.follow_up);
             next.inputs = walk.follow_up_inputs;
-            self.tool_refresh = Some(next);
+            self.stream.tool_refresh = Some(next);
         }
         Ok(())
     }

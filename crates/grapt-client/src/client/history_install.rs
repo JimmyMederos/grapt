@@ -1,11 +1,6 @@
 //! Install a durable tail using the shared history and terminal identity policy.
 use super::*;
 
-/// How many installed views a client keeps. Each holds a whole bounded
-/// transcript, so a long run that visits many Sessions keeps only the most
-/// recent; a Session whose view was let go reconciles again when selected.
-pub(super) const RETAINED_VIEWS: usize = 8;
-
 impl<C: Connection> Client<C> {
     #[cfg(test)]
     pub(super) fn install_history(
@@ -47,11 +42,12 @@ impl<C: Connection> Client<C> {
         // The tail's newest settled lifecycle record replaces the terminal the
         // previous view held; a tail that settled nothing keeps it.
         let held = self
+            .store
             .views
             .get(session)
             .and_then(|previous| previous.held_terminal.clone());
         view.held_terminal = tail.or(held);
-        if let Some(previous) = self.views.get(session) {
+        if let Some(previous) = self.store.views.get(session) {
             view.queued = previous.queued.clone();
             view.interrupted_observed = previous.interrupted_observed.clone();
             // A durable relist does not contradict this independent live inbox
@@ -67,7 +63,7 @@ impl<C: Connection> Client<C> {
         // A closed stream can mean a permission was cancelled. Reload its
         // durable list too: the transcript's terminal does not remove a cached
         // ask, and a request that is still pending must remain visible.
-        self.views.insert(session.clone(), view);
+        self.store.views.insert(session.clone(), view);
         // A baseline for another scope, or one read while a resume waits for
         // its first frame, leaves nothing a resume could continue.
         if self.resume_pending() || self.selected.as_ref() != Some(session) {
@@ -80,14 +76,8 @@ impl<C: Connection> Client<C> {
         // this client cannot draw are counted, not treated as missing.
         // Every product install is a snapshot at its committed position P;
         // only a test install carries none and baselines at 0.
-        let baseline = self.positions.baseline.take().unwrap_or(0);
-        self.cursor.adopt_baseline(session, baseline);
+        self.stream.adopt_baseline(session, unsupported);
         self.retain_recent_views(session);
-        self.cursor.presentation_unsupported(unsupported);
-        // The re-read baseline is what a refused live frame was waiting for, so
-        // the gap recovery is over here and nowhere else; the overflow counter
-        // stays as history and must not keep re-announcing itself.
-        self.gap_recovery_pending = false;
         if matches!(older, history::OlderHistory::Failed { .. }) {
             self.diagnostics.degraded_reconciliations =
                 self.diagnostics.degraded_reconciliations.saturating_add(1);
@@ -100,21 +90,11 @@ impl<C: Connection> Client<C> {
     /// Session's view is never let go; an unconfirmed prompt's custody is
     /// held apart from views, so it never keeps one alive.
     fn retain_recent_views(&mut self, installed: &SessionWireId) {
-        self.view_order.retain(|session| session != installed);
-        self.view_order.push_back(installed.clone());
-        while self.view_order.len() > RETAINED_VIEWS {
-            let selected = self.selected.as_ref();
-            let Some(index) = self
-                .view_order
-                .iter()
-                .position(|session| selected != Some(session))
-            else {
-                break;
-            };
-            if let Some(evicted) = self.view_order.remove(index) {
-                self.views.remove(&evicted);
-                self.cursor.forget(&evicted);
-            }
+        for evicted in self
+            .store
+            .retain_recent_views(installed, self.selected.as_ref())
+        {
+            self.stream.forget(&evicted);
         }
     }
 }

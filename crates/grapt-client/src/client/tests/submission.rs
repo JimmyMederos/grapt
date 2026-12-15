@@ -312,7 +312,7 @@ fn a_third_unconfirmed_prompt_is_refused_and_the_kept_retries_still_run_once() {
         client.submit_prompt("kept unresolved draft"),
         Err(ClientError::UnconfirmedElsewhere { held: 2 })
     );
-    assert_eq!(client.pending.len(), 2);
+    assert_eq!(client.submissions.pending.len(), 2);
     assert!(client.connection.user_inputs(&c).is_empty(), "C was sent");
     for (session, id) in [(&a, "msg_witness0"), (&b, "msg_witness1")] {
         let Ok(()) = client.select(session) else {
@@ -325,7 +325,7 @@ fn a_third_unconfirmed_prompt_is_refused_and_the_kept_retries_still_run_once() {
             "an older retry id was lost at capacity"
         );
     }
-    assert!(client.pending.is_empty());
+    assert!(client.submissions.pending.is_empty());
 }
 
 #[test]
@@ -336,13 +336,13 @@ fn at_capacity_an_edit_does_not_replace_an_unresolved_prompt() {
         Err(ClientError::UnconfirmedEdit)
     );
     assert!(client.connection.user_inputs(&b).is_empty());
-    assert_eq!(client.pending.len(), 2);
+    assert_eq!(client.submissions.pending.len(), 2);
     assert_eq!(client.retry_prompt("edited draft"), Ok(false));
     assert_eq!(
         client.connection.user_inputs(&b),
         vec![Some("msg_witness1".to_owned())]
     );
-    assert_eq!(client.pending.len(), 1);
+    assert_eq!(client.submissions.pending.len(), 1);
 }
 
 #[test]
@@ -353,7 +353,10 @@ fn a_wire_refused_oversized_prompt_is_not_retained() {
         client.submit_prompt(&text),
         Err(ClientError::Wire(_))
     ));
-    assert!(client.pending.is_empty(), "the refused prompt was kept");
+    assert!(
+        client.submissions.pending.is_empty(),
+        "the refused prompt was kept"
+    );
 }
 
 #[test]

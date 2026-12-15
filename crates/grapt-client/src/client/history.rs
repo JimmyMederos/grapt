@@ -249,7 +249,7 @@ impl<C: Connection> Client<C> {
         bytes: usize,
     ) -> Result<PreparedTail, ClientError> {
         let mut view = tail_window(session, page, self.bounds)?;
-        let step = if self.history_window.is_some() {
+        let step = if self.store.history_window.is_some() {
             // The manual reading window shares this tail install and terminal
             // policy, but loads older pages only when navigation requests them.
             Step::Done(if page.next.is_some() && page.rows > 0 {
@@ -262,6 +262,7 @@ impl<C: Connection> Client<C> {
         };
         let carried = match step {
             Step::More(_) => self
+                .store
                 .views
                 .get(session)
                 .and_then(|previous| previous.older_than(&view.tail_rows)),
@@ -292,11 +293,11 @@ impl<C: Connection> Client<C> {
         if self.selected.as_ref() == Some(session) {
             for (message, id) in page.messages.iter().zip(&page.ids).rev() {
                 if matches!(message, crate::wire::DurableMessage::User { .. })
-                    && !self.promoted_inputs.contains(id)
+                    && !self.submissions.promoted_inputs.contains(id)
                 {
-                    self.promoted_inputs.push_back(id.clone());
-                    if self.promoted_inputs.len() > self.bounds.max_retained_slices {
-                        self.promoted_inputs.pop_front();
+                    self.submissions.promoted_inputs.push_back(id.clone());
+                    if self.submissions.promoted_inputs.len() > self.bounds.max_retained_slices {
+                        self.submissions.promoted_inputs.pop_front();
                     }
                 }
             }
@@ -373,11 +374,12 @@ impl<C: Connection> Client<C> {
             Err(error) => return self.backfill_failed(error.to_string()),
         };
         let unsupported = self
+            .stream
             .cursor
             .unsupported_rows()
             .saturating_add(page.unsupported);
-        self.cursor.presentation_unsupported(unsupported);
-        let Some(view) = self.views.get_mut(&walk.session) else {
+        self.stream.cursor.presentation_unsupported(unsupported);
+        let Some(view) = self.store.views.get_mut(&walk.session) else {
             return false;
         };
         let retained = match walk.staged.as_mut() {

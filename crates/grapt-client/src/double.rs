@@ -200,52 +200,23 @@ pub enum Fault {
 /// The double.
 #[derive(Debug)]
 pub struct ContractDouble {
-    /// How many times the outstanding-ask list has been read.
-    ///
-    /// COUNTED so a rate bound can be witnessed: a client that fetched on every
-    /// keystroke and one that fetched once a second are indistinguishable from
-    /// the outside without it.
-    permission_list_calls: usize,
-    /// How many times a message page has been read, COUNTED so a witness can
-    /// say how many reads a session took to go live.
-    message_list_calls: usize,
-    /// Synthetic long histories served in place of a session's recorded
-    /// messages; see `history_pages.rs`.
-    long_histories: BTreeMap<SessionWireId, Vec<history_pages::Synthetic>>,
-    /// Cut every page after this many rows, as the product's byte bound cuts
-    /// a page short while its cursor continues.
-    short_pages: Option<usize>,
-    /// Whether synthetic tool calls have completed.
-    tools_finished: bool,
+    /// Synthetic history paging and message-list call accounting.
+    history: history_pages::State,
     /// Every session a compaction was admitted for, in order. Producer state
     /// no client page ever shows, so it takes the producer's own durable-log
     /// bound (`max_retained_log_entries`): a request past it is refused as the
     /// frozen route's 409, never recorded and never dropped silently.
     compactions: Vec<SessionWireId>,
-    /// The session whose turn is blocked awaiting authority, if any.
-    blocked_session: Option<SessionWireId>,
     /// Per-session subagent model. An entry of `None` is an explicit
     /// inheritance, which is not the same as having no entry at all.
     subagent_models: BTreeMap<SessionWireId, Option<(String, String)>>,
-    /// List reads since that turn blocked.
-    reads_since_blocked: usize,
-    /// How many reads pass before the blocked turn actually asks.
-    ///
-    /// Two by default, so neither the entry read nor the post-submit one can
-    /// find it. A witness about the POLL RATE sets it beyond reach instead: it
-    /// needs the list to stay empty, because an ask on screen suppresses the
-    /// poll by design and would hide an unbounded fetch behind that.
-    reveal_after_reads: usize,
     /// Sessions, keyed by the TYPED identity and BOUNDED in count.
-    ///
-    /// Both properties were missing. The key was a `String`, so the producer
-    /// could hold two spellings of one session; and the map was unbounded, so a
-    /// long-lived double grew without limit at an ownership point no
-    /// client-side bound can reach.
     sessions: BTreeMap<SessionWireId, DoubleSession>,
     pending: Vec<String>,
     /// Outstanding asks, keyed by the typed identity and bounded per session.
     permissions: BTreeMap<SessionWireId, Vec<PendingPermission>>,
+    /// Permission-list call counter and delayed blocked-turn reveal state.
+    permission_polls: permissions::State,
     next_id: u64,
     fault: Fault,
     closed: bool,
@@ -259,40 +230,12 @@ pub struct ContractDouble {
     dropped_frames: usize,
     /// Sessions refused by the session-retention bound. Visible, never silent.
     dropped_sessions: usize,
-    /// Pending forms, raised by a witness rather than fixed.
-    ///
-    /// Empty by default, because an unprompted session has no pending
-    /// question, and a double that always had one would make the empty case --
-    /// the ordinary one -- the case nothing exercised.
+    /// Pending and settled forms, raised by a witness rather than fixed.
     forms: Vec<DoubleForm>,
-    /// A form to raise after a declared number of form-list reads, with its
-    /// session and title. See the `SessionFormList` arm.
-    scheduled_form: Option<(SessionWireId, String, usize)>,
-    /// Form-list reads seen since a form was scheduled.
-    form_list_reads: usize,
-    /// The fixed catalog this double serves; see [`ContractDouble::catalog`].
-    projects: Vec<crate::wire::ProjectRow>,
-    agents: Vec<crate::wire::AgentRow>,
-    models: Vec<crate::wire::ModelRow>,
-    /// The MCP server list this double serves. The default is one row per
-    /// member of the frozen `Mcp.Status` union, so a witness about any one
-    /// status need not construct the other five: a client proved against a
-    /// list that held only `connected` would acquire a hole at exactly the
-    /// status the contract also promises.
-    mcp_servers: Vec<crate::wire::McpServerRow>,
-    /// When set, `v2.mcp.list` answers the frozen 400 with this message
-    /// instead of the list — the refused-config shape the pane must render
-    /// in place of its rows.
-    mcp_refusal: Option<String>,
-    /// Worktrees whose `v2.mcp.list` answers the bare 400 — the unreadable
-    /// config shape — while every other project keeps serving its list.
-    mcp_unavailable: std::collections::BTreeSet<String>,
-    /// When nonzero, `v2.mcp.list` answers the bare 400 from its
-    /// `(n + 1)`-th read on: the witness that needs one green read and the
-    /// next red on the SAME project.
-    mcp_fail_after_reads: usize,
-    /// `v2.mcp.list` reads seen.
-    mcp_list_reads: usize,
+    /// Scheduled delayed form-reveal state.
+    form_polls: forms::State,
+    /// Fixed project/agent/model/MCP catalog state.
+    catalogs: catalogs::State,
 }
 
 /// One outstanding permission ask.
@@ -344,21 +287,13 @@ impl ContractDouble {
     pub fn new() -> Self {
         let (projects, agents, models) = Self::catalog();
         Self {
-            permission_list_calls: 0,
-            message_list_calls: 0,
-            long_histories: BTreeMap::new(),
-            short_pages: None,
-            tools_finished: false,
+            history: history_pages::State::default(),
             compactions: Vec::new(),
-            blocked_session: None,
             subagent_models: BTreeMap::new(),
-            reads_since_blocked: 0,
-            scheduled_form: None,
-            form_list_reads: 0,
-            reveal_after_reads: 2,
             sessions: BTreeMap::new(),
             pending: Vec::new(),
             permissions: BTreeMap::new(),
+            permission_polls: permissions::State::default(),
             next_id: 0,
             fault: Fault::None,
             closed: false,
@@ -368,14 +303,8 @@ impl ContractDouble {
             dropped_frames: 0,
             dropped_sessions: 0,
             forms: Vec::new(),
-            projects,
-            agents,
-            models,
-            mcp_servers: Self::mcp_catalog(),
-            mcp_refusal: None,
-            mcp_unavailable: std::collections::BTreeSet::new(),
-            mcp_fail_after_reads: 0,
-            mcp_list_reads: 0,
+            form_polls: forms::State::default(),
+            catalogs: catalogs::State::new(projects, agents, models, Self::mcp_catalog()),
         }
     }
 
@@ -437,7 +366,7 @@ impl ContractDouble {
     /// witnessed against a size no user has, and the difference is not
     /// cosmetic — it decides whether the list can be navigated at all.
     pub fn with_model_catalog_of(mut self, rows: usize) -> Self {
-        let existing = self.models.len();
+        let existing = self.catalogs.models().len();
         for index in existing..rows {
             let Ok(id) = crate::wire::model_id(&format!("model-{index:04}")) else {
                 continue;
@@ -445,7 +374,7 @@ impl ContractDouble {
             let Ok(provider_id) = crate::wire::provider_id("double") else {
                 continue;
             };
-            self.models.push(crate::wire::ModelRow {
+            self.catalogs.push(crate::wire::ModelRow {
                 id,
                 provider_id,
                 name: format!("Synthetic Model {index:04}"),
@@ -675,13 +604,7 @@ impl ContractDouble {
             .iter()
             .find(|(key, _)| key == "location[directory]")
             .map(|(_, value)| value.as_str());
-        match directory {
-            Some(directory) => self
-                .projects
-                .iter()
-                .find(|project| project.worktree == directory),
-            None => self.projects.first(),
-        }
+        self.catalogs.project(directory)
     }
 
     /// Mint the next deterministic identifier.
@@ -851,22 +774,21 @@ impl ContractDouble {
     /// Make `v2.mcp.list` answer the frozen 400 with this message, clearing
     /// the rows a refusal replaces.
     pub(crate) fn refuse_mcp_list(mut self, message: impl Into<String>) -> Self {
-        self.mcp_refusal = Some(message.into());
-        self.mcp_servers.clear();
+        self.catalogs.refuse_mcp_list(message);
         self
     }
 
     /// Make `v2.mcp.list` for `worktree` answer the bare 400 — the
     /// unreadable config shape — while other projects keep serving.
     pub(crate) fn mcp_unavailable_for(mut self, worktree: impl Into<String>) -> Self {
-        self.mcp_unavailable.insert(worktree.into());
+        self.catalogs.mark_mcp_unavailable(worktree);
         self
     }
 
     /// Make `v2.mcp.list` answer the bare 400 from its `(n + 1)`-th read on:
     /// one green read, the next red, on the same project.
     pub(crate) fn mcp_fail_after_reads(mut self, n: usize) -> Self {
-        self.mcp_fail_after_reads = n;
+        self.catalogs.fail_mcp_after_reads(n);
         self
     }
 }

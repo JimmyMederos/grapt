@@ -215,6 +215,7 @@ impl<C: Connection> Client<C> {
     > {
         let session = self.selected.as_ref().ok_or(ClientError::NoSelection)?;
         let held = self
+            .submissions
             .pending
             .get(session)
             .ok_or(ClientError::NoUnconfirmedPrompt)?;
@@ -230,15 +231,15 @@ impl<C: Connection> Client<C> {
         origin: SubmissionOrigin,
     ) -> Result<Admission, ClientError> {
         let session = self.selected.clone().ok_or(ClientError::NoSelection)?;
-        if self.undo.uncertain.is_some() {
+        if self.submissions.undo.uncertain.is_some() {
             return Err(ClientError::UndoUnconfirmed);
         }
-        self.undo.review_open = false;
-        if self.rewind_uncertain.as_ref() == Some(&session) {
+        self.submissions.undo.review_open = false;
+        if self.submissions.rewind_uncertain.as_ref() == Some(&session) {
             return Err(ClientError::RewindUnconfirmed);
         }
         self.require_launch_preset()?;
-        if self.launch_effort.is_some() {
+        if self.catalogs.has_launch_effort() {
             return Err(ClientError::NotOffered {
                 what: "launch reasoning effort has not been applied",
             });
@@ -246,8 +247,8 @@ impl<C: Connection> Client<C> {
         if !self.ready_to_chat() {
             return Err(ClientError::SelectionIncomplete);
         }
-        self.recovered = false;
-        if let Some(held) = self.pending.get(&session) {
+        self.submissions.recovered = false;
+        if let Some(held) = self.submissions.pending.get(&session) {
             if held.text != text || held.files != files || held.origin != origin {
                 if !held.files.is_empty() {
                     return Err(ClientError::UnconfirmedEdit);
@@ -279,7 +280,7 @@ impl<C: Connection> Client<C> {
     ) -> Result<Option<Check>, ClientError> {
         match answer {
             Ok(()) => {
-                self.pending.remove(&session);
+                self.submissions.pending.remove(&session);
                 Ok(None)
             }
             Err(error) if uncertain(&error) => {
@@ -292,7 +293,7 @@ impl<C: Connection> Client<C> {
                 };
                 let text_only = prompt.files.is_empty();
                 // A failed retry cannot erase the original uncertain request.
-                self.pending.entry(session).or_insert(prompt);
+                self.submissions.pending.entry(session).or_insert(prompt);
                 if text_only {
                     Ok(Some(check))
                 } else {
@@ -307,13 +308,13 @@ impl<C: Connection> Client<C> {
     /// refused either way, and a lost delivery is recovered only if confirmed.
     fn checked(&mut self, check: &Check, confirmed: bool) -> Result<(), ClientError> {
         if confirmed {
-            self.pending.remove(&check.session);
+            self.submissions.pending.remove(&check.session);
         }
         match (check.edit, confirmed) {
             (true, true) => Err(ClientError::EarlierSubmitted),
             (true, false) => Err(ClientError::UnconfirmedEdit),
             (false, true) => {
-                self.recovered = true;
+                self.submissions.recovered = true;
                 Ok(())
             }
             (false, false) => Err(ClientError::Unconfirmed),
@@ -322,17 +323,17 @@ impl<C: Connection> Client<C> {
 
     /// Whether `session` holds a prompt the service has not confirmed.
     pub fn holds_unconfirmed(&self, session: &SessionWireId) -> bool {
-        self.pending.contains_key(session)
+        self.submissions.has_pending(session)
     }
 
     pub fn has_unconfirmed_prompt(&self) -> bool {
         self.selected
             .as_ref()
-            .is_some_and(|session| self.pending.contains_key(session))
+            .is_some_and(|session| self.submissions.has_pending(session))
     }
 
     pub fn take_recovered(&mut self) -> bool {
-        std::mem::take(&mut self.recovered)
+        std::mem::take(&mut self.submissions.recovered)
     }
 
     pub(super) fn queued_inputs_unavailable(
@@ -340,7 +341,7 @@ impl<C: Connection> Client<C> {
         session: &SessionWireId,
         error: ClientError,
     ) {
-        if let Some(view) = self.views.get_mut(session) {
+        if let Some(view) = self.store.views.get_mut(session) {
             view.queued.unavailable = Some(error.to_string().chars().take(512).collect());
         }
     }
@@ -351,7 +352,8 @@ impl<C: Connection> Client<C> {
         bytes: &[u8],
     ) -> Result<(), ClientError> {
         let queued = crate::wire::queued_inputs(bytes, session)?;
-        self.views
+        self.store
+            .views
             .get_mut(session)
             .ok_or(ClientError::NoSelection)?
             .queued = queued;
@@ -365,10 +367,11 @@ impl<C: Connection> Client<C> {
         files: &[grapt_api::wire::PromptInputFileAttachmentDto],
         origin: SubmissionOrigin,
     ) -> Result<(PendingPrompt, Vec<u8>), ClientError> {
-        let id = match self.pending.get(session) {
+        let id = match self.submissions.pending.get(session) {
             Some(held) => held.id.clone(),
             None => {
                 let ids = self
+                    .submissions
                     .input_ids
                     .as_ref()
                     .ok_or(ClientError::InputIdentityUnavailable)?;
@@ -378,6 +381,7 @@ impl<C: Connection> Client<C> {
         };
         let body = crate::wire::encode_submission(text, &id, files, origin)?;
         let held_bytes = self
+            .submissions
             .pending
             .iter()
             .filter(|(id, _)| *id != session)
@@ -396,11 +400,11 @@ impl<C: Connection> Client<C> {
             });
         }
 
-        if !self.pending.contains_key(session)
-            && self.pending.len() >= self.bounds.max_retained_sessions
+        if !self.submissions.has_pending(session)
+            && self.submissions.pending.len() >= self.bounds.max_retained_sessions
         {
             return Err(ClientError::UnconfirmedElsewhere {
-                held: self.pending.len(),
+                held: self.submissions.pending.len(),
             });
         }
         Ok((

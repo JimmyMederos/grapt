@@ -25,7 +25,7 @@ mod tests;
 
 impl<C: Connection> Client<C> {
     pub fn projects(&self) -> &[crate::wire::ProjectRow] {
-        &self.projects
+        self.catalogs.projects()
     }
 
     /// The agent roster for the selected project, hidden rows already removed.
@@ -34,7 +34,7 @@ impl<C: Connection> Client<C> {
     /// marked hidden are a rendering decision this crate can witness rather
     /// than an absence nobody wrote down.
     pub fn agents(&self) -> &[crate::wire::AgentRow] {
-        &self.agents
+        self.catalogs.agents()
     }
 
     pub(super) fn install_agents(&mut self, agents: Vec<crate::wire::AgentRow>) {
@@ -54,26 +54,26 @@ impl<C: Connection> Client<C> {
                 !agent.hidden && agent.mode != grapt_api::wire::AgentInfoDtoMode::Subagent
             })
             .collect();
-        self.agents = self.keep_catalog(visible, self.bounds.max_catalog_rows);
+        let bounded = self.keep_catalog(visible, self.bounds.max_catalog_rows);
+        self.catalogs.set_agents(bounded);
     }
 
     pub(super) fn saved_agent_offered(&self, id: &crate::wire::AgentWireId) -> bool {
-        self.agents.iter().any(|row| &row.id == id)
-            || self.catalog_refresh.hidden_agents.contains(id)
+        self.catalogs.offers_agent(id) || self.catalog_refresh.hidden_agents.contains(id)
     }
 
     pub fn models(&self) -> &[crate::wire::ModelRow] {
-        &self.models
+        self.catalogs.models()
     }
 
     /// The configured MCP servers, once the pane has read them.
     pub fn mcp_servers(&self) -> &[crate::wire::McpServerRow] {
-        &self.mcp_servers
+        &self.mcp.servers
     }
 
     /// The config refusal or inspection read error shown in place of stale rows.
     pub fn mcp_refusal(&self) -> Option<&str> {
-        self.mcp_refusal.as_deref()
+        self.mcp.refusal()
     }
 
     /// Begin a bounded MCP read; socket transports finish in `pump`.
@@ -99,12 +99,12 @@ impl<C: Connection> Client<C> {
                 "An operator request is already in progress; draft kept.".into(),
             ));
         }
-        self.mcp_servers.clear();
-        self.mcp_refusal = None;
+        self.mcp.servers.clear();
+        self.mcp.clear_refusal();
         let result = self.fetch_mcp(inspect);
         if inspect {
             if let Err(error) = &result {
-                self.mcp_refusal = Some(error.to_string());
+                self.mcp.set_refusal(error.to_string());
             }
         }
         result
@@ -125,7 +125,7 @@ impl<C: Connection> Client<C> {
         } else {
             request.with_query("location[directory]", &location.directory)
         };
-        self.mcp_read = Some(McpRead {
+        self.mcp.read = Some(McpRead {
             // Old startup forms may be suspended after process loss. They do
             // not identify a human wait belonging to this new acquisition.
             existing_forms: self
@@ -142,13 +142,13 @@ impl<C: Connection> Client<C> {
     }
 
     pub fn mcp_catalog_pending(&self) -> bool {
-        self.mcp_read.is_some()
+        self.mcp.read.is_some()
     }
 
     pub fn cancel_mcp_catalog(&mut self) {
-        if self.mcp_read.take().is_some() {
+        if self.mcp.read.take().is_some() {
             self.connection.cancel_operator();
-            self.mcp_refusal = Some("MCP inspection canceled; draft kept.".into());
+            self.mcp.set_refusal("MCP inspection canceled; draft kept.");
         }
     }
 
@@ -156,41 +156,42 @@ impl<C: Connection> Client<C> {
     /// refusal, which the waiting command reports.
     pub(super) fn refuse_mcp_catalog(&mut self, refusal: String) {
         self.reads.mcp_refresh_needed = false;
-        if self.mcp_read.take().is_some() {
+        if self.mcp.read.take().is_some() {
             self.connection.cancel_operator();
-            self.mcp_refusal = Some(refusal);
+            self.mcp.set_refusal(refusal);
         }
     }
 
     pub(super) fn advance_mcp_catalog(&mut self) -> bool {
-        if self.mcp_read.is_none()
+        if self.mcp.read.is_none()
             && self.reads.mcp_refresh_needed
             && !self.operator_request_pending()
             && !self.catalog_pending()
         {
             self.reads.mcp_refresh_needed = false;
             if let Err(error) = self.fetch_mcp(true) {
-                self.mcp_refusal = Some(error.to_string());
+                self.mcp.set_refusal(error.to_string());
             }
             return true;
         }
-        let Some(read) = &self.mcp_read else {
+        let Some(read) = &self.mcp.read else {
             return false;
         };
         if self.form_location().as_ref() != Some(&read.location) || self.selected != read.session {
             self.cancel_mcp_catalog();
-            self.mcp_refusal = Some("Session or location changed; MCP result discarded.".into());
+            self.mcp
+                .set_refusal("Session or location changed; MCP result discarded.");
             return true;
         }
         self.connection.operator_human_wait(
-            self.location_forms
-                .startup_wait(&read.location, &read.existing_forms),
+            self.authority
+                .location_startup_wait(&read.location, &read.existing_forms),
         );
         let result = self.poll_operator();
         match self.finish_mcp_read(result) {
             Ok(changed) => changed,
             Err(error) => {
-                self.mcp_refusal = Some(error.to_string());
+                self.mcp.set_refusal(error.to_string());
                 true
             }
         }
@@ -204,7 +205,8 @@ impl<C: Connection> Client<C> {
             return Ok(false);
         }
         let read = self
-            .mcp_read
+            .mcp
+            .read
             .take()
             .ok_or_else(|| ClientError::Mcp("No MCP read pending.".into()))?;
         if self.form_location().as_ref() != Some(&read.location) || self.selected != read.session {
@@ -219,32 +221,35 @@ impl<C: Connection> Client<C> {
             )
         }) {
             Ok(bytes) => {
-                let rows = if read.operation == Operation::McpInspect {
-                    crate::wire::decode_mcp_inspection(&bytes)?
-                } else {
-                    crate::wire::decode_mcp_servers(&bytes)?
-                };
-                self.mcp_servers = self.keep_catalog(rows, self.bounds.max_catalog_rows);
-                let owner = (read.session, read.location);
-                if self.mcp_watch_owner.as_ref() != Some(&owner)
-                    || read.operation == Operation::McpInspect
-                {
-                    self.mcp_watches.clear();
-                }
-                if read.operation == Operation::McpInspect {
+                let (rows, parsed_watches) = if read.operation == Operation::McpInspect {
+                    let rows = crate::wire::decode_mcp_inspection(&bytes)?;
                     let dto: grapt_api::wire::McpInspectionResponseDto =
                         serde_json::from_slice(&bytes)
                             .map_err(|error| ClientError::Mcp(error.to_string()))?;
-                    if let Some(rows) = dto.subscriptions().as_present() {
-                        self.mcp_watches = rows.as_slice().to_vec();
+                    let watches = dto
+                        .subscriptions()
+                        .as_present()
+                        .map(|rows| rows.as_slice().to_vec());
+                    (rows, Some(watches))
+                } else {
+                    (crate::wire::decode_mcp_servers(&bytes)?, None)
+                };
+                self.mcp.servers = self.keep_catalog(rows, self.bounds.max_catalog_rows);
+                let owner = (read.session, read.location);
+                match parsed_watches {
+                    Some(watches) => {
+                        self.mcp.rebind_watch_owner(owner, true);
+                        if let Some(rows) = watches {
+                            self.mcp.watches = rows;
+                        }
                     }
+                    None => self.mcp.rebind_watch_owner(owner, false),
                 }
-                self.mcp_watch_owner = Some(owner);
                 Ok(true)
             }
             Err(ClientError::Refused { message, .. }) => {
-                self.mcp_watches.clear();
-                self.mcp_refusal = Some(message);
+                self.mcp.watches.clear();
+                self.mcp.set_refusal(message);
                 Ok(true)
             }
             Err(error) => Err(error),
@@ -252,15 +257,15 @@ impl<C: Connection> Client<C> {
     }
 
     pub fn project(&self) -> Option<&crate::wire::ProjectRow> {
-        self.project.as_ref()
+        self.catalogs.project()
     }
 
     pub fn agent(&self) -> Option<&crate::wire::AgentWireId> {
-        self.agent.as_ref()
+        self.catalogs.agent()
     }
 
     pub fn model(&self) -> Option<&crate::wire::ModelRow> {
-        self.model.as_ref()
+        self.catalogs.model()
     }
 
     /// Whether a prompt may be composed yet.
@@ -271,7 +276,7 @@ impl<C: Connection> Client<C> {
     /// user never chose — or fail at the server with an error the user has no
     /// way to connect to the screen they were looking at.
     pub fn ready_to_chat(&self) -> bool {
-        self.project.is_some() && self.agent.is_some() && self.model.is_some()
+        self.catalogs.ready_to_chat()
     }
 
     /// Keep at most `bound` rows, COUNTING whatever that refuses.
@@ -352,19 +357,25 @@ impl<C: Connection> Client<C> {
                 "Launch directory must be an absolute backend path within 4096 bytes.",
             ));
         }
-        self.launch_directory = Some(directory.to_owned());
-        self.launch_project = Some(crate::wire::ProjectRow {
-            id,
-            worktree,
-            name: None,
-        });
+        self.catalogs.set_launch_offer(
+            directory.to_owned(),
+            crate::wire::ProjectRow {
+                id,
+                worktree,
+                name: None,
+            },
+        );
         Ok(())
     }
 
     /// Open the explicitly offered directory as a new draft, without a write.
     /// Session creation retains the same uncertainty guard as cached drafts.
     pub fn begin_directory_draft(&mut self) -> Result<(), ClientError> {
-        let project = self.launch_project.clone().ok_or(ClientError::NoProject)?;
+        let project = self
+            .catalogs
+            .launch_project()
+            .cloned()
+            .ok_or(ClientError::NoProject)?;
         self.select_project(&project)?;
         self.draft_creation = creation::Draft::Ready;
         Ok(())
@@ -383,11 +394,9 @@ impl<C: Connection> Client<C> {
 
     pub(super) fn accept_projects(&mut self, bytes: &[u8]) -> Result<(), ClientError> {
         let mut rows = crate::wire::decode_projects(bytes)?;
-        if let Some(project) = &self.launch_project {
-            rows.retain(|row| row.id != project.id || row.worktree != project.worktree);
-            rows.insert(0, project.clone());
-        }
-        self.projects = self.keep_catalog(rows, self.bounds.max_catalog_rows);
+        self.catalogs.prepend_launch_project(&mut rows);
+        let bounded = self.keep_catalog(rows, self.bounds.max_catalog_rows);
+        self.catalogs.set_projects(bounded);
         Ok(())
     }
 
@@ -415,19 +424,17 @@ impl<C: Connection> Client<C> {
         {
             self.catalog_refresh.binding = None;
         }
-        self.location_forms.clear();
+        self.authority.clear_location_forms();
         self.reads.forms.location_dirty = true;
         self.raise_session_forms(true);
         // A location change ends any resume of the stream it scoped.
         self.drop_resume();
         self.selection_stamp = self.selection_stamp.next();
-        self.project = Some(project.clone());
-        self.agent = None;
-        self.model = None;
-        self.mcp_servers.clear();
+        self.catalogs.select_project(project.clone());
+        self.mcp.servers.clear();
         self.cancel_mcp_catalog();
-        self.mcp_refusal = None;
-        self.mcp_login = None;
+        self.mcp.clear_refusal();
+        self.mcp.login = None;
         self.cancel_operator_request();
         if self.catalog_refresh.enabled() {
             return self.start_catalog_refresh();
@@ -438,11 +445,7 @@ impl<C: Connection> Client<C> {
     /// Re-read the agent roster and model catalog for the selected project.
     pub(super) fn refresh_catalog(&mut self) -> Result<(), ClientError> {
         self.catalog_refresh.hidden_agents.clear();
-        let Some(directory) = self
-            .project
-            .as_ref()
-            .map(|project| project.worktree.clone())
-        else {
+        let Some(directory) = self.catalogs.project_directory().map(str::to_owned) else {
             return Err(ClientError::NoProject);
         };
 
@@ -465,7 +468,8 @@ impl<C: Connection> Client<C> {
             None,
         )?;
         let rows = crate::wire::decode_models(&bytes)?;
-        self.models = self.keep_catalog(rows, self.bounds.max_model_rows);
+        let bounded = self.keep_catalog(rows, self.bounds.max_model_rows);
+        self.catalogs.set_models(bounded);
 
         // The default is read but NOT auto-applied. The journey asks the user
         // to select a model before chatting; pre-selecting the default would
@@ -479,13 +483,14 @@ impl<C: Connection> Client<C> {
             Some(&directory),
             None,
         )?;
-        self.default_model = crate::wire::decode_model_default(&bytes)?;
+        self.catalogs
+            .set_default_model(crate::wire::decode_model_default(&bytes)?);
         Ok(())
     }
 
     /// The model this location starts on, if it declares one.
     pub fn default_model(&self) -> Option<&crate::wire::ModelRow> {
-        self.default_model.as_ref()
+        self.catalogs.default_model()
     }
 
     /// Choose the agent for subsequent work.
@@ -496,7 +501,7 @@ impl<C: Connection> Client<C> {
     /// chosen before the first session, and the frozen frontend also lets an
     /// open session switch.
     pub fn select_agent(&mut self, agent: &crate::wire::AgentWireId) -> Result<(), ClientError> {
-        if !self.agents.iter().any(|row| &row.id == agent) {
+        if !self.catalogs.offers_agent(agent) {
             return Err(ClientError::NotOffered { what: "agent" });
         }
         if let Some(session) = self.selected.clone() {
@@ -520,7 +525,7 @@ impl<C: Connection> Client<C> {
         &mut self,
         agent: &crate::wire::AgentWireId,
     ) -> Result<Accepted, ClientError> {
-        if !self.agents.iter().any(|row| &row.id == agent) {
+        if !self.catalogs.offers_agent(agent) {
             return Err(ClientError::NotOffered { what: "agent" });
         }
         let Some(session) = self.selected.clone() else {
@@ -560,7 +565,7 @@ impl<C: Connection> Client<C> {
     }
 
     pub(super) fn chose_agent(&mut self, agent: crate::wire::AgentWireId) -> Accepted {
-        self.agent = Some(agent);
+        self.catalogs.set_agent(Some(agent));
         self.persist_catalog_choice();
         Accepted::Done(Done::Applied)
     }
@@ -622,12 +627,7 @@ impl<C: Connection> Client<C> {
         model: &crate::wire::ModelRow,
     ) -> Result<crate::wire::ModelRow, ClientError> {
         let model = self.effort_choice(model)?;
-        let offered = self.models.iter().any(|row| {
-            row.id == model.id
-                && row.provider_id == model.provider_id
-                && row.variant == model.variant
-        });
-        if !offered {
+        if !self.catalogs.offers_model(&model) {
             return Err(ClientError::NotOffered { what: "model" });
         }
         if !model.enabled {
@@ -637,8 +637,7 @@ impl<C: Connection> Client<C> {
     }
 
     pub(super) fn chose_model(&mut self, model: crate::wire::ModelRow) -> Accepted {
-        self.model = Some(model);
-        self.launch_effort = None;
+        self.catalogs.select_model(model);
         self.persist_catalog_choice();
         Accepted::Done(Done::Applied)
     }
@@ -653,15 +652,15 @@ impl<C: Connection> Client<C> {
     #[cfg(test)]
     pub(crate) fn select_first_offer(&mut self) -> Result<(), ClientError> {
         self.refresh_projects()?;
-        let Some(project) = self.projects.first().cloned() else {
+        let Some(project) = self.catalogs.projects().first().cloned() else {
             return Err(ClientError::NotOffered { what: "project" });
         };
         self.select_project(&project)?;
-        let Some(agent) = self.agents.first().map(|row| row.id.clone()) else {
+        let Some(agent) = self.catalogs.agents().first().map(|row| row.id.clone()) else {
             return Err(ClientError::NotOffered { what: "agent" });
         };
         self.select_agent(&agent)?;
-        let Some(model) = self.models.iter().find(|row| row.enabled).cloned() else {
+        let Some(model) = self.catalogs.first_enabled_model() else {
             return Err(ClientError::NotOffered { what: "model" });
         };
         self.select_model(&model)

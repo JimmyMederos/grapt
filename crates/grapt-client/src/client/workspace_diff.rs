@@ -3,18 +3,17 @@ use super::prepared::{Accepted, Done, Route, Step};
 use super::*;
 impl<C: Connection> Client<C> {
     pub fn workspace_diff(&self) -> Result<Option<&crate::wire::WorkspaceDiff>, &ClientError> {
-        self.workspace_diff.as_ref().map(Option::as_ref)
+        self.workspace.workspace_diff()
     }
     /// Build `/diff`'s read as a prepared step. A failure is kept as the
     /// diff's error, which the view shows; the command settles.
     pub fn prepare_workspace_diff(&mut self) -> Accepted {
         let call = (|| {
             let directory = self
-                .project
-                .as_ref()
+                .catalogs
+                .project_directory()
                 .ok_or(ClientError::NoProject)?
-                .worktree
-                .clone();
+                .to_owned();
             let route = Route {
                 location: Some(&directory),
                 ..Route::new(Operation::WorkspaceDiff, None)
@@ -43,9 +42,11 @@ impl<C: Connection> Client<C> {
     }
 
     fn install_workspace_diff(&mut self, answer: Result<Vec<u8>, ClientError>) -> Accepted {
-        self.workspace_diff = answer
-            .and_then(|bytes| Ok(crate::wire::decode_workspace_diff(&bytes)?))
-            .map(Some);
+        self.workspace.set_workspace_diff(
+            answer
+                .and_then(|bytes| Ok(crate::wire::decode_workspace_diff(&bytes)?))
+                .map(Some),
+        );
         Accepted::Done(Done::Applied)
     }
 }

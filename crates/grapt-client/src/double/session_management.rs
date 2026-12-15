@@ -149,7 +149,7 @@ impl ContractDouble {
         // An agent outside the served roster is a 400 rather than a
         // silent accept. A double that accepted anything would let the
         // client ship a selection the product refuses.
-        if !self.agents.iter().any(|row| row.id == agent) {
+        if !self.catalogs.offers_agent(&agent) {
             return Ok(WireResponse {
                 status: 400,
                 body: Vec::new(),
@@ -195,10 +195,7 @@ impl ContractDouble {
         // Matched on the PAIR. A model id alone is not unique across
         // providers, so accepting it alone here would make the double
         // agree with a client defect the product would not.
-        let known = self
-            .models
-            .iter()
-            .any(|row| row.id == model && row.provider_id == provider && row.enabled);
+        let known = self.catalogs.offers_model(&model, &provider);
         if !known {
             return Ok(WireResponse {
                 status: 400,
@@ -246,16 +243,12 @@ impl ContractDouble {
         // unknown directory is a 400: creating a session at a location
         // the catalog never offered is how a client ends up chatting
         // outside the project the screen names.
-        if !self
-            .projects
-            .iter()
-            .any(|project| project.worktree == directory)
-        {
+        let Some(project) = self.catalogs.project_by_worktree(&directory).cloned() else {
             return Ok(WireResponse {
                 status: 400,
                 body: Vec::new(),
             });
-        }
+        };
         // The session-retention bound refuses VISIBLY, over the wire, as
         // a 503. A producer at its bound is declining work it is bounded
         // from doing — the same disposition the host's own admission
@@ -267,11 +260,7 @@ impl ContractDouble {
                 body: Vec::new(),
             });
         };
-        let project = self
-            .projects
-            .iter()
-            .find(|row| row.worktree == directory)
-            .cloned();
+        let project = Some(project);
         let (title, parent) = match self.sessions.get_mut(&id) {
             Some(entry) => {
                 entry.project = project;

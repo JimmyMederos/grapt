@@ -19,8 +19,8 @@ impl<C: Connection> Client<C> {
         self.cancel_worktree();
         self.cancel_claude_plugin();
         self.connection.cancel_operator();
-        self.mcp_auth = None;
-        self.mcp_content = None;
+        self.mcp.auth = None;
+        self.mcp.content = None;
         self.side_session = None;
         self.cancel_mcp_catalog();
     }
@@ -30,7 +30,7 @@ impl<C: Connection> Client<C> {
         // Host-started I/O never coexists with a pending resume.
         self.abandon_resume();
         let session = self.selected.clone().ok_or(ClientError::NoSelection)?;
-        if self.pending.contains_key(&session) {
+        if self.submissions.has_pending(&session) {
             return Err(ClientError::Unconfirmed);
         }
         if self.operator_request_pending() {

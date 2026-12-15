@@ -141,17 +141,17 @@ fn all_eight_children_update_without_switching_or_changing_the_selected_transcri
         );
     }
     // Unlisted identities cannot grow or displace the bounded picker observations.
-    let listed = client.activity.len();
+    let listed = client.store.activity.len();
     for n in 0..300 {
         let id = crate::wire::session_id(&format!("ses_unknown_{n}"))?;
         client.peer_mut().frames.push_back(status(&id, "busy", 400));
         client.pump_at(std::time::Duration::ZERO)?;
     }
-    assert_eq!(client.activity.len(), listed);
+    assert_eq!(client.store.activity.len(), listed);
     client.peer_mut().frames.push_back(FramePoll::Closed);
     client.pump_at(std::time::Duration::ZERO)?;
     assert!(
-        client.activity.is_empty(),
+        client.store.activity.is_empty(),
         "a closed subscription invalidates its live statuses"
     );
     Ok(())

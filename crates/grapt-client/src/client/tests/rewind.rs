@@ -279,7 +279,7 @@ fn rw_a_preview_answered_after_the_session_moved_cuts_nothing() {
     assert!(client.accept(preview, response).is_err());
     assert_eq!(client.selected(), Some(&other));
     assert!(client.connection.commits.is_empty(), "no cut was sent");
-    assert!(client.rewind_uncertain.is_none());
+    assert!(client.submissions.rewind_uncertain.is_none());
 }
 
 /// The cut and the Session it was run for, after its preview was answered.
@@ -311,7 +311,7 @@ fn rw_no_retry_is_sent_once_the_selection_moved() {
         Err(ClientError::RewindUnconfirmed)
     ));
     assert_eq!(client.connection.commits.len(), 1, "no retry was sent");
-    assert_eq!(client.rewind_uncertain, Some(session));
+    assert_eq!(client.submissions.rewind_uncertain, Some(session));
 }
 
 #[test]

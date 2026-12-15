@@ -56,7 +56,7 @@ impl<C: Connection> Client<C> {
             PeriodicRead::Sessions => (Operation::SessionList, None, None),
             PeriodicRead::SessionForms => {
                 let Some(session) = self.selected.clone() else {
-                    self.forms.clear();
+                    self.authority.clear_session_forms();
                     self.reads.forms.session_dirty = false;
                     return Ok(None);
                 };
@@ -64,7 +64,7 @@ impl<C: Connection> Client<C> {
             }
             PeriodicRead::LocationForms => {
                 let Some(location) = self.form_location() else {
-                    self.location_forms.clear();
+                    self.authority.clear_location_forms();
                     return Ok(None);
                 };
                 (Operation::FormRequestList, None, Some(location))

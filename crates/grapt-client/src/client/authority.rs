@@ -15,7 +15,7 @@ pub(super) struct PermissionCandidate {
 impl<C: Connection> Client<C> {
     /// Pending forms for the selected session.
     pub fn forms(&self) -> &[crate::wire::FormRow] {
-        &self.forms
+        self.authority.forms()
     }
 
     /// Raise the hint to re-read the selected Session forms, stamping it.
@@ -54,7 +54,7 @@ impl<C: Connection> Client<C> {
     /// and the renderer no longer has an absence to explain.
     pub fn refresh_forms(&mut self) -> Result<(), ClientError> {
         let Some(session) = self.selected.clone() else {
-            self.forms.clear();
+            self.authority.clear_session_forms();
             self.reads.forms.session_dirty = false;
             return Ok(());
         };
@@ -73,7 +73,7 @@ impl<C: Connection> Client<C> {
     /// there is nothing to ask: the forms clear and it settles at once.
     pub fn prepare_forms_refresh(&mut self) -> Result<Accepted, ClientError> {
         let Some(session) = self.selected.clone() else {
-            self.forms.clear();
+            self.authority.clear_session_forms();
             self.reads.forms.session_dirty = false;
             return Ok(Accepted::Done(Done::Applied));
         };
@@ -113,10 +113,9 @@ impl<C: Connection> Client<C> {
     }
 
     pub(super) fn install_session_forms(&mut self, bytes: &[u8]) -> Result<(), ClientError> {
-        self.forms = crate::wire::decode_session_forms(bytes)?
-            .into_iter()
-            .take(self.bounds.max_retained_permissions)
-            .collect();
+        let forms = crate::wire::decode_session_forms(bytes)?;
+        self.authority
+            .set_session_forms(forms, self.bounds.max_retained_permissions);
         self.reads.forms.session_dirty = false;
         Ok(())
     }
@@ -175,7 +174,7 @@ impl<C: Connection> Client<C> {
 
     /// Publish a permission candidate; nothing here can fail.
     pub(super) fn commit_permissions(&mut self, candidate: PermissionCandidate) {
-        self.permissions = candidate.asks;
+        self.authority.set_permissions(candidate.asks);
         self.diagnostics.permissions_dropped = candidate.dropped;
     }
 
@@ -210,8 +209,7 @@ impl<C: Connection> Client<C> {
         )?;
         // The send-only API does not re-list, but its acknowledged settlement
         // answers this ask.
-        self.permissions
-            .retain(|ask| !(&ask.session_id == session && &ask.request_id == request_id));
+        self.authority.settle_permission(session, request_id);
         Ok(())
     }
 

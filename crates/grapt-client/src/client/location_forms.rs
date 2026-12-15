@@ -14,12 +14,25 @@ impl Retained {
         *self = Self::default();
     }
 
-    fn at(&self, location: Option<&FormLocation>) -> &[FormRow] {
+    pub(super) fn at(&self, location: Option<&FormLocation>) -> &[FormRow] {
         if location.is_some() && self.location.as_ref() == location {
             &self.rows
         } else {
             &[]
         }
+    }
+
+    pub(super) fn set(&mut self, location: FormLocation, rows: Vec<FormRow>, max_retained: usize) {
+        self.location = Some(location);
+        self.rows = rows
+            .into_iter()
+            .filter(|row| !matches!(row.owner, FormOwner::Session(_)))
+            .take(max_retained)
+            .collect();
+    }
+
+    pub(super) fn settle(&mut self, form: &FormWireId) {
+        self.rows.retain(|row| row.id != *form);
     }
 
     pub(super) fn startup_wait(
@@ -67,12 +80,12 @@ impl<C: Connection> Client<C> {
         })
     }
     pub fn location_forms(&self) -> &[FormRow] {
-        self.location_forms.at(self.form_location().as_ref())
+        self.authority.location_forms(self.form_location().as_ref())
     }
 
     pub fn refresh_location_forms(&mut self) -> Result<(), ClientError> {
         let Some(location) = self.form_location() else {
-            self.location_forms.clear();
+            self.authority.clear_location_forms();
             return Ok(());
         };
         let bytes = self.ingest(
@@ -106,19 +119,13 @@ impl<C: Connection> Client<C> {
 
     /// Install an already validated location snapshot without a request.
     pub(super) fn install_location_form_rows(&mut self, actual: FormLocation, rows: Vec<FormRow>) {
-        self.location_forms = Retained {
-            location: Some(actual),
-            rows: rows
-                .into_iter()
-                .filter(|row| !matches!(row.owner, FormOwner::Session(_)))
-                .take(self.bounds.max_retained_permissions)
-                .collect(),
-        };
+        self.authority
+            .set_location_forms(actual, rows, self.bounds.max_retained_permissions);
     }
 
     /// A settled location form leaves the retained list before it is re-read.
     pub(super) fn settled_location_form(&mut self, form: &FormWireId) {
-        self.location_forms.rows.retain(|row| row.id != *form);
+        self.authority.settle_location_form(form);
     }
 
     pub fn location_form(

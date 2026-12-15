@@ -4,7 +4,7 @@ use super::*;
 
 impl<C: Connection> Client<C> {
     pub fn status_account(&self) -> Result<Option<&str>, &ClientError> {
-        self.status_account.as_ref().map(Option::as_deref)
+        self.workspace.status_account()
     }
 
     /// Build `/status`'s reads as prepared steps: the selected Session's
@@ -44,8 +44,9 @@ impl<C: Connection> Client<C> {
         answer: Result<Vec<u8>, ClientError>,
     ) -> Result<Accepted, ClientError> {
         status_for(self.selected.as_ref(), session)?;
-        self.status_account =
-            answer.and_then(|bytes| Ok(crate::wire::decode_provider_account(&bytes, provider)?));
+        self.workspace.set_status_account(
+            answer.and_then(|bytes| Ok(crate::wire::decode_provider_account(&bytes, provider)?)),
+        );
         Ok(Accepted::Done(Done::Applied))
     }
 
@@ -54,14 +55,13 @@ impl<C: Connection> Client<C> {
     fn prepare_status_account(&mut self, session: Option<SessionWireId>) -> Accepted {
         let call = (|| {
             let directory = self
-                .project
-                .as_ref()
+                .catalogs
+                .project_directory()
                 .ok_or(ClientError::NoProject)?
-                .worktree
-                .clone();
+                .to_owned();
             let provider = self
-                .model
-                .as_ref()
+                .catalogs
+                .model()
                 .ok_or(ClientError::SelectionIncomplete)?
                 .provider_id
                 .clone();
@@ -78,7 +78,7 @@ impl<C: Connection> Client<C> {
     }
 
     fn status_failed(&mut self, error: ClientError) -> Accepted {
-        self.status_account = Err(error);
+        self.workspace.set_status_account(Err(error));
         Accepted::Done(Done::Applied)
     }
 }

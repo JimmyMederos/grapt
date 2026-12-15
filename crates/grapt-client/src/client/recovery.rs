@@ -135,7 +135,7 @@ impl<C: Connection> Client<C> {
                     Duration::ZERO
                 })
             } else if self.selected.is_some()
-                && (!self.cursor.state().is_live() || !self.connection.subscribed())
+                && (!self.stream.cursor.state().is_live() || !self.connection.subscribed())
             {
                 Some(self.recovery.history_due.saturating_sub(now))
             } else {
@@ -149,7 +149,7 @@ impl<C: Connection> Client<C> {
             };
         // Tool acquisition has its own incremental socket. Progress events may
         // stop before its reply arrives, so it must keep the quiet backend awake.
-        let tools = self.tool_refresh.as_ref().map(|_| poll);
+        let tools = self.stream.tool_refresh.as_ref().map(|_| poll);
         let commands = self.commands_pending().then_some(poll);
         let catalog =
             (self.catalog_pending() || self.catalog_refresh.reading_repository()).then_some(poll);
@@ -251,7 +251,7 @@ impl<C: Connection> Client<C> {
         }
         // A pending resume defers its history read until the first frame.
         if !self.history_blocks_stream()
-            && (!self.cursor.state().is_live() || !self.connection.subscribed())
+            && (!self.stream.cursor.state().is_live() || !self.connection.subscribed())
             && now >= self.recovery.history_due
             && !self.resume_pending()
         {
@@ -278,7 +278,7 @@ impl<C: Connection> Client<C> {
                 self.recovery.history_due = now.saturating_add(self.recovery.history_delay);
                 self.recovery.history_delay =
                     self.recovery.history_delay.saturating_mul(2).min(RETRY_MAX);
-                self.cursor.stream_closed();
+                self.stream.cursor.stream_closed();
                 changed = true;
             }
             Err(error) => return Err(error),
@@ -321,7 +321,7 @@ impl<C: Connection> Client<C> {
     /// The queued snapshot read is waiting for the stream's first frame, so
     /// that stream must be read until it arrives.
     pub(super) fn waiting_for_mode(&self) -> bool {
-        !self.positions.proven
+        !self.stream.positions.proven
             && self
                 .recovery
                 .history

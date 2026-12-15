@@ -46,29 +46,75 @@ pub fn supersedes(fact: (bool, FactStamp), held: (bool, FactStamp)) -> Option<bo
     })
 }
 
+/// Live-stream durable anchors and prose byte estimate carried outside the
+/// public snapshot fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct LiveAnchors {
+    /// Live prose admitted since this client observed the execution start.
+    /// Unknown after a stream gap; an install, or a running presentation once a
+    /// baseline is installed, that finds the execution running while it is
+    /// unknown starts a new zero baseline, otherwise the existing baseline
+    /// carries. Durable history never contributes.
+    pub(crate) streamed_text_bytes: Option<usize>,
+    /// The durable seq of the frame that set `idle`; only the running edge has one.
+    pub(crate) idle_seq: Option<u64>,
+    /// The durable seq of the newest live terminal frame.
+    pub(crate) terminal_seq: Option<u64>,
+}
+
+impl LiveAnchors {
+    pub(super) fn arm_live_output(&mut self) {
+        self.streamed_text_bytes.get_or_insert(0);
+    }
+
+    pub(super) fn reset_live_output(&mut self, fresh: bool) {
+        if fresh || self.streamed_text_bytes.is_none() {
+            self.streamed_text_bytes = Some(0);
+        }
+    }
+
+    pub(super) fn record_streamed_bytes(&mut self, len: usize) {
+        self.streamed_text_bytes = self
+            .streamed_text_bytes
+            .map(|bytes| bytes.saturating_add(len));
+    }
+
+    pub(crate) fn clear_streamed_bytes(&mut self) -> bool {
+        self.streamed_text_bytes.take().is_some()
+    }
+
+    fn idle_stamp(&self, created: Option<u64>) -> FactStamp {
+        FactStamp {
+            seq: self.idle_seq,
+            created,
+        }
+    }
+
+    fn terminal_stamp(&self, created: Option<u64>) -> FactStamp {
+        FactStamp {
+            seq: self.terminal_seq,
+            created,
+        }
+    }
+}
+
 impl SessionView {
     /// Record a quiescence fact with the frame's order.
     pub(super) fn set_idle(&mut self, idle: bool, envelope: &EventEnvelope) {
         self.idle = Some(idle);
         self.idle_created = envelope.created;
-        self.idle_seq = FactStamp::of(envelope).seq;
+        self.live.idle_seq = FactStamp::of(envelope).seq;
     }
 
     /// The order of the frame that set `idle`, the running edge included.
     pub fn idle_stamp(&self) -> FactStamp {
-        FactStamp {
-            seq: self.idle_seq,
-            created: self.idle_created,
-        }
+        self.live.idle_stamp(self.idle_created)
     }
 
     /// The order of the live terminal this view applied. A durable rebuild
     /// carries neither part.
     pub fn terminal_stamp(&self) -> FactStamp {
-        FactStamp {
-            seq: self.terminal_seq,
-            created: self.terminal_created,
-        }
+        self.live.terminal_stamp(self.terminal_created)
     }
 }
 

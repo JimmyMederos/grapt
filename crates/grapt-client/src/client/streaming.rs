@@ -4,13 +4,13 @@ use super::*;
 
 impl<C: Connection> Client<C> {
     pub fn service_stop_notice(&self) -> Option<&str> {
-        self.service_stop_notice.as_deref()
+        self.stream.service_stop_notice.as_deref()
     }
 
     /// Retain the loss notice even if durable recovery completes in this pump.
     pub fn stream_gap_notice(&self) -> Option<&'static str> {
         (self.diagnostics.stream_overflows > 0).then_some(
-            if self.cursor.state().is_live() && self.connection.subscribed() {
+            if self.stream.cursor.state().is_live() && self.connection.subscribed() {
                 "Live event gap detected; durable history refreshed. Live-only details may be missing."
             } else {
                 "Live event gap detected; reloading durable history. Live-only details may be missing."
@@ -19,7 +19,7 @@ impl<C: Connection> Client<C> {
     }
 
     fn stream_overflowed(&mut self) {
-        self.cursor.buffer_overflowed();
+        self.stream.cursor.buffer_overflowed();
         self.diagnostics.stream_overflows = self.diagnostics.stream_overflows.saturating_add(1);
         self.live_data_refused();
     }
@@ -34,7 +34,7 @@ impl<C: Connection> Client<C> {
         // Nor can a resume continue from before it. A pending one is
         // abandoned first; the read below is its recovery.
         self.drop_resume();
-        self.gap_recovery_pending = true;
+        self.stream.gap_recovery_pending = true;
         self.diagnostics.gaps_observed = self.diagnostics.gaps_observed.saturating_add(1);
         let changed = self.invalidate_output_progress();
         self.request_history();
@@ -48,12 +48,12 @@ impl<C: Connection> Client<C> {
     /// history and never returns to zero, so deriving the notice from it made
     /// every later reconnect re-announce an overflow that had already healed.
     pub fn gap_recovery_pending(&self) -> bool {
-        self.gap_recovery_pending
+        self.stream.gap_recovery_pending
     }
     fn invalidate_output_progress(&mut self) -> bool {
         let mut changed = false;
-        for view in self.views.values_mut() {
-            changed |= view.streamed_text_bytes.take().is_some();
+        for view in self.store.views.values_mut() {
+            changed |= view.live.clear_streamed_bytes();
         }
         changed
     }
@@ -125,7 +125,7 @@ impl<C: Connection> Client<C> {
                         // A frame of the other position class: the stream broke
                         // its contract. Retire it; the reconnect subscribes afresh.
                         self.connection.retire_stream();
-                        self.positions.reset();
+                        self.stream.positions.reset();
                         self.stream_overflowed();
                         changed = true;
                         break;
@@ -174,7 +174,10 @@ impl<C: Connection> Client<C> {
         }
         changed |= self.advance_owners(now, before)?;
         let mut hints = !tool_refresh.is_empty();
-        if !terminal_refresh && !self.history_blocks_stream() && self.cursor.state().is_live() {
+        if !terminal_refresh
+            && !self.history_blocks_stream()
+            && self.stream.cursor.state().is_live()
+        {
             hints = false;
             match self.refresh_tool_rows(tool_refresh) {
                 Ok(updated) => changed |= updated,
@@ -182,7 +185,7 @@ impl<C: Connection> Client<C> {
                     self.drop_resume();
                     self.cancel_tool_refresh();
                     self.invalidate_output_progress();
-                    self.cursor.stream_closed();
+                    self.stream.cursor.stream_closed();
                     self.request_history();
                     changed = true;
                 }
@@ -250,9 +253,9 @@ impl<C: Connection> Client<C> {
     /// itself and history be read after it, or what committed meanwhile is
     /// never read and the view waits on a turn that already ended.
     pub(super) fn stream_replaced(&mut self) {
-        if self.positions.proven || self.cursor.state().is_live() {
-            self.positions.reset();
-            self.cursor.stream_closed();
+        if self.stream.positions.proven || self.stream.cursor.state().is_live() {
+            self.stream.positions.reset();
+            self.stream.cursor.stream_closed();
         }
     }
 
@@ -266,12 +269,12 @@ impl<C: Connection> Client<C> {
         hints: &mut std::collections::BTreeSet<crate::wire::ToolCallWireId>,
     ) -> bool {
         // The next stream proves its own mode; the service is re-probed.
-        self.positions.reset();
+        self.stream.positions.reset();
         let resuming = if gap {
             self.stream_overflowed();
             false
         } else {
-            self.cursor.stream_closed();
+            self.stream.cursor.stream_closed();
             self.stream_cut(now, hints)
         };
         // A stream cut invalidates the live-only quiescence facts it carried:
@@ -282,11 +285,11 @@ impl<C: Connection> Client<C> {
         // truth. A pending resume holds them aside instead, and defers the
         // history read until its first frame answers.
         if !resuming {
-            for view in self.views.values_mut() {
+            for view in self.store.views.values_mut() {
                 view.invalidate_live_quiescence();
             }
-            self.activity.clear();
-            self.observations.clear();
+            self.store.activity.clear();
+            self.store.observations.clear();
             // A newly lost subscription needs fresh history even if
             // its previous terminal hydrated within the cooldown.
             if before == recovery::ConnectionStatus::Live && !gap {
@@ -381,12 +384,12 @@ impl<C: Connection> Client<C> {
             }
             return Ok((false, Outcome::Reads));
         }
-        match self.cursor.admit(&envelope) {
+        match self.stream.cursor.admit(&envelope) {
             Admission::Apply | Admission::Advisory => {
                 self.diagnostics.frames_applied = self.diagnostics.frames_applied.saturating_add(1);
                 let applied = self.apply_admitted_frame(&envelope, lifecycle, terminal_refresh);
                 if matches!(applied, Ok((_, outcome)) if outcome != Outcome::Refused) {
-                    self.cursor.applied(&envelope);
+                    self.stream.cursor.applied(&envelope);
                 }
                 applied
             }
@@ -422,6 +425,7 @@ impl<C: Connection> Client<C> {
                     .any(|entry| entry.message().is_some())
                 {
                     if let Some(view) = self
+                        .store
                         .views
                         .get_mut(&crate::wire::session_id(data.session().as_str())?)
                     {
@@ -462,7 +466,7 @@ impl<C: Connection> Client<C> {
             return Some((false, Outcome::Ignored));
         }
         if envelope.kind_raw == "server.connected" {
-            self.service_stop_notice = None;
+            self.stream.service_stop_notice = None;
             self.commands_changed();
         }
         if envelope.kind_raw == "skills.changed" {
@@ -487,7 +491,7 @@ impl<C: Connection> Client<C> {
                     reason @ ("serve-window-expired" | "service-stopped" | "terminal-closed"),
                 ) = envelope.data["reason"].as_str()
                 {
-                    self.service_stop_notice = Some(format!(
+                    self.stream.service_stop_notice = Some(format!(
                         "Service stopped: {reason}; restart the service to continue. Draft kept."
                     ));
                     return Some((true, Outcome::Applied));
@@ -564,6 +568,7 @@ impl<C: Connection> Client<C> {
         };
         let bounds = self.bounds;
         let view = self
+            .store
             .views
             .entry(session.clone())
             .or_insert_with(|| SessionView::new(&session));
@@ -611,7 +616,7 @@ impl<C: Connection> Client<C> {
                 // A transcript defect. Reconciling from durable truth
                 // is the honest recovery: the client cannot repair a
                 // malformed stream, but it can go and re-read.
-                self.cursor.buffer_overflowed();
+                self.stream.cursor.buffer_overflowed();
                 Ok((self.live_data_refused(), Outcome::Refused))
             }
         }

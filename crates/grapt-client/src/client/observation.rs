@@ -106,17 +106,15 @@ impl<C: Connection> Client<C> {
         }
         // An unpositioned idle cannot outrank the pair.
         if envelope.member == Some(EventMember::SessionIdle) {
-            return Ok(
-                Admission::Handled(false).or_ordinary(self.observations.contains_key(&session))
-            );
+            return Ok(Admission::Handled(false)
+                .or_ordinary(self.store.observations.contains_key(&session)));
         }
         if envelope.member != Some(EventMember::SessionStatus) {
             return Ok(Admission::Ordinary);
         }
         let Some(state) = envelope.data.get("state") else {
-            return Ok(
-                Admission::Handled(false).or_ordinary(self.observations.contains_key(&session))
-            );
+            return Ok(Admission::Handled(false)
+                .or_ordinary(self.store.observations.contains_key(&session)));
         };
         let state: SessionStateDto = grapt_api::wire::decode_page(
             &serde_json::to_vec(state).map_err(|_| projection_error())?,
@@ -137,7 +135,7 @@ impl<C: Connection> Client<C> {
                 ..
             }
         );
-        self.observations.insert(
+        self.store.observations.insert(
             session.clone(),
             Presented {
                 observation,
@@ -146,7 +144,7 @@ impl<C: Connection> Client<C> {
         );
         // A waiting state's retry feedback travels on the same frame.
         if feedback && self.selected.as_ref() == Some(&session) {
-            if let Some(view) = self.views.get_mut(&session) {
+            if let Some(view) = self.store.views.get_mut(&session) {
                 let bounds = self.bounds;
                 let _ = view.apply(envelope, bounds);
             }
@@ -209,7 +207,11 @@ impl<C: Connection> Client<C> {
             kind,
             execution: Some(current),
             ..
-        }) = self.observations.get(session).map(|held| &held.observation)
+        }) = self
+            .store
+            .observations
+            .get(session)
+            .map(|held| &held.observation)
         else {
             return true;
         };
@@ -232,7 +234,7 @@ impl<C: Connection> Client<C> {
         else {
             return;
         };
-        if let Some(view) = self.views.get_mut(session) {
+        if let Some(view) = self.store.views.get_mut(session) {
             view.interrupted_observed = Some(execution);
         }
     }
@@ -249,7 +251,7 @@ impl<C: Connection> Client<C> {
         let Some(observation) = Observation::of_lifecycle(member, execution) else {
             return false;
         };
-        self.observations.insert(
+        self.store.observations.insert(
             session.clone(),
             Presented {
                 observation,
@@ -267,7 +269,7 @@ impl<C: Connection> Client<C> {
         p: u64,
         at_p: Observation,
     ) -> Presented {
-        match self.observations.get(session) {
+        match self.store.observations.get(session) {
             Some(held) if held.anchor > p => held.clone(),
             _ => Presented {
                 observation: at_p,
@@ -278,36 +280,40 @@ impl<C: Connection> Client<C> {
 
     /// Publish a snapshot's pair with its install (infallible).
     pub(super) fn commit_presented(&mut self, session: &SessionWireId, presented: Presented) {
-        self.observations.insert(session.clone(), presented);
+        self.store.observations.insert(session.clone(), presented);
         self.present(session);
     }
 
     fn anchor(&self, session: &SessionWireId) -> Option<u64> {
-        self.observations.get(session).map(|held| held.anchor)
+        self.store.observations.get(session).map(|held| held.anchor)
     }
 
     /// Listed sessions and the selected one may hold a pair; no other.
     fn tracks(&self, session: &SessionWireId) -> bool {
         self.selected.as_ref() == Some(session)
-            || self.sessions.iter().any(|row| &row.id == session)
+            || self.store.sessions.iter().any(|row| &row.id == session)
     }
 
     /// Derive everything shown for `session` from its pair.
     pub(super) fn present(&mut self, session: &SessionWireId) -> bool {
-        let Some(presented) = self.observations.get(session).cloned() else {
+        let Some(presented) = self.store.observations.get(session).cloned() else {
             return false;
         };
         let observation = &presented.observation;
         let activity = activity_of(observation);
-        let before = self.activity.get(session).map(|row| row.state);
+        let before = self.store.activity.get(session).map(|row| row.state);
         match activity {
             Some(state) => {
-                let created = self.activity.get(session).map_or(0, |row| row.created);
+                let created = self
+                    .store
+                    .activity
+                    .get(session)
+                    .map_or(0, |row| row.created);
                 let stamp = crate::projection::FactStamp {
                     seq: Some(presented.anchor),
                     created: None,
                 };
-                self.activity.insert(
+                self.store.activity.insert(
                     session.clone(),
                     activity::Observation {
                         state,
@@ -317,12 +323,12 @@ impl<C: Connection> Client<C> {
                 );
             }
             None => {
-                self.activity.remove(session);
+                self.store.activity.remove(session);
             }
         }
         let mut changed = before != activity;
-        let baselined = self.cursor.state().is_live();
-        if let Some(view) = self.views.get_mut(session) {
+        let baselined = self.stream.cursor.state().is_live();
+        if let Some(view) = self.store.views.get_mut(session) {
             changed |= derive_view(view, &presented);
             // A running execution presented after an installed baseline counts
             // live output from zero; before one, the estimate stays unknown.
@@ -430,7 +436,7 @@ pub(super) fn derive_view(view: &mut SessionView, presented: &Presented) -> bool
         view.feedback = None;
     }
     if idle.is_some() {
-        view.idle_seq = Some(presented.anchor);
+        view.live.idle_seq = Some(presented.anchor);
     }
     if matches!(
         observation,
@@ -440,7 +446,7 @@ pub(super) fn derive_view(view: &mut SessionView, presented: &Presented) -> bool
             ..
         }
     ) {
-        view.terminal_seq = Some(presented.anchor);
+        view.live.terminal_seq = Some(presented.anchor);
     }
     view.idle = idle;
     view.execution = execution;

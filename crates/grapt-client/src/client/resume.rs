@@ -220,16 +220,17 @@ impl<C: Connection> Client<C> {
             return false;
         }
         let views = self
+            .store
             .views
             .iter_mut()
             .map(|(session, view)| (session.clone(), view.suspend_live_quiescence()))
             .collect();
         self.resume.suspended = Some(SuspendedLive {
             views,
-            activity: std::mem::take(&mut self.activity),
-            observations: std::mem::take(&mut self.observations),
+            activity: std::mem::take(&mut self.store.activity),
+            observations: std::mem::take(&mut self.store.observations),
         });
-        self.positions.handshake_since.get_or_insert(now);
+        self.stream.positions.handshake_since.get_or_insert(now);
         self.defer_tool_hints(std::mem::take(hints));
         true
     }
@@ -241,19 +242,19 @@ impl<C: Connection> Client<C> {
     /// abandons; an answer that is not a `server.connected` is also a gap.
     pub(super) fn answer_resume(&mut self, id: Option<&str>, payload: &str) -> bool {
         let certificate = self.resume.frontier.as_ref().is_some_and(|frontier| {
-            self.positions.proven
+            self.stream.positions.proven
                 && id == Some(frontier.id.as_str())
                 && self.connection.stream_binding().as_ref() == Some(&frontier.binding)
         });
-        if certificate && self.cursor.resume_certified() {
+        if certificate && self.stream.cursor.resume_certified() {
             if let Some(held) = self.resume.suspended.take() {
                 for (session, facts) in held.views {
-                    if let Some(view) = self.views.get_mut(&session) {
+                    if let Some(view) = self.store.views.get_mut(&session) {
                         view.restore_live_quiescence(facts);
                     }
                 }
-                self.activity = held.activity;
-                self.observations = held.observations;
+                self.store.activity = held.activity;
+                self.store.observations = held.observations;
             }
             self.resume.deferred_live = false;
             self.connection.resume_from(None);
@@ -301,7 +302,7 @@ impl<C: Connection> Client<C> {
     /// absent first frame.
     pub(super) fn expire_resume(&mut self, now: Duration) -> bool {
         let expired = self.resume_pending()
-            && self.positions.handshake_since.is_some_and(|since| {
+            && self.stream.positions.handshake_since.is_some_and(|since| {
                 now.saturating_sub(since) >= super::recovery::RECONNECT_RETRY_MAX
             });
         if expired {
@@ -341,8 +342,8 @@ impl<C: Connection> Client<C> {
     pub(super) fn commit_frontier(&mut self, hints: bool) {
         if self.resume_pending()
             || self.resume.seen != self.resume.suffix.len()
-            || !self.cursor.state().is_live()
-            || self.gap_recovery_pending
+            || !self.stream.cursor.state().is_live()
+            || self.stream.gap_recovery_pending
             || self.history_blocks_stream()
             || self.read_debt(hints)
         {
@@ -360,12 +361,12 @@ impl<C: Connection> Client<C> {
     /// Whether a read some frame started is still outstanding, by its owner.
     fn read_debt(&self, hints: bool) -> bool {
         hints
-            || self.tool_refresh.is_some()
+            || self.stream.has_tool_refresh()
             || self.recovery.history.is_some()
             || self.command_catalog.in_flight()
             || self.commands_pending()
             || self.reads.mcp_refresh_needed
-            || self.mcp_read.is_some()
+            || self.mcp.read.is_some()
             || self.reads.forms.location_dirty
             || self.reads.forms.session_dirty
     }

@@ -292,6 +292,7 @@ fn preset_busy_copy_does_not_claim_to_change_current_execution() -> Result<(), C
     let execution = crate::wire::ExecutionWireId::parse("exe_preset".to_owned())
         .unwrap_or_else(|| panic!("execution id refused"));
     let view = client
+        .store
         .views
         .get_mut(&session)
         .unwrap_or_else(|| panic!("selected view absent"));

@@ -71,6 +71,7 @@ fn tool_hint_updates_cache_without_erasing_live_text_and_reconnect_does_not_doub
         }
         let envelope = EventEnvelope::decode(&frame.to_string())?;
         client
+            .store
             .views
             .get_mut(&session)
             .ok_or("view")?

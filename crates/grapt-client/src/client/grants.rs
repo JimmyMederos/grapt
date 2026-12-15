@@ -51,16 +51,34 @@ impl Default for State {
     }
 }
 
-impl<C: Connection> Client<C> {
-    pub fn sandbox_grants(&self) -> Result<Option<&[SandboxGrantDto]>, Arc<GrantError>> {
-        if self.grants.session.as_ref() != self.selected.as_ref() || self.grants.session.is_none() {
+impl State {
+    pub(super) fn for_session(
+        &self,
+        selected: Option<&SessionWireId>,
+    ) -> Result<Option<&[SandboxGrantDto]>, Arc<GrantError>> {
+        if self.session.as_ref() != selected || self.session.is_none() {
             return Ok(None);
         }
-        self.grants
-            .rows
+        self.rows
             .as_ref()
             .map(|rows| Some(rows.as_slice()))
             .map_err(Arc::clone)
+    }
+
+    pub(super) fn set(
+        &mut self,
+        session: SessionWireId,
+        rows: Result<Vec<SandboxGrantDto>, Arc<GrantError>>,
+    ) -> Result<(), Arc<GrantError>> {
+        self.session = Some(session);
+        self.rows = rows;
+        self.rows.as_ref().map(|_| ()).map_err(Clone::clone)
+    }
+}
+
+impl<C: Connection> Client<C> {
+    pub fn sandbox_grants(&self) -> Result<Option<&[SandboxGrantDto]>, Arc<GrantError>> {
+        self.authority.grants_for(self.selected.as_ref())
     }
 
     pub fn refresh_sandbox_grants(&mut self) -> Result<(), Arc<GrantError>> {
@@ -115,9 +133,7 @@ impl<C: Connection> Client<C> {
                     .map_err(GrantError::ListBody)
             })
             .map(|response| response.data().get().as_slice().to_vec());
-        self.grants.session = Some(session);
-        self.grants.rows = result.map_err(Arc::new);
-        self.grants.rows.as_ref().map(|_| ()).map_err(Clone::clone)
+        self.authority.set_grants(session, result.map_err(Arc::new))
     }
 
     pub fn revoke_sandbox_grant(&mut self, grant: &SandboxGrantDto) -> Result<String, GrantError> {

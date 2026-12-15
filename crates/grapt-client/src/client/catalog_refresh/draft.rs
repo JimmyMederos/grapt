@@ -3,7 +3,8 @@ use super::*;
 
 impl<C: Connection> Client<C> {
     pub(in crate::client) fn persist_catalog_choice(&mut self) {
-        let (Some(root), Some(project)) = (&self.catalog_refresh.root, &self.project) else {
+        let (Some(root), Some(project)) = (&self.catalog_refresh.root, self.catalogs.project())
+        else {
             return;
         };
         let result = (|| -> Result<(), CatalogCacheError> {
