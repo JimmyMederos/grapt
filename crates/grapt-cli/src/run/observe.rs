@@ -1,0 +1,287 @@
+//! Terminal waiting, durable message/permission emission, and automatic replies.
+
+use std::io::Write;
+
+use grapt_api::wire::SessionMessageInfoDto;
+use grapt_api::SessionMessagesResponseDto;
+use grapt_types::SessionId;
+
+use super::permission_stall;
+use super::{
+    auto_reject_reason, auto_reply_for, progress, RunError, RunRendering, RunRows, RunWatch,
+    Runner, MAX_ADMISSION_PAGES, MAX_TERMINAL_POLLS, TERMINAL_POLL_INTERVAL,
+};
+use crate::render::{admission, not_run_yet_for};
+use crate::{ApiClientError, BoundedOutput, CursorPage, OutputMode};
+
+impl Runner {
+    pub(super) async fn wait_for_terminal<O: Write, E: Write>(
+        &self,
+        session: &SessionId,
+        admitted: &str,
+        events: &mut crate::client::AdvisoryStream,
+        watch: &mut RunWatch,
+        output: &mut BoundedOutput<O, E>,
+    ) -> Result<(), RunError> {
+        // Retain one timer so a steady stream cannot defer activity polling.
+        let poll = tokio::time::sleep(TERMINAL_POLL_INTERVAL);
+        tokio::pin!(poll);
+        loop {
+            tokio::select! {
+                event = events.next() => match event {
+                    Ok(event) => {
+                        watch.count_event()?;
+                        if event.session_id().is_none_or(|candidate| candidate == session) {
+                            if let Some(record) = event.cursor_record()? {
+                                let page = CursorPage::try_new(vec![record], None, self.client.limits())?;
+                                watch.convergence.admit_advisory(page)?;
+                            }
+                            if event.is_output_delta() {
+                                watch.waiting.observe(event.has_output_delta());
+                            } else if event.requires_durable_relist() {
+                                self.observe_progress(session, admitted, watch, output).await?;
+                            }
+                            if event.is_terminal() && !self.client.session_active(session).await? {
+                                return Ok(());
+                            }
+                        }
+                    }
+                    Err(_advisory_error) => {
+                        // Recheck durable truth before rebinding the advisory stream.
+                        self.observe_progress(session, admitted, watch, output).await?;
+                        if !self.client.session_active(session).await? {
+                            if self.resident {
+                                *events = self.client.events_with_auto_reply(
+                                    (self.auto != crate::AutoReply::Off).then_some(session),
+                                ).await?;
+                            }
+                            return Ok(());
+                        }
+                        watch.waiting.reconnect()?;
+                        *events = self.client.events_with_auto_reply(
+                            (self.auto != crate::AutoReply::Off).then_some(session),
+                        ).await?;
+                    }
+                },
+                () = &mut poll => {
+                    watch.waiting.observe(
+                        self.emit_changed_permissions(session, &mut watch.last_permissions, output).await?,
+                    );
+                    if !self.client.session_active(session).await? {
+                        return Ok(());
+                    }
+                    if watch.waiting.quiet_poll_exhausted() {
+                        return Err(RunError::TerminalTimeout {
+                            maximum: MAX_TERMINAL_POLLS,
+                            pending: permission_stall::pending_permission_stall(&watch.last_permissions, session),
+                        });
+                    }
+                    poll.as_mut().reset(tokio::time::Instant::now() + TERMINAL_POLL_INTERVAL);
+                }
+            }
+        }
+    }
+
+    async fn observe_progress<O: Write, E: Write>(
+        &self,
+        session: &SessionId,
+        admitted: &str,
+        watch: &mut RunWatch,
+        output: &mut BoundedOutput<O, E>,
+    ) -> Result<(), RunError> {
+        let (changed, _) = self
+            .emit_changed_messages(
+                session,
+                admitted,
+                &mut watch.last_messages,
+                &mut watch.rendering,
+                output,
+                false,
+            )
+            .await?;
+        watch.waiting.observe(changed);
+        watch.waiting.observe(
+            self.emit_changed_permissions(session, &mut watch.last_permissions, output)
+                .await?,
+        );
+        Ok(())
+    }
+
+    /// Machine modes emit each changed page; text mode renders the answer.
+    /// Returns whether the newest page changed (durable progress) and, in text
+    /// mode or at terminal, this run's rows newest-first. At terminal a run
+    /// whose admitted prompt its history never shows is refused, not a success.
+    pub(super) async fn emit_changed_messages<O: Write, E: Write>(
+        &self,
+        session: &SessionId,
+        admitted: &str,
+        last: &mut Option<Vec<u8>>,
+        rendering: &mut RunRendering,
+        output: &mut BoundedOutput<O, E>,
+        terminal: bool,
+    ) -> Result<(bool, Vec<SessionMessageInfoDto>), RunError> {
+        let messages = self.client.messages(session).await?;
+        let canonical = serde_json::to_vec(&messages).map_err(|_| ApiClientError::Encode)?;
+        let changed = last.as_ref() != Some(&canonical);
+        let text = self.output_schema.is_none() && matches!(output.mode(), OutputMode::Text);
+        if changed {
+            if matches!(output.mode(), OutputMode::Json) {
+                output.machine(&messages)?;
+            }
+            *last = Some(canonical);
+        }
+        if matches!(output.mode(), OutputMode::Jsonl) {
+            rendering.jsonl.emit(session, &messages, terminal, output)?;
+        }
+        if !text && !terminal {
+            return Ok((changed, Vec::new()));
+        }
+        let run = match self.since_admission(session, admitted, messages).await? {
+            Some(RunRows::Run(run)) => run,
+            // A queued prompt is not history yet; its not-run-yet notice is.
+            Some(RunRows::Queued(notice)) if terminal => return Err(RunError::NotRunYet(notice)),
+            Some(RunRows::Queued(_)) => Vec::new(),
+            None if terminal => {
+                return Err(RunError::AdmissionUnseen {
+                    session: session.clone(),
+                    message: admitted.to_owned(),
+                });
+            }
+            // The prompt is not durable yet: nothing of this run is either.
+            None => Vec::new(),
+        };
+        if text {
+            rendering.text.render(&run, output, terminal)?;
+        }
+        Ok((changed, run))
+    }
+
+    /// This run's rows, newest-first: every row newer than its admitted prompt.
+    /// History is paged newest-first from `newest`, so a turn longer than one
+    /// page is read back through the page cursors, bounded. A queued prompt is
+    /// not history until it runs, so the walk that does not meet the prompt
+    /// first meets that prompt's own not-run-yet notice, at any depth. `None`
+    /// when the history ends with neither.
+    pub(super) async fn since_admission(
+        &self,
+        session: &SessionId,
+        admitted: &str,
+        newest: SessionMessagesResponseDto,
+    ) -> Result<Option<RunRows>, RunError> {
+        let mut run = Vec::new();
+        let mut page = newest;
+        for _page in 0..MAX_ADMISSION_PAGES {
+            let rows = page.data().get().as_slice();
+            if let Some(position) = admission(rows, admitted) {
+                run.extend_from_slice(&rows[..position]);
+                return Ok(Some(RunRows::Run(run)));
+            }
+            // A prompt that ran later is newer than its notice, so meeting
+            // the notice first means the prompt is still queued.
+            if let Some(notice) = not_run_yet_for(rows, admitted) {
+                return Ok(Some(RunRows::Queued(notice)));
+            }
+            run.extend_from_slice(rows);
+            let next = page
+                .cursor()
+                .get()
+                .next()
+                .as_value()
+                .map(|cursor| cursor.as_str().to_owned());
+            let Some(cursor) = next.filter(|_| !rows.is_empty()) else {
+                return Ok(None);
+            };
+            page = self.client.messages_at(session, &cursor).await?;
+        }
+        Err(RunError::AdmissionPageBound {
+            maximum: MAX_ADMISSION_PAGES,
+        })
+    }
+
+    pub(super) async fn emit_changed_permissions<O: Write, E: Write>(
+        &self,
+        session: &SessionId,
+        last: &mut Option<Vec<u8>>,
+        output: &mut BoundedOutput<O, E>,
+    ) -> Result<bool, RunError> {
+        self.emit_changed_permissions_with_policy(session, last, output, false)
+            .await
+    }
+
+    pub(super) async fn emit_changed_permissions_with_policy<O: Write, E: Write>(
+        &self,
+        session: &SessionId,
+        last: &mut Option<Vec<u8>>,
+        output: &mut BoundedOutput<O, E>,
+        tolerate_already_replied: bool,
+    ) -> Result<bool, RunError> {
+        let permissions = self.client.session_permissions(session).await?;
+        let canonical = serde_json::to_vec(&permissions).map_err(|_| ApiClientError::Encode)?;
+        if last.as_ref() == Some(&canonical) {
+            return Ok(false);
+        }
+        if !permissions.data().get().as_slice().is_empty() {
+            progress(
+                output,
+                &permissions,
+                &format!("pending permissions for {session}"),
+            )?;
+            if self.auto != crate::AutoReply::Off {
+                self.auto_reply(session, &permissions, output, tolerate_already_replied)
+                    .await?;
+            }
+        }
+        *last = Some(canonical);
+        Ok(true)
+    }
+
+    /// Automatic replies use the server's semantic classification. Authority
+    /// changes and unknown consequences always require an explicit decision;
+    /// ordinary removal also requires one under `--auto`.
+    async fn auto_reply<O: Write, E: Write>(
+        &self,
+        session: &SessionId,
+        permissions: &grapt_api::PermissionListResponseDto,
+        output: &mut BoundedOutput<O, E>,
+        tolerate_already_replied: bool,
+    ) -> Result<(), RunError> {
+        let rows = serde_json::to_value(permissions).map_err(|_| ApiClientError::Encode)?;
+        for row in rows["data"].as_array().into_iter().flatten() {
+            let (Some(id), Some(action)) = (row["id"].as_str(), row["action"].as_str()) else {
+                continue;
+            };
+            if row["status"] != "pending" {
+                continue;
+            }
+            let permission = grapt_client::api::route::permission(id)?;
+            let reply = if auto_reply_for(action, self.auto, row.get("metadata")) == "reject" {
+                let resources: Vec<&str> = row["resources"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(serde_json::Value::as_str)
+                    .collect();
+                let reason = auto_reject_reason(action, row.get("metadata"));
+                let refusal = format!(
+                    "refused {action} ({}): {reason}. Approve it interactively.",
+                    resources.join(", ")
+                );
+                output.diagnostic(&refusal)?;
+                self.client
+                    .reply_permission(session, &permission, "reject", Some(&refusal))
+                    .await
+            } else {
+                self.client
+                    .reply_permission(session, &permission, "once", None)
+                    .await
+            };
+            match reply {
+                Ok(()) => {}
+                Err(ApiClientError::Status(status))
+                    if tolerate_already_replied && matches!(status.as_u16(), 404 | 409) => {}
+                Err(error) => return Err(RunError::Api(error)),
+            }
+        }
+        Ok(())
+    }
+}

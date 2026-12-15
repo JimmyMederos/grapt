@@ -10,11 +10,19 @@ use grapt_api::wire::*;
 use grapt_connections::store::{Connection, Store};
 use grapt_schema::Optional;
 use serde_json::{json, Value};
-use std::{path::Path, time::Duration};
-use tokio::io::AsyncReadExt;
+use std::path::Path;
 
 use super::remote;
 use crate::host::Host;
+
+mod oauth;
+mod requests;
+
+use oauth::{oauth, SignIn};
+use requests::{
+    azure_request, bedrock_request, choose_key_source, cloudflare_request, custom_request,
+    read_key, vertex_request,
+};
 
 type Failure = (ExitClass, String);
 const DISCONNECTED: &str = "Disconnected locally. This does not revoke access at the provider.";
@@ -305,164 +313,6 @@ async fn operate(
     }
 }
 
-fn vertex_request(
-    vertex: Option<Box<crate::command::login::VertexCoordinates>>,
-) -> Result<Optional<VertexProviderRequestDto>, Failure> {
-    Ok(match vertex {
-        Some(native) => Optional::present(VertexProviderRequestDto {
-            auth: Optional::present(VertexAuthRequestDto::ApplicationDefault),
-            project: DtoString::try_new(native.project).map_err(|_| protocol())?,
-            location: DtoString::try_new(native.location).map_err(|_| protocol())?,
-            model: DtoString::try_new(native.model).map_err(|_| protocol())?,
-        }),
-        None => Optional::absent(),
-    })
-}
-
-fn custom_request(
-    setup: Option<Box<crate::command::login::EndpointCoordinates>>,
-) -> Result<Optional<CustomProviderRequestDto>, Failure> {
-    Ok(match setup {
-        Some(setup) => Optional::present(CustomProviderRequestDto {
-            endpoint: DtoString::try_new(setup.base_url).map_err(|_| protocol())?,
-            model: setup
-                .model
-                .map(DtoString::try_new)
-                .transpose()
-                .map_err(|_| protocol())?
-                .map_or_else(Optional::absent, Optional::present),
-            context_window: setup
-                .context_window
-                .map_or_else(Optional::absent, Optional::present),
-            protocol: setup
-                .protocol
-                .map_or_else(Optional::absent, Optional::present),
-        }),
-        None => Optional::absent(),
-    })
-}
-
-fn bedrock_request(
-    bedrock: Option<Box<crate::command::login::BedrockCoordinates>>,
-    aws_profile: Option<Option<String>>,
-) -> Result<Optional<BedrockProviderRequestDto>, Failure> {
-    Ok(match bedrock {
-        Some(native) => Optional::present(BedrockProviderRequestDto {
-            auth: match aws_profile {
-                Some(profile) => Optional::present(BedrockAuthRequestDto::AwsChain {
-                    profile: profile
-                        .map(DtoString::try_new)
-                        .transpose()
-                        .map_err(|_| protocol())?
-                        .map_or_else(Optional::absent, Optional::present),
-                }),
-                None => Optional::absent(),
-            },
-            region: DtoString::try_new(native.region).map_err(|_| protocol())?,
-            model: DtoString::try_new(native.model).map_err(|_| protocol())?,
-            endpoint: native
-                .endpoint
-                .map(DtoString::try_new)
-                .transpose()
-                .map_err(|_| protocol())?
-                .map_or_else(Optional::absent, Optional::present),
-        }),
-        None => Optional::absent(),
-    })
-}
-
-fn azure_request(
-    azure: Option<Box<crate::command::login::AzureCoordinates>>,
-    azure_cli: bool,
-) -> Result<Optional<AzureProviderRequestDto>, Failure> {
-    Ok(match azure {
-        Some(native) => Optional::present(AzureProviderRequestDto {
-            auth: Optional::present(if azure_cli {
-                AzureAuthRequestDto::AzureCli
-            } else {
-                AzureAuthRequestDto::ApiKey
-            }),
-            endpoint: DtoString::try_new(native.endpoint).map_err(|_| protocol())?,
-            deployment: DtoString::try_new(native.deployment).map_err(|_| protocol())?,
-            model: DtoString::try_new(native.model).map_err(|_| protocol())?,
-        }),
-        None => Optional::absent(),
-    })
-}
-
-fn cloudflare_request(
-    cloudflare: Option<grapt_types::cloudflare::CloudflareGatewayScope>,
-) -> Result<Optional<IntegrationCloudflareGatewayConnectDto>, Failure> {
-    Ok(match cloudflare {
-        Some(scope) => Optional::present(IntegrationCloudflareGatewayConnectDto {
-            account: DtoString::try_new(scope.account().as_str()).map_err(|_| protocol())?,
-            gateway: DtoString::try_new(scope.gateway().as_str()).map_err(|_| protocol())?,
-            provider: DtoString::try_new(scope.provider().as_str()).map_err(|_| protocol())?,
-        }),
-        None => Optional::absent(),
-    })
-}
-
-async fn choose_key_source(
-    client: &ApiClient,
-    provider: grapt_connections::catalog::KeyProvider,
-    key: KeyInput,
-    has_setup: bool,
-    limits: CliLimits,
-) -> Result<KeyInput, Failure> {
-    // An explicit key source wins. With none, the provider's own
-    // standard variable is used when it is set, before any prompt,
-    // but only by a service this command started: a service already
-    // running did not inherit this shell's environment, so it asks.
-    // An environment connect carries no endpoint or model setup, so
-    // a login that supplies one enters its key instead.
-    let key = match key {
-        KeyInput::Terminal if client.owns_service() && !has_setup => {
-            match super::connection_client::ambient_variable(provider).map_err(|_| protocol())? {
-                Some(name) => {
-                    super::emit(
-                    format!("Using {name} from the environment; pass --key-stdin to enter a different key."),
-                    true,
-                    limits,
-                )
-                .await
-                .map_err(|error| (ExitClass::Output, error.to_string()))?;
-                    KeyInput::Environment(name.to_owned())
-                }
-                None => KeyInput::Terminal,
-            }
-        }
-        other => other,
-    };
-    Ok(key)
-}
-
-async fn read_key(
-    input: KeyInput,
-    provider: grapt_connections::catalog::KeyProvider,
-    setup: Option<&crate::command::login::EndpointCoordinates>,
-) -> Result<String, Failure> {
-    let permits_empty = provider.permits_empty_local_key()
-        && setup.is_some_and(|setup| setup.base_url.starts_with("http://"));
-    let key = match input {
-        KeyInput::AwsChain { .. } | KeyInput::AzureCli | KeyInput::GoogleAdc => String::new(),
-        KeyInput::Stdin => stdin_key(permits_empty).await?,
-        // A local server on this machine usually takes no key;
-        // --key-stdin still supplies one for a server that does.
-        KeyInput::Terminal
-            if permits_empty
-                && grapt_connections::catalog::endpoint_provider(provider.id())
-                    .is_some_and(|row| row.local.is_some()) =>
-        {
-            String::new()
-        }
-        KeyInput::Terminal => crate::client::terminal::read_api_key(permits_empty)
-            .map_err(|reason| (ExitClass::Usage, reason.to_string()))?,
-        KeyInput::Environment(_) => return Err(protocol()),
-    };
-    Ok(key)
-}
-
 async fn logout(
     client: &ApiClient,
     root: &Path,
@@ -496,34 +346,6 @@ async fn logout(
     )
     .await?;
     Ok(true)
-}
-
-async fn stdin_key(permits_empty: bool) -> Result<String, Failure> {
-    let mut bytes = Vec::new();
-    tokio::io::stdin()
-        .take(515)
-        .read_to_end(&mut bytes)
-        .await
-        .map_err(|_| (ExitClass::Usage, "API key stdin is unreadable".into()))?;
-    if bytes.len() > 514 {
-        return Err((
-            ExitClass::Usage,
-            "API key stdin exceeds its byte bound".into(),
-        ));
-    }
-    while matches!(bytes.last(), Some(b'\n' | b'\r')) {
-        bytes.pop();
-    }
-    if (!permits_empty && bytes.is_empty())
-        || bytes.len() > 512
-        || bytes.iter().any(|byte| byte.is_ascii_control())
-    {
-        return Err((
-            ExitClass::Usage,
-            "API key stdin must contain one nonempty line of at most 512 bytes".into(),
-        ));
-    }
-    String::from_utf8(bytes).map_err(|_| (ExitClass::Usage, "API key stdin must be UTF-8".into()))
 }
 
 async fn status(client: &ApiClient, structured: bool, limits: CliLimits) -> Result<bool, Failure> {
@@ -603,156 +425,4 @@ fn protocol() -> Failure {
         ExitClass::Protocol,
         "connection service returned an incompatible response".into(),
     )
-}
-
-/// Which sign-in to start, and whether to open its URL in a browser here.
-struct SignIn {
-    /// The provider the login named, as its success reports it.
-    provider: &'static str,
-    service: &'static str,
-    integration: &'static str,
-    method: &'static str,
-    open_browser: bool,
-}
-impl SignIn {
-    /// The sign-in a login names, if it signs in rather than takes a key.
-    fn for_login(provider: &str, no_browser: bool, browser: bool) -> Option<Self> {
-        let (provider, service, integration, method) = match (provider, no_browser, browser) {
-            ("chatgpt", true, _) => ("chatgpt", "ChatGPT", "openai", "chatgpt-device"),
-            ("chatgpt", false, _) => ("chatgpt", "ChatGPT", "openai", "chatgpt-browser"),
-            ("openrouter", _, true) => (
-                "openrouter",
-                "OpenRouter",
-                "openrouter",
-                "openrouter-browser",
-            ),
-            _ => return None,
-        };
-        Some(Self {
-            provider,
-            service,
-            integration,
-            method,
-            open_browser: !no_browser,
-        })
-    }
-}
-
-async fn oauth(
-    client: &ApiClient,
-    sign_in: SignIn,
-    label: Option<String>,
-    connection: Option<String>,
-    structured: bool,
-    limits: CliLimits,
-) -> Result<(), Failure> {
-    let id = IntegrationIdDto::try_new(sign_in.integration.to_owned()).map_err(|_| protocol())?;
-    let mut value = json!({"methodID":sign_in.method,"inputs":{}});
-    if let Some(label) = label {
-        value["label"] = label.into();
-    }
-    let body: IntegrationOAuthConnectRequestDto =
-        serde_json::from_value(value).map_err(|_| protocol())?;
-    // Constructors install the handler synchronously. Retain any interrupt
-    // received while starting the attempt, before its id is available to cancel.
-    let mut cancelled = super::signals::TerminationSignal::register().map_err(|_| {
-        (
-            ExitClass::Protocol,
-            "sign-in cancellation could not be registered".into(),
-        )
-    })?;
-    let response = client
-        .integration_oauth(&id, connection.as_deref(), &body)
-        .await
-        .map_err(remote)?;
-    let attempt = response.data().get().attempt_id().get().clone();
-    let result = tokio::select! {
-        biased;
-        _ = cancelled.recv() => Err((ExitClass::Cancelled, "sign-in cancelled; check grapt auth status for its current state".into())),
-        result = observe_oauth(client, &id, &attempt, response, &sign_in, structured, limits) => result,
-    };
-    if result.is_err() {
-        let _cancel = client.integration_oauth_cancel(&id, &attempt).await;
-    }
-    result
-}
-
-async fn observe_oauth(
-    client: &ApiClient,
-    provider: &IntegrationIdDto,
-    attempt: &IntegrationAttemptIdDto,
-    response: IntegrationOAuthConnectResponseDto,
-    sign_in: &SignIn,
-    structured: bool,
-    limits: CliLimits,
-) -> Result<(), Failure> {
-    let response = serde_json::to_value(response).map_err(|_| protocol())?;
-    let data = &response["data"];
-    let url = data["url"].as_str().ok_or_else(protocol)?;
-    login_url(url)?;
-    let user_code = client
-        .integration_oauth_challenge(provider, attempt)
-        .await
-        .map_err(remote)?
-        .user_code;
-    event(structured, json!({"status":"pending","attemptID":attempt,"url":url,"userCode":user_code,"expiresAt":data["time"]["expires"]}),
-        &format!("Open {url}\n{}\nWaiting for sign-in (Ctrl-C cancels)...", data["instructions"].as_str().ok_or_else(protocol)?), limits).await?;
-    if sign_in.open_browser {
-        super::mcp::browser(&grapt_types::Secret::new(url.to_owned())).await;
-    }
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(15 * 60);
-    loop {
-        let status =
-            tokio::time::timeout_at(deadline, client.integration_oauth_status(provider, attempt))
-                .await
-                .map_err(|_| (ExitClass::Remote, "sign-in observation expired".into()))?
-                .map_err(remote)?;
-        let value = serde_json::to_value(status).map_err(|_| protocol())?;
-        match value["data"]["status"].as_str() {
-            Some("complete") => {
-                return event(
-                    structured,
-                    json!({"status":"signed_in","provider":sign_in.provider,"attemptID":attempt}),
-                    &format!("Signed in to {}.", sign_in.service),
-                    limits,
-                )
-                .await
-            }
-            Some("failed" | "expired") => {
-                return Err((
-                    ExitClass::Remote,
-                    value["data"]["message"]
-                        .as_str()
-                        .unwrap_or("sign-in expired; try again")
-                        .into(),
-                ))
-            }
-            Some("pending") => (),
-            _ => return Err(protocol()),
-        }
-        tokio::time::sleep(Duration::from_millis(500)).await;
-    }
-}
-
-fn login_url(url: &str) -> Result<(), Failure> {
-    if super::mcp::authorization_url(url).is_ok() {
-        return Ok(());
-    }
-    #[cfg(feature = "loopback-testkit")]
-    if url.len() <= 32768 && !url.chars().any(char::is_control) {
-        if let Ok(parsed) = url::Url::parse(url) {
-            if parsed.scheme() == "http"
-                && parsed.username().is_empty()
-                && parsed.password().is_none()
-                && parsed.fragment().is_none()
-                && parsed.host_str().is_some_and(|host| {
-                    host.parse::<std::net::IpAddr>()
-                        .is_ok_and(|ip| ip.is_loopback())
-                })
-            {
-                return Ok(());
-            }
-        }
-    }
-    Err((ExitClass::Protocol, "sign-in URL is invalid".into()))
 }
