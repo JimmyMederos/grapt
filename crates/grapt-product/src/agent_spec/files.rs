@@ -5,14 +5,14 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 #[derive(Default)]
-pub(super) struct Capture {
+pub(crate) struct Capture {
     pub entries: usize,
     pub bytes: usize,
     pub aliases: Vec<PathBuf>,
 }
 
 /// Imported sources select one flat extension; native sources recurse through Markdown.
-pub(super) fn collect(
+pub(crate) fn collect(
     root: &Path,
     entries: &mut usize,
     extension: Option<&str>,
@@ -147,14 +147,14 @@ fn read_text(path: &Path, total: &mut usize) -> Result<String, String> {
     capture().map_err(|reason: String| format!("{}: {reason}", path.display()))
 }
 
-pub(super) fn read_toml(path: &Path, total: &mut usize) -> Result<serde_json::Value, String> {
+pub(crate) fn read_toml(path: &Path, total: &mut usize) -> Result<serde_json::Value, String> {
     let text = read_text(path, total)?;
     let value: toml::Value = toml::from_str(&text)
         .map_err(|error| format!("{}: invalid agent TOML: {error}", path.display()))?;
     serde_json::to_value(value).map_err(|error| format!("{}: {error}", path.display()))
 }
 
-pub(super) fn read_markdown(
+pub(crate) fn read_markdown(
     path: &Path,
     total: &mut usize,
 ) -> Result<(yaml_rust2::Yaml, String), String> {

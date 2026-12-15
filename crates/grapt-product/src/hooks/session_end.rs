@@ -90,9 +90,9 @@ impl SessionEnds {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use crate::application::lifecycle::StopReason;
+    use crate::execution_types::StopReason;
     use crate::hooks::{Environment, HookSettings, NoticeContext};
-    use crate::prompt_driver::PromptMailbox;
+    use crate::prompt_driver::PromptDriver;
     use grapt_extensions::{bounds, CatalogDocument};
     use grapt_session::{inbox::InboxGatewayOwner, notice::LifecycleHookScope};
     use grapt_store::{AggregateId, EventStore, OsRandomIds, SystemClock, WriteError};
@@ -143,7 +143,7 @@ mod tests {
         });
         let ends = Arc::new(SessionEnds::default());
         ends.remember(&session, &Arc::new(runtime))?;
-        let (_mailbox, mut driver) = PromptMailbox::new();
+        let (_mailbox, mut driver) = PromptDriver::new();
         driver.attach_session_ends(ends);
         let shutdown = driver
             .run_until_shutdown(async { StopReason::ServiceStopped })

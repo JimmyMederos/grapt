@@ -104,7 +104,7 @@ impl Inventory {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum InventoryError {
+pub(crate) enum InventoryError {
     #[error("plugin Git path is not UTF-8")]
     PathEncoding(#[source] std::str::Utf8Error),
     #[error("plugin Git blob size is malformed")]

@@ -5,6 +5,7 @@ use grapt_types::service::{
     Endpoint, EnvironmentReceipt, OwnerReceipt, ProcessId, ServiceGeneration, ServiceInstanceId,
     ServiceRegistrationVersion, ServiceSlotId,
 };
+use grapt_types::ClockAuthority;
 use std::time::Duration;
 
 #[tokio::test]

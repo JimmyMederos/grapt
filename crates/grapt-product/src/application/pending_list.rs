@@ -48,7 +48,7 @@ impl ApplicationRead<'_, '_> {
                 data["metadata"] = match row.kind {
                     grapt_session::inbox::PromotedInputKind::User => metadata,
                     grapt_session::inbox::PromotedInputKind::Synthetic => {
-                        super::input_metadata::public_metadata(metadata)
+                        crate::input_events::public_metadata(metadata)
                     }
                 };
             }

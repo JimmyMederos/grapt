@@ -1,63 +1,21 @@
 //! Named specialist definitions.
 //! Apache-2.0, Copyright 2025 OpenAI.
 //! Modified: bounded Grapt config roots, existing model routing and narrow-only tools.
-mod claude;
-pub(crate) mod claude_plugin;
 mod configured;
-mod files;
-pub(crate) mod installed;
 #[cfg(test)]
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::agent_spec::{claude, files};
+pub(crate) use crate::agent_spec::{composed_agent_ids, valid_name, Definition, Mode};
 use grapt_extensions::{CatalogEnvironment, CatalogSources, CommandSource};
 
 const MAX_AGENTS: usize = 64;
 pub(super) const PLAN_AGENT: &str = "plan";
-
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum Mode {
-    Primary,
-    Subagent,
-    #[default]
-    All,
-}
-
-impl Mode {
-    pub(super) fn permits(self, child: bool) -> bool {
-        self == Self::All
-            || if child {
-                self == Self::Subagent
-            } else {
-                self == Self::Primary
-            }
-    }
-
-    fn narrow(self, requested: Self, name: &str) -> Result<Self, String> {
-        match (self, requested) {
-            (Self::All, mode) | (mode, Self::All) => Ok(mode),
-            (left, right) if left == right => Ok(left),
-            (previous, requested) => Err(format!(
-                "agent {name} mode {} conflicts with inherited {}; set its mode to {} or all in this source",
-                requested.spell(), previous.spell(), previous.spell()
-            )),
-        }
-    }
-
-    fn spell(self) -> &'static str {
-        match self {
-            Self::Primary => "primary",
-            Self::Subagent => "subagent",
-            Self::All => "all",
-        }
-    }
-}
 
 /// Which admitted definition won a same-name conflict, for the TUI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,104 +41,35 @@ impl Source {
     }
 }
 
-/// The provider/model shape every admitted model reference shares.
-pub(super) fn provider_model(model: &str) -> Option<(String, String)> {
-    let (provider, id) = model.split_once('/')?;
-    if provider.is_empty()
-        || id.is_empty()
-        || model.len() > 512
-        || model.chars().any(char::is_whitespace)
-    {
-        return None;
-    }
-    Some((provider.to_owned(), id.to_owned()))
+struct InstalledLayer {
+    definitions: BTreeMap<String, (Definition, Vec<String>)>,
+    root: PathBuf,
 }
 
-#[derive(Clone, Debug)]
-pub(crate) struct Definition {
-    pub name: String,
-    pub description: String,
-    pub developer_instructions: String,
-    model: Option<String>,
-    pub tools: Option<BTreeSet<String>>,
-    color: Option<String>,
-    pub mode: Mode,
-    pub steps: Option<std::num::NonZeroU32>,
-    pub disabled: bool,
-    hidden: bool,
-}
-
-impl Definition {
-    fn validate(&self) -> Result<(), String> {
-        if !valid_name(&self.name)
-            || crate::application::selection::composed_agent_ids().any(|id| id == self.name)
-        {
-            return Err("agent name must use a bounded role name or plugin:role and must not replace a composed identity".into());
+fn load_installed(
+    sources: &CatalogSources,
+    aliases: &BTreeMap<String, String>,
+) -> Result<Vec<InstalledLayer>, crate::plugins::claude::CatalogError> {
+    let project = crate::locations::repository_root(&sources.directory)
+        .map_err(crate::plugins::claude::CatalogError::Project)?
+        .unwrap_or(&sources.directory);
+    let mut layers = Vec::new();
+    for plugin in crate::plugins::claude::loaded(sources)? {
+        let paths = crate::plugins::claude::components::paths(&plugin, project);
+        let definitions = crate::plugins::claude::components::agent_definitions(
+            &plugin.snapshot,
+            &plugin.manifest,
+            aliases,
+            Some(&paths),
+        )?;
+        if !definitions.is_empty() {
+            layers.push(InstalledLayer {
+                definitions,
+                root: plugin.installation.root,
+            });
         }
-        if self.description.trim().is_empty() || self.description.len() > 1024 {
-            return Err("agent description must contain text and fit within 1024 bytes".into());
-        }
-        if self.developer_instructions.trim().is_empty()
-            || self.developer_instructions.len() > 48 * 1024
-        {
-            return Err(
-                "agent developer_instructions must contain text and fit within 48 KiB".into(),
-            );
-        }
-        let _ = self.model()?;
-        if self.color.as_deref().is_some_and(|color| {
-            ![
-                "red", "blue", "green", "yellow", "purple", "orange", "pink", "cyan",
-            ]
-            .contains(&color)
-        }) {
-            return Err("agent color must name a supported display color".into());
-        }
-        if let Some(tools) = &self.tools {
-            if tools.len() > 256
-                || tools.iter().any(|tool| {
-                    tool.is_empty()
-                        || tool.len() > 256
-                        || !tool
-                            .bytes()
-                            .all(|c| c.is_ascii_alphanumeric() || b"_-.".contains(&c))
-                })
-            {
-                return Err("agent tools must be at most 256 exact tool names".into());
-            }
-        }
-        Ok(())
     }
-
-    pub fn model(&self) -> Result<Option<Value>, String> {
-        self.model
-            .as_deref()
-            .map(|model| {
-                let (provider, id) =
-                    provider_model(model).ok_or("agent model must be provider/model")?;
-                Ok(json!({"providerID":provider,"id":id}))
-            })
-            .transpose()
-    }
-}
-
-pub(crate) fn valid_name(name: &str) -> bool {
-    if let Some((plugin, role)) = name.split_once(':') {
-        name.len() <= 512
-            && grapt_plugin::claude::Name::new(plugin).is_ok()
-            && role
-                .split(':')
-                .all(|segment| grapt_plugin::claude::Name::new(segment).is_ok())
-    } else {
-        plain_name(name)
-    }
-}
-fn plain_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 64
-        && name
-            .bytes()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"_-".contains(&c))
+    Ok(layers)
 }
 
 /// The row's visible text: the description plus its diagnostic notes, at
@@ -283,7 +172,7 @@ impl Catalog {
     ) -> Result<Self, crate::plugins::claude::CatalogError> {
         crate::permission_preset::validate_agent_scopes(&sources.documents)?;
         let aliases = claude::model_aliases(sources)?;
-        let plugins = installed::load(sources, &aliases)?;
+        let plugins = load_installed(sources, &aliases)?;
         let mut capture = files::Capture::default();
         let mut catalog = Self::base(claude::roots(sources)?, &aliases, plugins, &mut capture)?;
         configured::load(&mut catalog, sources, &mut capture)?;
@@ -294,7 +183,7 @@ impl Catalog {
     fn base(
         claude_roots: Vec<PathBuf>,
         aliases: &BTreeMap<String, String>,
-        plugins: Vec<installed::Layer>,
+        plugins: Vec<InstalledLayer>,
         capture: &mut files::Capture,
     ) -> Result<Self, String> {
         let mut definitions: BTreeMap<String, Definition> = BTreeMap::new();
@@ -414,7 +303,7 @@ impl Catalog {
     }
 
     pub fn selected(&self, name: &str) -> Result<Option<&Definition>, String> {
-        if crate::application::selection::composed_agent_ids().any(|id| id == name) {
+        if composed_agent_ids().any(|id| id == name) {
             return Ok(None);
         }
         match self.definitions.get(name) {

@@ -44,7 +44,7 @@ impl Fixture {
             crate::application::event_hub()?,
             crate::plugin_runtime::PluginRuntime::empty(),
         )?;
-        let principal = crate::application::host_control::tests::register_host(root.path(), &app)?;
+        let principal = crate::host_control::tests::register_host(root.path(), &app)?;
         let session = |title: &str| -> TestResult<SessionId> {
             Ok(app.create_session_record(&grapt_session::SessionSeed::new(
                 app.catalog_snapshot().project.clone(),
@@ -181,7 +181,7 @@ async fn connect(
         service
             .run_until_shutdown(async {
                 let _ = stopped.await;
-                crate::application::lifecycle::StopReason::ServiceStopped
+                crate::execution_types::StopReason::ServiceStopped
             })
             .await
     }));

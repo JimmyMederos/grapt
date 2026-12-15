@@ -256,7 +256,7 @@ impl LiveExecutor {
         &self,
         session: &SessionId,
         execution: &ExecutionId,
-        reason: crate::application::lifecycle::StopReason,
+        reason: crate::execution_types::StopReason,
     ) -> Result<(), ExecutionRefusal> {
         self.active
             .cancel_for_shutdown(session, execution, reason)

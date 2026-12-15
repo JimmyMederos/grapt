@@ -59,7 +59,7 @@ pub(crate) struct Snapshot {
     pub directories: BTreeSet<String>,
     pub bytes: usize,
 }
-pub(super) fn unlinked(metadata: &fs::Metadata) -> Result<(), SnapshotError> {
+pub(crate) fn unlinked(metadata: &fs::Metadata) -> Result<(), SnapshotError> {
     #[cfg(windows)]
     let linked = {
         use std::os::windows::fs::MetadataExt;

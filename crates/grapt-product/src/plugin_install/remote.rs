@@ -1,18 +1,26 @@
 //! User-config preflight and immutable provenance for remote installation.
-use super::*;
+use std::path::{Path, PathBuf};
+
+use grapt_extensions::CatalogEnvironment;
+use grapt_plugin::claude::PluginId;
+
+use super::{decode_registry, InstallError};
+use crate::plugins::claude::{
+    acquisition, parse_market, read_market, snapshot::SnapshotError, Market, Registry, RemoteMarket,
+};
 use grapt_api::wire::ClaudePluginRequestDto;
 use grapt_plugin::claude::{GitSource, PluginSource};
 
-pub(in crate::plugins::claude) enum Kind {
+pub(crate) enum Kind {
     Marketplace(GitSource),
     Plugin(Market),
 }
-pub(in crate::plugins::claude) struct Plan {
+pub(crate) struct Plan {
     source: GitSource,
     scratch: PathBuf,
     kind: Kind,
 }
-pub(in crate::plugins::claude) struct Prepared {
+pub(crate) struct Prepared {
     pub kind: Kind,
     pub acquired: acquisition::Acquired,
 }
@@ -29,14 +37,14 @@ impl Plan {
         })
     }
 }
-pub(in crate::plugins::claude) fn preflight(
+pub(crate) fn preflight(
     environment: CatalogEnvironment,
     directory: &str,
     request: &ClaudePluginRequestDto,
 ) -> Result<Option<Plan>, InstallError> {
     crate::hook_import::check_origin(&environment, directory).map_err(InstallError::Origin)?;
     grapt_extensions::user_config::file::publish_typed(environment, |before, _, environment| {
-        let registry = operation::decode_registry(before)?;
+        let registry = decode_registry(before)?;
         let candidate = match request {
             ClaudePluginRequestDto::MarketplaceAdd { source } => {
                 if local_source(directory, source.as_str())?.is_some() {
@@ -91,10 +99,7 @@ pub(in crate::plugins::claude) fn preflight(
 }
 /// Existing explicit paths remain local. A missing relative directory is local
 /// only when the user made the path intent explicit, so owner/repo works as-is.
-pub(in crate::plugins::claude) fn local_source(
-    directory: &str,
-    source: &str,
-) -> Result<Option<PathBuf>, InstallError> {
+pub(crate) fn local_source(directory: &str, source: &str) -> Result<Option<PathBuf>, InstallError> {
     if source.contains("://") || source.starts_with("git@") {
         return Ok(None);
     }
@@ -112,7 +117,7 @@ pub(in crate::plugins::claude) fn local_source(
         Err(error) => Err(SnapshotError::Io(error).into()),
     }
 }
-pub(in crate::plugins::claude) fn add_market(
+pub(crate) fn add_market(
     registry: &mut Registry,
     config: &Path,
     prepared: Prepared,

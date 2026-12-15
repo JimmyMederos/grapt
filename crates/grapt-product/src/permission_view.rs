@@ -279,6 +279,9 @@ pub(crate) fn permission_owner(principal: &grapt_api::SealedPrincipal) -> Permis
     }
 }
 
+/// HTTP, live SSE and capture replay expose the same stored display context.
+/// Legacy metadata was arbitrary: a malformed display value must not make an
+/// otherwise valid stored permission impossible to answer.
 pub(crate) fn include_preview(value: &mut serde_json::Value) {
     if let Some(preview) = value.pointer("/metadata/request/approvalPreview").cloned() {
         value["preview"] = if serde_json::from_value::<grapt_api::wire::PermissionPreviewDto>(

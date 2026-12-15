@@ -102,6 +102,11 @@ pub(crate) struct AgentPolicy {
     pub(crate) plan_tools: Option<std::collections::BTreeSet<String>>,
 }
 
+/// Resolve the effective permission policy across a session and its ancestors.
+///
+/// Callers must route through crate::agent_definitions::effective_policy so
+/// specialist tool ceilings and protected definition roots are populated; never
+/// pass an empty [AgentPolicy].
 pub(crate) fn effective_with_agent(
     service_root: &Path,
     record: &grapt_session::SessionRecord,

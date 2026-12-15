@@ -31,7 +31,7 @@ pub(crate) enum AutoResumeAdmissionError {
     #[error("{0}")]
     ChildClaim(#[source] subagent_lifecycle::ChildControlError),
     #[error("{0}")]
-    Reservation(#[from] prompt_driver::PromptAdmissionError),
+    Reservation(#[from] prompt_mailbox::PromptAdmissionError),
     #[error("{0}")]
     Wake(#[from] crate::wake_custody::WakeError),
     #[error("{0}")]

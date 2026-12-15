@@ -11,18 +11,18 @@ use std::time::Duration;
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
-pub(super) enum Selection {
+pub(crate) enum Selection {
     Marketplace,
     Plugin,
 }
-pub(super) struct Acquired {
+pub(crate) struct Acquired {
     pub snapshot: Snapshot,
     pub commit: String,
 }
 /// Call only after the user-config authority preflight has succeeded.
 /// Cancellation retains the private scratch rather than racing a dropped process
 /// with deletion. Published trees are never cleanup targets.
-pub(super) async fn git(
+pub(crate) async fn git(
     scratch: PathBuf,
     source: &GitSource,
     selection: Selection,
@@ -44,7 +44,7 @@ pub(super) async fn git(
     result
 }
 
-pub(super) fn validate(source: &GitSource) -> Result<(), AcquisitionError> {
+pub(crate) fn validate(source: &GitSource) -> Result<(), AcquisitionError> {
     if !cfg!(any(windows, target_os = "linux", target_os = "android")) {
         return Err(AcquisitionError::UnsupportedPlatform);
     }
@@ -157,7 +157,7 @@ async fn pinned(
     Err(failure)
 }
 
-pub(super) fn scratch(config: &Path) -> Result<PathBuf, AcquisitionError> {
+pub(crate) fn scratch(config: &Path) -> Result<PathBuf, AcquisitionError> {
     let staging = config.join("claude-plugins/acquisition");
     Parent::open(&staging.join(".probe"), true).map_err(SnapshotError::Io)?;
     // This check is under the installer's existing publication lock. Four retained
@@ -383,7 +383,7 @@ async fn revision(
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum AcquisitionError {
+pub(crate) enum AcquisitionError {
     #[error("plugin acquisition exceeded 240 seconds; private scratch retained")]
     Deadline(#[source] tokio::time::error::Elapsed),
     #[error("{}{}", .0, if .0.unreaped() { "; private scratch retained" } else { "" })]

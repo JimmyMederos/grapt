@@ -1,6 +1,8 @@
 //! Exercise installation as one operation, including the publication failure seam.
 use super::*;
+use crate::plugin_install as operation;
 use grapt_api::wire::ClaudePluginRequestDto;
+use grapt_extensions::CatalogEnvironment;
 use serde_json::json;
 
 struct Fixture {

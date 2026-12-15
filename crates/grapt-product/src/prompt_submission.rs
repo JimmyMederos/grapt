@@ -21,7 +21,7 @@ use crate::backend_result;
 use crate::continuation;
 use crate::sandbox_worktree_config;
 use crate::wire_dto::{conflict, decode, invalid, not_found, ready};
-use crate::{background_child, prompt_driver, prompt_images, subagent_lifecycle};
+use crate::{background_child, prompt_images, prompt_mailbox, subagent_lifecycle};
 
 pub(crate) mod auto_resume;
 mod owned;
@@ -51,7 +51,7 @@ pub(crate) struct AdmittedExecution {
     pub(crate) input: MessageId,
     pub(crate) seq: u64,
     pub(crate) agent: grapt_types::AgentId,
-    pub(crate) reservation: prompt_driver::Reservation,
+    pub(crate) reservation: prompt_mailbox::Reservation,
     pub(crate) wake: Option<super::wake_custody::WakeReservation>,
     pub(crate) child_execution: Option<RequestedExecution>,
     pub(crate) native_wake: Option<crate::stateengine::native_notice_fence::ExternalNoticeFence>,
@@ -67,7 +67,7 @@ impl AdmittedExecution {
         input: MessageId,
         seq: u64,
         agent: grapt_types::AgentId,
-        reservation: prompt_driver::Reservation,
+        reservation: prompt_mailbox::Reservation,
         wake: super::wake_custody::WakeReservation,
     ) -> Self {
         Self {
@@ -236,7 +236,7 @@ impl ServerApplication {
     ) -> Result<
         (
             Vec<grapt_types::ArtifactRef>,
-            prompt_driver::Reservation,
+            prompt_mailbox::Reservation,
             super::wake_custody::WakeReservation,
         ),
         SessionPromptApplicationError,
@@ -251,15 +251,17 @@ impl ServerApplication {
                 session,
             )
         } else {
-            let live = self
-                .executor
-                .active_executions()
-                .into_iter()
-                .any(|(held, _)| &held == session);
+            let executor = Arc::clone(&self.executor);
+            let target = session.clone();
             subagent_lifecycle::allow_human_prompt(
                 &self.control_gateway(),
                 self.runtime_generation,
-                live,
+                move || {
+                    executor
+                        .active_executions()
+                        .into_iter()
+                        .any(|(held, _)| held == target)
+                },
                 session,
             )
         };

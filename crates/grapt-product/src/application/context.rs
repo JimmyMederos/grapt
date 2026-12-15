@@ -154,7 +154,7 @@ pub(crate) fn capability(
     application
         .ensure_session_writer(&session)
         .map_err(WriterRefusal::lookup)?;
-    super::host_control::prepare_binding(application, &session).map_err(WriterRefusal::lookup)?;
+    prepare_binding(application, &session).map_err(WriterRefusal::lookup)?;
     let binding = prepare_config_binding(application, &session, &request)?;
     let app = application.clone();
     let target = session.clone();
@@ -248,7 +248,7 @@ fn commit_capability(
         application.mcp.end_resource_subscriptions(Some(session));
     }
     revoke_native_target(application, inbox, session)?;
-    super::host_control::select_binding(application, inbox, session).map_err(refused)?;
+    select_binding(application, inbox, session).map_err(refused)?;
     custody.put(session.clone(), capability).map_err(refused)?;
     custody.native_principals.insert(session.clone(), principal);
     let attention = custody.attention.clone();
@@ -394,4 +394,69 @@ fn revoke_native_target(
             .map_err(refused)?;
     }
     Ok(())
+}
+
+/// Prepare peer writers through the same carry admission as any Session mutation.
+fn prepare_binding(
+    application: &ServerApplication,
+    session: &SessionId,
+) -> Result<(), crate::writer_refusal::WriterRefusal> {
+    use crate::writer_refusal::{job_refusal, WriterRefusal};
+    if application.external_host {
+        let target = session.clone();
+        let superseded = application
+            .control_gateway()
+            .exclusive_blocking(move |inbox| inbox.native_notice_superseded(&target))
+            .map_err(WriterRefusal::Gateway)?
+            .map_err(|error| job_refusal(&error, error.to_string()))?;
+        for peer in superseded {
+            application.ensure_session_writer(&peer)?;
+        }
+    }
+    Ok(())
+}
+
+/// Capability replacement establishes a new target; old notices keep their old fence.
+fn select_binding(
+    application: &ServerApplication,
+    inbox: &mut grapt_session::inbox::LentInbox<'_>,
+    session: &SessionId,
+) -> Result<(), String> {
+    if !application.external_host {
+        return Ok(());
+    }
+    super::session_config::identity(inbox, session)?;
+    let raw = grapt_session::instruction::InstructionService::entries(inbox.store(), session)
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .find(|entry| entry.key.as_str() == "stateengine-identity")
+        .ok_or("native notice binding is absent")?
+        .value;
+    let expectation = grapt_store::MailBindingExpectation::new(
+        grapt_types::InstructionKey::new("stateengine-identity").ok_or("native identity key")?,
+        raw,
+    )
+    .map_err(|error| error.to_string())?;
+    let event = application.mint_event()?;
+    let superseded = inbox
+        .native_notice_superseded(session)
+        .map_err(|error| error.to_string())?;
+    for old in &superseded {
+        let aggregate = grapt_store::AggregateId::Session(old.clone());
+        // A peer selected since preflight must be prepared on a fresh request;
+        // never bypass carry verification by electing it under this lock.
+        inbox
+            .store()
+            .fencing_token(&aggregate)
+            .map_err(|error| error.to_string())?;
+    }
+    inbox
+        .select_native_mail_target(
+            session,
+            &superseded,
+            &expectation.fingerprint(),
+            &event,
+            application.clock.now().as_millis(),
+        )
+        .map_err(|error| error.to_string())
 }

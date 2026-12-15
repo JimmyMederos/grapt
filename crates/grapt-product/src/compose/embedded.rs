@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use grapt_api::AuthenticatedApiService;
 
-use crate::application::lifecycle::StopReason;
+use crate::execution_types::StopReason;
 use crate::server_composition::ServiceDriver;
 
 /// Which composition the host thread serves.

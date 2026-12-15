@@ -15,22 +15,13 @@ use super::{
     CatalogProjection, ServerApplication,
 };
 
-/// Composed identities accepted by explicit ID, not the default selection.
-pub(crate) const PRODUCTION_AGENT_IDS: &[&str] = &["agt_live_headless1"];
+pub(crate) use crate::agent_definitions::composed_agent_ids;
+#[cfg(test)]
+use crate::agent_spec::PRODUCTION_AGENT_IDS;
 
 /// Test-kit fixture agents. The permission witness agent exists only in test
 /// builds; the shipped product never publishes or accepts it.
-#[cfg(feature = "loopback-provider-testkit")]
-pub(crate) const FIXTURE_AGENT_IDS: &[&str] = &["agt_dogfood_allow"];
-#[cfg(not(feature = "loopback-provider-testkit"))]
-pub(crate) const FIXTURE_AGENT_IDS: &[&str] = &[];
-
-pub(crate) fn composed_agent_ids() -> impl Iterator<Item = &'static str> {
-    PRODUCTION_AGENT_IDS
-        .iter()
-        .chain(FIXTURE_AGENT_IDS)
-        .copied()
-}
+pub(crate) const FIXTURE_AGENT_IDS: &[&str] = crate::fixture_seam::TESTKIT_AGENT_IDS;
 
 pub(crate) fn validate_agent(
     service: &Path,

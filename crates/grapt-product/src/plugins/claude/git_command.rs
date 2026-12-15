@@ -169,7 +169,7 @@ async fn scratch_bound(root: &Path) -> Result<(), Error> {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum Error {
+pub(crate) enum Error {
     #[error("plugin Git containment could not be created")]
     Containment(#[source] processkit::Error),
     #[error("plugin Git could not start; install Git and check its executable permissions")]

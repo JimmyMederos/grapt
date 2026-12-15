@@ -71,7 +71,7 @@ pub(super) fn run_with(
         crate::assembly::Mode::Ephemeral,
     )
     .map_err(ProductRefusal::application_composition)?;
-    plugins.bind(&application)?;
+    plugins.bind(crate::plugin_host::binding(&application))?;
     let mut driver = ServiceDriver::Ready(driver);
     let composition =
         ServerComposition::ready(application.clone(), application, Arc::clone(&hub), None);
