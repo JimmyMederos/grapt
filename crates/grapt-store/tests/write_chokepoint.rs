@@ -335,8 +335,9 @@ fn the_write_gate_stays_inside_persistence() {
         panic!("the persistence core must be a private module");
     };
     for domain in ["artifact", "event", "form"] {
-        let declaration = format!("pub mod {domain};");
-        assert!(root.lines().any(|line| line == declaration));
+        let external = format!("pub mod {domain};");
+        let inline = format!("pub mod {domain} {{");
+        assert!(root.lines().any(|line| line == external || line == inline));
     }
     assert!(persistence.contains("\n    mod governed;\n"));
     assert!(persistence.contains("\n    pub use governed::GovernedTransaction;\n"));

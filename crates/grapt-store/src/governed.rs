@@ -91,7 +91,26 @@
 //! `ALTER TABLE ... RENAME` routes that could remove those preconditions.
 //! Connections outside the store remain outside this connection-local guard.
 
-mod durability;
+/// Select durability before BEGIN; COMMIT has no fallible post-commit work.
+fn prepare_durability(conn: &Connection, durable: bool) -> rusqlite::Result<()> {
+    conn.pragma_update(None, "synchronous", if durable { "FULL" } else { "NORMAL" })
+}
+
+fn require_durable(durable: bool) -> rusqlite::Result<()> {
+    if durable {
+        Ok(())
+    } else {
+        Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_MISUSE),
+            Some("a NORMAL stream transaction cannot record an effect intent".into()),
+        ))
+    }
+}
+
+fn require_durable_connection(conn: &Connection) -> rusqlite::Result<()> {
+    let synchronous: i64 = conn.pragma_query_value(None, "synchronous", |row| row.get(0))?;
+    require_durable(synchronous >= 2)
+}
 
 use crate::notify::{CommittedNotices, DurableNotice, PendingNotices};
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
@@ -310,7 +329,7 @@ impl WriteGate {
                 | GovernedTable::EventSequence
                 | GovernedTable::ProjectionWatermark
         ) {
-            durability::require_connection(conn)?;
+            require_durable_connection(conn)?;
         }
         let _lift = self.lift(table);
         conn.execute(sql, params)
@@ -491,7 +510,7 @@ impl<'conn> GovernedTransaction<'conn> {
         commit_executor: Option<Arc<dyn crate::commit_executor::CommitExecutor>>,
         durable: bool,
     ) -> rusqlite::Result<Self> {
-        durability::prepare(conn, durable)?;
+        prepare_durability(conn, durable)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         Ok(GovernedTransaction {
             tx,
@@ -612,7 +631,7 @@ impl<'conn> GovernedTransaction<'conn> {
     /// Assert the policy chosen before BEGIN; a stream transaction cannot be
     /// upgraded after writes, and must be dropped and retried as an intent.
     pub fn require_durable_commit(&self) -> rusqlite::Result<()> {
-        durability::require(self.durable_commit)
+        require_durable(self.durable_commit)
     }
 
     pub(in crate::persistence) fn require_event_policy(&self, kind: &str) -> rusqlite::Result<()> {
