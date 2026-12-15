@@ -25,17 +25,26 @@ pub mod continuation {
     pub mod admission;
     pub mod artifact_reads;
     pub mod compaction_recovery;
+    mod compatible_reasoning;
+    pub mod context_error;
     pub mod effort;
     pub mod mail;
     pub mod output_recovery;
     pub mod recent;
+    pub mod recovery_reference;
     pub mod repetition;
+    pub mod request_context;
     pub mod retained;
     pub mod retained_facts;
+    pub mod retained_users;
+    pub mod reused;
     pub mod rows;
     pub mod structural;
+    pub mod summarization;
     pub mod summary_owner;
+    pub mod tool_outputs;
     pub mod unknown_effects;
+    pub mod user_input;
     pub mod user_shell;
     pub mod working_set;
 }

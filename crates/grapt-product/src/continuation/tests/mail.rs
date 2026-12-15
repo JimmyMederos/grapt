@@ -201,7 +201,10 @@ async fn mail_capture_honors_context_window_and_later_user_ceiling() -> TestResu
     assert_eq!(
         continuation
             .request_context("use the tool", true, Some(cut), false)?
-            .into_input(),
+            .into_positioned_input()
+            .into_iter()
+            .map(|(_, item)| item)
+            .collect::<Vec<_>>(),
         before
     );
     let captured = continuation.request_input("use the tool", true)?;

@@ -2,7 +2,6 @@ use super::*;
 mod decoded;
 mod error;
 mod page;
-mod reused;
 mod source;
 pub(crate) use error::ToolHistoryError;
 #[cfg(test)]
@@ -14,18 +13,10 @@ pub(super) use decoded::{
     merge_identities, permission_calls as decode_permission_calls,
     tool_identities as decode_tool_identities,
 };
-pub(super) use reused::{model_terminals, ReusedCalls};
-
-/// An unknown effect no longer quarantines the Session, so its model-visible
-/// line carries the warning that replaces the quarantine.
-const UNKNOWN_EFFECT_NOTICE: &str = "Tool failed: EffectUnknown. Its effect state is unknown: it may have partly applied or may still be running. Verify the current state before continuing; do not repeat it blindly.";
-
-pub(super) fn failure_line(reason: grapt_types::ToolFailureReason) -> String {
-    match reason {
-        grapt_types::ToolFailureReason::EffectUnknown => UNKNOWN_EFFECT_NOTICE.to_owned(),
-        reason => format!("Tool failed: {reason:?}"),
-    }
-}
+pub(super) use grapt_engine::continuation::reused::{model_terminals, ReusedCalls};
+pub(super) use grapt_engine::continuation::tool_outputs::{
+    self, failure_line, RawStoredOutput, ToolOutputFormatHost, UNREADABLE,
+};
 
 #[cfg(test)]
 pub(crate) fn tool_projection(
@@ -35,16 +26,6 @@ pub(crate) fn tool_projection(
     target: &ToolCallId,
 ) -> Result<ToolProjection, ToolHistoryError> {
     project_tool(store, artifacts, session, target)
-}
-
-#[derive(Debug)]
-struct RawStoredOutput {
-    seq: u64,
-    call: ToolCallId,
-    output: String,
-    error: Option<String>,
-    failure_reason: Option<grapt_types::ToolFailureReason>,
-    capture_failed: bool,
 }
 
 pub(crate) fn project_tool(
@@ -69,7 +50,14 @@ pub(crate) fn project_tool(
     .into_iter()
     .map(|row| (row.seq, row.terminal))
     .collect();
-    let outputs = assemble_raw_outputs(rows, artifacts, None, None, false)?;
+    let outputs = tool_outputs::assemble_raw_outputs(
+        &ProductToolOutputHost,
+        rows,
+        artifacts,
+        None,
+        None,
+        false,
+    )?;
 
     finish_projection(store, artifacts, session, target, calls, outputs)
 }
@@ -203,7 +191,7 @@ pub(super) fn stored_calls_for(
     target: Option<&ToolCallId>,
     budget: Option<&mut usize>,
 ) -> Result<Vec<StoredCall>, recent::WindowError> {
-    let reused = ReusedCalls::read(store, session)?;
+    let reused = ReusedCalls::read(store, session).map_err(ToolHistoryError::from)?;
     let shown = target;
     let recorded = target.map(|target| reused.recorded(target));
     let target = recorded.as_ref();
@@ -383,7 +371,15 @@ pub(super) fn stored_outputs_projected(
         .into_iter()
         .map(|row| (row.seq, row.terminal))
         .collect();
-    assemble_outputs(rows, artifacts, None, Some(calls), true).map_err(ToolHistoryError::from)
+    tool_outputs::assemble_outputs(
+        &ProductToolOutputHost,
+        rows,
+        artifacts,
+        None,
+        Some(calls),
+        true,
+    )
+    .map_err(ToolHistoryError::from)
 }
 
 pub(super) fn stored_outputs_for(
@@ -400,7 +396,8 @@ pub(super) fn stored_outputs_for(
         (window.from, window.until),
         target,
         window.max_rows,
-    )?;
+    )
+    .map_err(ToolHistoryError::from)?;
     let context_calls = if target.is_none() && budget.is_none() {
         Some(stored_calls_for(
             store, session, artifacts, window, None, None,
@@ -412,451 +409,88 @@ pub(super) fn stored_outputs_for(
         .into_iter()
         .map(|row| (row.seq, row.terminal))
         .collect();
-    assemble_outputs(rows, artifacts, budget, context_calls.as_deref(), false)
-}
-
-fn assemble_outputs(
-    rows: Vec<(u64, StoredTerminal)>,
-    artifacts: &FilesystemArtifactStore,
-    budget: Option<(&mut usize, &[StoredCall])>,
-    context_calls: Option<&[StoredCall]>,
-    project_preview: bool,
-) -> Result<Vec<StoredOutput>, recent::WindowError> {
-    assemble_raw_outputs(rows, artifacts, budget, context_calls, project_preview)?
-        .into_iter()
-        .map(|raw| {
-            Ok(StoredOutput {
-                seq: raw.seq,
-                call: raw.call,
-                output: CodexToolText::try_new(raw.output)
-                    .map_err(ToolHistoryError::OutputTooLarge)?,
-                error: raw.error,
-            })
-        })
-        .collect()
-}
-
-struct OutputCallIndex<'a> {
-    previewed_calls: HashMap<&'a ToolCallId, &'a str>,
-    native_calls: HashMap<ToolCallId, (String, Option<String>)>,
-    skill_calls: HashSet<ToolCallId>,
-    image_calls: HashMap<ToolCallId, bool>,
-    codemode_calls: HashSet<ToolCallId>,
-}
-
-impl<'a> OutputCallIndex<'a> {
-    fn build(
-        budget_calls: Option<&'a [StoredCall]>,
-        context_calls: Option<&'a [StoredCall]>,
-        project_preview: bool,
-    ) -> Self {
-        let previewed_calls = if project_preview {
-            context_calls
-                .into_iter()
-                .flatten()
-                .filter(|call| call.execution == grapt_types::ToolExecution::Local)
-                .filter_map(|call| {
-                    let tool = call.tool.as_ref()?.as_str();
-                    shell_preview::is_previewed_tool(tool).then_some((&call.call, tool))
-                })
-                .collect()
-        } else {
-            HashMap::new()
-        };
-        let native_calls = budget_calls.map_or_else(HashMap::new, |calls| {
-            calls
-                .iter()
-                .filter(|call| call.execution == grapt_types::ToolExecution::Local)
-                .filter_map(|call| {
-                    let name = call.tool.as_ref()?.as_str();
-                    matches!(
-                        name,
-                        "shell"
-                            | "exec_command"
-                            | "write_stdin"
-                            | "request_sandbox_access"
-                            | "read"
-                    )
-                    .then(|| {
-                        (
-                            call.call.clone(),
-                            (
-                                name.to_owned(),
-                                call.permission_tool
-                                    .as_ref()
-                                    .map(|tool| tool.as_str().to_owned()),
-                            ),
-                        )
-                    })
-                })
-                .collect()
-        });
-        let skill_calls = budget_calls.map_or_else(HashSet::new, |calls| {
-            calls
-                .iter()
-                .filter(|call| {
-                    call.execution == grapt_types::ToolExecution::Local
-                        && call
-                            .tool
-                            .as_ref()
-                            .is_some_and(|tool| tool.as_str() == "skill")
-                        && call
-                            .permission_tool
-                            .as_ref()
-                            .is_none_or(|tool| tool.as_str() == "skill")
-                })
-                .map(|call| call.call.clone())
-                .collect()
-        });
-        // Only native calls may interpret their output as our image receipt.
-        // Explicit read provenance also makes missing/damaged markers corruption.
-        let image_calls = budget_calls.map_or_else(HashMap::new, |calls| {
-            calls
-                .iter()
-                .filter_map(|call| {
-                    if call.execution != grapt_types::ToolExecution::Local
-                        || call
-                            .tool
-                            .as_ref()
-                            .is_none_or(|tool| tool.as_str() != crate::tools::image::TOOL)
-                    {
-                        return None;
-                    }
-                    match call.permission_tool.as_ref().map(|tool| tool.as_str()) {
-                        Some("read") => Some((call.call.clone(), true)),
-                        None => Some((call.call.clone(), call.image_read.is_some())),
-                        Some(_) => None,
-                    }
-                })
-                .collect()
-        });
-        let codemode_calls = context_calls
-            .or(budget_calls)
-            .map_or_else(HashSet::new, |calls| {
-                calls
-                    .iter()
-                    .filter(|call| {
-                        crate::tools::codemode_failure::owns(
-                            call.tool.as_ref().map_or("", |tool| tool.as_str()),
-                            call.execution,
-                            call.permission_tool.as_ref().map(|tool| tool.as_str()),
-                        )
-                    })
-                    .map(|call| call.call.clone())
-                    .collect()
-            });
-        Self {
-            previewed_calls,
-            native_calls,
-            skill_calls,
-            image_calls,
-            codemode_calls,
-        }
-    }
-}
-
-fn codemode_public_cause(
-    artifacts: &FilesystemArtifactStore,
-    artifact: Option<&grapt_types::ToolTerminalArtifact>,
-    failure_reason: Option<grapt_types::ToolFailureReason>,
-) -> Result<Option<String>, ToolHistoryError> {
-    match (artifact, failure_reason) {
-        (Some(artifact), Some(reason)) => {
-            // Artifact reads verify a whole chunk before exposing a prefix.
-            let bound =
-                ReadBudget::new(65_536).ok_or(ToolHistoryError::InvalidCodeModeReadBudget)?;
-            // An unreadable cause loses its detail, never the turn.
-            let prefix = artifacts.fetch(artifact.reference(), 0, bound);
-            let prefix = prefix.as_ref().map_or(&[][..], |page| page.bytes());
-            Ok(crate::tools::codemode_failure::public(
-                reason,
-                &String::from_utf8_lossy(&prefix[..prefix.len().min(2048)]),
-            ))
-        }
-        (None, Some(reason)) => Ok(crate::tools::codemode_failure::public(reason, "")),
-        _ => Ok(None),
-    }
-}
-
-fn resolve_budgeted_error(
-    reads: &OutputReads<'_>,
-    index: &OutputCallIndex<'_>,
-    fact: &session_tool_terminal::ToolTerminalFact,
-    public_cause: Option<String>,
-    error: &str,
-    budget: &mut usize,
-) -> Result<String, recent::WindowError> {
-    let call = fact.call();
-    let (artifact, failure_reason) = match fact.outcome() {
-        ToolTerminalOutcome::Failed { reason, detail } => (detail.as_ref(), Some(*reason)),
-        _ => (None, None),
-    };
-    // Only a complete small diagnostic from the owned skill action is eligible;
-    // arbitrary artifact text stays private.
-    let detail = if let Some(cause) = public_cause {
-        Some(cause)
-    } else if let Some(artifact) = artifact {
-        if failure_reason == Some(grapt_types::ToolFailureReason::EffectFailed)
-            && index.skill_calls.contains(call)
-            && artifact.reference().length() <= 1024
-        {
-            let text = reads.text(
-                artifact.reference(),
-                artifact.disposition(),
-                "skill failure",
-            )?;
-            crate::tools::public_missing_skill_detail(text.as_str()).map(str::to_owned)
-        } else if let Some((tool, action)) = index.native_calls.get(call).filter(|_| {
-            matches!(
-                failure_reason,
-                Some(
-                    grapt_types::ToolFailureReason::EffectFailed
-                        | grapt_types::ToolFailureReason::EffectUnknown
-                        | grapt_types::ToolFailureReason::AuthorityUnavailable
-                        | grapt_types::ToolFailureReason::InfrastructureFailed
-                        | grapt_types::ToolFailureReason::ApprovalUnavailable
-                )
-            ) && artifact.reference().length() <= crate::tools::native_failure::MAX_BYTES as u64
-        }) {
-            let text = reads.text(
-                artifact.reference(),
-                artifact.disposition(),
-                "native failure",
-            )?;
-            crate::tools::native_failure::public_detail(
-                tool,
-                action.as_deref(),
-                true,
-                text.as_str(),
-            )
-            .map(str::to_owned)
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-    let detail = detail
-        .filter(|text| !text.is_empty())
-        .map(|text| crate::path_display::failure_text(&text).into_owned());
-    let charge = recent::TOOL_ERROR_LABEL
-        .len()
-        .checked_add(error.len())
-        .and_then(|value| value.checked_add(detail.as_ref().map_or(0, |text| text.len() + 1)))
-        .and_then(|value| value.checked_add(1))
-        .ok_or("recent tool outputs overflow the request context bound")?;
-    recent::charge_recent(
+    tool_outputs::assemble_outputs(
+        &ProductToolOutputHost,
+        rows,
+        artifacts,
         budget,
-        charge,
-        "recent tool outputs exceed the request context bound",
-    )?;
-    Ok(detail.unwrap_or_default())
+        context_calls.as_deref(),
+        false,
+    )
 }
 
-fn resolve_budgeted_success(
-    reads: &OutputReads<'_>,
-    image_calls: &HashMap<ToolCallId, bool>,
-    call: &ToolCallId,
-    artifact: &grapt_types::ToolTerminalArtifact,
-    budget: &mut usize,
-) -> Result<String, recent::WindowError> {
-    let reference = artifact.reference();
-    let charged_units = if reference.length() <= recent::TOOL_OUTPUT_MAX_UNITS as u64 {
-        reference.length() as usize
-    } else {
-        recent::MAX_TRUNCATED_RESULT_BYTES
-    };
-    let charge = recent::TOOL_RESULT_LABEL
-        .len()
-        .checked_add(charged_units)
-        .and_then(|value| value.checked_add(1))
-        .ok_or("recent tool outputs overflow the request context bound")?;
-    recent::charge_recent(
-        budget,
-        charge,
-        "recent tool outputs exceed the request context bound",
-    )?;
-    let bytes = read_first_chunk(reads, reference, artifact.disposition(), "tool output")?;
-    let text = String::from_utf8(bytes)
-        .map_err(|error| ToolHistoryError::InvalidOutputUtf8(error.utf8_error()))?;
-    // A notice standing in for an unreadable output is no receipt.
-    if !reads.unreadable()
-        && image_calls
-            .get(call)
-            .is_some_and(|proven| *proven || crate::tools::image::has_receipt(&text))
-    {
-        let full = reads.text(reference, artifact.disposition(), "image output")?;
-        // A later chunk can fail after the first verified.
-        if reads.unreadable() {
-            Ok(full.as_str().to_owned())
-        } else {
-            match crate::tools::image::replay(full.as_str()) {
-                Ok((description, _)) => Ok(description.as_str().to_owned()),
-                // A receipt that does not parse is a lost output, as one failing its digest is.
-                Err(error) => {
-                    crate::diagnostics::report(format!(
-                        "native image receipt of {call} is corrupt: {error}"
-                    ));
-                    Ok(reads.notice("image output"))
-                }
-            }
-        }
-    } else {
-        Ok(text)
-    }
-}
+pub(super) struct ProductToolOutputHost;
 
-fn assemble_raw_outputs(
-    rows: Vec<(u64, StoredTerminal)>,
-    artifacts: &FilesystemArtifactStore,
-    mut budget: Option<(&mut usize, &[StoredCall])>,
-    context_calls: Option<&[StoredCall]>,
-    project_preview: bool,
-) -> Result<Vec<RawStoredOutput>, recent::WindowError> {
-    let index = OutputCallIndex::build(
-        budget.as_ref().map(|(_, calls)| *calls),
-        context_calls,
-        project_preview,
-    );
-    let mut outputs = Vec::new();
-    for (seq, data) in rows {
-        let StoredTerminal::Readable(fact) = data else {
-            continue;
-        };
-        let reads = OutputReads::new(artifacts);
-        let (artifact, error, failure_reason) = match fact.outcome() {
-            ToolTerminalOutcome::Completed { output } => (output.as_ref(), None, None),
-            ToolTerminalOutcome::Failed { reason, detail } => {
-                (detail.as_ref(), Some(failure_line(*reason)), Some(*reason))
-            }
-            ToolTerminalOutcome::Cancelled { by } => {
-                (None, Some(format!("Tool cancelled: {by:?}")), None)
-            }
-            ToolTerminalOutcome::ResultMissing => {
-                (None, Some("The tool result is missing".to_owned()), None)
-            }
-        };
-        let public_cause = if index.codemode_calls.contains(fact.call()) {
-            codemode_public_cause(artifacts, artifact, failure_reason)?
-        } else {
-            None
-        };
-        let text = match budget.as_mut() {
-            Some((budget, _)) => match (artifact, &error) {
-                (_, Some(error)) => {
-                    resolve_budgeted_error(&reads, &index, &fact, public_cause, error, budget)?
-                }
-                (Some(artifact), None) => resolve_budgeted_success(
-                    &reads,
-                    &index.image_calls,
-                    fact.call(),
-                    artifact,
-                    budget,
-                )?,
-                (None, None) => String::new(),
-            },
-            None if public_cause.is_some() => public_cause.unwrap_or_default(),
-            None => match artifact {
-                Some(artifact) => {
-                    reads.string(artifact.reference(), artifact.disposition(), "tool output")?
-                }
-                None => String::new(),
-            },
-        };
-        let error = error.or_else(|| reads.unreadable().then(|| UNREADABLE.to_owned()));
-        let text = match &error {
-            Some(error) if text.is_empty() => error.clone(),
-            Some(error) => format!("{error}\n{text}"),
-            None => text,
-        };
-        let text = if error.is_some() {
-            crate::path_display::failure_text(&text).into_owned()
-        } else {
-            text
-        };
-        let output_text = if let Some(tool) = index.previewed_calls.get(fact.call()) {
-            shell_preview::project_str(tool, fact.call(), &text)
-                .map_err(ToolHistoryError::from)?
-                .as_str()
-                .to_owned()
-        } else {
-            text
-        };
-        outputs.push(RawStoredOutput {
-            capture_failed: matches!(
-                fact.outcome(),
-                ToolTerminalOutcome::Failed {
-                    reason: grapt_types::ToolFailureReason::CaptureFailed,
-                    ..
-                }
-            ),
-            seq,
-            call: fact.call().clone(),
-            output: output_text,
-            error,
-            failure_reason,
-        });
+impl ToolOutputFormatHost for ProductToolOutputHost {
+    fn is_previewed_tool(&self, tool: &str) -> bool {
+        shell_preview::is_previewed_tool(tool)
     }
-    Ok(outputs)
-}
 
-/// The failure line of an output whose recorded artifact cannot be read.
-const UNREADABLE: &str = "The recorded tool output is unavailable or corrupt";
+    fn project_preview(
+        &self,
+        tool: &str,
+        call: &ToolCallId,
+        text: &str,
+    ) -> Result<CodexToolText, Box<dyn std::error::Error + Send + Sync + 'static>> {
+        shell_preview::project_str(tool, call, text).map_err(|error| Box::new(error) as _)
+    }
 
-fn read_first_chunk(
-    reads: &OutputReads<'_>,
-    reference: &grapt_types::ArtifactRef,
-    disposition: CaptureDisposition,
-    label: &str,
-) -> Result<Vec<u8>, ToolHistoryError> {
-    if !disposition.is_complete() {
-        return Err(artifact_reads::ArtifactReadError::Truncated {
-            label: label.to_owned(),
-        }
-        .into());
+    fn image_tool_name(&self) -> &str {
+        crate::tools::image::TOOL
     }
-    let max_bytes = tool_artifact_read_bound();
-    if reference.length() > max_bytes as u64 {
-        return Err(artifact_reads::ArtifactReadError::DeclaredTooLarge {
-            label: label.to_owned(),
-        }
-        .into());
+
+    fn has_image_receipt(&self, text: &str) -> bool {
+        crate::tools::image::has_receipt(text)
     }
-    const FIRST_CHUNK_BYTES: u64 = 65_536;
-    let (artifacts, unreadable) = (reads.artifacts, || reads.notice(label).into_bytes());
-    if reference.length() <= FIRST_CHUNK_BYTES {
-        return Ok(
-            fetch_bytes_bounded(artifacts, reference, disposition, label, max_bytes)?
-                .unwrap_or_else(|_| unreadable()),
-        );
+
+    fn replay_image_description(
+        &self,
+        text: &str,
+    ) -> Result<String, Box<dyn std::error::Error + Send + Sync + 'static>> {
+        crate::tools::image::replay(text)
+            .map(|(description, _)| description.as_str().to_owned())
+            .map_err(|error| Box::new(error) as _)
     }
-    let budget =
-        ReadBudget::new(FIRST_CHUNK_BYTES).ok_or_else(|| ToolHistoryError::ZeroArtifactBudget {
-            label: label.to_owned(),
-        })?;
-    let page = match artifacts.fetch(reference, 0, budget) {
-        Ok(page) => page,
-        Err(grapt_store::artifact::FetchError::BudgetTooSmall { minimum }) => {
-            if minimum > max_bytes as u64 {
-                return Err(artifact_reads::ArtifactReadError::DeclaredTooLarge {
-                    label: label.to_owned(),
-                }
-                .into());
-            }
-            let retry =
-                ReadBudget::new(minimum).ok_or_else(|| ToolHistoryError::ZeroArtifactBudget {
-                    label: label.to_owned(),
-                })?;
-            match artifacts.fetch(reference, 0, retry) {
-                Ok(page) => page,
-                Err(_) => return Ok(unreadable()),
-            }
-        }
-        Err(_) => return Ok(unreadable()),
-    };
-    let bytes = page.bytes().to_vec();
-    match std::str::from_utf8(&bytes) {
-        Ok(_) => Ok(bytes),
-        Err(error) => Ok(bytes[..error.valid_up_to()].to_vec()),
+
+    fn codemode_owns(
+        &self,
+        tool: &str,
+        execution: grapt_types::ToolExecution,
+        permission_tool: Option<&str>,
+    ) -> bool {
+        crate::tools::codemode_failure::owns(tool, execution, permission_tool)
+    }
+
+    fn codemode_public_cause(
+        &self,
+        reason: grapt_types::ToolFailureReason,
+        prefix: &str,
+    ) -> Option<String> {
+        crate::tools::codemode_failure::public(reason, prefix)
+    }
+
+    fn public_missing_skill_detail(&self, text: &str) -> Option<String> {
+        crate::tools::public_missing_skill_detail(text).map(str::to_owned)
+    }
+
+    fn native_failure_max_bytes(&self) -> usize {
+        crate::tools::native_failure::MAX_BYTES
+    }
+
+    fn native_failure_public_detail(
+        &self,
+        tool: &str,
+        action: Option<&str>,
+        text: &str,
+    ) -> Option<String> {
+        crate::tools::native_failure::public_detail(tool, action, true, text).map(str::to_owned)
+    }
+
+    fn format_failure_text(&self, text: &str) -> String {
+        crate::path_display::failure_text(text).into_owned()
+    }
+
+    fn report_diagnostic(&self, message: String) {
+        crate::diagnostics::report(message);
     }
 }

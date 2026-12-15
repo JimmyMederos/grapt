@@ -1,0 +1,336 @@
+//! Tool call and result exchanges of the durable history.
+
+use std::collections::{HashMap, HashSet};
+
+use grapt_provider::{CodexInputItem, InputMessage, MessageRole, ToolName};
+use grapt_session::inbox::{ExposedStore, Inbox};
+use grapt_session::AssistantMessage;
+use grapt_types::{EventSeq, MessageId, SessionId, ToolCallId, ToolExecution};
+
+use super::{
+    Conversation, DurableHistory, PermissionCall, RequestContextConfig, RequestContextHost,
+    UserWindow,
+};
+use crate::continuation::context_error::ContextError;
+use crate::continuation::rows::{StoredCall, StoredOutput};
+
+/// The durable tool facts indexed by identity. Each lookup keeps its first
+/// match, as the linear scans it replaces.
+struct ExchangeIndex<'a> {
+    permissions: HashMap<&'a ToolCallId, &'a PermissionCall>,
+    messages: HashMap<&'a MessageId, &'a AssistantMessage>,
+    outputs: HashMap<&'a ToolCallId, Vec<&'a StoredOutput>>,
+}
+
+impl<'a> ExchangeIndex<'a> {
+    fn new(history: &'a DurableHistory) -> Self {
+        let mut permissions = HashMap::new();
+        for entry in &history.permissions {
+            permissions.entry(&entry.call).or_insert(entry);
+        }
+        let mut messages = HashMap::new();
+        for message in &history.messages {
+            messages.entry(&message.message).or_insert(message);
+        }
+        let mut outputs: HashMap<_, Vec<_>> = HashMap::new();
+        for entry in &history.outputs {
+            outputs.entry(&entry.call).or_default().push(entry);
+        }
+        Self {
+            permissions,
+            messages,
+            outputs,
+        }
+    }
+
+    /// The call's one terminal below the ceiling; a second is refused.
+    fn single_output(
+        &self,
+        call: &StoredCall,
+        ceiling: u64,
+    ) -> Result<Option<&'a StoredOutput>, ContextError> {
+        let mut matching_outputs = self
+            .outputs
+            .get(&call.call)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|entry| entry.seq < ceiling);
+        let Some(output) = matching_outputs.next() else {
+            return Ok(None);
+        };
+        if matching_outputs.next().is_some() {
+            return Err(
+                format!("tool {} has duplicate durable terminal outputs", call.call).into(),
+            );
+        }
+        Ok(Some(output))
+    }
+}
+
+/// Calls of one assistant message share its originating input: one indexed
+/// read per message, not per call (SC-COMPACT-01 fix 1).
+#[derive(Default)]
+struct InputAssociations {
+    inputs_by_opening: HashMap<u64, MessageId>,
+    execution_inputs_by_opening: HashMap<u64, Option<MessageId>>,
+}
+
+impl InputAssociations {
+    /// The promoted input before the message opened. Association survives
+    /// transcript compaction. Read only the durable input identity; older
+    /// prompt text must stay in the summary.
+    fn promoted_input<S: ExposedStore>(
+        &mut self,
+        inbox: &Inbox<S>,
+        session: &SessionId,
+        opened_at_seq: u64,
+    ) -> Result<MessageId, ContextError> {
+        if let Some(input) = self.inputs_by_opening.get(&opened_at_seq) {
+            return Ok(input.clone());
+        }
+        let input = inbox
+            .promoted_input_before(session, EventSeq::new(opened_at_seq))
+            .map_err(ContextError::ToolInputAssociationUnreadable)?
+            .ok_or("tool call has no preceding promoted input")?;
+        self.inputs_by_opening.insert(opened_at_seq, input.clone());
+        Ok(input)
+    }
+
+    /// A busy Steer advances the latest input while the running execution
+    /// and its tool runner retain their original input.
+    fn require_permission_input<S: ExposedStore>(
+        &mut self,
+        inbox: &Inbox<S>,
+        session: &SessionId,
+        opened_at_seq: u64,
+        input: &MessageId,
+        permission: &PermissionCall,
+    ) -> Result<(), ContextError> {
+        let original = match self.execution_inputs_by_opening.get(&opened_at_seq) {
+            Some(original) => original.clone(),
+            None => {
+                let original = execution_input_before(inbox, session, opened_at_seq)?;
+                self.execution_inputs_by_opening
+                    .insert(opened_at_seq, original.clone());
+                original
+            }
+        };
+        // Historical rows without an execution association retain their
+        // promoted-input association.
+        if original.as_ref().unwrap_or(input) != &permission.input {
+            return Err("tool permission names a different originating input".into());
+        }
+        Ok(())
+    }
+}
+
+// Query only an exact prior execution boundary and its original promoted identity.
+fn execution_input_before<S: ExposedStore>(
+    inbox: &Inbox<S>,
+    session: &SessionId,
+    opening: u64,
+) -> Result<Option<MessageId>, ContextError> {
+    let start = grapt_store::session_event_queries::bounds::execution_start_before(
+        inbox.store(),
+        session,
+        EventSeq::new(opening),
+    )?;
+    let Some(start) = start else {
+        return Ok(None);
+    };
+    inbox
+        .original_promoted_input_before(session, start)
+        .map_err(ContextError::ExecutionInputUnreadable)
+}
+
+/// Push every call below the ceiling with its outcome. Returns how many
+/// complete exchanges belong to the current input.
+pub(super) fn push_tool_exchanges<S: ExposedStore, H: RequestContextHost>(
+    config: &RequestContextConfig<'_>,
+    host: &H,
+    inbox: &Inbox<S>,
+    conversation: &mut Conversation,
+    history: &DurableHistory,
+    window: &UserWindow,
+    native_search_calls: &HashSet<ToolCallId>,
+) -> Result<usize, ContextError> {
+    // A steer admitted into an execution in flight becomes the current
+    // input after the turn's exchange was already issued. The exchange a
+    // continued Step must carry can therefore originate from the
+    // execution's earlier input; a queue input promoted at idle never
+    // reopens a finished turn, so only a steer counts those.
+    let current_was_steered = inbox
+        .store()
+        .connection()
+        .query_row(
+            "SELECT delivery = 'steer' FROM session_message
+             WHERE id = ?1 AND session_id = ?2 AND type IN ('user', 'synthetic')",
+            (config.input.as_str(), config.session.as_str()),
+            |row| row.get(0),
+        )
+        .map_err(ContextError::CurrentInputDeliveryUnreadable)?;
+    let mut current_exchanges = 0usize;
+    let mut associations = InputAssociations::default();
+    let index = ExchangeIndex::new(history);
+    for call in &history.calls {
+        if call.seq >= window.ceiling {
+            continue;
+        }
+        let permission = index.permissions.get(&call.call).copied();
+        let message = *index
+            .messages
+            .get(&call.message)
+            .ok_or("tool call has no retained assistant message")?;
+        let input = associations.promoted_input(inbox, config.session, message.opened_at_seq)?;
+        if let Some(permission) = permission {
+            associations.require_permission_input(
+                inbox,
+                config.session,
+                message.opened_at_seq,
+                &input,
+                permission,
+            )?;
+        }
+        let Some(output) = index.single_output(call, window.ceiling)? else {
+            push_unrecorded_outcome(config, conversation, history, call, &input, window)?;
+            continue;
+        };
+        if output.seq <= call.seq {
+            return Err("tool output precedes its call".into());
+        }
+        let Some(tool) = call.tool.clone() else {
+            // Old failed-before-permission calls did not preserve a name.
+            // Keep the failure visible without inventing a callable identity.
+            push_unnamed(conversation, call, output)?;
+            continue;
+        };
+        if &input == config.input || current_was_steered {
+            current_exchanges += 1;
+        }
+        let recorded = RecordedExchange {
+            call,
+            tool,
+            permission,
+            output,
+        };
+        recorded.push(host, conversation, native_search_calls)?;
+    }
+    Ok(current_exchanges)
+}
+
+/// A call with no terminal. A new user input may inspect an old ended
+/// Step. A failed Step can lose an outcome; an ended one can only have
+/// lost it to an unreadable terminal row, which proves nothing. Either is
+/// historical uncertainty, never a successful result or authority to
+/// resume/replay that tool. Live missing outcomes still refuse.
+fn push_unrecorded_outcome(
+    config: &RequestContextConfig<'_>,
+    conversation: &mut Conversation,
+    history: &DurableHistory,
+    call: &StoredCall,
+    input: &MessageId,
+    window: &UserWindow,
+) -> Result<(), ContextError> {
+    let ended_before_input = history.messages.iter().find(|message| {
+        message.message == call.message
+            && message.terminal_committed.as_ref().is_some_and(|position| {
+                position.seq > call.seq && position.seq < window.current_input
+            })
+    });
+    let Some(ended) = ended_before_input.filter(|_| input != config.input) else {
+        return Err(format!("tool {} has no durable terminal output", call.call).into());
+    };
+    let from = match ended.terminal {
+        Some(grapt_session::StepTerminal::Failed { .. }) => " from a failed Step",
+        _ => "",
+    };
+    conversation.push(
+        call.seq,
+        CodexInputItem::Message(InputMessage {
+            role: MessageRole::Assistant,
+            content: format!(
+                "[Historical tool {}{from} has no readable recorded outcome. Its effects are unknown. Inspect current state before deciding on new work; this is not an instruction to replay it.]",
+                call.call
+            ),
+        }),
+    )
+}
+
+fn push_unnamed(
+    conversation: &mut Conversation,
+    call: &StoredCall,
+    output: &StoredOutput,
+) -> Result<(), ContextError> {
+    conversation.push(
+        call.seq,
+        CodexInputItem::Message(InputMessage {
+            role: MessageRole::Assistant,
+            content: format!(
+                "[Historical tool {} has no recorded name; its recorded outcome follows: {}]",
+                call.call,
+                output.output.as_str()
+            ),
+        }),
+    )
+}
+
+/// A named call with its one terminal.
+struct RecordedExchange<'a> {
+    call: &'a StoredCall,
+    tool: ToolName,
+    permission: Option<&'a PermissionCall>,
+    output: &'a StoredOutput,
+}
+
+impl RecordedExchange<'_> {
+    fn push<H: RequestContextHost>(
+        self,
+        host: &H,
+        conversation: &mut Conversation,
+        native_search_calls: &HashSet<ToolCallId>,
+    ) -> Result<(), ContextError> {
+        let Self {
+            call,
+            tool,
+            permission,
+            output,
+        } = self;
+        if call.execution == ToolExecution::ProviderHosted {
+            if native_search_calls.contains(&call.call) {
+                return Ok(());
+            }
+            // A hosted result is recorded data, never a function exchange
+            // that this harness may execute. Native adapter replay is
+            // captured separately as opaque provider-owned content.
+            return conversation.push(
+                call.seq,
+                CodexInputItem::Message(InputMessage {
+                    role: MessageRole::Assistant,
+                    content: format!(
+                        "[Provider-hosted tool {}. Outcome: {}.\nArguments: {}\nRecorded result: {}]",
+                        tool.as_str(),
+                        if output.error.is_some() {
+                            "failed"
+                        } else {
+                            "completed"
+                        },
+                        call.arguments.as_str(),
+                        output.output.as_str()
+                    ),
+                }),
+            );
+        }
+        let provider_output = host.provider_output(&tool, permission, call, output)?;
+        conversation.push(
+            call.seq,
+            host.context_call(
+                call.call.clone(),
+                tool,
+                call.arguments.clone(),
+                permission.map(|held| held.tool.as_str()),
+            )?,
+        )?;
+        conversation.push(output.seq, provider_output)
+    }
+}

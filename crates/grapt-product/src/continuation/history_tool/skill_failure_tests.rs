@@ -61,7 +61,7 @@ fn recent_skill_failure_retains_recovery_and_charges_it_without_foreign_text() -
             image_read: None,
         }];
         let mut remaining = recent::MAX_RECENT_MATERIALIZATION_BYTES;
-        let outputs = assemble_outputs(
+        let outputs = tool_outputs::assemble_outputs(&ProductToolOutputHost,
             vec![(2, StoredTerminal::Readable(fact.clone()))],
             &artifacts,
             Some((&mut remaining, &calls)),
@@ -82,7 +82,7 @@ fn recent_skill_failure_retains_recovery_and_charges_it_without_foreign_text() -
             recent::TOOL_ERROR_LABEL.len() + output.len() + 1
         );
         let mut exhausted = 0;
-        assert!(assemble_outputs(
+        assert!(tool_outputs::assemble_outputs(&ProductToolOutputHost,
             vec![(2, StoredTerminal::Readable(fact.clone()))],
             &artifacts,
             Some((&mut exhausted, &calls)),

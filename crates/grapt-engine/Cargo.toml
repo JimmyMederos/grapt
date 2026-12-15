@@ -22,7 +22,7 @@ thiserror = { workspace = true }
 tokio = { workspace = true, features = ["macros", "sync", "time"] }
 
 [features]
-# Exposes the artifact-read byte and lineage-step witnesses to dependants' tests.
+# Exposes testkit hooks (artifact-read/lineage witnesses, continuation request/summary/error helpers, file-undo Origin::observation, and GRAPT_PU_UNDO_PAUSE) to dependants' tests.
 testkit = []
 
 [dev-dependencies]

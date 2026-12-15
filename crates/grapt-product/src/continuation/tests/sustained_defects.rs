@@ -171,7 +171,7 @@ pub(super) fn stage_cut(fixture: &Fixture, label: &str, from: u64) -> Result<(),
     let id = CompactionId::new(label).ok_or("compaction")?;
     let selected = super::super::summarization::SummaryPreparation {
         text: String::new(),
-        recent: grapt_api::wire::Utf16Text::empty(),
+        recent: Vec::new(),
         prefix: Vec::new(),
         retained: Vec::new(),
         removed_bytes: 100,

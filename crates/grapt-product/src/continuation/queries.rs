@@ -18,7 +18,7 @@ pub(super) fn effect_withheld(
     session: &SessionId,
     call: &ToolCallId,
 ) -> Result<bool, ToolHistoryError> {
-    let reused = super::history_tool::ReusedCalls::read(store, session)?;
+    let reused = grapt_engine::continuation::reused::ReusedCalls::read(store, session)?;
     let recorded = reused.recorded(call);
     let asks = scoped_rows(
         store,
@@ -79,23 +79,4 @@ pub(super) fn effect_withheld(
         }
     }
     Ok(true)
-}
-
-// Query only an exact prior execution boundary and its original promoted identity.
-pub(super) fn execution_input_before<S: grapt_session::inbox::ExposedStore>(
-    inbox: &Inbox<S>,
-    session: &SessionId,
-    opening: u64,
-) -> Result<Option<MessageId>, ToolHistoryError> {
-    let start = grapt_store::session_event_queries::bounds::execution_start_before(
-        inbox.store(),
-        session,
-        grapt_types::EventSeq::new(opening),
-    )?;
-    let Some(start) = start else {
-        return Ok(None);
-    };
-    inbox
-        .original_promoted_input_before(session, start)
-        .map_err(ToolHistoryError::UnreadableExecutionInput)
 }

@@ -638,7 +638,7 @@ impl ProductCompactor {
             clock: self.clock.clone(),
             descriptor,
             previous_generation: prepared.previous_generation,
-            recent: prepared.recent,
+            recent: public_recent::wire_text(prepared.recent)?,
             text,
             hub: self.hub.clone(),
         };
@@ -650,18 +650,7 @@ impl ProductCompactor {
     }
 }
 
-/// The public text of a provider compaction: the fact and its counts, never
-/// its opaque content.
-pub(crate) fn provider_notice(items: usize, tokens: (Option<u64>, Option<u64>)) -> String {
-    let count = |tokens: Option<u64>| {
-        tokens.map_or_else(|| "unreported".to_owned(), |count| count.to_string())
-    };
-    format!(
-        "[Compacted by the provider: {items} opaque item(s) from {} input tokens, {} output tokens. The history it covered is kept and recoverable with the history tool.]",
-        count(tokens.0),
-        count(tokens.1)
-    )
-}
+pub(crate) use super::retained::provider_notice;
 
 /// Whether `result` published a descriptor: a summary that did not fit was
 /// still committed.
@@ -777,6 +766,8 @@ enum CompactionCommitError {
     DescriptorRefused(grapt_types::ContextFailure),
     #[error("descriptor event identity: {0}")]
     InvalidDescriptorEvent(#[source] grapt_types::IdError),
+    #[error("compaction recent projection failed: {0}")]
+    InvalidRecentText(#[from] recent::RecentProjectionError),
 }
 
 impl From<CompactionCommitError> for CompactionFailure {
