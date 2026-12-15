@@ -9,7 +9,7 @@ use super::{OsRandomIds, SystemClock};
 use crate::execution::observations;
 use crate::execution_started::Started;
 use crate::session_status::{LiveActiveExecutions, SessionStatusEmitter};
-use crate::wake_custody::{StopAdmission, WakeSlots};
+use grapt_engine::wake_custody::{StopAdmission, WakeSlots};
 use grapt_types::{DeterministicAuthorities, ExecutionId, SessionId};
 use tokio::sync::watch;
 
@@ -92,7 +92,7 @@ async fn reserve_idle_succeeds_immediately_when_turn_leaves_active_and_emits_idl
     let reservation = slots.reserve(&session).map_err(|error| error.to_string())?;
     let completion = reservation.completion();
     let wake = reservation
-        .enter(&started, shutdown.clone())
+        .enter(|| started.settle(Ok(())), shutdown.clone())
         .await
         .map_err(|error| error.to_string())?
         .ok_or("wake cancelled unexpectedly")?;
@@ -152,7 +152,7 @@ async fn reserve_idle_succeeds_immediately_when_turn_leaves_active_and_emits_idl
     let reservation2 = slots.reserve(&session).map_err(|error| error.to_string())?;
     let completion2 = reservation2.completion();
     let wake2 = reservation2
-        .enter(&started, shutdown)
+        .enter(|| started.settle(Ok(())), shutdown)
         .await
         .map_err(|error| error.to_string())?
         .ok_or("wake2 cancelled unexpectedly")?;
@@ -186,7 +186,7 @@ async fn concurrent_reserve_stop_and_settlement_never_deadlocks() -> Result<(), 
         let reservation = slots.reserve(&session).map_err(|error| error.to_string())?;
         let completion = reservation.completion();
         let wake = reservation
-            .enter(&started, shutdown.clone())
+            .enter(|| started.settle(Ok(())), shutdown.clone())
             .await
             .map_err(|error| error.to_string())?
             .ok_or("wake cancelled unexpectedly")?;
@@ -266,7 +266,7 @@ async fn custody_hold_orders_terminal_sse_before_successor_busy() -> Result<(), 
     let reservation1 = slots.reserve(&session).map_err(|error| error.to_string())?;
     let completion1 = reservation1.completion();
     let wake1 = reservation1
-        .enter(&started1, shutdown.clone())
+        .enter(|| started1.settle(Ok(())), shutdown.clone())
         .await
         .map_err(|error| error.to_string())?
         .ok_or("wake1 cancelled unexpectedly")?;
@@ -295,7 +295,7 @@ async fn custody_hold_orders_terminal_sse_before_successor_busy() -> Result<(), 
     let successor_started = started2.clone();
     let successor = tokio::spawn(async move {
         let wake2 = reservation2
-            .enter(&successor_started, successor_shutdown)
+            .enter(|| successor_started.settle(Ok(())), successor_shutdown)
             .await
             .map_err(|error| error.to_string())?
             .ok_or_else(|| "wake2 cancelled".to_owned())?;

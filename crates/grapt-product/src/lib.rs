@@ -129,7 +129,6 @@ mod tools;
 mod undo_route;
 mod usage;
 mod wake_admission;
-mod wake_custody;
 mod web_search;
 mod wire_dto;
 mod workspace_diff;

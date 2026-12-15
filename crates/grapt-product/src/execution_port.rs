@@ -1,5 +1,6 @@
 //! Live execution operations the application can request without owning the executor.
 use grapt_api::SealedPrincipal;
+use grapt_engine::wake_custody::{WakeCompletion, WakeCustody};
 use grapt_platform::PreparedProviderInputs;
 use grapt_runtime::supervisor::BoxFuture;
 use grapt_store::artifact::FilesystemArtifactStore;
@@ -22,7 +23,6 @@ use crate::{
         UserShellError,
     },
     session_status::ActiveExecutionError,
-    wake_custody::{WakeCompletion, WakeCustody},
 };
 
 pub(crate) struct ExecutionRequest {

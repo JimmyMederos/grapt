@@ -19,7 +19,8 @@ use tokio::sync::watch;
 
 use super::execution_port::ExecutionRequest;
 use crate::application::{input_events, ServerApplication};
-use crate::{background_child, subagent, wake_custody};
+use crate::{background_child, subagent};
+use grapt_engine::wake_custody;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum FollowupError {
@@ -195,7 +196,7 @@ pub(crate) fn queue(
 pub(crate) fn take_wake(
     app: &ServerApplication,
     receipt: &FollowupReceipt,
-) -> Result<Option<super::wake_custody::FollowupWakeClaim>, SubmissionError> {
+) -> Result<Option<wake_custody::FollowupWakeClaim>, SubmissionError> {
     if receipt.state != FollowupState::Queued {
         return Ok(None);
     }
@@ -672,8 +673,7 @@ async fn drive(
             result=activity.changed()=>{result.map_err(FollowupError::ActivityClosed)?;},
         }
     }
-    let (started, _accepted) = super::execution_started::Started::channel();
-    let Some(guard) = wake.enter(&started, cancelled.clone()).await? else {
+    let Some(guard) = wake.enter(|| {}, cancelled.clone()).await? else {
         return Ok(());
     };
     loop {

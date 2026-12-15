@@ -165,8 +165,8 @@ fn repairs_and_hints_record_only_their_closed_labels() -> TestResult {
     let dispatch = ledger
         .dispatch(&session, None, Origin::Direct, secret)
         .ok_or("observation missing")?;
-    dispatch.repaired(call_repair::Repair::AliasAndCoercion);
-    dispatch.hinted(call_repair::Hint::UnknownParameter);
+    dispatch.repaired(grapt_engine::call_repair::Repair::AliasAndCoercion);
+    dispatch.hinted(grapt_engine::call_repair::Hint::UnknownParameter);
     dispatch.finish(&ToolTerminalOutcome::Completed { output: None });
     let rows = (0..4)
         .map(|_| row(&receive))

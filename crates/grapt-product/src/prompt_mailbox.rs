@@ -63,15 +63,20 @@ pub(crate) struct Reservation {
 
 impl PromptMailbox {
     pub(crate) fn channel() -> (Self, ChannelParts) {
-        let (sender, receiver) = mpsc::channel(2 * crate::wake_custody::MAX_ACTIVE_EXECUTIONS);
-        let capacity = Arc::new(Semaphore::new(crate::wake_custody::MAX_ACTIVE_EXECUTIONS));
+        let (sender, receiver) =
+            mpsc::channel(2 * grapt_engine::wake_custody::MAX_ACTIVE_EXECUTIONS);
+        let capacity = Arc::new(Semaphore::new(
+            grapt_engine::wake_custody::MAX_ACTIVE_EXECUTIONS,
+        ));
         let admission = Arc::new(Mutex::new(None));
         let spawn_custody = Arc::new(crate::subagent_lifecycle::SpawnCustody::new());
         (
             Self {
                 sender,
                 capacity: Arc::clone(&capacity),
-                controls: Arc::new(Semaphore::new(crate::wake_custody::MAX_ACTIVE_EXECUTIONS)),
+                controls: Arc::new(Semaphore::new(
+                    grapt_engine::wake_custody::MAX_ACTIVE_EXECUTIONS,
+                )),
                 admission: Arc::clone(&admission),
                 spawn_custody: Arc::clone(&spawn_custody),
             },

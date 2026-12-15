@@ -40,7 +40,6 @@ use crate::providers::limits::ProductionProviderLimits;
 use crate::tools::{PermissionToolRunner, ToolRunnerContext, ToolRunnerServices};
 use durable_history::DurableHistory;
 
-mod block_events;
 mod calibration;
 mod chain;
 mod compose;
@@ -53,7 +52,6 @@ mod inbox_access;
 #[cfg(test)]
 mod inbox_access_tests;
 use inbox_access::InboxAccess;
-mod interrupt_truth;
 mod live_sink;
 mod location;
 #[cfg(test)]
@@ -73,11 +71,9 @@ mod timing;
 mod tool_events;
 mod transient;
 mod user_shell;
-use super::wake_custody;
-use super::wake_custody::WakeSlots;
+use grapt_engine::wake_custody::{self, WakeCustody, WakeSlots};
 #[cfg(test)]
 mod workspace_custody_tests;
-use wake_custody::WakeCustody;
 
 use self::location::SessionTargetError;
 use self::principals::{PromptPrincipal, PromptPrincipals};
@@ -123,21 +119,11 @@ mod provider_update;
 pub(crate) mod providers;
 mod publication;
 pub(crate) mod run;
-use interrupt_truth::InterruptTruth;
+use grapt_engine::execution::block_events::LiveBlock;
+use grapt_engine::execution::interrupt_truth::InterruptTruth;
 pub(crate) use publication::PublicationLedger;
 use publication::{PublishedSnapshotGuard, PublishedSnapshots};
 pub(crate) use run::ExecutionStartup;
-
-#[derive(Debug)]
-struct LiveBlock {
-    block: u32,
-    opening: grapt_store::event::session_message::ContentBlockOpenedFact,
-    position: grapt_session::CommittedPosition,
-    kind: ContentKind,
-    text: String,
-    // Set on first nonempty delta: empty blocks never consume a transcript row.
-    public: Option<(u64, u64)>,
-}
 
 #[derive(Debug)]
 struct LiveSink {
@@ -384,9 +370,7 @@ impl LiveExecutor {
 
 mod helpers;
 pub(crate) use helpers::next_step;
-use helpers::{
-    dto_string, durable_ref, finite, promoted_text, wire_event, wire_message, wire_session,
-};
+use helpers::{dto_string, finite, promoted_text, wire_event, wire_message, wire_session};
 
 #[cfg(test)]
 #[path = "execution/announce_tests.rs"]

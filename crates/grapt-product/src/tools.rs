@@ -880,7 +880,6 @@ mod agent_interrupt;
 mod agent_message;
 mod agent_spawn;
 pub(crate) mod agent_wait;
-mod call_repair;
 mod delegation;
 mod effects;
 mod memory;

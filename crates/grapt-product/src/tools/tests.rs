@@ -901,3 +901,32 @@ fn atlas_original_schema_still_rejects_ambiguous_and_missing_modes(
     ] { assert!(schema::validate(&original, invalid).is_err()); }
     Ok(())
 }
+
+/// Preparation, and so authorization, judges the repaired call exactly as it
+/// judges the canonical one: a repaired path outside the project still refuses.
+#[test]
+fn preparation_sees_the_repaired_call() -> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir()?;
+    std::fs::write(root.path().join("a.txt"), "text")?;
+    let routes = std::collections::BTreeMap::new();
+    let schemas = catalog::repair_schemas();
+    let aliased_input = BoundedToolInput::new(serde_json::to_vec(&serde_json::json!({
+        "file_path": "a.txt"
+    }))?)?;
+    let (aliased, _) = schemas.repair(READ_TOOL, aliased_input);
+    let canonical = BoundedToolInput::new(serde_json::to_vec(&serde_json::json!({
+        "path": "a.txt"
+    }))?)?;
+    let repaired = prepare_effect(root.path(), READ_TOOL, &aliased, &routes)?;
+    let expected = prepare_effect(root.path(), READ_TOOL, &canonical, &routes)?;
+    assert_eq!(
+        (repaired.action, repaired.resource),
+        (expected.action, expected.resource)
+    );
+    let outside_input = BoundedToolInput::new(serde_json::to_vec(&serde_json::json!({
+        "file_path": "../outside.txt"
+    }))?)?;
+    let (outside, _) = schemas.repair(READ_TOOL, outside_input);
+    assert!(prepare_effect(root.path(), READ_TOOL, &outside, &routes).is_err());
+    Ok(())
+}

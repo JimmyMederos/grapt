@@ -13,6 +13,7 @@
 #![forbid(unsafe_code)]
 
 pub mod cache_accounting;
+pub mod call_repair;
 pub mod checkpoint;
 /// What a continuation request reads back from durable history: captured
 /// artifacts, the retained compaction boundary, output-truncation recovery
@@ -23,8 +24,14 @@ pub mod continuation {
     pub mod retained;
     pub mod unknown_effects;
 }
+/// Pure execution-side projections and terminal interrupt truth below wire publication.
+pub mod execution {
+    pub mod block_events;
+    pub mod interrupt_truth;
+}
 pub mod response_order;
 pub mod usage_accounting;
+pub mod wake_custody;
 
 use grapt_types::{EventSeq, MessageId, ToolCallId};
 

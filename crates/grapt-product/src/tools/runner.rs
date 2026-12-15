@@ -438,7 +438,7 @@ impl PermissionToolRunner {
             }
             // Before hooks, preparation and permissions: every later check
             // sees the repaired call.
-            let (input, repair) = call_repair::repair(&tool, input);
+            let (input, repair) = catalog::repair_schemas().repair(&tool, input);
             if let (Some(repair), Some(observation)) = (repair, &observation) {
                 observation.repaired(repair);
             }
@@ -1212,7 +1212,7 @@ impl PermissionToolRunner {
         if options.hook.input.is_some() {
             return None;
         }
-        let refusal = call_repair::screen(tool, input, || self.serves(tool))?;
+        let refusal = catalog::repair_schemas().screen(tool, input, || self.serves(tool))?;
         Some(self.refuse(tool, refusal, options.observation.as_deref()))
     }
 
@@ -1224,14 +1224,14 @@ impl PermissionToolRunner {
         input: &BoundedToolInput,
         observation: Option<&shadow::Dispatch>,
     ) -> Option<BoxFuture<'static, ToolTerminalOutcome>> {
-        let refusal = call_repair::repeated(tool, input)?;
+        let refusal = catalog::repair_schemas().repeated(tool, input)?;
         Some(self.refuse(tool, refusal, observation))
     }
 
     fn refuse(
         &self,
         tool: &str,
-        refusal: call_repair::Refusal,
+        refusal: grapt_engine::call_repair::Refusal,
         observation: Option<&shadow::Dispatch>,
     ) -> BoxFuture<'static, ToolTerminalOutcome> {
         if let Some(observation) = observation {

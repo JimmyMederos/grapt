@@ -11,8 +11,8 @@ use serde_json::json;
 
 use crate::application::support::{bounded_message, decode, invalid, static_dto};
 use crate::application::ServerApplication;
-use crate::wake_custody::WorkspaceIdleReservation;
 use crate::{locations, saved_location};
+use grapt_engine::wake_custody::WorkspaceIdleReservation;
 
 pub(crate) fn response(
     application: ServerApplication,

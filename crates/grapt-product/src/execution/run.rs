@@ -5,7 +5,7 @@ pub(crate) struct ExecutionStartup {
     pub(crate) execution: ExecutionId,
     pub(crate) started: crate::execution_started::Started,
     pub(crate) wake: WakeCustody,
-    pub(crate) wake_completion: Option<crate::wake_custody::WakeCompletion>,
+    pub(crate) wake_completion: Option<grapt_engine::wake_custody::WakeCompletion>,
     pub(crate) shutdown: tokio::sync::watch::Receiver<bool>,
     pub(crate) input: MessageId,
     pub(crate) external_notice:
@@ -17,7 +17,7 @@ struct EnterRun<'a> {
     execution: &'a ExecutionId,
     started: &'a crate::execution_started::Started,
     wake: WakeCustody,
-    wake_completion: Option<crate::wake_custody::WakeCompletion>,
+    wake_completion: Option<grapt_engine::wake_custody::WakeCompletion>,
     shutdown: tokio::sync::watch::Receiver<bool>,
     input: &'a MessageId,
     external_notice: Option<crate::stateengine::native_notice_fence::ExternalNoticeFence>,
@@ -31,15 +31,15 @@ struct EnterRun<'a> {
 /// lock order `Slot::state` (outer) -> `LiveActiveExecutions::sessions` (inner)
 /// while keeping `Slot::custody` alive across SSE publication.
 struct RunCustody<'a> {
-    wake: Option<crate::wake_custody::WakeGuard>,
-    wake_completion: Option<crate::wake_custody::WakeCompletion>,
+    wake: Option<grapt_engine::wake_custody::WakeGuard>,
+    wake_completion: Option<grapt_engine::wake_custody::WakeCompletion>,
     active: Option<crate::session_status::LiveActiveGuard<'a>>,
 }
 
 impl<'a> RunCustody<'a> {
     fn new(
-        wake: crate::wake_custody::WakeGuard,
-        wake_completion: Option<crate::wake_custody::WakeCompletion>,
+        wake: grapt_engine::wake_custody::WakeGuard,
+        wake_completion: Option<grapt_engine::wake_custody::WakeCompletion>,
         active: crate::session_status::LiveActiveGuard<'a>,
     ) -> Self {
         Self {
@@ -51,16 +51,16 @@ impl<'a> RunCustody<'a> {
 
     fn bind_workspace(
         &mut self,
-        slots: &crate::wake_custody::WakeSlots,
+        slots: &grapt_engine::wake_custody::WakeSlots,
         root: &std::path::Path,
-    ) -> Result<std::path::PathBuf, crate::wake_custody::WakeError> {
+    ) -> Result<std::path::PathBuf, grapt_engine::wake_custody::WakeError> {
         match self.wake.as_mut() {
             Some(wake) => wake.bind_workspace(slots, root),
-            None => Err(crate::wake_custody::WakeError::WorkspaceOwnerUnavailable),
+            None => Err(grapt_engine::wake_custody::WakeError::WorkspaceOwnerUnavailable),
         }
     }
 
-    fn settle_active(mut self) -> (Option<crate::wake_custody::CustodyHold>, bool) {
+    fn settle_active(mut self) -> (Option<grapt_engine::wake_custody::CustodyHold>, bool) {
         let completion = self.wake_completion.take();
         let active = self.active.take();
         match self.wake.take() {
@@ -155,7 +155,7 @@ impl LiveExecutor {
             biased;
             // Drop the watch::Ref read guard before select! drops `entered` (and its WakeCompletion -> OwnerLife::drop).
             _ = async { drop(wake_cancelled.wait_for(|stopped| *stopped).await); } =>
-                crate::wake_custody::WakeReservation::cancelled_result(restarting).map(|_| None).map_err(ExecutionRefusal::run_source),
+                grapt_engine::wake_custody::WakeReservation::cancelled_result(restarting).map(|_| None).map_err(ExecutionRefusal::run_source),
             result = entered => result,
         };
         let EnteredRun {
@@ -220,7 +220,7 @@ impl LiveExecutor {
     ) -> Result<Option<EnteredRun<'_>>, ExecutionRefusal> {
         let Some(wake) = enter
             .wake
-            .enter(session, enter.started, enter.shutdown)
+            .enter(session, || enter.started.settle(Ok(())), enter.shutdown)
             .await
             .map_err(ExecutionRefusal::run_source)?
         else {
@@ -233,7 +233,7 @@ impl LiveExecutor {
         {
             return Ok(None);
         }
-        let max = crate::wake_custody::MAX_ACTIVE_EXECUTIONS;
+        let max = grapt_engine::wake_custody::MAX_ACTIVE_EXECUTIONS;
         let active = self
             .active
             .register(session.clone(), enter.execution.clone(), max)

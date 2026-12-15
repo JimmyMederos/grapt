@@ -9,13 +9,15 @@
 //! integer or boolean where the schema asks for one. String values (paths,
 //! commands, edit anchors) are never changed, published MCP or plugin tools
 //! are never touched, and a builtin call that repeats a JSON key is refused
-//! before anything reads it as a value, which would keep one repeat. Hints name only schema-owned parameters and builtin
-//! tools, never a key or value the model chose.
+//! before anything reads it as a value, which would keep one repeat. Hints name
+//! only schema-owned parameters and builtin tools, never a key or value the
+//! model chose.
+
+use std::collections::{HashMap, HashSet};
+
 use grapt_runtime::BoundedToolInput;
 use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value};
-use std::collections::{HashMap, HashSet};
-use std::sync::OnceLock;
 
 /// Parameter names models often send in place of a declared one.
 const ALIASES: &[(&str, &str)] = &[
@@ -43,14 +45,14 @@ const MAX_EXAMINED: usize = 16;
 
 /// What a repair changed, in closed terms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Repair {
+pub enum Repair {
     Alias,
     Coercion,
     AliasAndCoercion,
 }
 
 impl Repair {
-    pub(super) fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Self::Alias => "alias",
             Self::Coercion => "coercion",
@@ -61,7 +63,7 @@ impl Repair {
 
 /// Why a call did not fit, in closed terms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Hint {
+pub enum Hint {
     UnknownTool,
     UnknownParameter,
     MissingParameter,
@@ -69,7 +71,7 @@ pub(super) enum Hint {
 }
 
 impl Hint {
-    pub(super) fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Self::UnknownTool => "unknown_tool",
             Self::UnknownParameter => "unknown_parameter",
@@ -77,6 +79,13 @@ impl Hint {
             Self::RepeatedParameter => "repeated_parameter",
         }
     }
+}
+
+/// A call refused before preparation, and the hint its refusal shows.
+#[derive(Debug)]
+pub struct Refusal {
+    pub hint: Hint,
+    pub detail: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,33 +102,184 @@ struct Fields {
     required: Vec<String>,
 }
 
-fn builtin(tool: &str) -> Option<&'static Fields> {
-    static SCHEMAS: OnceLock<HashMap<String, Fields>> = OnceLock::new();
-    if !super::catalog::BUILTIN_TOOL_NAMES.contains(&tool) {
-        return None;
-    }
-    SCHEMAS
-        .get_or_init(|| {
-            super::catalog::definitions()
-                .into_iter()
-                .filter_map(|definition| {
-                    fields(&definition.input_schema).map(|fields| (definition.name, fields))
-                })
-                .collect()
-        })
-        .get(tool)
+/// Closed top-level schemas for builtin tools (repaired, screened, and checked
+/// for repeated keys) and auxiliary closed tools (checked for repeated keys
+/// only, such as `execute`).
+#[derive(Debug)]
+pub struct ToolSchemas {
+    builtin_names: Vec<String>,
+    builtins: HashMap<String, Fields>,
+    repeat_only: HashMap<String, Fields>,
 }
 
-/// `execute`'s declared arguments. It is published beside the catalog, not in
-/// it, and is never repaired.
-fn execute(tool: &str) -> Option<&'static Fields> {
-    static SCHEMA: OnceLock<Option<Fields>> = OnceLock::new();
-    if tool != super::EXECUTE_TOOL {
-        return None;
+impl ToolSchemas {
+    pub fn new<'a>(
+        builtin_names: impl IntoIterator<Item = &'a str>,
+        builtin_definitions: impl IntoIterator<Item = (String, String)>,
+        repeat_only_definitions: impl IntoIterator<Item = (String, String)>,
+    ) -> Self {
+        let builtin_names: Vec<String> = builtin_names.into_iter().map(str::to_owned).collect();
+        let allowed: HashSet<&str> = builtin_names.iter().map(String::as_str).collect();
+        let builtins = builtin_definitions
+            .into_iter()
+            .filter(|(name, _)| allowed.contains(name.as_str()))
+            .filter_map(|(name, schema)| fields(&schema).map(|fields| (name, fields)))
+            .collect();
+        let repeat_only = repeat_only_definitions
+            .into_iter()
+            .filter_map(|(name, schema)| fields(&schema).map(|fields| (name, fields)))
+            .collect();
+        Self {
+            builtin_names,
+            builtins,
+            repeat_only,
+        }
     }
-    SCHEMA
-        .get_or_init(|| fields(&super::codemode::argument_schema()))
-        .as_ref()
+
+    fn builtin(&self, tool: &str) -> Option<&Fields> {
+        self.builtins.get(tool)
+    }
+
+    fn repeat_only(&self, tool: &str) -> Option<&Fields> {
+        self.repeat_only.get(tool)
+    }
+
+    /// The call with any safe repair applied, and what changed. A call that is not
+    /// a builtin's JSON object, or that needs no repair, comes back as it was.
+    pub fn repair(
+        &self,
+        tool: &str,
+        input: BoundedToolInput,
+    ) -> (BoundedToolInput, Option<Repair>) {
+        let Some(fields) = self.builtin(tool) else {
+            return (input, None);
+        };
+        let Some(Value::Object(mut object)) = unique_value(input.as_bytes()) else {
+            return (input, None);
+        };
+        let repair = match (rename(&mut object, fields), coerce(&mut object, fields)) {
+            (true, true) => Repair::AliasAndCoercion,
+            (true, false) => Repair::Alias,
+            (false, true) => Repair::Coercion,
+            (false, false) => return (input, None),
+        };
+        match serde_json::to_vec(&Value::Object(object))
+            .ok()
+            .and_then(|bytes| BoundedToolInput::new(bytes).ok())
+        {
+            Some(repaired) => (repaired, Some(repair)),
+            None => (input, None),
+        }
+    }
+
+    /// Refuse a builtin or auxiliary closed tool call that repeats a JSON key
+    /// anywhere, naming only the tool's own parameters.
+    pub fn repeated(&self, tool: &str, input: &BoundedToolInput) -> Option<Refusal> {
+        let fields = self.builtin(tool).or_else(|| self.repeat_only(tool))?;
+        repeats_key(input.as_bytes()).then(|| Refusal {
+            hint: Hint::RepeatedParameter,
+            detail: format!(
+                "tool input is invalid: a parameter is repeated; {tool} takes: {}",
+                declared(fields).join(", ")
+            ),
+        })
+    }
+
+    /// Refuse, before preparation, a call that does not fit: a tool nothing
+    /// serves, when a builtin name is close enough to suggest, or a builtin call
+    /// whose parameters are unknown or missing. `None` leaves the call to the
+    /// ordinary path, which refuses any other unknown tool without a hint.
+    pub fn screen(
+        &self,
+        tool: &str,
+        input: &BoundedToolInput,
+        served: impl FnOnce() -> bool,
+    ) -> Option<Refusal> {
+        if !served() {
+            let names = self.close_tools(tool);
+            return (!names.is_empty()).then(|| Refusal {
+                hint: Hint::UnknownTool,
+                detail: format!(
+                    "provider requested an unknown tool (did you mean `{}`?)",
+                    names.join("`, `")
+                ),
+            });
+        }
+        self.parameter_refusal(tool, input)
+    }
+
+    /// Why a builtin call does not fit its parameters, naming the fix with
+    /// schema-owned names and counts only; `None` when it fits, is not a builtin
+    /// JSON object, or repeats a key ([`Self::repeated`] refuses that).
+    fn parameter_refusal(&self, tool: &str, input: &BoundedToolInput) -> Option<Refusal> {
+        let fields = self.builtin(tool)?;
+        let Some(Value::Object(object)) = unique_value(input.as_bytes()) else {
+            return None;
+        };
+        let unknown: Vec<&String> = object
+            .keys()
+            .filter(|key| !fields.kinds.contains_key(*key))
+            .collect();
+        let missing: Vec<&String> = fields
+            .required
+            .iter()
+            .filter(|name| !object.contains_key(*name))
+            .collect();
+        if unknown.is_empty() && missing.is_empty() {
+            return None;
+        }
+        let expected = declared(fields);
+        let mut parts = Vec::new();
+        if !unknown.is_empty() {
+            let mut suggested: Vec<&str> = unknown
+                .iter()
+                .take(MAX_EXAMINED)
+                .filter_map(|key| suggest_parameter(key, &expected))
+                .filter(|name| !object.contains_key(*name))
+                .collect();
+            suggested.sort_unstable();
+            suggested.dedup();
+            suggested.truncate(MAX_LISTED);
+            let plural = if unknown.len() == 1 { "" } else { "s" };
+            let mut part = format!("{} unknown parameter{plural}", unknown.len());
+            if !suggested.is_empty() {
+                part.push_str(&format!(" (did you mean `{}`?)", suggested.join("`, `")));
+            }
+            parts.push(part);
+        }
+        parts.extend(
+            missing
+                .iter()
+                .map(|name| format!("missing required parameter `{name}`")),
+        );
+        let hint = if unknown.is_empty() {
+            Hint::MissingParameter
+        } else {
+            Hint::UnknownParameter
+        };
+        Some(Refusal {
+            hint,
+            detail: format!(
+                "tool input is invalid: {}; {tool} takes: {}",
+                parts.join("; "),
+                expected.join(", ")
+            ),
+        })
+    }
+
+    /// The builtin names closest to an unknown tool name.
+    fn close_tools(&self, tool: &str) -> Vec<&str> {
+        let wanted = tool.to_ascii_lowercase();
+        let mut close: Vec<&str> = self
+            .builtin_names
+            .iter()
+            .map(String::as_str)
+            .filter(|name| distance(&wanted, name).is_some_and(|d| d <= MAX_DISTANCE))
+            .take(MAX_LISTED)
+            .collect();
+        close.sort_unstable();
+        close
+    }
 }
 
 /// Only an object schema that refuses unknown properties is used.
@@ -153,30 +313,6 @@ fn fields(schema: &str) -> Option<Fields> {
         })
         .unwrap_or_default();
     Some(Fields { kinds, required })
-}
-
-/// The call with any safe repair applied, and what changed. A call that is not
-/// a builtin's JSON object, or that needs no repair, comes back as it was.
-pub(super) fn repair(tool: &str, input: BoundedToolInput) -> (BoundedToolInput, Option<Repair>) {
-    let Some(fields) = builtin(tool) else {
-        return (input, None);
-    };
-    let Some(Value::Object(mut object)) = unique_value(input.as_bytes()) else {
-        return (input, None);
-    };
-    let repair = match (rename(&mut object, fields), coerce(&mut object, fields)) {
-        (true, true) => Repair::AliasAndCoercion,
-        (true, false) => Repair::Alias,
-        (false, true) => Repair::Coercion,
-        (false, false) => return (input, None),
-    };
-    match serde_json::to_vec(&Value::Object(object))
-        .ok()
-        .and_then(|bytes| BoundedToolInput::new(bytes).ok())
-    {
-        Some(repaired) => (repaired, Some(repair)),
-        None => (input, None),
-    }
 }
 
 /// Rename an alias to its declared parameter when only the alias was sent.
@@ -221,125 +357,11 @@ fn coerce(object: &mut Map<String, Value>, fields: &Fields) -> bool {
     coerced
 }
 
-/// A call refused before preparation, and the hint its refusal shows.
-#[derive(Debug)]
-pub(super) struct Refusal {
-    pub(super) hint: Hint,
-    pub(super) detail: String,
-}
-
-/// Refuse a builtin or `execute` call that repeats a JSON key anywhere,
-/// naming only the tool's own parameters.
-pub(super) fn repeated(tool: &str, input: &BoundedToolInput) -> Option<Refusal> {
-    let fields = builtin(tool).or_else(|| execute(tool))?;
-    repeats_key(input.as_bytes()).then(|| Refusal {
-        hint: Hint::RepeatedParameter,
-        detail: format!(
-            "tool input is invalid: a parameter is repeated; {tool} takes: {}",
-            declared(fields).join(", ")
-        ),
-    })
-}
-
-/// Refuse, before preparation, a call that does not fit: a tool nothing
-/// serves, when a builtin name is close enough to suggest, or a builtin call
-/// whose parameters are unknown or missing. `None` leaves the call to the
-/// ordinary path, which refuses any other unknown tool without a hint.
-pub(super) fn screen(
-    tool: &str,
-    input: &BoundedToolInput,
-    served: impl FnOnce() -> bool,
-) -> Option<Refusal> {
-    if !served() {
-        let names = close_tools(tool);
-        return (!names.is_empty()).then(|| Refusal {
-            hint: Hint::UnknownTool,
-            detail: format!(
-                "provider requested an unknown tool (did you mean `{}`?)",
-                names.join("`, `")
-            ),
-        });
-    }
-    parameter_refusal(tool, input)
-}
-
-/// Why a builtin call does not fit its parameters, naming the fix with
-/// schema-owned names and counts only; `None` when it fits, is not a builtin
-/// JSON object, or repeats a key ([`repeated`] refuses that).
-fn parameter_refusal(tool: &str, input: &BoundedToolInput) -> Option<Refusal> {
-    let fields = builtin(tool)?;
-    let Some(Value::Object(object)) = unique_value(input.as_bytes()) else {
-        return None;
-    };
-    let unknown: Vec<&String> = object
-        .keys()
-        .filter(|key| !fields.kinds.contains_key(*key))
-        .collect();
-    let missing: Vec<&String> = fields
-        .required
-        .iter()
-        .filter(|name| !object.contains_key(*name))
-        .collect();
-    if unknown.is_empty() && missing.is_empty() {
-        return None;
-    }
-    let expected = declared(fields);
-    let mut parts = Vec::new();
-    if !unknown.is_empty() {
-        let mut suggested: Vec<&str> = unknown
-            .iter()
-            .take(MAX_EXAMINED)
-            .filter_map(|key| suggest_parameter(key, &expected))
-            .filter(|name| !object.contains_key(*name))
-            .collect();
-        suggested.sort_unstable();
-        suggested.dedup();
-        suggested.truncate(MAX_LISTED);
-        let plural = if unknown.len() == 1 { "" } else { "s" };
-        let mut part = format!("{} unknown parameter{plural}", unknown.len());
-        if !suggested.is_empty() {
-            part.push_str(&format!(" (did you mean `{}`?)", suggested.join("`, `")));
-        }
-        parts.push(part);
-    }
-    parts.extend(
-        missing
-            .iter()
-            .map(|name| format!("missing required parameter `{name}`")),
-    );
-    let hint = if unknown.is_empty() {
-        Hint::MissingParameter
-    } else {
-        Hint::UnknownParameter
-    };
-    Some(Refusal {
-        hint,
-        detail: format!(
-            "tool input is invalid: {}; {tool} takes: {}",
-            parts.join("; "),
-            expected.join(", ")
-        ),
-    })
-}
-
 /// A builtin's declared parameter names, sorted.
 fn declared(fields: &Fields) -> Vec<&str> {
     let mut names: Vec<&str> = fields.kinds.keys().map(String::as_str).collect();
     names.sort_unstable();
     names
-}
-
-/// The builtin names closest to an unknown tool name.
-fn close_tools(tool: &str) -> Vec<&'static str> {
-    let wanted = tool.to_ascii_lowercase();
-    let mut close: Vec<&str> = super::catalog::BUILTIN_TOOL_NAMES
-        .iter()
-        .copied()
-        .filter(|name| distance(&wanted, name).is_some_and(|d| d <= MAX_DISTANCE))
-        .take(MAX_LISTED)
-        .collect();
-    close.sort_unstable();
-    close
 }
 
 fn suggest_parameter<'a>(key: &str, expected: &[&'a str]) -> Option<&'a str> {

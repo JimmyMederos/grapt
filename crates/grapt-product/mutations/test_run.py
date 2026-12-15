@@ -179,8 +179,8 @@ class ExactInventoryTest(unittest.TestCase):
             "LH01": ["loopback-provider-testkit"],
             "LH02": ["loopback-provider-testkit"],
             "LH03": ["loopback-provider-testkit"],
-            "LH04": ["loopback-provider-testkit"],
-            "LH05": ["loopback-provider-testkit"],
+            "LH04": [],
+            "LH05": [],
             "LH06": ["loopback-testkit"],
             "LH07": ["loopback-provider-testkit"],
             "LH08": ["loopback-provider-testkit"],
@@ -219,10 +219,9 @@ class ExactInventoryTest(unittest.TestCase):
         self.assertEqual(
             self.runner.command(rows[3]),
             [
-                "cargo", "test", "-p", "grapt-product",
-                "--features", "loopback-provider-testkit",
+                "cargo", "test", "-p", "grapt-engine",
                 "--lib",
-                "execution::interrupt_truth_tests::coordinator_noop_and_error_never_leak_interrupted_terminal_truth",
+                "execution::interrupt_truth::tests::coordinator_noop_and_error_never_leak_interrupted_terminal_truth",
                 "--no-fail-fast",
             ],
         )
