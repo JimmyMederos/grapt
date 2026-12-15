@@ -29,12 +29,13 @@ impl ProductPlan {
         // most a quarter of a known window (8,000 of 32,000). A fixed 16,384
         // left a 32K model under 12K tokens of input once headroom was taken.
         let reserve_tokens = self
+            .route
             .targets
             .context_tokens()
             .and_then(|window| u32::try_from(window / 4).ok())
             .map_or(OUTPUT_RESERVE, |quarter| OUTPUT_RESERVE.min(quarter.max(1)));
         let reserve = || grapt_provider::MaxOutputTokens::new(reserve_tokens);
-        Ok(match self.family {
+        Ok(match self.route.family {
             ProtocolFamily::BedrockConverse => self.bedrock_request(model, input, tools)?,
             ProtocolFamily::OpenAiResponses => {
                 ProviderRequest::OpenAiResponses(grapt_provider::OpenAiResponsesRequest {
@@ -68,7 +69,7 @@ impl ProductPlan {
                 tools,
                 web_search: shaped.web_search,
                 tool_choice: Some(ToolChoice::Auto),
-                reasoning: self.targets.codex_reasoning(),
+                reasoning: self.route.targets.codex_reasoning(),
                 turn: self.codex_turn.clone(),
             }),
             ProtocolFamily::GoogleGemini => {
@@ -78,7 +79,12 @@ impl ProductPlan {
                 ProviderRequest::CohereChat(grapt_provider::CohereChatRequest {
                     model,
                     messages: input,
-                    max_tokens: Some(self.targets.output_bound(reserve_tokens).map_err(refusal)?),
+                    max_tokens: Some(
+                        self.route
+                            .targets
+                            .output_bound(reserve_tokens)
+                            .map_err(refusal)?,
+                    ),
                     tools,
                     tool_choice: Some(ToolChoice::Auto),
                 })
@@ -89,14 +95,19 @@ impl ProductPlan {
             family @ (ProtocolFamily::OpenAiCompatible | ProtocolFamily::WatsonxChat) => {
                 let max_tokens = if family == ProtocolFamily::WatsonxChat {
                     reserve()
-                } else if self.targets.compatible_output_is_server_bounded() {
+                } else if self.route.targets.compatible_output_is_server_bounded() {
                     // Admission still reserves the default for output.
                     None
                 } else {
-                    Some(self.targets.output_bound(OUTPUT_RESERVE).map_err(refusal)?)
+                    Some(
+                        self.route
+                            .targets
+                            .output_bound(OUTPUT_RESERVE)
+                            .map_err(refusal)?,
+                    )
                 };
                 let request = grapt_provider::OpenAiCompatibleRequest {
-                    reasoning_replay: self.targets.compatible_reasoning_replay(),
+                    reasoning_replay: self.route.targets.compatible_reasoning_replay(),
                     prompt_cache: compatible_prompt_cache(&model),
                     model,
                     messages: input,
@@ -122,6 +133,7 @@ impl ProductPlan {
         tools: Vec<grapt_provider::ToolDefinition>,
     ) -> Result<ProviderRequest, PlanRefusal> {
         let bound = self
+            .route
             .targets
             .anthropic_max_tokens()
             .map_err(refusal)?
@@ -148,15 +160,15 @@ impl ProductPlan {
         instructions: Option<&crate::instructions::PreparedInstructions>,
         epochs: bool,
     ) -> Result<grapt_provider::AnthropicMessagesRequest, PlanRefusal> {
-        let max_tokens = self.targets.anthropic_max_tokens().map_err(refusal)?;
-        let thinking =
-            thinking::bounded(self.targets.anthropic_thinking(), max_tokens).map_err(refusal)?;
+        let max_tokens = self.route.targets.anthropic_max_tokens().map_err(refusal)?;
+        let thinking = thinking::bounded(self.route.targets.anthropic_thinking(), max_tokens)
+            .map_err(refusal)?;
         Ok(grapt_provider::AnthropicMessagesRequest {
             web_search: None,
             uncached_system_suffix: instructions
                 .and_then(|value| value.session_context())
                 .map(str::to_owned),
-            effort: self.targets.effort_policy(),
+            effort: self.route.targets.effort_policy(),
             model,
             messages,
             max_tokens,

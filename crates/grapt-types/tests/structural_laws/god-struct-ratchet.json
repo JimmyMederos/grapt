@@ -9,22 +9,6 @@
     },
     "crates/grapt-client/src/projection.rs": {
       "struct SessionView": 26
-    },
-    "crates/grapt-product/src/application/mod.rs": {
-      "struct ServerApplication": 27
-    },
-    "crates/grapt-product/src/execution.rs": {
-      "struct LiveLocation": 28
-    },
-    "crates/grapt-product/src/production.rs": {
-      "struct ProductPlan": 30
-    },
-    "crates/grapt-product/src/tools.rs": {
-      "struct PermissionToolRunner": 34,
-      "struct ProjectToolExecutor": 31
-    },
-    "crates/grapt-product/src/tools/executor.rs": {
-      "struct Dispatch": 27
     }
   }
 }

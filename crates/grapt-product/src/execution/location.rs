@@ -70,7 +70,8 @@ impl LiveLocation {
             .placement
             .directory()
             .to_owned();
-        self.locations
+        self.continuation
+            .locations
             .resolve(session, &directory)
             .await
             .map_err(PreparationError::Location)

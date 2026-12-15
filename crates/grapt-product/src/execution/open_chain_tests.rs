@@ -48,7 +48,7 @@ async fn reader_saturation_during_open_chain_does_not_skip_the_promoted_input(
     let location = runtime.resolved(&session).await?;
     let roots = crate::instructions::InstructionRoots::discover(
         &location,
-        &runtime.plugins,
+        &runtime.governance.plugins,
         agent.as_str(),
     )
     .await?;

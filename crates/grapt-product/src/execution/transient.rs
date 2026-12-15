@@ -136,6 +136,7 @@ impl LiveExecutor {
         .for_model(first_target.model_ref());
         let location = self
             .location
+            .continuation
             .locations
             .resolve(&session, record.placement.directory())
             .await

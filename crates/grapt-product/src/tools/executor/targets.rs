@@ -24,7 +24,12 @@ impl Dispatch {
             cancellation,
             ..
         } = call;
-        let (child, parent) = (&self.child, &self.parent);
+        let (root, child, parent, scope) = (
+            &self.workspace.root,
+            &self.child,
+            &self.scope.session,
+            &self.scope,
+        );
         match target {
             EffectTarget::WebFetch(url) => web::run(url, cancellation)
                 .await
@@ -46,31 +51,19 @@ impl Dispatch {
             }
             EffectTarget::Plan => Ok(plan::ACKNOWLEDGEMENT.as_bytes().to_vec()),
             EffectTarget::PlanGit(inspection) => {
-                plan_mode::run_git(&self.root, inspection, cancellation).await
+                plan_mode::run_git(root, inspection, cancellation).await
             }
-            EffectTarget::CodeMode { request, nested } => {
-                codemode::run(
-                    request,
-                    nested,
-                    id.clone(),
-                    Arc::clone(&self.workers),
-                    Arc::clone(&self.ids),
-                    Arc::clone(&self.artifact_store),
-                )
-                .await
-            }
+            EffectTarget::CodeMode { request, nested } => self.codemode(request, nested, id).await,
             EffectTarget::Read(expected) => {
-                run_read(&self.root, &expected, input).map_err(mcp_call::EffectFailure::from)
+                run_read(root, &expected, input).map_err(mcp_call::EffectFailure::from)
             }
             EffectTarget::Lsp(query) => self.lsp(query, cancellation).await,
             EffectTarget::Image(expected) => {
-                image::run(&self.root, &expected, input).map_err(mcp_call::EffectFailure::caused_by)
+                image::run(root, &expected, input).map_err(mcp_call::EffectFailure::caused_by)
             }
             EffectTarget::Edit(expected) => self.edit(&expected, call).await,
-            EffectTarget::Document(expected) => {
-                documents::run_document(&self.root, &expected, input)
-                    .map_err(mcp_call::EffectFailure::caused_by)
-            }
+            EffectTarget::Document(expected) => documents::run_document(root, &expected, input)
+                .map_err(mcp_call::EffectFailure::caused_by),
             EffectTarget::NotebookEdit(expected) => self.notebook_edit(&expected, call).await,
             EffectTarget::Coding(expected) => self.coding(&expected, call).await,
             EffectTarget::TerminalExec(spec) => self.terminal_exec(spec, records).await,
@@ -88,7 +81,7 @@ impl Dispatch {
             EffectTarget::IntegrationCommand { argv } => self.integration_command(argv).await,
             EffectTarget::Subagent { task } => self.subagent(&task, call).await,
             EffectTarget::AgentSpawn(task) => {
-                agent_spawn::run(child, parent, &self.agent, &self.principal, id, &task)
+                agent_spawn::run(child, parent, &scope.agent, &scope.principal, id, &task)
                     .await
                     .map_err(mcp_call::EffectFailure::caused_by)
             }
@@ -97,13 +90,13 @@ impl Dispatch {
                     .map_err(mcp_call::EffectFailure::caused_by)
             }
             EffectTarget::AgentFollowup { target, text } => {
-                agent_followup::run(child, parent, &target, &self.principal, id, &text)
+                agent_followup::run(child, parent, &target, &scope.principal, id, &text)
                     .map_err(mcp_call::EffectFailure::from)
             }
             EffectTarget::AgentMessage { target, text } => {
                 agent_message::run(child, parent, &target, id, &text, cancellation).await
             }
-            EffectTarget::Skill(request) => skill::run(&self.plugins, &self.root, request)
+            EffectTarget::Skill(request) => skill::run(&self.extensions.plugins, root, request)
                 .await
                 .map_err(mcp_call::EffectFailure::from),
             EffectTarget::ReadHistory(request) => read_history::run(child, parent, request)
@@ -117,12 +110,29 @@ impl Dispatch {
         }
     }
 
+    async fn codemode(
+        &self,
+        request: grapt_tools::codemode::ExecuteRequest,
+        nested: grapt_runtime::NestedTools,
+        id: &ToolCallId,
+    ) -> Result<Vec<u8>, mcp_call::EffectFailure> {
+        codemode::run(
+            request,
+            nested,
+            id.clone(),
+            Arc::clone(&self.workspace.workers),
+            Arc::clone(&self.store.ids),
+            Arc::clone(&self.store.artifacts),
+        )
+        .await
+    }
+
     async fn memory(&self, request: memory::Request) -> Result<Vec<u8>, mcp_call::EffectFailure> {
         memory::run(
-            self.plugins.service_root().to_path_buf(),
-            self.root.clone(),
+            self.extensions.plugins.service_root().to_path_buf(),
+            self.workspace.root.clone(),
             self.child.clone(),
-            self.parent.clone(),
+            self.scope.session.clone(),
             request,
         )
         .await
@@ -133,9 +143,10 @@ impl Dispatch {
         &self,
         argv: Vec<String>,
     ) -> Result<Vec<u8>, mcp_call::EffectFailure> {
-        let root = self.root.clone();
-        self.terminals
-            .run_helper_owned(self.parent.clone(), move |control| async move {
+        let root = self.workspace.root.clone();
+        self.workspace
+            .terminals
+            .run_helper_owned(self.scope.session.clone(), move |control| async move {
                 effects::integration::run(root, argv, control).await
             })
             .await
@@ -148,10 +159,10 @@ impl Dispatch {
         cancellation: &ToolCancellation,
     ) -> Result<Vec<u8>, mcp_call::EffectFailure> {
         diagnostics::navigation::run(
-            &self.terminals.language_servers,
-            &self.root,
-            self.plugins.service_root(),
-            &self.credential_environment,
+            &self.workspace.terminals.language_servers,
+            &self.workspace.root,
+            self.extensions.plugins.service_root(),
+            &self.workspace.credential_environment,
             query,
             cancellation,
         )
@@ -162,41 +173,42 @@ impl Dispatch {
     /// The contexts a file effect runs under. Formatter and diagnostics
     /// settings load only for a mutation.
     async fn file_contexts<'a>(&'a self, call: &'a CallInput, mutation: bool) -> FileContexts<'a> {
-        let service = self.plugins.service_root();
+        let service = self.extensions.plugins.service_root();
         let checkpoint = self
+            .workspace
             .checkpoint_root
             .as_deref()
-            .filter(|_| !self.ephemeral)
+            .filter(|_| !self.workspace.ephemeral)
             .map(|service| coding::checkpoints::FileContext {
                 service,
-                artifacts: &self.artifact_store,
-                gateway: &self.gateway,
+                artifacts: &self.store.artifacts,
+                gateway: &self.store.gateway,
                 clock: Arc::clone(&self.forms.clock) as Arc<dyn ClockAuthority + Send + Sync>,
-                ids: Arc::clone(&self.ids) as Arc<dyn IdAuthority + Send + Sync>,
-                session: &self.parent,
-                input: &self.message,
+                ids: Arc::clone(&self.store.ids) as Arc<dyn IdAuthority + Send + Sync>,
+                session: &self.scope.session,
+                input: &self.scope.message,
                 call: &call.call,
             });
         let formatter = formatting::Context {
-            root: &self.root,
+            root: &self.workspace.root,
             service,
-            credentials: &self.credential_environment,
-            process_owner: Some((&self.terminals, &self.parent)),
+            credentials: &self.workspace.credential_environment,
+            process_owner: Some((&self.workspace.terminals, &self.scope.session)),
             settings: if mutation {
-                formatting::Settings::load(&self.root, service)
+                formatting::Settings::load(&self.workspace.root, service)
             } else {
                 Ok(formatting::Settings::default())
             },
             cancellation: &call.cancellation,
         };
         let diagnostics = diagnostics::Context {
-            root: &self.root,
+            root: &self.workspace.root,
             service,
-            credentials: &self.credential_environment,
-            pool: &self.terminals.language_servers,
+            credentials: &self.workspace.credential_environment,
+            pool: &self.workspace.terminals.language_servers,
             consent: &call.language_servers,
             settings: if mutation {
-                diagnostics::Settings::load_async(&self.root, service).await
+                diagnostics::Settings::load_async(&self.workspace.root, service).await
             } else {
                 Ok(diagnostics::Settings::default())
             },
@@ -215,11 +227,11 @@ impl Dispatch {
         call: &CallInput,
     ) -> Result<Vec<u8>, mcp_call::EffectFailure> {
         let contexts = self.file_contexts(call, true).await;
-        let output = match effects::prepare_edit(&self.root, expected, &call.input) {
+        let output = match effects::prepare_edit(&self.workspace.root, expected, &call.input) {
             Ok(file) => {
                 super::formatted::run_file_formatted(
                     contexts.checkpoint,
-                    &self.root,
+                    &self.workspace.root,
                     file,
                     contexts.formatter,
                     contexts.diagnostics,
@@ -228,7 +240,7 @@ impl Dispatch {
             }
             Err(reason) => Err(reason.into()),
         };
-        if self.ephemeral {
+        if self.workspace.ephemeral {
             output.and_then(coding::checkpoints::without_undo)
         } else {
             output
@@ -241,11 +253,11 @@ impl Dispatch {
         call: &CallInput,
     ) -> Result<Vec<u8>, mcp_call::EffectFailure> {
         let contexts = self.file_contexts(call, true).await;
-        let output = match documents::prepare_edit(&self.root, expected, &call.input) {
+        let output = match documents::prepare_edit(&self.workspace.root, expected, &call.input) {
             Ok(file) => {
                 super::formatted::run_file_formatted(
                     contexts.checkpoint,
-                    &self.root,
+                    &self.workspace.root,
                     file,
                     contexts.formatter,
                     contexts.diagnostics,
@@ -254,7 +266,7 @@ impl Dispatch {
             }
             Err(error) => Err(mcp_call::EffectFailure::caused_by(error)),
         };
-        if self.ephemeral {
+        if self.workspace.ephemeral {
             output.and_then(coding::checkpoints::without_undo)
         } else {
             output
@@ -277,7 +289,7 @@ impl Dispatch {
                 let contexts = self.file_contexts(call, mutation).await;
                 super::formatted::run_formatted(
                     contexts.checkpoint,
-                    &self.root,
+                    &self.workspace.root,
                     plan,
                     &call.input,
                     contexts.formatter,
@@ -287,11 +299,15 @@ impl Dispatch {
             }
             coding::CodingTarget::Write(_) | coding::CodingTarget::Overwrite { .. } => {
                 let contexts = self.file_contexts(call, mutation).await;
-                match coding::file_effects::prepare_write(&self.root, expected, &call.input) {
+                match coding::file_effects::prepare_write(
+                    &self.workspace.root,
+                    expected,
+                    &call.input,
+                ) {
                     Ok(file) => {
                         super::formatted::run_file_formatted(
                             contexts.checkpoint,
-                            &self.root,
+                            &self.workspace.root,
                             file,
                             contexts.formatter,
                             contexts.diagnostics,
@@ -301,11 +317,11 @@ impl Dispatch {
                     Err(reason) => Err(reason.into()),
                 }
             }
-            _ => coding::run(&self.root, expected, &call.input).map_err(|error| {
+            _ => coding::run(&self.workspace.root, expected, &call.input).map_err(|error| {
                 mcp_call::EffectFailure::from_source(ToolFailureReason::EffectFailed, error)
             }),
         };
-        if self.ephemeral && mutation {
+        if self.workspace.ephemeral && mutation {
             output.and_then(coding::checkpoints::without_undo)
         } else {
             output
@@ -317,22 +333,23 @@ impl Dispatch {
         mut spec: terminal::ExecSpec,
         records: &mut EffectRecords,
     ) -> Result<Vec<u8>, mcp_call::EffectFailure> {
-        if !self.ephemeral && spec.environment.sandbox().is_some() {
+        if !self.workspace.ephemeral && spec.environment.sandbox().is_some() {
             crate::sandbox_worktree_config::before_command(
-                &self.root,
-                &self.sandbox_worktree_notices,
-                &self.parent,
+                &self.workspace.root,
+                &self.workspace.sandbox_worktree_notices,
+                &self.scope.session,
             )
             .await;
         }
         spec.origin = Some(terminal::recovery::Origin::local(
             self.forms.clock.now().as_millis(),
         ));
-        let operation = OperationId::new(format!("op_{}", self.ids.mint().as_str()));
+        let operation = OperationId::new(format!("op_{}", self.store.ids.mint().as_str()));
         match operation {
             Some(operation) => self
+                .workspace
                 .terminals
-                .exec(&self.parent, operation, spec)
+                .exec(&self.scope.session, operation, spec)
                 .await
                 .map(|(bytes, delivery)| {
                     records.delivery = Some(delivery);
@@ -349,16 +366,22 @@ impl Dispatch {
         spec: &terminal::StdinSpec,
         records: &mut EffectRecords,
     ) -> Result<Vec<u8>, mcp_call::EffectFailure> {
-        if !self.ephemeral && self.terminals.contained_input(&self.parent, spec) {
+        if !self.workspace.ephemeral
+            && self
+                .workspace
+                .terminals
+                .contained_input(&self.scope.session, spec)
+        {
             crate::sandbox_worktree_config::before_command(
-                &self.root,
-                &self.sandbox_worktree_notices,
-                &self.parent,
+                &self.workspace.root,
+                &self.workspace.sandbox_worktree_notices,
+                &self.scope.session,
             )
             .await;
         }
-        self.terminals
-            .stdin(&self.parent, spec)
+        self.workspace
+            .terminals
+            .stdin(&self.scope.session, spec)
             .await
             .map(|(bytes, delivery)| {
                 records.delivery = Some(delivery);
@@ -375,21 +398,21 @@ impl Dispatch {
         records: &mut EffectRecords,
     ) -> Result<Vec<u8>, mcp_call::EffectFailure> {
         let requested = environment.sandbox().is_some();
-        if !self.ephemeral && requested {
+        if !self.workspace.ephemeral && requested {
             crate::sandbox_worktree_config::before_command(
-                &self.root,
-                &self.sandbox_worktree_notices,
-                &self.parent,
+                &self.workspace.root,
+                &self.workspace.sandbox_worktree_notices,
+                &self.scope.session,
             )
             .await;
         }
         let intended = environment.intended();
-        let shell_root = self.root.clone();
+        let shell_root = self.workspace.root.clone();
         let shell_input = call.input.clone();
-        let shell_credentials = self.credential_environment.clone();
+        let shell_credentials = self.workspace.credential_environment.clone();
         let result = effects::run_shell_owned(
-            &self.terminals,
-            self.parent.clone(),
+            &self.workspace.terminals,
+            self.scope.session.clone(),
             call.call.clone(),
             if cfg!(windows) {
                 u64::try_from(self.forms.clock.now().as_millis()).ok()
@@ -449,18 +472,18 @@ impl Dispatch {
         call: &CallInput,
     ) -> Result<Vec<u8>, mcp_call::EffectFailure> {
         run_mcp(
-            &self.mcp,
-            &self.location,
+            &self.extensions.mcp,
+            &self.extensions.location,
             route,
             &call.call,
             arguments,
             &self.forms.erased(),
             mcp_call::McpCallContext {
                 attempt: self.attempt.as_ref(),
-                service: self.checkpoint_root.as_deref(),
-                session: &self.parent,
+                service: self.workspace.checkpoint_root.as_deref(),
+                session: &self.scope.session,
                 tool: self.tool.as_str(),
-                custody: &self.session_capabilities,
+                custody: &self.extensions.session_capabilities,
                 seam: &self.child,
                 machine: self.machine_output.then_some(&call.artifacts),
             },
@@ -475,16 +498,11 @@ impl Dispatch {
         call: &ToolCallId,
     ) -> Result<Vec<u8>, mcp_call::EffectFailure> {
         run_plugin_tool(
-            &self.plugins,
+            &self.extensions.plugins,
             route,
             arguments,
-            PluginToolContext {
-                call,
-                session: &self.parent,
-                agent: &self.agent,
-                message: &self.message,
-                principal: &self.principal,
-            },
+            &self.scope,
+            call,
         )
         .await
     }
@@ -496,9 +514,9 @@ impl Dispatch {
     ) -> Result<Vec<u8>, mcp_call::EffectFailure> {
         run_subagent(
             &self.child,
-            &self.parent,
-            &self.agent,
-            &self.principal,
+            &self.scope.session,
+            &self.scope.agent,
+            &self.scope.principal,
             &call.call,
             task,
             &call.cancellation,
@@ -517,10 +535,10 @@ impl Dispatch {
             mcp_call::EffectFailure::from("the history application is unavailable")
         })?;
         port.history_snapshot(
-            &self.gateway,
-            Arc::clone(&self.artifact_store),
+            &self.store.gateway,
+            Arc::clone(&self.store.artifacts),
             crate::application::tool_seam::HistorySnapshotRequest {
-                session: self.parent.clone(),
+                session: self.scope.session.clone(),
                 call,
                 cursor,
                 offset,

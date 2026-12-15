@@ -117,6 +117,7 @@ mod documents;
 use description::ToolDescription;
 pub(crate) mod coding;
 pub(crate) mod image;
+mod runtime_context;
 mod terminal;
 pub(crate) use codemode::WorkerRegistry;
 pub(crate) use terminal::recovery as terminal_recovery;
@@ -268,37 +269,20 @@ struct ToolRunOptions {
 struct ProjectToolExecutor {
     observation: Option<Arc<shadow::Dispatch>>,
     pre_annotations: Vec<String>,
-    credential_environment: Vec<String>,
     machine_output: bool,
-    ephemeral: bool,
     hooks: Option<Arc<crate::hooks::HookRuntime>>,
-    checkpoint_root: Option<PathBuf>,
-    workers: Arc<codemode::Workers>,
-    terminals: Arc<terminal::TerminalRegistry>,
-    ids: Arc<OsRandomIds>,
-    artifact_store: Arc<FilesystemArtifactStore>,
-    gateway: InboxGateway,
-    sandbox_worktree_notices: SandboxWorktreeNotices,
-    root: PathBuf,
+    workspace: runtime_context::ToolWorkspace,
+    store: runtime_context::ToolStore,
     target: Mutex<Option<(EffectTarget, diagnostics::Consent)>>,
-    mcp: Arc<grapt_extensions::mcp::McpRegistry>,
-    plugins: Arc<crate::plugin_runtime::PluginRuntime>,
-    plugin_generation: Option<Arc<grapt_plugin::PluginGeneration>>,
-    session_capabilities: Arc<Mutex<crate::application::session_capabilities::SessionCapabilities>>,
-    location: String,
+    extensions: runtime_context::ToolExtensions,
     forms: grapt_extensions::mcp::elicitation::FormProducer<crate::mcp_events::HubEvents>,
     approvals: grapt_api::ApprovalWatch,
     decision_waits: Arc<crate::human_input::Waits>,
     state_feedback: Option<crate::session_status::RetryFeedback>,
-    /// Everything a subagent call needs: the route back to the one execution
-    /// owner, and the parent coordinates the child inherits its lineage and
-    /// authority from.
+    /// The route back to the one execution owner for subagent calls.
     child_seam: crate::application::tool_seam::ChildSeam,
-    parent: SessionId,
-    message: MessageId,
-    agent: AgentId,
+    scope: runtime_context::CallScope,
     tool: String,
-    principal: SealedPrincipal,
     /// The attempt that admitted the call this executor is running, when one is
     /// known. `None` where no attempt frames the call — a direct test drive —
     /// never a minted substitute.
@@ -330,49 +314,24 @@ impl UnexecutedApprovals {
 #[derive(Clone)]
 pub(crate) struct PermissionToolRunner {
     shadow: Arc<shadow::Ledger>,
-    approval_location: grapt_types::LocationRef,
-    ephemeral: bool,
     hooks: Option<Arc<crate::hooks::HookRuntime>>,
-    checkpoint_root: Option<PathBuf>,
     edits: Arc<runner::EditQueue>,
-    workers: Arc<codemode::Workers>,
-    terminals: Arc<terminal::TerminalRegistry>,
-    root: PathBuf,
-    credential_environment: Vec<String>,
-    session: SessionId,
-    message: MessageId,
-    agent: AgentId,
-    principal: SealedPrincipal,
+    workspace: runtime_context::ToolWorkspace,
+    scope: runtime_context::CallScope,
     project: ProjectId,
-    permissions: Arc<Mutex<PermissionHttpState>>,
-    authority: Arc<ToolPermissionAuthority>,
-    gateway: InboxGateway,
-    sandbox_worktree_notices: SandboxWorktreeNotices,
-    ids: Arc<OsRandomIds>,
+    approvals: runtime_context::ApprovalGovernance,
+    store: runtime_context::ToolStore,
     clock: Arc<SystemClock>,
-    artifacts: Arc<FilesystemArtifactStore>,
     hub: Arc<DogfoodEventHub>,
     decision_waits: Arc<crate::human_input::Waits>,
     state_feedback: Option<crate::session_status::RetryFeedback>,
-    /// The catalog this execution planned against, and the registry that holds
-    /// the connections it names. Both are needed at execution because a call
-    /// must resolve to the SAME route the model was shown.
+    /// The catalog this execution planned against; paired with `extensions.mcp`
+    /// so every call resolves to the SAME route the model was shown.
     published: Arc<grapt_extensions::mcp::PublishedTools>,
-    mcp: Arc<grapt_extensions::mcp::McpRegistry>,
-    plugins: Arc<crate::plugin_runtime::PluginRuntime>,
-    plugin_generation: Option<Arc<grapt_plugin::PluginGeneration>>,
-    session_capabilities: Arc<Mutex<crate::application::session_capabilities::SessionCapabilities>>,
-    location: String,
+    extensions: runtime_context::ToolExtensions,
     /// The route a subagent tool call uses to run its child through the one
     /// execution owner.
     child_seam: crate::application::tool_seam::ChildSeam,
-    /// The trust level this Session's calls are decided under.
-    policy: crate::permission_preset::ResolvedPolicy,
-    /// Calls currently awaiting human approval that have NOT yet been dispatched
-    /// to an effect handler. Cleared immediately inside `consume_and_run` before
-    /// `governed.run_effect` begins, so a provider-aborted pending approval is
-    /// classified as `EffectFailed` while any dispatched call remains `EffectUnknown`.
-    unexecuted_approvals: UnexecutedApprovals,
 }
 
 struct PermissionStartFailure {

@@ -54,7 +54,11 @@ impl ServerApplication {
         let guarded = session.clone();
         let (idle, agent) = tokio::task::spawn_blocking(move || {
             lookup(&app, &guarded)?;
-            let idle = app.wake_slots.reserve_idle(&guarded).map_err(|_| busy())?;
+            let idle = app
+                .coordination
+                .wake_slots
+                .reserve_idle(&guarded)
+                .map_err(|_| busy())?;
             app.ensure_session_writer(&guarded)
                 .map_err(|error| Error::Conflict(conflict(error)))?;
             let record = app

@@ -147,7 +147,10 @@ impl ProductPluginHost {
         let created = now(application);
         let expires = expiry(created, None)?;
         let attempt_id = mint(application, "command");
-        let wake = application.wake_slots.reserve(&scope.session)?;
+        let wake = application
+            .coordination
+            .wake_slots
+            .reserve(&scope.session)?;
         {
             let mut attempts = lock(&self.integration.commands);
             if attempts.len() >= MAX_ATTEMPTS {

@@ -98,7 +98,7 @@ async fn a_wait_ignores_unrelated_advice_and_wakes_for_a_durable_child_result() 
         std::task::Poll::Ready(())
     })
     .await;
-    fixture.app.agent_activity.send_replace(());
+    fixture.app.coordination.notify_activity();
     std::future::poll_fn(|cx| {
         assert!(
             wait.as_mut().poll(cx).is_pending(),
@@ -111,7 +111,7 @@ async fn a_wait_ignores_unrelated_advice_and_wakes_for_a_durable_child_result() 
     let result: serde_json::Value = serde_json::from_slice(&wait.await?)?;
     assert_eq!(result["timed_out"], false);
     assert_eq!(result["message"], "Wait completed.");
-    assert_eq!(fixture.app.agent_activity.receiver_count(), 0);
+    assert_eq!(fixture.app.coordination.agent_activity.receiver_count(), 0);
     Ok(())
 }
 
@@ -158,7 +158,7 @@ async fn a_wait_times_out_or_cancels_without_retaining_a_subscription() -> TestR
     .await;
     cancel.send_replace(Some(grapt_types::InterruptionSource::User));
     assert!(wait.await.is_err());
-    assert_eq!(fixture.app.agent_activity.receiver_count(), 0);
+    assert_eq!(fixture.app.coordination.agent_activity.receiver_count(), 0);
     Ok(())
 }
 

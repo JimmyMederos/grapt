@@ -107,7 +107,7 @@ pub(crate) fn claim_single_prompt(
     crate::subagent_lifecycle::claim_single_prompt(
         &application.control_gateway(),
         &application.clock,
-        application.runtime_generation,
+        application.coordination.runtime_generation,
         session,
     )
 }
@@ -120,7 +120,7 @@ pub(crate) fn interrupt_target_context(
     crate::subagent_lifecycle::interrupt_target_context(
         &application.control_gateway(),
         &application.clock,
-        &application.wake_slots,
+        &application.coordination.wake_slots,
         parent,
         child,
     )
@@ -134,7 +134,7 @@ pub(crate) fn settle(
     crate::subagent_lifecycle::settle(
         &application.control_gateway(),
         &application.clock,
-        &application.agent_activity,
+        &application.coordination.agent_activity,
         operation,
         terminal,
     )
@@ -364,8 +364,8 @@ async fn settled_execution(
     let child = child.clone();
     let execution = execution.clone();
     application
-        .writer_observations
-        .observe(&application.control_gateway(), limit, move |inbox, _| {
+        .store
+        .observe(limit, move |inbox, _| {
             let observations =
                 grapt_session::execution::read(inbox.store().connection(), &child, &execution)?;
             Ok(observations.last().is_some_and(|row| row.outcome.is_some()))

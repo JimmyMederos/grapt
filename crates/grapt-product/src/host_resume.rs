@@ -24,7 +24,7 @@ impl ServerApplication {
         }
         self.ensure_session_writer(session).map_err(refusal)?;
         let event = self.mint_event().map_err(refusal)?;
-        let custody = Arc::clone(&self.session_capabilities);
+        let custody = Arc::clone(&self.permissions.capabilities);
         let owner = session.clone();
         let hold = request.hold_id().get().as_inner().clone();
         let target = request.target_id().get().as_inner().clone();

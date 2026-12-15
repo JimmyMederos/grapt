@@ -209,8 +209,8 @@ impl LiveLocation {
                 .map_err(|error| refusal(error.to_string()))?
                 .with_notices(crate::hooks::NoticeContext {
                     gateway: gateway.clone(),
-                    ids: Arc::clone(&self.ids),
-                    clock: Arc::clone(&self.clock),
+                    ids: self.access.ids(),
+                    clock: self.access.clock(),
                     scope: grapt_session::notice::LifecycleHookScope::Execution(
                         admitted.principal.execution.clone(),
                     ),
@@ -222,7 +222,8 @@ impl LiveLocation {
             .await
             .map_err(|error| refusal(error.to_string()))?;
         if !child {
-            self.session_ends
+            self.tools
+                .session_ends
                 .remember(session, &hooks)
                 .map_err(|error| refusal(error.to_string()))?;
         }
@@ -262,7 +263,7 @@ impl LiveLocation {
         session: &SessionId,
     ) -> Result<FilesystemArtifactStore, LocationError> {
         Ok(if self.ephemeral {
-            Ok(self.tool_artifacts.shared_clone())
+            Ok(self.tools.artifacts.shared_clone())
         } else {
             open_artifacts(&self.service_root)
         }
@@ -293,12 +294,12 @@ impl LiveLocation {
             live_model["variant"] = serde_json::json!(variant.as_str());
         }
         Ok(LiveSink {
-            artifacts: Arc::clone(&self.tool_artifacts),
+            artifacts: Arc::clone(&self.tools.artifacts),
             tools: BTreeMap::new(),
             access: self.access.clone(),
             hub: Arc::clone(&self.hub),
-            ids: Arc::clone(&self.ids),
-            clock: Arc::clone(&self.clock),
+            ids: self.access.ids(),
+            clock: self.access.clock(),
             session: opening.session.clone(),
             execution: principal.execution.clone(),
             publication: Arc::clone(&self.publication),
@@ -325,21 +326,21 @@ impl LiveLocation {
         let session = opening.session;
         let background = crate::continuation::background::notice_snapshot(
             &opening.gateway,
-            Arc::clone(&self.tool_artifacts),
+            Arc::clone(&self.tools.artifacts),
             session.clone(),
-            Arc::clone(&self.terminals),
+            Arc::clone(&self.tools.terminals),
         )
         .await
         .map_err(|error| self.refused(session, error.to_string()))?;
         Ok(DurableContinuation::new(
             opening.gateway.clone(),
-            Arc::clone(&self.tool_artifacts),
+            Arc::clone(&self.tools.artifacts),
             session.clone(),
             opening.promotion.input.message().clone(),
         )
         .with_background_recovery(background)
         .with_coverage(diagnosis.clone())
-        .with_compaction_recovery(self.compaction_recovery.clone()))
+        .with_compaction_recovery(self.continuation.compaction_recovery.clone()))
     }
 
     /// The plan every attempt in the execution runs.
@@ -365,7 +366,7 @@ impl LiveLocation {
             cache_affinity,
             // This Session's own snapshot. Every attempt in the execution
             // plans against the same catalog.
-            self.published.get(session),
+            self.continuation.published_for(session),
             continuation.share(),
             opening.step,
         )
@@ -373,8 +374,8 @@ impl LiveLocation {
         .with_retry_feedback(retry_feedback.clone())
         .with_trim_feedback(TrimFeedback::new(
             gateway.clone(),
-            Arc::clone(&self.ids),
-            Arc::clone(&self.clock),
+            self.access.ids(),
+            self.access.clock(),
             Arc::clone(&self.hub),
             session.clone(),
             principal.execution.clone(),
@@ -384,8 +385,8 @@ impl LiveLocation {
             roots: principal.instruction_roots.clone(),
             gateway: gateway.clone(),
             session: session.clone(),
-            ids: Arc::clone(&self.ids) as Arc<dyn IdAuthority + Send + Sync>,
-            clock: Arc::clone(&self.clock) as Arc<dyn ClockAuthority + Send + Sync>,
+            ids: self.access.ids() as Arc<dyn IdAuthority + Send + Sync>,
+            clock: self.access.clock() as Arc<dyn ClockAuthority + Send + Sync>,
         })
         .with_admission_diagnosis(diagnosis.clone())
         .with_compaction(admitted.compaction)
@@ -401,7 +402,7 @@ impl LiveLocation {
             )
             .map_err(refusal)?,
         )
-        .with_session_calibration(self.calibrations.clone(), session.clone());
+        .with_session_calibration(self.continuation.calibrations.clone(), session.clone());
         if self.ephemeral {
             return Ok(plan);
         }
@@ -431,20 +432,21 @@ impl LiveLocation {
                 ),
                 (
                     self.access.gateway(),
-                    Arc::clone(&self.session_capabilities),
-                    Arc::clone(&self.mcp),
+                    Arc::clone(&self.governance.session_capabilities),
+                    Arc::clone(&self.governance.mcp),
                 ),
-                self.published.get(session),
-                Arc::clone(&self.ids) as Arc<dyn IdAuthority + Send + Sync>,
+                self.continuation.published_for(session),
+                self.access.ids() as Arc<dyn IdAuthority + Send + Sync>,
             ))
             .with_lifecycle(Arc::clone(&opening.hooks), session.clone());
         if let Some(generation) = self
+            .governance
             .plugins
             .generation()
             .filter(|_| opening.admitted.policy.mode == grapt_types::SessionMode::Implement)
         {
             plan = plan.with_context_hook(
-                Arc::clone(&self.plugins),
+                Arc::clone(&self.governance.plugins),
                 generation,
                 session.clone(),
                 principal.agent.clone(),
@@ -471,8 +473,8 @@ impl LiveLocation {
             call,
             Arc::clone(&admitted.targets),
             crate::continuation::CompactionAuthorities {
-                ids: Arc::clone(&self.ids) as Arc<dyn IdAuthority + Send + Sync>,
-                clock: Arc::clone(&self.clock) as Arc<dyn ClockAuthority + Send + Sync>,
+                ids: self.access.ids() as Arc<dyn IdAuthority + Send + Sync>,
+                clock: self.access.clock() as Arc<dyn ClockAuthority + Send + Sync>,
                 hub: Arc::clone(&self.hub),
                 feedback: retry_feedback.clone(),
             },
@@ -550,8 +552,8 @@ impl LiveLocation {
         DurableAttemptOwner::adopt(
             writer,
             artifacts,
-            Arc::clone(&self.clock) as Arc<dyn ClockAuthority + Send + Sync>,
-            Arc::clone(&self.ids) as Arc<dyn IdAuthority + Send + Sync>,
+            self.access.clock() as Arc<dyn ClockAuthority + Send + Sync>,
+            self.access.ids() as Arc<dyn IdAuthority + Send + Sync>,
             sink,
             step,
             None,

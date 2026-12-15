@@ -51,8 +51,7 @@ pub(crate) async fn run(
         .ok_or(AgentWaitError::ApplicationGone)?;
     // Subscribe before the durable read: a later change either appears in that
     // read or remains an unseen advisory. Advisories never own mailbox truth.
-    let mut activity = application.agent_activity.subscribe();
-    let gateway = application.control_gateway();
+    let mut activity = application.coordination.subscribe_activity();
     let limit = ObservationLimit::new(
         tokio::time::Instant::now() + Duration::from_millis(timeout_ms),
         cancellation,
@@ -60,8 +59,8 @@ pub(crate) async fn run(
     let (message, timed_out) = loop {
         let target = parent.clone();
         let stop = match application
-            .writer_observations
-            .observe(&gateway, &limit, move |inbox, cancelled| {
+            .store
+            .observe(&limit, move |inbox, cancelled| {
                 observe(inbox, &target, cancelled)
             })
             .await?

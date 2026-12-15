@@ -292,8 +292,8 @@ impl LiveLocation {
         let mut attempts = ProviderAttemptSource::new(
             Arc::clone(opener),
             self.access.gateway(),
-            Arc::clone(&self.ids) as Arc<dyn IdAuthority + Send + Sync>,
-            Arc::clone(&self.runtime_clock) as Arc<dyn Clock>,
+            self.access.ids() as Arc<dyn IdAuthority + Send + Sync>,
+            self.access.runtime_clock() as Arc<dyn Clock>,
             session.clone(),
             self.ceiling,
             plan,
@@ -309,8 +309,8 @@ impl LiveLocation {
                     session: session.clone(),
                     execution: execution.clone(),
                     gateway: self.access.gateway(),
-                    ids: self.ids.clone(),
-                    clock: self.clock.clone(),
+                    ids: self.access.ids(),
+                    clock: self.access.clock(),
                 }));
         }
         if record.parent.is_some() {

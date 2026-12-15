@@ -166,7 +166,7 @@ impl LiveExecutor {
         };
         let continuity = continuity_pairing(
             &self.location.access,
-            Arc::clone(&self.location.session_capabilities),
+            Arc::clone(&self.location.governance.session_capabilities),
             session,
             revision,
         )

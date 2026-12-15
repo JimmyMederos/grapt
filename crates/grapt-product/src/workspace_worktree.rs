@@ -205,6 +205,7 @@ fn reserve_affected(
         .iter()
         .map(|root| {
             application
+                .coordination
                 .wake_slots
                 .reserve_workspace_idle(root)
                 .map_err(|error| {

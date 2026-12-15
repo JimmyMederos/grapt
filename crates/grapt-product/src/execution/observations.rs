@@ -29,7 +29,7 @@ pub(super) async fn elect_and_start(
         .load(std::sync::atomic::Ordering::Acquire);
     elect_and_begin(
         location.access.gateway(),
-        (Arc::clone(&location.clock), Arc::clone(&location.ids)),
+        (location.access.clock(), location.access.ids()),
         session.clone(),
         principal.execution.clone(),
         begin,
@@ -633,7 +633,11 @@ pub(super) fn public_failure_with_compaction(
             ..
         }
     ) {
-        if let Some(cause) = location.compaction_recovery.take_failure(session) {
+        if let Some(cause) = location
+            .continuation
+            .compaction_recovery
+            .take_failure(session)
+        {
             return Failure::CompactionRecovery(cause.public());
         }
         if matches!(
@@ -644,7 +648,11 @@ pub(super) fn public_failure_with_compaction(
             }
         ) {
             return Failure::CompactionRecovery(
-                location.compaction_recovery.did_not_fit(session).public(),
+                location
+                    .continuation
+                    .compaction_recovery
+                    .did_not_fit(session)
+                    .public(),
             );
         }
     }

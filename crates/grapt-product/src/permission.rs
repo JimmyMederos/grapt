@@ -300,7 +300,7 @@ fn reply_now(
                         created_ms,
                         grapt_permission::CancelReason::ApprovalUnavailable,
                     )? {
-                        application.tool_permissions.cancel(committed);
+                        application.permissions.cancel_tool_permission(committed);
                         return Err(PermissionHttpError::ApprovalUnavailable);
                     }
                     // A durable decision that won before disconnect keeps its
@@ -308,7 +308,7 @@ fn reply_now(
                 }
                 permissions.reply_tools(
                     inbox.store_mut(),
-                    &application.tool_permissions,
+                    &application.permissions.authority,
                     PermissionReplyCommand {
                         owner,
                         session,
@@ -366,7 +366,7 @@ impl ServerApplication {
     }
 
     fn lock_permissions(&self) -> MutexGuard<'_, PermissionHttpState> {
-        match self.permissions.lock() {
+        match self.permissions.state.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         }
@@ -489,7 +489,8 @@ fn committed_page(
     session: Option<&SessionId>,
 ) -> Option<Result<grapt_permission::PermissionHttpPage, PermissionApplicationError>> {
     application
-        .permission_view
+        .permissions
+        .view
         .poll(owner, session)
         .map(|result| {
             result.map_err(|error| match error {

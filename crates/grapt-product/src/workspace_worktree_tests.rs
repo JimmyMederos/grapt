@@ -155,6 +155,7 @@ async fn assert_admitted_work_refuses(fixture: &Fixture, checkout_cwd: &Path) ->
     for busy_directory in [fixture.source.as_path(), checkout_cwd] {
         let _busy = fixture
             .application
+            .coordination
             .wake_slots
             .reserve_for_workspace(&fixture.session, busy_directory)?;
         for action in ["merge", "remove"] {

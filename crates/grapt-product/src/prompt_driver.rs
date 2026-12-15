@@ -138,7 +138,7 @@ impl PromptDriver {
                     let Some(application) = weak.upgrade() else {
                         return;
                     };
-                    if application.launches.is_headless(&session) {
+                    if application.coordination.launches.is_headless(&session) {
                         return;
                     }
                     application.close_after_last_window(&session).await;

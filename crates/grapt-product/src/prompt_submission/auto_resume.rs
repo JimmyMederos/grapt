@@ -80,12 +80,13 @@ pub(crate) async fn submit_auto_resume(
     subagent_lifecycle::claim_single_prompt(
         &app.control_gateway(),
         &app.clock,
-        app.runtime_generation,
+        app.coordination.runtime_generation,
         &session,
     )
     .map_err(AutoResumeAdmissionError::ChildClaim)?;
-    let reservation = app.prompt_mailbox.reserve()?;
+    let reservation = app.coordination.prompt_mailbox.reserve()?;
     let wake = app
+        .coordination
         .wake_slots
         .reserve_for_workspace(&session, Path::new(record.placement.directory()))?;
     let event = app
@@ -139,7 +140,7 @@ pub(crate) async fn submit_auto_resume(
         Err(reason) => return Ok(AutoResumeAdmission::Superseded(reason)),
     };
     if matches!(admission, AdmitOutcome::Admitted { .. }) {
-        app.agent_activity.send_replace(());
+        app.coordination.notify_activity();
     }
     if matches!(
         admission,

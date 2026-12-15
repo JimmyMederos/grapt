@@ -15,7 +15,7 @@ impl PermissionToolRunner {
     ) -> BoxFuture<'static, ToolTerminalOutcome> {
         let runner = self.clone();
         Box::pin(async move {
-            if !runner.policy.permits_agent_tool(&tool) {
+            if !runner.approvals.policy.permits_agent_tool(&tool) {
                 return runner
                     .early_failure(
                         &tool,
@@ -45,7 +45,7 @@ impl PermissionToolRunner {
                 options.hook = match runtime
                     .fire_tool(
                         Event::PreToolUse,
-                        &runner.session,
+                        &runner.scope.session,
                         (&tool, &call),
                         &value,
                         alias.as_deref(),
@@ -100,7 +100,7 @@ impl PermissionToolRunner {
         let reason = reason.to_owned();
         Box::pin(async move {
             let recorded = match &runner.hooks {
-                Some(runtime) => runtime.rejected_input(&runner.session, &reason).await,
+                Some(runtime) => runtime.rejected_input(&runner.scope.session, &reason).await,
                 None => Ok(()),
             };
             let detail = match recorded {

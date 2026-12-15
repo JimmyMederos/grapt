@@ -293,7 +293,7 @@ async fn a_forced_shutdown_keeps_the_stop_fence_until_its_hold_commits() -> Test
     competitor.execute_batch("BEGIN IMMEDIATE")?;
     let wire = WireId::parse(session.as_str().to_owned()).ok_or("session wire id")?;
     // A parked wake sees the stop's hold begin on the driver.
-    let waiter = app.wake_slots.reserve(&session)?;
+    let waiter = app.coordination.wake_slots.reserve(&session)?;
     let mut cancelled = waiter.cancellation();
     let route = tokio::spawn(app.interrupt_with_pending(principal, wire, decode(json!({}))?));
     tokio::time::timeout(

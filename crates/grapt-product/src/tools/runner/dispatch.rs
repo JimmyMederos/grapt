@@ -6,7 +6,7 @@ use grapt_runtime::{BoundedToolInput, BoxFuture, ToolCancellation};
 use grapt_types::{ToolCallId, ToolFailureReason, ToolTerminalOutcome};
 
 use crate::tools::{
-    catalog, ephemeral, executor, plan_mode, shadow, PermissionToolRunner, ToolRunOptions,
+    catalog, ephemeral, plan_mode, shadow, PermissionToolRunner, ToolRunOptions,
     INTEGRATION_COMMAND_TOOL, SHELL_TOOL,
 };
 
@@ -91,7 +91,7 @@ impl PermissionToolRunner {
                 grapt_permission::session_mode::REFUSAL.into(),
             );
         }
-        if self.ephemeral {
+        if self.workspace.ephemeral {
             return self.early_failure(
                 &tool,
                 ToolFailureReason::EffectFailed,
@@ -100,9 +100,10 @@ impl PermissionToolRunner {
         }
         let runner = self.clone();
         Box::pin(async move {
-            let observation = runner
-                .shadow
-                .dispatch(&runner.session, None, options.origin, &tool);
+            let observation =
+                runner
+                    .shadow
+                    .dispatch(&runner.scope.session, None, options.origin, &tool);
             if let Some(refused) = runner.repeated_key(&tool, &input, observation.as_deref()) {
                 return finished(observation, refused.await);
             }
@@ -156,7 +157,7 @@ impl PermissionToolRunner {
                     .into(),
             );
         }
-        if self.ephemeral {
+        if self.workspace.ephemeral {
             if let Err(detail) = ephemeral::ensure_supported(&tool) {
                 return self.early_failure(
                     &tool,
@@ -170,7 +171,7 @@ impl PermissionToolRunner {
             let observation =
                 runner
                     .shadow
-                    .dispatch(&runner.session, attempt.as_ref(), origin, &tool);
+                    .dispatch(&runner.scope.session, attempt.as_ref(), origin, &tool);
             if let Some(refused) = runner.repeated_key(&tool, &input, observation.as_deref()) {
                 return finished(observation, refused.await);
             }
@@ -227,26 +228,21 @@ impl PermissionToolRunner {
             let typed = options.typed_input.then(|| input_value.clone());
             let event = serde_json::json!({
                 "tool": tool,
-                "sessionID": runner.session.as_str(),
-                "agent": runner.agent.as_str(),
-                "messageID": runner.message.as_str(),
+                "sessionID": runner.scope.session.as_str(),
+                "agent": runner.scope.agent.as_str(),
+                "messageID": runner.scope.message.as_str(),
                 "callID": call.as_str(),
                 "input": input_value,
             });
-            let input = match runner.plugin_generation.as_deref() {
+            let input = match runner.extensions.plugin_generation.as_deref() {
                 Some(generation) => {
                     match runner
+                        .extensions
                         .plugins
                         .apply_callbacks(
                             (generation, "tool", "hook.execute.before"),
                             event,
-                            executor::hook_authority(
-                                &runner.principal,
-                                &runner.session,
-                                &runner.agent,
-                                &runner.message,
-                                &call,
-                            ),
+                            runner.scope.hook_authority(&call),
                             crate::plugin_runtime::OnCallbackFailure::Refuse,
                         )
                         .await

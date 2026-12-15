@@ -68,7 +68,7 @@ impl SettleOnDrop {
             decision: Some(decision),
             operation: None,
         };
-        let owner = &application.prompt_mailbox.spawn_custody;
+        let owner = &application.coordination.prompt_mailbox.spawn_custody;
         let closing = owner.subscribe_closing();
         let app = Arc::clone(&application);
         owner
@@ -221,7 +221,7 @@ async fn settle(
             }
             Ok(outcome @ (CasOutcome::Applied | CasOutcome::AlreadyTerminal)) => {
                 if outcome == CasOutcome::Applied {
-                    application.agent_activity.send_replace(());
+                    application.coordination.notify_activity();
                 }
                 if let Some(receipt) = receipt.take() {
                     let _ = receipt.send(Ok(()));

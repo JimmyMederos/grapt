@@ -163,7 +163,7 @@ pub(super) struct Owner {
 impl ProjectToolExecutor {
     pub(super) fn question_owner(&self) -> Owner {
         Owner {
-            session: self.parent.clone(),
+            session: self.scope.session.clone(),
             feedback: self.state_feedback.clone(),
             approvals: self.approvals.clone(),
             waiting: Arc::clone(&self.decision_waits),

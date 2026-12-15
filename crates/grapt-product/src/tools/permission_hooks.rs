@@ -55,10 +55,11 @@ impl PermissionToolRunner {
         });
         let mut layers = match &prepared.target {
             EffectTarget::TerminalExec(spec) => {
-                self.policy
+                self.approvals
+                    .policy
                     .terminal_layers(&checks, &spec.command, spec.prefix_grants())
             }
-            _ => self.policy.layers(None, &checks),
+            _ => self.approvals.policy.layers(None, &checks),
         };
         hook_decision::layers(&mut layers, &checks, hook);
         sandbox_access::consent_layers(&mut layers, &checks);
@@ -76,8 +77,12 @@ impl PermissionToolRunner {
                 && !resource.contains('\0')
                 && resource.len() <= grapt_permission::MAX_HTTP_SAVE_RESOURCE_BYTES
         });
-        let mut metadata =
-            approval_preview::metadata(&self.root, prepared, input, consequences.as_deref());
+        let mut metadata = approval_preview::metadata(
+            &self.workspace.root,
+            prepared,
+            input,
+            consequences.as_deref(),
+        );
         if !msys.is_empty() {
             let value = metadata.get_or_insert_with(|| serde_json::json!({}));
             value["sandboxDegradation"] = serde_json::json!({
@@ -102,15 +107,16 @@ impl PermissionToolRunner {
         plan: &PermissionPlan,
         prepared: &PreparedEffect,
     ) -> Result<bool, String> {
-        let permissions = Arc::clone(&self.permissions);
-        let session = self.session.clone();
+        let permissions = Arc::clone(&self.approvals.permissions);
+        let session = self.scope.session.clone();
         let project = self.project.clone();
         let layers = plan.layers.clone();
         let resources = plan.resources.clone();
         let consequences = plan.consequences.clone();
         let action = prepared.action.clone();
-        let preview =
-            crate::application::read_projection::on_inbox_writer(&self.gateway, move |inbox| {
+        let preview = crate::application::read_projection::on_inbox_writer(
+            &self.store.gateway,
+            move |inbox| {
                 Ok::<_, InboxDispatchError>(lock(&permissions).preview_tool(
                     inbox.store(),
                     &session,
@@ -120,8 +126,9 @@ impl PermissionToolRunner {
                     &resources,
                     consequences.as_deref(),
                 ))
-            })
-            .await?;
+            },
+        )
+        .await?;
         match preview {
             Ok(effect) => Ok(effect == PermissionCreateEffect::Ask),
             // Keep an existing denial on the ordinary authorization path. It

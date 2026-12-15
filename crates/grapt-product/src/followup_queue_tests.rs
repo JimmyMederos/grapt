@@ -172,7 +172,10 @@ fn stale_receipt_wakes(tag: &str, settled: bool) -> Result<bool, Box<dyn std::er
         .map_err(|_| "the first wake was unconfirmed")?
         .ok_or("the first queue took no wake")?;
     if settled {
-        let (message, generation) = (receipt.message.clone(), fixture.app.runtime_generation);
+        let (message, generation) = (
+            receipt.message.clone(),
+            fixture.app.coordination.runtime_generation,
+        );
         let cancelled = on_writer(&fixture.app, move |held| {
             Ok(subagent_service::cancel_followup_on(
                 held.store_mut(),
@@ -231,7 +234,10 @@ async fn a_caller_that_did_not_admit_a_stranded_followup_still_wakes_it() -> Tes
     let woken = retry(&stranded)?.ok_or("the retry left a queued followup asleep")?;
     assert!(retry(&stranded)?.is_none(), "a second retry woke it too");
     drop(woken);
-    let (message, generation) = (stranded.message.clone(), fixture.app.runtime_generation);
+    let (message, generation) = (
+        stranded.message.clone(),
+        fixture.app.coordination.runtime_generation,
+    );
     let settled = on_writer(&fixture.app, move |held| {
         subagent_service::cancel_followup_on(
             held.store_mut(),

@@ -2,18 +2,14 @@
 
 use std::sync::{Arc, Mutex};
 
-use grapt_extensions::mcp;
 use grapt_runtime::{BoundedProgressSink, BoundedToolInput, BoxFuture, ToolCancellation};
 use grapt_store::artifact::FilesystemArtifactStore;
-use grapt_types::{
-    IdAuthority, PermissionId, SessionId, ToolCallId, ToolFailureReason, ToolTerminalOutcome,
-};
+use grapt_types::{PermissionId, SessionId, ToolCallId, ToolFailureReason, ToolTerminalOutcome};
 
 use crate::tools::{
-    captured_failure, diagnostics, mcp_call, native_failure, needs_interactive_approver,
-    permission_hooks, sandbox, EffectTarget, GovernedToolRunner, PendingDecision,
-    PermissionToolRunner, PreparedEffect, ProjectToolExecutor, ToolAuthorizationError,
-    ToolRunOptions, UnexecutedApprovals, SHELL_TOOL,
+    captured_failure, native_failure, needs_interactive_approver, permission_hooks, sandbox,
+    EffectTarget, GovernedToolRunner, PendingDecision, PermissionToolRunner, PreparedEffect,
+    ProjectToolExecutor, ToolAuthorizationError, ToolRunOptions, UnexecutedApprovals, SHELL_TOOL,
 };
 
 impl PermissionToolRunner {
@@ -28,47 +24,25 @@ impl PermissionToolRunner {
         ProjectToolExecutor {
             observation: options.observation,
             pre_annotations: options.hook.notes,
-            credential_environment: self.credential_environment.clone(),
             machine_output: options.machine_output,
-            ephemeral: self.ephemeral,
             hooks: self.hooks.as_ref().map(Arc::clone),
-            checkpoint_root: self.checkpoint_root.clone(),
-            workers: Arc::clone(&self.workers),
-            terminals: Arc::clone(&self.terminals),
-            ids: Arc::clone(&self.ids),
-            artifact_store: Arc::clone(&self.artifacts),
-            gateway: self.gateway.clone(),
-            sandbox_worktree_notices: self.sandbox_worktree_notices.clone(),
-            mcp: Arc::clone(&self.mcp),
-            plugins: Arc::clone(&self.plugins),
-            plugin_generation: options
-                .plugin_hooks
-                .then(|| self.plugin_generation.as_ref().map(Arc::clone))
-                .flatten(),
-            session_capabilities: Arc::clone(&self.session_capabilities),
-            location: self.location.clone(),
-            root: self.root.clone(),
-            target: Mutex::new(Some((target, diagnostics::Consent(self.policy.clone())))),
-            child_seam: self.child_seam.clone(),
-            parent: self.session.clone(),
-            message: self.message.clone(),
-            agent: self.agent.clone(),
-            tool,
-            principal: self.principal.clone(),
-            forms: mcp::elicitation::FormProducer {
-                gateway: self.gateway.clone(),
-                ids: Arc::clone(&self.ids),
-                clock: Arc::clone(&self.clock),
-                events: mcp_call::session_events(
-                    Arc::clone(&self.hub),
-                    self.session.clone(),
-                    self.hooks.clone(),
-                ),
-            },
-            attempt,
+            workspace: self.workspace.clone(),
+            store: self.store.clone(),
+            target: Mutex::new(Some((target, self.approvals.diagnostics_consent()))),
+            extensions: self.extensions.for_executor(options.plugin_hooks),
+            forms: self.store.form_producer(
+                Arc::clone(&self.clock),
+                Arc::clone(&self.hub),
+                self.scope.session.clone(),
+                self.hooks.clone(),
+            ),
             approvals,
             decision_waits: Arc::clone(&self.decision_waits),
             state_feedback: self.state_feedback.clone(),
+            child_seam: self.child_seam.clone(),
+            scope: self.scope.clone(),
+            tool,
+            attempt,
         }
     }
 
@@ -82,7 +56,7 @@ impl PermissionToolRunner {
         tool: &str,
         refused: Option<&sandbox::Receipt>,
     ) -> Result<PermissionRequest, BoxFuture<'static, ToolTerminalOutcome>> {
-        let permission: PermissionId = match format!("per_{}", self.ids.mint().as_str()).parse() {
+        let permission: PermissionId = match self.store.mint_permission_id() {
             Ok(permission) => permission,
             Err(_) => {
                 return Err(self.early_failure(
@@ -92,17 +66,21 @@ impl PermissionToolRunner {
                 ))
             }
         };
-        let location = self.approval_location.clone();
+        let location = self.approvals.location.clone();
         let approval_watch = if needs_interactive_approver(tool) {
             self.hub.watch_interactive_approvals(
-                &self.principal,
-                &self.session,
+                &self.scope.principal,
+                &self.scope.session,
                 &permission,
                 location,
             )
         } else {
-            self.hub
-                .watch_approvals(&self.principal, &self.session, &permission, location)
+            self.hub.watch_approvals(
+                &self.scope.principal,
+                &self.scope.session,
+                &permission,
+                location,
+            )
         };
         let approvals = match approval_watch {
             Ok(watch) => watch,
@@ -152,7 +130,7 @@ impl PermissionToolRunner {
             Err(refusal) => return refusal,
         };
         let waiting_hooks = self.hooks.as_ref().map(Arc::clone);
-        let hook_session = self.session.clone();
+        let hook_session = self.scope.session.clone();
         let authorization_observation = options.observation.clone();
         let external = options.cancellation.take();
         let governed = GovernedToolRunner::new(
@@ -163,7 +141,7 @@ impl PermissionToolRunner {
                 options,
                 approvals.clone(),
             )),
-            Arc::clone(&self.artifacts),
+            Arc::clone(&self.store.artifacts),
         );
         let (progress, _drain) = BoundedProgressSink::channel();
         // A caller's signal stops the effect and awaits its cleanup. Without
@@ -177,8 +155,8 @@ impl PermissionToolRunner {
                 (Some(cancel), cancellation)
             }
         };
-        let failure_artifacts = Arc::clone(&self.artifacts);
-        let unexecuted_approvals = self.unexecuted_approvals.clone();
+        let failure_artifacts = Arc::clone(&self.store.artifacts);
+        let unexecuted_approvals = self.approvals.unexecuted.clone();
         Box::pin(async move {
             let _cancel = cancel;
             let waiting = pending.awaits_decision();

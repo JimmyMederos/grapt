@@ -66,26 +66,11 @@ fn step_policy() -> Result<StepPolicy, PolicyError> {
 
 impl LiveLocation {
     pub(super) fn permission_runner(&self, context: ToolRunnerContext) -> PermissionToolRunner {
-        let published = self.published.get(&context.session);
-        PermissionToolRunner::new(
-            context,
-            ToolRunnerServices {
-                permissions: Arc::clone(&self.permissions),
-                authority: Arc::clone(&self.tool_permissions),
-                gateway: self.access.gateway(),
-                ids: Arc::clone(&self.ids),
-                clock: Arc::clone(&self.clock),
-                artifacts: Arc::clone(&self.tool_artifacts),
-                hub: Arc::clone(&self.hub),
-                published,
-                mcp: Arc::clone(&self.mcp),
-                plugins: Arc::clone(&self.plugins),
-                session_capabilities: Arc::clone(&self.session_capabilities),
-                child_seam: self.child_seam.clone(),
-                worker_registry: Arc::clone(&self.codemode_workers),
-                terminals: Arc::clone(&self.terminals),
-            },
-        )
+        let published = self.continuation.published_for(&context.session);
+        let services =
+            self.governance
+                .tool_runner_services(&self.access, &self.hub, &self.tools, published);
+        PermissionToolRunner::new(context, services)
     }
 
     pub(super) fn configure_tools(
@@ -97,7 +82,7 @@ impl LiveLocation {
         let runner = runner
             .with_ephemeral(self.ephemeral)
             .with_status_feedback(feedback)
-            .with_shadow_ledger(Arc::clone(&self.shadow));
+            .with_shadow_ledger(Arc::clone(&self.tools.shadow));
         if self.ephemeral {
             runner
         } else {
@@ -171,8 +156,8 @@ impl LiveExecutor {
         let application = RuntimeApplication::new_authority_adapted(
             gateway,
             Arc::new(OneLocation(Arc::clone(&location))),
-            Arc::new(RuntimeEventIds(Arc::clone(&location.ids))),
-            Arc::new(RuntimeClock(Arc::clone(&location.clock))),
+            Arc::new(RuntimeEventIds(location.access.ids())),
+            location.access.runtime_clock(),
             (policy, coding_step_allowance()),
         );
         owners.install_hydration(&location, status, continuity);
@@ -183,18 +168,18 @@ impl LiveExecutor {
                 runtime: application,
                 principals: Arc::clone(&location.principals),
             })),
-            artifacts: Arc::clone(&location.tool_artifacts),
-            ids: Arc::clone(&location.ids),
-            clock: Arc::clone(&location.clock),
+            artifacts: Arc::clone(&location.tools.artifacts),
+            ids: location.access.ids(),
+            clock: location.access.clock(),
             hub: Arc::clone(&location.hub),
             publication: Arc::clone(&location.publication),
             interrupted: InterruptTruth::default(),
             principals: Arc::clone(&location.principals),
             active: Arc::clone(&location.active),
             wake_slots,
-            mcp: Arc::clone(&location.mcp),
-            plugins: Arc::clone(&location.plugins),
-            published: location.published.clone(),
+            mcp: Arc::clone(&location.governance.mcp),
+            plugins: Arc::clone(&location.governance.plugins),
+            published: location.continuation.published.clone(),
             dispatch_samples: Mutex::new(observers.dispatch_samples),
             tail_samples: Mutex::new(tail_samples),
             provider_errors: owners.provider_errors(),
@@ -301,36 +286,39 @@ impl Owners<'_> {
         let location = Arc::new(LiveLocation {
             ephemeral: self.ephemeral,
             active: Arc::new(LiveActiveExecutions::with_status(Arc::clone(&status))),
-            session_ends: Arc::default(),
             service_root: self.service_root.to_path_buf(),
             providers,
             access: InboxAccess::new(gateway.clone(), Arc::clone(&clock), Arc::clone(&ids)),
-            ids: Arc::clone(&ids),
-            clock: Arc::clone(&clock),
-            runtime_clock: Arc::new(RuntimeClock(Arc::clone(&clock))),
             timing,
             ceiling,
             hub,
             publication: Arc::new(PublicationLedger::new()),
-            permissions,
-            tool_permissions,
             principals: Arc::new(PromptPrincipals::default()),
-            child_seam,
-            tool_artifacts: artifacts,
-            codemode_workers: Arc::new(crate::tools::WorkerRegistry::default()),
-            shadow: Arc::new(self.shadow(&ids)),
-            terminals: Arc::new(crate::tools::TerminalRegistry::with_history(
-                gateway.clone(),
-                ids,
-                clock,
-            )),
-            published: PublishedSnapshots::default(),
-            calibrations: crate::continuation::admission::SessionCalibrations::default(),
-            compaction_recovery: crate::continuation::compaction_recovery::Registry::default(),
-            locations: crate::locations::SessionLocations::default(),
-            mcp,
-            plugins,
-            session_capabilities,
+            tools: ToolHost {
+                session_ends: Arc::default(),
+                artifacts,
+                codemode_workers: Arc::new(crate::tools::WorkerRegistry::default()),
+                shadow: Arc::new(self.shadow(&ids)),
+                terminals: Arc::new(crate::tools::TerminalRegistry::with_history(
+                    gateway.clone(),
+                    ids,
+                    clock,
+                )),
+            },
+            continuation: SessionContinuationState {
+                published: PublishedSnapshots::default(),
+                calibrations: crate::continuation::admission::SessionCalibrations::default(),
+                compaction_recovery: crate::continuation::compaction_recovery::Registry::default(),
+                locations: crate::locations::SessionLocations::default(),
+            },
+            governance: ExecutionGovernance {
+                permissions,
+                tool_permissions,
+                mcp,
+                plugins,
+                session_capabilities,
+                child_seam,
+            },
         });
         Ok(Composed {
             location,

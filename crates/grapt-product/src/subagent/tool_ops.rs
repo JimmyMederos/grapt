@@ -227,7 +227,7 @@ pub(crate) fn run_interrupt(
 ) -> Result<Vec<u8>, InterruptOpError> {
     let context =
         interrupt_target_context(application, parent, child).map_err(InterruptOpError::Context)?;
-    application.agent_activity.send_replace(());
+    application.coordination.notify_activity();
     let previous_status = match &context.status {
         OperationStatus::Admitted => "admitted",
         OperationStatus::Running(_) => {

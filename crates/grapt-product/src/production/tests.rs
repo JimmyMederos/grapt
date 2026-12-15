@@ -151,7 +151,7 @@ fn compacts_at_raw_ceiling(label: &str, earlier: &[&str]) -> Result<bool, String
         .map_err(|error| error.detail)?;
     let raw = crate::continuation::admission::estimate(&planned.request)
         .map_err(|error| format!("estimate failed: {error:?}"))?;
-    plan.compaction.model_auto_compact_token_limit = Some(raw);
+    plan.admission.compaction.model_auto_compact_token_limit = Some(raw);
     match plan.context_admission(&planned) {
         Ok(None) => Ok(false),
         Ok(Some(grapt_types::CompactionTrigger::PolicyThreshold)) => Ok(true),
@@ -205,7 +205,7 @@ fn swr_c5_h1_description_bytes_drive_exact_product_admission_boundary() -> Resul
         .map_err(|error| error.detail)?;
     // A request with history behind it can be compacted, so the
     // uncalibrated byte bound holds it to the exact boundary.
-    plan.compactable_items = 1;
+    plan.admission.compactable_items = 1;
     assert_eq!(plan.context_admission(&planned), Ok(None));
     let recorded = diagnosis
         .matching(grapt_types::CompactionTrigger::ContextOverflow)

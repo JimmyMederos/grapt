@@ -81,7 +81,8 @@ fn parity(
     session: Option<&SessionId>,
 ) -> TestResult {
     let accelerated = app
-        .permission_view
+        .permissions
+        .view
         .poll(owner, session)
         .ok_or("view unavailable")?
         .map_err(|error| format!("view: {error:?}"))?;
@@ -143,7 +144,8 @@ fn owner_session_ordering_and_has_more_match_durable_queries() -> TestResult {
     assert!(page.has_more);
     assert_eq!(page.requests[0].id.as_str(), "per_view129");
     assert!(
-        app.permission_view
+        app.permissions
+            .view
             .allocation_bytes()
             .ok_or("generation missing")?
             < 1_048_576
@@ -164,7 +166,7 @@ fn capacity_fallback_preserves_commit_startup_reads_and_recovers_on_cancel() -> 
     let metadata = json!({"large":"x".repeat(1_048_576)});
     let id = ask(&app, &owner, &session, 500, Some(&metadata))?;
     assert!(
-        app.permission_view.allocation_bytes().is_none(),
+        app.permissions.view.allocation_bytes().is_none(),
         "over-capacity snapshot stayed available"
     );
     assert_eq!(
@@ -176,7 +178,7 @@ fn capacity_fallback_preserves_commit_startup_reads_and_recovers_on_cancel() -> 
     );
     drop(app);
     app = application(&root, true)?;
-    assert!(app.permission_view.allocation_bytes().is_none());
+    assert!(app.permissions.view.allocation_bytes().is_none());
     assert_eq!(
         polling_page(&app, &owner, Some(&session))
             .map_err(|error| format!("{error:?}"))?
@@ -204,7 +206,7 @@ fn capacity_fallback_preserves_commit_startup_reads_and_recovers_on_cancel() -> 
         assert!(cancelled);
     }
     assert!(
-        app.permission_view.allocation_bytes().is_some(),
+        app.permissions.view.allocation_bytes().is_some(),
         "terminal row did not restore available snapshot"
     );
     assert!(polling_page(&app, &owner, Some(&session))
@@ -262,7 +264,7 @@ fn deletion_and_corrupt_lifecycle_keep_existing_session_refusals() -> TestResult
         })?;
     }
     assert!(
-        app.permission_view.allocation_bytes().is_none(),
+        app.permissions.view.allocation_bytes().is_none(),
         "corrupt lifecycle was treated as a valid snapshot"
     );
     assert!(app.get_record(&corrupt_session).is_err());
@@ -317,7 +319,7 @@ fn legacy_deletion_uses_durable_validation_in_permission_view() -> TestResult {
         if valid {
             assert!(
                 matches!(
-                    app.permission_view.poll(&owner, Some(&session)),
+                    app.permissions.view.poll(&owner, Some(&session)),
                     Some(Err(crate::permission_view::PollError::MissingSession(_)))
                 ),
                 "valid v1 deletion should leave an available snapshot without the Session"
@@ -325,7 +327,7 @@ fn legacy_deletion_uses_durable_validation_in_permission_view() -> TestResult {
             parity(&app, &owner, None)?;
         } else {
             assert!(
-                app.permission_view.allocation_bytes().is_none(),
+                app.permissions.view.allocation_bytes().is_none(),
                 "malformed v1 deletion became a valid snapshot"
             );
         }
@@ -341,7 +343,8 @@ fn four_hundred_sessions_have_a_bounded_measured_generation() -> TestResult {
         session(&app, &root)?;
     }
     let bytes = app
-        .permission_view
+        .permissions
+        .view
         .allocation_bytes()
         .ok_or("400 Session snapshot unavailable")?;
     println!("permission view: 400 Sessions, allocation_bytes={bytes}, max_bytes=1048576");
