@@ -1,4 +1,4 @@
-use crate::session_cleanup::EvidenceError;
+use crate::session_cleanup::{EvidenceError, RetentionReason};
 use std::collections::BTreeSet;
 
 use grapt_session::{SessionEvent, SessionSeed};
@@ -6,7 +6,6 @@ use grapt_types::{ExecutionId, ProjectId, SessionId, WorkspaceId};
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::super::RetentionReason;
 use super::work::WorkEvidence;
 
 #[derive(Debug, Default)]

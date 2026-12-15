@@ -96,16 +96,16 @@ fn changes(tool: &DurableTool) -> Option<(Vec<String>, usize)> {
     ) {
         return None;
     }
-    let (text, marks) = super::super::diff::present(tool, "")?;
+    let (text, marks) = crate::projection::diff::present(tool, "")?;
     let lines: Vec<_> = text
         .lines()
         .zip(marks)
         .filter(|(_, mark)| {
             matches!(
                 mark,
-                super::super::Mark::Insert
-                    | super::super::Mark::Delete
-                    | super::super::Mark::Context
+                crate::projection::Mark::Insert
+                    | crate::projection::Mark::Delete
+                    | crate::projection::Mark::Context
             )
         })
         .map(|(line, _)| clean(line))

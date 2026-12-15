@@ -2,7 +2,7 @@
 use axum::http::HeaderMap;
 use grapt_schema::OptionalNullable;
 
-use super::super::{
+use crate::wire::{
     query::{self, QueryError, MAX_QUERY_BYTES},
     DtoString, ProjectCurrentLocationQueryDto, ProjectCurrentLocationQueryValueDto, WireId,
 };

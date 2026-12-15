@@ -8,7 +8,7 @@
 use axum::http::HeaderMap;
 use grapt_types::SessionLaunch;
 
-use super::super::query::{QueryError, MAX_QUERY_BYTES};
+use crate::wire::query::{QueryError, MAX_QUERY_BYTES};
 
 /// The one header that states a Session's launch mode.
 pub(super) const LAUNCH_HEADER: &str = "x-grapt-launch";

@@ -2,7 +2,7 @@
 // Copyright 2025 OpenAI. Licensed under Apache-2.0.
 // ::scroll at bb64b894fd67158be0f874872e6d7bfe717e7368. Grapt keeps a
 // local entry/row anchor through relative input instead of measuring its prefix.
-use super::super::*;
+use crate::transcript::view::*;
 
 #[derive(Clone, Copy)]
 pub(in crate::transcript::view) struct Seek {

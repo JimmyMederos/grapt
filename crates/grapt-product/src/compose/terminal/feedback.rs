@@ -3,7 +3,7 @@
 //! paths and lower-level causes are mapped to safe state and advice at
 //! this boundary, so the final redaction never has to catch them.
 
-use super::super::ProductRefusal;
+use crate::compose::ProductRefusal;
 use grapt_platform::{ConfigPublicationError, CredentialRefusal, PlatformRefusal};
 
 pub(in crate::compose) fn platform(error: PlatformRefusal) -> ProductRefusal {

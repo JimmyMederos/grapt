@@ -2,15 +2,15 @@
 
 use grapt_schema::DecodeLimits;
 
-use super::super::{limits, PromptRequestDto};
 use super::DtoCodecError;
+use crate::wire::{limits, PromptRequestDto};
 
 /// Ordinary requests retain the 64 KiB host limit; text keeps its own bound.
 pub fn decode_image_prompt(bytes: &[u8]) -> Result<PromptRequestDto, DtoCodecError> {
     let limits = DecodeLimits::new(4 * 1024 * 1024, limits::MAX_NESTED_ITEMS)
         .map_err(|_| DtoCodecError::Limits)?;
     let dto: PromptRequestDto = grapt_schema::decode_json(bytes, limits)?;
-    if bytes.len() > super::super::limits::MAX_REQUEST_DTO_BYTES {
+    if bytes.len() > crate::wire::limits::MAX_REQUEST_DTO_BYTES {
         let has_images = dto.files().as_present().is_some_and(|files| {
             files
                 .as_slice()

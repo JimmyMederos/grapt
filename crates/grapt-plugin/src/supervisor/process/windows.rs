@@ -7,7 +7,7 @@ pub(in crate::supervisor) fn spawn_bridge(
     limits: BridgeLimits,
     generation: PluginGenerationId,
     instance: u64,
-    access: &super::super::isolation::ProcessAccess,
+    access: &crate::supervisor::isolation::ProcessAccess,
 ) -> Result<Spawned, PluginError> {
     if limits.tasks == 0 || limits.cpu_percent == 0 {
         return Err(PluginError::Runtime(

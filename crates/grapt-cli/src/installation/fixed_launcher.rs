@@ -1,11 +1,13 @@
 //! Prepare the stable launcher before activation, under the staging writer.
 
-use crate::installation::{error::LauncherError, InstallationError};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::super::{inventory::Inventory, io, package, snapshot::Stamp, stage, transition};
+use crate::installation::{
+    error::LauncherError, inventory::Inventory, io, package, snapshot::Stamp, stage, transition,
+    InstallationError,
+};
 
 const BYTES: u64 = 100 * 1024 * 1024;
 const RECORD_BYTES: u64 = 16 * 1024;
@@ -21,7 +23,7 @@ struct Receipt {
     bytes: u64,
 }
 
-pub(in super::super) struct Prepared {
+pub(in crate::installation) struct Prepared {
     path: PathBuf,
     stamp: Stamp,
     /// The launcher's own build, when it differs from the package's.
@@ -29,7 +31,7 @@ pub(in super::super) struct Prepared {
 }
 
 impl Prepared {
-    pub(in super::super) fn recheck(&self) -> Result<(), InstallationError> {
+    pub(in crate::installation) fn recheck(&self) -> Result<(), InstallationError> {
         self.stamp.recheck(&self.path)
     }
 }
@@ -173,12 +175,12 @@ fn launcher_input<'a>(
         ))
 }
 
-pub(in super::super) enum Update {
+pub(in crate::installation) enum Update {
     Retain(Box<Prepared>),
     Refresh(Box<Refresh>),
 }
 
-pub(in super::super) struct Refresh {
+pub(in crate::installation) struct Refresh {
     path: PathBuf,
     temporary: PathBuf,
     stamp: Stamp,
@@ -190,7 +192,7 @@ pub(in super::super) struct Refresh {
 impl Update {
     /// Publish or recheck the launcher. The result names the launcher's own
     /// build when it was retained and differs from the activated one.
-    pub(in super::super) fn finish(&self) -> Result<Option<String>, InstallationError> {
+    pub(in crate::installation) fn finish(&self) -> Result<Option<String>, InstallationError> {
         match self {
             Self::Retain(prepared) => {
                 prepared.recheck()?;
@@ -204,7 +206,9 @@ impl Update {
     }
 
     #[cfg(test)]
-    pub(in super::super) fn interrupt_after_launcher(&self) -> Result<(), InstallationError> {
+    pub(in crate::installation) fn interrupt_after_launcher(
+        &self,
+    ) -> Result<(), InstallationError> {
         match self {
             Self::Refresh(prepared) => prepared.publish(|| {
                 Err(InstallationError::Interrupted(std::io::Error::other(
@@ -259,7 +263,7 @@ impl Refresh {
     }
 }
 
-pub(in super::super) fn prepare_update_named(
+pub(in crate::installation) fn prepare_update_named(
     prefix: &Path,
     package: &package::Package,
     refresh: bool,
@@ -327,7 +331,7 @@ pub(in super::super) fn prepare_update_named(
 }
 
 #[cfg(all(test, windows))]
-pub(in super::super) fn prepare(
+pub(in crate::installation) fn prepare(
     prefix: &Path,
     package: &package::Package,
 ) -> Result<Prepared, InstallationError> {
@@ -335,7 +339,7 @@ pub(in super::super) fn prepare(
 }
 
 #[cfg(windows)]
-pub(in super::super) fn prepare_update(
+pub(in crate::installation) fn prepare_update(
     prefix: &Path,
     package: &package::Package,
     refresh: bool,

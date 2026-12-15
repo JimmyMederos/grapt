@@ -57,7 +57,7 @@ impl CallCost {
             } else {
                 "estimated"
             };
-            format!("{kind} API USD {}", super::super::usd_amount(usd))
+            format!("{kind} API USD {}", crate::cache::usd_amount(usd))
         } else {
             "API cost unknown".to_owned()
         };

@@ -63,7 +63,7 @@ impl SignInFileLock {
     /// Complete legacy recovery while retaining this exact renewal owner.
     pub fn recover_interrupted_switch(&self) -> io::Result<()> {
         if self.files.is_legacy() {
-            super::super::switch::recover(&self.profile)?;
+            crate::chatgpt::switch::recover(&self.profile)?;
         }
         Ok(())
     }

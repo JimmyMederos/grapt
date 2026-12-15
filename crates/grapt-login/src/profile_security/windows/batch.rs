@@ -1,4 +1,6 @@
 //! Process-owned resource reuse; permission decisions never survive a request.
+use super::worker::Worker;
+use crate::profile_security::request_budget::RequestBudget;
 use std::{
     io,
     sync::{
@@ -6,8 +8,6 @@ use std::{
         Mutex, OnceLock, TryLockError,
     },
 };
-
-use super::{super::request_budget::RequestBudget, worker::Worker};
 
 struct State {
     worker: Option<Worker>,
