@@ -1,4 +1,4 @@
-use crate::checkpoint::ProviderRefusal;
+use grapt_engine::checkpoint::ProviderRefusal;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum FileUndoError {
@@ -102,11 +102,11 @@ pub(crate) enum FileUndoError {
     #[error("{0}")]
     Identity(#[from] grapt_types::IdError),
     #[error("{0}")]
-    Journal(#[from] crate::checkpoint::JournalError),
+    Journal(#[from] grapt_engine::checkpoint::JournalError),
     #[error("{0}")]
-    Engine(#[from] crate::checkpoint::CheckpointError),
+    Engine(#[from] grapt_engine::checkpoint::CheckpointError),
     #[error("{0}")]
-    Product(#[from] crate::checkpoint::CheckpointProductError),
+    Product(#[from] grapt_engine::checkpoint::CheckpointProductError),
     #[error("{0}")]
     ReceiptPayload(#[from] grapt_store::event::session_tool_terminal::PayloadError),
     #[error("{0}")]
@@ -114,13 +114,13 @@ pub(crate) enum FileUndoError {
     #[error("file undo is unavailable for this turn: {0}")]
     UnavailableReceipt(String),
     #[error("{0:?}")]
-    Provider(crate::checkpoint::ProviderRefusal),
+    Provider(grapt_engine::checkpoint::ProviderRefusal),
     #[error("{0}")]
     ProviderLoad(#[source] Box<LoadError>),
     #[error("Unavailable")]
     ProviderFilesUnreadable(#[source] Box<FileUndoError>),
     #[error("File undo refused: files changed after the recorded tool call. Inspect your edits before retrying.")]
-    UndoPreconditionsChanged(#[source] crate::checkpoint::CheckpointProductError),
+    UndoPreconditionsChanged(#[source] grapt_engine::checkpoint::CheckpointProductError),
     #[error("patch receipt owner stopped: {0}")]
     ReceiptOwnerStopped(#[source] tokio::task::JoinError),
     #[error("receipt commit is unconfirmed: {0}")]

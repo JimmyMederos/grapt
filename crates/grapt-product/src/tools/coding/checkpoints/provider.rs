@@ -1,7 +1,7 @@
 //! Scoped patch checkpoints implement the existing provider/restore protocol.
 use super::error::{FileUndoError, LoadError};
 use super::manifest::{self, FileState, Manifest};
-use crate::checkpoint::*;
+use grapt_engine::checkpoint::*;
 use grapt_store::artifact::FilesystemArtifactStore;
 use grapt_types::*;
 use std::path::PathBuf;

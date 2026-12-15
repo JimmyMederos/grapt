@@ -8,6 +8,7 @@ fn workspace_root() -> PathBuf {
 fn sealed_type_boundary_calls_have_one_production_owner() -> Result<(), Box<dyn std::error::Error>>
 {
     let roots = [
+        workspace_root().join("crates/grapt-engine/src"),
         workspace_root().join("crates/grapt-product/src"),
         workspace_root().join("crates/grapt-runtime/src"),
         workspace_root().join("crates/grapt-api/src"),
@@ -178,9 +179,9 @@ const FORBIDDEN_PATH_TOKENS: &[&str] = &[
 #[test]
 fn checkpoint_module_stays_isolated_from_product_and_runtime_internals(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let checkpoint_root = workspace_root().join("crates/grapt-product/src/checkpoint");
+    let checkpoint_root = workspace_root().join("crates/grapt-engine/src/checkpoint");
     let mut files = rust_files(std::slice::from_ref(&checkpoint_root), 64)?;
-    files.push(workspace_root().join("crates/grapt-product/src/checkpoint.rs"));
+    files.push(workspace_root().join("crates/grapt-engine/src/checkpoint.rs"));
 
     let mut violations = Vec::new();
     for path in files {
@@ -221,22 +222,22 @@ fn checkpoint_module_stays_isolated_from_product_and_runtime_internals(
 
 #[test]
 fn super_imports_cannot_escape_checkpoint_module_root() {
-    let root = Path::new("crates/grapt-product/src/checkpoint");
+    let root = Path::new("crates/grapt-engine/src/checkpoint");
     assert_eq!(
-        checkpoint_module_depth(root, Path::new("crates/grapt-product/src/checkpoint.rs")),
+        checkpoint_module_depth(root, Path::new("crates/grapt-engine/src/checkpoint.rs")),
         0
     );
     assert_eq!(
         checkpoint_module_depth(
             root,
-            Path::new("crates/grapt-product/src/checkpoint/engine.rs")
+            Path::new("crates/grapt-engine/src/checkpoint/engine.rs")
         ),
         1
     );
     assert_eq!(
         checkpoint_module_depth(
             root,
-            Path::new("crates/grapt-product/src/checkpoint/journal/atomic.rs")
+            Path::new("crates/grapt-engine/src/checkpoint/journal/atomic.rs")
         ),
         2
     );

@@ -1,10 +1,10 @@
 //! Live checkpoint composition uses the existing product owner and journal.
 use super::FileUndoError;
-use crate::checkpoint::{
+use grapt_api::SealedPrincipal;
+use grapt_engine::checkpoint::{
     AuthorityEvidence, CheckpointEngine, FileRestoreJournal, RestoreApplyOutcome,
     RestoreAuthorityDecision, RestoreAuthorityPort, RestorePlanRequest, RestoreRecoveryOutcome,
 };
-use grapt_api::SealedPrincipal;
 use grapt_store::artifact::FilesystemArtifactStore;
 use grapt_types::*;
 use serde_json::json;
@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 
 use super::{attribution::UndoSelection, manifest, observer::Observer, provider};
 use crate::application::orphaned_effects::require_resolved_effects;
-use crate::checkpoint::{CheckpointProductError, WorkspaceCheckpointProduct};
+use grapt_engine::checkpoint::{CheckpointProductError, WorkspaceCheckpointProduct};
 
 /// Which way a reviewed file restore goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -185,9 +185,11 @@ pub(crate) enum RestoreFailure {
 
 fn preview_failure(error: CheckpointProductError) -> FileUndoError {
     match error {
-        CheckpointProductError::Checkpoint(crate::checkpoint::CheckpointError::Provider(
-            crate::checkpoint::ProviderRefusal::PreconditionsChanged,
-        )) => FileUndoError::UndoPreconditionsChanged(error),
+        CheckpointProductError::Checkpoint(
+            grapt_engine::checkpoint::CheckpointError::Provider(
+                grapt_engine::checkpoint::ProviderRefusal::PreconditionsChanged,
+            ),
+        ) => FileUndoError::UndoPreconditionsChanged(error),
         _ => FileUndoError::Product(error),
     }
 }
@@ -378,9 +380,9 @@ impl Workspace {
         match self.product.recover(operation) {
             Ok(outcome) => Ok(Some(outcome)),
             Err(CheckpointProductError::Checkpoint(
-                crate::checkpoint::CheckpointError::Journal(
-                    crate::checkpoint::JournalError::Missing
-                    | crate::checkpoint::JournalError::Incomplete,
+                grapt_engine::checkpoint::CheckpointError::Journal(
+                    grapt_engine::checkpoint::JournalError::Missing
+                    | grapt_engine::checkpoint::JournalError::Incomplete,
                 ),
             )) => Ok(None),
             Err(error) => Err(error.into()),
@@ -530,7 +532,7 @@ impl Workspace {
             })
             .map_err(|error| match error {
                 CheckpointProductError::Checkpoint(
-                    crate::checkpoint::CheckpointError::Journal(_),
+                    grapt_engine::checkpoint::CheckpointError::Journal(_),
                 ) => RestoreFailure::Unknown(error.into()),
                 _ => RestoreFailure::Refused(preview_failure(error)),
             })
@@ -547,11 +549,11 @@ fn replayed(outcome: &RestoreRecoveryOutcome) -> Result<RestoreApplyOutcome, Fil
             Ok(RestoreApplyOutcome::Quarantined(receipt.clone()))
         }
         RestoreRecoveryOutcome::Refused(receipt) => {
-            let crate::checkpoint::ReconciledState::Refused(reason) = receipt.state() else {
+            let grapt_engine::checkpoint::ReconciledState::Refused(reason) = receipt.state() else {
                 return Err(FileUndoError::JournalRefusalNotTerminal);
             };
             Ok(RestoreApplyOutcome::Refused(
-                crate::checkpoint::RestoreApplicationRefusal::Provider(reason.clone()),
+                grapt_engine::checkpoint::RestoreApplicationRefusal::Provider(reason.clone()),
             ))
         }
     }

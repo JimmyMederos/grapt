@@ -426,6 +426,31 @@
       "impl CacheScorecard::fn unavailable_reads": 1,
       "impl CacheScorecard::fn verified_hits": 1
     },
+    "crates/grapt-engine/src/checkpoint.rs": {
+      "impl WorkspaceCheckpointProduct::fn negotiate": 1
+    },
+    "crates/grapt-engine/src/checkpoint/engine.rs": {
+      "impl CheckpointEngine::fn negotiate": 1
+    },
+    "crates/grapt-engine/src/checkpoint/journal.rs": {
+      "fn read_hard_limited": 1,
+      "fn validate_observed_length": 1,
+      "impl FileRestoreJournal::fn raw": 1,
+      "impl RestoreJournal for FileRestoreJournal": 1,
+      "trait RestoreJournal": 1
+    },
+    "crates/grapt-engine/src/checkpoint/journal/atomic.rs": {
+      "impl FileRestoreJournal::fn preserve_incomplete": 1
+    },
+    "crates/grapt-engine/src/checkpoint/journal/record.rs": {
+      "enum DurableLine": 1
+    },
+    "crates/grapt-engine/src/checkpoint/model.rs": {
+      "impl NegotiatedProvider::fn contract": 1,
+      "impl NegotiatedProvider::fn lanes": 1,
+      "impl NegotiatedProvider::fn new": 1,
+      "struct NegotiatedProvider": 1
+    },
     "crates/grapt-login/src/chatgpt.rs": {
       "fn complete_sign_in": 1
     },
@@ -498,31 +523,6 @@
     "crates/grapt-product/src/bin/cache_usage_benchmark.rs": {
       "fn main": 1
     },
-    "crates/grapt-product/src/checkpoint.rs": {
-      "impl WorkspaceCheckpointProduct::fn negotiate": 1
-    },
-    "crates/grapt-product/src/checkpoint/engine.rs": {
-      "impl CheckpointEngine::fn negotiate": 1
-    },
-    "crates/grapt-product/src/checkpoint/journal.rs": {
-      "fn read_hard_limited": 1,
-      "fn validate_observed_length": 1,
-      "impl FileRestoreJournal::fn raw": 1,
-      "impl RestoreJournal for FileRestoreJournal": 1,
-      "trait RestoreJournal": 1
-    },
-    "crates/grapt-product/src/checkpoint/journal/atomic.rs": {
-      "impl FileRestoreJournal::fn preserve_incomplete": 1
-    },
-    "crates/grapt-product/src/checkpoint/journal/record.rs": {
-      "enum DurableLine": 1
-    },
-    "crates/grapt-product/src/checkpoint/model.rs": {
-      "impl NegotiatedProvider::fn contract": 1,
-      "impl NegotiatedProvider::fn lanes": 1,
-      "impl NegotiatedProvider::fn new": 1,
-      "struct NegotiatedProvider": 1
-    },
     "crates/grapt-product/src/checkpoint_fixture.rs": {
       "const MAX_FIXTURE_BYTES": 1,
       "const MAX_FIXTURE_CHECKPOINTS": 1,
@@ -583,9 +583,6 @@
       "impl CleanupCommand::fn applies": 1,
       "impl CleanupCommand::fn current_session": 1,
       "impl CleanupCommand::fn cutoff": 1
-    },
-    "crates/grapt-tools/src/toolchain/archive.rs": {
-      "impl DecodedArchive::fn entry_count": 1
     },
     "crates/grapt-product/src/tools/catalog.rs": {
       "const SHELL_DESCRIPTION": 1,
@@ -1421,6 +1418,9 @@
     },
     "crates/grapt-store/src/write_model.rs": {
       "struct CaughtUp": 1
+    },
+    "crates/grapt-tools/src/toolchain/archive.rs": {
+      "impl DecodedArchive::fn entry_count": 1
     },
     "crates/grapt-tui-driver": {
       "crate outside the shipped dependency closure": 1

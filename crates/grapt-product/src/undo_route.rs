@@ -2,13 +2,13 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::checkpoint::RestoreApplyOutcome;
 use grapt_api::wire::{
     ApplicationFuture, SessionLookupApplicationError, SessionUndoApplicationError as Error,
     SessionUndoPreviewRequestDto, SessionUndoPreviewResponseDto, SessionUndoRequestDto,
     SessionUndoResponseDto, WireId,
 };
 use grapt_api::SealedPrincipal;
+use grapt_engine::checkpoint::RestoreApplyOutcome;
 use grapt_store::gateway::GatewayError;
 use grapt_types::{CheckpointOperationId, SessionId};
 use serde_json::json;
@@ -357,7 +357,7 @@ fn settled(
     direction: Direction,
     outcome: RestoreApplyOutcome,
 ) -> Result<(&'static str, &'static str), Error> {
-    use crate::checkpoint::RestoreApplicationRefusal::ProviderReceiptMismatch;
+    use grapt_engine::checkpoint::RestoreApplicationRefusal::ProviderReceiptMismatch;
     Ok(match (direction, outcome) {
         (Direction::Undo, RestoreApplyOutcome::Applied(_)) => ("applied", "Patch files restored; /redo can re-apply the undone edits. Conversation history is unchanged."),
         (Direction::Redo, RestoreApplyOutcome::Applied(_)) => ("applied", "Undone edits re-applied. Conversation history is unchanged."),

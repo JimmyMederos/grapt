@@ -52,7 +52,7 @@ fn fixture() -> Result<Fixture, Box<dyn std::error::Error>> {
     let before = capture_files(&artifacts, project.clone(), input.clone(), &paths)?;
     std::fs::write(project.join(&paths[0]), b"after")?;
     let after = capture_files(&artifacts, project.clone(), input.clone(), &paths)?;
-    let observation = crate::checkpoint::VcsObserver::observe(
+    let observation = grapt_engine::checkpoint::VcsObserver::observe(
         &mut Observer {
             root: project.clone(),
         },
