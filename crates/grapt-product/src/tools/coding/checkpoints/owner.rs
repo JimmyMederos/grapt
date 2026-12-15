@@ -315,7 +315,7 @@ impl Workspace {
         direction: Direction,
     ) -> Result<(UndoSelection, ApprovedUndo), RestoreFailure> {
         require_resolved_effects(store, session)
-            .map_err(FileUndoError::UnsettledEffects)
+            .map_err(|error| FileUndoError::UnsettledEffects(error.to_string()))
             .map_err(RestoreFailure::Refused)?;
         let pending: bool = store
             .connection()

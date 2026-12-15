@@ -213,7 +213,7 @@ fn a_spent_budget_stops_folding_and_reports_truncated() -> TestResult {
                 checks += 1;
                 checks > budget
             },
-            |fold, call| {
+            |fold, call| -> Result<(), String> {
                 fold.attempt(range, call, None);
                 Ok(())
             },

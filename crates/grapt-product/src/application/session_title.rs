@@ -74,29 +74,37 @@ pub(crate) fn manual(
     Ok(NoContent)
 }
 
+#[derive(Debug, thiserror::Error)]
+enum TitleNoticeError {
+    #[error("title notice identity was refused")]
+    EventId,
+    #[error("title notice Session identity was refused")]
+    SessionId,
+    #[error("{0}")]
+    Timestamp(&'static str),
+    #[error("{0}")]
+    Publish(#[from] grapt_api::wire::SseError),
+}
+
 fn announce(application: &ServerApplication, session: &SessionId) {
     use grapt_api::wire::{DogfoodEvent, FiniteF64, LiveEvent, SessionTitleChangedData, WireId};
-    let event = (|| -> Result<_, String> {
+    let published = (|| -> Result<(), TitleNoticeError> {
         let id = WireId::parse(format!("evt_{}", application.ids.mint().as_str()))
-            .ok_or("title notice identity was refused")?;
-        let session_id = WireId::parse(session.as_str().to_owned())
-            .ok_or("title notice Session identity was refused")?;
+            .ok_or(TitleNoticeError::EventId)?;
+        let session_id =
+            WireId::parse(session.as_str().to_owned()).ok_or(TitleNoticeError::SessionId)?;
         let created = FiniteF64::try_new(application.clock.now().as_millis() as f64)
-            .map_err(|error| error.to_string())?;
-        Ok(DogfoodEvent::SessionTitleChanged(LiveEvent::new(
+            .map_err(TitleNoticeError::Timestamp)?;
+        let event = DogfoodEvent::SessionTitleChanged(LiveEvent::new(
             id,
             created,
             SessionTitleChangedData { session_id },
-        )))
+        ));
+        application.hub.publish(&event)?;
+        Ok(())
     })();
     // The write succeeded. A missed advisory must never invite a write retry.
-    if let Err(error) = event.and_then(|event| {
-        application
-            .hub
-            .publish(&event)
-            .map(|_| ())
-            .map_err(|error| error.to_string())
-    }) {
+    if let Err(error) = published {
         crate::diagnostics::report(format!(
             "session {session}: title saved but refresh notice unavailable: {error}"
         ));

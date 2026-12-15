@@ -19,13 +19,12 @@ mod directory {
     // Copyright 2025 OpenAI. Licensed under Apache-2.0.
     // Modified for Grapt:
     // canonical path identity and an explicit directory project, without Git writes.
-    use super::{location, ResolvedLocation};
+    use super::{location, LocationError, ResolvedLocation};
     use std::path::Path;
 
-    pub(crate) fn resolve(path: &Path) -> Result<ResolvedLocation, String> {
-        let root = std::fs::canonicalize(path)
-            .map_err(|error| format!("location is unreadable: {error}"))?;
-        let directory = root.to_str().ok_or("location is not UTF-8")?;
+    pub(crate) fn resolve(path: &Path) -> Result<ResolvedLocation, LocationError> {
+        let root = std::fs::canonicalize(path).map_err(LocationError::Unreadable)?;
+        let directory = root.to_str().ok_or(LocationError::NonUtf8Directory)?;
         let digest = ring::digest::digest(&ring::digest::SHA256, directory.as_bytes());
         let identity = format!(
             "dir_{}",
@@ -47,6 +46,117 @@ const MAX_ANCESTORS: usize = 256;
 const MAX_DISCOVERY_BYTES: u64 = 64 * 1_024;
 const DISCOVERY_DEADLINE: Duration = Duration::from_secs(3);
 
+/// Why a Git discovery probe command did not yield a bounded status and output.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum GitDiscoveryError {
+    #[error("Git discovery containment failed: {0}")]
+    Containment(#[source] processkit::Error),
+    #[error("Git discovery could not start: {0}")]
+    Spawn(#[source] processkit::Error),
+    #[error("Git stdout pipe is absent")]
+    MissingStdout,
+    #[error("Git stderr pipe is absent")]
+    MissingStderr,
+    #[error("Git discovery output failed: {0}")]
+    OutputRead(#[source] std::io::Error),
+    #[error("Git discovery output exceeds its byte bound")]
+    OutputTooLarge,
+    #[error("Git discovery wait failed: {0}")]
+    Wait(#[source] std::io::Error),
+    #[error("Git discovery deadline exceeded")]
+    Deadline,
+    #[error("Git discovery output is not UTF-8")]
+    NonUtf8Output,
+    #[error("Git discovery terminated without an exit code")]
+    NoExitCode,
+    #[error("Git discovery failed ({status}): {reason}")]
+    Failed { status: i32, reason: &'static str },
+}
+
+impl From<GitDiscoveryError> for String {
+    fn from(error: GitDiscoveryError) -> Self {
+        error.to_string()
+    }
+}
+
+/// Why a directory's canonical project identity and worktree could not be resolved.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum LocationError {
+    #[error("Session location context requires canonical validation")]
+    SessionContextRequired,
+    #[error("requested workspace has no registered location resolver")]
+    UnregisteredWorkspace,
+    #[error("location directory exceeds its byte bound")]
+    PathTooLong,
+    #[error("{0}")]
+    InvalidLocation(#[from] grapt_types::LocationRefError),
+    #[error("location discovery deadline exceeded")]
+    Deadline,
+    #[error("location is unreadable: {0}")]
+    Unreadable(#[source] std::io::Error),
+    #[error("requested location is not a directory")]
+    NotDirectory,
+    #[error("location is not UTF-8")]
+    NonUtf8Directory,
+    #[error("{0}")]
+    Git(#[from] GitDiscoveryError),
+    #[error("Git repository topology could not be resolved")]
+    EmptyTopology,
+    #[error("Git common directory is absent")]
+    MissingCommonDir,
+    #[error("Git worktree is absent")]
+    MissingWorktree,
+    #[error("Git topology is ambiguous")]
+    AmbiguousTopology,
+    #[error("Git origin configuration is unreadable")]
+    OriginUnreadable,
+    #[error("Git HEAD is unreadable")]
+    HeadUnreadable,
+    #[error("Git root history is unreadable")]
+    RootHistoryUnreadable,
+    #[error("Git root history is unexpectedly empty")]
+    RootHistoryEmpty,
+    #[error("Git discovery ceilings exceed their byte bound")]
+    CeilingsTooLong,
+    #[error("Git discovery exceeds its ceiling count bound")]
+    TooManyCeilings,
+    #[error("Git ceiling is unreadable: {0}")]
+    CeilingUnreadable(#[source] std::io::Error),
+    #[error("Git discovery ancestor is unreadable: {0}")]
+    AncestorUnreadable(#[source] std::io::Error),
+    #[error("location discovery exceeds its ancestor bound")]
+    AncestorBoundExceeded,
+    #[cfg(target_os = "linux")]
+    #[error("{0}")]
+    SandboxEntry(#[from] grapt_sandbox::SandboxError),
+    #[error("Git discovery is unreadable: {0}")]
+    GitDiscoveryUnreadable(#[source] std::io::Error),
+    #[error("Mercurial location resolution is not composed yet")]
+    MercurialUnsupported,
+    #[error("VCS discovery is unreadable: {0}")]
+    VcsDiscoveryUnreadable(#[source] std::io::Error),
+    #[error("resolved project identity is invalid")]
+    InvalidProjectId,
+    #[error("project root is not UTF-8")]
+    NonUtf8ProjectRoot,
+    #[error("resolved project exceeds its byte bound")]
+    ProjectBoundExceeded,
+    #[error("cached project identity is unreadable: {0}")]
+    CachedIdUnreadable(#[source] std::io::Error),
+    #[error("cached project identity read failed: {0}")]
+    CachedIdReadFailed(#[source] std::io::Error),
+    #[error("cached project identity exceeds its byte bound")]
+    CachedIdTooLong,
+    #[error("cached project identity is not UTF-8")]
+    CachedIdNonUtf8,
+}
+
+impl From<LocationError> for String {
+    fn from(error: LocationError) -> Self {
+        error.to_string()
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct ResolvedLocation {
     pub directory: String,
@@ -65,47 +175,46 @@ impl ResolvedLocation {
 pub(crate) async fn resolve(
     default: &CatalogProjection,
     query: &ProjectCurrentLocationQueryDto,
-) -> Result<ResolvedLocation, String> {
+) -> Result<ResolvedLocation, LocationError> {
     resolve_default(&default.directory, query).await
 }
 
 pub(crate) async fn resolve_default(
     default: &str,
     query: &ProjectCurrentLocationQueryDto,
-) -> Result<ResolvedLocation, String> {
+) -> Result<ResolvedLocation, LocationError> {
     if query.session().as_present().is_some() {
-        return Err("Session location context requires canonical validation".to_owned());
+        return Err(LocationError::SessionContextRequired);
     }
     let requested = query.location().as_value();
     if requested.is_some_and(|value| value.workspace().as_value().is_some()) {
-        return Err("requested workspace has no registered location resolver".to_owned());
+        return Err(LocationError::UnregisteredWorkspace);
     }
     let directory = requested
         .and_then(|value| value.directory().as_value())
         .map_or(default, |value| value.as_str());
     if directory.len() > MAX_PATH_BYTES {
-        return Err("location directory exceeds its byte bound".to_owned());
+        return Err(LocationError::PathTooLong);
     }
-    LocationRef::new(directory, None).map_err(|error| error.to_string())?;
+    LocationRef::new(directory, None)?;
     resolve_directory(directory).await
 }
 
-pub(crate) async fn resolve_directory(directory: &str) -> Result<ResolvedLocation, String> {
+pub(crate) async fn resolve_directory(directory: &str) -> Result<ResolvedLocation, LocationError> {
     if directory.len() > MAX_PATH_BYTES {
-        return Err("location directory exceeds its byte bound".to_owned());
+        return Err(LocationError::PathTooLong);
     }
-    LocationRef::new(directory, None).map_err(|error| error.to_string())?;
+    LocationRef::new(directory, None)?;
     tokio::time::timeout(Duration::from_secs(10), discover(directory))
         .await
-        .map_err(|_| "location discovery deadline exceeded")?
+        .map_err(|_| LocationError::Deadline)?
 }
 
-async fn discover(directory: &str) -> Result<ResolvedLocation, String> {
+async fn discover(directory: &str) -> Result<ResolvedLocation, LocationError> {
     let path = Path::new(directory);
-    let metadata =
-        std::fs::metadata(path).map_err(|error| format!("location is unreadable: {error}"))?;
+    let metadata = std::fs::metadata(path).map_err(LocationError::Unreadable)?;
     if !metadata.is_dir() {
-        return Err("requested location is not a directory".to_owned());
+        return Err(LocationError::NotDirectory);
     }
     let Some(git_root) = repository_root(path)? else {
         return self::directory::resolve(path);
@@ -130,26 +239,26 @@ async fn discover(directory: &str) -> Result<ResolvedLocation, String> {
     );
     let (head_status, topology) = topology?;
     if topology.is_empty() {
-        return Err("Git repository topology could not be resolved".to_owned());
+        return Err(LocationError::EmptyTopology);
     }
     let mut lines = topology.lines();
     let common = lines
         .next()
         .filter(|line| !line.is_empty())
-        .ok_or("Git common directory is absent")?;
+        .ok_or(LocationError::MissingCommonDir)?;
     let worktree = lines
         .next()
         .filter(|line| !line.is_empty())
-        .ok_or("Git worktree is absent")?;
+        .ok_or(LocationError::MissingWorktree)?;
     let head = lines.next().filter(|line| !line.is_empty());
     if (head_status == 0) != head.is_some() || lines.next().is_some() {
-        return Err("Git topology is ambiguous".to_owned());
+        return Err(LocationError::AmbiguousTopology);
     }
     let (origin_status, origin) = origin?;
     // `remote get-url` returns 2 when origin has no URL. Other failures are
     // unreadable configuration, never evidence of an absent origin.
     if origin_status != 0 && origin_status != 2 {
-        return Err("Git origin configuration is unreadable".to_owned());
+        return Err(LocationError::OriginUnreadable);
     }
     let remote = if origin_status == 0 {
         remote_identity(origin.trim())
@@ -166,38 +275,38 @@ async fn discover(directory: &str) -> Result<ResolvedLocation, String> {
         return location(directory, "global", Path::new(worktree));
     }
     if head_status != 0 {
-        return Err("Git HEAD is unreadable".to_owned());
+        return Err(LocationError::HeadUnreadable);
     }
     let (root_status, roots) = git(git_root, &["rev-list", "--max-parents=0", "HEAD"]).await?;
     if root_status != 0 {
-        return Err("Git root history is unreadable".to_owned());
+        return Err(LocationError::RootHistoryUnreadable);
     }
     let root = roots
         .lines()
         .filter(|line| !line.is_empty())
         .min()
-        .ok_or("Git root history is unexpectedly empty")?;
+        .ok_or(LocationError::RootHistoryEmpty)?;
     location(directory, root, Path::new(worktree))
 }
 
 /// The repository a directory belongs to: the nearest ancestor holding
 /// `.git`, read from the filesystem alone, or `None` outside any repository.
 /// The one rule for "what is this directory's repo root".
-pub(crate) fn repository_root(path: &Path) -> Result<Option<&Path>, String> {
+pub(crate) fn repository_root(path: &Path) -> Result<Option<&Path>, LocationError> {
     repository_root_with_limit(path, MAX_ANCESTORS)
 }
 
 pub(crate) fn repository_root_with_limit(
     path: &Path,
     max_ancestors: usize,
-) -> Result<Option<&Path>, String> {
+) -> Result<Option<&Path>, LocationError> {
     let raw = std::env::var_os("GIT_CEILING_DIRECTORIES").unwrap_or_default();
     if raw.len() > 16_384 {
-        return Err("Git discovery ceilings exceed their byte bound".to_owned());
+        return Err(LocationError::CeilingsTooLong);
     }
     let ceilings: Vec<_> = std::env::split_paths(&raw).take(65).collect();
     if ceilings.len() > 64 {
-        return Err("Git discovery exceeds its ceiling count bound".to_owned());
+        return Err(LocationError::TooManyCeilings);
     }
     repository_root_below(path, &ceilings, max_ancestors.min(MAX_ANCESTORS))
 }
@@ -206,62 +315,59 @@ fn repository_root_below<'a>(
     path: &'a Path,
     ceilings: &[std::path::PathBuf],
     max_ancestors: usize,
-) -> Result<Option<&'a Path>, String> {
+) -> Result<Option<&'a Path>, LocationError> {
     let mut normalized = Vec::new();
     for ceiling in ceilings.iter().filter(|path| path.is_absolute()) {
         match std::fs::canonicalize(ceiling) {
             Ok(path) => normalized.push(path),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(format!("Git ceiling is unreadable: {error}")),
+            Err(error) => return Err(LocationError::CeilingUnreadable(error)),
         }
     }
     for (index, parent) in path.ancestors().enumerate() {
         // Git may recognize an explicitly selected repository at a ceiling,
         // but must not discover one there while searching from a child.
         if index > 0 && !normalized.is_empty() {
-            let coordinate = std::fs::canonicalize(parent)
-                .map_err(|error| format!("Git discovery ancestor is unreadable: {error}"))?;
+            let coordinate =
+                std::fs::canonicalize(parent).map_err(LocationError::AncestorUnreadable)?;
             if normalized.contains(&coordinate) {
                 return Ok(None);
             }
         }
         if index >= max_ancestors {
-            return Err("location discovery exceeds its ancestor bound".to_owned());
+            return Err(LocationError::AncestorBoundExceeded);
         }
         match std::fs::symlink_metadata(parent.join(".git")) {
             #[cfg(target_os = "linux")]
             Ok(metadata)
                 if metadata.is_dir()
-                    && match grapt_sandbox::Bwrap::target_entry(&parent.join(".git"))
-                        .map_err(|error| error.to_string())?
-                    {
+                    && match grapt_sandbox::Bwrap::target_entry(&parent.join(".git"))? {
                         grapt_sandbox::TargetEntry::Absent
                         | grapt_sandbox::TargetEntry::Placeholder => true,
                         grapt_sandbox::TargetEntry::Present => false,
                     } => {}
             Ok(_) => return Ok(Some(parent)),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(format!("Git discovery is unreadable: {error}")),
+            Err(error) => return Err(LocationError::GitDiscoveryUnreadable(error)),
         }
         // An unimplemented VCS must not be silently reassigned to global.
         match std::fs::symlink_metadata(parent.join(".hg")) {
-            Ok(_) => return Err("Mercurial location resolution is not composed yet".to_owned()),
+            Ok(_) => return Err(LocationError::MercurialUnsupported),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(format!("VCS discovery is unreadable: {error}")),
+            Err(error) => return Err(LocationError::VcsDiscoveryUnreadable(error)),
         }
     }
     Ok(None)
 }
 
-fn location(directory: &str, id: &str, root: &Path) -> Result<ResolvedLocation, String> {
-    let project = ProjectId::new(id).ok_or("resolved project identity is invalid")?;
-    let project_directory = root.to_str().ok_or("project root is not UTF-8")?;
+fn location(directory: &str, id: &str, root: &Path) -> Result<ResolvedLocation, LocationError> {
+    let project = ProjectId::new(id).ok_or(LocationError::InvalidProjectId)?;
+    let project_directory = root.to_str().ok_or(LocationError::NonUtf8ProjectRoot)?;
     if project_directory.len() > MAX_PATH_BYTES || id.len() > MAX_PATH_BYTES {
-        return Err("resolved project exceeds its byte bound".to_owned());
+        return Err(LocationError::ProjectBoundExceeded);
     }
-    let directory = LocationRef::new(directory, None).map_err(|error| error.to_string())?;
-    let project_directory =
-        LocationRef::new(project_directory, None).map_err(|error| error.to_string())?;
+    let directory = LocationRef::new(directory, None)?;
+    let project_directory = LocationRef::new(project_directory, None)?;
     Ok(ResolvedLocation {
         directory: directory.directory().to_owned(),
         project,
@@ -269,20 +375,20 @@ fn location(directory: &str, id: &str, root: &Path) -> Result<ResolvedLocation, 
     })
 }
 
-fn cached_id(path: &Path) -> Result<Option<String>, String> {
+fn cached_id(path: &Path) -> Result<Option<String>, LocationError> {
     let file = match std::fs::File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("cached project identity is unreadable: {error}")),
+        Err(error) => return Err(LocationError::CachedIdUnreadable(error)),
     };
     let mut bytes = Vec::new();
     file.take(MAX_PATH_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
-        .map_err(|error| format!("cached project identity read failed: {error}"))?;
+        .map_err(LocationError::CachedIdReadFailed)?;
     if bytes.len() > MAX_PATH_BYTES {
-        return Err("cached project identity exceeds its byte bound".to_owned());
+        return Err(LocationError::CachedIdTooLong);
     }
-    let value = String::from_utf8(bytes).map_err(|_| "cached project identity is not UTF-8")?;
+    let value = String::from_utf8(bytes).map_err(|_| LocationError::CachedIdNonUtf8)?;
     Ok((!value.trim().is_empty()).then(|| value.trim().to_owned()))
 }
 
@@ -323,20 +429,20 @@ fn remote_parts(host: &str, path: &str) -> Option<String> {
     (!host.is_empty() && !path.is_empty()).then(|| format!("{}/{path}", host.to_lowercase()))
 }
 
-async fn output(stream: impl AsyncRead + Unpin) -> Result<Vec<u8>, String> {
+async fn output(stream: impl AsyncRead + Unpin) -> Result<Vec<u8>, GitDiscoveryError> {
     let mut bytes = Vec::new();
     stream
         .take(MAX_DISCOVERY_BYTES + 1)
         .read_to_end(&mut bytes)
         .await
-        .map_err(|error| format!("Git discovery output failed: {error}"))?;
+        .map_err(GitDiscoveryError::OutputRead)?;
     if bytes.len() as u64 > MAX_DISCOVERY_BYTES {
-        return Err("Git discovery output exceeds its byte bound".to_owned());
+        return Err(GitDiscoveryError::OutputTooLarge);
     }
     Ok(bytes)
 }
 
-pub(crate) async fn git(cwd: &Path, args: &[&str]) -> Result<(i32, String), String> {
+pub(crate) async fn git(cwd: &Path, args: &[&str]) -> Result<(i32, String), GitDiscoveryError> {
     let executable = program::resolve(cwd).await;
     run(command(cwd, args, &executable)).await
 }
@@ -366,30 +472,27 @@ fn command(cwd: &Path, args: &[&str], program: &std::ffi::OsStr) -> tokio::proce
     command
 }
 
-async fn run(command: tokio::process::Command) -> Result<(i32, String), String> {
+async fn run(command: tokio::process::Command) -> Result<(i32, String), GitDiscoveryError> {
     // Git can start helpers of its own; the group ends them with it.
-    let group = processkit::ProcessGroup::new()
-        .map_err(|error| format!("Git discovery containment failed: {error}"))?;
-    let mut child = group
-        .spawn(command)
-        .map_err(|error| format!("Git discovery could not start: {error}"))?;
-    let stdout = child.stdout.take().ok_or("Git stdout pipe is absent")?;
-    let stderr = child.stderr.take().ok_or("Git stderr pipe is absent")?;
+    let group = processkit::ProcessGroup::new().map_err(GitDiscoveryError::Containment)?;
+    let mut child = group.spawn(command).map_err(GitDiscoveryError::Spawn)?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or(GitDiscoveryError::MissingStdout)?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or(GitDiscoveryError::MissingStderr)?;
     let result = tokio::time::timeout(DISCOVERY_DEADLINE, async {
         tokio::try_join!(output(stdout), output(stderr), async {
-            child
-                .wait()
-                .await
-                .map_err(|error| format!("Git discovery wait failed: {error}"))
+            child.wait().await.map_err(GitDiscoveryError::Wait)
         })
     })
     .await
-    .map_err(|_| "Git discovery deadline exceeded")??;
-    let text = String::from_utf8(result.0).map_err(|_| "Git discovery output is not UTF-8")?;
-    let status = result
-        .2
-        .code()
-        .ok_or("Git discovery terminated without an exit code")?;
+    .map_err(|_| GitDiscoveryError::Deadline)??;
+    let text = String::from_utf8(result.0).map_err(|_| GitDiscoveryError::NonUtf8Output)?;
+    let status = result.2.code().ok_or(GitDiscoveryError::NoExitCode)?;
     if status != 0 && status != 1 && status != 2 {
         // Preserve a useful cause without returning remote URLs, credentials,
         // or arbitrary repository-controlled stderr in a public response.
@@ -401,7 +504,7 @@ async fn run(command: tokio::process::Command) -> Result<(i32, String), String> 
         } else {
             "repository metadata could not be read"
         };
-        return Err(format!("Git discovery failed ({status}): {reason}"));
+        return Err(GitDiscoveryError::Failed { status, reason });
     }
     Ok((status, text))
 }
@@ -429,7 +532,9 @@ mod tests {
         Box::pin(async move {
             let query = serde_json::to_value(query).map_err(|error| refusal(error.to_string()))?;
             let query = decode(query).map_err(refusal)?;
-            let location = resolve(&catalog, &query).await.map_err(refusal)?;
+            let location = resolve(&catalog, &query)
+                .await
+                .map_err(|error| refusal(error.to_string()))?;
             decode(json!({"location": location.wire(), "data": data})).map_err(refusal)
         })
     }
@@ -447,17 +552,17 @@ mod tests {
         let ceilings = std::slice::from_ref(&root);
         assert!(repository_root_below(&child, &[], 1).is_err());
         assert_eq!(
-            repository_root_below(&child, ceilings, MAX_ANCESTORS),
+            repository_root_below(&child, ceilings, MAX_ANCESTORS).map_err(String::from),
             Ok(None)
         );
         assert_eq!(
-            repository_root_below(&root, ceilings, MAX_ANCESTORS),
+            repository_root_below(&root, ceilings, MAX_ANCESTORS).map_err(String::from),
             Ok(Some(root.as_path()))
         );
         std::fs::create_dir(nested.join(".git"))
             .unwrap_or_else(|error| panic!("nested marker: {error}"));
         assert_eq!(
-            repository_root_below(&nested, ceilings, MAX_ANCESTORS),
+            repository_root_below(&nested, ceilings, MAX_ANCESTORS).map_err(String::from),
             Ok(Some(nested.as_path()))
         );
         std::fs::remove_dir_all(&root).unwrap_or_else(|error| panic!("ceiling cleanup: {error}"));
@@ -480,7 +585,8 @@ mod tests {
                 &root.join("plain"),
                 std::slice::from_ref(&alias),
                 MAX_ANCESTORS
-            ),
+            )
+            .map_err(String::from),
             Ok(None)
         );
         assert_eq!(
@@ -488,7 +594,8 @@ mod tests {
                 &alias.join("plain"),
                 std::slice::from_ref(&root),
                 MAX_ANCESTORS
-            ),
+            )
+            .map_err(String::from),
             Ok(None)
         );
         std::fs::remove_dir_all(&root).unwrap_or_else(|error| panic!("ceiling cleanup: {error}"));

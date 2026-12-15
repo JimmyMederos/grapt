@@ -124,10 +124,18 @@ fn snapshot(
     Ok(SessionHistoryStore::accounting_snapshot(&source, session)?)
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum CostEstimateError {
+    #[error("{0}")]
+    Pricing(#[from] pricing::PriceError),
+    #[error("{0}")]
+    Overflow(#[from] grapt_types::MoneyError),
+}
+
 fn estimate(
     application: &ServerApplication,
     snapshot: &AccountingSnapshot,
-) -> Result<Map<String, Value>, String> {
+) -> Result<Map<String, Value>, CostEstimateError> {
     if application.catalog_snapshot().inventory.is_none() {
         return Ok(wire(None, "unavailable"));
     }
@@ -137,9 +145,7 @@ fn estimate(
     for attempt in &snapshot.attempts {
         match attempt_cost(application, attempt)? {
             Some(amount) => {
-                total = total
-                    .checked_add(amount)
-                    .map_err(|error| error.to_string())?;
+                total = total.checked_add(amount)?;
                 priced += 1;
             }
             None => complete = false,
@@ -165,7 +171,7 @@ fn estimate(
 pub(crate) fn attempt_cost(
     application: &ServerApplication,
     attempt: &AccountingAttempt,
-) -> Result<Option<MoneyUsd>, String> {
+) -> Result<Option<MoneyUsd>, pricing::PriceError> {
     let catalog = application.catalog_snapshot();
     let Some(inventory) = &catalog.inventory else {
         return Ok(None);
@@ -196,9 +202,7 @@ pub(crate) fn attempt_cost(
         selection.model().as_str(),
         model.metadata(),
         &attempt.usage,
-    )
-    .map_err(|error| error.to_string())?
-    {
+    )? {
         (CostTruth::Estimated { amount, .. }, _) => Ok(Some(amount)),
         _ => Ok(None),
     }

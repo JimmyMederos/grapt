@@ -19,6 +19,56 @@ use super::support::{decode, invalid};
 const MAX_CURSOR_BYTES: usize = 16_384;
 const DEFAULT_ROWS: usize = 50;
 
+#[derive(Debug, thiserror::Error)]
+enum CursorEncodeError {
+    #[error("{0}")]
+    Json(#[from] serde_json::Error),
+    #[error("session cursor exceeds its byte bound")]
+    TooLong,
+}
+
+#[derive(Debug, thiserror::Error)]
+enum CursorValidationError {
+    #[error("cursor must be an object")]
+    NotObject,
+    #[error("unknown cursor member")]
+    UnknownMember,
+    #[error("cursor anchor absent")]
+    MissingAnchor,
+    #[error("cursor anchor malformed")]
+    MalformedAnchor,
+    #[error("{0}")]
+    InvalidQuery(#[from] serde_json::Error),
+}
+
+#[derive(Debug, thiserror::Error)]
+enum ListCriteriaError {
+    #[error("workspace identity invalid")]
+    InvalidWorkspace,
+    #[error("{0}")]
+    Location(#[from] grapt_types::LocationRefError),
+    #[error("project identity invalid")]
+    InvalidProject,
+    #[error("parent identity invalid")]
+    InvalidParent,
+    #[error("{0}")]
+    SessionId(#[from] grapt_types::IdError),
+    #[error("session order invalid")]
+    InvalidOrder,
+    #[error("cursor direction invalid")]
+    InvalidCursorDirection,
+    #[error("cursor time invalid")]
+    InvalidCursorTime,
+    #[error("cursor row invalid")]
+    InvalidCursorRow,
+    #[error("cursor row key invalid")]
+    InvalidCursorRowKey,
+    #[error("cursor position invalid")]
+    InvalidCursorPosition,
+    #[error("{0}")]
+    List(#[from] grapt_session::SessionListError),
+}
+
 struct PageRequest {
     query: Value,
     criteria: SessionListCriteria,
@@ -99,7 +149,11 @@ impl PageRequest {
         Ok(Self { query, criteria })
     }
 
-    fn cursor(&self, key: &SessionListBoundary, direction: &str) -> Result<String, String> {
+    fn cursor(
+        &self,
+        key: &SessionListBoundary,
+        direction: &str,
+    ) -> Result<String, CursorEncodeError> {
         let mut value = self.query.clone();
         value["anchor"] = match key.after() {
             BoundaryKey::Session(key) => json!({
@@ -111,10 +165,10 @@ impl PageRequest {
                 json!({"row":rowid, "key":key.to_hex(), "direction":direction})
             }
         };
-        let bytes = serde_json::to_vec(&value).map_err(|error| error.to_string())?;
+        let bytes = serde_json::to_vec(&value)?;
         let encoded = URL_SAFE_NO_PAD.encode(bytes);
         if encoded.len() > MAX_CURSOR_BYTES {
-            return Err("session cursor exceeds its byte bound".to_owned());
+            return Err(CursorEncodeError::TooLong);
         }
         Ok(encoded)
     }
@@ -124,8 +178,8 @@ fn text<'a>(query: &'a Value, key: &str) -> Option<&'a str> {
     query.get(key).and_then(Value::as_str)
 }
 
-fn validate_cursor(query: &Value) -> Result<(), String> {
-    let object = query.as_object().ok_or("cursor must be an object")?;
+fn validate_cursor(query: &Value) -> Result<(), CursorValidationError> {
+    let object = query.as_object().ok_or(CursorValidationError::NotObject)?;
     if object.keys().any(|key| {
         ![
             "workspace",
@@ -139,12 +193,12 @@ fn validate_cursor(query: &Value) -> Result<(), String> {
         ]
         .contains(&key.as_str())
     }) {
-        return Err("unknown cursor member".to_owned());
+        return Err(CursorValidationError::UnknownMember);
     }
     let anchor = query
         .get("anchor")
         .and_then(Value::as_object)
-        .ok_or("cursor anchor absent")?;
+        .ok_or(CursorValidationError::MissingAnchor)?;
     // After a listed Session by its time and id, or after a stored row by
     // its rowid and the digest of what it held.
     let members: &[&str] = if anchor.contains_key("id") {
@@ -153,29 +207,24 @@ fn validate_cursor(query: &Value) -> Result<(), String> {
         &["row", "key", "direction"]
     };
     if anchor.len() != members.len() || !members.iter().all(|key| anchor.contains_key(*key)) {
-        return Err("cursor anchor malformed".to_owned());
+        return Err(CursorValidationError::MalformedAnchor);
     }
-    let mut adapted = query.clone();
-    adapted
-        .as_object_mut()
-        .ok_or("cursor malformed")?
-        .remove("anchor");
+    let mut adapted = object.clone();
+    adapted.remove("anchor");
     // Reuse the same closed DTO field validation as a first-page request.
-    decode::<SessionListQueryDto>(adapted)?;
+    serde_json::from_value::<SessionListQueryDto>(Value::Object(adapted))?;
     Ok(())
 }
 
-fn criteria(query: &Value, rows: usize) -> Result<SessionListCriteria, String> {
+fn criteria(query: &Value, rows: usize) -> Result<SessionListCriteria, ListCriteriaError> {
     let workspace = text(query, "workspace")
-        .map(|raw| WorkspaceId::new(raw).ok_or_else(|| "workspace identity invalid".to_owned()))
+        .map(|raw| WorkspaceId::new(raw).ok_or(ListCriteriaError::InvalidWorkspace))
         .transpose()?;
     let scope = if let Some(directory) = text(query, "directory") {
-        SessionListScope::Directory(
-            LocationRef::new(directory, workspace.clone()).map_err(|e| e.to_string())?,
-        )
+        SessionListScope::Directory(LocationRef::new(directory, workspace.clone())?)
     } else if let Some(project) = text(query, "project") {
         SessionListScope::project(
-            ProjectId::new(project).ok_or("project identity invalid")?,
+            ProjectId::new(project).ok_or(ListCriteriaError::InvalidProject)?,
             text(query, "subpath"),
         )
     } else {
@@ -187,15 +236,14 @@ fn criteria(query: &Value, rows: usize) -> Result<SessionListCriteria, String> {
         Some(value) => ParentFilter::Child(
             value
                 .as_str()
-                .ok_or("parent identity invalid")?
-                .parse::<SessionId>()
-                .map_err(|e| e.to_string())?,
+                .ok_or(ListCriteriaError::InvalidParent)?
+                .parse::<SessionId>()?,
         ),
     };
     let order = match text(query, "order") {
         None | Some("desc") => SessionListOrder::Descending,
         Some("asc") => SessionListOrder::Ascending,
-        Some(_) => return Err("session order invalid".to_owned()),
+        Some(_) => return Err(ListCriteriaError::InvalidOrder),
     };
     let (direction, anchor) = match query.get("anchor") {
         None => (SessionListDirection::Next, None),
@@ -203,7 +251,7 @@ fn criteria(query: &Value, rows: usize) -> Result<SessionListCriteria, String> {
             let direction = match text(anchor, "direction") {
                 Some("next") => SessionListDirection::Next,
                 Some("previous") => SessionListDirection::Previous,
-                _ => return Err("cursor direction invalid".to_owned()),
+                _ => return Err(ListCriteriaError::InvalidCursorDirection),
             };
             // After a listed Session, or after the stored row a page that
             // skipped rows stopped on.
@@ -213,16 +261,16 @@ fn criteria(query: &Value, rows: usize) -> Result<SessionListCriteria, String> {
                         .get("time")
                         .and_then(Value::as_i64)
                         .and_then(NonNegativeMs::new)
-                        .ok_or("cursor time invalid")?,
-                    id.parse::<SessionId>().map_err(|e| e.to_string())?,
+                        .ok_or(ListCriteriaError::InvalidCursorTime)?,
+                    id.parse::<SessionId>()?,
                 )),
                 (None, Some(row)) => SessionListBoundary::after_row(
-                    row.as_i64().ok_or("cursor row invalid")?,
+                    row.as_i64().ok_or(ListCriteriaError::InvalidCursorRow)?,
                     text(anchor, "key")
                         .and_then(KeyDigest::from_hex)
-                        .ok_or("cursor row key invalid")?,
+                        .ok_or(ListCriteriaError::InvalidCursorRowKey)?,
                 ),
-                _ => return Err("cursor position invalid".to_owned()),
+                _ => return Err(ListCriteriaError::InvalidCursorPosition),
             };
             (direction, Some(boundary))
         }
@@ -230,12 +278,10 @@ fn criteria(query: &Value, rows: usize) -> Result<SessionListCriteria, String> {
     let limits = SessionListLimits::production();
     let search = text(query, "search")
         .map(|value| BoundedSearch::new(value, limits))
-        .transpose()
-        .map_err(|e| e.to_string())?;
-    SessionListCriteria::new(
+        .transpose()?;
+    Ok(SessionListCriteria::new(
         scope, workspace, search, parent, order, direction, anchor, rows, limits,
-    )
-    .map_err(|e| e.to_string())
+    )?)
 }
 
 /// Pages one request reads past while it has listed nothing.

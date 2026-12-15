@@ -1,14 +1,48 @@
 //! One Session selection for MCP inspection, resources and operator actions.
 use super::{
     context,
-    session_config::{current_via_writer, key_for_revision, sources_with},
+    session_config::{current_via_writer, key_for_revision, sources_with, SessionConfigError},
     ServerApplication,
 };
-use crate::locations;
+use crate::locations::{self, LocationError};
 use grapt_api::wire::ProjectCurrentLocationQueryDto;
-use grapt_extensions::{CatalogEnvironment, CatalogSources};
+use grapt_extensions::{CatalogEnvironment, CatalogError, CatalogSources};
 use grapt_types::SessionId;
 use std::path::Path;
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum SessionCatalogError {
+    #[error("{0}")]
+    RootsRevision(#[from] grapt_extensions::mcp::roots::RootAuthorityError),
+    #[error("{0}")]
+    Location(#[from] LocationError),
+    #[error("catalog sources could not be read: {0}")]
+    CatalogSourcesTask(#[source] tokio::task::JoinError),
+    #[error("{0}")]
+    CatalogSources(#[from] CatalogError),
+    #[error("MCP catalog Session ended")]
+    SessionEnded,
+    #[error("MCP catalog Session is unavailable")]
+    SessionUnavailable,
+    #[error("MCP catalog location differs from its Session")]
+    LocationMismatch,
+    #[error("{0}")]
+    SessionConfig(#[from] SessionConfigError),
+    #[error("Session config changed while reading MCP state; retry")]
+    ConfigChangedWhileReading,
+    #[error("Session config validation failed: {0}")]
+    ValidationTask(#[source] tokio::task::JoinError),
+    #[error("Session catalog location could not be read: {0}")]
+    LocationTask(#[source] tokio::task::JoinError),
+    #[error("Session catalog sources could not be read: {0}")]
+    SourcesTask(#[source] tokio::task::JoinError),
+}
+
+impl From<SessionCatalogError> for String {
+    fn from(error: SessionCatalogError) -> Self {
+        error.to_string()
+    }
+}
 
 pub(crate) struct Selection {
     pub location: locations::ResolvedLocation,
@@ -21,7 +55,10 @@ pub(crate) struct Selection {
 
 impl Selection {
     /// A response that awaited transport startup must not report an old binding.
-    pub async fn validate_current(&self, application: &ServerApplication) -> Result<(), String> {
+    pub async fn validate_current(
+        &self,
+        application: &ServerApplication,
+    ) -> Result<(), SessionCatalogError> {
         let Some(session) = self.session.clone() else {
             return Ok(());
         };
@@ -29,26 +66,23 @@ impl Selection {
         let expected = self.revision;
         tokio::task::spawn_blocking(move || {
             context::session_record(&application, &session)
-                .map_err(|_| "MCP catalog Session ended")?;
+                .map_err(|_| SessionCatalogError::SessionEnded)?;
             let current = current_via_writer(&application.control_gateway(), &session)?;
             if current.map(|binding| binding.sequence) != expected {
-                return Err("Session config changed while reading MCP state; retry".into());
+                return Err(SessionCatalogError::ConfigChangedWhileReading);
             }
             Ok(())
         })
         .await
-        .map_err(|error| format!("Session config validation failed: {error}"))?
+        .map_err(SessionCatalogError::ValidationTask)?
     }
 }
 
 pub(crate) async fn select(
     application: &ServerApplication,
     query: &ProjectCurrentLocationQueryDto,
-) -> Result<Selection, String> {
-    let roots_revision = application
-        .mcp
-        .roots_revision()
-        .map_err(|error| error.to_string())?;
+) -> Result<Selection, SessionCatalogError> {
+    let roots_revision = application.mcp.roots_revision()?;
     let service = application.catalog_snapshot().directory.clone();
     let Some(session) = query.session().as_present().map(|id| id.as_inner().clone()) else {
         let location = locations::resolve(&application.catalog_snapshot(), query).await?;
@@ -60,8 +94,7 @@ pub(crate) async fn select(
             )
         })
         .await
-        .map_err(|error| format!("catalog sources could not be read: {error}"))?
-        .map_err(|error| error.to_string())?;
+        .map_err(SessionCatalogError::CatalogSourcesTask)??;
         return Ok(Selection {
             roots_revision,
             sources,
@@ -76,7 +109,7 @@ pub(crate) async fn select(
     let query = query.clone();
     let (directory, expected) = tokio::task::spawn_blocking(move || {
         let record = context::session_record(&app, &target)
-            .map_err(|_| "MCP catalog Session is unavailable")?;
+            .map_err(|_| SessionCatalogError::SessionUnavailable)?;
         let directory = record.placement.directory();
         if query.location().as_value().is_some_and(|location| {
             location.workspace().as_value().is_some()
@@ -85,14 +118,14 @@ pub(crate) async fn select(
                     .as_value()
                     .is_some_and(|path| path.as_str() != directory)
         }) {
-            return Err("MCP catalog location differs from its Session".into());
+            return Err(SessionCatalogError::LocationMismatch);
         }
         let expected =
             current_via_writer(&app.control_gateway(), &target)?.map(|binding| binding.sequence);
-        Ok::<_, String>((directory.to_owned(), expected))
+        Ok::<_, SessionCatalogError>((directory.to_owned(), expected))
     })
     .await
-    .map_err(|error| format!("Session catalog location could not be read: {error}"))??;
+    .map_err(SessionCatalogError::LocationTask)??;
     let location = locations::resolve_directory(&directory).await?;
     let gateway = application.control_gateway();
     let target = session.clone();
@@ -106,7 +139,7 @@ pub(crate) async fn select(
         )
     })
     .await
-    .map_err(|error| format!("Session catalog sources could not be read: {error}"))??;
+    .map_err(SessionCatalogError::SourcesTask)??;
     let selection = Selection {
         roots_revision,
         sources,

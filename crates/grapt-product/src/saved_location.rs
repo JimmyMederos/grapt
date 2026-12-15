@@ -11,7 +11,9 @@ pub(crate) async fn resolve_for(
     query: &ProjectCurrentLocationQueryDto,
 ) -> Result<ResolvedLocation, String> {
     let Some(session) = query.session().as_present() else {
-        return locations::resolve(&application.catalog_snapshot(), query).await;
+        return locations::resolve(&application.catalog_snapshot(), query)
+            .await
+            .map_err(String::from);
     };
     let requested = query
         .location()

@@ -14,7 +14,7 @@ use grapt_session::SessionListStore;
 use serde_json::{json, Value};
 
 use super::application_read::ApplicationRead;
-use super::support::{decode, invalid};
+use super::support::invalid;
 use super::ServerApplication;
 
 /// The most projects listed; the TUI keeps the same number of catalog rows.
@@ -42,11 +42,17 @@ impl ServerApplication {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+enum ProjectListError {
+    #[error("{0}")]
+    Store(#[from] grapt_session::SessionListError),
+    #[error("{0}")]
+    Decode(#[from] serde_json::Error),
+}
+
 /// Reads whatever inbox `read` holds, inside a read projection.
-fn list(read: &ApplicationRead<'_, '_>) -> Result<ProjectListResponseDto, String> {
-    let rows = SessionListStore::over(read.inbox().store_mut())
-        .recent_projects(MAX_LOCATIONS)
-        .map_err(|error| error.to_string())?;
+fn list(read: &ApplicationRead<'_, '_>) -> Result<ProjectListResponseDto, ProjectListError> {
+    let rows = SessionListStore::over(read.inbox().store_mut()).recent_projects(MAX_LOCATIONS)?;
     let provider_catalog = read.app().catalog_snapshot();
     let service_root = Path::new(&provider_catalog.directory);
     let mut seen = std::collections::HashSet::<String>::new();
@@ -74,7 +80,7 @@ fn list(read: &ApplicationRead<'_, '_>) -> Result<ProjectListResponseDto, String
             "sandboxes": [],
         }));
     }
-    decode(Value::Array(projects))
+    Ok(serde_json::from_value(Value::Array(projects))?)
 }
 
 /// The directory location discovery places `directory`'s project at: its

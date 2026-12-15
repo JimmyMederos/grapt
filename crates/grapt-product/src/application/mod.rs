@@ -128,29 +128,76 @@ pub(crate) const ARTIFACT_READ_BYTES: u64 = grapt_runtime::MAX_BLOCK_CAPTURE_BYT
 #[cfg(test)]
 pub(crate) use crate::production_backing::PRODUCTION_ARTIFACT_KEY;
 
-pub(crate) fn event_hub() -> Result<Arc<DogfoodEventHub>, String> {
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum EventHubError {
+    #[error("{0}")]
+    IdSeed(#[from] grapt_store::InstanceSeedError),
+    #[error("server-connected event id was invalid")]
+    InvalidConnectedEventId,
+    #[error("server-connected wire id was invalid")]
+    InvalidConnectedWireId,
+    #[error("{0}")]
+    Sse(#[from] grapt_api::wire::SseError),
+}
+
+impl From<EventHubError> for String {
+    fn from(error: EventHubError) -> Self {
+        error.to_string()
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum IdentityMintError {
+    #[error("execution identity was invalid")]
+    Execution,
+    #[error("event identity was invalid")]
+    Event(#[source] grapt_types::IdError),
+}
+
+impl From<IdentityMintError> for String {
+    fn from(error: IdentityMintError) -> Self {
+        error.to_string()
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ArtifactReadError {
+    #[error("artifact read budget is zero")]
+    ZeroBudget,
+    #[error("{0}")]
+    Fetch(#[from] grapt_store::artifact::FetchError),
+    #[error("artifact read exceeded its 1 MiB durable bound")]
+    ExceedsDurableBound,
+    #[error("artifact is not UTF-8")]
+    InvalidUtf8(#[from] std::string::FromUtf8Error),
+}
+
+impl From<ArtifactReadError> for String {
+    fn from(error: ArtifactReadError) -> Self {
+        error.to_string()
+    }
+}
+
+pub(crate) fn event_hub() -> Result<Arc<DogfoodEventHub>, EventHubError> {
     event_hub_with_grace(grapt_api::wire::DEFAULT_CLOSE_GRACE)
 }
 
 /// The same hub with a service deployment's own silent-loss grace.
 pub(crate) fn event_hub_with_grace(
     close_grace: std::time::Duration,
-) -> Result<Arc<DogfoodEventHub>, String> {
-    let ids = OsRandomIds::seed().map_err(|error| error.to_string())?;
+) -> Result<Arc<DogfoodEventHub>, EventHubError> {
+    let ids = OsRandomIds::seed()?;
     let connected_id: EventId = format!("evt_{}", ids.mint().as_str())
         .parse()
-        .map_err(|_| "server-connected event id was invalid".to_owned())?;
+        .map_err(|_| EventHubError::InvalidConnectedEventId)?;
     let connected = WireId::parse(connected_id.as_str().to_owned())
-        .ok_or_else(|| "server-connected wire id was invalid".to_owned())?;
-    let limits = SseLimits::production().map_err(|error| error.to_string())?;
-    Ok(Arc::new(
-        DogfoodEventHub::with_close_grace(
-            limits,
-            ServerConnectedEvent::new(connected),
-            close_grace,
-        )
-        .map_err(|error| error.to_string())?,
-    ))
+        .ok_or(EventHubError::InvalidConnectedWireId)?;
+    let limits = SseLimits::production()?;
+    Ok(Arc::new(DogfoodEventHub::with_close_grace(
+        limits,
+        ServerConnectedEvent::new(connected),
+        close_grace,
+    )?))
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -394,9 +441,8 @@ enum SessionMetrics {
 }
 
 impl ServerApplication {
-    pub(crate) fn mint_execution(&self) -> Result<ExecutionId, String> {
-        self.mint_execution_id()
-            .ok_or_else(|| "execution identity was invalid".to_owned())
+    pub(crate) fn mint_execution(&self) -> Result<ExecutionId, IdentityMintError> {
+        self.mint_execution_id().ok_or(IdentityMintError::Execution)
     }
 
     pub(crate) fn mint_execution_id(&self) -> Option<ExecutionId> {
@@ -408,7 +454,8 @@ impl ServerApplication {
         inputs: grapt_platform::PreparedProviderInputs,
         endpoint: &crate::providers::endpoint::LiveEndpoint,
         limits: crate::providers::limits::ProductionProviderLimits,
-    ) -> Result<crate::providers::generation::Generation, String> {
+    ) -> Result<crate::providers::generation::Generation, crate::execution_port::ExecutionPortError>
+    {
         self.executor
             .prepare_provider_generation(inputs, endpoint, limits)
     }
@@ -435,9 +482,8 @@ impl ServerApplication {
             .map_err(|error| error.to_string())
     }
 
-    pub(crate) fn mint_event(&self) -> Result<EventId, String> {
-        self.mint_event_checked()
-            .map_err(|_| "event identity was invalid".to_owned())
+    pub(crate) fn mint_event(&self) -> Result<EventId, IdentityMintError> {
+        self.mint_event_checked().map_err(IdentityMintError::Event)
     }
 
     pub(crate) fn mint_event_checked(&self) -> Result<EventId, grapt_types::IdError> {
@@ -572,19 +618,14 @@ impl ServerApplication {
     pub(crate) fn read_artifact(
         &self,
         reference: &grapt_types::ArtifactRef,
-    ) -> Result<String, String> {
-        let budget = ReadBudget::new(ARTIFACT_READ_BYTES)
-            .ok_or_else(|| "artifact read budget is zero".to_owned())?;
+    ) -> Result<String, ArtifactReadError> {
+        let budget = ReadBudget::new(ARTIFACT_READ_BYTES).ok_or(ArtifactReadError::ZeroBudget)?;
         let mut offset = 0u64;
         let mut bytes = Vec::with_capacity(reference.length() as usize);
         loop {
-            let page = self
-                .executor
-                .artifacts()
-                .fetch(reference, offset, budget)
-                .map_err(|error| error.to_string())?;
+            let page = self.executor.artifacts().fetch(reference, offset, budget)?;
             if bytes.len().saturating_add(page.bytes().len()) > ARTIFACT_READ_BYTES as usize {
-                return Err("artifact read exceeded its 1 MiB durable bound".to_owned());
+                return Err(ArtifactReadError::ExceedsDurableBound);
             }
             bytes.extend_from_slice(page.bytes());
             match page.next_offset() {
@@ -592,7 +633,7 @@ impl ServerApplication {
                 None => break,
             }
         }
-        String::from_utf8(bytes).map_err(|_| "artifact is not UTF-8".to_owned())
+        Ok(String::from_utf8(bytes)?)
     }
 }
 

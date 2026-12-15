@@ -308,7 +308,9 @@ impl ContextAdmission {
             budget,
         };
         if let Some(feedback) = &self.trim_feedback {
-            feedback.record(estimate, window_floor).map_err(refusal)?;
+            feedback
+                .record(estimate, window_floor)
+                .map_err(|error| refusal(error.to_string()))?;
             self.trim_feedback = None;
         }
         self.trimmed_request = true;

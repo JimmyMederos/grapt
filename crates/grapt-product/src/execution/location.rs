@@ -74,7 +74,7 @@ impl LiveLocation {
             .locations
             .resolve(session, &directory)
             .await
-            .map_err(PreparationError::Location)
+            .map_err(|error| PreparationError::Location(error.to_string()))
     }
 
     /// The chain's synchronous refusals, in one place for both callers: a
@@ -88,7 +88,7 @@ impl LiveLocation {
         let selected = crate::application::read_projection::blocking(|| {
             crate::application::session_config::current_via_writer(&gateway, session)
         })
-        .map_err(PreparationError::SessionConfig)?;
+        .map_err(|error| PreparationError::SessionConfig(error.to_string()))?;
         if let Some(selected) = selected {
             crate::application::session_config::document(
                 &selected.binding,
@@ -96,7 +96,7 @@ impl LiveLocation {
                 Path::new(record.placement.directory()),
                 &self.service_root,
             )
-            .map_err(PreparationError::SessionConfig)?;
+            .map_err(|error| PreparationError::SessionConfig(error.to_string()))?;
         }
         let compaction = grapt_extensions::compaction_config::CompactionSettings::read(
             &self.service_root,

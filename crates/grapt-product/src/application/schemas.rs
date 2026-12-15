@@ -32,10 +32,41 @@ const OWNED_TABLES: &[&str] = &[
     "pending_resume",
 ];
 
+/// Why a fresh store's owner schemas could not be installed in one commit.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum FreshSchemaError {
+    #[error("{0}")]
+    TableNames(#[from] serde_json::Error),
+    #[error("fresh schema probe failed: {0}")]
+    Probe(#[source] rusqlite::Error),
+    #[error("fresh schema transaction refused: {0}")]
+    Transaction(#[source] rusqlite::Error),
+    #[error("{0}")]
+    Instruction(#[from] grapt_session::instruction::InstructionError),
+    #[error("{0}")]
+    Form(#[from] grapt_store::form::FormError),
+    #[error("{0}")]
+    Shell(#[from] grapt_store::shell_schema::SchemaError),
+    #[error("{0}")]
+    Inbox(#[from] grapt_session::inbox::InboxError),
+    #[error("{0}")]
+    Subagent(#[from] grapt_session::subagent::SubagentError),
+    #[error("{0}")]
+    AutoResume(#[from] grapt_engine::auto_resume::ResumeError),
+    #[error("fresh schema commit failed: {0}")]
+    Commit(#[source] rusqlite::Error),
+}
+
+impl From<FreshSchemaError> for String {
+    fn from(error: FreshSchemaError) -> Self {
+        error.to_string()
+    }
+}
+
 /// Install every owner schema in one transaction when the store has none of
 /// them; otherwise do nothing and leave each owner to its own installer.
-pub(crate) fn install_fresh(store: &mut EventStore) -> Result<(), String> {
-    let names = serde_json::to_string(OWNED_TABLES).map_err(|error| error.to_string())?;
+pub(crate) fn install_fresh(store: &mut EventStore) -> Result<(), FreshSchemaError> {
+    let names = serde_json::to_string(OWNED_TABLES)?;
     let present: i64 = store
         .connection()
         .query_row(
@@ -44,23 +75,19 @@ pub(crate) fn install_fresh(store: &mut EventStore) -> Result<(), String> {
             [names],
             |row| row.get(0),
         )
-        .map_err(|error| format!("fresh schema probe failed: {error}"))?;
+        .map_err(FreshSchemaError::Probe)?;
     if present != 0 {
         return Ok(());
     }
     let tx = store
         .governed_transaction()
-        .map_err(|error| format!("fresh schema transaction refused: {error}"))?;
-    grapt_session::instruction::InstructionService::ensure_tables_within(&tx)
-        .map_err(|error| error.to_string())?;
-    grapt_store::form::FormService::initialize_within(&tx).map_err(|error| error.to_string())?;
-    grapt_store::shell_schema::initialize_within(&tx).map_err(|error| error.to_string())?;
-    grapt_session::inbox::Inbox::ensure_tables(&tx).map_err(|error| error.to_string())?;
-    grapt_session::subagent::service::ensure_schema_within(&tx)
-        .map_err(|error| error.to_string())?;
-    grapt_engine::auto_resume::ensure_schema_within(&tx).map_err(|error| error.to_string())?;
-    tx.commit()
-        .map_err(|error| format!("fresh schema commit failed: {error}"))?
-        .discard();
+        .map_err(FreshSchemaError::Transaction)?;
+    grapt_session::instruction::InstructionService::ensure_tables_within(&tx)?;
+    grapt_store::form::FormService::initialize_within(&tx)?;
+    grapt_store::shell_schema::initialize_within(&tx)?;
+    grapt_session::inbox::Inbox::ensure_tables(&tx)?;
+    grapt_session::subagent::service::ensure_schema_within(&tx)?;
+    grapt_engine::auto_resume::ensure_schema_within(&tx)?;
+    tx.commit().map_err(FreshSchemaError::Commit)?.discard();
     Ok(())
 }

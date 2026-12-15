@@ -5,16 +5,50 @@
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
-use grapt_store::artifact::{CarryDigestBudget, CarryWorkers, FilesystemArtifactStore};
-use grapt_store::CarryEnumerationBounds;
-use grapt_types::ArtifactRef;
-use grapt_types::SessionId;
+use grapt_store::artifact::{
+    CarryDigestBudget, CarryObservation, CarryWorkers, FilesystemArtifactStore,
+};
+use grapt_store::{CarryEnumerationBounds, ContentRefsError};
+use grapt_types::{ArtifactId, ArtifactRef, SessionId};
 
 const MAX_VERIFIED_SESSIONS: usize = 64;
 const MAX_ROWS: u64 = 1_048_576;
 const MAX_ITEMS: usize = 65_536;
 const MAX_PAYLOAD_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_TOTAL_BYTES: u64 = 1024 * grapt_runtime::MAX_BLOCK_CAPTURE_BYTES;
+
+/// Why a Session's carried artifacts could not be admitted for read or write.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum CarryError {
+    #[error("session carry admission lock is poisoned")]
+    LockPoisoned,
+    #[error("session carry enumeration bound is zero")]
+    ZeroEnumerationBound,
+    #[error("session {session} carry unreadable: {source}")]
+    Enumeration {
+        session: SessionId,
+        #[source]
+        source: ContentRefsError,
+    },
+    #[error("session {session} carry refused: artifact {artifact} is {observation}")]
+    ArtifactRefused {
+        session: SessionId,
+        artifact: ArtifactId,
+        observation: CarryObservation,
+    },
+}
+
+impl From<CarryError> for String {
+    fn from(error: CarryError) -> Self {
+        error.to_string()
+    }
+}
+
+impl From<CarryError> for crate::writer_refusal::WriterRefusal {
+    fn from(error: CarryError) -> Self {
+        Self::Refused(error.to_string())
+    }
+}
 
 /// Successful admission is process-local: new content is committed by this
 /// process only after artifact capture. Restart and eviction require rechecking.
@@ -49,7 +83,7 @@ impl VerifiedSessions {
     }
 
     /// Whether a prior pass at this depth or deeper admitted the Session.
-    fn admitted(&self, session: &SessionId, depth: Depth) -> Result<bool, String> {
+    fn admitted(&self, session: &SessionId, depth: Depth) -> Result<bool, CarryError> {
         let deeper: &[Depth] = match depth {
             Depth::Structure => &[Depth::Digest, Depth::Structure],
             Depth::Digest => &[Depth::Digest],
@@ -58,7 +92,7 @@ impl VerifiedSessions {
             let mut verified = self
                 .queue(*depth)
                 .lock()
-                .map_err(|_| "session carry admission lock is poisoned".to_owned())?;
+                .map_err(|_| CarryError::LockPoisoned)?;
             if let Some(index) = verified.iter().position(|id| id == session) {
                 if let Some(id) = verified.remove(index) {
                     verified.push_back(id);
@@ -69,11 +103,11 @@ impl VerifiedSessions {
         Ok(false)
     }
 
-    fn record(&self, session: &SessionId, depth: Depth) -> Result<(), String> {
+    fn record(&self, session: &SessionId, depth: Depth) -> Result<(), CarryError> {
         let mut verified = self
             .queue(depth)
             .lock()
-            .map_err(|_| "session carry admission lock is poisoned".to_owned())?;
+            .map_err(|_| CarryError::LockPoisoned)?;
         if let Some(index) = verified.iter().position(|id| id == session) {
             verified.remove(index);
         }
@@ -100,7 +134,7 @@ impl VerifiedSessions {
         }
         let bounds =
             CarryEnumerationBounds::new(MAX_ROWS, MAX_PAYLOAD_BYTES, MAX_TOTAL_BYTES, MAX_ITEMS)
-                .ok_or_else(|| "session carry enumeration bound is zero".to_owned())?;
+                .ok_or(CarryError::ZeroEnumerationBound)?;
         let references = references(bounds).map_err(|error| error.unreadable(session))?;
         let failure = match depth {
             Depth::Structure => {
@@ -110,34 +144,31 @@ impl VerifiedSessions {
                 .first_digested_carry_failure(&references, CarryDigestBudget::new(MAX_TOTAL_BYTES)),
         };
         if let Some((reference, observation)) = failure {
-            return Err(format!(
-                "session {} carry refused: artifact {} is {observation}",
-                session.as_str(),
-                reference.id().as_str(),
-            )
+            return Err(CarryError::ArtifactRefused {
+                session: session.clone(),
+                artifact: reference.id().clone(),
+                observation,
+            }
             .into());
         }
-        Ok(self.record(session, depth)?)
+        self.record(session, depth)?;
+        Ok(())
     }
 }
 
 /// A carry refusal that can say whose enumeration failed, keeping its own type.
-pub(super) trait CarryFailure: From<String> {
+pub(super) trait CarryFailure: From<CarryError> {
     fn unreadable(self, session: &SessionId) -> Self;
 }
 
-fn unreadable(session: &SessionId, error: String) -> String {
-    format!("session {} carry unreadable: {error}", session.as_str())
-}
-
-impl CarryFailure for String {
-    fn unreadable(self, session: &SessionId) -> Self {
-        unreadable(session, self)
+impl CarryFailure for CarryError {
+    fn unreadable(self, _session: &SessionId) -> Self {
+        self
     }
 }
 
 impl CarryFailure for crate::writer_refusal::WriterRefusal {
     fn unreadable(self, session: &SessionId) -> Self {
-        self.context(|error| unreadable(session, error))
+        self.context(|error| format!("session {} carry unreadable: {error}", session.as_str()))
     }
 }

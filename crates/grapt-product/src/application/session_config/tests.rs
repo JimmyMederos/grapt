@@ -140,6 +140,7 @@ fn project_sources(
         &root.path.join("service"),
         &root.path.join("project"),
     )
+    .map_err(String::from)
 }
 
 /// `session`'s declaration namespace for the fixture's project directory.

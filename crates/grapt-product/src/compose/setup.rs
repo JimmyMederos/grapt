@@ -54,7 +54,8 @@ fn run_owned(
         .enable_all()
         .build()
         .map_err(|error| ProductRefusal::Compose(error.to_string()))?;
-    let hub = crate::application::event_hub().map_err(ProductRefusal::Compose)?;
+    let hub = crate::application::event_hub()
+        .map_err(|error| ProductRefusal::Compose(error.to_string()))?;
     crate::stream_diagnostics::install(&hub, root);
     let limits = endpoint::provider_limits(root, &config)?;
     let (owner, receiver) = if administration {

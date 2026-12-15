@@ -39,6 +39,7 @@ mod backend_result {
         }
     }
 
+    #[cfg(test)]
     impl ExecutionFailure {
         pub(crate) fn into_reason(self) -> String {
             self.to_string()

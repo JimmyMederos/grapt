@@ -1,5 +1,4 @@
 //! Isolate metadata hydration failures without changing the indexed page.
-use super::support::decode;
 use grapt_api::wire::{SessionInfoDto, SessionInfoDtoMetadataStatus as Status};
 use grapt_session::{SessionListItem, SessionStore, SessionStoreError};
 use serde_json::json;
@@ -7,7 +6,7 @@ use serde_json::json;
 pub(super) fn row(
     sessions: &SessionStore<'_>,
     item: &SessionListItem,
-) -> Result<SessionInfoDto, String> {
+) -> Result<SessionInfoDto, serde_json::Error> {
     match hydrate(sessions, item) {
         Ok(row) => Ok(row),
         Err(status) => fallback(item, status),
@@ -26,10 +25,10 @@ fn hydrate(sessions: &SessionStore<'_>, item: &SessionListItem) -> Result<Sessio
         item.key.updated_ms().value().max(record.created_ms),
     )
     .map_err(|_| Status::Quarantined)?;
-    decode(value).map_err(|_| Status::Quarantined)
+    serde_json::from_value(value).map_err(|_| Status::Quarantined)
 }
 
-fn fallback(item: &SessionListItem, status: Status) -> Result<SessionInfoDto, String> {
+fn fallback(item: &SessionListItem, status: Status) -> Result<SessionInfoDto, serde_json::Error> {
     // The index knows placement and update time, but cannot attest creation,
     // selected configuration, totals or cost when the seed is unreadable.
     let mut value = json!({
@@ -46,5 +45,5 @@ fn fallback(item: &SessionListItem, status: Status) -> Result<SessionInfoDto, St
     if let Some(parent) = &item.parent_id {
         value["parentID"] = json!(parent.as_str());
     }
-    decode(value)
+    serde_json::from_value(value)
 }

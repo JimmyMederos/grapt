@@ -7,7 +7,8 @@ use grapt_types::{DeliveryMode, MessageId, SessionId};
 use serde_json::Value;
 
 /// Settles once a scheduled execution has started, or failed to.
-pub(crate) type Started = tokio::sync::oneshot::Receiver<Result<Option<String>, String>>;
+pub(crate) type Started =
+    tokio::sync::oneshot::Receiver<Result<Option<String>, crate::execution_started::StartRefusal>>;
 
 /// The execution scheduled for a synthetic input.
 pub(crate) struct Scheduled {
@@ -46,7 +47,7 @@ pub(crate) enum SyntheticSubmitError {
     #[error("execution owner closed before accepting custody")]
     Custody(#[source] tokio::sync::oneshot::error::RecvError),
     #[error("{0}")]
-    Start(String),
+    Start(#[from] crate::execution_started::StartRefusal),
 }
 
 /// Why a synthetic input was not admitted or scheduled.

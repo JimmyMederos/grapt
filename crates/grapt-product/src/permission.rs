@@ -273,11 +273,14 @@ fn reply_now(
         request.nonce().as_present(),
     ) {
         (None, None) => application.mint_decision_ids(),
-        (Some(request), Some(nonce)) => application.mint_event().map(|event| DecisionIds {
-            event,
-            request: request.as_inner().clone(),
-            nonce: nonce.as_inner().clone(),
-        }),
+        (Some(request), Some(nonce)) => application
+            .mint_event()
+            .map(|event| DecisionIds {
+                event,
+                request: request.as_inner().clone(),
+                nonce: nonce.as_inner().clone(),
+            })
+            .map_err(String::from),
         _ => Err("permission decision identifiers must both be present or both be absent".into()),
     };
     let decision = match identities {

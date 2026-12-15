@@ -99,7 +99,8 @@ impl LiveExecutor {
             .location
             .access
             .read(move |inbox| {
-                session_config::revision(inbox, &owner).map_err(CapabilityReadError::Revision)
+                session_config::revision(inbox, &owner)
+                    .map_err(|error| CapabilityReadError::Revision(error.to_string()))
             })
             .await
             .ok();
@@ -138,7 +139,10 @@ impl LiveExecutor {
         )
         .await;
         if let Err(reason) = accepted {
-            return Some(vec![Unavailable::new("MCP configuration", &reason)]);
+            return Some(vec![Unavailable::new(
+                "MCP configuration",
+                &reason.to_string(),
+            )]);
         }
         unavailable
     }
@@ -451,7 +455,8 @@ pub(super) async fn continuity_pairing(
     let session = session.clone();
     access
         .read::<_, CapabilityReadError>(move |inbox| {
-            if session_config::revision(inbox, &session).map_err(CapabilityReadError::Revision)?
+            if session_config::revision(inbox, &session)
+                .map_err(|error| CapabilityReadError::Revision(error.to_string()))?
                 != revision
             {
                 return Ok(None);

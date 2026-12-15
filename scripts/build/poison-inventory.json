@@ -2593,7 +2593,7 @@
   },
   {
    "file": "crates/grapt-product/src/execution/publication.rs",
-   "line": 379,
+   "line": 383,
    "function": "set",
    "guard": "self.0",
    "kind": "std-lock",
@@ -2610,7 +2610,7 @@
   },
   {
    "file": "crates/grapt-product/src/execution/publication.rs",
-   "line": 389,
+   "line": 393,
    "function": "get",
    "guard": "self.0",
    "kind": "std-lock",
@@ -2627,7 +2627,7 @@
   },
   {
    "file": "crates/grapt-product/src/execution/publication.rs",
-   "line": 400,
+   "line": 404,
    "function": "clear",
    "guard": "self.0",
    "kind": "std-lock",
@@ -2695,7 +2695,7 @@
   },
   {
    "file": "crates/grapt-product/src/execution_started.rs",
-   "line": 30,
+   "line": 50,
    "function": "send",
    "guard": "self.0",
    "kind": "std-lock",
@@ -2993,7 +2993,7 @@
   },
   {
    "file": "crates/grapt-product/src/permission.rs",
-   "line": 371,
+   "line": 374,
    "function": "lock_permissions",
    "guard": "self.permissions.state",
    "kind": "std-lock",

@@ -428,7 +428,7 @@ impl LiveLocation {
                         session,
                         opening.admitted.record.placement.directory(),
                     )
-                    .map_err(refusal)?,
+                    .map_err(|error| refusal(error.to_string()))?,
                 ),
                 (
                     self.access.gateway(),
@@ -534,7 +534,7 @@ impl LiveLocation {
             opening.session,
             opening.admitted.record.placement.directory(),
         )
-        .map_err(|reason| self.refused(opening.session, reason))
+        .map_err(|reason| self.refused(opening.session, reason.to_string()))
     }
 
     /// The durable owner of the chain's attempts, on the elected writer.

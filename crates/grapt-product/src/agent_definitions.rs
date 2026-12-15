@@ -25,7 +25,7 @@ fn load_installed(
     aliases: &BTreeMap<String, String>,
 ) -> Result<Vec<InstalledLayer>, grapt_extensions::claude_plugin::CatalogError> {
     let project = crate::locations::repository_root(&sources.directory)
-        .map_err(grapt_extensions::claude_plugin::CatalogError::Project)?
+        .map_err(|error| grapt_extensions::claude_plugin::CatalogError::Project(error.to_string()))?
         .unwrap_or(&sources.directory);
     let mut layers = Vec::new();
     for plugin in grapt_extensions::claude_plugin::loaded(sources)? {

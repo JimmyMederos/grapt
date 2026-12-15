@@ -15,6 +15,42 @@ use serde_json::json;
 
 use crate::continuation::recent::MAX_RECENT_ID_BYTES;
 
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum CompactionHistoryError {
+    #[error("{0}")]
+    SequenceOverflow(#[source] std::num::TryFromIntError),
+    #[error("{0}")]
+    Visibility(#[from] grapt_store::history_visibility::VisibilityError),
+    #[error("{0}")]
+    Query(#[from] rusqlite::Error),
+    #[error("recent compaction event identity exceeds its {MAX_RECENT_ID_BYTES}-byte read bound")]
+    EventIdTooLong,
+    #[error("compaction descriptor has a negative sequence")]
+    NegativeSequence,
+    #[error("compaction event identity has no prefix")]
+    MissingEventPrefix,
+    #[error("compaction descriptor exceeds its public bound")]
+    DescriptorTooLarge,
+    #[error("{0}")]
+    Json(#[from] serde_json::Error),
+    #[error("compaction descriptor is unreadable: {0}")]
+    DescriptorUnreadable(#[source] grapt_store::event::session_compaction::PayloadError),
+    #[error("compaction descriptor names another Session")]
+    WrongSession,
+    #[error("compaction summary exceeds its public bound")]
+    SummaryTooLarge,
+    #[error("{0}")]
+    SummaryArtifact(#[from] crate::continuation::ArtifactReadError),
+    #[error("{0}")]
+    ProviderNotice(#[from] grapt_engine::continuation::retained::ProviderCompactionNoticeError),
+    #[error("compaction recent lineage is missing a committed descriptor")]
+    MissingRecentLineage,
+    #[error("compaction recent lineage is unreadable: {0}")]
+    RecentLineage(#[source] grapt_engine::continuation::recent::RecentLineageError),
+    #[error("compaction recent lineage is unreadable: {0}")]
+    RecentProjection(#[source] grapt_engine::continuation::recent::RecentProjectionError),
+}
+
 pub(super) struct ReportedCompaction {
     recent: serde_json::Value,
     estimates: Option<crate::continuation::recent::TokenEstimates>,
@@ -40,58 +76,46 @@ pub(super) fn compaction_at(
     application: &crate::application::application_read::ApplicationRead<'_, '_>,
     session: &SessionId,
     sequence: u64,
-) -> Result<Option<CommittedCompaction>, String> {
-    let sequence = i64::try_from(sequence).map_err(|error| error.to_string())?;
+) -> Result<Option<CommittedCompaction>, CompactionHistoryError> {
+    let sequence = i64::try_from(sequence).map_err(CompactionHistoryError::SequenceOverflow)?;
     let rows = {
         let inbox = application.inbox();
         let visible = grapt_store::history_visibility::HistoryVisibility::read(
             inbox.store().connection(),
             session,
-        )
-        .map_err(|error| error.to_string())?
+        )?
         .sql("seq");
-        let mut statement = inbox
-            .store()
-            .connection()
-            .prepare(&format!(
-                "SELECT COALESCE(length(CAST(id AS BLOB)), -1), id, seq, created,
-                 CASE WHEN length(CAST(data AS BLOB)) <= {MAX_DESCRIPTOR_BYTES} THEN data
-                 ELSE NULL END
-                 FROM event WHERE aggregate_family = 'session' AND aggregate_id = ?1
-                 AND {visible} AND type = 'session.compaction.ended.2' AND seq=?2 LIMIT 1"
+        let mut statement = inbox.store().connection().prepare(&format!(
+            "SELECT COALESCE(length(CAST(id AS BLOB)), -1), id, seq, created,
+             CASE WHEN length(CAST(data AS BLOB)) <= {MAX_DESCRIPTOR_BYTES} THEN data
+             ELSE NULL END
+             FROM event WHERE aggregate_family = 'session' AND aggregate_id = ?1
+             AND {visible} AND type = 'session.compaction.ended.2' AND seq=?2 LIMIT 1"
+        ))?;
+        let rows = statement.query_map((session.as_str(), sequence), |row| {
+            let event_id_len = row.get::<_, i64>(0)?;
+            let id = if event_id_len <= MAX_RECENT_ID_BYTES as i64 {
+                Some(row.get::<_, String>(1)?)
+            } else {
+                None
+            };
+            Ok((
+                id,
+                row.get::<_, i64>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, Option<String>>(4)?,
             ))
-            .map_err(|error| error.to_string())?;
-        let rows = statement
-            .query_map((session.as_str(), sequence), |row| {
-                let event_id_len = row.get::<_, i64>(0)?;
-                let id = if event_id_len <= MAX_RECENT_ID_BYTES as i64 {
-                    Some(row.get::<_, String>(1)?)
-                } else {
-                    None
-                };
-                Ok((
-                    id,
-                    row.get::<_, i64>(2)?,
-                    row.get::<_, i64>(3)?,
-                    row.get::<_, Option<String>>(4)?,
-                ))
-            })
-            .map_err(|error| error.to_string())?;
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(|error| error.to_string())?
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()?
     };
-    let mut rows = rows.into_iter()
+    let mut rows = rows
+        .into_iter()
         .map(|(event, seq, created, data)| {
-            let event = event.ok_or_else(|| {
-                format!(
-                    "recent compaction event identity exceeds its {MAX_RECENT_ID_BYTES}-byte read bound"
-                )
-            })?;
-            let seq = u64::try_from(seq)
-                .map_err(|_| "compaction descriptor has a negative sequence".to_owned())?;
+            let event = event.ok_or(CompactionHistoryError::EventIdTooLong)?;
+            let seq = u64::try_from(seq).map_err(|_| CompactionHistoryError::NegativeSequence)?;
             let suffix = event
                 .strip_prefix("evt_")
-                .ok_or("compaction event identity has no prefix")?;
+                .ok_or(CompactionHistoryError::MissingEventPrefix)?;
             Ok(CommittedCompaction {
                 seq,
                 id: format!("msg_{suffix}"),
@@ -100,7 +124,7 @@ pub(super) fn compaction_at(
                 data,
             })
         })
-        .collect::<Result<Vec<_>, String>>()?;
+        .collect::<Result<Vec<_>, CompactionHistoryError>>()?;
     Ok(rows.pop())
 }
 
@@ -110,40 +134,38 @@ pub(super) fn compaction_json(
     session: &SessionId,
     committed: &CommittedCompaction,
     recent: &std::collections::HashMap<String, ReportedCompaction>,
-) -> Result<String, String> {
+) -> Result<String, CompactionHistoryError> {
     crate::history_json::rendered_row();
     let created = committed.created;
     let data = committed
         .data
         .as_deref()
-        .ok_or("compaction descriptor exceeds its public bound")?;
-    let value: serde_json::Value = serde_json::from_str(data).map_err(|error| error.to_string())?;
+        .ok_or(CompactionHistoryError::DescriptorTooLarge)?;
+    let value: serde_json::Value = serde_json::from_str(data)?;
     let descriptor = grapt_store::event::session_compaction::decode(&value)
-        .map_err(|error| format!("compaction descriptor is unreadable: {error}"))?;
+        .map_err(CompactionHistoryError::DescriptorUnreadable)?;
     if descriptor.source_session() != session {
-        return Err("compaction descriptor names another Session".to_owned());
+        return Err(CompactionHistoryError::WrongSession);
     }
     // A provider compaction has no readable text: its row states the
     // fact and its counts, never a silent gap.
     let summary = match descriptor.summary() {
         CompactionSummary::ClientReadable { artifact } => {
             if artifact.length() > MAX_PUBLIC_SUMMARY_BYTES {
-                return Err("compaction summary exceeds its public bound".to_owned());
+                return Err(CompactionHistoryError::SummaryTooLarge);
             }
             let text = crate::continuation::read_artifact_text(
                 application.app().executor.artifacts(),
                 artifact,
                 CaptureDisposition::Complete,
                 "compaction summary",
-            )
-            .map_err(|error| error.to_string())?;
+            )?;
             crate::continuation::se_summary_notice(text.as_str())
         }
         CompactionSummary::ProviderBound { .. } => crate::continuation::provider_compaction_notice(
             application.app().executor.artifacts(),
             &descriptor,
-        )
-        .map_err(|error| error.to_string())?,
+        )?,
     };
     let reason = match descriptor.trigger() {
         CompactionTrigger::UserRequested => "manual",
@@ -151,7 +173,7 @@ pub(super) fn compaction_json(
     };
     let reported = recent
         .get(&committed.event)
-        .ok_or("compaction recent lineage is missing a committed descriptor")?;
+        .ok_or(CompactionHistoryError::MissingRecentLineage)?;
     let mut row = json!({
         "type": "compaction",
         "status": "completed",
@@ -180,11 +202,11 @@ pub(super) fn compaction_json(
     // serialization. Emit the row text in frozen field order:
     // the public decoder is tag-first, and a bare Value would
     // sort its keys and lose the tag.
-    let _message: SessionMessageCompactionCompletedDto = crate::application::decode(row.clone())?;
-    let id = serde_json::to_string(&row["id"]).map_err(|error| error.to_string())?;
-    let metadata = serde_json::to_string(&row["metadata"]).map_err(|error| error.to_string())?;
-    let summary = serde_json::to_string(&row["summary"]).map_err(|error| error.to_string())?;
-    let recent = serde_json::to_string(&row["recent"]).map_err(|error| error.to_string())?;
+    let _message: SessionMessageCompactionCompletedDto = serde_json::from_value(row.clone())?;
+    let id = serde_json::to_string(&row["id"])?;
+    let metadata = serde_json::to_string(&row["metadata"])?;
+    let summary = serde_json::to_string(&row["summary"])?;
+    let recent = serde_json::to_string(&row["recent"])?;
     Ok(format!(
         "{{\"type\":\"compaction\",\"status\":\"completed\",\"id\":{id},\"metadata\":{metadata},\"time\":{{\"created\":{created}}},\"reason\":\"{reason}\",\"summary\":{summary},\"recent\":{recent}}}"
     ))
@@ -222,7 +244,8 @@ impl PageRecent {
         application: &crate::application::application_read::ApplicationRead<'_, '_>,
         session: &SessionId,
         through: u64,
-    ) -> Result<&std::collections::HashMap<String, ReportedCompaction>, String> {
+    ) -> Result<&std::collections::HashMap<String, ReportedCompaction>, CompactionHistoryError>
+    {
         let artifacts = application.app().executor.artifacts();
         let (cursor, selected) = (&mut self.cursor, &self.selected);
         let rows = crate::continuation::DurableToolRows;
@@ -234,10 +257,10 @@ impl PageRecent {
                 cursor.selected_through(&**inbox, artifacts, &rows, session, selected, through)
             }
         }
-        .map_err(|error| format!("compaction recent lineage is unreadable: {error}"))?;
+        .map_err(CompactionHistoryError::RecentLineage)?;
         for step in steps {
             let recent = crate::continuation::public_recent::wire_text(step.recent)
-                .map_err(|error| format!("compaction recent lineage is unreadable: {error}"))?;
+                .map_err(CompactionHistoryError::RecentProjection)?;
             let value = match recent.as_str() {
                 Some(text) => serde_json::Value::String(text.into_owned()),
                 None => json!({"secode.unit16": recent.internal_b64()}),

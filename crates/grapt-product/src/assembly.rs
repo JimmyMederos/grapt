@@ -95,7 +95,8 @@ fn initialize_production_inbox(
             .map_err(ServerRefusal::Compose)?;
     }
     let _ = ephemeral;
-    schemas::install_fresh(&mut store).map_err(ServerRefusal::Compose)?;
+    schemas::install_fresh(&mut store)
+        .map_err(|error| ServerRefusal::Compose(error.to_string()))?;
     grapt_session::instruction::InstructionService::ensure_tables(&mut store)
         .map_err(|error| ServerRefusal::Compose(error.to_string()))?;
     grapt_store::form::FormService::initialize(&mut store)

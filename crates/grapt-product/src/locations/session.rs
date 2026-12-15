@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use grapt_types::SessionId;
 
-use super::ResolvedLocation;
+use super::{LocationError, ResolvedLocation};
 
 /// The pause before each retry of a failed discovery: three attempts in all.
 const RETRY_PAUSES: [Duration; 2] = [Duration::from_millis(250), Duration::from_secs(1)];
@@ -39,25 +39,25 @@ impl SessionLocations {
         &self,
         session: &SessionId,
         directory: &str,
-    ) -> Result<Arc<ResolvedLocation>, String> {
+    ) -> Result<Arc<ResolvedLocation>, LocationError> {
         self.resolve_with(session, directory, |directory| async move {
             if discovery_faulted() {
-                return Err("location discovery deadline exceeded".to_owned());
+                return Err(LocationError::Deadline);
             }
             super::resolve_directory(directory).await
         })
         .await
     }
 
-    async fn resolve_with<'a, D, F>(
+    async fn resolve_with<'a, D, F, E>(
         &self,
         session: &SessionId,
         directory: &'a str,
         discover: D,
-    ) -> Result<Arc<ResolvedLocation>, String>
+    ) -> Result<Arc<ResolvedLocation>, E>
     where
         D: Fn(&'a str) -> F,
-        F: Future<Output = Result<ResolvedLocation, String>>,
+        F: Future<Output = Result<ResolvedLocation, E>>,
     {
         // Unreadable, it is no boundary to compare: discovery says why.
         let boundary = super::repository_root(Path::new(directory))

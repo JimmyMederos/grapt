@@ -91,7 +91,7 @@ pub(crate) async fn submit_auto_resume(
         .reserve_for_workspace(&session, Path::new(record.placement.directory()))?;
     let event = app
         .mint_event()
-        .map_err(AutoResumeAdmissionError::EventId)?;
+        .map_err(|error| AutoResumeAdmissionError::EventId(error.to_string()))?;
     let created_ms = app.clock.now().as_millis();
     let (owner, admitted_input, hub) = (session.clone(), input.clone(), Arc::clone(&app.hub));
     // The supersession check and the admission share one writer job, so
@@ -162,7 +162,7 @@ pub(crate) async fn submit_auto_resume(
     accepted
         .await
         .map_err(AutoResumeAdmissionError::CustodyClosed)?
-        .map_err(AutoResumeAdmissionError::Rejected)?;
+        .map_err(|error| AutoResumeAdmissionError::Rejected(error.to_string()))?;
     Ok(AutoResumeAdmission::Submitted)
 }
 

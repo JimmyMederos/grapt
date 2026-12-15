@@ -54,7 +54,8 @@ pub(super) fn run_with(
         .build()
         .map_err(|error| ProductRefusal::Compose(error.to_string()))?;
     let store = prepare_volatile_store()?;
-    let hub = crate::application::event_hub().map_err(ProductRefusal::Compose)?;
+    let hub = crate::application::event_hub()
+        .map_err(|error| ProductRefusal::Compose(error.to_string()))?;
     let plugins = crate::plugin_runtime::PluginRuntime::compose_ephemeral(root);
     let (application, driver) = crate::assembly::open(
         root,

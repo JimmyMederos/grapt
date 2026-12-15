@@ -22,8 +22,8 @@ pub(crate) fn production_composition(
     host_mode: HostMode,
     runtime: &tokio::runtime::Handle,
 ) -> Result<ServerComposition, ProductRefusal> {
-    let hub =
-        crate::application::event_hub_with_grace(close_grace).map_err(ProductRefusal::Compose)?;
+    let hub = crate::application::event_hub_with_grace(close_grace)
+        .map_err(|error| ProductRefusal::Compose(error.to_string()))?;
     crate::stream_diagnostics::install(&hub, service_root);
     let limits = wiring.limits;
     let (application, driver, _plugins) = crate::assembly::open_production_application(

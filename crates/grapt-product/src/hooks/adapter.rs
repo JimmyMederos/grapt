@@ -21,7 +21,7 @@ pub(crate) fn load_settings(
     let environment = CatalogEnvironment::read(service)?;
     let sources = CatalogSources::read(workspace, environment)?;
     let project = crate::locations::repository_root(&sources.directory)
-        .map_err(grapt_extensions::claude_plugin::CatalogError::Project)?
+        .map_err(|error| grapt_extensions::claude_plugin::CatalogError::Project(error.to_string()))?
         .unwrap_or(&sources.directory);
     HookSettings::from_catalog(&sources, project)
 }
@@ -30,7 +30,7 @@ pub(crate) fn settings_from_catalog(
     sources: &CatalogSources,
 ) -> Result<HookSettings, grapt_extensions::claude_plugin::CatalogError> {
     let project = crate::locations::repository_root(&sources.directory)
-        .map_err(grapt_extensions::claude_plugin::CatalogError::Project)?
+        .map_err(|error| grapt_extensions::claude_plugin::CatalogError::Project(error.to_string()))?
         .unwrap_or(&sources.directory);
     HookSettings::from_catalog(sources, project)
         .map_err(|error| grapt_extensions::claude_plugin::CatalogError::from(error.to_string()))
