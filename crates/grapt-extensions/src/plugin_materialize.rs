@@ -1,10 +1,69 @@
-use super::*;
-use grapt_extensions::legacy_names;
+//! Plugin generation transform materialization and packaged bridge runtime
+//! resolution. Every transform callback reference added or changed must name
+//! the transforming plugin itself.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use grapt_plugin::{BridgeRuntime, CandidateGeneration, RuntimePin};
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use crate::legacy_names;
 
 const MAX_PROVIDERS: usize = 32;
 const MAX_METHODS: usize = 64;
 const MAX_COMMAND_PARTS: usize = 32;
 const MAX_COMMANDS: usize = 128;
+
+#[derive(Debug, Clone, Default)]
+pub struct WebSearchRegistry {
+    pub providers: Vec<WebSearchProvider>,
+    pub default: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct WebSearchProvider {
+    pub id: String,
+    pub name: String,
+    pub plugin_id: String,
+    pub callback: u64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct IntegrationRegistry {
+    pub methods: Vec<IntegrationMethod>,
+}
+
+#[derive(Debug, Clone)]
+pub enum IntegrationMethod {
+    Key {
+        integration_id: String,
+    },
+    Oauth {
+        integration_id: String,
+        method_id: String,
+        plugin_id: String,
+        authorize: u64,
+    },
+    Command {
+        integration_id: String,
+        method_id: String,
+        command: Vec<String>,
+    },
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CommandRegistry {
+    pub commands: BTreeMap<String, CommandDefinition>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CommandDefinition {
+    pub template: String,
+    pub agent: Option<String>,
+    pub model: Option<Value>,
+}
 
 /// A callback reference a transform draft binds to a plugin-owned callback.
 type CallbackRefs = BTreeSet<(String, (String, u64))>;
@@ -106,7 +165,7 @@ fn no_refs(_value: &Value) -> CallbackRefs {
     CallbackRefs::new()
 }
 
-pub(crate) fn materialize_websearch(
+pub fn materialize_websearch(
     candidate: &CandidateGeneration,
 ) -> Result<WebSearchRegistry, MaterializeError> {
     let value = transform(
@@ -168,7 +227,7 @@ pub(crate) fn materialize_websearch(
     Ok(WebSearchRegistry { providers, default })
 }
 
-pub(crate) fn materialize_integrations(
+pub fn materialize_integrations(
     candidate: &CandidateGeneration,
 ) -> Result<IntegrationRegistry, MaterializeError> {
     let value = transform(
@@ -285,7 +344,7 @@ fn command_argv(
         .collect()
 }
 
-pub(crate) fn materialize_commands(
+pub fn materialize_commands(
     candidate: &CandidateGeneration,
     value: Value,
 ) -> Result<CommandRegistry, MaterializeError> {
@@ -342,7 +401,7 @@ fn bounded_json_string(
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum MaterializeError {
+pub enum MaterializeError {
     #[error("{0}")]
     Callback(#[from] grapt_plugin::PluginError),
     #[error(
@@ -424,7 +483,7 @@ pub(crate) enum MaterializeError {
     FieldBound { field: &'static str, bound: usize },
 }
 
-pub(crate) fn runtime(service_root: &Path) -> Result<BridgeRuntime, BridgeRuntimeError> {
+pub fn runtime(service_root: &Path) -> Result<BridgeRuntime, BridgeRuntimeError> {
     let manifest = environment_path(
         "GRAPT_PLUGIN_RUNTIME_MANIFEST",
         legacy_names::LEGACY_PLUGIN_RUNTIME_MANIFEST,
@@ -563,7 +622,7 @@ fn packaged_bridge(_service_root: &Path) -> Option<PathBuf> {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum BridgeRuntimeError {
+pub enum BridgeRuntimeError {
     #[error("{0}")]
     Seed(#[from] grapt_store::InstanceSeedError),
     #[error("plugin runtime manifest {}: {source}", path.display())]

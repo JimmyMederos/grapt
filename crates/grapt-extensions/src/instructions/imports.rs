@@ -3,11 +3,13 @@
 use std::path::{Path, PathBuf};
 
 use super::source::InstructionFile;
-use super::{read_scoped_relative, MAX_FILES, MAX_FILE_BYTES, MAX_INSTRUCTION_BYTES};
+use super::{
+    read_scoped_relative, InstructionsError, MAX_FILES, MAX_FILE_BYTES, MAX_INSTRUCTION_BYTES,
+};
 
 const MAX_DEPTH: usize = 16;
 
-pub(super) fn expand(source: InstructionFile) -> Result<String, String> {
+pub(super) fn expand(source: InstructionFile) -> Result<String, InstructionsError> {
     let mut graph = Graph {
         scope: source.scope,
         active: vec![source.path.clone()],
@@ -25,7 +27,7 @@ struct Graph {
 }
 
 impl Graph {
-    fn render(&mut self, path: &Path, text: &str) -> Result<String, String> {
+    fn render(&mut self, path: &Path, text: &str) -> Result<String, InstructionsError> {
         let mut output = String::new();
         let mut fence = None;
         for line in text.split_inclusive('\n') {
@@ -51,39 +53,31 @@ impl Graph {
                     || name.contains(['\\', ':', '\0'])
                     || name.starts_with(['/', '~'])
                 {
-                    return Err(format!(
-                        "malformed instruction @import in {}: use @relative/path on its own line",
-                        path.display()
-                    ));
+                    return Err(InstructionsError::MalformedImport(path.to_path_buf()));
                 }
-                let parent = path.parent().ok_or("instruction import has no parent")?;
+                let parent = path.parent().ok_or(InstructionsError::ImportNoParent)?;
                 let import = parent.join(name);
                 // Keep the scope-relative path uncollapsed (avoiding Windows
                 // verbatim-prefix `Path::join` collapse of `..` components) so
                 // every original component is checked by the no-follow walk.
                 let scope_relative = parent
                     .strip_prefix(&self.scope)
-                    .map_err(|_| {
-                        "instruction source resolves outside the directory it governs".to_owned()
-                    })?
+                    .map_err(|_| InstructionsError::OutsideScope)?
                     .join(name);
                 if self.active.len() >= MAX_DEPTH || self.files >= MAX_FILES {
-                    return Err(
-                        "instruction import graph exceeds 16 levels or 64 source occurrences"
-                            .into(),
-                    );
+                    return Err(InstructionsError::ImportGraphBound);
                 }
                 // Scope, regular-file and byte checks apply to the SAME acquired
                 // handle. Never re-resolve the authority anchor between imports.
                 let source = read_scoped_relative(&self.scope, &scope_relative)?
-                    .ok_or_else(|| format!("instruction import {name} is missing"))?;
+                    .ok_or_else(|| InstructionsError::ImportMissing(name.to_owned()))?;
                 if self.active.contains(&source.path) {
-                    return Err(format!("instruction import cycle at {}", import.display()));
+                    return Err(InstructionsError::ImportCycle(import));
                 }
                 self.files += 1;
                 self.bytes = self.bytes.saturating_add(source.text.len());
                 if self.bytes > MAX_INSTRUCTION_BYTES {
-                    return Err("instruction import input exceeds 1 MiB".into());
+                    return Err(InstructionsError::ImportInputBound);
                 }
                 self.active.push(source.path.clone());
                 let expanded = self.render(&source.path, &source.text)?;
@@ -102,9 +96,9 @@ impl Graph {
     }
 }
 
-fn append(output: &mut String, text: &str) -> Result<(), String> {
+fn append(output: &mut String, text: &str) -> Result<(), InstructionsError> {
     if output.len().saturating_add(text.len()) > MAX_FILE_BYTES {
-        return Err("expanded instruction source exceeds 64 KiB".into());
+        return Err(InstructionsError::ExpandedBound);
     }
     output.push_str(text);
     Ok(())

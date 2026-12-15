@@ -146,7 +146,7 @@ fn linked_overrides_cannot_hide_unresolved_or_out_of_scope_sources(
     std::os::unix::fs::symlink(fixture.root.join("outside"), &path)?;
     let ambient = fixture.effective.roots.ambient()?;
     assert!(ambient
-        .failure
+        .failure()
         .is_some_and(|reason| reason.contains("resolves outside")));
     let scoped = scoped_for_read(&directory, &directory.join("child/file.rs"));
     assert!(scoped.is_empty());

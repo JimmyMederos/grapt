@@ -17,6 +17,7 @@ const WORKSPACE: &[&str] = &[
     "grapt-types",
 ];
 const REGISTRY: &[&str] = &[
+    "globset",
     "same-file",
     "serde",
     "serde_json",

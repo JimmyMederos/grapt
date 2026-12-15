@@ -4,16 +4,18 @@
 use super::*;
 use grapt_session::instruction::{InstructionChange, InstructionHistory, InstructionUpdate};
 use std::collections::BTreeMap;
+
 fn message(content: String) -> CodexInputItem {
     CodexInputItem::Message(InputMessage {
         role: MessageRole::System,
         content,
     })
 }
-pub(super) fn prepare(
+
+pub fn prepare(
     history: InstructionHistory,
     notices: [Option<String>; 3],
-) -> Result<PreparedInstructions, String> {
+) -> Result<PreparedInstructions, InstructionsError> {
     let initial_session_index = history
         .initial
         .iter()
@@ -67,13 +69,13 @@ pub(super) fn prepare(
         .map(|(_, value)| {
             bytes = bytes
                 .checked_add(value.len())
-                .ok_or("instruction size overflow")?;
+                .ok_or(InstructionsError::SizeOverflow)?;
             if bytes > MAX_INSTRUCTION_BYTES {
-                return Err("effective instructions exceed 1 MiB".to_owned());
+                return Err(InstructionsError::EffectiveBound);
             }
             Ok(message(value))
         })
-        .collect::<Result<Vec<_>, String>>()?;
+        .collect::<Result<Vec<_>, InstructionsError>>()?;
     let mut current = current;
     current.extend(tool_update);
     let updates = without_frozen(history.updates);
@@ -88,6 +90,7 @@ pub(super) fn prepare(
         notices: notices.into_iter().flatten().map(message).collect(),
     })
 }
+
 /// The epoch baseline: each visible instruction as its own system message,
 /// then the tool catalog when it differs from the frozen one.
 fn initial_messages(
@@ -139,7 +142,7 @@ fn without_frozen(updates: Vec<InstructionUpdate>) -> Vec<InstructionUpdate> {
         .collect()
 }
 
-pub(crate) fn update(update: &InstructionUpdate) -> CodexInputItem {
+pub fn update(update: &InstructionUpdate) -> CodexInputItem {
     let mut text = String::new();
     for change in &update.changes {
         match change {
@@ -164,7 +167,7 @@ pub(crate) fn update(update: &InstructionUpdate) -> CodexInputItem {
 }
 
 impl PreparedInstructions {
-    pub(crate) fn prefix(&self, epochs: bool, include_session: bool) -> Vec<CodexInputItem> {
+    pub fn prefix(&self, epochs: bool, include_session: bool) -> Vec<CodexInputItem> {
         let (items, index) = if epochs {
             (&self.initial, self.initial_session_index)
         } else {
@@ -179,7 +182,7 @@ impl PreparedInstructions {
     }
 
     /// The ancestor's initial identity is part of the inherited wire prefix.
-    pub(crate) fn session_context(&self) -> Option<&str> {
+    pub fn session_context(&self) -> Option<&str> {
         if let Some(context) = &self.standalone_child_context {
             return Some(context);
         }

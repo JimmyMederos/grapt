@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 use grapt_config::{ConfigSourcePath, MaxPathBytes};
 
-use super::MAX_FILE_BYTES;
-use grapt_extensions::source_file::{is_symlink_refusal, open_contained, open_contained_nofollow};
+use super::{InstructionsError, MAX_FILE_BYTES};
+use crate::source_file::{is_symlink_refusal, open_contained, open_contained_nofollow};
 
 pub(super) struct InstructionFile {
     pub(super) path: PathBuf,
@@ -44,22 +44,13 @@ fn normalize_within_scope(scope: &Path, relative: &Path) -> Option<PathBuf> {
 pub(super) fn read_scoped_relative(
     supplied_scope: &Path,
     unfollowed: &Path,
-) -> Result<Option<InstructionFile>, String> {
-    let outside = || "instruction source resolves outside the directory it governs".to_owned();
-    let unreadable = |error| format!("instruction source is unreadable: {error}");
+) -> Result<Option<InstructionFile>, InstructionsError> {
     let joined = supplied_scope.join(unfollowed);
-    ConfigSourcePath::new(
-        &joined,
-        MaxPathBytes::try_new(4096).map_err(|error| error.to_string())?,
-    )
-    .map_err(|error| error.to_string())?;
-    let target = normalize_within_scope(supplied_scope, unfollowed).ok_or_else(outside)?;
-    ConfigSourcePath::new(
-        &target,
-        MaxPathBytes::try_new(4096).map_err(|error| error.to_string())?,
-    )
-    .map_err(|error| error.to_string())?;
-    #[cfg(test)]
+    ConfigSourcePath::new(&joined, MaxPathBytes::try_new(4096)?)?;
+    let target = normalize_within_scope(supplied_scope, unfollowed)
+        .ok_or(InstructionsError::OutsideScope)?;
+    ConfigSourcePath::new(&target, MaxPathBytes::try_new(4096)?)?;
+    #[cfg(feature = "testkit")]
     testing::observe(testing::Phase::Opening, &target);
     let opened = match open_contained_nofollow(supplied_scope, unfollowed) {
         Ok(opened) => opened,
@@ -68,11 +59,11 @@ pub(super) fn read_scoped_relative(
             if std::fs::canonicalize(&joined)
                 .is_ok_and(|resolved| resolved.strip_prefix(supplied_scope).is_err())
             {
-                return Err(outside());
+                return Err(InstructionsError::OutsideScope);
             }
-            return Err("instruction source must not be a symlink".to_owned());
+            return Err(InstructionsError::Symlink);
         }
-        Err(error) => return Err(unreadable(error)),
+        Err(error) => return Err(InstructionsError::Unreadable(error)),
     };
     finish_read(target, supplied_scope.to_path_buf(), opened)
 }
@@ -80,73 +71,66 @@ pub(super) fn read_scoped_relative(
 pub(super) fn read_file(
     raw_path: &Path,
     scope: Option<&Path>,
-) -> Result<Option<InstructionFile>, String> {
-    let outside = || "instruction source resolves outside the directory it governs".to_owned();
+) -> Result<Option<InstructionFile>, InstructionsError> {
     if let Some(supplied_scope) = scope {
         let unfollowed = raw_path
             .strip_prefix(supplied_scope)
-            .map_err(|_| outside())?;
+            .map_err(|_| InstructionsError::OutsideScope)?;
         return read_scoped_relative(supplied_scope, unfollowed);
     }
-    let path = ConfigSourcePath::new(
-        raw_path,
-        MaxPathBytes::try_new(4096).map_err(|error| error.to_string())?,
-    )
-    .map_err(|error| error.to_string())?;
-    let unreadable = |error| format!("instruction source is unreadable: {error}");
+    let path = ConfigSourcePath::new(raw_path, MaxPathBytes::try_new(4096)?)?;
     // Global instruction links retain their existing resolved-parent exception.
     let target = match std::fs::canonicalize(path.as_path()) {
         Ok(target) => target,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("instruction source cannot be resolved: {error}")),
+        Err(error) => return Err(InstructionsError::Resolve(error)),
     };
-    ConfigSourcePath::new(
-        &target,
-        MaxPathBytes::try_new(4096).map_err(|error| error.to_string())?,
-    )
-    .map_err(|error| error.to_string())?;
+    ConfigSourcePath::new(&target, MaxPathBytes::try_new(4096)?)?;
     let scope = target.parent().unwrap_or(&target).to_owned();
-    let relative = target.strip_prefix(&scope).map_err(|_| outside())?;
-    #[cfg(test)]
+    let relative = target
+        .strip_prefix(&scope)
+        .map_err(|_| InstructionsError::OutsideScope)?;
+    #[cfg(feature = "testkit")]
     testing::observe(testing::Phase::Opening, &target);
-    let opened = open_contained(&scope, relative).map_err(unreadable)?;
+    let opened = open_contained(&scope, relative).map_err(InstructionsError::Unreadable)?;
     finish_read(target, scope, opened)
 }
 
 fn finish_read(
     target: PathBuf,
     scope: PathBuf,
-    opened: grapt_extensions::source_file::OpenedResource,
-) -> Result<Option<InstructionFile>, String> {
-    let outside = || "instruction source resolves outside the directory it governs".to_owned();
-    let unreadable = |error| format!("instruction source is unreadable: {error}");
-    #[cfg(test)]
+    opened: crate::source_file::OpenedResource,
+) -> Result<Option<InstructionFile>, InstructionsError> {
+    #[cfg(feature = "testkit")]
     testing::observe(testing::Phase::Opened, &target);
-    let metadata = opened.file.metadata().map_err(unreadable)?;
+    let metadata = opened
+        .file
+        .metadata()
+        .map_err(InstructionsError::Unreadable)?;
     if !metadata.is_file() {
-        return Err("instruction source is not a bounded regular file".into());
+        return Err(InstructionsError::NotRegularFile);
     }
-    if !opened.inside(&scope).map_err(unreadable)? {
-        return Err(outside());
+    if !opened
+        .inside(&scope)
+        .map_err(InstructionsError::Unreadable)?
+    {
+        return Err(InstructionsError::OutsideScope);
     }
-    let oversized =
-        || "instruction source is not a bounded regular file: exceeds its file bound".to_owned();
     if metadata.len() > MAX_FILE_BYTES as u64 {
-        return Err(oversized());
+        return Err(InstructionsError::FileBound);
     }
-    #[cfg(test)]
+    #[cfg(feature = "testkit")]
     testing::observe(testing::Phase::Reading, &target);
     let mut bytes = Vec::new();
     // Keep the handle and its Windows directory pins alive through this read.
     (&opened.file)
         .take(MAX_FILE_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
-        .map_err(unreadable)?;
+        .map_err(InstructionsError::Unreadable)?;
     if bytes.len() > MAX_FILE_BYTES {
-        return Err(oversized());
+        return Err(InstructionsError::FileBound);
     }
-    let text =
-        String::from_utf8(bytes).map_err(|_| "instruction source is not UTF-8".to_owned())?;
+    let text = String::from_utf8(bytes).map_err(|_| InstructionsError::NotUtf8)?;
     Ok(Some(InstructionFile {
         path: target,
         scope,
@@ -154,13 +138,13 @@ fn finish_read(
     }))
 }
 
-#[cfg(test)]
-pub(crate) mod testing {
+#[cfg(feature = "testkit")]
+pub mod testing {
     use std::cell::RefCell;
     use std::path::Path;
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub(crate) enum Phase {
+    pub enum Phase {
         Opening,
         Opened,
         Reading,
@@ -169,13 +153,14 @@ pub(crate) mod testing {
     thread_local! {
         static OBSERVER: RefCell<Option<Observer>> = const { RefCell::new(None) };
     }
-    pub(crate) struct Reset;
+    #[derive(Debug)]
+    pub struct Reset;
     impl Drop for Reset {
         fn drop(&mut self) {
             OBSERVER.with(|slot| *slot.borrow_mut() = None);
         }
     }
-    pub(crate) fn install(observer: Observer) -> Reset {
+    pub fn install(observer: Observer) -> Reset {
         OBSERVER.with(|slot| *slot.borrow_mut() = Some(observer));
         Reset
     }
