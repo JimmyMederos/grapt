@@ -9,9 +9,9 @@ use request::request_for;
 mod launch_header;
 #[path = "routes_location_headers.rs"]
 mod location_headers;
-use super::response::{
-    invalid_request_response, json, unauthorized_response, unavailable_response,
-};
+use super::response::{invalid_request_response, unauthorized_response};
+#[cfg(test)]
+use super::response::{json, unavailable_response};
 
 use std::future::Future;
 use std::pin::Pin;
@@ -24,7 +24,9 @@ use thiserror::Error;
 
 use crate::{ApiRefusal, ApiRouterBuilder, RouteMethod, RoutePath, SealedPrincipal};
 
-use super::{ApplicationPort, ApplicationRequest, ApplicationUnavailable};
+#[cfg(test)]
+use super::ApplicationUnavailable;
+use super::{ApplicationPort, ApplicationRequest};
 #[cfg(test)]
 use super::{
     CatalogApplicationError, FormCancelApplicationError, FormCreateApplicationError,

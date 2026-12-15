@@ -1,27 +1,6 @@
 {
   "comment": "Shrink-only weighed production lines of each production file above 700. Lower an entry as the file shrinks and remove it at or below 700; never add or raise one.",
   "entries": {
-    "crates/grapt-api/src/wire/application.rs": {
-      "production lines": 744
-    },
-    "crates/grapt-api/src/wire/codec.rs": {
-      "production lines": 759
-    },
-    "crates/grapt-api/src/wire/events.rs": {
-      "production lines": 737
-    },
-    "crates/grapt-api/src/wire/routes_dispatch.rs": {
-      "production lines": 1138
-    },
-    "crates/grapt-api/src/wire/routes_request.rs": {
-      "production lines": 815
-    },
-    "crates/grapt-api/src/wire/sse.rs": {
-      "production lines": 776
-    },
-    "crates/grapt-api/src/wire/vocabulary/session.rs": {
-      "production lines": 857
-    },
     "crates/grapt-cli/src/acp/events.rs": {
       "production lines": 934
     },
