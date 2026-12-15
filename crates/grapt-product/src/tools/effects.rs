@@ -18,16 +18,17 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use grapt_runtime::BoundedToolInput;
-use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::io::AsyncRead;
 
 #[cfg(windows)]
 use super::terminal;
 mod owned;
+mod shell_output;
 use super::{
     coding, decode_input, decode_tool_input, native_failure, path_text, protected_paths,
     resolve_existing, sandbox, shell_environment, BoundedU64, EditArguments, EffectTarget,
     PreparedEffect, ShellArguments, FILE_EFFECT_MAX_BYTES, INTEGRATION_COMMAND_TOOL,
-    SHELL_DEFAULT_TIMEOUT_MS, SHELL_STREAM_MAX_BYTES,
+    SHELL_DEFAULT_TIMEOUT_MS,
 };
 use crate::process_control::{CleanupResult, ShellCleanup, ShellCleanupError, ShellControl};
 #[cfg(test)]
@@ -40,6 +41,10 @@ use grapt_types::{
 use owned::cleanup_cause;
 pub(super) use owned::run_shell_owned;
 use owned::ShellWorkFailure;
+use shell_output::{drain_into, notice_suffix, render_shell_output_with_suffix};
+#[cfg(test)]
+pub(super) use shell_output::{render_shell_output, SHELL_OUTPUT_MAX_BYTES};
+pub(super) use shell_output::{BoundedStream, ShellOutcome, ShellRenderError};
 #[cfg(not(windows))]
 use std::process::Stdio;
 use std::time::Duration;
@@ -524,215 +529,6 @@ pub(super) fn conclude_shell(
     })
 }
 
-/// One observed exit and its bounded captures, before consumer rendering.
-pub(super) struct ShellOutcome {
-    pub enforcement: RealizedEnforcement,
-    stderr_tail: Option<String>,
-    status: std::process::ExitStatus,
-    cleanup: CleanupResult,
-    out: BoundedStream,
-    err: BoundedStream,
-    // Supervision is product metadata, never bytes produced by the command.
-    notices: Vec<String>,
-}
-
-impl ShellOutcome {
-    /// Model formats currently carry one text value per tool result. Keep the
-    /// command text first and the oracle's status in its own final paragraph.
-    pub(super) fn model_output(self) -> Result<Vec<u8>, ShellRenderError> {
-        let status = match self.status.code() {
-            Some(code) => format!("Command exited with code {code}."),
-            None => format!("Command terminated by signal ({}).", self.status),
-        };
-        let mut suffix = notice_suffix(&self.notices);
-        suffix.push_str(&format!("\n\n{status}"));
-        render_shell_output_with_suffix(self.out, self.err, &suffix)
-    }
-
-    /// Tool failures can publish diagnostics without changing machine refusals.
-    pub(super) fn tool_command_text(mut self) -> Result<Vec<u8>, String> {
-        let stderr = self
-            .stderr_tail
-            .take()
-            .unwrap_or_else(|| String::from_utf8_lossy(&self.err.bytes).into_owned());
-        self.command_text()
-            .map_err(|error| format!("{error}\n[stderr]\n{stderr}"))
-    }
-
-    /// Machine consumers, including command interpolation, receive command
-    /// bytes before model rendering and retain their nonzero-exit refusal.
-    pub(super) fn command_text(self) -> Result<Vec<u8>, String> {
-        let output = render_shell_output(self.out, self.err).map_err(|error| error.to_string())?;
-        let result = if self.status.success() {
-            Ok(())
-        } else {
-            Err(format!("shell exited with {}", self.status))
-        };
-        match (result, self.cleanup) {
-            (Ok(()), Ok(())) => Ok(output),
-            (result, Err(cleanup)) => Err(format!(
-                "shell cleanup unconfirmed: {cleanup}{}; captured output: {}",
-                result
-                    .err()
-                    .map_or(String::new(), |reason| format!("; {reason}")),
-                String::from_utf8_lossy(&output)
-            )),
-            (Err(reason), Ok(())) => Err(format!(
-                "{reason}; captured output: {}",
-                String::from_utf8_lossy(&output)
-            )),
-        }
-    }
-}
-
-#[derive(Default)]
-pub(super) struct BoundedStream {
-    pub(super) bytes: Vec<u8>,
-    pub(super) observed: u64,
-}
-
-#[derive(Debug, thiserror::Error)]
-pub(super) enum ShellRenderError {
-    #[error("shell retained byte count exceeds u64")]
-    RetainedCount(#[source] std::num::TryFromIntError),
-    #[error("shell output projection length overflowed")]
-    ProjectionOverflow,
-    #[error("shell output marker length overflowed")]
-    MarkerOverflow,
-    #[error("shell output markers exceeded the artifact bound")]
-    MarkersOverBound,
-    #[error("shell output could not fit its durable artifact bound")]
-    OutputOverBound,
-}
-
-fn stream_marker(
-    name: &str,
-    stream: &BoundedStream,
-    kept: usize,
-) -> Result<Option<String>, ShellRenderError> {
-    let kept_u64 = u64::try_from(kept).map_err(ShellRenderError::RetainedCount)?;
-    if stream.observed > kept_u64 {
-        return Ok(Some(shell_marker_text(name, kept, stream.observed)));
-    }
-    Ok(None)
-}
-
-fn shell_marker_text(name: &str, kept: usize, observed: u64) -> String {
-    format!("\n[{name} output bounded: kept {kept} of {observed} observed bytes]")
-}
-
-pub(super) fn render_shell_output(
-    stdout: BoundedStream,
-    stderr: BoundedStream,
-) -> Result<Vec<u8>, ShellRenderError> {
-    render_shell_output_with_suffix(stdout, stderr, "")
-}
-
-pub(super) const SHELL_OUTPUT_MAX_BYTES: usize = grapt_provider::MAX_CODEX_TOOL_TEXT_BYTES;
-
-fn render_shell_output_with_suffix(
-    stdout: BoundedStream,
-    stderr: BoundedStream,
-    suffix: &str,
-) -> Result<Vec<u8>, ShellRenderError> {
-    let streams = [("stdout", stdout), ("stderr", stderr)];
-    let mut kept = [streams[0].1.bytes.len(), streams[1].1.bytes.len()];
-    // Bound shell output itself at 1 MiB so PostToolUse hook annotations stay
-    // inside `grapt_runtime::TOOL_ARTIFACT_MAX_BYTES`'s 64 KiB headroom.
-    let bound = SHELL_OUTPUT_MAX_BYTES;
-    let markers = [
-        stream_marker(streams[0].0, &streams[0].1, kept[0])?,
-        stream_marker(streams[1].0, &streams[1].1, kept[1])?,
-    ];
-    let total = kept
-        .iter()
-        .copied()
-        .chain(
-            markers
-                .iter()
-                .map(|marker| marker.as_ref().map_or(0, String::len)),
-        )
-        .chain(std::iter::once(suffix.len()))
-        .try_fold(0usize, |sum, value| sum.checked_add(value))
-        .ok_or(ShellRenderError::ProjectionOverflow)?;
-    if total > bound {
-        let eligible = [
-            kept[0] > 0 && (markers[0].is_some() || !suffix.is_empty()),
-            kept[1] > 0 && (markers[1].is_some() || !suffix.is_empty()),
-        ];
-        // Reserve every marker clipping could introduce before clipping once.
-        // Its observed count is fixed; its kept count only shrinks, so the
-        // decimal width (and therefore the final marker) cannot grow.
-        let overhead = (0..streams.len())
-            .map(|index| {
-                if eligible[index] {
-                    shell_marker_text(streams[index].0, kept[index], streams[index].1.observed)
-                        .len()
-                } else {
-                    markers[index].as_ref().map_or(0, String::len)
-                }
-            })
-            .chain(std::iter::once(suffix.len()))
-            .try_fold(0usize, |sum, value| sum.checked_add(value))
-            .ok_or(ShellRenderError::MarkerOverflow)?;
-        let available = bound
-            .checked_sub(overhead)
-            .ok_or(ShellRenderError::MarkersOverBound)?;
-        let mut overflow = kept.iter().sum::<usize>().saturating_sub(available);
-        let mut remaining_streams = eligible.iter().filter(|eligible| **eligible).count();
-        for index in 0..streams.len() {
-            if !eligible[index] {
-                continue;
-            }
-            let reduction = kept[index].min(overflow.div_ceil(remaining_streams));
-            kept[index] -= reduction;
-            overflow -= reduction;
-            remaining_streams -= 1;
-        }
-        if overflow != 0 {
-            return Err(ShellRenderError::OutputOverBound);
-        }
-    }
-    let mut output = Vec::with_capacity(total.min(bound));
-    for (index, (name, stream)) in streams.iter().enumerate() {
-        output.extend_from_slice(&stream.bytes[..kept[index]]);
-        if let Some(marker) = stream_marker(name, stream, kept[index])? {
-            output.extend_from_slice(marker.as_bytes());
-        }
-    }
-    output.extend_from_slice(suffix.as_bytes());
-    Ok(output)
-}
-
-/// Reads to end of stream into `stream`; if cancelled, what was read stays.
-async fn drain_into<R: AsyncRead + Unpin>(
-    mut reader: R,
-    stream: &mut BoundedStream,
-    mut diagnostic: Option<&mut native_failure::Stderr>,
-) -> std::io::Result<()> {
-    let mut buffer = [0_u8; 8 * 1_024];
-    loop {
-        let read = reader.read(&mut buffer).await?;
-        if read == 0 {
-            return Ok(());
-        }
-        if let Some(diagnostic) = diagnostic.as_mut() {
-            diagnostic.push(&buffer[..read]);
-        }
-        stream.observed = stream
-            .observed
-            .checked_add(
-                u64::try_from(read)
-                    .map_err(|_| std::io::Error::other("shell stream read size exceeds u64"))?,
-            )
-            .ok_or_else(|| std::io::Error::other("shell observed byte count overflowed"))?;
-        let remaining = SHELL_STREAM_MAX_BYTES.saturating_sub(stream.bytes.len());
-        stream
-            .bytes
-            .extend_from_slice(&buffer[..read.min(remaining)]);
-    }
-}
-
 /// What process containment cannot promise on this host, said rather than assumed.
 #[cfg(not(windows))]
 pub(super) fn containment_notice(mechanism: processkit::Mechanism) -> Option<&'static str> {
@@ -742,20 +538,6 @@ pub(super) fn containment_notice(mechanism: processkit::Mechanism) -> Option<&'s
         ),
         _ => None,
     }
-}
-
-/// Notices occupy separate model-facing paragraphs, sharing the artifact bound.
-fn notice_suffix(notices: &[String]) -> String {
-    notices
-        .iter()
-        .map(|notice| {
-            if notice.starts_with("sandbox: ") {
-                format!("\n\n[{notice}]")
-            } else {
-                format!("\n\n[shell: {notice}]")
-            }
-        })
-        .collect()
 }
 
 #[cfg(not(windows))]

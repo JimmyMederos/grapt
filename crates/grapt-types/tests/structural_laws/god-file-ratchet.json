@@ -67,15 +67,6 @@
     "crates/grapt-product/src/tools.rs": {
       "production lines": 771
     },
-    "crates/grapt-product/src/tools/codemode/worker.rs": {
-      "production lines": 797
-    },
-    "crates/grapt-product/src/tools/effects.rs": {
-      "production lines": 704
-    },
-    "crates/grapt-product/src/tools/runner.rs": {
-      "production lines": 1150
-    },
     "crates/grapt-product/src/tools/terminal.rs": {
       "production lines": 945
     },
