@@ -199,9 +199,11 @@ pub(super) async fn spawn_server(
             script.verify_request(&request)?;
             requests.push(format!("{method} {path}"));
             if let Some((arrived, release)) = script.held_response.take() {
+                let mut released = Box::pin(release.notified_owned());
+                released.as_mut().enable();
+                arrived.notify_one();
                 held_responses.spawn(async move {
-                    arrived.notify_one();
-                    release.notified().await;
+                    released.await;
                     write_response(&mut stream, &script).await
                 });
                 continue;
