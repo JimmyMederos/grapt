@@ -3,9 +3,62 @@
 //! Modified by Grapt: canonical session forms, explicit settlement and bounded drafts.
 mod ask;
 mod choice_draw;
-mod choices;
+mod choices {
+    //! Selection controls for elicitation forms.
+    //! Copyright 2025 OpenAI. Apache-2.0; see licenses/openai-codex/
+    //! Modified by Grapt: bounded multi-selection, explicit commit and canonical values.
+    use crate::forms::fields;
+    use grapt_client::wire::{FormField, FormValue};
+
+    pub(super) fn values(field: &FormField, selected: Option<&FormValue>) -> Vec<String> {
+        let mut entries: Vec<_> = fields::options(field)
+            .iter()
+            .filter_map(|option| option["value"].as_str().map(str::to_owned))
+            .collect();
+        if fields::custom(field) {
+            let selected = match selected {
+                Some(FormValue::Text(text)) => vec![text.clone()],
+                Some(FormValue::Texts(items)) => items.clone(),
+                _ => Vec::new(),
+            };
+            for text in selected.into_iter().take(fields::MAX_OPTIONS) {
+                if !entries.contains(&text) {
+                    entries.push(text);
+                }
+            }
+        }
+        entries
+    }
+}
 mod conditions;
-mod defaults;
+mod defaults {
+    //! Default selection for elicitation forms.
+    //! Copyright 2025 OpenAI. Apache-2.0; see licenses/openai-codex/
+    //! Modified by Grapt: seed bounded typed drafts once; never submit or reseed on polling.
+    use grapt_client::wire::FormRow;
+
+    pub(super) fn only_defaults_changed(old: &FormRow, new: &FormRow) -> bool {
+        old.id == new.id
+            && old.owner == new.owner
+            && old.title == new.title
+            && old.metadata == new.metadata
+            && old.fields.len() == new.fields.len()
+            && old.fields.iter().zip(&new.fields).all(|(old, new)| {
+                old.key == new.key
+                    && old.kind == new.kind
+                    && old.title == new.title
+                    && old.required == new.required
+                    && old
+                        .attributes
+                        .iter()
+                        .filter(|(key, _)| key.as_str() != "default")
+                        .eq(new
+                            .attributes
+                            .iter()
+                            .filter(|(key, _)| key.as_str() != "default"))
+            })
+    }
+}
 mod draft;
 mod draw;
 pub mod editor;
