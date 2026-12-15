@@ -1,6 +1,9 @@
 #![cfg(feature = "checkpoint-fixture")]
 
-use grapt_product::checkpoint_fixture::run_fixture_corpus;
+#[path = "../tests/checkpoint_fixture/mod.rs"]
+mod checkpoint_fixture;
+
+use checkpoint_fixture::run_fixture_corpus;
 use std::path::PathBuf;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {

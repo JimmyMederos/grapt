@@ -498,13 +498,12 @@ fn write_fixture_content(path: &Path, bytes: &[u8]) -> Result<(), FixtureError> 
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FixtureApplyMode {
+enum FixtureApplyMode {
     Complete,
     InterruptAfterApply,
-    RemainAmbiguous,
 }
 
-pub fn open_fixture_product(
+fn open_fixture_product(
     workspace: &Path,
     provider_root: &Path,
     journal_root: &Path,
@@ -908,11 +907,6 @@ impl CheckpointProvider for PersistentFixtureProvider {
             FixtureApplyMode::InterruptAfterApply => {
                 let _written =
                     self.write_operation(plan.operation(), plan.consequences(), "applied");
-                ProviderApplyOutcome::Interrupted
-            }
-            FixtureApplyMode::RemainAmbiguous => {
-                let _written =
-                    self.write_operation(plan.operation(), plan.consequences(), "ambiguous");
                 ProviderApplyOutcome::Interrupted
             }
         }

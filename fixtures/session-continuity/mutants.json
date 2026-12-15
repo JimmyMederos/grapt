@@ -419,7 +419,7 @@
       "law": "J03: a Git root is observed as its exact baseline, so an unborn branch refuses capture instead of pinning a missing baseline.",
       "edits": [
         {
-          "path": "crates/grapt-product/src/checkpoint_fixture/git.rs",
+          "path": "crates/grapt-product/tests/checkpoint_fixture/git.rs",
           "before": "    if !git.exists() {",
           "after": "    if true {"
         }
