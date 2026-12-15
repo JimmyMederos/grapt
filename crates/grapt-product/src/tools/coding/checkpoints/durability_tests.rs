@@ -1,6 +1,6 @@
 //! Preview must recover interrupted journal writes without replaying uncertain edits.
 use super::*;
-use crate::tools::coding::checkpoints::manifest::{capture_files, save, Manifest};
+use grapt_engine::file_undo::{capture_files, hash_bytes, save_manifest as save, Manifest};
 use grapt_store::{OsRandomIds, SystemClock};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -27,10 +27,10 @@ fn journal_of(
 ) -> Result<PathBuf, Box<dyn std::error::Error>> {
     Ok(service
         .join("restore-journal")
-        .join(manifest::hash(
+        .join(hash_bytes(
             project.to_str().ok_or("UTF-8 project")?.as_bytes(),
         ))
-        .join(format!("{}.json", manifest::hash(operation.as_bytes()))))
+        .join(format!("{}.json", hash_bytes(operation.as_bytes()))))
 }
 
 fn fixture() -> Result<Fixture, Box<dyn std::error::Error>> {
@@ -53,9 +53,7 @@ fn fixture() -> Result<Fixture, Box<dyn std::error::Error>> {
     std::fs::write(project.join(&paths[0]), b"after")?;
     let after = capture_files(&artifacts, project.clone(), input.clone(), &paths)?;
     let observation = grapt_engine::checkpoint::VcsObserver::observe(
-        &mut Observer {
-            root: project.clone(),
-        },
+        &mut file_undo::Observer::new(project.clone(), find_repository_root),
         &PathIdentity::canonical(project.to_string_lossy()),
     );
     let target = save(
@@ -63,7 +61,7 @@ fn fixture() -> Result<Fixture, Box<dyn std::error::Error>> {
         &Manifest {
             root: project.clone(),
             input: input.clone(),
-            origin: Some(super::super::origin::Origin::observation(&observation)),
+            origin: Some(file_undo::Origin::observation(&observation)),
             files: before.files,
             expected: Some(after.files),
         },

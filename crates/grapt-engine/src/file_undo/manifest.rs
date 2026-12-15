@@ -1,5 +1,6 @@
 //! Immutable checkpoint manifests use the existing artifact store.
-use super::FileUndoError;
+use super::error::FileUndoError;
+use super::origin::Origin;
 use grapt_store::artifact::{
     ArtifactKind, ArtifactStore, CaptureBound, FilesystemArtifactStore, ReadBudget, Sensitivity,
 };
@@ -9,26 +10,49 @@ use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 
 pub(super) const MAX_FILES: usize = 32;
-pub(super) const MAX_FILE_BYTES: u64 = 1_048_576;
-pub(super) const MAX_MANIFEST_BYTES: u64 = 128 * 1024;
+pub const MAX_FILE_BYTES: u64 = 1_048_576;
+pub const MAX_MANIFEST_BYTES: u64 = 128 * 1024;
 
 #[derive(Clone)]
-pub(super) struct FileState {
+pub struct FileState {
     pub path: PathBuf,
     pub content: Option<ArtifactRef>,
     pub hash: Option<String>,
     pub mode: u32,
 }
 
+impl core::fmt::Debug for FileState {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        // Captured hashes and lengths describe secret-bearing before-images.
+        formatter
+            .debug_struct("FileState")
+            .field("path", &self.path)
+            .field("present", &self.content.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Clone)]
-pub(super) struct Manifest {
+pub struct Manifest {
     pub root: PathBuf,
     pub input: MessageId,
-    pub origin: Option<super::origin::Origin>,
+    pub origin: Option<Origin>,
     pub files: Vec<FileState>,
     // None is a capture. A restore target binds the exact post-patch states;
     // the immutable target identity therefore also binds its preconditions.
     pub expected: Option<Vec<FileState>>,
+}
+
+impl core::fmt::Debug for Manifest {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter
+            .debug_struct("Manifest")
+            .field("root", &self.root)
+            .field("input", &self.input)
+            .field("files", &self.files.len())
+            .field("has_expected", &self.expected.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 pub(super) fn validate_relative(relative: &Path) -> Result<(), FileUndoError> {
@@ -50,9 +74,12 @@ fn checked_path(root: Option<&Path>, relative: &Path) -> Result<PathBuf, FileUnd
             return Err(FileUndoError::Undo("path escapes the workspace"));
         };
         if name.to_str().is_none_or(|name| {
-            grapt_extensions::legacy_names::PROJECT_DIRECTORIES
-                .iter()
-                .any(|project| name.eq_ignore_ascii_case(project))
+            [
+                grapt_types::profile_names::Spelling::Current.project_dir(),
+                grapt_types::profile_names::Spelling::Legacy.project_dir(),
+            ]
+            .iter()
+            .any(|project| name.eq_ignore_ascii_case(project))
                 || matches!(
                     name.to_ascii_lowercase().as_str(),
                     ".git" | ".stateengine" | ".codex" | "agents.md" | "claude.md"
@@ -97,7 +124,7 @@ pub(super) fn linked(metadata: &std::fs::Metadata) -> bool {
     }
 }
 
-pub(super) fn hash(bytes: &[u8]) -> String {
+pub fn hash(bytes: &[u8]) -> String {
     ring::digest::digest(&ring::digest::SHA256, bytes)
         .as_ref()
         .iter()
@@ -105,10 +132,7 @@ pub(super) fn hash(bytes: &[u8]) -> String {
         .collect()
 }
 
-pub(super) fn read_file(
-    root: &Path,
-    relative: &Path,
-) -> Result<Option<(Vec<u8>, u32)>, FileUndoError> {
+pub fn read_file(root: &Path, relative: &Path) -> Result<Option<(Vec<u8>, u32)>, FileUndoError> {
     use std::io::Read;
     let path = safe_path(root, relative)?;
     let metadata = match std::fs::symlink_metadata(&path) {
@@ -153,7 +177,7 @@ pub(super) fn read_file(
     Ok(Some((bytes, mode)))
 }
 
-pub(super) fn capture_files(
+pub fn capture_files(
     store: &FilesystemArtifactStore,
     root: PathBuf,
     input: MessageId,
@@ -205,7 +229,7 @@ pub(super) fn capture_files(
     })
 }
 
-pub(super) fn capture(
+pub fn capture(
     store: &FilesystemArtifactStore,
     bytes: &[u8],
     limit: u64,
@@ -228,7 +252,7 @@ fn file_json(file: &FileState) -> Value {
     json!({"path":file.path, "content":file.content.as_ref().map(|reference| json!({"id":reference.id().as_str(), "length":reference.length(), "digest":reference.digest().as_str()})),"sha256":file.hash,"mode":file.mode})
 }
 
-pub(super) fn save(
+pub fn save(
     store: &FilesystemArtifactStore,
     manifest: &Manifest,
 ) -> Result<WorkspaceCheckpointId, FileUndoError> {
@@ -239,7 +263,7 @@ pub(super) fn save(
 
 /// The redo target of an undo target: the same files and origin, with each
 /// file's before- and after-image swapped.
-pub(super) fn inverse(undo: Manifest) -> Result<Manifest, FileUndoError> {
+pub fn inverse(undo: Manifest) -> Result<Manifest, FileUndoError> {
     let after = undo.expected.ok_or(FileUndoError::Undo(
         "target has no post-patch preconditions",
     ))?;
@@ -252,10 +276,10 @@ pub(super) fn inverse(undo: Manifest) -> Result<Manifest, FileUndoError> {
     })
 }
 
-pub(super) fn encoded(manifest: &Manifest) -> Result<Vec<u8>, FileUndoError> {
+pub fn encoded(manifest: &Manifest) -> Result<Vec<u8>, FileUndoError> {
     let bytes = serde_json::to_vec(
         &json!({"version":1,"root":manifest.root,"input":manifest.input.as_str(),
-        "origin":manifest.origin.as_ref().map(super::origin::Origin::encode).transpose()?,
+        "origin":manifest.origin.as_ref().map(Origin::encode).transpose()?,
         "files":manifest.files.iter().map(file_json).collect::<Vec<_>>(),
         "expected":manifest.expected.as_ref().map(|files| files.iter().map(file_json).collect::<Vec<_>>())}),
     )?;
@@ -265,7 +289,7 @@ pub(super) fn encoded(manifest: &Manifest) -> Result<Vec<u8>, FileUndoError> {
     Ok(bytes)
 }
 
-pub(super) fn fetch(
+pub fn fetch(
     store: &FilesystemArtifactStore,
     reference: &ArtifactRef,
     limit: u64,
@@ -301,7 +325,7 @@ pub(super) fn fetch(
     Err(FileUndoError::Checkpoint("exceeded its page bound"))
 }
 
-pub(super) fn load(
+pub fn load(
     store: &FilesystemArtifactStore,
     checkpoint: &WorkspaceCheckpointId,
 ) -> Result<Manifest, FileUndoError> {
@@ -334,7 +358,7 @@ pub(super) fn load(
         .parse::<MessageId>()?;
     let origin = match object.get("origin") {
         Some(Value::Null) => None,
-        Some(value) => Some(super::origin::Origin::decode(value)?),
+        Some(value) => Some(Origin::decode(value)?),
         None => return Err(FileUndoError::Checkpoint("origin field is missing")),
     };
     if origin

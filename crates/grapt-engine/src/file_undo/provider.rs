@@ -1,21 +1,34 @@
 //! Scoped patch checkpoints implement the existing provider/restore protocol.
 use super::error::{FileUndoError, LoadError};
 use super::manifest::{self, FileState, Manifest};
-use grapt_engine::checkpoint::*;
+use super::{StagedWrite, UndoFileWriter, UndoWriteError};
+use crate::checkpoint::*;
 use grapt_store::artifact::FilesystemArtifactStore;
 use grapt_types::*;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-pub(super) struct Provider {
-    pub artifacts: Arc<FilesystemArtifactStore>,
-    pub root: PathBuf,
+pub struct Provider<W: UndoFileWriter> {
+    artifacts: Arc<FilesystemArtifactStore>,
+    root: PathBuf,
+    writer: W,
     // Plan and apply run under the product's existing engine mutex. This is
     // used only for the engine's automatically minted rescue capture.
-    pub planned: Option<(WorkspaceCheckpointId, Manifest)>,
+    planned: Option<(WorkspaceCheckpointId, Manifest)>,
 }
 
-impl core::fmt::Debug for Provider {
+impl<W: UndoFileWriter> Provider<W> {
+    pub fn new(artifacts: Arc<FilesystemArtifactStore>, root: PathBuf, writer: W) -> Self {
+        Self {
+            artifacts,
+            root,
+            writer,
+            planned: None,
+        }
+    }
+}
+
+impl<W: UndoFileWriter> core::fmt::Debug for Provider<W> {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         // Captured hashes and lengths describe secret-bearing before-images.
         formatter
@@ -25,11 +38,11 @@ impl core::fmt::Debug for Provider {
     }
 }
 
-pub(super) fn lane() -> Result<CheckpointLaneId, ProviderRefusal> {
+pub fn lane() -> Result<CheckpointLaneId, ProviderRefusal> {
     CheckpointLaneId::new("patch-files").ok_or(ProviderRefusal::LaneUnknown)
 }
 
-impl Provider {
+impl<W: UndoFileWriter> Provider<W> {
     fn load(&self, checkpoint: &WorkspaceCheckpointId) -> Result<Manifest, LoadError> {
         let manifest = manifest::load(&self.artifacts, checkpoint).map_err(LoadError::Manifest)?;
         if manifest.root != self.root {
@@ -110,9 +123,7 @@ impl Provider {
     }
 
     fn apply(&self, plan: &SettledRestorePlan) -> Result<(), ApplyError> {
-        let manifest = self
-            .load(plan.checkpoint().checkpoint())
-            .map_err(FileUndoError::from)?;
+        let manifest = self.load(plan.checkpoint().checkpoint())?;
         let expected = manifest.expected.as_ref().ok_or(FileUndoError::Undo(
             "target has no post-patch preconditions",
         ))?;
@@ -155,37 +166,34 @@ impl Provider {
                 continue;
             }
             let path = manifest::safe_path(&self.root, &before.path)?;
-            let check = || -> Result<(), ApplyError> {
+            let check = || -> Result<(), FileUndoError> {
                 if self.current_matches(std::slice::from_ref(expected))? {
                     Ok(())
                 } else {
                     Err(FileUndoError::Changed {
                         what: "file",
                         when: "while undo was applying",
-                    }
-                    .into())
+                    })
                 }
             };
             match bytes {
                 Some(bytes) => {
                     if expected.hash.is_none() {
                         check()?;
-                        crate::tools::coding::patch::create_bytes(
-                            &self.root,
-                            &path,
-                            &bytes,
-                            Some(before.mode),
-                        )?;
+                        self.writer
+                            .create_bytes(&self.root, &path, &bytes, Some(before.mode))?;
                     } else {
-                        let staged = crate::tools::coding::patch::stage_with_mode(
-                            &self.root,
-                            &path,
-                            &bytes,
-                            "undo",
-                            plan.operation().as_str(),
-                            before.mode,
+                        self.writer.stage_with_mode(
+                            StagedWrite {
+                                root: &self.root,
+                                path: &path,
+                                content: &bytes,
+                                owner: "undo",
+                                tag: plan.operation().as_str(),
+                                mode: before.mode,
+                            },
+                            check,
                         )?;
-                        staged.commit_checked(check)?;
                     }
                 }
                 None => {
@@ -198,9 +206,9 @@ impl Provider {
                 path.parent()
                     .ok_or(FileUndoError::Undo("target has no parent"))?,
             )?;
-            #[cfg(feature = "loopback-provider-testkit")]
+            #[cfg(feature = "testkit")]
             pause_after_first(&self.root, index)?;
-            #[cfg(not(feature = "loopback-provider-testkit"))]
+            #[cfg(not(feature = "testkit"))]
             let _ = index;
         }
         Ok(())
@@ -235,7 +243,7 @@ fn sync_parent(parent: &std::path::Path) -> Result<(), FileUndoError> {
     }
 }
 
-impl CheckpointProvider for Provider {
+impl<W: UndoFileWriter> CheckpointProvider for Provider<W> {
     fn contract(&self) -> Result<ProviderContract, CheckpointError> {
         ProviderContract::new(
             CheckpointProviderId::new("native-patch-artifacts")
@@ -269,7 +277,9 @@ impl CheckpointProvider for Provider {
                 .strip_prefix("capture_")
                 .and_then(WorkspaceCheckpointId::new)
             {
-                let manifest = self.load(&id)?;
+                let manifest = self
+                    .load(&id)
+                    .map_err(|error| FileUndoError::Provider(error.refusal()))?;
                 if manifest.expected.is_some() || !self.current_matches(&manifest.files)? {
                     return Err(FileUndoError::Changed {
                         what: "files",
@@ -443,7 +453,7 @@ impl CheckpointProvider for Provider {
 }
 
 // Hold after an actual file effect, before the engine can settle its journal.
-#[cfg(feature = "loopback-provider-testkit")]
+#[cfg(feature = "testkit")]
 fn pause_after_first(root: &std::path::Path, index: usize) -> Result<(), FileUndoError> {
     use std::io::Write;
     if index != 0 || std::env::var_os("GRAPT_PU_UNDO_PAUSE") != Some("1".into()) {
@@ -470,5 +480,7 @@ enum ApplyError {
     #[error("{0}")]
     Checkpoint(#[from] FileUndoError),
     #[error("{0}")]
-    Patch(#[from] crate::tools::coding::patch::PatchError),
+    Load(#[from] LoadError),
+    #[error("{0}")]
+    Write(#[from] UndoWriteError),
 }

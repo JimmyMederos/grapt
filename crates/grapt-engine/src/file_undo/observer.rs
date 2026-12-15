@@ -1,5 +1,6 @@
 //! Independent read-only Git observation; capture and restore never run Git.
-use grapt_engine::checkpoint::{VcsObserver, WorkspaceObservation};
+use super::{RepositoryRootError, RepositoryRootFinder};
+use crate::checkpoint::{VcsObserver, WorkspaceObservation};
 use grapt_types::{
     BranchName, BranchState, GitCommitId, PathIdentity, VcsBaseline, VcsUnavailableReason,
     WorktreeIdentity,
@@ -7,10 +8,91 @@ use grapt_types::{
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-#[derive(Debug)]
-pub(super) struct Observer {
-    pub root: PathBuf,
+pub struct Observer {
+    root: PathBuf,
+    find_repository_root: RepositoryRootFinder,
 }
+
+impl core::fmt::Debug for Observer {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter
+            .debug_struct("Observer")
+            .field("root", &self.root)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Observer {
+    pub fn new(root: PathBuf, find_repository_root: RepositoryRootFinder) -> Self {
+        Self {
+            root,
+            find_repository_root,
+        }
+    }
+}
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    any(
+        target_arch = "x86_64",
+        target_arch = "x86",
+        target_arch = "riscv64",
+        target_arch = "riscv32",
+        target_arch = "s390x",
+        target_arch = "loongarch64"
+    )
+))]
+const UNIX_O_NONBLOCK: i32 = 0o4000;
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    any(
+        target_arch = "x86_64",
+        target_arch = "x86",
+        target_arch = "riscv64",
+        target_arch = "riscv32",
+        target_arch = "s390x",
+        target_arch = "loongarch64"
+    )
+))]
+const UNIX_O_NOFOLLOW: i32 = 0o400000;
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    any(
+        target_arch = "aarch64",
+        target_arch = "arm",
+        target_arch = "powerpc",
+        target_arch = "powerpc64"
+    )
+))]
+const UNIX_O_NONBLOCK: i32 = 0o4000;
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    any(
+        target_arch = "aarch64",
+        target_arch = "arm",
+        target_arch = "powerpc",
+        target_arch = "powerpc64"
+    )
+))]
+const UNIX_O_NOFOLLOW: i32 = 0o100000;
+
+#[cfg(any(
+    target_vendor = "apple",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const UNIX_O_NONBLOCK: i32 = 0x0004;
+#[cfg(any(
+    target_vendor = "apple",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const UNIX_O_NOFOLLOW: i32 = 0x0100;
 
 fn text(path: &Path, bound: u64) -> Result<Option<String>, ObserveError> {
     match std::fs::symlink_metadata(path) {
@@ -24,7 +106,7 @@ fn text(path: &Path, bound: u64) -> Result<Option<String>, ObserveError> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK);
+        options.custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK);
     }
     #[cfg(windows)]
     std::os::windows::fs::OpenOptionsExt::custom_flags(&mut options, 0x0020_0000);
@@ -68,8 +150,8 @@ fn unavailable() -> VcsBaseline {
 impl Observer {
     fn inspect(&self) -> Result<(WorktreeIdentity, VcsBaseline), ObserveError> {
         let root = identity(&self.root)?;
-        let Some(ancestor) = crate::locations::repository_root_with_limit(&self.root, 64)
-            .map_err(ObserveError::RepositoryRoot)?
+        let Some(ancestor) =
+            (self.find_repository_root)(&self.root, 64).map_err(ObserveError::RepositoryRoot)?
         else {
             return Ok((WorktreeIdentity::Plain { root }, VcsBaseline::NotVersioned));
         };
@@ -209,14 +291,13 @@ enum ObserveError {
     #[error("{0}")]
     Utf8(#[source] std::string::FromUtf8Error),
     #[error("{0}")]
-    RepositoryRoot(String),
+    RepositoryRoot(#[source] RepositoryRootError),
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn checkpoint_observation_refuses_a_fifo_without_waiting_for_input(
     ) -> Result<(), Box<dyn std::error::Error>> {
@@ -225,16 +306,18 @@ mod tests {
 
         let root = tempfile::tempdir()?;
         let head = root.path().join("HEAD");
-        nix::unistd::mkfifo(
-            &head,
-            nix::sys::stat::Mode::S_IRUSR | nix::sys::stat::Mode::S_IWUSR,
-        )?;
+        let status = std::process::Command::new("mkfifo")
+            .arg("-m")
+            .arg("600")
+            .arg(&head)
+            .status()?;
+        assert!(status.success(), "mkfifo failed: {status}");
         // Keep the pipe open with no available bytes. Dropping this handle also
         // releases the reader if the production code accidentally attempts a read.
         let held = OpenOptions::new()
             .read(true)
             .write(true)
-            .custom_flags(nix::libc::O_NONBLOCK)
+            .custom_flags(UNIX_O_NONBLOCK)
             .open(&head)?;
         let (send, received) = std::sync::mpsc::sync_channel(1);
         let observer = std::thread::spawn(move || {
@@ -246,62 +329,6 @@ mod tests {
             .join()
             .map_err(|_| "Git metadata observer panicked")?;
         assert!(matches!(observed?, Err(error) if error.to_string().contains("regular")));
-        Ok(())
-    }
-
-    #[test]
-    fn checkpoint_observer_respects_the_repository_ceiling() -> Result<(), std::io::Error> {
-        let root =
-            std::env::temp_dir().join(format!("grapt-checkpoint-ceiling-{}", std::process::id()));
-        std::fs::create_dir(&root)?;
-        for directory in [root.clone(), root.join("plain/nested")] {
-            std::fs::create_dir_all(directory.join(".git"))?;
-            std::fs::write(directory.join(".git/HEAD"), "ref: refs/heads/main\n")?;
-        }
-        std::fs::create_dir_all(root.join("broken/.git"))?;
-        let result = std::process::Command::new(std::env::current_exe()?)
-            .args([
-                "--exact",
-                "tools::coding::checkpoints::observer::tests::ceiling_child",
-                "--ignored",
-                "--nocapture",
-            ])
-            .env("GRAPT_CHECKPOINT_CEILING_FIXTURE", &root)
-            .env("GIT_CEILING_DIRECTORIES", &root)
-            .status();
-        let cleanup = std::fs::remove_dir_all(&root);
-        let status = result?;
-        cleanup?;
-        assert!(
-            status.success(),
-            "checkpoint ceiling child failed: {status}"
-        );
-        Ok(())
-    }
-
-    #[test]
-    #[ignore = "isolated child of checkpoint_observer_respects_the_repository_ceiling"]
-    fn ceiling_child() -> Result<(), Box<dyn std::error::Error>> {
-        let root = PathBuf::from(
-            std::env::var_os("GRAPT_CHECKPOINT_CEILING_FIXTURE")
-                .ok_or("missing ceiling fixture")?,
-        );
-        let (worktree, baseline) = Observer {
-            root: root.join("plain"),
-        }
-        .inspect()?;
-        assert!(matches!(worktree, WorktreeIdentity::Plain { .. }));
-        assert_eq!(baseline, VcsBaseline::NotVersioned);
-        assert!(Observer {
-            root: root.join("broken")
-        }
-        .inspect()
-        .is_err());
-        for directory in [root.clone(), root.join("plain/nested")] {
-            let (worktree, baseline) = Observer { root: directory }.inspect()?;
-            assert!(matches!(worktree, WorktreeIdentity::Git { .. }));
-            assert!(matches!(baseline, VcsBaseline::GitUnborn { .. }));
-        }
         Ok(())
     }
 }

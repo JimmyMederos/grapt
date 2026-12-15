@@ -3,8 +3,9 @@
 // Original commit: 042d0832f5f3a73eaa039a58a7d565776f6d4290.
 // Modified by Grapt: retain the earliest before-image and exact latest
 // postcondition, refuse gaps, and leave conversation history unchanged.
+use super::error::FileUndoError;
 use super::manifest::{self, FileState, Manifest};
-use super::FileUndoError;
+use super::origin::Origin;
 use grapt_store::artifact::FilesystemArtifactStore;
 use grapt_types::{MessageId, WorkspaceCheckpointId};
 use serde_json::{json, Value};
@@ -12,11 +13,11 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug)]
-pub(super) struct AppliedPatch {
+pub struct AppliedPatch {
     pub input: MessageId,
     pub before: Option<WorkspaceCheckpointId>,
     pub after: Option<WorkspaceCheckpointId>,
-    pub origin: Option<super::origin::Origin>,
+    pub origin: Option<Origin>,
     pub applied: Vec<PathBuf>,
     pub complete: bool,
     pub unavailable: Option<String>,
@@ -25,7 +26,7 @@ pub(super) struct AppliedPatch {
 impl AppliedPatch {
     pub fn encode(&self) -> Result<Value, FileUndoError> {
         Ok(
-            json!({"origin":self.origin.as_ref().map(super::origin::Origin::encode).transpose()?,"version":1,"input":self.input.as_str(),"before":self.before.as_ref().map(WorkspaceCheckpointId::as_str),"after":self.after.as_ref().map(WorkspaceCheckpointId::as_str),"applied":self.applied,"complete":self.complete,"unavailable":self.unavailable}),
+            json!({"origin":self.origin.as_ref().map(Origin::encode).transpose()?,"version":1,"input":self.input.as_str(),"before":self.before.as_ref().map(WorkspaceCheckpointId::as_str),"after":self.after.as_ref().map(WorkspaceCheckpointId::as_str),"applied":self.applied,"complete":self.complete,"unavailable":self.unavailable}),
         )
     }
 
@@ -60,7 +61,7 @@ impl AppliedPatch {
         let after = checkpoint("after")?;
         let origin = match object.get("origin") {
             Some(Value::Null) => None,
-            Some(value) => Some(super::origin::Origin::decode(value)?),
+            Some(value) => Some(Origin::decode(value)?),
             None => return Err(FileUndoError::PatchReceipt("origin is missing")),
         };
         let unavailable = match object.get("unavailable") {
@@ -115,14 +116,14 @@ impl AppliedPatch {
 }
 
 #[derive(Debug)]
-pub(crate) struct UndoSelection {
+pub struct UndoSelection {
     pub input: MessageId,
     pub target: WorkspaceCheckpointId,
     pub paths: Vec<PathBuf>,
     pub incomplete_patches: usize,
 }
 
-pub(super) fn select(
+pub fn select(
     store: &FilesystemArtifactStore,
     root: &Path,
     input: &MessageId,
@@ -178,31 +179,7 @@ pub(super) fn select(
             incomplete_patches += 1;
         }
         for path in &receipt.applied {
-            manifest::validate_relative(path)?;
-            let before = before
-                .files
-                .iter()
-                .find(|file| &file.path == path)
-                .ok_or(FileUndoError::Missing("applied path before-image"))?;
-            let after = after
-                .files
-                .iter()
-                .find(|file| &file.path == path)
-                .ok_or(FileUndoError::Missing("applied path postcondition"))?;
-            match files.get_mut(path) {
-                Some((_, held)) => {
-                    if held.hash != before.hash || held.mode != before.mode {
-                        return Err(FileUndoError::DiscontinuousPatchImages);
-                    }
-                    *held = after.clone();
-                }
-                None => {
-                    if files.len() == manifest::MAX_FILES {
-                        return Err(FileUndoError::TurnBound("32-file"));
-                    }
-                    files.insert(path.clone(), (before.clone(), after.clone()));
-                }
-            }
+            merge_applied_path(&mut files, path, &before.files, &after.files)?;
         }
     }
     files.retain(|_, (before, after)| before.hash != after.hash || before.mode != after.mode);
@@ -227,4 +204,36 @@ pub(super) fn select(
         paths,
         incomplete_patches,
     })
+}
+
+fn merge_applied_path(
+    files: &mut BTreeMap<PathBuf, (FileState, FileState)>,
+    path: &Path,
+    before_files: &[FileState],
+    after_files: &[FileState],
+) -> Result<(), FileUndoError> {
+    manifest::validate_relative(path)?;
+    let before = before_files
+        .iter()
+        .find(|file| file.path == path)
+        .ok_or(FileUndoError::Missing("applied path before-image"))?;
+    let after = after_files
+        .iter()
+        .find(|file| file.path == path)
+        .ok_or(FileUndoError::Missing("applied path postcondition"))?;
+    match files.get_mut(path) {
+        Some((_, held)) => {
+            if held.hash != before.hash || held.mode != before.mode {
+                return Err(FileUndoError::DiscontinuousPatchImages);
+            }
+            *held = after.clone();
+        }
+        None => {
+            if files.len() == manifest::MAX_FILES {
+                return Err(FileUndoError::TurnBound("32-file"));
+            }
+            files.insert(path.to_path_buf(), (before.clone(), after.clone()));
+        }
+    }
+    Ok(())
 }

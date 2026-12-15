@@ -1,13 +1,8 @@
 //! Per-prompt file capture and undo through the existing checkpoint owner.
-mod attribution;
-mod error;
-use error::FileUndoError;
-mod manifest;
-mod observer;
-mod origin;
 mod owner;
-mod provider;
 mod receipts;
+
+use grapt_engine::file_undo::{self, FileUndoError};
 
 pub(crate) use owner::{Direction, RestoreFailure, Workspace};
 
@@ -170,9 +165,9 @@ async fn reserve_publication() -> Result<SemaphorePermit<'static>, EffectFailure
 type Capture = Result<
     (
         grapt_types::WorkspaceCheckpointId,
-        manifest::Manifest,
-        manifest::Manifest,
-        origin::Origin,
+        file_undo::Manifest,
+        file_undo::Manifest,
+        file_undo::Origin,
         std::collections::BTreeMap<std::path::PathBuf, u32>,
     ),
     FileUndoError,
@@ -204,7 +199,7 @@ fn capture(
             Arc::clone(&context.ids),
         )?;
         let (reference, origin) = workspace.capture(context.input, &paths)?;
-        let before = manifest::load(context.artifacts, reference.checkpoint())?;
+        let before = file_undo::load_manifest(context.artifacts, reference.checkpoint())?;
         if !before.files.iter().map(|file| &file.path).eq(&paths) {
             return Err(FileUndoError::CapturePathMismatch);
         }
@@ -216,7 +211,7 @@ fn capture(
         // Prove the largest original receipt and this call's restore target
         // fit before effects. Actual created-file modes need at most two extra
         // decimal digits each; a partial receipt's false adds one byte.
-        let target = manifest::Manifest {
+        let target = file_undo::Manifest {
             root: before.root.clone(),
             input: before.input.clone(),
             origin: Some(origin.clone()),
@@ -224,14 +219,14 @@ fn capture(
             expected: Some(after.files.clone()),
         };
         let reserve = (2 * after.files.len()) as u64;
-        if (manifest::encoded(&target)?.len() as u64).saturating_add(reserve)
-            > manifest::MAX_MANIFEST_BYTES
+        if (file_undo::encode_manifest(&target)?.len() as u64).saturating_add(reserve)
+            > file_undo::MAX_MANIFEST_BYTES
         {
             return Err(FileUndoError::FileUndo(
                 "target exceeds its manifest byte bound",
             ));
         }
-        let maximum = attribution::AppliedPatch {
+        let maximum = file_undo::AppliedPatch {
             input: context.input.clone(),
             before: Some(reference.checkpoint().clone()),
             after: Some(reference.checkpoint().clone()),
@@ -247,8 +242,11 @@ fn capture(
         }
         // Recheck the complete capture immediately before entering the effect.
         for file in &before.files {
-            let current = manifest::read_file(root, &file.path)?;
-            if current.as_ref().map(|(bytes, _)| manifest::hash(bytes)) != file.hash
+            let current = file_undo::read_file(root, &file.path)?;
+            if current
+                .as_ref()
+                .map(|(bytes, _)| file_undo::hash_bytes(bytes))
+                != file.hash
                 || current.as_ref().map_or(0, |(_, mode)| *mode) != file.mode
             {
                 return Err(FileUndoError::Changed {
@@ -303,14 +301,14 @@ async fn finish(
                     file.mode = *mode;
                 }
             }
-            match manifest::save(context.artifacts, &after) {
+            match file_undo::save_manifest(context.artifacts, &after) {
                 Ok(after) => (Some(before), Some(after), Some(origin), None),
                 Err(error) => (None, None, None, Some(bounded_reason(&error))),
             }
         }
         Err(error) => (None, None, None, Some(bounded_reason(&error))),
     };
-    let receipt = attribution::AppliedPatch {
+    let receipt = file_undo::AppliedPatch {
         input: context.input.clone(),
         before,
         after,
@@ -348,9 +346,9 @@ fn bounded_reason(reason: &FileUndoError) -> String {
 /// their before-image.
 fn postcondition(
     artifacts: &FilesystemArtifactStore,
-    before: &manifest::Manifest,
+    before: &file_undo::Manifest,
     images: &std::collections::BTreeMap<&Path, Option<&[u8]>>,
-) -> Result<manifest::Manifest, FileUndoError> {
+) -> Result<file_undo::Manifest, FileUndoError> {
     let mut after = before.clone();
     for file in &mut after.files {
         match images.get(file.path.as_path()) {
@@ -361,12 +359,12 @@ fn postcondition(
                 file.mode = 0;
             }
             Some(Some(bytes)) => {
-                file.content = Some(manifest::capture(
+                file.content = Some(file_undo::capture_artifact(
                     artifacts,
                     bytes,
-                    manifest::MAX_FILE_BYTES,
+                    file_undo::MAX_FILE_BYTES,
                 )?);
-                file.hash = Some(manifest::hash(bytes));
+                file.hash = Some(file_undo::hash_bytes(bytes));
             }
         }
     }

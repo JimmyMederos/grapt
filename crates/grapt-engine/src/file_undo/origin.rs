@@ -1,7 +1,7 @@
 //! Retain the foundation's independent capture coordinates with patch receipts.
-use super::FileUndoError;
-#[cfg(test)]
-use grapt_engine::checkpoint::WorkspaceObservation;
+use super::error::FileUndoError;
+#[cfg(any(test, feature = "testkit"))]
+use crate::checkpoint::WorkspaceObservation;
 use grapt_types::{
     BranchName, BranchState, GitCommitId, PathIdentity, RecoveryAnchor, VcsBaseline,
     WorktreeIdentity,
@@ -10,9 +10,9 @@ use serde_json::{json, Value};
 use std::path::Path;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Origin {
-    pub worktree: WorktreeIdentity,
-    pub baseline: VcsBaseline,
+pub struct Origin {
+    pub(super) worktree: WorktreeIdentity,
+    pub(super) baseline: VcsBaseline,
 }
 
 impl Origin {
@@ -22,14 +22,16 @@ impl Origin {
             baseline: anchor.baseline().clone(),
         }
     }
-    #[cfg(test)]
+
+    #[cfg(any(test, feature = "testkit"))]
     pub fn observation(observation: &WorkspaceObservation) -> Self {
         Self {
             worktree: observation.worktree().clone(),
             baseline: observation.baseline().clone(),
         }
     }
-    pub fn encode(&self) -> Result<Value, FileUndoError> {
+
+    pub(super) fn encode(&self) -> Result<Value, FileUndoError> {
         let worktree = match &self.worktree {
             WorktreeIdentity::Plain { root } => json!({"kind":"plain","root":canonical(root)?}),
             WorktreeIdentity::Git {
@@ -62,7 +64,8 @@ impl Origin {
         };
         Ok(json!({"worktree":worktree,"baseline":baseline}))
     }
-    pub fn decode(value: &Value) -> Result<Self, FileUndoError> {
+
+    pub(super) fn decode(value: &Value) -> Result<Self, FileUndoError> {
         let object = value
             .as_object()
             .filter(|value| value.len() == 2)
@@ -143,6 +146,7 @@ fn canonical(path: &PathIdentity) -> Result<&str, FileUndoError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn pu_capture_origin_requires_explicit_matching_worktree_and_vcs_coordinates() {
         let root = if cfg!(windows) {
