@@ -82,7 +82,7 @@ impl CompleteUsage {
         cache_write: 0,
     };
 
-    pub(crate) fn checked_add(self, next: Self) -> Result<Self, String> {
+    pub(crate) fn checked_add(self, next: Self) -> Result<Self, UsageCountError> {
         Ok(Self {
             input: checked_usage_add(self.input, next.input, "input")?,
             output: checked_usage_add(self.output, next.output, "output")?,
@@ -97,11 +97,34 @@ impl CompleteUsage {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum UsageCountError {
+    #[error("provider usage {field} is not carriable: {source}")]
+    Uncarriable {
+        field: &'static str,
+        #[source]
+        source: grapt_types::TokenCountError,
+    },
+    #[error("provider usage {field} aggregate is invalid: {source}")]
+    Aggregate {
+        field: &'static str,
+        #[source]
+        source: grapt_types::TokenCountError,
+    },
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ObservedUsageError {
+    #[error("{0}")]
+    Reconcile(#[from] grapt_types::usage::UsageReconciliationError),
+    #[error("{0}")]
+    UnsafeTokenCount(&'static str),
+}
+
 pub(crate) fn reconciled_usage(
     observations: &[RecordedAttemptUsage],
-) -> Result<ReconciledUsage, String> {
-    let usage = grapt_types::usage::reconcile_recorded_usage(observations)
-        .map_err(|error| error.to_string())?;
+) -> Result<ReconciledUsage, grapt_types::usage::UsageReconciliationError> {
+    let usage = grapt_types::usage::reconcile_recorded_usage(observations)?;
     Ok(reconciled_counts(&usage))
 }
 
@@ -113,10 +136,9 @@ pub(crate) fn reconciled_usage(
 /// the turn: the worst outcome is an unavailable total.
 pub(crate) fn aggregate_usage(
     observations: &[RecordedAttemptUsage],
-) -> Result<Option<CompleteUsage>, String> {
+) -> Result<Option<CompleteUsage>, grapt_types::usage::UsageReconciliationError> {
     use grapt_types::usage::{UsageDerivation, UsageProvenance};
-    let usage = grapt_types::usage::reconcile_recorded_usage(observations)
-        .map_err(|error| error.to_string())?;
+    let usage = grapt_types::usage::reconcile_recorded_usage(observations)?;
     let mut counts = reconciled_counts(&usage);
     match stamped_family(observations) {
         StampedFamily::Unstamped => {
@@ -272,16 +294,15 @@ fn reconciled_counts(usage: &grapt_types::ReconciledUsage) -> ReconciledUsage {
 
 pub(crate) fn observed_usage_dto(
     observations: &[RecordedAttemptUsage],
-) -> Result<grapt_api::wire::TokenUsageObservationDto, String> {
+) -> Result<grapt_api::wire::TokenUsageObservationDto, ObservedUsageError> {
     use grapt_api::wire::{SafeTokenCount, TokenUsageObservationDto};
-    let usage = grapt_types::usage::reconcile_recorded_usage(observations)
-        .map_err(|error| error.to_string())?;
+    let usage = grapt_types::usage::reconcile_recorded_usage(observations)?;
     let count = |field: Option<&grapt_types::usage::ReconciledUsageField>| {
         field
             .map(|field| SafeTokenCount::try_new(field.count().value()))
             .transpose()
             .map(|value| value.map_or_else(Optional::absent, Optional::present))
-            .map_err(str::to_owned)
+            .map_err(ObservedUsageError::UnsafeTokenCount)
     };
     Ok(TokenUsageObservationDto::new(
         count(usage.input_total())?,
@@ -298,14 +319,14 @@ pub(crate) fn observed_usage_dto(
 /// outside the public count bound remains unknown rather than hiding the row.
 pub(crate) fn history_usage(
     observations: &[RecordedAttemptUsage],
-) -> Result<(Option<CompleteUsage>, String), String> {
+) -> Result<(Option<CompleteUsage>, String), serde_json::Error> {
     let Ok(observed) = observed_usage_dto(observations) else {
         return Ok((None, "{}".to_owned()));
     };
     let complete = reconciled_usage(observations)
         .ok()
         .and_then(ReconciledUsage::complete_if_observed);
-    let observed = serde_json::to_string(&observed).map_err(|error| error.to_string())?;
+    let observed = serde_json::to_string(&observed)?;
     Ok((complete, observed))
 }
 
@@ -367,31 +388,31 @@ fn required_usage(value: Option<u64>, context: &str, field: &str) -> Result<u64,
     value.ok_or_else(|| format!("{context} has absent provider usage field {field}"))
 }
 
-fn bounded_usage(value: u64, field: &str) -> Result<u64, String> {
+fn bounded_usage(value: u64, field: &'static str) -> Result<u64, UsageCountError> {
     TokenCount::new(value)
         .map(TokenCount::value)
-        .map_err(|error| format!("provider usage {field} is not carriable: {error}"))
+        .map_err(|source| UsageCountError::Uncarriable { field, source })
 }
 
-fn checked_usage_add(current: u64, next: u64, field: &str) -> Result<u64, String> {
-    let current = TokenCount::new(current)
-        .map_err(|error| format!("provider usage {field} aggregate is invalid: {error}"))?;
-    let next = TokenCount::new(next)
-        .map_err(|error| format!("provider usage {field} aggregate is invalid: {error}"))?;
+fn checked_usage_add(current: u64, next: u64, field: &'static str) -> Result<u64, UsageCountError> {
+    let current =
+        TokenCount::new(current).map_err(|source| UsageCountError::Aggregate { field, source })?;
+    let next =
+        TokenCount::new(next).map_err(|source| UsageCountError::Aggregate { field, source })?;
     current
         .checked_add(next)
         .map(TokenCount::value)
-        .map_err(|error| format!("provider usage {field} aggregate is invalid: {error}"))
+        .map_err(|source| UsageCountError::Aggregate { field, source })
 }
 
-pub(crate) fn usage_float(value: u64, field: &str) -> Result<f64, String> {
+pub(crate) fn usage_float(value: u64, field: &'static str) -> Result<f64, UsageCountError> {
     bounded_usage(value, field)?;
     // Every integer through 2^53 is represented exactly by IEEE-754 f64.
     Ok(value as f64)
 }
 
-fn bounded_usage_value(value: u64, field: &str) -> Result<FiniteF64, ExecutionRefusal> {
-    bounded_usage(value, field).map_err(ExecutionRefusal::Run)?;
+fn bounded_usage_value(value: u64, field: &'static str) -> Result<FiniteF64, ExecutionRefusal> {
+    bounded_usage(value, field).map_err(|error| ExecutionRefusal::Run(error.to_string()))?;
     let value = i64::try_from(value).map_err(|_| {
         ExecutionRefusal::Run(format!(
             "provider usage {field} value cannot enter the public integer projection"
@@ -460,8 +481,9 @@ mod tests {
             reported(0),
             UsageField::ABSENT,
         )];
-        let projected = serde_json::to_value(observed_usage_dto(&partial)?)
-            .map_err(|error| error.to_string())?;
+        let projected =
+            serde_json::to_value(observed_usage_dto(&partial).map_err(|error| error.to_string())?)
+                .map_err(|error| error.to_string())?;
         assert_eq!(
             projected,
             serde_json::json!({"inputFresh":19,"output":3,"cacheRead":0})
@@ -479,7 +501,7 @@ mod tests {
 
     #[test]
     fn partial_observation_contributes_each_reported_field_without_becoming_complete(
-    ) -> Result<(), String> {
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let observations = [observation(
             reported(19),
             reported(7),
@@ -772,7 +794,10 @@ mod tests {
             (remainder, Some(total(9, 4, 1, 2, 0))),
         ];
         for (observation, expected) in cases {
-            assert_eq!(aggregate_usage(&[observation])?, expected);
+            assert_eq!(
+                aggregate_usage(&[observation]).map_err(|e| e.to_string())?,
+                expected
+            );
         }
         Ok(())
     }
@@ -799,7 +824,10 @@ mod tests {
             UsageField::ABSENT,
             UsageField::ABSENT,
         );
-        assert_eq!(aggregate_usage(&[first, second])?, None);
+        assert_eq!(
+            aggregate_usage(&[first, second]).map_err(|e| e.to_string())?,
+            None
+        );
         Ok(())
     }
 
@@ -838,7 +866,8 @@ mod tests {
         let refusal = at_bound
             .checked_add(one)
             .err()
-            .unwrap_or_else(|| panic!("usage aggregation crossed its ceiling"));
+            .unwrap_or_else(|| panic!("usage aggregation crossed its ceiling"))
+            .to_string();
         assert!(
             refusal.contains("aggregate")
                 && refusal.contains("a sum of token counts exceeded")

@@ -15,10 +15,6 @@ pub(super) const BOUND_REFUSAL: &str = "public content bound exceeded";
 const MAX_PENDING_BLOCKS: usize = 16;
 
 #[derive(Debug, thiserror::Error)]
-#[error("{0}")]
-struct StepOpeningError(String);
-
-#[derive(Debug, thiserror::Error)]
 #[error("{BOUND_REFUSAL}: {0}")]
 struct OversizeFrame(#[source] grapt_api::SseError);
 
@@ -443,7 +439,7 @@ impl CommittedFactSink for LiveSink {
                 match crate::application::decode(value) {
                     Ok(model) => model,
                     Err(error) => {
-                        self.publication_refusal(ExecutionRefusal::Compose(error));
+                        self.publication_refusal(ExecutionRefusal::Compose(error.to_string()));
                         return;
                     }
                 }
@@ -454,7 +450,6 @@ impl CommittedFactSink for LiveSink {
             (self.session.clone(), self.step, self.agent.clone(), model);
         let result = self.access.read_blocking(move |inbox| {
             crate::step_events::opening(inbox, &session, step, agent, model)
-                .map_err(StepOpeningError)
         });
         match result {
             Ok((message, event)) => {

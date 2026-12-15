@@ -27,18 +27,70 @@ pub(super) fn rendered_row() {
     RENDERED_ROWS.with(|rows| rows.set(rows.get() + 1));
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ToolStateJsonError {
+    #[error("{0}")]
+    Receipt(#[from] tools::sandbox::ReceiptError),
+    #[error("{0}")]
+    ImageReplay(#[from] tools::image::ImageReplayError),
+    #[error("{0}")]
+    Attachment(#[from] continuation::files::AttachmentError),
+    #[error("{0}")]
+    Encode(#[from] serde_json::Error),
+}
+
+#[cfg(test)]
+impl From<ToolStateJsonError> for String {
+    fn from(error: ToolStateJsonError) -> Self {
+        error.to_string()
+    }
+}
+
+#[cfg(test)]
+impl From<AssistantJsonError> for String {
+    fn from(error: AssistantJsonError) -> Self {
+        error.to_string()
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum AssistantJsonError {
+    #[error("{0}")]
+    Read(String),
+    #[error("assistant message {0} has no typed opening commit")]
+    MissingOpening(String),
+    #[error("request metadata is not an object")]
+    MetadataNotObject,
+    #[error("{0}")]
+    Artifact(#[from] crate::application::ArtifactReadError),
+    #[error("{0}")]
+    ToolProjection(#[from] continuation::ToolHistoryError),
+    #[error("{0}")]
+    CachedToolProjection(String),
+    #[error("tool {0} has no durable commit position")]
+    MissingToolCommit(String),
+    #[error("tool projection did not take the typed tool path")]
+    UnexpectedToolKind,
+    #[error("opaque content reached text projection")]
+    UnexpectedOpaqueKind,
+    #[error("{0}")]
+    ToolState(#[from] ToolStateJsonError),
+    #[error("{0}")]
+    Encode(#[from] serde_json::Error),
+}
+
 impl ServerApplication {
     pub(crate) fn assistant_json(
         &self,
         session: &SessionId,
         message: &AssistantMessage,
-    ) -> Result<String, String> {
+    ) -> Result<String, AssistantJsonError> {
         let (session, message) = (session.clone(), message.clone());
         // A pooled snapshot on file stores: carry checks and artifact reads
         // never occupy the writer.
         self.read_blocking(
             move |read| read.assistant_json_with_tools(&session, &message, None, false),
-            |detail| detail,
+            AssistantJsonError::Read,
         )
     }
 }
@@ -50,17 +102,14 @@ impl ApplicationRead<'_, '_> {
         message: &AssistantMessage,
         projections: Option<&continuation::ToolProjections>,
         cache_diagnostics: bool,
-    ) -> Result<String, String> {
+    ) -> Result<String, AssistantJsonError> {
         rendered_row();
         let created_ms = message
             .opened
             .as_ref()
             .map(|committed| committed.created_ms)
             .ok_or_else(|| {
-                format!(
-                    "assistant message {} has no typed opening commit",
-                    message.message.as_str()
-                )
+                AssistantJsonError::MissingOpening(message.message.as_str().to_owned())
             })?;
         let (usage, observed_usage) = usage::history_usage(&message.usage)?;
         let mut request_metadata = if cache_diagnostics {
@@ -73,7 +122,7 @@ impl ApplicationRead<'_, '_> {
         .unwrap_or_else(|| json!({}));
         request_metadata
             .as_object_mut()
-            .ok_or("request metadata is not an object")?
+            .ok_or(AssistantJsonError::MetadataNotObject)?
             .insert(
                 "estimatedCost".into(),
                 grapt_engine::usage_accounting::pricing::assistant_cost(message).unwrap_or_else(
@@ -85,8 +134,7 @@ impl ApplicationRead<'_, '_> {
         let content = self.render_assistant_content(session, message, projections)?;
         let (finish, error) = public_terminal(&message.terminal);
 
-        let id =
-            serde_json::to_string(message.message.as_str()).map_err(|error| error.to_string())?;
+        let id = serde_json::to_string(message.message.as_str())?;
         let (agent, model) = match &message.selection {
             Some(selection) => {
                 let mut model = json!({"providerID":selection.provider().as_str(),"id":selection.model().as_str()});
@@ -100,8 +148,8 @@ impl ApplicationRead<'_, '_> {
                 json!({"providerID":self.app().catalog_snapshot().provider,"id":self.app().catalog_snapshot().model}),
             ),
         };
-        let agent = serde_json::to_string(agent).map_err(|error| error.to_string())?;
-        let model = serde_json::to_string(&model).map_err(|error| error.to_string())?;
+        let agent = serde_json::to_string(agent)?;
+        let model = serde_json::to_string(&model)?;
 
         let tokens = match usage {
             Some(usage) => format!(
@@ -138,7 +186,7 @@ impl ApplicationRead<'_, '_> {
         session: &SessionId,
         message: &AssistantMessage,
         projections: Option<&continuation::ToolProjections>,
-    ) -> Result<Vec<String>, String> {
+    ) -> Result<Vec<String>, AssistantJsonError> {
         let mut content = Vec::new();
         let Some(items) = &message.content else {
             return Ok(content);
@@ -151,15 +199,16 @@ impl ApplicationRead<'_, '_> {
             if let grapt_types::ContentKind::Tool { call } = held.item.kind() {
                 let individual;
                 let projection = match projections.and_then(|projections| projections.get(call)) {
-                    Some(projection) => projection.as_ref().map_err(ToString::to_string)?,
+                    Some(projection) => projection.as_ref().map_err(|error| {
+                        AssistantJsonError::CachedToolProjection(error.to_string())
+                    })?,
                     None => {
                         individual = continuation::project_tool(
                             self.inbox().store(),
                             self.app().executor.artifacts(),
                             session,
                             call,
-                        )
-                        .map_err(|error| error.to_string())?;
+                        )?;
                         &individual
                     }
                 };
@@ -167,11 +216,9 @@ impl ApplicationRead<'_, '_> {
                     .committed
                     .as_ref()
                     .map(|position| position.created_ms)
-                    .ok_or_else(|| format!("tool {call} has no durable commit position"))?;
-                let call =
-                    serde_json::to_string(call.as_str()).map_err(|error| error.to_string())?;
-                let name =
-                    serde_json::to_string(&projection.name).map_err(|error| error.to_string())?;
+                    .ok_or_else(|| AssistantJsonError::MissingToolCommit(call.to_string()))?;
+                let call = serde_json::to_string(call.as_str())?;
+                let name = serde_json::to_string(&projection.name)?;
                 let state = tool_state_json(
                     projection,
                     self.app().executor.artifacts(),
@@ -188,13 +235,13 @@ impl ApplicationRead<'_, '_> {
                 grapt_types::ContentKind::Text => "text",
                 grapt_types::ContentKind::Reasoning => "reasoning",
                 grapt_types::ContentKind::Tool { .. } => {
-                    return Err("tool projection did not take the typed tool path".to_owned());
+                    return Err(AssistantJsonError::UnexpectedToolKind);
                 }
                 grapt_types::ContentKind::Opaque => {
-                    return Err("opaque content reached text projection".into())
+                    return Err(AssistantJsonError::UnexpectedOpaqueKind);
                 }
             };
-            let text = serde_json::to_string(public_text).map_err(|error| error.to_string())?;
+            let text = serde_json::to_string(public_text)?;
             let capture = match held.disposition {
                 grapt_types::CaptureDisposition::Complete => "complete",
                 grapt_types::CaptureDisposition::TruncatedAtBoundary { .. } => "truncated",
@@ -204,8 +251,7 @@ impl ApplicationRead<'_, '_> {
                 "durableBytes": durable_text.len(),
                 "publicProjection": if public_truncated { "truncated" } else { "complete" },
                 "publicBoundBytes": PUBLIC_CONTENT_BYTES,
-            }))
-            .map_err(|error| error.to_string())?;
+            }))?;
             content.push(format!(
                 "{{\"type\":\"{kind}\",\"text\":{text},\"state\":{state}}}"
             ));
@@ -236,7 +282,7 @@ pub(crate) fn tool_state_json(
     projection: &continuation::ToolProjection,
     artifacts: &grapt_store::artifact::FilesystemArtifactStore,
     step_terminal: bool,
-) -> Result<String, String> {
+) -> Result<String, ToolStateJsonError> {
     let failure_source = eligible_public_failure_detail(projection)
         .map(|detail| crate::path_display::failure_text(&detail).into_owned());
     let failure_detail = failure_source.as_deref().and_then(|detail| {
@@ -254,12 +300,9 @@ pub(crate) fn tool_state_json(
         ))
     .then(|| tools::sandbox::project_receipt(&projection.output, PUBLIC_CONTENT_BYTES))
     .flatten()
-    .transpose()
-    .map_err(|error| error.to_string())?;
+    .transpose()?;
     let public_output = if native_image_receipt(projection) {
-        image_description = tools::image::replay(&projection.output)
-            .map_err(|error| error.to_string())?
-            .0;
+        image_description = tools::image::replay(&projection.output)?.0;
         image_description.as_str()
     } else if projection.error.is_some() {
         failure_detail.unwrap_or("")
@@ -271,9 +314,7 @@ pub(crate) fn tool_state_json(
     let attachments = projection
         .files
         .iter()
-        .map(|file| {
-            continuation::files::content(file, artifacts).map_err(|error| error.to_string())
-        })
+        .map(|file| continuation::files::content(file, artifacts))
         .collect::<Result<Vec<_>, _>>()?
         .join(",");
     let public_projection = if projection.error.is_some() && failure_detail.is_none() {
@@ -288,8 +329,8 @@ pub(crate) fn tool_state_json(
         "complete"
     };
     let parts = StateParts {
-        input: serde_json::to_string(&projection.input).map_err(|error| error.to_string())?,
-        output: serde_json::to_string(public_output).map_err(|error| error.to_string())?,
+        input: serde_json::to_string(&projection.input)?,
+        output: serde_json::to_string(public_output)?,
         attachment_suffix: if attachments.is_empty() {
             String::new()
         } else {
@@ -298,7 +339,12 @@ pub(crate) fn tool_state_json(
         error_content: error_content(failure_detail, &attachments)?,
         metadata: public_metadata(projection, public_projection)?,
     };
-    state_json(projection, step_terminal, failure_detail, &parts)
+    Ok(state_json(
+        projection,
+        step_terminal,
+        failure_detail,
+        &parts,
+    )?)
 }
 
 /// The encoded pieces one tool state is assembled from.
@@ -312,12 +358,14 @@ struct StateParts {
 
 /// The `content` member of a failed state: its bounded detail, then any
 /// attachments, or nothing when there are neither.
-fn error_content(failure_detail: Option<&str>, attachments: &str) -> Result<String, String> {
+fn error_content(
+    failure_detail: Option<&str>,
+    attachments: &str,
+) -> Result<String, serde_json::Error> {
     let error_text = failure_detail
         .map(|detail| {
             serde_json::to_string(detail)
                 .map(|detail| format!("{{\"type\":\"text\",\"text\":{detail}}}"))
-                .map_err(|error| error.to_string())
         })
         .transpose()?;
     let error_items = error_text
@@ -336,7 +384,7 @@ fn error_content(failure_detail: Option<&str>, attachments: &str) -> Result<Stri
 fn public_metadata(
     projection: &continuation::ToolProjection,
     public_projection: &str,
-) -> Result<String, String> {
+) -> Result<String, serde_json::Error> {
     let mut metadata = json!({
         "durableCapture": "complete",
         "durableBytes": projection.output.len(),
@@ -358,11 +406,10 @@ fn public_metadata(
         metadata["inputError"] = Value::String(format!("Invalid tool arguments: {reason}"));
     }
     if let Some(progress) = &projection.progress {
-        metadata["toolCalls"] =
-            serde_json::to_value(progress.calls()).map_err(|error| error.to_string())?;
+        metadata["toolCalls"] = serde_json::to_value(progress.calls())?;
     }
     let metadata = crate::application::metadata_bound::bounded(metadata);
-    serde_json::to_string(&metadata).map_err(|error| error.to_string())
+    serde_json::to_string(&metadata)
 }
 
 /// The state object for the tool's lifecycle point: failed, completed,
@@ -372,7 +419,7 @@ fn state_json(
     step_terminal: bool,
     failure_detail: Option<&str>,
     parts: &StateParts,
-) -> Result<String, String> {
+) -> Result<String, serde_json::Error> {
     let StateParts {
         input,
         output,
@@ -385,8 +432,7 @@ fn state_json(
             let public_error = crate::path_display::failure_text(failure_detail.unwrap_or(message));
             let error = serde_json::to_string(
                 &json!({"type":"ToolFailed","message":public_error}),
-            )
-            .map_err(|error| error.to_string())?;
+            )?;
             format!("{{\"status\":\"error\",\"input\":{input},\"error\":{error}{error_content},\"metadata\":{metadata}}}")
         }
         None if projection.settled => format!(
@@ -405,8 +451,7 @@ fn state_json(
             };
             let error = serde_json::to_string(
                 &json!({"type":"ToolOutcomeUnavailable","message":message}),
-            )
-            .map_err(|error| error.to_string())?;
+            )?;
             format!("{{\"status\":\"error\",\"input\":{input},\"error\":{error},\"metadata\":{metadata}}}")
         }
     };

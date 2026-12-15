@@ -59,15 +59,14 @@ impl Drop for ReaderLease<'_> {
 impl PermissionView {
     pub(super) fn attach(
         gateway: &grapt_session::inbox::InboxGateway,
-    ) -> Result<Arc<Self>, String> {
+    ) -> Result<Arc<Self>, grapt_store::gateway::GatewayError> {
         let view = Arc::new(Self::default());
         let projection = Arc::new(ViewProjection(Arc::clone(&view)));
         crate::commit_executor::blocking(|| {
             gateway.exclusive_blocking(move |inbox| {
                 inbox.store_mut().install_read_projection(projection);
             })
-        })
-        .map_err(|error| format!("permission view could not attach: {error}"))?;
+        })?;
         Ok(view)
     }
 
@@ -189,29 +188,37 @@ impl PreparedReadProjection for PreparedView {
     }
 }
 
-fn build(connection: &Connection) -> Result<Option<Generation>, String> {
-    let mut statement = connection
-        .prepare(
-            "SELECT DISTINCT e.aggregate_id FROM event e
+#[derive(Debug, thiserror::Error)]
+enum BuildError {
+    #[error("{0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("{0}")]
+    Column(#[from] rusqlite::types::FromSqlError),
+    #[error("{0}")]
+    SessionId(#[from] grapt_types::IdError),
+    #[error("{0}")]
+    SessionStore(#[from] grapt_session::SessionStoreError),
+    #[error("{0}")]
+    Snapshot(#[from] PermissionHttpError),
+}
+
+fn build(connection: &Connection) -> Result<Option<Generation>, BuildError> {
+    let mut statement = connection.prepare(
+        "SELECT DISTINCT e.aggregate_id FROM event e
          WHERE e.aggregate_family = 'session' AND e.type = 'session.created.1'
          ORDER BY e.aggregate_id LIMIT 4097",
-        )
-        .map_err(|error| error.to_string())?;
-    let mut cursor = statement.query([]).map_err(|error| error.to_string())?;
+    )?;
+    let mut cursor = statement.query([])?;
     let mut sessions = Vec::new();
     let mut seeds_read = 0;
     let mut strings_bytes = 0usize;
     let overhead = std::mem::size_of::<Generation>() + 2 * std::mem::size_of::<usize>();
-    while let Some(row) = cursor.next().map_err(|error| error.to_string())? {
+    while let Some(row) = cursor.next()? {
         if seeds_read == MAX_SESSIONS {
             return Ok(None);
         }
         seeds_read += 1;
-        let raw = row
-            .get_ref(0)
-            .map_err(|error| error.to_string())?
-            .as_str()
-            .map_err(|error| error.to_string())?;
+        let raw = row.get_ref(0)?.as_str()?;
         if overhead
             + (sessions.len() + 1) * std::mem::size_of::<SessionId>()
             + strings_bytes
@@ -220,21 +227,17 @@ fn build(connection: &Connection) -> Result<Option<Generation>, String> {
         {
             return Ok(None);
         }
-        let session: SessionId = raw
-            .parse()
-            .map_err(|error: grapt_types::IdError| error.to_string())?;
-        let (rows, bytes): (i64, i64) = connection
-            .query_row(
-                "SELECT COUNT(*), COALESCE(SUM(length(CAST(data AS BLOB))), 0) FROM event
+        let session: SessionId = raw.parse()?;
+        let (rows, bytes): (i64, i64) = connection.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(length(CAST(data AS BLOB))), 0) FROM event
              WHERE aggregate_family = 'session' AND aggregate_id = ?1
              AND type IN ('session.created.1', 'session.renamed.1', 'session.agent.selected.1',
                           'session.model.selected.1', 'session.preset.selected.1',
                           'session.launched.1',
                           'session.deleted.1', 'session.deleted.2')",
-                [session.as_str()],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .map_err(|error| error.to_string())?;
+            [session.as_str()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
         if rows > MAX_LIFECYCLE_ROWS || bytes > MAX_LIFECYCLE_BYTES {
             return Ok(None);
         }
@@ -242,7 +245,7 @@ fn build(connection: &Connection) -> Result<Option<Generation>, String> {
         match grapt_session::SessionStore::new(connection).record(&session) {
             Ok(_) => {}
             Err(grapt_session::SessionStoreError::Unknown { .. }) => continue,
-            Err(error) => return Err(error.to_string()),
+            Err(error) => return Err(BuildError::SessionStore(error)),
         }
         // SessionId's parser owns raw.to_owned(), with this exact byte length.
         strings_bytes += session.as_str().len();
@@ -255,8 +258,7 @@ fn build(connection: &Connection) -> Result<Option<Generation>, String> {
         return Ok(None);
     };
     let Some(permissions) =
-        PermissionHttpSnapshot::read_bounded(connection, MAX_PERMISSIONS, remaining)
-            .map_err(|error| error.to_string())?
+        PermissionHttpSnapshot::read_bounded(connection, MAX_PERMISSIONS, remaining)?
     else {
         return Ok(None);
     };

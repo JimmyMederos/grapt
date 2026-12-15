@@ -215,16 +215,6 @@ pub(crate) async fn current_skills_typed(
     )
 }
 
-/// String-error bridge kept until `tools/skill.rs` adopts `current_skills_typed`.
-pub(crate) async fn current_skills(
-    plugins: &impl CatalogHost,
-    directory: &Path,
-) -> Result<SkillCatalog, String> {
-    current_skills_typed(plugins, directory)
-        .await
-        .map_err(|error| error.to_string())
-}
-
 /// Only host-discovered directories and verified installed plugin roots can
 /// authorize a filesystem read. A transform can select sources and supply
 /// embedded skills, but it cannot grant a path or change containment.

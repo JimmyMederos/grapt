@@ -3010,7 +3010,7 @@
   },
   {
    "file": "crates/grapt-product/src/permission_view.rs",
-   "line": 94,
+   "line": 93,
    "function": "poll",
    "guard": "self.published",
    "kind": "std-lock",
@@ -3027,7 +3027,7 @@
   },
   {
    "file": "crates/grapt-product/src/permission_view.rs",
-   "line": 131,
+   "line": 130,
    "function": "allocation_bytes",
    "guard": "self.published",
    "kind": "std-lock",
@@ -3044,7 +3044,7 @@
   },
   {
    "file": "crates/grapt-product/src/permission_view.rs",
-   "line": 183,
+   "line": 182,
    "function": "publish",
    "guard": "self.view.published",
    "kind": "std-lock",

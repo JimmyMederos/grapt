@@ -62,7 +62,7 @@ const MAX_RULES: usize = 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("permission effect must be allow, ask or deny")]
-pub(crate) struct PermissionEffectError;
+struct PermissionEffectError;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum OwnerPathsError {

@@ -182,7 +182,11 @@ pub(super) async fn until(
         reason
     };
     let refusal = match driver {
-        Some(driver) => driver.run_until_shutdown(stop).await.err(),
+        Some(driver) => driver
+            .run_until_shutdown(stop)
+            .await
+            .err()
+            .map(|error| error.to_string()),
         None => {
             stop.await;
             None

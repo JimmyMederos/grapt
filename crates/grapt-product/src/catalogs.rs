@@ -19,8 +19,8 @@ use grapt_extensions::legacy_names::{LEGACY_SKILL_AUTOINVOKE, LEGACY_SKILL_SLASH
 use grapt_extensions::{config_json, CatalogSources};
 
 mod host;
-pub(crate) use host::{current_skills, current_skills_typed, transformed_response, CatalogHost};
-use host::{CatalogPathError, ReferenceCatalogError, SkillCatalogError};
+pub(crate) use host::{current_skills_typed, transformed_response, CatalogHost, SkillCatalogError};
+use host::{CatalogPathError, ReferenceCatalogError};
 
 #[cfg(test)]
 mod tests;

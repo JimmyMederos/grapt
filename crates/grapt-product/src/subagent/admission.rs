@@ -31,7 +31,7 @@ pub(crate) enum ChildAdmissionError {
     #[error("the selected Subagent model cannot run this child: {0}")]
     ExplicitModelSelection(String),
     #[error("the child model target cannot be resolved: {0}")]
-    ResolveModelTarget(String),
+    ResolveModelTarget(#[source] crate::execution_port::ExecutionPortError),
     #[error("{0}")]
     Seed(#[from] grapt_session::create::SessionCreateError),
     #[error("{0}")]

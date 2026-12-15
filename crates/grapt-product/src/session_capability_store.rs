@@ -108,22 +108,58 @@ impl<ResumeProof> Default for SessionCapabilityStore<ResumeProof> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum CapabilityPutError {
+    #[error("StateEngine capability exceeds 64 KiB")]
+    ExceedsSize,
+    #[error("StateEngine capability session bound reached")]
+    SessionBound,
+    #[error("StateEngine capability aggregate byte bound reached")]
+    AggregateByteBound,
+}
+
+#[derive(Debug, thiserror::Error)]
+enum RebindSeedError {
+    #[error("{0}")]
+    Inbox(#[from] grapt_session::inbox::InboxError),
+    #[error("{0}")]
+    Session(#[from] grapt_session::SessionStoreError),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum CapabilityMetadataError {
+    #[error("StateEngine binding could not be read")]
+    StoreUnreadable,
+    #[error("StateEngine rebind required")]
+    RebindRequired,
+    #[error("StateEngine binding is unreadable; rebind required")]
+    UnreadableBinding,
+}
+
 impl<ResumeProof> SessionCapabilityStore<ResumeProof> {
-    pub(crate) fn check_put(&self, session: &SessionId, capability: &str) -> Result<usize, String> {
+    pub(crate) fn check_put(
+        &self,
+        session: &SessionId,
+        capability: &str,
+    ) -> Result<usize, CapabilityPutError> {
         if capability.len() > 65_536 {
-            return Err("StateEngine capability exceeds 64 KiB".to_owned());
+            return Err(CapabilityPutError::ExceedsSize);
         }
         let prior = self.values.get(session);
         if prior.is_none() && self.values.len() >= 128 {
-            return Err("StateEngine capability session bound reached".to_owned());
+            return Err(CapabilityPutError::SessionBound);
         }
         let bytes = self.bytes - prior.map_or(0, |value| value.expose().len()) + capability.len();
         if bytes > 1_048_576 {
-            return Err("StateEngine capability aggregate byte bound reached".to_owned());
+            return Err(CapabilityPutError::AggregateByteBound);
         }
         Ok(bytes)
     }
-    pub(crate) fn put(&mut self, session: SessionId, capability: &str) -> Result<(), String> {
+    pub(crate) fn put(
+        &mut self,
+        session: SessionId,
+        capability: &str,
+    ) -> Result<(), CapabilityPutError> {
         let bytes = self.check_put(&session, capability)?;
         if let Some(previous) = self.producer_bindings.insert(
             session.clone(),
@@ -185,22 +221,20 @@ pub(crate) fn seed_rebind<ResumeProof>(
         .snapshot_source()
         .and_then(|snapshot| {
             snapshot.project(move |inbox| {
-                let sessions = inbox
-                    .continuity_bound_sessions(HELD)
-                    .map_err(|error| error.to_string())?;
+                let sessions = inbox.continuity_bound_sessions(HELD)?;
                 let store = grapt_session::SessionStore::over(inbox.store());
                 sessions
                     .into_iter()
                     .filter(|session| !held.contains(session))
                     .map(|session| {
-                        let record = store.record(&session).map_err(|error| error.to_string())?;
+                        let record = store.record(&session)?;
                         Ok((session, record.placement))
                     })
-                    .collect::<Result<Vec<(SessionId, LocationRef)>, String>>()
+                    .collect::<Result<Vec<(SessionId, LocationRef)>, RebindSeedError>>()
             })
         })
         .map_err(|error| error.to_string())
-        .and_then(|result| result);
+        .and_then(|result| result.map_err(|error| error.to_string()));
     let unbound = match unbound {
         Ok(unbound) => unbound,
         Err(error) => {
@@ -225,12 +259,12 @@ pub(crate) fn call_metadata<ResumeProof, S: grapt_session::inbox::ExposedStore>(
     custody: &SessionCapabilityStore<ResumeProof>,
     session: &SessionId,
     server: &str,
-) -> Result<Option<Value>, String> {
+) -> Result<Option<Value>, CapabilityMetadataError> {
     if server != "stateengine" {
         return Ok(None);
     }
     let entries = InstructionService::entries(inbox.store(), session)
-        .map_err(|_| "StateEngine binding could not be read".to_owned())?;
+        .map_err(|_| CapabilityMetadataError::StoreUnreadable)?;
     let entry = entries
         .into_iter()
         .find(|entry| entry.key.as_str() == "stateengine-identity");
@@ -255,12 +289,12 @@ pub(crate) fn call_metadata<ResumeProof, S: grapt_session::inbox::ExposedStore>(
             let capability = custody
                 .values
                 .get(session)
-                .ok_or_else(|| "StateEngine rebind required".to_owned())?;
+                .ok_or(CapabilityMetadataError::RebindRequired)?;
             Ok(Some(
                 json!({"stateengine.session-capability-v1": capability.expose()}),
             ))
         }
-        _ => Err("StateEngine binding is unreadable; rebind required".to_owned()),
+        _ => Err(CapabilityMetadataError::UnreadableBinding),
     }
 }
 
@@ -297,18 +331,23 @@ mod tests {
         )
         .map_err(|error| error.to_string())?;
         let mut custody = SessionCapabilities::default();
-        custody.put(session.clone(), "SCC_PRIVATE_CAPABILITY")?;
+        custody
+            .put(session.clone(), "SCC_PRIVATE_CAPABILITY")
+            .map_err(|error| error.to_string())?;
         let anonymous = Some(json!({"stateengine.session-anonymous-v1": true}));
         assert_eq!(
-            call_metadata(&inbox, &custody, &session, "stateengine")?,
+            call_metadata(&inbox, &custody, &session, "stateengine")
+                .map_err(|error| error.to_string())?,
             anonymous
         );
         assert_eq!(
-            call_metadata(&inbox, &custody, &other, "stateengine")?,
+            call_metadata(&inbox, &custody, &other, "stateengine")
+                .map_err(|error| error.to_string())?,
             anonymous
         );
         assert_eq!(
-            call_metadata(&inbox, &custody, &session, "unrelated")?,
+            call_metadata(&inbox, &custody, &session, "unrelated")
+                .map_err(|error| error.to_string())?,
             None
         );
         InstructionService::put_entry(
@@ -320,7 +359,8 @@ mod tests {
         )
         .map_err(|error| error.to_string())?;
         assert_eq!(
-            call_metadata(&inbox, &custody, &session, "stateengine")?,
+            call_metadata(&inbox, &custody, &session, "stateengine")
+                .map_err(|error| error.to_string())?,
             Some(json!({"stateengine.session-capability-v1":"SCC_PRIVATE_CAPABILITY"}))
         );
         assert!(call_metadata(
@@ -329,7 +369,7 @@ mod tests {
             &session,
             "stateengine"
         )
-        .is_err_and(|error| error == "StateEngine rebind required"));
+        .is_err_and(|error| error.to_string() == "StateEngine rebind required"));
         InstructionService::put_entry(
             inbox.store_mut(),
             &session,
@@ -340,7 +380,8 @@ mod tests {
         .map_err(|error| error.to_string())?;
         let error = call_metadata(&inbox, &custody, &session, "stateengine")
             .err()
-            .ok_or("malformed binding passed")?;
+            .ok_or("malformed binding passed")?
+            .to_string();
         assert!(error.contains("rebind required"));
         assert!(!error.contains("SCC_PRIVATE_CAPABILITY"));
         Ok(())

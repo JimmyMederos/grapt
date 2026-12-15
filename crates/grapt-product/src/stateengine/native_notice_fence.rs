@@ -97,7 +97,7 @@ pub(crate) struct PreparedNotice<'request> {
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum NoticeEventError {
     #[error("{0}")]
-    Project(String),
+    Project(#[source] crate::input_events::InputEventProjectError),
     #[error("{0}")]
     Publish(#[from] grapt_api::wire::SseError),
 }

@@ -28,25 +28,31 @@ pub(crate) fn list(
     })
 }
 
+#[derive(Debug, thiserror::Error)]
+enum FormCatalogError {
+    #[error("{0}")]
+    Dispatch(#[from] crate::application::read_projection::InboxDispatchError),
+    #[error("{0}")]
+    SessionForms(#[from] grapt_store::form::catalog::FormCatalogError),
+    #[error("{0}")]
+    Session(#[from] grapt_session::SessionStoreError),
+    #[error("{0}")]
+    GlobalForms(#[from] grapt_store::form::FormError),
+}
+
 fn forms_at(
     store: &grapt_store::EventStore,
     selected: &grapt_types::LocationRef,
-) -> Result<Vec<serde_json::Value>, String> {
+) -> Result<Vec<serde_json::Value>, FormCatalogError> {
     let mut data = Vec::new();
     let sessions = grapt_session::SessionStore::over(store);
-    for form in
-        grapt_store::form::catalog::pending_forms(store).map_err(|error| error.to_string())?
-    {
-        let owner = sessions
-            .record(&form.session)
-            .map_err(|error| error.to_string())?;
+    for form in grapt_store::form::catalog::pending_forms(store)? {
+        let owner = sessions.record(&form.session)?;
         if owner.placement.canonical_id() == selected.canonical_id() {
             data.push(form.info);
         }
     }
-    for form in grapt_store::form::global_catalog::pending_global_forms(store)
-        .map_err(|error| error.to_string())?
-    {
+    for form in grapt_store::form::global_catalog::pending_global_forms(store)? {
         if form.binding.location.canonical_id() == selected.canonical_id() {
             data.push(crate::global_form::projected_info(form));
         }

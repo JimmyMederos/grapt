@@ -105,7 +105,7 @@ pub(crate) fn public_terminal(
 pub(crate) fn terminal_fragments(
     finish: Option<&'static str>,
     error: Option<(&'static str, String)>,
-) -> Result<(String, String), String> {
+) -> Result<(String, String), serde_json::Error> {
     // Absent, not empty: an omitted `finish` and `"finish":""` are different
     // claims, and only one of them is true of an interrupted Step.
     let finish = match finish {
@@ -114,7 +114,7 @@ pub(crate) fn terminal_fragments(
     };
     let error = match error {
         Some((kind, message)) => {
-            let message = serde_json::to_string(&message).map_err(|error| error.to_string())?;
+            let message = serde_json::to_string(&message)?;
             format!(",\"error\":{{\"type\":\"{kind}\",\"message\":{message}}}")
         }
         None => String::new(),

@@ -74,11 +74,11 @@ impl ExecutionPort for LiveExecutor {
     fn waiting_for_input<'a>(
         &'a self,
         session: &'a SessionId,
-    ) -> BoxFuture<'a, Result<(), String>> {
+    ) -> BoxFuture<'a, Result<(), ExecutionPortError>> {
         Box::pin(async move {
             LiveExecutor::waiting_for_input(self, session)
                 .await
-                .map_err(|error| error.to_string())
+                .map_err(|error| ExecutionPortError::Execution(Box::new(error)))
         })
     }
 
@@ -101,10 +101,13 @@ impl ExecutionPort for LiveExecutor {
         LiveExecutor::artifacts(self)
     }
 
-    fn session_target(&self, selected: Option<&Value>) -> Result<Option<ModelRef>, String> {
+    fn session_target(
+        &self,
+        selected: Option<&Value>,
+    ) -> Result<Option<ModelRef>, ExecutionPortError> {
         LiveExecutor::session_target(self, selected)
             .map(|target| Some(target.model_ref().clone()))
-            .map_err(|error| error.to_string())
+            .map_err(|error| ExecutionPortError::Execution(Box::new(error)))
     }
 
     fn cache_request_metadata(
@@ -127,14 +130,17 @@ impl ExecutionPort for LiveExecutor {
         self.interrupt_target(session, execution)
     }
 
-    fn close<'a>(&'a self, session: &'a SessionId) -> BoxFuture<'a, Result<(), String>> {
+    fn close<'a>(
+        &'a self,
+        session: &'a SessionId,
+    ) -> BoxFuture<'a, Result<(), ExecutionPortError>> {
         // Closing the last window takes the same stop path as explicit stop.
         // The application separately sets the durable hold on subsequent wakes.
         Box::pin(async move {
             LiveExecutor::interrupt(self, session)
                 .await
                 .map(|_| ())
-                .map_err(|error| error.to_string())
+                .map_err(|error| ExecutionPortError::Execution(Box::new(error)))
         })
     }
 
@@ -143,8 +149,9 @@ impl ExecutionPort for LiveExecutor {
         session: &SessionId,
         execution: &ExecutionId,
         reason: StopReason,
-    ) -> Result<(), String> {
-        LiveExecutor::shutdown(self, session, execution, reason).map_err(|error| error.to_string())
+    ) -> Result<(), ExecutionPortError> {
+        LiveExecutor::shutdown(self, session, execution, reason)
+            .map_err(|error| ExecutionPortError::Execution(Box::new(error)))
     }
 
     fn observe_abandoned(&self, session: &SessionId, execution: &ExecutionId) {
@@ -224,10 +231,13 @@ impl ExecutionPort for LiveExecutor {
         })
     }
 
-    fn running_write_grants(&self, session: &SessionId) -> Result<Vec<RunningWriteGrant>, String> {
+    fn running_write_grants(
+        &self,
+        session: &SessionId,
+    ) -> Result<Vec<RunningWriteGrant>, ExecutionPortError> {
         self.terminals()
             .running_write_grants(session)
-            .map_err(|error| error.to_string())
+            .map_err(|error| ExecutionPortError::Execution(Box::new(error)))
     }
 
     fn revoke_write_grant<'a>(
@@ -236,13 +246,13 @@ impl ExecutionPort for LiveExecutor {
         session: Option<&'a SessionId>,
         resource: &'a str,
         operation: Option<&'a OperationId>,
-    ) -> BoxFuture<'a, Result<(), String>> {
+    ) -> BoxFuture<'a, Result<(), ExecutionPortError>> {
         let terminals = self.terminals();
         Box::pin(async move {
             terminals
                 .revoke_write_grant(project, session, resource, operation)
                 .await
-                .map_err(|error| error.to_string())
+                .map_err(|error| ExecutionPortError::Execution(Box::new(error)))
         })
     }
 

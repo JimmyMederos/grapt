@@ -50,17 +50,68 @@ pub(crate) fn publish_id<S: ExposedStore>(
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum InputAdmittedError {
+    #[error("input admission is not an object")]
+    NotObject,
+    #[error("input admission has an unknown field")]
+    UnknownField,
+    #[error("input admission has no input")]
+    MissingInput,
+    #[error("{0}")]
+    InboxDecode(#[from] grapt_session::inbox::InboxEventError),
+    #[error("synthetic admission has no Rust authorization")]
+    UnauthorizedSynthetic,
+    #[error("synthetic input is not an object")]
+    SyntheticNotObject,
+    #[error("synthetic data is not an object")]
+    SyntheticDataNotObject,
+    #[error("session absent")]
+    MissingSession,
+    #[error("input identity absent")]
+    MissingInputId,
+    #[error("{0}")]
+    Wire(#[from] serde_json::Error),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum InputEventProjectError {
+    #[error("{0}")]
+    Read(#[from] grapt_store::event_publication::PublicationReadError),
+    #[error("{0}")]
+    Json(#[from] serde_json::Error),
+    #[error("committed input event has invalid identity or time")]
+    InvalidIdentityOrTime,
+    #[error("{0}")]
+    WireBound(&'static str),
+    #[error("permission ask has no replay coordinates")]
+    MissingAskCoordinates,
+    #[error("permission reply has no replay coordinates")]
+    MissingReplyCoordinates,
+    #[error("{0}")]
+    PermissionDecode(#[from] grapt_permission::PermissionEventError),
+    #[error("permission cancellation could not be decoded")]
+    UndecodedPermissionCancel,
+    #[error("{0}")]
+    Admitted(#[from] InputAdmittedError),
+    #[error("committed notification cursor names another event kind")]
+    UnexpectedKind,
+}
+
 pub(crate) fn publish<S: ExposedStore>(
     inbox: &Inbox<S>,
     hub: &DogfoodEventHub,
     session: &SessionId,
     seq: u64,
 ) {
-    if let Err(error) = project(inbox, session, seq).and_then(|event| {
-        hub.publish(&event)
+    let result = match project(inbox, session, seq) {
+        Ok(event) => hub
+            .publish(&event)
             .map(|_| ())
-            .map_err(|error| error.to_string())
-    }) {
+            .map_err(|error| error.to_string()),
+        Err(error) => Err(error.to_string()),
+    };
+    if let Err(error) = result {
         hub.invalidate_session_because(
             session,
             &format!(
@@ -74,23 +125,23 @@ pub(crate) fn project<S: ExposedStore>(
     inbox: &Inbox<S>,
     session: &SessionId,
     seq: u64,
-) -> Result<DogfoodEvent, String> {
+) -> Result<DogfoodEvent, InputEventProjectError> {
     let grapt_store::event_publication::InputFact {
         id,
         kind,
         created,
         data,
     } = grapt_store::event_publication::input_fact(inbox.store(), session, seq)?;
-    let value: serde_json::Value =
-        serde_json::from_str(&data).map_err(|error| error.to_string())?;
+    let value: serde_json::Value = serde_json::from_str(&data)?;
     if value.get("sessionID").and_then(serde_json::Value::as_str) != Some(session.as_str())
         || created < 0
     {
-        return Err("committed input event has invalid identity or time".into());
+        return Err(InputEventProjectError::InvalidIdentityOrTime);
     }
     let id = crate::wire_dto::decode(serde_json::json!(id))?;
-    let created = FiniteF64::try_new(created as f64)?;
-    let aggregate = AggregateIdDto::try_new(session.as_str())?;
+    let created = FiniteF64::try_new(created as f64).map_err(InputEventProjectError::WireBound)?;
+    let aggregate =
+        AggregateIdDto::try_new(session.as_str()).map_err(InputEventProjectError::WireBound)?;
     let envelope = Envelope {
         id,
         created,
@@ -110,11 +161,10 @@ pub(crate) fn project<S: ExposedStore>(
         )),
         "permission.cancelled.1" => {
             if !matches!(
-                grapt_permission::PermissionEvent::decode("permission.cancelled", 1, &value)
-                    .map_err(|error| error.to_string())?,
+                grapt_permission::PermissionEvent::decode("permission.cancelled", 1, &value)?,
                 Some(grapt_permission::PermissionEvent::Cancelled { .. })
             ) {
-                return Err("permission cancellation could not be decoded".into());
+                return Err(InputEventProjectError::UndecodedPermissionCancel);
             }
             Ok(DogfoodEvent::PermissionCancelled(envelope.decode(value)?))
         }
@@ -134,7 +184,7 @@ pub(crate) fn project<S: ExposedStore>(
         "session.subagent-model.cleared.1" => {
             Ok(DogfoodEvent::SubagentModelCleared(envelope.decode(value)?))
         }
-        _ => Err("committed notification cursor names another event kind".into()),
+        _ => Err(InputEventProjectError::UnexpectedKind),
     }
 }
 
@@ -155,23 +205,24 @@ impl Envelope {
     fn decode<D: serde::de::DeserializeOwned>(
         self,
         value: serde_json::Value,
-    ) -> Result<DurableEvent<D>, String> {
+    ) -> Result<DurableEvent<D>, serde_json::Error> {
         Ok(self.carrying(crate::wire_dto::decode(value)?))
     }
 }
 
 /// A committed permission ask as its public payload, with its replay
 /// coordinates and preview.
-fn permission_asked_data(value: &serde_json::Value) -> Result<serde_json::Value, String> {
+fn permission_asked_data(
+    value: &serde_json::Value,
+) -> Result<serde_json::Value, InputEventProjectError> {
     let Some(grapt_permission::PermissionEvent::Asked {
         id: permission,
         session: owner,
         action,
         coordinates: Some(coordinates),
-    }) = grapt_permission::PermissionEvent::decode("permission.asked", 2, value)
-        .map_err(|error| error.to_string())?
+    }) = grapt_permission::PermissionEvent::decode("permission.asked", 2, value)?
     else {
-        return Err("permission ask has no replay coordinates".into());
+        return Err(InputEventProjectError::MissingAskCoordinates);
     };
     let mut data = serde_json::json!({"id":permission.as_str(),"sessionID":owner.as_str(),"action":action,"resources":coordinates.resources});
     if let Some(save) = coordinates.save {
@@ -188,16 +239,17 @@ fn permission_asked_data(value: &serde_json::Value) -> Result<serde_json::Value,
 }
 
 /// A committed permission reply as its public payload.
-fn permission_replied_data(value: &serde_json::Value) -> Result<serde_json::Value, String> {
+fn permission_replied_data(
+    value: &serde_json::Value,
+) -> Result<serde_json::Value, InputEventProjectError> {
     let Some(grapt_permission::PermissionEvent::Replied {
         request,
         session: owner,
         reply,
         ..
-    }) = grapt_permission::PermissionEvent::decode("permission.replied", 2, value)
-        .map_err(|error| error.to_string())?
+    }) = grapt_permission::PermissionEvent::decode("permission.replied", 2, value)?
     else {
-        return Err("permission reply has no replay coordinates".into());
+        return Err(InputEventProjectError::MissingReplyCoordinates);
     };
     let reply = match reply {
         grapt_types::PermissionReply::Once => "once",
@@ -210,30 +262,29 @@ fn permission_replied_data(value: &serde_json::Value) -> Result<serde_json::Valu
 
 pub(crate) fn admitted_data(
     value: serde_json::Value,
-) -> Result<grapt_api::wire::InputAdmittedData, String> {
+) -> Result<grapt_api::wire::InputAdmittedData, InputAdmittedError> {
     use grapt_api::wire::{InputAdmittedData, InputAdmittedMessageDto};
     use grapt_schema::Required;
     if value
         .as_object()
-        .ok_or("input admission is not an object")?
+        .ok_or(InputAdmittedError::NotObject)?
         .keys()
         .any(|name| !matches!(name.as_str(), "sessionID" | "inputID" | "input"))
     {
-        return Err("input admission has an unknown field".into());
+        return Err(InputAdmittedError::UnknownField);
     }
-    let raw = value.get("input").ok_or("input admission has no input")?;
+    let raw = value.get("input").ok_or(InputAdmittedError::MissingInput)?;
     let input = if raw.get("type").and_then(serde_json::Value::as_str) == Some("synthetic") {
         if !matches!(
-            grapt_session::inbox::InboxEvent::decode("session.input.admitted", 1, &value)
-                .map_err(|error| error.to_string())?,
+            grapt_session::inbox::InboxEvent::decode("session.input.admitted", 1, &value)?,
             Some(grapt_session::inbox::InboxEvent::SyntheticAdmitted { .. })
         ) {
-            return Err("synthetic admission has no Rust authorization".into());
+            return Err(InputAdmittedError::UnauthorizedSynthetic);
         }
         let mut public = raw.clone();
         let fields = public
             .as_object_mut()
-            .ok_or("synthetic input is not an object")?;
+            .ok_or(InputAdmittedError::SyntheticNotObject)?;
         // Internal admission markers do not belong in the public wire DTO.
         for name in ["rustAuthorized", "nativeMailWake", "nativeMailTarget"] {
             fields.remove(name);
@@ -241,7 +292,7 @@ pub(crate) fn admitted_data(
         let data = fields
             .get_mut("data")
             .and_then(serde_json::Value::as_object_mut)
-            .ok_or("synthetic data is not an object")?;
+            .ok_or(InputAdmittedError::SyntheticDataNotObject)?;
         for name in ["description", "metadata"] {
             if data.get(name).is_some_and(serde_json::Value::is_null) {
                 data.remove(name);
@@ -256,13 +307,16 @@ pub(crate) fn admitted_data(
     };
     Ok(InputAdmittedData::new(
         Required::new(crate::wire_dto::decode(
-            value.get("sessionID").cloned().ok_or("session absent")?,
+            value
+                .get("sessionID")
+                .cloned()
+                .ok_or(InputAdmittedError::MissingSession)?,
         )?),
         Required::new(crate::wire_dto::decode(
             value
                 .get("inputID")
                 .cloned()
-                .ok_or("input identity absent")?,
+                .ok_or(InputAdmittedError::MissingInputId)?,
         )?),
         Required::new(input),
     ))

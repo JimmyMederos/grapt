@@ -29,7 +29,7 @@ pub(crate) enum RowRenderError {
         source: Box<RowRenderError>,
     },
     #[error("{0}")]
-    Assistant(String),
+    Assistant(#[from] crate::history_json::AssistantJsonError),
     #[error("compaction recent lineage was not read")]
     MissingCompactionRecent,
     #[error("{0}")]
@@ -46,7 +46,7 @@ pub(crate) enum ShellRowError {
     #[error("shell output size is out of range: {0}")]
     Size(#[from] std::num::TryFromIntError),
     #[error("shell row does not match its contract: {0}")]
-    Contract(String),
+    Contract(#[source] serde_json::Error),
     #[error("shell row could not be encoded: {0}")]
     Encode(#[from] serde_json::Error),
 }

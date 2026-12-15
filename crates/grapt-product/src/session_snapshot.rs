@@ -91,12 +91,12 @@ fn sections(
     let failed = |error: String| Error::Unknown(unknown(error));
     let permissions = permission::pinned_rows(store, principal, session)
         .map_err(|error| failed(error.to_string()))?;
-    let forms = pending_forms(store, session).map_err(failed)?;
+    let forms = pending_forms(store, session).map_err(|error| failed(error.to_string()))?;
     let fields = application
         .app()
         .executor
         .session_state_fields(store.connection(), session);
-    let execution = decode(Value::Object(fields)).map_err(failed)?;
+    let execution = decode(Value::Object(fields)).map_err(|error| failed(error.to_string()))?;
     Ok(Sections {
         seq,
         rows,
@@ -120,14 +120,23 @@ fn revision(connection: &rusqlite::Connection, session: &SessionId) -> Result<u6
         .ok_or_else(|| Error::SessionNotFound(not_found(session)))
 }
 
+#[derive(Debug, thiserror::Error)]
+enum PendingFormsError {
+    #[error("{0}")]
+    Store(#[from] grapt_store::form::catalog::FormCatalogError),
+    #[error("{0}")]
+    Decode(#[from] serde_json::Error),
+}
+
 /// The session's pending forms on the lease store, typed as the form route types them.
 fn pending_forms(
     store: &grapt_store::EventStore,
     session: &SessionId,
-) -> Result<SessionFormListResponseDto, String> {
-    let forms = grapt_store::form::catalog::pending_forms_for(store, Some(session))
-        .map_err(|error| error.to_string())?;
-    decode(json!({"data": forms.into_iter().map(|form| form.info).collect::<Vec<_>>()}))
+) -> Result<SessionFormListResponseDto, PendingFormsError> {
+    let forms = grapt_store::form::catalog::pending_forms_for(store, Some(session))?;
+    Ok(decode(json!({
+        "data": forms.into_iter().map(|form| form.info).collect::<Vec<_>>()
+    }))?)
 }
 
 /// One live block, typed straight from the registry.

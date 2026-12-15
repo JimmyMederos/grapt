@@ -26,7 +26,7 @@ pub(crate) enum SideContextReadError {
     #[error("{0}")]
     Head(#[from] SessionQueryError),
     #[error("{0}")]
-    Instructions(String),
+    Instructions(#[source] crate::instructions::InstructionSnapshotError),
 }
 
 impl LiveExecutor {

@@ -295,14 +295,23 @@ impl ServerApplication {
             .ok_or_else(|| {
                 StopReceiptError::ResumePending("session agent identity is invalid".into())
             })?;
-        let resumed = (|| {
+        #[derive(Debug, thiserror::Error)]
+        enum ResumeScheduleError {
+            #[error("{0}")]
+            Reserve(#[from] crate::prompt_mailbox::PromptAdmissionError),
+            #[error("{0}")]
+            Wake(#[from] grapt_engine::wake_custody::WakeError),
+            #[error("{0}")]
+            Schedule(#[from] crate::prompt_submission::ScheduleAdmittedError),
+        }
+        let resumed = (|| -> Result<_, ResumeScheduleError> {
             let reservation = self.coordination.prompt_mailbox.reserve()?;
             let wake = self
                 .coordination
                 .wake_slots
                 .bind_reservation(wake, Path::new(record.placement.directory()))?
                 .after_interrupt();
-            crate::prompt_submission::schedule_admitted(
+            Ok(crate::prompt_submission::schedule_admitted(
                 self,
                 principal,
                 crate::prompt_submission::AdmittedExecution::waking(
@@ -313,7 +322,7 @@ impl ServerApplication {
                     reservation,
                     wake,
                 ),
-            )
+            )?)
         })()
         .map_err(|reason| {
             StopReceiptError::ResumePending(format!(

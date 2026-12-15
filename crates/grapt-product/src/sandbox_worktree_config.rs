@@ -118,7 +118,7 @@ pub(crate) async fn before_command(
     }
     let warning = notice_text(missing(root).await);
     if let Err(error) = notices.record(session, warning).await {
-        report_failure(session, &error);
+        report_failure(session, &error.to_string());
     }
 }
 
@@ -141,7 +141,10 @@ pub(crate) async fn observe_with(
 ) {
     let inspection = inspect_with(root, sandbox).await;
     let recorded = match writer_ready {
-        Ok(()) => notices.record(session, notice_text(inspection)).await,
+        Ok(()) => notices
+            .record(session, notice_text(inspection))
+            .await
+            .map_err(|error| error.to_string()),
         Err(error) => Err(error.to_string()),
     };
     if let Err(error) = recorded {

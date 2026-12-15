@@ -47,7 +47,7 @@ pub(crate) enum FollowupError {
     #[error("execution identity was invalid")]
     InvalidExecutionId,
     #[error("{0}")]
-    ModelTarget(String),
+    ModelTarget(#[source] crate::execution_port::ExecutionPortError),
     #[error("followup activity owner closed")]
     ActivityClosed(#[source] watch::error::RecvError),
     #[error("operation identity")]

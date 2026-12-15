@@ -6,6 +6,14 @@ use grapt_session::inbox::InboxGateway;
 use grapt_store::{OsRandomIds, SystemClock};
 use grapt_types::{DeterministicAuthorities, SessionId};
 
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum SandboxWorktreeNoticeError {
+    #[error("sandbox notice store is unavailable: {0}")]
+    StoreUnavailable(#[source] grapt_store::gateway::GatewayError),
+    #[error("{0}")]
+    Notice(#[from] grapt_session::notice::NoticeError),
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct SandboxWorktreeNotices {
     gateway: InboxGateway,
@@ -33,7 +41,7 @@ impl SandboxWorktreeNotices {
         &self,
         session: &SessionId,
         warning: Option<String>,
-    ) -> Result<(), String> {
+    ) -> Result<(), SandboxWorktreeNoticeError> {
         let clock = Arc::clone(&self.clock);
         let ids = Arc::clone(&self.ids);
         let notice_session = session.clone();
@@ -50,8 +58,7 @@ impl SandboxWorktreeNotices {
                 .map(|notice| notice.is_some())
             })
             .await
-            .map_err(|error| format!("sandbox notice store is unavailable: {error}"))?
-            .map_err(|error| error.to_string())?;
+            .map_err(SandboxWorktreeNoticeError::StoreUnavailable)??;
         if changed {
             self.hub.reconcile_because(
                 grapt_api::ReconcileReason::UnpublishedAdvisoryNotice,

@@ -149,7 +149,7 @@ fn map_event(
         "session.input.admitted.1" => Some(DogfoodEvent::InputAdmitted(
             envelope.wrap(
                 crate::application::input_events::admitted_data(event.data)
-                    .map_err(|detail| corrupt_row(&event.id, detail))?,
+                    .map_err(|detail| corrupt_row(&event.id, detail.to_string()))?,
             ),
         )),
         "session.input.promoted.1" => Some(DogfoodEvent::InputPromoted(
@@ -304,7 +304,7 @@ fn decode_row<T: serde::de::DeserializeOwned>(
     data: Value,
     id: &EventId,
 ) -> Result<T, CapturePageError> {
-    decode(data).map_err(|detail| corrupt_row(id, detail))
+    decode(data).map_err(|detail| corrupt_row(id, detail.to_string()))
 }
 
 /// An ask committed without replay coordinates cannot be projected.

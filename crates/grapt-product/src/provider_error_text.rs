@@ -5,17 +5,25 @@ use std::path::{Path, PathBuf};
 
 pub(crate) const LOG: &str = "logs/provider-error.txt";
 
-pub(crate) fn open(root: &Path) -> Result<grapt_provider::ProviderErrorText, String> {
-    if !crate::input::read_provider_error_text(&root.join("service.conf"))
-        .map_err(|error| error.to_string())?
-    {
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ProviderErrorTextError {
+    #[error("{0}")]
+    Config(#[from] crate::product_refusal::ProductRefusal),
+    #[error("provider error-text path is not UTF-8")]
+    NonUtf8Path,
+    #[error("{0}")]
+    InvalidPath(&'static str),
+}
+
+pub(crate) fn open(
+    root: &Path,
+) -> Result<grapt_provider::ProviderErrorText, ProviderErrorTextError> {
+    if !crate::input::read_provider_error_text(&root.join("service.conf"))? {
         return Ok(grapt_provider::ProviderErrorText::disabled());
     }
     let path = root.join(LOG);
-    let label = path
-        .to_str()
-        .ok_or("provider error-text path is not UTF-8")?;
-    grapt_provider::ProviderErrorText::at(label).map_err(str::to_owned)
+    let label = path.to_str().ok_or(ProviderErrorTextError::NonUtf8Path)?;
+    grapt_provider::ProviderErrorText::at(label).map_err(ProviderErrorTextError::InvalidPath)
 }
 
 /// The reader carries its own volatile detail to this product observer. One

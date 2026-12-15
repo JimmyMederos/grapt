@@ -71,7 +71,7 @@ impl ConfiguredLayer {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum PermissionRuleCause {
+enum PermissionRuleCause {
     #[error("agent must be an object; define roles under agents")]
     LegacyAgentNotObject,
     #[error("agent entries must be objects")]
@@ -97,9 +97,9 @@ pub(crate) enum PermissionRuleCause {
 #[derive(Debug, thiserror::Error)]
 #[error("{}", grapt_extensions::refusal_text(&cause.to_string(), Path::new(source)))]
 pub(crate) struct PermissionConfigError {
-    pub(crate) source: String,
+    source: String,
     #[source]
-    pub(crate) cause: PermissionRuleCause,
+    cause: PermissionRuleCause,
 }
 
 impl PermissionConfigError {

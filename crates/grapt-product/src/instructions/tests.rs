@@ -51,7 +51,7 @@ impl Fixture {
                 directory: root.join("project/sub"),
                 project: root.join("project"),
                 config: root.join("config"),
-                skills: Ok(Vec::new()),
+                skills: SkillsLoad::Loaded(Vec::new()),
                 skill_warnings: Vec::new(),
                 project_memory: ProjectMemoryLoad::Loaded(None),
             },
@@ -635,7 +635,8 @@ fn skill(id: &str, description: &str) -> crate::catalogs::SkillSummary {
 #[test]
 fn skd_skill_guidance_defers_metadata_until_discovery() -> Result<(), Box<dyn std::error::Error>> {
     let mut fixture = Fixture::new()?;
-    fixture.effective.roots.skills = Ok(vec![skill("release-notes", "Draft release notes.")]);
+    fixture.effective.roots.skills =
+        SkillsLoad::Loaded(vec![skill("release-notes", "Draft release notes.")]);
     let rendered = text(&fixture.effective.refresh()?);
     assert!(rendered.contains("1 available skills"));
     assert!(rendered.contains("task keywords"));
@@ -659,7 +660,8 @@ fn skill_count_and_metadata_size_do_not_expand_the_initial_prompt() {
 fn skd_an_unreadable_skill_catalog_does_not_stop_a_new_session(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut fixture = Fixture::new()?;
-    fixture.effective.roots.skills = Err("skill frontmatter is malformed".to_owned());
+    fixture.effective.roots.skills =
+        SkillsLoad::Unavailable("skill frontmatter is malformed".to_owned());
     let rendered = text(&fixture.effective.refresh()?);
     assert!(!rendered.contains("available skills"));
     assert!(rendered.contains("core/skill-guidance is temporarily unavailable"));
@@ -670,13 +672,15 @@ fn skd_an_unreadable_skill_catalog_does_not_stop_a_new_session(
 #[test]
 fn skd_a_broken_skill_catalog_keeps_the_last_guidance() -> Result<(), Box<dyn std::error::Error>> {
     let mut fixture = Fixture::new()?;
-    fixture.effective.roots.skills = Ok(vec![skill("release-notes", "Draft release notes.")]);
+    fixture.effective.roots.skills =
+        SkillsLoad::Loaded(vec![skill("release-notes", "Draft release notes.")]);
     fixture.effective.refresh()?;
     // Restart: the last guidance comes from the durable store, not memory.
     let mut store = EventStore::open(&fixture.root.join("events.sqlite3"), "skd-restart")?;
     store.elect_writer(&AggregateId::Session(fixture.effective.session.clone()))?;
     fixture.replace_store(store)?;
-    fixture.effective.roots.skills = Err("skill directory is unreadable".to_owned());
+    fixture.effective.roots.skills =
+        SkillsLoad::Unavailable("skill directory is unreadable".to_owned());
     let rendered = text(&fixture.effective.refresh()?);
     assert!(
         rendered.contains("1 available skills"),
@@ -689,9 +693,10 @@ fn skd_a_broken_skill_catalog_keeps_the_last_guidance() -> Result<(), Box<dyn st
 #[test]
 fn skd_no_offered_skills_withdraws_the_guidance() -> Result<(), Box<dyn std::error::Error>> {
     let mut fixture = Fixture::new()?;
-    fixture.effective.roots.skills = Ok(vec![skill("release-notes", "Draft release notes.")]);
+    fixture.effective.roots.skills =
+        SkillsLoad::Loaded(vec![skill("release-notes", "Draft release notes.")]);
     fixture.effective.refresh()?;
-    fixture.effective.roots.skills = Ok(Vec::new());
+    fixture.effective.roots.skills = SkillsLoad::Loaded(Vec::new());
     let rendered = text(&fixture.effective.refresh()?);
     assert!(!rendered.contains("available skills"));
     Ok(())

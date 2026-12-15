@@ -125,7 +125,7 @@ fn snapshot(
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum CostEstimateError {
+enum CostEstimateError {
     #[error("{0}")]
     Pricing(#[from] pricing::PriceError),
     #[error("{0}")]

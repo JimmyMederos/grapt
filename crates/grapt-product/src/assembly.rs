@@ -92,7 +92,7 @@ fn initialize_production_inbox(
     #[cfg(feature = "loopback-provider-testkit")]
     if !ephemeral {
         crate::fixture_seam::observe_startup_commits(service_root, &mut store)
-            .map_err(ServerRefusal::Compose)?;
+            .map_err(|error| ServerRefusal::Compose(error.to_string()))?;
     }
     let _ = ephemeral;
     schemas::install_fresh(&mut store)
@@ -240,7 +240,9 @@ fn claim_store(
 > {
     let generation = crate::subagent_lifecycle::adopt_runtime(gateway, clock.now().as_millis())
         .map_err(|error| ServerRefusal::Compose(error.to_string()))?;
-    let view = permission_view::PermissionView::attach(gateway).map_err(ServerRefusal::Compose)?;
+    let view = permission_view::PermissionView::attach(gateway).map_err(|error| {
+        ServerRefusal::Compose(format!("permission view could not attach: {error}"))
+    })?;
     Ok((generation, view))
 }
 

@@ -34,11 +34,24 @@ pub(crate) async fn response(
     decode(json!({"location":location.wire(), "data":data})).map_err(invalid)
 }
 
-pub(crate) fn rows(records: &Connections, legacy: Option<(&str, &str)>) -> Result<Value, String> {
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum IntegrationCatalogError {
+    #[error("{0}")]
+    Catalog(#[from] grapt_connections::catalog::CatalogError),
+    #[error("invalid OpenAI authentication methods")]
+    InvalidOpenAiMethods,
+    #[error("invalid OpenRouter authentication methods")]
+    InvalidOpenRouterMethods,
+    #[error("invalid integration projection")]
+    InvalidProjection,
+}
+
+pub(crate) fn rows(
+    records: &Connections,
+    legacy: Option<(&str, &str)>,
+) -> Result<Value, IntegrationCatalogError> {
     let mut rows = std::collections::BTreeMap::new();
-    for integration in
-        grapt_connections::catalog::integrations().map_err(|error| error.to_string())?
-    {
+    for integration in grapt_connections::catalog::integrations()? {
         let mut methods = Vec::new();
         if let Some(provider) = integration.key {
             methods.push(if provider.family().is_vertex() {
@@ -47,8 +60,7 @@ pub(crate) fn rows(records: &Connections, legacy: Option<(&str, &str)>) -> Resul
                 json!({"type":"key"})
             });
             let names: Vec<_> = provider
-                .environment_names()
-                .map_err(|error| error.to_string())?
+                .environment_names()?
                 .into_iter()
                 .filter(|name| std::env::var_os(name).is_some())
                 .collect();
@@ -65,11 +77,11 @@ pub(crate) fn rows(records: &Connections, legacy: Option<(&str, &str)>) -> Resul
     if let Some(openai) = rows.get_mut("openai") {
         openai["methods"]
             .as_array_mut()
-            .ok_or("invalid OpenAI authentication methods")?
+            .ok_or(IntegrationCatalogError::InvalidOpenAiMethods)?
             .push(json!({"type":"oauth","id":"chatgpt-device","label":"ChatGPT (device code)"}));
         openai["methods"]
             .as_array_mut()
-            .ok_or("invalid OpenAI authentication methods")?
+            .ok_or(IntegrationCatalogError::InvalidOpenAiMethods)?
             .insert(
                 0,
                 json!({"type":"oauth","id":"chatgpt-browser","label":"ChatGPT (browser)"}),
@@ -79,7 +91,7 @@ pub(crate) fn rows(records: &Connections, legacy: Option<(&str, &str)>) -> Resul
     if let Some(openrouter) = rows.get_mut("openrouter") {
         openrouter["methods"]
             .as_array_mut()
-            .ok_or("invalid OpenRouter authentication methods")?
+            .ok_or(IntegrationCatalogError::InvalidOpenRouterMethods)?
             .insert(
                 0,
                 json!({"type":"oauth","id":"openrouter-browser","label":"OpenRouter (browser)"}),
@@ -106,7 +118,7 @@ pub(crate) fn rows(records: &Connections, legacy: Option<(&str, &str)>) -> Resul
         };
         row["connections"]
             .as_array_mut()
-            .ok_or("invalid integration projection")?
+            .ok_or(IntegrationCatalogError::InvalidProjection)?
             .push(connection);
     }
     let mut rows: Vec<_> = rows.into_values().collect();

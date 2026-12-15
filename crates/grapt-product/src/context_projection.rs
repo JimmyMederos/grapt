@@ -6,6 +6,14 @@ use std::collections::BTreeSet;
 /// Build a request projection without changing durable conversation history:
 /// its estimate, or `None`, leaving `original` untouched, when dropping every
 /// droppable exchange still does not bring it within `limit`.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ContextTrimError {
+    #[error("context trim has an invalid protected input boundary")]
+    InvalidProtectedBoundary,
+    #[error("{0}")]
+    Estimate(#[from] grapt_provider::RequestEncodingError),
+}
+
 pub(crate) fn trim(
     original: &mut ProviderRequest,
     history_start: usize,
@@ -13,11 +21,11 @@ pub(crate) fn trim(
     label: &str,
     encoding: &grapt_provider::RequestEncoding,
     limit: u64,
-) -> Result<Option<u64>, String> {
+) -> Result<Option<u64>, ContextTrimError> {
     // Hooks, mail and the complete live exchange follow the current input.
     // Prefix instructions (including authorization) stay byte-for-byte.
     if protected_from < history_start || protected_from > input(original).len() {
-        return Err("context trim has an invalid protected input boundary".into());
+        return Err(ContextTrimError::InvalidProtectedBoundary);
     }
     let mut projected = original.clone();
     let request = &mut projected;
@@ -66,18 +74,14 @@ pub(crate) fn trim(
         }),
     );
     let mut removed = 0;
-    let mut after = encoding
-        .estimate(request)
-        .map_err(|error| error.to_string())?;
+    let mut after = encoding.estimate(request)?;
     for (start, end) in candidates {
         if after <= limit {
             break;
         }
         input_mut(request).drain(start + 1 - removed..end + 1 - removed);
         removed += end - start;
-        after = encoding
-            .estimate(request)
-            .map_err(|error| error.to_string())?;
+        after = encoding.estimate(request)?;
     }
     if after > limit {
         return Ok(None);

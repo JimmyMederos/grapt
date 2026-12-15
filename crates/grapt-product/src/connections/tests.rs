@@ -42,7 +42,7 @@ fn every_emitted_server_row_decodes_as_the_closed_dto() {
     );
 
     for row in snapshot.servers(&entries) {
-        let decoded: Result<grapt_api::wire::McpServerDto, String> = decode(row.clone());
+        let decoded: Result<grapt_api::wire::McpServerDto, _> = decode(row.clone());
         assert!(
             decoded.is_ok(),
             "an emitted row must decode as Mcp.Server: {row} -> {decoded:?}"
@@ -604,8 +604,10 @@ fn native_inspection_preserves_closed_server_status_and_reports_tool_omissions(
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["server"]["status"]["status"], "disabled");
     assert_eq!(rows[0]["tools"], json!([]));
-    let _: grapt_api::wire::McpInspectionServerDto = decode(rows[0].clone())?;
-    let _: grapt_api::wire::McpServerDto = decode(rows[0]["server"].clone())?;
+    let _: grapt_api::wire::McpInspectionServerDto =
+        decode(rows[0].clone()).map_err(|e| e.to_string())?;
+    let _: grapt_api::wire::McpServerDto =
+        decode(rows[0]["server"].clone()).map_err(|e| e.to_string())?;
     let published = grapt_extensions::mcp::PublishedTools {
         shadowed: vec![withheld("srv", "srv_read"), withheld("other", "other_read")],
         ..Default::default()
@@ -617,7 +619,8 @@ fn native_inspection_preserves_closed_server_status_and_reports_tool_omissions(
         .as_str()
         .ok_or("omission")?
         .contains("built-in"));
-    let _: grapt_api::wire::McpInspectionToolDto = decode(tools[0].clone())?;
+    let _: grapt_api::wire::McpInspectionToolDto =
+        decode(tools[0].clone()).map_err(|e| e.to_string())?;
     Ok(())
 }
 

@@ -161,7 +161,7 @@ pub(crate) fn child_output_for_execution(
         |child, candidate| {
             application
                 .assistant_json(child, candidate)
-                .map_err(ChildOutcome::Failed)
+                .map_err(|error| ChildOutcome::Failed(error.to_string()))
         },
     )
 }
@@ -392,7 +392,7 @@ pub(crate) fn child_output(
         |child, candidate| {
             application
                 .assistant_json(child, candidate)
-                .map_err(ChildOutcome::Failed)
+                .map_err(|error| ChildOutcome::Failed(error.to_string()))
         },
     )
 }

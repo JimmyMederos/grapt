@@ -43,7 +43,8 @@ fn sink(
         agent: WireId::parse("agt_latch_witness".to_owned()).ok_or("agent refused")?,
         model: crate::application::decode(
             serde_json::json!({"providerID":"openai","id":"gpt-live"}),
-        )?,
+        )
+        .map_err(|error| error.to_string())?,
         message: None,
     };
     Ok((sink, gateway))

@@ -152,7 +152,7 @@ fn page(
     session: &SessionId,
     query: serde_json::Value,
 ) -> Result<(serde_json::Value, usize), String> {
-    let query = crate::application::decode(query)?;
+    let query = crate::application::decode(query).map_err(|error| error.to_string())?;
     let page = MessagePage::parse(query).map_err(|error| format!("{error:?}"))?;
     let session = session.clone();
     // Rows are counted on the thread that renders them.

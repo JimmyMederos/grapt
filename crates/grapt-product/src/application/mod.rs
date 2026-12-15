@@ -152,6 +152,8 @@ pub(crate) enum IdentityMintError {
     Execution,
     #[error("event identity was invalid")]
     Event(#[source] grapt_types::IdError),
+    #[error("form identity was invalid")]
+    Form(#[source] grapt_types::IdError),
 }
 
 impl From<IdentityMintError> for String {

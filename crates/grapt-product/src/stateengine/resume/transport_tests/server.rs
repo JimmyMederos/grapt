@@ -80,7 +80,8 @@ impl Script {
                 custody
                     .lock()
                     .map_err(|_| "custody")?
-                    .put(session.clone(), "SCC_CAPABILITY")?;
+                    .put(session.clone(), "SCC_CAPABILITY")
+                    .map_err(|error| error.to_string())?;
             }
         }
         assert_eq!(

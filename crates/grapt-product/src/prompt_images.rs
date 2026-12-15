@@ -39,10 +39,34 @@ pub(crate) fn prepare_receipt(bytes: Vec<u8>) -> Result<Vec<u8>, ImagePrepareErr
     .map_err(ImagePrepareError::Receipt)
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum PromptImageError {
+    #[error("attachment URI is absent")]
+    MissingUri,
+    #[error("a prompt supports at most four images")]
+    TooManyImages,
+    #[error("inline image data is absent")]
+    MissingInlineData,
+    #[error("image attachment must be base64 PNG, JPEG, GIF or WebP")]
+    UnsupportedMedia,
+    #[error("image attachment exceeds its input bound")]
+    InputBoundExceeded,
+    #[error("image attachment base64 is invalid")]
+    InvalidBase64,
+    #[error("{0}")]
+    Prepare(#[from] ImagePrepareError),
+    #[error("image capture bound is invalid")]
+    InvalidCaptureBound,
+    #[error("image attachment capture failed")]
+    CaptureFailed,
+    #[error("image attachment capture was truncated")]
+    CaptureTruncated,
+}
+
 pub(crate) fn capture(
     artifacts: &FilesystemArtifactStore,
     request: &Value,
-) -> Result<Vec<ArtifactRef>, String> {
+) -> Result<Vec<ArtifactRef>, PromptImageError> {
     let files = request
         .get("files")
         .and_then(Value::as_array)
@@ -53,14 +77,16 @@ pub(crate) fn capture(
         let uri = file
             .get("uri")
             .and_then(Value::as_str)
-            .ok_or("attachment URI is absent")?;
+            .ok_or(PromptImageError::MissingUri)?;
         if !uri.starts_with("data:image/") {
             continue;
         }
         if images.len() == 4 {
-            return Err("a prompt supports at most four images".into());
+            return Err(PromptImageError::TooManyImages);
         }
-        let (header, data) = uri.split_once(',').ok_or("inline image data is absent")?;
+        let (header, data) = uri
+            .split_once(',')
+            .ok_or(PromptImageError::MissingInlineData)?;
         if !matches!(
             header,
             "data:image/png;base64"
@@ -68,17 +94,18 @@ pub(crate) fn capture(
                 | "data:image/gif;base64"
                 | "data:image/webp;base64"
         ) {
-            return Err("image attachment must be base64 PNG, JPEG, GIF or WebP".into());
+            return Err(PromptImageError::UnsupportedMedia);
         }
         if data.len() > 1024 * 1024 {
-            return Err("image attachment exceeds its input bound".into());
+            return Err(PromptImageError::InputBoundExceeded);
         }
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(data)
-            .map_err(|_| "image attachment base64 is invalid")?;
+            .map_err(|_| PromptImageError::InvalidBase64)?;
         // Decode the actual bytes rather than trusting the declared MIME header.
-        let receipt = prepare_receipt(bytes).map_err(|error| error.to_string())?;
-        let bound = CaptureBound::new(1024 * 1024, 8192).ok_or("image capture bound is invalid")?;
+        let receipt = prepare_receipt(bytes)?;
+        let bound =
+            CaptureBound::new(1024 * 1024, 8192).ok_or(PromptImageError::InvalidCaptureBound)?;
         let captured = artifacts
             .capture(
                 std::io::Cursor::new(receipt),
@@ -86,9 +113,9 @@ pub(crate) fn capture(
                 ArtifactKind::CapturedOutput,
                 Sensitivity::SecretBearing,
             )
-            .map_err(|_| "image attachment capture failed")?;
+            .map_err(|_| PromptImageError::CaptureFailed)?;
         if !captured.disposition().is_complete() {
-            return Err("image attachment capture was truncated".into());
+            return Err(PromptImageError::CaptureTruncated);
         }
         images.push(captured.reference().clone());
     }

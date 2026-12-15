@@ -100,23 +100,35 @@ impl ServerApplication {
     }
 }
 
-fn launch_workspace(service: &Path) -> Result<String, String> {
+#[derive(Debug, thiserror::Error)]
+enum LaunchWorkspaceError {
+    #[error("service working directory is unavailable: {0}. Supply location.directory")]
+    WorkingDirectoryUnavailable(#[source] std::io::Error),
+    #[error("{0}")]
+    Environment(#[from] grapt_extensions::CatalogError),
+    #[error("default session directory is not UTF-8. Supply location.directory")]
+    NonUtf8Directory,
+    #[error("{0}")]
+    PrivatePaths(#[from] crate::tools::sandbox::SandboxConfigError),
+    #[error("default session directory is private or a filesystem root. Supply location.directory outside the service root and protected credential directories")]
+    PrivateOrRootDirectory,
+}
+
+fn launch_workspace(service: &Path) -> Result<String, LaunchWorkspaceError> {
     let directory = std::env::current_dir()
         .and_then(std::fs::canonicalize)
-        .map_err(|error| {
-            format!("service working directory is unavailable: {error}. Supply location.directory")
-        })?;
-    let environment = CatalogEnvironment::read(service).map_err(|error| error.to_string())?;
+        .map_err(LaunchWorkspaceError::WorkingDirectoryUnavailable)?;
+    let environment = CatalogEnvironment::read(service)?;
     let directory = match environment.isolation_ceiling() {
         Some(root) if !directory.starts_with(root) => root,
         Some(_) | None => &directory,
     };
     let directory = directory
         .to_str()
-        .ok_or("default session directory is not UTF-8. Supply location.directory")?;
+        .ok_or(LaunchWorkspaceError::NonUtf8Directory)?;
     let key = |path: &str| PathBuf::from(grapt_types::path::comparison_key(path));
     let workspace = key(directory);
-    let (_, denied) = private_paths(&environment).map_err(|error| error.to_string())?;
+    let (_, denied) = private_paths(&environment)?;
     if workspace.parent().is_none()
         || denied.iter().any(|denied| {
             denied
@@ -124,7 +136,7 @@ fn launch_workspace(service: &Path) -> Result<String, String> {
                 .is_none_or(|denied| workspace.starts_with(key(denied)))
         })
     {
-        return Err("default session directory is private or a filesystem root. Supply location.directory outside the service root and protected credential directories".into());
+        return Err(LaunchWorkspaceError::PrivateOrRootDirectory);
     }
     Ok(directory.to_owned())
 }
