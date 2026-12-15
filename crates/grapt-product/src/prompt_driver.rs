@@ -315,7 +315,7 @@ impl PromptDriver {
 
     /// Spawn an admitted job under custody, or fail it when custody is full.
     fn admit(&mut self, job: Job) {
-        if self.cancellations.len() >= 2 * crate::wake_custody::MAX_ACTIVE_EXECUTIONS {
+        if self.cancellations.len() >= 2 * grapt_engine::wake_custody::MAX_ACTIVE_EXECUTIONS {
             (job.failed)();
             return;
         }
@@ -572,7 +572,7 @@ mod tests {
                 entered.await.map_err(|_| "neighbor never entered")?;
                 // More failures than the total custody bound expose retained
                 // cancellation entries even when capacity permits are released.
-                for _ in 0..=crate::wake_custody::MAX_ACTIVE_EXECUTIONS {
+                for _ in 0..=grapt_engine::wake_custody::MAX_ACTIVE_EXECUTIONS {
                     let failed_tx = failed_tx.clone();
                     let entered_count = Arc::clone(&failed_jobs_entered);
                     mailbox.reserve()?.submit(
@@ -597,11 +597,11 @@ mod tests {
                 }
                 assert_eq!(
                     failed_jobs_entered.load(std::sync::atomic::Ordering::SeqCst),
-                    crate::wake_custody::MAX_ACTIVE_EXECUTIONS + 1,
+                    grapt_engine::wake_custody::MAX_ACTIVE_EXECUTIONS + 1,
                     "leaked cancellation records rejected work before it ran"
                 );
                 let mut held = Vec::new();
-                for _ in 1..crate::wake_custody::MAX_ACTIVE_EXECUTIONS {
+                for _ in 1..grapt_engine::wake_custody::MAX_ACTIVE_EXECUTIONS {
                     held.push(mailbox.reserve()?);
                 }
                 assert!(

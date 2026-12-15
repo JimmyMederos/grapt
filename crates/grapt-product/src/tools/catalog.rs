@@ -75,3 +75,20 @@ pub(super) fn definitions() -> Vec<ToolDefinition> {
         tool_definition::<super::memory::Arguments>(super::memory::DESCRIPTION),
     ]
 }
+
+pub(super) fn repair_schemas() -> &'static grapt_engine::call_repair::ToolSchemas {
+    static SCHEMAS: std::sync::OnceLock<grapt_engine::call_repair::ToolSchemas> =
+        std::sync::OnceLock::new();
+    SCHEMAS.get_or_init(|| {
+        grapt_engine::call_repair::ToolSchemas::new(
+            BUILTIN_TOOL_NAMES.iter().copied(),
+            definitions()
+                .into_iter()
+                .map(|definition| (definition.name, definition.input_schema)),
+            [(
+                super::EXECUTE_TOOL.to_owned(),
+                super::codemode::argument_schema(),
+            )],
+        )
+    })
+}

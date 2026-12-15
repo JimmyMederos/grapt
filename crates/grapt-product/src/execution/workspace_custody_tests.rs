@@ -1,4 +1,4 @@
-use crate::wake_custody::{workspace_key, WakeSlots};
+use grapt_engine::wake_custody::{workspace_key, WakeSlots};
 use grapt_types::{IdAuthority, SessionId};
 use std::path::PathBuf;
 
@@ -57,7 +57,7 @@ async fn pu_a_previously_unreadable_root_must_bind_custody_before_promotion() ->
     let (started, _response) = crate::execution_started::Started::channel();
     let (_shutdown, stopped) = tokio::sync::watch::channel(false);
     let mut wake = wake
-        .enter(&started, stopped)
+        .enter(|| started.settle(Ok(())), stopped)
         .await?
         .ok_or("wake was cancelled")?;
     assert!(wake.bind_workspace(&slots, &missing).is_err());

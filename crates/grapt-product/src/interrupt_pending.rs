@@ -9,8 +9,8 @@ use grapt_types::{ClockAuthority, SessionId};
 use serde_json::Value;
 
 use crate::application::{read_projection, ServerApplication};
-use crate::wake_custody;
 use crate::wire_dto::{invalid, not_found, ready};
+use grapt_engine::wake_custody;
 
 #[derive(Debug, thiserror::Error)]
 enum StopRequestError {
@@ -43,7 +43,7 @@ impl ServerApplication {
         self.wake_slots.cancel_waiters(session);
         let held = self
             .ensure_session_writer(session)
-            .map_err(wake_custody::WakeHoldError::Writer)
+            .map_err(|error| wake_custody::WakeHoldError::Writer(Box::new(error)))
             .and_then(|()| {
                 let (owner, created_ms) = (session.clone(), self.clock.now().as_millis());
                 // A stop records its hold on the writer, never behind WAL readers.

@@ -52,7 +52,7 @@ pub(crate) struct AdmittedExecution {
     pub(crate) seq: u64,
     pub(crate) agent: grapt_types::AgentId,
     pub(crate) reservation: prompt_mailbox::Reservation,
-    pub(crate) wake: Option<super::wake_custody::WakeReservation>,
+    pub(crate) wake: Option<grapt_engine::wake_custody::WakeReservation>,
     pub(crate) child_execution: Option<RequestedExecution>,
     pub(crate) native_wake: Option<crate::stateengine::native_notice_fence::ExternalNoticeFence>,
     /// Held by the scheduled task: it drops once that task has finished or
@@ -68,7 +68,7 @@ impl AdmittedExecution {
         seq: u64,
         agent: grapt_types::AgentId,
         reservation: prompt_mailbox::Reservation,
-        wake: super::wake_custody::WakeReservation,
+        wake: grapt_engine::wake_custody::WakeReservation,
     ) -> Self {
         Self {
             session,
@@ -237,7 +237,7 @@ impl ServerApplication {
         (
             Vec<grapt_types::ArtifactRef>,
             prompt_mailbox::Reservation,
-            super::wake_custody::WakeReservation,
+            grapt_engine::wake_custody::WakeReservation,
         ),
         SessionPromptApplicationError,
     > {
@@ -444,18 +444,18 @@ impl ServerApplication {
     async fn acquire_wake_custody(
         &self,
         native_wake: &Option<crate::stateengine::native_notice_fence::ExternalNoticeFence>,
-        wake: Option<super::wake_custody::WakeReservation>,
+        wake: Option<grapt_engine::wake_custody::WakeReservation>,
         started: &super::execution_started::Started,
         receiver: watch::Receiver<bool>,
-    ) -> Option<Option<super::wake_custody::WakeCustody>> {
+    ) -> Option<Option<grapt_engine::wake_custody::WakeCustody>> {
         let Some(fence) = native_wake else {
-            return Some(wake.map(super::wake_custody::WakeCustody::Reserved));
+            return Some(wake.map(grapt_engine::wake_custody::WakeCustody::Reserved));
         };
         let Some(reservation) = wake else {
             started.settle_queued("Native inbox execution custody is unavailable.".into());
             return None;
         };
-        let acquired = match reservation.enter(started, receiver).await {
+        let acquired = match reservation.enter(|| started.settle(Ok(())), receiver).await {
             Ok(Some(guard)) => guard,
             Ok(None) => {
                 started.settle(Ok(()));
@@ -470,7 +470,9 @@ impl ServerApplication {
             started.settle_queued(refusal.to_string());
             return None;
         }
-        Some(Some(super::wake_custody::WakeCustody::Acquired(acquired)))
+        Some(Some(grapt_engine::wake_custody::WakeCustody::Acquired(
+            acquired,
+        )))
     }
 }
 

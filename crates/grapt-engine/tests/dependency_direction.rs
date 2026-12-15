@@ -20,8 +20,9 @@ const LIBRARIES: &[&str] = &[
     "serde_json",
     "sha2",
     "thiserror",
+    "tokio",
 ];
-const DEV: &[&str] = &["tempfile"];
+const DEV: &[&str] = &["tempfile", "tokio"];
 
 fn admit(edge: &Value, crates: &Path) -> bool {
     let name = edge["name"].as_str().unwrap_or_default();

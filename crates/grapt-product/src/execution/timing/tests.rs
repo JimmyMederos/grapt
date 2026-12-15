@@ -150,7 +150,7 @@ fn artifact_sync_boundaries_include_duplicate_object_but_not_duplicate_metadata(
 async fn stopped_stderr_drops_samples_and_releases_session_wake(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use crate::execution_started::Started;
-    use crate::wake_custody::WakeSlots;
+    use grapt_engine::wake_custody::WakeSlots;
     use std::io::Read;
     let (mut reader, writer) = std::io::pipe()?;
     let (context, mut samples) = context()?;
@@ -161,7 +161,7 @@ async fn stopped_stderr_drops_samples_and_releases_session_wake(
     let (_stop, shutdown) = tokio::sync::watch::channel(false);
     let owner = slots
         .reserve(&session)?
-        .enter(&started, shutdown.clone())
+        .enter(|| started.settle(Ok(())), shutdown.clone())
         .await?
         .ok_or("wake cancelled")?;
     // Fill the real pipe and its bounded output queue without a reader. This
@@ -188,7 +188,9 @@ async fn stopped_stderr_drops_samples_and_releases_session_wake(
     assert!(lost > before, "dropped tail samples were not counted");
     let successor = tokio::time::timeout(
         std::time::Duration::from_secs(5),
-        slots.reserve(&session)?.enter(&started, shutdown),
+        slots
+            .reserve(&session)?
+            .enter(|| started.settle(Ok(())), shutdown),
     )
     .await??
     .ok_or("successor cancelled")?;

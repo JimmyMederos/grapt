@@ -25,7 +25,7 @@ use crate::{
     application::tool_seam::ChildSeam,
     execution::{LiveDependencies, LiveExecutor},
     execution_types::ATTEMPT_RECEIPT_BYTES,
-    prompt_driver, session_status, wake_custody,
+    prompt_driver, session_status,
 };
 use crate::{hooks, mcp, permission_view, startup_recovery};
 
@@ -161,7 +161,7 @@ pub(crate) fn open(
         session_capabilities::SessionCapabilities::default(),
     ));
     let child_seam = ChildSeam::new();
-    let wake_slots = Arc::new(wake_custody::WakeSlots::default());
+    let wake_slots = Arc::new(grapt_engine::wake_custody::WakeSlots::default());
     let executor = open_live_executor(
         service_root,
         ephemeral,

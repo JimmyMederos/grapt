@@ -129,7 +129,7 @@ impl SpawnCustody {
                 crate::diagnostics::report(error.to_string());
             }
         }
-        if tasks.len() >= crate::wake_custody::MAX_ACTIVE_EXECUTIONS {
+        if tasks.len() >= grapt_engine::wake_custody::MAX_ACTIVE_EXECUTIONS {
             return Err(SpawnStartError::Capacity);
         }
         tasks.spawn(work);
@@ -228,7 +228,7 @@ pub(crate) fn allow_human_prompt(
 pub(crate) fn interrupt_target_context(
     gateway: &grapt_session::inbox::InboxGateway,
     clock: &Arc<SystemClock>,
-    wake_slots: &Arc<crate::wake_custody::WakeSlots>,
+    wake_slots: &Arc<grapt_engine::wake_custody::WakeSlots>,
     parent: &SessionId,
     child: &SessionId,
 ) -> Result<ChildOperationContext, ChildControlError> {

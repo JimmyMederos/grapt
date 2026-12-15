@@ -152,7 +152,7 @@ pub struct ServerApplication {
     pub(crate) _test_provider: Arc<std::sync::OnceLock<test_provider::Server>>,
     pub(crate) external_host: bool,
     pub(crate) service_root: PathBuf,
-    pub(crate) wake_slots: Arc<crate::wake_custody::WakeSlots>,
+    pub(crate) wake_slots: Arc<grapt_engine::wake_custody::WakeSlots>,
     pub(crate) verified_carries: Arc<carry::VerifiedSessions>,
     pub(crate) prompt_mailbox: crate::prompt_mailbox::PromptMailbox,
     pub(crate) agent_activity: tokio::sync::watch::Sender<()>,

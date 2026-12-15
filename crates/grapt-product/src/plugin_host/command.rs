@@ -269,7 +269,7 @@ pub(crate) enum CommandError {
     #[error("{0}")]
     Runtime(#[from] super::PluginRuntimeError),
     #[error("{0}")]
-    Wake(#[from] crate::wake_custody::WakeError),
+    Wake(#[from] grapt_engine::wake_custody::WakeError),
     #[error("{0}")]
     Json(#[from] serde_json::Error),
     #[error("session.command id is invalid")]

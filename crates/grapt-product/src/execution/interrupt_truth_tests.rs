@@ -1,9 +1,3 @@
-use std::sync::{Arc, Barrier};
-use std::thread;
-
-use grapt_runtime::InterruptOutcome;
-
-use super::{ExecutionRefusal, InterruptTruth};
 use grapt_types::SessionId;
 
 fn session(value: &str) -> SessionId {
@@ -113,69 +107,4 @@ fn native_continuity_failures_publish_closed_recovery_without_runtime_text() {
         grapt_session::execution::Failure::ContextLimit,
         "a diagnostic cannot relabel the actual context class"
     );
-}
-
-#[test]
-fn coordinator_noop_and_error_never_leak_interrupted_terminal_truth() {
-    let truth = InterruptTruth::default();
-    let session = session("ses_interrupt_noop");
-
-    let no_op = truth.observe(&session, || Ok(InterruptOutcome::NoOpIdle));
-    assert_eq!(no_op.ok(), Some(InterruptOutcome::NoOpIdle));
-    assert!(
-        !truth.take(&session),
-        "post-run/pre-active-map NoOpIdle leaked an interrupted terminal"
-    );
-
-    let failed = truth.observe(&session, || {
-        Err(ExecutionRefusal::Run("coordinator refused".to_owned()))
-    });
-    assert!(failed.is_err(), "coordinator refusal became success");
-    assert!(
-        !truth.take(&session),
-        "coordinator error leaked an interrupted terminal into a later run"
-    );
-}
-
-#[test]
-fn interrupted_outcome_is_recorded_before_terminal_publication_can_read_it() {
-    let truth = Arc::new(InterruptTruth::default());
-    let session = session("ses_interrupt_order");
-    let entered = Arc::new(Barrier::new(2));
-    let terminal_attempted = Arc::new(Barrier::new(2));
-
-    let observer_truth = Arc::clone(&truth);
-    let observer_session = session.clone();
-    let observer_entered = Arc::clone(&entered);
-    let observer_terminal_attempted = Arc::clone(&terminal_attempted);
-    let observer = thread::spawn(move || {
-        observer_truth.observe(&observer_session, || {
-            let _ = observer_entered.wait();
-            let _ = observer_terminal_attempted.wait();
-            Ok(InterruptOutcome::Interrupted)
-        })
-    });
-
-    let _ = entered.wait();
-    let terminal_truth = Arc::clone(&truth);
-    let terminal_session = session.clone();
-    let terminal = thread::spawn(move || {
-        terminal_truth.take_after_observed_attempt(&terminal_session, &terminal_attempted)
-    });
-
-    match observer.join() {
-        Ok(Ok(InterruptOutcome::Interrupted)) => {}
-        Ok(other) => panic!("coordinator outcome changed: {other:?}"),
-        Err(_) => panic!("interrupt observer panicked"),
-    }
-    match terminal.join() {
-        Ok((true, true)) => {}
-        Ok((false, _)) => {
-            panic!("terminal reader never blocked under interrupted outcome custody")
-        }
-        Ok((true, false)) => {
-            panic!("terminal publication outran interrupted outcome custody")
-        }
-        Err(_) => panic!("terminal reader panicked"),
-    }
 }

@@ -478,7 +478,7 @@ impl Workspace {
     pub fn restore_toward(
         &self,
         selection: &UndoSelection,
-        idle: &crate::wake_custody::WorkspaceIdleReservation,
+        idle: &grapt_engine::wake_custody::WorkspaceIdleReservation,
         approval: &ApprovedUndo,
         direction: Direction,
     ) -> Result<RestoreApplyOutcome, RestoreFailure> {

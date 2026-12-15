@@ -307,11 +307,11 @@ pub(crate) fn preset(
 }
 
 fn mode_change_refusal(
-    error: crate::wake_custody::IdleReservationError,
+    error: grapt_engine::wake_custody::IdleReservationError,
 ) -> SessionLookupApplicationError {
     use super::wire_dto::static_dto;
-    use crate::wake_custody::IdleReservationError;
     use grapt_api::wire::{SESSION_MODE_BUSY_KIND, SESSION_MODE_CAPACITY_KIND};
+    use grapt_engine::wake_custody::IdleReservationError;
     use tokio::sync::TryAcquireError;
 
     let (kind, message) = match error {
@@ -426,7 +426,7 @@ mod agent_inventory_tests {
 #[test]
 fn mode_refusal_distinguishes_service_capacity_from_session_activity(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use crate::wake_custody::{IdleReservationError, WakeSlots, MAX_ACTIVE_EXECUTIONS};
+    use grapt_engine::wake_custody::{IdleReservationError, WakeSlots, MAX_ACTIVE_EXECUTIONS};
 
     let slots = WakeSlots::default();
     let mut reservations = Vec::new();

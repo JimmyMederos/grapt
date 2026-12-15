@@ -129,11 +129,11 @@ impl Dispatch {
         }
     }
 
-    pub(super) fn repaired(&self, repair: call_repair::Repair) {
+    pub(super) fn repaired(&self, repair: grapt_engine::call_repair::Repair) {
         self.record("input_repaired", repair.label());
     }
 
-    pub(super) fn hinted(&self, hint: call_repair::Hint) {
+    pub(super) fn hinted(&self, hint: grapt_engine::call_repair::Hint) {
         self.record("recovery_hint", hint.label());
     }
 

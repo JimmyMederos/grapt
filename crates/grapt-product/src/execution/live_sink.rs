@@ -7,7 +7,7 @@ use crate::continuation::progress::{self, ProgressError};
 /// that would carry it, outgrew its bound. Every frame already queued is
 /// still valid, so subscribers drain them before their stream ends.
 /// An ended event that would re-carry too much text is sent
-/// elided instead (see [`block_events::ended_elided`]).
+/// elided instead (see [`helpers::block_ended_elided`]).
 pub(super) const BOUND_REFUSAL: &str = "public content bound exceeded";
 
 /// Finished reasoning blocks one attempt may hold awaiting capture. The owner
@@ -168,7 +168,7 @@ impl LiveSink {
                 self.text_ordinal
             };
             let seq = self.blocks[index].position.seq;
-            let event = block_events::started(
+            let event = helpers::block_started(
                 &self.blocks[index].position,
                 &self.blocks[index].opening,
                 &self.session,
@@ -319,7 +319,7 @@ impl LiveSink {
         let Some((_, ordinal)) = held.public else {
             return Ok(());
         };
-        let event = block_events::ended(position, fact, &self.session, &held)?;
+        let event = helpers::block_ended(position, fact, &self.session, &held)?;
         let identity = provisional_block(&held, ordinal);
         let closed = grapt_api::ProvisionalChange::Close {
             session: &self.session,
@@ -330,7 +330,7 @@ impl LiveSink {
             // outgrew the event bound; nothing was sent. Send its length and
             // digest instead of ending every stream.
             Err(grapt_api::SseError::EventBytes) => bounded(self.hub.publish_provisional(
-                &block_events::ended_elided(position, fact, &self.session, &held)?,
+                &helpers::block_ended_elided(position, fact, &self.session, &held)?,
                 closed,
             )),
             published => bounded(published),

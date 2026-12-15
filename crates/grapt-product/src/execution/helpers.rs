@@ -87,3 +87,184 @@ pub(super) fn durable_ref(
         .map_err(|error| ExecutionRefusal::Run(error.to_owned()))?;
     Ok(DurableEventRef::new(aggregate, seq.into()))
 }
+
+pub(super) fn block_started(
+    position: &grapt_session::CommittedPosition,
+    fact: &grapt_store::event::session_message::ContentBlockOpenedFact,
+    session: &SessionId,
+    ordinal: u64,
+) -> Result<DogfoodEvent, ExecutionRefusal> {
+    use grapt_engine::execution::block_events::{self, BlockKind};
+    let projected = block_events::started(position, fact, session, ordinal);
+    let event = DurableEvent::new(
+        wire_event(&projected.position.event)?,
+        finite(projected.position.created_ms)?,
+        durable_ref(projected.session, projected.position.seq)?,
+        SliceStartedData::new(
+            wire_session(projected.session)?,
+            wire_message(projected.message)?,
+            projected.ordinal.into(),
+        ),
+    );
+    Ok(match projected.kind {
+        BlockKind::Text => DogfoodEvent::TextStarted(event),
+        BlockKind::Reasoning => DogfoodEvent::ReasoningStarted(event),
+    })
+}
+
+pub(super) fn block_ended(
+    position: &grapt_session::CommittedPosition,
+    fact: &grapt_store::event::session_message::ContentAppendedFact,
+    session: &SessionId,
+    block: &LiveBlock,
+) -> Result<DogfoodEvent, ExecutionRefusal> {
+    let projected = grapt_engine::execution::block_events::ended(position, fact, session, block)
+        .map_err(|error| ExecutionRefusal::Run(error.to_string()))?;
+    wire_block_ended(projected)
+}
+
+pub(super) fn block_ended_elided(
+    position: &grapt_session::CommittedPosition,
+    fact: &grapt_store::event::session_message::ContentAppendedFact,
+    session: &SessionId,
+    block: &LiveBlock,
+) -> Result<DogfoodEvent, ExecutionRefusal> {
+    let projected =
+        grapt_engine::execution::block_events::ended_elided(position, fact, session, block)
+            .map_err(|error| ExecutionRefusal::Run(error.to_string()))?;
+    wire_block_ended(projected)
+}
+
+fn wire_block_ended(
+    projected: grapt_engine::execution::block_events::EndedBlock<'_>,
+) -> Result<DogfoodEvent, ExecutionRefusal> {
+    use grapt_engine::execution::block_events::{BlockKind, EndedBlockText};
+    let data = match projected.text {
+        EndedBlockText::Complete(text) => SliceEndedData::new(
+            wire_session(projected.session)?,
+            wire_message(projected.message)?,
+            projected.ordinal.into(),
+            dto_string(text)?,
+        ),
+        EndedBlockText::Elided {
+            text_bytes,
+            text_sha256,
+        } => SliceEndedData::elided(
+            wire_session(projected.session)?,
+            wire_message(projected.message)?,
+            projected.ordinal.into(),
+            text_bytes.into(),
+            dto_string(&text_sha256)?,
+        ),
+    };
+    let event = DurableEvent::new(
+        wire_event(&projected.position.event)?,
+        finite(projected.position.created_ms)?,
+        durable_ref(projected.session, projected.position.seq)?,
+        data,
+    );
+    Ok(match projected.kind {
+        BlockKind::Text => DogfoodEvent::TextEnded(event),
+        BlockKind::Reasoning => DogfoodEvent::ReasoningEnded(event),
+    })
+}
+
+#[cfg(test)]
+mod block_event_wire_tests {
+    use super::*;
+    use grapt_session::CommittedPosition;
+    use grapt_store::event::session_message::{
+        ContentAppendedFact, ContentBlockKind, ContentBlockOpenedFact,
+    };
+    use grapt_types::{
+        ArtifactDigest, ArtifactId, ArtifactRef, CaptureDisposition, ContentOrdinal,
+        NormalizedContentItem,
+    };
+
+    fn ended_frames(text: &str) -> Result<(String, String), Box<dyn std::error::Error>> {
+        let session: SessionId = "ses_block_elision".parse()?;
+        let message: MessageId = "msg_block_elision".parse()?;
+        let attempt = PhysicalAttemptId::new("pat_block_elision").ok_or("attempt")?;
+        let opening =
+            ContentBlockOpenedFact::new(attempt, message.clone(), 7, ContentBlockKind::Text);
+        let position = CommittedPosition {
+            event: "evt_block_elision_open".parse()?,
+            seq: 4,
+            created_ms: 123,
+        };
+        let captured = ContentAppendedFact::new(
+            message,
+            NormalizedContentItem::new(
+                ContentOrdinal::new(3),
+                ContentKind::Text,
+                ArtifactRef::new(
+                    ArtifactId::new("art_block_elision").ok_or("artifact")?,
+                    text.len() as u64,
+                    ArtifactDigest::new("sha256:block").ok_or("digest")?,
+                ),
+            ),
+            CaptureDisposition::Complete,
+        )?;
+        let ended_position = CommittedPosition {
+            event: "evt_block_elision_content".parse()?,
+            seq: 5,
+            created_ms: 456,
+        };
+        let block = LiveBlock {
+            block: 7,
+            kind: ContentKind::Text,
+            opening,
+            position: position.clone(),
+            text: text.into(),
+            public: Some((position.seq, 0)),
+        };
+        Ok((
+            serde_json::to_string(&block_ended(&ended_position, &captured, &session, &block)?)?,
+            serde_json::to_string(&block_ended_elided(
+                &ended_position,
+                &captured,
+                &session,
+                &block,
+            )?)?,
+        ))
+    }
+
+    #[test]
+    fn an_ended_frame_that_fits_is_byte_identical_to_the_frozen_shape(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (whole, _) = ended_frames("hello")?;
+        assert_eq!(
+            whole,
+            concat!(
+                r#"{"type":"session.text.ended","id":"evt_block_elision_content","created":456.0,"#,
+                r#""durable":{"aggregateID":"ses_block_elision","seq":5,"version":1},"#,
+                r#""data":{"sessionID":"ses_block_elision","assistantMessageID":"msg_block_elision","#,
+                r#""ordinal":0,"text":"hello"}}"#
+            )
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_elided_ended_frame_carries_the_length_and_digest_of_the_raw_text(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_, elided) = ended_frames("hello")?;
+        let value: serde_json::Value = serde_json::from_str(&elided)?;
+        assert_eq!(value["type"], "session.text.ended");
+        assert_eq!(
+            value["data"],
+            serde_json::json!({
+                "sessionID": "ses_block_elision",
+                "assistantMessageID": "msg_block_elision",
+                "ordinal": 0,
+                "text": "",
+                "textBytes": 5,
+                "textSha256": "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+            })
+        );
+        let (_, elided) = ended_frames("é\u{1}")?;
+        let value: serde_json::Value = serde_json::from_str(&elided)?;
+        assert_eq!(value["data"]["textBytes"], 3);
+        Ok(())
+    }
+}

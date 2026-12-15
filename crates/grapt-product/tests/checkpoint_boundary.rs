@@ -114,7 +114,7 @@ const FORBIDDEN_PATH_TOKENS: &[&str] = &[
     "crate::subagent",
     "crate::usage",
     "crate::wake_admission",
-    "crate::wake_custody",
+    "grapt_engine::wake_custody",
     "grapt_extensions::authority_path",
     "crate::continuity_attention",
     "crate::continuity_packet",

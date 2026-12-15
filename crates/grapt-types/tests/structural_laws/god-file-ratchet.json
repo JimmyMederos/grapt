@@ -77,7 +77,7 @@
       "production lines": 852
     },
     "crates/grapt-product/src/tools.rs": {
-      "production lines": 772
+      "production lines": 771
     },
     "crates/grapt-product/src/tools/codemode/worker.rs": {
       "production lines": 797
@@ -90,9 +90,6 @@
     },
     "crates/grapt-product/src/tools/terminal.rs": {
       "production lines": 945
-    },
-    "crates/grapt-product/src/wake_custody.rs": {
-      "production lines": 874
     },
     "crates/grapt-provider/src/transport/adapter.rs": {
       "production lines": 818

@@ -246,7 +246,7 @@ async fn notices_during_one_turn_hold_one_prompt_slot_and_one_pending_wake() -> 
     while let Some(reservation) = fixture.app.reserve_prompt_slot() {
         free.push(reservation);
     }
-    let all = crate::wake_custody::MAX_ACTIVE_EXECUTIONS;
+    let all = grapt_engine::wake_custody::MAX_ACTIVE_EXECUTIONS;
     assert_eq!(free.len(), all - 1);
     Ok(())
 }
