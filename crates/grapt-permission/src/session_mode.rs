@@ -14,7 +14,6 @@ pub(crate) const READ_ACTIONS: &[&str] = &[
     "history",
     "read_history",
     "memory.read",
-    "websearch",
     "list_agents",
     "request_user_input",
     "update_plan",

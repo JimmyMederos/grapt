@@ -252,13 +252,20 @@ async fn from_profile(context: &Context<'_>, selected: &str) -> Result<Credentia
         })?;
     let Chain { base, roles } = chain;
     let mut credentials = match base {
-        Base::Environment => from_environment(context.env)?,
-        // Named by the profile, so an absent service is not unconfigured.
+        // Named by the profile, so an absent source is unavailable, never
+        // unconfigured (which would let the default chain fall back to IMDS).
+        Base::Environment => match from_environment(context.env) {
+            Err(Failure::NotLoaded) => return Err(Failure::Unavailable),
+            other => other?,
+        },
         Base::InstanceMetadata => match from_instance_metadata(context).await {
             Err(Failure::NotLoaded) => return Err(Failure::Unavailable),
             other => other?,
         },
-        Base::Container => from_container(context).await?,
+        Base::Container => match from_container(context).await {
+            Err(Failure::NotLoaded) => return Err(Failure::Unavailable),
+            other => other?,
+        },
         Base::Static(key) => Credentials::new(
             &key.access_key_id,
             &key.secret_access_key,

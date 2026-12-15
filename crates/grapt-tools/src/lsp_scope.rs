@@ -100,14 +100,21 @@ impl<F: Fn(&Path) -> bool> Scope<F> {
     }
 
     /// Withhold outside references in every string `value` contains.
-    fn redact_strings(&self, value: &mut Value) -> usize {
+    pub fn redact_strings(&self, value: &mut Value) -> usize {
         match value {
             Value::String(text) => self.redact(text),
             Value::Array(items) => items.iter_mut().map(|item| self.redact_strings(item)).sum(),
-            Value::Object(fields) => fields
-                .values_mut()
-                .map(|field| self.redact_strings(field))
-                .sum(),
+            Value::Object(fields) => {
+                let mut withheld = 0;
+                let mut rewritten = serde_json::Map::with_capacity(fields.len());
+                for (mut key, mut field) in std::mem::take(fields) {
+                    withheld += self.redact(&mut key);
+                    withheld += self.redact_strings(&mut field);
+                    rewritten.insert(key, field);
+                }
+                *fields = rewritten;
+                withheld
+            }
             Value::Null | Value::Bool(_) | Value::Number(_) => 0,
         }
     }
@@ -345,6 +352,15 @@ mod bypass_tests {
             "{result}"
         );
         assert_eq!(result["omittedLocations"], 1);
+        Ok(())
+    }
+
+    #[test]
+    fn redact_strings_withholds_outside_file_uris_in_object_keys() -> TestResult {
+        let (_temp, root, path) = secret()?;
+        let mut value = json!({ format!("file://{path}"): 1, "safe": "ok" });
+        assert_eq!(scope(&root).redact_strings(&mut value), 1);
+        assert_eq!(value, json!({ WITHHELD: 1, "safe": "ok" }));
         Ok(())
     }
 }

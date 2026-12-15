@@ -280,23 +280,29 @@ impl ProductPlan {
     }
 
     /// Native web search, where the family carries it and the permissions
-    /// do not withhold it.
+    /// permit it. `/plan` mode and `Inspect` never offer provider-hosted search;
+    /// `Live` search executes external queries server-side with no per-call
+    /// prompt, so it is offered only when `websearch` is explicitly allowed.
     fn offered_web_search(&self) -> Option<grapt_provider::WebSearchSpec> {
         let carried = matches!(
             self.route.family,
             ProtocolFamily::OpenAiResponses | ProtocolFamily::ChatGptCodex
         );
-        if carried
-            && self
-                .offerings
-                .policy
-                .as_ref()
-                .is_none_or(|policy| !policy.withholds("websearch"))
-        {
-            self.web_search.clone()
-        } else {
-            None
+        if !carried {
+            return None;
         }
+        let spec = self.web_search.as_ref()?;
+        if let Some(policy) = self.offerings.policy.as_ref() {
+            if policy.mode == grapt_types::SessionMode::Plan || policy.withholds("websearch") {
+                return None;
+            }
+            if spec.access() == grapt_provider::WebSearchAccess::Live
+                && !policy.allows_action("websearch", "*")
+            {
+                return None;
+            }
+        }
+        Some(spec.clone())
     }
 
     /// The durable policy prefix, with instruction deltas projected separately.

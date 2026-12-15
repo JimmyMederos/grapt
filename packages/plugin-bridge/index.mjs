@@ -3,9 +3,8 @@ import * as crypto from "node:crypto"
 import * as fs from "node:fs"
 import Module from "node:module"
 import path from "node:path"
-import readline from "node:readline"
 import * as urls from "node:url"
-import { format as formatValue } from "node:util"
+import { format as formatValue, types as utilTypes } from "node:util"
 
 const PROTOCOL_VERSION = 2
 // Callback tokens cross JSON as safe integers. Reserve a disjoint range
@@ -19,29 +18,101 @@ const CALLBACKS_PER_GENERATION = 2 ** 24
 // module.syncBuiltinESMExports(), so each is read once, here.
 const uncurry = Function.prototype.bind.bind(Function.prototype.call)
 const createHash = crypto.createHash
-const randomBytes = crypto.randomBytes
+const randomFillSync = crypto.randomFillSync
+const readFd = fs.read
 const readFileSync = fs.readFileSync
 const writeSync = fs.writeSync
+const scheduleTimer = setTimeout
 const builtinModules = Module.builtinModules
 const registerHooks = Module.registerHooks
+const realModuleLoad = Module._load.bind(Module)
+const realModuleCompile = uncurry(Module.prototype._compile)
+const realResolveFilename = Module._resolveFilename.bind(Module)
+const dateGetTime = uncurry(Date.prototype.getTime)
+const isNativePromise = utilTypes.isPromise
+const SHA256_PATTERN = /^[0-9a-f]{64}$/
+const defineProperties = Object.defineProperties
+const mathMin = Math.min
+const mathFloor = Math.floor
+const bufferFrom = Buffer.from
+const bufferConcat = Buffer.concat
+const HeadersCtor = Headers
+const headersForEach = uncurry(Headers.prototype.forEach)
+const headersGet = uncurry(Headers.prototype.get)
+const headersDelete = uncurry(Headers.prototype.delete)
 const fileURLToPath = urls.fileURLToPath
 const pathToFileURL = urls.pathToFileURL
 const hasOwn = Object.hasOwn
 const freeze = Object.freeze
+const createObject = Object.create
 const defineProperty = Object.defineProperty
+const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor
+const objectKeys = Object.keys
+const objectEntries = Object.entries
+const isArray = Array.isArray
+const arrayIncludes = uncurry(Array.prototype.includes)
+const arraySlice = uncurry(Array.prototype.slice)
+const arraySome = uncurry(Array.prototype.some)
+const arrayPush = uncurry(Array.prototype.push)
+const arrayPop = uncurry(Array.prototype.pop)
 const toText = String
+const ErrorCtor = Error
+const DateCtor = Date
+const dateToISOString = uncurry(Date.prototype.toISOString)
+const PromiseCtor = Promise
+const promiseReject = Promise.reject.bind(Promise)
+defineProperty(PromiseCtor.prototype, "constructor", {
+  value: PromiseCtor,
+  writable: false,
+  configurable: false,
+})
+function boxValue(value) {
+  const box = createObject(null)
+  box.value = value
+  return box
+}
+
+async function afterPromise(promise, cleanup) {
+  try {
+    return boxValue(await promise)
+  } finally {
+    cleanup()
+  }
+}
 const stringify = JSON.stringify
 const parseJson = JSON.parse
+const isSafeInteger = Number.isSafeInteger
+const isFiniteNumber = Number.isFinite
 const byteLength = Buffer.byteLength
-const bytesOf = Buffer.from.bind(Buffer)
+const allocSlow = Buffer.allocUnsafeSlow
+const bufferWrite = uncurry(Buffer.prototype.write)
+const bufferFill = uncurry(Buffer.prototype.fill)
+const bufferCopy = uncurry(Buffer.prototype.copy)
+const bufferToString = uncurry(Buffer.prototype.toString)
 const waitOn = Atomics.wait
 const exitProcess = process.exit.bind(process)
 const startsWith = uncurry(String.prototype.startsWith)
+const endsWith = uncurry(String.prototype.endsWith)
+const includesText = uncurry(String.prototype.includes)
+const indexOfText = uncurry(String.prototype.indexOf)
+const lastIndexOfText = uncurry(String.prototype.lastIndexOf)
 const sliceText = uncurry(String.prototype.slice)
 const lowerText = uncurry(String.prototype.toLowerCase)
+const splitText = uncurry(String.prototype.split)
+const joinParts = uncurry(Array.prototype.join)
+const regexTest = uncurry(RegExp.prototype.test)
 const mapGet = uncurry(Map.prototype.get)
 const mapHas = uncurry(Map.prototype.has)
 const mapSet = uncurry(Map.prototype.set)
+const mapDelete = uncurry(Map.prototype.delete)
+const mapClear = uncurry(Map.prototype.clear)
+const mapSize = uncurry(getOwnPropertyDescriptor(Map.prototype, "size").get)
+const mapValues = uncurry(Map.prototype.values)
+const mapIteratorNext = uncurry(Object.getPrototypeOf(new Map().values()).next)
+const SetCtor = Set
+const setHas = uncurry(Set.prototype.has)
+const setAdd = uncurry(Set.prototype.add)
+const setDelete = uncurry(Set.prototype.delete)
 const hashPrototype = Object.getPrototypeOf(createHash("sha256"))
 const hashUpdate = uncurry(hashPrototype.update)
 const hashDigest = uncurry(hashPrototype.digest)
@@ -51,15 +122,61 @@ const runWith = uncurry(AsyncLocalStorage.prototype.run)
 const pathRelative = path.relative
 const pathIsAbsolute = path.isAbsolute
 const pathJoin = path.join
+const pathPosixExtname = path.posix.extname
 const pathSeparator = path.sep
-const splitText = uncurry(String.prototype.split)
-const joinParts = uncurry(Array.prototype.join)
+const UrlCtor = URL
+const urlHref = uncurry(getOwnPropertyDescriptor(URL.prototype, "href").get)
+const urlOrigin = uncurry(getOwnPropertyDescriptor(URL.prototype, "origin").get)
+const AbortControllerCtor = AbortController
+const abortControllerAbort = uncurry(AbortController.prototype.abort)
+const abortControllerSignal = uncurry(getOwnPropertyDescriptor(AbortController.prototype, "signal").get)
 const WINDOWS = process.platform === "win32"
 
 function nameSet(names) {
-  const set = Object.create(null)
+  const set = createObject(null)
   for (const name of names) set[name] = true
   return freeze(set)
+}
+
+function isDateObject(value) {
+  try {
+    dateGetTime(value)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function safeStringify(value, seen = new SetCtor()) {
+  if (value === null) return "null"
+  const kind = typeof value
+  if (kind === "string" || kind === "boolean") return stringify(value)
+  if (kind === "number") return isFiniteNumber(value) ? stringify(value) : "null"
+  if (kind === "bigint") throw new ErrorCtor("Do not know how to serialize a BigInt")
+  if (kind !== "object") return undefined
+  if (isDateObject(value)) return stringify(dateToISOString(value))
+  if (setHas(seen, value)) throw new ErrorCtor("Converting circular structure to JSON")
+  setAdd(seen, value)
+  try {
+    if (isArray(value)) {
+      const parts = []
+      for (let i = 0; i < value.length; i++) {
+        const item = safeStringify(value[i], seen)
+        arrayPush(parts, item === undefined ? "null" : item)
+      }
+      return "[" + joinParts(parts, ",") + "]"
+    }
+    const keys = objectKeys(value)
+    const parts = []
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i]
+      const encoded = safeStringify(value[key], seen)
+      if (encoded !== undefined) arrayPush(parts, stringify(key) + ":" + encoded)
+    }
+    return "{" + joinParts(parts, ",") + "}"
+  } finally {
+    setDelete(seen, value)
+  }
 }
 
 // The protocol owns stdout. Guest console output and stray stdout writes go to
@@ -67,28 +184,43 @@ function nameSet(names) {
 // A guest can still write fd 1 directly (fs.writeSync(1, ...)), so every frame
 // carries a per-launch channel token the guest never sees and starts on a
 // fresh line; the supervisor discards any line without the token.
-// Frames go straight to the descriptor through the snapshotted writeSync: the
-// stdout stream's _write, its prototypes and Buffer are guest-replaceable, and
-// any of them would otherwise see the token.
+// Frames go straight to the descriptor through the snapshotted writeSync in
+// private non-pooled allocations that are zeroed immediately afterward so the
+// shared 8 KiB Buffer slab never retains CHANNEL or frame contents.
 const writeDiagnostic = process.stderr.write.bind(process.stderr)
-const CHANNEL = randomBytes(16).toString("hex")
+const rawChannel = allocSlow(16)
+let CHANNEL
+try {
+  randomFillSync(rawChannel)
+  CHANNEL = bufferToString(rawChannel, "hex")
+} finally {
+  bufferFill(rawChannel, 0)
+}
 const descriptorPause = new Int32Array(new SharedArrayBuffer(4))
 function writeDescriptor(text) {
-  const bytes = bytesOf(text, "utf8")
   const total = byteLength(text, "utf8")
-  let offset = 0
-  while (offset < total) {
-    try {
-      offset += writeSync(1, bytes, offset, total - offset)
-    } catch (error) {
-      // The descriptor is non-blocking: wait out a full pipe. Any other
-      // failure means the supervisor is gone, and so is the protocol.
-      if (error?.code !== "EAGAIN") exitProcess(74)
-      waitOn(descriptorPause, 0, 0, 1)
+  if (total === 0) return
+  const bytes = allocSlow(total)
+  defineProperty(bytes, "length", { value: total, writable: false, configurable: false })
+  defineProperty(bytes, "byteLength", { value: total, writable: false, configurable: false })
+  try {
+    bufferWrite(bytes, text, 0, total, "utf8")
+    let offset = 0
+    while (offset < total) {
+      try {
+        offset += writeSync(1, bytes, offset, total - offset)
+      } catch (error) {
+        // The descriptor is non-blocking: wait out a full pipe. Any other
+        // failure means the supervisor is gone, and so is the protocol.
+        if (error?.code !== "EAGAIN") exitProcess(74)
+        waitOn(descriptorPause, 0, 0, 1)
+      }
     }
+  } finally {
+    bufferFill(bytes, 0)
   }
 }
-writeDescriptor(stringify({ kind: "bridge-hello", version: PROTOCOL_VERSION, channel: CHANNEL }) + "\n")
+writeDescriptor(safeStringify({ __proto__: null, kind: "bridge-hello", version: PROTOCOL_VERSION, channel: CHANNEL }) + "\n")
 const writeProtocol = (frame) => writeDescriptor("\n" + CHANNEL + " " + frame)
 process.stdout.write = (chunk, encoding, callback) => writeDiagnostic(chunk, encoding, callback)
 for (const method of ["log", "info", "debug", "warn", "error", "trace", "dir", "dirxml", "table"]) {
@@ -115,8 +247,8 @@ let callbackSequence = 1
 let hostSequence = 1
 
 function encodeFrame(value) {
-  const encoded = stringify(value)
-  if (byteLength(encoded) + CHANNEL.length + 2 > limits.frame_bytes) return undefined
+  const encoded = safeStringify(value)
+  if (encoded === undefined || byteLength(encoded) + CHANNEL.length + 2 > limits.frame_bytes) return undefined
   return encoded + "\n"
 }
 
@@ -146,32 +278,42 @@ function response(request, outcome, payload = null, error = undefined) {
   if (frame !== undefined) writeProtocol(frame)
 }
 
-function hostCall(operation, payload = {}) {
-  if (hostRequests.size >= limits.pending_responses) {
-    return Promise.reject(new Error("plugin host requests exceed the pending-response bound"))
+function hostCallBoxed(operation, payload = createObject(null)) {
+  if (mapSize(hostRequests) >= limits.pending_responses) {
+    return promiseReject(new ErrorCtor("plugin host requests exceed the pending-response bound"))
   }
   const correlation = hostSequence++
-  const frame = encodeFrame({
-    kind: "host-request",
-    version: PROTOCOL_VERSION,
-    generation,
-    correlation,
-    operation,
-    payload,
-    authority: storeOf(authority)?.authority ?? null,
-  })
-  if (frame === undefined) return Promise.reject(new Error("plugin host request exceeds the frame bound"))
-  return new Promise((resolve, reject) => {
-    hostRequests.set(correlation, { resolve, reject })
+  const envelope = createObject(null)
+  envelope.kind = "host-request"
+  envelope.version = PROTOCOL_VERSION
+  envelope.generation = generation
+  envelope.correlation = correlation
+  envelope.operation = operation
+  envelope.payload = payload
+  envelope.authority = storeOf(authority)?.authority ?? null
+  const frame = encodeFrame(envelope)
+  if (frame === undefined) return promiseReject(new ErrorCtor("plugin host request exceeds the frame bound"))
+  return new PromiseCtor((resolve, reject) => {
+    mapSet(hostRequests, correlation, { resolve, reject })
     writeProtocol(frame)
   })
+}
+
+async function hostCall(operation, payload = createObject(null)) {
+  return (await hostCallBoxed(operation, payload)).value
 }
 
 // HTTP(S) always crosses the host's declaration-bound broker. Native socket
 // APIs are denied below and by the OS, including imports through dependencies.
 const requestType = Request
 const responseType = Response
-const fetchBodyLimit = () => Math.min(128 * 1024, Math.floor(limits.frame_bytes / 8))
+const fetchBodyLimit = () => mathMin(128 * 1024, mathFloor(limits.frame_bytes / 8))
+
+function collectHeaders(headers) {
+  const entries = []
+  headersForEach(headers, (value, key) => { arrayPush(entries, [key, value]) })
+  return entries
+}
 
 async function boundedRequestBody(request) {
   if (request.body === null) return null
@@ -183,22 +325,31 @@ async function boundedRequestBody(request) {
       const { value, done } = await reader.read()
       if (done) break
       size += value.byteLength
-      if (size > fetchBodyLimit()) throw new Error("plugin_network_body: request body exceeds the broker bound")
-      chunks.push(Buffer.from(value))
+      if (size > fetchBodyLimit()) throw new ErrorCtor("plugin_network_body: request body exceeds the broker bound")
+      arrayPush(chunks, bufferFrom(value))
     }
   } finally {
-    await reader.cancel().catch(() => {})
+    try { await reader.cancel() } catch {}
     reader.releaseLock()
   }
-  return Buffer.concat(chunks, size).toString("base64")
+  return bufferToString(bufferConcat(chunks, size), "base64")
 }
 
 function abortableNetwork(pending, signal) {
-  return new Promise((resolve, reject) => {
+  return new PromiseCtor((resolve, reject) => {
     const abort = () => reject(signal.reason)
     signal.addEventListener("abort", abort, { once: true })
     if (signal.aborted) abort()
-    pending.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort))
+    void (async () => {
+      try {
+        const boxed = await pending
+        resolve(boxed)
+      } catch (error) {
+        reject(error)
+      } finally {
+        signal.removeEventListener("abort", abort)
+      }
+    })()
   })
 }
 
@@ -209,51 +360,51 @@ async function brokerFetch(input, init) {
   let url = original.url
   let method = original.method
   let encodedBody = body
-  const headers = new Headers(original.headers)
+  const headers = new HeadersCtor(original.headers)
   for (let hop = 0; hop <= 10; hop++) {
     original.signal.throwIfAborted()
     if (pendingNetwork >= limits.pending_responses) {
-      throw new Error("plugin_network_busy: the bounded fetch queue is full; wait for an outstanding request to finish")
+      throw new ErrorCtor("plugin_network_busy: the bounded fetch queue is full; wait for an outstanding request to finish")
     }
     pendingNetwork++
-    const pending = hostCall("network-fetch", {
-      url, method, headers: [...headers], body: encodedBody,
-    }).finally(() => { pendingNetwork-- })
-    const result = await abortableNetwork(pending, original.signal)
+    const pending = afterPromise(hostCallBoxed("network-fetch", {
+      url, method, headers: collectHeaders(headers), body: encodedBody,
+    }), () => { pendingNetwork-- })
+    const result = (await abortableNetwork(pending, original.signal)).value.value
     original.signal.throwIfAborted()
-    const location = new Headers(result.headers).get("location")
-    if ([301, 302, 303, 307, 308].includes(result.status) && location !== null) {
-      if (original.redirect === "error") throw new Error("plugin_network_redirect: redirects are disabled for this request")
+    const location = headersGet(new HeadersCtor(result.headers), "location")
+    if (arrayIncludes([301, 302, 303, 307, 308], result.status) && location !== null) {
+      if (original.redirect === "error") throw new ErrorCtor("plugin_network_redirect: redirects are disabled for this request")
       if (original.redirect !== "manual") {
-        if (hop === 10) throw new Error("plugin_network_redirect: exceeded 10 redirects")
-        const next = new URL(location, url)
-        if (next.origin !== new URL(url).origin) {
-          headers.delete("authorization")
-          headers.delete("cookie")
+        if (hop === 10) throw new ErrorCtor("plugin_network_redirect: exceeded 10 redirects")
+        const next = new UrlCtor(location, url)
+        if (urlOrigin(next) !== urlOrigin(new UrlCtor(url))) {
+          headersDelete(headers, "authorization")
+          headersDelete(headers, "cookie")
         }
-        if ((result.status === 303 && method !== "HEAD") || ([301, 302].includes(result.status) && method === "POST")) {
+        if ((result.status === 303 && method !== "HEAD") || (arrayIncludes([301, 302], result.status) && method === "POST")) {
           method = "GET"
           encodedBody = null
-          headers.delete("content-type")
+          headersDelete(headers, "content-type")
         }
-        url = next.href
+        url = urlHref(next)
         continue
       }
     }
     const response = new responseType(
-      method === "HEAD" || [204, 205, 304].includes(result.status) ? null : Buffer.from(result.body, "base64"),
+      method === "HEAD" || arrayIncludes([204, 205, 304], result.status) ? null : bufferFrom(result.body, "base64"),
       { status: result.status, headers: result.headers },
     )
-    Object.defineProperties(response, {
+    defineProperties(response, {
       url: { value: url }, redirected: { value: hop > 0 },
     })
     return response
   }
-  throw new Error("plugin_network_redirect: exceeded redirect bound")
+  throw new ErrorCtor("plugin_network_redirect: exceeded redirect bound")
 }
 async function containedFetch(input, init) {
   if (networkRequests >= limits.pending_responses || pendingNetwork >= limits.pending_responses) {
-    throw new Error("plugin_network_busy: the bounded fetch queue is full; wait for an outstanding request to finish")
+    throw new ErrorCtor("plugin_network_busy: the bounded fetch queue is full; wait for an outstanding request to finish")
   }
   networkRequests++
   try { return await brokerFetch(input, init) }
@@ -264,7 +415,7 @@ for (const name of ["WebSocket", "EventSource"]) {
   if (!(name in globalThis)) continue
   Object.defineProperty(globalThis, name, {
     value: function () {
-      throw new Error(`plugin_network_api_denied: ${name} is unavailable; use fetch and declare the HTTP(S) origin in this plugin's permissions.network`)
+      throw new ErrorCtor(`plugin_network_api_denied: ${name} is unavailable; use fetch and declare the HTTP(S) origin in this plugin's permissions.network`)
     },
     writable: false,
     configurable: false,
@@ -273,7 +424,7 @@ for (const name of ["WebSocket", "EventSource"]) {
 
 function diagnostic(error) {
   try {
-    const message = toText(error instanceof Error ? error.message : error)
+    const message = toText(error !== null && typeof error === "object" && typeof error.message === "string" ? error.message : error)
     const code = error?.code
     if (code === "ERR_ACCESS_DENIED" || code === "EACCES" || code === "EPERM") {
       return `plugin_filesystem_denied: ${message}; declare the required workspace path in this plugin's permissions.read or permissions.write in user-global or launch-explicit configuration`
@@ -293,8 +444,8 @@ function diagnostic(error) {
 // of them are denied by name shape rather than listed one by one. tty opens
 // raw descriptors, including the protocol's own.
 const DENIED_BUILTINS = nameSet([
-  "child_process", "cluster", "inspector", "inspector/promises", "module", "repl", "trace_events",
-  "v8", "vm", "wasi", "worker_threads", "sqlite", "test", "test/reporters",
+  "async_hooks", "child_process", "cluster", "domain", "inspector", "inspector/promises", "module",
+  "repl", "trace_events", "v8", "vm", "wasi", "worker_threads", "sqlite", "test", "test/reporters",
   "net", "http", "http2", "https", "tls", "dgram", "dns", "dns/promises", "tty",
 ])
 const BUILTINS = nameSet(builtinModules)
@@ -312,16 +463,29 @@ function allowedBuiltin(specifier) {
   const name = builtinName(specifier)
   if (name === undefined) return undefined
   if (hasOwn(DENIED_BUILTINS, name) || startsWith(name, "_") || !hasOwn(BUILTINS, name)) {
-    throw new Error(`plugin_builtin_denied: denied built-in ${specifier}; use fetch with an exact permissions.network HTTP(S) origin; process and runtime escape APIs are unavailable`)
+    throw new ErrorCtor(`plugin_builtin_denied: denied built-in ${specifier}; use fetch with an exact permissions.network HTTP(S) origin; process and runtime escape APIs are unavailable`)
   }
   return `node:${name}`
 }
 
-const realGetBuiltinModule = process.getBuiltinModule
-process.getBuiltinModule = (id) => {
-  const url = allowedBuiltin(toText(id))
-  if (url === undefined) throw new Error(`plugin requested unknown built-in ${id}`)
-  return realGetBuiltinModule(url)
+for (const name of ["binding", "_linkedBinding", "dlopen", "_getActiveHandles", "_getActiveRequests", "_debugProcess", "_debugEnd", "kill", "_kill"]) {
+  if (!(name in process)) continue
+  defineProperty(process, name, {
+    value(target) {
+      throw new ErrorCtor(`plugin_builtin_denied: process.${name}(${toText(target)}) is unavailable in the plugin bridge`)
+    },
+    writable: false,
+    configurable: false,
+  })
+}
+if ("getBuiltinModule" in process) {
+  defineProperty(process, "getBuiltinModule", {
+    value(id) {
+      throw new ErrorCtor(`plugin_builtin_denied: denied built-in ${toText(id)}; process.getBuiltinModule is unavailable in the plugin bridge`)
+    },
+    writable: false,
+    configurable: false,
+  })
 }
 
 function pinKey(relative) {
@@ -340,24 +504,26 @@ function relativeTo(absolute) {
 
 function readPinned(relative) {
   const key = pinFor(relative)
-  if (key === undefined) throw new Error(`plugin module ${relative} is not part of the admitted snapshot`)
+  if (key === undefined) throw new ErrorCtor(`plugin module ${relative} is not part of the admitted snapshot`)
   const pin = mapGet(pins, key)
-  const bytes = readFileSync(pathJoin(root, ...splitText(key, "/")))
+  const bytes = readFileSync(pathJoin(root, joinParts(splitText(key, "/"), pathSeparator)))
   const actual = sha256(bytes)
   if (bytes.length !== pin.bytes || actual !== pin.sha256) {
-    throw new Error(`plugin module ${key} changed after trust validation`)
+    throw new ErrorCtor(`plugin module ${key} changed after trust validation`)
   }
   return bytes
 }
+
+const SCHEME_PATTERN = /^[a-z][a-z0-9+.-]*:/i
 
 function packageJson(directory) {
   const relative = directory === "" ? "package.json" : `${directory}/package.json`
   if (pinFor(relative) === undefined) return undefined
   if (!mapHas(packageCache, relative)) {
     try {
-      mapSet(packageCache, relative, parseJson(readPinned(relative).toString("utf8")))
+      mapSet(packageCache, relative, parseJson(bufferToString(readPinned(relative), "utf8")))
     } catch (error) {
-      throw new Error(`plugin package manifest ${relative} is invalid: ${error.message}`)
+      throw new ErrorCtor(`plugin package manifest ${relative} is invalid: ${error.message}`)
     }
   }
   return mapGet(packageCache, relative)
@@ -365,22 +531,25 @@ function packageJson(directory) {
 
 function joinRelative(base, addition) {
   const parts = []
-  for (const part of `${base}/${addition}`.split("/")) {
+  const raw = splitText(`${base}/${addition}`, "/")
+  for (let i = 0; i < raw.length; i++) {
+    const part = raw[i]
     if (part === "" || part === ".") continue
     if (part === "..") {
       if (parts.length === 0) return undefined
-      parts.pop()
+      arrayPop(parts)
     } else {
-      parts.push(part)
+      arrayPush(parts, part)
     }
   }
-  return parts.join("/")
+  return joinParts(parts, "/")
 }
 
 function resolveFile(relative) {
   if (relative === undefined) return undefined
-  if (pinFor(relative) !== undefined && LOADABLE.includes(path.posix.extname(relative))) return pinFor(relative)
-  for (const extension of LOADABLE) {
+  if (pinFor(relative) !== undefined && arrayIncludes(LOADABLE, pathPosixExtname(relative))) return pinFor(relative)
+  for (let i = 0; i < LOADABLE.length; i++) {
+    const extension = LOADABLE[i]
     if (pinFor(relative + extension) !== undefined) return pinFor(relative + extension)
   }
   const manifest = packageJson(relative)
@@ -388,7 +557,8 @@ function resolveFile(relative) {
     const main = resolveFile(joinRelative(relative, manifest.main))
     if (main !== undefined) return main
   }
-  for (const extension of LOADABLE) {
+  for (let i = 0; i < LOADABLE.length; i++) {
+    const extension = LOADABLE[i]
     const index = relative === "" ? `index${extension}` : `${relative}/index${extension}`
     if (pinFor(index) !== undefined) return pinFor(index)
   }
@@ -397,19 +567,22 @@ function resolveFile(relative) {
 
 function exportTarget(target, conditions, substitution) {
   if (typeof target === "string") {
-    if (!target.startsWith("./")) return undefined
-    return substitution === undefined ? target : target.split("*").join(substitution)
+    if (!startsWith(target, "./")) return undefined
+    return substitution === undefined ? target : joinParts(splitText(target, "*"), substitution)
   }
-  if (Array.isArray(target)) {
-    for (const item of target) {
-      const resolved = exportTarget(item, conditions, substitution)
+  if (isArray(target)) {
+    for (let i = 0; i < target.length; i++) {
+      const resolved = exportTarget(target[i], conditions, substitution)
       if (resolved !== undefined) return resolved
     }
     return undefined
   }
   if (target && typeof target === "object") {
-    for (const [condition, value] of Object.entries(target)) {
-      if (condition === "default" || conditions.includes(condition)) {
+    const entries = objectEntries(target)
+    for (let i = 0; i < entries.length; i++) {
+      const condition = entries[i][0]
+      const value = entries[i][1]
+      if (condition === "default" || arrayIncludes(conditions, condition)) {
         const resolved = exportTarget(value, conditions, substitution)
         if (resolved !== undefined) return resolved
       }
@@ -419,20 +592,22 @@ function exportTarget(target, conditions, substitution) {
 }
 
 function resolveExports(directory, exports, subpath, conditions) {
-  const map = typeof exports === "string" || Array.isArray(exports) ||
-    (exports && typeof exports === "object" && !Object.keys(exports).some((key) => key.startsWith(".")))
+  const map = typeof exports === "string" || isArray(exports) ||
+    (exports && typeof exports === "object" && !arraySome(objectKeys(exports), (key) => startsWith(key, ".")))
     ? { ".": exports }
     : exports
-  if (Object.hasOwn(map, subpath)) return exportTarget(map[subpath], conditions)
+  if (hasOwn(map, subpath)) return exportTarget(map[subpath], conditions)
   let best
-  for (const key of Object.keys(map)) {
-    const star = key.indexOf("*")
+  const keys = objectKeys(map)
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i]
+    const star = indexOfText(key, "*")
     if (star < 0) continue
-    const prefix = key.slice(0, star)
-    const suffix = key.slice(star + 1)
-    if (subpath.startsWith(prefix) && subpath.endsWith(suffix) && subpath.length >= key.length - 1 &&
+    const prefix = sliceText(key, 0, star)
+    const suffix = sliceText(key, star + 1)
+    if (startsWith(subpath, prefix) && endsWith(subpath, suffix) && subpath.length >= key.length - 1 &&
         (best === undefined || prefix.length > best.prefix.length)) {
-      best = { key, prefix, substitution: subpath.slice(prefix.length, subpath.length - suffix.length) }
+      best = { key, prefix, substitution: sliceText(subpath, prefix.length, subpath.length - suffix.length) }
     }
   }
   if (best === undefined) return undefined
@@ -440,13 +615,13 @@ function resolveExports(directory, exports, subpath, conditions) {
 }
 
 function resolveBare(specifier, parentDirectory, conditions) {
-  const parts = specifier.split("/")
-  const nameLength = specifier.startsWith("@") ? 2 : 1
-  if (parts.length < nameLength || parts.slice(0, nameLength).some((part) => part === "" || part === "." || part === "..")) {
+  const parts = splitText(specifier, "/")
+  const nameLength = startsWith(specifier, "@") ? 2 : 1
+  if (parts.length < nameLength || arraySome(arraySlice(parts, 0, nameLength), (part) => part === "" || part === "." || part === "..")) {
     return undefined
   }
-  const name = parts.slice(0, nameLength).join("/")
-  const rest = parts.slice(nameLength).join("/")
+  const name = joinParts(arraySlice(parts, 0, nameLength), "/")
+  const rest = joinParts(arraySlice(parts, nameLength), "/")
   let directory = parentDirectory
   for (;;) {
     const candidate = directory === "" ? `node_modules/${name}` : `${directory}/node_modules/${name}`
@@ -459,45 +634,46 @@ function resolveBare(specifier, parentDirectory, conditions) {
       return resolveFile(rest === "" ? candidate : joinRelative(candidate, rest))
     }
     if (directory === "") return undefined
-    directory = directory.includes("/") ? directory.slice(0, directory.lastIndexOf("/")) : ""
+    directory = includesText(directory, "/") ? sliceText(directory, 0, lastIndexOfText(directory, "/")) : ""
   }
 }
 
 function resolvePinned(specifier, parentRelative, conditions) {
+  specifier = toText(specifier)
   const builtin = allowedBuiltin(specifier)
   if (builtin !== undefined) return builtin
-  const parentDirectory = parentRelative.includes("/") ? parentRelative.slice(0, parentRelative.lastIndexOf("/")) : ""
+  const parentDirectory = includesText(parentRelative, "/") ? sliceText(parentRelative, 0, lastIndexOfText(parentRelative, "/")) : ""
   let relative
-  if (specifier.startsWith("file:")) {
+  if (startsWith(specifier, "file:")) {
     relative = resolveFile(relativeTo(fileURLToPath(specifier)))
-  } else if (specifier.startsWith("./") || specifier.startsWith("../") || specifier === "." || specifier === "..") {
+  } else if (startsWith(specifier, "./") || startsWith(specifier, "../") || specifier === "." || specifier === "..") {
     relative = resolveFile(joinRelative(parentDirectory, specifier))
-  } else if (path.isAbsolute(specifier)) {
+  } else if (pathIsAbsolute(specifier)) {
     relative = resolveFile(relativeTo(specifier))
-  } else if (/^[a-z][a-z0-9+.-]*:/i.test(specifier)) {
-    throw new Error(`plugin import scheme is not admitted: ${specifier.slice(0, 64)}`)
+  } else if (regexTest(SCHEME_PATTERN, specifier)) {
+    throw new ErrorCtor(`plugin import scheme is not admitted: ${sliceText(specifier, 0, 64)}`)
   } else {
     relative = resolveBare(specifier, parentDirectory, conditions)
   }
   if (relative === undefined) {
-    throw new Error(
-      `plugin ${loadedPlugin ?? "module"} import ${JSON.stringify(specifier).slice(0, 256)} does not resolve inside its admitted snapshot; vendor dependencies under the plugin directory as regular files`,
+    throw new ErrorCtor(
+      `plugin ${loadedPlugin ?? "module"} import ${sliceText(stringify(specifier), 0, 256)} does not resolve inside its admitted snapshot; vendor dependencies under the plugin directory as regular files`,
     )
   }
-  return pathToFileURL(path.join(root, ...relative.split("/"))).href
+  return urlHref(pathToFileURL(pathJoin(root, joinParts(splitText(relative, "/"), pathSeparator))))
 }
 
 function moduleFormat(relative) {
-  const extension = path.posix.extname(relative)
+  const extension = pathPosixExtname(relative)
   if (extension === ".mjs") return "module"
   if (extension === ".cjs") return "commonjs"
   if (extension === ".json") return "json"
-  let directory = relative.includes("/") ? relative.slice(0, relative.lastIndexOf("/")) : ""
+  let directory = includesText(relative, "/") ? sliceText(relative, 0, lastIndexOfText(relative, "/")) : ""
   for (;;) {
     const manifest = packageJson(directory)
     if (manifest !== undefined) return manifest.type === "module" ? "module" : "commonjs"
     if (directory === "") return "commonjs"
-    directory = directory.includes("/") ? directory.slice(0, directory.lastIndexOf("/")) : ""
+    directory = includesText(directory, "/") ? sliceText(directory, 0, lastIndexOfText(directory, "/")) : ""
   }
 }
 
@@ -505,46 +681,142 @@ function installLoader() {
   registerHooks({
     resolve(specifier, context, nextResolve) {
       if (root === undefined) return nextResolve(specifier, context)
-      const parent = context.parentURL?.startsWith("file:") ? relativeTo(fileURLToPath(context.parentURL)) : undefined
-      if (parent === undefined && allowedBuiltin(specifier) === undefined && !specifier.startsWith("file:")) {
-        throw new Error(`plugin import ${specifier.slice(0, 128)} has no admitted parent module`)
+      specifier = toText(specifier)
+      const parentUrl = context?.parentURL
+      const parent = typeof parentUrl === "string" && startsWith(parentUrl, "file:")
+        ? relativeTo(fileURLToPath(parentUrl))
+        : undefined
+      if (
+        parent === undefined &&
+        allowedBuiltin(specifier) === undefined &&
+        !startsWith(specifier, "file:") &&
+        !(pathIsAbsolute(specifier) && relativeTo(specifier) !== undefined)
+      ) {
+        throw new ErrorCtor(`plugin import ${sliceText(specifier, 0, 128)} has no admitted parent module`)
       }
-      const conditions = context.conditions ?? ["node", "import"]
+      const conditions = context?.conditions ?? ["node", "import"]
       return { url: resolvePinned(specifier, parent ?? entrypoint, conditions), shortCircuit: true }
     },
     load(url, context, nextLoad) {
+      url = toText(url)
       if (startsWith(url, "node:")) {
         allowedBuiltin(url)
         return nextLoad(url, context)
       }
-      if (!startsWith(url, "file:")) throw new Error(`plugin module URL is not admitted: ${url.slice(0, 64)}`)
+      if (!startsWith(url, "file:")) throw new ErrorCtor(`plugin module URL is not admitted: ${sliceText(url, 0, 64)}`)
       const relative = relativeTo(fileURLToPath(url))
-      if (relative === undefined) throw new Error("plugin module is outside its admitted snapshot")
+      if (relative === undefined) throw new ErrorCtor("plugin module is outside its admitted snapshot")
       return { format: moduleFormat(relative), source: readPinned(relative), shortCircuit: true }
     },
   })
   // Hooks run newest first, so a guest's own registration would answer before
   // these and could short-circuit every check above. CommonJS still reaches the
-  // module constructor (module.constructor), so registration is closed there.
-  for (const name of ["registerHooks", "register"]) {
+  // module constructor (module.constructor), so every CJS loader surface is
+  // sealed here against direct invocation or mutation.
+  for (const name of ["registerHooks", "register", "createRequire", "syncBuiltinESMExports", "runMain", "_stat", "_preloadModules", "_findPath", "enableCompileCache"]) {
+    if (!(name in Module)) continue
     defineProperty(Module, name, {
       value() {
-        throw new Error("plugin_loader_sealed: the plugin bridge owns module loading; plugins cannot register loader hooks")
+        throw new ErrorCtor(`plugin_loader_sealed: the plugin bridge owns module loading; Module.${name} is unavailable`)
       },
       writable: false,
       configurable: false,
     })
   }
+  const sealedExtensions = createObject(null)
+  const compilePinnedJs = (mod, filename) => {
+    const relative = typeof filename === "string" ? relativeTo(filename) : undefined
+    if (relative === undefined) {
+      throw new ErrorCtor("plugin_loader_sealed: CJS module is outside its admitted snapshot")
+    }
+    realModuleCompile(mod, bufferToString(readPinned(relative), "utf8"), filename)
+  }
+  for (const ext of [".js", ".cjs"]) {
+    defineProperty(sealedExtensions, ext, {
+      value: compilePinnedJs,
+      writable: false,
+      configurable: false,
+      enumerable: true,
+    })
+  }
+  defineProperty(sealedExtensions, ".json", {
+    value(mod, filename) {
+      const relative = typeof filename === "string" ? relativeTo(filename) : undefined
+      if (relative === undefined) {
+        throw new ErrorCtor("plugin_loader_sealed: JSON module is outside its admitted snapshot")
+      }
+      mod.exports = parseJson(bufferToString(readPinned(relative), "utf8"))
+    },
+    writable: false,
+    configurable: false,
+    enumerable: true,
+  })
+  defineProperty(sealedExtensions, ".node", {
+    value() {
+      throw new ErrorCtor("plugin_loader_sealed: native addons are unavailable in the plugin bridge")
+    },
+    writable: false,
+    configurable: false,
+    enumerable: true,
+  })
+  freeze(sealedExtensions)
+  defineProperty(Module, "_extensions", {
+    value: sealedExtensions,
+    writable: false,
+    configurable: false,
+  })
+  defineProperty(Module, "_resolveFilename", {
+    value(request, parent, isMain, options) {
+      const spec = toText(request)
+      const builtin = allowedBuiltin(spec)
+      if (builtin === undefined) {
+        const parentPath = parent && typeof parent.filename === "string"
+          ? parent.filename
+          : (parent && typeof parent.id === "string" ? parent.id : undefined)
+        const parentRelative = parentPath !== undefined ? relativeTo(parentPath) : undefined
+        if (parentRelative === undefined && !pathIsAbsolute(spec) && !startsWith(spec, "file:")) {
+          throw new ErrorCtor(`plugin_loader_sealed: Module._resolveFilename(${sliceText(stringify(spec), 0, 128)}) is refused`)
+        }
+        resolvePinned(spec, parentRelative ?? entrypoint, ["node", "require"])
+      }
+      return realResolveFilename(spec, parent, isMain)
+    },
+    writable: false,
+    configurable: false,
+  })
+  defineProperty(Module, "_load", {
+    value(request, parent, isMain) {
+      const spec = toText(request)
+      const parentPath = parent && typeof parent.filename === "string"
+        ? parent.filename
+        : (parent && typeof parent.id === "string" ? parent.id : undefined)
+      const parentRelative = parentPath !== undefined ? relativeTo(parentPath) : undefined
+      const builtin = allowedBuiltin(spec)
+      if (builtin !== undefined) {
+        if (parentRelative === undefined) {
+          throw new ErrorCtor(`plugin_loader_sealed: direct Module._load(${sliceText(stringify(spec), 0, 128)}) is refused`)
+        }
+        return realModuleLoad(spec, parent, isMain)
+      }
+      if (parentRelative === undefined && !pathIsAbsolute(spec) && !startsWith(spec, "file:")) {
+        throw new ErrorCtor(`plugin_loader_sealed: direct Module._load(${sliceText(stringify(spec), 0, 128)}) is refused`)
+      }
+      resolvePinned(spec, parentRelative ?? entrypoint, ["node", "require"])
+      return realModuleLoad(spec, parent, isMain)
+    },
+    writable: false,
+    configurable: false,
+  })
 }
 
 // ---------------------------------------------------------------------------
 // Plugin context.
 
 function callback(fn, effect, domain = undefined, name = undefined) {
-  if (callbacks.size >= limits.registrations) throw new Error("plugin callback registrations exceed the bound")
-  if (callbackSequence >= CALLBACKS_PER_GENERATION) throw new Error("plugin callback identities exhausted")
+  if (mapSize(callbacks) >= limits.registrations) throw new ErrorCtor("plugin callback registrations exceed the bound")
+  if (callbackSequence >= CALLBACKS_PER_GENERATION) throw new ErrorCtor("plugin callback identities exhausted")
   const id = generation * CALLBACKS_PER_GENERATION + callbackSequence++
-  callbacks.set(id, { fn, effect, domain, name })
+  mapSet(callbacks, id, { fn, effect, domain, name })
   return id
 }
 
@@ -557,22 +829,22 @@ function retainedCallback(registrations, domain, name, fn, effect) {
   const row = { domain, name, callback: id }
   registrations.callbacks.push(row)
   return registration(() => {
-    callbacks.delete(id)
+    mapDelete(callbacks, id)
     const index = registrations.callbacks.indexOf(row)
     if (index >= 0) registrations.callbacks.splice(index, 1)
   })
 }
 
 function requiredEnvelope(value, domain) {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    throw new Error(`${domain}.transform received a malformed host draft`)
+  if (!value || typeof value !== "object" || isArray(value)) {
+    throw new ErrorCtor(`${domain}.transform received a malformed host draft`)
   }
   return value
 }
 
 function requiredArray(value, key, domain) {
   const items = requiredEnvelope(value, domain)[key]
-  if (!Array.isArray(items)) throw new Error(`${domain}.transform host draft omitted ${key}`)
+  if (!isArray(items)) throw new ErrorCtor(`${domain}.transform host draft omitted ${key}`)
   return items
 }
 
@@ -615,7 +887,7 @@ function transformDraft(domain, value, effect, register = false) {
         update: (providerID, modelID, update) => { const item = model(providerID, modelID); if (item) update(item) },
         remove: (providerID, modelID) => {
           const models = record(providerID)?.models
-          if (!Array.isArray(models)) return
+          if (!isArray(models)) return
           const index = models.findIndex((item) => item?.id === modelID)
           if (index >= 0) models.splice(index, 1)
         },
@@ -651,7 +923,7 @@ function transformDraft(domain, value, effect, register = false) {
         list: (integrationID) => methods.filter((item) => item?.integrationID === integrationID).map((item) => item.method),
         update: (input) => {
           if (!input || typeof input !== "object" || typeof input.integrationID !== "string" || !input.method) {
-            throw new Error("integration.transform method registration is malformed")
+            throw new ErrorCtor("integration.transform method registration is malformed")
           }
           const row = { integrationID: input.integrationID, method: input.method }
           if (register && typeof input.authorize === "function") row.authorize = { plugin_id: owner, callback: callback(input.authorize, effect, "integration", "authorize") }
@@ -672,11 +944,11 @@ function transformDraft(domain, value, effect, register = false) {
     const items = requiredArray(envelope, "items", domain)
     return {
       add: (name, source) => {
-        const index = items.findIndex((item) => Array.isArray(item) && item[0] === name)
+        const index = items.findIndex((item) => isArray(item) && item[0] === name)
         if (index >= 0) items[index] = [name, source]
         else items.push([name, source])
       },
-      remove: (name) => { const index = items.findIndex((item) => Array.isArray(item) && item[0] === name); if (index >= 0) items.splice(index, 1) },
+      remove: (name) => { const index = items.findIndex((item) => isArray(item) && item[0] === name); if (index >= 0) items.splice(index, 1) },
       list: () => items,
     }
   }
@@ -689,7 +961,7 @@ function transformDraft(domain, value, effect, register = false) {
     return {
       add: (definition) => {
         if (!definition || typeof definition.id !== "string" || typeof definition.name !== "string" || typeof definition.execute !== "function") {
-          throw new Error("websearch.transform provider registration is malformed")
+          throw new ErrorCtor("websearch.transform provider registration is malformed")
         }
         const item = { id: definition.id, name: definition.name, plugin_id: owner, callback: callback(definition.execute, effect, "websearch", "execute") }
         const index = providers.findIndex((provider) => provider?.id === definition.id)
@@ -702,7 +974,7 @@ function transformDraft(domain, value, effect, register = false) {
       },
     }
   }
-  throw new Error(`plugin transform domain ${domain} is unsupported`)
+  throw new ErrorCtor(`plugin transform domain ${domain} is unsupported`)
 }
 
 function transformDomain(registrations, name, effect) {
@@ -725,7 +997,7 @@ function unsupportedAisdkHook(owner) {
   return async (name) => {
     const surface = `aisdk.hook.${name}`
     const decision = "grapt.plugin-aisdk-replacement-exclusion-2026-09-16"
-    throw new Error(
+    throw new ErrorCtor(
       `plugin ${owner} requested unsupported compatibility surface ${surface}: arbitrary executable ` +
       `AI SDK or LanguageModel replacement is excluded by ${decision}; compiled provider composition ` +
       "and ModelRegistry issuance remain authoritative",
@@ -743,8 +1015,8 @@ function eventDomain() {
         if (subscription !== undefined) return subscription
         opening ??= hostCall("event-subscribe", { action: "open" })
         const result = await opening
-        if (!Number.isSafeInteger(result?.subscription) || result.subscription < 1) {
-          throw new Error("event.subscribe host returned an invalid subscription")
+        if (!isSafeInteger(result?.subscription) || result.subscription < 1) {
+          throw new ErrorCtor("event.subscribe host returned an invalid subscription")
         }
         subscription = result.subscription
         return subscription
@@ -756,7 +1028,7 @@ function eventDomain() {
           const id = await open()
           const result = await hostCall("event-subscribe", { action: "next", subscription: id })
           if (!result || typeof result.done !== "boolean") {
-            throw new Error("event.subscribe host returned a malformed item")
+            throw new ErrorCtor("event.subscribe host returned a malformed item")
           }
           if (result.done) closed = true
           return { done: result.done, value: result.value }
@@ -780,7 +1052,7 @@ function promiseContext(declaration, registrations, app, effect) {
       const draft = {
         add(definition) {
           if (!definition || typeof definition !== "object" || typeof definition.name !== "string" || typeof definition.execute !== "function") {
-            throw new Error("plugin tool registration is malformed")
+            throw new ErrorCtor("plugin tool registration is malformed")
           }
           const id = callback(definition.execute, effect, "tool", "execute")
           registrations.tools.push({
@@ -857,7 +1129,7 @@ function effectContext(value, api) {
         dispose: lift(registered.dispose)(),
       }))
     }
-    if (!input || typeof input !== "object" || Array.isArray(input)) return input
+    if (!input || typeof input !== "object" || isArray(input)) return input
     return Object.fromEntries(Object.entries(input).map(([name, item]) => [name, walk(item, name)]))
   }
   return {
@@ -880,42 +1152,43 @@ async function effectApi() {
 }
 
 async function settle(value, api) {
-  if (api?.Effect?.isEffect(value)) return api.Effect.runPromise(value)
-  return value
+  if (api?.Effect?.isEffect(value)) return boxValue(await api.Effect.runPromise(value))
+  if (isNativePromise(value)) return boxValue(await value)
+  return boxValue(value)
 }
 
 // ---------------------------------------------------------------------------
 // Operations.
 
 async function load(payload) {
-  if (root !== undefined) throw new Error("plugin bridge already loaded a plugin")
+  if (root !== undefined) throw new ErrorCtor("plugin bridge already loaded a plugin")
   if (typeof payload?.root !== "string" || typeof payload?.entrypoint !== "string") {
-    throw new Error("plugin load request is malformed")
+    throw new ErrorCtor("plugin load request is malformed")
   }
   const { frame_bytes, registrations, pending_responses } = payload.limits ?? {}
-  if (!Number.isSafeInteger(frame_bytes) || frame_bytes < 512 || frame_bytes > limits.frame_bytes ||
-      !Number.isSafeInteger(registrations) || registrations < 1 || registrations > limits.registrations ||
-      !Number.isSafeInteger(pending_responses) || pending_responses < 1 || pending_responses > limits.pending_responses) {
-    throw new Error("plugin load request has invalid bridge limits")
+  if (!isSafeInteger(frame_bytes) || frame_bytes < 512 || frame_bytes > limits.frame_bytes ||
+      !isSafeInteger(registrations) || registrations < 1 || registrations > limits.registrations ||
+      !isSafeInteger(pending_responses) || pending_responses < 1 || pending_responses > limits.pending_responses) {
+    throw new ErrorCtor("plugin load request has invalid bridge limits")
   }
   limits = { frame_bytes, registrations, pending_responses }
-  if (pinFor(payload.entrypoint) === undefined) throw new Error("plugin entrypoint is not pinned")
+  if (pinFor(payload.entrypoint) === undefined) throw new ErrorCtor("plugin entrypoint is not pinned")
   root = payload.root
   entrypoint = payload.entrypoint
   installLoader()
-  const module = await import(pathToFileURL(path.join(root, ...entrypoint.split("/"))).href)
+  const module = await import(urlHref(pathToFileURL(pathJoin(root, joinParts(splitText(entrypoint, "/"), pathSeparator)))))
   const definition = module.default ?? module.plugin
   if (!definition || typeof definition.id !== "string" || definition.id === "" ||
       (typeof definition.setup !== "function" && typeof definition.effect !== "function")) {
-    throw new Error("plugin module does not export a supported plugin definition")
+    throw new ErrorCtor("plugin module does not export a supported plugin definition")
   }
   loadedPlugin = definition.id
   plugin = { definition }
-  return { plugin_id: definition.id }
+  return boxValue({ plugin_id: definition.id })
 }
 
 async function activate(payload) {
-  if (plugin === undefined || plugin.registrations !== undefined) throw new Error("plugin activation is out of order")
+  if (plugin === undefined || plugin.registrations !== undefined) throw new ErrorCtor("plugin activation is out of order")
   const { definition } = plugin
   const registrations = { plugin_id: definition.id, tools: [], callbacks: [], capabilities: [] }
   let cleanup
@@ -935,65 +1208,67 @@ async function activate(payload) {
     } else {
       cleanup = await definition.setup(promiseContext(payload.plugin, registrations, payload.app, undefined))
     }
-    if (cleanup !== undefined && typeof cleanup !== "function") throw new Error("plugin setup returned an invalid cleanup value")
+    if (cleanup !== undefined && typeof cleanup !== "function") throw new ErrorCtor("plugin setup returned an invalid cleanup value")
   } catch (error) {
-    callbacks.clear()
+    mapClear(callbacks)
     throw error
   }
   plugin.cleanup = cleanup
   plugin.registrations = registrations
-  return registrations
+  return boxValue(registrations)
 }
 
-function withCall(request, run) {
+async function withCall(request, run) {
   const call = typeof request.payload?.call === "string" ? request.payload.call : undefined
-  const controller = new AbortController()
-  if (call !== undefined) aborts.set(call, controller)
-  const store = { authority: Number.isSafeInteger(request.payload?.authority) ? request.payload.authority : null }
-  return runWith(authority, store, () => run(controller.signal)).finally(() => {
-    if (call !== undefined && aborts.get(call) === controller) aborts.delete(call)
-  })
+  const controller = new AbortControllerCtor()
+  if (call !== undefined) mapSet(aborts, call, controller)
+  const store = { authority: isSafeInteger(request.payload?.authority) ? request.payload.authority : null }
+  try {
+    return await runWith(authority, store, () => run(abortControllerSignal(controller)))
+  } finally {
+    if (call !== undefined && mapGet(aborts, call) === controller) mapDelete(aborts, call)
+  }
 }
 
 async function invokeCallback(payload, signal) {
-  const item = callbacks.get(payload?.callback)
-  if (!item) throw new Error("plugin callback is absent")
+  const item = mapGet(callbacks, payload?.callback)
+  if (!item) throw new ErrorCtor("plugin callback is absent")
   const value = payload.value
   if (item.name === "transform") {
     await settle(item.fn(transformDraft(item.domain, value, item.effect, payload.register === true)), item.effect)
-    return value ?? null
+    return boxValue(value ?? null)
   }
   if (item.name === "authorize") {
-    const authorization = await settle(item.fn(value ?? {}), item.effect)
-    if (!authorization || typeof authorization !== "object" || !["code", "auto"].includes(authorization.mode)) {
-      throw new Error("integration OAuth authorize callback returned a malformed authorization")
+    const authorization = (await settle(item.fn(value ?? {}), item.effect)).value
+    if (!authorization || typeof authorization !== "object" || !arrayIncludes(["code", "auto"], authorization.mode)) {
+      throw new ErrorCtor("integration OAuth authorize callback returned a malformed authorization")
     }
     const forwarded = {
       mode: authorization.mode,
       url: typeof authorization.url === "string" ? authorization.url : null,
       instructions: typeof authorization.instructions === "string" ? authorization.instructions : null,
     }
-    if (Number.isSafeInteger(authorization.expiresAt)) forwarded.expiresAt = authorization.expiresAt
+    if (isSafeInteger(authorization.expiresAt)) forwarded.expiresAt = authorization.expiresAt
     if (authorization.mode === "code") {
-      if (typeof authorization.callback !== "function") throw new Error("code OAuth authorization omitted its credential callback")
+      if (typeof authorization.callback !== "function") throw new ErrorCtor("code OAuth authorization omitted its credential callback")
       forwarded.credentialCallback = callback(authorization.callback, item.effect, "integration", "credential")
     } else {
-      forwarded.credential = await settle(authorization.callback, item.effect)
+      forwarded.credential = (await settle(authorization.callback, item.effect)).value
     }
-    return forwarded
+    return boxValue(forwarded)
   }
   if (item.name === "credential") {
     try {
-      return (await settle(item.fn(value), item.effect)) ?? null
+      return boxValue((await settle(item.fn(value), item.effect)).value ?? null)
     } finally {
-      callbacks.delete(payload.callback)
+      mapDelete(callbacks, payload.callback)
     }
   }
-  if (["execute", "refresh", "label"].includes(item.name)) {
-    return (await settle(item.fn(value, { signal }), item.effect)) ?? null
+  if (arrayIncludes(["execute", "refresh", "label"], item.name)) {
+    return boxValue((await settle(item.fn(value, { signal }), item.effect)).value ?? null)
   }
   await settle(item.fn(value), item.effect)
-  return value ?? null
+  return boxValue(value ?? null)
 }
 
 async function cleanupAll() {
@@ -1003,95 +1278,220 @@ async function cleanupAll() {
   } catch (error) {
     failure = error
   }
-  callbacks.clear()
-  for (const controller of aborts.values()) controller.abort()
-  aborts.clear()
-  for (const pending of hostRequests.values()) pending.reject(new Error("plugin bridge is closing"))
-  hostRequests.clear()
-  if (failure !== undefined) throw new Error(`plugin ${loadedPlugin} cleanup failed: ${sliceText(diagnostic(failure), 0, 512)}`)
+  mapClear(callbacks)
+  for (const iter = mapValues(aborts);;) {
+    const step = mapIteratorNext(iter)
+    if (step.done) break
+    abortControllerAbort(step.value)
+  }
+  mapClear(aborts)
+  for (const iter = mapValues(hostRequests);;) {
+    const step = mapIteratorNext(iter)
+    if (step.done) break
+    step.value.reject(new ErrorCtor("plugin bridge is closing"))
+  }
+  mapClear(hostRequests)
+  if (failure !== undefined) throw new ErrorCtor(`plugin ${loadedPlugin} cleanup failed: ${sliceText(diagnostic(failure), 0, 512)}`)
 }
 
 async function handle(request) {
-  if (request.version !== PROTOCOL_VERSION) throw new Error("plugin bridge protocol version mismatch")
-  if (!Number.isSafeInteger(request.generation) || request.generation < 1 ||
+  if (request.version !== PROTOCOL_VERSION) throw new ErrorCtor("plugin bridge protocol version mismatch")
+  if (!isSafeInteger(request.generation) || request.generation < 1 ||
       request.generation >= 2 ** 53 / CALLBACKS_PER_GENERATION) {
-    throw new Error("plugin generation is invalid")
+    throw new ErrorCtor("plugin generation is invalid")
   }
-  if (generation !== undefined && request.generation !== generation) throw new Error("stale plugin generation request")
+  if (generation !== undefined && request.generation !== generation) throw new ErrorCtor("stale plugin generation request")
   generation = request.generation
   switch (request.operation) {
     case "pin-files": {
-      if (root !== undefined) throw new Error("plugin source pins are sealed after load")
+      if (root !== undefined) throw new ErrorCtor("plugin source pins are sealed after load")
       const files = request.payload?.files
-      if (!Array.isArray(files)) throw new Error("plugin source pin batch is malformed")
-      for (const row of files) {
-        if (!Array.isArray(row) || typeof row[0] !== "string" || !/^[0-9a-f]{64}$/.test(row[1]) || !Number.isSafeInteger(row[2])) {
-          throw new Error("plugin source pin row is malformed")
+      if (!isArray(files)) throw new ErrorCtor("plugin source pin batch is malformed")
+      for (let i = 0; i < files.length; i++) {
+        const row = files[i]
+        if (!isArray(row) || typeof row[0] !== "string" || !regexTest(SHA256_PATTERN, row[1]) || !isSafeInteger(row[2])) {
+          throw new ErrorCtor("plugin source pin row is malformed")
         }
-        pins.set(row[0], { sha256: row[1], bytes: row[2] })
-        foldedPins.set(pinKey(row[0]), row[0])
+        mapSet(pins, row[0], { sha256: row[1], bytes: row[2] })
+        mapSet(foldedPins, pinKey(row[0]), row[0])
       }
-      return { pinned: pins.size }
+      return boxValue({ pinned: mapSize(pins) })
     }
     case "load":
-      return load(request.payload)
+      return await load(request.payload)
     case "activate":
-      return activate(request.payload)
+      return await activate(request.payload)
     case "invoke-tool":
-      return withCall(request, async (signal) => {
-        const item = callbacks.get(request.payload?.callback)
-        if (!item || item.domain !== "tool") throw new Error("plugin tool callback is absent")
-        const result = await settle(item.fn(request.payload.input, {
+      return await withCall(request, async (signal) => {
+        const item = mapGet(callbacks, request.payload?.callback)
+        if (!item || item.domain !== "tool") throw new ErrorCtor("plugin tool callback is absent")
+        const result = (await settle(item.fn(request.payload.input, {
           ...(request.payload.context ?? {}),
           abort: signal,
           progress: async () => {},
-        }), item.effect)
-        return result ?? null
+        }), item.effect)).value
+        return boxValue(result ?? null)
       })
     case "invoke-callback":
-      return withCall(request, (signal) => invokeCallback(request.payload, signal))
+      return await withCall(request, (signal) => invokeCallback(request.payload, signal))
     case "cancel-call": {
-      const controller = aborts.get(request.payload?.call)
-      if (controller !== undefined) controller.abort(new Error("plugin call was cancelled by the host"))
-      return { cancelled: controller !== undefined }
+      const controller = mapGet(aborts, request.payload?.call)
+      if (controller !== undefined) abortControllerAbort(controller, new ErrorCtor("plugin call was cancelled by the host"))
+      return boxValue({ cancelled: controller !== undefined })
     }
     case "cleanup":
       await cleanupAll()
-      return { cleaned: true }
+      return boxValue({ cleaned: true })
     default:
-      throw new Error("unknown plugin bridge operation")
+      throw new ErrorCtor("unknown plugin bridge operation")
   }
 }
 
-const lines = readline.createInterface({ input: process.stdin, crlfDelay: Infinity })
-lines.on("line", (line) => {
-  if (Buffer.byteLength(line) + 1 > limits.frame_bytes) {
+// Seal process.stdin without ever instantiating Node's stdin Socket/Readable
+// or readline.Interface, keeping inbound protocol frames off mutable
+// EventEmitter/Readable/readline prototypes.
+defineProperty(process, "stdin", {
+  get() {
+    throw new ErrorCtor("plugin_stdin_denied: process.stdin is owned by the plugin bridge protocol")
+  },
+  set() {
+    throw new ErrorCtor("plugin_stdin_denied: process.stdin cannot be replaced")
+  },
+  configurable: false,
+  enumerable: true,
+})
+
+let inputClosed = false
+const READ_BUFFER_BYTES = 16384
+const readBuffer = allocSlow(READ_BUFFER_BYTES)
+defineProperty(readBuffer, "length", { value: READ_BUFFER_BYTES, writable: false, configurable: false })
+defineProperty(readBuffer, "byteLength", { value: READ_BUFFER_BYTES, writable: false, configurable: false })
+let pendingChunks = []
+let pendingBytes = 0
+
+function allocPinned(size) {
+  const buf = allocSlow(size)
+  defineProperty(buf, "length", { value: size, writable: false, configurable: false })
+  defineProperty(buf, "byteLength", { value: size, writable: false, configurable: false })
+  return buf
+}
+
+function dispatchLine(line) {
+  if (byteLength(line) + 1 > limits.frame_bytes) {
+    inputClosed = true
     process.exitCode = 64
-    lines.close()
+    exitProcess(64)
     return
   }
   let request
   try {
-    request = JSON.parse(line)
+    request = parseJson(line)
     if (request.operation === "host-response") {
-      const pending = hostRequests.get(request.correlation)
-      if (!pending) throw new Error("plugin host response correlation is unknown")
-      hostRequests.delete(request.correlation)
-      if (request.payload?.outcome === "ok") pending.resolve(request.payload.payload)
-      else pending.reject(new Error(request.payload?.error ?? "plugin host operation failed"))
+      const pending = mapGet(hostRequests, request.correlation)
+      if (!pending) throw new ErrorCtor("plugin host response correlation is unknown")
+      mapDelete(hostRequests, request.correlation)
+      if (request.payload?.outcome === "ok") pending.resolve(boxValue(request.payload.payload))
+      else pending.reject(new ErrorCtor(request.payload?.error ?? "plugin host operation failed"))
       return
     }
-    void handle(request).then((payload) => {
-      response(request, "ok", payload)
-      if (request.operation === "cleanup") {
-        lines.close()
-        process.stdin.destroy()
+    void (async () => {
+      try {
+        const boxed = await handle(request)
+        response(request, "ok", boxed.value)
+        if (request.operation === "cleanup") {
+          inputClosed = true
+          exitProcess(process.exitCode ?? 0)
+        }
+      } catch (error) {
+        response(request, "error", null, diagnostic(error))
+        if (request.operation === "cleanup") {
+          inputClosed = true
+          exitProcess(process.exitCode ?? 0)
+        }
       }
-    }, (error) => {
-      response(request, "error", null, diagnostic(error))
-    })
+    })()
   } catch (error) {
     if (request) response(request, "error", null, diagnostic(error))
     else process.exitCode = 65
   }
-})
+}
+
+function decodeLineBytes(source, start, end) {
+  let text
+  if (pendingBytes === 0) {
+    const trimmedEnd = end > start && source[end - 1] === 13 ? end - 1 : end
+    text = bufferToString(source, "utf8", start, trimmedEnd)
+  } else {
+    const segLen = end - start
+    const total = pendingBytes + segLen
+    const combined = allocPinned(total)
+    let offset = 0
+    for (let i = 0; i < pendingChunks.length; i++) {
+      const part = pendingChunks[i]
+      bufferCopy(part.buf, combined, offset, 0, part.len)
+      offset += part.len
+      bufferFill(part.buf, 0)
+    }
+    if (segLen > 0) bufferCopy(source, combined, offset, start, end)
+    pendingChunks = []
+    pendingBytes = 0
+    const trimmedEnd = total > 0 && combined[total - 1] === 13 ? total - 1 : total
+    text = bufferToString(combined, "utf8", 0, trimmedEnd)
+    bufferFill(combined, 0)
+  }
+  return text
+}
+
+function pumpInput() {
+  if (inputClosed) return
+  readFd(0, readBuffer, 0, READ_BUFFER_BYTES, null, (err, bytesRead) => {
+    if (inputClosed) return
+    if (err) {
+      if (err.code === "EAGAIN") {
+        scheduleTimer(pumpInput, 5)
+        return
+      }
+      inputClosed = true
+      return
+    }
+    if (bytesRead === 0) {
+      inputClosed = true
+      if (pendingBytes > 0) {
+        const line = decodeLineBytes(readBuffer, 0, 0)
+        dispatchLine(line)
+      }
+      return
+    }
+    let start = 0
+    for (let i = 0; i < bytesRead; i++) {
+      if (readBuffer[i] !== 10) continue
+      const lineBytes = pendingBytes + (i - start)
+      if (lineBytes + 1 > limits.frame_bytes) {
+        inputClosed = true
+        process.exitCode = 64
+        exitProcess(64)
+        return
+      }
+      const line = decodeLineBytes(readBuffer, start, i)
+      start = i + 1
+      dispatchLine(line)
+      if (inputClosed) return
+    }
+    if (start < bytesRead) {
+      const rem = bytesRead - start
+      if (pendingBytes + rem + 1 > limits.frame_bytes) {
+        inputClosed = true
+        process.exitCode = 64
+        exitProcess(64)
+        return
+      }
+      const copy = allocPinned(rem)
+      bufferCopy(readBuffer, copy, 0, start, bytesRead)
+      arrayPush(pendingChunks, { buf: copy, len: rem })
+      pendingBytes += rem
+    }
+    pumpInput()
+  })
+}
+
+pumpInput()

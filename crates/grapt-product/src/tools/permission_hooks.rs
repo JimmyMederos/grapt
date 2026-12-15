@@ -62,11 +62,16 @@ impl PermissionToolRunner {
             }]
         });
         let mut layers = match &prepared.target {
-            EffectTarget::TerminalExec(spec) => {
-                self.approvals
-                    .policy
-                    .terminal_layers(&checks, &spec.command, spec.prefix_grants())
-            }
+            EffectTarget::TerminalExec(spec) => self
+                .approvals
+                .policy
+                .with_shell_containment(shell_containment_for(spec.environment.sandbox()))
+                .terminal_layers(&checks, &spec.command, spec.prefix_grants()),
+            EffectTarget::Shell { environment, .. } => self
+                .approvals
+                .policy
+                .with_shell_containment(shell_containment_for(environment.sandbox()))
+                .layers(None, &checks),
             _ => self.approvals.policy.layers(None, &checks),
         };
         hook_decision::layers(&mut layers, &checks, hook);
@@ -144,5 +149,15 @@ impl PermissionToolRunner {
             Err(grapt_permission::PermissionHttpError::Denied { .. }) => Ok(false),
             Err(error) => Err(PermissionHookPreviewError::Permission(error)),
         }
+    }
+}
+
+fn shell_containment_for(
+    plan: Option<&sandbox::Plan>,
+) -> grapt_permission::preset::ShellContainment {
+    if cfg!(any(target_os = "linux", windows)) && plan.is_some_and(|plan| !plan.network_enabled()) {
+        grapt_permission::preset::ShellContainment::Contained
+    } else {
+        grapt_permission::preset::ShellContainment::Uncontained
     }
 }

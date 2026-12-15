@@ -24,7 +24,8 @@ pub(super) fn plan(root: &Path, service: &Path) -> Result<Option<sandbox::Plan>,
     if cfg!(not(any(target_os = "linux", windows))) && plan.is_some() {
         return Err(ContainmentError::Unsupported);
     }
-    Ok(plan)
+    // Language servers never inherit interactive shell network access.
+    Ok(plan.map(sandbox::Plan::without_network))
 }
 
 /// The command that starts the sandbox helper with the server as its only

@@ -114,6 +114,15 @@ impl Plan {
         self.git_metadata_read_only
     }
 
+    pub(crate) fn network_enabled(&self) -> bool {
+        self.network
+    }
+
+    pub(super) fn without_network(mut self) -> Self {
+        self.network = false;
+        self
+    }
+
     #[cfg(any(target_os = "linux", windows, test))]
     pub(super) fn private_temp_parent(&self) -> Option<&Path> {
         self.private_temp_parent.as_deref()

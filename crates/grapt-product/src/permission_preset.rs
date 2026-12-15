@@ -14,7 +14,9 @@ pub(crate) use grapt_extensions::authority_path::resolve as resolved_path;
 
 use std::path::Path;
 
-use grapt_permission::preset::{Compose, Effect, Layer, LayerName, Preset, Rule, DEFAULT_PRESET};
+use grapt_permission::preset::{
+    Compose, Effect, Layer, LayerName, Preset, Rule, ShellContainment, DEFAULT_PRESET,
+};
 
 use grapt_extensions::{user_owned, CatalogSources};
 
@@ -25,6 +27,7 @@ const KEY: &str = "permission_preset";
 pub(crate) struct ResolvedPolicy {
     pub preset: Preset,
     pub mode: grapt_types::SessionMode,
+    shell_containment: ShellContainment,
     owner_paths: std::collections::BTreeSet<String>,
     /// The Session's own directory: destructive commands that write past it ask.
     workspace: String,
@@ -307,10 +310,12 @@ fn resolve(
         .map(|path| resolved_path(path))
         .collect::<Result<_, _>>()
         .map_err(|error| EffectivePolicyError::Configuration(error.to_string()))?;
+    let shell_containment = shell_containment(&sources.documents);
     let owner_paths = owner_paths(service_root, sources)?;
     Ok(ResolvedPolicy {
         preset,
         mode: selection.mode,
+        shell_containment,
         owner_paths,
         workspace: record.placement.directory().to_owned(),
         agent_tools,
@@ -319,6 +324,65 @@ fn resolve(
         configured,
         ceilings: Vec::new(),
     })
+}
+
+/// Mirror `tools::sandbox::config::Declared` fail-closed without depending on
+/// `crate::tools`: Maintainer allows ordinary shell commands unasked only when
+/// this platform has an OS sandbox backend, isolation is enabled, and shell
+/// network egress stays off.
+fn shell_containment(documents: &[grapt_extensions::CatalogDocument]) -> ShellContainment {
+    if !cfg!(any(target_os = "linux", windows)) {
+        return ShellContainment::Uncontained;
+    }
+    let bool_field = |settings: &grapt_config::ConfigValue, key: &str| -> Option<Option<bool>> {
+        match settings.get(key) {
+            None => Some(None),
+            Some(value) => value.value().as_bool().map(Some),
+        }
+    };
+    let mut enabled = true;
+    let mut network = false;
+    for document in documents.iter().filter(|d| user_owned(d.origin)) {
+        let Some(settings) = document.value.get("sandbox") else {
+            continue;
+        };
+        if settings.value().as_object().is_none() {
+            return ShellContainment::Uncontained;
+        }
+        let (Some(e), Some(n)) = (
+            bool_field(settings.value(), "enabled"),
+            bool_field(settings.value(), "network"),
+        ) else {
+            return ShellContainment::Uncontained;
+        };
+        if let Some(value) = e {
+            enabled = value;
+        }
+        if let Some(value) = n {
+            network = value;
+        }
+    }
+    for document in documents.iter().filter(|d| !user_owned(d.origin)) {
+        let Some(settings) = document.value.get("sandbox") else {
+            continue;
+        };
+        if settings.value().as_object().is_none() {
+            return ShellContainment::Uncontained;
+        }
+        let (Some(e), Some(n)) = (
+            bool_field(settings.value(), "enabled"),
+            bool_field(settings.value(), "network"),
+        ) else {
+            return ShellContainment::Uncontained;
+        };
+        enabled |= e == Some(true);
+        network &= n != Some(false);
+    }
+    if enabled && !network {
+        ShellContainment::Contained
+    } else {
+        ShellContainment::Uncontained
+    }
 }
 
 /// A configured name that is not a preset is refused without echoing it:
@@ -363,7 +427,14 @@ impl ResolvedPolicy {
                 .iter()
                 .map(|path| Rule::path("edit", path, Effect::Ask)),
         );
-        let mut layers = vec![owner, Layer::preset_in(self.preset, Some(&self.workspace))];
+        let mut layers = vec![
+            owner,
+            Layer::preset_with_containment(
+                self.preset,
+                Some(&self.workspace),
+                self.shell_containment,
+            ),
+        ];
         if let Some(action) = allowed {
             layers.push(Layer {
                 name: LayerName::Config,
@@ -484,6 +555,28 @@ impl ResolvedPolicy {
             });
         }
         layers
+    }
+
+    /// Narrow shell containment for a specific execution environment. Never
+    /// widens an already-uncontained policy back to contained.
+    pub(crate) fn with_shell_containment(&self, containment: ShellContainment) -> Self {
+        let mut narrowed = self.clone();
+        if containment == ShellContainment::Uncontained {
+            narrowed.shell_containment = ShellContainment::Uncontained;
+        }
+        narrowed
+    }
+
+    /// Whether this policy explicitly allows `action` on `resource` without
+    /// asking or denying (accounting for `/plan` mode, presets, config, and
+    /// ancestor ceilings).
+    pub(crate) fn allows_action(&self, action: &str, resource: &str) -> bool {
+        let check = grapt_permission::PermissionConsequence {
+            action: action.to_owned(),
+            resource: resource.to_owned(),
+        };
+        grapt_permission::preset::decide(action, &[resource], &self.layers(None, &[check])).effect
+            == Effect::Allow
     }
 
     /// Read-only and planning built-in agents cannot mutate or delete project
@@ -723,6 +816,7 @@ mod withholding_tests {
         let policy = ResolvedPolicy {
             preset: Preset::Maintainer,
             mode: grapt_types::SessionMode::Implement,
+            shell_containment: ShellContainment::Contained,
             owner_paths: std::collections::BTreeSet::new(),
             agent_tools: Vec::new(),
             agent_roots: Default::default(),
@@ -748,6 +842,7 @@ mod withholding_tests {
         let policy = ResolvedPolicy {
             preset: Preset::Maintainer,
             mode: grapt_types::SessionMode::Implement,
+            shell_containment: ShellContainment::Contained,
             owner_paths: std::collections::BTreeSet::new(),
             agent_tools: vec![std::collections::BTreeSet::from([READ_TOOL.to_owned()])],
             agent_roots: std::collections::BTreeSet::from([
@@ -790,3 +885,36 @@ mod config_tests;
 #[cfg(test)]
 #[path = "permission_preset/execution_config_tests.rs"]
 mod execution_config_tests;
+
+#[cfg(test)]
+impl ResolvedPolicy {
+    pub(crate) fn for_test(
+        preset: Preset,
+        mode: grapt_types::SessionMode,
+        shell_containment: ShellContainment,
+    ) -> Self {
+        Self {
+            preset,
+            mode,
+            shell_containment,
+            owner_paths: std::collections::BTreeSet::new(),
+            workspace: "/repo".to_owned(),
+            configured: Vec::new(),
+            agent_tools: Vec::new(),
+            agent_roots: Default::default(),
+            memory_read_only: false,
+            ceilings: Vec::new(),
+        }
+    }
+
+    pub(crate) fn for_test_with_documents(
+        preset: Preset,
+        mode: grapt_types::SessionMode,
+        documents: &[grapt_extensions::CatalogDocument],
+    ) -> Result<Self, PermissionConfigError> {
+        Ok(Self {
+            configured: config::layers(documents, "default")?,
+            ..Self::for_test(preset, mode, ShellContainment::Contained)
+        })
+    }
+}
