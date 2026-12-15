@@ -93,27 +93,6 @@
     },
     "crates/grapt-store/src/mailbox/remote.rs": {
       "production lines": 726
-    },
-    "crates/grapt-tui/src/backend/command_lane.rs": {
-      "production lines": 742
-    },
-    "crates/grapt-tui/src/backend/commands.rs": {
-      "production lines": 749
-    },
-    "crates/grapt-tui/src/backend/first_prompt.rs": {
-      "production lines": 719
-    },
-    "crates/grapt-tui/src/keys.rs": {
-      "production lines": 762
-    },
-    "crates/grapt-tui/src/transcript/markdown.rs": {
-      "production lines": 912
-    },
-    "crates/grapt-tui/src/transcript/view.rs": {
-      "production lines": 919
-    },
-    "crates/grapt-tui/src/usage/tabs.rs": {
-      "production lines": 717
     }
   }
 }

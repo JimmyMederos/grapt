@@ -2,6 +2,7 @@
 use super::super::pages::Pages;
 use super::*;
 use crate::backend::Selection;
+use grapt_client::ClientError;
 use std::sync::mpsc;
 
 type Result = std::result::Result<(), Box<dyn std::error::Error>>;
