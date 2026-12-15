@@ -10,15 +10,19 @@ use ratatui::{
 use std::cell::RefCell;
 use unicode_width::UnicodeWidthStr;
 
+mod blocks;
 mod fence;
 mod incremental;
 mod list;
 mod paragraph;
 #[cfg(test)]
 mod spacing_tests;
+mod table;
 mod wrapping;
 pub use incremental::Incremental;
 pub use wrapping::literal as wrap;
+
+use table::TableState;
 
 struct Parsed {
     lines: Vec<Line<'static>>,
@@ -90,15 +94,6 @@ struct ItemPrefix {
     task_done: Option<bool>,
 }
 
-#[derive(Default)]
-struct TableState {
-    in_head: bool,
-    header: Vec<Vec<Span<'static>>>,
-    rows: Vec<Vec<Vec<Span<'static>>>>,
-    current_row: Vec<Vec<Span<'static>>>,
-    current_cell: Vec<Span<'static>>,
-}
-
 struct EventRows {
     rows: Vec<Line<'static>>,
     current: Vec<Span<'static>>,
@@ -164,89 +159,6 @@ impl EventRows {
             table.current_cell.push(span);
         } else {
             self.current.push(span);
-        }
-    }
-
-    fn flush_line(&mut self) {
-        if self.current.is_empty() {
-            return;
-        }
-        let mut spans = std::mem::take(&mut self.current);
-        if self.item_prefix.is_none() && self.extract_callout_header(&mut spans) && spans.is_empty()
-        {
-            return;
-        }
-        let q_spans = self.quote_prefix_spans();
-        let q_w = self.quote_width();
-        let avail = usize::from(self.width).saturating_sub(q_w).max(1);
-        let item = self.item_prefix.as_mut();
-        if let Some(prefix) = item {
-            let first_emitted = prefix.emitted;
-            prefix.emitted = true;
-            let indent = prefix.indent.clone();
-            let marker = prefix.marker.clone();
-            let marker_style = prefix.marker_style;
-            let hang = prefix.hanging;
-            let text_override = prefix.task_done.map(|done| {
-                if done {
-                    self.palette.muted
-                } else {
-                    self.palette.text
-                }
-            });
-            if avail <= hang {
-                // Viewport is narrower than the list prefix: wrap prefix + body together cleanly.
-                let mut combined = q_spans;
-                if !first_emitted {
-                    if !indent.is_empty() {
-                        combined.push(Span::styled(indent, self.palette.normal()));
-                    }
-                    combined.push(Span::styled(marker, marker_style));
-                }
-                for mut span in spans {
-                    if let Some(fg) = text_override {
-                        span.style = span.style.fg(fg);
-                    }
-                    combined.push(span);
-                }
-                self.rows.extend(wrapping::prose(
-                    vec![Line::from(combined)],
-                    self.width.max(1),
-                ));
-                return;
-            }
-            let body_w = (avail - hang).max(1) as u16;
-            let wrapped = wrapping::prose(vec![Line::from(spans)], body_w);
-            let cont = " ".repeat(hang);
-            for (idx, mut row) in wrapped.into_iter().enumerate() {
-                if let Some(fg) = text_override {
-                    for s in &mut row.spans {
-                        s.style = s.style.fg(fg);
-                    }
-                }
-                let mut out = q_spans.clone();
-                if idx == 0 && !first_emitted {
-                    if !indent.is_empty() {
-                        out.push(Span::styled(indent.clone(), self.palette.normal()));
-                    }
-                    out.push(Span::styled(marker.clone(), marker_style));
-                } else {
-                    out.push(Span::styled(cont.clone(), self.palette.normal()));
-                }
-                out.extend(row.spans);
-                self.rows.push(Line::from(out));
-            }
-            return;
-        }
-        let wrapped = wrapping::prose(vec![Line::from(spans)], avail as u16);
-        for row in wrapped {
-            if q_spans.is_empty() {
-                self.rows.push(row);
-            } else {
-                let mut out = q_spans.clone();
-                out.extend(row.spans);
-                self.rows.push(Line::from(out));
-            }
         }
     }
 
@@ -453,226 +365,6 @@ impl EventRows {
         self.code = Some((language, String::new(), complete));
     }
 
-    fn start_list_item(&mut self) {
-        self.flush_line();
-        let depth = self.list_stack.len().saturating_sub(1);
-        let (indent, marker) = match self.list_stack.last_mut() {
-            Some(ListKind::Ordered(n)) => {
-                let current = *n;
-                *n = n.saturating_add(1);
-                let indent = " ".repeat(2 + depth * 3);
-                let marker = if depth == 0 {
-                    format!("{current}. ")
-                } else {
-                    let ch = char::from(b'a' + ((current.saturating_sub(1)) % 26) as u8);
-                    format!("{ch}. ")
-                };
-                (indent, marker)
-            }
-            _ => {
-                let indent = " ".repeat(2 + depth * 2);
-                let glyph = match depth {
-                    0 => "• ",
-                    1 => "◦ ",
-                    _ => "▪ ",
-                };
-                (indent, glyph.to_owned())
-            }
-        };
-        let hanging = indent.width() + marker.width();
-        self.item_prefix = Some(ItemPrefix {
-            indent,
-            marker,
-            marker_style: self.palette.normal().fg(self.palette.muted),
-            hanging,
-            emitted: false,
-            task_done: None,
-        });
-    }
-
-    fn start_paragraph(&mut self) {
-        let first_in_item = self.item_prefix.as_ref().is_some_and(|p| !p.emitted);
-        let has_prev = self.rows.last().is_some_and(|row| {
-            row.width() > 0 && !is_quote_only_blank(row, self.quote_stack.len())
-        });
-        if !first_in_item || has_prev {
-            let gap = self.rows.last().map_or(self.leading_gap, |row| {
-                row.width() > 0 && !is_quote_only_blank(row, self.quote_stack.len())
-            });
-            if gap {
-                self.rows.push(self.quote_blank_line());
-            }
-        }
-    }
-
-    fn push_task_marker(&mut self, done: bool) {
-        if let Some(prefix) = &mut self.item_prefix {
-            if done {
-                prefix.marker = "✓ ".into();
-                prefix.marker_style = self.palette.normal().fg(self.palette.good);
-            } else {
-                prefix.marker = "○ ".into();
-                prefix.marker_style = self.palette.normal().fg(self.palette.faint());
-            }
-            prefix.hanging = prefix.indent.width() + prefix.marker.width();
-            prefix.task_done = Some(done);
-        } else {
-            let (glyph, color) = if done {
-                ("✓ ", self.palette.good)
-            } else {
-                ("○ ", self.palette.faint())
-            };
-            self.push_span(Span::styled(glyph, self.palette.normal().fg(color)));
-        }
-    }
-
-    fn extract_callout_header(&mut self, spans: &mut Vec<Span<'static>>) -> bool {
-        let Some(frame) = self.quote_stack.last_mut() else {
-            return false;
-        };
-        if frame.checked_callout {
-            return false;
-        }
-        frame.checked_callout = true;
-        let full: String = spans.iter().map(|s| s.content.as_ref()).collect();
-        let trimmed = full.trim_start();
-        let markers = [
-            ("[!NOTE]", QuoteKind::Note, "Note", self.palette.text),
-            ("[!TIP]", QuoteKind::Note, "Tip", self.palette.text),
-            (
-                "[!IMPORTANT]",
-                QuoteKind::Note,
-                "Important",
-                self.palette.text,
-            ),
-            (
-                "[!WARNING]",
-                QuoteKind::Warning,
-                "Warning",
-                self.palette.amber(),
-            ),
-            ("[!CAUTION]", QuoteKind::Danger, "Caution", self.palette.bad),
-            ("[!DANGER]", QuoteKind::Danger, "Danger", self.palette.bad),
-        ];
-        let matched = markers.into_iter().find_map(|(tag, kind, label, color)| {
-            let rest = trimmed.strip_prefix(tag)?;
-            if rest.is_empty() || rest.starts_with(char::is_whitespace) {
-                Some((kind, label, color, rest.trim_start().to_owned()))
-            } else {
-                None
-            }
-        });
-        let Some((kind, label, color, remainder)) = matched else {
-            return false;
-        };
-        frame.kind = kind;
-        let mut out = self.quote_prefix_spans();
-        out.push(Span::styled(
-            label.to_owned(),
-            self.palette.normal().fg(color).add_modifier(Modifier::BOLD),
-        ));
-        self.rows
-            .extend(wrap(vec![Line::from(out)], self.width.max(1)));
-        spans.clear();
-        if !remainder.is_empty() {
-            spans.push(Span::styled(
-                remainder,
-                self.palette.normal().fg(self.palette.muted),
-            ));
-        }
-        true
-    }
-
-    fn push_text_with_urls(&mut self, text: &str, style: Style) {
-        if style.add_modifier.contains(Modifier::UNDERLINED)
-            || (!text.contains("http://") && !text.contains("https://"))
-        {
-            self.push_span(Span::styled(text.to_owned(), style));
-            return;
-        }
-        let mut rest = text;
-        while let Some(pos) = rest.find("https://").or_else(|| rest.find("http://")) {
-            let pos = match (rest.find("https://"), rest.find("http://")) {
-                (Some(a), Some(b)) => a.min(b),
-                _ => pos,
-            };
-            if pos > 0 {
-                self.push_span(Span::styled(rest[..pos].to_owned(), style));
-            }
-            let after = &rest[pos..];
-            let end = after
-                .find(|ch: char| ch.is_whitespace() || matches!(ch, ')' | ']' | '>' | '"' | '\''))
-                .unwrap_or(after.len());
-            let mut url = &after[..end];
-            while let Some(trimmed) = url.strip_suffix(['.', ',', ';', ':', '!', '?']) {
-                url = trimmed;
-            }
-            let url_len = url.len();
-            if url_len > 0 {
-                self.push_span(Span::styled(
-                    url.to_owned(),
-                    style
-                        .fg(self.palette.text)
-                        .add_modifier(Modifier::UNDERLINED),
-                ));
-            }
-            rest = &after[url_len..];
-        }
-        if !rest.is_empty() {
-            self.push_span(Span::styled(rest.to_owned(), style));
-        }
-    }
-
-    fn render_table(&mut self, table: TableState) {
-        let cols = table
-            .header
-            .len()
-            .max(table.rows.iter().map(Vec::len).max().unwrap_or(0));
-        if cols == 0 {
-            return;
-        }
-        let q_spans = self.quote_prefix_spans();
-        let avail = usize::from(self.width)
-            .saturating_sub(self.quote_width())
-            .max(1);
-        let widths = table_column_widths(&table, cols, avail);
-        if !table.header.is_empty() {
-            emit_table_row(
-                &table.header,
-                &widths,
-                true,
-                &q_spans,
-                self.palette,
-                &mut self.rows,
-            );
-            let mut rule = q_spans.clone();
-            for (c, &w) in widths.iter().enumerate() {
-                if c > 0 {
-                    rule.push(Span::styled("  ", self.palette.normal()));
-                }
-                rule.push(Span::styled(
-                    "─".repeat(w),
-                    self.palette.normal().fg(self.palette.faint()),
-                ));
-            }
-            self.rows.push(Line::from(rule));
-        }
-        for row in &table.rows {
-            emit_table_row(row, &widths, false, &q_spans, self.palette, &mut self.rows);
-        }
-        let max_w = usize::from(self.width.max(1));
-        if self.rows.iter().any(|row| row.width() > max_w) {
-            let drained = std::mem::take(&mut self.rows);
-            for row in drained {
-                if row.width() > max_w {
-                    self.rows.extend(wrap(vec![row], self.width.max(1)));
-                } else {
-                    self.rows.push(row);
-                }
-            }
-        }
-    }
-
     fn finish_code(&mut self, renderer: &Markdown) {
         if let Some((language, source, complete)) = self.code.take() {
             let q_spans = self.quote_prefix_spans();
@@ -698,84 +390,6 @@ impl EventRows {
             }
         }
     }
-}
-
-fn table_column_widths(table: &TableState, cols: usize, avail: usize) -> Vec<usize> {
-    let cell_width =
-        |cell: &[Span<'static>]| -> usize { cell.iter().map(|s| s.content.width()).sum() };
-    let mut widths = vec![1usize; cols];
-    for (i, cell) in table.header.iter().enumerate() {
-        widths[i] = widths[i].max(cell_width(cell));
-    }
-    for row in &table.rows {
-        for (i, cell) in row.iter().enumerate() {
-            widths[i] = widths[i].max(cell_width(cell));
-        }
-    }
-    let total_gaps = cols.saturating_sub(1) * 2;
-    let budget = avail.saturating_sub(total_gaps).max(cols);
-    while widths.iter().sum::<usize>() > budget {
-        let Some((idx, _)) = widths.iter().enumerate().max_by_key(|&(_, w)| *w) else {
-            break;
-        };
-        if widths[idx] <= 3 {
-            break;
-        }
-        widths[idx] -= 1;
-    }
-    widths
-}
-
-fn emit_table_row(
-    cells: &[Vec<Span<'static>>],
-    widths: &[usize],
-    bold: bool,
-    q_spans: &[Span<'static>],
-    palette: Palette,
-    rows: &mut Vec<Line<'static>>,
-) {
-    let cols = widths.len();
-    let wrapped: Vec<Vec<Line<'static>>> = (0..cols)
-        .map(|c| {
-            let mut spans = cells.get(c).cloned().unwrap_or_default();
-            if bold {
-                for span in &mut spans {
-                    span.style = span.style.fg(palette.text).add_modifier(Modifier::BOLD);
-                }
-            }
-            let w = widths[c].max(1) as u16;
-            let lines = wrapping::prose(vec![Line::from(spans)], w);
-            if lines.is_empty() {
-                vec![Line::default()]
-            } else {
-                lines
-            }
-        })
-        .collect();
-    let height = wrapped.iter().map(Vec::len).max().unwrap_or(1);
-    for line_idx in 0..height {
-        let mut out = q_spans.to_vec();
-        for (c, col_lines) in wrapped.iter().enumerate() {
-            if c > 0 {
-                out.push(Span::styled("  ", palette.normal()));
-            }
-            let line = col_lines.get(line_idx).cloned().unwrap_or_default();
-            let w: usize = line.spans.iter().map(|s| s.content.width()).sum();
-            out.extend(line.spans);
-            let pad = widths[c].saturating_sub(w);
-            if pad > 0 && c + 1 < cols {
-                out.push(Span::styled(" ".repeat(pad), palette.normal()));
-            }
-        }
-        rows.push(Line::from(out));
-    }
-}
-
-fn is_quote_only_blank(row: &Line<'static>, quote_depth: usize) -> bool {
-    if quote_depth == 0 {
-        return row.width() == 0;
-    }
-    row.width() <= quote_depth * 2 && row.spans.iter().all(|s| s.content == "│ ")
 }
 
 pub(super) fn pad_code_rows(

@@ -2,7 +2,10 @@
 use super::{Completion, View};
 use crate::backend::step::Turn;
 use grapt_api::wire::McpContentRequestDto;
-use grapt_client::{client::McpContent, Accepted, Client, ClientError, Connection, Done};
+use grapt_client::{
+    client::McpContent, composer_commands::argument, view, Accepted, Client, ClientError,
+    Connection, Done,
+};
 
 /// Why an MCP content or prompt command could not become a request.
 #[derive(Debug, thiserror::Error)]
@@ -296,6 +299,78 @@ pub(in crate::backend) fn complete<C: Connection>(
             done.prepared_prompt = Some(content.text.as_str().into());
             done.prepared_files = content.files.as_slice().to_vec();
         }
+    }
+}
+
+pub(super) fn dispatch<C: Connection>(
+    client: &mut Client<C>,
+    command: &str,
+    done: &mut Completion,
+    defer_prompt: bool,
+) {
+    if content_command(client, command, done, defer_prompt) {
+        return;
+    }
+    let legacy = command == "/mcps";
+    let args = argument(command, "/mcp").unwrap_or_default();
+    let verbose = args.eq_ignore_ascii_case("verbose");
+    if let Some((
+        action @ ("login" | "logout" | "enable" | "disable" | "reconnect" | "approve" | "revoke"),
+        server,
+    )) = args
+        .split_once(char::is_whitespace)
+        .map(|(action, server)| (action, server.trim()))
+        .filter(|(_, server)| !server.is_empty())
+    {
+        let result = match action {
+            "login" => client.begin_mcp_sign_in(server),
+            "logout" => client.begin_mcp_sign_out(server),
+            "enable" => client.begin_mcp_enabled(server, true),
+            "disable" => client.begin_mcp_enabled(server, false),
+            "approve" => client.begin_mcp_approve(server),
+            "revoke" => client.begin_mcp_revoke(server),
+            _ => client.begin_mcp_reconnect(server),
+        };
+        match result {
+            Ok(Some(lines)) => {
+                done.consume = true;
+                done.view = Some(View::Text(lines));
+            }
+            Ok(None) => done.notice = "MCP operation in progress; draft kept.".into(),
+            Err(error) => done.notice = error.to_string(),
+        }
+        return;
+    }
+    if !legacy && !args.is_empty() && !verbose {
+        done.notice = "Use /mcp [verbose | resources <server> | read <server> <uri> | pin/unpin <server> <uri> | enable <server> | disable <server> | reconnect <server> | login <server> | logout <server> | approve <server> | revoke <server>].".into();
+        return;
+    }
+    let result = if legacy {
+        client.refresh_mcp()
+    } else {
+        client.refresh_mcp_inspection()
+    };
+    if result.is_ok() && client.mcp_catalog_pending() {
+        done.notice =
+            "MCP inspection in progress; startup questions remain answerable from the command palette; draft kept."
+                .into();
+        return;
+    }
+    done.consume = true;
+    done.view = Some(View::Mcp {
+        rows: if verbose {
+            view::mcp_detail_lines(client, 120)
+        } else {
+            view::mcp_summary_lines(client, 120)
+        },
+        verbose,
+    });
+    if let Err(error) = result {
+        done.notice = error.to_string();
+    } else if !legacy && !verbose {
+        done.notice =
+            "Use /mcp resources <server> to browse; /mcp read <server> <uri> to add context, pin/unpin to watch updates; /help for server management."
+                .into();
     }
 }
 
