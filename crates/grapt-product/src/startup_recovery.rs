@@ -28,7 +28,7 @@ use grapt_types::SessionId;
 
 use crate::mcp::elicitation;
 
-use crate::auto_resume;
+use grapt_engine::auto_resume;
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum StartupRecoveryError {
@@ -90,13 +90,40 @@ pub(super) fn recover(
     }
     let mut status_first = |store: &mut grapt_store::EventStore, session: &SessionId| {
         settle_lost_tool_runs(service_root, store, session, &runtime_ids, &runtime_clock)?;
-        auto_resume::enqueue_if_eligible(
+        match auto_resume::enqueue_if_eligible(
             store,
             session,
             &pre_recovery_forms,
             clock.as_ref(),
             ids.as_ref(),
-        )?;
+        )? {
+            auto_resume::EnqueueOutcome::Ignored => {}
+            auto_resume::EnqueueOutcome::SkippedFenced => {
+                grapt_extensions::server_log::info(format_args!(
+                    "session {session}: automatic resume skipped reason=pending-approval-or-form-fenced"
+                ));
+            }
+            auto_resume::EnqueueOutcome::SkippedIneligible { reason } => {
+                grapt_extensions::server_log::info(format_args!(
+                    "session {session}: automatic resume skipped reason={reason}"
+                ));
+            }
+            auto_resume::EnqueueOutcome::StoppedAtCap { attempts } => {
+                grapt_extensions::server_log::warn(format_args!(
+                    "session {session}: automatic resume stopped after {attempts} attempts (cap={})",
+                    auto_resume::MAX_AUTO_RESUME_ATTEMPTS
+                ));
+            }
+            auto_resume::EnqueueOutcome::Queued {
+                turn_origin_seq,
+                attempts,
+            } => {
+                grapt_extensions::server_log::info(format_args!(
+                    "session {session}: queued interrupted turn for automatic resume origin_seq={turn_origin_seq} attempts={attempts}/{}",
+                    auto_resume::MAX_AUTO_RESUME_ATTEMPTS
+                ));
+            }
+        }
         Ok(())
     };
     crate::session_status::SessionStatusEmitter::recover(store, clock, ids, &mut status_first);

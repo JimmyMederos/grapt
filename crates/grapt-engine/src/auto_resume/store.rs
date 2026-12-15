@@ -9,7 +9,7 @@ use rusqlite::OptionalExtension;
 use super::ResumeError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ResumeState {
+pub enum ResumeState {
     Pending,
     Running,
     Completed,
@@ -38,20 +38,20 @@ impl ResumeState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PendingRow {
-    pub(crate) session: SessionId,
-    pub(crate) turn_origin_seq: u64,
-    pub(crate) interrupted_execution_id: String,
-    pub(crate) attempts: u32,
+pub struct PendingRow {
+    pub session: SessionId,
+    pub turn_origin_seq: u64,
+    pub interrupted_execution_id: String,
+    pub attempts: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct StoredRow {
-    pub(crate) turn_origin_seq: u64,
-    pub(crate) interrupted_execution_id: String,
-    pub(crate) attempts: u32,
-    pub(crate) state: ResumeState,
-    pub(crate) reason: Option<String>,
+pub struct StoredRow {
+    pub turn_origin_seq: u64,
+    pub interrupted_execution_id: String,
+    pub attempts: u32,
+    pub state: ResumeState,
+    pub(super) reason: Option<String>,
 }
 
 pub(super) fn ensure_schema_within(tx: &GovernedTransaction<'_>) -> Result<(), ResumeError> {
@@ -131,7 +131,7 @@ pub(super) fn collect_pre_recovery_form_sessions(
     Ok(sessions)
 }
 
-pub(crate) fn load_row(
+pub fn load_row(
     conn: &rusqlite::Connection,
     session: &SessionId,
 ) -> Result<Option<StoredRow>, ResumeError> {
@@ -169,20 +169,18 @@ pub(crate) fn load_row(
     }))
 }
 
-pub(crate) struct ResumeRowUpsert<'a> {
-    pub(crate) session: &'a SessionId,
-    pub(crate) turn_origin_seq: u64,
-    pub(crate) interrupted_execution_id: &'a str,
-    pub(crate) attempts: u32,
-    pub(crate) state: ResumeState,
-    pub(crate) reason: Option<&'a str>,
-    pub(crate) updated_at: i64,
+#[derive(Debug)]
+pub struct ResumeRowUpsert<'a> {
+    pub session: &'a SessionId,
+    pub turn_origin_seq: u64,
+    pub interrupted_execution_id: &'a str,
+    pub attempts: u32,
+    pub state: ResumeState,
+    pub reason: Option<&'a str>,
+    pub updated_at: i64,
 }
 
-pub(crate) fn upsert_row(
-    store: &mut EventStore,
-    row: ResumeRowUpsert<'_>,
-) -> Result<usize, ResumeError> {
+pub fn upsert_row(store: &mut EventStore, row: ResumeRowUpsert<'_>) -> Result<usize, ResumeError> {
     upsert_row_with_input(store, row, None)
 }
 
@@ -277,7 +275,7 @@ pub(super) fn is_newer_human_input_within(
     Ok(found.is_some())
 }
 
-pub(crate) fn upsert_row_with_input(
+pub fn upsert_row_with_input(
     store: &mut EventStore,
     row: ResumeRowUpsert<'_>,
     active_input: Option<&MessageId>,
@@ -310,7 +308,7 @@ pub(crate) fn upsert_row_with_input(
     result
 }
 
-pub(crate) fn list_runnable_after(
+pub fn list_runnable_after(
     conn: &rusqlite::Connection,
     after: &str,
     limit: usize,
@@ -675,7 +673,7 @@ pub(super) fn has_active_or_lost_subagent_child(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SyntheticProgress {
+pub enum SyntheticProgress {
     NotPromoted,
     PromotedNotStarted,
     Started,
@@ -688,7 +686,7 @@ pub(crate) enum SyntheticProgress {
 /// an execution actually started for this exact synthetic input. A crash
 /// between promotion and execution start returns `PromotedNotStarted` so
 /// restart can recover without stranding or falsely marking it `Completed`.
-pub(crate) fn synthetic_input_progress(
+pub fn synthetic_input_progress(
     conn: &rusqlite::Connection,
     session: &SessionId,
     input: &MessageId,
@@ -741,7 +739,7 @@ pub(crate) fn synthetic_input_progress(
 
 /// Collision-free database-wide deterministic `MessageId` derived via SHA-256
 /// over `(session_id, turn_origin_seq, attempt)`.
-pub(crate) fn synthetic_message_id(
+pub fn synthetic_message_id(
     session: &SessionId,
     turn_origin_seq: u64,
     attempt: u32,

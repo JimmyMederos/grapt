@@ -33,13 +33,23 @@ use self::store::{
     has_pending_approval_or_form, has_unresolved_or_quarantined_attempt, interrupted_turn,
     is_child_session, latest_human_input_seq,
 };
-pub(crate) use self::store::{
+pub use self::store::{
     list_runnable_after, load_row, synthetic_input_progress, synthetic_message_id, upsert_row,
     upsert_row_with_input, PendingRow, ResumeRowUpsert, ResumeState, StoredRow, SyntheticProgress,
 };
 
+/// What [`enqueue_if_eligible`] decided for one interrupted session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnqueueOutcome {
+    Ignored,
+    SkippedFenced,
+    SkippedIneligible { reason: &'static str },
+    StoppedAtCap { attempts: u32 },
+    Queued { turn_origin_seq: u64, attempts: u32 },
+}
+
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum ResumeError {
+pub enum ResumeError {
     #[error("pending_resume schema failed: {0}")]
     ResumeSchema(#[source] rusqlite::Error),
     #[error("inbox schema setup failed: {0}")]
@@ -157,15 +167,15 @@ pub(crate) enum ResumeError {
 }
 
 /// Maximum automatic resume attempts for a single user turn (`turn_origin_seq`).
-pub(crate) const MAX_AUTO_RESUME_ATTEMPTS: u32 = 2;
+pub const MAX_AUTO_RESUME_ATTEMPTS: u32 = 2;
 /// Sessions loaded per page during post-readiness automatic resume.
-pub(crate) const AUTO_RESUME_PAGE_SIZE: usize = 32;
+pub const AUTO_RESUME_PAGE_SIZE: usize = 32;
 
-pub(crate) fn ensure_schema_within(tx: &GovernedTransaction<'_>) -> Result<(), ResumeError> {
+pub fn ensure_schema_within(tx: &GovernedTransaction<'_>) -> Result<(), ResumeError> {
     store::ensure_schema_within(tx)
 }
 
-pub(super) fn ensure_schema_if_missing(store: &mut EventStore) -> Result<(), ResumeError> {
+pub fn ensure_schema_if_missing(store: &mut EventStore) -> Result<(), ResumeError> {
     store::ensure_schema_if_missing(store)
 }
 
@@ -173,7 +183,7 @@ pub(super) fn ensure_schema_if_missing(store: &mut EventStore) -> Result<(), Res
 /// BEFORE `ask::recover` cancels them so even a second crash between
 /// form cancellation and status recovery cannot erase the blocker. Performs
 /// zero writes when no pending session forms exist.
-pub(super) fn fence_pre_recovery_form_sessions(
+pub fn fence_pre_recovery_form_sessions(
     store: &mut EventStore,
     clock: &SystemClock,
 ) -> Result<HashSet<SessionId>, ResumeError> {
@@ -215,25 +225,25 @@ pub(super) fn fence_pre_recovery_form_sessions(
 /// Evaluate whether an interrupted session (holding its writer, right before
 /// `service_state::recover` records `Disconnected`) should be queued for
 /// automatic resume after readiness.
-pub(super) fn enqueue_if_eligible(
+pub fn enqueue_if_eligible(
     store: &mut EventStore,
     session: &SessionId,
     pre_recovery_forms: &HashSet<SessionId>,
     clock: &SystemClock,
     ids: &OsRandomIds,
-) -> Result<(), ResumeError> {
+) -> Result<EnqueueOutcome, ResumeError> {
     let snapshot = service_state::read(store.connection(), session)?;
     if !snapshot.state.active() {
-        return Ok(());
+        return Ok(EnqueueOutcome::Ignored);
     }
     let Some(execution) = snapshot.execution else {
-        return Ok(());
+        return Ok(EnqueueOutcome::Ignored);
     };
     if is_child_session(store.connection(), session)? {
-        return Ok(());
+        return Ok(EnqueueOutcome::Ignored);
     }
     let Some(turn) = interrupted_turn(store.connection(), session, &execution)? else {
-        return Ok(());
+        return Ok(EnqueueOutcome::Ignored);
     };
     let turn_origin_seq = turn.origin_seq;
     let now_ms = clock.now().as_millis();
@@ -243,10 +253,7 @@ pub(super) fn enqueue_if_eligible(
             && row.reason.as_deref() == Some("pending_approval_or_form")
             && row.interrupted_execution_id == execution.as_str()
     }) {
-        grapt_extensions::server_log::info(format_args!(
-            "session {session}: automatic resume skipped reason=pending-approval-or-form-fenced"
-        ));
-        return Ok(());
+        return Ok(EnqueueOutcome::SkippedFenced);
     }
     let attempts = existing
         .as_ref()
@@ -271,10 +278,7 @@ pub(super) fn enqueue_if_eligible(
                 updated_at: now_ms,
             },
         )?;
-        grapt_extensions::server_log::info(format_args!(
-            "session {session}: automatic resume skipped reason={reason}"
-        ));
-        return Ok(());
+        return Ok(EnqueueOutcome::SkippedIneligible { reason });
     }
 
     if attempts >= MAX_AUTO_RESUME_ATTEMPTS {
@@ -290,16 +294,8 @@ pub(super) fn enqueue_if_eligible(
                 updated_at: now_ms,
             },
         )?;
-        if let Err(error) = record_cap_status(store, clock, ids, session) {
-            grapt_extensions::server_log::warn(format_args!(
-                "session {session}: failed to record automatic resume cap status: {error}"
-            ));
-            return Err(error);
-        }
-        grapt_extensions::server_log::warn(format_args!(
-            "session {session}: automatic resume stopped after {attempts} attempts (cap={MAX_AUTO_RESUME_ATTEMPTS})"
-        ));
-        return Ok(());
+        record_cap_status(store, clock, ids, session)?;
+        return Ok(EnqueueOutcome::StoppedAtCap { attempts });
     }
 
     upsert_row(
@@ -314,10 +310,10 @@ pub(super) fn enqueue_if_eligible(
             updated_at: now_ms,
         },
     )?;
-    grapt_extensions::server_log::info(format_args!(
-        "session {session}: queued interrupted turn for automatic resume origin_seq={turn_origin_seq} attempts={attempts}/{MAX_AUTO_RESUME_ATTEMPTS}"
-    ));
-    Ok(())
+    Ok(EnqueueOutcome::Queued {
+        turn_origin_seq,
+        attempts,
+    })
 }
 
 fn ineligible_reason(
@@ -344,7 +340,7 @@ fn ineligible_reason(
 /// Atomic pre-admission guard run in the same writer job as `admit_synthetic`,
 /// right before it, preventing a race with a concurrent user prompt or
 /// newly-active execution.
-pub(crate) fn verify_before_admission(
+pub fn verify_before_admission(
     conn: &rusqlite::Connection,
     session: &SessionId,
     turn_origin_seq: u64,
@@ -373,7 +369,7 @@ pub(crate) fn verify_before_admission(
 /// Custody-tied: only settles when the completing execution's owned `input`
 /// matches the active resume attempt (or a newer human input that superseded
 /// `turn_origin_seq`), never for an unrelated or unowned wake.
-pub(crate) fn settle_for_execution_within(
+pub fn settle_for_execution_within(
     tx: &GovernedTransaction<'_>,
     writer: grapt_store::FencedWriter,
     session: &SessionId,
@@ -432,7 +428,7 @@ pub(crate) fn settle_for_execution_within(
 
 /// Record a durable `Disconnected` status notice explaining that automatic
 /// resume stopped due to the retry cap.
-pub(crate) fn record_cap_status(
+pub fn record_cap_status(
     store: &mut EventStore,
     clock: &SystemClock,
     ids: &OsRandomIds,
@@ -446,7 +442,7 @@ pub(crate) fn record_cap_status(
 
 /// Record why automatic resume stopped as the session's status, with the
 /// follow-up that continues the turn.
-pub(crate) fn record_stop_status(
+pub fn record_stop_status(
     store: &mut EventStore,
     clock: &SystemClock,
     ids: &OsRandomIds,

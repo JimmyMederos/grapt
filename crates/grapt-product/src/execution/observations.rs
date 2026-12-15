@@ -421,7 +421,7 @@ impl LiveExecutor {
                         change,
                         |tx, writer| {
                             if let Some(terminal_outcome) = outcome {
-                                crate::auto_resume::settle_for_execution_within(
+                                grapt_engine::auto_resume::settle_for_execution_within(
                                     tx,
                                     writer,
                                     &owner,
