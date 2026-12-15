@@ -18,7 +18,7 @@ fn checklist_is_a_builtin_with_codex_arguments_and_no_external_effect() -> Resul
     let EffectTarget::Plan = prepared.target else {
         return Err("checklist did not use the governed executor".into());
     };
-    let decoded: UpdatePlanArgs = decode_input(&input(raw)?)?;
+    let decoded: UpdatePlanArgs = decode_tool_input(&input(raw)?).map_err(|e| e.to_string())?;
     let output = serde_json::to_value(decoded).map_err(|e| e.to_string())?;
     let expected: serde_json::Value = serde_json::from_str(raw).map_err(|e| e.to_string())?;
     assert_eq!(output, expected);

@@ -69,7 +69,7 @@ pub(super) fn prepare(
         &input,
         environment
             .with_write_target(target)
-            .map_err(PreparationError::Existing)?,
+            .map_err(PreparationError::native)?,
     )
     .map_err(PreparationError::native)?;
     prepared.action = grapt_permission::SANDBOX_WRITE_ACTION.into();

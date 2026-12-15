@@ -4,10 +4,47 @@
 use crate::hooks::HookSettings;
 use crate::wire_dto::invalid;
 use grapt_api::wire::{HookImportResponseDto, InvalidRequestErrorDto};
-use grapt_extensions::user_config::file;
-use grapt_extensions::{CatalogDocument, CatalogEnvironment};
+use grapt_extensions::hooks::config::HookSettingsError;
+use grapt_extensions::user_config::{edit::EditError, file};
+use grapt_extensions::{CatalogDocument, CatalogEnvironment, CatalogError};
 use serde_json::{Map, Value};
 use std::{collections::BTreeSet, path::Path};
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum HookOriginError {
+    #[error("hook imports require user configuration outside a repository profile")]
+    RepositoryProfile,
+    #[error("hook import config parent is unavailable")]
+    MissingConfigParent,
+    #[error("{0}")]
+    SourceOrigin(#[from] CatalogError),
+    #[error("hook imports require user configuration outside the project and its repositories")]
+    NonUserOrigin,
+}
+
+#[derive(Debug, thiserror::Error)]
+enum HookImportError {
+    #[error("{0}")]
+    Origin(#[from] HookOriginError),
+    #[error("{0}")]
+    ConfigBounds(#[source] CatalogError),
+    #[error("hook import configuration is malformed")]
+    MalformedConfig(#[source] grapt_config::JsoncError),
+    #[error("{0}")]
+    Validation(#[from] HookSettingsError),
+    #[error("hook import result exceeds its bounds")]
+    ResponseBounds(#[source] serde_json::Error),
+    #[error("user config is not UTF-8")]
+    ConfigEncoding(#[source] std::string::FromUtf8Error),
+    #[error("user config is malformed")]
+    MalformedUserConfig(#[source] grapt_config::JsoncError),
+    #[error("hook groups cannot be encoded")]
+    EncodeHookGroups(#[source] serde_json::Error),
+    #[error("{0}")]
+    ConfigEdit(#[from] EditError),
+    #[error("hook import exceeds the user config document bound")]
+    DocumentBound,
+}
 
 /// The hooks a request imports and the hook events its selected sources
 /// already declare, refused in the order a reader would meet each problem.
@@ -60,7 +97,7 @@ pub(crate) fn import(
     }
     file::publish_typed(
         environment,
-        |before, path, environment| -> Result<_, String> {
+        |before, path, environment| -> Result<_, HookImportError> {
             check_origin(&environment, location)?;
             let mut edited = edit(before, additions)?;
             edited.skipped.extend(skipped);
@@ -88,42 +125,45 @@ fn partition(
     (additions, skipped)
 }
 
-pub(crate) fn check_origin(environment: &CatalogEnvironment, location: &str) -> Result<(), String> {
+pub(crate) fn check_origin(
+    environment: &CatalogEnvironment,
+    location: &str,
+) -> Result<(), HookOriginError> {
     if environment.config.components().any(|part| {
         let part = part.as_os_str().to_string_lossy();
         grapt_extensions::legacy_names::PROJECT_DIRECTORIES
             .iter()
             .any(|name| part.eq_ignore_ascii_case(name))
     }) {
-        return Err("hook imports require user configuration outside a repository profile".into());
+        return Err(HookOriginError::RepositoryProfile);
     }
     let existing = environment
         .config
         .ancestors()
         .find(|path| path.exists())
-        .ok_or("hook import config parent is unavailable")?;
+        .ok_or(HookOriginError::MissingConfigParent)?;
     let origin = grapt_extensions::source_origin(
         existing,
         grapt_plugin::PluginOrigin::UserGlobal,
         Path::new(location),
         environment.service_root(),
-    )
-    .map_err(|error| error.to_string())?;
+    )?;
     if !grapt_extensions::user_owned(origin) {
-        return Err(
-            "hook imports require user configuration outside the project and its repositories"
-                .into(),
-        );
+        return Err(HookOriginError::NonUserOrigin);
     }
     Ok(())
 }
 
-fn validate(bytes: &[u8], path: &Path, environment: &CatalogEnvironment) -> Result<(), String> {
+fn validate(
+    bytes: &[u8],
+    path: &Path,
+    environment: &CatalogEnvironment,
+) -> Result<(), HookImportError> {
     let value = grapt_config::decode(
         bytes,
-        grapt_extensions::bounds().map_err(|error| error.to_string())?,
+        grapt_extensions::bounds().map_err(HookImportError::ConfigBounds)?,
     )
-    .map_err(|_| "hook import configuration is malformed")?
+    .map_err(HookImportError::MalformedConfig)?
     .into_value();
     // This route is an authenticated operator's explicit configuration write,
     // not a project binding. The publisher still refuses repository profiles.
@@ -133,14 +173,16 @@ fn validate(bytes: &[u8], path: &Path, environment: &CatalogEnvironment) -> Resu
         origin: grapt_plugin::PluginOrigin::UserGlobal,
         value,
     };
-    HookSettings::from_sources(&[document])
-        .map(|_| ())
-        .map_err(|error| error.to_string())
+    HookSettings::from_sources(&[document])?;
+    Ok(())
 }
 
-fn response(imported: Vec<String>, skipped: Vec<String>) -> Result<HookImportResponseDto, String> {
+fn response(
+    imported: Vec<String>,
+    skipped: Vec<String>,
+) -> Result<HookImportResponseDto, HookImportError> {
     serde_json::from_value(serde_json::json!({"imported":imported,"skipped":skipped}))
-        .map_err(|_| "hook import result exceeds its bounds".into())
+        .map_err(HookImportError::ResponseBounds)
 }
 
 struct Edited {
@@ -149,16 +191,16 @@ struct Edited {
     skipped: Vec<String>,
 }
 
-fn edit(before: &[u8], hooks: Map<String, Value>) -> Result<Edited, String> {
-    let mut output = String::from_utf8(before.to_vec()).map_err(|_| "user config is not UTF-8")?;
+fn edit(before: &[u8], hooks: Map<String, Value>) -> Result<Edited, HookImportError> {
+    let mut output = String::from_utf8(before.to_vec()).map_err(HookImportError::ConfigEncoding)?;
     let mut imported = Vec::new();
     let mut skipped = Vec::new();
     for (event, groups) in hooks {
         let document = grapt_config::decode(
             output.as_bytes(),
-            grapt_extensions::bounds().map_err(|error| error.to_string())?,
+            grapt_extensions::bounds().map_err(HookImportError::ConfigBounds)?,
         )
-        .map_err(|_| "user config is malformed")?;
+        .map_err(HookImportError::MalformedUserConfig)?;
         if document
             .value()
             .get("hooks")
@@ -168,17 +210,15 @@ fn edit(before: &[u8], hooks: Map<String, Value>) -> Result<Edited, String> {
             skipped.push(event);
             continue;
         }
-        let encoded =
-            serde_json::to_string(&groups).map_err(|_| "hook groups cannot be encoded")?;
+        let encoded = serde_json::to_string(&groups).map_err(HookImportError::EncodeHookGroups)?;
         grapt_extensions::user_config::edit::change(
             &mut output,
             &document,
             &["hooks", &event],
             Some(&encoded),
-        )
-        .map_err(|error| error.to_string())?;
+        )?;
         if output.len() > grapt_extensions::DOCUMENT_BYTES {
-            return Err("hook import exceeds the user config document bound".into());
+            return Err(HookImportError::DocumentBound);
         }
         imported.push(event);
     }

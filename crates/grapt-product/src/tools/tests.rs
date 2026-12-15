@@ -218,8 +218,9 @@ fn file_effects_are_exact_bounded_and_project_contained() -> Result<(), String> 
     let EffectTarget::Read(expected) = prepared.target else {
         return Err("read preparation changed effect class".to_owned());
     };
-    let read = String::from_utf8(run_read(&scratch.0, &expected, &read_input)?)
-        .map_err(|error| error.to_string())?;
+    let read =
+        String::from_utf8(run_read(&scratch.0, &expected, &read_input).map_err(|e| e.to_string())?)
+            .map_err(|error| error.to_string())?;
     assert!(
         read.starts_with("1: before value\n[sha256 for patch: "),
         "{read}"
@@ -311,7 +312,9 @@ fn absolute_paths_preserve_root_and_control_metadata_boundaries() -> Result<(), 
         return Err("read target changed class".into());
     };
     assert!(
-        run_read(&scratch.0, &target, &input(&absolute.to_string())?)?.starts_with(b"1: before\n")
+        run_read(&scratch.0, &target, &input(&absolute.to_string())?)
+            .map_err(|e| e.to_string())?
+            .starts_with(b"1: before\n")
     );
     let edit = input(
         &serde_json::json!({"path": path,"old_text":"before","new_text":"after"}).to_string(),
@@ -808,8 +811,9 @@ fn an_edit_copied_from_read_output_applies_to_a_crlf_file_and_keeps_its_endings(
     else {
         return Err("read preparation changed effect class".to_owned());
     };
-    let shown = String::from_utf8(run_read(&scratch.0, &expected, &read_input)?)
-        .map_err(|error| error.to_string())?;
+    let shown =
+        String::from_utf8(run_read(&scratch.0, &expected, &read_input).map_err(|e| e.to_string())?)
+            .map_err(|error| error.to_string())?;
     // Copy two lines exactly as read shows them, without their numbers.
     let copied: Vec<&str> = shown
         .lines()

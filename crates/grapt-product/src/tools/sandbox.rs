@@ -11,7 +11,7 @@ pub(crate) use config::{private_paths, SandboxConfigError};
 mod git_metadata_tests;
 mod preflight;
 pub(crate) use preflight::run as preflight;
-pub(super) mod msys;
+pub(crate) mod msys;
 mod notice;
 mod receipt;
 pub(crate) use receipt::project as project_receipt;

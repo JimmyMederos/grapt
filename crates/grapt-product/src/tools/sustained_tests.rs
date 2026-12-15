@@ -87,7 +87,7 @@ fn swr_t2_a_bounded_read_marks_continuation_and_preserves_utf8() -> Result<(), S
     else {
         return Err("read preparation changed effect class".to_owned());
     };
-    let output = run_read(&root, &expected, &whole)?;
+    let output = run_read(&root, &expected, &whole).map_err(|e| e.to_string())?;
     let output = String::from_utf8(output).map_err(|error| error.to_string())?;
     assert!(output.starts_with("1: é1\n2: é2\n"));
     assert!(

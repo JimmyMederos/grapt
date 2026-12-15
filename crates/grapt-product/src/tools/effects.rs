@@ -25,11 +25,47 @@ use super::terminal;
 mod owned;
 mod shell_output;
 use super::{
-    coding, decode_input, decode_tool_input, native_failure, path_text, protected_paths,
-    resolve_existing, sandbox, shell_environment, BoundedU64, EditArguments, EffectTarget,
-    PreparedEffect, ShellArguments, FILE_EFFECT_MAX_BYTES, INTEGRATION_COMMAND_TOOL,
+    coding, decode_tool_input, native_failure, path_text, protected_paths, resolve_existing,
+    sandbox, shell_environment, BoundedU64, EditArguments, EffectTarget, PreparedEffect,
+    ShellArguments, ToolInputError, FILE_EFFECT_MAX_BYTES, INTEGRATION_COMMAND_TOOL,
     SHELL_DEFAULT_TIMEOUT_MS,
 };
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum EditEffectError {
+    #[error("{0}")]
+    Input(#[from] ToolInputError),
+    #[error("{0}")]
+    Resolve(#[from] super::paths::ResolveError),
+    #[error("edit target changed after authorization")]
+    TargetChanged,
+    #[error("edit stat failed: {0}")]
+    Stat(#[source] std::io::Error),
+    #[error("edit target exceeds the product bound")]
+    TooLarge,
+    #[error("edit read failed or target is not UTF-8: {0}")]
+    Read(#[source] grapt_tools::local::BoundedReadError),
+    #[error("edit read failed or target is not UTF-8: {0}")]
+    Encoding(#[source] std::string::FromUtf8Error),
+    #[error("edit old_text not found in {path}; reread the file and copy the exact text")]
+    OldTextNotFound { path: String },
+    #[error("edit old_text occurs {count} times in {path}; add surrounding lines to make it unique or set replace_all=true")]
+    AmbiguousOldText { path: String, count: usize },
+    #[error("edited {path} would exceed the {FILE_EFFECT_MAX_BYTES}-byte file bound")]
+    OutputTooLarge { path: String },
+    #[error("edit receipt lost its exact match")]
+    LostMatch,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum IntegrationCommandPrepareError {
+    #[error("integration command input is not JSON: {0}")]
+    NotJson(#[source] serde_json::Error),
+    #[error("integration command argv must hold 1..={max} parts")]
+    ArgvBound { max: usize },
+    #[error("integration command argv part is invalid")]
+    InvalidPart,
+}
 use crate::process_control::{CleanupResult, ShellCleanup, ShellCleanupError, ShellControl};
 #[cfg(test)]
 use grapt_runtime::ToolCancellation;
@@ -55,28 +91,28 @@ pub(super) fn run_edit(
     expected: &Path,
     input: &BoundedToolInput,
 ) -> Result<Vec<u8>, String> {
-    Ok(prepare_edit(root, expected, input)?.run_bytes(root)?)
+    Ok(prepare_edit(root, expected, input)
+        .map_err(|error| error.to_string())?
+        .run_bytes(root)?)
 }
 
 pub(super) fn prepare_edit(
     root: &Path,
     expected: &Path,
     input: &BoundedToolInput,
-) -> Result<coding::file_effects::PreparedFile, String> {
-    let args: EditArguments = decode_input(input)?;
-    let target = resolve_existing(root, &args.path, true).map_err(|error| error.to_string())?;
+) -> Result<coding::file_effects::PreparedFile, EditEffectError> {
+    let args: EditArguments = decode_tool_input(input)?;
+    let target = resolve_existing(root, &args.path, true)?;
     if target != expected {
-        return Err("edit target changed after authorization".to_owned());
+        return Err(EditEffectError::TargetChanged);
     }
-    let metadata =
-        std::fs::metadata(&target).map_err(|error| format!("edit stat failed: {error}"))?;
+    let metadata = std::fs::metadata(&target).map_err(EditEffectError::Stat)?;
     if metadata.len() > FILE_EFFECT_MAX_BYTES {
-        return Err("edit target exceeds the product bound".to_owned());
+        return Err(EditEffectError::TooLarge);
     }
-    let before = super::coding::read_bounded(&target, FILE_EFFECT_MAX_BYTES)
-        .map_err(|error| error.to_string())
-        .and_then(|bytes| String::from_utf8(bytes).map_err(|error| error.to_string()))
-        .map_err(|error| format!("edit read failed or target is not UTF-8: {error}"))?;
+    let bytes = super::coding::read_bounded(&target, FILE_EFFECT_MAX_BYTES)
+        .map_err(EditEffectError::Read)?;
+    let before = String::from_utf8(bytes).map_err(EditEffectError::Encoding)?;
     // read shows lines without their `\r`, so text copied from it names a
     // CRLF file's lines with `\n`. In a file that is CRLF throughout, such
     // text is matched and written in the file's own line endings; a file of
@@ -99,29 +135,24 @@ pub(super) fn prepare_edit(
     let replace_all = args.replace_all.unwrap_or(false);
     let replacements = before.matches(&old).count();
     if replacements == 0 {
-        return Err(format!(
-            "edit old_text not found in {}; reread the file and copy the exact text",
-            args.path
-        ));
+        return Err(EditEffectError::OldTextNotFound { path: args.path });
     }
     if replacements > 1 && !replace_all {
-        return Err(format!(
-            "edit old_text occurs {replacements} times in {}; add surrounding lines to make it unique or set replace_all=true",
-            args.path
-        ));
+        return Err(EditEffectError::AmbiguousOldText {
+            path: args.path,
+            count: replacements,
+        });
     }
     // Size the result before building it: replace_all multiplies new_text.
     let after_len = replacements
         .checked_mul(new_text.len())
         .and_then(|added| (before.len() - replacements * old.len()).checked_add(added));
     if after_len.is_none_or(|length| length as u64 > FILE_EFFECT_MAX_BYTES) {
-        return Err(format!(
-            "edited {} would exceed the {FILE_EFFECT_MAX_BYTES}-byte file bound",
-            args.path
-        ));
+        return Err(EditEffectError::OutputTooLarge { path: args.path });
     }
     let after = before.replace(&old, &new_text);
-    let file = coding::file_effects::edit_file_metadata(&args.path, &before, &old, &new_text)?;
+    let file = coding::file_effects::edit_file_metadata(&args.path, &before, &old, &new_text)
+        .ok_or(EditEffectError::LostMatch)?;
     let output = serde_json::json!({
         "path": path_text(&target),
         "beforeBytes": before.len(),
@@ -559,22 +590,22 @@ pub(super) fn isolated_environment_names() -> Vec<String> {
 pub(super) fn prepare_integration_command(
     root: &Path,
     input: &BoundedToolInput,
-) -> Result<PreparedEffect, String> {
+) -> Result<PreparedEffect, IntegrationCommandPrepareError> {
     const MAX_PARTS: usize = 32;
     const MAX_PART_BYTES: usize = 4096;
     let value: serde_json::Value = serde_json::from_slice(input.as_bytes())
-        .map_err(|error| format!("integration command input is not JSON: {error}"))?;
+        .map_err(IntegrationCommandPrepareError::NotJson)?;
     let argv = value
         .get("argv")
         .and_then(serde_json::Value::as_array)
         .filter(|parts| !parts.is_empty() && parts.len() <= MAX_PARTS)
-        .ok_or_else(|| format!("integration command argv must hold 1..={MAX_PARTS} parts"))?
+        .ok_or(IntegrationCommandPrepareError::ArgvBound { max: MAX_PARTS })?
         .iter()
         .map(|part| {
             part.as_str()
                 .filter(|part| !part.is_empty() && part.len() <= MAX_PART_BYTES)
                 .map(str::to_owned)
-                .ok_or_else(|| "integration command argv part is invalid".to_owned())
+                .ok_or(IntegrationCommandPrepareError::InvalidPart)
         })
         .collect::<Result<Vec<_>, _>>()?;
     let root_text = path_text(root);

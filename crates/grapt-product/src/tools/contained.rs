@@ -10,19 +10,33 @@ use grapt_types::{
     ResolvedCapability, SessionId,
 };
 
-use super::shell_environment::{shell_program, Environment};
+use super::shell_environment::{
+    shell_program, Environment, ShellEnvironmentError, ShellProgramError,
+};
 use super::{
-    decode_input, decode_tool_input, path_text, protected_paths, sandbox, sandbox_access, terminal,
-    EffectTarget, PreparationError, PreparedEffect, ShellArguments, EXEC_COMMAND,
+    decode_tool_input, path_text, protected_paths, sandbox, sandbox_access, terminal, EffectTarget,
+    PreparationError, PreparedEffect, ShellArguments, ToolInputError, EXEC_COMMAND,
     SANDBOX_ACCESS_TOOL, SHELL_TOOL,
 };
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum ShellPrepareError {
+    #[error("{0}")]
+    Environment(#[from] ShellEnvironmentError),
+    #[error("{0}")]
+    Input(#[from] ToolInputError),
+    #[error("shell command must not be empty")]
+    EmptyCommand,
+    #[error("{0}")]
+    Program(#[from] ShellProgramError),
+}
 
 pub(super) fn prepare_shell(
     root: &Path,
     service: &Path,
     input: &BoundedToolInput,
     credentials: &[String],
-) -> Result<PreparedEffect, String> {
+) -> Result<PreparedEffect, ShellPrepareError> {
     prepare_shell_with_environment(root, input, Environment::read(service, root, credentials)?)
 }
 
@@ -48,10 +62,10 @@ pub(super) fn prepare_session(
     };
     let environment = Environment::read(service, root, credentials)
         .and_then(|environment| environment.with_session(session))
-        .map_err(PreparationError::Existing)?;
+        .map_err(PreparationError::native)?;
     let mut prepared = match tool {
         SHELL_TOOL => prepare_shell_with_environment(root, input, environment)
-            .map_err(PreparationError::Existing),
+            .map_err(PreparationError::native),
         EXEC_COMMAND => {
             terminal::prepare_exec(root, input, environment).map_err(PreparationError::native)
         }
@@ -68,7 +82,7 @@ pub(super) fn prepare_session(
             // parses its one literal command, not cmd's raw argument framing.
             environment
                 .prepare_msys(command, program, &[], true, msys_session_granted, requested)
-                .map_err(PreparationError::Existing)?;
+                .map_err(PreparationError::native)?;
             prepared.capability = shell_capability(root, command, program, environment);
             environment
         }
@@ -82,7 +96,7 @@ pub(super) fn prepare_session(
                     msys_session_granted,
                     requested,
                 )
-                .map_err(PreparationError::Existing)?;
+                .map_err(PreparationError::native)?;
             if let Some(launch) = spec.environment.msys_launch() {
                 spec.program = launch.program.clone();
                 spec.arguments = launch.arguments.clone();
@@ -103,12 +117,12 @@ fn prepare_shell_with_environment(
     root: &Path,
     input: &BoundedToolInput,
     environment: Environment,
-) -> Result<PreparedEffect, String> {
-    let args: ShellArguments = decode_input(input)?;
+) -> Result<PreparedEffect, ShellPrepareError> {
+    let args: ShellArguments = decode_tool_input(input)?;
     if args.command.as_str().trim().is_empty() {
-        return Err("shell command must not be empty".into());
+        return Err(ShellPrepareError::EmptyCommand);
     }
-    let program = shell_program().map_err(|error| error.to_string())?;
+    let program = shell_program()?;
     let capability = shell_capability(root, args.command.as_str(), &program, &environment);
     Ok(PreparedEffect {
         target: EffectTarget::Shell {

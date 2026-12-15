@@ -99,9 +99,14 @@ async fn withdrawn_consent_refuses_a_prepared_retry_before_native_startup() -> R
     environment.1 = Some(plan);
     let input = BoundedToolInput::new(br#"{"cmd":"exit 0","yield_time_ms":250}"#.to_vec())
         .map_err(|error| error.to_string())?;
-    let prepared =
-        terminal::prepare_exec(&scratch.0, &input, environment.with_write_target(target)?)
-            .map_err(|error| error.to_string())?;
+    let prepared = terminal::prepare_exec(
+        &scratch.0,
+        &input,
+        environment
+            .with_write_target(target)
+            .map_err(|e| e.to_string())?,
+    )
+    .map_err(|error| error.to_string())?;
     let EffectTarget::TerminalExec(mut spec) = prepared.target else {
         return Err("Retry preparation did not produce a terminal command".into());
     };
@@ -169,7 +174,8 @@ async fn the_real_shell_resolves_parent_cargo_and_git_without_secret_variables(
         None,
     )
     .await?
-    .command_text()?;
+    .command_text()
+    .map_err(|e| e.to_string())?;
     let text = String::from_utf8_lossy(&output);
     assert!(
         text.contains("cargo "),
@@ -209,7 +215,7 @@ async fn prepared_shell_uses_project_policy_and_keeps_the_snapshot() -> Result<(
         serde_json::to_vec(&serde_json::json!({"command":command})).map_err(|e| e.to_string())?,
     )
     .map_err(|e| e.to_string())?;
-    let effect = prepare_shell(&scratch.0, &scratch.0, &input, &[])?;
+    let effect = prepare_shell(&scratch.0, &scratch.0, &input, &[]).map_err(|e| e.to_string())?;
     std::fs::write(
         &config,
         r#"{"shell_environment_policy":{"set":{"SC_ENV_MARKER":"changed"}}}"#,
@@ -235,7 +241,8 @@ async fn prepared_shell_uses_project_policy_and_keeps_the_snapshot() -> Result<(
         None,
     )
     .await?
-    .command_text()?;
+    .command_text()
+    .map_err(|e| e.to_string())?;
     assert_eq!(String::from_utf8_lossy(&output).trim(), "project");
     Ok(())
 }

@@ -233,10 +233,14 @@ impl ServerApplication {
                 Arc::clone(&self.clock),
             )
             .await?;
-        if let Err(error) =
-            event.and_then(|event| self.hub.publish(&event).map_err(|error| error.to_string()))
-        {
-            self.hub.invalidate_session_because(&session, &error);
+        if let Err(error) = event.and_then(|event| {
+            self.hub
+                .publish(&event)
+                .map(|_| ())
+                .map_err(crate::stateengine::native_notice_fence::NoticeEventError::from)
+        }) {
+            self.hub
+                .invalidate_session_because(&session, &error.to_string());
         }
         self.coordination.notify_activity();
         if let Some(fence) = fence {

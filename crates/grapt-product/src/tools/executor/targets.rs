@@ -55,7 +55,7 @@ impl Dispatch {
             }
             EffectTarget::CodeMode { request, nested } => self.codemode(request, nested, id).await,
             EffectTarget::Read(expected) => {
-                run_read(root, &expected, input).map_err(mcp_call::EffectFailure::from)
+                run_read(root, &expected, input).map_err(mcp_call::EffectFailure::caused_by)
             }
             EffectTarget::Lsp(query) => self.lsp(query, cancellation).await,
             EffectTarget::Image(expected) => {
@@ -98,7 +98,7 @@ impl Dispatch {
             }
             EffectTarget::Skill(request) => skill::run(&self.extensions.plugins, root, request)
                 .await
-                .map_err(mcp_call::EffectFailure::from),
+                .map_err(mcp_call::EffectFailure::caused_by),
             EffectTarget::ReadHistory(request) => read_history::run(child, parent, request)
                 .map_err(mcp_call::EffectFailure::caused_by),
             EffectTarget::Memory(request) => self.memory(request).await,
@@ -238,7 +238,7 @@ impl Dispatch {
                 )
                 .await
             }
-            Err(reason) => Err(reason.into()),
+            Err(reason) => Err(mcp_call::EffectFailure::caused_by(reason)),
         };
         if self.workspace.ephemeral {
             output.and_then(coding::checkpoints::without_undo)
@@ -440,7 +440,7 @@ impl Dispatch {
                 if self.machine_output {
                     outcome
                         .tool_command_text()
-                        .map_err(mcp_call::EffectFailure::from)
+                        .map_err(mcp_call::EffectFailure::caused_by)
                 } else {
                     outcome
                         .model_output()

@@ -136,7 +136,7 @@ fn too_many_untracked_paths_fail_with_the_file_bound() -> TestResult {
     assert_eq!(untracked_paths(&paths)?.count(), MAX_UNTRACKED_FILES);
     paths.extend_from_slice(b"overflow.txt\0");
     let error = untracked_paths(&paths).err().ok_or("file bound passed")?;
-    assert!(error.contains("128 untracked files"), "{error}");
+    assert!(error.to_string().contains("128 untracked files"), "{error}");
     Ok(())
 }
 

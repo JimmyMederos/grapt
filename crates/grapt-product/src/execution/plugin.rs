@@ -34,7 +34,7 @@ pub(crate) enum ShellDescriptionError {
     #[error("{0}")]
     Provider(#[from] NoProvider),
     #[error("{0}")]
-    Environment(String),
+    Environment(#[from] crate::tools::shell_environment::ShellEnvironmentError),
 }
 
 #[derive(Debug, thiserror::Error)]

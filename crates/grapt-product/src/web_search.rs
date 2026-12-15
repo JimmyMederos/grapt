@@ -1,8 +1,21 @@
 //! Native search is an explicit user-owned provider-network choice. Repository
 //! configuration can narrow that choice; it can never turn network access on.
-use grapt_extensions::{user_owned, CatalogSources};
+use grapt_extensions::{refusal_text, user_owned, CatalogError, CatalogSources};
 use grapt_provider::{WebSearchAccess, WebSearchSpec};
 use std::path::Path;
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum WebSearchConfigError {
+    #[error("{0}")]
+    Discover(#[from] CatalogError),
+    #[error("{}", refusal_text("web_search must be a string", Path::new(path)))]
+    NotString { path: String },
+    #[error(
+        "{}",
+        refusal_text("web_search must be disabled, cached, or live", Path::new(path))
+    )]
+    InvalidMode { path: String },
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Mode {
@@ -11,12 +24,12 @@ enum Mode {
     Live,
 }
 impl Mode {
-    fn parse(value: &str) -> Result<Self, String> {
+    fn parse(value: &str) -> Option<Self> {
         match value {
-            "disabled" => Ok(Self::Disabled),
-            "cached" => Ok(Self::Cached),
-            "live" => Ok(Self::Live),
-            _ => Err("web_search must be disabled, cached, or live".into()),
+            "disabled" => Some(Self::Disabled),
+            "cached" => Some(Self::Cached),
+            "live" => Some(Self::Live),
+            _ => None,
         }
     }
     fn spec(self) -> Option<WebSearchSpec> {
@@ -27,21 +40,28 @@ impl Mode {
         }
     }
 }
-pub(crate) fn read(service_root: &Path, directory: &Path) -> Result<Option<WebSearchSpec>, String> {
-    resolve(&CatalogSources::discover(service_root, directory).map_err(|error| error.to_string())?)
+pub(crate) fn read(
+    service_root: &Path,
+    directory: &Path,
+) -> Result<Option<WebSearchSpec>, WebSearchConfigError> {
+    resolve(&CatalogSources::discover(service_root, directory)?)
 }
-fn resolve(sources: &CatalogSources) -> Result<Option<WebSearchSpec>, String> {
+fn resolve(sources: &CatalogSources) -> Result<Option<WebSearchSpec>, WebSearchConfigError> {
     let mut selected = Mode::Disabled;
     let mut ceiling = Mode::Live;
     for document in &sources.documents {
         let Some(value) = document.value.get("web_search") else {
             continue;
         };
-        let mode = value
+        let raw = value
             .value()
             .as_str()
-            .ok_or_else(|| document.refusal("web_search must be a string"))
-            .and_then(|value| Mode::parse(value).map_err(|error| document.refusal(&error)))?;
+            .ok_or_else(|| WebSearchConfigError::NotString {
+                path: document.source.clone(),
+            })?;
+        let mode = Mode::parse(raw).ok_or_else(|| WebSearchConfigError::InvalidMode {
+            path: document.source.clone(),
+        })?;
         if user_owned(document.origin) {
             selected = mode;
         } else {
@@ -73,7 +93,7 @@ mod tests {
         std::fs::create_dir_all(&repo)?;
         let read = || {
             CatalogSources::read(&repo, CatalogEnvironment::isolated(&root.0))
-                .map_err(|error| error.to_string())
+                .map_err(WebSearchConfigError::Discover)
                 .and_then(|sources| resolve(&sources))
         };
         std::fs::write(repo.join("grapt.json"), r#"{"web_search":"live"}"#)?;

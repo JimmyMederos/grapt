@@ -209,7 +209,11 @@ impl PermissionToolRunner {
         };
         if let Some(hooks) = &self.hooks {
             let decision = async {
-                if !self.needs_permission_hook(&plan, &prepared).await? {
+                if !self
+                    .needs_permission_hook(&plan, &prepared)
+                    .await
+                    .map_err(|error| error.to_string())?
+                {
                     return Ok(crate::hooks::HookResult::default());
                 }
                 let value = serde_json::from_slice(input.as_bytes())

@@ -102,6 +102,7 @@ async fn developer_notices_never_change_machine_bytes_or_exit_refusal(
     let Err(error) = machine else {
         return Err("failed command was reported as machine success".into());
     };
+    let error = error.to_string();
     assert_eq!(
         error,
         "shell exited with exit status: 7; captured output: rustc: command not found\n"
@@ -109,6 +110,7 @@ async fn developer_notices_never_change_machine_bytes_or_exit_refusal(
     let Err(tool_error) = run(&scratch, command, 10000).await?.tool_command_text() else {
         return Err("failed tool command was reported as success".into());
     };
+    let tool_error = tool_error.to_string();
     assert!(tool_error.starts_with(&error), "{tool_error}");
     assert!(
         tool_error.contains("\n[stderr]\nrustc: command not found"),

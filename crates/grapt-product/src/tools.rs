@@ -128,10 +128,12 @@ pub(crate) use grapt_extensions::tool_names::{
 };
 pub(crate) const EXECUTE_TOOL: &str = "execute";
 
+pub(crate) use codemode::CodeModeError;
+
 pub(crate) fn composition_definition(
     published: &grapt_extensions::mcp::PublishedTools,
-) -> Result<Option<ToolDefinition>, String> {
-    codemode::definition(published).map_err(|error| error.to_string())
+) -> Result<Option<ToolDefinition>, CodeModeError> {
+    codemode::definition(published)
 }
 
 /// A guard on `mutex`, recovered if a panicking holder poisoned it: every
@@ -502,10 +504,6 @@ mod runner;
 use runner::settle_authorized_effect;
 pub(crate) use runner::{ToolRunnerContext, ToolRunnerServices};
 
-fn decode_input<T: for<'de> Deserialize<'de>>(input: &BoundedToolInput) -> Result<T, String> {
-    decode_tool_input(input).map_err(|error| error.to_string())
-}
-
 mod agent_followup;
 mod agent_interrupt;
 mod agent_message;
@@ -543,8 +541,6 @@ fn decode_tool_input<T: for<'de> Deserialize<'de>>(
 enum PreparationError {
     #[error("{}", grapt_permission::session_mode::REFUSAL)]
     PlanMode,
-    #[error("{0}")]
-    Existing(String),
     #[error("{0}")]
     Native(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error("write_stdin requires a Session-owned terminal registry")]

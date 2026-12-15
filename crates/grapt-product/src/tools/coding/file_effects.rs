@@ -195,7 +195,7 @@ pub(in crate::tools) fn prepare_write(
             let old = overwrite_still_approved(root, args.path.as_str(), path, before)?;
             let file = match std::str::from_utf8(&old) {
                 Ok(old) => edit_file_metadata(args.path.as_str(), old, old, &args.content)
-                    .map_err(PatchError::EditMetadata)?,
+                    .ok_or(PatchError::EditMetadata)?,
                 Err(_) => serde_json::json!({"type":"update","relativePath":args.path.as_str(),
                     "filePath":args.path.as_str(),"patch":"","additions":null,"deletions":null,
                     "countsAvailable":false,"patchOmitted":true,"omittedReason":"binary content replaced; no diff"}),
@@ -233,16 +233,11 @@ pub(in crate::tools) fn edit_file_metadata(
     before: &str,
     old: &str,
     new: &str,
-) -> Result<serde_json::Value, String> {
+) -> Option<serde_json::Value> {
     // run_edit proves at least one old-text match and replaces every one it
     // writes; a single hunk from the first to the last occurrence describes it.
-    let start = before
-        .find(old)
-        .ok_or("edit receipt lost its exact match")?;
-    let end = before
-        .rfind(old)
-        .ok_or("edit receipt lost its exact match")?
-        + old.len();
+    let start = before.find(old)?;
+    let end = before.rfind(old)? + old.len();
     let line_start = before[..start].rfind('\n').map_or(0, |index| index + 1);
     let line_end = before[end..]
         .find('\n')
@@ -279,7 +274,7 @@ pub(in crate::tools) fn edit_file_metadata(
             }
         }
     }
-    Ok(
+    Some(
         serde_json::json!({"type":"update","relativePath":path,"filePath":path,
         "patch":patch,"additions":additions,"deletions":deletions,"patchOmitted":omitted}),
     )

@@ -42,7 +42,33 @@ pub(crate) fn response(
     })
 }
 
-async fn snapshot(directory: &Path) -> Result<(bool, String), String> {
+#[derive(Debug, thiserror::Error)]
+enum WorkspaceDiffError {
+    #[error("{0}")]
+    Location(#[from] locations::LocationError),
+    #[error("{0}")]
+    Git(#[from] GitInspectionError),
+    #[error("Git root is not UTF-8")]
+    RootEncoding(#[source] std::string::FromUtf8Error),
+    #[error("Git root is unreadable: {0}")]
+    RootUnreadable(#[source] std::io::Error),
+    #[error("Git worktree is unreadable: {0}")]
+    WorktreeUnreadable(#[source] std::io::Error),
+    #[error("Git worktree differs from the selected repository root.")]
+    WorktreeMismatch,
+    #[error("An untracked path is not UTF-8.")]
+    UntrackedPathEncoding(#[source] std::str::Utf8Error),
+    #[error("An untracked path is outside the selected repository.")]
+    UntrackedPathOutsideRepository,
+    #[error("Workspace diff exceeds 128 untracked files; inspect the repository with Git.")]
+    UntrackedFilesBound,
+    #[error("Workspace diff exceeds 128 KiB; inspect the repository with Git.")]
+    DiffSizeBound,
+    #[error("Git diff output is not UTF-8.")]
+    OutputEncoding(#[source] std::str::Utf8Error),
+}
+
+async fn snapshot(directory: &Path) -> Result<(bool, String), WorkspaceDiffError> {
     let Some(root) = locations::repository_root(directory)? else {
         return Ok((false, String::new()));
     };
@@ -56,15 +82,15 @@ async fn snapshot(directory: &Path) -> Result<(bool, String), String> {
         GitScope::Discover,
     )
     .await?;
-    let actual_root = String::from_utf8(actual_root).map_err(|_| "Git root is not UTF-8")?;
+    let actual_root = String::from_utf8(actual_root).map_err(WorkspaceDiffError::RootEncoding)?;
     let expected = root
         .canonicalize()
-        .map_err(|error| format!("Git root is unreadable: {error}"))?;
+        .map_err(WorkspaceDiffError::RootUnreadable)?;
     let actual = Path::new(actual_root.trim_end_matches(['\r', '\n']))
         .canonicalize()
-        .map_err(|error| format!("Git worktree is unreadable: {error}"))?;
+        .map_err(WorkspaceDiffError::WorktreeUnreadable)?;
     if expected != actual {
-        return Err("Git worktree differs from the selected repository root.".to_owned());
+        return Err(WorkspaceDiffError::WorktreeMismatch);
     }
 
     let filters = filter_overrides(root).await?;
@@ -106,13 +132,13 @@ async fn snapshot(directory: &Path) -> Result<(bool, String), String> {
     )
     .await?;
     for path in untracked_paths(&paths)? {
-        let path = std::str::from_utf8(path).map_err(|_| "An untracked path is not UTF-8.")?;
+        let path = std::str::from_utf8(path).map_err(WorkspaceDiffError::UntrackedPathEncoding)?;
         if path.len() > 4096
             || Path::new(path)
                 .components()
                 .any(|part| !matches!(part, Component::Normal(_)))
         {
-            return Err("An untracked path is outside the selected repository.".to_owned());
+            return Err(WorkspaceDiffError::UntrackedPathOutsideRepository);
         }
         let mut args = base.to_vec();
         args.extend(["--no-index", "--", NULL_DEVICE, path]);
@@ -130,7 +156,7 @@ async fn snapshot(directory: &Path) -> Result<(bool, String), String> {
     Ok((true, text))
 }
 
-fn untracked_paths(paths: &[u8]) -> Result<impl Iterator<Item = &[u8]>, String> {
+fn untracked_paths(paths: &[u8]) -> Result<impl Iterator<Item = &[u8]>, WorkspaceDiffError> {
     let paths = paths
         .split(|byte| *byte == 0)
         .filter(|path| !path.is_empty());
@@ -138,28 +164,22 @@ fn untracked_paths(paths: &[u8]) -> Result<impl Iterator<Item = &[u8]>, String> 
     // avoiding wasted subprocesses, this keeps the resource limit separate
     // from the response's wall-clock deadline.
     if paths.clone().take(MAX_UNTRACKED_FILES + 1).count() > MAX_UNTRACKED_FILES {
-        return Err(
-            "Workspace diff exceeds 128 untracked files; inspect the repository with Git."
-                .to_owned(),
-        );
+        return Err(WorkspaceDiffError::UntrackedFilesBound);
     }
     Ok(paths)
 }
 
-fn remaining(text: &str) -> Result<usize, String> {
+fn remaining(text: &str) -> Result<usize, WorkspaceDiffError> {
     MAX_DIFF_BYTES
         .checked_sub(text.len())
         .filter(|left| *left > 0)
-        .ok_or_else(too_large)
+        .ok_or(WorkspaceDiffError::DiffSizeBound)
 }
-fn too_large() -> String {
-    "Workspace diff exceeds 128 KiB; inspect the repository with Git.".to_owned()
-}
-fn append(text: &mut String, title: &str, bytes: &[u8]) -> Result<(), String> {
+fn append(text: &mut String, title: &str, bytes: &[u8]) -> Result<(), WorkspaceDiffError> {
     if bytes.is_empty() {
         return Ok(());
     }
-    let output = std::str::from_utf8(bytes).map_err(|_| "Git diff output is not UTF-8.")?;
+    let output = std::str::from_utf8(bytes).map_err(WorkspaceDiffError::OutputEncoding)?;
     let separator = format!("{title}\n");
     if text
         .len()
@@ -167,13 +187,13 @@ fn append(text: &mut String, title: &str, bytes: &[u8]) -> Result<(), String> {
         .saturating_add(output.len())
         > MAX_DIFF_BYTES
     {
-        return Err(too_large());
+        return Err(WorkspaceDiffError::DiffSizeBound);
     }
     text.push_str(&separator);
     text.push_str(output);
     if !text.ends_with('\n') {
         if text.len() == MAX_DIFF_BYTES {
-            return Err(too_large());
+            return Err(WorkspaceDiffError::DiffSizeBound);
         }
         text.push('\n');
     }

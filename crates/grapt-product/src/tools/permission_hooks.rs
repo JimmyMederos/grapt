@@ -3,6 +3,14 @@ use crate::application::read_projection::InboxDispatchError;
 use grapt_permission::preset::Layer;
 use grapt_permission::{PermissionConsequence, PermissionCreateEffect};
 
+#[derive(Debug, thiserror::Error)]
+pub(super) enum PermissionHookPreviewError {
+    #[error("{0}")]
+    Dispatch(#[from] InboxDispatchError),
+    #[error("{0}")]
+    Permission(#[from] grapt_permission::PermissionHttpError),
+}
+
 pub(super) struct PermissionPlan {
     pub(super) consequences: Option<Vec<PermissionConsequence>>,
     pub(super) resources: Vec<String>,
@@ -106,7 +114,7 @@ impl PermissionToolRunner {
         &self,
         plan: &PermissionPlan,
         prepared: &PreparedEffect,
-    ) -> Result<bool, String> {
+    ) -> Result<bool, PermissionHookPreviewError> {
         let permissions = Arc::clone(&self.approvals.permissions);
         let session = self.scope.session.clone();
         let project = self.project.clone();
@@ -134,7 +142,7 @@ impl PermissionToolRunner {
             // Keep an existing denial on the ordinary authorization path. It
             // neither invokes an approval hook nor changes the refusal's kind.
             Err(grapt_permission::PermissionHttpError::Denied { .. }) => Ok(false),
-            Err(error) => Err(error.to_string()),
+            Err(error) => Err(PermissionHookPreviewError::Permission(error)),
         }
     }
 }

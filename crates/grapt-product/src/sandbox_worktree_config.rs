@@ -20,9 +20,51 @@ pub(crate) enum WindowsSandboxCheck {
     Unavailable(String),
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum WorktreeConfigError {
+    #[error("{0}")]
+    Location(#[from] locations::LocationError),
+    #[error("{0}")]
+    Git(#[from] locations::GitDiscoveryError),
+    #[error("Git worktreeConfig setting could not be read")]
+    UnreadableSetting,
+    #[error("Git config.worktree path is invalid")]
+    InvalidPath,
+    #[error("Git config.worktree path is not absolute")]
+    NonAbsolutePath,
+    #[error("Git config.worktree has no directory")]
+    MissingParent,
+    #[error("Git config.worktree directory is unavailable")]
+    UnavailableParent(#[source] std::io::Error),
+    #[error("Git config.worktree is not a regular file")]
+    NotRegularFile,
+    #[error("Git config.worktree could not be checked")]
+    UnreadableMetadata(#[source] std::io::Error),
+    #[error("{0}")]
+    SandboxUnavailable(String),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum CreateWorktreeConfigError {
+    #[error("{0}")]
+    EncodeRequest(#[from] serde_json::Error),
+    #[error("Creating config.worktree outside the sandbox requires explicit consent")]
+    MissingConsent,
+    #[error("{0}")]
+    Inspect(#[from] WorktreeConfigError),
+    #[error("No missing config.worktree to create; preview again")]
+    NotMissing,
+    #[error("Git config.worktree path changed; preview again before consenting")]
+    PathChanged,
+    #[error("Could not create empty config.worktree outside the sandbox: {0}")]
+    Create(#[source] std::io::Error),
+    #[error("config.worktree is still missing after creation; re-check the repository")]
+    StillMissing,
+}
+
 /// Ask Git, rather than parsing config syntax, includes, booleans or worktree
 /// pointers ourselves. No hooks, shell source, network or mutating Git command.
-async fn missing(root: &Path) -> Result<Option<PathBuf>, String> {
+async fn missing(root: &Path) -> Result<Option<PathBuf>, WorktreeConfigError> {
     if locations::repository_root(root)?.is_none() {
         return Ok(None);
     }
@@ -35,7 +77,7 @@ async fn missing(root: &Path) -> Result<Option<PathBuf>, String> {
         return Ok(None);
     }
     if status != 0 || value.trim() != "true" {
-        return Err("Git worktreeConfig setting could not be read".into());
+        return Err(WorktreeConfigError::UnreadableSetting);
     }
     let (status, raw) = locations::git(
         root,
@@ -49,23 +91,20 @@ async fn missing(root: &Path) -> Result<Option<PathBuf>, String> {
     .await?;
     let raw = raw.trim_end_matches(['\r', '\n']);
     if status != 0 || raw.is_empty() || raw.len() > 4096 || raw.chars().any(char::is_control) {
-        return Err("Git config.worktree path is invalid".into());
+        return Err(WorktreeConfigError::InvalidPath);
     }
     let path = PathBuf::from(raw);
     if !path.is_absolute() || path.file_name() != Some(std::ffi::OsStr::new("config.worktree")) {
-        return Err("Git config.worktree path is not absolute".into());
+        return Err(WorktreeConfigError::NonAbsolutePath);
     }
-    let parent = path
-        .parent()
-        .ok_or("Git config.worktree has no directory")?;
-    let parent = std::fs::canonicalize(parent)
-        .map_err(|_| "Git config.worktree directory is unavailable")?;
+    let parent = path.parent().ok_or(WorktreeConfigError::MissingParent)?;
+    let parent = std::fs::canonicalize(parent).map_err(WorktreeConfigError::UnavailableParent)?;
     let path = parent.join("config.worktree");
     match std::fs::symlink_metadata(&path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Some(path)),
         Ok(metadata) if metadata.is_file() && !metadata.is_symlink() => Ok(None),
-        Ok(_) => Err("Git config.worktree is not a regular file".into()),
-        Err(_) => Err("Git config.worktree could not be checked".into()),
+        Ok(_) => Err(WorktreeConfigError::NotRegularFile),
+        Err(error) => Err(WorktreeConfigError::UnreadableMetadata(error)),
     }
 }
 
@@ -83,7 +122,7 @@ pub(crate) async fn before_command(
     }
 }
 
-fn notice_text(inspection: Result<Option<PathBuf>, String>) -> Option<String> {
+fn notice_text(inspection: Result<Option<PathBuf>, WorktreeConfigError>) -> Option<String> {
     match inspection {
         Ok(Some(_)) => Some(WARNING.to_owned()),
         Ok(None) => None,
@@ -119,10 +158,12 @@ fn report_failure(session: &SessionId, error: &str) {
 pub(crate) async fn inspect_with(
     root: &Path,
     sandbox: WindowsSandboxCheck,
-) -> Result<Option<PathBuf>, String> {
+) -> Result<Option<PathBuf>, WorktreeConfigError> {
     match sandbox {
         WindowsSandboxCheck::Disabled => Ok(None),
-        WindowsSandboxCheck::Unavailable(error) => Err(error),
+        WindowsSandboxCheck::Unavailable(error) => {
+            Err(WorktreeConfigError::SandboxUnavailable(error))
+        }
         WindowsSandboxCheck::Enabled => missing(root).await,
     }
 }
@@ -147,18 +188,16 @@ pub(crate) fn response(
 pub(crate) async fn create_missing(
     root: &Path,
     request: grapt_api::wire::SandboxWorktreeConfigRequestDto,
-) -> Result<(), String> {
-    let value = serde_json::to_value(request).map_err(|e| e.to_string())?;
+) -> Result<(), CreateWorktreeConfigError> {
+    let value = serde_json::to_value(request)?;
     if value["consent"].as_bool() != Some(true) {
-        return Err(
-            "Creating config.worktree outside the sandbox requires explicit consent".into(),
-        );
+        return Err(CreateWorktreeConfigError::MissingConsent);
     }
     let path = missing(root)
         .await?
-        .ok_or("No missing config.worktree to create; preview again")?;
+        .ok_or(CreateWorktreeConfigError::NotMissing)?;
     if path.to_str() != value["path"].as_str() {
-        return Err("Git config.worktree path changed; preview again before consenting".into());
+        return Err(CreateWorktreeConfigError::PathChanged);
     }
     // Never create parent directories, truncate an existing file or follow a
     // pre-existing leaf symlink. No model tool calls this user-consent route.
@@ -167,11 +206,9 @@ pub(crate) async fn create_missing(
         .create_new(true)
         .open(&path)
         .and_then(|file| file.sync_all())
-        .map_err(|e| format!("Could not create empty config.worktree outside the sandbox: {e}"))?;
+        .map_err(CreateWorktreeConfigError::Create)?;
     if missing(root).await?.is_some() {
-        return Err(
-            "config.worktree is still missing after creation; re-check the repository".into(),
-        );
+        return Err(CreateWorktreeConfigError::StillMissing);
     }
     Ok(())
 }

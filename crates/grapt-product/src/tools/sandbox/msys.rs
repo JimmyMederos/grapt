@@ -32,7 +32,7 @@ pub(in crate::tools) struct Mode {
 /// Why an MSYS launch could not be pinned to its executable.
 #[cfg(any(windows, test))]
 #[derive(Debug, thiserror::Error)]
-pub(in crate::tools) enum MsysError {
+pub(crate) enum MsysError {
     #[error("MSYS executable identity unavailable: {0}")]
     Identity(#[source] std::io::Error),
     /// A refusal receipt: the fallback needs one literal command.

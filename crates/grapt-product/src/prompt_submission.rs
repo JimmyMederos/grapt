@@ -613,7 +613,8 @@ pub(crate) fn schedule_admitted(
             seq,
             &child.id,
             receiver.clone(),
-        )?,
+        )
+        .map_err(|error| error.to_string())?,
         None => None,
     };
     let (execution, inherited_spend) = match child_execution {

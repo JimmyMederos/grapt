@@ -33,7 +33,7 @@ fn environment(
         serde_json::to_vec(&config).map_err(|e| e.to_string())?,
     )
     .map_err(|error| error.to_string())?;
-    shell_environment::Environment::read(root, root, &[])
+    shell_environment::Environment::read(root, root, &[]).map_err(|e| e.to_string())
 }
 
 fn decode(

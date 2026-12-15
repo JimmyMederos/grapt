@@ -77,7 +77,25 @@ Initialize a new service profile and print a JSON receipt.
   --from <directory>      Import an existing account configuration.
   -h, --help              Show help without opening or creating a profile.";
 
-pub(crate) fn parse(args: &[String]) -> Result<Command, String> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum CommandParseError {
+    #[error("usage expects --prices <policy.json>")]
+    ExpectedUsagePrices,
+    #[error("{}", grapt_platform::ConfigPublicationError::LocalModeRemoved)]
+    LocalModeRemoved,
+    #[error("{USAGE}")]
+    InvalidUsage,
+    #[error("IA0-1R admits only --port 0")]
+    UnsupportedPort,
+    #[error("--target must be a release triple")]
+    InvalidTargetTriple,
+    #[error(
+        "--target must describe this host: it names a different architecture or operating system"
+    )]
+    TargetHostMismatch,
+}
+
+pub(crate) fn parse(args: &[String]) -> Result<Command, CommandParseError> {
     if (args.len() == 5 || args.len() == 7)
         && args[0] == "usage"
         && args[1] == "--service"
@@ -85,7 +103,7 @@ pub(crate) fn parse(args: &[String]) -> Result<Command, String> {
     {
         let prices = if args.len() == 7 {
             if args[5] != "--prices" {
-                return Err("usage expects --prices <policy.json>".into());
+                return Err(CommandParseError::ExpectedUsagePrices);
             }
             Some(PathBuf::from(&args[6]))
         } else {
@@ -113,7 +131,7 @@ pub(crate) fn parse(args: &[String]) -> Result<Command, String> {
         });
     }
     if args.first().is_some_and(|arg| arg == "init-local") {
-        return Err(grapt_platform::ConfigPublicationError::LocalModeRemoved.to_string());
+        return Err(CommandParseError::LocalModeRemoved);
     }
 
     if args == ["--version"] {
@@ -157,10 +175,10 @@ pub(crate) fn parse(args: &[String]) -> Result<Command, String> {
         return parse_toolchain_activation(&args[3], &args[5], &args[7]);
     }
     if args.len() != 5 || args[0] != "serve" || args[1] != "--service" || args[3] != "--port" {
-        return Err(USAGE.to_owned());
+        return Err(CommandParseError::InvalidUsage);
     }
     if args[4] != "0" {
-        return Err("IA0-1R admits only --port 0".to_owned());
+        return Err(CommandParseError::UnsupportedPort);
     }
     Ok(Command::Serve {
         service_root: PathBuf::from(&args[2]),
@@ -217,7 +235,11 @@ fn parse_listener(args: &[String]) -> Option<Command> {
     None
 }
 
-fn parse_toolchain_activation(root: &str, target: &str, pin: &str) -> Result<Command, String> {
+fn parse_toolchain_activation(
+    root: &str,
+    target: &str,
+    pin: &str,
+) -> Result<Command, CommandParseError> {
     match grapt_tools::toolchain::TargetTriple::new(target) {
         Some(target) => {
             // The seam activates the host's own tool tree: the triple
@@ -228,9 +250,7 @@ fn parse_toolchain_activation(root: &str, target: &str, pin: &str) -> Result<Com
             };
             let parts: Vec<&str> = target.as_str().split('-').collect();
             if parts.len() < 3 || parts[0] != std::env::consts::ARCH || parts[2] != host_os {
-                return Err(
-                    "--target must describe this host: it names a different architecture or operating system".to_owned(),
-                );
+                return Err(CommandParseError::TargetHostMismatch);
             }
             Ok(Command::ToolchainActivate {
                 root: PathBuf::from(root),
@@ -238,6 +258,6 @@ fn parse_toolchain_activation(root: &str, target: &str, pin: &str) -> Result<Com
                 pin: PathBuf::from(pin),
             })
         }
-        None => Err("--target must be a release triple".to_owned()),
+        None => Err(CommandParseError::InvalidTargetTriple),
     }
 }

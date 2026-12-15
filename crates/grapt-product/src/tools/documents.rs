@@ -31,6 +31,12 @@ pub(crate) enum DocumentError {
     Pdf(#[from] PdfError),
     #[error("{0}")]
     Notebook(#[from] NotebookError),
+    #[error("{0}")]
+    ReadWindow(#[from] read_window::ReadWindowError),
+    #[error("read target changed after authorization")]
+    ReadTargetChanged,
+    #[error("read refuses directory {0}; use list")]
+    ReadDirectory(String),
     #[error("document target changed after authorization")]
     TargetChanged,
     #[error("{0} is not a regular file")]
@@ -116,19 +122,19 @@ pub(super) fn run_read(
     root: &Path,
     expected: &Path,
     input: &BoundedToolInput,
-) -> Result<Vec<u8>, String> {
-    let args: ReadArguments = decode_input(input)?;
-    let target = resolve_existing(root, &args.path, false).map_err(|error| error.to_string())?;
+) -> Result<Vec<u8>, DocumentError> {
+    let args: ReadArguments = decode_tool_input(input)?;
+    let target = resolve_existing(root, &args.path, false)?;
     if target != expected {
-        return Err("read target changed after authorization".to_owned());
+        return Err(DocumentError::ReadTargetChanged);
     }
     if target.is_dir() {
-        return Err(format!("read refuses directory {}; use list", args.path));
+        return Err(DocumentError::ReadDirectory(args.path));
     }
     let offset = args.offset.map_or(1, BoundedU64::get);
     let limit = args.limit.map_or(read_window::READ_LINES, BoundedU64::get);
-    let mut rendered = read_window::page(&target, &args.path, offset, limit, FILE_EFFECT_MAX_BYTES)
-        .map_err(|error| error.to_string())?;
+    let mut rendered =
+        read_window::page(&target, &args.path, offset, limit, FILE_EFFECT_MAX_BYTES)?;
     if offset == 1 {
         let scoped = crate::instructions::scoped_for_read(root, &target);
         rendered.push_str(&scoped.render_text());

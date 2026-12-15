@@ -128,6 +128,56 @@ pub(super) struct McpCallContext<'a> {
     pub machine: Option<&'a BoundedArtifactWriter<FilesystemArtifactStore>>,
 }
 
+#[derive(Debug, thiserror::Error)]
+enum CallBindingError {
+    #[error("{0}")]
+    Dispatch(#[from] crate::application::read_projection::InboxDispatchError),
+    #[error("{0}")]
+    RegistryKey(#[from] crate::application::session_config::SessionConfigError),
+    #[error("MCP Session placement is unavailable")]
+    PlacementUnavailable,
+    #[error("StateEngine capability lock poisoned")]
+    CapabilityLockPoisoned,
+    #[error("{0}")]
+    CapabilityMetadata(String),
+}
+
+#[derive(Debug, thiserror::Error)]
+enum McpOutputValidationError {
+    #[error("MCP declared output is absent")]
+    Absent,
+    #[error("MCP declared output exceeds its bound")]
+    ExceedsBound,
+    #[error("MCP output does not satisfy its declared schema")]
+    SchemaMismatch,
+}
+
+#[derive(Debug, thiserror::Error)]
+enum McpMachineOutputError {
+    #[error("MCP embedded resource is malformed or unsupported")]
+    UnsupportedResource,
+    #[error("CodeMode MCP content type is unsupported")]
+    UnsupportedContentType,
+    #[error("MCP binary data is malformed")]
+    MalformedBinaryData,
+    #[error("MCP binary media type is malformed")]
+    MalformedMediaType,
+    #[error("MCP binary metadata exceeds its bound")]
+    MetadataBound,
+    #[error("MCP binary data exceeds its encoded bound")]
+    EncodedBound,
+    #[error("MCP binary data is not valid base64")]
+    InvalidBase64(#[source] base64::DecodeError),
+    #[error("MCP binary data exceeds its capture bound")]
+    CaptureBound,
+    #[error("MCP binary capture failed")]
+    CaptureFailed,
+    #[error("MCP binary capture is truncated")]
+    CaptureTruncated,
+    #[error("MCP machine output exceeds its bound")]
+    OutputBound,
+}
+
 struct CallBinding {
     metadata: Option<serde_json::Value>,
     placement: grapt_types::LocationRef,
@@ -142,7 +192,7 @@ async fn call_binding(
     location: &str,
     server: &str,
     call: &ToolCallId,
-) -> Result<CallBinding, String> {
+) -> Result<CallBinding, CallBindingError> {
     let custody = Arc::clone(context.custody);
     let seam = context.seam.clone();
     let session = context.session.clone();
@@ -153,14 +203,15 @@ async fn call_binding(
         crate::application::session_config::validate_registry_key_on(inbox, &session, &location)?;
         let placement = grapt_session::SessionStore::over(inbox.store())
             .record(&session)
-            .map_err(|_| "MCP Session placement is unavailable")?
+            .map_err(|_| CallBindingError::PlacementUnavailable)?
             .placement;
         let custody = custody
             .lock()
-            .map_err(|_| "StateEngine capability lock poisoned")?;
+            .map_err(|_| CallBindingError::CapabilityLockPoisoned)?;
         let metadata = crate::application::session_capabilities::call_metadata(
             inbox, &custody, &session, &server,
-        )?;
+        )
+        .map_err(CallBindingError::CapabilityMetadata)?;
         let progress = seam
             .port()
             .and_then(|port| port.progress_owner(inbox.store(), &session, &call));
@@ -197,7 +248,9 @@ pub(super) async fn run_mcp(
         metadata,
         placement,
         progress: progress_call,
-    } = call_binding(&gateway, &context, location, &route.server, call).await?;
+    } = call_binding(&gateway, &context, location, &route.server, call)
+        .await
+        .map_err(EffectFailure::caused_by)?;
     let McpCallContext {
         attempt,
         service,
@@ -375,24 +428,30 @@ fn terminal_output(
         return Err(detail.into());
     }
     if let Some(artifacts) = machine {
-        validate_output(route.output_schema.as_deref(), outcome.structured())?;
-        return machine_result(&outcome, artifacts).map_err(Into::into);
+        validate_output(route.output_schema.as_deref(), outcome.structured())
+            .map_err(EffectFailure::caused_by)?;
+        return machine_result(&outcome, artifacts).map_err(EffectFailure::caused_by);
     }
     Ok(outcome.text().as_bytes().to_vec())
 }
 
-fn validate_output(schema: Option<&str>, value: Option<&serde_json::Value>) -> Result<(), String> {
+fn validate_output(
+    schema: Option<&str>,
+    value: Option<&serde_json::Value>,
+) -> Result<(), McpOutputValidationError> {
     if let Some(schema) = schema {
-        let value = value.ok_or("MCP declared output is absent")?;
+        let value = value.ok_or(McpOutputValidationError::Absent)?;
         let encoded = codemode::bounded_json(value, codemode::ARGUMENT_BYTES)
-            .map_err(|_| "MCP declared output exceeds its bound")?;
+            .map_err(|_| McpOutputValidationError::ExceedsBound)?;
         super::schema::validate(schema, &encoded)
-            .map_err(|_| "MCP output does not satisfy its declared schema")?;
+            .map_err(|_| McpOutputValidationError::SchemaMismatch)?;
     }
     Ok(())
 }
 
-fn binary_blocks(outcome: &grapt_mcp::ToolCallOutcome) -> Result<Vec<(Vec<u8>, String)>, String> {
+fn binary_blocks(
+    outcome: &grapt_mcp::ToolCallOutcome,
+) -> Result<Vec<(Vec<u8>, String)>, McpMachineOutputError> {
     use base64::Engine as _;
     let mut files = Vec::new();
     let mut binary_bytes = 0usize;
@@ -411,29 +470,29 @@ fn binary_blocks(outcome: &grapt_mcp::ToolCallOutcome) -> Result<Vec<(Vec<u8>, S
                 {
                     continue
                 }
-                _ => return Err("MCP embedded resource is malformed or unsupported".into()),
+                _ => return Err(McpMachineOutputError::UnsupportedResource),
             },
             Some("text") => continue,
-            _ => return Err("CodeMode MCP content type is unsupported".into()),
+            _ => return Err(McpMachineOutputError::UnsupportedContentType),
         };
         let encoded = encoded
             .and_then(serde_json::Value::as_str)
-            .ok_or("MCP binary data is malformed")?;
+            .ok_or(McpMachineOutputError::MalformedBinaryData)?;
         let media = media
             .and_then(serde_json::Value::as_str)
-            .ok_or("MCP binary media type is malformed")?;
+            .ok_or(McpMachineOutputError::MalformedMediaType)?;
         if media.is_empty() || media.len() > 256 || files.len() >= 32 {
-            return Err("MCP binary metadata exceeds its bound".into());
+            return Err(McpMachineOutputError::MetadataBound);
         }
         if encoded.len() > 87_384 {
-            return Err("MCP binary data exceeds its encoded bound".into());
+            return Err(McpMachineOutputError::EncodedBound);
         }
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(encoded)
-            .map_err(|_| "MCP binary data is not valid base64")?;
+            .map_err(McpMachineOutputError::InvalidBase64)?;
         binary_bytes = binary_bytes.saturating_add(bytes.len());
         if bytes.len() > 64 * 1024 || binary_bytes > 512 * 1024 {
-            return Err("MCP binary data exceeds its capture bound".into());
+            return Err(McpMachineOutputError::CaptureBound);
         }
         files.push((bytes, media.to_owned()));
     }
@@ -443,17 +502,17 @@ fn binary_blocks(outcome: &grapt_mcp::ToolCallOutcome) -> Result<Vec<(Vec<u8>, S
 fn machine_result(
     outcome: &grapt_mcp::ToolCallOutcome,
     artifacts: &BoundedArtifactWriter<FilesystemArtifactStore>,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, McpMachineOutputError> {
     let mut files = Vec::new();
     for (bytes, media) in binary_blocks(outcome)? {
         let captured = artifacts
             .capture_sensitive(std::io::Cursor::new(bytes))
             .map_err(|error| {
                 crate::diagnostics::report(format!("MCP binary capture failed: {error}"));
-                "MCP binary capture failed"
+                McpMachineOutputError::CaptureFailed
             })?;
         if !captured.disposition().is_complete() {
-            return Err("MCP binary capture is truncated".into());
+            return Err(McpMachineOutputError::CaptureTruncated);
         }
         let reference = captured.reference();
         files.push(
@@ -466,7 +525,7 @@ fn machine_result(
         &serde_json::json!({"value":value,"artifacts":files}),
         codemode::ARGUMENT_BYTES,
     )
-    .map_err(|_| "MCP machine output exceeds its bound".into())
+    .map_err(|_| McpMachineOutputError::OutputBound)
 }
 
 fn machine_value(outcome: &grapt_mcp::ToolCallOutcome) -> serde_json::Value {

@@ -57,7 +57,7 @@ mod tests {
             )?;
             let input = BoundedToolInput::new(value.to_string().into_bytes())
                 .map_err(|error| error.to_string())?;
-            crate::tools::skill::prepare(Path::new("."), &input)?;
+            crate::tools::skill::prepare(Path::new("."), &input).map_err(|e| e.to_string())?;
         }
         Ok(())
     }
@@ -81,13 +81,18 @@ mod tests {
                 let error = crate::tools::skill::prepare(Path::new("."), &input)
                     .err()
                     .ok_or("mixed request accepted")?;
-                assert_eq!(error, crate::tools::skill::EXCLUSIVE);
+                assert_eq!(
+                    error.to_string(),
+                    "skill discovery and loading are exclusive; omit id/file to search, or omit query/cursor to load"
+                );
             }
             let value = serde_json::json!({"id":" ","file":" ","query":"stateengine","cursor":0});
             let input =
                 BoundedToolInput::new(value.to_string().into_bytes()).map_err(|e| e.to_string())?;
             assert!(matches!(
-                crate::tools::skill::prepare(Path::new("."), &input)?.target,
+                crate::tools::skill::prepare(Path::new("."), &input)
+                    .map_err(|e| e.to_string())?
+                    .target,
                 EffectTarget::Skill(crate::tools::skill::Request::Discover { .. })
             ));
         }
@@ -97,7 +102,7 @@ mod tests {
         ] {
             let input =
                 BoundedToolInput::new(value.to_string().into_bytes()).map_err(|e| e.to_string())?;
-            crate::tools::skill::prepare(Path::new("."), &input)?;
+            crate::tools::skill::prepare(Path::new("."), &input).map_err(|e| e.to_string())?;
         }
         Ok(())
     }

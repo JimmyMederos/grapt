@@ -3,13 +3,21 @@ use serde_json::{json, Value};
 
 const PAGE: usize = 8;
 
+#[derive(Debug, thiserror::Error)]
+pub(in crate::tools) enum DiscoveryError {
+    #[error("skill cursor is outside the current results; restart discovery")]
+    CursorOutOfRange,
+    #[error("skill catalog response encoding failed")]
+    Encode(#[source] serde_json::Error),
+}
+
 #[cfg(test)]
 pub(super) fn page(
     skills: &[Value],
     query: Option<&str>,
     cursor: usize,
 ) -> Result<Vec<u8>, String> {
-    page_with_warnings(skills, query, cursor, &[])
+    page_with_warnings(skills, query, cursor, &[]).map_err(|error| error.to_string())
 }
 
 pub(super) fn page_with_warnings(
@@ -17,7 +25,7 @@ pub(super) fn page_with_warnings(
     query: Option<&str>,
     cursor: usize,
     warnings: &[String],
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, DiscoveryError> {
     let terms: Vec<String> = query
         .into_iter()
         .flat_map(str::split_whitespace)
@@ -31,7 +39,7 @@ pub(super) fn page_with_warnings(
         })
         .collect();
     if cursor > matching.len() {
-        return Err("skill cursor is outside the current results; restart discovery".to_owned());
+        return Err(DiscoveryError::CursorOutOfRange);
     }
     let end = cursor.saturating_add(PAGE).min(matching.len());
     let rows: Vec<_> = matching[cursor..end]
@@ -50,7 +58,7 @@ pub(super) fn page_with_warnings(
     if !warnings.is_empty() {
         response["warnings"] = json!(warnings);
     }
-    serde_json::to_vec(&response).map_err(|_| "skill catalog response encoding failed".to_owned())
+    serde_json::to_vec(&response).map_err(DiscoveryError::Encode)
 }
 
 #[cfg(test)]

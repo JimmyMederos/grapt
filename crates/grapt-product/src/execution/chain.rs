@@ -400,7 +400,7 @@ impl LiveLocation {
                 &self.service_root,
                 Path::new(admitted.record.placement.directory()),
             )
-            .map_err(refusal)?,
+            .map_err(|error| refusal(error.to_string()))?,
         )
         .with_session_calibration(self.continuation.calibrations.clone(), session.clone());
         if self.ephemeral {
