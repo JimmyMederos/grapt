@@ -6,7 +6,34 @@ use serde_json::json;
 pub(crate) const CONTEXT_TRIM_LABEL: &str = "Context trimmed: older complete exchanges were omitted from this request because automatic compaction could not reduce the context enough. Current instructions, authorization and the latest user prompt are retained; your durable history is intact.";
 
 mod interrupted_turn;
-mod provider_error_detail;
+mod provider_error_detail {
+    //! Provider-error-detail notices as system rows.
+    use super::{message_id, system_row, HistoryNoticeError, NoticeRows};
+
+    /// Append every notice as its system row, oldest first.
+    pub(super) fn append(
+        rows: &mut impl NoticeRows,
+        notices: Vec<grapt_session::notice::ProviderErrorDetailNotice>,
+    ) -> Result<(), HistoryNoticeError> {
+        for notice in notices {
+            let (seq, id, raw) = row(notice)?;
+            rows.push_rendered(seq, id, raw);
+        }
+        Ok(())
+    }
+
+    fn row(
+        notice: grapt_session::notice::ProviderErrorDetailNotice,
+    ) -> Result<(u64, String, String), HistoryNoticeError> {
+        let id = message_id(&notice.position, HistoryNoticeError::MissingEventPrefix)?;
+        let raw = system_row(serde_json::json!({
+            "type":"system", "id":id,
+            "metadata":{"providerErrorDetail":true,"executionID":notice.execution.as_str(),"attemptID":notice.attempt.as_str()},
+            "time":{"created":notice.position.created_ms}, "text":notice.outcome.text(),
+        }))?;
+        Ok((notice.position.seq, id, raw))
+    }
+}
 
 pub(super) trait NoticeRows {
     fn push_rendered(&mut self, seq: u64, id: String, raw: String);
