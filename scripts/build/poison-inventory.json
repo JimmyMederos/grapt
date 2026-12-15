@@ -3638,7 +3638,7 @@
   },
   {
    "file": "crates/grapt-product/src/tools/codemode/worker.rs",
-   "line": 154,
+   "line": 147,
    "function": "with_children_until",
    "guard": "self.children",
    "kind": "std-lock",
