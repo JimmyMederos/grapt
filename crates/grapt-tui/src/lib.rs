@@ -17,14 +17,105 @@ mod command_pane;
 mod composer;
 mod config;
 mod connect;
-mod console;
+mod console {
+    //! OS console events are distinct from raw keyboard events.
+    //!
+    //! Windows reports console control events; Unix reports termination signals.
+    //! Both are turned into the same two intents, because the behaviour is one
+    //! rule: an interrupt asks the turn to stop, and an unavoidable exit closes the
+    //! window deliberately.
+    //!
+    //! These two things must not be reachable from the rest of the program: the
+    //! console's own events, and the rule that once a close begins nothing may
+    //! write to the terminal again. This module owns neither product behaviour nor
+    //! the terminal interface: it reports an [`event::Event`] with an [`Intent`], and it
+    //! carries the [`Access`] flag that keeps cleanup and diagnostics off a
+    //! terminal that is going away.
+    //!
+    //! The variants are platform-split rather than shared with `cfg` on each arm.
+    //! A variant only one platform can construct is dead code on the other, and a
+    //! lint that says so is right: an `Event::Close` on Unix would be a claim this
+    //! platform never makes.
+    mod access;
+    mod event;
+    mod listener {
+        //! The console's own event source, one implementation per platform.
+        #[cfg(unix)]
+        mod unix;
+        #[cfg(unix)]
+        pub use unix::{Listener, ListenerError};
+        #[cfg(windows)]
+        mod windows;
+        #[cfg(windows)]
+        pub use windows::{Listener, ListenerError};
+    }
+
+    #[cfg(unix)]
+    pub use access::release;
+    pub use access::{enter, Access, Restore};
+    pub use event::Intent;
+    pub use listener::{Listener, ListenerError};
+}
 mod crew;
 mod editor;
 mod external_editor;
 mod failed_draft;
 mod followups;
 mod forms;
-mod gap_notice;
+mod gap_notice {
+    //! A live-event gap is a transient condition, not a standing fault.
+    //!
+    //! The client already recovers by re-reading durable history; the notice exists
+    //! so a user is not silently shown a transcript with a hole in it. Rendering it
+    //! as a pinned warning block with filler ("Details above; keep editing.") made a
+    //! self-healing condition look like a failure the user had to act on, and it
+    //! stayed after recovery had finished.
+    //!
+    //! This keeps one neutral line that exists exactly as long as the condition
+    //! does. It claims nothing about a recovery that has not happened yet, and it
+    //! does not linger after the fact clears, which would leave the screen asserting
+    //! something no longer true. It keeps the caveat that matters: live-only details
+    //! the durable records never carried are not coming back.
+    const LABEL: &str =
+        "Live view refreshing from durable history; live-only details may be missing.";
+
+    #[derive(Default, Clone, PartialEq, Eq)]
+    pub struct Notice {
+        showing: bool,
+    }
+
+    impl Notice {
+        /// Observe whether a gap is currently true; report whether that changed.
+        pub fn advance(&mut self, gap: bool) -> bool {
+            let changed = self.showing != gap;
+            self.showing = gap;
+            changed
+        }
+
+        /// The single neutral line, or `None` once the gap has cleared.
+        pub fn label(&self) -> Option<&'static str> {
+            self.showing.then_some(LABEL)
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn one_neutral_line_shows_only_while_the_gap_is_true() {
+            let mut notice = Notice::default();
+            assert_eq!(notice.label(), None);
+            assert!(notice.advance(true));
+            assert_eq!(notice.label(), Some(LABEL));
+            // Repeated observations of the same fact change nothing on screen.
+            assert!(!notice.advance(true));
+            assert_eq!(notice.label(), Some(LABEL));
+            assert!(notice.advance(false));
+            assert_eq!(notice.label(), None, "the line clears with the condition");
+        }
+    }
+}
 mod grants;
 mod ids;
 mod images;
@@ -48,7 +139,30 @@ mod projects;
 mod quit;
 mod read_health;
 mod recall;
-mod record;
+mod record {
+    //! Bounded reads of the small records a profile publishes.
+    use std::{fs::File, io::Read, path::Path};
+
+    /// Why a bounded profile record could not be read.
+    #[derive(Debug, thiserror::Error)]
+    pub enum RecordError {
+        #[error("{0}")]
+        Io(#[from] std::io::Error),
+        #[error("profile record exceeds its bound")]
+        TooLarge,
+    }
+
+    pub fn read(path: &Path, bound: u64) -> Result<String, RecordError> {
+        let mut data = String::new();
+        File::open(path)?
+            .take(bound + 1)
+            .read_to_string(&mut data)?;
+        if data.len() as u64 > bound {
+            return Err(RecordError::TooLarge);
+        }
+        Ok(data)
+    }
+}
 #[cfg(any(windows, test))]
 mod record_input;
 mod selection;
@@ -67,7 +181,34 @@ mod terminal_loop;
 mod test_support;
 #[cfg(test)]
 mod tests;
-mod transcript;
+mod transcript {
+    //! The conversation's rendering, below the TUI's event loop: the transcript
+    //! rows and their bounds, markdown and syntax highlighting, the palette, the
+    //! turn footer, the prompt rule and the render profiler.
+
+    mod highlight;
+    pub(crate) use highlight::HighlightError;
+    pub(crate) mod markdown;
+    pub(crate) mod palette;
+    pub(crate) mod profile;
+    pub(crate) mod prompt {
+        //! The prompt bound and the validity rule the transcript and the composer
+        //! share.
+
+        /// The largest draft the composer accepts, in bytes.
+        pub const MAX_DRAFT: usize = 65_536;
+
+        pub fn valid_prompt(text: &str) -> bool {
+            !text.trim().is_empty()
+                && text.len() <= MAX_DRAFT
+                && !text
+                    .chars()
+                    .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+        }
+    }
+    pub(crate) mod turn_footer;
+    pub(crate) mod view;
+}
 #[cfg(test)]
 mod transcript_tests;
 mod ui;
