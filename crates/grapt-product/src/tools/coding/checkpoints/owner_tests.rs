@@ -29,7 +29,7 @@ fn changed_checkpoint(
             root: project.to_path_buf(),
             input: input.clone(),
             origin: Some(super::super::origin::Origin::observation(
-                &crate::checkpoint::VcsObserver::observe(
+                &grapt_engine::checkpoint::VcsObserver::observe(
                     &mut Observer {
                         root: project.to_path_buf(),
                     },

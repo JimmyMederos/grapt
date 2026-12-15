@@ -13,6 +13,7 @@
 #![forbid(unsafe_code)]
 
 pub mod cache_accounting;
+pub mod checkpoint;
 /// What a continuation request reads back from durable history: captured
 /// artifacts, the retained compaction boundary, output-truncation recovery
 /// and unknown-effect notices.

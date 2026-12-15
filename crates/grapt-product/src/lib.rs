@@ -1,7 +1,6 @@
 //! Product composition root: the server's command surface, the optional linked
 //! engine seam, and measurement surfaces shared with acceptance instruments.
 
-pub mod checkpoint;
 #[cfg(feature = "checkpoint-fixture")]
 pub mod checkpoint_fixture;
 pub mod embed;

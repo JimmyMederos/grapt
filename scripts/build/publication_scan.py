@@ -269,14 +269,14 @@ WINDOWS_PATH_EXAMPLES = {
     },
     "crates/grapt-platform/src/model_inventory.rs": {'c:/absolute.json'},
     "crates/grapt-plugin/src/claude.rs": {'c:/outside'},
-    "crates/grapt-product/src/checkpoint/tests/capture.rs": {
+    "crates/grapt-engine/src/checkpoint/tests/capture.rs": {
         'c:/disposable/checkpoint-workspace', 'c:/disposable/head-change',
         'c:/disposable/input-refusals', 'c:/disposable/provider-refusal', 'c:/disposable/vcs-states',
         'c:/disposable/worktree-change', 'c:/git/common', 'c:/git/worktree', 'c:/other/common',
         'c:/other/worktree', 'c:/somewhere-else',
     },
-    "crates/grapt-product/src/checkpoint/tests/journal.rs": {'c:/disposable/journal'},
-    "crates/grapt-product/src/checkpoint/tests/restore.rs": {
+    "crates/grapt-engine/src/checkpoint/tests/journal.rs": {'c:/disposable/journal'},
+    "crates/grapt-engine/src/checkpoint/tests/restore.rs": {
         'c:/disposable/degraded-rescue', 'c:/disposable/interrupted-applied',
         'c:/disposable/interrupted-quarantine', 'c:/disposable/mismatched-receipt',
         'c:/disposable/missing-rescue', 'c:/disposable/preconditions',

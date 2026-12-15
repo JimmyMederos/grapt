@@ -13,7 +13,14 @@ const LAYERS: &[&str] = &[
     "grapt-store",
     "grapt-types",
 ];
-const LIBRARIES: &[&str] = &["ring", "rusqlite", "serde", "serde_json", "thiserror"];
+const LIBRARIES: &[&str] = &[
+    "ring",
+    "rusqlite",
+    "serde",
+    "serde_json",
+    "sha2",
+    "thiserror",
+];
 const DEV: &[&str] = &["tempfile"];
 
 fn admit(edge: &Value, crates: &Path) -> bool {

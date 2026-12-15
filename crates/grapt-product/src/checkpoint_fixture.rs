@@ -5,7 +5,7 @@
 //! the product reaches it only through `grapt-checkpoint`'s public provider
 //! contract. It exists to execute the real product synchronization boundary.
 
-use crate::checkpoint::{
+use grapt_engine::checkpoint::{
     AuthorityEvidence, CheckpointEngine, CheckpointError, CheckpointProvider, CheckpointSelector,
     FileRestoreJournal, ProviderApplyOutcome, ProviderApplyReceipt, ProviderCaptureOutcome,
     ProviderContract, ProviderForkOutcome, ProviderInspection, ProviderLane,
@@ -13,7 +13,7 @@ use crate::checkpoint::{
     ProviderResolveOutcome, RescueSupport, RestoreAuthorityDecision, RestoreAuthorityPort,
     VcsObserver, WorkspaceObservation,
 };
-use crate::checkpoint::{CheckpointProductError, WorkspaceCheckpointProduct};
+use grapt_engine::checkpoint::{CheckpointProductError, WorkspaceCheckpointProduct};
 use grapt_types::{
     CheckpointFidelity, CheckpointHeadId, CheckpointLaneId, CheckpointLineage,
     CheckpointOperationId, CheckpointProviderId, CheckpointProviderVersion, ClockAuthority,
@@ -251,7 +251,7 @@ impl<'a> FixtureCheckpointRun<'a> {
             .clone()
             .ok_or(FixtureError::MissingCheckpoint)?;
         let (expected_writes, expected_deletes, expected_bytes) = expected;
-        let planned = product.plan_restore(crate::checkpoint::RestorePlanRequest::new(
+        let planned = product.plan_restore(grapt_engine::checkpoint::RestorePlanRequest::new(
             CheckpointOperationId::new(operation).ok_or(FixtureError::CorpusInvalid)?,
             source,
             self.identity.clone(),
@@ -276,10 +276,10 @@ impl<'a> FixtureCheckpointRun<'a> {
             .ok_or(FixtureError::ProductUnavailable)?;
         let planned = self.plan.take().ok_or(FixtureError::MissingPlan)?;
         let observed = match product.apply_restore(planned)? {
-            crate::checkpoint::RestoreApplyOutcome::Applied(_) => "applied",
-            crate::checkpoint::RestoreApplyOutcome::Refused(_) => "refused",
-            crate::checkpoint::RestoreApplyOutcome::Ambiguous { .. } => "ambiguous",
-            crate::checkpoint::RestoreApplyOutcome::Quarantined(_) => "quarantined",
+            grapt_engine::checkpoint::RestoreApplyOutcome::Applied(_) => "applied",
+            grapt_engine::checkpoint::RestoreApplyOutcome::Refused(_) => "refused",
+            grapt_engine::checkpoint::RestoreApplyOutcome::Ambiguous { .. } => "ambiguous",
+            grapt_engine::checkpoint::RestoreApplyOutcome::Quarantined(_) => "quarantined",
         };
         if observed != expected {
             return Err(FixtureError::UnexpectedOutcome);
@@ -328,9 +328,9 @@ fn recover_fixture(
     let observed = match product.recover(&operation) {
         Err(CheckpointProductError::Checkpoint(CheckpointError::Journal(_))) => "corrupt",
         Err(error) => return Err(error.into()),
-        Ok(crate::checkpoint::RestoreRecoveryOutcome::Applied(_)) => "applied",
-        Ok(crate::checkpoint::RestoreRecoveryOutcome::Refused(_)) => "refused",
-        Ok(crate::checkpoint::RestoreRecoveryOutcome::Quarantined(_)) => "quarantined",
+        Ok(grapt_engine::checkpoint::RestoreRecoveryOutcome::Applied(_)) => "applied",
+        Ok(grapt_engine::checkpoint::RestoreRecoveryOutcome::Refused(_)) => "refused",
+        Ok(grapt_engine::checkpoint::RestoreRecoveryOutcome::Quarantined(_)) => "quarantined",
     };
     if observed != expected {
         return Err(FixtureError::UnexpectedOutcome);
