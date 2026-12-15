@@ -25,152 +25,38 @@ pub(super) use errors::{
     session_lookup_error_response, session_messages_error_response, session_prompt_error_response,
     session_shell_error_response,
 };
-use forms_config::{
-    execute_global_forms, execute_instructions, execute_session_config, execute_session_forms,
-};
+use forms_config::{execute_forms, execute_instructions, execute_session_config};
 use session::{
-    execute_permissions, execute_session_history, execute_session_lifecycle,
-    execute_session_messages,
+    execute_permissions, execute_session_edit, execute_session_lifecycle, execute_session_turns,
 };
-
-struct Dispatcher<'a> {
-    application: &'a dyn ApplicationPort,
-    principal: SealedPrincipal,
-}
-
-impl Dispatcher<'_> {
-    async fn global_forms(self, r: ApplicationRequest) -> Response {
-        execute_global_forms(self.application, self.principal, r).await
-    }
-    async fn session_forms(self, r: ApplicationRequest) -> Response {
-        execute_session_forms(self.application, self.principal, r).await
-    }
-    async fn session_config(self, r: ApplicationRequest) -> Response {
-        execute_session_config(self.application, self.principal, r).await
-    }
-    async fn instructions(self, r: ApplicationRequest) -> Response {
-        execute_instructions(self.application, self.principal, r).await
-    }
-    async fn workspace(self, r: ApplicationRequest) -> Response {
-        execute_workspace(self.application, self.principal, r).await
-    }
-    async fn mcp(self, r: ApplicationRequest) -> Response {
-        execute_mcp(self.application, self.principal, r).await
-    }
-    async fn catalog(self, r: ApplicationRequest) -> Response {
-        execute_catalog(self.application, self.principal, r).await
-    }
-    async fn lifecycle(self, r: ApplicationRequest) -> Response {
-        execute_session_lifecycle(self.application, self.principal, r).await
-    }
-    async fn messages(self, r: ApplicationRequest) -> Response {
-        execute_session_messages(self.application, self.principal, r).await
-    }
-    async fn history(self, r: ApplicationRequest) -> Response {
-        execute_session_history(self.application, self.principal, r).await
-    }
-    async fn permissions(self, r: ApplicationRequest) -> Response {
-        execute_permissions(self.application, self.principal, r).await
-    }
-}
 
 pub(super) async fn execute_application(
     application: &dyn ApplicationPort,
     principal: SealedPrincipal,
     request: ApplicationRequest,
 ) -> Response {
-    use ApplicationRequest as R;
-    let d = Dispatcher {
-        application,
-        principal,
-    };
     match request {
-        R::HostControl(_)
-        | R::GlobalFormGet { .. }
-        | R::GlobalFormState { .. }
-        | R::GlobalFormReply { .. }
-        | R::GlobalFormCancel { .. } => d.global_forms(request).await,
-        R::SessionFormList(_)
-        | R::SessionFormCreate { .. }
-        | R::SessionFormGet { .. }
-        | R::SessionFormState { .. }
-        | R::SessionFormReply { .. }
-        | R::SessionFormCancel { .. } => d.session_forms(request).await,
-        R::SessionRename { .. }
-        | R::SessionAgentSelect { .. }
-        | R::SessionPresetGet(_)
-        | R::SessionPresetSelect { .. }
-        | R::SessionModelSelect { .. }
-        | R::SessionSandboxWorktreeConfigGet(_)
-        | R::SessionSandboxWorktreeConfigCreate { .. } => d.session_config(request).await,
-        R::SessionSubagentModelGet(_)
-        | R::SessionSubagentModelSet { .. }
-        | R::SessionSubagentModelClear(_)
-        | R::SessionPendingList(_)
-        | R::SessionCapabilityPut { .. }
-        | R::InstructionEntryList(_)
-        | R::InstructionInspect(_)
-        | R::InstructionEntryPut { .. }
-        | R::InstructionEntryRemove { .. } => d.instructions(request).await,
-        R::IntegrationList(_)
-        | R::PluginList(_)
-        | R::WorkspaceDiff(_)
-        | R::WorkspaceWorktree { .. }
-        | R::HookImport { .. } => d.workspace(request).await,
-        R::McpInspect(_)
-        | R::McpList(_)
-        | R::McpConfigurationList(_)
-        | R::McpAdd { .. }
-        | R::McpApproval { .. }
-        | R::McpConfiguration { .. }
-        | R::McpReconnect { .. }
-        | R::McpAuth { .. }
-        | R::McpContent { .. }
-        | R::McpResources(_) => d.mcp(request).await,
-        R::ShellList(_)
-        | R::UsageDays(_)
-        | R::QuestionRequestList(_)
-        | R::FormRequestList(_)
-        | R::ReferenceList(_)
-        | R::CommandInspect(_)
-        | R::CommandList(_)
-        | R::SkillList(_)
-        | R::LocationGet(_)
-        | R::ProjectList
-        | R::ProjectCurrent(_)
-        | R::ProviderList(_)
-        | R::ModelList(_)
-        | R::ModelDefault(_)
-        | R::AgentList(_) => d.catalog(request).await,
-        R::SessionList(_)
-        | R::SessionActive
-        | R::SessionCreate { .. }
-        | R::SessionGet(_)
-        | R::SessionDelete(_)
-        | R::SideQuestion { .. }
-        | R::SessionFork { .. } => d.lifecycle(request).await,
-        R::SessionMessages { .. }
-        | R::SessionSnapshot { .. }
-        | R::SessionMessage { .. }
-        | R::SessionPrompt { .. }
-        | R::SessionInterrupt { .. } => d.messages(request).await,
-        R::SessionRewindPreview { .. }
-        | R::SessionRewind { .. }
-        | R::SessionReconcile { .. }
-        | R::SessionUndoPreview { .. }
-        | R::SessionUndo { .. }
-        | R::SessionRedoPreview { .. }
-        | R::SessionRedo { .. }
-        | R::SessionShell { .. }
-        | R::SessionCompact { .. } => d.history(request).await,
-        R::SandboxGrantList(_)
-        | R::SandboxGrantRevoke { .. }
-        | R::PermissionSavedList(_)
-        | R::PermissionList(_)
-        | R::SessionPermissionCreate { .. }
-        | R::SessionPermissionList(_)
-        | R::SessionPermissionGet { .. }
-        | R::SessionPermissionReply { .. } => d.permissions(request).await,
+        ApplicationRequest::HostControl(r) => json_or(
+            application.host_control(principal, r).await,
+            StatusCode::OK,
+            errors::session_prompt_error_response,
+        ),
+        ApplicationRequest::Catalog(r) => execute_catalog(application, principal, r).await,
+        ApplicationRequest::Workspace(r) => execute_workspace(application, principal, r).await,
+        ApplicationRequest::Mcp(r) => execute_mcp(application, principal, r).await,
+        ApplicationRequest::Form(r) => execute_forms(application, principal, r).await,
+        ApplicationRequest::Permission(r) => execute_permissions(application, principal, r).await,
+        ApplicationRequest::Instruction(r) => execute_instructions(application, principal, r).await,
+        ApplicationRequest::Session(r) => {
+            execute_session_lifecycle(application, principal, r).await
+        }
+        ApplicationRequest::SessionConfig(r) => {
+            execute_session_config(application, principal, r).await
+        }
+        ApplicationRequest::SessionTurn(r) => {
+            execute_session_turns(application, principal, r).await
+        }
+        ApplicationRequest::SessionEdit(r) => execute_session_edit(application, principal, r).await,
     }
 }
 

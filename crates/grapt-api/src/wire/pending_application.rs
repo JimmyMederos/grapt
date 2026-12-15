@@ -108,13 +108,19 @@ async fn dispatch_setup(
         return unavailable();
     };
     let (query, kind) = match request {
-        ApplicationRequest::LocationGet(query) => (Ok(query), SetupResponse::Location),
-        ApplicationRequest::ProjectCurrent(query) => (Ok(query), SetupResponse::Project),
-        ApplicationRequest::ProviderList(query) => {
+        ApplicationRequest::Catalog(CatalogRequest::LocationGet(query)) => {
+            (Ok(query), SetupResponse::Location)
+        }
+        ApplicationRequest::Catalog(CatalogRequest::ProjectCurrent(query)) => {
+            (Ok(query), SetupResponse::Project)
+        }
+        ApplicationRequest::Catalog(CatalogRequest::ProviderList(query)) => {
             (location_query(query), SetupResponse::Providers)
         }
-        ApplicationRequest::ModelList(query) => (location_query(query), SetupResponse::Models),
-        ApplicationRequest::ModelDefault(query) => {
+        ApplicationRequest::Catalog(CatalogRequest::ModelList(query)) => {
+            (location_query(query), SetupResponse::Models)
+        }
+        ApplicationRequest::Catalog(CatalogRequest::ModelDefault(query)) => {
             (location_query(query), SetupResponse::DefaultModel)
         }
         _ => return unavailable(),

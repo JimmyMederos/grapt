@@ -15,6 +15,20 @@ use super::{
 #[derive(Debug)]
 pub enum ApplicationRequest {
     HostControl(super::HostControlRequest),
+    Catalog(CatalogRequest),
+    Workspace(WorkspaceRequest),
+    Mcp(McpRequest),
+    Form(FormRequest),
+    Permission(PermissionRequest),
+    Instruction(InstructionRequest),
+    Session(SessionRequest),
+    SessionConfig(SessionConfigRequest),
+    SessionTurn(SessionTurnRequest),
+    SessionEdit(SessionEditRequest),
+}
+
+#[derive(Debug)]
+pub enum CatalogRequest {
     LocationGet(ProjectCurrentLocationQueryDto),
     ProjectList,
     ProjectCurrent(ProjectCurrentLocationQueryDto),
@@ -26,110 +40,158 @@ pub enum ApplicationRequest {
     CommandInspect(ProjectCurrentLocationQueryDto),
     SkillList(ProjectCurrentLocationQueryDto),
     ReferenceList(ProjectCurrentLocationQueryDto),
-    IntegrationList(ProjectCurrentLocationQueryDto),
-    PluginList(ProjectCurrentLocationQueryDto),
-    WorkspaceDiff(ProjectCurrentLocationQueryDto),
-    WorkspaceWorktree {
-        query: ProjectCurrentLocationQueryDto,
-        request: super::WorkspaceWorktreeRequestDto,
-    },
-
-    HookImport {
-        query: ProjectCurrentLocationQueryDto,
-        request: super::HookImportRequestDto,
-    },
-    McpInspect(ProjectCurrentLocationQueryDto),
-    McpList(ProjectCurrentLocationQueryDto),
-    McpConfigurationList(ProjectCurrentLocationQueryDto),
-    McpAdd {
-        server: String,
-        query: ProjectCurrentLocationQueryDto,
-        request: super::McpAddRequestDto,
-    },
-    McpConfiguration {
-        server: String,
-        query: ProjectCurrentLocationQueryDto,
-        request: super::McpConfigurationRequestDto,
-    },
-    McpApproval {
-        server: String,
-        query: ProjectCurrentLocationQueryDto,
-    },
-    McpReconnect {
-        server: String,
-        query: ProjectCurrentLocationQueryDto,
-    },
-    McpAuth {
-        server: String,
-        query: ProjectCurrentLocationQueryDto,
-        request: super::McpAuthRequestDto,
-    },
-    McpContent {
-        server: String,
-        query: ProjectCurrentLocationQueryDto,
-        request: super::McpContentRequestDto,
-    },
-    McpResources(ProjectCurrentLocationQueryDto),
     FormRequestList(ProjectCurrentLocationQueryDto),
     QuestionRequestList(ProjectCurrentLocationQueryDto),
     ShellList(ProjectCurrentLocationQueryDto),
     UsageDays(super::UsageDaysQuery),
-    PermissionSavedList(Option<WireId<grapt_types::ProjectId>>),
+}
+
+#[derive(Debug)]
+pub enum WorkspaceRequest {
+    IntegrationList(ProjectCurrentLocationQueryDto),
+    PluginList(ProjectCurrentLocationQueryDto),
+    Diff(ProjectCurrentLocationQueryDto),
+    Worktree {
+        query: ProjectCurrentLocationQueryDto,
+        request: super::WorkspaceWorktreeRequestDto,
+    },
+    HookImport {
+        query: ProjectCurrentLocationQueryDto,
+        request: super::HookImportRequestDto,
+    },
+}
+
+#[derive(Debug)]
+pub enum McpRequest {
+    Inspect(ProjectCurrentLocationQueryDto),
+    List(ProjectCurrentLocationQueryDto),
+    ConfigurationList(ProjectCurrentLocationQueryDto),
+    Add {
+        server: String,
+        query: ProjectCurrentLocationQueryDto,
+        request: super::McpAddRequestDto,
+    },
+    Configuration {
+        server: String,
+        query: ProjectCurrentLocationQueryDto,
+        request: super::McpConfigurationRequestDto,
+    },
+    Approval {
+        server: String,
+        query: ProjectCurrentLocationQueryDto,
+    },
+    Reconnect {
+        server: String,
+        query: ProjectCurrentLocationQueryDto,
+    },
+    Auth {
+        server: String,
+        query: ProjectCurrentLocationQueryDto,
+        request: super::McpAuthRequestDto,
+    },
+    Content {
+        server: String,
+        query: ProjectCurrentLocationQueryDto,
+        request: super::McpContentRequestDto,
+    },
+    Resources(ProjectCurrentLocationQueryDto),
+}
+
+#[derive(Debug)]
+pub enum FormRequest {
+    GlobalGet {
+        form_id: WireId<grapt_types::FormId>,
+        query: ProjectCurrentLocationQueryDto,
+    },
+    GlobalState {
+        form_id: WireId<grapt_types::FormId>,
+        query: ProjectCurrentLocationQueryDto,
+    },
+    GlobalReply {
+        form_id: WireId<grapt_types::FormId>,
+        query: ProjectCurrentLocationQueryDto,
+        request: super::FormReplyRequestDto,
+    },
+    GlobalCancel {
+        form_id: WireId<grapt_types::FormId>,
+        query: ProjectCurrentLocationQueryDto,
+    },
+    SessionList(WireId<grapt_types::SessionId>),
+    SessionCreate {
+        session_id: WireId<grapt_types::SessionId>,
+        request: super::FormCreateRequestDto,
+    },
+    SessionGet {
+        session_id: WireId<grapt_types::SessionId>,
+        form_id: WireId<grapt_types::FormId>,
+    },
+    SessionState {
+        session_id: WireId<grapt_types::SessionId>,
+        form_id: WireId<grapt_types::FormId>,
+    },
+    SessionReply {
+        session_id: WireId<grapt_types::SessionId>,
+        form_id: WireId<grapt_types::FormId>,
+        request: super::FormReplyRequestDto,
+    },
+    SessionCancel {
+        session_id: WireId<grapt_types::SessionId>,
+        form_id: WireId<grapt_types::FormId>,
+    },
+}
+
+#[derive(Debug)]
+pub enum PermissionRequest {
+    SavedList(Option<WireId<grapt_types::ProjectId>>),
     SandboxGrantList(WireId<grapt_types::SessionId>),
     SandboxGrantRevoke {
         session: WireId<grapt_types::SessionId>,
         request: super::SandboxGrantDto,
     },
-    SessionFormList(WireId<grapt_types::SessionId>),
-    GlobalFormGet {
-        form_id: WireId<grapt_types::FormId>,
-        query: ProjectCurrentLocationQueryDto,
-    },
-    GlobalFormState {
-        form_id: WireId<grapt_types::FormId>,
-        query: ProjectCurrentLocationQueryDto,
-    },
-    GlobalFormReply {
-        form_id: WireId<grapt_types::FormId>,
-        query: ProjectCurrentLocationQueryDto,
-        request: super::FormReplyRequestDto,
-    },
-    GlobalFormCancel {
-        form_id: WireId<grapt_types::FormId>,
-        query: ProjectCurrentLocationQueryDto,
-    },
-    SessionFormCreate {
-        session_id: WireId<grapt_types::SessionId>,
-        request: super::FormCreateRequestDto,
-    },
-    SessionFormGet {
-        session_id: WireId<grapt_types::SessionId>,
-        form_id: WireId<grapt_types::FormId>,
-    },
-    SessionFormState {
-        session_id: WireId<grapt_types::SessionId>,
-        form_id: WireId<grapt_types::FormId>,
-    },
-    SessionFormReply {
-        session_id: WireId<grapt_types::SessionId>,
-        form_id: WireId<grapt_types::FormId>,
-        request: super::FormReplyRequestDto,
-    },
-    SessionFormCancel {
-        session_id: WireId<grapt_types::SessionId>,
-        form_id: WireId<grapt_types::FormId>,
-    },
-    SessionPendingList(WireId<grapt_types::SessionId>),
-    SessionList(SessionListQueryDto),
-    SessionActive,
+    List(PermissionLocationQueryDto),
     SessionCreate {
+        session_id: WireId<grapt_types::SessionId>,
+        request: PermissionCreateRequestDto,
+    },
+    SessionList(WireId<grapt_types::SessionId>),
+    SessionGet {
+        session_id: WireId<grapt_types::SessionId>,
+        request_id: WireId<grapt_types::PermissionId>,
+    },
+    SessionReply {
+        session_id: WireId<grapt_types::SessionId>,
+        request_id: WireId<grapt_types::PermissionId>,
+        request: PermissionReplyRequestDto,
+    },
+}
+
+#[derive(Debug)]
+pub enum InstructionRequest {
+    EntryList(WireId<grapt_types::SessionId>),
+    Inspect(WireId<grapt_types::SessionId>),
+    EntryPut {
+        session_id: WireId<grapt_types::SessionId>,
+        key: super::InstructionEntryKeyDto,
+        request: super::InstructionEntryPutDto,
+    },
+    EntryRemove {
+        session_id: WireId<grapt_types::SessionId>,
+        key: super::InstructionEntryKeyDto,
+    },
+}
+
+#[derive(Debug)]
+pub enum SessionRequest {
+    List(SessionListQueryDto),
+    Active,
+    Create {
         request: SessionCreateRequestDto,
         /// The launch mode the creating client stated, if it stated one.
         launch: Option<grapt_types::SessionLaunch>,
     },
-    SessionGet(WireId<grapt_types::SessionId>),
-    SessionDelete(WireId<grapt_types::SessionId>),
-    SessionFork {
+    Get(WireId<grapt_types::SessionId>),
+    Delete(WireId<grapt_types::SessionId>),
+    Fork {
         session_id: WireId<grapt_types::SessionId>,
         request: super::SessionForkRequestDto,
     },
@@ -137,119 +199,106 @@ pub enum ApplicationRequest {
         session_id: WireId<grapt_types::SessionId>,
         request: super::SideQuestionRequestDto,
     },
-    SessionRename {
+    PendingList(WireId<grapt_types::SessionId>),
+}
+
+#[derive(Debug)]
+pub enum SessionConfigRequest {
+    Rename {
         session_id: WireId<grapt_types::SessionId>,
         request: super::SessionRenameRequestDto,
     },
-    SessionAgentSelect {
+    AgentSelect {
         session_id: WireId<grapt_types::SessionId>,
         request: super::SessionAgentSelectDto,
     },
-    SessionModelSelect {
+    ModelSelect {
         session_id: WireId<grapt_types::SessionId>,
         request: super::SessionModelSelectDto,
     },
-    SessionPresetSelect {
+    PresetSelect {
         session_id: WireId<grapt_types::SessionId>,
         request: super::SessionPresetSelectDto,
     },
-    SessionPresetGet(WireId<grapt_types::SessionId>),
-    SessionSandboxWorktreeConfigGet(WireId<grapt_types::SessionId>),
-    SessionSandboxWorktreeConfigCreate {
+    PresetGet(WireId<grapt_types::SessionId>),
+    SandboxWorktreeConfigGet(WireId<grapt_types::SessionId>),
+    SandboxWorktreeConfigCreate {
         session_id: WireId<grapt_types::SessionId>,
         request: super::SandboxWorktreeConfigRequestDto,
     },
-    SessionSubagentModelGet(WireId<grapt_types::SessionId>),
-    SessionSubagentModelClear(WireId<grapt_types::SessionId>),
-    SessionSubagentModelSet {
+    SubagentModelGet(WireId<grapt_types::SessionId>),
+    SubagentModelClear(WireId<grapt_types::SessionId>),
+    SubagentModelSet {
         session_id: WireId<grapt_types::SessionId>,
         request: super::SessionModelSelectDto,
     },
-    SessionCapabilityPut {
+    CapabilityPut {
         session_id: WireId<grapt_types::SessionId>,
         request: super::SessionCapabilityPutDto,
     },
-    InstructionEntryList(WireId<grapt_types::SessionId>),
-    InstructionInspect(WireId<grapt_types::SessionId>),
-    InstructionEntryPut {
-        session_id: WireId<grapt_types::SessionId>,
-        key: super::InstructionEntryKeyDto,
-        request: super::InstructionEntryPutDto,
-    },
-    InstructionEntryRemove {
-        session_id: WireId<grapt_types::SessionId>,
-        key: super::InstructionEntryKeyDto,
-    },
-    SessionMessages {
+}
+
+#[derive(Debug)]
+pub enum SessionTurnRequest {
+    Messages {
         session_id: WireId<grapt_types::SessionId>,
         query: MessageListQueryDto,
         view: MessageListView,
     },
-    SessionMessage {
+    Message {
         session_id: WireId<grapt_types::SessionId>,
         message_id: WireId<grapt_types::MessageId>,
     },
-    SessionSnapshot {
+    Snapshot {
         session_id: WireId<grapt_types::SessionId>,
     },
-    SessionPrompt {
+    Prompt {
         session_id: WireId<grapt_types::SessionId>,
         request: PromptRequestDto,
     },
-    SessionInterrupt {
+    Interrupt {
         session_id: WireId<grapt_types::SessionId>,
         request: InterruptRequestDto,
     },
-    SessionRewindPreview {
+}
+
+#[derive(Debug)]
+pub enum SessionEditRequest {
+    RewindPreview {
         session_id: WireId<grapt_types::SessionId>,
         request: super::SessionRewindPreviewRequestDto,
     },
-    SessionRewind {
+    Rewind {
         session_id: WireId<grapt_types::SessionId>,
         request: super::SessionRewindRequestDto,
     },
-    SessionUndoPreview {
+    UndoPreview {
         session_id: WireId<grapt_types::SessionId>,
         request: super::SessionUndoPreviewRequestDto,
     },
-    SessionUndo {
+    Undo {
         session_id: WireId<grapt_types::SessionId>,
         request: super::SessionUndoRequestDto,
     },
-    SessionRedoPreview {
+    RedoPreview {
         session_id: WireId<grapt_types::SessionId>,
         request: super::SessionUndoPreviewRequestDto,
     },
-    SessionRedo {
+    Redo {
         session_id: WireId<grapt_types::SessionId>,
         request: super::SessionUndoRequestDto,
     },
-    SessionShell {
+    Shell {
         session_id: WireId<grapt_types::SessionId>,
         request: super::SessionShellRequestDto,
     },
-    SessionReconcile {
+    Reconcile {
         session_id: WireId<grapt_types::SessionId>,
         request: super::SessionReconcileRequestDto,
     },
-    SessionCompact {
+    Compact {
         session_id: WireId<grapt_types::SessionId>,
         request: CompactRequestDto,
-    },
-    PermissionList(PermissionLocationQueryDto),
-    SessionPermissionCreate {
-        session_id: WireId<grapt_types::SessionId>,
-        request: PermissionCreateRequestDto,
-    },
-    SessionPermissionList(WireId<grapt_types::SessionId>),
-    SessionPermissionGet {
-        session_id: WireId<grapt_types::SessionId>,
-        request_id: WireId<grapt_types::PermissionId>,
-    },
-    SessionPermissionReply {
-        session_id: WireId<grapt_types::SessionId>,
-        request_id: WireId<grapt_types::PermissionId>,
-        request: PermissionReplyRequestDto,
     },
 }
 

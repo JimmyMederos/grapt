@@ -8,7 +8,7 @@ async fn diff_read_keeps_the_requested_location_and_rejects_unknown_queries() {
     )
     .await;
     match parsed {
-        Ok(ApplicationRequest::WorkspaceDiff(query)) => {
+        Ok(ApplicationRequest::Workspace(WorkspaceRequest::Diff(query))) => {
             let value =
                 serde_json::to_value(query).unwrap_or_else(|error| panic!("diff query: {error}"));
             assert_eq!(value["location"]["directory"], "/work/repo");

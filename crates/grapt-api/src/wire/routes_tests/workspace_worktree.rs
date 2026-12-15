@@ -20,7 +20,8 @@ async fn worktree_actions_keep_location_and_reject_malformed_requests() {
         let parsed = request_for(Endpoint::WorkspaceWorktree, post(uri, raw))
             .await
             .unwrap_or_else(|_| panic!("valid action refused: {raw}"));
-        let ApplicationRequest::WorkspaceWorktree { query, request } = parsed else {
+        let ApplicationRequest::Workspace(WorkspaceRequest::Worktree { query, request }) = parsed
+        else {
             panic!("wrong application operation");
         };
         let query = serde_json::to_value(query).unwrap_or_else(|error| panic!("query: {error}"));

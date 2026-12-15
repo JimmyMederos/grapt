@@ -27,10 +27,12 @@ async fn global_form_routes_consume_retained_headers_with_query_precedence() {
                 .body(Body::from(r#"{"answer":{"confirm":"CONFIRMED"}}"#))
                 .unwrap_or_else(|error| panic!("request: {error}"));
             let parsed = match request_for(endpoint, request).await {
-                Ok(ApplicationRequest::GlobalFormGet { query, .. })
-                | Ok(ApplicationRequest::GlobalFormState { query, .. })
-                | Ok(ApplicationRequest::GlobalFormReply { query, .. })
-                | Ok(ApplicationRequest::GlobalFormCancel { query, .. }) => query,
+                Ok(ApplicationRequest::Form(
+                    FormRequest::GlobalGet { query, .. }
+                    | FormRequest::GlobalState { query, .. }
+                    | FormRequest::GlobalReply { query, .. }
+                    | FormRequest::GlobalCancel { query, .. },
+                )) => query,
                 _ => panic!("global form route refused its retained request"),
             };
             let location = parsed
@@ -61,7 +63,7 @@ async fn global_form_routes_ignore_retired_location_header_names() {
         .header(format!("x-{retired}-workspace"), "wrk_legacy")
         .body(Body::empty())
         .unwrap_or_else(|error| panic!("request: {error}"));
-    let Ok(ApplicationRequest::GlobalFormGet { query, .. }) =
+    let Ok(ApplicationRequest::Form(FormRequest::GlobalGet { query, .. })) =
         request_for(Endpoint::SessionFormGet, request).await
     else {
         panic!("global form request refused")
@@ -109,9 +111,11 @@ async fn global_form_routes_preserve_location_without_constructing_a_session_id(
         let uri = format!("{path}?location%5Bdirectory%5D=E%3A%2Fproject");
         let built = request_for(endpoint, request(&uri)).await;
         let (id, query) = match built {
-            Ok(ApplicationRequest::GlobalFormGet { form_id, query })
-            | Ok(ApplicationRequest::GlobalFormState { form_id, query })
-            | Ok(ApplicationRequest::GlobalFormCancel { form_id, query }) => (form_id, query),
+            Ok(ApplicationRequest::Form(
+                FormRequest::GlobalGet { form_id, query }
+                | FormRequest::GlobalState { form_id, query }
+                | FormRequest::GlobalCancel { form_id, query },
+            )) => (form_id, query),
             _ => panic!("global form route did not preserve its global owner"),
         };
         assert_eq!(id.as_inner().to_string(), "frm_global");
@@ -138,10 +142,10 @@ async fn a_bodyless_cancel_is_admitted_because_the_frozen_route_has_no_payload()
         request("/api/session/ses_live/form/frm_live/cancel"),
     )
     .await;
-    let Ok(ApplicationRequest::SessionFormCancel {
+    let Ok(ApplicationRequest::Form(FormRequest::SessionCancel {
         session_id,
         form_id,
-    }) = built
+    })) = built
     else {
         panic!("a bodyless cancel did not build its own application request");
     };
@@ -167,18 +171,20 @@ async fn every_per_form_route_recovers_both_ids_and_never_swaps_them() {
     ] {
         let built = request_for(endpoint, request(uri)).await;
         let (session_id, form_id) = match built {
-            Ok(ApplicationRequest::SessionFormGet {
-                session_id,
-                form_id,
-            })
-            | Ok(ApplicationRequest::SessionFormState {
-                session_id,
-                form_id,
-            })
-            | Ok(ApplicationRequest::SessionFormCancel {
-                session_id,
-                form_id,
-            }) => (session_id, form_id),
+            Ok(ApplicationRequest::Form(
+                FormRequest::SessionGet {
+                    session_id,
+                    form_id,
+                }
+                | FormRequest::SessionState {
+                    session_id,
+                    form_id,
+                }
+                | FormRequest::SessionCancel {
+                    session_id,
+                    form_id,
+                },
+            )) => (session_id, form_id),
             _ => panic!("{endpoint:?} did not build a per-form application request"),
         };
         assert_eq!(
@@ -404,7 +410,8 @@ async fn renamed_location_headers_preserve_old_clients_and_refuse_disagreement(
             }
             let built = request_for(Endpoint::SessionFormGet, builder.body(Body::empty())?).await;
             if accepted {
-                let Ok(ApplicationRequest::GlobalFormGet { query, .. }) = built else {
+                let Ok(ApplicationRequest::Form(FormRequest::GlobalGet { query, .. })) = built
+                else {
                     panic!("valid location headers refused");
                 };
                 let location = query.location().as_value().ok_or("location absent")?;

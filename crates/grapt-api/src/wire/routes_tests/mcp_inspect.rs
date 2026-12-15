@@ -7,7 +7,7 @@ async fn mcp_inspection_read_preserves_location_and_rejects_unknown_queries() {
     )
     .await;
     match parsed {
-        Ok(ApplicationRequest::McpInspect(query)) => {
+        Ok(ApplicationRequest::Mcp(McpRequest::Inspect(query))) => {
             let value = serde_json::to_value(query)
                 .unwrap_or_else(|error| panic!("MCP inspect query: {error}"));
             assert_eq!(value["location"]["directory"], "/work/repo");
@@ -38,7 +38,7 @@ async fn mcp_uses_the_existing_typed_session_selector() {
     )
     .await;
     match parsed {
-        Ok(ApplicationRequest::McpInspect(query)) => assert_eq!(
+        Ok(ApplicationRequest::Mcp(McpRequest::Inspect(query))) => assert_eq!(
             query
                 .session()
                 .as_present()
