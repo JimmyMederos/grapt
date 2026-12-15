@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Value};
 
 use super::{check_catalog, skill_sources, skills_from_sources};
-use crate::plugins::claude::CatalogError;
 use grapt_extensions::catalog_markdown;
 use grapt_extensions::catalog_yaml::yaml_json;
+use grapt_extensions::claude_plugin::CatalogError;
 use grapt_extensions::{config_json, CatalogSources, CommandSource};
 
 // Built-ins retain their meaning on every frontend, including commands R handles locally.

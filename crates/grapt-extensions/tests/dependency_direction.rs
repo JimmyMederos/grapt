@@ -22,9 +22,15 @@ const REGISTRY: &[&str] = &[
     "serde",
     "serde_json",
     "thiserror",
+    "tokio",
+    "url",
     "yaml-rust2",
 ];
-const PLATFORM: &[(&str, &str)] = &[("fs_at", "cfg(windows)"), ("nix", "cfg(unix)")];
+const PLATFORM: &[(&str, &str)] = &[
+    ("fs_at", "cfg(windows)"),
+    ("nix", "cfg(unix)"),
+    ("winapi-util", "cfg(windows)"),
+];
 
 fn admit(edge: &Value, member: &Path) -> bool {
     let name = edge["name"].as_str().unwrap_or_default();

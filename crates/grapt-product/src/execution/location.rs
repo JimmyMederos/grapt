@@ -113,7 +113,7 @@ impl LiveLocation {
             .map_err(PreparationError::Agent)?
             .map(|agent| agent.model())
             .transpose()
-            .map_err(PreparationError::Agent)?
+            .map_err(|error| PreparationError::Agent(error.to_string()))?
             .flatten();
         let providers = self.provider_snapshot()?;
         let selection = record.model.as_ref().or(agent_model.as_ref()).cloned()

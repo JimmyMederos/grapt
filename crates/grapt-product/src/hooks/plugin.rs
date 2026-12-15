@@ -1,5 +1,5 @@
 //! Per-child plugin paths and shell construction; no ambient environment writes.
-pub(crate) use crate::plugins::claude::hooks::Context;
+pub(crate) use grapt_extensions::claude_plugin::hooks::Context;
 #[cfg(windows)]
 use std::path::PathBuf;
 

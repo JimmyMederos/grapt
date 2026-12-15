@@ -1,7 +1,91 @@
-//! Private Git subprocesses use the same bounded lifetime pattern as lifecycle hooks.
-//! The caller owns a fresh scratch directory; repository files are never checked out.
+//! Product-side Claude plugin wiring: contained Git execution (using `grapt-service`
+//! launcher scrubbing and `processkit`) and repository-root discovery for catalog reads.
+#[cfg(test)]
+mod tests;
+
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+
+use grapt_extensions::claude_plugin::acquisition::{
+    Acquired, AcquisitionError, GitCommandError, GitError, GitRunner, Selection,
+};
+pub(crate) use grapt_extensions::claude_plugin::CatalogError;
+use grapt_extensions::claude_plugin::{components, hooks};
+use grapt_extensions::{CatalogDocument, CatalogSources};
+use grapt_plugin::claude::GitSource;
+use serde_json::Value;
+
+struct ProductGitRunner;
+
+impl GitError for Error {
+    fn unreaped(&self) -> bool {
+        Error::unreaped(self)
+    }
+}
+
+impl GitRunner for ProductGitRunner {
+    fn run<'a>(
+        &'a self,
+        program: &'a OsStr,
+        scratch: &'a Path,
+        arguments: &'a [&'a str],
+        output_bytes: usize,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, GitCommandError>> + Send + 'a>> {
+        Box::pin(async move {
+            run(program, scratch, arguments, output_bytes)
+                .await
+                .map_err(GitCommandError::new)
+        })
+    }
+}
+
+pub(crate) async fn acquire_git(
+    scratch: PathBuf,
+    source: &GitSource,
+    selection: Selection,
+) -> Result<Acquired, AcquisitionError> {
+    grapt_extensions::claude_plugin::acquisition::git(&ProductGitRunner, scratch, source, selection)
+        .await
+}
+
+fn project_root(sources: &CatalogSources) -> Result<&Path, CatalogError> {
+    Ok(crate::locations::repository_root(&sources.directory)
+        .map_err(CatalogError::Project)?
+        .unwrap_or(&sources.directory))
+}
+
+pub(crate) fn skills(sources: &CatalogSources) -> Result<(Vec<Value>, Vec<PathBuf>), CatalogError> {
+    components::skills(sources, project_root(sources)?)
+}
+
+pub(crate) fn commands(sources: &CatalogSources) -> Result<Vec<Value>, CatalogError> {
+    components::commands(sources, project_root(sources)?)
+}
+
+pub(crate) fn activate_skill(
+    service: &Path,
+    directory: &Path,
+    id: &str,
+    arguments: &str,
+) -> Result<Option<String>, CatalogError> {
+    if !id.contains(':') {
+        return Ok(None);
+    }
+    let sources =
+        CatalogSources::discover(service, directory).map_err(CatalogError::Configuration)?;
+    components::activate_skill_from_sources(&sources, project_root(&sources)?, id, arguments)
+}
+
+pub(crate) fn load_hooks(
+    sources: &CatalogSources,
+) -> Result<Vec<(CatalogDocument, hooks::Context)>, CatalogError> {
+    hooks::load(sources, project_root(sources)?)
+}
+
+// Private Git subprocesses use the same bounded lifetime pattern as lifecycle hooks.
+// The caller owns a fresh scratch directory; repository files are never checked out.
 use std::ffi::{OsStr, OsString};
-use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt};
@@ -68,7 +152,7 @@ fn build_command(program: &OsStr, scratch: &Path, arguments: &[&str]) -> tokio::
     command
 }
 
-pub(super) async fn run(
+async fn run(
     program: &OsStr,
     scratch: &Path,
     arguments: &[&str],
@@ -152,7 +236,7 @@ async fn scratch_bound(root: &Path) -> Result<(), Error> {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(Error::ScratchIo(error)),
             };
-            super::snapshot::unlinked(&metadata)?;
+            grapt_extensions::claude_plugin::snapshot::unlinked(&metadata)?;
             if metadata.is_dir() {
                 pending.push(entry.path());
             } else if metadata.is_file() {
@@ -169,7 +253,7 @@ async fn scratch_bound(root: &Path) -> Result<(), Error> {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum Error {
+enum Error {
     #[error("plugin Git containment could not be created")]
     Containment(#[source] processkit::Error),
     #[error("plugin Git could not start; install Git and check its executable permissions")]
@@ -191,7 +275,7 @@ pub(crate) enum Error {
     #[error("plugin filesystem operation refused: {:?}", .0.kind())]
     ScratchIo(#[from] std::io::Error),
     #[error("{0}")]
-    ScratchLink(#[from] super::snapshot::SnapshotError),
+    ScratchLink(#[from] grapt_extensions::claude_plugin::snapshot::SnapshotError),
     #[error("plugin Git stdout is absent")]
     MissingStdout,
     #[error("plugin Git stderr is absent")]
@@ -211,7 +295,7 @@ pub(crate) enum Error {
 }
 
 impl Error {
-    pub(super) fn unreaped(&self) -> bool {
+    fn unreaped(&self) -> bool {
         match self {
             Self::UnconfirmedKill(_) | Self::UnconfirmedWait(_) | Self::UnconfirmedDeadline(_) => {
                 true

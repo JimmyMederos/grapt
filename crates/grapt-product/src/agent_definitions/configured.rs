@@ -94,7 +94,7 @@ fn apply(name: &str, patch: Value, previous: Option<&Definition>) -> Result<Defi
     if let Some(value) = patch.hidden {
         definition.hidden = value;
     }
-    definition.validate()?;
+    definition.validate().map_err(|error| error.to_string())?;
     Ok(definition)
 }
 
@@ -204,6 +204,13 @@ pub(super) fn load(
     Ok(())
 }
 
+pub(super) fn read_toml(path: &Path, total: &mut usize) -> Result<serde_json::Value, String> {
+    let text = files::read_text(path, total).map_err(|error| error.to_string())?;
+    let value: toml::Value = toml::from_str(&text)
+        .map_err(|error| format!("{}: invalid agent TOML: {error}", path.display()))?;
+    serde_json::to_value(value).map_err(|error| format!("{}: {error}", path.display()))
+}
+
 fn read(
     path: &Path,
     catalog: &Catalog,
@@ -215,9 +222,10 @@ fn read(
             .extension()
             .is_some_and(|extension| extension == "toml")
         {
-            files::read_toml(path, total)?
+            read_toml(path, total)?
         } else {
-            let (metadata, body) = files::read_markdown(path, total)?;
+            let (metadata, body) =
+                files::read_markdown(path, total).map_err(|error| error.to_string())?;
             let mut patch = grapt_extensions::catalog_yaml::yaml_json(&metadata)
                 .map_err(|error| error.to_string())?;
             if patch.is_null() {
@@ -249,7 +257,10 @@ fn read(
         let previous = catalog.definitions.get(&name);
         let definition = apply(&name, patch, previous)?;
         if let Some(previous) = previous.filter(|_| narrow) {
-            previous.mode.narrow(definition.mode, &name)?;
+            previous
+                .mode
+                .narrow(definition.mode, &name)
+                .map_err(|error| error.to_string())?;
         }
         Ok(definition)
     };
@@ -270,7 +281,9 @@ pub(super) fn native_layer(
             None,
             !narrow,
             &mut capture.aliases,
-        )? {
+        )
+        .map_err(|error| error.to_string())?
+        {
             let definition = read(&path, catalog, &mut capture.bytes, narrow)?;
             if layer
                 .insert(definition.name.clone(), (definition, Vec::new()))

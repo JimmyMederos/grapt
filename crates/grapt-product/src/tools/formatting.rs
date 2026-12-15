@@ -1,7 +1,7 @@
 //! Optional formatting of planned edit bytes before synchronous live publication.
 //! Commands see disposable copies; only verified replacements enter the receipt.
-mod config;
 mod process;
+use grapt_extensions::tool_config::formatting as config;
 mod receipts;
 use super::*;
 use coding::patch::{FileExecution, PlannedSteps};

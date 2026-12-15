@@ -2,7 +2,11 @@
 use super::*;
 use crate::plugin_install as operation;
 use grapt_api::wire::ClaudePluginRequestDto;
+use grapt_extensions::claude_plugin::{
+    acquisition, destination, loaded, snapshot::Snapshot, snapshot::SnapshotError, ComponentError,
+};
 use grapt_extensions::CatalogEnvironment;
+use grapt_plugin::claude::{Name, PluginId};
 use serde_json::json;
 
 struct Fixture {
@@ -174,8 +178,13 @@ fn local_install_is_idempotent_and_concurrent_requests_keep_one_complete_tree(
         .ok_or("skill has no body")?;
     assert!(body.contains("work $1 ${CLAUDE_PLUGIN_ROOT}"));
     assert!(body.contains("claude-plugins/data/"));
-    let activated = components::activate_skill_from_sources(&sources, "one:review", "chosen $0")?
-        .ok_or("plugin skill activation missing")?;
+    let activated = components::activate_skill_from_sources(
+        &sources,
+        &sources.directory,
+        "one:review",
+        "chosen $0",
+    )?
+    .ok_or("plugin skill activation missing")?;
     assert!(activated.ends_with("chosen $0"));
     assert!(activated.contains("work $1 ${CLAUDE_PLUGIN_ROOT}"));
     let commands = commands(&sources)?;
@@ -375,7 +384,7 @@ fn unsupported_implicit_components_and_untrusted_registry_never_activate(
         &fixture.workspace.join("grapt.json"),
         r#"{"claudePlugins":{"installed":{}}}"#,
     )?;
-    assert!(loaded(&fixture.sources()?).is_err());
+    assert!(grapt_extensions::claude_plugin::loaded(&fixture.sources()?).is_err());
     let _request: ClaudePluginRequestDto =
         serde_json::from_value(json!({"action":"install","plugin":"one@local"}))
             .map_err(|_| "request invalid")?;
@@ -418,7 +427,7 @@ fn changed_installed_content_and_source_links_refuse_activation(
     permissions.set_readonly(false);
     std::fs::set_permissions(&path, permissions)?;
     std::fs::write(path, "changed")?;
-    assert!(super::loaded(&fixture.sources()?).is_err());
+    assert!(grapt_extensions::claude_plugin::loaded(&fixture.sources()?).is_err());
     Ok(())
 }
 
@@ -699,14 +708,14 @@ async fn remote_refs_cannot_be_fetch_refspecs(
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         let root = acquisition::scratch(&fixture.environment.config)?;
-        let held = super::acquisition_guard::Guard::open(&root)?;
+        let held = grapt_extensions::claude_plugin::testkit::AcquisitionGuard::open(&root)?;
         let moved = root.with_extension("retained");
         let outside = fixture.root.path().join("outside");
         std::fs::create_dir(&outside)?;
         write(&outside.join("keep"), "outside bytes must survive")?;
         std::fs::rename(&root, &moved)?;
         std::os::unix::fs::symlink(&outside, &root)?;
-        super::git_command::run(
+        super::run(
             std::ffi::OsStr::new("git"),
             held.path(),
             &["init", "--bare", "--quiet"],
@@ -722,7 +731,7 @@ async fn remote_refs_cannot_be_fetch_refspecs(
         );
         std::fs::remove_file(&root)?;
         std::fs::rename(&moved, &root)?;
-        super::acquisition_guard::Guard::open(&root)?.cleanup(&root)?;
+        grapt_extensions::claude_plugin::testkit::AcquisitionGuard::open(&root)?.cleanup(&root)?;
         assert!(!root.exists());
     }
     Ok(())
@@ -837,50 +846,6 @@ async fn remote_acquisition_refuses_internal_hosts_before_git_runs(
     }
     assert!(loaded(&fixture.sources()?)?.is_empty());
     Ok(())
-}
-
-#[test]
-fn git_connections_are_pinned_to_one_validated_address_per_entry() {
-    let v4 = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 443));
-    let v6 = std::net::SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, 443));
-    let ipv4 = "http.curloptResolve=plugins.example.test:443:127.0.0.1";
-    let ipv6 = "http.curloptResolve=plugins.example.test:443:[::1]";
-    for version in ["libcurl: 7.56.1", "cpu: x86_64", "libcurl: unknown"] {
-        let curl = acquisition::curl_version(version);
-        assert_eq!(
-            acquisition::resolve_pins("plugins.example.test", 443, &[v6, v4], curl),
-            [ipv4],
-            "{version}"
-        );
-        assert!(acquisition::resolve_pins("plugins.example.test", 443, &[v6], curl).is_empty());
-    }
-    for version in ["libcurl: 7.57.0", "libcurl: 8.18.0"] {
-        let curl = acquisition::curl_version(version);
-        assert_eq!(
-            acquisition::resolve_pins("plugins.example.test", 443, &[v6, v4], curl),
-            [ipv6, ipv4],
-            "{version}"
-        );
-    }
-    assert!(acquisition::resolve_pins("[::1]", 443, &[v6], Some((8, 12))).is_empty());
-    assert_eq!(
-        acquisition::resolve_pins("[::1]", 443, &[v6], Some((8, 13))),
-        ["http.curloptResolve=[::1]:443:[::1]"]
-    );
-}
-
-#[test]
-fn unpinnable_git_versions_are_refused() {
-    for (version, pins) in [
-        ("git version 2.53.0\n", true),
-        ("git version 2.37.0.windows.1\n", true),
-        ("git version 3.0\n", true),
-        ("git version 2.36.6\n", false),
-        ("git version 1.99.9\n", false),
-        ("not git\n", false),
-    ] {
-        assert_eq!(acquisition::pins_addresses(version), pins, "{version}");
-    }
 }
 
 #[test]

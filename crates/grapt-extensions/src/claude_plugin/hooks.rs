@@ -1,18 +1,18 @@
 //! Captured plugin declarations enter the ordinary user-owned hook planner.
 use super::*;
-use grapt_extensions::CatalogDocument;
+use crate::CatalogDocument;
 use grapt_plugin::claude::HookSource;
 use std::collections::BTreeSet;
 
 /// The directories one installed package exposes to its hook commands.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Context {
+pub struct Context {
     pub root: PathBuf,
     pub data: PathBuf,
     pub project: PathBuf,
 }
 impl Context {
-    pub(crate) fn environment(&self) -> [(&'static str, String); 3] {
+    pub fn environment(&self) -> [(&'static str, String); 3] {
         [
             ("CLAUDE_PLUGIN_ROOT", presentation(&self.root)),
             ("CLAUDE_PLUGIN_DATA", presentation(&self.data)),
@@ -90,23 +90,19 @@ pub(super) fn documents(
     Ok(documents)
 }
 
-pub(crate) fn load(
+pub fn load(
     sources: &CatalogSources,
+    project: &Path,
 ) -> Result<Vec<(CatalogDocument, Context)>, CatalogError> {
-    let project = crate::locations::repository_root(&sources.directory)
-        .map_err(CatalogError::Project)?
-        .unwrap_or(&sources.directory);
     let mut result = Vec::new();
     for plugin in loaded(sources)? {
         for (name, hooks) in documents(&plugin.snapshot, &plugin.manifest)? {
             let bytes = serde_json::to_vec(&serde_json::json!({"hooks":hooks}))
                 .map_err(CatalogError::HookEncode)?;
-            let value = grapt_config::decode(
-                &bytes,
-                grapt_extensions::bounds().map_err(CatalogError::Bounds)?,
-            )
-            .map_err(CatalogError::HookBounds)?
-            .into_value();
+            let value =
+                grapt_config::decode(&bytes, crate::bounds().map_err(CatalogError::Bounds)?)
+                    .map_err(CatalogError::HookBounds)?
+                    .into_value();
             result.push((
                 CatalogDocument {
                     directory: project.to_path_buf(),

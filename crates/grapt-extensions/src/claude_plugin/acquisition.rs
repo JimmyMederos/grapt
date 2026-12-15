@@ -1,28 +1,77 @@
 //! Remote acquisition produces captured bytes; only the existing publisher activates them.
 use super::destination::Parent;
-use super::git_command;
 use super::git_tree::Inventory;
+pub use super::git_tree::InventoryError;
 use super::snapshot::{Snapshot, SnapshotError};
 use grapt_plugin::claude::GitSource;
+use std::ffi::OsStr;
+use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
-pub(crate) enum Selection {
+/// Error reported by a contained Git subprocess runner.
+pub trait GitError: std::error::Error + Send + Sync + 'static {
+    fn unreaped(&self) -> bool;
+}
+
+/// Boxed error returned by [`GitRunner`].
+#[derive(Debug)]
+pub struct GitCommandError(Box<dyn GitError>);
+
+impl GitCommandError {
+    pub fn new(error: impl GitError) -> Self {
+        Self(Box::new(error))
+    }
+
+    pub(crate) fn unreaped(&self) -> bool {
+        self.0.unreaped()
+    }
+}
+
+impl std::fmt::Display for GitCommandError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&*self.0, f)
+    }
+}
+
+impl std::error::Error for GitCommandError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.0.source()
+    }
+}
+
+/// Process runner injected by the product layer so acquisition stays decoupled
+/// from service launcher scrubbing and OS process containment.
+pub trait GitRunner: Sync {
+    fn run<'a>(
+        &'a self,
+        program: &'a OsStr,
+        scratch: &'a Path,
+        arguments: &'a [&'a str],
+        output_bytes: usize,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, GitCommandError>> + Send + 'a>>;
+}
+
+#[derive(Debug)]
+pub enum Selection {
     Marketplace,
     Plugin,
 }
-pub(crate) struct Acquired {
+#[derive(Debug)]
+pub struct Acquired {
     pub snapshot: Snapshot,
     pub commit: String,
 }
 /// Call only after the user-config authority preflight has succeeded.
 /// Cancellation retains the private scratch rather than racing a dropped process
 /// with deletion. Published trees are never cleanup targets.
-pub(crate) async fn git(
+pub async fn git<R: GitRunner>(
+    runner: &R,
     scratch: PathBuf,
     source: &GitSource,
     selection: Selection,
@@ -31,7 +80,7 @@ pub(crate) async fn git(
     let guard = super::acquisition_guard::Guard::open(&scratch).map_err(SnapshotError::Io)?;
     let result = tokio::time::timeout(
         Duration::from_secs(240),
-        acquire(guard.path(), source, selection),
+        acquire(runner, guard.path(), source, selection),
     )
     .await;
     // Every normal subprocess return has stopped its group and joined its leader.
@@ -44,7 +93,7 @@ pub(crate) async fn git(
     result
 }
 
-pub(crate) fn validate(source: &GitSource) -> Result<(), AcquisitionError> {
+pub fn validate(source: &GitSource) -> Result<(), AcquisitionError> {
     if !cfg!(any(windows, target_os = "linux", target_os = "android")) {
         return Err(AcquisitionError::UnsupportedPlatform);
     }
@@ -111,7 +160,7 @@ async fn public_resolution(
 const MAX_PINNED_ATTEMPTS: usize = 4;
 
 /// One `http.curloptResolve` entry per attempt: `host:port:addr`.
-pub(super) fn resolve_pins(
+fn resolve_pins(
     host: &str,
     port: u16,
     addresses: &[SocketAddr],
@@ -137,8 +186,9 @@ pub(super) fn resolve_pins(
 
 /// Run one network Git command pinned to each validated address in turn,
 /// as separate attempts, until one succeeds.
-async fn pinned(
-    program: &std::ffi::OsStr,
+async fn pinned<R: GitRunner>(
+    runner: &R,
+    program: &OsStr,
     scratch: &Path,
     pins: &[String],
     arguments: &[&str],
@@ -148,7 +198,10 @@ async fn pinned(
     for pin in pins {
         let mut pinned_arguments = vec!["-c", pin.as_str()];
         pinned_arguments.extend_from_slice(arguments);
-        match git_command::run(program, scratch, &pinned_arguments, output_bytes).await {
+        match runner
+            .run(program, scratch, &pinned_arguments, output_bytes)
+            .await
+        {
             Ok(output) => return Ok(output),
             Err(error) if error.unreaped() => return Err(AcquisitionError::Git(error)),
             Err(error) => failure = AcquisitionError::Git(error),
@@ -157,7 +210,7 @@ async fn pinned(
     Err(failure)
 }
 
-pub(crate) fn scratch(config: &Path) -> Result<PathBuf, AcquisitionError> {
+pub fn scratch(config: &Path) -> Result<PathBuf, AcquisitionError> {
     let staging = config.join("claude-plugins/acquisition");
     Parent::open(&staging.join(".probe"), true).map_err(SnapshotError::Io)?;
     // This check is under the installer's existing publication lock. Four retained
@@ -179,23 +232,25 @@ pub(crate) fn scratch(config: &Path) -> Result<PathBuf, AcquisitionError> {
         .map_err(SnapshotError::Io)?;
     Ok(root)
 }
-async fn acquire(
+async fn acquire<R: GitRunner>(
+    runner: &R,
     scratch: &Path,
     source: &GitSource,
     selection: Selection,
 ) -> Result<Acquired, AcquisitionError> {
-    let program = std::ffi::OsStr::new("git");
+    let program = OsStr::new("git");
     let mut init = vec!["init", "--bare", "--quiet"];
     if source.git_sha.as_ref().is_some_and(|sha| sha.len() == 64) {
         init.push("--object-format=sha256");
     }
-    git_command::run(program, scratch, &init, 4096).await?;
-    literal_reference(program, scratch, source).await?;
-    let curl = pinning_supported(program, scratch).await?;
+    runner.run(program, scratch, &init, 4096).await?;
+    literal_reference(runner, program, scratch, source).await?;
+    let curl = pinning_supported(runner, program, scratch).await?;
     // Resolve after every local refusal and before the first network command.
     let pins = public_resolution(source, curl).await?;
-    let revision = revision(program, scratch, source, &pins).await?;
+    let revision = revision(runner, program, scratch, source, &pins).await?;
     pinned(
+        runner,
         program,
         scratch,
         &pins,
@@ -212,13 +267,14 @@ async fn acquire(
         4096,
     )
     .await?;
-    let commit = git_command::run(
-        program,
-        scratch,
-        &["rev-parse", "--verify", "FETCH_HEAD^{commit}"],
-        128,
-    )
-    .await?;
+    let commit = runner
+        .run(
+            program,
+            scratch,
+            &["rev-parse", "--verify", "FETCH_HEAD^{commit}"],
+            128,
+        )
+        .await?;
     let commit = std::str::from_utf8(&commit)
         .map_err(AcquisitionError::CommitEncoding)?
         .trim()
@@ -243,25 +299,32 @@ async fn acquire(
     } else {
         format!("{commit}:{subdir}")
     };
-    if git_command::run(program, scratch, &["cat-file", "-t", &tree], 16).await? != b"tree\n" {
+    if runner
+        .run(program, scratch, &["cat-file", "-t", &tree], 16)
+        .await?
+        != b"tree\n"
+    {
         return Err(AcquisitionError::DirectoryType);
     }
     let mut arguments = vec!["ls-tree", "-r", "-l", "-z", &tree, "--"];
     if matches!(selection, Selection::Marketplace) {
         arguments.push(".claude-plugin/marketplace.json");
     }
-    let output = git_command::run(program, scratch, &arguments, 5 * 1024 * 1024).await?;
+    let output = runner
+        .run(program, scratch, &arguments, 5 * 1024 * 1024)
+        .await?;
     let inventory = Inventory::parse(&output)?;
     let mut contents = Vec::with_capacity(inventory.blobs.len());
     for blob in &inventory.blobs {
         contents.push(
-            git_command::run(
-                program,
-                scratch,
-                &["cat-file", "blob", &blob.oid],
-                blob.bytes,
-            )
-            .await?,
+            runner
+                .run(
+                    program,
+                    scratch,
+                    &["cat-file", "blob", &blob.oid],
+                    blob.bytes,
+                )
+                .await?,
         );
     }
     Ok(Acquired {
@@ -272,11 +335,14 @@ async fn acquire(
 
 /// `http.curloptResolve` is ignored by Git before 2.37, which would leave the
 /// fetch free to re-resolve the host; refuse rather than fetch unpinned.
-async fn pinning_supported(
-    program: &std::ffi::OsStr,
+async fn pinning_supported<R: GitRunner>(
+    runner: &R,
+    program: &OsStr,
     scratch: &Path,
 ) -> Result<Option<(u32, u32)>, AcquisitionError> {
-    let output = git_command::run(program, scratch, &["version", "--build-options"], 4096).await?;
+    let output = runner
+        .run(program, scratch, &["version", "--build-options"], 4096)
+        .await?;
     let text = std::str::from_utf8(&output).map_err(AcquisitionError::VersionEncoding)?;
     if pins_addresses(text) {
         Ok(curl_version(text))
@@ -286,7 +352,7 @@ async fn pinning_supported(
 }
 
 /// Whether Git reports version 2.37 or newer.
-pub(super) fn pins_addresses(version: &str) -> bool {
+fn pins_addresses(version: &str) -> bool {
     version
         .lines()
         .next()
@@ -295,7 +361,7 @@ pub(super) fn pins_addresses(version: &str) -> bool {
         .is_some_and(|version| version >= (2, 37))
 }
 
-pub(super) fn curl_version(build_options: &str) -> Option<(u32, u32)> {
+fn curl_version(build_options: &str) -> Option<(u32, u32)> {
     build_options
         .lines()
         .find_map(|line| line.strip_prefix("libcurl: "))
@@ -308,35 +374,38 @@ fn major_minor(version: &str) -> Option<(u32, u32)> {
 }
 
 /// Refuse a fetch refspec locally, before any name resolution or network use.
-async fn literal_reference(
-    program: &std::ffi::OsStr,
+async fn literal_reference<R: GitRunner>(
+    runner: &R,
+    program: &OsStr,
     scratch: &Path,
     source: &GitSource,
 ) -> Result<(), AcquisitionError> {
     let Some(reference) = source.git_ref.as_deref() else {
         return Ok(());
     };
-    git_command::run(
-        program,
-        scratch,
-        &["check-ref-format", "--allow-onelevel", reference],
-        4096,
-    )
-    .await
-    .map_err(|source| {
-        if source.unreaped() {
-            AcquisitionError::Git(source)
-        } else {
-            AcquisitionError::LiteralRef(source)
-        }
-    })?;
+    runner
+        .run(
+            program,
+            scratch,
+            &["check-ref-format", "--allow-onelevel", reference],
+            4096,
+        )
+        .await
+        .map_err(|source| {
+            if source.unreaped() {
+                AcquisitionError::Git(source)
+            } else {
+                AcquisitionError::LiteralRef(source)
+            }
+        })?;
     Ok(())
 }
 
 /// A manifest ref is a literal branch/tag, never a fetch refspec. Resolve it
 /// first, then fetch only that object; a moved branch cannot change the selection.
-async fn revision(
-    program: &std::ffi::OsStr,
+async fn revision<R: GitRunner>(
+    runner: &R,
+    program: &OsStr,
     scratch: &Path,
     source: &GitSource,
     pins: &[String],
@@ -357,7 +426,7 @@ async fn revision(
     };
     let mut arguments = vec!["ls-remote", "--refs", "--", source.url.as_str()];
     arguments.extend(names.iter().map(String::as_str));
-    let output = pinned(program, scratch, pins, &arguments, 16 * 1024).await?;
+    let output = pinned(runner, program, scratch, pins, &arguments, 16 * 1024).await?;
     let output = std::str::from_utf8(&output).map_err(AcquisitionError::RefEncoding)?;
     let mut found = std::collections::BTreeMap::new();
     for line in output.lines() {
@@ -383,11 +452,11 @@ async fn revision(
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum AcquisitionError {
+pub enum AcquisitionError {
     #[error("plugin acquisition exceeded 240 seconds; private scratch retained")]
     Deadline(#[source] tokio::time::error::Elapsed),
     #[error("{}{}", .0, if .0.unreaped() { "; private scratch retained" } else { "" })]
-    Git(#[from] git_command::Error),
+    Git(#[from] GitCommandError),
     #[error("{0}")]
     Snapshot(#[from] SnapshotError),
     #[error("{0}")]
@@ -405,7 +474,7 @@ pub(crate) enum AcquisitionError {
     #[error("plugin Git refs are not UTF-8")]
     RefEncoding(#[source] std::str::Utf8Error),
     #[error("plugin Git ref must be a literal branch or tag, not a fetch refspec")]
-    LiteralRef(#[source] git_command::Error),
+    LiteralRef(#[source] GitCommandError),
     #[error("anchored plugin Git acquisition is not supported on this platform yet")]
     UnsupportedPlatform,
     #[error("plugin Git acquisition requires an HTTPS URL without embedded credentials, query or fragment")]
@@ -467,6 +536,55 @@ impl AcquisitionError {
             | Self::RefIdentity
             | Self::MalformedRef
             | Self::RefMissing => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{curl_version, pins_addresses, resolve_pins};
+
+    #[test]
+    fn git_connections_are_pinned_to_one_validated_address_per_entry() {
+        let v4 = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 443));
+        let v6 = std::net::SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, 443));
+        let ipv4 = "http.curloptResolve=plugins.example.test:443:127.0.0.1";
+        let ipv6 = "http.curloptResolve=plugins.example.test:443:[::1]";
+        for version in ["libcurl: 7.56.1", "cpu: x86_64", "libcurl: unknown"] {
+            let curl = curl_version(version);
+            assert_eq!(
+                resolve_pins("plugins.example.test", 443, &[v6, v4], curl),
+                [ipv4],
+                "{version}"
+            );
+            assert!(resolve_pins("plugins.example.test", 443, &[v6], curl).is_empty());
+        }
+        for version in ["libcurl: 7.57.0", "libcurl: 8.18.0"] {
+            let curl = curl_version(version);
+            assert_eq!(
+                resolve_pins("plugins.example.test", 443, &[v6, v4], curl),
+                [ipv6, ipv4],
+                "{version}"
+            );
+        }
+        assert!(resolve_pins("[::1]", 443, &[v6], Some((8, 12))).is_empty());
+        assert_eq!(
+            resolve_pins("[::1]", 443, &[v6], Some((8, 13))),
+            ["http.curloptResolve=[::1]:443:[::1]"]
+        );
+    }
+
+    #[test]
+    fn unpinnable_git_versions_are_refused() {
+        for (version, pins) in [
+            ("git version 2.53.0\n", true),
+            ("git version 2.37.0.windows.1\n", true),
+            ("git version 3.0\n", true),
+            ("git version 2.36.6\n", false),
+            ("git version 1.99.9\n", false),
+            ("not git\n", false),
+        ] {
+            assert_eq!(pins_addresses(version), pins, "{version}");
         }
     }
 }

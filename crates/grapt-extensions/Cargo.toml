@@ -21,17 +21,20 @@ grapt-provider = { path = "../grapt-provider" }
 grapt-sandbox = { path = "../grapt-sandbox" }
 grapt-session = { path = "../grapt-session", features = ["subagent"] }
 grapt-store = { path = "../grapt-store" }
-grapt-tools = { path = "../grapt-tools" }
+grapt-tools = { path = "../grapt-tools", features = ["web"] }
 grapt-types = { path = "../grapt-types" }
 globset = { workspace = true }
 same-file = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+tokio = { workspace = true, features = ["rt", "time"] }
+url = { workspace = true }
 yaml-rust2 = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 fs_at = "=0.2.1"
+winapi-util = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 nix = { workspace = true, features = ["fs"] }

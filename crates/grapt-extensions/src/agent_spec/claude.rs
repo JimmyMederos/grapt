@@ -13,9 +13,9 @@ use std::path::Path;
 
 use yaml_rust2::Yaml;
 
-use super::{provider_model, Definition};
-use grapt_extensions::catalog_yaml::yaml_field;
-use grapt_extensions::{user_owned, CatalogSources};
+use super::{provider_model, AgentSpecError, Definition};
+use crate::catalog_yaml::yaml_field;
+use crate::{user_owned, CatalogSources};
 
 /// Model spellings for Claude aliases, plus the explicit inherit.
 const CLAUDE_MODEL_ALIASES: &[&str] = &["sonnet", "opus", "haiku", "inherit"];
@@ -24,7 +24,7 @@ const MAX_ALIAS_MAPPINGS: usize = 64;
 /// The user's mapping from a Claude alias to a provider/model. Only
 /// user-owned configuration may name it: a repository document can narrow
 /// tools, not choose the model a Claude file inherits.
-pub(crate) fn model_aliases(sources: &CatalogSources) -> Result<BTreeMap<String, String>, String> {
+pub fn model_aliases(sources: &CatalogSources) -> Result<BTreeMap<String, String>, AgentSpecError> {
     let mut aliases = BTreeMap::new();
     for document in &sources.documents {
         if !user_owned(document.origin) {
@@ -37,21 +37,31 @@ pub(crate) fn model_aliases(sources: &CatalogSources) -> Result<BTreeMap<String,
             continue;
         };
         let Some(pairs) = mappings.value().as_object() else {
-            return Err(document.refusal("agents.modelAliases must be an object"));
+            return Err(AgentSpecError::DocumentRefusal(
+                document.refusal("agents.modelAliases must be an object"),
+            ));
         };
         for (alias, target) in pairs {
             let alias = alias.value().as_str();
             let Some(target) = target.value().as_str() else {
-                return Err(document.refusal("agents.modelAliases targets must be strings"));
+                return Err(AgentSpecError::DocumentRefusal(
+                    document.refusal("agents.modelAliases targets must be strings"),
+                ));
             };
             if alias.len() > 64 {
-                return Err(document.refusal("agents.modelAliases keys must use at most 64 bytes"));
+                return Err(AgentSpecError::DocumentRefusal(
+                    document.refusal("agents.modelAliases keys must use at most 64 bytes"),
+                ));
             }
             provider_model(target).ok_or_else(|| {
-                document.refusal("agents.modelAliases targets must be provider/model")
+                AgentSpecError::DocumentRefusal(
+                    document.refusal("agents.modelAliases targets must be provider/model"),
+                )
             })?;
             if aliases.len() == MAX_ALIAS_MAPPINGS {
-                return Err(document.refusal("agents.modelAliases exceeds 64 mappings"));
+                return Err(AgentSpecError::DocumentRefusal(
+                    document.refusal("agents.modelAliases exceeds 64 mappings"),
+                ));
             }
             aliases.insert(alias.to_ascii_lowercase(), target.to_owned());
         }
@@ -61,26 +71,30 @@ pub(crate) fn model_aliases(sources: &CatalogSources) -> Result<BTreeMap<String,
 
 /// The two Claude roots, lowest layer first: the user's home, then the
 /// project's own directory.
-pub(crate) fn roots(sources: &CatalogSources) -> Result<Vec<std::path::PathBuf>, String> {
+pub fn roots(sources: &CatalogSources) -> Result<Vec<std::path::PathBuf>, AgentSpecError> {
     let mut roots = vec![sources.environment.home.join(".claude").join("agents")];
-    let resolve = grapt_extensions::authority_path::resolve;
+    let resolve = crate::authority_path::resolve;
     if sources.directory != sources.environment.config
-        && resolve(&sources.directory).map_err(|error| error.to_string())?
-            != resolve(&sources.environment.home).map_err(|error| error.to_string())?
+        && resolve(&sources.directory)? != resolve(&sources.environment.home)?
     {
         let family = sources.directory.join(".claude");
         let project = family.join("agents");
         for component in [&family, &project] {
             match std::fs::symlink_metadata(component) {
-                Ok(metadata) if grapt_extensions::authority_path::linked(&metadata) => {
-                    return Err(format!(
-                        "{}: linked agent directory in the project is not loaded; use a regular directory",
-                        component.display()
-                    ));
+                Ok(metadata) if crate::authority_path::linked(&metadata) => {
+                    return Err(AgentSpecError::PathReason {
+                        path: component.clone(),
+                        reason: "linked agent directory in the project is not loaded; use a regular directory",
+                    });
                 }
                 Ok(_) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
-                Err(error) => return Err(format!("{}: {error}", component.display())),
+                Err(source) => {
+                    return Err(AgentSpecError::PathIo {
+                        path: component.clone(),
+                        source,
+                    });
+                }
             }
         }
         roots.push(project);
@@ -88,19 +102,24 @@ pub(crate) fn roots(sources: &CatalogSources) -> Result<Vec<std::path::PathBuf>,
     Ok(roots)
 }
 
-pub(crate) fn read(
+pub fn read(
     path: &Path,
     total: &mut usize,
     aliases: &BTreeMap<String, String>,
-) -> Result<(Definition, Vec<String>), String> {
+) -> Result<(Definition, Vec<String>), AgentSpecError> {
     let (metadata, body) = super::files::read_markdown(path, total)?;
     let (definition, notes) = map(&metadata, &body, path, aliases)?;
     if !super::plain_name(&definition.name) {
-        return Err("standalone Claude agent names must use an unqualified role name".into());
+        return Err(AgentSpecError::Validation(
+            "standalone Claude agent names must use an unqualified role name",
+        ));
     }
     definition
         .validate()
-        .map_err(|reason| format!("{}: {reason}", path.display()))?;
+        .map_err(|source| AgentSpecError::PathError {
+            path: path.to_path_buf(),
+            source: Box::new(source),
+        })?;
     Ok((definition, notes))
 }
 
@@ -109,7 +128,7 @@ pub(super) fn map(
     body: &str,
     path: &Path,
     aliases: &BTreeMap<String, String>,
-) -> Result<(Definition, Vec<String>), String> {
+) -> Result<(Definition, Vec<String>), AgentSpecError> {
     // The format derives the name from the file name when the frontmatter
     // omits it; our identity space then decides whether that name is ours.
     let name = match yaml_field(metadata, "name") {
@@ -120,33 +139,64 @@ pub(super) fn map(
             .to_owned(),
         Some(value) => value
             .as_str()
-            .ok_or("agent name must be a string")?
+            .ok_or(AgentSpecError::Validation("agent name must be a string"))?
             .trim()
             .to_owned(),
     };
     let description = match yaml_field(metadata, "description") {
-        None => return Err("agent frontmatter requires a description".into()),
+        None => {
+            return Err(AgentSpecError::Validation(
+                "agent frontmatter requires a description",
+            ))
+        }
         Some(value) => value
             .as_str()
-            .ok_or("agent description must be a string")?
+            .ok_or(AgentSpecError::Validation(
+                "agent description must be a string",
+            ))?
             .trim()
             .to_owned(),
     };
     if description.is_empty() {
-        return Err("agent description must contain text".into());
+        return Err(AgentSpecError::Validation(
+            "agent description must contain text",
+        ));
     }
     let developer_instructions = if body.trim().is_empty() {
-        return Err("agent Markdown body must contain the prompt".into());
+        return Err(AgentSpecError::Validation(
+            "agent Markdown body must contain the prompt",
+        ));
     } else {
         body.to_owned()
     };
     let model = match yaml_field(metadata, "model") {
         None | Some(Yaml::Null) => None,
         Some(value) => map_model(
-            value.as_str().ok_or("agent model must be a string")?,
+            value
+                .as_str()
+                .ok_or(AgentSpecError::Validation("agent model must be a string"))?,
             aliases,
         ),
     };
+    let (tools, notes) = map_tools(metadata)?;
+    Ok((
+        Definition {
+            mode: super::Mode::All,
+            steps: None,
+            disabled: false,
+            hidden: false,
+            name,
+            description,
+            developer_instructions,
+            model,
+            tools,
+            color: None,
+        },
+        notes,
+    ))
+}
+
+fn map_tools(metadata: &Yaml) -> Result<(Option<BTreeSet<String>>, Vec<String>), AgentSpecError> {
     let raw_tools = match yaml_field(metadata, "tools") {
         None | Some(Yaml::Null) => None,
         Some(value) => Some(tool_names(value)?),
@@ -180,9 +230,7 @@ pub(super) fn map(
             // so the file refuses instead of importing it half-enforced.
             for tool in &disallowed {
                 if !known_tool_name(tool) {
-                    return Err(format!(
-                        "disallowedTools names a tool this harness does not offer: {tool}"
-                    ));
+                    return Err(AgentSpecError::UnsupportedDisallowedTool(tool.clone()));
                 }
             }
             let mut kept = match tools {
@@ -196,21 +244,7 @@ pub(super) fn map(
             tools = Some(kept);
         }
     }
-    Ok((
-        Definition {
-            mode: super::Mode::All,
-            steps: None,
-            disabled: false,
-            hidden: false,
-            name,
-            description,
-            developer_instructions,
-            model,
-            tools,
-            color: None,
-        },
-        notes,
-    ))
+    Ok((tools, notes))
 }
 
 /// An alias the user mapped wins over the default inherit; the four Claude
@@ -230,7 +264,7 @@ fn map_model(value: &str, aliases: &BTreeMap<String, String>) -> Option<String> 
     provider_model(key).map(|(provider, id)| format!("{provider}/{id}"))
 }
 
-pub(super) fn tool_names(value: &Yaml) -> Result<BTreeSet<String>, String> {
+pub(super) fn tool_names(value: &Yaml) -> Result<BTreeSet<String>, AgentSpecError> {
     match value {
         Yaml::String(text) => Ok(text
             .split(',')
@@ -243,30 +277,36 @@ pub(super) fn tool_names(value: &Yaml) -> Result<BTreeSet<String>, String> {
             for item in items {
                 let tool = item
                     .as_str()
-                    .ok_or("agent tools must name strings only")?
+                    .ok_or(AgentSpecError::Validation(
+                        "agent tools must name strings only",
+                    ))?
                     .trim();
                 if tool.is_empty() {
-                    return Err("agent tools must not name the empty string".into());
+                    return Err(AgentSpecError::Validation(
+                        "agent tools must not name the empty string",
+                    ));
                 }
                 names.insert(tool.to_owned());
             }
             Ok(names)
         }
-        _ => Err("agent tools must be a comma list or an array of names".into()),
+        _ => Err(AgentSpecError::Validation(
+            "agent tools must be a comma list or an array of names",
+        )),
     }
 }
 
 fn known_tool_name(tool: &str) -> bool {
-    grapt_extensions::tool_names::BUILTIN_TOOL_NAMES.contains(&tool)
-        || grapt_extensions::tool_names::RESERVED_TOOL_NAMES.contains(&tool)
+    crate::tool_names::BUILTIN_TOOL_NAMES.contains(&tool)
+        || crate::tool_names::RESERVED_TOOL_NAMES.contains(&tool)
 }
 
 /// The full name set a ceiling can be cut from: every tool this harness
 /// offers, built-in and reserved.
 pub(super) fn known_tool_names() -> BTreeSet<String> {
-    grapt_extensions::tool_names::BUILTIN_TOOL_NAMES
+    crate::tool_names::BUILTIN_TOOL_NAMES
         .iter()
-        .chain(grapt_extensions::tool_names::RESERVED_TOOL_NAMES.iter())
+        .chain(crate::tool_names::RESERVED_TOOL_NAMES.iter())
         .map(|name| (*name).to_owned())
         .collect()
 }
@@ -274,7 +314,7 @@ pub(super) fn known_tool_names() -> BTreeSet<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use grapt_extensions::tool_names::WRITE_TOOL;
+    use crate::tool_names::WRITE_TOOL;
 
     #[test]
     fn model_aliases_inherit_by_default_and_honor_a_user_mapping() {
@@ -408,7 +448,7 @@ mod tests {
             )
             .err()
             .unwrap_or_else(|| panic!("{unsupported} imported with an unenforced exclusion"));
-            assert!(error.contains(unsupported), "{error}");
+            assert!(error.to_string().contains(unsupported), "{error}");
         }
     }
 }

@@ -17,7 +17,7 @@ use super::{
 
 pub(crate) use crate::agent_definitions::composed_agent_ids;
 #[cfg(test)]
-use crate::agent_spec::PRODUCTION_AGENT_IDS;
+use grapt_extensions::agent_spec::testkit::PRODUCTION_AGENT_IDS;
 
 /// Test-kit fixture agents. The permission witness agent exists only in test
 /// builds; the shipped product never publishes or accepts it.
