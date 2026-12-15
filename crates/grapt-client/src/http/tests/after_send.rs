@@ -2,91 +2,87 @@
 //! request that never left.
 
 use super::*;
+use std::net::TcpListener;
 
-/// From a dry run: a reply lost AFTER the request was written may hide an
-/// admitted request, so it is not the same failure as a request that never
-/// left. A server that reads the request and closes without answering is
-/// `AfterSend`; a refused connection stays `Io`. The server is bounded in
-/// time and bytes and its failure is reported, so a client that never
-/// connects fails this witness rather than hanging the gate.
-#[test]
-fn a_reply_lost_after_the_request_was_sent_is_told_apart_from_a_failed_send() {
-    use std::io::Read as _;
-    use std::net::TcpListener;
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+type Server = std::thread::JoinHandle<Result<(), String>>;
 
-    let bind = || match TcpListener::bind("127.0.0.1:0") {
-        Ok(listener) => listener,
-        Err(error) => panic!("a loopback listener must bind: {error}"),
-    };
-    let address = |listener: &TcpListener| match listener.local_addr() {
-        Ok(address) => address,
-        Err(error) => panic!("the listener must have an address: {error}"),
-    };
-    let Ok(credential) = BasicCredential::new("user", "secret") else {
-        panic!("credential")
-    };
-
-    let silent = bind();
-    let at = address(&silent);
-    let server = std::thread::spawn(move || -> Result<(), String> {
-        const DEADLINE: Duration = Duration::from_secs(10);
-        const MAX_HEADER: usize = 64 * 1_024;
-        let started = tokio::time::Instant::now();
-        silent.set_nonblocking(true).map_err(|e| e.to_string())?;
-        let mut socket = loop {
-            match silent.accept() {
-                Ok((socket, _)) => break socket,
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    if started.elapsed() > DEADLINE {
-                        return Err("the client never connected".to_owned());
-                    }
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Err(e) => return Err(e.to_string()),
-            }
-        };
-        socket.set_nonblocking(false).map_err(|e| e.to_string())?;
-        socket
-            .set_read_timeout(Some(DEADLINE))
+fn serve_once(reply: &'static [u8]) -> TestResult<(SocketAddr, Server)> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let addr = listener.local_addr()?;
+    let handle = std::thread::spawn(move || -> Result<(), String> {
+        let (mut s, _) = listener.accept().map_err(|e| e.to_string())?;
+        s.set_read_timeout(Some(Duration::from_secs(10)))
             .map_err(|e| e.to_string())?;
-        // Read the whole request, then close without a byte of reply.
-        let mut request = Vec::new();
-        let mut chunk = [0u8; 1_024];
-        while !request.windows(4).any(|window| window == b"\r\n\r\n") {
-            if request.len() > MAX_HEADER {
-                return Err("the request header never ended".to_owned());
+        let (mut req, mut buf) = (Vec::new(), [0u8; 1_024]);
+        while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+            let n = s.read(&mut buf).map_err(|e| e.to_string())?;
+            if n == 0 || req.len() + n > 64 * 1_024 {
+                return Err("header incomplete".into());
             }
-            match socket.read(&mut chunk) {
-                Ok(0) => return Err("the client closed before its header ended".to_owned()),
-                Ok(count) => request.extend_from_slice(&chunk[..count]),
-                Err(e) => return Err(e.to_string()),
-            }
+            req.extend_from_slice(&buf[..n]);
+        }
+        if !reply.is_empty() {
+            s.write_all(reply).map_err(|e| e.to_string())?;
         }
         Ok(())
     });
-    let connection = HttpConnection::attach(at, credential.clone(), Bounds::PRODUCTION);
-    let lost = connection.exchange(Method::Get, "/api/session", &[], None, 1_024, READ_TIMEOUT);
-    match server.join() {
-        Ok(Ok(())) => {}
-        Ok(Err(reason)) => panic!("the silent server failed: {reason}"),
-        Err(_) => panic!("the silent server panicked"),
-    }
-    assert!(
-        matches!(lost, Err(TransportError::AfterSend { .. })),
-        "{lost:?}"
-    );
+    Ok((addr, handle))
+}
 
-    let closed = address(&bind());
-    let refused = HttpConnection::attach(closed, credential, Bounds::PRODUCTION).exchange(
-        Method::Get,
-        "/api/session",
-        &[],
+#[test]
+fn a_reply_lost_after_the_request_was_sent_is_told_apart_from_a_failed_send() -> TestResult {
+    let cred = BasicCredential::new("user", "secret")?;
+    let call = |at| {
+        HttpConnection::attach(at, cred.clone(), Bounds::PRODUCTION).exchange(
+            Method::Get,
+            "/api/session",
+            &[],
+            None,
+            1_024,
+            READ_TIMEOUT,
+        )
+    };
+    let (at, server) = serve_once(b"")?;
+    assert!(matches!(call(at), Err(TransportError::AfterSend { .. })));
+    server.join().map_err(|_| "server panicked")??;
+    let closed = TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+    assert!(matches!(call(closed), Err(TransportError::Io { .. })));
+    Ok(())
+}
+
+#[cfg(feature = "async-http")]
+#[tokio::test]
+async fn async_reply_post_send_http_and_non_2xx_coalesced_chunk() -> TestResult {
+    use crate::contract::{CatalogOperation, Operation};
+    let req = WireRequest::new(
+        Operation::Catalog(CatalogOperation::ProjectCurrent),
         None,
-        1_024,
-        READ_TIMEOUT,
-    );
-    assert!(
-        matches!(refused, Err(TransportError::Io { .. })),
-        "{refused:?}"
-    );
+        None,
+    )?;
+    let path = req.target();
+    let target = || RequestTarget {
+        target: &path,
+        name: "t".into(),
+        headers: &[],
+        accept: "application/json",
+        allowance: ReplyAllowance::Total(Duration::from_secs(2)),
+    };
+    let open = |raw: &'static [u8]| {
+        let req = &req;
+        async move {
+            let (addr, h) = serve_once(raw)?;
+            let res = Endpoint::new(addr, None).open(req, target()).await;
+            h.join().map_err(|_| "server panicked")??;
+            Ok::<_, Box<dyn std::error::Error>>(res)
+        }
+    };
+    let bad = open(b"NOTHTTP\r\n\r\n").await?.err().ok_or("err")?;
+    assert!(matches!(bad.error(), TransportError::AfterSendHttp(_)) && bad.error().is_after_send());
+    let (head, mut reply) =
+        open(b"HTTP/1.1 503 x\r\nTransfer-Encoding: chunked\r\n\r\nZZZ\r\n").await??;
+    assert_eq!(head.status, 503);
+    let err = reply.chunk().await.err().ok_or("framing")?;
+    assert!(matches!(err.error(), TransportError::AfterSendFraming(_)));
+    Ok(())
 }

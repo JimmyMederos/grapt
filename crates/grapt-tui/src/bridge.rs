@@ -554,10 +554,16 @@ impl Connection for Bridge {
             self.session_swap =
                 (closing || self.replacement_requested || self.session_swap.is_some())
                     .then_some(next);
+            if closing {
+                // Fence the outgoing stream immediately rather than waiting for
+                // the reader thread's async close, so neither reads nor stale
+                // frames apply against the outgoing stream's proof.
+                self.fence.store(false, Ordering::Release);
+                self.observe_fence();
+            }
             self.session_changed();
+            return self.session_swap.is_some();
         }
-        // The swap barrier above fences the replacement itself: the client
-        // never sees the dropped stream as one to reconnect.
         false
     }
 
@@ -778,7 +784,7 @@ impl Connection for Bridge {
     fn poll_frame(&mut self) -> Result<FramePoll, TransportError> {
         // The one delivery guard: nothing is consumed for a replacement in
         // flight or a retired stream; `poll_reconnect` owns that draining.
-        if self.replacement_requested || self.retired {
+        if self.replacement_requested || self.retired || self.session_swap.is_some() {
             return Ok(FramePoll::Idle);
         }
         self.observe_fence();

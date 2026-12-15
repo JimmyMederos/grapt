@@ -91,6 +91,7 @@ pub fn handle(event: MouseEvent, ui: &mut crate::ui::Ui) -> bool {
     // The sign-in link opens on a click, Ctrl held or not: capturing the
     // mouse keeps the terminal from opening it.
     if ui.connect.visible()
+        && ui.permissions.permission.is_none()
         && event.kind == MouseEventKind::Down(MouseButton::Left)
         && ui.connect.click(event.column, event.row)
     {

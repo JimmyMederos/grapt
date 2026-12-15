@@ -327,6 +327,9 @@ fn background_requests_answer_by_polling_and_cancel_without_waiting() -> TestRes
     assert_eq!(lanes.poll_operator(), Ok(None));
     lanes.cancel_operator();
     assert_eq!(lanes.poll_operator(), Err(TransportError::NotConnected));
+    assert_eq!(lanes.begin_read(&stalled)?, None);
+    let _ = lanes.begin_reconnect()?;
+    assert_eq!(lanes.poll_read(), Err(TransportError::NotConnected));
     Ok(())
 }
 

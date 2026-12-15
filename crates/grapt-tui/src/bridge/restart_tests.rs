@@ -408,3 +408,30 @@ fn stream_replacing_tracks_only_watched_session_swaps_and_clears_on_reader_disco
     assert!(!bridge.stream_replacing());
     Ok(())
 }
+
+#[test]
+fn watch_session_immediately_revokes_fence_and_blocks_stale_frames_during_swap() -> Result {
+    let profile = Profile::new()?;
+    let peer = Peer::start("old")?;
+    profile.publish(&peer, false)?;
+    let mut bridge = opened(&profile)?;
+    assert!(bridge.subscribed());
+    let request = WireRequest::new(Operation::Session(SessionOperation::List), None, None)?;
+    assert_eq!(bridge.call(&request)?.status, 200);
+
+    // Switching sessions immediately revokes the fence, marks the stream replaced,
+    // refuses outgoing RPC/reads, and blocks stale queued frames across the close window.
+    assert!(bridge.watch_session(Some("ses_window_second".parse()?)));
+    assert!(!bridge.subscribed());
+    assert!(bridge.stream_replacing());
+    assert!(matches!(
+        bridge.call(&request),
+        Err(TransportError::Unavailable { .. })
+    ));
+    assert_eq!(bridge.poll_frame()?, FramePoll::Idle);
+
+    assert_eq!(reopen(&mut bridge)?, Some(true));
+    assert!(bridge.subscribed());
+    assert!(!bridge.stream_replacing());
+    Ok(())
+}

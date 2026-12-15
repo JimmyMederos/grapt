@@ -392,5 +392,29 @@ fn a_click_on_the_sign_in_link_opens_the_whole_link() -> TestResult {
             _ => return Err("the click did not open the browser".into()),
         }
     }
+    // A permission modal covers the connect panel: clicking behind it must not launch the browser.
+    ui.permission_update(Some(grapt_client::PermissionAsk {
+        session_id: grapt_client::wire::session_id("ses_oauth_modal")?,
+        request_id: grapt_client::wire::permission_id("per_oauth_modal")?,
+        title: "shell".into(),
+        subtitle: "review".into(),
+        live: true,
+        allow_always: true,
+        call: None,
+        preview: None,
+    }));
+    crate::mouse::handle(
+        MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column,
+            row: link,
+            modifiers: KeyModifiers::NONE,
+        },
+        &mut ui,
+    );
+    assert!(
+        incoming.try_recv().is_err(),
+        "OAuth link opened behind a permission modal"
+    );
     Ok(())
 }

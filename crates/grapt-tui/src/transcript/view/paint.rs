@@ -37,6 +37,7 @@ impl Transcript {
                 height: 1,
                 ..area
             };
+            clear_row(frame, row, palette);
             frame.render_widget(
                 Line::styled(
                     prose::fit(
@@ -112,10 +113,10 @@ impl Transcript {
                         height: 1,
                         ..area
                     };
-                    if !damage {
+                    if !retained {
                         frame.render_widget(line().as_ref(), line_area);
                         self.raster.keep(key, line_area);
-                    } else if changed {
+                    } else if !damage || changed {
                         self.raster.paint(
                             frame.buffer_mut(),
                             line_area,
@@ -136,8 +137,13 @@ impl Transcript {
                 }
             }
         }
-        if damage {
-            for row in shown..previous.min(usize::from(area.height)) {
+        if retained {
+            let clear_end = if damage {
+                previous.min(usize::from(area.height))
+            } else {
+                usize::from(area.height)
+            };
+            for row in shown..clear_end {
                 clear_row(
                     frame,
                     Rect {

@@ -126,6 +126,7 @@ impl<C: Connection> Client<C> {
                         // its contract. Retire it; the reconnect subscribes afresh.
                         self.connection.retire_stream();
                         self.stream.positions.reset();
+                        self.cancel_pending_history();
                         self.stream_overflowed();
                         changed = true;
                         break;
@@ -257,6 +258,7 @@ impl<C: Connection> Client<C> {
             self.stream.positions.reset();
             self.stream.cursor.stream_closed();
         }
+        self.cancel_pending_history();
     }
 
     /// The stream ended, cut (`Closed`) or refused (`Gap`). True when that
@@ -270,6 +272,7 @@ impl<C: Connection> Client<C> {
     ) -> bool {
         // The next stream proves its own mode; the service is re-probed.
         self.stream.positions.reset();
+        self.cancel_pending_history();
         let resuming = if gap {
             self.stream_overflowed();
             false
