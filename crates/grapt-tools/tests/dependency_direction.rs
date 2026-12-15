@@ -14,7 +14,7 @@ const LOCAL: &[&str] = &[
     "same-file",
     "tokio",
 ];
-const LSP: &[&str] = &["url"];
+const LSP: &[&str] = &["tokio", "url"];
 const TOOLCHAIN: &[&str] = &["grapt-types", "sha2"];
 const WEB: &[&str] = &[
     "htmd",

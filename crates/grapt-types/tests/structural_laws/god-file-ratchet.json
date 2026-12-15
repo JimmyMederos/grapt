@@ -82,9 +82,6 @@
     "crates/grapt-product/src/tools/codemode/worker.rs": {
       "production lines": 797
     },
-    "crates/grapt-product/src/tools/diagnostics/protocol.rs": {
-      "production lines": 976
-    },
     "crates/grapt-product/src/tools/effects.rs": {
       "production lines": 704
     },

@@ -1,6 +1,7 @@
 //! One governed workspace tool for the language server's read-side operations.
-use super::{config, document_from_bytes, process, protocol, scope, Settings};
+use super::{config, document_from_bytes, process, scope, Settings};
 use crate::tools::*;
+use grapt_tools::diagnostics::protocol;
 use grapt_tools::local::WorkspaceRead;
 use serde_json::Value;
 
