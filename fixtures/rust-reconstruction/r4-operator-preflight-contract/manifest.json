@@ -106,7 +106,7 @@
       "claim": "Fifty-six witnesses executed against the same model, including the engine count at 0, 1, 2 and 3 and the two artifact-budget overflow cases. Each law is asserted against its own OperatorRefusal variant so no law passes by tripping another's guard, each refusal case has a positive control differing in exactly one declaration, and every assertion message names the divergence it asserts rather than restating values that never reach a panic line."
     },
     {
-      "path": "crates/grapt-service/src/operator.rs",
+      "path": "crates/grapt-service/src/lib.rs",
       "test": "every_own_variant_maps_to_its_own_label_and_every_index_is_covered_once",
       "claim": "The vocabulary completeness proof. own_label_index's match is exhaustive over this lane's enum, so a new law is a compile error before it can be an unrecorded label; this test then requires every index in OWN_LABELS to be produced by a real variant exactly once, which is what the R1 closure review found missing when two tests each compared against their own literal."
     },

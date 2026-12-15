@@ -28,9 +28,6 @@
     "crates/grapt-login/src/chatgpt/live.rs": {
       "missing_debug_implementations": 1
     },
-    "crates/grapt-login/src/profile_security/entropy.rs": {
-      "clippy::disallowed_methods": 1
-    },
     "crates/grapt-login/src/vault.rs": {
       "missing_debug_implementations": 1
     },
