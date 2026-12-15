@@ -1131,7 +1131,7 @@ fn planned_catalog_request(
         clock: fixture.effective.clock.clone(),
     };
     let step = grapt_types::StepNumber::new(1).ok_or("step")?;
-    let mut published = crate::mcp::PublishedTools {
+    let mut published = grapt_extensions::mcp::PublishedTools {
         definitions,
         refresh_failed,
         ..Default::default()
@@ -1139,13 +1139,13 @@ fn planned_catalog_request(
     for definition in &published.definitions {
         published.routes.insert(
             definition.name.clone(),
-            crate::mcp::McpRoute {
+            grapt_extensions::mcp::McpRoute {
                 description: definition.description.clone(),
                 output_schema: None,
                 server: "epoch-fixture".into(),
                 tool: grapt_mcp::McpToolName::new(&definition.name).ok_or("tool")?,
-                launch: crate::mcp::LaunchIdentity {
-                    declaration: std::sync::Arc::new(crate::mcp::Declaration::Disabled),
+                launch: grapt_extensions::mcp::LaunchIdentity {
+                    declaration: std::sync::Arc::new(grapt_extensions::mcp::Declaration::Disabled),
                     program: "fixture".into(),
                     cwd: "/fixture".into(),
                     arguments: Vec::new(),

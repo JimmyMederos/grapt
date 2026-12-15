@@ -5,8 +5,8 @@
 
 pub(super) fn protection(
     credentials: &[String],
-) -> Result<crate::mcp::stderr_tail::Tail, &'static str> {
-    let mut protection = crate::mcp::stderr_tail::Tail::default();
+) -> Result<grapt_extensions::mcp::stderr_tail::Tail, &'static str> {
+    let mut protection = grapt_extensions::mcp::stderr_tail::Tail::default();
     let mut bytes = 0usize;
     for (index, (name, value)) in std::env::vars_os().enumerate() {
         bytes = bytes.saturating_add(name.len()).saturating_add(value.len());
@@ -38,14 +38,14 @@ pub(super) fn sanitise(text: &str, private: &[&str]) -> String {
 
 pub(super) fn redact(
     text: &str,
-    protection: &Result<crate::mcp::stderr_tail::Tail, &'static str>,
+    protection: &Result<grapt_extensions::mcp::stderr_tail::Tail, &'static str>,
 ) -> String {
     redact_with(text, protection, false)
 }
 
 pub(super) fn redact_with(
     text: &str,
-    protection: &Result<crate::mcp::stderr_tail::Tail, &'static str>,
+    protection: &Result<grapt_extensions::mcp::stderr_tail::Tail, &'static str>,
     prefix: bool,
 ) -> String {
     let protection = match protection {

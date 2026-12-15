@@ -2,6 +2,7 @@
 use std::path::{Path, PathBuf};
 
 use grapt_api::wire::{ApplicationFuture, InvalidRequestErrorDto, ProjectCurrentLocationQueryDto};
+use grapt_extensions::mcp::catalog_events;
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 
@@ -111,7 +112,7 @@ pub(crate) fn response<T: DeserializeOwned + Send + 'static>(
             warnings.extend(watch_warning);
             let warnings = catalog_mcp::append(&application, &selection, &mut rows, warnings).await;
             value["warnings"] = json!(warnings);
-            value["mcp_scope"] = json!(crate::mcp::catalog_events::scope(&selection.registry_key));
+            value["mcp_scope"] = json!(catalog_events::scope(&selection.registry_key));
         }
         selection
             .validate_current(&application)

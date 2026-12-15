@@ -104,7 +104,7 @@ async fn content_server(
     application: &ServerApplication,
     selection: &session_catalog::Selection,
     server: &str,
-) -> Result<crate::mcp::content::ContentServer, InvalidRequestErrorDto> {
+) -> Result<grapt_extensions::mcp::content::ContentServer, InvalidRequestErrorDto> {
     let directory = &selection.location.directory;
     let snapshot =
         connections::McpSnapshot::read(&selection.sources, directory).map_err(invalid)?;
@@ -127,8 +127,8 @@ async fn content_server(
 }
 
 pub(crate) async fn resource_catalog(
-    server: &crate::mcp::content::ContentServer,
-) -> Result<(Vec<Value>, Vec<Value>), crate::mcp::content::ContentError> {
+    server: &grapt_extensions::mcp::content::ContentServer,
+) -> Result<(Vec<Value>, Vec<Value>), grapt_extensions::mcp::content::ContentError> {
     let mut resources = server.catalog(CatalogKind::Resources).await?;
     let mut templates = server.catalog(CatalogKind::Templates).await?;
     for row in resources.iter_mut().chain(templates.iter_mut()) {

@@ -19,7 +19,7 @@ fn plan_for(fixture: &Fixture, input: MessageId) -> Result<crate::production::Pr
         "do the work".to_owned(),
         grapt_provider::PromptCacheKey::for_session(&fixture.session)
             .map_err(|error| error.to_string())?,
-        Arc::new(crate::mcp::PublishedTools::default()),
+        Arc::new(grapt_extensions::mcp::PublishedTools::default()),
         fixture.continuation(input)?,
         StepNumber::new(1).ok_or("step")?,
     ))

@@ -491,7 +491,7 @@ fn admit_child_during_preparation(root: PathBuf, address: SocketAddr, parent: &s
             .unwrap_or_else(|error| panic!("{error}"));
     config["mcp"] = serde_json::json!({"preparing": {
         "type":"local", "command":[if cfg!(windows) {"python"} else {"python3"},
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/mcp-required-startup-peer.py"),
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../grapt-extensions/tests/support/mcp-required-startup-peer.py"),
             marker, "all-handshakes"],
         "timeout":{"startup":5_000,"catalog":1_000}
     }});

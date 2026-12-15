@@ -172,7 +172,7 @@ impl ProjectToolExecutor {
 }
 
 pub(super) async fn run(
-    producer: crate::mcp::elicitation::FormProducer,
+    producer: grapt_extensions::mcp::elicitation::FormProducer<crate::mcp_events::HubEvents>,
     owner: Owner,
     args: Arguments,
     hooks: Option<&crate::hooks::HookRuntime>,
@@ -241,7 +241,7 @@ pub(super) async fn run(
 }
 
 struct LiveQuestion {
-    producer: crate::mcp::elicitation::FormProducer,
+    producer: grapt_extensions::mcp::elicitation::FormProducer<crate::mcp_events::HubEvents>,
     session: SessionId,
     id: FormId,
     pending: bool,
@@ -253,7 +253,7 @@ impl LiveQuestion {
             .map_err(QuestionError::EventId)
     }
     fn create(
-        producer: crate::mcp::elicitation::FormProducer,
+        producer: grapt_extensions::mcp::elicitation::FormProducer<crate::mcp_events::HubEvents>,
         session: &SessionId,
         args: &Arguments,
         call: &ToolCallId,
@@ -277,7 +277,7 @@ impl LiveQuestion {
         let event = live.event()?;
         let form = live.id.clone();
         let session = session.clone();
-        let hub = Arc::clone(&live.producer.hub);
+        let hub = Arc::clone(live.producer.events.hub());
         let created = live.producer.clock.now().as_millis();
         live.producer.gateway.exclusive_blocking(move |inbox| {
             let pending = grapt_store::form::catalog::pending_forms(inbox.store())?;
@@ -320,7 +320,7 @@ impl LiveQuestion {
         let event = self.event()?;
         let form = self.id.clone();
         let session = self.session.clone();
-        let hub = Arc::clone(&self.producer.hub);
+        let hub = Arc::clone(self.producer.events.hub());
         let created = self.producer.clock.now().as_millis();
         let result = self.producer.gateway.exclusive_blocking(move |inbox| {
             let outcome = FormService::cancel_on(inbox.store_mut(), &event, &form, created)?;
@@ -340,7 +340,8 @@ impl Drop for LiveQuestion {
     fn drop(&mut self) {
         if let Err(error) = crate::application::read_projection::blocking(|| self.retire()) {
             self.producer
-                .hub
+                .events
+                .hub()
                 .invalidate_session_because(&self.session, "question retirement failed");
             crate::diagnostics::report(format!("question retirement failed: {error}"));
         }
@@ -477,12 +478,11 @@ mod reader_tests {
             root.path().to_str().ok_or("fixture path")?.to_owned(),
             "question fixture",
         )?)?;
-        let producer = crate::mcp::elicitation::FormProducer {
+        let producer = grapt_extensions::mcp::elicitation::FormProducer {
             gateway: app.inbox_gateway(),
-            hub: Arc::clone(&app.hub),
+            events: crate::mcp_events::HubEvents::location(Arc::clone(&app.hub)),
             ids: Arc::clone(&app.ids),
             clock: Arc::clone(&app.clock),
-            hooks: None,
         };
         let args = serde_json::from_value(json!({"questions": [{
             "id":"choice","header":"Choice","question":"Choose one.",

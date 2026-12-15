@@ -142,7 +142,7 @@ fn compacts_at_raw_ceiling(label: &str, earlier: &[&str]) -> Result<bool, String
         },
         "hello".into(),
         cache_key(label)?,
-        Arc::new(crate::mcp::PublishedTools::default()),
+        Arc::new(grapt_extensions::mcp::PublishedTools::default()),
         continuation,
         step,
     );
@@ -180,7 +180,7 @@ fn swr_c5_h1_description_bytes_drive_exact_product_admission_boundary() -> Resul
     let step = StepNumber::new(1).ok_or("step")?;
     let (continuation, _scratch) = DurableContinuation::empty_for_test("swr-diagnosis")?;
     let diagnosis = crate::continuation::admission::DiagnosisSlot::default();
-    let mut published = crate::mcp::PublishedTools::default();
+    let mut published = grapt_extensions::mcp::PublishedTools::default();
     published.definitions.push(grapt_provider::ToolDefinition {
         input_format: grapt_provider::ToolInputFormat::Json,
         name: "described_tool".into(),
@@ -285,7 +285,7 @@ fn assert_requests_for_family(
         },
         prompt.into(),
         key.clone(),
-        Arc::new(crate::mcp::PublishedTools::default()),
+        Arc::new(grapt_extensions::mcp::PublishedTools::default()),
         continuation,
         step,
     )
@@ -462,14 +462,14 @@ fn only_anthropic_models_get_compatible_cache_breakpoints() {
 fn threshold_target() -> Result<
     (
         Arc<CountingTargets>,
-        Arc<crate::mcp::PublishedTools>,
+        Arc<grapt_extensions::mcp::PublishedTools>,
         StepNumber,
     ),
     String,
 > {
     let concrete = targets(ProtocolFamily::ChatGptCodex)?;
     let step = StepNumber::new(1).ok_or("step")?;
-    let mut published = crate::mcp::PublishedTools::default();
+    let mut published = grapt_extensions::mcp::PublishedTools::default();
     for index in 0..10 {
         published.definitions.push(grapt_provider::ToolDefinition {
             input_format: grapt_provider::ToolInputFormat::Json,
@@ -486,7 +486,7 @@ fn threshold_target() -> Result<
 /// on another issuance, which has reported nothing yet.
 fn calibrated_threshold_plan(
     concrete: &Arc<CountingTargets>,
-    published: &Arc<crate::mcp::PublishedTools>,
+    published: &Arc<grapt_extensions::mcp::PublishedTools>,
     step: StepNumber,
     label: &str,
     switched: bool,
@@ -599,7 +599,7 @@ fn cq_the_window_is_judged_at_the_observed_ratio() -> Result<(), String> {
 
 /// The coding request a plan with these tools builds for "hello".
 fn estimate_request(
-    published: &Arc<crate::mcp::PublishedTools>,
+    published: &Arc<grapt_extensions::mcp::PublishedTools>,
 ) -> Result<ProviderRequest, String> {
     let concrete = targets(ProtocolFamily::ChatGptCodex)?;
     let step = StepNumber::new(1).ok_or("step")?;
@@ -636,7 +636,7 @@ fn recovery_trim_sizes_a_switched_target_without_foreign_thinking() -> Result<()
             },
             "hello".into(),
             cache_key("recovery_trim")?,
-            Arc::new(crate::mcp::PublishedTools::default()),
+            Arc::new(grapt_extensions::mcp::PublishedTools::default()),
             continuation.after_no_progress_for_test()?,
             step,
         );
@@ -738,7 +738,7 @@ fn an_unavailable_selected_target_stays_typed_in_coding_plan_refusal(
         },
         "hello".into(),
         cache_key("target_source")?,
-        Arc::new(crate::mcp::PublishedTools::default()),
+        Arc::new(grapt_extensions::mcp::PublishedTools::default()),
         continuation,
         step,
     );

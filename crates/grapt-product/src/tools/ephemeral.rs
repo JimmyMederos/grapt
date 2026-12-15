@@ -55,7 +55,7 @@ pub(super) fn prepare(
         root,
         tool,
         input,
-        &crate::mcp::PublishedTools::default(),
+        &grapt_extensions::mcp::PublishedTools::default(),
         None,
         None,
         credentials,

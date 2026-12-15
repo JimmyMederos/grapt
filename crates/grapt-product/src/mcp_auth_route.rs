@@ -4,11 +4,11 @@
 use crate::application::{
     connections::McpSnapshot, session_catalog, support::invalid, ServerApplication,
 };
-use crate::mcp::{auth::LoginState, Declaration};
 use grapt_api::wire::{
     ApplicationFuture, InvalidRequestErrorDto, McpAuthRequestDto, McpAuthResponseDto, McpAuthState,
     ProjectCurrentLocationQueryDto, WireId,
 };
+use grapt_extensions::mcp::{auth::LoginState, Declaration};
 use grapt_types::{IdAuthority, McpLoginId};
 use std::sync::Arc;
 
@@ -48,8 +48,7 @@ pub(crate) fn respond(
             .to_string();
         let auth = application
             .mcp
-            .auth
-            .as_ref()
+            .auth()
             .ok_or_else(|| invalid("MCP authentication is unavailable"))?;
         let response = match request {
             McpAuthRequestDto::Login { client_id, scope } => {

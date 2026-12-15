@@ -103,11 +103,11 @@ pub(super) async fn serve(
 }
 
 /// A remote declaration for the endpoint `peer` serves.
-pub(super) fn declaration(peer: &WirePeer) -> crate::mcp::Declaration {
-    crate::mcp::Declaration::Remote {
+pub(super) fn declaration(peer: &WirePeer) -> grapt_extensions::mcp::Declaration {
+    grapt_extensions::mcp::Declaration::Remote {
         url: peer.url.clone(),
         headers: std::collections::BTreeMap::new(),
         oauth: false,
-        timeouts: crate::mcp::McpTimeouts::default(),
+        timeouts: grapt_extensions::mcp::McpTimeouts::default(),
     }
 }

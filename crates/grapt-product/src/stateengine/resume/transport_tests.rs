@@ -185,7 +185,7 @@ async fn wire(
         .lock()
         .map_err(|_| "custody")?
         .put(session.clone(), "SCC_CAPABILITY")?;
-    let registry = Arc::new(crate::mcp::registry(std::sync::Arc::new(
+    let registry = Arc::new(grapt_extensions::mcp::registry(std::sync::Arc::new(
         grapt_store::SystemClock,
     ))?);
     let calls = Arc::new(AtomicUsize::new(0));
@@ -205,7 +205,7 @@ async fn wire(
     let published = Arc::new(
         registry
             .with_status_at(directory, directory, &declared, |entries| {
-                crate::mcp::tool_definitions(entries, &[])
+                grapt_extensions::mcp::tool_definitions(entries, &[])
             })
             .await,
     );

@@ -1,5 +1,5 @@
 //! Bounded server diagnostics without private continuity request handles.
-use crate::mcp::McpCallRefusal;
+use grapt_extensions::mcp::McpCallRefusal;
 use grapt_mcp::session::Unusable;
 use grapt_types::{Secret, SessionId};
 

@@ -81,7 +81,7 @@ pub(crate) use grapt_extensions::tool_names::{
 pub(crate) const EXECUTE_TOOL: &str = "execute";
 
 pub(crate) fn composition_definition(
-    published: &crate::mcp::PublishedTools,
+    published: &grapt_extensions::mcp::PublishedTools,
 ) -> Result<Option<ToolDefinition>, String> {
     codemode::definition(published).map_err(|error| error.to_string())
 }
@@ -222,7 +222,7 @@ pub(in crate::tools) enum EffectTarget {
     /// A call on a configured MCP server, bound to the exact route it was
     /// published from rather than to the qualified name a model produced.
     Mcp {
-        route: crate::mcp::McpRoute,
+        route: grapt_extensions::mcp::McpRoute,
         arguments: serde_json::Value,
     },
     Plugin {
@@ -283,12 +283,12 @@ struct ProjectToolExecutor {
     sandbox_worktree_notices: SandboxWorktreeNotices,
     root: PathBuf,
     target: Mutex<Option<(EffectTarget, diagnostics::Consent)>>,
-    mcp: Arc<crate::mcp::McpRegistry>,
+    mcp: Arc<grapt_extensions::mcp::McpRegistry>,
     plugins: Arc<crate::plugin_runtime::PluginRuntime>,
     plugin_generation: Option<Arc<grapt_plugin::PluginGeneration>>,
     session_capabilities: Arc<Mutex<crate::application::session_capabilities::SessionCapabilities>>,
     location: String,
-    forms: crate::mcp::elicitation::FormProducer,
+    forms: grapt_extensions::mcp::elicitation::FormProducer<crate::mcp_events::HubEvents>,
     approvals: grapt_api::ApprovalWatch,
     decision_waits: Arc<crate::human_input::Waits>,
     state_feedback: Option<crate::session_status::RetryFeedback>,
@@ -359,8 +359,8 @@ pub(crate) struct PermissionToolRunner {
     /// The catalog this execution planned against, and the registry that holds
     /// the connections it names. Both are needed at execution because a call
     /// must resolve to the SAME route the model was shown.
-    published: Arc<crate::mcp::PublishedTools>,
-    mcp: Arc<crate::mcp::McpRegistry>,
+    published: Arc<grapt_extensions::mcp::PublishedTools>,
+    mcp: Arc<grapt_extensions::mcp::McpRegistry>,
     plugins: Arc<crate::plugin_runtime::PluginRuntime>,
     plugin_generation: Option<Arc<grapt_plugin::PluginGeneration>>,
     session_capabilities: Arc<Mutex<crate::application::session_capabilities::SessionCapabilities>>,
@@ -611,11 +611,11 @@ fn prepare_effect(
     root: &Path,
     tool: &str,
     input: &BoundedToolInput,
-    routes: &std::collections::BTreeMap<String, crate::mcp::McpRoute>,
+    routes: &std::collections::BTreeMap<String, grapt_extensions::mcp::McpRoute>,
 ) -> Result<PreparedEffect, String> {
-    let published = crate::mcp::PublishedTools {
+    let published = grapt_extensions::mcp::PublishedTools {
         routes: routes.clone(),
-        ..crate::mcp::PublishedTools::default()
+        ..grapt_extensions::mcp::PublishedTools::default()
     };
     prepare_effect_inner(root, tool, input, &published, None, None, &[])
         .map_err(|error| error.to_string())
@@ -625,7 +625,7 @@ fn prepare_effect_with_plugins(
     root: &Path,
     tool: &str,
     input: &BoundedToolInput,
-    published: &crate::mcp::PublishedTools,
+    published: &grapt_extensions::mcp::PublishedTools,
     plugins: &crate::plugin_runtime::PluginRuntime,
     plugin_generation: Option<&grapt_plugin::PluginGeneration>,
     credential_environment: &[String],
@@ -657,7 +657,7 @@ fn prepare_effect_inner(
     root: &Path,
     tool: &str,
     input: &BoundedToolInput,
-    published: &crate::mcp::PublishedTools,
+    published: &grapt_extensions::mcp::PublishedTools,
     plugins: Option<&crate::plugin_runtime::PluginRuntime>,
     plugin_generation: Option<&grapt_plugin::PluginGeneration>,
     credential_environment: &[String],
@@ -812,7 +812,7 @@ fn prepare_plugin_effect(
 fn prepare_mcp_effect(
     root: &Path,
     qualified: &str,
-    route: &crate::mcp::McpRoute,
+    route: &grapt_extensions::mcp::McpRoute,
     input: &BoundedToolInput,
 ) -> Result<PreparedEffect, String> {
     let arguments: serde_json::Value = serde_json::from_slice(input.as_bytes())

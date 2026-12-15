@@ -237,7 +237,9 @@ impl Fixture {
             session,
             inbox: crate::application::test_gateway::TestGateway::start(store)?,
             custody: Arc::new(Mutex::new(custody)),
-            registry: Arc::new(crate::mcp::registry(Arc::new(grapt_store::SystemClock))?),
+            registry: Arc::new(grapt_extensions::mcp::registry(Arc::new(
+                grapt_store::SystemClock,
+            ))?),
             calls: Arc::new(Mutex::new(Vec::new())),
             server: Arc::new(Mutex::new(Server {
                 mode: Mode::Bootstrap,
@@ -275,7 +277,7 @@ impl Fixture {
         let published = self
             .registry
             .with_status_at(LOCATION, LOCATION, &declarations, |entries| {
-                crate::mcp::tool_definitions(entries, &[])
+                grapt_extensions::mcp::tool_definitions(entries, &[])
             })
             .await;
         Ok(ResumeContext::new(

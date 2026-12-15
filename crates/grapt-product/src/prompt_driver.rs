@@ -44,7 +44,7 @@ pub(crate) struct PromptDriver {
     shutdown_notice: Option<Shutdown>,
     skills: Option<Arc<crate::skills_watch::Drive>>,
     session_ends: Option<Arc<crate::hooks::session_end::SessionEnds>>,
-    mcp: Option<Arc<crate::mcp::McpRegistry>>,
+    mcp: Option<Arc<grapt_extensions::mcp::McpRegistry>>,
     terminals: Option<Arc<crate::tools::TerminalRegistry>>,
     /// The writer that builds the mailbox scan indexes once, after readiness.
     scan_indexes: Option<Box<grapt_session::inbox::InboxGateway>>,
@@ -150,7 +150,7 @@ impl PromptDriver {
         self.terminals = Some(terminals);
     }
 
-    pub(crate) fn attach_mcp(&mut self, mcp: Arc<crate::mcp::McpRegistry>) {
+    pub(crate) fn attach_mcp(&mut self, mcp: Arc<grapt_extensions::mcp::McpRegistry>) {
         self.mcp = Some(mcp);
     }
     pub(crate) fn attach_scan_indexes(&mut self, gateway: grapt_session::inbox::InboxGateway) {

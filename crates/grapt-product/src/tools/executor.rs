@@ -73,12 +73,12 @@ struct Dispatch {
     root: PathBuf,
     ephemeral: bool,
     checkpoint_root: Option<PathBuf>,
-    mcp: Arc<crate::mcp::McpRegistry>,
+    mcp: Arc<grapt_extensions::mcp::McpRegistry>,
     plugins: Arc<crate::plugin_runtime::PluginRuntime>,
     plugin_generation: Option<Arc<grapt_plugin::PluginGeneration>>,
     session_capabilities: Arc<Mutex<crate::application::session_capabilities::SessionCapabilities>>,
     location: String,
-    forms: crate::mcp::elicitation::FormProducer,
+    forms: grapt_extensions::mcp::elicitation::FormProducer<crate::mcp_events::HubEvents>,
     child: crate::application::tool_seam::ChildSeam,
     parent: SessionId,
     message: MessageId,
@@ -724,17 +724,17 @@ mod lifecycle_output_tests {
     ) -> Result<(), String> {
         use grapt_store::artifact::{ArtifactKind, ArtifactStore, CaptureBound, Sensitivity};
 
-        let route = crate::mcp::McpRoute {
+        let route = grapt_extensions::mcp::McpRoute {
             server: "demo".to_owned(),
             tool: grapt_mcp::McpToolName::new("search").ok_or("tool name")?,
             description: Some("demo search".to_owned()),
             output_schema: None,
-            launch: crate::mcp::LaunchIdentity {
+            launch: grapt_extensions::mcp::LaunchIdentity {
                 program: "demo-mcp".to_owned(),
                 cwd: ".".to_owned(),
                 arguments: Vec::new(),
                 incarnation: 1,
-                declaration: Arc::new(crate::mcp::Declaration::Disabled),
+                declaration: Arc::new(grapt_extensions::mcp::Declaration::Disabled),
             },
         };
         let target = EffectTarget::Mcp {

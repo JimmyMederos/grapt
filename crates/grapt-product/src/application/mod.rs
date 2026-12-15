@@ -175,7 +175,7 @@ pub struct ServerApplication {
     /// Configured MCP servers, started at most once and then HELD. It is on
     /// the application rather than on a request so a status poll reports a
     /// live session instead of forking a process per call.
-    pub(crate) mcp: Arc<crate::mcp::McpRegistry>,
+    pub(crate) mcp: Arc<grapt_extensions::mcp::McpRegistry>,
     pub(crate) plugins: Arc<crate::plugin_runtime::PluginRuntime>,
     /// This process's subagent runtime generation, taken once at composition.
     /// It separates the operations this runtime owns from those a dead one
