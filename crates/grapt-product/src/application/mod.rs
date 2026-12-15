@@ -11,11 +11,29 @@ pub(crate) mod metadata_bound;
 pub(crate) mod orphaned_effects;
 mod pending_list;
 pub(crate) mod projects;
-pub(crate) mod public_content;
+pub(crate) mod public_content {
+    //! Bound the text projected to the public API.
+
+    /// Public wire string ceiling. This is deliberately separate from the durable
+    /// capture bound: the public projection may compact, but never narrow truth.
+    pub(crate) const PUBLIC_CONTENT_BYTES: usize = 256 * 1_024;
+
+    pub(crate) fn public_content(value: &str) -> &str {
+        let mut end = value.len().min(PUBLIC_CONTENT_BYTES);
+        while end > 0 && !value.is_char_boundary(end) {
+            end -= 1;
+        }
+        &value[..end]
+    }
+}
 pub(crate) mod read_projection;
 pub(crate) mod schemas;
 pub(crate) mod selection;
-pub(crate) mod session_capabilities;
+pub(crate) mod session_capabilities {
+    //! The capability store configured to retain authenticated resume checkpoints.
+    pub(crate) use super::stateengine_resume::SessionCapabilities;
+    pub(crate) use crate::session_capability_store::call_metadata;
+}
 pub(crate) mod session_catalog;
 pub(crate) mod session_config;
 mod session_cost;

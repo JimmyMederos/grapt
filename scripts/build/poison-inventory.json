@@ -2644,7 +2644,7 @@
   },
   {
    "file": "crates/grapt-product/src/execution/timing.rs",
-   "line": 78,
+   "line": 140,
    "function": "report_dispatch_samples",
    "guard": "self.dispatch_samples",
    "kind": "std-lock",
@@ -2661,7 +2661,7 @@
   },
   {
    "file": "crates/grapt-product/src/execution/timing.rs",
-   "line": 135,
+   "line": 197,
    "function": "dispatch_line",
    "guard": "self.tail_samples",
    "kind": "std-lock",
@@ -2678,7 +2678,7 @@
   },
   {
    "file": "crates/grapt-product/src/execution/timing.rs",
-   "line": 158,
+   "line": 220,
    "function": "report_tail_samples",
    "guard": "self.tail_samples",
    "kind": "std-lock",
@@ -2712,7 +2712,7 @@
   },
   {
    "file": "crates/grapt-product/src/history_notices.rs",
-   "line": 76,
+   "line": 103,
    "function": "log_omissions",
    "guard": "OMITTED_ROWS_SEEN",
    "kind": "std-lock",
@@ -2729,7 +2729,7 @@
   },
   {
    "file": "crates/grapt-product/src/history_notices.rs",
-   "line": 417,
+   "line": 444,
    "function": "append",
    "guard": "SKIPPED_NOTICES_SEEN",
    "kind": "std-lock",
@@ -3165,7 +3165,7 @@
   },
   {
    "file": "crates/grapt-product/src/prompt_submission.rs",
-   "line": 330,
+   "line": 358,
    "function": "submit_prompt_run",
    "guard": null,
    "kind": "unresolved",
@@ -3459,7 +3459,7 @@
   },
   {
    "file": "crates/grapt-product/src/tools.rs",
-   "line": 92,
+   "line": 142,
    "function": "lock",
    "guard": "mutex",
    "kind": "std-lock",

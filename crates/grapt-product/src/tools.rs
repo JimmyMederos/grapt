@@ -19,7 +19,57 @@ mod permission_hooks;
 mod plan;
 mod redaction;
 pub(crate) mod sandbox;
-mod schema;
+mod schema {
+    //! Validate against the exact schema of the route made available to the model.
+
+    pub(super) use grapt_tools::local::schema::validate;
+
+    pub(super) fn validate_published(
+        published: &grapt_extensions::mcp::PublishedTools,
+        name: &str,
+        input: &[u8],
+    ) -> Result<(), &'static str> {
+        if let Some(definition) = published
+            .definitions
+            .iter()
+            .find(|entry| entry.name == name)
+        {
+            validate(&definition.input_schema, input)
+        } else if published.routes.contains_key(name) {
+            Err("published tool definition is absent")
+        } else {
+            // Built-ins use their strict Rust argument decoders; unknown names
+            // still reach the existing unknown-tool refusal.
+            Ok(())
+        }
+    }
+
+    #[cfg(test)]
+    mod published_input {
+        use super::*;
+        #[test]
+        fn a_plugin_without_an_mcp_route_uses_the_original_composite_schema() {
+            let mut published = grapt_extensions::mcp::PublishedTools::default();
+            published.definitions.push(grapt_provider::ToolDefinition {
+                input_format: grapt_provider::ToolInputFormat::Json,
+                name: "plugin_lookup".into(), description: None,
+                input_schema: r#"{"type":"object","properties":{"query":{"type":"string"},"id":{"type":"integer"}},"additionalProperties":false,"oneOf":[{"required":["query"]},{"required":["id"]}]}"#.into(),
+            });
+            assert!(published.routes.is_empty());
+            assert!(
+                validate_published(&published, "plugin_lookup", br#"{"query":"record"}"#).is_ok()
+            );
+            assert!(validate_published(&published, "plugin_lookup", br#"{"id":7}"#).is_ok());
+            for invalid in [
+                br#"{}"#.as_slice(),
+                br#"{"id":7,"query":"record"}"#,
+                br#"{"query":7}"#,
+            ] {
+                assert!(validate_published(&published, "plugin_lookup", invalid).is_err());
+            }
+        }
+    }
+}
 mod selection;
 pub(crate) mod shadow;
 pub(crate) mod shell_environment;
@@ -111,7 +161,91 @@ pub(crate) use arguments::{BoundedU64, NonEmptyString, JSON_SAFE_INTEGER_MAX};
 mod agents;
 mod catalog;
 mod codemode;
-mod description;
+mod description {
+    //! Display-only input: validate its bound; execution uses the original command.
+    use super::*;
+
+    #[derive(Debug, PartialEq, Eq)]
+    pub(crate) struct ToolDescription;
+    impl<'de> Deserialize<'de> for ToolDescription {
+        fn deserialize<D: Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
+            let value = String::deserialize(decoder)?;
+            if value.chars().take(161).count() > 160 {
+                return Err(D::Error::custom("tool description exceeds 160 characters"));
+            }
+            Ok(Self)
+        }
+    }
+    impl ProviderFieldSchema for ToolDescription {
+        fn provider_schema() -> serde_json::Value {
+            serde_json::json!({"type":"string", "maxLength":160,
+                "description":"Clear 5-10 word description of what this does, shown to the user."})
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        #[test]
+        fn display_descriptions_are_optional_flat_strings_with_a_unicode_bound(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            for schema in [
+                ShellArguments::provider_schema(),
+                terminal::ExecArguments::provider_schema(),
+            ] {
+                let schema: serde_json::Value = serde_json::from_str(&schema)?;
+                assert_eq!(schema["properties"]["description"]["type"], "string");
+                assert_eq!(schema["properties"]["description"]["maxLength"], 160);
+                assert!(!schema["required"]
+                    .as_array()
+                    .ok_or("required fields")?
+                    .iter()
+                    .any(|field| field == "description"));
+                let encoded = schema.to_string();
+                assert!(!encoded.contains("oneOf") && !encoded.contains("anyOf"));
+            }
+            for description in [
+                None,
+                Some("Check the current build and status".to_owned()),
+                Some("中".repeat(160)),
+            ] {
+                let mut shell = serde_json::json!({"command":"echo unchanged"});
+                let mut exec = serde_json::json!({"cmd":"echo unchanged"});
+                if let Some(description) = description {
+                    shell["description"] = description.clone().into();
+                    exec["description"] = description.into();
+                }
+                assert_eq!(
+                    serde_json::from_value::<ShellArguments>(shell)?
+                        .command
+                        .as_str(),
+                    "echo unchanged"
+                );
+                assert_eq!(
+                    serde_json::from_value::<terminal::ExecArguments>(exec)?
+                        .cmd
+                        .as_str(),
+                    "echo unchanged"
+                );
+            }
+            for description in [
+                serde_json::Value::Null,
+                serde_json::json!(3),
+                serde_json::json!("中".repeat(161)),
+            ] {
+                assert!(serde_json::from_value::<ShellArguments>(
+                    serde_json::json!({"command":"echo unchanged", "description":description})
+                )
+                .is_err());
+                assert!(serde_json::from_value::<terminal::ExecArguments>(
+                    serde_json::json!({"cmd":"echo unchanged", "description":description})
+                )
+                .is_err());
+            }
+            Ok(())
+        }
+    }
+}
 mod diagnostics;
 mod documents;
 use description::ToolDescription;
