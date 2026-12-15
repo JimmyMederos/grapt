@@ -7,7 +7,30 @@
 pub mod artifact;
 pub mod attempt;
 pub mod attempt_receipt;
-pub mod authority;
+/// Authority principals, decision sources, the permission settlement receipt
+/// and the injected clock/ID seams.
+///
+/// Permission settlements record durable audit facts. Clock and ID authorities
+/// provide deterministic inputs to the components that create those facts.
+pub mod authority {
+    mod audit;
+    mod determinism;
+
+    pub use crate::policy_version::PolicyVersion;
+    pub use audit::{
+        AuthorityPrincipal, AuthoritySource, DenialProvenance, LayerName, PermissionSettlement,
+        PermissionSettlementParts, PermissionSettlementRecord,
+    };
+    pub use determinism::{
+        ClockAuthority, DeterministicAuthorities, IdAuthority, IdToken, Timestamp,
+    };
+
+    #[cfg(test)]
+    pub(crate) use determinism::{FixedClock, FixedIds};
+
+    #[cfg(test)]
+    mod tests;
+}
 pub mod blocker;
 pub mod capability;
 pub mod capture_cursor;
@@ -23,17 +46,77 @@ mod effect_capability;
 pub mod event;
 pub mod failure_diagnostic;
 pub mod form;
-pub mod hook;
+/// Hook identity. Law (foundational report row `path`/`hook`/`credential`):
+/// "trust is never positional." A hook has a STABLE identity, not a position in
+/// a list or an automatic trust hash; consent/trust and effect are separate
+/// recorded facts (hook implementation itself lands later).
+pub mod hook {
+    crate::id::opaque_id! {
+        /// A stable hook identity. Trust and effect are recorded against this id, not
+        /// inferred from a hook's position or a content hash.
+        HookId
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::HookId;
+
+        #[test]
+        fn hook_id_is_a_non_empty_stable_identity() {
+            assert!(HookId::new("pre-tool-use").is_some());
+            assert!(HookId::new("").is_none());
+        }
+    }
+}
 pub mod id;
 pub mod inbox;
-pub mod installation;
+/// Strict immutable-build selection format shared by the Windows installer
+/// and product. This codec performs no I/O or installation state transitions.
+pub mod installation {
+    use crate::GitCommitId;
+
+    pub const POINTER_BYTES: usize = 41;
+
+    pub fn decode_pointer(bytes: &[u8]) -> Result<GitCommitId, &'static str> {
+        if bytes.len() != POINTER_BYTES || bytes.last() != Some(&b'\n') {
+            return Err("installation current must contain one build identity and newline");
+        }
+        let identity = std::str::from_utf8(&bytes[..POINTER_BYTES - 1])
+            .map_err(|_| "installation current is not a build identity")?;
+        GitCommitId::new(identity).ok_or("installation current names an invalid build identity")
+    }
+
+    pub fn encode_pointer(identity: &str) -> Result<Vec<u8>, &'static str> {
+        if identity.len() != POINTER_BYTES - 1 || GitCommitId::new(identity).is_none() {
+            return Err("installation current names an invalid build identity");
+        }
+        let mut bytes = Vec::with_capacity(POINTER_BYTES);
+        bytes.extend_from_slice(identity.as_bytes());
+        bytes.push(b'\n');
+        Ok(bytes)
+    }
+}
 pub mod instruction;
 pub mod lineage;
 pub mod location;
 pub mod mailbox;
-pub mod mcp_auth;
+/// An inert MCP sign-in handle. It identifies an attempt and its resulting
+/// authorization generation; it is neither OAuth state nor a credential.
+pub mod mcp_auth {
+    crate::id::prefixed_id! {
+        /// Validated MCP sign-in attempt and authorization-generation identity.
+        McpLoginId, "mcl"
+    }
+}
 pub mod memory;
-pub mod message;
+/// Message identity. Law: `PRESERVE` — retry identity is a MessageId, not text
+/// (oracle evidence `SessionMessage.fromEvent`).
+pub mod message {
+    crate::id::prefixed_id! {
+        /// Validated `msg_*` message identity.
+        MessageId, "msg"
+    }
+}
 pub mod migration;
 pub mod model;
 pub mod money;
@@ -42,7 +125,13 @@ pub mod objective;
 pub mod operation;
 pub mod path;
 pub mod permission;
-mod policy_version;
+/// Identity of the configured policy used to make a decision.
+mod policy_version {
+    crate::id::opaque_id! {
+        /// Version identity of the policy that produced a decision.
+        PolicyVersion
+    }
+}
 pub mod prefix;
 pub mod profile_names;
 pub mod protocol;
@@ -52,7 +141,71 @@ pub mod recovery;
 pub mod rehydration;
 pub mod remote_mail;
 pub mod request_cache;
-pub mod secret;
+/// Secret material boundary. Law (foundational report rows `credential`/`path`;
+/// Agency/Continuity Amendment §8.4; supersession matrix "Secrets" row): "Raw
+/// secret material is held only in an unprintable/non-serializable `Secret<T>`
+/// boundary. There is no public raw SHA-256 secret fingerprint or other stable
+/// offline equality oracle." "Secret equality is never a public digest."
+///
+/// [`Secret<T>`] therefore exposes NO public `Display`, `Serialize`, `Hash`,
+/// `PartialEq`/`Eq`, or `Ord` — those would each leak material or provide an
+/// offline-guess oracle. Its `Debug` redacts. The ONLY way to read the material
+/// is the explicitly-named [`Secret::expose`], so every access is greppable.
+/// Compile-fail probe #9 proves formatting, serializing, or publicly hashing the
+/// raw material is rejected by the compiler.
+pub mod secret {
+    use std::fmt;
+
+    /// A holder for secret material. Unprintable and non-serializable by
+    /// construction: it derives nothing, so there is no accidental `Debug` leak, no
+    /// serde codec, and no `Hash`/`PartialEq` equality oracle. Reading the material
+    /// requires the explicit [`Secret::expose`].
+    pub struct Secret<T>(T);
+
+    impl<T> Secret<T> {
+        /// Wrap secret material. The value is sealed until an explicit [`expose`].
+        ///
+        /// [`expose`]: Secret::expose
+        pub fn new(value: T) -> Self {
+            Self(value)
+        }
+
+        /// The ONE explicit read path. Named so every access to raw material is
+        /// auditable by grep; there is no `Deref`, `Display`, or codec that would
+        /// expose it implicitly.
+        pub fn expose(&self) -> &T {
+            &self.0
+        }
+
+        /// Consume the boundary and take the material out — for handing it to a
+        /// secure backend, never for logging or comparison.
+        pub fn into_inner(self) -> T {
+            self.0
+        }
+    }
+
+    /// Redacts. A secret is never rendered, even in a debug log or panic message.
+    impl<T> fmt::Debug for Secret<T> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("Secret(<redacted>)")
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::Secret;
+
+        #[test]
+        fn secret_redacts_in_debug_and_exposes_only_explicitly() {
+            let secret = Secret::new(String::from("hunter2"));
+            // Debug never prints the material.
+            assert_eq!(format!("{secret:?}"), "Secret(<redacted>)");
+            // The only read path is the explicit expose.
+            assert_eq!(secret.expose(), "hunter2");
+            assert_eq!(secret.into_inner(), "hunter2");
+        }
+    }
+}
 pub mod service;
 pub mod service_tier;
 pub mod session;
@@ -61,12 +214,62 @@ pub mod terminality;
 pub mod timing;
 mod token_count;
 pub mod tool;
-pub mod transport;
+/// Transport identities. Law: live notification is
+/// bounded advisory state, never a projection source.
+pub mod transport {
+    crate::id::opaque_id! { RequestId }
+    crate::id::opaque_id! { Cursor }
+    crate::id::opaque_id! { SubscriptionId }
+
+    crate::id::opaque_id! {
+        /// The answering client's identity, as recorded in a settlement receipt.
+        ///
+        /// The transport authenticates the client. This identifier can also be
+        /// constructed from text for storage and replay.
+        AuthenticatedClientId
+    }
+
+    crate::id::opaque_id! {
+        /// A single-use nonce bound into one decision reply.
+        ///
+        /// Law: the first valid answer wins; an exact duplicate reconciles against
+        /// the same `{PermissionId, principal, client, request, nonce}` tuple while
+        /// a conflicting duplicate refuses.
+        ///
+        /// Inert in exactly the same sense as [`AuthenticatedClientId`]: publicly
+        /// constructible, and load-bearing only once a sealed authority has bound it
+        /// into a decision it privately carries.
+        DecisionNonce
+    }
+}
 pub mod usage;
 pub mod usage_compat;
 pub mod vcs;
 pub mod verification;
-pub mod watsonx;
+/// IBM project identity is distinct from the application's local projects.
+pub mod watsonx {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    pub struct WatsonxProjectId(String);
+
+    impl WatsonxProjectId {
+        pub fn new(value: impl Into<String>) -> Option<Self> {
+            let value = value.into();
+            (!value.is_empty()
+                && value.len() <= 128
+                && value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte)))
+            .then_some(Self(value))
+        }
+
+        pub fn as_str(&self) -> &str {
+            &self.0
+        }
+    }
+
+    /// Native chat version pinned to IBM's provider contract.
+    pub const WATSONX_API_VERSION: &str = "2026-04-20";
+}
 
 pub use artifact::{ArtifactDigest, ArtifactId, ArtifactRef, CaptureDisposition};
 pub use attempt::{

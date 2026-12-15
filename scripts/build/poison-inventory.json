@@ -4686,7 +4686,7 @@
   },
   {
    "file": "crates/grapt-store/src/governed.rs",
-   "line": 597,
+   "line": 616,
    "function": "commit_inline",
    "guard": null,
    "kind": "unresolved",
@@ -4926,8 +4926,8 @@
    "note": ""
   },
   {
-   "file": "crates/grapt-types/src/secret.rs",
-   "line": 62,
+   "file": "crates/grapt-types/src/lib.rs",
+   "line": 205,
    "function": "secret_redacts_in_debug_and_exposes_only_explicitly",
    "guard": null,
    "kind": "unresolved",

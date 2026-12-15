@@ -6,7 +6,28 @@
 pub mod artifact;
 pub mod event;
 #[cfg(feature = "forms")]
-pub mod form;
+/// Form blocker domain. The blocker machine lives in `grapt-types`; this
+/// module owns the form event vocabulary, strict decoding, and write-side service.
+///
+/// CONTRAST WITH PERMISSION (contract §"Permission and Form blocker
+/// lifecycle"): form suspension is NON-TERMINAL. A form may be answered or
+/// cancelled AFTER suspension or a service replacement — there is no
+/// `NotLive` refusal for a direct reply to a suspended form. That asymmetry
+/// is the whole reason Permission and Form are separate services over shared
+/// laws rather than one generic blocker.
+pub mod form {
+    pub mod answer;
+    pub mod catalog;
+    pub mod date;
+    pub mod elicitation;
+    pub mod event;
+    pub mod global;
+    pub mod global_catalog;
+    pub mod service;
+
+    pub use event::{FormEvent, FormEventError};
+    pub use service::{FormError, FormService};
+}
 
 // Keep the persistence sources at their existing filesystem paths while
 // restricting internal database authority to this module and its descendants.
@@ -42,8 +63,48 @@ mod persistence {
     pub mod operation_mail;
     pub mod provider_attempt_accounting;
     pub use form_fact::DecodedFormFact;
-    pub mod commit_executor;
-    pub mod commit_projection;
+    /// Composition selects scheduling; the durable store stays synchronous.
+    pub mod commit_executor {
+        use std::fmt::Debug;
+
+        /// Runs the borrowed commit work synchronously, exactly once, before returning.
+        /// It cannot detach work or substitute a result. Runtime adapters may release
+        /// their scheduler core while the same thread owns the transaction.
+        pub trait CommitExecutor: Debug + Send + Sync {
+            fn execute(&self, work: &mut dyn FnMut());
+        }
+    }
+    /// Optional read acceleration with the same commit boundary as durable facts.
+    ///
+    /// Preparation sees the writer's transaction. Publication is infallible and
+    /// occurs only after COMMIT succeeds, before the mutation returns. Implementors
+    /// must prepare bounded immutable data, represent preparation failure as an
+    /// unavailable accelerator, and retain no connection or transaction borrow.
+    #[path = "."]
+    pub mod commit_projection {
+        use std::fmt::Debug;
+
+        use crate::event::EventKind;
+        /// The borrowed connection already exposed by the store's query interface.
+        /// Naming the callback's argument does not require a new consumer dependency.
+        pub use rusqlite::Connection as ProjectionConnection;
+
+        /// A fully allocated candidate; publication must only replace shared read data.
+        pub trait PreparedReadProjection: Debug + Send {
+            fn publish(self: Box<Self>);
+        }
+
+        #[cfg(test)]
+        #[path = "commit_projection_tests.rs"]
+        mod tests;
+
+        /// Domain queries stay with their owner; the store owns commit ordering.
+        pub trait CommittedReadProjection: Debug + Send + Sync {
+            fn affected(&self, kind: EventKind) -> bool;
+            fn prepare(&self, connection: &ProjectionConnection)
+                -> Box<dyn PreparedReadProjection>;
+        }
+    }
     /// Writer election and fencing. The MODULE is private: `elect`, `fence` and
     /// `current` are the store's own authority and a consumer that could call them
     /// would be reaching past the [`GovernedTransaction`] chokepoint. Only the
@@ -67,7 +128,27 @@ mod persistence {
     /// so there is no consumer route to the table's own statements.
     pub mod mailbox;
     pub mod mcp_credential;
-    pub mod migration;
+    /// Public migration API surface: contract types, backup-first migration runner,
+    /// read-only preflight, and bound-database handle.
+    pub mod migration {
+        pub use crate::persistence::bound_database::{BoundDatabaseError, BoundDatabaseFile};
+        pub use crate::persistence::migration_contract::{
+            Migration, MigrationError, MigrationStepError,
+        };
+        pub use crate::persistence::migration_engine::{
+            apply, apply_with_clock, BackupReceipt, MigrationOutcome,
+        };
+
+        /// The read-only classification of a store before any migration: its
+        /// vocabulary, and the identity-checked entry points that never retain a
+        /// handle on the file.
+        pub mod preflight {
+            pub use crate::persistence::migration_engine::authority::{
+                preflight_metadata_read_only, preflight_read_only,
+            };
+            pub use crate::persistence::migration_engine::preflight::*;
+        }
+    }
     mod migration_contract;
     mod migration_engine;
     /// The production migration set. Public so an operator-facing caller can name
@@ -88,8 +169,167 @@ mod persistence {
     pub mod replay;
     mod retired_campaign;
     pub mod session_event_queries;
-    /// Raw schema/progress-budget seam consumed by the semantic session-list owner.
-    pub mod session_list;
+    /// Raw persistence and SQLite resource controls for the session-list projection.
+    ///
+    /// `grapt-session` owns list meaning. This module owns only the schema that a
+    /// production migration must create/verify and the deterministic SQLite VM-step
+    /// guard used by synchronous readers. Keeping this module free of
+    /// `grapt-session` preserves the ruled dependency direction.
+    pub mod session_list {
+        #[cfg(test)]
+        use rusqlite::Connection;
+        #[cfg(test)]
+        use sha2::{Digest, Sha256};
+
+        pub const SESSION_LIST_PROJECTION: crate::ProjectionId =
+            crate::ProjectionId::new("session-list-v1");
+        pub const MAX_IMPORTED_ROWS: usize = 1_000_000;
+        pub const IMPORT_BATCH_ROWS: usize = 512;
+        pub const MAX_ROW_TEXT_BYTES: usize = 262_144;
+        pub const MAX_SQLITE_VM_STEPS: u64 = 1_000_000;
+        /// Step allowance the open/restart integrity scan may spend per imported row.
+        ///
+        /// It is a declared allowance, not a measured constant: it is chosen far above
+        /// the opcode cost of one row of the joined scan so that every database inside
+        /// the declared import maximum verifies, while a pathological or adversarial
+        /// database still stops instead of scanning without end.
+        pub const OPEN_VERIFY_STEPS_PER_ROW: u64 = 512;
+        /// Total bound for the open/restart integrity scan.
+        ///
+        /// The scan moved OFF the per-request path, so it needs a bound of its own —
+        /// a database is untrusted input, and "bounded on the request path, unbounded
+        /// at open" would simply relocate the unbounded work rather than remove it.
+        pub const MAX_OPEN_VERIFY_VM_STEPS: u64 =
+            MAX_IMPORTED_ROWS as u64 * OPEN_VERIFY_STEPS_PER_ROW;
+
+        const EMPTY_SHA256: &str =
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+        const LEGACY_SOURCE: &str = "typescript-session-v1@42e4888cc0";
+
+        mod budget;
+        mod migration;
+        pub use migration::SessionListImportError;
+        mod schema;
+
+        pub(in crate::persistence) use budget::DeferredVmBudget;
+        pub use budget::{install_vm_budget, SqliteVmBudget, VmBudgetGuard};
+        pub(in crate::persistence) use migration::{import_legacy, validate_legacy_source};
+        pub(in crate::persistence) use schema::ensure_schema;
+        pub use schema::{
+            verify_projection_rows, verify_schema, verify_schema_shape, SessionListSchemaError,
+        };
+
+        #[cfg(test)]
+        use migration::{feed_row, projected_domain, verify_import_postcondition, LegacyRow};
+        #[cfg(test)]
+        use schema::create_schema;
+
+        #[cfg(test)]
+        mod tests {
+            use super::*;
+
+            type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+            /// Builds a projection holding exactly the given rows, using the same
+            /// column set the import writes.
+            fn projection_with(
+                rows: &[(&str, i64)],
+            ) -> Result<Connection, Box<dyn std::error::Error>> {
+                let mut conn = Connection::open_in_memory()?;
+                let tx = conn.transaction()?;
+                create_schema(&tx)?;
+                for (id, updated_ms) in rows {
+                    tx.execute(
+                        "INSERT INTO session_list_projection
+                            (session_id, project_id, workspace_id, parent_id, directory, title,
+                             updated_ms, provenance_kind, provenance_digest, cutover_seq)
+                         VALUES (?1, 'prj_a', NULL, NULL, '/work/a', 'title', ?2,
+                                 'legacy-baseline', 'digest', -1)",
+                        rusqlite::params![id, updated_ms],
+                    )?;
+                }
+                tx.commit()?;
+                Ok(conn)
+            }
+
+            /// The projected domain is what the source domain is compared against, so
+            /// it must be computed with the SAME encoding — otherwise the comparison
+            /// could only ever fail.
+            #[test]
+            fn the_projected_domain_reproduces_the_source_encoding_exactly() -> TestResult {
+                let conn = projection_with(&[("ses_a", 5), ("ses_b", 6)])?;
+                let (count, digest) = projected_domain(&conn)?;
+                assert_eq!(count, 2);
+
+                let mut hasher = Sha256::new();
+                for (id, updated_ms) in [("ses_a", 5i64), ("ses_b", 6i64)] {
+                    feed_row(
+                        &mut hasher,
+                        &LegacyRow {
+                            id: id.to_owned(),
+                            project_id: "prj_a".to_owned(),
+                            workspace_id: None,
+                            parent_id: None,
+                            directory: "/work/a".to_owned(),
+                            title: "title".to_owned(),
+                            updated_ms,
+                        },
+                    );
+                }
+                assert_eq!(
+                    digest,
+                    format!("{:x}", hasher.finalize()),
+                    "the projection digest must use the source row encoding"
+                );
+                Ok(())
+            }
+
+            /// A projection holding FEWER rows than the source recorded is an honest
+            /// atomic failure. This is the shape a silently-truncating batch reader
+            /// produces, and it is the reason the postcondition exists.
+            #[test]
+            fn a_short_projection_fails_the_import_postcondition() -> TestResult {
+                let conn = projection_with(&[("ses_a", 5)])?;
+                let (_, digest) = projected_domain(&conn)?;
+                let Err(message) = verify_import_postcondition(&conn, 2, &digest) else {
+                    panic!("a one-row projection cannot satisfy a two-row source domain");
+                };
+                assert!(
+                    message.to_string().contains("postcondition failed")
+                        && message.to_string().contains("2"),
+                    "the failure must name the recorded source domain: {message}"
+                );
+                Ok(())
+            }
+
+            /// Same count, different content. A count-only postcondition would pass
+            /// here, so the digest half is proven separately from the count half.
+            #[test]
+            fn a_content_divergent_projection_fails_the_import_postcondition() -> TestResult {
+                let conn = projection_with(&[("ses_a", 5), ("ses_b", 6)])?;
+                let (count, _) = projected_domain(&conn)?;
+                let divergent = projection_with(&[("ses_a", 5), ("ses_b", 7)])?;
+                let (_, divergent_digest) = projected_domain(&divergent)?;
+                let verdict = verify_import_postcondition(&conn, count, &divergent_digest);
+                assert!(
+                    verdict.is_err(),
+                    "an equal-count, unequal-content domain must still fail"
+                );
+                Ok(())
+            }
+
+            /// The control arm: an exactly-matching domain passes. Without this the
+            /// two failure witnesses above could both be satisfied by a postcondition
+            /// that refuses everything.
+            #[test]
+            fn an_exact_projection_satisfies_the_import_postcondition() -> TestResult {
+                let conn = projection_with(&[("ses_a", 5), ("ses_b", 6)])?;
+                let (count, digest) = projected_domain(&conn)?;
+                verify_import_postcondition(&conn, count, &digest)?;
+                Ok(())
+            }
+        }
+    }
     /// Governed appends for the assistant message a Step produces: its identity,
     /// its ordered content items, and its usage observations.
     pub mod session_message;
@@ -97,7 +337,52 @@ mod persistence {
     pub mod step_ended;
     pub mod step_failed;
     pub mod stored_terminal;
-    mod temp_store;
+    /// Temporary storage stays in memory on every store connection. A statement
+    /// journal or sort that outgrows SQLite's page cache otherwise spills to a
+    /// temporary file on the system disk, wherever the database lives, and each
+    /// spill stalls the connection on that disk.
+    mod temp_store {
+        use rusqlite::Connection;
+
+        /// `PRAGMA temp_store` reads back 2 once this has run.
+        pub(in crate::persistence) fn keep_in_memory(
+            connection: &Connection,
+        ) -> rusqlite::Result<()> {
+            connection.pragma_update(None, "temp_store", "MEMORY")
+        }
+
+        #[cfg(test)]
+        mod tests {
+            use crate::{EventStore, OsRandomIds};
+            use grapt_types::IdAuthority;
+            use rusqlite::Connection;
+
+            type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+            fn temp_store(connection: &Connection) -> rusqlite::Result<i64> {
+                connection.pragma_query_value(None, "temp_store", |row| row.get(0))
+            }
+
+            #[test]
+            fn writer_reader_and_snapshot_connections_keep_temporary_storage_in_memory(
+            ) -> TestResult {
+                let root = tempfile::tempdir()?;
+                let path = root
+                    .path()
+                    .join(format!("{}.db", OsRandomIds::seed()?.mint().as_str()));
+                let writer = EventStore::open(&path, "temp-store-fixture")?;
+                assert_eq!(temp_store(writer.connection())?, 2, "writer");
+                let pool = writer.read_pool()?.ok_or("a file store has a read pool")?;
+                let lease = pool.checkout()?;
+                assert_eq!(temp_store(lease.store().connection())?, 2, "read pool");
+                drop(lease);
+                let log = crate::log::EventLog::open_read_only(&path)?;
+                let snapshot = log.read_only_connection()?;
+                assert_eq!(temp_store(&snapshot)?, 2, "snapshot");
+                Ok(())
+            }
+        }
+    }
     mod timing;
     pub mod tool_terminal;
     pub mod write;
