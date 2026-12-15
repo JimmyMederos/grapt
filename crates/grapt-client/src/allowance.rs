@@ -7,7 +7,7 @@
 //! a socket and an in-process host give up on a request at the same moment.
 use std::time::Duration;
 
-use crate::contract::Operation;
+use crate::contract::{CatalogOperation, McpOperation, Operation};
 use crate::outgoing;
 use crate::transport::TransportError;
 
@@ -32,7 +32,7 @@ pub(crate) fn read(operation: Operation) -> Limit {
 
 /// A catalog read; inspecting a command may present a startup form.
 pub(crate) fn catalog(operation: Operation) -> Limit {
-    if operation == Operation::CommandInspect {
+    if operation == Operation::Catalog(CatalogOperation::CommandInspect) {
         Limit::Startup
     } else {
         read(operation)
@@ -43,8 +43,12 @@ pub(crate) fn catalog(operation: Operation) -> Limit {
 /// allowance; ordinary acquisition still has its own fixed time.
 pub(crate) fn operator(operation: Operation) -> Limit {
     match operation {
-        Operation::McpList | Operation::McpInspect => Limit::Startup,
-        Operation::ClaudePlugin => Limit::Within(grapt_api::wire::CLAUDE_PLUGIN_ALLOWANCE),
+        Operation::Mcp(McpOperation::List) | Operation::Mcp(McpOperation::Inspect) => {
+            Limit::Startup
+        }
+        Operation::Catalog(CatalogOperation::ClaudePlugin) => {
+            Limit::Within(grapt_api::wire::CLAUDE_PLUGIN_ALLOWANCE)
+        }
         _ => Limit::Within(OPERATOR_ALLOWANCE),
     }
 }

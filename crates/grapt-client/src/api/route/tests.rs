@@ -39,9 +39,15 @@ fn parsed_ids_address_their_own_routes() -> TestResult {
     let session = "ses_a".parse::<SessionId>()?;
     let reply = permission_reply(&session, &permission("per_a")?)?;
     let cancel = form_cancel(&session, &form("frm_a")?)?;
-    assert_eq!(reply.operation(), Operation::SessionPermissionReply);
+    assert_eq!(
+        reply.operation(),
+        Operation::Permission(PermissionOperation::SessionReply)
+    );
     assert!(reply.path().ends_with("/per_a/reply"), "{}", reply.path());
-    assert_eq!(cancel.operation(), Operation::SessionFormCancel);
+    assert_eq!(
+        cancel.operation(),
+        Operation::Form(FormOperation::SessionCancel)
+    );
     assert!(
         cancel.path().ends_with("/frm_a/cancel"),
         "{}",

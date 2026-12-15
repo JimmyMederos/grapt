@@ -65,8 +65,12 @@ pub(super) fn asking_product(label: &str) -> (Product, Client<HttpConnection>, P
 
 /// Read the actual API without updating the client's cached permission model.
 pub(super) fn server_permissions(client: &mut Client<HttpConnection>) -> Vec<PermissionWireId> {
-    let request = WireRequest::new(Operation::PermissionRequestList, None, None)
-        .unwrap_or_else(|error| panic!("pending list request failed: {error}"));
+    let request = WireRequest::new(
+        Operation::Permission(PermissionOperation::RequestList),
+        None,
+        None,
+    )
+    .unwrap_or_else(|error| panic!("pending list request failed: {error}"));
     let response = client
         .peer_mut()
         .call(&request)

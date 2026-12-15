@@ -3,7 +3,7 @@ use crate::ids::Agent;
 use grapt_client::{
     transport::{Transport, TransportError, WireRequest, WireResponse},
     wire::{assistant_message, encode_messages, DurableFinish, MessageItem, Spelled},
-    Bounds, ContractDouble, Operation,
+    Bounds, ContractDouble, Operation, SessionOperation,
 };
 
 #[derive(Debug)]
@@ -16,7 +16,8 @@ impl Transport for Peer {
     fn call(&mut self, request: &WireRequest) -> Result<WireResponse, TransportError> {
         if !matches!(
             request.operation(),
-            Operation::MessageList | Operation::SessionSnapshot
+            Operation::Session(SessionOperation::MessageList)
+                | Operation::Session(SessionOperation::Snapshot)
         ) {
             return self.inner.call(request);
         }
@@ -38,7 +39,7 @@ impl Transport for Peer {
             .map_err(|_| TransportError::NotConnected)?
             .unwrap_or_default();
         let mut body = encode_messages(rows, None).map_err(|_| TransportError::NotConnected)?;
-        if request.operation() == Operation::SessionSnapshot {
+        if request.operation() == Operation::Session(SessionOperation::Snapshot) {
             body = grapt_client::double::page_snapshot(request, &body, 0)
                 .map_err(|_| TransportError::NotConnected)?;
         }

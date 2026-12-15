@@ -178,7 +178,7 @@ fn replacement_drains_a_full_old_handoff_to_release_its_blocked_reader() -> Resu
 
 fn listed() -> Result<WireRequest> {
     Ok(WireRequest::new(
-        grapt_client::Operation::SessionList,
+        grapt_client::Operation::Session(grapt_client::SessionOperation::List),
         None,
         None,
     )?)

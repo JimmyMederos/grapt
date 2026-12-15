@@ -39,7 +39,10 @@ impl<C: Connection> Client<C> {
         }
         let route = Route {
             body: Some(crate::wire::encode_rewind_preview(prompts)?),
-            ..Route::new(Operation::SessionRewindPreview, Some(&session))
+            ..Route::new(
+                Operation::Session(SessionOperation::RewindPreview),
+                Some(&session),
+            )
         };
         let stamp = self.selection_stamp;
         self.prepare_call(Step::RewindPreview(session.clone(), stamp, shown), route)
@@ -59,13 +62,13 @@ impl<C: Connection> Client<C> {
         let selection = crate::wire::decode_rewind_preview(&bytes)?;
         if selection.session != session || selection.prompt.len() > self.bounds.max_prompt_bytes {
             return Err(ClientError::Body {
-                operation: Operation::SessionRewindPreview.operation_id(),
+                operation: Operation::Session(SessionOperation::RewindPreview).operation_id(),
                 reason: "selected prompt is foreign or exceeds the composer bound".into(),
             });
         }
         if shown.is_some_and(|shown| !shown.matches(&selection.prompt)) {
             return Err(ClientError::Body {
-                operation: Operation::SessionRewindPreview.operation_id(),
+                operation: Operation::Session(SessionOperation::RewindPreview).operation_id(),
                 reason: "That position now names a different prompt, so nothing was cut. Open /checkpoints again to choose from the current history.".into(),
             });
         }
@@ -141,7 +144,7 @@ impl<C: Connection> Client<C> {
         let session = cut.session.clone();
         let route = Route {
             body: Some(cut.body.clone()),
-            ..Route::new(Operation::SessionRewind, Some(&session))
+            ..Route::new(Operation::Session(SessionOperation::Rewind), Some(&session))
         };
         self.prepare_call(Step::Rewind(Box::new(cut)), route)
     }

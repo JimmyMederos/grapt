@@ -38,7 +38,7 @@ impl Peer {
 impl Transport for Peer {
     fn call(&mut self, request: &WireRequest) -> Result<WireResponse, TransportError> {
         if let Some((location, id)) = &self.startup {
-            if request.operation() == Operation::FormRequestList {
+            if request.operation() == Operation::Form(FormOperation::RequestList) {
                 let form = crate::wire::decode_form(&serde_json::to_vec(&serde_json::json!({
                     "data":{"id":id,"sessionID":"global","title":"Connect",
                     "metadata":{"kind":"mcp-url-elicitation","startup":true,"startupPending":self.blocked},
@@ -51,7 +51,7 @@ impl Transport for Peer {
                         .map_err(|_| TransportError::NotConnected)?,
                 });
             }
-            if request.operation() == Operation::GlobalFormReply {
+            if request.operation() == Operation::Form(FormOperation::GlobalReply) {
                 self.blocked = false;
                 return Ok(WireResponse {
                     status: 200,
@@ -63,13 +63,14 @@ impl Transport for Peer {
             assert!(
                 !matches!(
                     request.operation(),
-                    Operation::McpContent | Operation::SessionPrompt
+                    Operation::Mcp(McpOperation::Content)
+                        | Operation::Session(SessionOperation::Prompt)
                 ),
                 "update hint fetched resource content or submitted a prompt"
             );
         }
         let mut response = self.inner.call(request)?;
-        if request.operation() == Operation::McpInspect {
+        if request.operation() == Operation::Mcp(McpOperation::Inspect) {
             self.inspections += 1;
             if let Some(updated) = self.resource_updated {
                 let mut body: serde_json::Value = serde_json::from_slice(&response.body)
@@ -111,7 +112,7 @@ impl Connection for Peer {
         }
         let request = self.request.take().ok_or(TransportError::NotConnected)?;
         let mut response = self.inner.call(&request)?;
-        if request.operation() == Operation::CommandInspect {
+        if request.operation() == Operation::Catalog(CatalogOperation::CommandInspect) {
             let mut body: serde_json::Value =
                 serde_json::from_slice(&response.body).map_err(|_| TransportError::NotConnected)?;
             body["mcp_scope"] = "a".repeat(64).into();

@@ -7,7 +7,10 @@ impl<C: Connection> Client<C> {
     /// refresh instructions from disk. Settles as [`Done::Context`].
     pub fn prepare_instruction_context(&mut self) -> Result<PreparedCall, ClientError> {
         let session = self.selected.clone().ok_or(ClientError::NoSelection)?;
-        let route = Route::new(Operation::InstructionInspect, Some(&session));
+        let route = Route::new(
+            Operation::Session(SessionOperation::InstructionInspect),
+            Some(&session),
+        );
         self.prepare_call(Step::Context(session.clone()), route)
     }
 
@@ -38,7 +41,7 @@ impl<C: Connection> Client<C> {
         let session = self.selected.clone().ok_or(ClientError::NoSelection)?;
         let body = crate::wire::encode_compact_with_instructions(None)?;
         let admitted = self.ingest(
-            Operation::SessionCompact,
+            Operation::Session(SessionOperation::Compact),
             Some(&session),
             None,
             Some(body),
@@ -58,7 +61,10 @@ impl<C: Connection> Client<C> {
         let session = self.selected.clone().ok_or(ClientError::NoSelection)?;
         let route = Route {
             body: Some(crate::wire::encode_compact_with_instructions(instructions)?),
-            ..Route::new(Operation::SessionCompact, Some(&session))
+            ..Route::new(
+                Operation::Session(SessionOperation::Compact),
+                Some(&session),
+            )
         };
         self.prepare_call(Step::Compact, route)
     }
@@ -69,7 +75,10 @@ impl<C: Connection> Client<C> {
         let session = self.selected.clone().ok_or(ClientError::NoSelection)?;
         let route = Route {
             body: Some(crate::wire::encode_reconcile()?),
-            ..Route::new(Operation::SessionReconcile, Some(&session))
+            ..Route::new(
+                Operation::Session(SessionOperation::Reconcile),
+                Some(&session),
+            )
         };
         self.prepare_call(Step::Reconcile, route)
     }
@@ -86,7 +95,7 @@ impl<C: Connection> Client<C> {
     ) -> Result<(), ClientError> {
         let body = crate::wire::encode_shell(command)?;
         self.ingest(
-            Operation::SessionShell,
+            Operation::Session(SessionOperation::Shell),
             Some(session),
             None,
             Some(body),

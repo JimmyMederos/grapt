@@ -4,6 +4,7 @@ use crate::{
     contract::Operation,
     transport::{TransportError, WireRequest, WireResponse},
     wire::{SessionWireId, Spelled},
+    SessionOperation,
 };
 
 impl ContractDouble {
@@ -27,7 +28,7 @@ impl ContractDouble {
             return error(500);
         };
         let bytes = request.body().unwrap_or_default();
-        let input = if request.operation() == Operation::SessionRewindPreview {
+        let input = if request.operation() == Operation::Session(SessionOperation::RewindPreview) {
             grapt_api::wire::decode_request::<grapt_api::wire::SessionRewindPreviewRequestDto>(
                 bytes, limits,
             )
@@ -43,7 +44,7 @@ impl ContractDouble {
         let Some(input) = input else {
             return error(400);
         };
-        if request.operation() == Operation::SessionRewindPreview {
+        if request.operation() == Operation::Session(SessionOperation::RewindPreview) {
             return Self::rewind_preview(entry, &session, &input);
         }
         let Some(before) = input.get("messageID").and_then(serde_json::Value::as_str) else {

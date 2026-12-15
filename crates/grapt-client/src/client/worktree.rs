@@ -56,7 +56,11 @@ impl<C: Connection> Client<C> {
         request: WorktreeRequest,
     ) -> Result<Option<Vec<String>>, ClientError> {
         let body = crate::wire::encode_worktree(&request)?;
-        self.begin_worktree_request(Operation::WorkspaceWorktree, body, Some(request))
+        self.begin_worktree_request(
+            Operation::Catalog(CatalogOperation::WorkspaceWorktree),
+            body,
+            Some(request),
+        )
     }
 
     pub(super) fn begin_worktree_request(
@@ -87,7 +91,7 @@ impl<C: Connection> Client<C> {
             .ok_or(ClientError::NoProject)?
             .to_owned();
         let mut wire = WireRequest::new(operation, None, None)?.with_body(body);
-        if operation == Operation::WorkspaceWorktree {
+        if operation == Operation::Catalog(CatalogOperation::WorkspaceWorktree) {
             wire = crate::wire::with_worktree_location(
                 wire,
                 &location.directory,
@@ -101,7 +105,7 @@ impl<C: Connection> Client<C> {
             operation,
             management,
         });
-        if operation == Operation::SessionCreate {
+        if operation == Operation::Session(SessionOperation::Create) {
             self.worktree.creation_uncertain = true;
         }
         let result = self.begin_operator(&wire);
@@ -194,7 +198,7 @@ impl<C: Connection> Client<C> {
             // partial filesystem effect. Only a source-validated management
             // receipt can explicitly prove NotStarted.
             let bytes = self.accept_response(operation, response)?;
-            if operation == Operation::SessionCreate {
+            if operation == Operation::Session(SessionOperation::Create) {
                 let id = crate::wire::decode_session(&bytes)?.id;
                 self.worktree.created = Some(id.clone());
                 if self

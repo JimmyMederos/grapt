@@ -18,7 +18,10 @@ impl<C: Connection> Client<C> {
         // A refused or malformed new preview cannot leave an older target armed.
         self.sandbox_worktree_config_preview = None;
         let session = self.selected.clone().ok_or(ClientError::NoSelection)?;
-        let route = Route::new(Operation::SessionSandboxWorktreeConfigGet, Some(&session));
+        let route = Route::new(
+            Operation::Session(SessionOperation::SandboxWorktreeConfigGet),
+            Some(&session),
+        );
         let stamp = self.selection_stamp;
         self.prepare_call(Step::SandboxPreview(session.clone(), stamp), route)
     }
@@ -70,7 +73,7 @@ impl<C: Connection> Client<C> {
                 &preview.path,
             )?),
             ..Route::new(
-                Operation::SessionSandboxWorktreeConfigCreate,
+                Operation::Session(SessionOperation::SandboxWorktreeConfigCreate),
                 Some(&preview.session),
             )
         };

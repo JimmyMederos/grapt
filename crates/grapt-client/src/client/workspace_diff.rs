@@ -16,7 +16,7 @@ impl<C: Connection> Client<C> {
                 .to_owned();
             let route = Route {
                 location: Some(&directory),
-                ..Route::new(Operation::WorkspaceDiff, None)
+                ..Route::new(Operation::Catalog(CatalogOperation::WorkspaceDiff), None)
             };
             self.prepare_call(Step::WorkspaceDiff(self.selected.clone()), route)
         })();

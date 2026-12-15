@@ -5,7 +5,7 @@ use crate::bridge::Bridge;
 use crate::test_support::Profile;
 use grapt_client::{
     BasicCredential, Bounds, Client, ContractDouble, FramePoll, HttpConnection, Operation,
-    Transport, WireRequest,
+    PermissionOperation, SessionOperation, Transport, WireRequest,
 };
 use std::{
     io::{Read, Write},
@@ -94,7 +94,9 @@ fn request(
         return Ok(());
     }
     let mut response = source.lock().map_err(|_| "source lock")?.call(&wire)?;
-    if wire.operation() == Operation::MessageList && response.status == 200 {
+    if wire.operation() == Operation::Session(SessionOperation::MessageList)
+        && response.status == 200
+    {
         let page: grapt_api::wire::SessionMessagesResponseDto =
             serde_json::from_slice(&response.body)?;
         let mut rows = page.data().get().as_slice().to_vec();
@@ -108,7 +110,8 @@ fn request(
             .map(|next| next.as_str().to_owned());
         response.body = grapt_client::wire::encode_messages(rows, next.as_deref())?;
     }
-    if wire.operation() == Operation::SessionSnapshot && response.status == 200 {
+    if wire.operation() == Operation::Session(SessionOperation::Snapshot) && response.status == 200
+    {
         response.body = snapshot_with_tool(&response.body)?;
     }
     // A held answer may still be dropped once it is released, and the client
@@ -277,7 +280,7 @@ impl Fixture {
         Ok(fixture)
     }
     pub fn hint(&self, operation: Operation) {
-        let hint = if operation == Operation::PermissionRequestList {
+        let hint = if operation == Operation::Permission(PermissionOperation::RequestList) {
             &self.authority
         } else {
             &self.catalog

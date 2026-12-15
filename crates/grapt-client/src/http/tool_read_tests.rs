@@ -1,6 +1,6 @@
 //! A stalled tool-history response never spends the blocking five-second window.
 use super::*;
-use crate::contract::Operation;
+use crate::contract::{McpOperation, Operation, SessionOperation};
 use std::net::TcpListener;
 
 #[test]
@@ -12,7 +12,11 @@ fn stalled_tool_history_yields_and_cancellation_closes_its_only_request(
     let mut connection =
         HttpConnection::attach(listener.local_addr()?, credential, Bounds::PRODUCTION);
     let session = crate::wire::session_id("ses_000000000001")?;
-    let request = WireRequest::new(Operation::MessageList, Some(&session), None)?;
+    let request = WireRequest::new(
+        Operation::Session(SessionOperation::MessageList),
+        Some(&session),
+        None,
+    )?;
     let began = tokio::time::Instant::now();
     assert!(connection.begin_tool_read(&request)?.is_none());
     let (mut peer, _) = listener.accept()?;
@@ -85,7 +89,7 @@ fn a_startup_allowance_is_per_instance_never_zero_and_the_one_spent(
         Bounds::PRODUCTION,
         ACTIVE,
     )?;
-    let request = WireRequest::new(Operation::McpInspect, None, None)?
+    let request = WireRequest::new(Operation::Mcp(McpOperation::Inspect), None, None)?
         .with_query("location[directory]", "/native-startup");
     assert!(connection.begin_operator(&request)?.is_none());
     let (mut peer, _) = listener.accept()?;

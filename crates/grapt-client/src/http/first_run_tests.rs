@@ -1,7 +1,7 @@
 //! Real socket witnesses for local product identity and response settlement.
 
 use super::*;
-use crate::contract::Operation;
+use crate::contract::{Operation, SessionOperation};
 use std::net::{TcpListener, TcpStream};
 
 #[derive(Debug)]
@@ -92,7 +92,11 @@ fn delayed_message_history_outlasts_the_control_request_window(
     let credential = BasicCredential::new("fixture", "DUMMY_AUTH")?;
     let mut connection = HttpConnection::attach(peer.address, credential, Bounds::PRODUCTION);
     let session = crate::wire::session_id("ses_000000000001")?;
-    let request = WireRequest::new(Operation::MessageList, Some(&session), None)?;
+    let request = WireRequest::new(
+        Operation::Session(SessionOperation::MessageList),
+        Some(&session),
+        None,
+    )?;
     let response = connection.call(&request);
     peer.settle()?;
     let response = response?;
@@ -108,9 +112,13 @@ fn an_interrupt_waits_for_cleanup_beyond_the_ordinary_response_allowance() -> Re
         BasicCredential::new("fixture", "DUMMY_AUTHENTICATION").map_err(|e| e.to_string())?;
     let mut connection = HttpConnection::attach(peer.address, credential, Bounds::PRODUCTION);
     let session = crate::wire::session_id("ses_000000000001").map_err(|e| e.to_string())?;
-    let request = WireRequest::new(Operation::SessionInterrupt, Some(&session), None)
-        .map_err(|e| e.to_string())?
-        .with_body(crate::wire::encode_interrupt().map_err(|e| e.to_string())?);
+    let request = WireRequest::new(
+        Operation::Session(SessionOperation::Interrupt),
+        Some(&session),
+        None,
+    )
+    .map_err(|e| e.to_string())?
+    .with_body(crate::wire::encode_interrupt().map_err(|e| e.to_string())?);
     let result = connection.call(&request);
     peer.settle()?;
     assert_eq!(result.map_err(|e| e.to_string())?.status, 204);
@@ -276,7 +284,7 @@ fn frc_effect_does_not_leave_while_product_identity_is_pending() -> Result<(), S
     connection.closed().map_err(|e| e.to_string())?;
     let session = crate::wire::session_id("ses_000000000001").map_err(|e| e.to_string())?;
     let request = WireRequest::new(
-        crate::contract::Operation::SessionCompact,
+        crate::contract::Operation::Session(crate::contract::SessionOperation::Compact),
         Some(&session),
         None,
     )

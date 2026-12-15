@@ -2,7 +2,7 @@
 use super::*;
 use crate::test_support::*;
 use grapt_api::ProductHealth;
-use grapt_client::Operation;
+use grapt_client::{Operation, SessionOperation};
 use std::{fs, time::Duration};
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -56,7 +56,7 @@ fn original_profile_reloads_rotated_endpoint_and_auth_before_allowing_rpc() -> R
     closed(&mut bridge);
     let next = Peer::start("new")?;
     profile.publish(&next, false)?;
-    let request = WireRequest::new(Operation::SessionList, None, None)?;
+    let request = WireRequest::new(Operation::Session(SessionOperation::List), None, None)?;
     assert!(matches!(
         bridge.call(&request),
         Err(TransportError::Unavailable { .. })
@@ -149,7 +149,7 @@ fn missing_malformed_and_foreign_readiness_refuse_then_recover_without_effects()
     assert!(reopen(&mut bridge).is_err_and(|e| e.to_string().contains("different product")));
     assert!(!bridge.subscribed());
     let request = WireRequest::new(
-        Operation::SessionPrompt,
+        Operation::Session(SessionOperation::Prompt),
         profile.config()?.session.as_ref(),
         None,
     )?;
@@ -274,7 +274,7 @@ fn a_transport_gap_keeps_commands_and_stop_while_the_view_resyncs() -> Result {
     gapped(&mut bridge);
     assert!(!bridge.subscribed());
     assert!(bridge.fence.load(Ordering::Acquire));
-    let request = WireRequest::new(Operation::SessionList, None, None)?;
+    let request = WireRequest::new(Operation::Session(SessionOperation::List), None, None)?;
     assert_eq!(bridge.call(&request)?.status, 200);
     assert_eq!(server.calls.load(Ordering::Acquire), 1);
     bridge.stop_peer()?.verify()?;
@@ -291,7 +291,7 @@ fn gap_then_failed_replacement_refuses_commands_before_they_reach_the_peer() -> 
     profile.publish_flood(&server, true)?;
     assert!(reopen(&mut bridge).is_err_and(|e| e.to_string().contains("different product")));
     let prompt = WireRequest::new(
-        Operation::SessionPrompt,
+        Operation::Session(SessionOperation::Prompt),
         profile.config()?.session.as_ref(),
         None,
     )?;
@@ -303,7 +303,7 @@ fn gap_then_failed_replacement_refuses_commands_before_they_reach_the_peer() -> 
     assert_eq!(server.calls.load(Ordering::Acquire), 0);
     profile.publish_flood(&server, false)?;
     assert_eq!(reopen(&mut bridge)?, Some(true));
-    let request = WireRequest::new(Operation::SessionList, None, None)?;
+    let request = WireRequest::new(Operation::Session(SessionOperation::List), None, None)?;
     assert_eq!(bridge.call(&request)?.status, 200);
     assert_eq!(server.calls.load(Ordering::Acquire), 1);
     Ok(())

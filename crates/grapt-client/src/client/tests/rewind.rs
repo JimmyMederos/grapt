@@ -13,7 +13,8 @@ impl Transport for LostRewind {
     fn call(&mut self, request: &WireRequest) -> Result<WireResponse, TransportError> {
         if matches!(
             request.operation(),
-            Operation::MessageList | Operation::SessionSnapshot
+            Operation::Session(SessionOperation::MessageList)
+                | Operation::Session(SessionOperation::Snapshot)
         ) {
             if self.refuse_history {
                 return Err(TransportError::Unavailable {
@@ -28,7 +29,7 @@ impl Transport for LostRewind {
             }
         }
         let response = self.inner.call(request)?;
-        if request.operation() == Operation::SessionRewind {
+        if request.operation() == Operation::Session(SessionOperation::Rewind) {
             self.commits
                 .push(request.body().unwrap_or_default().to_vec());
             if self.lose > 0 {

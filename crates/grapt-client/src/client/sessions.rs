@@ -17,7 +17,7 @@ impl<C: Connection> Client<C> {
     pub fn search_sessions(&mut self, search: &str) -> Result<SessionSearch, ClientError> {
         let limit = Self::search_limit(search, self.bounds.max_retained_sessions)?;
         let bytes = self.ingest(
-            Operation::SessionList,
+            Operation::Session(SessionOperation::List),
             None,
             None,
             None,
@@ -32,7 +32,7 @@ impl<C: Connection> Client<C> {
         let limit = Self::search_limit(search, self.bounds.max_retained_sessions)?;
         let route = Route {
             page: Some(Page::Sessions { search, limit }),
-            ..Route::new(Operation::SessionList, None)
+            ..Route::new(Operation::Session(SessionOperation::List), None)
         };
         self.prepare_call(Step::Search, route)
     }
@@ -79,7 +79,7 @@ impl<C: Connection> Client<C> {
         let title = title.trim();
         let body = crate::wire::encode_rename(title)?;
         self.ingest(
-            Operation::SessionRename,
+            Operation::Session(SessionOperation::Rename),
             Some(session),
             None,
             Some(body),
@@ -97,7 +97,7 @@ impl<C: Connection> Client<C> {
     ) -> Result<PreparedCall, ClientError> {
         let route = Route {
             body: Some(crate::wire::encode_rename(title.trim())?),
-            ..Route::new(Operation::SessionRename, Some(session))
+            ..Route::new(Operation::Session(SessionOperation::Rename), Some(session))
         };
         self.prepare_call(Step::Rename, route)
     }
@@ -106,7 +106,7 @@ impl<C: Connection> Client<C> {
     /// transport outcomes retain the row and its drafts for explicit recovery.
     pub fn delete_session(&mut self, session: &SessionWireId) -> Result<(), ClientError> {
         self.ingest(
-            Operation::SessionDelete,
+            Operation::Session(SessionOperation::Delete),
             Some(session),
             None,
             None,
@@ -119,13 +119,16 @@ impl<C: Connection> Client<C> {
 
     /// Delete off the loop; see [`Client::delete_session`].
     pub fn prepare_delete(&mut self, session: &SessionWireId) -> Result<PreparedCall, ClientError> {
-        let route = Route::new(Operation::SessionDelete, Some(session));
+        let route = Route::new(Operation::Session(SessionOperation::Delete), Some(session));
         self.prepare_call(Step::Delete(session.clone()), route)
     }
 
     /// Re-read the session catalog off the loop.
     pub fn prepare_sessions_refresh(&mut self) -> Result<PreparedCall, ClientError> {
-        self.prepare_call(Step::Sessions, Route::new(Operation::SessionList, None))
+        self.prepare_call(
+            Step::Sessions,
+            Route::new(Operation::Session(SessionOperation::List), None),
+        )
     }
 
     /// A confirmed deletion or an explicit not-found read retires cached state.

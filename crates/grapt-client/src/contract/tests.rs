@@ -108,16 +108,16 @@ fn approved_extension(operation: &Operation) -> bool {
 /// it is one.
 fn connection_and_config_extension(operation: &Operation) -> bool {
     let (template, method) = match operation {
-        Operation::AuthStatus => ("/api/auth/status", "GET"),
-        Operation::IntegrationEnvConnect => {
+        Operation::Integration(IntegrationOperation::AuthStatus) => ("/api/auth/status", "GET"),
+        Operation::Integration(IntegrationOperation::EnvConnect) => {
             ("/api/integration/{integrationID}/connect/env", "POST")
         }
-        Operation::IntegrationOAuthChallenge => (
+        Operation::Integration(IntegrationOperation::OAuthChallenge) => (
             "/api/integration/{integrationID}/connect/oauth/{attemptID}/challenge",
             "GET",
         ),
-        Operation::McpConfigurationList => ("/api/mcp/configuration", "GET"),
-        Operation::HookImport => ("/api/config/import-hooks", "POST"),
+        Operation::Mcp(McpOperation::ConfigurationList) => ("/api/mcp/configuration", "GET"),
+        Operation::Catalog(CatalogOperation::HookImport) => ("/api/config/import-hooks", "POST"),
         _ => return false,
     };
     assert_eq!(operation.template(), template);
@@ -131,15 +131,15 @@ fn connection_and_config_extension(operation: &Operation) -> bool {
 fn form_and_plugin_extension(operation: &Operation) -> bool {
     if matches!(
         operation,
-        Operation::GlobalFormGet
-            | Operation::GlobalFormState
-            | Operation::GlobalFormReply
-            | Operation::GlobalFormCancel
+        Operation::Form(FormOperation::GlobalGet)
+            | Operation::Form(FormOperation::GlobalState)
+            | Operation::Form(FormOperation::GlobalReply)
+            | Operation::Form(FormOperation::GlobalCancel)
     ) {
         let (suffix, method) = match operation {
-            Operation::GlobalFormState => ("/state", "GET"),
-            Operation::GlobalFormReply => ("/reply", "POST"),
-            Operation::GlobalFormCancel => ("/cancel", "POST"),
+            Operation::Form(FormOperation::GlobalState) => ("/state", "GET"),
+            Operation::Form(FormOperation::GlobalReply) => ("/reply", "POST"),
+            Operation::Form(FormOperation::GlobalCancel) => ("/cancel", "POST"),
             _ => ("", "GET"),
         };
         assert_eq!(
@@ -151,7 +151,10 @@ fn form_and_plugin_extension(operation: &Operation) -> bool {
         assert!(operation.needs_form());
         return true;
     }
-    if matches!(operation, Operation::ClaudePlugin) {
+    if matches!(
+        operation,
+        Operation::Catalog(CatalogOperation::ClaudePlugin)
+    ) {
         assert_eq!(operation.method().as_str(), "POST");
         assert!(!operation.needs_session());
         return true;
@@ -161,7 +164,7 @@ fn form_and_plugin_extension(operation: &Operation) -> bool {
 
 /// Workspace, worktree and sandbox routes admitted beside the frozen record. Checks `operation` and answers whether it is one.
 fn workspace_extension(operation: &Operation) -> bool {
-    if *operation == Operation::WorkspaceWorktree {
+    if *operation == Operation::Catalog(CatalogOperation::WorkspaceWorktree) {
         assert_eq!(operation.template(), "/api/workspace/worktree");
         assert_eq!(operation.method().as_str(), "POST");
         assert_eq!(operation.operation_id(), "grapt.workspace.worktree");
@@ -169,7 +172,8 @@ fn workspace_extension(operation: &Operation) -> bool {
     }
     if matches!(
         operation,
-        Operation::SessionSandboxWorktreeConfigGet | Operation::SessionSandboxWorktreeConfigCreate
+        Operation::Session(SessionOperation::SandboxWorktreeConfigGet)
+            | Operation::Session(SessionOperation::SandboxWorktreeConfigCreate)
     ) {
         assert_eq!(
             operation.template(),
@@ -177,7 +181,7 @@ fn workspace_extension(operation: &Operation) -> bool {
         );
         assert_eq!(
             operation.method().as_str(),
-            if *operation == Operation::SessionSandboxWorktreeConfigGet {
+            if *operation == Operation::Session(SessionOperation::SandboxWorktreeConfigGet) {
                 "GET"
             } else {
                 "POST"
@@ -186,13 +190,13 @@ fn workspace_extension(operation: &Operation) -> bool {
         assert!(operation.needs_session());
         return true;
     }
-    if *operation == Operation::WorkspaceDiff {
+    if *operation == Operation::Catalog(CatalogOperation::WorkspaceDiff) {
         assert_eq!(operation.template(), "/api/workspace/diff");
         assert_eq!(operation.method().as_str(), "GET");
         assert_eq!(operation.operation_id(), "grapt.workspace.diff");
         return true;
     }
-    if *operation == Operation::UsageDays {
+    if *operation == Operation::Catalog(CatalogOperation::UsageDays) {
         assert_eq!(operation.template(), "/api/usage/days");
         assert_eq!(operation.method().as_str(), "GET");
         assert!(!operation.needs_session());
@@ -200,7 +204,8 @@ fn workspace_extension(operation: &Operation) -> bool {
     }
     if matches!(
         operation,
-        Operation::SandboxGrantList | Operation::SandboxGrantRevoke
+        Operation::Permission(PermissionOperation::SandboxGrantList)
+            | Operation::Permission(PermissionOperation::SandboxGrantRevoke)
     ) {
         assert!(operation.needs_session());
         assert!(operation.path(None, None).is_err());
@@ -211,7 +216,7 @@ fn workspace_extension(operation: &Operation) -> bool {
 
 /// Inspection and MCP routes admitted beside the frozen record. Checks `operation` and answers whether it is one.
 fn inspect_and_mcp_extension(operation: &Operation) -> bool {
-    if *operation == Operation::InstructionInspect {
+    if *operation == Operation::Session(SessionOperation::InstructionInspect) {
         assert_eq!(
             operation.template(),
             "/api/session/{sessionID}/instructions/inspect"
@@ -221,7 +226,7 @@ fn inspect_and_mcp_extension(operation: &Operation) -> bool {
         assert!(operation.needs_session());
         return true;
     }
-    if *operation == Operation::CommandInspect {
+    if *operation == Operation::Catalog(CatalogOperation::CommandInspect) {
         assert_eq!(operation.template(), "/api/command/inspect");
         assert_eq!(operation.method().as_str(), "GET");
         assert_eq!(operation.operation_id(), "grapt.command.inspect");
@@ -229,21 +234,21 @@ fn inspect_and_mcp_extension(operation: &Operation) -> bool {
     }
     if matches!(
         *operation,
-        Operation::McpContent
-            | Operation::McpAuth
-            | Operation::McpConfiguration
-            | Operation::McpReconnect
+        Operation::Mcp(McpOperation::Content)
+            | Operation::Mcp(McpOperation::Auth)
+            | Operation::Mcp(McpOperation::Configuration)
+            | Operation::Mcp(McpOperation::Reconnect)
     ) {
         assert_eq!(operation.method().as_str(), "POST");
         assert!(operation.path(None, None).is_err());
         return true;
     }
-    if *operation == Operation::McpApproval {
+    if *operation == Operation::Mcp(McpOperation::Approval) {
         assert_eq!(operation.method().as_str(), "GET");
         assert!(operation.path(None, None).is_err());
         return true;
     }
-    if *operation == Operation::McpInspect {
+    if *operation == Operation::Mcp(McpOperation::Inspect) {
         assert_eq!(operation.template(), "/api/mcp/inspect");
         assert_eq!(operation.method().as_str(), "GET");
         assert_eq!(operation.operation_id(), "grapt.mcp.inspect");
@@ -255,16 +260,17 @@ fn inspect_and_mcp_extension(operation: &Operation) -> bool {
 /// Session routes admitted beside the frozen record. Checks `operation` and answers whether it is one.
 fn session_extension(operation: &Operation) -> bool {
     // The authenticated resolved read is admitted alongside the frozen POST.
-    if *operation == Operation::SessionPresetGet {
+    if *operation == Operation::Session(SessionOperation::PresetGet) {
         assert_eq!(operation.template(), "/api/session/{sessionID}/preset");
         assert_eq!(operation.method().as_str(), "GET");
         return true;
     }
     if matches!(
         operation,
-        Operation::SessionRewindPreview | Operation::SessionRewind
+        Operation::Session(SessionOperation::RewindPreview)
+            | Operation::Session(SessionOperation::Rewind)
     ) {
-        let suffix = if *operation == Operation::SessionRewindPreview {
+        let suffix = if *operation == Operation::Session(SessionOperation::RewindPreview) {
             "/preview"
         } else {
             ""
@@ -279,14 +285,15 @@ fn session_extension(operation: &Operation) -> bool {
     }
     if matches!(
         operation,
-        Operation::SessionUndoPreview
-            | Operation::SessionUndo
-            | Operation::SessionRedoPreview
-            | Operation::SessionRedo
+        Operation::Session(SessionOperation::UndoPreview)
+            | Operation::Session(SessionOperation::Undo)
+            | Operation::Session(SessionOperation::RedoPreview)
+            | Operation::Session(SessionOperation::Redo)
     ) {
         let suffix = if matches!(
             operation,
-            Operation::SessionUndoPreview | Operation::SessionRedoPreview
+            Operation::Session(SessionOperation::UndoPreview)
+                | Operation::Session(SessionOperation::RedoPreview)
         ) {
             "/preview"
         } else {
@@ -294,7 +301,8 @@ fn session_extension(operation: &Operation) -> bool {
         };
         let verb = if matches!(
             operation,
-            Operation::SessionUndoPreview | Operation::SessionUndo
+            Operation::Session(SessionOperation::UndoPreview)
+                | Operation::Session(SessionOperation::Undo)
         ) {
             "undo"
         } else {
@@ -307,17 +315,17 @@ fn session_extension(operation: &Operation) -> bool {
         assert_eq!(operation.method().as_str(), "POST");
         return true;
     }
-    if *operation == Operation::SessionReconcile {
+    if *operation == Operation::Session(SessionOperation::Reconcile) {
         assert_eq!(operation.template(), "/api/session/{sessionID}/reconcile");
         assert_eq!(operation.method().as_str(), "POST");
         return true;
     }
-    if *operation == Operation::SessionSnapshot {
+    if *operation == Operation::Session(SessionOperation::Snapshot) {
         assert_eq!(operation.template(), "/api/session/{sessionID}/snapshot");
         assert_eq!(operation.method().as_str(), "GET");
         return true;
     }
-    if *operation == Operation::SideQuestion {
+    if *operation == Operation::Session(SessionOperation::SideQuestion) {
         assert_eq!(operation.method().as_str(), "POST");
         assert!(operation.needs_session());
         assert!(operation.path(None, None).is_err());
@@ -329,78 +337,78 @@ fn session_extension(operation: &Operation) -> bool {
 /// Every operation the client can name, written out by hand.
 const EVERY_NAMEABLE: &[Operation] = &[
     Operation::HealthGet,
-    Operation::IntegrationList,
-    Operation::IntegrationKeyConnect,
-    Operation::IntegrationOAuthConnect,
-    Operation::IntegrationOAuthStatus,
-    Operation::IntegrationOAuthCancel,
-    Operation::IntegrationOAuthComplete,
-    Operation::CredentialRename,
-    Operation::CredentialRemove,
-    Operation::ProviderList,
-    Operation::ProjectList,
-    Operation::ProjectCurrent,
-    Operation::AgentList,
-    Operation::CommandList,
-    Operation::CommandInspect,
-    Operation::InstructionInspect,
-    Operation::ModelList,
-    Operation::ModelDefault,
-    Operation::SessionAgentSelect,
-    Operation::SessionModelSelect,
-    Operation::FormRequestList,
-    Operation::GlobalFormGet,
-    Operation::GlobalFormState,
-    Operation::GlobalFormReply,
-    Operation::GlobalFormCancel,
-    Operation::SessionFormList,
-    Operation::SessionFormGet,
-    Operation::SessionFormState,
-    Operation::SessionFormReply,
-    Operation::SessionFormCancel,
-    Operation::SessionList,
-    Operation::SessionCreate,
-    Operation::SessionFork,
-    Operation::SideQuestion,
-    Operation::SessionGet,
-    Operation::SessionPrompt,
-    Operation::SessionPendingList,
-    Operation::SessionInterrupt,
-    Operation::SessionCompact,
-    Operation::SessionRewindPreview,
-    Operation::SessionRewind,
-    Operation::SessionUndoPreview,
-    Operation::SessionUndo,
-    Operation::SessionRedoPreview,
-    Operation::SessionRedo,
-    Operation::SessionShell,
-    Operation::SessionSandboxWorktreeConfigGet,
-    Operation::SessionSandboxWorktreeConfigCreate,
-    Operation::SessionReconcile,
-    Operation::SessionRename,
-    Operation::SessionDelete,
-    Operation::MessageList,
+    Operation::Integration(IntegrationOperation::List),
+    Operation::Integration(IntegrationOperation::KeyConnect),
+    Operation::Integration(IntegrationOperation::OAuthConnect),
+    Operation::Integration(IntegrationOperation::OAuthStatus),
+    Operation::Integration(IntegrationOperation::OAuthCancel),
+    Operation::Integration(IntegrationOperation::OAuthComplete),
+    Operation::Integration(IntegrationOperation::CredentialRename),
+    Operation::Integration(IntegrationOperation::CredentialRemove),
+    Operation::Catalog(CatalogOperation::ProviderList),
+    Operation::Catalog(CatalogOperation::ProjectList),
+    Operation::Catalog(CatalogOperation::ProjectCurrent),
+    Operation::Catalog(CatalogOperation::AgentList),
+    Operation::Catalog(CatalogOperation::CommandList),
+    Operation::Catalog(CatalogOperation::CommandInspect),
+    Operation::Session(SessionOperation::InstructionInspect),
+    Operation::Catalog(CatalogOperation::ModelList),
+    Operation::Catalog(CatalogOperation::ModelDefault),
+    Operation::Session(SessionOperation::AgentSelect),
+    Operation::Session(SessionOperation::ModelSelect),
+    Operation::Form(FormOperation::RequestList),
+    Operation::Form(FormOperation::GlobalGet),
+    Operation::Form(FormOperation::GlobalState),
+    Operation::Form(FormOperation::GlobalReply),
+    Operation::Form(FormOperation::GlobalCancel),
+    Operation::Form(FormOperation::SessionList),
+    Operation::Form(FormOperation::SessionGet),
+    Operation::Form(FormOperation::SessionState),
+    Operation::Form(FormOperation::SessionReply),
+    Operation::Form(FormOperation::SessionCancel),
+    Operation::Session(SessionOperation::List),
+    Operation::Session(SessionOperation::Create),
+    Operation::Session(SessionOperation::Fork),
+    Operation::Session(SessionOperation::SideQuestion),
+    Operation::Session(SessionOperation::Get),
+    Operation::Session(SessionOperation::Prompt),
+    Operation::Session(SessionOperation::PendingList),
+    Operation::Session(SessionOperation::Interrupt),
+    Operation::Session(SessionOperation::Compact),
+    Operation::Session(SessionOperation::RewindPreview),
+    Operation::Session(SessionOperation::Rewind),
+    Operation::Session(SessionOperation::UndoPreview),
+    Operation::Session(SessionOperation::Undo),
+    Operation::Session(SessionOperation::RedoPreview),
+    Operation::Session(SessionOperation::Redo),
+    Operation::Session(SessionOperation::Shell),
+    Operation::Session(SessionOperation::SandboxWorktreeConfigGet),
+    Operation::Session(SessionOperation::SandboxWorktreeConfigCreate),
+    Operation::Session(SessionOperation::Reconcile),
+    Operation::Session(SessionOperation::Rename),
+    Operation::Session(SessionOperation::Delete),
+    Operation::Session(SessionOperation::MessageList),
     Operation::EventSubscribe,
-    Operation::PermissionRequestList,
-    Operation::SessionSubagentModelGet,
-    Operation::SessionPermissionList,
-    Operation::SessionPermissionCreate,
-    Operation::SandboxGrantList,
-    Operation::SandboxGrantRevoke,
-    Operation::SessionPermissionGet,
-    Operation::SessionPermissionReply,
-    Operation::McpList,
-    Operation::WorkspaceDiff,
-    Operation::UsageDays,
-    Operation::WorkspaceWorktree,
-    Operation::ClaudePlugin,
-    Operation::McpInspect,
-    Operation::McpAuth,
-    Operation::McpConfiguration,
-    Operation::McpReconnect,
-    Operation::McpApproval,
-    Operation::SessionPresetGet,
-    Operation::SessionPresetSelect,
+    Operation::Permission(PermissionOperation::RequestList),
+    Operation::Session(SessionOperation::SubagentModelGet),
+    Operation::Permission(PermissionOperation::SessionList),
+    Operation::Permission(PermissionOperation::SessionCreate),
+    Operation::Permission(PermissionOperation::SandboxGrantList),
+    Operation::Permission(PermissionOperation::SandboxGrantRevoke),
+    Operation::Permission(PermissionOperation::SessionGet),
+    Operation::Permission(PermissionOperation::SessionReply),
+    Operation::Mcp(McpOperation::List),
+    Operation::Catalog(CatalogOperation::WorkspaceDiff),
+    Operation::Catalog(CatalogOperation::UsageDays),
+    Operation::Catalog(CatalogOperation::WorkspaceWorktree),
+    Operation::Catalog(CatalogOperation::ClaudePlugin),
+    Operation::Mcp(McpOperation::Inspect),
+    Operation::Mcp(McpOperation::Auth),
+    Operation::Mcp(McpOperation::Configuration),
+    Operation::Mcp(McpOperation::Reconnect),
+    Operation::Mcp(McpOperation::Approval),
+    Operation::Session(SessionOperation::PresetGet),
+    Operation::Session(SessionOperation::PresetSelect),
 ];
 
 /// Exhaustive by construction: this match fails to compile when a variant is
@@ -408,86 +416,92 @@ const EVERY_NAMEABLE: &[Operation] = &[
 /// in the test below to pass.
 fn exhaustive(operation: Operation) {
     let _exhaustive: &'static str = match operation {
-        Operation::IntegrationList
-        | Operation::IntegrationKeyConnect
-        | Operation::IntegrationOAuthConnect
-        | Operation::IntegrationOAuthStatus
-        | Operation::IntegrationOAuthCancel
-        | Operation::IntegrationOAuthComplete
-        | Operation::CredentialRename
-        | Operation::CredentialRemove => "",
+        Operation::Integration(IntegrationOperation::List)
+        | Operation::Integration(IntegrationOperation::KeyConnect)
+        | Operation::Integration(IntegrationOperation::OAuthConnect)
+        | Operation::Integration(IntegrationOperation::OAuthStatus)
+        | Operation::Integration(IntegrationOperation::OAuthCancel)
+        | Operation::Integration(IntegrationOperation::OAuthComplete)
+        | Operation::Integration(IntegrationOperation::CredentialRename)
+        | Operation::Integration(IntegrationOperation::CredentialRemove) => "",
         Operation::HealthGet => "",
-        Operation::ProviderList => "",
-        Operation::ProjectList => "",
-        Operation::ProjectCurrent => "",
-        Operation::AgentList => "",
-        Operation::CommandList | Operation::CommandInspect | Operation::InstructionInspect => "",
-        Operation::ModelList => "",
-        Operation::ModelDefault => "",
-        Operation::SessionAgentSelect => "",
-        Operation::SessionModelSelect => "",
-        Operation::FormRequestList
-        | Operation::GlobalFormGet
-        | Operation::GlobalFormState
-        | Operation::GlobalFormReply
-        | Operation::GlobalFormCancel => "",
-        Operation::SessionSubagentModelGet => "",
-        Operation::SessionFormList => "",
-        Operation::SessionFormGet => "",
-        Operation::SessionFormState => "",
-        Operation::SessionFormReply => "",
-        Operation::SessionFormCancel => "",
-        Operation::SessionList => "",
-        Operation::SessionCreate | Operation::SessionFork | Operation::SideQuestion => "",
-        Operation::SessionGet => "",
-        Operation::SessionPrompt => "",
-        Operation::SessionPendingList => "",
-        Operation::SessionInterrupt => "",
-        Operation::SessionShell => "",
-        Operation::SessionCompact => "",
-        Operation::SessionRewindPreview
-        | Operation::SessionRewind
-        | Operation::SessionUndoPreview
-        | Operation::SessionUndo
-        | Operation::SessionRedoPreview
-        | Operation::SessionRedo
-        | Operation::SessionSandboxWorktreeConfigGet
-        | Operation::SessionSandboxWorktreeConfigCreate
-        | Operation::SessionReconcile => "",
-        Operation::SessionRename | Operation::SessionDelete => "",
-        Operation::MessageList => "",
-        Operation::SessionSnapshot => "",
+        Operation::Catalog(CatalogOperation::ProviderList) => "",
+        Operation::Catalog(CatalogOperation::ProjectList) => "",
+        Operation::Catalog(CatalogOperation::ProjectCurrent) => "",
+        Operation::Catalog(CatalogOperation::AgentList) => "",
+        Operation::Catalog(CatalogOperation::CommandList)
+        | Operation::Catalog(CatalogOperation::CommandInspect)
+        | Operation::Session(SessionOperation::InstructionInspect) => "",
+        Operation::Catalog(CatalogOperation::ModelList) => "",
+        Operation::Catalog(CatalogOperation::ModelDefault) => "",
+        Operation::Session(SessionOperation::AgentSelect) => "",
+        Operation::Session(SessionOperation::ModelSelect) => "",
+        Operation::Form(FormOperation::RequestList)
+        | Operation::Form(FormOperation::GlobalGet)
+        | Operation::Form(FormOperation::GlobalState)
+        | Operation::Form(FormOperation::GlobalReply)
+        | Operation::Form(FormOperation::GlobalCancel) => "",
+        Operation::Session(SessionOperation::SubagentModelGet) => "",
+        Operation::Form(FormOperation::SessionList) => "",
+        Operation::Form(FormOperation::SessionGet) => "",
+        Operation::Form(FormOperation::SessionState) => "",
+        Operation::Form(FormOperation::SessionReply) => "",
+        Operation::Form(FormOperation::SessionCancel) => "",
+        Operation::Session(SessionOperation::List) => "",
+        Operation::Session(SessionOperation::Create)
+        | Operation::Session(SessionOperation::Fork)
+        | Operation::Session(SessionOperation::SideQuestion) => "",
+        Operation::Session(SessionOperation::Get) => "",
+        Operation::Session(SessionOperation::Prompt) => "",
+        Operation::Session(SessionOperation::PendingList) => "",
+        Operation::Session(SessionOperation::Interrupt) => "",
+        Operation::Session(SessionOperation::Shell) => "",
+        Operation::Session(SessionOperation::Compact) => "",
+        Operation::Session(SessionOperation::RewindPreview)
+        | Operation::Session(SessionOperation::Rewind)
+        | Operation::Session(SessionOperation::UndoPreview)
+        | Operation::Session(SessionOperation::Undo)
+        | Operation::Session(SessionOperation::RedoPreview)
+        | Operation::Session(SessionOperation::Redo)
+        | Operation::Session(SessionOperation::SandboxWorktreeConfigGet)
+        | Operation::Session(SessionOperation::SandboxWorktreeConfigCreate)
+        | Operation::Session(SessionOperation::Reconcile) => "",
+        Operation::Session(SessionOperation::Rename)
+        | Operation::Session(SessionOperation::Delete) => "",
+        Operation::Session(SessionOperation::MessageList) => "",
+        Operation::Session(SessionOperation::Snapshot) => "",
         Operation::EventSubscribe => "",
-        Operation::PermissionRequestList => "",
-        Operation::SandboxGrantList | Operation::SandboxGrantRevoke => "",
-        Operation::SessionPermissionList => "",
-        Operation::SessionPermissionCreate => "",
-        Operation::SessionPermissionGet => "",
-        Operation::SessionPermissionReply => "",
-        Operation::WorkspaceDiff
-        | Operation::UsageDays
-        | Operation::McpContent
-        | Operation::WorkspaceWorktree
-        | Operation::ClaudePlugin
-        | Operation::McpAuth
-        | Operation::McpApproval
-        | Operation::McpConfiguration
-        | Operation::McpReconnect
-        | Operation::McpInspect
-        | Operation::McpList
-        | Operation::SessionPresetGet
-        | Operation::SessionPresetSelect => "",
-        Operation::SessionActive
-        | Operation::SessionMessageGet
-        | Operation::SkillList
-        | Operation::McpAdd
-        | Operation::McpConfigurationList
-        | Operation::HookImport
-        | Operation::SessionCapabilityPut
-        | Operation::InstructionEntryPut
-        | Operation::AuthStatus
-        | Operation::IntegrationEnvConnect
-        | Operation::IntegrationOAuthChallenge => "",
+        Operation::Permission(PermissionOperation::RequestList) => "",
+        Operation::Permission(PermissionOperation::SandboxGrantList)
+        | Operation::Permission(PermissionOperation::SandboxGrantRevoke) => "",
+        Operation::Permission(PermissionOperation::SessionList) => "",
+        Operation::Permission(PermissionOperation::SessionCreate) => "",
+        Operation::Permission(PermissionOperation::SessionGet) => "",
+        Operation::Permission(PermissionOperation::SessionReply) => "",
+        Operation::Catalog(CatalogOperation::WorkspaceDiff)
+        | Operation::Catalog(CatalogOperation::UsageDays)
+        | Operation::Mcp(McpOperation::Content)
+        | Operation::Catalog(CatalogOperation::WorkspaceWorktree)
+        | Operation::Catalog(CatalogOperation::ClaudePlugin)
+        | Operation::Mcp(McpOperation::Auth)
+        | Operation::Mcp(McpOperation::Approval)
+        | Operation::Mcp(McpOperation::Configuration)
+        | Operation::Mcp(McpOperation::Reconnect)
+        | Operation::Mcp(McpOperation::Inspect)
+        | Operation::Mcp(McpOperation::List)
+        | Operation::Session(SessionOperation::PresetGet)
+        | Operation::Session(SessionOperation::PresetSelect) => "",
+        Operation::Session(SessionOperation::Active)
+        | Operation::Session(SessionOperation::MessageGet)
+        | Operation::Catalog(CatalogOperation::SkillList)
+        | Operation::Mcp(McpOperation::Add)
+        | Operation::Mcp(McpOperation::ConfigurationList)
+        | Operation::Catalog(CatalogOperation::HookImport)
+        | Operation::Session(SessionOperation::CapabilityPut)
+        | Operation::Session(SessionOperation::InstructionEntryPut)
+        | Operation::Integration(IntegrationOperation::AuthStatus)
+        | Operation::Integration(IntegrationOperation::EnvConnect)
+        | Operation::Integration(IntegrationOperation::OAuthChallenge) => "",
     };
 }
 
@@ -516,7 +530,7 @@ fn the_all_slice_contains_every_operation_the_client_can_name() {
 #[test]
 fn a_scoped_operation_without_its_scope_is_refused_rather_than_producing_a_brace() {
     assert_eq!(
-        Operation::SessionPrompt.path(None, None),
+        Operation::Session(SessionOperation::Prompt).path(None, None),
         Err(ContractError::SessionRequired {
             operation: "v2.session.prompt"
         })
@@ -530,13 +544,15 @@ fn a_scoped_operation_without_its_scope_is_refused_rather_than_producing_a_brace
     // it. The refusal is witnessed where it now happens, in
     // `an_empty_or_malformed_session_identity_is_refused_at_the_parse`.
     assert_eq!(
-        Operation::SessionPermissionReply.path(Some(&sid(SES)), None),
+        Operation::Permission(PermissionOperation::SessionReply).path(Some(&sid(SES)), None),
         Err(ContractError::RequestRequired {
             operation: "v2.session.permission.reply"
         })
     );
     // And the positive: both placeholders are substituted, none left behind.
-    let Ok(path) = Operation::SessionPermissionReply.path(Some(&sid(SES)), Some("per1")) else {
+    let Ok(path) = Operation::Permission(PermissionOperation::SessionReply)
+        .path(Some(&sid(SES)), Some("per1"))
+    else {
         panic!("both scopes were supplied and the path must resolve");
     };
     assert_eq!(path, format!("/api/session/{SES}/permission/per1/reply"));

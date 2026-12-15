@@ -32,14 +32,14 @@ pub struct PreparedRead {
 pub(super) fn acknowledges(operation: Operation) -> bool {
     matches!(
         operation,
-        Operation::SessionCreate
-            | Operation::SessionDelete
-            | Operation::SessionRename
-            | Operation::SessionPermissionReply
-            | Operation::SessionFormReply
-            | Operation::SessionFormCancel
-            | Operation::GlobalFormReply
-            | Operation::GlobalFormCancel
+        Operation::Session(SessionOperation::Create)
+            | Operation::Session(SessionOperation::Delete)
+            | Operation::Session(SessionOperation::Rename)
+            | Operation::Permission(PermissionOperation::SessionReply)
+            | Operation::Form(FormOperation::SessionReply)
+            | Operation::Form(FormOperation::SessionCancel)
+            | Operation::Form(FormOperation::GlobalReply)
+            | Operation::Form(FormOperation::GlobalCancel)
     )
 }
 
@@ -52,22 +52,34 @@ impl<C: Connection> Client<C> {
     ) -> Result<Option<PreparedRead>, ClientError> {
         self.refused()?;
         let (operation, session, location) = match read {
-            PeriodicRead::Permissions => (Operation::PermissionRequestList, None, None),
-            PeriodicRead::Sessions => (Operation::SessionList, None, None),
+            PeriodicRead::Permissions => (
+                Operation::Permission(PermissionOperation::RequestList),
+                None,
+                None,
+            ),
+            PeriodicRead::Sessions => (Operation::Session(SessionOperation::List), None, None),
             PeriodicRead::SessionForms => {
                 let Some(session) = self.selected.clone() else {
                     self.authority.clear_session_forms();
                     self.reads.forms.session_dirty = false;
                     return Ok(None);
                 };
-                (Operation::SessionFormList, Some(session), None)
+                (
+                    Operation::Form(FormOperation::SessionList),
+                    Some(session),
+                    None,
+                )
             }
             PeriodicRead::LocationForms => {
                 let Some(location) = self.form_location() else {
                     self.authority.clear_location_forms();
                     return Ok(None);
                 };
-                (Operation::FormRequestList, None, Some(location))
+                (
+                    Operation::Form(FormOperation::RequestList),
+                    None,
+                    Some(location),
+                )
             }
         };
         let directory = location.as_ref().map(|at| at.directory.as_str());

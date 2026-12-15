@@ -247,7 +247,7 @@ impl<C: Connection> Client<C> {
     /// is refused as too old where its answer is accepted.
     pub(super) fn read_snapshot(&mut self, session: &SessionWireId) -> Result<(), ClientError> {
         match self.ingest(
-            Operation::SessionSnapshot,
+            Operation::Session(SessionOperation::Snapshot),
             Some(session),
             None,
             None,
@@ -367,7 +367,7 @@ pub(super) fn missing(body: &[u8], bound: usize) -> Option<ClientError> {
     match field("_tag") {
         None => Some(super::refusal::too_old("session snapshots")),
         Some(tag) => Some(ClientError::Refused {
-            operation: Operation::SessionSnapshot.operation_id(),
+            operation: Operation::Session(SessionOperation::Snapshot).operation_id(),
             status: 404,
             message: field("message").unwrap_or(tag).to_owned(),
         }),

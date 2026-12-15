@@ -14,10 +14,10 @@ impl Transport for UndoConnection {
         let operation = request.operation();
         if !matches!(
             operation,
-            Operation::SessionUndoPreview
-                | Operation::SessionUndo
-                | Operation::SessionRedoPreview
-                | Operation::SessionRedo
+            Operation::Session(SessionOperation::UndoPreview)
+                | Operation::Session(SessionOperation::Undo)
+                | Operation::Session(SessionOperation::RedoPreview)
+                | Operation::Session(SessionOperation::Redo)
         ) {
             return self.inner.call(request);
         }
@@ -31,7 +31,8 @@ impl Transport for UndoConnection {
                 })?;
         let body = if matches!(
             operation,
-            Operation::SessionUndoPreview | Operation::SessionRedoPreview
+            Operation::Session(SessionOperation::UndoPreview)
+                | Operation::Session(SessionOperation::RedoPreview)
         ) {
             serde_json::json!({"data":{"sessionID":session,"inputID":"msg_undo_fixture","target":"checkpoint_fixture","paths":["a.txt","b.txt"],"incompletePatches":0,"writes":1,"deletes":1,"bytes":8}})
         } else {
@@ -164,7 +165,10 @@ fn pu_lost_undo_replies_block_prompts_until_the_same_journal_receipt_arrives() {
 fn pu_undo_refusal_preserves_its_cause_without_hiding_uncertain_server_failures() {
     let client = fixture(0, "applied");
     let body = serde_json::json!({"_tag":"ConflictError","message":"File undo unavailable: the capture baseline changed.","resource":"execution"}).to_string().into_bytes();
-    for operation in [Operation::SessionUndoPreview, Operation::SessionUndo] {
+    for operation in [
+        Operation::Session(SessionOperation::UndoPreview),
+        Operation::Session(SessionOperation::Undo),
+    ] {
         let error = client.accept_response(
             operation,
             WireResponse {
@@ -238,7 +242,10 @@ fn pu_undo_retry_conflict_does_not_disprove_the_lost_requests_effects() {
 fn a_prompt_refused_by_a_lost_tool_run_names_reconcile() {
     let client = fixture(0, "applied");
     let body = serde_json::json!({"_tag":"ConflictError","message":"an earlier tool run was lost before its result was recorded; run /reconcile to record it as unknown and continue","resource":"execution"}).to_string().into_bytes();
-    for operation in [Operation::SessionPrompt, Operation::SessionReconcile] {
+    for operation in [
+        Operation::Session(SessionOperation::Prompt),
+        Operation::Session(SessionOperation::Reconcile),
+    ] {
         let error = client.accept_response(
             operation,
             WireResponse {
@@ -294,7 +301,10 @@ fn a_lost_redo_reply_reconciles_through_the_same_reviewed_redo() {
     let receipt = redo_apply(&mut client).unwrap_or_else(|error| panic!("reconcile: {error}"));
     assert_eq!(receipt, "fixture journal outcome");
     assert!(client.submissions.undo.uncertain.is_none());
-    assert_eq!(client.connection.applied, [Operation::SessionRedo; 3]);
+    assert_eq!(
+        client.connection.applied,
+        [Operation::Session(SessionOperation::Redo); 3]
+    );
     assert!(client
         .connection
         .commits
@@ -322,7 +332,10 @@ fn a_reviewed_restore_applies_only_in_its_own_direction() {
     );
     assert!(client.connection.commits.is_empty());
     redo_apply(&mut client).unwrap_or_else(|error| panic!("redo: {error}"));
-    assert_eq!(client.connection.applied, [Operation::SessionRedo]);
+    assert_eq!(
+        client.connection.applied,
+        [Operation::Session(SessionOperation::Redo)]
+    );
     let redo = client
         .prepare_file_redo()
         .unwrap_or_else(|error| panic!("redo preview: {error}"));

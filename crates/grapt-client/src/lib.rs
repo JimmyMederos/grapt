@@ -221,7 +221,9 @@ pub use client::{
 // exactly the shape a future author restores by accident. Identity law now has
 // one carrier — `grapt_types` — reached through `crate::wire`.
 pub use contract::{
-    ContractError, DurableRef, EventEnvelope, EventMember, Method, Operation, DURABLE_VERSION,
+    CatalogOperation, ContractError, DurableRef, EventEnvelope, EventMember, FormOperation,
+    IntegrationOperation, McpOperation, Method, Operation, PermissionOperation, SessionOperation,
+    DURABLE_VERSION,
 };
 pub use cursor::{Admission, DurableCursor, GapReason, StreamState};
 #[cfg(any(test, feature = "test-double"))]

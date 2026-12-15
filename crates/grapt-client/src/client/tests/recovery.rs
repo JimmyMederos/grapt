@@ -112,7 +112,8 @@ impl Transport for QuietPeer {
     fn call(&mut self, request: &WireRequest) -> Result<WireResponse, TransportError> {
         if matches!(
             request.operation(),
-            Operation::MessageList | Operation::SessionSnapshot
+            Operation::Session(SessionOperation::MessageList)
+                | Operation::Session(SessionOperation::Snapshot)
         ) {
             self.attempts += 1;
             if std::mem::take(&mut self.fail_history) {
@@ -207,7 +208,11 @@ fn a_session_the_service_lost_is_forgotten_after_one_not_found(
     let session = client.create_session()?;
     super::prove(&mut client);
     // The service loses the Session behind this client's back.
-    let delete = WireRequest::new(Operation::SessionDelete, Some(&session), None)?;
+    let delete = WireRequest::new(
+        Operation::Session(SessionOperation::Delete),
+        Some(&session),
+        None,
+    )?;
     client.connection.call(&delete)?;
     client.peer_mut().set_fault(Fault::CloseStream);
     let mut not_found = 0;

@@ -22,9 +22,13 @@ impl<C: Connection> Client<C> {
             ));
         }
         let location = self.form_location().ok_or(ClientError::NoProject)?;
-        let wire = WireRequest::new(Operation::ClaudePlugin, None, None)?
-            .with_query("location[directory]", &location.directory)
-            .with_body(crate::wire::encode_claude_plugin(&request)?);
+        let wire = WireRequest::new(
+            Operation::Catalog(CatalogOperation::ClaudePlugin),
+            None,
+            None,
+        )?
+        .with_query("location[directory]", &location.directory)
+        .with_body(crate::wire::encode_claude_plugin(&request)?);
         self.claude_plugin.location = Some(location);
         let response = self.begin_operator(&wire);
         self.claude_plugin_result(response)
@@ -46,7 +50,8 @@ impl<C: Connection> Client<C> {
         let location = self.claude_plugin.location.take();
         self.connection.cancel_operator();
         let response = result?.ok_or(ClientError::NoProject)?;
-        let bytes = self.accept_response(Operation::ClaudePlugin, response)?;
+        let bytes =
+            self.accept_response(Operation::Catalog(CatalogOperation::ClaudePlugin), response)?;
         let message = crate::wire::decode_claude_plugin(&bytes)?;
         if location != self.form_location() {
             return Err(ClientError::InvalidInput(

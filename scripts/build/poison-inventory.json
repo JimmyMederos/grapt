@@ -709,7 +709,7 @@
   },
   {
    "file": "crates/grapt-client/src/api.rs",
-   "line": 589,
+   "line": 611,
    "function": "streak",
    "guard": "self.streak",
    "kind": "std-lock",

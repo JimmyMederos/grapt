@@ -4,7 +4,7 @@ use crate::backend::{commands, reads::Reads, sessions, step::Turn, CommandId, Ou
 use crate::bridge::Bridge;
 use grapt_client::{
     contract::Operation, wire::SessionWireId, Accepted, Client, ClientError, Done, PreparedCall,
-    TransportError, WireResponse,
+    SessionOperation, TransportError, WireResponse,
 };
 
 impl Lane {
@@ -298,7 +298,7 @@ impl Lane {
     fn opened(&mut self, id: CommandId, session: SessionWireId, done: Result<Done, ClientError>) {
         self.select(id);
         let not_found = matches!(&done, Err(ClientError::Status { operation, status: 404 })
-            if *operation == Operation::SessionGet.operation_id());
+            if *operation == Operation::Session(SessionOperation::Get).operation_id());
         if not_found {
             let message = crate::sessions::Message::Unavailable { id: session };
             self.settled.outcomes.push((id, Outcome::Session(message)));
@@ -386,6 +386,6 @@ fn survives_revocation(
     response: &Result<WireResponse, TransportError>,
 ) -> bool {
     matches!(job, Job::Change(..))
-        && call.request.operation() == Operation::SessionRewind
+        && call.request.operation() == Operation::Session(SessionOperation::Rewind)
         && matches!(response, Ok(wire) if wire.is_success())
 }

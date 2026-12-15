@@ -9,10 +9,10 @@ struct ForkPeer {
 }
 impl Transport for ForkPeer {
     fn call(&mut self, request: &WireRequest) -> Result<WireResponse, TransportError> {
-        if request.operation() == Operation::SessionPrompt {
+        if request.operation() == Operation::Session(SessionOperation::Prompt) {
             self.prompts += 1;
         }
-        if request.operation() == Operation::SessionRewindPreview {
+        if request.operation() == Operation::Session(SessionOperation::RewindPreview) {
             let session = request
                 .path()
                 .split('/')
@@ -22,7 +22,7 @@ impl Transport for ForkPeer {
                 "sessionID":session,"messageID":"msg_selected","tip":12,"prompt":"edit this earlier task"
             }}).to_string().into_bytes() });
         }
-        if request.operation() == Operation::SessionFork {
+        if request.operation() == Operation::Session(SessionOperation::Fork) {
             self.requests.push(
                 serde_json::from_slice(request.body().ok_or(TransportError::NotConnected)?)
                     .map_err(|_| TransportError::NotConnected)?,
@@ -47,8 +47,12 @@ impl Transport for ForkPeer {
                 .create_child_session("Fork", &parent)
                 .ok_or(TransportError::NotConnected)?;
             return self.inner.call(
-                &WireRequest::new(Operation::SessionGet, Some(&child), None)
-                    .map_err(|_| TransportError::NotConnected)?,
+                &WireRequest::new(
+                    Operation::Session(SessionOperation::Get),
+                    Some(&child),
+                    None,
+                )
+                .map_err(|_| TransportError::NotConnected)?,
             );
         }
         self.inner.call(request)

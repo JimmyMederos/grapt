@@ -31,7 +31,7 @@
 //! place a socket is touched.
 
 use crate::bounds::Bounds;
-use crate::contract::Operation;
+use crate::contract::{McpOperation, Operation, SessionOperation};
 
 use thiserror::Error;
 
@@ -117,11 +117,13 @@ impl WireRequest {
             operation,
             path,
             // Live diagnostics are not part of the durable replay contract.
-            query: if operation == Operation::MessageList {
+            query: if operation == Operation::Session(SessionOperation::MessageList) {
                 vec![("diagnostics".to_owned(), "cache".to_owned())]
             } else if matches!(
                 operation,
-                Operation::McpList | Operation::McpInspect | Operation::McpContent
+                Operation::Mcp(McpOperation::List)
+                    | Operation::Mcp(McpOperation::Inspect)
+                    | Operation::Mcp(McpOperation::Content)
             ) {
                 session
                     .map(|id| {
@@ -145,7 +147,11 @@ impl WireRequest {
     pub fn durable_messages(
         session: &crate::identity::SessionWireId,
     ) -> Result<Self, TransportError> {
-        let mut request = Self::new(Operation::MessageList, Some(session), None)?;
+        let mut request = Self::new(
+            Operation::Session(SessionOperation::MessageList),
+            Some(session),
+            None,
+        )?;
         request.query.clear();
         Ok(request)
     }

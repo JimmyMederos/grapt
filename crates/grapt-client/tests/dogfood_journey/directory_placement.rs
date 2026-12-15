@@ -35,7 +35,11 @@ fn directory_launch_keeps_non_git_and_nested_git_session_placement(
         client.select_model(&model)?;
         let session = client.create_session()?;
         let mut http = HttpConnection::attach(address, credential(), Bounds::PRODUCTION);
-        let request = WireRequest::new(Operation::SessionGet, Some(&session), None)?;
+        let request = WireRequest::new(
+            Operation::Session(SessionOperation::Get),
+            Some(&session),
+            None,
+        )?;
         let saved = grapt_client::wire::decode_session_attachment(&http.call(&request)?.body)?;
         assert_eq!(
             fs::canonicalize(&saved.project.worktree)?,

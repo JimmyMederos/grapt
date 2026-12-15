@@ -25,7 +25,10 @@
 use std::collections::BTreeMap;
 
 use crate::bounds::Bounds;
-use crate::contract::{EventEnvelope, Operation};
+use crate::contract::{
+    CatalogOperation, EventEnvelope, FormOperation, McpOperation, Operation, PermissionOperation,
+    SessionOperation,
+};
 use crate::cursor::{Admission, GapReason, StreamState};
 use crate::projection::{ProjectionError, SessionView};
 #[cfg(test)]
@@ -504,7 +507,10 @@ impl<C: Connection> Client<C> {
         }
         // Location and paging are named parameters rather than an open query
         // builder, keeping route addressing and response validation here.
-        let mcp_catalog = matches!(operation, Operation::McpList | Operation::McpInspect);
+        let mcp_catalog = matches!(
+            operation,
+            Operation::Mcp(McpOperation::List) | Operation::Mcp(McpOperation::Inspect)
+        );
         // A saved Session may have a nested cwd. Its identity is the complete
         // MCP coordinate; the checkout root would conflict with that placement.
         let location = location.filter(|_| !mcp_catalog || session.is_none());
@@ -513,11 +519,11 @@ impl<C: Connection> Client<C> {
         }
         if matches!(
             operation,
-            Operation::ProjectCurrent
-                | Operation::AgentList
-                | Operation::ModelList
-                | Operation::ModelDefault
-                | Operation::FormRequestList
+            Operation::Catalog(CatalogOperation::ProjectCurrent)
+                | Operation::Catalog(CatalogOperation::AgentList)
+                | Operation::Catalog(CatalogOperation::ModelList)
+                | Operation::Catalog(CatalogOperation::ModelDefault)
+                | Operation::Form(FormOperation::RequestList)
         ) {
             let query_session = session.or_else(|| {
                 self.catalog_refresh
@@ -550,7 +556,14 @@ impl<C: Connection> Client<C> {
 
     /// Refresh the session picker, decoding the REAL `SessionsResponseDto`.
     pub fn refresh_sessions(&mut self) -> Result<(), ClientError> {
-        let bytes = self.ingest(Operation::SessionList, None, None, None, None, None)?;
+        let bytes = self.ingest(
+            Operation::Session(SessionOperation::List),
+            None,
+            None,
+            None,
+            None,
+            None,
+        )?;
         self.accept_sessions(&bytes)
     }
 
@@ -757,7 +770,7 @@ impl<C: Connection> Client<C> {
         body: Vec<u8>,
     ) -> Result<(), ClientError> {
         self.ingest(
-            Operation::SessionInterrupt,
+            Operation::Session(SessionOperation::Interrupt),
             Some(session),
             None,
             Some(body),
@@ -784,7 +797,7 @@ impl<C: Connection> Client<C> {
         session: &crate::wire::SessionWireId,
     ) -> Result<(), ClientError> {
         let bytes = self.ingest(
-            Operation::SessionSubagentModelGet,
+            Operation::Session(SessionOperation::SubagentModelGet),
             Some(session),
             None,
             None,
@@ -924,7 +937,10 @@ mod usage_days {
 
         /// Read the recorded usage off the loop: the last 26 weeks, by UTC day.
         pub fn prepare_usage_days(&mut self) -> Result<PreparedCall, ClientError> {
-            self.prepare_call(Step::UsageDays, Route::new(Operation::UsageDays, None))
+            self.prepare_call(
+                Step::UsageDays,
+                Route::new(Operation::Catalog(CatalogOperation::UsageDays), None),
+            )
         }
 
         /// Any answer, readable or not, replaces the last one: a refusal is kept

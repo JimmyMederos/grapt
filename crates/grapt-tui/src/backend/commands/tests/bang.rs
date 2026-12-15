@@ -30,7 +30,10 @@ fn bang_runs_a_command_a_bare_bang_refuses_and_a_double_bang_is_a_literal() -> T
     client.pump()?;
     assert!(run(&mut client, "!!hello there")?.consume);
     assert_eq!(client.peer_mut().prompts, ["!hello there"]);
-    assert!(!client.peer_mut().calls.contains(&Operation::SessionShell));
+    assert!(!client
+        .peer_mut()
+        .calls
+        .contains(&Operation::Session(SessionOperation::Shell)));
 
     let mut draft = prepared(false)?;
     let done = execute(&mut draft, "!ls").ok_or("bang not recognized")?;

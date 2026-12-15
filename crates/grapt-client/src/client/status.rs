@@ -14,7 +14,7 @@ impl<C: Connection> Client<C> {
         self.request_repository_status();
         match self.selected.clone() {
             Some(session) => {
-                let route = Route::new(Operation::SessionGet, Some(&session));
+                let route = Route::new(Operation::Session(SessionOperation::Get), Some(&session));
                 self.prepare_call(Step::StatusModel(session.clone()), route)
                     .map(Accepted::Next)
             }
@@ -67,7 +67,7 @@ impl<C: Connection> Client<C> {
                 .clone();
             let route = Route {
                 location: Some(&directory),
-                ..Route::new(Operation::ProviderList, None)
+                ..Route::new(Operation::Catalog(CatalogOperation::ProviderList), None)
             };
             self.prepare_call(Step::StatusAccount(session, provider), route)
         })();

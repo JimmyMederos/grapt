@@ -4,7 +4,7 @@ use super::*;
 use crate::service::{Limits, Service};
 use crate::test_support::settled;
 use grapt_api::ProductHealth;
-use grapt_client::{wire::session_id, Operation};
+use grapt_client::{wire::session_id, Operation, SessionOperation};
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -148,7 +148,7 @@ mod local {
         publish(&hosted.hub, "evt_tui_live")?;
         assert!(delivered(&mut bridge, "evt_tui_live"));
 
-        let request = WireRequest::new(Operation::SessionList, None, None)?;
+        let request = WireRequest::new(Operation::Session(SessionOperation::List), None, None)?;
         assert_eq!(bridge.call(&request)?.status, 200);
         assert_eq!(bridge.read_peer()?.call(&request)?.status, 200);
 

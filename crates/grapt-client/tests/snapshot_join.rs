@@ -6,7 +6,7 @@ use grapt_client::{
     double::ContractDouble,
     transport::{FramePoll, Transport, TransportError, WireRequest, WireResponse},
     wire::{SessionWireId, Spelled},
-    Client,
+    Client, SessionOperation,
 };
 use serde_json::json;
 use std::collections::VecDeque;
@@ -22,7 +22,7 @@ struct Peer {
 }
 impl Transport for Peer {
     fn call(&mut self, request: &WireRequest) -> Result<WireResponse, TransportError> {
-        if request.operation() == Operation::SessionSnapshot {
+        if request.operation() == Operation::Session(SessionOperation::Snapshot) {
             self.snapshots += 1;
             return Ok(self.snapshot.clone());
         }
@@ -63,7 +63,7 @@ fn client_at(
         .create_session("snapshot join")
         .ok_or("session bound")?;
     let rows = inner.call(&WireRequest::new(
-        Operation::MessageList,
+        Operation::Session(SessionOperation::MessageList),
         Some(&session),
         None,
     )?)?;

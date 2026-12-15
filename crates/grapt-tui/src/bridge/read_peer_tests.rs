@@ -21,7 +21,9 @@ fn a_read_on_a_refused_attachment_never_reaches_the_service() -> Result {
     let peer = bridge.read_peer()?;
     bridge.refuse_stream("session snapshots");
     let request = WireRequest::new(
-        grapt_client::contract::Operation::PermissionRequestList,
+        grapt_client::contract::Operation::Permission(
+            grapt_client::contract::PermissionOperation::RequestList,
+        ),
         None,
         None,
     )?;
@@ -47,7 +49,9 @@ fn fixture() -> Result<(TcpListener, Bridge)> {
 
 fn list() -> Result<WireRequest> {
     Ok(WireRequest::new(
-        grapt_client::contract::Operation::PermissionRequestList,
+        grapt_client::contract::Operation::Permission(
+            grapt_client::contract::PermissionOperation::RequestList,
+        ),
         None,
         None,
     )?)

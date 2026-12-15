@@ -8,7 +8,8 @@ use crate::{
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use grapt_client::{
     wire::{SessionWireId, Spelled},
-    Bounds, ContractDouble, Operation, Transport, TransportError, WireRequest, WireResponse,
+    Bounds, CatalogOperation, ContractDouble, Operation, PermissionOperation, SessionOperation,
+    Transport, TransportError, WireRequest, WireResponse,
 };
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -128,20 +129,22 @@ impl Transport for Peer {
     fn call(&mut self, request: &WireRequest) -> std::result::Result<WireResponse, TransportError> {
         assert!(self.calls.len() < 256, "fixture call bound");
         self.calls.push(request.operation());
-        if request.operation() == Operation::SessionGet {
+        if request.operation() == Operation::Session(SessionOperation::Get) {
             return Ok(WireResponse {
                 status: if self.fail { 503 } else { 200 },
                 body: self.saved.clone(),
             });
         }
-        if self.defer_snapshot && request.operation() == Operation::SessionSnapshot {
+        if self.defer_snapshot
+            && request.operation() == Operation::Session(SessionOperation::Snapshot)
+        {
             return Ok(WireResponse {
                 status: 503,
                 body: Vec::new(),
             });
         }
         let mut response = self.inner.call(request)?;
-        if request.operation() == Operation::ModelList {
+        if request.operation() == Operation::Catalog(CatalogOperation::ModelList) {
             let mut body: serde_json::Value =
                 serde_json::from_slice(&response.body).map_err(|e| TransportError::Io {
                     reason: e.to_string(),
@@ -224,7 +227,7 @@ fn attachment_restores_exact_effort_without_selection_or_creation_writes() -> Re
             .peer_mut()
             .calls
             .iter()
-            .filter(|op| **op == Operation::PermissionRequestList)
+            .filter(|op| **op == Operation::Permission(PermissionOperation::RequestList))
             .count(),
         1,
         "the canonical attachment read also supplies startup protection"
@@ -239,11 +242,11 @@ fn attachment_restores_exact_effort_without_selection_or_creation_writes() -> Re
     );
     assert!(!client.peer_mut().calls.iter().any(|op| matches!(
         op,
-        Operation::SessionCreate
-            | Operation::SessionPrompt
-            | Operation::SessionAgentSelect
-            | Operation::SessionModelSelect
-            | Operation::SessionPresetSelect
+        Operation::Session(SessionOperation::Create)
+            | Operation::Session(SessionOperation::Prompt)
+            | Operation::Session(SessionOperation::AgentSelect)
+            | Operation::Session(SessionOperation::ModelSelect)
+            | Operation::Session(SessionOperation::PresetSelect)
     )));
     Ok(())
 }
@@ -312,7 +315,10 @@ fn missing_choices_and_forms_never_authorize_automatic_submission() -> Result {
         let readiness =
             attached(&mut client, &session).map_err(|error| format!("{case}: {error}"))?;
         assert_eq!(readiness, Readiness::Manual, "{case}");
-        assert!(!client.peer_mut().calls.contains(&Operation::SessionPrompt));
+        assert!(!client
+            .peer_mut()
+            .calls
+            .contains(&Operation::Session(SessionOperation::Prompt)));
     }
     Ok(())
 }
@@ -412,14 +418,20 @@ fn saved_choices_and_launch_effort_validate_before_submission() -> Result {
                 assert!(client.submit_seat_startup("refused").is_err());
             }
             let calls = &client.peer_mut().calls;
-            assert!(!calls
-                .iter()
-                .any(|op| matches!(op, Operation::SessionPrompt | Operation::SessionCreate)));
+            assert!(!calls.iter().any(|op| matches!(
+                op,
+                Operation::Session(SessionOperation::Prompt)
+                    | Operation::Session(SessionOperation::Create)
+            )));
             if level != "high" {
-                assert!(!calls.contains(&Operation::SessionModelSelect));
+                assert!(!calls.contains(&Operation::Session(SessionOperation::ModelSelect)));
                 continue;
             }
-            let request = WireRequest::new(Operation::SessionGet, Some(&session), None)?;
+            let request = WireRequest::new(
+                Operation::Session(SessionOperation::Get),
+                Some(&session),
+                None,
+            )?;
             let bytes = client.peer_mut().inner.call(&request)?.body;
             let saved = grapt_client::wire::decode_session_model(&bytes)?.ok_or("saved model")?;
             assert_eq!(saved.variant.as_ref().map(Spelled::spelled), Some("high"));

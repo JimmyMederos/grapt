@@ -138,7 +138,14 @@ impl<C: Connection> Client<C> {
         session: &SessionWireId,
         override_effort: bool,
     ) -> Result<(), ClientError> {
-        let response = self.ingest(Operation::SessionGet, Some(session), None, None, None, None);
+        let response = self.ingest(
+            Operation::Session(SessionOperation::Get),
+            Some(session),
+            None,
+            None,
+            None,
+            None,
+        );
         if matches!(&response, Err(ClientError::Status { status: 404, .. })) {
             self.forget_session(session);
         }
@@ -155,7 +162,7 @@ impl<C: Connection> Client<C> {
             // inside its repository. Compare the resolved checkout roots, not
             // that nested cwd against the launcher's repository root.
             let bytes = self.ingest(
-                Operation::ProjectCurrent,
+                Operation::Catalog(CatalogOperation::ProjectCurrent),
                 Some(session),
                 None,
                 None,

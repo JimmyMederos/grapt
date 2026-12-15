@@ -22,7 +22,7 @@ impl Connection for Held {
         request: &WireRequest,
     ) -> Result<Option<WireResponse>, TransportError> {
         let response = self.inner.call(request)?;
-        if request.operation() == Operation::PermissionRequestList {
+        if request.operation() == Operation::Permission(PermissionOperation::RequestList) {
             self.held = Some(response);
             return Ok(None);
         }

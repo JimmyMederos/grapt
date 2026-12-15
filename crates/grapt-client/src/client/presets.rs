@@ -25,7 +25,7 @@ impl<C: Connection> Client<C> {
         self.refuse_while_launch_applies()?;
         let session = self.prepare_permission_preset_read()?;
         let result = self.ingest(
-            Operation::SessionPresetGet,
+            Operation::Session(SessionOperation::PresetGet),
             Some(&session),
             None,
             None,
@@ -41,7 +41,7 @@ impl<C: Connection> Client<C> {
         let session = self.prepare_permission_preset_read()?;
         let body = crate::wire::encode_preset(preset)?;
         let result = self.ingest(
-            Operation::SessionPresetSelect,
+            Operation::Session(SessionOperation::PresetSelect),
             Some(&session),
             None,
             Some(body),
@@ -75,7 +75,10 @@ impl<C: Connection> Client<C> {
         };
         let route = Route {
             body: Some(crate::wire::encode_preset(preset)?),
-            ..Route::new(Operation::SessionPresetSelect, Some(&read.session))
+            ..Route::new(
+                Operation::Session(SessionOperation::PresetSelect),
+                Some(&read.session),
+            )
         };
         self.prepare_call(Step::PresetSelect(read.clone(), preset), route)
     }
@@ -104,7 +107,10 @@ impl<C: Connection> Client<C> {
     }
 
     fn preset_read_step(&mut self, read: PresetRead) -> Result<PreparedCall, ClientError> {
-        let route = Route::new(Operation::SessionPresetGet, Some(&read.session));
+        let route = Route::new(
+            Operation::Session(SessionOperation::PresetGet),
+            Some(&read.session),
+        );
         self.prepare_call(Step::PresetRead(read.clone()), route)
     }
 
@@ -274,8 +280,8 @@ impl<C: Connection> Client<C> {
                 continue;
             }
             let operation = match job.phase {
-                Phase::Apply(_) => Operation::SessionPresetSelect,
-                Phase::Read => Operation::SessionPresetGet,
+                Phase::Apply(_) => Operation::Session(SessionOperation::PresetSelect),
+                Phase::Read => Operation::Session(SessionOperation::PresetGet),
             };
             let result = (|| -> Result<Option<Vec<u8>>, ClientError> {
                 let response = if job.pending {

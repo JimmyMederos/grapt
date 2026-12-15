@@ -431,8 +431,8 @@ mod tests {
     };
     use crossterm::event::{KeyEvent, KeyModifiers};
     use grapt_client::{
-        Bounds, Client, ContractDouble, Operation, Transport, TransportError, WireRequest,
-        WireResponse,
+        Bounds, CatalogOperation, Client, ContractDouble, Operation, Transport, TransportError,
+        WireRequest, WireResponse,
     };
     use ratatui::{backend::TestBackend, Terminal};
     use std::sync::mpsc;
@@ -447,7 +447,8 @@ mod tests {
     impl Transport for EmptyRoster {
         fn call(&mut self, request: &WireRequest) -> Result<WireResponse, TransportError> {
             let mut response = self.inner.call(request)?;
-            if request.operation() == Operation::AgentList && self.empty {
+            if request.operation() == Operation::Catalog(CatalogOperation::AgentList) && self.empty
+            {
                 self.reads += 1;
                 let mut body: serde_json::Value =
                     serde_json::from_slice(&response.body).map_err(|error| TransportError::Io {

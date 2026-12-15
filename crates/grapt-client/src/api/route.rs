@@ -4,7 +4,7 @@
 //! path and method come from the table every client reads, never from a
 //! hand-typed string here. The request stays bytes, so whichever transport
 //! carries it, a socket or an in-process host, sends the same request.
-use crate::contract::Operation;
+use crate::contract::{FormOperation, Operation, PermissionOperation, SessionOperation};
 use crate::transport::WireRequest;
 use crate::wire::{self, FormWireId, PermissionWireId, SessionWireId, Spelled, WireError};
 use grapt_api::wire::{CredentialIdDto, IntegrationAttemptIdDto, IntegrationIdDto};
@@ -56,7 +56,11 @@ pub fn credential(
 /// Address one durable message of `session`, by the id the service gave it.
 pub fn message(session: &SessionId, message: &str) -> Result<WireRequest, ApiClientError> {
     let message = wire::message_id(message).map_err(refused)?;
-    typed(Operation::SessionMessageGet, session, &message)
+    typed(
+        Operation::Session(SessionOperation::MessageGet),
+        session,
+        &message,
+    )
 }
 
 /// Address `session`'s durable history.
@@ -87,12 +91,16 @@ pub fn permission_reply(
     session: &SessionId,
     permission: &PermissionWireId,
 ) -> Result<WireRequest, ApiClientError> {
-    typed(Operation::SessionPermissionReply, session, permission)
+    typed(
+        Operation::Permission(PermissionOperation::SessionReply),
+        session,
+        permission,
+    )
 }
 
 /// Address the cancellation of one form of `session`.
 pub fn form_cancel(session: &SessionId, form: &FormWireId) -> Result<WireRequest, ApiClientError> {
-    typed(Operation::SessionFormCancel, session, form)
+    typed(Operation::Form(FormOperation::SessionCancel), session, form)
 }
 
 fn typed<S: Spelled>(

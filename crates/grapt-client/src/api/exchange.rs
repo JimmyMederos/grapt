@@ -4,7 +4,7 @@
 //! read under the same bounds.
 use std::time::Duration;
 
-use crate::contract::Operation;
+use crate::contract::{Operation, SessionOperation};
 use crate::transport::WireRequest;
 use grapt_api::LocalError;
 use http::StatusCode;
@@ -185,7 +185,8 @@ impl Body {
 fn operation_allowance(operation: Operation) -> Option<Duration> {
     matches!(
         operation,
-        Operation::SessionCreate | Operation::SessionModelSelect
+        Operation::Session(SessionOperation::Create)
+            | Operation::Session(SessionOperation::ModelSelect)
     )
     .then_some(grapt_api::wire::SESSION_MODEL_SELECT_ALLOWANCE)
 }
@@ -261,7 +262,10 @@ mod tests {
 
     #[test]
     fn a_selection_is_allowed_the_services_whole_refresh_wait() {
-        for operation in [Operation::SessionCreate, Operation::SessionModelSelect] {
+        for operation in [
+            Operation::Session(SessionOperation::Create),
+            Operation::Session(SessionOperation::ModelSelect),
+        ] {
             assert!(operation_allowance(operation)
                 .is_some_and(|allowance| allowance > grapt_api::wire::SESSION_MODEL_REFRESH_WAIT));
         }

@@ -46,7 +46,7 @@ impl<C: Connection> Client<C> {
             ));
         }
         let body = self.session_create_body_in(directory)?;
-        self.begin_worktree_request(Operation::SessionCreate, body, None)
+        self.begin_worktree_request(Operation::Session(SessionOperation::Create), body, None)
     }
 
     pub(super) fn session_create_body_in(&self, directory: &str) -> Result<Vec<u8>, ClientError> {
@@ -113,7 +113,7 @@ impl<C: Connection> Client<C> {
         }
         let route = Route {
             body: Some(body),
-            ..Route::new(Operation::SessionCreate, None)
+            ..Route::new(Operation::Session(SessionOperation::Create), None)
         };
         let stamp = self.selection_stamp;
         self.prepare_call(Step::Create(stamp), route)
@@ -174,7 +174,7 @@ impl<C: Connection> Client<C> {
         if let Some(unentered) = self.moved(&made) {
             return Ok(unentered);
         }
-        let route = Route::new(Operation::SessionList, None);
+        let route = Route::new(Operation::Session(SessionOperation::List), None);
         match self.prepare_call(Step::Created(made), route) {
             Ok(call) => Ok(Accepted::Next(call)),
             Err(error) => Ok(unentered(session, &error.to_string())),
@@ -204,7 +204,10 @@ impl<C: Connection> Client<C> {
             return Ok(unentered(&made.session, &error.to_string()));
         }
         let session = made.session.clone();
-        let route = Route::new(Operation::SessionSubagentModelGet, Some(&session));
+        let route = Route::new(
+            Operation::Session(SessionOperation::SubagentModelGet),
+            Some(&session),
+        );
         match self.prepare_call(Step::CreatedSubagents(made), route) {
             Ok(call) => Ok(Accepted::Next(call)),
             Err(error) => Ok(unentered(&session, &error.to_string())),
@@ -264,7 +267,14 @@ impl<C: Connection> Client<C> {
         if draft {
             self.draft_creation = Draft::Unconfirmed;
         }
-        let result = self.ingest(Operation::SessionCreate, None, None, Some(body), None, None);
+        let result = self.ingest(
+            Operation::Session(SessionOperation::Create),
+            None,
+            None,
+            Some(body),
+            None,
+            None,
+        );
         // This classification belongs to the creation request itself. A failed
         // list or attachment AFTER a successful create cannot make it unsent.
         if draft && result.as_ref().is_err_and(definitely_unsent) {

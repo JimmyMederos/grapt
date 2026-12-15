@@ -4,10 +4,10 @@ use crate::backend::CommandId;
 pub(super) fn handles(operation: Operation) -> bool {
     matches!(
         operation,
-        Operation::McpAuth
-            | Operation::McpConfiguration
-            | Operation::McpReconnect
-            | Operation::McpApproval
+        Operation::Mcp(McpOperation::Auth)
+            | Operation::Mcp(McpOperation::Configuration)
+            | Operation::Mcp(McpOperation::Reconnect)
+            | Operation::Mcp(McpOperation::Approval)
     )
 }
 
@@ -15,7 +15,7 @@ pub(super) fn response(
     peer: &mut Peer,
     request: &WireRequest,
 ) -> Result<WireResponse, TransportError> {
-    if request.operation() != Operation::McpAuth {
+    if request.operation() != Operation::Mcp(McpOperation::Auth) {
         return configuration_response(peer, request);
     }
     if let Some(socket) = &mut peer.auth_socket {
@@ -213,7 +213,7 @@ fn a_pending_browser_setup_allows_interrupts_and_finishes_on_a_later_pump() -> T
     assert!(client
         .peer_mut()
         .calls
-        .contains(&Operation::SessionInterrupt));
+        .contains(&Operation::Session(SessionOperation::Interrupt)));
     release.send(())?;
     let done = settle_operator(&mut client, &mut submissions)?;
     assert!(done.consume && matches!(done.view, Some(View::Text(_))));
@@ -242,7 +242,7 @@ pub(super) fn configuration_response(
     peer: &mut Peer,
     request: &WireRequest,
 ) -> Result<WireResponse, TransportError> {
-    if request.operation() == Operation::McpApproval {
+    if request.operation() == Operation::Mcp(McpOperation::Approval) {
         return Ok(WireResponse { status: 200, body: serde_json::to_vec(&serde_json::json!({
             "fingerprint":"a".repeat(64), "source":"/work/project-a/grapt.jsonc",
             "directory":"/work/project-a/nested", "description":"python3 server.py", "approved":false
@@ -332,16 +332,19 @@ fn mcp_actions_refresh_after_success_and_do_not_replay_a_failed_change() -> Test
     let mut client = prepared(true)?;
     let session = client.selected().ok_or("session")?.spelled().to_owned();
     for (action, operation) in [
-        ("disable", Operation::McpConfiguration),
-        ("enable", Operation::McpConfiguration),
-        ("reconnect", Operation::McpReconnect),
+        ("disable", Operation::Mcp(McpOperation::Configuration)),
+        ("enable", Operation::Mcp(McpOperation::Configuration)),
+        ("reconnect", Operation::Mcp(McpOperation::Reconnect)),
     ] {
         client.peer_mut().calls.clear();
         client.peer_mut().mcp_queries.clear();
         let done = run(&mut client, &format!("/mcp {action} docs/server"))?;
         assert!(done.consume);
         assert!(!client.mcp_auth_pending());
-        assert_eq!(client.peer_mut().calls, [operation, Operation::McpInspect]);
+        assert_eq!(
+            client.peer_mut().calls,
+            [operation, Operation::Mcp(McpOperation::Inspect)]
+        );
         for query in &client.peer_mut().mcp_queries {
             assert!(query
                 .iter()
@@ -366,7 +369,10 @@ fn mcp_actions_refresh_after_success_and_do_not_replay_a_failed_change() -> Test
     let done = run(&mut client, "/mcp disable docs/server")?;
     assert!(!done.consume);
     assert!(!client.mcp_auth_pending());
-    assert_eq!(client.peer_mut().calls, [Operation::McpConfiguration]);
+    assert_eq!(
+        client.peer_mut().calls,
+        [Operation::Mcp(McpOperation::Configuration)]
+    );
     assert!(!done.notice.is_empty());
     Ok(())
 }
@@ -377,29 +383,44 @@ fn project_mcp_approval_requires_a_preview_again_after_failure_or_session_switch
     client.peer_mut().calls.clear();
     let preview = run(&mut client, "/mcp approve docs/server")?;
     assert!(preview.consume);
-    assert_eq!(client.peer_mut().calls, [Operation::McpApproval]);
+    assert_eq!(
+        client.peer_mut().calls,
+        [Operation::Mcp(McpOperation::Approval)]
+    );
     assert!(client.peer_mut().auth.is_empty());
     client.peer_mut().calls.clear();
     client.peer_mut().next_auth_status = Some(400);
     let failed = run(&mut client, "/mcp approve docs/server")?;
     assert!(!failed.consume);
-    assert_eq!(client.peer_mut().calls, [Operation::McpConfiguration]);
+    assert_eq!(
+        client.peer_mut().calls,
+        [Operation::Mcp(McpOperation::Configuration)]
+    );
     assert_eq!(
         client.peer_mut().auth.last().ok_or("approval")?,
         &serde_json::json!({"action":"approve_project","fingerprint":"a".repeat(64)})
     );
     client.peer_mut().calls.clear();
     run(&mut client, "/mcp approve docs/server")?;
-    assert_eq!(client.peer_mut().calls, [Operation::McpApproval]);
+    assert_eq!(
+        client.peer_mut().calls,
+        [Operation::Mcp(McpOperation::Approval)]
+    );
     client.create_session()?;
     client.peer_mut().calls.clear();
     run(&mut client, "/mcp approve docs/server")?;
-    assert_eq!(client.peer_mut().calls, [Operation::McpApproval]);
+    assert_eq!(
+        client.peer_mut().calls,
+        [Operation::Mcp(McpOperation::Approval)]
+    );
     client.peer_mut().calls.clear();
     assert!(run(&mut client, "/mcp approve docs/server")?.consume);
     assert_eq!(
         client.peer_mut().calls,
-        [Operation::McpConfiguration, Operation::McpInspect]
+        [
+            Operation::Mcp(McpOperation::Configuration),
+            Operation::Mcp(McpOperation::Inspect)
+        ]
     );
     client.peer_mut().calls.clear();
     assert!(run(&mut client, "/mcp revoke docs/server")?.consume);

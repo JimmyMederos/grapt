@@ -17,11 +17,11 @@ enum Request {
 impl Request {
     fn operation(&self) -> Operation {
         match self {
-            Self::Auth(_) => Operation::McpAuth,
-            Self::Configuration(_) => Operation::McpConfiguration,
-            Self::Reconnect => Operation::McpReconnect,
-            Self::ApprovalPreview => Operation::McpApproval,
-            Self::Refresh { .. } => Operation::McpInspect,
+            Self::Auth(_) => Operation::Mcp(McpOperation::Auth),
+            Self::Configuration(_) => Operation::Mcp(McpOperation::Configuration),
+            Self::Reconnect => Operation::Mcp(McpOperation::Reconnect),
+            Self::ApprovalPreview => Operation::Mcp(McpOperation::Approval),
+            Self::Refresh { .. } => Operation::Mcp(McpOperation::Inspect),
         }
     }
 
@@ -226,7 +226,7 @@ impl<C: Connection> Client<C> {
 
     fn mcp_body_error(reason: &str) -> ClientError {
         ClientError::Body {
-            operation: Operation::McpAuth.operation_id(),
+            operation: Operation::Mcp(McpOperation::Auth).operation_id(),
             reason: reason.into(),
         }
     }

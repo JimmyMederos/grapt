@@ -96,7 +96,10 @@ impl<C: Connection> Client<C> {
                 cursor: cursor.as_deref(),
                 descending: false,
             }),
-            ..Route::new(Operation::MessageList, Some(&session))
+            ..Route::new(
+                Operation::Session(SessionOperation::MessageList),
+                Some(&session),
+            )
         };
         self.prepare_call(Step::Export(Box::new(reading)), route)
     }

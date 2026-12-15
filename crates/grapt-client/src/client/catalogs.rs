@@ -113,9 +113,9 @@ impl<C: Connection> Client<C> {
     fn fetch_mcp(&mut self, inspect: bool) -> Result<(), ClientError> {
         let location = self.form_location().ok_or(ClientError::NoProject)?;
         let operation = if inspect {
-            Operation::McpInspect
+            Operation::Mcp(McpOperation::Inspect)
         } else {
-            Operation::McpList
+            Operation::Mcp(McpOperation::List)
         };
         let request = WireRequest::new(operation, self.selected.as_ref(), None)?;
         // A selected Session already names its complete MCP placement. Do not
@@ -221,19 +221,20 @@ impl<C: Connection> Client<C> {
             )
         }) {
             Ok(bytes) => {
-                let (rows, parsed_watches) = if read.operation == Operation::McpInspect {
-                    let rows = crate::wire::decode_mcp_inspection(&bytes)?;
-                    let dto: grapt_api::wire::McpInspectionResponseDto =
-                        serde_json::from_slice(&bytes)
-                            .map_err(|error| ClientError::Mcp(error.to_string()))?;
-                    let watches = dto
-                        .subscriptions()
-                        .as_present()
-                        .map(|rows| rows.as_slice().to_vec());
-                    (rows, Some(watches))
-                } else {
-                    (crate::wire::decode_mcp_servers(&bytes)?, None)
-                };
+                let (rows, parsed_watches) =
+                    if read.operation == Operation::Mcp(McpOperation::Inspect) {
+                        let rows = crate::wire::decode_mcp_inspection(&bytes)?;
+                        let dto: grapt_api::wire::McpInspectionResponseDto =
+                            serde_json::from_slice(&bytes)
+                                .map_err(|error| ClientError::Mcp(error.to_string()))?;
+                        let watches = dto
+                            .subscriptions()
+                            .as_present()
+                            .map(|rows| rows.as_slice().to_vec());
+                        (rows, Some(watches))
+                    } else {
+                        (crate::wire::decode_mcp_servers(&bytes)?, None)
+                    };
                 self.mcp.servers = self.keep_catalog(rows, self.bounds.max_catalog_rows);
                 let owner = (read.session, read.location);
                 match parsed_watches {
@@ -303,7 +304,7 @@ impl<C: Connection> Client<C> {
     /// still chooses the project, agent and account/model in the gateway.
     pub fn offer_directory(&mut self, directory: &str) -> Result<(), ClientError> {
         let bytes = self.ingest(
-            Operation::ProjectCurrent,
+            Operation::Catalog(CatalogOperation::ProjectCurrent),
             None,
             None,
             None,
@@ -320,7 +321,7 @@ impl<C: Connection> Client<C> {
         directory: &str,
     ) -> Result<(), ClientError> {
         let bytes = self.ingest(
-            Operation::ProjectCurrent,
+            Operation::Catalog(CatalogOperation::ProjectCurrent),
             Some(session),
             None,
             None,
@@ -338,7 +339,10 @@ impl<C: Connection> Client<C> {
     ) -> Result<PreparedCall, ClientError> {
         let route = Route {
             location: Some(directory),
-            ..Route::new(Operation::ProjectCurrent, Some(session))
+            ..Route::new(
+                Operation::Catalog(CatalogOperation::ProjectCurrent),
+                Some(session),
+            )
         };
         self.prepare_call(Step::SavedDirectory(directory.to_owned()), route)
     }
@@ -383,13 +387,23 @@ impl<C: Connection> Client<C> {
 
     /// Read the project gateway.
     pub fn refresh_projects(&mut self) -> Result<(), ClientError> {
-        let bytes = self.ingest(Operation::ProjectList, None, None, None, None, None)?;
+        let bytes = self.ingest(
+            Operation::Catalog(CatalogOperation::ProjectList),
+            None,
+            None,
+            None,
+            None,
+            None,
+        )?;
         self.accept_projects(&bytes)
     }
 
     /// Build `refresh_projects` as a prepared step.
     pub fn prepare_projects_refresh(&mut self) -> Result<PreparedCall, ClientError> {
-        self.prepare_call(Step::Projects, Route::new(Operation::ProjectList, None))
+        self.prepare_call(
+            Step::Projects,
+            Route::new(Operation::Catalog(CatalogOperation::ProjectList), None),
+        )
     }
 
     pub(super) fn accept_projects(&mut self, bytes: &[u8]) -> Result<(), ClientError> {
@@ -450,7 +464,7 @@ impl<C: Connection> Client<C> {
         };
 
         let bytes = self.ingest(
-            Operation::AgentList,
+            Operation::Catalog(CatalogOperation::AgentList),
             None,
             None,
             None,
@@ -460,7 +474,7 @@ impl<C: Connection> Client<C> {
         self.install_agents(crate::wire::decode_agents(&bytes)?);
 
         let bytes = self.ingest(
-            Operation::ModelList,
+            Operation::Catalog(CatalogOperation::ModelList),
             None,
             None,
             None,
@@ -476,7 +490,7 @@ impl<C: Connection> Client<C> {
         // satisfy the precondition on the user's behalf and hide the screen the
         // acceptance is about. It is offered as a marked row instead.
         let bytes = self.ingest(
-            Operation::ModelDefault,
+            Operation::Catalog(CatalogOperation::ModelDefault),
             None,
             None,
             None,
@@ -507,7 +521,7 @@ impl<C: Connection> Client<C> {
         if let Some(session) = self.selected.clone() {
             let body = crate::wire::encode_agent_select(agent)?;
             self.ingest(
-                Operation::SessionAgentSelect,
+                Operation::Session(SessionOperation::AgentSelect),
                 Some(&session),
                 None,
                 Some(body),
@@ -533,7 +547,10 @@ impl<C: Connection> Client<C> {
         };
         let route = Route {
             body: Some(crate::wire::encode_agent_select(agent)?),
-            ..Route::new(Operation::SessionAgentSelect, Some(&session))
+            ..Route::new(
+                Operation::Session(SessionOperation::AgentSelect),
+                Some(&session),
+            )
         };
         let stamp = self.selection_stamp;
         self.prepare_call(Step::Agent(agent.clone(), stamp), route)
@@ -585,7 +602,7 @@ impl<C: Connection> Client<C> {
                 model.variant.as_ref(),
             )?;
             self.ingest(
-                Operation::SessionModelSelect,
+                Operation::Session(SessionOperation::ModelSelect),
                 Some(&session),
                 None,
                 Some(body),
@@ -614,7 +631,10 @@ impl<C: Connection> Client<C> {
         )?;
         let route = Route {
             body: Some(body),
-            ..Route::new(Operation::SessionModelSelect, Some(&session))
+            ..Route::new(
+                Operation::Session(SessionOperation::ModelSelect),
+                Some(&session),
+            )
         };
         let stamp = self.selection_stamp;
         self.prepare_call(Step::Model(Box::new(model), stamp), route)

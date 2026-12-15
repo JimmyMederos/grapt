@@ -10,7 +10,7 @@ use grapt_client::{
     projection::ExecutionState,
     transport::{FramePoll, Transport, TransportError, WireRequest, WireResponse},
     wire::{SessionWireId, Spelled},
-    Client,
+    Client, PermissionOperation, SessionOperation,
 };
 use serde_json::json;
 use std::{collections::VecDeque, time::Duration};
@@ -34,12 +34,12 @@ struct Peer {
 impl Transport for Peer {
     fn call(&mut self, request: &WireRequest) -> Result<WireResponse, TransportError> {
         match request.operation() {
-            Operation::SessionSnapshot => {
+            Operation::Session(SessionOperation::Snapshot) => {
                 self.snapshots += 1;
                 return Ok(self.snapshot.clone());
             }
-            Operation::MessageList => self.page_reads += 1,
-            Operation::PermissionRequestList => self.permission_reads += 1,
+            Operation::Session(SessionOperation::MessageList) => self.page_reads += 1,
+            Operation::Permission(PermissionOperation::RequestList) => self.permission_reads += 1,
             _ => {}
         }
         self.inner.call(request)
@@ -51,7 +51,9 @@ impl Connection for Peer {
         request: &WireRequest,
     ) -> Result<Option<WireResponse>, TransportError> {
         let response = self.call(request)?;
-        if self.hold_snapshot && request.operation() == Operation::SessionSnapshot {
+        if self.hold_snapshot
+            && request.operation() == Operation::Session(SessionOperation::Snapshot)
+        {
             assert!(self.pending_read.is_none(), "one pending read lane");
             self.pending_read = Some(response);
             Ok(None)
@@ -152,7 +154,7 @@ fn launch(pump_first: bool) -> TestResult<(Client<Peer>, SessionWireId)> {
     let mut inner = ContractDouble::new();
     let session = inner.create_session("after cut").ok_or("session bound")?;
     let rows = inner.call(&WireRequest::new(
-        Operation::MessageList,
+        Operation::Session(SessionOperation::MessageList),
         Some(&session),
         None,
     )?)?;

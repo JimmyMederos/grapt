@@ -2,7 +2,7 @@ use super::*;
 use grapt_client::{
     transport::{FramePoll, Transport, TransportError, WireRequest, WireResponse},
     wire::{decode_prompt, Spelled},
-    Bounds, ContractDouble, Fault, Operation,
+    Bounds, CatalogOperation, ContractDouble, Fault, McpOperation, Operation, SessionOperation,
 };
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 #[derive(Debug)]
@@ -40,11 +40,11 @@ impl Transport for Peer {
         }
         if matches!(
             request.operation(),
-            Operation::McpInspect | Operation::McpList
+            Operation::Mcp(McpOperation::Inspect) | Operation::Mcp(McpOperation::List)
         ) {
             self.mcp_queries.push(request.query().to_vec());
         }
-        if request.operation() == Operation::MessageList {
+        if request.operation() == Operation::Session(SessionOperation::MessageList) {
             if let Some(pages) = &mut self.export_pages {
                 assert!(request
                     .query()
@@ -61,12 +61,12 @@ impl Transport for Peer {
                 return pages.pop_front().ok_or(TransportError::NotConnected);
             }
         }
-        if request.operation() == Operation::InstructionInspect {
+        if request.operation() == Operation::Session(SessionOperation::InstructionInspect) {
             if let Some(response) = &self.instruction_response {
                 return Ok(response.clone());
             }
         }
-        if request.operation() == Operation::SessionReconcile
+        if request.operation() == Operation::Session(SessionOperation::Reconcile)
             && self.session_behavior.refuse_reconcile
         {
             return Ok(WireResponse {
@@ -74,7 +74,7 @@ impl Transport for Peer {
                 body: Vec::new(),
             });
         }
-        if request.operation() == Operation::SessionPrompt {
+        if request.operation() == Operation::Session(SessionOperation::Prompt) {
             let body = request.body().ok_or(TransportError::NotConnected)?;
             self.prompts
                 .push(decode_prompt(body).map_err(|_| TransportError::NotConnected)?);
@@ -86,46 +86,65 @@ impl Transport for Peer {
             }
         }
         let mut response = if self.session_behavior.nested_session
-            && request.operation() == Operation::ProjectCurrent
+            && request.operation() == Operation::Catalog(CatalogOperation::ProjectCurrent)
         {
             self.inner.call(
-                &WireRequest::new(Operation::ProjectCurrent, None, None)
-                    .map_err(|_| TransportError::NotConnected)?
-                    .with_query("location[directory]", "/work/project-a"),
+                &WireRequest::new(
+                    Operation::Catalog(CatalogOperation::ProjectCurrent),
+                    None,
+                    None,
+                )
+                .map_err(|_| TransportError::NotConnected)?
+                .with_query("location[directory]", "/work/project-a"),
             )?
         } else {
             self.inner.call(request)?
         };
-        if self.session_behavior.nested_session && request.operation() == Operation::SessionGet {
-            let mut body: serde_json::Value =
-                serde_json::from_slice(&response.body).map_err(|_| TransportError::NotConnected)?;
-            body["data"]["location"]["directory"] = "/work/project-a/nested".into();
-            response.body = serde_json::to_vec(&body).map_err(|_| TransportError::NotConnected)?;
-        }
-        if request.operation() == Operation::SessionReconcile && response.status == 200 {
-            let mut body: serde_json::Value =
-                serde_json::from_slice(&response.body).map_err(|_| TransportError::NotConnected)?;
-            body["data"]["reconciled"] = self.reconciled.into();
-            response.body = serde_json::to_vec(&body).map_err(|_| TransportError::NotConnected)?;
-        }
-        if request.operation() == Operation::CommandInspect && response.status == 200 {
-            self.replace_catalog(&mut response)?;
-        }
-        if request.operation() == Operation::ModelList && response.status == 200 {
-            let mut body: serde_json::Value =
-                serde_json::from_slice(&response.body).map_err(|_| TransportError::NotConnected)?;
-            body["data"][0]["variants"] = serde_json::json!([{"id":"high"},{"id":"low"}]);
-            response.body = serde_json::to_vec(&body).map_err(|_| TransportError::NotConnected)?;
-        }
-        if request.operation() == Operation::SessionList && self.session_behavior.hide_sessions {
-            response.body = grapt_client::wire::encode_sessions(Vec::new())
-                .map_err(|_| TransportError::NotConnected)?;
-        }
+        self.apply_response_overrides(request.operation(), &mut response)?;
         Ok(response)
     }
 }
 
 impl Peer {
+    fn apply_response_overrides(
+        &self,
+        operation: Operation,
+        response: &mut WireResponse,
+    ) -> Result<(), TransportError> {
+        if self.session_behavior.nested_session
+            && operation == Operation::Session(SessionOperation::Get)
+        {
+            let mut body: serde_json::Value =
+                serde_json::from_slice(&response.body).map_err(|_| TransportError::NotConnected)?;
+            body["data"]["location"]["directory"] = "/work/project-a/nested".into();
+            response.body = serde_json::to_vec(&body).map_err(|_| TransportError::NotConnected)?;
+        }
+        if operation == Operation::Session(SessionOperation::Reconcile) && response.status == 200 {
+            let mut body: serde_json::Value =
+                serde_json::from_slice(&response.body).map_err(|_| TransportError::NotConnected)?;
+            body["data"]["reconciled"] = self.reconciled.into();
+            response.body = serde_json::to_vec(&body).map_err(|_| TransportError::NotConnected)?;
+        }
+        if operation == Operation::Catalog(CatalogOperation::CommandInspect)
+            && response.status == 200
+        {
+            self.replace_catalog(response)?;
+        }
+        if operation == Operation::Catalog(CatalogOperation::ModelList) && response.status == 200 {
+            let mut body: serde_json::Value =
+                serde_json::from_slice(&response.body).map_err(|_| TransportError::NotConnected)?;
+            body["data"][0]["variants"] = serde_json::json!([{"id":"high"},{"id":"low"}]);
+            response.body = serde_json::to_vec(&body).map_err(|_| TransportError::NotConnected)?;
+        }
+        if operation == Operation::Session(SessionOperation::List)
+            && self.session_behavior.hide_sessions
+        {
+            response.body = grapt_client::wire::encode_sessions(Vec::new())
+                .map_err(|_| TransportError::NotConnected)?;
+        }
+        Ok(())
+    }
+
     fn replace_catalog(&self, response: &mut WireResponse) -> Result<(), TransportError> {
         let mut body: serde_json::Value =
             serde_json::from_slice(&response.body).map_err(|_| TransportError::NotConnected)?;
@@ -288,7 +307,10 @@ fn settings_and_mcp_reads_send_nothing_until_the_lane_runs_them() -> TestResult 
     let calls = &client.peer_mut().calls[sent..];
     assert_eq!(
         calls,
-        [Operation::SessionPresetSelect, Operation::SessionPresetGet]
+        [
+            Operation::Session(SessionOperation::PresetSelect),
+            Operation::Session(SessionOperation::PresetGet)
+        ]
     );
     Ok(())
 }
@@ -349,7 +371,7 @@ fn a_confirmed_preset_stays_reported_when_its_readback_is_stopped() -> TestResul
         };
         let result = match next {
             Ok(grapt_client::Accepted::Next(call))
-                if call.request.operation() == Operation::SessionPresetGet =>
+                if call.request.operation() == Operation::Session(SessionOperation::PresetGet) =>
             {
                 let stopped =
                     grapt_client::ClientError::InvalidInput("Closing; the read was stopped");
@@ -383,7 +405,10 @@ fn commands_use_client_routes_instead_of_becoming_model_prompts() -> TestResult 
         run(&mut client, "/status")?.view,
         Some(View::Status)
     ));
-    assert!(client.peer_mut().calls.contains(&Operation::ProviderList));
+    assert!(client
+        .peer_mut()
+        .calls
+        .contains(&Operation::Catalog(CatalogOperation::ProviderList)));
     assert!(matches!(
         run(&mut client, "/model")?.view,
         Some(View::Models)
@@ -392,12 +417,23 @@ fn commands_use_client_routes_instead_of_becoming_model_prompts() -> TestResult 
         let compact = run(&mut client, command)?;
         assert!(compact.consume && compact.notice.contains("next message"));
     }
-    assert!(client.peer_mut().calls.contains(&Operation::SessionCompact));
+    assert!(client
+        .peer_mut()
+        .calls
+        .contains(&Operation::Session(SessionOperation::Compact)));
     for (command, title, route) in [
-        ("/diff", "WORKSPACE DIFF", Operation::WorkspaceDiff),
-        ("/mcp", "MCP SERVERS", Operation::McpInspect),
-        ("/mcp VeRbOsE", "MCP DETAILS", Operation::McpInspect),
-        ("/mcps", "MCP SERVERS", Operation::McpList),
+        (
+            "/diff",
+            "WORKSPACE DIFF",
+            Operation::Catalog(CatalogOperation::WorkspaceDiff),
+        ),
+        ("/mcp", "MCP SERVERS", Operation::Mcp(McpOperation::Inspect)),
+        (
+            "/mcp VeRbOsE",
+            "MCP DETAILS",
+            Operation::Mcp(McpOperation::Inspect),
+        ),
+        ("/mcps", "MCP SERVERS", Operation::Mcp(McpOperation::List)),
     ] {
         let completion = run(&mut client, command)?;
         assert!(completion.consume);
@@ -691,7 +727,10 @@ fn rename_and_rewind_use_saved_session_routes_and_reopen_without_sending() -> Te
         .sessions()
         .iter()
         .any(|row| row.title == "Named from R"));
-    assert!(client.peer_mut().calls.contains(&Operation::SessionRename));
+    assert!(client
+        .peer_mut()
+        .calls
+        .contains(&Operation::Session(SessionOperation::Rename)));
     client.submit_prompt("original prompt to reopen")?;
     let sent = client.peer_mut().prompts.len();
     let done = run(&mut client, "/rewind")?;
@@ -735,8 +774,11 @@ fn rename_and_rewind_use_saved_session_routes_and_reopen_without_sending() -> Te
     assert!(client
         .peer_mut()
         .calls
-        .contains(&Operation::SessionRewindPreview));
-    assert!(client.peer_mut().calls.contains(&Operation::SessionRewind));
+        .contains(&Operation::Session(SessionOperation::RewindPreview)));
+    assert!(client
+        .peer_mut()
+        .calls
+        .contains(&Operation::Session(SessionOperation::Rewind)));
     assert_eq!(client.peer_mut().prompts.len(), sent);
     assert_eq!(client.selected(), session.as_ref());
     assert_eq!(client.model(), choice.as_ref());
@@ -748,13 +790,16 @@ fn undo_requires_review_and_refused_or_invalid_commands_keep_the_draft() -> Test
     let mut client = prepared(true)?;
     let done = run(&mut client, "/undo apply")?;
     assert!(!done.consume && done.notice.contains("review"));
-    assert!(!client.peer_mut().calls.contains(&Operation::SessionUndo));
+    assert!(!client
+        .peer_mut()
+        .calls
+        .contains(&Operation::Session(SessionOperation::Undo)));
     let done = run(&mut client, "/undo")?;
     assert!(!done.consume, "the double has no patch filesystem");
     assert!(client
         .peer_mut()
         .calls
-        .contains(&Operation::SessionUndoPreview));
+        .contains(&Operation::Session(SessionOperation::UndoPreview)));
     for text in [
         "/rename",
         "/rewind 0",
@@ -814,7 +859,10 @@ fn literal_refusal_preserves_the_escape_and_never_redispatches() -> TestResult {
         client.peer_mut().prompts,
         ["/rename not a command", "/rename not a command"]
     );
-    assert!(!client.peer_mut().calls.contains(&Operation::SessionRename));
+    assert!(!client
+        .peer_mut()
+        .calls
+        .contains(&Operation::Session(SessionOperation::Rename)));
     Ok(())
 }
 
@@ -888,7 +936,10 @@ fn first_prompt_local_refusals_create_no_session_and_send_no_model_input() -> Te
         assert_eq!(client.peer_mut().inner.session_count(), 0);
     }
     assert!(client.peer_mut().prompts.is_empty());
-    assert!(!client.peer_mut().calls.contains(&Operation::SessionCreate));
+    assert!(!client
+        .peer_mut()
+        .calls
+        .contains(&Operation::Session(SessionOperation::Create)));
     Ok(())
 }
 
@@ -926,9 +977,10 @@ fn custom_preview_is_explicit_and_preserves_the_exact_task_without_a_session() -
     assert!(!done.consume);
     assert!(done.keep_for(client.selected()));
     assert!(client.selected().is_none());
-    assert!(!client.peer_mut().calls[before..]
-        .iter()
-        .any(|op| matches!(op, Operation::SessionCreate | Operation::SessionPrompt)));
+    assert!(!client.peer_mut().calls[before..].iter().any(|op| matches!(
+        op,
+        Operation::Session(SessionOperation::Create) | Operation::Session(SessionOperation::Prompt)
+    )));
     let Some(View::Text(rows)) = &done.view else {
         return Err("missing command preview".into());
     };

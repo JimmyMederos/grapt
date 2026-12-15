@@ -15,7 +15,7 @@ const FAILURE_PAGE: &[u8] = br#"{"data":[{"type":"system","id":"msg_activity_fai
 
 impl Transport for ActivityPeer {
     fn call(&mut self, request: &WireRequest) -> Result<WireResponse, TransportError> {
-        if self.failed && request.operation() == Operation::SessionSnapshot {
+        if self.failed && request.operation() == Operation::Session(SessionOperation::Snapshot) {
             // The snapshot at the failure's committed position.
             let body = grapt_client::double::page_snapshot(request, FAILURE_PAGE, 12).map_err(
                 |error| TransportError::Unavailable {

@@ -7,7 +7,7 @@ use grapt_client::{
     double::ContractDouble,
     transport::{FramePoll, Transport, TransportError, WireRequest, WireResponse},
     wire::{self, SessionWireId, Spelled},
-    Client,
+    CatalogOperation, Client, PermissionOperation, SessionOperation,
 };
 use serde_json::{json, Value};
 use std::{collections::VecDeque, time::Duration};
@@ -35,16 +35,16 @@ impl Transport for Peer {
     fn call(&mut self, request: &WireRequest) -> Result<WireResponse, TransportError> {
         self.all_ops.push(request.operation());
         match request.operation() {
-            Operation::PermissionRequestList
-            | Operation::SessionSnapshot
-            | Operation::MessageList => {
+            Operation::Permission(PermissionOperation::RequestList)
+            | Operation::Session(SessionOperation::Snapshot)
+            | Operation::Session(SessionOperation::MessageList) => {
                 self.ops.push(request.operation());
             }
             _ => {}
         }
         match request.operation() {
-            Operation::SessionSnapshot => Ok(self.snapshot.clone()),
-            Operation::MessageList => Ok(self.page.clone()),
+            Operation::Session(SessionOperation::Snapshot) => Ok(self.snapshot.clone()),
+            Operation::Session(SessionOperation::MessageList) => Ok(self.page.clone()),
             _ => self.inner.call(request),
         }
     }
@@ -61,7 +61,9 @@ impl Connection for Peer {
         request: &WireRequest,
     ) -> Result<Option<WireResponse>, TransportError> {
         let response = self.call(request)?;
-        if self.hold_directory && request.operation() == Operation::ProjectCurrent {
+        if self.hold_directory
+            && request.operation() == Operation::Catalog(CatalogOperation::ProjectCurrent)
+        {
             assert!(self.held_read.is_none());
             self.held_read = Some(response);
             Ok(None)
@@ -256,7 +258,7 @@ fn launch() -> TestResult<(Client<Peer>, SessionWireId)> {
     let mut inner = ContractDouble::new();
     let session = inner.create_session("resume").ok_or("session bound")?;
     let page = inner.call(&WireRequest::new(
-        Operation::MessageList,
+        Operation::Session(SessionOperation::MessageList),
         Some(&session),
         None,
     )?)?;
@@ -340,9 +342,9 @@ fn assert_fresh_recovery_reads(
     cut_after: usize,
 ) {
     for operation in [
-        Operation::PermissionRequestList,
-        Operation::SessionSnapshot,
-        Operation::MessageList,
+        Operation::Permission(PermissionOperation::RequestList),
+        Operation::Session(SessionOperation::Snapshot),
+        Operation::Session(SessionOperation::MessageList),
     ] {
         let ordinary = control
             .peer_mut()
@@ -356,9 +358,11 @@ fn assert_fresh_recovery_reads(
             .iter()
             .filter(|op| **op == operation)
             .count();
-        let extra = usize::from(operation != Operation::MessageList);
+        let extra = usize::from(operation != Operation::Session(SessionOperation::MessageList));
         // A fresh snapshot after the hint already holds its tool row.
-        let superseded = usize::from(cut_after == 4 && operation == Operation::MessageList);
+        let superseded = usize::from(
+            cut_after == 4 && operation == Operation::Session(SessionOperation::MessageList),
+        );
         assert_eq!(
             fresh,
             ordinary + extra - superseded,
@@ -554,9 +558,12 @@ fn an_uncertified_reconnect_reads_a_fresh_baseline() -> TestResult {
         // A stream that proved nothing gets no snapshot: only the permission
         // list is read until a positioned connect arrives.
         let expected = if ["non_connected", "malformed"].contains(&refusal) {
-            vec![Operation::PermissionRequestList]
+            vec![Operation::Permission(PermissionOperation::RequestList)]
         } else {
-            vec![Operation::PermissionRequestList, Operation::SessionSnapshot]
+            vec![
+                Operation::Permission(PermissionOperation::RequestList),
+                Operation::Session(SessionOperation::Snapshot),
+            ]
         };
         assert_eq!(
             refused.peer_mut().ops,
@@ -589,7 +596,7 @@ fn a_certificate_at_the_original_deadline_is_retired() -> TestResult {
     pump(&mut client, 5_000)?;
     assert_eq!(
         client.peer_mut().ops,
-        vec![Operation::PermissionRequestList]
+        vec![Operation::Permission(PermissionOperation::RequestList)]
     );
     assert!(
         client
@@ -607,7 +614,10 @@ fn a_certificate_at_the_original_deadline_is_retired() -> TestResult {
     pump(&mut client, 5_020)?;
     assert_eq!(
         client.peer_mut().ops,
-        vec![Operation::PermissionRequestList, Operation::SessionSnapshot]
+        vec![
+            Operation::Permission(PermissionOperation::RequestList),
+            Operation::Session(SessionOperation::Snapshot)
+        ]
     );
     Ok(())
 }
@@ -709,7 +719,7 @@ fn completed_hint_is_not_read_again_while_another_debt_freezes_the_frontier() ->
         client.pump_at(Duration::from_millis(110))?;
         assert_eq!(
             client.peer_mut().ops,
-            vec![Operation::MessageList],
+            vec![Operation::Session(SessionOperation::MessageList)],
             "the hint read completed"
         );
         assert!(
@@ -754,7 +764,7 @@ fn queued_catalog_is_held_until_the_resume_answer_and_runs_once() -> TestResult 
         assert!(!client
             .peer_mut()
             .all_ops
-            .contains(&Operation::CommandInspect));
+            .contains(&Operation::Catalog(CatalogOperation::CommandInspect)));
         let answer = if certified {
             &frontier
         } else {
@@ -770,7 +780,7 @@ fn queued_catalog_is_held_until_the_resume_answer_and_runs_once() -> TestResult 
                 .peer_mut()
                 .all_ops
                 .iter()
-                .filter(|op| **op == Operation::CommandInspect)
+                .filter(|op| **op == Operation::Catalog(CatalogOperation::CommandInspect))
                 .count(),
             1
         );
@@ -782,7 +792,10 @@ fn queued_catalog_is_held_until_the_resume_answer_and_runs_once() -> TestResult 
         } else {
             assert_eq!(
                 client.peer_mut().ops,
-                [Operation::PermissionRequestList, Operation::SessionSnapshot]
+                [
+                    Operation::Permission(PermissionOperation::RequestList),
+                    Operation::Session(SessionOperation::Snapshot)
+                ]
             );
         }
     }
@@ -831,6 +844,6 @@ fn a_host_read_retires_an_installed_unanswered_certificate_once() -> TestResult 
     assert!(client
         .peer_mut()
         .ops
-        .contains(&Operation::PermissionRequestList));
+        .contains(&Operation::Permission(PermissionOperation::RequestList)));
     Ok(())
 }

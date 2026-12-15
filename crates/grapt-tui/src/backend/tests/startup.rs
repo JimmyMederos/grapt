@@ -3,14 +3,18 @@
 use crate::backend::tests::boundary_fixture::{until, Fixture, Result};
 use crate::backend::{request_quit, Command};
 use crate::launch::Readiness;
-use grapt_client::Operation;
+use grapt_client::{Operation, SessionOperation};
 use std::sync::mpsc;
 use std::time::Duration;
 
 #[test]
 fn a_quit_is_answered_while_the_startup_attach_is_held() -> Result {
-    let fixture = Fixture::holding(Operation::SessionGet)?;
-    until(|| fixture.gate.waiting(Operation::SessionGet))?;
+    let fixture = Fixture::holding(Operation::Session(SessionOperation::Get))?;
+    until(|| {
+        fixture
+            .gate
+            .waiting(Operation::Session(SessionOperation::Get))
+    })?;
     // The loop waits between passes while the attach's read is held.
     until(|| fixture.backend.updates.pass_age().is_none())?;
     let (reply, received) = mpsc::sync_channel(1);
@@ -21,15 +25,24 @@ fn a_quit_is_answered_while_the_startup_attach_is_held() -> Result {
 
 #[test]
 fn a_startup_read_asked_while_the_attach_runs_starts_no_second_one() -> Result {
-    let fixture = Fixture::holding(Operation::SessionGet)?;
-    until(|| fixture.gate.waiting(Operation::SessionGet))?;
+    let fixture = Fixture::holding(Operation::Session(SessionOperation::Get))?;
+    until(|| {
+        fixture
+            .gate
+            .waiting(Operation::Session(SessionOperation::Get))
+    })?;
     fixture.command(Command::StartupRead)?;
     fixture.command(Command::StartupRead)?;
     fixture.gate.release();
     fixture.take_until(|update| update.prompt_ready)?;
     // The quit barrier runs after both queued reads.
     fixture.barrier()?;
-    assert_eq!(fixture.gate.calls(Operation::SessionGet)?, 1);
+    assert_eq!(
+        fixture
+            .gate
+            .calls(Operation::Session(SessionOperation::Get))?,
+        1
+    );
     Ok(())
 }
 
@@ -39,10 +52,18 @@ fn a_startup_read_asked_while_the_attach_runs_starts_no_second_one() -> Result {
 fn retries_asked_while_a_failing_retry_runs_join_it() -> Result {
     let fixture = Fixture::paused()?;
     fixture.take_until(|update| update.startup == Readiness::Paused)?;
-    let before = fixture.gate.calls(Operation::SessionGet)?;
-    fixture.gate.hold(Operation::SessionGet)?;
+    let before = fixture
+        .gate
+        .calls(Operation::Session(SessionOperation::Get))?;
+    fixture
+        .gate
+        .hold(Operation::Session(SessionOperation::Get))?;
     fixture.command(Command::StartupRead)?;
-    until(|| fixture.gate.waiting(Operation::SessionGet))?;
+    until(|| {
+        fixture
+            .gate
+            .waiting(Operation::Session(SessionOperation::Get))
+    })?;
     fixture.command(Command::StartupRead)?;
     fixture.backend.updates.request_refresh();
     let _ = fixture.backend.wake.try_send(());
@@ -50,7 +71,12 @@ fn retries_asked_while_a_failing_retry_runs_join_it() -> Result {
     until(|| fixture.backend.updates.intake() == 0)?;
     fixture.take_until(|update| update.startup == Readiness::Paused)?;
     fixture.barrier()?;
-    assert_eq!(fixture.gate.calls(Operation::SessionGet)?, before + 1);
+    assert_eq!(
+        fixture
+            .gate
+            .calls(Operation::Session(SessionOperation::Get))?,
+        before + 1
+    );
     Ok(())
 }
 
@@ -58,7 +84,7 @@ fn retries_asked_while_a_failing_retry_runs_join_it() -> Result {
 /// pauses rather than release the composer without it.
 #[test]
 fn a_lost_subagent_reply_keeps_the_launch_paused() -> Result {
-    let fixture = Fixture::dropping(Operation::SessionSubagentModelGet)?;
+    let fixture = Fixture::dropping(Operation::Session(SessionOperation::SubagentModelGet))?;
     let paused = fixture.take_until(|update| update.startup != Readiness::Connecting)?;
     assert_eq!(paused.startup, Readiness::Paused, "{}", paused.status);
     Ok(())
@@ -70,10 +96,18 @@ fn a_lost_subagent_reply_keeps_the_launch_paused() -> Result {
 fn a_retry_asked_behind_a_full_hold_joins_the_running_one() -> Result {
     let fixture = Fixture::paused()?;
     fixture.take_until(|update| update.startup == Readiness::Paused)?;
-    let before = fixture.gate.calls(Operation::SessionGet)?;
-    fixture.gate.hold(Operation::SessionGet)?;
+    let before = fixture
+        .gate
+        .calls(Operation::Session(SessionOperation::Get))?;
+    fixture
+        .gate
+        .hold(Operation::Session(SessionOperation::Get))?;
     fixture.command(Command::StartupRead)?;
-    until(|| fixture.gate.waiting(Operation::SessionGet))?;
+    until(|| {
+        fixture
+            .gate
+            .waiting(Operation::Session(SessionOperation::Get))
+    })?;
     for _ in 0..16 {
         fixture.command(Command::Commands)?;
     }
@@ -92,7 +126,12 @@ fn a_retry_asked_behind_a_full_hold_joins_the_running_one() -> Result {
         settled.status
     );
     fixture.barrier()?;
-    assert_eq!(fixture.gate.calls(Operation::SessionGet)?, before + 1);
+    assert_eq!(
+        fixture
+            .gate
+            .calls(Operation::Session(SessionOperation::Get))?,
+        before + 1
+    );
     Ok(())
 }
 
@@ -102,13 +141,23 @@ fn a_retry_asked_behind_a_full_hold_joins_the_running_one() -> Result {
 fn a_quit_asked_with_a_provider_refresh_sends_no_startup_read() -> Result {
     let fixture = Fixture::paused()?;
     fixture.take_until(|update| update.startup == Readiness::Paused)?;
-    let lists = fixture.gate.calls(Operation::SessionList)?;
-    let gets = fixture.gate.calls(Operation::SessionGet)?;
+    let lists = fixture
+        .gate
+        .calls(Operation::Session(SessionOperation::List))?;
+    let gets = fixture
+        .gate
+        .calls(Operation::Session(SessionOperation::Get))?;
     // A held search keeps the lane busy, so neither request can start a
     // read before both are asked.
-    fixture.gate.hold(Operation::SessionList)?;
+    fixture
+        .gate
+        .hold(Operation::Session(SessionOperation::List))?;
     fixture.command(Command::SessionSearch("held".into()))?;
-    until(|| fixture.gate.waiting(Operation::SessionList))?;
+    until(|| {
+        fixture
+            .gate
+            .waiting(Operation::Session(SessionOperation::List))
+    })?;
     fixture.backend.updates.request_refresh();
     let (reply, received) = mpsc::sync_channel(1);
     request_quit(&fixture.backend, reply)?;
@@ -122,8 +171,18 @@ fn a_quit_asked_with_a_provider_refresh_sends_no_startup_read() -> Result {
 fn no_startup_read_follows(fixture: &Fixture, lists: usize, gets: usize) -> Result {
     let window = tokio::time::Instant::now();
     while window.elapsed() < Duration::from_millis(500) {
-        assert_eq!(fixture.gate.calls(Operation::SessionList)?, lists);
-        assert_eq!(fixture.gate.calls(Operation::SessionGet)?, gets);
+        assert_eq!(
+            fixture
+                .gate
+                .calls(Operation::Session(SessionOperation::List))?,
+            lists
+        );
+        assert_eq!(
+            fixture
+                .gate
+                .calls(Operation::Session(SessionOperation::Get))?,
+            gets
+        );
         std::thread::sleep(Duration::from_millis(5));
     }
     Ok(())
@@ -135,11 +194,21 @@ fn no_startup_read_follows(fixture: &Fixture, lists: usize, gets: usize) -> Resu
 fn a_quit_drops_a_startup_attach_still_waiting_for_the_lane() -> Result {
     let fixture = Fixture::paused()?;
     fixture.take_until(|update| update.startup == Readiness::Paused)?;
-    let lists = fixture.gate.calls(Operation::SessionList)?;
-    let gets = fixture.gate.calls(Operation::SessionGet)?;
-    fixture.gate.hold(Operation::SessionList)?;
+    let lists = fixture
+        .gate
+        .calls(Operation::Session(SessionOperation::List))?;
+    let gets = fixture
+        .gate
+        .calls(Operation::Session(SessionOperation::Get))?;
+    fixture
+        .gate
+        .hold(Operation::Session(SessionOperation::List))?;
     fixture.command(Command::SessionSearch("held".into()))?;
-    until(|| fixture.gate.waiting(Operation::SessionList))?;
+    until(|| {
+        fixture
+            .gate
+            .waiting(Operation::Session(SessionOperation::List))
+    })?;
     fixture.backend.updates.request_refresh();
     let _ = fixture.backend.wake.try_send(());
     // The refresh was handled: its retry now waits for the lane.

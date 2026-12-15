@@ -8,7 +8,7 @@
 //! mask a bug in the other.
 
 use super::*;
-use crate::contract::{EventEnvelope, Operation};
+use crate::contract::{EventEnvelope, Operation, PermissionOperation, SessionOperation};
 use crate::transport::Transport;
 use crate::wire::Spelled;
 
@@ -162,7 +162,11 @@ fn the_re_list_returns_durable_truth_only() {
     let session = seed(&mut double, "first");
     double.run_turn(&session, "hello", "hello");
 
-    let Ok(request) = WireRequest::new(Operation::MessageList, Some(&session), None) else {
+    let Ok(request) = WireRequest::new(
+        Operation::Session(SessionOperation::MessageList),
+        Some(&session),
+        None,
+    ) else {
         panic!("the re-list must address");
     };
     let Ok(response) = double.call(&request) else {
@@ -195,7 +199,11 @@ fn a_restart_loses_live_state_and_keeps_durable_truth() {
         "the subscription dies"
     );
 
-    let Ok(request) = WireRequest::new(Operation::MessageList, Some(&session), None) else {
+    let Ok(request) = WireRequest::new(
+        Operation::Session(SessionOperation::MessageList),
+        Some(&session),
+        None,
+    ) else {
         panic!("the re-list must address");
     };
     let Ok(response) = double.call(&request) else {
@@ -254,7 +262,7 @@ fn a_permission_settles_once_and_a_conflicting_second_reply_is_not_found() {
 
     let reply = |choice| {
         let Ok(request) = WireRequest::new(
-            Operation::SessionPermissionReply,
+            Operation::Permission(PermissionOperation::SessionReply),
             Some(&session),
             Some(&request_id),
         ) else {
@@ -293,7 +301,7 @@ fn every_permission_reply_scope_round_trips_without_boolean_collapse() {
             panic!("the double minted a typed permission identity");
         };
         let Ok(request) = WireRequest::new(
-            Operation::SessionPermissionReply,
+            Operation::Permission(PermissionOperation::SessionReply),
             Some(&session),
             Some(&request_id),
         ) else {
@@ -318,7 +326,11 @@ fn an_unknown_session_is_a_404_rather_than_an_empty_success() {
     // An empty success would render as "this session has no history", which
     // is a different and much more confusing claim than "no such session".
     let mut double = ContractDouble::new();
-    let Ok(request) = WireRequest::new(Operation::SessionGet, Some(&sid(SES_MISSING)), None) else {
+    let Ok(request) = WireRequest::new(
+        Operation::Session(SessionOperation::Get),
+        Some(&sid(SES_MISSING)),
+        None,
+    ) else {
         panic!("the request must address");
     };
     let Ok(response) = double.call(&request) else {
@@ -332,7 +344,8 @@ fn session_create_then_list_round_trips() {
     let mut double = ContractDouble::new();
     let first = seed(&mut double, "first");
     let second = seed(&mut double, "first");
-    let Ok(request) = WireRequest::new(Operation::SessionList, None, None) else {
+    let Ok(request) = WireRequest::new(Operation::Session(SessionOperation::List), None, None)
+    else {
         panic!("the list must address");
     };
     let Ok(response) = double.call(&request) else {
@@ -352,7 +365,11 @@ fn interrupting_produces_a_started_and_an_interrupted_terminal() {
     let mut double = ContractDouble::new();
     let session = seed(&mut double, "first");
     let _ = drain(&mut double);
-    let Ok(request) = WireRequest::new(Operation::SessionInterrupt, Some(&session), None) else {
+    let Ok(request) = WireRequest::new(
+        Operation::Session(SessionOperation::Interrupt),
+        Some(&session),
+        None,
+    ) else {
         panic!("interrupt must address");
     };
     let Ok(response) = double.call(&request) else {

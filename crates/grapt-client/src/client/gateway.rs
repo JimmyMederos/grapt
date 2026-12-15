@@ -12,7 +12,7 @@ impl<C: Connection> Client<C> {
             self.cancel_directory_offer();
             return Err(refusal);
         }
-        let operation = Operation::ProjectCurrent;
+        let operation = Operation::Catalog(CatalogOperation::ProjectCurrent);
         let response = if pending {
             self.connection.poll_read()
         } else {

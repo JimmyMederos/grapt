@@ -228,7 +228,11 @@ fn a_continuation_names_the_cursor_alone_because_the_cursor_carries_its_order() 
         panic!("prompt")
     };
 
-    let Ok(request) = WireRequest::new(Operation::MessageList, Some(&id), None) else {
+    let Ok(request) = WireRequest::new(
+        Operation::Session(SessionOperation::MessageList),
+        Some(&id),
+        None,
+    ) else {
         panic!("address")
     };
     let both = request
@@ -243,7 +247,11 @@ fn a_continuation_names_the_cursor_alone_because_the_cursor_carries_its_order() 
         response.status
     );
 
-    let Ok(request) = WireRequest::new(Operation::MessageList, Some(&id), None) else {
+    let Ok(request) = WireRequest::new(
+        Operation::Session(SessionOperation::MessageList),
+        Some(&id),
+        None,
+    ) else {
         panic!("address")
     };
     let Ok(response) = client

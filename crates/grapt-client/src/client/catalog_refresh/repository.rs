@@ -55,12 +55,21 @@ impl<C: Connection> Client<C> {
             } else {
                 // No Session coordinate: this is an optional Git read, never
                 // the source of the already validated Session binding.
-                let request = WireRequest::new(Operation::ProjectCurrent, None, None)?
-                    .with_query("location[directory]", &read.project.worktree);
+                let request = WireRequest::new(
+                    Operation::Catalog(CatalogOperation::ProjectCurrent),
+                    None,
+                    None,
+                )?
+                .with_query("location[directory]", &read.project.worktree);
                 self.connection.begin_catalog(&request)?
             };
             response
-                .map(|response| self.accept_response(Operation::ProjectCurrent, response))
+                .map(|response| {
+                    self.accept_response(
+                        Operation::Catalog(CatalogOperation::ProjectCurrent),
+                        response,
+                    )
+                })
                 .transpose()
         })();
         let failure = match result {

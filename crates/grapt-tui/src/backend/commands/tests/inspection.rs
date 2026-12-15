@@ -80,8 +80,11 @@ fn only_prompts_and_valid_init_leave_the_reading_window() {
 fn a_status_or_diff_answer_read_after_the_session_moved_is_not_kept() -> TestResult {
     use crate::backend::step::Turn;
     for (command, last) in [
-        ("/status", Operation::ProviderList),
-        ("/diff", Operation::WorkspaceDiff),
+        (
+            "/status",
+            Operation::Catalog(CatalogOperation::ProviderList),
+        ),
+        ("/diff", Operation::Catalog(CatalogOperation::WorkspaceDiff)),
     ] {
         let mut client = prepared(true)?;
         let done = execute(&mut client, command).ok_or("inspection")?;

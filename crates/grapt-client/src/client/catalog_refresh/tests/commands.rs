@@ -11,7 +11,7 @@ fn command_and_model_refresh_serialize_and_cancel_the_previous_reader() -> Resul
             .pending
             .as_ref()
             .map(WireRequest::operation),
-        Some(Operation::CommandInspect)
+        Some(Operation::Catalog(CatalogOperation::CommandInspect))
     );
     client.start_catalog_refresh()?;
     assert!(client.connection.pending.is_none());
@@ -24,7 +24,7 @@ fn command_and_model_refresh_serialize_and_cancel_the_previous_reader() -> Resul
             .pending
             .as_ref()
             .map(WireRequest::operation),
-        Some(Operation::AgentList)
+        Some(Operation::Catalog(CatalogOperation::AgentList))
     );
     client.connection.blocked = false;
     for _ in 0..8 {

@@ -7,7 +7,7 @@
 
 use super::{placer::Placer, ContractDouble};
 use crate::{
-    contract::{EventMember, Operation},
+    contract::{EventMember, Operation, SessionOperation},
     transport::{FramePoll, WireRequest},
     wire::{SessionWireId, Spelled},
 };
@@ -198,10 +198,14 @@ impl ContractDouble {
             value: value.to_owned(),
         };
         let limits = crate::wire::limits()?;
-        let window = WireRequest::new(Operation::MessageList, Some(session), None)
-            .map_err(|_| invalid("snapshot window"))?
-            .with_query("limit", "200")
-            .with_query("order", "desc");
+        let window = WireRequest::new(
+            Operation::Session(SessionOperation::MessageList),
+            Some(session),
+            None,
+        )
+        .map_err(|_| invalid("snapshot window"))?
+        .with_query("limit", "200")
+        .with_query("order", "desc");
         let page: SessionMessagesResponseDto =
             decode_page(&self.message_page(session, &window)?, limits)?;
         let asks: Vec<_> = self

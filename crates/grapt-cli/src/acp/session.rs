@@ -10,7 +10,7 @@ use super::session_state::{AttachedSession, McpRegistration};
 use super::window::Lease;
 use super::{AcpService, RpcFault};
 use grapt_client::api::route;
-use grapt_client::contract::Operation;
+use grapt_client::contract::{McpOperation, Operation, SessionOperation};
 
 impl AcpService {
     pub(crate) async fn new_session(&self, params: Value) -> Result<Value, RpcFault> {
@@ -21,7 +21,7 @@ impl AcpService {
             .client()
             .send_wire::<Value>(
                 &route::json(
-                    route::to(Operation::SessionCreate, None).map_err(remote)?,
+                    session_route(SessionOperation::Create, None)?,
                     &json!({
                         "location": {"directory": cwd},
                         "agent": catalog.default_agent,
@@ -45,40 +45,25 @@ impl AcpService {
     }
 
     pub(crate) async fn load_session(&self, params: Value) -> Result<Value, RpcFault> {
-        let session = session_id(&params)?;
-        let requested_cwd = cwd(&params)?;
-        let mcp = mcp_servers(&params, true)?;
-        let response = self
-            .client()
-            .send_wire::<Value>(&route::to(Operation::SessionGet, Some(&session)).map_err(remote)?)
-            .await
-            .map_err(remote)?;
-        let record = record(&response)?;
-        let actual_cwd = session_cwd(record)?;
-        if actual_cwd != requested_cwd {
-            return Err(RpcFault::invalid_params(
-                "session cwd does not match its durable placement",
-            ));
-        }
-        let catalog = Catalog::load(self.client(), &actual_cwd).await?;
-        let state = attached(record, actual_cwd, catalog)?;
-        let result = json!({
-            "configOptions": state.options(),
-            "modes": state.modes(),
-        });
-        self.register_mcp(&state, &mcp).await?;
-        self.attach(state.clone()).await?;
-        self.replay(&state).await?;
-        Ok(result)
+        self.open_session(params, true, true).await
     }
 
     pub(crate) async fn resume_session(&self, params: Value) -> Result<Value, RpcFault> {
+        self.open_session(params, false, false).await
+    }
+
+    async fn open_session(
+        &self,
+        params: Value,
+        require_mcp: bool,
+        replay: bool,
+    ) -> Result<Value, RpcFault> {
         let session = session_id(&params)?;
         let requested_cwd = cwd(&params)?;
-        let mcp = mcp_servers(&params, false)?;
+        let mcp = mcp_servers(&params, require_mcp)?;
         let response = self
             .client()
-            .send_wire::<Value>(&route::to(Operation::SessionGet, Some(&session)).map_err(remote)?)
+            .send_wire::<Value>(&session_route(SessionOperation::Get, Some(&session))?)
             .await
             .map_err(remote)?;
         let record = record(&response)?;
@@ -95,7 +80,12 @@ impl AcpService {
             "modes": state.modes(),
         });
         self.register_mcp(&state, &mcp).await?;
-        self.attach(state).await?;
+        if replay {
+            self.attach(state.clone()).await?;
+            self.replay(&state).await?;
+        } else {
+            self.attach(state).await?;
+        }
         Ok(result)
     }
 
@@ -114,7 +104,7 @@ impl AcpService {
             pairs.push(("cursor", cursor));
         }
         let request = pairs.iter().fold(
-            route::to(Operation::SessionList, None).map_err(remote)?,
+            session_route(SessionOperation::List, None)?,
             |request, (key, value)| request.with_query(key, value),
         );
         let response = self
@@ -150,7 +140,7 @@ impl AcpService {
     pub(crate) async fn delete_session(&self, params: Value) -> Result<Value, RpcFault> {
         let session = session_id(&params)?;
         self.client()
-            .send_wire_empty(&route::to(Operation::SessionDelete, Some(&session)).map_err(remote)?)
+            .send_wire_empty(&session_route(SessionOperation::Delete, Some(&session))?)
             .await
             .map_err(remote)?;
         self.detach(&session).await;
@@ -250,7 +240,7 @@ impl AcpService {
         self.client()
             .send_wire_empty(
                 &route::json(
-                    route::to(Operation::SessionAgentSelect, Some(session)).map_err(remote)?,
+                    session_route(SessionOperation::AgentSelect, Some(session))?,
                     &json!({"agent": agent}),
                 )
                 .map_err(remote)?,
@@ -292,7 +282,7 @@ impl AcpService {
         self.client()
             .send_wire_empty(
                 &route::json(
-                    route::to(Operation::SessionModelSelect, Some(&session)).map_err(remote)?,
+                    session_route(SessionOperation::ModelSelect, Some(&session))?,
                     &json!({"model": current.model.api_value()}),
                 )
                 .map_err(remote)?,
@@ -343,7 +333,7 @@ impl AcpService {
             if !reserved {
                 continue;
             }
-            let request = route::named(Operation::McpAdd, None, &server.name)
+            let request = route::named(Operation::Mcp(McpOperation::Add), None, &server.name)
                 .map(|request| route::located(request, Some(&session.cwd)))
                 .and_then(|request| route::json(request, &json!({"config": server.config})));
             let added = match request {
@@ -757,6 +747,13 @@ fn mode_remote(error: crate::ApiClientError) -> RpcFault {
     }
 }
 
+fn session_route(
+    op: SessionOperation,
+    id: Option<&grapt_types::SessionId>,
+) -> Result<grapt_client::WireRequest, RpcFault> {
+    route::to(Operation::Session(op), id).map_err(remote)
+}
+
 fn remote(error: crate::ApiClientError) -> RpcFault {
     RpcFault::internal(format!("ordinary API request failed: {error}"))
 }
@@ -765,7 +762,7 @@ fn remote(error: crate::ApiClientError) -> RpcFault {
 mod tests {
     use super::mcp_servers;
     use grapt_client::api::route;
-    use grapt_client::contract::Operation;
+    use grapt_client::contract::{McpOperation, Operation};
     use serde_json::json;
 
     #[test]
@@ -809,7 +806,7 @@ mod tests {
             servers[1].config,
             json!({"type":"remote", "url":"https://example.com/mcp", "headers":{"Authorization":"Bearer private"}, "oauth":false})
         );
-        let added = route::named(Operation::McpAdd, None, &servers[1].name);
+        let added = route::named(Operation::Mcp(McpOperation::Add), None, &servers[1].name);
         assert!(added.is_ok_and(|request| request.path() == "/api/mcp/docs%2Fapi"));
     }
 

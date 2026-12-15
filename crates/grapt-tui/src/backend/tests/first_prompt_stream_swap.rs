@@ -7,8 +7,8 @@ use crate::ui::Ui;
 use grapt_api::ProductHealth;
 use grapt_client::{
     client::{ResumeToken, StreamBinding},
-    Connection, ContractDouble, FramePoll, Operation, Transport, TransportError, WatchedSessions,
-    WireRequest, WireResponse,
+    Connection, ContractDouble, FramePoll, Operation, SessionOperation, Transport, TransportError,
+    WatchedSessions, WireRequest, WireResponse,
 };
 use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -56,7 +56,7 @@ struct SwappingCommands {
 
 impl Transport for SwappingCommands {
     fn call(&mut self, request: &WireRequest) -> Result<WireResponse, TransportError> {
-        if request.operation() == Operation::SessionPrompt
+        if request.operation() == Operation::Session(SessionOperation::Prompt)
             && self.fail_prompt.load(Ordering::Acquire)
         {
             return Ok(WireResponse {

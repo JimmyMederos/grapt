@@ -13,7 +13,7 @@ impl Transport for Peer {
             &[("location[directory]".into(), "/work/my project".into())]
         );
         assert!(!request.path().contains('{'));
-        if operation == Operation::IntegrationKeyConnect {
+        if operation == Operation::Integration(IntegrationOperation::KeyConnect) {
             assert_eq!(operation.method().as_str(), "POST");
             let body: IntegrationKeyConnectRequestDto =
                 serde_json::from_slice(request.body().ok_or(TransportError::NotConnected)?)
@@ -49,23 +49,29 @@ fn engine_key_and_oauth_results_refresh_connections_and_never_echo_a_refused_sec
         attempt: None,
         browser: None,
         peer: Peer(VecDeque::from([
-            reply(Operation::IntegrationKeyConnect, serde_json::Value::Null)?,
-            reply(Operation::IntegrationList, catalog.clone())?,
             reply(
-                Operation::IntegrationOAuthConnect,
+                Operation::Integration(IntegrationOperation::KeyConnect),
+                serde_json::Value::Null,
+            )?,
+            reply(
+                Operation::Integration(IntegrationOperation::List),
+                catalog.clone(),
+            )?,
+            reply(
+                Operation::Integration(IntegrationOperation::OAuthConnect),
                 serde_json::json!({"data":{"attemptID":"attempt-one","url":"https://example.test/auth","instructions":"Sign in","mode":"auto","time":{"created":1,"expires":100}},"location":location}),
             )?,
             reply(
-                Operation::IntegrationOAuthStatus,
+                Operation::Integration(IntegrationOperation::OAuthStatus),
                 serde_json::json!({"data":{"status":"pending","time":{"created":1,"expires":100}},"location":location}),
             )?,
             reply(
-                Operation::IntegrationOAuthStatus,
+                Operation::Integration(IntegrationOperation::OAuthStatus),
                 serde_json::json!({"data":{"status":"complete","time":{"created":1,"expires":100}},"location":location}),
             )?,
-            reply(Operation::IntegrationList, catalog)?,
+            reply(Operation::Integration(IntegrationOperation::List), catalog)?,
             (
-                Operation::IntegrationKeyConnect,
+                Operation::Integration(IntegrationOperation::KeyConnect),
                 WireResponse {
                     status: 401,
                     body: b"private-fixture-key".to_vec(),
@@ -119,7 +125,7 @@ fn aws_chain_refusals_keep_safe_causes_without_refreshing_or_echoing_backend_tex
             attempt: None,
             browser: None,
             peer: Peer(VecDeque::from([(
-                Operation::IntegrationKeyConnect,
+                Operation::Integration(IntegrationOperation::KeyConnect),
                 WireResponse {
                     status: 400,
                     body: serde_json::to_vec(&serde_json::json!({
@@ -155,7 +161,7 @@ fn an_endpoint_refusal_shows_the_services_recovery_step() -> Result<(), Box<dyn 
         attempt: None,
         browser: None,
         peer: Peer(VecDeque::from([(
-            Operation::IntegrationKeyConnect,
+            Operation::Integration(IntegrationOperation::KeyConnect),
             WireResponse {
                 status: 400,
                 body: serde_json::to_vec(&serde_json::json!({

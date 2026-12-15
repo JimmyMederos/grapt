@@ -10,7 +10,8 @@ impl<C: Connection> Client<C> {
         if !response.is_success() {
             // A snapshot route the service never registered answers a bare
             // 404; a session it cannot find answers a typed one, kept as is.
-            if operation == Operation::SessionSnapshot && response.status == 404 {
+            if operation == Operation::Session(SessionOperation::Snapshot) && response.status == 404
+            {
                 if let Some(refusal) =
                     super::snapshot::missing(&response.body, self.bounds.max_response_bytes)
                 {
@@ -28,7 +29,8 @@ impl<C: Connection> Client<C> {
             if response.status == 400 && response.body.len() <= self.bounds.max_response_bytes {
                 if matches!(
                     operation,
-                    Operation::SessionFormReply | Operation::GlobalFormReply
+                    Operation::Form(FormOperation::SessionReply)
+                        | Operation::Form(FormOperation::GlobalReply)
                 ) {
                     if let Ok((form, message)) =
                         crate::wire::decode_form_invalid_answer(&response.body)
@@ -51,15 +53,15 @@ impl<C: Connection> Client<C> {
             if response.status == 409
                 && matches!(
                     operation,
-                    Operation::SessionUndoPreview
-                        | Operation::SessionUndo
-                        | Operation::SessionRedoPreview
-                        | Operation::SessionRedo
-                        | Operation::SessionReconcile
+                    Operation::Session(SessionOperation::UndoPreview)
+                        | Operation::Session(SessionOperation::Undo)
+                        | Operation::Session(SessionOperation::RedoPreview)
+                        | Operation::Session(SessionOperation::Redo)
+                        | Operation::Session(SessionOperation::Reconcile)
                         // A shell run refused while a turn is running.
-                        | Operation::SessionShell
+                        | Operation::Session(SessionOperation::Shell)
                         // A prompt refused by a lost tool run names /reconcile.
-                        | Operation::SessionPrompt
+                        | Operation::Session(SessionOperation::Prompt)
                 )
                 && response.body.len() <= self.bounds.max_response_bytes
             {
@@ -84,7 +86,7 @@ impl<C: Connection> Client<C> {
                 bound: self.bounds.max_response_bytes,
             }));
         }
-        if operation == Operation::SessionDelete
+        if operation == Operation::Session(SessionOperation::Delete)
             && (response.status != 204 || !response.body.is_empty())
         {
             return Err(ClientError::Body {
@@ -92,7 +94,7 @@ impl<C: Connection> Client<C> {
                 reason: "Expected an empty HTTP 204 deletion acknowledgement".into(),
             });
         }
-        if operation == Operation::SessionShell
+        if operation == Operation::Session(SessionOperation::Shell)
             && (response.status != 204 || !response.body.is_empty())
         {
             return Err(ClientError::Body {

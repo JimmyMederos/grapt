@@ -2,7 +2,7 @@
 
 use super::route;
 use super::{bounded_body, json_response, ApiClient, ApiClientError, MAX_RESPONSE_BODY_BYTES};
-use crate::contract::Operation;
+use crate::contract::{Operation, SessionOperation};
 use grapt_api::wire::{DtoString, LocationRefDto, ModelRefDto};
 use grapt_api::SessionCreateRequestDto;
 use grapt_api::{SessionResponseDto, WireId};
@@ -111,7 +111,9 @@ impl ApiClient {
             });
         }
         let request = self
-            .exchange(&route::to(Operation::SessionCreate, None)?.with_body(bytes))
+            .exchange(
+                &route::to(Operation::Session(SessionOperation::Create), None)?.with_body(bytes),
+            )
             .header("x-grapt-launch", launch.as_str());
         let response = request.send().await?;
         let response = json_response(response).await?;

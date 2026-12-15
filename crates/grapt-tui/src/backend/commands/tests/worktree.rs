@@ -39,7 +39,8 @@ impl WorktreePeer {
             .filter(|request| {
                 matches!(
                     request.operation(),
-                    Operation::SessionCreate | Operation::WorkspaceWorktree
+                    Operation::Session(SessionOperation::Create)
+                        | Operation::Catalog(CatalogOperation::WorkspaceWorktree)
                 )
             })
             .count()
@@ -50,15 +51,17 @@ impl Transport for WorktreePeer {
         assert!(
             !matches!(
                 request.operation(),
-                Operation::WorkspaceWorktree | Operation::SessionPrompt
+                Operation::Catalog(CatalogOperation::WorkspaceWorktree)
+                    | Operation::Session(SessionOperation::Prompt)
             ),
             "worktree blocked the driver or submitted a model prompt"
         );
         assert!(
-            !self.nonblocking_only || request.operation() == Operation::SessionInterrupt,
+            !self.nonblocking_only
+                || request.operation() == Operation::Session(SessionOperation::Interrupt),
             "post-create attachment used Connection::call"
         );
-        if request.operation() == Operation::SessionInterrupt {
+        if request.operation() == Operation::Session(SessionOperation::Interrupt) {
             self.interrupts += 1;
         }
         self.inner.call(request)
@@ -85,7 +88,10 @@ impl Connection for WorktreePeer {
         if let Some(reply) = self.reply.take() {
             if std::mem::take(&mut self.mutation_reply.commit_before_reply) {
                 let request = self.held.as_ref().ok_or(TransportError::NotConnected)?;
-                assert_eq!(request.operation(), Operation::SessionCreate);
+                assert_eq!(
+                    request.operation(),
+                    Operation::Session(SessionOperation::Create)
+                );
                 self.inner.call(request)?; // Commit succeeded; projection can still fail.
             }
             self.held = None;
@@ -96,7 +102,7 @@ impl Connection for WorktreePeer {
             .as_ref()
             .ok_or(TransportError::NotConnected)?
             .operation();
-        if operation == Operation::SessionCreate
+        if operation == Operation::Session(SessionOperation::Create)
             && std::mem::take(&mut self.mutation_reply.release_create)
         {
             let request = self.held.take().ok_or(TransportError::NotConnected)?;
@@ -112,9 +118,11 @@ impl Connection for WorktreePeer {
             // session_info includes placement.directory and saved agent/model.
             // The older double's create body omits those fields: use its saved
             // record here, then cross the real public create-response DTO codec.
-            let mut response =
-                self.inner
-                    .call(&WireRequest::new(Operation::SessionGet, Some(&id), None)?)?;
+            let mut response = self.inner.call(&WireRequest::new(
+                Operation::Session(SessionOperation::Get),
+                Some(&id),
+                None,
+            )?)?;
             let limits = grapt_client::wire::limits().map_err(|_| TransportError::NotConnected)?;
             let dto: grapt_api::wire::SessionResponseDto =
                 grapt_api::wire::decode_page(&response.body, limits)
@@ -123,13 +131,15 @@ impl Connection for WorktreePeer {
                 .map_err(|_| TransportError::NotConnected)?;
             return Ok(Some(response));
         }
-        if operation == Operation::WorkspaceWorktree || !self.release_reads {
+        if operation == Operation::Catalog(CatalogOperation::WorkspaceWorktree)
+            || !self.release_reads
+        {
             return Ok(None);
         }
         let request = self.held.take().ok_or(TransportError::NotConnected)?;
         if let Some((status, body)) = self
             .history_refusal
-            .filter(|_| operation == Operation::SessionSnapshot)
+            .filter(|_| operation == Operation::Session(SessionOperation::Snapshot))
         {
             return Ok(Some(WireResponse {
                 status,
@@ -137,7 +147,7 @@ impl Connection for WorktreePeer {
             }));
         }
         let response = self.inner.call(&request)?;
-        if operation == Operation::SessionSnapshot {
+        if operation == Operation::Session(SessionOperation::Snapshot) {
             let session = request
                 .path()
                 .split('/')
@@ -723,7 +733,10 @@ fn assert_refused_create_may_have_committed(
     submissions.submit(client, text, false, CommandId::TEST);
     assert_eq!(client.selected(), Some(original));
     let request = &client.peer_mut().requests[0];
-    assert_eq!(request.operation(), Operation::SessionCreate);
+    assert_eq!(
+        request.operation(),
+        Operation::Session(SessionOperation::Create)
+    );
     let body: serde_json::Value = serde_json::from_slice(request.body().ok_or("body")?)?;
     assert_eq!(body["location"]["directory"], directory);
     client.peer_mut().mutation_reply.commit_before_reply = true;
@@ -824,7 +837,7 @@ fn assert_successful_open_keeps_permission_updates(directory: &str) -> TestResul
         .peer_mut()
         .requests
         .iter()
-        .any(|request| request.operation() == Operation::SessionGet));
+        .any(|request| request.operation() == Operation::Session(SessionOperation::Get)));
     Ok(())
 }
 
@@ -1007,22 +1020,17 @@ fn wait_for_snapshot_request(
     submissions: &mut Submissions,
 ) -> TestResult {
     for _ in 0..16 {
-        if client
-            .peer_mut()
-            .held
-            .as_ref()
-            .is_some_and(|request| request.operation() == Operation::SessionSnapshot)
-        {
+        if client.peer_mut().held.as_ref().is_some_and(|request| {
+            request.operation() == Operation::Session(SessionOperation::Snapshot)
+        }) {
             break;
         }
         client.pump()?;
         assert!(submissions.advance(client).is_none());
     }
-    assert!(client
-        .peer_mut()
-        .held
-        .as_ref()
-        .is_some_and(|request| request.operation() == Operation::SessionSnapshot));
+    assert!(client.peer_mut().held.as_ref().is_some_and(
+        |request| request.operation() == Operation::Session(SessionOperation::Snapshot)
+    ));
     Ok(())
 }
 

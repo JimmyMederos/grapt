@@ -341,7 +341,11 @@ fn the_producers_message_retention_is_bounded_and_says_what_it_evicted() {
     );
     // And the eviction becomes the contract's own truncation signal, so a
     // client cannot mistake the prefix for the whole history.
-    let Ok(request) = WireRequest::new(Operation::MessageList, Some(&session), None) else {
+    let Ok(request) = WireRequest::new(
+        Operation::Session(SessionOperation::MessageList),
+        Some(&session),
+        None,
+    ) else {
         panic!("address")
     };
     let Ok(response) = double.call(&request) else {
@@ -406,7 +410,11 @@ fn the_producers_durable_log_is_bounded_exactly_and_says_what_it_evicted() {
 
     // And the eviction becomes the contract's own truncation signal, so a
     // client cannot mistake the prefix for the whole history.
-    let Ok(request) = WireRequest::new(Operation::MessageList, Some(&session), None) else {
+    let Ok(request) = WireRequest::new(
+        Operation::Session(SessionOperation::MessageList),
+        Some(&session),
+        None,
+    ) else {
         panic!("address")
     };
     let Ok(response) = double.call(&request) else {
@@ -474,7 +482,8 @@ fn the_producers_session_store_is_bounded_exactly_and_refuses_visibly() {
     else {
         panic!("encode")
     };
-    let Ok(request) = WireRequest::new(Operation::SessionCreate, None, None) else {
+    let Ok(request) = WireRequest::new(Operation::Session(SessionOperation::Create), None, None)
+    else {
         panic!("address")
     };
     let request = request.with_body(body);
@@ -635,7 +644,11 @@ fn the_producers_compaction_record_is_bounded_and_refuses_past_it() {
     let mut double = ContractDouble::with_bounds(bounds);
     let session = seed(&mut double, "first");
     let compact = |double: &mut ContractDouble| {
-        let Ok(request) = WireRequest::new(Operation::SessionCompact, Some(&session), None) else {
+        let Ok(request) = WireRequest::new(
+            Operation::Session(SessionOperation::Compact),
+            Some(&session),
+            None,
+        ) else {
             panic!("compact must address");
         };
         let Ok(body) = crate::wire::encode_compact() else {

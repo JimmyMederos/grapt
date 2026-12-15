@@ -174,6 +174,7 @@ impl<C: Connection> Client<C> {
             return changed;
         }
         let result = (|| -> Result<Option<crate::wire::CommandCatalog>, ClientError> {
+            let inspect = Operation::Catalog(CatalogOperation::CommandInspect);
             let response = if self.command_catalog.in_flight() {
                 self.connection.catalog_human_wait(
                     self.authority
@@ -186,7 +187,7 @@ impl<C: Connection> Client<C> {
                     .iter()
                     .map(|row| row.id.clone())
                     .collect();
-                let request = WireRequest::new(Operation::CommandInspect, None, None)?;
+                let request = WireRequest::new(inspect, None, None)?;
                 let request = if let Some(session) = &self.selected {
                     request.with_query("session", crate::wire::Spelled::spelled(session))
                 } else {
@@ -197,7 +198,7 @@ impl<C: Connection> Client<C> {
             let Some(response) = response else {
                 return Ok(None);
             };
-            let bytes = self.accept_response(Operation::CommandInspect, response)?;
+            let bytes = self.accept_response(inspect, response)?;
             let catalog = crate::wire::decode_commands(&bytes)?;
             if catalog.owner != location {
                 return Err(crate::wire::WireError::Invalid {

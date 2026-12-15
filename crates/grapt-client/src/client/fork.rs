@@ -22,7 +22,7 @@ impl<C: Connection> Client<C> {
                 )
             }) {
                 return Err(ClientError::Body {
-                    operation: Operation::SessionFork.operation_id(),
+                    operation: Operation::Session(SessionOperation::Fork).operation_id(),
                     reason: "Wait for the response, or use /fork n to select an earlier prompt."
                         .into(),
                 });
@@ -37,7 +37,10 @@ impl<C: Connection> Client<C> {
         };
         let route = Route {
             body: Some(crate::wire::encode_rewind_preview(prompts)?),
-            ..Route::new(Operation::SessionRewindPreview, Some(&parent))
+            ..Route::new(
+                Operation::Session(SessionOperation::RewindPreview),
+                Some(&parent),
+            )
         };
         let stamp = self.selection_stamp;
         self.prepare_call(Step::ForkPreview(parent.clone(), stamp), route)
@@ -57,7 +60,7 @@ impl<C: Connection> Client<C> {
         let selected = crate::wire::decode_rewind_preview(&bytes)?;
         if selected.session != parent || selected.prompt.len() > self.bounds.max_prompt_bytes {
             return Err(ClientError::Body {
-                operation: Operation::SessionFork.operation_id(),
+                operation: Operation::Session(SessionOperation::Fork).operation_id(),
                 reason: "fork selection is foreign or exceeds the composer bound".into(),
             });
         }
@@ -80,7 +83,7 @@ impl<C: Connection> Client<C> {
         let row = crate::wire::decode_session(&answer?)?;
         if row.id == branch.parent || row.parent.as_ref() != Some(&branch.parent) {
             return Err(ClientError::Body {
-                operation: Operation::SessionFork.operation_id(),
+                operation: Operation::Session(SessionOperation::Fork).operation_id(),
                 reason: "fork receipt names a different parent or reuses its Session".into(),
             });
         }
@@ -95,7 +98,7 @@ impl<C: Connection> Client<C> {
         let parent = branch.parent.clone();
         let route = Route {
             body: Some(body),
-            ..Route::new(Operation::SessionFork, Some(&parent))
+            ..Route::new(Operation::Session(SessionOperation::Fork), Some(&parent))
         };
         self.prepare_call(Step::Fork(Box::new(branch)), route)
     }

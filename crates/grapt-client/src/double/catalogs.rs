@@ -4,6 +4,7 @@ use crate::{
     contract::Operation,
     transport::{TransportError, WireRequest, WireResponse},
     wire::Spelled,
+    CatalogOperation, McpOperation,
 };
 use std::collections::BTreeSet;
 
@@ -139,7 +140,7 @@ impl ContractDouble {
         request: &WireRequest,
     ) -> Result<WireResponse, TransportError> {
         match request.operation() {
-            Operation::WorkspaceDiff => {
+            Operation::Catalog(CatalogOperation::WorkspaceDiff) => {
                 let Some(project) = self.located(request) else {
                     return Ok(WireResponse {
                         status: 400,
@@ -155,14 +156,16 @@ impl ContractDouble {
                 })?;
                 Ok(WireResponse { status: 200, body })
             }
-            Operation::ProjectList => match crate::wire::encode_projects(&self.catalogs.projects) {
-                Ok(body) => Ok(WireResponse { status: 200, body }),
-                Err(_) => Ok(WireResponse {
-                    status: 500,
-                    body: Vec::new(),
-                }),
-            },
-            Operation::ProjectCurrent => match self.located(request) {
+            Operation::Catalog(CatalogOperation::ProjectList) => {
+                match crate::wire::encode_projects(&self.catalogs.projects) {
+                    Ok(body) => Ok(WireResponse { status: 200, body }),
+                    Err(_) => Ok(WireResponse {
+                        status: 500,
+                        body: Vec::new(),
+                    }),
+                }
+            }
+            Operation::Catalog(CatalogOperation::ProjectCurrent) => match self.located(request) {
                 Some(project) => match crate::wire::encode_project_current(project) {
                     Ok(body) => Ok(WireResponse { status: 200, body }),
                     Err(_) => Ok(WireResponse {
@@ -177,7 +180,7 @@ impl ContractDouble {
                     body: Vec::new(),
                 }),
             },
-            Operation::AgentList => {
+            Operation::Catalog(CatalogOperation::AgentList) => {
                 let Some(project) = self.located(request) else {
                     return Ok(WireResponse {
                         status: 400,
@@ -192,7 +195,7 @@ impl ContractDouble {
                     }),
                 }
             }
-            Operation::ModelList => {
+            Operation::Catalog(CatalogOperation::ModelList) => {
                 let Some(project) = self.located(request) else {
                     return Ok(WireResponse {
                         status: 400,
@@ -212,7 +215,7 @@ impl ContractDouble {
                     }
                 }
             }
-            Operation::ModelDefault => {
+            Operation::Catalog(CatalogOperation::ModelDefault) => {
                 let Some(project) = self.located(request) else {
                     return Ok(WireResponse {
                         status: 400,
@@ -310,7 +313,7 @@ impl ContractDouble {
                 }),
             };
         }
-        let inspect = request.operation() == Operation::McpInspect;
+        let inspect = request.operation() == Operation::Mcp(McpOperation::Inspect);
         let rows = self.catalogs.mcp_servers(inspect);
         let encoded = if inspect {
             crate::wire::encode_mcp_inspection(project, &rows)

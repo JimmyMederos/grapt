@@ -13,10 +13,10 @@ impl Transport for SidePeer {
     fn call(&mut self, request: &WireRequest) -> Result<WireResponse, TransportError> {
         assert_ne!(
             request.operation(),
-            Operation::SideQuestion,
+            Operation::Session(SessionOperation::SideQuestion),
             "side request blocked the event driver"
         );
-        if request.operation() == Operation::SessionInterrupt {
+        if request.operation() == Operation::Session(SessionOperation::Interrupt) {
             self.interrupts += 1;
         }
         self.inner.call(request)
@@ -27,7 +27,10 @@ impl Connection for SidePeer {
         &mut self,
         request: &WireRequest,
     ) -> Result<Option<WireResponse>, TransportError> {
-        assert_eq!(request.operation(), Operation::SideQuestion);
+        assert_eq!(
+            request.operation(),
+            Operation::Session(SessionOperation::SideQuestion)
+        );
         self.requests.push(
             serde_json::from_slice(request.body().ok_or(TransportError::NotConnected)?)
                 .map_err(|_| TransportError::NotConnected)?,

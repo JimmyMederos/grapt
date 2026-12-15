@@ -1,6 +1,9 @@
 //! Held periodic answers through the running protocol loop and UI hand-off.
 use crate::backend::tests::boundary_fixture::{until, Fixture, Result};
-use grapt_client::{wire::Spelled, FramePoll, Operation, Transport, WireRequest};
+use grapt_client::{
+    wire::Spelled, FormOperation, FramePoll, Operation, PermissionOperation, SessionOperation,
+    Transport, WireRequest,
+};
 use std::time::Duration;
 use tokio::time::Instant;
 fn install(transcript: &mut crate::transcript::view::Transcript, update: crate::backend::Update) {
@@ -50,13 +53,17 @@ fn held_stream(operation: Operation, hold: Duration, calls: usize) -> Result {
     install(&mut transcript, fixture.take()?);
     {
         let mut source = fixture.source.lock().map_err(|_| "source lock")?;
-        if operation == Operation::PermissionRequestList {
+        if operation == Operation::Permission(PermissionOperation::RequestList) {
             source
                 .ask_permission(&fixture.session, "Held read question")
                 .ok_or("permission")?;
         } else {
-            let request = WireRequest::new(Operation::SessionRename, Some(&fixture.session), None)?
-                .with_body(grapt_client::wire::encode_rename("Held catalog title")?);
+            let request = WireRequest::new(
+                Operation::Session(SessionOperation::Rename),
+                Some(&fixture.session),
+                None,
+            )?
+            .with_body(grapt_client::wire::encode_rename("Held catalog title")?);
             assert_eq!(source.call(&request)?.status, 204);
         }
     }
@@ -100,7 +107,7 @@ fn held_stream(operation: Operation, hold: Duration, calls: usize) -> Result {
     let elapsed = held.elapsed();
     fixture.gate.release();
     let settled = fixture.take_until(|update| {
-        if operation == Operation::PermissionRequestList {
+        if operation == Operation::Permission(PermissionOperation::RequestList) {
             update
                 .permissions
                 .active
@@ -139,24 +146,40 @@ const UNDER_ALLOWANCE: Duration = Duration::from_secs(4);
 const PAST_ALLOWANCE: Duration = Duration::from_millis(6_500);
 #[test]
 fn review_periodic_permissions_held_four_seconds_do_not_hold_the_transcript() -> Result {
-    held_stream(Operation::PermissionRequestList, UNDER_ALLOWANCE, 1)
+    held_stream(
+        Operation::Permission(PermissionOperation::RequestList),
+        UNDER_ALLOWANCE,
+        1,
+    )
 }
 #[test]
 fn review_periodic_catalog_held_four_seconds_does_not_hold_the_transcript() -> Result {
-    held_stream(Operation::SessionList, UNDER_ALLOWANCE, 1)
+    held_stream(
+        Operation::Session(SessionOperation::List),
+        UNDER_ALLOWANCE,
+        1,
+    )
 }
 #[test]
 fn review_periodic_permissions_held_past_the_allowance_apply_once() -> Result {
-    held_stream(Operation::PermissionRequestList, PAST_ALLOWANCE, 2)
+    held_stream(
+        Operation::Permission(PermissionOperation::RequestList),
+        PAST_ALLOWANCE,
+        2,
+    )
 }
 #[test]
 fn review_periodic_catalog_held_past_the_allowance_applies_once() -> Result {
-    held_stream(Operation::SessionList, PAST_ALLOWANCE, 2)
+    held_stream(
+        Operation::Session(SessionOperation::List),
+        PAST_ALLOWANCE,
+        2,
+    )
 }
 #[test]
 fn review_periodic_permission_hints_coalesce_while_one_answer_is_held() -> Result {
     let fixture = Fixture::ready()?;
-    let operation = Operation::PermissionRequestList;
+    let operation = Operation::Permission(PermissionOperation::RequestList);
     let before = fixture.gate.calls(operation)?;
     fixture.gate.hold(operation)?;
     fixture.hint(operation);
@@ -182,7 +205,11 @@ fn form_hint(fixture: &Fixture, sequence: u64) -> Result {
         source
             .raise_form(&fixture.session, "Read while busy")
             .ok_or("form")?;
-        let request = WireRequest::new(Operation::SessionFormList, Some(&fixture.session), None)?;
+        let request = WireRequest::new(
+            Operation::Form(FormOperation::SessionList),
+            Some(&fixture.session),
+            None,
+        )?;
         let body: serde_json::Value = serde_json::from_slice(&source.call(&request)?.body)?;
         body["data"]
             .as_array()
@@ -200,7 +227,9 @@ fn form_hint(fixture: &Fixture, sequence: u64) -> Result {
 #[test]
 fn review_periodic_a_form_hint_while_its_read_is_busy_does_not_spin_the_loop() -> Result {
     let fixture = Fixture::ready()?;
-    fixture.gate.hold(Operation::SessionFormList)?;
+    fixture
+        .gate
+        .hold(Operation::Form(FormOperation::SessionList))?;
     form_hint(&fixture, 100)?;
     until(|| fixture.gate.blocked())?;
     for _ in fixture.ui_ready.try_iter() {}

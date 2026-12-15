@@ -392,11 +392,11 @@ impl<C: Connection> Client<C> {
                 return Ok(false);
             }
             let operation = if history.permissions {
-                Operation::PermissionRequestList
+                Operation::Permission(PermissionOperation::RequestList)
             } else if history.messages {
-                Operation::SessionSnapshot
+                Operation::Session(SessionOperation::Snapshot)
             } else {
-                Operation::SessionPendingList
+                Operation::Session(SessionOperation::PendingList)
             };
             let response = if history.pending {
                 self.connection.poll_read()
@@ -411,7 +411,7 @@ impl<C: Connection> Client<C> {
             };
             let response = match response {
                 Ok(response) => response,
-                Err(error) if operation == Operation::SessionPendingList => {
+                Err(error) if operation == Operation::Session(SessionOperation::PendingList) => {
                     self.connection.cancel_read();
                     self.queued_inputs_unavailable(&history.session, error.into());
                     return Ok(true);
@@ -424,7 +424,7 @@ impl<C: Connection> Client<C> {
                 return Ok(false);
             };
             history.pending = false;
-            if operation == Operation::SessionPendingList {
+            if operation == Operation::Session(SessionOperation::PendingList) {
                 let result = self
                     .accept_response(operation, response)
                     .and_then(|bytes| self.install_queued_inputs(&history.session, &bytes));
@@ -437,7 +437,7 @@ impl<C: Connection> Client<C> {
             // A service that no longer has the Session, as a replacement may
             // not, answers its snapshot 404 once: the Session is forgotten,
             // not re-read on every recovery.
-            if operation == Operation::SessionSnapshot
+            if operation == Operation::Session(SessionOperation::Snapshot)
                 && matches!(
                     &accepted,
                     Err(ClientError::Status { status: 404, .. }

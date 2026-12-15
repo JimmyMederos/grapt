@@ -13,7 +13,7 @@ use super::{AcpService, RpcFault};
 use crate::client::AdvisoryStream;
 use crate::ApiClientError;
 use grapt_client::api::route;
-use grapt_client::contract::Operation;
+use grapt_client::contract::{Operation, SessionOperation};
 use grapt_client::wire::PermissionWireId;
 
 mod permissions;
@@ -256,7 +256,11 @@ impl AcpService {
             body["files"] = Value::Array(content.files);
         }
         let request = route::json(
-            route::to(Operation::SessionPrompt, Some(&state.id)).map_err(remote)?,
+            route::to(
+                Operation::Session(SessionOperation::Prompt),
+                Some(&state.id),
+            )
+            .map_err(remote)?,
             &body,
         )
         .map_err(remote)?;
@@ -467,7 +471,11 @@ impl AcpService {
             body["instructions"] = json!(instructions);
         }
         let request = route::json(
-            route::to(Operation::SessionCompact, Some(&state.id)).map_err(remote)?,
+            route::to(
+                Operation::Session(SessionOperation::Compact),
+                Some(&state.id),
+            )
+            .map_err(remote)?,
             &body,
         )
         .map_err(remote)?;

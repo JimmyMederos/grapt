@@ -59,7 +59,7 @@ use bootstrap::bootstrap_store;
 use catalog::{isolate_catalog, CATALOG_HOME};
 use grapt_client::bounds::Bounds;
 use grapt_client::client::{Client, ClientError, Connection};
-use grapt_client::contract::Operation;
+use grapt_client::contract::{Operation, PermissionOperation, SessionOperation};
 use grapt_client::cursor::StreamState;
 use grapt_client::http::{BasicCredential, HttpConnection};
 use grapt_client::projection::SliceKind;
@@ -781,8 +781,12 @@ fn the_real_process_serves_the_whole_essential_journey_over_a_real_socket() {
     for _ in 0..JOURNEY_POLLS {
         client.reconcile(&id).unwrap_or_else(|error| {
             let mut raw = HttpConnection::attach(address, credential(), Bounds::PRODUCTION);
-            let request = WireRequest::new(Operation::MessageList, Some(&id), None)
-                .unwrap_or_else(|wire_error| panic!("message-list route: {wire_error}"));
+            let request = WireRequest::new(
+                Operation::Session(SessionOperation::MessageList),
+                Some(&id),
+                None,
+            )
+            .unwrap_or_else(|wire_error| panic!("message-list route: {wire_error}"));
             let response = raw.call(&request).unwrap_or_else(|transport_error| {
                 panic!("message-list transport: {transport_error}")
             });
@@ -847,23 +851,8 @@ fn the_real_process_serves_the_whole_essential_journey_over_a_real_socket() {
     // 8. THE VIEW IS OWNED BY THE TYPED IDENTITY the server minted.
     assert_eq!(view.session_id, id);
 
-    // 9. THE NEGATIVE CONTROL FOR BYTE PRESERVATION. Acceptance only means
-    //    something if refusal is possible: if the server took any body at all,
-    //    step 4 would prove nothing about the bytes. So a body this client's
-    //    encoder would never produce — the right shape, the wrong key — goes to
-    //    the same route on the same socket and must be REFUSED.
-    let mut wrong = HttpConnection::attach(address, credential(), Bounds::PRODUCTION);
-    let request = WireRequest::new(Operation::SessionPrompt, Some(&id), None)
-        .unwrap_or_else(|error| panic!("the prompt route must address: {error}"))
-        .with_body(br#"{"prompt":"the wrong key"}"#.to_vec());
-    let response = wrong
-        .call(&request)
-        .unwrap_or_else(|error| panic!("the malformed request must reach the server: {error}"));
-    assert_eq!(
-        response.status, 400,
-        "a body the real encoder would never produce must be refused, or the \
-         acceptance above proves nothing about the bytes"
-    );
+    // 9. THE NEGATIVE CONTROL FOR BYTE PRESERVATION.
+    assert_malformed_prompt_refused(address, &id);
 
     let _ = &mut product;
 }
@@ -874,8 +863,12 @@ fn assert_partial_provider_usage(address: SocketAddr, id: &grapt_client::wire::S
     // field optional, so the route must stay readable and omit it rather than
     // invent observed zero or turn an honest absence into an HTTP 500.
     let mut raw = HttpConnection::attach(address, credential(), Bounds::PRODUCTION);
-    let request = WireRequest::new(Operation::MessageList, Some(id), None)
-        .unwrap_or_else(|error| panic!("message-list route must construct: {error}"));
+    let request = WireRequest::new(
+        Operation::Session(SessionOperation::MessageList),
+        Some(id),
+        None,
+    )
+    .unwrap_or_else(|error| panic!("message-list route must construct: {error}"));
     let response = raw
         .call(&request)
         .unwrap_or_else(|error| panic!("message-list request must complete: {error}"));
@@ -931,9 +924,13 @@ fn the_shipped_client_and_the_real_server_agree_on_every_journey_route() {
     let body =
         grapt_client::wire::encode_permission_create("external_directory", &["/work/dogfood.txt"])
             .unwrap_or_else(|error| panic!("permission create must encode: {error}"));
-    let request = WireRequest::new(Operation::SessionPermissionCreate, Some(&id), None)
-        .unwrap_or_else(|error| panic!("permission create must address: {error}"))
-        .with_body(body);
+    let request = WireRequest::new(
+        Operation::Permission(PermissionOperation::SessionCreate),
+        Some(&id),
+        None,
+    )
+    .unwrap_or_else(|error| panic!("permission create must address: {error}"))
+    .with_body(body);
     let response = client
         .peer_mut()
         .call(&request)
@@ -994,3 +991,18 @@ mod tool_events;
 
 #[path = "dogfood_journey/directory_placement.rs"]
 mod directory_placement;
+
+fn assert_malformed_prompt_refused(address: SocketAddr, id: &grapt_client::wire::SessionWireId) {
+    let mut wrong = HttpConnection::attach(address, credential(), Bounds::PRODUCTION);
+    let request = WireRequest::new(Operation::Session(SessionOperation::Prompt), Some(id), None)
+        .unwrap_or_else(|error| panic!("the prompt route must address: {error}"))
+        .with_body(br#"{"prompt":"the wrong key"}"#.to_vec());
+    let response = wrong
+        .call(&request)
+        .unwrap_or_else(|error| panic!("the malformed request must reach the server: {error}"));
+    assert_eq!(
+        response.status, 400,
+        "a body the real encoder would never produce must be refused, or the \
+         acceptance above proves nothing about the bytes"
+    );
+}

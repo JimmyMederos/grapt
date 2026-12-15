@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use grapt_client::api::route;
-use grapt_client::contract::Operation;
+use grapt_client::contract::{Operation, PermissionOperation};
 use grapt_client::wire::{PermissionWireId, Spelled};
 use http::StatusCode;
 use serde_json::{json, Value};
@@ -27,7 +27,11 @@ impl AcpService {
         let response = self
             .client()
             .send_wire::<Value>(
-                &route::to(Operation::SessionPermissionList, Some(&state.id)).map_err(remote)?,
+                &route::to(
+                    Operation::Permission(PermissionOperation::SessionList),
+                    Some(&state.id),
+                )
+                .map_err(remote)?,
             )
             .await
             .map_err(remote)?;

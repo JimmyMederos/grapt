@@ -16,11 +16,11 @@ impl Transport for Peer {
         assert!(
             !matches!(
                 request.operation(),
-                Operation::McpList | Operation::McpInspect
+                Operation::Mcp(McpOperation::List) | Operation::Mcp(McpOperation::Inspect)
             ),
             "MCP inspection must not block the form worker"
         );
-        if request.operation() == Operation::FormRequestList {
+        if request.operation() == Operation::Form(FormOperation::RequestList) {
             let body = serde_json::json!({"data":{"id":self.form_id,"sessionID":"global","title":"External interaction","metadata":{"kind":"mcp-url-elicitation","server":"ask","startup":true,"startupPending":!self.answered,"message":"Connect","host":"example.test","url":"https://example.test/connect?secret=human-only","elicitationId":"external-9"},"fields":[{"key":"decision","type":"string","required":true,"custom":false,"options":[{"value":"accept","label":"Continue manually"},{"value":"decline","label":"Decline"}]}]}});
             let row = wire::decode_form(
                 &serde_json::to_vec(&body).map_err(|_| TransportError::NotConnected)?,
@@ -35,7 +35,7 @@ impl Transport for Peer {
                 .map_err(|_| TransportError::NotConnected)?,
             });
         }
-        if request.operation() == Operation::GlobalFormReply {
+        if request.operation() == Operation::Form(FormOperation::GlobalReply) {
             let answer =
                 wire::decode_form_reply(request.body().ok_or(TransportError::NotConnected)?)
                     .map_err(|_| TransportError::NotConnected)?;
@@ -57,7 +57,7 @@ impl Connection for Peer {
         &mut self,
         request: &WireRequest,
     ) -> Result<Option<WireResponse>, TransportError> {
-        if request.operation() == Operation::McpConfiguration {
+        if request.operation() == Operation::Mcp(McpOperation::Configuration) {
             let body: serde_json::Value =
                 serde_json::from_slice(request.body().ok_or(TransportError::NotConnected)?)
                     .map_err(|_| TransportError::NotConnected)?;

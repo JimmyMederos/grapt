@@ -1,5 +1,7 @@
 //! A bounded, cancellable hold of periodic or command HTTP answers.
-use grapt_client::Operation;
+use grapt_client::{
+    CatalogOperation, FormOperation, Operation, PermissionOperation, SessionOperation,
+};
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -27,23 +29,23 @@ pub(super) struct Gate {
 }
 fn index(operation: Operation) -> Option<usize> {
     match operation {
-        Operation::PermissionRequestList => Some(0),
-        Operation::SessionList => Some(1),
-        Operation::SessionFormList => Some(2),
-        Operation::FormRequestList => Some(3),
-        Operation::SessionPermissionReply => Some(4),
-        Operation::SessionGet => Some(5),
-        Operation::SessionInterrupt => Some(6),
-        Operation::MessageList => Some(7),
-        Operation::SessionAgentSelect => Some(8),
-        Operation::SessionModelSelect => Some(9),
-        Operation::SessionRename => Some(10),
-        Operation::SessionFormState => Some(11),
-        Operation::SandboxGrantRevoke => Some(12),
-        Operation::SessionPrompt => Some(13),
-        Operation::WorkspaceDiff => Some(14),
-        Operation::SessionRewind => Some(15),
-        Operation::SessionSubagentModelGet => Some(16),
+        Operation::Permission(PermissionOperation::RequestList) => Some(0),
+        Operation::Session(SessionOperation::List) => Some(1),
+        Operation::Form(FormOperation::SessionList) => Some(2),
+        Operation::Form(FormOperation::RequestList) => Some(3),
+        Operation::Permission(PermissionOperation::SessionReply) => Some(4),
+        Operation::Session(SessionOperation::Get) => Some(5),
+        Operation::Session(SessionOperation::Interrupt) => Some(6),
+        Operation::Session(SessionOperation::MessageList) => Some(7),
+        Operation::Session(SessionOperation::AgentSelect) => Some(8),
+        Operation::Session(SessionOperation::ModelSelect) => Some(9),
+        Operation::Session(SessionOperation::Rename) => Some(10),
+        Operation::Form(FormOperation::SessionState) => Some(11),
+        Operation::Permission(PermissionOperation::SandboxGrantRevoke) => Some(12),
+        Operation::Session(SessionOperation::Prompt) => Some(13),
+        Operation::Catalog(CatalogOperation::WorkspaceDiff) => Some(14),
+        Operation::Session(SessionOperation::Rewind) => Some(15),
+        Operation::Session(SessionOperation::SubagentModelGet) => Some(16),
         _ => None,
     }
 }

@@ -56,7 +56,7 @@ impl<C: Connection> Client<C> {
             descending: true,
         };
         let request = self.wire(
-            Operation::MessageList,
+            Operation::Session(SessionOperation::MessageList),
             Some(session),
             None,
             None,
@@ -77,7 +77,8 @@ impl<C: Connection> Client<C> {
         response: Result<WireResponse, TransportError>,
     ) -> Result<SessionView, ClientError> {
         self.refused()?;
-        let bytes = self.accept_response(Operation::MessageList, response?)?;
+        let bytes =
+            self.accept_response(Operation::Session(SessionOperation::MessageList), response?)?;
         let page = crate::wire::decode_messages(&bytes)?;
         let bounds = Bounds {
             max_retained_slices: self.bounds.max_retained_slices.min(32),
@@ -146,7 +147,10 @@ impl<C: Connection> Client<C> {
                 cursor: cursor.as_deref(),
                 descending: browse.descending,
             }),
-            ..Route::new(Operation::MessageList, Some(&session))
+            ..Route::new(
+                Operation::Session(SessionOperation::MessageList),
+                Some(&session),
+            )
         };
         self.prepare_call(Step::Browse(browse), route)
             .map(Accepted::Next)
@@ -285,7 +289,7 @@ impl<C: Connection> Client<C> {
         descending: bool,
     ) -> Result<MessagePage, ClientError> {
         let bytes = self.ingest(
-            Operation::MessageList,
+            Operation::Session(SessionOperation::MessageList),
             Some(session),
             None,
             None,
@@ -312,8 +316,12 @@ pub(super) fn window_request(
     cursor: Option<&str>,
     descending: bool,
 ) -> Result<WireRequest, TransportError> {
-    let request = WireRequest::new(Operation::MessageList, Some(session), None)?
-        .with_query("limit", PAGE_ROWS);
+    let request = WireRequest::new(
+        Operation::Session(SessionOperation::MessageList),
+        Some(session),
+        None,
+    )?
+    .with_query("limit", PAGE_ROWS);
     Ok(match cursor {
         Some(cursor) => request.with_query("cursor", cursor),
         None => request.with_query("order", if descending { "desc" } else { "asc" }),
