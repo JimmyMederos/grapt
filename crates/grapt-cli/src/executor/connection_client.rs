@@ -1,5 +1,7 @@
 //! One-shot operators borrow a running service or own its ordinary terminal lifetime,
 //! on a named profile or the user's default one.
+use std::time::Duration;
+
 use super::*;
 use crate::host::{Host, StartPurpose};
 use std::path::{Path, PathBuf};
