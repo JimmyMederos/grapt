@@ -5,7 +5,7 @@ use crate::application::read_projection;
 use grapt_api::SealedPrincipal;
 use grapt_store::{gateway::GatewayError, EventStore};
 
-use crate::auto_resume::{
+use grapt_engine::auto_resume::{
     self as recovery, PendingRow, ResumeError, ResumeState, StoredRow, SyntheticProgress,
     AUTO_RESUME_PAGE_SIZE, MAX_AUTO_RESUME_ATTEMPTS,
 };

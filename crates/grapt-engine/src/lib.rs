@@ -12,6 +12,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod auto_resume;
 pub mod cache_accounting;
 pub mod call_repair;
 pub mod checkpoint;

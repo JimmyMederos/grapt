@@ -17,7 +17,6 @@ mod application;
 mod application_composition;
 mod application_port;
 mod assembly;
-mod auto_resume;
 mod backend_result;
 mod background_child;
 mod cache_scope;
