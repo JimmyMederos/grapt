@@ -4,7 +4,7 @@ use std::{
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
 };
 
-use super::super::{request_budget::RequestBudget, windows_protocol as protocol};
+use crate::profile_security::{request_budget::RequestBudget, windows_protocol as protocol};
 
 pub(super) struct Worker {
     child: Child,
@@ -95,7 +95,7 @@ impl Worker {
             written?;
             let result = protocol::response(id, &captured?)?;
             if status.is_some_and(|status| !status.success()) {
-                return Err(super::super::child_refusal(b""));
+                return Err(crate::profile_security::child_refusal(b""));
             }
             Ok(result)
         })

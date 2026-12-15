@@ -1,5 +1,5 @@
 //! One grab owns a fixed range and one bounded pending history replacement.
-use super::super::*;
+use crate::transcript::view::*;
 
 pub(in crate::transcript::view) struct Drag {
     area: Rect,
@@ -108,7 +108,7 @@ impl Transcript {
             let (width, palette) = (view.width, Palette::new(view.light));
             let length = self.layout(index, width, palette).len();
             let row = position.saturating_sub(start).saturating_mul(length) / weight;
-            self.seek = Some(super::super::window::Seek {
+            self.seek = Some(crate::transcript::view::window::Seek {
                 index,
                 row: row.min(length.saturating_sub(1)),
                 position,

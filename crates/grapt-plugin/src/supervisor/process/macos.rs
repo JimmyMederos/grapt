@@ -453,7 +453,7 @@ pub(super) fn spawn_in_group(mut command: Command, group: u32) -> Result<Child, 
     let group = signal::bridge_id(group, own())
         .map_err(|refusal| PluginError::Spawn(format!("refusing the bridge group: {refusal}")))?;
     command.env_clear().process_group(group);
-    for (name, value) in super::super::validation::required_environment() {
+    for (name, value) in crate::supervisor::validation::required_environment() {
         command.env(name, value);
     }
     command
@@ -464,7 +464,7 @@ pub(super) fn spawn_in_group(mut command: Command, group: u32) -> Result<Child, 
 /// The journalled launch's spawns (`journal::launch`): a sentinel leading a
 /// new group with the nonce in its argv[0], then the bridge in that group.
 struct Spawner<'a> {
-    access: &'a super::super::isolation::ProcessAccess,
+    access: &'a crate::supervisor::isolation::ProcessAccess,
     stranded: &'a Stranded<Child>,
     instance: u64,
     reap: Duration,
@@ -523,7 +523,7 @@ pub(super) fn spawn_bridge(
     containment: &AggregateContainment,
     limits: BridgeLimits,
     instance: u64,
-    access: &super::super::isolation::ProcessAccess,
+    access: &crate::supervisor::isolation::ProcessAccess,
 ) -> Result<Spawned, PluginError> {
     if limits.tasks == 0 || limits.cpu_percent == 0 {
         return Err(PluginError::Runtime(
@@ -615,7 +615,7 @@ pub(in crate::supervisor) struct Supervision {
     registry: Arc<Registry>,
     /// The launch journal a successor reclaims from (SC-MAC-02b).
     journal: Arc<Journal>,
-    recovery: super::super::RecoveryJournal,
+    recovery: crate::supervisor::RecoveryJournal,
     uid: u32,
     owner: Recorded,
     /// Children failed starts could not reap, with their admissions.
@@ -643,7 +643,7 @@ impl Supervision {
     /// their bounds, then start the watchdog.
     pub(in crate::supervisor) fn establish(
         budget: SupervisorBudget,
-        recovery: &super::super::RecoveryJournal,
+        recovery: &crate::supervisor::RecoveryJournal,
         reap: Duration,
     ) -> Result<Self, PluginError> {
         let uid = getuid().as_raw();

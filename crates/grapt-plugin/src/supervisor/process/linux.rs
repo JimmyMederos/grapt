@@ -1,5 +1,5 @@
-use super::super::validation::CommandEnvironment as _;
 use super::*;
+
 use std::sync::atomic::AtomicU64;
 
 static NEXT_CONTAINMENT_ID: AtomicU64 = AtomicU64::new(1);
@@ -9,7 +9,7 @@ pub(super) fn bridge_command(
     limits: BridgeLimits,
     generation: PluginGenerationId,
     _instance: u64,
-    access: &super::super::isolation::ProcessAccess,
+    access: &crate::supervisor::isolation::ProcessAccess,
 ) -> Result<(Command, String), PluginError> {
     if limits.tasks == 0 {
         return Err(PluginError::Runtime(
