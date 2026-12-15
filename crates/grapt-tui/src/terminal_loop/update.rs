@@ -64,7 +64,7 @@ impl TerminalLoop<'_> {
         self.ui.input.sending.observe(update.selected.clone());
         self.ui.input.followups.observe(
             update.selected.clone(),
-            update.completion.take(),
+            update.activity.completion.take(),
             update.connection.connected,
             update.activity.observed_running,
         );
@@ -76,22 +76,22 @@ impl TerminalLoop<'_> {
             .ui
             .session
             .set(|part| &mut part.prompt_ready, update.prompt_ready);
-        let directory = update.form_location.as_ref().map(|l| l.directory.as_str());
-        let branch = update.git_branch.take();
+        let branch = update.workspace.git_branch.take();
+        let directory = update.workspace.directory();
         self.dirty |= self.ui.workspace.update(|w| w.locate(directory, branch));
         self.dirty |= self.ui.input.mentions.workspace(directory);
         self.dirty |= self
             .ui
-            .stateengine_update(std::mem::take(&mut update.stateengine));
+            .stateengine_update(std::mem::take(&mut update.workspace.stateengine));
         self.dirty |= self
             .ui
             .input
             .slash
-            .catalog(std::mem::take(&mut update.slash));
-        if let Some(roster) = update.roster.take() {
+            .catalog(std::mem::take(&mut update.catalog.slash));
+        if let Some(roster) = update.catalog.roster.take() {
             self.dirty |= self.ui.roster_update(roster);
         }
-        if let Some(read) = update.usage_history.take() {
+        if let Some(read) = update.usage.history.take() {
             self.ui.usage.edit().settle(read);
             self.dirty = true;
         }
@@ -111,17 +111,12 @@ impl TerminalLoop<'_> {
             .session
             .set(|part| &mut part.queued, std::mem::take(&mut update.queued));
         let (changed, obsolete_history) = self.ui.transcript_update(
-            (
-                update.transcript.reset,
-                update.start,
-                std::mem::take(&mut update.rows),
-                update.transcript.reconcile,
-            ),
-            &update.navigation,
+            update.transcript.take_window(),
+            &update.transcript.navigation,
         );
         self.dirty |= changed;
         if !obsolete_history {
-            for (index, row) in std::mem::take(&mut update.patches) {
+            for (index, row) in std::mem::take(&mut update.transcript.patches) {
                 self.dirty |= self.ui.transcript.update(false, index, vec![row]);
             }
         }
@@ -135,10 +130,10 @@ impl TerminalLoop<'_> {
         // question form restores Thinking on the very first resumed update.
         self.dirty |= self.ui.apply_forms_and_activity(
             update.selected,
-            update.form_location,
-            update.forms,
+            update.workspace.form_location,
+            update.workspace.forms,
             update.activity.running,
-            update.streamed_tokens,
+            update.activity.streamed_tokens,
             tokio::time::Instant::now(),
         );
         // The other results apply in the order they settled, once
@@ -147,8 +142,12 @@ impl TerminalLoop<'_> {
         self.dirty |= deliver(&mut self.ui, settled, true);
         self.dirty |= self.ui.publish_command_result(None);
         // A completion opens the pane or picker these then fill.
-        self.dirty |= self.ui.mcp_update(update.mcp_summary, update.mcp_detail);
-        self.dirty |= self.ui.model_update(update.model, update.models, None);
+        self.dirty |= self
+            .ui
+            .mcp_update(update.catalog.mcp_summary, update.catalog.mcp_detail);
+        self.dirty |= self
+            .ui
+            .model_update(update.catalog.model, update.catalog.models, None);
         self.ui.session.set(|part| &mut part.title, update.title);
         if !obsolete_history {
             self.ui.session.set(
@@ -158,26 +157,30 @@ impl TerminalLoop<'_> {
         }
         self.dirty |= self.ui.restore_failed_input();
         if !obsolete_history {
-            self.ui.navigation.edges = update.history_edges;
+            self.ui.navigation.edges = update.transcript.history_edges;
         }
-        self.dirty |= self
-            .ui
-            .settle_navigation(&update.navigation, &update.navigation_dropped);
+        self.dirty |= self.ui.settle_navigation(
+            &update.transcript.navigation,
+            &update.transcript.navigation_dropped,
+        );
     }
 
     fn install_status(&mut self, update: &mut backend::Update) {
-        self.dirty |= self.ui.permission_update(update.permission.take());
+        self.dirty |= self.ui.permission_update(update.permissions.active.take());
         let permissions = &mut self.ui.permissions;
-        self.dirty |= permissions.set(|p| &mut p.asks, std::mem::take(&mut update.asks));
-        self.dirty |= permissions.set(|p| &mut p.policy, update.policy.take());
-        self.dirty |= permissions.set(|p| &mut p.bypass_permissions, update.bypass_permissions);
-        self.dirty |= self
-            .ui
-            .workspace
-            .set(|part| &mut part.mail_attention, update.mail_attention);
+        self.dirty |= permissions.set(
+            |p| &mut p.asks,
+            std::mem::take(&mut update.permissions.asks),
+        );
+        self.dirty |= permissions.set(|p| &mut p.policy, update.permissions.policy.take());
+        self.dirty |= permissions.set(|p| &mut p.bypass_permissions, update.permissions.bypass);
+        self.dirty |= self.ui.workspace.set(
+            |part| &mut part.mail_attention,
+            update.workspace.mail_attention,
+        );
         self.dirty |= self.ui.workspace.set(
             |part| &mut part.continuity_attention,
-            update.continuity_attention,
+            update.workspace.continuity_attention,
         );
         self.dirty |= self.ui.session.set(
             |part| &mut part.history.stream_gap,
@@ -186,28 +189,29 @@ impl TerminalLoop<'_> {
         self.dirty |= self
             .ui
             .session
-            .set(|part| &mut part.feedback, update.feedback.take());
+            .set(|part| &mut part.feedback, update.activity.feedback.take());
         self.ui.session.set(
             |part| &mut part.failed_execution,
-            update.failed_execution.take(),
+            update.activity.failed_execution.take(),
+        );
+        self.dirty |= self.ui.usage.set(
+            |part| &mut part.snapshot,
+            std::mem::take(&mut update.usage.snapshot),
+        );
+        self.dirty |= self.ui.status != update.status
+            || self.ui.workspace.repository_status != update.workspace.repository_status
+            || self.ui.session.history.browsing != update.transcript.browsing
+            || self.ui.session.agents != update.catalog.agents
+            || self.ui.session.title != update.title
+            || self.ui.session.model != update.catalog.model;
+        self.ui.session.set(
+            |part| &mut part.agents,
+            std::mem::take(&mut update.catalog.agents),
         );
         self.dirty |= self
             .ui
-            .usage
-            .set(|part| &mut part.snapshot, std::mem::take(&mut update.usage));
-        self.dirty |= self.ui.status != update.status
-            || self.ui.workspace.repository_status != update.repository_status
-            || self.ui.session.history.browsing != update.transcript.browsing
-            || self.ui.session.agents != update.agents
-            || self.ui.session.title != update.title
-            || self.ui.session.model != update.model;
-        self.ui
             .session
-            .set(|part| &mut part.agents, std::mem::take(&mut update.agents));
-        self.dirty |= self
-            .ui
-            .session
-            .set(|part| &mut part.catalog, update.catalog);
+            .set(|part| &mut part.catalog, update.catalog.reach);
         self.dirty |= self
             .ui
             .switcher
@@ -215,7 +219,7 @@ impl TerminalLoop<'_> {
         self.ui.status = std::mem::take(&mut update.status);
         self.ui.workspace.set(
             |part| &mut part.repository_status,
-            update.repository_status.take(),
+            update.workspace.repository_status.take(),
         );
     }
 }

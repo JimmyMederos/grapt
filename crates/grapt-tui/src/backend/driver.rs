@@ -1,27 +1,16 @@
 //! Drives the client connection, command lane and bounded update handoff.
 mod commands;
+mod polls;
 mod projection;
 mod startup;
+mod work;
 use super::{
-    closing, command_lane, diff_labels,
-    failure::DriverError,
-    family, first_prompt, followups, forms, git_branch, idle, import, interrupt,
-    ledger::Ledger,
-    pages,
-    reads::{self, CatalogRefresh},
-    rows::RowSync,
-    setup, user_shell, Backend, Command, CommandId, Failure, Handoff, QuitReply,
+    closing, failure::DriverError, first_prompt, idle, ledger::Ledger, pages, setup, Backend,
+    Command, CommandId, Failure, Handoff,
 };
-use crate::{bridge::Bridge, config::Config, launch::Readiness};
-use grapt_client::{
-    client::ConnectionStatus,
-    wire::{AgentRow, ModelRow, SessionWireId},
-    Bounds, Client,
-};
-use std::sync::{
-    atomic::Ordering,
-    mpsc::{self, Receiver, SyncSender},
-};
+use crate::{bridge::Bridge, config::Config};
+use grapt_client::{client::ConnectionStatus, Bounds, Client};
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use tokio::time::Instant;
 
 impl Backend {
@@ -91,43 +80,12 @@ pub(super) fn serve(
     client.set_catalog_profile(&config.root);
     client.set_launch_preset(config.preset);
     client.set_launch_effort(config.reasoning_effort.clone());
-    let directory = config
-        .directory
-        .clone()
-        .filter(|_| config.session.is_none())
-        .map(setup::Directory::new);
-    // The launch's Session or directory draft is attached on the command
-    // lane, so a slow service never holds the loop or a quit.
-    let (startup, status, startup_wanted) = if directory.is_some() {
-        (
-            crate::launch::Readiness::Unresolved,
-            "Connected".to_owned(),
-            None,
-        )
-    } else {
-        if config.session.is_some() {
-            // The saved-Session attachment reads permissions after this
-            // fence. Events arriving during that read retain their hint.
-            client
-                .peer_mut()
-                .authority_dirty
-                .swap(false, Ordering::AcqRel);
-        }
-        (
-            crate::launch::Readiness::Connecting,
-            setup::loading_status(config.session.is_some()).to_owned(),
-            Some(setup::plan(
-                config.session.as_ref(),
-                config.directory.as_deref(),
-            )),
-        )
-    };
-    let roster = setup::roster(&client);
-    let form_poll = forms::Poll::new(Instant::now());
-    let reads = reads::Reads::start(wake.clone()).map_err(DriverError::ReadWorker)?;
-    let git_branch = git_branch::BranchResolver::new(wake.clone());
-    let stateengine = super::stateengine::StateEngineBridge::new(wake.clone());
-    let published = Instant::now() - crate::FRAME_INTERVAL;
+    let now = Instant::now();
+    let (launch, status) = startup::Launch::new(&config, &mut client, updates.minted());
+    let catalog = polls::CatalogPayloads::new(&client);
+    let polls = polls::Polls::new(wake.clone(), now).map_err(DriverError::ReadWorker)?;
+    let workspace = polls::WorkspaceWatch::new(wake.clone());
+    let projection = projection::Projection::new(now);
     let _ = wake.try_send(());
     Driver {
         config,
@@ -137,53 +95,19 @@ pub(super) fn serve(
         wake,
         ui_wake,
         client,
-        directory,
-        startup_retry: None,
-        startup_wanted,
-        attaching: startup::Attaching::No,
-        startup_answered: updates.minted(),
-        startup,
-        roster,
-        status,
-        reads,
-        git_branch,
-        stateengine,
-        published,
-        form_poll,
+        launch,
+        projection,
+        polls,
+        workspace,
+        catalog,
+        work: work::SessionWork::default(),
+        dispatch: work::CommandDispatch::default(),
         ledger: Ledger::default(),
-        previous: None,
-        selection: None,
-        row_sync: RowSync::default(),
-        reconciliations: (0, 0),
-        read_revision: 0,
-        permissions: reads::PermissionPoll::default(),
-        connection_status: ConnectionStatus::Live,
-        submissions: first_prompt::Submissions::default(),
-        followups: followups::Submissions::default(),
-        imports: import::Import::default(),
-        stops: interrupt::Stops::default(),
-        shells: user_shell::Shells::default(),
         pages: pages::Pages::default(),
-        models: None,
-        usage: None,
-        catalog_needs: CatalogNeeds::default(),
-        model_result: None,
-        publish: true,
-        catalog: CatalogRefresh::default(),
-        lane: command_lane::Lane::default(),
-        family: family::Family::default(),
-        backlog: false,
-        batch_left: 0,
-        closing: Vec::new(),
-        close_started: None,
+        status,
+        connection_status: ConnectionStatus::Live,
     }
     .run()
-}
-
-#[derive(Default)]
-struct CatalogNeeds {
-    models: bool,
-    connections: bool,
 }
 
 struct Driver<'a> {
@@ -194,69 +118,27 @@ struct Driver<'a> {
     wake: SyncSender<()>,
     ui_wake: &'a SyncSender<()>,
     client: Client<Bridge>,
-    directory: Option<setup::Directory>,
-    startup_retry: Option<Instant>,
-    /// A startup attachment to start once the command lane is free.
-    startup_wanted: Option<setup::Plan>,
-    /// Whether a startup attachment runs on the command lane; another
-    /// waits for it.
-    attaching: startup::Attaching,
-    /// Startup reads minted below this were asked before the latest
-    /// attachment settled, which answered them.
-    startup_answered: CommandId,
-    startup: Readiness,
-    roster: Option<Vec<AgentRow>>,
-    form_poll: forms::Poll,
+    launch: startup::Launch,
+    projection: projection::Projection,
+    polls: polls::Polls,
+    workspace: polls::WorkspaceWatch,
+    catalog: polls::CatalogPayloads,
+    work: work::SessionWork,
+    dispatch: work::CommandDispatch,
     ledger: Ledger,
-    previous: Option<SessionWireId>,
-    selection: Option<CommandId>,
-    row_sync: RowSync,
-    reconciliations: (usize, u64),
-    status: String,
-    read_revision: u64,
-    permissions: reads::PermissionPoll,
-    connection_status: ConnectionStatus,
-    submissions: first_prompt::Submissions,
-    followups: followups::Submissions,
-    imports: import::Import,
-    stops: interrupt::Stops,
-    /// The `!command` waiting for its command to end, off the lane.
-    shells: user_shell::Shells,
     pages: pages::Pages,
-    models: Option<Vec<ModelRow>>,
-    /// The last usage read, until a view carries it.
-    usage: Option<Result<crate::usage_report::UsageHistory, crate::usage_report::UsageReadError>>,
-    catalog_needs: CatalogNeeds,
-    model_result: Option<(CommandId, bool)>,
-    publish: bool,
-    catalog: CatalogRefresh,
-    reads: reads::Reads,
-    git_branch: git_branch::BranchResolver,
-    stateengine: super::stateengine::StateEngineBridge,
-    lane: command_lane::Lane,
-    family: family::Family,
-    published: Instant,
-    backlog: bool,
-    /// Commands of the batch now running not yet handled.
-    batch_left: usize,
-    /// Quits that arrived while a prompt was being sent, answered once it
-    /// settles, so the close sees what the prompt started.
-    closing: Vec<QuitReply>,
-    /// The Session a prompt was accepted in, or may have been, while those
-    /// quits waited: the close stops it rather than trust a view not yet
-    /// pumped or a selection that has since moved.
-    close_started: Option<SessionWireId>,
+    status: String,
+    connection_status: ConnectionStatus,
 }
 
 impl Driver<'_> {
     fn run(mut self) -> Result<(), DriverError> {
         loop {
-            self.publish |= self.followups.reconcile(&self.client);
+            let followups_changed = self.work.reconcile_followups(&self.client);
+            self.projection.mark_if(followups_changed);
             let workspace_dir = self.client.form_location().map(|l| l.directory);
-            self.publish |= self.git_branch.observe(workspace_dir.as_deref());
-            self.publish |= self.git_branch.poll();
-            self.stateengine.observe(workspace_dir.as_deref());
-            self.publish |= self.stateengine.poll();
+            let workspace_changed = self.workspace.observe_and_poll(workspace_dir.as_deref());
+            self.projection.mark_if(workspace_changed);
             self.collect_results();
             self.publish_update()?;
             self.pause()?;
@@ -266,11 +148,11 @@ impl Driver<'_> {
             self.read_commands();
             self.advance_startup();
             self.settle_lane();
-            if self.startup.attached() {
+            if self.launch.attached() {
                 self.pump_session();
                 // A frame that changed no view can still free a parked answer;
                 // settle it in this pass rather than wait for another wake.
-                if self.lane.parked() {
+                if self.dispatch.lane.parked() {
                     self.settle_lane();
                 }
                 self.settle_session_work();
@@ -283,11 +165,8 @@ impl Driver<'_> {
     }
 
     fn collect_results(&mut self) {
-        self.ledger.collect(
-            &mut self.submissions,
-            &mut self.followups,
-            &mut self.model_result,
-        );
+        self.work
+            .collect_into(&mut self.ledger, &mut self.catalog.model_result);
     }
 
     fn publish_update(&mut self) -> Result<(), DriverError> {
@@ -295,139 +174,73 @@ impl Driver<'_> {
         // alone does not request a UI frame when its projection did not change.
         // A view is built only into a vacant slot, so none is ever dropped;
         // the UI's take wakes this loop to build the next one.
-        if self.publish
-            && self.published.elapsed() >= crate::FRAME_INTERVAL
-            && self.updates.vacant()
-        {
-            let generation = (
-                if self.client.browsing_history() {
-                    0
-                } else {
-                    self.client.diagnostics().reconciliations
-                },
-                self.client.history_revision(),
-            );
-            let selected = self.client.selected().cloned();
+        if self.projection.due(self.updates.vacant()) {
+            let (selected, reconcile, delta) = self.projection.prepare_frame(&self.client);
             for done in self.ledger.completions() {
                 if !done.keep_for(selected.as_ref()) {
-                    self.models = None;
+                    self.catalog.clear_models();
                     self.status = done.notice.clone();
                 }
             }
-            let reconcile = self.selection.is_none()
-                && self.previous == selected
-                && generation.1 == self.reconciliations.1
-                && generation.0 != self.reconciliations.0;
-            let reset = self.selection.is_some()
-                || self.previous != selected
-                || generation != self.reconciliations;
-            let rows = self
-                .client
-                .display_view()
-                .map(|v| v.slices.as_slice())
-                .unwrap_or_default();
-            let mut delta = self.row_sync.diff(rows, reset);
-            diff_labels::relative(
-                delta
-                    .rows
-                    .iter_mut()
-                    .chain(delta.patches.iter_mut().map(|(_, row)| row)),
-                self.client.project(),
-                self.client.form_location().as_ref(),
-            );
-            self.previous = selected.clone();
-            self.reconciliations = generation;
-            self.start_family_read();
+            self.polls.start_family_read(&mut self.client);
             let update = self.snapshot(selected, reconcile, delta);
             self.updates.put(update)?;
             let _ = self.ui_wake.try_send(());
-            self.published = tokio::time::Instant::now();
             // A preview read's answer publishes again when it settles.
-            self.publish = false;
+            self.projection.mark_published(Instant::now());
         }
         Ok(())
     }
 
-    /// Start the next family preview on the read worker; never waits on it.
-    fn start_family_read(&mut self) {
-        if let Some(prepared) = self.family.refresh(&self.client) {
-            if let Err(error) = self.reads.preview(&mut self.client, prepared) {
-                self.family.unsent(&error);
-            }
-        }
-    }
-
     fn pause(&self) -> Result<(), super::failure::WakeError> {
-        let paint = (self.publish && self.updates.vacant())
-            .then(|| crate::FRAME_INTERVAL.saturating_sub(self.published.elapsed()));
+        let now = Instant::now();
+        let paint = self.projection.paint_wait(self.updates.vacant());
         // Refreshes held behind a pending resume keep their due times but must
         // not wake the loop; the resume's own deadline and the socket still do.
         let held = self.client.resume_pending();
+        let attached = self.launch.attached();
+        let [catalog_wait, permission_wait, form_wait] =
+            self.polls.waits(&self.client, attached, held, now);
         idle::pause(
             (self.updates, self.ui_wake, &self.ready),
-            self.backlog || self.lane.ready(),
+            self.dispatch.has_ready_work(),
             [
-                if self.startup.attached() {
+                if attached {
                     self.client.recovery_wait()
                 } else {
                     self.client.reconnect_wait()
                 },
-                (self.startup.attached() && !held)
-                    .then(|| self.catalog.wait(tokio::time::Instant::now()))
-                    .flatten(),
+                catalog_wait,
                 paint,
-                self.permissions
-                    .wait(tokio::time::Instant::now())
-                    .filter(|_| !held),
-                self.startup_retry
-                    .map(|at| at.saturating_duration_since(tokio::time::Instant::now())),
-                self.directory.as_ref().and_then(setup::Directory::wait),
-                (self.startup.attached() && !self.client.catalog_pending() && !held)
-                    .then(|| self.form_poll.wait(tokio::time::Instant::now()))
-                    .flatten(),
+                permission_wait,
+                self.launch.wait_retry(now),
+                self.launch.wait_directory(),
+                form_wait,
             ],
         )
     }
 
     fn advance_startup(&mut self) {
         self.collect_results();
-        if let Some(notice) = self.stops.advance() {
+        if let Some(notice) = self.work.advance_async(&self.wake, self.ui_wake) {
             self.status = notice;
-            self.publish = true;
-            let _ = self.ui_wake.try_send(());
-            let _ = self.wake.try_send(());
+            self.projection.mark_dirty();
         }
-        if let Some(notice) = self.shells.advance() {
-            self.status = notice;
-            self.publish = true;
-            let _ = self.ui_wake.try_send(());
-        }
-        match self
-            .directory
-            .as_mut()
-            .and_then(|directory| directory.advance(&mut self.client))
-        {
+        match self.launch.advance_directory(&mut self.client) {
             Some(setup::Advance::Attach) => {
                 self.want_startup(setup::plan(None, None));
             }
             Some(setup::Advance::Unresolved) => {
-                self.startup = crate::launch::Readiness::Unresolved;
+                self.launch.enter_unresolved();
                 self.status = "Connected; repository unresolved".to_owned();
-                self.publish = true;
+                self.projection.mark_dirty();
             }
             None => {}
         }
-        if self.startup != crate::launch::Readiness::Paused {
-            self.startup_retry = None;
-        }
         // A launch with nobody at the terminal must not wait for Ctrl+O when
         // the service was only slow to answer a read.
-        if self
-            .startup_retry
-            .is_some_and(|at| at <= tokio::time::Instant::now())
-        {
-            self.startup_retry = None;
-            self.publish = true;
+        if self.launch.take_due_retry(Instant::now()) {
+            self.projection.mark_dirty();
             self.retry_startup();
         }
         self.start_wanted();
@@ -436,46 +249,36 @@ impl Driver<'_> {
     fn settle_lane(&mut self) {
         // Commands settle in every startup state: a paused startup still
         // searches Sessions, and its retry waits behind what runs on the lane.
-        self.lane.settle(&mut self.client, &mut self.reads);
+        self.dispatch
+            .lane
+            .settle(&mut self.client, &mut self.polls.reads);
         self.settle_submissions();
         self.deliver();
-        self.publish |= self.lane.apply(closing::Holders {
+        let applied = self.dispatch.lane.apply(closing::Holders {
             ledger: &mut self.ledger,
-            selection: &mut self.selection,
+            selection: &mut self.projection.selection,
             pages: &mut self.pages,
-            roster: &mut self.roster,
-            models: &mut self.models,
-            usage: &mut self.usage,
+            roster: &mut self.catalog.roster,
+            models: &mut self.catalog.models,
+            usage: &mut self.catalog.usage,
             status: &mut self.status,
         });
-        if self.lane.left_unselected() {
-            self.startup = crate::launch::Readiness::Manual;
+        self.projection.mark_if(applied);
+        if self.dispatch.lane.left_unselected() {
+            self.launch.enter_manual();
         }
-        if !self.lane.submitting() {
-            let started = std::mem::take(&mut self.close_started);
-            for reply in std::mem::take(&mut self.closing) {
+        if let Some((started, replies)) = self.dispatch.take_ready_closes() {
+            for reply in replies {
                 self.close(reply, started.clone());
             }
         }
     }
 
     fn pump_session(&mut self) {
-        match if self.client.catalog_pending() {
-            Ok(false)
-        } else {
-            self.reads.begin_forms(
-                &mut self.client,
-                &mut self.form_poll,
-                tokio::time::Instant::now(),
-            )
-        } {
-            Ok(changed) => self.publish |= changed,
-            Err(error) => {
-                self.publish = true;
-                if !self.client.peer_mut().read_health.transient(&error) {
-                    self.status = format!("Questions unavailable; last drafts kept: {error}");
-                }
-            }
+        let (forms_dirty, forms_notice) = self.polls.begin_forms(&mut self.client, Instant::now());
+        self.projection.mark_if(forms_dirty);
+        if let Some(notice) = forms_notice {
+            self.status = notice;
         }
         let decoded_before = self.client.diagnostics().frames_decoded;
         let taken_before = self.client.peer_mut().frames_taken();
@@ -503,14 +306,14 @@ impl Driver<'_> {
         }
         match pumped {
             Ok(true) => {
-                self.publish = true;
+                self.projection.mark_dirty();
                 let _ = self.wake.try_send(());
             }
             Ok(false) => {}
-            Err(e) => {
-                self.publish = true;
-                if !self.client.peer_mut().read_health.transient(&e) {
-                    self.status = e.to_string();
+            Err(error) => {
+                self.projection.mark_dirty();
+                if !self.client.peer_mut().read_health.transient(&error) {
+                    self.status = error.to_string();
                 }
             }
         }
@@ -519,96 +322,59 @@ impl Driver<'_> {
     fn settle_session_work(&mut self) {
         // Periodic reads answered on their own connection apply here, between
         // pumps; the loop never waits for one.
-        let polls = (
-            &mut self.permissions,
-            &mut self.catalog,
-            &mut self.form_poll,
-        );
-        let (settled, notice) = self.reads.settle(
-            &mut self.client,
-            polls,
-            tokio::time::Instant::now(),
-            &self.wake,
-        );
-        self.publish |= settled;
+        let (settled, notice) = self
+            .polls
+            .settle(&mut self.client, Instant::now(), &self.wake);
+        self.projection.mark_if(settled);
         if let Some(notice) = notice {
             self.status = notice;
         }
-        if let Some((prepared, answer)) = self.reads.previewed(&mut self.client) {
-            self.publish |= self.family.settle(&self.client, prepared, answer);
-        }
-        if !self.client.catalog_pending() {
-            if self.catalog_needs.models {
-                self.models = Some(self.client.models().to_vec());
-                self.catalog_needs.models = false;
-                self.publish = true;
-            }
-            if self.catalog_needs.connections {
-                self.roster = setup::roster(&self.client);
-                self.catalog_needs.connections = false;
-                self.publish = true;
-            }
-        }
+        let catalog_ready = self.catalog.fulfill(&self.client);
+        self.projection.mark_if(catalog_ready);
         // A prompt in flight holds operator work that can move the selection,
         // such as a worktree open, until it settles.
-        if !self.lane.submitting()
-            && (!self.submissions.preparing() || !self.stops.pending_for(self.client.selected()))
+        if self
+            .work
+            .can_advance_submission(self.dispatch.lane.submitting(), self.client.selected())
         {
-            if let Some(notice) = self.submissions.advance(&mut self.client) {
+            if let Some(notice) = self.work.submissions.advance(&mut self.client) {
                 self.status = notice;
-                self.publish = true;
+                self.projection.mark_dirty();
             }
             self.deliver();
         }
-        if let Some(notice) = self.imports.advance(&mut self.submissions) {
+        if let Some(notice) = self.work.advance_imports(&self.wake) {
             self.status = notice;
-            self.publish = true;
-        }
-        if self.imports.busy() && self.submissions.command.is_some() {
-            let _ = self.wake.try_send(());
+            self.projection.mark_dirty();
         }
     }
 
     fn observe_connection(&mut self) {
-        let resolved = (self.startup == crate::launch::Readiness::Loading)
-            .then(|| crate::launch::readiness(&self.client))
-            .filter(|readiness| *readiness != crate::launch::Readiness::Loading);
-        if let Some(readiness) = resolved {
-            self.startup = readiness;
-            self.roster = setup::roster(&self.client);
-            if self.status == setup::loading_status(self.config.session.is_some()) {
-                self.status = if self.startup == crate::launch::Readiness::Ready {
-                    "Connected".to_owned()
-                } else {
-                    self.client
-                        .catalog_status()
-                        .unwrap_or(if self.config.session.is_none() {
-                            "Connected; choose agent and model"
-                        } else {
-                            "Saved choices unavailable; choose agent/model; draft kept"
-                        })
-                        .to_owned()
-                };
-            }
-            self.publish = true;
+        if self
+            .launch
+            .resolve_loading(&self.client, &self.config, &mut self.status)
+        {
+            self.catalog.refresh_roster(&self.client);
+            self.projection.mark_dirty();
         }
         let next_connection = self.client.connection_status();
         let replacing = self.client.stream_replacing();
         if next_connection != self.connection_status {
             self.connection_status = next_connection;
-            self.publish = true;
+            self.projection.mark_dirty();
             match self.connection_status {
-                grapt_client::client::ConnectionStatus::Live => {
+                ConnectionStatus::Live => {
                     // Only clear the reconnect notice we raised; never erase a
                     // real refusal or error banner when the stream returns.
                     if self.status == "Service reconnecting; draft kept" {
-                        self.status = if self.startup == crate::launch::Readiness::Loading {
-                            setup::loading_status(self.config.session.is_some()).into()
-                        } else if self.submissions.preparing() {
-                            first_prompt::SUBMITTING.into()
-                        } else {
-                            "Connected".into()
-                        };
+                        self.status =
+                            if self.launch.readiness() == crate::launch::Readiness::Loading {
+                                setup::loading_status(self.config.session.is_some()).into()
+                            } else if self.work.submissions.preparing() {
+                                first_prompt::SUBMITTING.into()
+                            } else {
+                                "Connected".into()
+                            };
                     }
                 }
                 _ if !replacing => {
@@ -616,49 +382,24 @@ impl Driver<'_> {
                 }
                 _ => {}
             }
-        } else if next_connection != grapt_client::client::ConnectionStatus::Live
+        } else if next_connection != ConnectionStatus::Live
             && !replacing
             && (self.status == "Connected" || self.status == first_prompt::SUBMITTING)
         {
             // A session-switch swap failed after suppressing the initial flip:
             // surface the reconnect notice now without overwriting real errors.
             self.status = "Service reconnecting; draft kept".into();
-            self.publish = true;
+            self.projection.mark_dirty();
         }
     }
 
     fn refresh_reads(&mut self) {
         // A pending resume starts no read: the refresh stays queued until
         // the first frame answers it.
-        match self.permissions.refresh(
-            &mut self.client,
-            &mut self.reads,
-            tokio::time::Instant::now(),
-        ) {
-            Ok(started) => self.publish |= started,
-            Err(e) => {
-                self.publish = true;
-                self.status = e.to_string();
-            }
-        }
-        match self.catalog.refresh(
-            &mut self.client,
-            &mut self.reads,
-            tokio::time::Instant::now(),
-        ) {
-            Ok(true) => self.publish = true,
-            Ok(false) => {}
-            Err(e) => {
-                self.publish = true;
-                if !self.client.peer_mut().read_health.transient(&e) {
-                    self.status = e.to_string();
-                }
-            }
-        }
-        let revision = self.client.peer_mut().read_health.revision();
-        if revision != self.read_revision {
-            self.read_revision = revision;
-            self.publish = true;
+        let (dirty, notice) = self.polls.refresh(&mut self.client, Instant::now());
+        self.projection.mark_if(dirty);
+        if let Some(notice) = notice {
+            self.status = notice;
         }
     }
 }
