@@ -271,7 +271,7 @@ impl SseDecoder {
             let line = &text[self.line_start..index];
             if line
                 .strip_prefix(':')
-                .is_some_and(|comment| comment.trim() == "ping")
+                .is_some_and(|comment| matches!(comment.trim(), "ping" | "OPENROUTER PROCESSING"))
             {
                 self.heartbeat = true;
             }

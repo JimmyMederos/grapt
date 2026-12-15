@@ -31,50 +31,91 @@ struct Ledger {
     in_flight: InFlight,
 }
 
+/// Fixed-point pico-dollars per USD (`10^-12` USD) for exact reserve/release
+/// arithmetic without IEEE-754 subtraction drift.
+const PICOS_PER_USD: f64 = 1_000_000_000_000.0;
+const MAX_PICOS_USD: f64 = 1_000_000_000_000.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reservation {
+    Bounded(u128),
+    Unbounded,
+}
+
+fn ceiling_picos(ceiling: MoneyUsd) -> Option<u128> {
+    let amount = ceiling.amount();
+    if !(0.0..=MAX_PICOS_USD).contains(&amount) {
+        return None;
+    }
+    let scaled = (amount * PICOS_PER_USD).ceil();
+    if !scaled.is_finite() || scaled < 0.0 {
+        return None;
+    }
+    Some(scaled as u128)
+}
+
+fn picos_to_usd(picos: u128) -> Result<MoneyUsd, grapt_types::MoneyError> {
+    MoneyUsd::new(picos as f64 / PICOS_PER_USD)
+}
+
 /// Calls admitted and not yet settled. A call with no known ceiling admits
 /// no other call beside it.
 #[derive(Debug, Clone, Copy)]
 struct InFlight {
     calls: u32,
     unbounded: u32,
-    reserved: MoneyUsd,
+    reserved_picos: u128,
 }
 
 impl Ledger {
     /// Admit one call whose bill is at most `ceiling`: alone, or when every
     /// call in flight billing its ceiling still leaves it under the limit.
-    fn admit(&mut self, ceiling: Option<MoneyUsd>) -> Result<bool, UsdBudgetError> {
+    fn admit(&mut self, ceiling: Option<MoneyUsd>) -> Result<Option<Reservation>, UsdBudgetError> {
         let (limit, spent) = match self.state {
             BudgetState::Open { limit, spent } => (limit, spent),
             BudgetState::Stopped(error) => return Err(error),
         };
         let flight = &mut self.in_flight;
+        let next = ceiling.and_then(ceiling_picos).and_then(|picos| {
+            flight
+                .reserved_picos
+                .checked_add(picos)
+                .map(|total| (picos, total))
+        });
         let fits = flight.calls == 0
             || flight.unbounded == 0
-                && ceiling.is_some_and(|ceiling| {
-                    spent
-                        .checked_add(flight.reserved)
-                        .and_then(|total| total.checked_add(ceiling))
+                && next.is_some_and(|(_, total_picos)| {
+                    picos_to_usd(total_picos)
+                        .and_then(|reserved| spent.checked_add(reserved))
                         .is_ok_and(|total| total < limit.amount())
                 });
-        if fits {
-            flight.calls += 1;
-            match ceiling.map(|ceiling| flight.reserved.checked_add(ceiling)) {
-                Some(Ok(reserved)) => flight.reserved = reserved,
-                Some(Err(_)) | None => flight.unbounded += 1,
-            }
+        if !fits {
+            return Ok(None);
         }
-        Ok(fits)
+        flight.calls += 1;
+        let reservation = match next {
+            Some((picos, total_picos)) => {
+                flight.reserved_picos = total_picos;
+                Reservation::Bounded(picos)
+            }
+            None => {
+                flight.unbounded += 1;
+                Reservation::Unbounded
+            }
+        };
+        Ok(Some(reservation))
     }
 
-    fn release(&mut self, ceiling: Option<MoneyUsd>) {
+    fn release(&mut self, reservation: Reservation) {
         let flight = &mut self.in_flight;
         flight.calls = flight.calls.saturating_sub(1);
-        let reserved = ceiling
-            .and_then(|ceiling| MoneyUsd::new(flight.reserved.amount() - ceiling.amount()).ok());
-        match reserved {
-            Some(reserved) => flight.reserved = reserved,
-            None => flight.unbounded = flight.unbounded.saturating_sub(1),
+        match reservation {
+            Reservation::Bounded(picos) => {
+                flight.reserved_picos = flight.reserved_picos.saturating_sub(picos);
+            }
+            Reservation::Unbounded => {
+                flight.unbounded = flight.unbounded.saturating_sub(1);
+            }
         }
         if flight.calls == 0 {
             *flight = InFlight::NONE;
@@ -86,7 +127,7 @@ impl InFlight {
     const NONE: Self = Self {
         calls: 0,
         unbounded: 0,
-        reserved: MoneyUsd::ZERO,
+        reserved_picos: 0,
     };
 }
 
@@ -183,11 +224,11 @@ impl SpendBudget {
         let budget = self.clone();
         async move {
             let (price, ceiling) = priced?;
-            budget.reserve(ceiling).await?;
+            let reservation = budget.reserve(ceiling).await?;
             Ok(ProviderCallSpend {
                 budget,
                 price,
-                ceiling,
+                reservation,
                 started: false,
             })
         }
@@ -229,24 +270,24 @@ impl SpendBudget {
 
     /// Wait until one call billing at most `ceiling` is admitted, or the
     /// allowance stops. Each settle or charge wakes the wait to check again.
-    async fn reserve(&self, ceiling: Option<MoneyUsd>) -> Result<(), UsdBudgetError> {
+    async fn reserve(&self, ceiling: Option<MoneyUsd>) -> Result<Reservation, UsdBudgetError> {
         let mut settled = self.0.subscribe();
         loop {
-            let mut admitted = Ok(false);
+            let mut admitted = Ok(None);
             self.0.send_if_modified(|ledger| {
                 admitted = ledger.admit(ceiling);
-                admitted == Ok(true)
+                matches!(admitted, Ok(Some(_)))
             });
-            if admitted? {
-                return Ok(());
+            if let Some(reservation) = admitted? {
+                return Ok(reservation);
             }
             // This allowance owns the sender, so the channel cannot close.
             let _ = settled.changed().await;
         }
     }
 
-    fn release(&self, ceiling: Option<MoneyUsd>) {
-        self.0.send_modify(|ledger| ledger.release(ceiling));
+    fn release(&self, reservation: Reservation) {
+        self.0.send_modify(|ledger| ledger.release(reservation));
     }
 
     fn charge(&self, estimate: Result<MoneyUsd, UsdBudgetError>) {
@@ -306,7 +347,7 @@ pub(crate) struct ProviderCallSpend {
     budget: SpendBudget,
     price: CatalogPrice,
     /// What this call reserved; released when it settles or is dropped.
-    ceiling: Option<MoneyUsd>,
+    reservation: Reservation,
     started: bool,
 }
 
@@ -334,7 +375,7 @@ impl Drop for ProviderCallSpend {
         if self.started {
             self.budget.charge(Err(UsdBudgetError::UsageUnavailable));
         }
-        self.budget.release(self.ceiling);
+        self.budget.release(self.reservation);
     }
 }
 
@@ -377,9 +418,9 @@ mod tests {
     }
 
     /// The call in flight settles: it bills `cost`, then frees its place.
-    fn settle(budget: &SpendBudget, cost: f64, ceiling: Option<MoneyUsd>) -> TestResult {
+    fn settle(budget: &SpendBudget, cost: f64, reservation: Reservation) -> TestResult {
         budget.charge(Ok(MoneyUsd::new(cost)?));
-        budget.release(ceiling);
+        budget.release(reservation);
         Ok(())
     }
 
@@ -395,7 +436,7 @@ mod tests {
     async fn a_concurrent_call_waits_for_the_one_in_flight_and_stops_with_it() -> TestResult {
         let budget = budget(0.006)?;
         let ceiling = usd(0.58)?;
-        budget.reserve(ceiling).await?;
+        let first = budget.reserve(ceiling).await?;
         let mut second = Box::pin(budget.reserve(ceiling));
         let waited = tokio::time::timeout(Duration::from_millis(50), &mut second).await;
         assert!(
@@ -403,11 +444,11 @@ mod tests {
             "a second call launched beside an uncharged one"
         );
         // Once the first settles under the limit, the second goes alone.
-        settle(&budget, 0.001, ceiling)?;
-        tokio::time::timeout(Duration::from_secs(1), &mut second).await??;
+        settle(&budget, 0.001, first)?;
+        let second = tokio::time::timeout(Duration::from_secs(1), &mut second).await??;
         // A third waits on the second, which spends the rest: it stops.
         let third = budget.reserve(ceiling);
-        settle(&budget, 0.005, ceiling)?;
+        settle(&budget, 0.005, second)?;
         let stopped = tokio::time::timeout(Duration::from_secs(1), third).await?;
         assert!(
             matches!(stopped, Err(UsdBudgetError::Exceeded { .. })),
@@ -420,15 +461,61 @@ mod tests {
     async fn calls_whose_ceilings_fit_together_run_side_by_side() -> TestResult {
         let budget = budget(10.0)?;
         let ceiling = usd(2.0)?;
+        let mut held = Vec::new();
         for _ in 0..4 {
-            tokio::time::timeout(Duration::from_secs(1), budget.reserve(ceiling)).await??;
+            held.push(
+                tokio::time::timeout(Duration::from_secs(1), budget.reserve(ceiling)).await??,
+            );
         }
         let fifth = tokio::time::timeout(Duration::from_millis(50), budget.reserve(ceiling)).await;
         assert!(fifth.is_err(), "a fifth $2 ceiling passed the $10 limit");
         // A call with no known ceiling never runs beside another.
-        settle(&budget, 0.0, ceiling)?;
+        settle(&budget, 0.0, held.pop().ok_or("held reservation")?)?;
         let unbounded = tokio::time::timeout(Duration::from_millis(50), budget.reserve(None)).await;
         assert!(unbounded.is_err(), "an unbounded call ran beside others");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn repeated_fractional_reserves_and_releases_never_drift_or_leak() -> TestResult {
+        let budget = budget(1.0)?;
+        let take = |amount: Option<MoneyUsd>| {
+            let budget = budget.clone();
+            async move {
+                Ok::<_, Box<dyn std::error::Error>>(
+                    tokio::time::timeout(Duration::from_secs(1), budget.reserve(amount)).await??,
+                )
+            }
+        };
+        let anchor = take(usd(0.05)?).await?;
+        for _ in 0..50 {
+            let a = take(usd(0.3)?).await?;
+            let b = take(usd(0.6)?).await?;
+            budget.release(b);
+            budget.release(a);
+            let c = take(usd(0.1)?).await?;
+            let d = take(usd(0.2)?).await?;
+            let e = take(usd(0.3)?).await?;
+            budget.release(e);
+            budget.release(c);
+            budget.release(d);
+            let flight = budget.0.borrow().in_flight;
+            assert_eq!(
+                (flight.calls, flight.unbounded, flight.reserved_picos),
+                (1, 0, 50_000_000_000)
+            );
+        }
+        // $0.05 anchor + $0.94 still fits under $1.0 with zero leaked reservation.
+        let near_cap = take(usd(0.94)?).await?;
+        budget.release(near_cap);
+        budget.release(anchor);
+        let unbounded = take(None).await?;
+        budget.release(unbounded);
+        let flight = budget.0.borrow().in_flight;
+        assert_eq!(
+            (flight.calls, flight.unbounded, flight.reserved_picos),
+            (0, 0, 0)
+        );
         Ok(())
     }
 }

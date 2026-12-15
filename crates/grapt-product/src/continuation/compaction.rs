@@ -410,9 +410,6 @@ impl ProductCompactor {
     > {
         let mut history = self.summary_history(budget);
         let mut retry = None;
-        // A requested compaction can settle without a summary and let the
-        // input run. The next admission still handles any actual overflow.
-        let pressure = context.trigger != CompactionTrigger::UserRequested;
         loop {
             let (mut prepared, planned, plan) =
                 self.planned_summary(id, budget, &mut history, retry.take())?;
@@ -422,9 +419,9 @@ impl ProductCompactor {
                 Ok(owner) if owner.text().len() < prepared.removed_bytes => {
                     return Ok((prepared, owner, plan));
                 }
-                Ok(owner) => {
+                Ok(_) => {
                     let reason = "summary does not reduce retained context";
-                    if !can_retry || !warm || !pressure || owner.rejection().is_some() {
+                    if !warm_no_progress_retries_cold(can_retry, plan, context.trigger) {
                         return Err(CompactionFailure::NoProgress {
                             reason: reason.to_owned(),
                         });
@@ -695,6 +692,18 @@ fn settle(
     }
 }
 
+/// Under admission pressure (not a user-requested `/compact` on a small
+/// conversation), a warm summary that returned valid text without shrinking
+/// retained context falls through to a cold, tool-free summary while retries
+/// remain, even if the warm turn also emitted a refused tool call.
+fn warm_no_progress_retries_cold(
+    can_retry: bool,
+    plan: retained::SummaryPlan,
+    trigger: CompactionTrigger,
+) -> bool {
+    can_retry && plan == retained::SummaryPlan::Warm && trigger != CompactionTrigger::UserRequested
+}
+
 fn failed(reason: impl Into<String>) -> CompactionFailure {
     CompactionFailure::Failed(CompactionError {
         reason: reason.into(),
@@ -920,6 +929,26 @@ mod settle_tests {
                 None
             ),
             Ok(Err(CompactionFailure::NoProgress { .. }))
+        ));
+        assert!(warm_no_progress_retries_cold(
+            true,
+            retained::SummaryPlan::Warm,
+            CompactionTrigger::StructuralBound
+        ));
+        assert!(!warm_no_progress_retries_cold(
+            true,
+            retained::SummaryPlan::Warm,
+            CompactionTrigger::UserRequested
+        ));
+        assert!(!warm_no_progress_retries_cold(
+            false,
+            retained::SummaryPlan::Warm,
+            CompactionTrigger::StructuralBound
+        ));
+        assert!(!warm_no_progress_retries_cold(
+            true,
+            retained::SummaryPlan::ColdWarmOverBudget,
+            CompactionTrigger::StructuralBound
         ));
     }
 }

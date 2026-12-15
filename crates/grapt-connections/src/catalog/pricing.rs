@@ -214,6 +214,36 @@ mod tests {
             .worst_case(1_000_000)?
             .ok_or(CatalogPriceError::Missing)?;
         assert!((ceiling.amount() - 1.326).abs() < 1e-9, "{ceiling:?}");
+        // gpt-6.3-astra carries standard ($8/$40) and >272k ($16/$60) rates.
+        let astra = CatalogPrice::bundled("openai", "gpt-6.3-astra", None)?;
+        let at_272k = astra.estimate(PriceUsage {
+            inclusive_input: 272_000,
+            fresh_input: 272_000,
+            cache_read: 0,
+            cache_write: 0,
+            output: 10_000,
+        })?;
+        assert!((at_272k.amount() - 2.576).abs() < 1e-9, "{at_272k:?}");
+        let over_272k = astra.estimate(PriceUsage {
+            inclusive_input: 272_001,
+            fresh_input: 272_001,
+            cache_read: 0,
+            cache_write: 0,
+            output: 10_000,
+        })?;
+        assert!(
+            (over_272k.amount() - 4.952016).abs() < 1e-9,
+            "{over_272k:?}"
+        );
+        assert!((astra.estimate(million_each())?.amount() - 76.0).abs() < 1e-9);
+        let astra_cap = astra
+            .worst_case(100_000)?
+            .ok_or(CatalogPriceError::Missing)?;
+        assert!((astra_cap.amount() - 6.12).abs() < 1e-9, "{astra_cap:?}");
+        for tier in ["priority", "auto"] {
+            let fast = CatalogPrice::bundled("openai", "gpt-6.3-astra", Some(tier))?;
+            assert!((fast.estimate(million_each())?.amount() - 96.0).abs() < 1e-9);
+        }
         Ok(())
     }
 }

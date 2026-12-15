@@ -423,10 +423,53 @@
       "gpt-6.3-astra": {
         "attachment": true,
         "canonical_model_id": "openai/gpt-6.3-astra",
+        "cost": {
+          "cache_read": 0.4,
+          "cache_write": 10,
+          "context_over_200k": {
+            "cache_read": 0.8,
+            "cache_write": 20,
+            "input": 16,
+            "output": 60
+          },
+          "input": 8,
+          "output": 40,
+          "tiers": [
+            {
+              "cache_read": 0.8,
+              "cache_write": 20,
+              "input": 16,
+              "output": 60,
+              "tier": {
+                "size": 272000,
+                "type": "context"
+              }
+            }
+          ]
+        },
+        "experimental": {
+          "modes": {
+            "fast": {
+              "cost": {
+                "cache_read": 0.8,
+                "cache_write": 20,
+                "input": 16,
+                "output": 80
+              },
+              "provider": {
+                "body": {
+                  "service_tier": "priority"
+                }
+              }
+            }
+          }
+        },
         "family": "gpt-astra",
         "id": "gpt-6.3-astra",
+        "last_updated": "2026-12-11",
         "limit": {
-          "context": 872000,
+          "context": 1050000,
+          "input": 922000,
           "output": 128000
         },
         "modalities": {
@@ -454,6 +497,7 @@
             ]
           }
         ],
+        "release_date": "2026-12-11",
         "structured_output": true,
         "temperature": false,
         "tool_call": true
